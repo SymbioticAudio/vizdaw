@@ -48,3 +48,19 @@ Run: `cargo run --release` (from this folder). Tests: `cargo test`.
 - Click by point (`click X Y`) is not done; GPUI 0.2.2 has no public API to
   inject a mouse event into a window except the test platform. Phase 2: route
   `ui.click {point}` through hit-testing the registry instead.
+
+### Task 5 (accessibility, reported only; screen readers are 27.2)
+
+- The pinned GPUI 0.2.2 exposes no accessibility tree. A macOS
+  accessibility walk of the spike window (2026-11-21) found the menu bar
+  (native `NSMenu`: app, Edit, Pane menus with their items) and nothing inside
+  the window: no buttons, text field or meters. VoiceOver can therefore read
+  the menus and the window title only. (Listening with VoiceOver itself is
+  parked until the Mac screen is unlocked; it cannot read elements that are not
+  in the tree.)
+- What closing it takes (27.2): GPUI's main branch already depends on
+  AccessKit. Either move the pin to a main-branch rev once AccessKit support
+  lands in a release, or feed AccessKit ourselves from the same element records
+  the control channel uses (`registry.rs`: role, label, bounds, enabled),
+  through `accesskit_macos` / `accesskit_unix` adapters attached to the
+  window's native handle.
