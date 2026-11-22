@@ -27,5 +27,12 @@ fn main() {
                 cx.activate(true);
             })
             .ok();
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(i) = args.iter().position(|a| a == "--control")
+            && let Some(path) = args.get(i + 1)
+            && let Err(e) = gpui_spike::control::start(std::path::Path::new(path), window, cx)
+        {
+            eprintln!("{e}");
+        }
     });
 }

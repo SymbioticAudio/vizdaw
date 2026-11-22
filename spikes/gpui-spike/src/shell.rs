@@ -2,11 +2,15 @@
 //! and pane-scoped shortcuts (spec §7 check 5).
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyBinding, Menu, MenuItem, SharedString, Window,
-    actions, div, prelude::*, px, rgb,
+    actions, canvas, div, prelude::*, px, rgb,
 };
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::meters::MeterFeed;
 use crate::mixer::{Mixer, STRIPS};
+use crate::registry::Registry;
 use crate::text_input::{self, TextInput};
 
 actions!(spike, [Quit, FocusNext, Bump, About]);
@@ -23,6 +27,7 @@ pub struct SpikeWindow {
     #[cfg(target_os = "macos")]
     pub editors: Vec<crate::plugin_window::EditorHost>,
     pub last_error: Option<String>,
+    pub registry: Rc<RefCell<Registry>>,
 }
 
 impl SpikeWindow {
@@ -35,6 +40,7 @@ impl SpikeWindow {
             #[cfg(target_os = "macos")]
             editors: Vec::new(),
             last_error: None,
+            registry: Rc::default(),
         }
     }
 
@@ -64,6 +70,25 @@ impl SpikeWindow {
         cx.notify();
     }
 
+    /// A control-channel click on element `id`: the element must still be
+    /// drawn with the same role and label.
+    pub fn press(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, core_control::ControlError> {
+        let e = self.registry.borrow().resolve(id)?.clone();
+        match e.label.as_str() {
+            "Bump" => self.bump(&Bump, window, cx),
+            "Open CLAP" => self.open_plugin("clap", window, cx),
+            "Open AU" => self.open_plugin("au", window, cx),
+            _ => {}
+        }
+        let c = e.bounds.center();
+        Ok(serde_json::json!({"events": 1, "x": f32::from(c.x), "y": f32::from(c.y)}))
+    }
+
     /// Closes every editor (before the parent window goes).
     pub fn close_editors(&mut self) {
         #[cfg(target_os = "macos")]
@@ -86,10 +111,44 @@ impl Focusable for SpikeWindow {
     }
 }
 
+/// A button that records its drawn bounds in the registry.
+fn button(
+    id: &'static str,
+    label: &'static str,
+    text: SharedString,
+    color: u32,
+    path: [u32; 2],
+    registry: &Rc<RefCell<Registry>>,
+) -> gpui::Stateful<gpui::Div> {
+    let reg = registry.clone();
+    div()
+        .id(id)
+        .relative()
+        .px_3()
+        .py_1()
+        .bg(rgb(color))
+        .rounded_md()
+        .cursor_pointer()
+        .child(text)
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    reg.borrow_mut()
+                        .record(&path, "button", label, bounds, true)
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+}
+
 impl Render for SpikeWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.registry.borrow_mut().clear();
         let pane_focused = self.pane_focus.is_focused(window);
-        let label: SharedString = format!("Bump ({})", self.counter.0).into();
+        let bump_text: SharedString = format!("Bump ({})", self.counter.0).into();
+        let reg = &self.registry;
         div()
             .key_context("Pane")
             .track_focus(&self.pane_focus)
@@ -108,46 +167,37 @@ impl Render for SpikeWindow {
                 "Pane not focused"
             }))
             .child(
-                div()
-                    .id("bump")
-                    .px_3()
-                    .py_1()
-                    .w(px(140.))
-                    .bg(rgb(0x3a5a9a))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .child(label)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.bump(&Bump, window, cx);
-                    })),
+                div().flex().child(
+                    button("bump", "Bump", bump_text, 0x3a5a9a, [0, 0], reg)
+                        .w(px(140.))
+                        .on_click(cx.listener(|this, _, window, cx| this.bump(&Bump, window, cx))),
+                ),
             )
             .child(
                 div()
                     .flex()
                     .gap_2()
                     .child(
-                        div()
-                            .id("open-clap")
-                            .px_3()
-                            .py_1()
-                            .bg(rgb(0x3a7a5a))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .child("Open CLAP")
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.open_plugin("clap", w, cx)),
-                            ),
+                        button(
+                            "open-clap",
+                            "Open CLAP",
+                            "Open CLAP".into(),
+                            0x3a7a5a,
+                            [0, 1],
+                            reg,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.open_plugin("clap", w, cx))),
                     )
                     .child(
-                        div()
-                            .id("open-au")
-                            .px_3()
-                            .py_1()
-                            .bg(rgb(0x7a5a3a))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .child("Open AU")
-                            .on_click(cx.listener(|this, _, w, cx| this.open_plugin("au", w, cx))),
+                        button(
+                            "open-au",
+                            "Open AU",
+                            "Open AU".into(),
+                            0x7a5a3a,
+                            [0, 2],
+                            reg,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.open_plugin("au", w, cx))),
                     )
                     .children(self.last_error.clone()),
             )

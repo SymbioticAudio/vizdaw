@@ -33,3 +33,18 @@ Run: `cargo run --release` (from this folder). Tests: `cargo test`.
   unmodified-key shortcut (VizDAW's P, E, U, …) carries `!TextInput`.
 - `secondary-` maps to ⌘ on macOS and Ctrl on Linux, so one binding table
   serves both.
+
+### Task 4 (control channel)
+
+- `core_control::Server` runs unchanged inside a GPUI app (`--control PATH`),
+  pumped by a 50 ms `background_executor().timer` loop that updates the
+  window. `vizctl tree`, `click ID`, `state windows` work against it
+  (2026-11-21, Mac, screen locked: tree, two clicks → counter 2, unknown ID
+  → `no_element`, 200 back-to-back `tree` calls all answered).
+- GPUI has no accessibility tree, so the registry is our own: elements record
+  their bounds from a zero-size `canvas` prepaint overlay. Phase 2 needs this
+  for every control (a `Recorded` wrapper), and the same records can feed
+  AccessKit later (27.2).
+- Click by point (`click X Y`) is not done; GPUI 0.2.2 has no public API to
+  inject a mouse event into a window except the test platform. Phase 2: route
+  `ui.click {point}` through hit-testing the registry instead.
