@@ -1,0 +1,23 @@
+[package]
+name = "gpui-spike"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+# Standalone workspace: GPUI's dependency tree stays out of the main Cargo.lock.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "gpui-spike"
+path = "src/main.rs"
+
+[dependencies]
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+unicode-segmentation = "1"
+
+[dev-dependencies]
+gpui = { version = "=0.2.2", features = ["test-support", "runtime_shaders"] }
