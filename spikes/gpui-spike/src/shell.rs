@@ -24,7 +24,7 @@ pub struct SpikeWindow {
     pub text: Entity<TextInput>,
     pub mixer: Entity<Mixer>,
     pane_focus: FocusHandle,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub editors: Vec<crate::plugin_window::EditorHost>,
     pub last_error: Option<String>,
     pub registry: Rc<RefCell<Registry>>,
@@ -37,7 +37,7 @@ impl SpikeWindow {
             text: cx.new(|cx| TextInput::new("Type here…", cx)),
             mixer: cx.new(|_| Mixer::new(MeterFeed::start_fake_engine(STRIPS))),
             pane_focus: cx.focus_handle(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             editors: Vec::new(),
             last_error: None,
             registry: Rc::default(),
@@ -57,10 +57,10 @@ impl SpikeWindow {
                 crate::plugin_window::EditorHost::open(window, inst, kind)
                     .map(|h| self.editors.push(h))
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             {
-                let _ = (inst, window);
-                Err("editors: Task 6".to_owned())
+                let _ = window;
+                crate::plugin_window::EditorHost::open(cx, inst, kind).map(|h| self.editors.push(h))
             }
         });
         self.last_error = r.err();
@@ -68,6 +68,15 @@ impl SpikeWindow {
             eprintln!("open {kind}: {e}");
         }
         cx.notify();
+    }
+
+    /// `SPIKE_CLAP` (a .clap path) wins over the bundled Multi-Q.
+    fn clap_kind() -> &'static str {
+        if std::env::var_os("SPIKE_CLAP").is_some() {
+            "clap-path"
+        } else {
+            "clap"
+        }
     }
 
     /// A control-channel click on element `id`: the element must still be
@@ -81,7 +90,7 @@ impl SpikeWindow {
         let e = self.registry.borrow().resolve(id)?.clone();
         match e.label.as_str() {
             "Bump" => self.bump(&Bump, window, cx),
-            "Open CLAP" => self.open_plugin("clap", window, cx),
+            "Open CLAP" => self.open_plugin(Self::clap_kind(), window, cx),
             "Open AU" => self.open_plugin("au", window, cx),
             _ => {}
         }
@@ -90,9 +99,16 @@ impl SpikeWindow {
     }
 
     /// Closes every editor (before the parent window goes).
-    pub fn close_editors(&mut self) {
+    pub fn close_editors(&mut self, cx: &mut gpui::App) {
         #[cfg(target_os = "macos")]
-        self.editors.clear();
+        {
+            let _ = cx;
+            self.editors.clear();
+        }
+        #[cfg(target_os = "linux")]
+        for e in self.editors.drain(..) {
+            e.close(cx);
+        }
     }
 
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -186,7 +202,11 @@ impl Render for SpikeWindow {
                             [0, 1],
                             reg,
                         )
-                        .on_click(cx.listener(|this, _, w, cx| this.open_plugin("clap", w, cx))),
+                        .on_click(
+                            cx.listener(|this, _, w, cx| {
+                                this.open_plugin(Self::clap_kind(), w, cx)
+                            }),
+                        ),
                     )
                     .child(
                         button(

@@ -21,7 +21,7 @@ fn main() {
                 window.focus(&view.focus_handle(cx));
                 let entity = cx.entity();
                 window.on_window_should_close(cx, move |_, cx| {
-                    entity.update(cx, |v, _| v.close_editors());
+                    entity.update(cx, |v, cx| v.close_editors(cx));
                     true
                 });
                 cx.activate(true);
