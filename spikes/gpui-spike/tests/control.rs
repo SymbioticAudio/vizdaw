@@ -1,3 +1,4 @@
+#![allow(clippy::result_large_err)]
 use gpui::TestAppContext;
 use gpui_spike::shell::SpikeWindow;
 

@@ -1,3 +1,4 @@
+#![allow(clippy::result_large_err)]
 use gpui::{Bounds, point, px, size};
 use gpui_spike::registry::Registry;
 
