@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
 unicode-segmentation = "1"
+core-engine = { path = "../../crates/core-engine" }
 
 [dev-dependencies]
 gpui = { version = "=0.2.2", features = ["test-support", "runtime_shaders"] }

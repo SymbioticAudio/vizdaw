@@ -5,6 +5,8 @@ use gpui::{
     actions, div, prelude::*, px, rgb,
 };
 
+use crate::meters::MeterFeed;
+use crate::mixer::{Mixer, STRIPS};
 use crate::text_input::{self, TextInput};
 
 actions!(spike, [Quit, FocusNext, Bump, About]);
@@ -16,6 +18,7 @@ pub struct Counter(pub u32);
 pub struct SpikeWindow {
     pub counter: Counter,
     pub text: Entity<TextInput>,
+    pub mixer: Entity<Mixer>,
     pane_focus: FocusHandle,
 }
 
@@ -24,6 +27,7 @@ impl SpikeWindow {
         SpikeWindow {
             counter: Counter::default(),
             text: cx.new(|cx| TextInput::new("Type here…", cx)),
+            mixer: cx.new(|_| Mixer::new(MeterFeed::start_fake_engine(STRIPS))),
             pane_focus: cx.focus_handle(),
         }
     }
@@ -86,6 +90,7 @@ impl Render for SpikeWindow {
                     })),
             )
             .child(div().text_color(rgb(0x000000)).child(self.text.clone()))
+            .child(div().flex_1().child(self.mixer.clone()))
     }
 }
 

@@ -6,7 +6,7 @@ use gpui_spike::shell::{self, SpikeWindow};
 fn main() {
     Application::new().run(|cx: &mut App| {
         shell::install(cx);
-        let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
+        let bounds = Bounds::centered(None, size(px(1400.), px(800.)), cx);
         let window = cx
             .open_window(
                 WindowOptions {
