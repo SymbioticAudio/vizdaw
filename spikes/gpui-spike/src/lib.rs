@@ -2,5 +2,6 @@
 pub mod frame_stats;
 pub mod meters;
 pub mod mixer;
+pub mod plugin_window;
 pub mod shell;
 pub mod text_input;

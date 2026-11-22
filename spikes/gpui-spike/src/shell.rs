@@ -20,6 +20,9 @@ pub struct SpikeWindow {
     pub text: Entity<TextInput>,
     pub mixer: Entity<Mixer>,
     pane_focus: FocusHandle,
+    #[cfg(target_os = "macos")]
+    pub editors: Vec<crate::plugin_window::EditorHost>,
+    pub last_error: Option<String>,
 }
 
 impl SpikeWindow {
@@ -29,6 +32,9 @@ impl SpikeWindow {
             text: cx.new(|cx| TextInput::new("Type here…", cx)),
             mixer: cx.new(|_| Mixer::new(MeterFeed::start_fake_engine(STRIPS))),
             pane_focus: cx.focus_handle(),
+            #[cfg(target_os = "macos")]
+            editors: Vec::new(),
+            last_error: None,
         }
     }
 
@@ -36,6 +42,32 @@ impl SpikeWindow {
         self.counter.0 += 1;
         eprintln!("bump -> {}", self.counter.0);
         cx.notify();
+    }
+
+    fn open_plugin(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let r = crate::plugin_window::load_for_spike(kind).and_then(|inst| {
+            #[cfg(target_os = "macos")]
+            {
+                crate::plugin_window::EditorHost::open(window, inst, kind)
+                    .map(|h| self.editors.push(h))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (inst, window);
+                Err("editors: Task 6".to_owned())
+            }
+        });
+        self.last_error = r.err();
+        if let Some(e) = &self.last_error {
+            eprintln!("open {kind}: {e}");
+        }
+        cx.notify();
+    }
+
+    /// Closes every editor (before the parent window goes).
+    pub fn close_editors(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.editors.clear();
     }
 
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -88,6 +120,36 @@ impl Render for SpikeWindow {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.bump(&Bump, window, cx);
                     })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("open-clap")
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(0x3a7a5a))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .child("Open CLAP")
+                            .on_click(
+                                cx.listener(|this, _, w, cx| this.open_plugin("clap", w, cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("open-au")
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(0x7a5a3a))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .child("Open AU")
+                            .on_click(cx.listener(|this, _, w, cx| this.open_plugin("au", w, cx))),
+                    )
+                    .children(self.last_error.clone()),
             )
             .child(div().text_color(rgb(0x000000)).child(self.text.clone()))
             .child(div().flex_1().child(self.mixer.clone()))
