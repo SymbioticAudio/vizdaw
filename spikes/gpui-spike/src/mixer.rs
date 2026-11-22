@@ -71,11 +71,12 @@ impl Mixer {
         self.playhead = (self.playhead + 0.0025) % 1.0;
         if now - self.last_report >= report_every() && self.stats.count() > 0 {
             eprintln!(
-                "frames={} p50={:?} p99={:?} over_budget={:.3}%",
+                "frames={} p50={:?} p99={:?} over_budget={:.3}% dropped={:.3}%",
                 self.stats.count(),
                 self.stats.p50(),
                 self.stats.p99(),
-                self.stats.over_budget() * 100.0
+                self.stats.over_budget() * 100.0,
+                self.stats.dropped() * 100.0
             );
             self.stats.reset();
             self.last_report = now;

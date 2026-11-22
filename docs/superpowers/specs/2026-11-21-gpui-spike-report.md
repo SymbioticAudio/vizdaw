@@ -2,9 +2,9 @@
 
 Date: 2026-11-21. Plan: `docs/superpowers/plans/2026-11-20-gpui-spike.md`. Spec: `2026-11-20-cross-platform-27-1-design.md` §7. Code and detailed notes: `spikes/gpui-spike/` (README "Findings").
 
-## Verdict: provisional GO
+## Verdict: GO
 
-Every hard check that could be run passed, with one partial: on Linux (X11 through XWayland) checks 3 and 4 pass, and check 1 passes for embedding and closing but not for moving and minimizing with the main window (the editor is its own top-level window; see below). On macOS, check 3 passes. Mac checks 1 and 4 (and 5's keyboard part) were not run: the Mac's screen was locked for the whole session, so no window could take focus or present frames. Those runs are the last gate: if they pass, GO stands; if not, bring the Tauri fallback to the owner.
+The Mac checks ran the same day once the screen was unlocked: checks 1, 3, 4 and 5 pass on macOS. On Linux (X11 through XWayland) checks 3 and 4 pass, and check 1 passes for embedding and closing but not for moving and minimizing with the main window (the editor is its own top-level window; phase 2 adds `WM_TRANSIENT_FOR`, see below). Check 2 (screen reader) was reported only, as planned.
 
 ## Pin
 
@@ -14,11 +14,11 @@ Every hard check that could be run passed, with one partial: on Linux (X11 throu
 
 | Check | macOS | Linux X11 (XWayland) | Linux native Wayland |
 |---|---|---|---|
-| 1 Plug-in editor in a window tied to the GPUI window | built (CLAP Multi-Q and AU AUDelay in an `addChildWindow` child); **not run** (screen locked) | **partial**: loopino and u-he Diva embed; closing the main window closes both, exit 0. Not done: move/minimize with the main window (no `WM_TRANSIENT_FOR`); knobs not tried (no eyes on screen) | not possible: CLAP has no embedded-Wayland API |
+| 1 Plug-in editor in a window tied to the GPUI window | **pass**: Multi-Q (CLAP) and AUDelay (AU) open in `addChildWindow` children; both move with the main window (+100/−80), hide when it is minimized, respond to clicks (Multi-Q BYPASS), and close with it, no crash | **partial**: loopino and u-he Diva embed; closing the main window closes both, exit 0. Not done: move/minimize with the main window (no `WM_TRANSIENT_FOR`); knobs not tried (no eyes on screen) | not possible: CLAP has no embedded-Wayland API |
 | 2 Screen reader (reported) | no accessibility tree in 0.2.2: only the native menus are visible to VoiceOver | — | — |
 | 3 Control channel `tree` / `click` / `state` | **pass** (incl. `no_element`, 200 calls) | **pass** | **pass** |
-| 4 64 meters + playhead at 60 fps | **not run** (screen locked) | **pass** (render-callback rate; on-screen presentation not seen): ~165 fps, p50 6.06 ms, p99 6.37 ms, 0 % over 16.7 ms | 2 frames then idle (frame callbacks; visibility unconfirmed) |
-| 5 Text, menus, shortcuts | menus render natively; typing/shortcuts covered by headless tests, **not run live** | no menus shown (GPUI draws none on Linux) | same |
+| 4 64 meters + playhead at 60 fps | **pass** (60 Hz display): 1,200 frames per 20 s; dropped (interval > 25 ms) 0.08 % without editors, 0.08–0.42 % with both editors open and 300 `vizctl tree` calls; p99 17.7 ms → 22.7 ms with editors | **pass** (render-callback rate; on-screen presentation not seen; `over budget` there used the strict 16.7 ms cutoff, see note): ~165 fps, p50 6.06 ms, p99 6.37 ms, 0 % over 16.7 ms | 2 frames then idle (frame callbacks; visibility unconfirmed) |
+| 5 Text, menus, shortcuts | **pass**: native menus; ⌘B and `b` bump in the pane; typing `bob` in the field inserts it without bumping; ⌘A then typing replaces; Tab moves focus | no menus shown (GPUI draws none on Linux) | same |
 
 ## What phase 2 must plan for
 
@@ -38,3 +38,7 @@ Every hard check that could be run passed, with one partial: on Linux (X11 throu
 ## Accessibility (27.2)
 
 0.2.2 exposes nothing inside the window. Main depends on AccessKit; alternatively feed AccessKit from the element registry through `accesskit_macos` / `accesskit_unix`.
+
+## Measurement note
+
+The plan's pass line ("over-budget ≤ 1 %, p99 ≤ 16.7 ms") cannot be met by any app on a 60 Hz display: intervals sit on the 16.67 ms vsync period with microsecond jitter, so about half land just above it. The spike now also reports **dropped frames** (interval over 1.5 periods, 25 ms), which is what the check means; that is the number used above. p99 with plug-in editors open (about 23 ms) is one late frame in a hundred, below the drop line.

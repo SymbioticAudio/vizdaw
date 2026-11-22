@@ -36,3 +36,14 @@ fn fake_engine_writes_peaks() {
     std::thread::sleep(Duration::from_millis(50));
     assert!((0..4).any(|i| f.read(i).0 > 0.0));
 }
+
+#[test]
+fn vsync_jitter_is_not_a_dropped_frame() {
+    let mut s = FrameStats::default();
+    for _ in 0..98 {
+        s.record(Duration::from_micros(16_700));
+    }
+    s.record(Duration::from_micros(23_000));
+    s.record(Duration::from_micros(33_400));
+    assert!((s.dropped() - 0.01).abs() < 1e-9);
+}

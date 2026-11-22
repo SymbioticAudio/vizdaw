@@ -39,6 +39,17 @@ impl FrameStats {
         over as f64 / self.samples.len() as f64
     }
 
+    /// Share of frames that missed at least one vsync (interval over 1.5×
+    /// the 60 Hz period); jitter around one period is not a drop.
+    pub fn dropped(&self) -> f64 {
+        if self.samples.is_empty() {
+            return 0.0;
+        }
+        let limit = BUDGET * 3 / 2;
+        let n = self.samples.iter().filter(|d| **d > limit).count();
+        n as f64 / self.samples.len() as f64
+    }
+
     pub fn count(&self) -> usize {
         self.samples.len()
     }

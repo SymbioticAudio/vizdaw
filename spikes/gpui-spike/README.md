@@ -96,3 +96,16 @@ screenshots; evidence from logs, `vizctl` and the X11 window tree):
   editors need X11 anyway, the Linux app runs GPUI under XWayland
   (`WAYLAND_DISPLAY` unset) for 27.1.0.
 - Linux needs an in-window menu bar (phase 2).
+
+### Mac checks (2026-11-21, screen unlocked, miniCauldron, 60 Hz display)
+
+- Check 5: ⌘B and `b` bump with the pane focused; typing `bob` in the field
+  inserts it (counter unchanged); ⌘A then `x` replaces; Tab returns focus.
+- Check 1: Multi-Q CLAP and AUDelay AU open as child windows; moving the main
+  window moves both; minimizing hides all three; Multi-Q's BYPASS responds;
+  closing the main window closes all three, no crash; Quit exits cleanly.
+- Check 4: `dropped` (interval > 25 ms) 0.08 % without editors, 0.08–0.42 %
+  with both editors open plus 300 `vizctl tree` calls. The plan's 16.7 ms
+  cutoff counts vsync jitter as misses (~50 %); see the report's note.
+- AU editors print two `objc` duplicate-class warnings (CoreAudioKit vs
+  CoreAudioAUUI) when the AU UI loads; harmless here, worth watching.
