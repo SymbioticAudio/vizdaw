@@ -12,7 +12,13 @@ use crate::frame_stats::FrameStats;
 use crate::meters::MeterFeed;
 
 pub const STRIPS: usize = 64;
-const REPORT_EVERY: Duration = Duration::from_secs(10);
+fn report_every() -> Duration {
+    let secs = std::env::var("SPIKE_REPORT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    Duration::from_secs(secs)
+}
 /// Peak-hold fall per frame at 60 fps (about 20 dB/s on a linear bar).
 const DECAY: f32 = 0.985;
 
@@ -24,6 +30,7 @@ pub struct Mixer {
     last_frame: Option<Instant>,
     last_report: Instant,
     pub stats: FrameStats,
+    frames: u64,
 }
 
 impl Mixer {
@@ -36,6 +43,7 @@ impl Mixer {
             last_frame: None,
             last_report: Instant::now(),
             stats: FrameStats::default(),
+            frames: 0,
         }
     }
 
@@ -46,6 +54,10 @@ impl Mixer {
 
     fn tick(&mut self) {
         let now = Instant::now();
+        self.frames += 1;
+        if std::env::var_os("SPIKE_DEBUG_FRAMES").is_some() && self.frames.is_power_of_two() {
+            eprintln!("frame {}", self.frames);
+        }
         if let Some(last) = self.last_frame {
             self.stats.record(now - last);
         }
@@ -57,7 +69,7 @@ impl Mixer {
             self.peaks[i] = self.peaks[i].max(l.max(r)) * 0.999;
         }
         self.playhead = (self.playhead + 0.0025) % 1.0;
-        if now - self.last_report >= REPORT_EVERY && self.stats.count() > 0 {
+        if now - self.last_report >= report_every() && self.stats.count() > 0 {
             eprintln!(
                 "frames={} p50={:?} p99={:?} over_budget={:.3}%",
                 self.stats.count(),

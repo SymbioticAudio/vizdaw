@@ -64,3 +64,35 @@ Run: `cargo run --release` (from this folder). Tests: `cargo test`.
   the control channel uses (`registry.rs`: role, label, bounds, enabled),
   through `accesskit_macos` / `accesskit_unix` adapters attached to the
   window's native handle.
+
+### Task 6 (Linux: Ubuntu 26.04, KDE Plasma 6 on Wayland, AMD RX 580, 165 Hz)
+
+Build:
+- GPUI 0.2.2 pulls `xattr 0.2.3`, which no longer builds on Linux against the
+  `libc` GPUI needs (`ENOATTR` gone). Patched locally (`patches/xattr`,
+  ENOATTR = ENODATA on Linux). GPUI main may have moved on; check at the pin.
+- GPUI 0.2.2's `X11Window::window_handle()` is `unimplemented!()` (panics).
+  Main implements it. Back-ported as `patches/gpui-x11-window-handle.patch`;
+  run `scripts/vendor-gpui.sh` before building. **Phase 2 must pin a GPUI
+  main rev (or a release after 0.2.2) that has it.**
+- All spike tests and `core-host`'s `editor_api` test pass on Linux.
+
+Results (2026-11-21, launched into the owner's desktop session over SSH, no
+screenshots; evidence from logs, `vizctl` and the X11 window tree):
+
+| Check | Native Wayland | X11 (XWayland, `DISPLAY=:0`) |
+|---|---|---|
+| 3 control channel (tree, click, state, 200 calls) | pass | pass |
+| 4 frames (64 meters + playhead) | only 2 frames drawn in 8 s (see below) | pass: ~165 fps, p50 6.06 ms, p99 6.37 ms, 0 % over budget |
+| 1 CLAP editor embedded | not possible (CLAP has no embedded Wayland API) | pass: loopino and u-he Diva embed as a child X window of a GPUI window, which resizes to the editor (966×570, 1200×670); closing the main window with an editor open closes both, exit 0 |
+| 5 menus | GPUI stores menus but shows none on Linux | same |
+
+- ZamEQ2 (DPF) refuses to open its editor: it requires the host's CLAP
+  `timer-support` extension (`hostTimer != nullptr`). **Phase 4: core-host
+  must implement `timer-support` (and likely `posix-fd-support`) on Linux.**
+- Native Wayland drew 2 frames then stopped (`request_animation_frame` waits
+  for the compositor's frame callback). Possibly the window was not visible
+  (KDE throttles hidden surfaces); not confirmed without looking. Since CLAP
+  editors need X11 anyway, the Linux app runs GPUI under XWayland
+  (`WAYLAND_DISPLAY` unset) for 27.1.0.
+- Linux needs an in-window menu bar (phase 2).

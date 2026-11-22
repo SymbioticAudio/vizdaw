@@ -31,3 +31,10 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 
 [dev-dependencies]
 gpui = { version = "=0.2.2", features = ["test-support", "runtime_shaders"] }
+
+# GPUI 0.2.2 pulls xattr 0.2.3, which no longer builds on Linux against the
+# libc GPUI needs (ENOATTR was removed there). See README.
+[patch.crates-io]
+xattr = { path = "patches/xattr" }
+# X11Window::window_handle was unimplemented!() in 0.2.2 (fixed on main).
+gpui = { path = "patches/gpui" }

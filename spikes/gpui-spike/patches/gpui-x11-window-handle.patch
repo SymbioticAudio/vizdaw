@@ -1,0 +1,19 @@
+--- a/src/platform/linux/x11/window.rs	2006-07-23 18:21:28
++++ b/src/platform/linux/x11/window.rs	2026-11-21 19:17:01
+@@ -311,9 +311,15 @@
+     }
+ }
+ 
++// Spike patch: back-ported from GPUI main (crates/gpui_linux x11/window.rs),
++// where X11Window returns its XCB window instead of panicking.
+ impl rwh::HasWindowHandle for X11Window {
+     fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
+-        unimplemented!()
++        let Some(non_zero) = NonZeroU32::new(self.0.x_window) else {
++            return Err(rwh::HandleError::Unavailable);
++        };
++        let handle = rwh::XcbWindowHandle::new(non_zero);
++        Ok(unsafe { rwh::WindowHandle::borrow_raw(handle.into()) })
+     }
+ }
+ impl rwh::HasDisplayHandle for X11Window {
