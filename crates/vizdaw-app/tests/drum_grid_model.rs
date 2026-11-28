@@ -13,7 +13,7 @@ use vizdaw_app::drum_grid::{
     DrumRowKey, NO_ROW, NO_TRACK_TO_ADD, drum_grid_offers, drum_quantize_choices,
     drum_quantize_title, every_note_taken,
 };
-use vizdaw_app::editor::{DetailEditorKind, EditorTarget, GESTURE_OPEN};
+use vizdaw_app::editor::{DetailEditorKind, EditorTarget, GESTURE_OPEN, LANE_REMOVED};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::drum::{
     DrumEdit, DrumGridSettingsRow, DrumHitRow, DrumPaintHitRow, DrumSpotRow, DrumStrokeRow,
@@ -768,4 +768,30 @@ fn lane_quantize_and_nudge() {
     assert_eq!(f.edits().len(), n);
     assert!(!m.drum_nudge(99, 1), "a track the grid does not show");
     assert_eq!(f.edits().len(), n);
+}
+
+/// Prune → `slots_changed` (slice 10e Task 1): the pane's stroke ends with
+/// no open edit when its track goes, says why, and the grid forgets its
+/// stroke and selected row.
+#[test]
+fn a_pruned_pane_drops_its_stroke_and_selected_row() {
+    let (f, mut m) = make();
+    m.drum_stroke_began(0, 1, 0, 0, 1, None, false);
+    m.drum_stroke_moved(Q, 1, None);
+    assert!(m.gesture().is_some());
+    assert_eq!(m.drum_selected_row(), Some(DrumRowKey { lane: 40, row: 2 }));
+    let mut next = f.snap();
+    next.version += 1;
+    next.lane_revs.retain(|r| r.lane != 40);
+    f.set_idle(Some(next));
+    assert!(m.idle());
+    assert!(m.layout().detail.is_none());
+    assert!(m.gesture().is_none());
+    assert_eq!(
+        edit_calls(&f).last().map(String::as_str),
+        Some("abort_edit")
+    );
+    assert_eq!(m.status(), Some(LANE_REMOVED));
+    assert!(m.drum_stroke().is_none());
+    assert_eq!(m.drum_selected_row(), None);
 }

@@ -294,3 +294,36 @@ fn slot_states_list_the_pane_and_every_window() {
     assert_eq!(s.len(), 2);
     assert_eq!(w.to_string(), "1");
 }
+
+#[test]
+fn a_closed_windows_id_is_never_issued_again() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 31), Some(List));
+    let w1 = m.tear_off(PianoRoll).unwrap();
+    let w2 = m.tear_off(List).unwrap();
+    m.close_window(w2);
+    let w3 = m.tear_off(StripChart).unwrap();
+    assert_ne!(w3, w2, "the closed window's id is not reused");
+    assert_ne!(w3, w1);
+    // A late close or bounds event from the closed window does nothing.
+    let layout = m.layout().clone();
+    m.set_window_frame(w2, [5., 6., 700., 400.]);
+    m.close_window(w2);
+    assert_eq!(*m.layout(), layout);
+    assert_eq!(ids(&m), [w1, w3]);
+    assert_eq!(m.editor_window(w3).unwrap().frame, None);
+
+    // Nor is a pruned one's (sequence 2 goes).
+    m.open_detail(lane(2, 20), None);
+    let w4 = m.tear_off(List).unwrap();
+    let mut next = f.snap();
+    next.version += 1;
+    next.sequences.retain(|s| s.id != 2);
+    f.set_idle(Some(next));
+    assert!(m.idle());
+    assert!(m.editor_window(w4).is_none());
+    m.open_detail(lane(3, 31), None);
+    let w5 = m.tear_off(List).unwrap();
+    assert_ne!(w5, w4, "the pruned window's id is not reused");
+}

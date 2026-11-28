@@ -85,6 +85,10 @@ pub struct EditorModel {
     /// amounts instead of applying (Swift `EditorModel.exactMode`). Not
     /// saved.
     pub(crate) exact_mode: bool,
+    /// The largest torn-off window ID this document has held: a closed
+    /// or pruned window's ID is never issued again, so a late event from
+    /// its window cannot reach a new one. Not saved.
+    pub(crate) torn_high_water: u64,
 }
 
 impl EditorModel {
@@ -100,6 +104,20 @@ impl EditorModel {
             roll: crate::piano_roll::PianoRollModel::default(),
             audition: crate::audition::Audition::default(),
             exact_mode: false,
+            torn_high_water: 0,
+        }
+        .noting_ids()
+    }
+
+    fn noting_ids(mut self) -> Self {
+        self.note_torn_ids();
+        self
+    }
+
+    /// Raises the high-water mark to every window ID the layout holds.
+    fn note_torn_ids(&mut self) {
+        if let Some(max) = self.layout.windows.iter().map(|w| w.id.0).max() {
+            self.torn_high_water = self.torn_high_water.max(max);
         }
     }
 
@@ -117,7 +135,9 @@ impl EditorModel {
     }
 
     pub fn update_layout(&mut self, change: impl FnOnce(&mut EditorLayout)) {
+        self.note_torn_ids();
         change(&mut self.layout);
+        self.note_torn_ids();
     }
 
     /// A drag holds an open edit (until its end or abort went through).
@@ -198,6 +218,7 @@ impl EditorModel {
     /// from `s`; the piano roll's shown tracks that are gone leave them
     /// silently (none left is none; `M/EditorModel+Windows.swift:93-129`).
     pub fn prune(&mut self, s: &DocSnapshot) {
+        self.note_torn_ids();
         windows::prune_windows(&mut self.layout.windows, s);
         let Some(d) = &mut self.layout.detail else {
             return;

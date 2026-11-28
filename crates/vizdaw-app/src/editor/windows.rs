@@ -205,16 +205,20 @@ impl DocumentModel {
         pane.into_iter().chain(windows).collect()
     }
 
-    /// A new window's ID: one more than the largest (1 when there are
-    /// none); past `u64::MAX`, the smallest free one.
+    /// A new window's ID: one more than the largest the layout holds or
+    /// has held this session (1 at first), so a closed window's ID is
+    /// never reused; past `u64::MAX` (only a hostile `ui.json`), the
+    /// smallest free one.
     fn next_torn_id(&self) -> TornId {
         let ids: BTreeSet<u64> = self.editor_windows().iter().map(|w| w.id.0).collect();
-        let next = match ids.last() {
-            None => 1,
-            Some(&max) => max
-                .checked_add(1)
-                .unwrap_or_else(|| (1..).find(|i| !ids.contains(i)).unwrap_or(0)),
-        };
+        let max = ids
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .max(self.editor.torn_high_water);
+        let next = max
+            .checked_add(1)
+            .unwrap_or_else(|| (1..).find(|i| !ids.contains(i)).unwrap_or(0));
         TornId(next)
     }
 
