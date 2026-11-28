@@ -193,7 +193,7 @@ fn the_drum_menu_leaves_other_editors_alone() {
 fn editors_drum_grid_shows_the_grid() {
     let (_f, mut m) = new();
     assert!(EDITOR_COMMANDS.contains(&"editors.drum_grid"));
-    assert!(!EDITOR_COMMANDS.contains(&"editors.drum_grid_window"));
+    assert!(EDITOR_COMMANDS.contains(&"editors.drum_grid_window"));
     m.open_detail(DRUMS, Some(DetailEditorKind::List));
     assert!(commands::enabled("editors.drum_grid", &m));
     commands::run("editors.drum_grid", &[], &mut m).unwrap();

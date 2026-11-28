@@ -7,11 +7,12 @@ mod support;
 
 use std::sync::Arc;
 
+use core_control::ErrorCode;
 use serde_json::json;
 use support::{FakeSession, drum_fake, editor_fake};
 use vizdaw_app::editor::{
     DetailEditorKind, DetailSlot, DetailState, EditorLayout, EditorTarget, ListFilter, MAX_WINDOWS,
-    TornId, TornWindow, window_title,
+    NOTHING_TO_TEAR_OFF, TornId, TornWindow, window_title,
 };
 use vizdaw_app::{DocumentModel, commands};
 use vizdaw_ffi::drum::DrumEdit;
@@ -426,4 +427,130 @@ fn a_blur_in_another_list_keeps_the_focus() {
         Some(DetailSlot::Window(w)),
         "still the last focused"
     );
+}
+
+/// Open Piano Roll in Window (⌥⌘1) tears off the pane's target and leaves
+/// the pane as it was (`M/ControlCommands.swift:634-635`).
+#[test]
+fn open_in_window_tears_off_the_pane_target() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 31), Some(List));
+    let ran = commands::run("editors.piano_roll_window", &[], &mut m).unwrap();
+    let w = ran.open_editor_window.expect("a window opens");
+    assert_eq!(ids(&m), [w]);
+    assert_eq!(
+        m.editor_window(w).map(|w| (w.detail.kind, w.detail.target)),
+        Some((PianoRoll, lane(3, 31)))
+    );
+    assert_eq!(m.detail_kind_name(), "list");
+    assert_eq!(m.layout().detail.as_ref().unwrap().target, lane(3, 31));
+    let ran = commands::perform_from_menu("editors.list_window", &mut m).unwrap();
+    let w2 = ran.open_editor_window.unwrap();
+    assert_eq!(ids(&m), [w, w2]);
+    assert_eq!(m.editor_window(w2).unwrap().detail.kind, List);
+}
+
+/// A command aimed at an editor window acts on that window, and one aimed
+/// at a closed or unknown window touches neither it nor the pane (Ruling
+/// 2; `S/AppCommands.swift:191-213`).
+#[test]
+fn commands_aimed_at_an_editor_window_act_on_it() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 31), Some(PianoRoll));
+    let w = m.tear_off(PianoRoll).unwrap();
+    m.set_window_target(w, lane(3, 30));
+
+    let ran = commands::run_in("editors.list", &[], &mut m, Some(w)).unwrap();
+    assert_eq!(ran.open_editor_window, None);
+    assert_eq!(m.editor_window(w).unwrap().detail.kind, List);
+    assert_eq!(m.detail_kind_name(), "piano_roll", "the pane is left alone");
+    assert_eq!(m.layout().detail.as_ref().unwrap().target, lane(3, 31));
+
+    commands::perform_from_menu_in("editors.drum_grid", &mut m, Some(w)).unwrap();
+    assert_eq!(m.editor_window(w).unwrap().detail.kind, DrumGrid);
+    assert_eq!(m.detail_kind_name(), "piano_roll");
+    commands::perform_from_menu_in("editors.list", &mut m, Some(w)).unwrap();
+
+    let ran = commands::run_in("editors.strip_chart_window", &[], &mut m, Some(w)).unwrap();
+    let w3 = ran.open_editor_window.unwrap();
+    assert_eq!(ids(&m), [w, w3]);
+    assert_eq!(
+        m.editor_window(w3)
+            .map(|w| (w.detail.kind, w.detail.target)),
+        Some((StripChart, lane(3, 30))),
+        "the window's target, not the pane's"
+    );
+    assert_eq!(m.editor_window(w).unwrap().detail.kind, List);
+
+    // An unknown id and a closed one: no change anywhere.
+    m.close_window(w3);
+    for stale in [TornId(99), w3] {
+        let layout = m.layout().clone();
+        f.clear_calls();
+        assert!(commands::run_in("editors.list", &[], &mut m, Some(stale)).is_ok());
+        assert!(commands::perform_from_menu_in("editors.strip_chart", &mut m, Some(stale)).is_ok());
+        for id in [
+            "editors.piano_roll_window",
+            "editors.list_window",
+            "editors.strip_chart_window",
+            "editors.drum_grid_window",
+        ] {
+            let e = commands::run_in(id, &[], &mut m, Some(stale)).unwrap_err();
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (ErrorCode::Unavailable, NOTHING_TO_TEAR_OFF),
+                "{id}"
+            );
+            let e = commands::perform_from_menu_in(id, &mut m, Some(stale)).unwrap_err();
+            assert_eq!(e.message, NOTHING_TO_TEAR_OFF, "{id}");
+        }
+        m.set_status(None);
+        assert_eq!(*m.layout(), layout, "{stale:?}");
+        assert!(f.calls().is_empty(), "{:?}", f.calls());
+    }
+    assert_eq!(ids(&m), [w]);
+    assert_eq!(m.detail_kind_name(), "piano_roll");
+}
+
+#[test]
+fn open_in_window_with_nothing_to_show_is_unavailable() {
+    let f = Arc::new(FakeSession::new(vec![]));
+    let mut m = model(&f);
+    let e = commands::run("editors.drum_grid_window", &[], &mut m).unwrap_err();
+    assert_eq!(
+        (e.code, e.message.as_str()),
+        (ErrorCode::Unavailable, NOTHING_TO_TEAR_OFF)
+    );
+    let e = commands::perform_from_menu("editors.piano_roll_window", &mut m).unwrap_err();
+    assert_eq!(e.message, NOTHING_TO_TEAR_OFF);
+    assert_eq!(m.status(), Some(NOTHING_TO_TEAR_OFF), "the menu shows why");
+    assert!(m.editor_windows().is_empty());
+}
+
+#[test]
+fn the_window_commands_are_editor_commands() {
+    let f = Arc::new(FakeSession::new(vec![]));
+    let m = model(&f);
+    let ids: Vec<_> = commands::WINDOW_COMMANDS
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "editors.piano_roll_window",
+            "editors.list_window",
+            "editors.strip_chart_window",
+            "editors.drum_grid_window",
+        ]
+    );
+    let kinds: Vec<_> = commands::WINDOW_COMMANDS.iter().map(|(_, k)| *k).collect();
+    assert_eq!(kinds, [PianoRoll, List, StripChart, DrumGrid]);
+    for id in ids {
+        assert!(commands::EDITOR_COMMANDS.contains(&id), "{id}");
+        assert!(core_control::registry::find(id).is_some(), "{id}");
+        assert!(commands::enabled(id, &m), "{id}");
+    }
 }
