@@ -178,6 +178,8 @@ impl DocumentModel {
         let mut grids = vec![&self.drum_grids.pane];
         grids.extend(self.drum_grids.windows.values());
         let mut message = None;
+        // Every slot's message is taken; when two failed at once, the
+        // last one shows (one status line).
         for g in grids {
             if let Some(m) = lock(&g.message).take() {
                 message = Some(m);

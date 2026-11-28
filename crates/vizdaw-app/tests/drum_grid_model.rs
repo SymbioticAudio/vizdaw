@@ -905,3 +905,36 @@ fn choose_a_track_in_a_window_retargets_the_window() {
     assert_eq!(f.edits(), [mark(30, true)]);
     assert_eq!(m.layout().detail, pane, "the pane's detail is unchanged");
 }
+
+/// A window's nudge reads its own grid's tracks, never the pane's (fix
+/// round 1): with the pane on no grid, and with the pane on another
+/// sequence that shows a track of the same ID.
+#[test]
+fn a_window_grids_nudge_shifts_its_own_track() {
+    let (f, mut m) = make();
+    let w = m.tear_off(DetailEditorKind::DrumGrid).unwrap();
+    let ws = DetailSlot::Window(w);
+    m.set_window_target(w, lane(3, 41));
+    let perc = m.drum_lanes_in(ws)[1].clone();
+    assert_eq!((perc.lane, perc.play_shift), (41, 0));
+    let shifted = |shift| EditCommand::Lane {
+        edit: LaneEdit::SetPlayShift {
+            seq: 3,
+            lane: 41,
+            shift,
+        },
+    };
+    m.open_detail(lane(3, 40), Some(DetailEditorKind::List));
+    let n = f.edits().len();
+    assert!(m.drum_nudge_in(ws, 41, -2));
+    assert_eq!(one_edit(&f, n), shifted(-240));
+    // The pane on sequence 2, whose grid shows a track 41 shifted already.
+    let mut other = perc.clone();
+    other.play_shift = 480;
+    f.set_drum_lanes(2, vec![other]);
+    m.open_detail(lane(2, 20), DRUM);
+    assert_eq!(m.drum_lanes()[0].play_shift, 480);
+    let n = f.edits().len();
+    assert!(m.drum_nudge_in(ws, 41, -2));
+    assert_eq!(one_edit(&f, n), shifted(-240), "the window's own shift");
+}

@@ -244,7 +244,7 @@ impl DocumentModel {
             return false;
         };
         let Some(current) = self
-            .drum_lanes()
+            .drum_lanes_in(slot)
             .iter()
             .find(|l| l.lane == lane)
             .map(|l| l.play_shift)
