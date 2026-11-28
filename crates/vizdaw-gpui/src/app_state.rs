@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, App, AppContext, Entity, Global, WindowHandle};
 use vizdaw_app::alerts::AlertItem;
+use vizdaw_app::editor::TornId;
 use vizdaw_app::transport::{PollResult, TransportModel, TransportReadout};
 use vizdaw_app::transport_bar::TransportLayout;
 use vizdaw_app::{DocId, DocumentModel, DocumentStore, Prefs, SaveAction, SaveChoice, WindowToken};
@@ -38,6 +39,11 @@ pub enum WindowKind {
     /// A document's Select and Modify panel ([`crate::modify_panel`]): a
     /// floating window, at most one per document, that closes with it.
     ModifyPanel,
+    /// A torn-off editor window ([`crate::editor_windows`]): a
+    /// [`DocumentWindow`] showing the layout's window `id`, titled
+    /// "‹editor› — ‹project›" (Swift's `.editor` tag,
+    /// `S/EditorWindows.swift:92`).
+    Editor(TornId),
 }
 
 impl WindowKind {
@@ -50,12 +56,26 @@ impl WindowKind {
             WindowKind::Other => "other",
             WindowKind::PluginManager => "plugin_manager",
             WindowKind::ModifyPanel => "modify_panel",
+            WindowKind::Editor(_) => "editor",
         }
     }
 
-    /// A document's own window or its Mixer window: a [`DocumentWindow`].
+    /// A document's own window, its Mixer window or one of its editor
+    /// windows: a [`DocumentWindow`].
     pub fn is_document_window(self) -> bool {
-        matches!(self, WindowKind::Document | WindowKind::Mixer)
+        matches!(
+            self,
+            WindowKind::Document | WindowKind::Mixer | WindowKind::Editor(_)
+        )
+    }
+
+    /// The torn-off window an editor window shows; `None` for the other
+    /// kinds.
+    pub fn torn(self) -> Option<TornId> {
+        match self {
+            WindowKind::Editor(id) => Some(id),
+            _ => None,
+        }
     }
 }
 
@@ -299,6 +319,14 @@ impl AppState {
             .find(|w| w.doc == doc && w.kind == WindowKind::Mixer)
     }
 
+    /// `doc`'s editor window showing the layout's window `id`, while it
+    /// is open.
+    pub fn editor_window_of(&self, doc: DocId, id: TornId) -> Option<&WindowEntry> {
+        self.windows
+            .iter()
+            .find(|w| w.doc == doc && w.kind == WindowKind::Editor(id))
+    }
+
     /// `doc`'s Select and Modify panel, while it is open.
     pub fn modify_panel_of(&self, doc: DocId) -> Option<&WindowEntry> {
         self.windows
@@ -320,8 +348,9 @@ impl AppState {
 
     /// What window `w`'s title bar says: the document's title (the
     /// window marks an edit itself), "Mixer — <title>", a plug-in
-    /// window's "‹strip› — ‹plug-in›", "Built-in Synth" or "Select and
-    /// Modify — <title>".
+    /// window's "‹strip› — ‹plug-in›", "Built-in Synth", "Select and
+    /// Modify — <title>" or an editor window's "‹editor› — <title>"
+    /// (`S/EditorWindows.swift:90`).
     pub fn window_title(&self, w: &WindowEntry) -> Option<String> {
         match w.kind {
             WindowKind::Document => self.title(w.doc),
@@ -329,6 +358,10 @@ impl AppState {
             WindowKind::Plugin | WindowKind::Other => self.plugin_windows.title(w.token),
             WindowKind::PluginManager => Some(vizdaw_app::plugin_manager::TITLE.to_owned()),
             WindowKind::ModifyPanel => self.store.document(w.doc).map(modify_panel_title),
+            WindowKind::Editor(id) => self
+                .store
+                .document(w.doc)
+                .and_then(|d| editor_window_title(d, id)),
         }
     }
 
@@ -724,6 +757,16 @@ pub fn modify_panel_title(d: &DocumentModel) -> String {
         vizdaw_app::select_modify::PANEL_TITLE_PREFIX,
         d.snapshot().title
     )
+}
+
+/// Editor window `id`'s title (`S/EditorWindows.swift:90`): "‹editor› —
+/// <title>"; `None` once the layout no longer has it.
+pub fn editor_window_title(d: &DocumentModel, id: TornId) -> Option<String> {
+    let w = d.editor_window(id)?;
+    Some(vizdaw_app::editor::window_title(
+        w.detail.kind,
+        &d.snapshot().title,
+    ))
 }
 
 fn home() -> Option<PathBuf> {

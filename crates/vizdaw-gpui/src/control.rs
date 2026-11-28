@@ -692,12 +692,19 @@ fn run_command(
                     // earlier action left is cleared first.
                     d.set_status(None);
                     d.set_nudge_settings(nudge);
-                    commands::run(id, args, d)
+                    // Aimed at an editor window, an editor command acts
+                    // on that window (Ruling 2).
+                    commands::run_in(id, args, d, entry.kind.torn())
                 })
             });
             let ran = ran.ok_or_else(closed)??;
             if alert_id(cx) != before {
                 return Err(failure(before, "the command failed", cx));
+            }
+            if let Some(w) = ran.open_editor_window
+                && crate::editor_windows::open_editor_window(doc, w, cx).is_none()
+            {
+                return Err(failure(before, "the window did not open", cx));
             }
             if ran.open_mixer_window {
                 // Opened here, once: the key is not delivered to the
@@ -1571,10 +1578,15 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     // The Piano Roll's canvas, with the keyboard, takes Delete and
     // Forward Delete (they delete the selected notes): Swift
     // `PianoRollView.keyDown`.
+    // The aimed window's own roll: an editor window's, else the pane's.
+    let slot = entry.kind.torn().map_or(
+        vizdaw_app::editor::DetailSlot::Pane,
+        vizdaw_app::editor::DetailSlot::Window,
+    );
     let roll = s
         .store
         .document(entry.doc)
-        .is_some_and(|d| d.roll_focused());
+        .is_some_and(|d| d.roll_focused_in(slot));
     if roll && !m.command && !m.control && !m.option && matches!(k.key_code, 51 | 117) {
         return None;
     }

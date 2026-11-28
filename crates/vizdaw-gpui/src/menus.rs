@@ -184,13 +184,17 @@ pub const MODIFY_PANEL_CONTEXT: &str = "ModifyPanel";
 /// The editor commands (`commands::EDITOR_COMMANDS`) the GPUI app routes
 /// to its menus, keys and control channel: the grid, the Piano Roll, the
 /// List, the Strip Chart, the Drum Grid, closing the detail, Insert Event
-/// (the List's) and the nudges. The torn-off windows come later.
+/// (the List's), the nudges and the torn-off windows (Open … in Window).
 pub const ROUTED_EDITOR_COMMANDS: &[&str] = &[
     "editors.snap",
     "editors.piano_roll",
     "editors.list",
     "editors.strip_chart",
     "editors.drum_grid",
+    "editors.piano_roll_window",
+    "editors.list_window",
+    "editors.strip_chart_window",
+    "editors.drum_grid_window",
     "editors.close_detail",
     "editors.insert_event",
     "editors.nudge_earlier",
@@ -700,8 +704,9 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                     ),
                 ],
             ),
-            // The other detail editors and their windows come with their
-            // views. Swift `AppCommands.swift:455-467`.
+            // The detail editors, then their windows (`S/AppCommands.swift:
+            // 191-213`; the Audio Editor comes with its view), then the
+            // rest (`:455-467`).
             menu(
                 "Editors",
                 vec![
@@ -709,6 +714,11 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                     cmd("editors.list"),
                     cmd("editors.strip_chart"),
                     cmd("editors.drum_grid"),
+                    ItemSpec::Separator,
+                    cmd("editors.piano_roll_window"),
+                    cmd("editors.list_window"),
+                    cmd("editors.strip_chart_window"),
+                    cmd("editors.drum_grid_window"),
                     ItemSpec::Separator,
                     cmd("editors.close_detail"),
                     cmd("editors.insert_event"),

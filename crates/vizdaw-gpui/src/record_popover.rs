@@ -164,8 +164,10 @@ impl DocumentWindow {
         match self.kind() {
             WindowKind::Mixer => PopoverHost::MixerWindow,
             // A document window; plug-in and Built-in Synth windows are
-            // not `DocumentWindow`s and have no bar.
+            // not `DocumentWindow`s and have no bar, nor has an editor
+            // window.
             WindowKind::Document
+            | WindowKind::Editor(_)
             | WindowKind::Plugin
             | WindowKind::Other
             | WindowKind::PluginManager
@@ -211,6 +213,11 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // An editor window has no bar, so no popover of its own: it never
+        // closes the document window's.
+        if self.kind().torn().is_some() {
+            return false;
+        }
         let host = self.popover_host();
         let open = self.read_model(cx, |d| d.record().shows_popover_in(host)) == Some(true);
         if open {

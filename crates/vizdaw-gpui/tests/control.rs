@@ -1715,8 +1715,8 @@ fn close_detail_with_nothing_open_is_unavailable(cx: &mut TestAppContext) {
     assert_eq!(e["detail"], Value::Null);
 }
 
-/// The Drum Grid's commands run over the channel (slice 10d); its torn-off
-/// window comes in a later slice.
+/// The Drum Grid's commands run over the channel (slice 10d), and so does
+/// its torn-off window (slice 10e).
 #[gpui::test]
 fn the_drum_grid_commands_run_over_the_channel(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());
@@ -1740,15 +1740,20 @@ fn the_drum_grid_commands_run_over_the_channel(cx: &mut TestAppContext) {
     let e = call(&s, cx, "command.run", json!({"id": "drum.remove_row"})).unwrap_err();
     assert_eq!(e.code, ErrorCode::Unavailable);
     assert!(!e.message.contains("GPUI app yet"), "{}", e.message);
-    let e = call(
+    ok(call(
         &s,
         cx,
         "command.run",
         json!({"id": "editors.drum_grid_window"}),
-    )
-    .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Unavailable);
-    assert!(e.message.contains("GPUI app yet"), "{}", e.message);
+    ));
+    let windows = ok(call(&s, cx, "state.get", json!({"target": "windows"})));
+    let kinds: Vec<&str> = windows["windows"]
+        .as_array()
+        .expect("the windows")
+        .iter()
+        .filter_map(|w| w["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"editor"), "{kinds:?}");
 }
 
 #[gpui::test]

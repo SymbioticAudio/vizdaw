@@ -34,7 +34,7 @@ use gpui::{
 };
 use vizdaw_app::alerts::{AlertItem, error_message};
 use vizdaw_app::commands;
-use vizdaw_app::editor::{MainView, PaneSide, PaneView, ViewLayouts};
+use vizdaw_app::editor::{DetailSlot, MainView, PaneSide, PaneView, ViewLayouts};
 use vizdaw_app::marker_list::{MarkerList, MarkerListRow};
 use vizdaw_app::mixer::MixerPlacement;
 use vizdaw_app::record::PopoverHost;
@@ -238,9 +238,10 @@ impl DocumentWindow {
                 window.activate_window();
             })
             .ok();
-        // The plug-in windows open when the project was saved open again,
-        // once this window is registered.
+        // The plug-in and editor windows open when the project was saved
+        // open again, once this window is registered.
         cx.defer(move |cx| crate::plugin_windows::reopen_saved(doc, cx));
+        cx.defer(move |cx| crate::editor_windows::reopen_saved(doc, cx));
         Ok(handle)
     }
 
@@ -304,7 +305,7 @@ impl DocumentWindow {
         Ok(handle)
     }
 
-    fn new(
+    pub(crate) fn new(
         app: Entity<AppState>,
         doc: DocId,
         token: WindowToken,
@@ -314,16 +315,34 @@ impl DocumentWindow {
     ) -> Self {
         let mut subscriptions = vec![
             cx.observe_in(&app, window, move |this, app, window, cx| {
-                if kind == WindowKind::Mixer {
+                match kind {
+                    WindowKind::Document => {
+                        this.end_stale_rename(window, cx);
+                        this.follow_views(window, cx);
+                    }
+                    // Its document went (closed, quit), or its layout
+                    // entry did (pruned): an editor window goes too, its
+                    // entry kept in the layout (`S/EditorWindows.swift:
+                    // 63-66`, 140-158).
+                    WindowKind::Editor(id) => {
+                        let gone = app
+                            .read(cx)
+                            .store
+                            .document(this.doc)
+                            .is_none_or(|d| d.editor_window(id).is_none());
+                        if gone {
+                            window.remove_window();
+                            return;
+                        }
+                    }
                     // Its document went (closed, quit): the Mixer window
                     // goes too.
-                    if app.read(cx).store.document(this.doc).is_none() {
-                        window.remove_window();
-                        return;
+                    _ => {
+                        if app.read(cx).store.document(this.doc).is_none() {
+                            window.remove_window();
+                            return;
+                        }
                     }
-                } else {
-                    this.end_stale_rename(window, cx);
-                    this.follow_views(window, cx);
                 }
                 cx.notify();
             }),
@@ -362,6 +381,25 @@ impl DocumentWindow {
                 }
             }),
         ];
+        // An editor window's frame is saved as it moves or resizes
+        // (`S/EditorWindows.swift:128-134`); an unchanged one writes
+        // nothing.
+        if let WindowKind::Editor(id) = kind {
+            subscriptions.push(cx.observe_window_bounds(window, move |this, window, cx| {
+                let b = window.bounds();
+                let frame = [
+                    f64::from(f32::from(b.origin.x)),
+                    f64::from(f32::from(b.origin.y)),
+                    f64::from(f32::from(b.size.width)),
+                    f64::from(f32::from(b.size.height)),
+                ];
+                let doc = this.doc;
+                this.app.update(cx, |s, _| {
+                    s.store
+                        .with_document(doc, |d, _| d.set_window_frame(id, frame));
+                });
+            }));
+        }
         // A keyboard layout change redraws the window, whose key context
         // says whether the layout is a US one.
         let me = cx.entity().downgrade();
@@ -408,7 +446,8 @@ impl DocumentWindow {
                     let host = match kind {
                         WindowKind::Document => Some(PopoverHost::Document),
                         WindowKind::Mixer => Some(PopoverHost::MixerWindow),
-                        WindowKind::Plugin
+                        WindowKind::Editor(_)
+                        | WindowKind::Plugin
                         | WindowKind::Other
                         | WindowKind::PluginManager
                         | WindowKind::ModifyPanel => None,
@@ -416,10 +455,20 @@ impl DocumentWindow {
                     if host.is_some_and(|h| d.record().shows_popover_in(h)) {
                         d.set_record_popover(false);
                     }
-                    if kind == WindowKind::Document {
-                        DocumentWindow::roll_closing(roll, d);
-                        DocumentWindow::charts_closing(pane_chart, controllers_chart, d);
-                        DocumentWindow::drum_closing(drum_grid, d);
+                    match kind {
+                        WindowKind::Document => {
+                            DocumentWindow::roll_closing(roll, d);
+                            DocumentWindow::charts_closing([pane_chart, controllers_chart], d);
+                            DocumentWindow::drum_closing(drum_grid, d);
+                        }
+                        // Its views' presses on its own slot only
+                        // (Review Focus 1).
+                        WindowKind::Editor(_) => {
+                            DocumentWindow::roll_closing(roll, d);
+                            DocumentWindow::charts_closing([pane_chart], d);
+                            DocumentWindow::drum_closing(drum_grid, d);
+                        }
+                        _ => {}
                     }
                 });
                 match kind {
@@ -428,6 +477,7 @@ impl DocumentWindow {
                     // Only the window goes; its placement released its
                     // own drags as it went.
                     WindowKind::Mixer
+                    | WindowKind::Editor(_)
                     | WindowKind::Plugin
                     | WindowKind::Other
                     | WindowKind::PluginManager
@@ -436,7 +486,10 @@ impl DocumentWindow {
                 cx.notify();
             });
         }));
-        let list_editor = ListEditor::new(cx);
+        // An editor window's views are its slot's; a document window's
+        // the pane's.
+        let slot = kind.torn().map_or(DetailSlot::Pane, DetailSlot::Window);
+        let list_editor = ListEditor::new(slot, cx);
         let record_popover = RecordPopover::new(window, cx);
         let plugins_pane = crate::plugins_pane::PluginsPane::new(window, cx);
         let views_seen = app.read(cx).store.document(doc).map(seen_views);
@@ -484,10 +537,10 @@ impl DocumentWindow {
             pane_drag: None,
             views_seen,
             list_editor,
-            piano_roll: PianoRoll::new(cx),
-            strip_chart: StripChart::new(ChartSlot::Pane, cx),
+            piano_roll: PianoRoll::new(slot, cx),
+            strip_chart: StripChart::new(ChartSlot::from(slot), cx),
             controllers_chart: StripChart::new(ChartSlot::Controllers, cx),
-            drum_grid: DrumGridView::new(cx),
+            drum_grid: DrumGridView::new(slot, cx),
             regions: Rc::default(),
             fit_log: Rc::default(),
             mix_view: None,
@@ -640,9 +693,17 @@ impl DocumentWindow {
         self.token
     }
 
-    /// A document's own window, or its Mixer window.
+    /// A document's own window, its Mixer window or an editor window.
     pub fn kind(&self) -> WindowKind {
         self.kind
+    }
+
+    /// Where this window's detail editors are: an editor window's own
+    /// slot, else the bottom pane.
+    pub fn slot(&self) -> DetailSlot {
+        self.kind
+            .torn()
+            .map_or(DetailSlot::Pane, DetailSlot::Window)
     }
 
     /// The frames timed since the last call, as `state.get windows`
@@ -746,6 +807,8 @@ impl DocumentWindow {
             return;
         }
         let doc = self.doc;
+        // From an editor window, the Editors menu acts on it (Ruling 2).
+        let torn = self.kind.torn();
         let (result, lane) = self.app.update(cx, |s, cx| {
             cx.notify();
             // The nudges read the app's Settings › Editing steps.
@@ -754,7 +817,7 @@ impl DocumentWindow {
                 .with_document(doc, |d, _| {
                     d.set_nudge_settings(nudge);
                     (
-                        commands::perform_from_menu(&action.id, d),
+                        commands::perform_from_menu_in(&action.id, d, torn),
                         d.selected_lane(),
                     )
                 })
@@ -784,6 +847,12 @@ impl DocumentWindow {
                 // update, as the Mixer window.
                 if ran.open_modify_panel {
                     cx.defer(move |cx| crate::modify_panel::open_modify_panel(doc, cx));
+                }
+                // Open … in Window: the new window, after this update.
+                if let Some(w) = ran.open_editor_window {
+                    cx.defer(move |cx| {
+                        crate::editor_windows::open_editor_window(doc, w, cx);
+                    });
                 }
                 if let Some(focus) = ran.focus {
                     self.focus_field(focus.field(), window, cx);
@@ -1566,7 +1635,7 @@ impl DocumentWindow {
     /// the rest of the old (a stopped wait would hold the readout still
     /// for up to 250 ms after Play).
     fn restart_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == WindowKind::Mixer {
+        if self.kind != WindowKind::Document {
             // The document's own window polls the transport.
             let own = self
                 .app
@@ -1687,6 +1756,14 @@ impl DocumentWindow {
         self.commit_rename(window, cx);
         // The Mixer window closes without asking: the document stays.
         if self.kind == WindowKind::Mixer {
+            return true;
+        }
+        // So does an editor window, by hand: it leaves the layout
+        // (`S/EditorWindows.swift:23`). Its views' presses go first, while
+        // its slot is still there to cancel them in.
+        if let WindowKind::Editor(id) = self.kind {
+            self.editor_closing(cx);
+            self.with_model(cx, |d| d.close_window(id));
             return true;
         }
         let doc = self.doc;
@@ -2228,11 +2305,170 @@ impl DocumentWindow {
     }
 }
 
+impl DocumentWindow {
+    /// An editor window closes by hand: its views' presses on its slot are
+    /// dropped (no undo step, its note silenced) before its slot goes.
+    fn editor_closing(&mut self, cx: &mut Context<Self>) {
+        let doc = self.doc;
+        let (roll, chart, drum) = (
+            &mut self.piano_roll,
+            &mut self.strip_chart,
+            &mut self.drum_grid,
+        );
+        self.app.update(cx, |s, cx| {
+            s.store.with_document(doc, |d, _| {
+                DocumentWindow::roll_closing(roll, d);
+                DocumentWindow::charts_closing([chart], d);
+                DocumentWindow::drum_closing(drum, d);
+            });
+            cx.notify();
+        });
+    }
+
+    /// An editor window (Swift `TornEditorView`, `S/EditorWindows.swift:
+    /// 140-158`), top to bottom: the menu bar (off macOS), the header (the
+    /// Editor picker and the target's title), a divider, the editor on the
+    /// window's slot, and the status line.
+    fn render_editor(
+        &mut self,
+        id: vizdaw_app::editor::TornId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let doc = self.doc;
+        let slot = DetailSlot::Window(id);
+        let fallback = f32::from(window.viewport_size().height);
+        let (shown, model, front, status, list_after, listed, rolled, charted, drummed) = {
+            let s = self.app.read(cx);
+            let d = s.store.document(doc);
+            let shown = d.and_then(|d| {
+                let w = d.editor_window(id)?;
+                Some((
+                    w.detail.kind,
+                    d.target_title(&w.detail.target),
+                    crate::app_state::editor_window_title(d, id).unwrap_or_default(),
+                ))
+            });
+            (
+                shown,
+                menus::menu_model(d, s.keys.keymap()),
+                s.store.front().is_none_or(|f| f == doc),
+                d.and_then(|d| d.status().map(String::from)),
+                d.map(|d| self.list_editor.prepare(d, fallback)),
+                d.filter(|d| d.list_open_in(slot))
+                    .map(|d| ListState::of(d, &self.list_editor, fallback)),
+                d.filter(|d| self.piano_roll.prepare(d))
+                    .and_then(|d| RollState::of(d, slot, s.transport(doc), Instant::now())),
+                d.filter(|d| self.strip_chart.prepare(d)).and_then(|d| {
+                    StripChartState::of(
+                        d,
+                        ChartSlot::from(slot),
+                        s.transport(doc),
+                        Instant::now(),
+                        self.strip_chart.row_menu_open(),
+                    )
+                }),
+                d.filter(|d| self.drum_grid.prepare(d))
+                    .and_then(|d| DrumGridState::of(d, slot, s.transport(doc), Instant::now())),
+            )
+        };
+        match &rolled {
+            Some(r) => {
+                self.piano_roll.follow(r);
+                if r.playing() {
+                    window.request_animation_frame();
+                }
+            }
+            None => {
+                self.roll_detach(cx);
+                self.roll_unmounted(window, cx);
+            }
+        }
+        let roll_mounted = rolled.is_some();
+        match &charted {
+            Some(c) => {
+                self.strip_chart.follow(c);
+                if c.playing() {
+                    window.request_animation_frame();
+                }
+            }
+            None => self.chart_detach(ChartSlot::from(slot), window, cx),
+        }
+        match &drummed {
+            Some(g) => {
+                self.drum_grid.follow(g);
+                if g.playing() {
+                    window.request_animation_frame();
+                }
+            }
+            None => self.drum_detach(window, cx),
+        }
+        if let Some(after) = list_after {
+            self.list_after(after, window, cx);
+        }
+        self.sync_list_focus(listed.is_some(), window, cx);
+        self.sync_roll_focus(roll_mounted, window, cx);
+        self.follow_status(&status, window, cx);
+        if let Some((_, _, title)) = &shown
+            && *title != self.title
+        {
+            window.set_window_title(title);
+            self.title = title.clone();
+        }
+        if front {
+            let shown = model.clone();
+            cx.defer(move |cx| menus::show(shown, cx));
+        }
+        if let Some(b) = &mut self.menu_bar {
+            b.set_model(model);
+        }
+        let mut root = RegistryScope::root(&self.registry);
+        let menu_bar = self
+            .menu_bar
+            .as_ref()
+            .map(|b| b.render(&mut root.container(), window, cx));
+        let body = shown.map(|(kind, target, _)| {
+            let mut scope = root.container();
+            let header = crate::editor_windows::header(id, kind, &target, &mut scope, cx);
+            let editor = detail_pane::editor_area(
+                kind,
+                listed.as_ref().map(|l| (&self.list_editor, l)),
+                rolled.map(|r| (&self.piano_roll, r)),
+                charted.map(|c| (&self.strip_chart, c)),
+                drummed.map(|g| (&self.drum_grid, g)),
+                &mut scope,
+                window,
+                cx,
+            );
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(header)
+                .child(detail_pane::divider())
+                .child(editor)
+        });
+        let content = self
+            .root(cx)
+            .children(menu_bar)
+            .children(body)
+            .when_some(status, |d, status| {
+                d.child(Self::status_line(status, &mut root.container(), cx))
+            })
+            .children(self.frame_probe())
+            .into_any_element();
+        self.with_sheet(content, &mut root, window, cx)
+    }
+}
+
 impl Render for DocumentWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame_started(cx);
-        if self.kind == WindowKind::Mixer {
-            return self.render_mixer(window, cx);
+        match self.kind {
+            WindowKind::Mixer => return self.render_mixer(window, cx),
+            WindowKind::Editor(id) => return self.render_editor(id, window, cx),
+            _ => {}
         }
         let doc = self.doc;
         // First, so the rows built below are the ones in view.
@@ -2313,8 +2549,9 @@ impl Render for DocumentWindow {
                 d.filter(|d| d.list_open())
                     .map(|d| ListState::of(d, &self.list_editor, fallback)),
                 // The roll's axes first: the notes drawn follow them.
-                d.filter(|d| self.piano_roll.prepare(d))
-                    .and_then(|d| RollState::of(d, s.transport(doc), Instant::now())),
+                d.filter(|d| self.piano_roll.prepare(d)).and_then(|d| {
+                    RollState::of(d, DetailSlot::Pane, s.transport(doc), Instant::now())
+                }),
                 // The charts' axes first, likewise.
                 d.filter(|d| self.strip_chart.prepare(d)).and_then(|d| {
                     StripChartState::of(
@@ -2336,8 +2573,9 @@ impl Render for DocumentWindow {
                         )
                     }),
                 // The grid's axis first, likewise.
-                d.filter(|d| self.drum_grid.prepare(d))
-                    .and_then(|d| DrumGridState::of(d, s.transport(doc), Instant::now())),
+                d.filter(|d| self.drum_grid.prepare(d)).and_then(|d| {
+                    DrumGridState::of(d, DetailSlot::Pane, s.transport(doc), Instant::now())
+                }),
                 d.map(banners::bars).unwrap_or_default(),
             )
         };

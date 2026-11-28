@@ -1171,7 +1171,7 @@ fn slot_index(slot: ChartSlot) -> usize {
 impl DocumentWindow {
     pub(crate) fn chart_mut(&mut self, slot: ChartSlot) -> &mut StripChart {
         match slot {
-            // A window's own chart view comes with its window (Task 5).
+            // An editor window's chart is its own `strip_chart`.
             ChartSlot::Pane | ChartSlot::Window(_) => &mut self.strip_chart,
             ChartSlot::Controllers => &mut self.controllers_chart,
         }
@@ -1225,18 +1225,26 @@ impl DocumentWindow {
     /// The window lost the keyboard: each chart's press is dropped and its
     /// stroke cancelled (its release may go elsewhere).
     pub(crate) fn charts_deactivated(&mut self, cx: &mut Context<Self>) {
-        for slot in [ChartSlot::Pane, ChartSlot::Controllers] {
+        for slot in self.chart_slots() {
             self.end_chart_stroke(slot, cx);
         }
     }
 
-    /// The document window closes: the charts' strokes go first.
-    pub(crate) fn charts_closing(
-        pane: &mut StripChart,
-        controllers: &mut StripChart,
+    /// The charts this window draws: an editor window's own, else the
+    /// pane's and the Controllers'. A window never ends another's stroke.
+    fn chart_slots(&self) -> Vec<ChartSlot> {
+        match self.kind().torn() {
+            Some(id) => vec![ChartSlot::Window(id)],
+            None => vec![ChartSlot::Pane, ChartSlot::Controllers],
+        }
+    }
+
+    /// The window closes: its charts' strokes go first.
+    pub(crate) fn charts_closing<'a>(
+        charts: impl IntoIterator<Item = &'a mut StripChart>,
         d: &mut DocumentModel,
     ) {
-        for c in [pane, controllers] {
+        for c in charts {
             c.drop_press();
             d.strip_stroke_cancelled(c.slot);
         }

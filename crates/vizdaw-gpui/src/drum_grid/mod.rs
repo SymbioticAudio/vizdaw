@@ -35,7 +35,7 @@ use vizdaw_app::drum_grid::{
     NO_TRACKS_TITLE, drum_quantize_choices, drum_quantize_title, lengths_including, nudge_title,
     stepped_velocity,
 };
-use vizdaw_app::editor::{DetailEditorKind, EditorTarget, Tool};
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::drum::{DrumGridLayoutRow, DrumLaneRow};
 use vizdaw_ffi::events::MeterEntryRow;
@@ -117,6 +117,8 @@ impl DrumMenu {
 /// The pane's grid view state, owned by the document window. None of it
 /// is saved; the zoom it shows is the layout's.
 pub struct DrumGridView {
+    /// The pane's grid, or an editor window's.
+    pub(crate) slot: DetailSlot,
     focus: FocusHandle,
     axis: TimeAxis,
     /// The bands' vertical scroll.
@@ -142,8 +144,9 @@ pub struct DrumGridView {
 }
 
 impl DrumGridView {
-    pub fn new(cx: &mut Context<DocumentWindow>) -> Self {
+    pub fn new(slot: DetailSlot, cx: &mut Context<DocumentWindow>) -> Self {
         DrumGridView {
+            slot,
             focus: cx.focus_handle(),
             axis: Self::fresh_axis(),
             offset: 0.,
@@ -193,10 +196,9 @@ impl DrumGridView {
     /// the block's start (`E/DrumGridView.swift:106-114`). Leaving the
     /// pane sets a detach the window acts on.
     pub(crate) fn prepare(&mut self, d: &DocumentModel) -> bool {
+        let slot = self.slot;
         let Some(target) = d
-            .layout()
-            .detail
-            .as_ref()
+            .detail_in(slot)
             .filter(|x| x.kind == DetailEditorKind::DrumGrid)
             .map(|x| x.target)
         else {
@@ -207,7 +209,7 @@ impl DrumGridView {
             return false;
         };
         self.mounted = true;
-        self.content_height = d.drum_layout().height as f32;
+        self.content_height = d.drum_layout_in(slot).height as f32;
         self.clamp_vertical();
         let tpp = TimeAxis::new(d.drum_settings().ticks_per_point, 0).ticks_per_point();
         if tpp != self.axis.ticks_per_point() {
@@ -215,7 +217,7 @@ impl DrumGridView {
         }
         if self.shown_target != Some(target) {
             self.shown_target = Some(target);
-            if let Some(r) = d.drum_focus_range() {
+            if let Some(r) = d.drum_focus_range_in(slot) {
                 let to = r.start as f64 - LEAD_POINTS * self.axis.ticks_per_point();
                 self.axis = self.axis.scrolled_to(to);
             }
@@ -268,24 +270,25 @@ pub struct DrumGridState {
 }
 
 impl DrumGridState {
-    /// The pane's grid on `doc`, with `transport`'s playhead at `now`;
-    /// `None` when the pane's detail is not the Drum Grid.
+    /// `slot`'s grid on `doc`, with `transport`'s playhead at `now`;
+    /// `None` when that detail is not the Drum Grid.
     pub fn of(
         doc: &DocumentModel,
+        slot: DetailSlot,
         transport: Option<&TransportModel>,
         now: Instant,
     ) -> Option<Self> {
-        let seq = doc.drum_seq()?;
-        let lanes = doc.drum_lanes();
+        let seq = doc.drum_seq_in(slot)?;
+        let lanes = doc.drum_lanes_in(slot);
         let tracks = if lanes.is_empty() {
-            doc.drum_tracks()
+            doc.drum_tracks_in(slot)
                 .into_iter()
                 .map(|l| (l.id, l.name))
                 .collect()
         } else {
             vec![]
         };
-        let track = doc.drum_current_lane().map(|l| TrackMenu {
+        let track = doc.drum_current_lane_in(slot).map(|l| TrackMenu {
             lane: l.lane,
             quantize: drum_quantize_title(&l),
             shift: l.play_shift,
@@ -302,22 +305,22 @@ impl DrumGridState {
             }
             _ => (None, false),
         };
-        let meter = canvas::drum_meter(doc);
+        let meter = canvas::drum_meter(doc, slot);
         Some(DrumGridState {
             settings: *doc.drum_settings(),
             erasing: doc.tool() == Tool::Eraser,
-            layout: doc.drum_layout(),
+            layout: doc.drum_layout_in(slot),
             lanes,
             tracks,
             track,
-            selected_row: doc.drum_selected_row(),
+            selected_row: doc.drum_selected_row_in(slot),
             selected: Arc::new(doc.selection().events.iter().copied().collect()),
             bars: MeterBars::new(&meter),
             meter,
             range: doc
                 .selection()
                 .time_range
-                .or_else(|| doc.drum_focus_range()),
+                .or_else(|| doc.drum_focus_range_in(slot)),
             follow: doc.layout().follow,
             playhead,
             playing,
@@ -458,8 +461,9 @@ fn empty_state(
                 .child(name.clone())
                 .child(scope.control("button", name, true))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    let slot = this.drum_grid.slot;
                     this.drum_grid.close_menu();
-                    this.with_model(cx, |d| d.drum_open_lane(lane));
+                    this.with_model(cx, |d| d.drum_open_lane_in(slot, lane));
                 })),
         );
     }
@@ -508,8 +512,9 @@ fn track_entries(t: &TrackMenu) -> Vec<Entry> {
             None,
             c.title == t.quantize,
             move |this, cx| {
+                let slot = this.drum_grid.slot;
                 let q = q.clone();
-                this.with_model(cx, |d| d.drum_set_quantize(lane, q));
+                this.with_model(cx, |d| d.drum_set_quantize_in(slot, lane, q));
             },
         ));
     }
@@ -517,7 +522,8 @@ fn track_entries(t: &TrackMenu) -> Vec<Entry> {
     entries.push(Entry::Label(nudge_title(t.shift)));
     for (title, steps) in [(NUDGE_EARLIER, -1), (NUDGE_LATER, 1)] {
         entries.push(Entry::item(title, None, false, move |this, cx| {
-            this.with_model(cx, |d| d.drum_nudge(lane, steps));
+            let slot = this.drum_grid.slot;
+            this.with_model(cx, |d| d.drum_nudge_in(slot, lane, steps));
         }));
     }
     entries
@@ -722,8 +728,9 @@ fn bar(
         ADD_ROW_HELP,
     )
     .on_click(cx.listener(|this, _, _, cx| {
+        let slot = this.drum_grid.slot;
         this.drum_grid.close_menu();
-        this.with_model(cx, |d| d.drum_add_row());
+        this.with_model(cx, |d| d.drum_add_row_in(slot));
     }));
     row = row.child(add_row).child(div().flex_1());
 

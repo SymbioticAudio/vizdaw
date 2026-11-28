@@ -32,7 +32,7 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{DEAD_ZONE, PageFollow, RULER_HEIGHT, TimeAxis, WheelScroll};
 use vizdaw_app::drum_grid::{DrumView, MAX_TREE_ITEMS, NEW_TRACK_BAND, cell_label};
-use vizdaw_app::editor::Tool;
+use vizdaw_app::editor::{DetailSlot, Tool};
 use vizdaw_ffi::drum::{
     DrumBandKindRow, DrumBandRow, DrumCellRow, DrumGridLayoutRow, DrumHitRow, DrumRowRow,
     DrumSpotRow, drum_grid_cells, drum_row_velocity,
@@ -616,19 +616,21 @@ impl DocumentWindow {
 
     /// The document window closes: the grid's stroke goes first.
     pub(crate) fn drum_closing(grid: &mut DrumGridView, d: &mut DocumentModel) {
+        let slot = grid.slot;
         grid.drop_press();
         grid.end_rename_closing(d);
-        d.drum_stroke_cancelled();
+        d.drum_stroke_cancelled_in(slot);
     }
 
     /// Drops the grid's press and cancels its stroke (no undo step).
     pub(super) fn end_drum_stroke(&mut self, cx: &mut Context<Self>) {
+        let slot = self.drum_grid.slot;
         let pressed = self.drum_grid.drop_press();
         let stroke = self
-            .read_model(cx, |d| d.drum_stroke().is_some())
+            .read_model(cx, |d| d.drum_stroke_in(slot).is_some())
             .unwrap_or(false);
         if stroke {
-            self.with_model(cx, |d| d.drum_stroke_cancelled());
+            self.with_model(cx, |d| d.drum_stroke_cancelled_in(slot));
         }
         if pressed {
             cx.notify();
@@ -638,8 +640,9 @@ impl DocumentWindow {
     /// Escape on the canvas: a press is dropped, a stroke cancelled
     /// without an undo step. Whether there was anything to cancel.
     pub(super) fn cancel_drum(&mut self, cx: &mut Context<Self>) -> bool {
+        let slot = self.drum_grid.slot;
         let stroke = self
-            .read_model(cx, |d| d.drum_stroke().is_some())
+            .read_model(cx, |d| d.drum_stroke_in(slot).is_some())
             .unwrap_or(false);
         if !self.drum_grid.pressing() && !stroke {
             return false;
@@ -651,20 +654,27 @@ impl DocumentWindow {
 
     /// The tick under content x `x`, and on the shared edit grid.
     fn drum_ticks(&self, x: f32, cx: &App) -> (i64, i64) {
+        let slot = self.drum_grid.slot;
         let t = self.drum_grid.axis.tick_at(x);
         let snapped = self
-            .read_model(cx, |d| d.layout().snap.floor(t, &drum_meter(d)))
+            .read_model(cx, |d| d.layout().snap.floor(t, &drum_meter(d, slot)))
             .unwrap_or(t);
         (t, snapped)
     }
 
     /// The velocity row `(lane, row)`'s lane means at content y `y`.
     fn drum_velocity(&self, lane: u32, row: u32, y: f32, cx: &App) -> Option<u8> {
+        let slot = self.drum_grid.slot;
         let offset = self.drum_grid.offset;
         self.read_model(cx, |d| {
-            drum_row_velocity((*d.drum_layout()).clone(), lane, row, f64::from(y + offset))
-                .ok()
-                .flatten()
+            drum_row_velocity(
+                (*d.drum_layout_in(slot)).clone(),
+                lane,
+                row,
+                f64::from(y + offset),
+            )
+            .ok()
+            .flatten()
         })
         .flatten()
     }
@@ -673,6 +683,7 @@ impl DocumentWindow {
     /// starts a click or a range drag; on a row it starts a stroke
     /// (`E/DrumGridView.swift:240-248,283-287`).
     fn drum_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = self.drum_grid.slot;
         // A stroke still held lost its release: it goes first, wherever
         // this press lands (Swift's `ToolMachine.down`).
         self.end_drum_stroke(cx);
@@ -692,7 +703,8 @@ impl DocumentWindow {
         }
         g.ruler = None;
         let y = f64::from(at.1 + g.offset);
-        let Some(DrumSpotRow::Row { lane, row, .. }) = self.read_model(cx, |d| d.drum_spot(y))
+        let Some(DrumSpotRow::Row { lane, row, .. }) =
+            self.read_model(cx, |d| d.drum_spot_in(slot, y))
         else {
             return;
         };
@@ -707,7 +719,8 @@ impl DocumentWindow {
         let velocity = self.drum_velocity(lane, row, at.1, cx);
         self.with_model(cx, |d| {
             let erase = d.tool() == Tool::Eraser;
-            d.drum_stroke_began(
+            d.drum_stroke_began_in(
+                slot,
                 lane as usize,
                 row as usize,
                 t,
@@ -723,9 +736,10 @@ impl DocumentWindow {
     /// The snapped range between a ruler press at `anchor` and content x
     /// `x`; `None` when empty.
     fn drum_ruler_range(&self, anchor: i64, x: f32, cx: &App) -> Option<TickRange> {
+        let slot = self.drum_grid.slot;
         let other = self.drum_grid.axis.tick_at(x);
         self.read_model(cx, |d| {
-            let (snap, meter) = (d.layout().snap, drum_meter(d));
+            let (snap, meter) = (d.layout().snap, drum_meter(d, slot));
             let a = snap.apply(anchor.min(other), &meter);
             let b = snap.apply(anchor.max(other), &meter);
             (b > a).then_some(TickRange { start: a, end: b })
@@ -737,6 +751,7 @@ impl DocumentWindow {
     /// down): a ruler drag past the dead zone previews its range; a stroke
     /// past it extends.
     fn drum_drag_to(&mut self, at: Point<Pixels>, held: bool, cx: &mut Context<Self>) {
+        let slot = self.drum_grid.slot;
         if !held {
             return;
         }
@@ -766,7 +781,7 @@ impl DocumentWindow {
         let (t, _) = self.drum_ticks(p.0, cx);
         let grab = self.drum_grid.grab();
         let velocity = self.drum_velocity(press.lane, press.row, p.1, cx);
-        self.with_model(cx, |d| d.drum_stroke_moved(t, grab, velocity));
+        self.with_model(cx, |d| d.drum_stroke_moved_in(slot, t, grab, velocity));
         cx.notify();
     }
 
@@ -775,15 +790,16 @@ impl DocumentWindow {
     /// a stroke ends as one undo step, and a release before the dead zone
     /// is a click at the press.
     fn drum_release(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let slot = self.drum_grid.slot;
         let g = &mut self.drum_grid;
         if let Some(r) = g.ruler.take() {
             if r.moved {
                 if let Some(range) = r.preview {
-                    self.with_model(cx, |d| d.drum_select_range(range));
+                    self.with_model(cx, |d| d.drum_select_range_in(slot, range));
                 }
             } else {
                 self.with_model(cx, |d| {
-                    let (snap, meter) = (d.layout().snap, drum_meter(d));
+                    let (snap, meter) = (d.layout().snap, drum_meter(d, slot));
                     d.locate(snap.apply(r.anchor, &meter));
                 });
                 let doc = self.doc();
@@ -806,7 +822,7 @@ impl DocumentWindow {
         let (t, _) = self.drum_ticks(p.0, cx);
         let grab = self.drum_grid.grab();
         let velocity = self.drum_velocity(press.lane, press.row, p.1, cx);
-        self.with_model(cx, |d| d.drum_stroke_ended(t, grab, velocity));
+        self.with_model(cx, |d| d.drum_stroke_ended_in(slot, t, grab, velocity));
         cx.notify();
     }
 
@@ -864,8 +880,11 @@ fn region_fill_at(a: f32) -> Hsla {
 }
 
 /// The grid's sequence's meter.
-pub(super) fn drum_meter(d: &DocumentModel) -> Vec<vizdaw_ffi::events::MeterEntryRow> {
-    d.drum_seq()
+pub(super) fn drum_meter(
+    d: &DocumentModel,
+    slot: DetailSlot,
+) -> Vec<vizdaw_ffi::events::MeterEntryRow> {
+    d.drum_seq_in(slot)
         .and_then(|seq| d.sequence_info(seq))
         .map(|i| i.meter.clone())
         .unwrap_or_default()
