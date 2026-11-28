@@ -599,10 +599,16 @@ impl DocumentModel {
     ) -> RollOutcome {
         let mut out = self.drop_roll_press(slot, pointer, frame);
         out.audition.push(AuditionRequest::Silence);
-        if self.gesture_open() {
+        if self.roll_owns_gesture(slot) {
             self.cancel_gesture();
         }
         out
+    }
+
+    /// The open gesture is the one `slot`'s roll opened.
+    fn roll_owns_gesture(&self, slot: DetailSlot) -> bool {
+        let mine = self.piano_roll_in(slot).and_then(|r| r.serial);
+        mine.is_some() && self.gesture_serial() == mine
     }
 
     /// The canvas was removed from its window (its pane or document
@@ -657,7 +663,7 @@ impl DocumentModel {
     ) -> RollOutcome {
         let events = pointer.machine.cancel();
         let mut out = self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events);
-        self.abandon_roll_drag(&mut pointer.drag);
+        self.abandon_roll_drag(slot, &mut pointer.drag);
         out.band = None;
         out
     }
@@ -700,7 +706,7 @@ impl DocumentModel {
                         self.roll_end(slot, frame, d, *to);
                     }
                 }
-                MachineEvent::Cancel => self.abandon_roll_drag(drag),
+                MachineEvent::Cancel => self.abandon_roll_drag(slot, drag),
             }
         }
         out.band = drag.as_ref().and_then(RollDragState::band);
@@ -709,11 +715,13 @@ impl DocumentModel {
 
     /// Drops the drag in progress; its gesture (a rubber band has none)
     /// goes without an undo step.
-    fn abandon_roll_drag(&mut self, drag: &mut Option<RollDragState>) {
+    fn abandon_roll_drag(&mut self, slot: DetailSlot, drag: &mut Option<RollDragState>) {
         match drag.take() {
             None | Some(RollDragState::Band { .. }) => {}
             Some(_) => {
-                self.cancel_gesture();
+                if self.roll_owns_gesture(slot) {
+                    self.cancel_gesture();
+                }
             }
         }
     }
@@ -746,6 +754,7 @@ impl DocumentModel {
                     return;
                 };
                 if !self.open_roll_gesture(
+                    slot,
                     Pencil::LABEL,
                     vec![(lane.seq, lane.lane)],
                     GestureOrigin::Other,
@@ -784,7 +793,7 @@ impl DocumentModel {
                     .iter()
                     .map(|l| (l.seq, l.lane))
                     .collect();
-                if !self.open_roll_gesture(Eraser::LABEL, lanes, GestureOrigin::Other, out) {
+                if !self.open_roll_gesture(slot, Eraser::LABEL, lanes, GestureOrigin::Other, out) {
                     return None;
                 }
                 self.update_gesture(Eraser::command(&erased));
@@ -825,7 +834,7 @@ impl DocumentModel {
                     highest,
                     modifiers.option,
                 );
-                if !self.open_roll_gesture(d.label(), touched, GestureOrigin::Notes, out) {
+                if !self.open_roll_gesture(slot, d.label(), touched, GestureOrigin::Notes, out) {
                     return None;
                 }
                 Some(RollDragState::Notes {
@@ -837,6 +846,7 @@ impl DocumentModel {
             (Tool::Pencil, RollHit::Empty { tick, pitch }) => {
                 let lane = self.roll_edit_lane_in(slot)?;
                 if !self.open_roll_gesture(
+                    slot,
                     Pencil::LABEL,
                     vec![(lane.seq, lane.lane)],
                     GestureOrigin::Other,
@@ -864,6 +874,7 @@ impl DocumentModel {
     /// stops (as for any refusal).
     fn open_roll_gesture(
         &mut self,
+        slot: DetailSlot,
         label: &str,
         lanes: Vec<(u64, u64)>,
         origin: GestureOrigin,
@@ -871,6 +882,10 @@ impl DocumentModel {
     ) -> bool {
         let pending = self.gesture_open();
         if self.begin_gesture_from(label, lanes, origin) {
+            let serial = self.gesture_serial();
+            if let Some(r) = self.editor.rolls.get_mut(slot) {
+                r.serial = serial;
+            }
             return true;
         }
         if pending {

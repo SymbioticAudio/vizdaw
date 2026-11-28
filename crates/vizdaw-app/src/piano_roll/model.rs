@@ -1,10 +1,10 @@
 //! One piano roll (Swift `PianoRollModel`, `EditorModel+Pencil`): which
 //! tracks it shows, which one new notes go to, track colours, the notes
 //! and the selection it makes. The state lives in the document's editor
-//! model (one roll per slot: the pane's and each window's); the operations are
-//! `DocumentModel`'s, since they read and edit the document. The shown
-//! tracks' notes are built from the document's cached reads, once per
-//! snapshot version, target and shown-track list.
+//! model (one roll per slot: the pane's and each window's); the
+//! operations are `DocumentModel`'s, since they read and edit the
+//! document. The shown tracks' notes are built from the document's
+//! cached reads, once per snapshot version, target and shown-track list.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -84,6 +84,10 @@ pub struct PianoRollModel {
     /// The roll's canvas has the keyboard: Delete and Forward Delete are
     /// its own (Swift `PianoRollView.keyDown`).
     focused: bool,
+    /// The serial of the gesture this roll last opened: Escape and
+    /// detach cancel the open gesture only while it is this one, so one
+    /// slot's roll never aborts another slot's stroke.
+    pub(crate) serial: Option<u64>,
     built: Mutex<Option<(RollKey, Arc<[LaneNotes]>)>>,
     builds: Mutex<u64>,
 }
@@ -96,6 +100,7 @@ impl Default for PianoRollModel {
             reveal_serial: 0,
             sounding: None,
             focused: false,
+            serial: None,
             built: Mutex::new(None),
             builds: Mutex::new(0),
         }

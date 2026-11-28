@@ -1,8 +1,9 @@
 //! One list editor (Swift `ListEditorModel`): its rows, cursor, filter,
 //! inserts and edits. The state lives in the document's editor model (one
-//! list per slot: the pane's and each window's); the operations are `DocumentModel`'s, since
-//! they read and edit the document. Rows are built from the document's
-//! cached reads, once per snapshot version, target, filter and columns.
+//! list per slot: the pane's and each window's); the operations are
+//! `DocumentModel`'s, since they read and edit the document. Rows are
+//! built from the document's cached reads, once per snapshot version,
+//! target, filter and columns.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -705,10 +706,10 @@ impl DocumentModel {
     /// `slot`'s table took (`true`) or gave up the keyboard. Taking it
     /// makes `slot` the active list; giving it up clears the focus only
     /// when `slot` holds it, so a blur elsewhere keeps it
-    /// (`T/TornFocusTests.swift:24-31`). A slot with no list is ignored.
+    /// (`T/TornFocusTests.swift:24-31`). A slot showing no List is ignored.
     pub fn set_list_focused_in(&mut self, slot: DetailSlot, focused: bool) {
         if focused {
-            if self.list_in(slot).is_some() {
+            if self.list_open_in(slot) {
                 self.list_focused = Some(slot);
                 self.active_list = Some(slot);
             }
