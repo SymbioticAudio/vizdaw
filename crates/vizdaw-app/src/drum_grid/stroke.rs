@@ -3,7 +3,9 @@
 //! track and row ID; nothing opens until the pointer moves or a click has
 //! something to change. The stroke keeps the serial of the gesture it
 //! opened and touches only that gesture, so a stroke whose gesture went
-//! under it cannot end another editor's (slice 10c Outcome 5).
+//! under it cannot end another editor's (slice 10c Outcome 5). Each slot's
+//! grid has its own stroke; the `*_in` methods take the slot and the plain
+//! names are the pane's.
 
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::drum::{
@@ -41,14 +43,19 @@ pub(super) struct DrumStroke {
 }
 
 impl DocumentModel {
-    /// The stroke in progress.
+    /// The pane's stroke in progress.
     pub fn drum_stroke(&self) -> Option<&DrumStrokeRow> {
-        self.drum_grid.stroke.as_ref().map(|s| &s.stroke)
+        self.drum_stroke_in(DetailSlot::Pane)
     }
 
-    /// Every later extend calls `f` instead of the core's.
+    /// `slot`'s stroke in progress.
+    pub fn drum_stroke_in(&self, slot: DetailSlot) -> Option<&DrumStrokeRow> {
+        self.drum_grid_in(slot)?.stroke.as_ref().map(|s| &s.stroke)
+    }
+
+    /// Every later extend, in every grid, calls `f` instead of the core's.
     pub fn set_drum_extend_for_test(&mut self, f: DrumExtend) {
-        self.drum_grid.extend = Some(f);
+        self.drum_extend = Some(f);
     }
 
     /// The open gesture is `s`'s own.
@@ -56,11 +63,11 @@ impl DocumentModel {
         s.serial.is_some() && self.gesture_serial() == s.serial
     }
 
-    /// A press on row `row` of shown track `lane` at tick `at` (`snapped`:
-    /// on the shared edit grid; `grab`: a hit's least width in ticks;
-    /// `velocity`: the row's velocity lane under the pointer; `erase`: the
-    /// eraser). A stroke still held (its release was lost) is cancelled
-    /// first; indexes that do not exist do nothing.
+    fn take_drum_stroke(&mut self, slot: DetailSlot) -> Option<DrumStroke> {
+        self.drum_grid_mut(slot)?.stroke.take()
+    }
+
+    /// A press in the pane's grid.
     #[allow(clippy::too_many_arguments)]
     pub fn drum_stroke_began(
         &mut self,
@@ -72,14 +79,47 @@ impl DocumentModel {
         velocity: Option<u8>,
         erase: bool,
     ) {
-        if self.drum_grid.stroke.is_some() {
-            self.drum_stroke_cancelled();
+        self.drum_stroke_began_in(
+            DetailSlot::Pane,
+            lane,
+            row,
+            at,
+            snapped,
+            grab,
+            velocity,
+            erase,
+        );
+    }
+
+    /// A press in `slot`'s grid on row `row` of shown track `lane` at tick
+    /// `at` (`snapped`: on the shared edit grid; `grab`: a hit's least
+    /// width in ticks; `velocity`: the row's velocity lane under the
+    /// pointer; `erase`: the eraser). The grid becomes the one pressed in
+    /// last. A stroke still held there (its release was lost) is cancelled
+    /// first; indexes that do not exist do nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drum_stroke_began_in(
+        &mut self,
+        slot: DetailSlot,
+        lane: usize,
+        row: usize,
+        at: i64,
+        snapped: i64,
+        grab: i64,
+        velocity: Option<u8>,
+        erase: bool,
+    ) {
+        if self.drum_stroke_in(slot).is_some() {
+            self.drum_stroke_cancelled_in(slot);
         }
-        let Some(seq) = self.drum_seq() else { return };
-        let lanes = self.drum_lanes();
+        let Some(seq) = self.drum_seq_in(slot) else {
+            return;
+        };
+        self.drum_grid_pressed(slot);
+        let lanes = self.drum_lanes_in(slot);
         let Some(l) = lanes.get(lane) else { return };
         let Some(r) = l.rows.get(row) else { return };
-        self.drum_select(lane, row);
+        self.drum_select_in(slot, lane, row);
         let Ok(stroke) = drum_stroke_begin(
             lane as u32,
             row as u32,
@@ -93,24 +133,38 @@ impl DocumentModel {
         ) else {
             return;
         };
-        self.drum_grid.stroke = Some(DrumStroke {
-            stroke,
-            seq,
-            lane: l.lane,
-            row: r.id,
-            hits: r.hits.clone(),
-            serial: None,
-        });
+        if let Some(g) = self.drum_grid_mut(slot) {
+            g.stroke = Some(DrumStroke {
+                stroke,
+                seq,
+                lane: l.lane,
+                row: r.id,
+                hits: r.hits.clone(),
+                serial: None,
+            });
+        }
+    }
+
+    pub fn drum_stroke_moved(&mut self, at: i64, grab: i64, velocity: Option<u8>) {
+        self.drum_stroke_moved_in(DetailSlot::Pane, at, grab, velocity);
     }
 
     /// The pointer moved past the view's dead zone: the first move opens
     /// the gesture, and each move sends the stroke's full command.
-    pub fn drum_stroke_moved(&mut self, at: i64, grab: i64, velocity: Option<u8>) {
-        let Some(mut s) = self.drum_grid.stroke.take() else {
+    pub fn drum_stroke_moved_in(
+        &mut self,
+        slot: DetailSlot,
+        at: i64,
+        grab: i64,
+        velocity: Option<u8>,
+    ) {
+        let Some(mut s) = self.take_drum_stroke(slot) else {
             return;
         };
         let Ok(next) = self.drum_extended(&s, at, grab, velocity) else {
-            self.drum_grid.stroke = Some(s);
+            if let Some(g) = self.drum_grid_mut(slot) {
+                g.stroke = Some(s);
+            }
             return;
         };
         s.stroke = next;
@@ -123,15 +177,27 @@ impl DocumentModel {
             return;
         }
         let cmd = self.drum_command(&s);
-        self.drum_grid.stroke = Some(s);
+        if let Some(g) = self.drum_grid_mut(slot) {
+            g.stroke = Some(s);
+        }
         self.update_gesture(cmd);
+    }
+
+    pub fn drum_stroke_ended(&mut self, at: i64, grab: i64, velocity: Option<u8>) {
+        self.drum_stroke_ended_in(DetailSlot::Pane, at, grab, velocity);
     }
 
     /// The pointer went up: a click toggles one hit, a drag ends its run.
     /// A failed extend cancels; a click opens only when it changes
     /// something.
-    pub fn drum_stroke_ended(&mut self, at: i64, grab: i64, velocity: Option<u8>) {
-        let Some(mut s) = self.drum_grid.stroke.take() else {
+    pub fn drum_stroke_ended_in(
+        &mut self,
+        slot: DetailSlot,
+        at: i64,
+        grab: i64,
+        velocity: Option<u8>,
+    ) {
+        let Some(mut s) = self.take_drum_stroke(slot) else {
             return;
         };
         let Ok(next) = self.drum_extended(&s, at, grab, velocity) else {
@@ -158,29 +224,30 @@ impl DocumentModel {
         }
     }
 
+    pub fn drum_stroke_cancelled(&mut self) {
+        self.drum_stroke_cancelled_in(DetailSlot::Pane);
+    }
+
     /// Escape, or the grid went away: no undo step. Only the stroke's own
     /// gesture is cancelled.
-    pub fn drum_stroke_cancelled(&mut self) {
-        if let Some(s) = self.drum_grid.stroke.take()
+    pub fn drum_stroke_cancelled_in(&mut self, slot: DetailSlot) {
+        if let Some(s) = self.take_drum_stroke(slot)
             && self.drum_owns(&s)
         {
             self.cancel_gesture();
         }
     }
 
-    /// The pane's detail changed from `before`: a stroke is cancelled
-    /// when the kind or target changed, or the detail closed (Review
-    /// Focus 1).
-    pub(super) fn drum_stroke_slots_changed(&mut self, before: &SlotStates) {
-        if self.drum_grid.stroke.is_none() {
+    /// The slots changed from `before`: `slot`'s stroke is cancelled when
+    /// its kind or target changed, or it closed (Review Focus 1).
+    pub(super) fn drum_stroke_slot_changed(&mut self, slot: DetailSlot, before: &SlotStates) {
+        if self.drum_stroke_in(slot).is_none() {
             return;
         }
-        let same = match (before.get(&DetailSlot::Pane), self.layout().detail.as_ref()) {
-            (Some(&(kind, target)), Some(n)) => kind == n.kind && target == n.target,
-            _ => false,
-        };
-        if !same || !self.drum_showing() {
-            self.drum_stroke_cancelled();
+        let now = self.detail_in(slot).map(|d| (d.kind, d.target));
+        let same = before.get(&slot).is_some_and(|b| Some(*b) == now);
+        if !same || !self.drum_showing_in(slot) {
+            self.drum_stroke_cancelled_in(slot);
         }
     }
 
@@ -191,7 +258,7 @@ impl DocumentModel {
         grab: i64,
         velocity: Option<u8>,
     ) -> Result<DrumStrokeRow, VizError> {
-        let extend = self.drum_grid.extend.unwrap_or(drum_stroke_extend);
+        let extend = self.drum_extend.unwrap_or(drum_stroke_extend);
         extend(
             s.stroke.clone(),
             s.hits.clone(),

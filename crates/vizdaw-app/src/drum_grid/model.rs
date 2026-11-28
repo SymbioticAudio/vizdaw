@@ -2,8 +2,9 @@
 //! (`M/DrumGridModel.swift:5-180,373-399`, `M/DocumentModel.swift:393-428`):
 //! the drum tracks of the target's sequence, read once per snapshot; their
 //! layout; the selected row; and opening a track, which gives a MIDI or
-//! Instrument track its default drum layout (one undo step). There is no
-//! window slot: torn-off editors come later (Ruling 2).
+//! Instrument track its default drum layout (one undo step). Each slot
+//! (the pane, or a torn-off window) has a grid of its own (Ruling 2); the
+//! `*_in` methods take the slot, and the plain names are the pane's.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -20,7 +21,7 @@ use vizdaw_ffi::tracks::TrackKindRow;
 use super::DrumGridSettings;
 use crate::alerts::error_message;
 use crate::document::DocumentModel;
-use crate::editor::{DetailEditorKind, EditorTarget, SlotStates};
+use crate::editor::{DetailEditorKind, DetailSlot, EditorTarget, SlotStates};
 
 /// A drum row by track and row ID (`M/DrumGridModel.swift:5-14`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,8 +44,8 @@ struct LayoutCache {
     layout: Arc<DrumGridLayoutRow>,
 }
 
-/// The pane's Drum Grid; not saved (the bar's settings are the layout's,
-/// `EditorLayout.drum_grid`).
+/// One slot's Drum Grid; not saved (the bar's settings are the layout's,
+/// `EditorLayout.drum_grid`, one for every grid).
 #[derive(Default)]
 pub struct DrumGridModel {
     /// The row the row commands act on.
@@ -58,8 +59,6 @@ pub struct DrumGridModel {
     layout: Mutex<Option<LayoutCache>>,
     /// The stroke in progress (`stroke.rs`).
     pub(super) stroke: Option<super::stroke::DrumStroke>,
-    /// The extend strokes call (`None`: the core's).
-    pub(super) extend: Option<super::stroke::DrumExtend>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -73,30 +72,47 @@ pub fn drum_grid_offers(row: &LaneRow) -> bool {
 }
 
 impl DocumentModel {
-    /// The pane's detail shows the Drum Grid.
-    pub fn drum_showing(&self) -> bool {
-        self.layout()
-            .detail
-            .as_ref()
-            .is_some_and(|d| d.kind == DetailEditorKind::DrumGrid)
+    /// `slot`'s grid: the pane's always; a window's while it shows one.
+    pub(super) fn drum_grid_in(&self, slot: DetailSlot) -> Option<&DrumGridModel> {
+        self.drum_grids.get(slot)
     }
 
-    fn drum_target(&self) -> Option<EditorTarget> {
-        self.layout()
-            .detail
-            .as_ref()
+    pub(super) fn drum_grid_mut(&mut self, slot: DetailSlot) -> Option<&mut DrumGridModel> {
+        self.drum_grids.get_mut(slot)
+    }
+
+    /// The pane's detail shows the Drum Grid.
+    pub fn drum_showing(&self) -> bool {
+        self.drum_showing_in(DetailSlot::Pane)
+    }
+
+    /// `slot` shows the Drum Grid (a closed window shows nothing).
+    pub fn drum_showing_in(&self, slot: DetailSlot) -> bool {
+        self.drum_target(slot).is_some()
+    }
+
+    fn drum_target(&self, slot: DetailSlot) -> Option<EditorTarget> {
+        self.detail_in(slot)
             .filter(|d| d.kind == DetailEditorKind::DrumGrid)
             .map(|d| d.target)
     }
 
     /// The shown Drum Grid's sequence.
     pub fn drum_seq(&self) -> Option<u64> {
-        self.drum_target().map(|t| t.seq())
+        self.drum_seq_in(DetailSlot::Pane)
+    }
+
+    pub fn drum_seq_in(&self, slot: DetailSlot) -> Option<u64> {
+        self.drum_target(slot).map(|t| t.seq())
     }
 
     /// A block target's range (at least one tick), scrolled to when shown.
     pub fn drum_focus_range(&self) -> Option<TickRange> {
-        match self.drum_target()? {
+        self.drum_focus_range_in(DetailSlot::Pane)
+    }
+
+    pub fn drum_focus_range_in(&self, slot: DetailSlot) -> Option<TickRange> {
+        match self.drum_target(slot)? {
             EditorTarget::Block { start, end, .. } => Some(TickRange {
                 start,
                 end: end.max(start + 1),
@@ -105,17 +121,22 @@ impl DocumentModel {
         }
     }
 
-    /// The drum tracks of the shown sequence, read once per snapshot
-    /// (`M/DrumGridModel.swift:88-108`). Busy keeps what was read before
-    /// for the same sequence (and reads again next time); another failure
-    /// reads as none, is not retried at that version, forgets the rows
-    /// read before it and shows once in the status line on the next idle.
+    /// The drum tracks of the pane's sequence.
     pub fn drum_lanes(&self) -> Arc<[DrumLaneRow]> {
-        let Some(seq) = self.drum_seq() else {
+        self.drum_lanes_in(DetailSlot::Pane)
+    }
+
+    /// The drum tracks of `slot`'s sequence, read once per snapshot by
+    /// that slot's grid (`M/DrumGridModel.swift:88-108`). Busy keeps what
+    /// was read before for the same sequence (and reads again next time);
+    /// another failure reads as none, is not retried at that version,
+    /// forgets the rows read before it and shows once in the status line
+    /// on the next idle. A slot with no grid reads none.
+    pub fn drum_lanes_in(&self, slot: DetailSlot) -> Arc<[DrumLaneRow]> {
+        let (Some(seq), Some(g)) = (self.drum_seq_in(slot), self.drum_grid_in(slot)) else {
             return Arc::from([]);
         };
         let version = self.snapshot().version;
-        let g = &self.drum_grid;
         let mut cache = lock(&g.lanes);
         if let Some(c) = cache.as_ref()
             && c.seq == seq
@@ -151,39 +172,56 @@ impl DocumentModel {
         }
     }
 
-    /// A failed drum tracks read's message becomes the status, once
-    /// (Ruling 11). Whether there was one.
+    /// A failed drum tracks read's message becomes the status, once, for
+    /// every slot's grid (Ruling 11). Whether there was one.
     pub(crate) fn take_drum_failure(&mut self) -> bool {
-        let Some(message) = lock(&self.drum_grid.message).take() else {
+        let mut grids = vec![&self.drum_grids.pane];
+        grids.extend(self.drum_grids.windows.values());
+        let mut message = None;
+        for g in grids {
+            if let Some(m) = lock(&g.message).take() {
+                message = Some(m);
+            }
+        }
+        let Some(message) = message else {
             return false;
         };
         self.status = Some(message);
         true
     }
 
-    /// The bands of the shown tracks (the core's layout), computed once
-    /// per row shape and settings (`M/DrumGridModel.swift:134-141`). An
-    /// error is an empty layout.
+    /// The bands of the pane's tracks.
     pub fn drum_layout(&self) -> Arc<DrumGridLayoutRow> {
+        self.drum_layout_in(DetailSlot::Pane)
+    }
+
+    /// The bands of `slot`'s tracks (the core's layout), computed once
+    /// per row shape and settings (`M/DrumGridModel.swift:134-141`). An
+    /// error, or a slot with no grid, is an empty layout.
+    pub fn drum_layout_in(&self, slot: DetailSlot) -> Arc<DrumGridLayoutRow> {
+        let empty = || {
+            Arc::new(DrumGridLayoutRow {
+                bands: vec![],
+                height: 0.,
+            })
+        };
+        let Some(g) = self.drum_grid_in(slot) else {
+            return empty();
+        };
         let shapes: Vec<Vec<bool>> = self
-            .drum_lanes()
+            .drum_lanes_in(slot)
             .iter()
             .map(|l| l.rows.iter().map(|r| r.show_velocity).collect())
             .collect();
         let settings = self.drum_settings().row();
-        let mut cache = lock(&self.drum_grid.layout);
+        let mut cache = lock(&g.layout);
         if let Some(c) = cache.as_ref()
             && c.shapes == shapes
             && c.settings == settings
         {
             return c.layout.clone();
         }
-        let layout = Arc::new(drum_grid_layout(shapes.clone(), settings).unwrap_or(
-            DrumGridLayoutRow {
-                bands: vec![],
-                height: 0.,
-            },
-        ));
+        let layout = drum_grid_layout(shapes.clone(), settings).map_or_else(|_| empty(), Arc::new);
         *cache = Some(LayoutCache {
             shapes,
             settings,
@@ -194,23 +232,39 @@ impl DocumentModel {
 
     /// What height `y` (content coordinates) is over; an error is nothing.
     pub fn drum_spot(&self, y: f64) -> DrumSpotRow {
-        drum_grid_spot((*self.drum_layout()).clone(), y).unwrap_or(DrumSpotRow::Nothing)
+        self.drum_spot_in(DetailSlot::Pane, y)
+    }
+
+    pub fn drum_spot_in(&self, slot: DetailSlot, y: f64) -> DrumSpotRow {
+        drum_grid_spot((*self.drum_layout_in(slot)).clone(), y).unwrap_or(DrumSpotRow::Nothing)
     }
 
     /// Row `row` of shown track `lane`, while both exist.
     pub fn drum_row(&self, lane: usize, row: usize) -> Option<DrumRowRow> {
-        self.drum_lanes().get(lane)?.rows.get(row).cloned()
+        self.drum_row_in(DetailSlot::Pane, lane, row)
+    }
+
+    pub fn drum_row_in(&self, slot: DetailSlot, lane: usize, row: usize) -> Option<DrumRowRow> {
+        self.drum_lanes_in(slot).get(lane)?.rows.get(row).cloned()
     }
 
     /// The selected row's key (it may no longer exist).
     pub fn drum_selected_row(&self) -> Option<DrumRowKey> {
-        self.drum_grid.selected
+        self.drum_selected_row_in(DetailSlot::Pane)
+    }
+
+    pub fn drum_selected_row_in(&self, slot: DetailSlot) -> Option<DrumRowKey> {
+        self.drum_grid_in(slot)?.selected
     }
 
     /// The selected row and its track, while the row still exists.
     pub fn drum_selected(&self) -> Option<(DrumLaneRow, DrumRowRow)> {
-        let key = self.drum_grid.selected?;
-        let lanes = self.drum_lanes();
+        self.drum_selected_in(DetailSlot::Pane)
+    }
+
+    pub fn drum_selected_in(&self, slot: DetailSlot) -> Option<(DrumLaneRow, DrumRowRow)> {
+        let key = self.drum_selected_row_in(slot)?;
+        let lanes = self.drum_lanes_in(slot);
         let l = lanes.iter().find(|l| l.lane == key.lane)?;
         let r = l.rows.iter().find(|r| r.id == key.row)?;
         Some((l.clone(), r.clone()))
@@ -219,11 +273,16 @@ impl DocumentModel {
     /// Selects row `row` of shown track `lane`; indexes that do not exist
     /// do nothing.
     pub fn drum_select(&mut self, lane: usize, row: usize) {
-        let lanes = self.drum_lanes();
+        self.drum_select_in(DetailSlot::Pane, lane, row);
+    }
+
+    pub fn drum_select_in(&mut self, slot: DetailSlot, lane: usize, row: usize) {
+        let lanes = self.drum_lanes_in(slot);
         if let Some(l) = lanes.get(lane)
             && let Some(r) = l.rows.get(row)
+            && let Some(g) = self.drum_grid_mut(slot)
         {
-            self.drum_grid.selected = Some(DrumRowKey {
+            g.selected = Some(DrumRowKey {
                 lane: l.lane,
                 row: r.id,
             });
@@ -233,11 +292,16 @@ impl DocumentModel {
     /// The track the track controls act on: the selected row's, else the
     /// first.
     pub fn drum_current_lane(&self) -> Option<DrumLaneRow> {
-        self.drum_selected()
-            .map(|(l, _)| l)
-            .or_else(|| self.drum_lanes().first().cloned())
+        self.drum_current_lane_in(DetailSlot::Pane)
     }
 
+    pub fn drum_current_lane_in(&self, slot: DetailSlot) -> Option<DrumLaneRow> {
+        self.drum_selected_in(slot)
+            .map(|(l, _)| l)
+            .or_else(|| self.drum_lanes_in(slot).first().cloned())
+    }
+
+    /// The bar's settings: one for every grid (README 96).
     pub fn drum_settings(&self) -> &DrumGridSettings {
         &self.layout().drum_grid
     }
@@ -250,9 +314,15 @@ impl DocumentModel {
     /// A ruler drag: the time range over the shown drum tracks, no events
     /// (`E/DrumGridView.swift:55-58`).
     pub fn drum_select_range(&mut self, range: TickRange) {
-        let Some(seq) = self.drum_seq() else { return };
+        self.drum_select_range_in(DetailSlot::Pane, range);
+    }
+
+    pub fn drum_select_range_in(&mut self, slot: DetailSlot, range: TickRange) {
+        let Some(seq) = self.drum_seq_in(slot) else {
+            return;
+        };
         let lanes = self
-            .drum_lanes()
+            .drum_lanes_in(slot)
             .iter()
             .map(|l| LaneRef { seq, lane: l.lane })
             .collect();
@@ -266,7 +336,11 @@ impl DocumentModel {
     /// The shown sequence's tracks the grid can open (MIDI and
     /// Instrument), for the empty state (`M/DrumGridModel.swift:112-115`).
     pub fn drum_tracks(&self) -> Vec<LaneRow> {
-        let Some(seq) = self.drum_seq() else {
+        self.drum_tracks_in(DetailSlot::Pane)
+    }
+
+    pub fn drum_tracks_in(&self, slot: DetailSlot) -> Vec<LaneRow> {
+        let Some(seq) = self.drum_seq_in(slot) else {
             return vec![];
         };
         self.lane_rows(seq)
@@ -276,14 +350,50 @@ impl DocumentModel {
             .collect()
     }
 
-    /// Opens track `lane` of the shown sequence in the grid; it gets a
-    /// default drum layout if it has none (`M/DrumGridModel.swift:118-125`).
+    /// Opens track `lane` of the pane's sequence in the pane's grid.
     pub fn drum_open_lane(&mut self, lane: u64) {
-        let Some(seq) = self.drum_seq() else { return };
-        self.open_detail(
-            EditorTarget::Lane { seq, lane },
-            Some(DetailEditorKind::DrumGrid),
-        );
+        self.drum_open_lane_in(DetailSlot::Pane, lane);
+    }
+
+    /// Opens track `lane` of `slot`'s sequence in that slot's grid: the
+    /// pane opens it as its detail; a window retargets itself. It gets a
+    /// default drum layout if it has none (`M/DrumGridModel.swift:118-125`).
+    pub fn drum_open_lane_in(&mut self, slot: DetailSlot, lane: u64) {
+        let Some(seq) = self.drum_seq_in(slot) else {
+            return;
+        };
+        let target = EditorTarget::Lane { seq, lane };
+        match slot {
+            DetailSlot::Pane => self.open_detail(target, Some(DetailEditorKind::DrumGrid)),
+            DetailSlot::Window(id) => self.set_window_target(id, target),
+        }
+    }
+
+    /// A press in `slot`'s grid: it is the one the Drum menu acts on
+    /// (Swift `becameActive`, `M/DrumGridModel.swift:71`). A slot that
+    /// shows no grid is not taken.
+    pub fn drum_grid_pressed(&mut self, slot: DetailSlot) {
+        if self.drum_showing_in(slot) && self.drum_grid_in(slot).is_some() {
+            self.active_drum_grid = Some(slot);
+        }
+    }
+
+    /// The grid last pressed in (it may no longer show).
+    pub fn active_drum_grid(&self) -> Option<DetailSlot> {
+        self.active_drum_grid
+    }
+
+    /// The grid the Drum menu acts on: the one last pressed in while it
+    /// still shows a Drum Grid, else the pane's while it shows one
+    /// (`M/DocumentModel.swift:424-428`, Ruling 7).
+    pub fn drum_command_slot(&self) -> Option<DetailSlot> {
+        if let Some(slot) = self.active_drum_grid
+            && self.drum_showing_in(slot)
+            && self.drum_grid_in(slot).is_some()
+        {
+            return Some(slot);
+        }
+        self.drum_showing().then_some(DetailSlot::Pane)
     }
 
     /// Makes track `lane` of `seq` a drum track (rows for its notes) or a
@@ -318,14 +428,44 @@ impl DocumentModel {
         }
     }
 
-    /// The pane's detail changed from `before`: a pane that no longer
-    /// shows the Drum Grid forgets its selected row
-    /// (`M/DocumentModel.swift:418-420`). A change of kind or target, or
-    /// closing it, ends the stroke.
+    /// The slots changed from `before`, for the pane and every window
+    /// (`M/DocumentModel.swift:401-420`): a change of kind or target, or
+    /// the slot going, ends its stroke (only that slot's); a slot that no
+    /// longer shows the Drum Grid forgets its selected row and stops being
+    /// the grid last pressed in, and a window's grid goes. A window that
+    /// starts showing one gets a fresh grid.
     pub(crate) fn drum_slots_changed(&mut self, before: &SlotStates) {
-        self.drum_stroke_slots_changed(before);
-        if !self.drum_showing() {
-            self.drum_grid.selected = None;
+        let mut slots: Vec<DetailSlot> = vec![DetailSlot::Pane];
+        slots.extend(before.keys().copied());
+        slots.extend(
+            self.drum_grids
+                .window_ids()
+                .into_iter()
+                .map(DetailSlot::Window),
+        );
+        slots.extend(
+            self.editor_windows()
+                .iter()
+                .map(|w| DetailSlot::Window(w.id)),
+        );
+        slots.sort();
+        slots.dedup();
+        for slot in slots {
+            self.drum_stroke_slot_changed(slot, before);
+            let showing = self.drum_showing_in(slot);
+            match slot {
+                DetailSlot::Pane if !showing => self.drum_grids.pane.selected = None,
+                DetailSlot::Window(id) if !showing => {
+                    self.drum_grids.remove(id);
+                }
+                DetailSlot::Window(id) => {
+                    self.drum_grids.ensure(id);
+                }
+                DetailSlot::Pane => {}
+            }
+            if !showing && self.active_drum_grid == Some(slot) {
+                self.active_drum_grid = None;
+            }
         }
     }
 }

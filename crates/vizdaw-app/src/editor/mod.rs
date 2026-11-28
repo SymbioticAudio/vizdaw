@@ -20,7 +20,6 @@ pub use layout::{
     TransportMarks, ViewLayouts, controllers_key, off_list,
 };
 pub use nudge::NudgeDirection;
-#[allow(unused_imports)] // The per-slot editors (Tasks 2 and 3) use it.
 pub(crate) use slots::SlotModels;
 pub use snap::{Division, Snap};
 pub use windows::{

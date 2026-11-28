@@ -173,7 +173,6 @@ impl DocumentModel {
     }
 
     /// Changes `slot`'s detail; nothing happens for a missing slot.
-    #[allow(dead_code)] // The per-slot editors (Tasks 2 and 3) write through it.
     pub(crate) fn update_detail_in(&mut self, slot: DetailSlot, f: impl FnOnce(&mut DetailState)) {
         self.editor.update_layout(|l| {
             let d = match slot {

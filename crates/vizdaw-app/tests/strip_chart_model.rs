@@ -12,7 +12,7 @@ use support::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::editor::GESTURE_OPEN;
-use vizdaw_app::editor::{DetailEditorKind, EditorTarget};
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget};
 use vizdaw_app::select_modify::{GestureOrigin, PanelTask};
 use vizdaw_app::strip_chart::{
     AutomationTargets, ChartSlot, ERASE_NOTES, MAX_ROWS, StripLane, StripMenu, StripMode, StripOp,
@@ -875,6 +875,92 @@ fn a_chart_that_stops_showing_drops_its_stroke() {
     assert!(m.strip_stroke(PANE).is_some());
     m.open_detail(chords(), Some(DetailEditorKind::PianoRoll));
     assert!(m.strip_stroke(PANE).is_none());
+}
+
+// MARK: Torn-off windows (slice 10e Task 2)
+
+#[test]
+fn a_torn_window_has_its_own_strip_chart() {
+    let (_, mut m) = make(chords());
+    m.set_strip_row(PANE, 0, StripLane::Tempo);
+    let w = m.tear_off(DetailEditorKind::StripChart).unwrap();
+    let ws = ChartSlot::Window(w);
+    assert_eq!(ChartSlot::from(DetailSlot::Window(w)), ws);
+    assert_eq!(
+        m.strip_rows(ws),
+        [StripLane::Tempo],
+        "a window starts with the pane's rows"
+    );
+    m.set_strip_row(ws, 0, StripLane::Program);
+    assert_eq!(m.strip_rows(PANE), [StripLane::Tempo]);
+    assert_eq!(m.strip_rows(ws), [StripLane::Program]);
+    assert_eq!(
+        m.detail_in(DetailSlot::Window(w)).unwrap().strip_rows(),
+        Some(vec![StripLane::Program])
+    );
+    m.set_strip_seed_for_test(ws, 7);
+    assert_eq!(m.strip_chart(ws).seed, Some(7));
+    assert_eq!(m.strip_chart(PANE).seed, None);
+    m.close_window(w);
+    assert_eq!(m.strip_chart(ws).seed, None, "a closed window's chart goes");
+    // A closed window's chart writes nothing.
+    m.set_strip_row(ws, 0, StripLane::Velocity);
+    m.set_strip_seed_for_test(ws, 9);
+    assert_eq!(m.strip_chart(ws).seed, None);
+    assert_eq!(m.strip_rows(PANE), [StripLane::Tempo]);
+}
+
+#[test]
+fn a_chart_whose_slot_stops_showing_one_goes() {
+    let (f, mut m) = stroking();
+    let w = m.tear_off(DetailEditorKind::StripChart).unwrap();
+    let ws = ChartSlot::Window(w);
+    m.set_strip_seed_for_test(ws, 7);
+    // The pane's press opens nothing before it moves.
+    m.strip_stroke_began(PANE, 0, pt(0, 1), false);
+    m.strip_stroke_began(ws, 0, pt(0, 1), false);
+    m.strip_stroke_moved(ws, pt(Q, 2));
+    assert!(m.gesture_open());
+    m.set_window_kind(w, DetailEditorKind::List);
+    assert!(!m.gesture_open(), "its stroke went with it");
+    assert_eq!(f.calls().last().map(String::as_str), Some("abort_edit"));
+    assert!(m.strip_stroke(ws).is_none());
+    m.set_window_kind(w, DetailEditorKind::StripChart);
+    assert_eq!(m.strip_chart(ws).seed, None, "a fresh chart");
+    m.set_strip_seed_for_test(ws, 8);
+    m.close_window(w);
+    assert_eq!(m.strip_chart(ws).seed, None, "closing drops it too");
+    assert!(
+        m.strip_stroke(PANE).is_some(),
+        "the pane's stays while it shows the chart"
+    );
+    assert!(!f.edit_is_open());
+}
+
+#[test]
+fn a_window_stroke_writes_to_its_own_target() {
+    let (f, mut m) = stroking();
+    let w = m.tear_off(DetailEditorKind::StripChart).unwrap();
+    m.set_window_target(w, EditorTarget::Lane { seq: 3, lane: 32 });
+    let ws = ChartSlot::Window(w);
+    assert_eq!(m.strip_lane(ws), Some((3, 32)));
+    assert_eq!(m.strip_lane(PANE), Some((3, 31)));
+    m.set_strip_seed_for_test(ws, 7);
+    m.strip_stroke_began(ws, 0, pt(0, 1), false);
+    m.strip_stroke_moved(ws, pt(Q, 2));
+    assert_eq!(
+        m.gesture()
+            .map(|g| g.lanes.iter().copied().collect::<Vec<_>>()),
+        Some(vec![(3, 32)])
+    );
+    m.strip_stroke_ended(ws, pt(Q, 2));
+    assert_eq!(f.calls().last().map(String::as_str), Some("end_edit"));
+    // A Strip Chart stroke on a closed window does nothing.
+    m.close_window(w);
+    f.clear_calls();
+    m.strip_stroke_began(ws, 0, pt(0, 1), false);
+    m.strip_stroke_moved(ws, pt(Q, 2));
+    assert!(f.calls().is_empty() && m.strip_stroke(ws).is_none());
 }
 
 // MARK: Exact Mode (Task 7, `T/StripChartModelTests.swift`)

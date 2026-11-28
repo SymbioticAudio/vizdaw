@@ -13,7 +13,7 @@ use vizdaw_app::drum_grid::{
     DrumRowKey, NO_ROW, NO_TRACK_TO_ADD, drum_grid_offers, drum_quantize_choices,
     drum_quantize_title, every_note_taken,
 };
-use vizdaw_app::editor::{DetailEditorKind, EditorTarget, GESTURE_OPEN, LANE_REMOVED};
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, GESTURE_OPEN, LANE_REMOVED};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::drum::{
     DrumEdit, DrumGridSettingsRow, DrumHitRow, DrumPaintHitRow, DrumSpotRow, DrumStrokeRow,
@@ -179,6 +179,22 @@ fn shows_the_drum_lanes_of_the_shown_sequence() {
     assert_eq!(f.drum_lanes_reads(), 1, "read once per snapshot");
     assert_eq!(m.drum_row(0, 1).map(|r| r.name), Some("Snare".into()));
     assert_eq!(m.drum_row(2, 0), None);
+    let mut m = m;
+    assert_eq!(m.drum_command_slot(), Some(DetailSlot::Pane));
+    // A torn window's grid pressed in is the one the menu acts on.
+    let w = m.tear_off(DetailEditorKind::DrumGrid).unwrap();
+    let ws = DetailSlot::Window(w);
+    m.drum_grid_pressed(ws);
+    assert_eq!(m.drum_command_slot(), Some(ws));
+    assert_eq!(m.active_drum_grid(), Some(ws));
+    m.open_detail(lane(3, 40), Some(DetailEditorKind::List));
+    m.close_window(w);
+    assert_eq!(
+        m.drum_command_slot(),
+        None,
+        "only while a slot shows a drum grid"
+    );
+    assert_eq!(m.active_drum_grid(), None);
 }
 
 #[test]
@@ -794,4 +810,98 @@ fn a_pruned_pane_drops_its_stroke_and_selected_row() {
     assert_eq!(m.status(), Some(LANE_REMOVED));
     assert!(m.drum_stroke().is_none());
     assert_eq!(m.drum_selected_row(), None);
+}
+
+// MARK: Torn-off windows (slice 10e Task 2)
+
+#[test]
+fn a_click_in_the_pane_makes_it_the_active_grid() {
+    let (_f, mut m) = make();
+    assert_eq!(m.active_drum_grid(), None);
+    m.drum_stroke_began(0, 1, 2 * S16 + 5, 2 * S16, 1, None, false);
+    m.drum_stroke_ended(2 * S16 + 5, 1, None);
+    assert_eq!(m.active_drum_grid(), Some(DetailSlot::Pane));
+    assert_eq!(m.drum_selected_row(), Some(DrumRowKey { lane: 40, row: 2 }));
+}
+
+#[test]
+fn a_window_grid_keeps_its_own_lanes_and_selection() {
+    let (f, mut m) = make();
+    let w = m.tear_off(DetailEditorKind::DrumGrid).unwrap();
+    let ws = DetailSlot::Window(w);
+    m.set_window_target(w, lane(3, 41));
+    assert!(m.drum_showing_in(ws));
+    let names: Vec<String> = m.drum_lanes_in(ws).iter().map(|l| l.name.clone()).collect();
+    assert_eq!(names, ["Drums", "Perc"]);
+    m.drum_select_in(ws, 1, 0);
+    m.drum_select(0, 1);
+    assert_eq!(
+        m.drum_selected_row_in(ws),
+        Some(DrumRowKey { lane: 41, row: 3 })
+    );
+    assert_eq!(m.drum_selected_row(), Some(DrumRowKey { lane: 40, row: 2 }));
+    // A window stroke selects in its own grid and is pressed in.
+    m.drum_stroke_began_in(ws, 0, 0, 0, 0, 1, None, false);
+    assert_eq!(m.active_drum_grid(), Some(ws));
+    assert_eq!(
+        m.drum_selected_row_in(ws),
+        Some(DrumRowKey { lane: 40, row: 1 })
+    );
+    assert_eq!(m.drum_selected_row(), Some(DrumRowKey { lane: 40, row: 2 }));
+    m.drum_stroke_cancelled_in(ws);
+    // Each slot reads its own lanes once per snapshot.
+    let n = f.drum_lanes_reads();
+    let _ = m.drum_lanes_in(ws);
+    let _ = m.drum_lanes();
+    assert_eq!(f.drum_lanes_reads(), n);
+    // A stale window answers nothing and writes nothing.
+    m.close_window(w);
+    assert!(!m.drum_showing_in(ws));
+    assert!(m.drum_lanes_in(ws).is_empty());
+    m.drum_select_in(ws, 0, 0);
+    assert_eq!(m.drum_selected_row_in(ws), None);
+    assert_eq!(m.drum_selected_row(), Some(DrumRowKey { lane: 40, row: 2 }));
+}
+
+#[test]
+fn a_window_grid_that_stops_showing_drops_its_stroke() {
+    for close in [false, true] {
+        let (f, mut m) = make();
+        let w = m.tear_off(DetailEditorKind::DrumGrid).unwrap();
+        let ws = DetailSlot::Window(w);
+        // A pane press (not yet open) stays through it all.
+        m.drum_stroke_began(0, 0, 0, 0, 1, None, false);
+        m.drum_stroke_began_in(ws, 0, 1, 0, 0, 1, None, false);
+        m.drum_stroke_moved_in(ws, Q, 1, None);
+        assert!(m.gesture_open());
+        if close {
+            m.close_window(w);
+        } else {
+            m.set_window_target(w, lane(3, 41));
+        }
+        assert_eq!(
+            edit_calls(&f).last().map(String::as_str),
+            Some("abort_edit"),
+            "close: {close}"
+        );
+        assert!(!m.gesture_open() && !f.edit_is_open());
+        assert!(m.drum_stroke_in(ws).is_none());
+        assert!(m.drum_stroke().is_some(), "the pane's stays");
+    }
+}
+
+#[test]
+fn choose_a_track_in_a_window_retargets_the_window() {
+    let (f, mut m) = make();
+    let w = m.tear_off(DetailEditorKind::DrumGrid).unwrap();
+    let pane = m.layout().detail.clone();
+    f.clear_calls();
+    m.drum_open_lane_in(DetailSlot::Window(w), 30);
+    assert_eq!(m.editor_window(w).unwrap().detail.target, lane(3, 30));
+    assert_eq!(
+        m.editor_window(w).unwrap().detail.kind,
+        DetailEditorKind::DrumGrid
+    );
+    assert_eq!(f.edits(), [mark(30, true)]);
+    assert_eq!(m.layout().detail, pane, "the pane's detail is unchanged");
 }

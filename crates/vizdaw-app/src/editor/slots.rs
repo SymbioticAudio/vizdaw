@@ -2,8 +2,6 @@
 //! pane's, and each torn-off window's. A window's model is made when its
 //! slot shows that editor and dropped when it stops.
 
-#![allow(dead_code)] // The per-slot editors (Tasks 2 and 3) keep their models here.
-
 use std::collections::BTreeMap;
 
 use super::windows::{DetailSlot, TornId};

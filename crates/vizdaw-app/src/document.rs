@@ -177,8 +177,15 @@ pub struct DocumentModel {
     /// The bottom pane's and the Controllers' Strip Charts, and the
     /// automation targets they share (slice 10c).
     pub(crate) strip_charts: crate::strip_chart::StripCharts,
-    /// The bottom pane's Drum Grid (slice 10d).
-    pub(crate) drum_grid: crate::drum_grid::DrumGridModel,
+    /// One Drum Grid per slot: the bottom pane's, and each torn-off
+    /// window's while it shows one (slice 10e).
+    pub(crate) drum_grids: crate::editor::SlotModels<crate::drum_grid::DrumGridModel>,
+    /// The grid last pressed in, which the Drum menu acts on
+    /// (`M/DocumentModel.swift:396`).
+    pub(crate) active_drum_grid: Option<crate::editor::DetailSlot>,
+    /// The extend every grid's strokes call (`None`: the core's; a test
+    /// seam).
+    pub(crate) drum_extend: Option<crate::drum_grid::DrumExtend>,
 }
 
 /// What the arrangement reads of one track, read when first asked for.
@@ -316,13 +323,17 @@ impl DocumentModel {
             select_modify: Default::default(),
             nudge_settings: Default::default(),
             strip_charts: Default::default(),
-            drum_grid: Default::default(),
+            drum_grids: Default::default(),
+            active_drum_grid: None,
+            drum_extend: None,
         };
         model.refresh_project_info();
         // The time left reads the core's free space from the start.
         model.refresh_record(true);
         model.reset_infos();
         model.refresh_lanes();
+        // The windows saved with the project get their editors' models.
+        model.slots_changed(crate::editor::SlotStates::new());
         Ok(model)
     }
 
