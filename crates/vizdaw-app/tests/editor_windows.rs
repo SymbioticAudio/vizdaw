@@ -1,0 +1,296 @@
+//! Torn-off editor windows in the layout (slice 10e Task 1; Swift
+//! `T/LayoutTests.swift:25-85`, `T/TornFocusTests.swift:42-52`,
+//! `T/DrumGridModelTests.swift:73-80`, `T/EditorModelTests.swift:178-181`):
+//! tear-off, close, kind, target, frame, prune and tolerant decoding.
+
+mod support;
+
+use std::sync::Arc;
+
+use serde_json::json;
+use support::{FakeSession, drum_fake, editor_fake};
+use vizdaw_app::editor::{
+    DetailEditorKind, DetailSlot, DetailState, EditorLayout, EditorTarget, ListFilter, MAX_WINDOWS,
+    TornId, TornWindow, window_title,
+};
+use vizdaw_app::{DocumentModel, commands};
+use vizdaw_ffi::drum::DrumEdit;
+use vizdaw_ffi::edit::EditCommand;
+
+use DetailEditorKind::{DrumGrid, List, PianoRoll, StripChart};
+
+fn model(f: &Arc<FakeSession>) -> DocumentModel {
+    DocumentModel::new(f.clone()).unwrap()
+}
+
+fn lane(seq: u64, lane: u64) -> EditorTarget {
+    EditorTarget::Lane { seq, lane }
+}
+
+fn ids(m: &DocumentModel) -> Vec<TornId> {
+    m.editor_windows().iter().map(|w| w.id).collect()
+}
+
+fn mark(lane: u64) -> EditCommand {
+    EditCommand::Drum {
+        edit: DrumEdit::MarkLane {
+            seq: 3,
+            lane,
+            drum: true,
+        },
+    }
+}
+
+#[test]
+fn tearing_off_adds_a_window_and_closing_removes_it() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    let w = m.tear_off(PianoRoll).unwrap();
+    let w2 = m.tear_off(List).unwrap();
+    assert_ne!(w, w2);
+    let kinds: Vec<_> = m.editor_windows().iter().map(|w| w.detail.kind).collect();
+    assert_eq!(kinds, [PianoRoll, List]);
+    m.set_window_frame(w, [10., 20., 700., 400.]);
+    m.set_window_kind(w, StripChart);
+    let first = m.editor_window(w).unwrap();
+    assert_eq!(first.frame, Some([10., 20., 700., 400.]));
+    assert_eq!(first.detail.kind, StripChart);
+    m.close_window(w);
+    assert_eq!(ids(&m), [w2]);
+    assert_eq!(m.layout().last_kind, StripChart);
+}
+
+#[test]
+fn a_torn_off_copy_keeps_the_shown_tracks() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    m.open_detail(EditorTarget::Sequence { seq: 3 }, Some(PianoRoll));
+    m.update_layout(|l| l.detail.as_mut().unwrap().set_lanes(Some(vec![30, 32])));
+    let w = m.tear_off(PianoRoll).unwrap();
+    assert_eq!(
+        m.editor_window(w).unwrap().detail.lanes(),
+        Some(vec![30, 32]),
+        "a torn-off copy too"
+    );
+    m.update_layout(|l| l.detail.as_mut().unwrap().list_filter = Some(ListFilter::default()));
+    let w2 = m.tear_off(List).unwrap();
+    assert_eq!(
+        m.editor_window(w2).unwrap().detail.list_filter,
+        None,
+        "the list filter is not copied"
+    );
+}
+
+#[test]
+fn tearing_off_from_a_window_copies_its_target() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 31), None);
+    let w = m.tear_off(PianoRoll).unwrap();
+    m.close_detail();
+    let w2 = m.tear_off_from(w, List).unwrap();
+    assert_eq!(
+        m.editor_window(w2).unwrap().detail,
+        DetailState::new(List, lane(3, 31))
+    );
+    assert_eq!(ids(&m), [w, w2]);
+    assert_eq!(m.tear_off_from(TornId(99), List), None);
+}
+
+#[test]
+fn nothing_to_show_tears_off_nothing() {
+    let f = Arc::new(FakeSession::new(vec![]));
+    let mut m = model(&f);
+    assert_eq!(m.tear_off(PianoRoll), None);
+    assert!(m.editor_windows().is_empty());
+}
+
+#[test]
+fn targets_of_deleted_sequences_are_dropped() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(2, 20), None);
+    m.tear_off(List).unwrap();
+    let mut next = f.snap();
+    next.version += 1;
+    next.sequences.retain(|s| s.id != 2);
+    f.set_idle(Some(next));
+    assert!(m.idle());
+    assert!(m.editor_windows().is_empty());
+    assert_eq!(m.layout().detail, None);
+}
+
+#[test]
+fn targets_of_deleted_lanes_are_dropped() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    m.open_detail(
+        EditorTarget::Block {
+            seq: 3,
+            lane: 31,
+            start: 0,
+            end: 61_440,
+        },
+        None,
+    );
+    let gone = m.tear_off(List).unwrap();
+    m.close_detail();
+    m.open_detail(lane(3, 30), None);
+    let kept = m.tear_off(PianoRoll).unwrap();
+    assert_eq!(m.editor_window(kept).unwrap().detail.target, lane(3, 30));
+    m.select_track(31, false);
+    commands::run("track.delete", &[], &mut m).unwrap();
+    assert_eq!(ids(&m), [kept]);
+    assert!(m.editor_window(gone).is_none());
+    assert_eq!(
+        m.layout().detail.as_ref().map(|d| d.target),
+        Some(lane(3, 30)),
+        "other tracks stay"
+    );
+    m.select_track(30, false);
+    commands::run("track.delete", &[], &mut m).unwrap();
+    assert!(m.editor_windows().is_empty());
+    assert_eq!(m.layout().detail, None);
+}
+
+#[test]
+fn a_drum_grid_window_prepares_its_track_too() {
+    let f = Arc::new(drum_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 30), Some(List));
+    assert!(f.edits().is_empty());
+    m.tear_off(DrumGrid).unwrap();
+    assert_eq!(f.edits(), [mark(30)]);
+
+    // The kind switch marks a plain track the same way.
+    let f = Arc::new(drum_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 30), Some(List));
+    let w = m.tear_off(List).unwrap();
+    m.close_detail();
+    assert!(f.edits().is_empty());
+    m.set_window_kind(w, DrumGrid);
+    assert_eq!(f.edits(), [mark(30)]);
+
+    // So does a new target.
+    let f = Arc::new(drum_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 40), Some(DrumGrid));
+    let w = m.tear_off(DrumGrid).unwrap();
+    assert!(f.edits().is_empty(), "Drums has a layout");
+    m.set_window_target(w, lane(3, 30));
+    assert_eq!(f.edits(), [mark(30)]);
+    assert_eq!(m.editor_window(w).unwrap().detail.target, lane(3, 30));
+}
+
+#[test]
+fn the_layout_round_trips_its_windows() {
+    let l = EditorLayout {
+        windows: vec![TornWindow {
+            id: TornId(1),
+            detail: DetailState::new(PianoRoll, lane(3, 30)),
+            frame: Some([1., 2., 3., 4.]),
+        }],
+        ..EditorLayout::default()
+    };
+    assert_eq!(EditorLayout::decode(Some(&l.encoded())), l);
+    let empty: serde_json::Value =
+        serde_json::from_str(&EditorLayout::default().encoded()).unwrap();
+    assert_eq!(empty["windows"], json!([]), "always written");
+}
+
+#[test]
+fn windows_decode_tolerantly() {
+    let decode = |v: serde_json::Value| EditorLayout::decode(Some(&v.to_string())).windows;
+    assert!(decode(json!({"windows": 5})).is_empty());
+    let ok = json!({"kind": "pianoRoll", "target": {"lane": {"seq": 3, "lane": 30}}});
+    let windows = decode(json!({"windows": [
+        {"id": 1},
+        {"id": "0F3C2E1A-8B86-D011-B42D-00C04FC964FF", "detail": ok},
+        {"id": 2, "detail": {"kind": "bogus", "target": {"lane": {"seq": 3, "lane": 30}}}},
+        {"id": 3, "detail": ok},
+        {"id": 3, "detail": {"kind": "list", "target": {"lane": {"seq": 3, "lane": 30}}}},
+        {"id": 4, "detail": ok, "frame": [1, 2, 3]},
+        {"id": 5, "detail": ok, "frame": [0, 0, -5, 9]},
+        {"id": 6, "detail": ok, "frame": [0, 0, 1e308, 9]},
+    ]}));
+    let kept: Vec<_> = windows.iter().map(|w| w.id.0).collect();
+    assert_eq!(kept, [3, 4, 5, 6]);
+    assert!(windows.iter().all(|w| w.frame.is_none()));
+    assert_eq!(
+        windows[0].detail.kind, PianoRoll,
+        "the first of a duplicate"
+    );
+
+    let many: Vec<_> = (1..=10_000)
+        .map(|id| json!({"id": id, "detail": ok}))
+        .collect();
+    let windows = decode(json!({ "windows": many }));
+    assert_eq!(windows.len(), MAX_WINDOWS);
+    assert_eq!(windows[0].id, TornId(1), "the first ones");
+}
+
+#[test]
+fn a_frame_that_did_not_change_writes_nothing() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    let w = m.tear_off(PianoRoll).unwrap();
+    m.set_window_frame(w, [10., 20., 700., 400.]);
+    let layout = m.layout().clone();
+    let writes = f.count("set_ui_layout");
+    m.set_window_frame(w, [10., 20., 700., 400.]);
+    assert_eq!(*m.layout(), layout);
+    assert_eq!(f.count("set_ui_layout"), writes);
+    m.set_window_frame(w, [f64::NAN, 20., 700., 400.]);
+    m.set_window_frame(w, [10., 20., 0., 400.]);
+    assert_eq!(*m.layout(), layout, "an unusable frame writes nothing");
+    assert_eq!(f.count("set_ui_layout"), writes);
+}
+
+#[test]
+fn stale_window_ids_do_nothing() {
+    let f = Arc::new(drum_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 30), Some(List));
+    let w = m.tear_off(List).unwrap();
+    m.close_window(w);
+    let layout = m.layout().clone();
+    f.clear_calls();
+    m.set_window_kind(w, DrumGrid);
+    m.set_window_target(w, lane(3, 41));
+    m.set_window_frame(w, [1., 2., 3., 4.]);
+    m.close_window(w);
+    assert_eq!(m.tear_off_from(w, List), None);
+    assert_eq!(*m.layout(), layout);
+    assert!(f.calls().is_empty(), "{:?}", f.calls());
+    assert!(m.detail_in(DetailSlot::Window(w)).is_none());
+    assert_eq!(
+        m.detail_in(DetailSlot::Pane).map(|d| d.target),
+        Some(lane(3, 30))
+    );
+}
+
+#[test]
+fn window_title_reads_kind_and_project() {
+    assert_eq!(
+        window_title(PianoRoll, "Untitled"),
+        "Piano Roll \u{2014} Untitled"
+    );
+}
+
+#[test]
+fn slot_states_list_the_pane_and_every_window() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    assert!(m.slot_states().is_empty());
+    m.open_detail(lane(3, 31), Some(List));
+    let w = m.tear_off(PianoRoll).unwrap();
+    let s = m.slot_states();
+    assert_eq!(s.get(&DetailSlot::Pane), Some(&(List, lane(3, 31))));
+    assert_eq!(
+        s.get(&DetailSlot::Window(w)),
+        Some(&(PianoRoll, lane(3, 31)))
+    );
+    assert_eq!(s.len(), 2);
+    assert_eq!(w.to_string(), "1");
+}

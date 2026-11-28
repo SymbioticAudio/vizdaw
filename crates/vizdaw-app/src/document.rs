@@ -339,6 +339,7 @@ impl DocumentModel {
         if gone {
             self.selected_seq = first_sequence(&s);
         }
+        let slots = self.slot_states();
         self.editor.prune(&s);
         {
             let reads = self.reads.get_mut().unwrap_or_else(|e| e.into_inner());
@@ -365,6 +366,11 @@ impl DocumentModel {
         // Step entry ends the moment its track is gone.
         self.check_step_target();
         self.after_sync();
+        // A pruned pane or window: each editor's slot follows (after the
+        // gesture's own check, which says why it ended).
+        if self.slot_states() != slots {
+            self.slots_changed(slots);
+        }
     }
 
     fn reset_infos(&mut self) {

@@ -14,7 +14,7 @@ use vizdaw_ffi::edit::EditCommand;
 
 use super::{ERASE_LABEL, PAINT_LABEL};
 use crate::document::DocumentModel;
-use crate::editor::{DetailState, GESTURE_OPEN};
+use crate::editor::{DetailSlot, GESTURE_OPEN, SlotStates};
 use crate::select_modify::GestureOrigin;
 
 /// Extends a stroke to the pointer (the core's `drum_stroke_extend`; a
@@ -171,12 +171,12 @@ impl DocumentModel {
     /// The pane's detail changed from `before`: a stroke is cancelled
     /// when the kind or target changed, or the detail closed (Review
     /// Focus 1).
-    pub(super) fn drum_stroke_detail_changed(&mut self, before: Option<&DetailState>) {
+    pub(super) fn drum_stroke_slots_changed(&mut self, before: &SlotStates) {
         if self.drum_grid.stroke.is_none() {
             return;
         }
-        let same = match (before, self.layout().detail.as_ref()) {
-            (Some(b), Some(n)) => b.kind == n.kind && b.target == n.target,
+        let same = match (before.get(&DetailSlot::Pane), self.layout().detail.as_ref()) {
+            (Some(&(kind, target)), Some(n)) => kind == n.kind && target == n.target,
             _ => false,
         };
         if !same || !self.drum_showing() {

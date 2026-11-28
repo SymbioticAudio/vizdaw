@@ -423,9 +423,12 @@ fn saving_keeps_ui_json_keys_this_app_does_not_know() {
     m.save_as(std::path::Path::new("/tmp/x/a.vizdaw")).unwrap();
     let text = f.layout().unwrap();
     let written: serde_json::Value = serde_json::from_str(&text).unwrap();
-    for key in ["version", "windows", "controllers", "sequenceOrder"] {
+    for key in ["version", "controllers", "sequenceOrder"] {
         assert_eq!(written[key], original[key], "{key}");
     }
+    // The windows are modelled now (slice 10e): a Swift UUID one is
+    // dropped (Ruling 3).
+    assert_eq!(written["windows"], serde_json::json!([]));
     // The transport marks are modelled now: the saved punch is kept.
     assert_eq!(written["transport"]["punch"], true);
     assert_eq!(written["transport"]["overdub"], true);

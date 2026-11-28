@@ -12,8 +12,8 @@ use super::{DocumentModel, empty_selection};
 use crate::alerts::error_message;
 use crate::arrangement::bar_at;
 use crate::editor::{
-    DetailEditorKind, DetailState, EditorLayout, EditorModel, EditorTarget, GESTURE_OPEN, MainView,
-    PaneView, Tool,
+    DetailEditorKind, EditorLayout, EditorModel, EditorTarget, GESTURE_OPEN, MainView, PaneView,
+    SlotStates, Tool,
 };
 
 impl DocumentModel {
@@ -199,14 +199,14 @@ impl DocumentModel {
         if self.layout().views.setup(main).bottom.view != PaneView::Editor {
             self.end_pane_edits();
         }
-        let before = self.layout().detail.clone();
+        let before = self.slot_states();
         // Opening a track in the Drum Grid gives it a drum layout first
         // (`M/EditorModel.swift:413`).
         if self.editor.opening_kind(kind) == DetailEditorKind::DrumGrid {
             self.prepare_drum_grid(target);
         }
         self.editor.open_detail_in(target, kind, main);
-        self.detail_changed(before);
+        self.slots_changed(before);
     }
 
     /// ⌘1–⌘4: the detail pane shows `kind`, on its current target or on
@@ -237,18 +237,19 @@ impl DocumentModel {
         self.open_detail(target, None);
     }
 
-    /// The pane's detail changed from `before`: the Strip Chart's and the
-    /// Drum Grid's follow.
-    pub(crate) fn detail_changed(&mut self, before: Option<DetailState>) {
-        self.strip_detail_changed(before.clone());
-        self.drum_detail_changed(before.as_ref());
+    /// What the slots show changed from `before` (the pane's detail, or
+    /// a torn-off window opened, closed or switched): each editor's
+    /// per-slot state follows.
+    pub(crate) fn slots_changed(&mut self, before: SlotStates) {
+        self.strip_slots_changed(&before);
+        self.drum_slots_changed(&before);
     }
 
     /// Closes the detail; a Strip Chart stroke in it is cancelled.
     pub fn close_detail(&mut self) {
-        let before = self.layout().detail.clone();
+        let before = self.slot_states();
         self.editor.close_detail();
-        self.detail_changed(before);
+        self.slots_changed(before);
     }
 
     /// The control channel's detail kind ("none" when nothing is open).

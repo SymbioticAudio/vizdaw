@@ -8,7 +8,9 @@ mod detail;
 mod gesture;
 mod layout;
 mod nudge;
+mod slots;
 mod snap;
+mod windows;
 
 pub use detail::{DetailEditorKind, DetailState, EditorTarget, ListFilter};
 pub use gesture::{Gesture, LANE_REMOVED};
@@ -18,7 +20,13 @@ pub use layout::{
     TransportMarks, ViewLayouts, controllers_key, off_list,
 };
 pub use nudge::NudgeDirection;
+#[allow(unused_imports)] // The per-slot editors (Tasks 2 and 3) use it.
+pub(crate) use slots::SlotModels;
 pub use snap::{Division, Snap};
+pub use windows::{
+    DetailSlot, MAX_WINDOWS, NOTHING_TO_TEAR_OFF, SlotStates, TornId, TornWindow, sane_frame,
+    window_title,
+};
 
 use vizdaw_ffi::snapshot::DocSnapshot;
 
@@ -186,32 +194,18 @@ impl EditorModel {
             .map_or("none", |d| d.kind.name())
     }
 
-    /// Drops the detail when its sequence or track is gone from `s`; the
-    /// piano roll's shown tracks that are gone leave it silently (none
-    /// left is none).
+    /// Drops the detail and the windows whose sequence or track is gone
+    /// from `s`; the piano roll's shown tracks that are gone leave them
+    /// silently (none left is none; `M/EditorModel+Windows.swift:93-129`).
     pub fn prune(&mut self, s: &DocSnapshot) {
+        windows::prune_windows(&mut self.layout.windows, s);
         let Some(d) = &mut self.layout.detail else {
             return;
         };
-        let t = d.target;
-        let alive = |lane: u64| {
-            s.lane_revs
-                .iter()
-                .any(|r| r.seq == t.seq() && r.lane == lane)
-        };
-        let seq_gone = !s.sequences.iter().any(|q| q.id == t.seq());
-        let lane_gone = t.lane().is_some_and(|lane| !alive(lane));
-        if seq_gone || lane_gone {
+        if windows::target_gone(s, &d.target) {
             self.layout.detail = None;
             return;
         }
-        if let Some(extra) = d.lanes() {
-            // As Swift: an empty list (a sequence showing none) becomes
-            // the default set too.
-            let kept: Vec<u64> = extra.iter().copied().filter(|&l| alive(l)).collect();
-            if kept.is_empty() || kept.len() != extra.len() {
-                d.set_lanes((!kept.is_empty()).then_some(kept));
-            }
-        }
+        windows::clean_lanes(s, d);
     }
 }

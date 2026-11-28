@@ -20,7 +20,7 @@ use vizdaw_ffi::tracks::TrackKindRow;
 use super::DrumGridSettings;
 use crate::alerts::error_message;
 use crate::document::DocumentModel;
-use crate::editor::{DetailEditorKind, DetailState, EditorTarget};
+use crate::editor::{DetailEditorKind, EditorTarget, SlotStates};
 
 /// A drum row by track and row ID (`M/DrumGridModel.swift:5-14`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -322,8 +322,8 @@ impl DocumentModel {
     /// shows the Drum Grid forgets its selected row
     /// (`M/DocumentModel.swift:418-420`). A change of kind or target, or
     /// closing it, ends the stroke.
-    pub(crate) fn drum_detail_changed(&mut self, before: Option<&DetailState>) {
-        self.drum_stroke_detail_changed(before);
+    pub(crate) fn drum_slots_changed(&mut self, before: &SlotStates) {
+        self.drum_stroke_slots_changed(before);
         if !self.drum_showing() {
             self.drum_grid.selected = None;
         }

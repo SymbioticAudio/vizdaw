@@ -16,7 +16,10 @@ use super::{
     stroke_op, v32,
 };
 use crate::document::DocumentModel;
-use crate::editor::{DetailEditorKind, DetailState, EditorTarget, GESTURE_OPEN, controllers_key};
+use crate::editor::{
+    DetailEditorKind, DetailSlot, DetailState, EditorTarget, GESTURE_OPEN, SlotStates,
+    controllers_key,
+};
 use crate::select_modify::GestureOrigin;
 
 /// An Erase stroke on a row with no series to erase
@@ -540,13 +543,13 @@ impl DocumentModel {
     /// The pane's detail changed from `before`: a stroke of a pane that no
     /// longer shows that Strip Chart (another editor, another target, or
     /// none) is cancelled (Review Focus 1).
-    pub(crate) fn strip_detail_changed(&mut self, before: Option<DetailState>) {
+    pub(crate) fn strip_slots_changed(&mut self, before: &SlotStates) {
         if self.strip_stroke(ChartSlot::Pane).is_none() {
             return;
         }
         let now = self.layout().detail.as_ref();
-        let same = match (before.as_ref(), now) {
-            (Some(b), Some(n)) => b.kind == n.kind && b.target == n.target,
+        let same = match (before.get(&DetailSlot::Pane), now) {
+            (Some(&(kind, target)), Some(n)) => kind == n.kind && target == n.target,
             _ => false,
         };
         if !same || !self.strip_showing(ChartSlot::Pane) {
