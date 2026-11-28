@@ -1,7 +1,7 @@
 //! One piano roll (Swift `PianoRollModel`, `EditorModel+Pencil`): which
 //! tracks it shows, which one new notes go to, track colours, the notes
 //! and the selection it makes. The state lives in the document's editor
-//! model (one roll: the detail pane's); the operations are
+//! model (one roll per slot: the pane's and each window's); the operations are
 //! `DocumentModel`'s, since they read and edit the document. The shown
 //! tracks' notes are built from the document's cached reads, once per
 //! snapshot version, target and shown-track list.
@@ -19,7 +19,7 @@ use vizdaw_ffi::tracks::TrackKindRow;
 use crate::arrangement::bar_at;
 use crate::audition::AuditionNote;
 use crate::document::DocumentModel;
-use crate::editor::{DetailEditorKind, EditorTarget, Tool};
+use crate::editor::{DetailEditorKind, DetailSlot, EditorTarget, SlotStates, Tool};
 use crate::piano_roll::{AuditionRequest, Pencil};
 
 /// A request that the roll showing `target` scroll to `tick`; a new
@@ -165,17 +165,35 @@ fn notes_of(events: &[EventRow]) -> Arc<[EventRow]> {
 }
 
 impl DocumentModel {
-    /// The piano roll's state (chosen track, reveal).
+    /// The pane's piano roll (chosen track, reveal).
     pub fn piano_roll(&self) -> &PianoRollModel {
-        &self.editor.roll
+        &self.editor.rolls.pane
+    }
+
+    /// `slot`'s piano roll: the pane always answers; a window while it
+    /// shows a Piano Roll (`M/DocumentModel.swift:331-341`).
+    pub fn piano_roll_in(&self, slot: DetailSlot) -> Option<&PianoRollModel> {
+        self.editor.rolls.get(slot)
+    }
+
+    /// `slot`'s detail while `slot` has a roll (a closed window, or one
+    /// showing another editor, has none).
+    fn roll_detail(&self, slot: DetailSlot) -> Option<&crate::editor::DetailState> {
+        self.piano_roll_in(slot)?;
+        self.detail_in(slot)
+    }
+
+    /// The pane's [`roll_lane_notes_in`](Self::roll_lane_notes_in).
+    pub fn roll_lane_notes(&self) -> Arc<[LaneNotes]> {
+        self.roll_lane_notes_in(DetailSlot::Pane)
     }
 
     /// The shown tracks with their notes, in sequence order (none with no
     /// detail open). A track target always shows its own track and the
     /// detail's extra ones; a sequence target shows exactly the detail's,
     /// else every track with an instrument, notes or regions.
-    pub fn roll_lane_notes(&self) -> Arc<[LaneNotes]> {
-        let Some(d) = &self.layout().detail else {
+    pub fn roll_lane_notes_in(&self, slot: DetailSlot) -> Arc<[LaneNotes]> {
+        let (Some(d), Some(roll)) = (self.roll_detail(slot), self.piano_roll_in(slot)) else {
             return Arc::from([]);
         };
         let key = RollKey {
@@ -183,17 +201,17 @@ impl DocumentModel {
             target: d.target,
             lanes: d.lanes(),
         };
-        if let Some((k, built)) = &*lock(&self.editor.roll.built)
+        if let Some((k, built)) = &*lock(&roll.built)
             && *k == key
         {
             return built.clone();
         }
         let (built, fresh) = self.build_roll(&key);
-        *lock(&self.editor.roll.builds) += 1;
+        *lock(&roll.builds) += 1;
         // A build from a busy core's older reads is not this version's:
         // it is built again next time.
         if fresh {
-            *lock(&self.editor.roll.built) = Some((key, built.clone()));
+            *lock(&roll.built) = Some((key, built.clone()));
         }
         built
     }
@@ -222,20 +240,39 @@ impl DocumentModel {
         (built, fresh)
     }
 
-    /// The shown tracks, in sequence order.
+    /// The pane's shown tracks, in sequence order.
     pub fn roll_shown_lanes(&self) -> Vec<LaneRef> {
-        self.roll_lane_notes().iter().map(|l| l.lane).collect()
+        self.roll_shown_lanes_in(DetailSlot::Pane)
+    }
+
+    /// `slot`'s shown tracks, in sequence order.
+    pub fn roll_shown_lanes_in(&self, slot: DetailSlot) -> Vec<LaneRef> {
+        self.roll_lane_notes_in(slot)
+            .iter()
+            .map(|l| l.lane)
+            .collect()
     }
 
     pub fn roll_is_shown(&self, lane: u64) -> bool {
-        self.roll_lane_notes().iter().any(|l| l.lane.lane == lane)
+        self.roll_is_shown_in(DetailSlot::Pane, lane)
     }
 
-    /// Shows or hides `lane` (the "Tracks" menu); the target's own track
-    /// always shows. Written to the detail's `lanes`: a track target with
-    /// no extras writes none.
+    pub fn roll_is_shown_in(&self, slot: DetailSlot, lane: u64) -> bool {
+        self.roll_lane_notes_in(slot)
+            .iter()
+            .any(|l| l.lane.lane == lane)
+    }
+
+    /// The pane's [`roll_toggle_shown_in`](Self::roll_toggle_shown_in).
     pub fn roll_toggle_shown(&mut self, lane: u64) {
-        let Some(d) = &self.layout().detail else {
+        self.roll_toggle_shown_in(DetailSlot::Pane, lane);
+    }
+
+    /// Shows or hides `lane` in `slot`'s roll (the "Tracks" menu); the
+    /// target's own track always shows. Written to the slot's detail's
+    /// `lanes`: a track target with no extras writes none.
+    pub fn roll_toggle_shown_in(&mut self, slot: DetailSlot, lane: u64) {
+        let Some(d) = self.roll_detail(slot) else {
             return;
         };
         let target = d.target;
@@ -243,7 +280,11 @@ impl DocumentModel {
             return;
         }
         let mut set: HashSet<u64> = match target.lane() {
-            None => self.roll_shown_lanes().iter().map(|l| l.lane).collect(),
+            None => self
+                .roll_shown_lanes_in(slot)
+                .iter()
+                .map(|l| l.lane)
+                .collect(),
             Some(_) => d.lanes().unwrap_or_default().into_iter().collect(),
         };
         if !set.remove(&lane) {
@@ -256,19 +297,19 @@ impl DocumentModel {
             .filter(|id| set.contains(id))
             .collect();
         let lanes = (!ordered.is_empty() || target.lane().is_none()).then_some(ordered);
-        self.update_layout(|l| {
-            if let Some(d) = l.detail.as_mut() {
-                d.set_lanes(lanes);
-            }
-        });
+        self.update_detail_in(slot, |d| d.set_lanes(lanes));
     }
 
-    /// The track the Pencil inserts into: the chosen one while it shows,
-    /// else the target's own, else the first shown.
     pub fn roll_edit_lane(&self) -> Option<LaneRef> {
-        let target = self.layout().detail.as_ref()?.target;
-        let shown = self.roll_shown_lanes();
-        if let Some(c) = self.editor.roll.chosen_lane
+        self.roll_edit_lane_in(DetailSlot::Pane)
+    }
+
+    /// The track the Pencil inserts into in `slot`'s roll: the chosen one
+    /// while it shows, else the target's own, else the first shown.
+    pub fn roll_edit_lane_in(&self, slot: DetailSlot) -> Option<LaneRef> {
+        let target = self.roll_detail(slot)?.target;
+        let shown = self.roll_shown_lanes_in(slot);
+        if let Some(c) = self.piano_roll_in(slot)?.chosen_lane
             && shown.contains(&c)
         {
             return Some(c);
@@ -282,9 +323,21 @@ impl DocumentModel {
         shown.first().copied()
     }
 
-    /// "Insert Into": new notes go to `lane` while it shows.
     pub fn roll_set_edit_lane(&mut self, lane: LaneRef) {
-        self.editor.roll.chosen_lane = Some(lane);
+        self.roll_set_edit_lane_in(DetailSlot::Pane, lane);
+    }
+
+    /// "Insert Into": new notes go to `lane` while it shows in `slot`.
+    pub fn roll_set_edit_lane_in(&mut self, slot: DetailSlot, lane: LaneRef) {
+        self.roll_choose(slot, lane);
+    }
+
+    /// `lane` becomes `slot`'s chosen track (nothing for a slot with no
+    /// roll).
+    pub(crate) fn roll_choose(&mut self, slot: DetailSlot, lane: LaneRef) {
+        if let Some(r) = self.editor.rolls.get_mut(slot) {
+            r.chosen_lane = Some(lane);
+        }
     }
 
     /// The track's colour index: its position in its sequence (0 when
@@ -303,17 +356,26 @@ impl DocumentModel {
             .cloned()
     }
 
-    /// The track's notes, in time order.
     pub fn roll_notes(&self, key: LaneRef) -> Arc<[EventRow]> {
-        if let Some(l) = self.roll_lane_notes().iter().find(|l| l.lane == key) {
+        self.roll_notes_in(DetailSlot::Pane, key)
+    }
+
+    /// The track's notes, in time order (`slot`'s cached ones when it
+    /// shows the track).
+    pub fn roll_notes_in(&self, slot: DetailSlot, key: LaneRef) -> Arc<[EventRow]> {
+        if let Some(l) = self.roll_lane_notes_in(slot).iter().find(|l| l.lane == key) {
             return l.notes.clone();
         }
         notes_of(&self.lane_events(key.seq, key.lane))
     }
 
-    /// A block target's range (at least one tick).
     pub fn roll_focus_range(&self) -> Option<TickRange> {
-        match self.layout().detail.as_ref()?.target {
+        self.roll_focus_range_in(DetailSlot::Pane)
+    }
+
+    /// A block target's range (at least one tick).
+    pub fn roll_focus_range_in(&self, slot: DetailSlot) -> Option<TickRange> {
+        match self.roll_detail(slot)?.target {
             EditorTarget::Block { start, end, .. } => Some(TickRange {
                 start,
                 end: end.max(start.saturating_add(1)),
@@ -328,61 +390,118 @@ impl DocumentModel {
             .or_else(|| self.roll_row(key).and_then(|r| r.midi_dest))
     }
 
-    /// Sounds `pitch` (ending the previous note); no destination is
-    /// silence only. The same note again does nothing.
     pub fn roll_sound(&mut self, pitch: u8, velocity: u16, dest: Option<u64>) {
+        self.roll_sound_in(DetailSlot::Pane, pitch, velocity, dest);
+    }
+
+    /// Sounds `pitch` in `slot`'s roll (ending its previous note); no
+    /// destination is silence only. The same note again does nothing, as
+    /// does a slot with no roll.
+    pub fn roll_sound_in(&mut self, slot: DetailSlot, pitch: u8, velocity: u16, dest: Option<u64>) {
+        let Some(roll) = self.piano_roll_in(slot) else {
+            return;
+        };
         let next = dest.map(|dest| AuditionNote { dest, pitch });
-        if next == self.editor.roll.sounding {
+        if next == roll.sounding {
             return;
         }
-        self.roll_silence();
+        self.roll_silence_in(slot);
         let Some(next) = next else {
             return;
         };
         self.audition_on(next, velocity);
-        self.editor.roll.sounding = Some(next);
+        if let Some(r) = self.editor.rolls.get_mut(slot) {
+            r.sounding = Some(next);
+        }
     }
 
-    /// Ends the sounding note, if any.
     pub fn roll_silence(&mut self) {
-        if let Some(s) = self.editor.roll.sounding.take() {
+        self.roll_silence_in(DetailSlot::Pane);
+    }
+
+    /// Ends `slot`'s sounding note, if any.
+    pub fn roll_silence_in(&mut self, slot: DetailSlot) {
+        let held = self
+            .editor
+            .rolls
+            .get_mut(slot)
+            .and_then(|r| r.sounding.take());
+        if let Some(s) = held {
             self.audition_off(s);
         }
+    }
+
+    pub fn roll_key_sound(&mut self, pitch: u8) {
+        self.roll_key_sound_in(DetailSlot::Pane, pitch);
     }
 
     /// The keyboard strip: a press on `pitch`'s key sounds it at the
     /// Pencil's velocity through the edit track's destination (silence
     /// with no edit track or no destination).
-    pub fn roll_key_sound(&mut self, pitch: u8) {
+    pub fn roll_key_sound_in(&mut self, slot: DetailSlot, pitch: u8) {
         let dest = self
-            .roll_edit_lane()
+            .roll_edit_lane_in(slot)
             .and_then(|l| self.roll_row(l))
             .and_then(|r| r.midi_dest);
-        self.roll_sound(pitch, Pencil::VELOCITY, dest);
+        self.roll_sound_in(slot, pitch, Pencil::VELOCITY, dest);
+    }
+
+    pub fn roll_key_release(&mut self) {
+        self.roll_silence_in(DetailSlot::Pane);
     }
 
     /// The key is released (or the window left).
-    pub fn roll_key_release(&mut self) {
-        self.roll_silence();
+    pub fn roll_key_release_in(&mut self, slot: DetailSlot) {
+        self.roll_silence_in(slot);
     }
 
-    /// Acts on what the canvas asked of the audition, in order.
     pub fn roll_audition(&mut self, requests: &[AuditionRequest]) {
+        self.roll_audition_in(DetailSlot::Pane, requests);
+    }
+
+    /// Acts on what `slot`'s canvas asked of the audition, in order.
+    pub fn roll_audition_in(&mut self, slot: DetailSlot, requests: &[AuditionRequest]) {
         for r in requests {
             match *r {
                 AuditionRequest::Sound {
                     pitch,
                     velocity,
                     dest,
-                } => self.roll_sound(pitch, velocity, dest),
-                AuditionRequest::Silence => self.roll_silence(),
+                } => self.roll_sound_in(slot, pitch, velocity, dest),
+                AuditionRequest::Silence => self.roll_silence_in(slot),
             }
         }
     }
 
-    /// Selects `notes` (with their tracks; no time range); `adding` keeps
-    /// the selection. The last note's track becomes the chosen one.
+    /// A slot's roll goes when its window closes or stops showing a Piano
+    /// Roll, silencing its held note; a window that starts showing one
+    /// gets a fresh roll (`M/DocumentModel.swift:343-346`). The pane's
+    /// roll always stays.
+    pub(crate) fn roll_slots_changed(&mut self, _before: &SlotStates) {
+        let showing: HashSet<crate::editor::TornId> = self
+            .editor_windows()
+            .iter()
+            .filter(|w| w.detail.kind == DetailEditorKind::PianoRoll)
+            .map(|w| w.id)
+            .collect();
+        for id in self.editor.rolls.window_ids() {
+            if !showing.contains(&id) {
+                self.roll_silence_in(DetailSlot::Window(id));
+                self.editor.rolls.remove(id);
+            }
+        }
+        for id in showing {
+            self.editor.rolls.ensure(id);
+        }
+    }
+
     pub fn roll_select(&mut self, notes: &[(LaneRef, u64)], adding: bool) {
+        self.roll_select_in(DetailSlot::Pane, notes, adding);
+    }
+
+    /// Selects `notes` (with their tracks; no time range); `adding` keeps
+    /// the selection. The last note's track becomes `slot`'s chosen one.
+    pub fn roll_select_in(&mut self, slot: DetailSlot, notes: &[(LaneRef, u64)], adding: bool) {
         let mut s = if adding {
             self.selection().clone()
         } else {
@@ -402,13 +521,17 @@ impl DocumentModel {
         }
         self.set_selection(s);
         if let Some((lane, _)) = notes.last() {
-            self.editor.roll.chosen_lane = Some(*lane);
+            self.roll_choose(slot, *lane);
         }
     }
 
-    /// Shift-click: adds note `id` (with its track, which becomes the
-    /// chosen one) or removes it (its track stays selected).
     pub fn roll_toggle(&mut self, id: u64, lane: LaneRef) {
+        self.roll_toggle_in(DetailSlot::Pane, id, lane);
+    }
+
+    /// Shift-click: adds note `id` (with its track, which becomes `slot`'s
+    /// chosen one) or removes it (its track stays selected).
+    pub fn roll_toggle_in(&mut self, slot: DetailSlot, id: u64, lane: LaneRef) {
         let mut s = self.selection().clone();
         match s.events.iter().position(|e| *e == id) {
             Some(i) => {
@@ -419,28 +542,42 @@ impl DocumentModel {
                 if !s.lanes.contains(&lane) {
                     s.lanes.push(lane);
                 }
-                self.editor.roll.chosen_lane = Some(lane);
+                self.roll_choose(slot, lane);
             }
         }
         self.set_selection(s);
     }
 
-    /// The roll's canvas has the keyboard (Delete and Forward Delete
-    /// delete its notes, before the key bindings).
     pub fn roll_focused(&self) -> bool {
-        self.editor.roll.focused
+        self.roll_focused_in(DetailSlot::Pane)
+    }
+
+    /// `slot`'s roll canvas has the keyboard (Delete and Forward Delete
+    /// delete its notes, before the key bindings).
+    pub fn roll_focused_in(&self, slot: DetailSlot) -> bool {
+        self.piano_roll_in(slot).is_some_and(|r| r.focused)
     }
 
     pub fn set_roll_focused(&mut self, focused: bool) {
-        self.editor.roll.focused = focused;
+        self.set_roll_focused_in(DetailSlot::Pane, focused);
     }
 
-    /// Delete: the selected notes of the shown tracks, as one "Delete
-    /// Events" step; nothing selected there sends nothing. Whether an
-    /// edit applied.
+    pub fn set_roll_focused_in(&mut self, slot: DetailSlot, focused: bool) {
+        if let Some(r) = self.editor.rolls.get_mut(slot) {
+            r.focused = focused;
+        }
+    }
+
     pub fn roll_delete_selected(&mut self) -> bool {
+        self.roll_delete_selected_in(DetailSlot::Pane)
+    }
+
+    /// Delete: the selected notes of `slot`'s shown tracks, as one
+    /// "Delete Events" step; nothing selected there sends nothing.
+    /// Whether an edit applied.
+    pub fn roll_delete_selected_in(&mut self, slot: DetailSlot) -> bool {
         let shown: HashSet<u64> = self
-            .roll_lane_notes()
+            .roll_lane_notes_in(slot)
             .iter()
             .flat_map(|l| l.notes.iter().map(|n| n.id))
             .collect();
@@ -484,7 +621,7 @@ impl DocumentModel {
         });
         let target = EditorTarget::Lane { seq, lane };
         self.open_detail(target, Some(DetailEditorKind::PianoRoll));
-        let roll = &mut self.editor.roll;
+        let roll = &mut self.editor.rolls.pane;
         roll.reveal_serial += 1;
         roll.reveal = Some(PianoRollReveal {
             target,

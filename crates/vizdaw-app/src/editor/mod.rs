@@ -74,10 +74,12 @@ pub struct EditorModel {
     /// The `ui.json` last read or stored: what a save merges into when the
     /// session cannot answer.
     pub(crate) ui_json: Option<String>,
-    /// The detail pane's list (cursor, last inserted kind, cached rows).
-    pub(crate) list: crate::list::ListModel,
-    /// The detail pane's piano roll (edit lane, reveal, cached notes).
-    pub(crate) roll: crate::piano_roll::PianoRollModel,
+    /// Each slot's list (cursor, last inserted kind, cached rows): the
+    /// pane's always, a window's while it shows a List.
+    pub(crate) lists: SlotModels<crate::list::ListModel>,
+    /// Each slot's piano roll (edit lane, reveal, cached notes, held
+    /// note): the pane's always, a window's while it shows a Piano Roll.
+    pub(crate) rolls: SlotModels<crate::piano_roll::PianoRollModel>,
     /// The audition notes held, the note-offs to retry.
     pub(crate) audition: crate::audition::Audition,
     /// Exact Mode: a note or block drag opens the Modify panel with its
@@ -99,8 +101,8 @@ impl EditorModel {
             gesture: None,
             gestures_begun: 0,
             ui_json: json.map(String::from),
-            list: crate::list::ListModel::default(),
-            roll: crate::piano_roll::PianoRollModel::default(),
+            lists: SlotModels::default(),
+            rolls: SlotModels::default(),
             audition: crate::audition::Audition::default(),
             exact_mode: false,
             torn_high_water: 0,
@@ -166,7 +168,7 @@ impl EditorModel {
         kind: Option<DetailEditorKind>,
         main: MainView,
     ) {
-        self.roll.reveal = None;
+        self.rolls.pane.reveal = None;
         let l = &mut self.layout;
         let bottom = &mut l.views.setup_mut(main).bottom;
         bottom.shown = true;
@@ -178,7 +180,7 @@ impl EditorModel {
         let kind = opening;
         let mut next = DetailState::new(kind, target);
         if l.detail.as_ref().is_none_or(|old| old.target != target) {
-            self.list.retarget();
+            self.lists.pane.retarget();
         }
         if let Some(old) = l.detail.take() {
             next.list_filter = old.list_filter;

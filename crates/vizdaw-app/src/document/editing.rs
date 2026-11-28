@@ -243,6 +243,8 @@ impl DocumentModel {
     pub(crate) fn slots_changed(&mut self, before: SlotStates) {
         self.strip_slots_changed(&before);
         self.drum_slots_changed(&before);
+        self.roll_slots_changed(&before);
+        self.list_slots_changed(&before);
     }
 
     /// Closes the detail; a Strip Chart stroke in it is cancelled.

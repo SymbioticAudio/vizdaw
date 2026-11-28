@@ -550,8 +550,8 @@ impl DocumentModel {
         if s.is_open && s.is_key {
             return s.filter.clone();
         }
-        if self.list_open() {
-            return self.list_filter().view_filter();
+        if let Some(slot) = self.list_command_slot() {
+            return self.list_filter_in(slot).view_filter();
         }
         if s.is_open { s.filter.clone() } else { None }
     }

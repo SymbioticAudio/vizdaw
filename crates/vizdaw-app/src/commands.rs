@@ -798,10 +798,10 @@ fn run_editor(
         "editors.strip_chart" => doc.show_detail(DetailEditorKind::StripChart),
         "editors.drum_grid" => doc.show_detail(DetailEditorKind::DrumGrid),
         "editors.insert_event" => {
-            if !insert_event_ready(doc) {
+            let Some(slot) = doc.list_command_slot().filter(|_| insert_event_ready(doc)) else {
                 return Err(unavailable(NO_LIST));
-            }
-            doc.list_insert(None);
+            };
+            doc.list_insert_in(slot, None);
         }
         _ if NudgeDirection::of_command(id).is_some() => {
             let dir = NudgeDirection::of_command(id).unwrap_or(NudgeDirection::Later);
@@ -834,9 +834,10 @@ fn nudge_ready(doc: &DocumentModel) -> bool {
     doc.transport_keys_enabled() && !doc.selection().events.is_empty() && !doc.selection_hidden()
 }
 
-/// Insert Event works with a list open and no text being typed in.
+/// Insert Event works with a list to act on (the one last focused, else
+/// the pane's) and no text being typed in.
 fn insert_event_ready(doc: &DocumentModel) -> bool {
-    doc.list_open() && doc.transport_keys_enabled()
+    doc.list_command_slot().is_some() && doc.transport_keys_enabled()
 }
 
 /// Whether `id` waits while a text field has the keyboard: every

@@ -449,3 +449,53 @@ fn a_refused_lanes_read_is_asked_once_per_version() {
     assert_eq!(m.lane_rows(2).len(), 1);
     assert_eq!(f.lanes_reads(), n + 2);
 }
+
+fn window_lanes(m: &DocumentModel, w: vizdaw_app::editor::TornId) -> Option<Vec<u64>> {
+    m.editor_window(w).and_then(|x| x.detail.lanes())
+}
+
+/// Swift `T/PianoRollModelTests.swift:183-193`.
+#[test]
+fn a_torn_window_roll_writes_to_its_window() {
+    use vizdaw_app::editor::DetailSlot::{Pane, Window};
+    let (_, mut m) = make(EditorTarget::Sequence { seq: 3 }, None);
+    let w = m.tear_off(DetailEditorKind::PianoRoll).unwrap();
+    assert_eq!(m.roll_shown_lanes_in(Window(w)), vec![key(31), key(32)]);
+    m.roll_toggle_shown_in(Window(w), 31);
+    assert_eq!(window_lanes(&m, w), Some(vec![32]));
+    assert_eq!(detail_lanes(&m), None, "the pane is untouched");
+    assert_eq!(m.roll_shown_lanes_in(Pane), vec![key(31), key(32)]);
+    assert_eq!(m.roll_shown_lanes_in(Window(w)), vec![key(32)]);
+    // The window's chosen track and Insert Into are its own.
+    m.roll_set_edit_lane_in(Window(w), key(32));
+    assert_eq!(m.roll_edit_lane_in(Window(w)), Some(key(32)));
+    assert_eq!(m.roll_edit_lane(), Some(key(31)), "the pane's stays");
+    assert_eq!(m.piano_roll().chosen_lane(), None);
+    // A window on another sequence reads its own tracks, even with the
+    // pane closed.
+    m.close_detail();
+    m.set_window_target(w, EditorTarget::Lane { seq: 2, lane: 20 });
+    let seq2 = LaneRef { seq: 2, lane: 20 };
+    assert_eq!(m.roll_shown_lanes_in(Window(w)), vec![seq2]);
+    assert_eq!(m.roll_edit_lane_in(Window(w)), Some(seq2));
+    // A stale window is a no-op.
+    m.close_window(w);
+    m.roll_toggle_shown_in(Window(w), 32);
+    assert!(m.roll_shown_lanes_in(Window(w)).is_empty());
+    assert!(m.piano_roll_in(Window(w)).is_none());
+}
+
+/// Swift `T/PianoRollModelTests.swift:195-208`.
+#[test]
+fn a_vanished_lane_leaves_a_torn_window() {
+    use vizdaw_app::editor::DetailSlot::Window;
+    let (_, mut m) = make(lane_target(31), None);
+    let w = m.tear_off(DetailEditorKind::PianoRoll).unwrap();
+    m.roll_toggle_shown_in(Window(w), 32);
+    assert_eq!(window_lanes(&m, w), Some(vec![32]));
+    assert_eq!(detail_lanes(&m), None, "the pane is untouched");
+    m.select_track(32, false);
+    commands::run("track.delete", &[], &mut m).unwrap();
+    assert_eq!(window_lanes(&m, w), None);
+    assert_eq!(m.roll_shown_lanes_in(Window(w)), vec![key(31)]);
+}

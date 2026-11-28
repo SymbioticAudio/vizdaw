@@ -168,7 +168,10 @@ impl DocumentModel {
 
     /// Ends every audition note, the roll's included.
     pub fn audition_off_all(&mut self) {
-        self.editor.roll.sounding = None;
+        self.editor.rolls.pane.sounding = None;
+        for r in self.editor.rolls.windows.values_mut() {
+            r.sounding = None;
+        }
         let s = self
             .editor
             .audition

@@ -327,3 +327,103 @@ fn a_closed_windows_id_is_never_issued_again() {
     let w5 = m.tear_off(List).unwrap();
     assert_ne!(w5, w4, "the pruned window's id is not reused");
 }
+
+/// Swift `T/KeyboardTests.swift:59-71`: a window's held note ends with
+/// its window, and the pane's goes on sounding.
+#[test]
+fn a_closing_window_silences_its_roll() {
+    let f = Arc::new(support::roll_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 31), Some(PianoRoll));
+    let w = m.tear_off(PianoRoll).unwrap();
+    let ws = DetailSlot::Window(w);
+    m.roll_sound_in(DetailSlot::Pane, 62, 0x8000, Some(6));
+    m.roll_sound_in(ws, 60, 0x8000, Some(5));
+    assert_eq!(
+        m.piano_roll_in(ws).unwrap().sounding().map(|s| s.pitch),
+        Some(60)
+    );
+    m.close_window(w);
+    let last = f.auditions().last().cloned().unwrap();
+    assert_eq!((last.0.as_str(), last.1, last.2), ("off", 60, 5));
+    assert!(m.piano_roll_in(ws).is_none());
+    assert_eq!(
+        m.piano_roll().sounding().map(|s| s.pitch),
+        Some(62),
+        "the pane's sounds on"
+    );
+    // A window that changes editor is silenced too, and one that starts
+    // showing a roll again starts fresh.
+    let w2 = m.tear_off(PianoRoll).unwrap();
+    let ws2 = DetailSlot::Window(w2);
+    m.roll_sound_in(ws2, 64, 0x8000, Some(5));
+    m.set_window_kind(w2, List);
+    let last = f.auditions().last().cloned().unwrap();
+    assert_eq!((last.0.as_str(), last.1, last.2), ("off", 64, 5));
+    assert!(m.piano_roll_in(ws2).is_none());
+    m.set_window_kind(w2, PianoRoll);
+    assert_eq!(m.piano_roll_in(ws2).unwrap().sounding(), None);
+}
+
+/// Swift `T/ListEditorViewTests.swift:197-214`.
+#[test]
+fn a_torn_list_goes_when_its_window_closes_or_changes_kind() {
+    let f = Arc::new(support::roll_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 31), Some(List));
+    m.list_set_cursor(Some("e1".into()));
+    let a = m.tear_off(List).unwrap();
+    let b = m.tear_off(List).unwrap();
+    assert!(m.list_in(DetailSlot::Window(a)).is_some());
+    assert!(m.list_in(DetailSlot::Window(b)).is_some());
+    m.set_list_focused_in(DetailSlot::Window(a), true);
+    m.set_window_kind(a, PianoRoll);
+    m.close_window(b);
+    assert!(m.list_in(DetailSlot::Window(a)).is_none());
+    assert!(m.list_in(DetailSlot::Window(b)).is_none());
+    assert_eq!(m.active_list(), None);
+    assert!(!m.list_focused());
+    assert!(m.list_open(), "the pane's list is untouched");
+    assert_eq!(m.list().cursor(), Some("e1"));
+    // A stale window's list writes nothing.
+    m.list_set_cursor_in(DetailSlot::Window(b), Some("e2".into()));
+    assert_eq!(m.list().cursor(), Some("e1"));
+}
+
+/// Swift `T/ListEditorViewTests.swift:181-195`.
+#[test]
+fn switching_the_pane_away_from_the_list_drops_its_focus() {
+    let f = Arc::new(support::roll_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 31), Some(List));
+    m.set_list_focused_in(DetailSlot::Pane, true);
+    assert_eq!(m.active_list(), Some(DetailSlot::Pane));
+    assert!(m.list_focused());
+    assert!(!m.return_key_enabled());
+    m.open_detail(lane(3, 31), Some(PianoRoll));
+    assert_eq!(m.active_list(), None);
+    assert!(!m.list_focused());
+    assert!(m.transport_keys_enabled());
+    assert!(m.return_key_enabled());
+}
+
+/// Swift `T/TornFocusTests.swift:24-31`'s rule: a blur elsewhere keeps
+/// the focus.
+#[test]
+fn a_blur_in_another_list_keeps_the_focus() {
+    let f = Arc::new(support::roll_fake());
+    let mut m = model(&f);
+    m.open_detail(lane(3, 31), Some(List));
+    let w = m.tear_off(List).unwrap();
+    m.set_list_focused_in(DetailSlot::Window(w), true);
+    m.set_list_focused_in(DetailSlot::Pane, false);
+    assert!(m.list_focused());
+    assert_eq!(m.active_list(), Some(DetailSlot::Window(w)));
+    m.set_list_focused_in(DetailSlot::Window(w), false);
+    assert!(!m.list_focused());
+    assert_eq!(
+        m.active_list(),
+        Some(DetailSlot::Window(w)),
+        "still the last focused"
+    );
+}

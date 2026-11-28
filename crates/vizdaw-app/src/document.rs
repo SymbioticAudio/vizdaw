@@ -85,8 +85,12 @@ pub struct DocumentModel {
     reads: Mutex<Reads>,
     /// The app's list preferences (default filter, columns), as last given.
     pub(crate) list_prefs: crate::list::ListPrefs,
-    /// The list table has the keyboard (Swift `EditorModel.listFocused`).
-    pub(crate) list_focused: bool,
+    /// The list whose table has the keyboard (Swift
+    /// `EditorModel.listFocused`).
+    pub(crate) list_focused: Option<crate::editor::DetailSlot>,
+    /// The list the keyboard was last in: Insert Event's (Swift
+    /// `DocumentModel.activeList`).
+    pub(crate) active_list: Option<crate::editor::DetailSlot>,
     /// The mixer, made when first asked, and its strip selection.
     pub(crate) mixer: crate::mixer::DocMixer,
     /// The plug-in tick's news for the plug-in windows (host H2).
@@ -284,7 +288,8 @@ impl DocumentModel {
             lane_reads: vec![],
             reads: Mutex::new(Reads::default()),
             list_prefs: crate::list::ListPrefs::default(),
-            list_focused: false,
+            list_focused: None,
+            active_list: None,
             mixer: crate::mixer::DocMixer::default(),
             plugin_news: crate::plugin_window::PluginNews::default(),
             jobs: vec![],
@@ -784,7 +789,7 @@ impl DocumentModel {
     /// Return (Return to Start) also waits while the list table has the
     /// keyboard; Space still plays.
     pub fn return_key_enabled(&self) -> bool {
-        self.surface_acting || (self.transport_keys_enabled() && !self.list_focused)
+        self.surface_acting || (self.transport_keys_enabled() && self.list_focused.is_none())
     }
 
     /// Where the last Play started; Stop returns there.
