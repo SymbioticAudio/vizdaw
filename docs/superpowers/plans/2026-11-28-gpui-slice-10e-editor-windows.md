@@ -632,3 +632,16 @@
 ## Outcome
 
 Filled in by the controller after the final review.
+
+## Outcome (2026-11-29)
+
+Eight tasks, 14 commits (2a0e7a11..15f9e6db), each task reviewed; final whole-branch review: one Important finding, fixed in 15f9e6db and re-reviewed. Controller rulings:
+
+1. Ruling 12 confirmed: zoom and bar settings stay shared per editor kind, as Swift. Ruling 2 confirmed: a channel command aimed at an editor window acts on it, and without one on the pane. Ruling 5 confirmed: at most 16 saved windows reopen.
+2. Slot-taking `*_in(slot, …)` variants were added and the old names kept as pane wrappers, instead of editing about 500 call sites; no existing assertion changed.
+3. Window ids are never reused within a session (a task review graded the reuse minor; promoted, because a late event from a closed window could close or re-frame a new one). At ids saturated by a hostile `ui.json` the fallback can still reissue one; backlogged.
+4. Close Detail Editor run from an editor window refuses with "No detail editor is open." Swift closed the pane's detail from there (`S/AppCommands.swift:215`); one window's command should not close another window's editor.
+5. Three tasks shipped a "pane leak", a window path reading pane-only or document-wide state: a window's drum nudge, a window roll's Escape cancelling any gesture, and a List window's cell edit and focus. Each was fixed with a test against a window on another target, and the final review grepped all 68 pane wrappers for more.
+6. The List focus leak caused a per-frame notify loop that hung a test for about 25 hours before the controller noticed. Every agent now runs cargo under a process-group timeout, and the controller runs a watchdog during each task.
+7. Closing an editor window mid cell edit now commits the typed value; any other way a window goes ends the edit unsaved and gives the keys back.
+
