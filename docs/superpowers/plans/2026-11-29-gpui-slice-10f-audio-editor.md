@@ -816,3 +816,16 @@
 - Ruling 3: Normalize and the trim snap stay on the UI thread, as in Swift. The alternative is background edits with a "busy" lock. Confirm, or ask for the background path now.
 - Ruling 5: the e2e skips the gain drag until `ui.drag` exists. Confirm, or schedule `ui.drag` before this slice.
 - Ruling 8: no Region menu row is ticked. Confirm that the Region menu is its own slice.
+
+## Outcome (2026-11-29)
+
+Nine tasks, 13 commits (d3e4ce21..571acf77), each task reviewed; final whole-branch review: ready to merge, no Critical or Important findings. Controller rulings:
+
+1. Ruling 3 confirmed: Normalize and the zero-crossing snap run on the UI thread, as Swift; moving them off it is backlogged. Ruling 5 confirmed: the e2e skips the gain drag (no `ui.drag`). Ruling 8 confirmed: the nine Region menu rows are a later Region slice.
+2. A typed edit made while the region is still being read refuses with "The region is still being read; try again in a moment." and keeps the typed text.
+3. A lost waveform read waits for news before asking again (a task review graded the re-ask minor; promoted, as a possible notify loop).
+4. The canvas shape menu builds its edit at the pick from the region's current lengths (a task review found it resent the lengths from when the menu opened, overwriting an undo or typed change); Remove Crossfade is sent only while the row still has one.
+5. A box being typed in ends without a commit when the shown region changes, so text typed for one region never lands on another (deferred minor, promoted before merge as a wrong overwrite).
+6. Escape and every other drag exit cancel only the editor's own drag; a new press ends a drag whose release was lost (Swift left it open).
+7. The controller's stall watchdogs had never measured test run time (macOS `ps` has no `etimes`); fixed mid-slice. Agents' own process-group timeouts covered the gap.
+
