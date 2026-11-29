@@ -1,8 +1,9 @@
 //! One list editor (Swift `ListEditorModel`): its rows, cursor, filter,
 //! inserts and edits. The state lives in the document's editor model (one
-//! list: the detail pane's); the operations are `DocumentModel`'s, since
-//! they read and edit the document. Rows are built from the document's
-//! cached reads, once per snapshot version, target, filter and columns.
+//! list per slot: the pane's and each window's); the operations are
+//! `DocumentModel`'s, since they read and edit the document. Rows are
+//! built from the document's cached reads, once per snapshot version,
+//! target, filter and columns.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -19,7 +20,7 @@ use super::rows::{
     ListSource, build_rows,
 };
 use crate::document::DocumentModel;
-use crate::editor::EditorTarget;
+use crate::editor::{DetailEditorKind, DetailSlot, EditorTarget, SlotStates};
 
 /// The list preferences (Swift `ListPreferences`, key "VizDAW.list"):
 /// the default filter and the optional columns. App-wide; each document
@@ -130,9 +131,21 @@ impl ListModel {
 }
 
 impl DocumentModel {
-    /// The list's state (cursor, last inserted kind).
+    /// The pane's list state (cursor, last inserted kind).
     pub fn list(&self) -> &ListModel {
-        &self.editor.list
+        &self.editor.lists.pane
+    }
+
+    /// `slot`'s list: the pane always answers; a window while it shows a
+    /// List (`M/DocumentModel.swift:451-470`).
+    pub fn list_in(&self, slot: DetailSlot) -> Option<&ListModel> {
+        self.editor.lists.get(slot)
+    }
+
+    /// `slot`'s detail while `slot` has a list.
+    fn list_detail(&self, slot: DetailSlot) -> Option<&crate::editor::DetailState> {
+        self.list_in(slot)?;
+        self.detail_in(slot)
     }
 
     /// The app's list preferences as this document holds them.
@@ -145,66 +158,103 @@ impl DocumentModel {
         self.list_prefs = prefs;
     }
 
-    /// The list's target: the detail's.
+    /// The pane's list target: the detail's.
     pub fn list_target(&self) -> Option<EditorTarget> {
-        self.layout().detail.as_ref().map(|d| d.target)
+        self.list_target_in(DetailSlot::Pane)
+    }
+
+    /// `slot`'s list target: its detail's.
+    pub fn list_target_in(&self, slot: DetailSlot) -> Option<EditorTarget> {
+        self.list_detail(slot).map(|d| d.target)
     }
 
     /// A list editor shows in the detail pane.
     pub fn list_open(&self) -> bool {
-        self.layout()
-            .detail
-            .as_ref()
+        self.list_open_in(DetailSlot::Pane)
+    }
+
+    /// A list editor shows in `slot`.
+    pub fn list_open_in(&self, slot: DetailSlot) -> bool {
+        self.list_detail(slot)
             .is_some_and(|d| d.kind == crate::editor::DetailEditorKind::List)
     }
 
-    /// The list's own filter, else the default one.
     pub fn list_filter(&self) -> ListFilter {
-        self.layout()
-            .detail
-            .as_ref()
+        self.list_filter_in(DetailSlot::Pane)
+    }
+
+    /// `slot`'s own filter, else the default one
+    /// (`T/ListEditorModelTests.swift:105-107`).
+    pub fn list_filter_in(&self, slot: DetailSlot) -> ListFilter {
+        self.list_detail(slot)
             .and_then(|d| d.list_filter.clone())
             .unwrap_or_else(|| self.list_prefs.default_filter.clone())
     }
 
     pub fn list_columns(&self) -> Vec<ListColumn> {
-        let lanes = self.list_built().map_or(0, |b| b.lanes);
+        self.list_columns_in(DetailSlot::Pane)
+    }
+
+    pub fn list_columns_in(&self, slot: DetailSlot) -> Vec<ListColumn> {
+        let lanes = self.list_built(slot).map_or(0, |b| b.lanes);
         self.list_prefs.columns.visible(lanes)
     }
 
-    /// The rows, built once per snapshot version, target, filter and
-    /// columns.
     pub fn list_rows(&self) -> Arc<[ListRow]> {
-        self.list_built()
+        self.list_rows_in(DetailSlot::Pane)
+    }
+
+    /// `slot`'s rows, built once per snapshot version, target, filter and
+    /// columns.
+    pub fn list_rows_in(&self, slot: DetailSlot) -> Arc<[ListRow]> {
+        self.list_built(slot)
             .map_or_else(|| Arc::from([]), |b| b.rows.clone())
     }
 
     pub fn list_row(&self, id: &str) -> Option<ListRow> {
-        let b = self.list_built()?;
+        self.list_row_in(DetailSlot::Pane, id)
+    }
+
+    pub fn list_row_in(&self, slot: DetailSlot, id: &str) -> Option<ListRow> {
+        let b = self.list_built(slot)?;
         b.index.get(id).map(|&i| b.rows[i].clone())
     }
 
-    /// The row's index in [`list_rows`](Self::list_rows), by its ID (a
-    /// map built with the rows: no scan).
     pub fn list_index(&self, id: &str) -> Option<usize> {
-        self.list_built()?.index.get(id).copied()
+        self.list_index_in(DetailSlot::Pane, id)
+    }
+
+    /// The row's index in [`list_rows_in`](Self::list_rows_in), by its ID
+    /// (a map built with the rows: no scan).
+    pub fn list_index_in(&self, slot: DetailSlot, id: &str) -> Option<usize> {
+        self.list_built(slot)?.index.get(id).copied()
     }
 
     pub fn list_cursor_row(&self) -> Option<ListRow> {
-        self.list_row(self.editor.list.cursor.as_deref()?)
+        self.list_cursor_row_in(DetailSlot::Pane)
     }
 
-    /// What cell text needs (names, seconds, meter), built with the rows.
+    pub fn list_cursor_row_in(&self, slot: DetailSlot) -> Option<ListRow> {
+        self.list_row_in(slot, self.list_in(slot)?.cursor.as_deref()?)
+    }
+
     pub fn list_context(&self) -> Arc<ListContext> {
-        self.list_built()
+        self.list_context_in(DetailSlot::Pane)
+    }
+
+    /// What cell text needs (names, seconds, meter), built with `slot`'s
+    /// rows.
+    pub fn list_context_in(&self, slot: DetailSlot) -> Arc<ListContext> {
+        self.list_built(slot)
             .map_or_else(|| Arc::new(ListContext::new(0)), |b| b.context.clone())
     }
 
     /// The instrument list (Destination column and filter), per snapshot;
-    /// the last answer while the core cannot give one.
+    /// the last answer while the core cannot give one. Every slot shares
+    /// the pane's cache.
     pub fn list_destinations(&self) -> Arc<[DestRow]> {
         let version = self.snapshot().version;
-        let mut cache = lock(&self.editor.list.dests);
+        let mut cache = lock(&self.editor.lists.pane.dests);
         if let Some((v, rows)) = &*cache
             && *v == version
         {
@@ -220,25 +270,26 @@ impl DocumentModel {
         rows
     }
 
-    fn list_built(&self) -> Option<Arc<Built>> {
-        let target = self.list_target()?;
+    fn list_built(&self, slot: DetailSlot) -> Option<Arc<Built>> {
+        let model = self.list_in(slot)?;
+        let target = self.list_target_in(slot)?;
         let key = RowsKey {
             version: self.snapshot().version,
             shown: self.selected_seq(),
             target,
-            filter: self.list_filter(),
+            filter: self.list_filter_in(slot),
             columns: self.list_prefs.columns,
         };
-        if let Some(b) = &*lock(&self.editor.list.built)
+        if let Some(b) = &*lock(&model.built)
             && b.key == key
         {
             return Some(b.clone());
         }
         let built = Arc::new(self.build_list(key));
-        *lock(&self.editor.list.builds) += 1;
+        *lock(&model.builds) += 1;
         // A build from a busy core's older reads is built again next time.
         if built.fresh {
-            *lock(&self.editor.list.built) = Some(built.clone());
+            *lock(&model.built) = Some(built.clone());
         }
         Some(built)
     }
@@ -342,18 +393,35 @@ impl DocumentModel {
         }
     }
 
-    /// Moves the keyboard cursor (the view's last selected row).
     pub fn list_set_cursor(&mut self, id: Option<String>) {
-        self.editor.list.cursor = id;
+        self.list_set_cursor_in(DetailSlot::Pane, id);
     }
 
-    /// Commits typed text (Return or Tab); false when refused (the status
-    /// line says why) or the row is gone.
+    /// Moves `slot`'s keyboard cursor (the view's last selected row);
+    /// nothing for a slot with no list.
+    pub fn list_set_cursor_in(&mut self, slot: DetailSlot, id: Option<String>) {
+        if let Some(l) = self.editor.lists.get_mut(slot) {
+            l.cursor = id;
+        }
+    }
+
     pub fn list_commit(&mut self, text: &str, id: &str, column: ListColumn) -> bool {
-        let Some(r) = self.list_row(id) else {
+        self.list_commit_in(DetailSlot::Pane, text, id, column)
+    }
+
+    /// Commits typed text (Return or Tab) in `slot`'s list; false when
+    /// refused (the status line says why) or the row is gone.
+    pub fn list_commit_in(
+        &mut self,
+        slot: DetailSlot,
+        text: &str,
+        id: &str,
+        column: ListColumn,
+    ) -> bool {
+        let Some(r) = self.list_row_in(slot, id) else {
             return false;
         };
-        let change = match ListEdit::commit(text, column, &r, &self.list_context()) {
+        let change = match ListEdit::commit(text, column, &r, &self.list_context_in(slot)) {
             Ok(c) => c,
             Err(e) => {
                 self.status = Some(e.0);
@@ -366,55 +434,74 @@ impl DocumentModel {
         if !self.edit(cmd) {
             return false;
         }
-        self.list_follow(&r, tick);
+        self.list_follow(slot, &r, tick);
         true
     }
 
     /// The cursor stays on the edited row: an event keeps its ID (and
     /// becomes the selection); a map row is found again by kind and tick.
-    fn list_follow(&mut self, r: &ListRow, tick: i64) {
+    fn list_follow(&mut self, slot: DetailSlot, r: &ListRow, tick: i64) {
         if r.event().is_some() {
-            self.editor.list.cursor = Some(r.id().to_owned());
-            self.list_select(&[r.id().to_owned()]);
+            self.list_set_cursor_in(slot, Some(r.id().to_owned()));
+            self.list_select_in(slot, &[r.id().to_owned()]);
         } else if let Some(found) = self
-            .list_rows()
+            .list_rows_in(slot)
             .iter()
             .find(|x| x.kind() == r.kind() && x.tick() == tick)
         {
-            self.editor.list.cursor = Some(found.id().to_owned());
+            let id = found.id().to_owned();
+            self.list_set_cursor_in(slot, Some(id));
         }
     }
 
-    /// What Insert offers here: map kinds only for a whole sequence.
     pub fn list_insert_kinds(&self) -> Vec<ListKind> {
-        let whole = self.list_target().is_some_and(|t| t.lane().is_none());
+        self.list_insert_kinds_in(DetailSlot::Pane)
+    }
+
+    /// What Insert offers in `slot`: map kinds only for a whole sequence.
+    pub fn list_insert_kinds_in(&self, slot: DetailSlot) -> Vec<ListKind> {
+        let whole = self
+            .list_target_in(slot)
+            .is_some_and(|t| t.lane().is_none());
         ListKind::INSERTABLE
             .into_iter()
             .filter(|k| whole || k.event_kind().is_some())
             .collect()
     }
 
-    /// Inserts `kind`, or the last inserted kind.
     pub fn list_insert(&mut self, kind: Option<ListKind>) {
-        let Some(t) = self.list_target() else { return };
-        let k = kind.unwrap_or(self.editor.list.last_insert_kind);
+        self.list_insert_in(DetailSlot::Pane, kind);
+    }
+
+    /// Inserts `kind`, or `slot`'s last inserted kind, into `slot`'s list.
+    pub fn list_insert_in(&mut self, slot: DetailSlot, kind: Option<ListKind>) {
+        let Some(t) = self.list_target_in(slot) else {
+            return;
+        };
+        let Some(last) = self.list_in(slot).map(|l| l.last_insert_kind) else {
+            return;
+        };
+        let k = kind.unwrap_or(last);
         if matches!(k, ListKind::Reference | ListKind::AudioRegion) {
             self.status = Some(INSERT_REFERENCE.into());
             return;
         }
-        if !self.list_insert_kinds().contains(&k) {
+        if !self.list_insert_kinds_in(slot).contains(&k) {
             self.status = Some(INSERT_MAP_NEEDS_SEQUENCE.into());
             return;
         }
-        let tick = self.list_insert_tick();
+        let tick = self.list_insert_tick(slot);
         let seq = t.seq();
         let lane = match t.lane() {
             Some(lane) => Some(LaneRef { seq, lane }),
-            None => self.list_cursor_row().and_then(|r| r.lane()).or_else(|| {
-                self.lane_rows(seq)
-                    .first()
-                    .map(|l| LaneRef { seq, lane: l.id })
-            }),
+            None => self
+                .list_cursor_row_in(slot)
+                .and_then(|r| r.lane())
+                .or_else(|| {
+                    self.lane_rows(seq)
+                        .first()
+                        .map(|l| LaneRef { seq, lane: l.id })
+                }),
         };
         let info = self.sequence_info(seq).cloned();
         let Some(cmd) = ListInsert::command(k, tick, lane, seq, info.as_ref()) else {
@@ -429,15 +516,17 @@ impl DocumentModel {
             return;
         };
         let before: BTreeSet<u64> = self
-            .list_rows()
+            .list_rows_in(slot)
             .iter()
             .filter_map(|r| r.event().map(|e| e.id))
             .collect();
         if !self.edit(cmd) {
             return;
         }
-        self.editor.list.last_insert_kind = k;
-        let rows = self.list_rows();
+        if let Some(l) = self.editor.lists.get_mut(slot) {
+            l.last_insert_kind = k;
+        }
+        let rows = self.list_rows_in(slot);
         let made = if k.event_kind().is_none() {
             rows.iter().find(|r| r.kind() == k && r.tick() >= tick)
         } else {
@@ -447,9 +536,9 @@ impl DocumentModel {
         if let Some(made) = made {
             let id = made.id().to_owned();
             let is_event = made.event().is_some();
-            self.editor.list.cursor = Some(id.clone());
+            self.list_set_cursor_in(slot, Some(id.clone()));
             if is_event {
-                self.list_select(&[id]);
+                self.list_select_in(slot, &[id]);
             }
         }
     }
@@ -457,11 +546,11 @@ impl DocumentModel {
     /// The cursor row's tick, else the stopped transport's when it lies in
     /// the target and is on this list's own sequence, else the target's
     /// start.
-    fn list_insert_tick(&self) -> i64 {
-        if let Some(r) = self.list_cursor_row() {
+    fn list_insert_tick(&self, slot: DetailSlot) -> i64 {
+        if let Some(r) = self.list_cursor_row_in(slot) {
             return r.tick();
         }
-        let Some(t) = self.list_target() else {
+        let Some(t) = self.list_target_in(slot) else {
             return 0;
         };
         let range = match t {
@@ -482,10 +571,17 @@ impl DocumentModel {
     /// undo step "Delete", all or nothing; the first tempo and meter
     /// changes stay, and the status says so.
     pub fn list_delete(&mut self, ids: &[String]) {
-        let Some(t) = self.list_target() else { return };
+        self.list_delete_in(DetailSlot::Pane, ids);
+    }
+
+    /// [`list_delete`](Self::list_delete) in `slot`'s list.
+    pub fn list_delete_in(&mut self, slot: DetailSlot, ids: &[String]) {
+        let Some(t) = self.list_target_in(slot) else {
+            return;
+        };
         let set: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let chosen: Vec<ListRow> = self
-            .list_rows()
+            .list_rows_in(slot)
             .iter()
             .filter(|r| set.contains(r.id()))
             .cloned()
@@ -503,13 +599,18 @@ impl DocumentModel {
         if let Some(first) = first {
             self.status = Some(first.into());
         }
-        self.editor.list.cursor = None;
+        self.list_set_cursor_in(slot, None);
     }
 
     /// Selected rows become the document selection (their events and
     /// tracks); the time range goes.
     pub fn list_select(&mut self, ids: &[String]) {
-        let rows = self.list_rows();
+        self.list_select_in(DetailSlot::Pane, ids);
+    }
+
+    /// `slot`'s selected rows become the document selection.
+    pub fn list_select_in(&mut self, slot: DetailSlot, ids: &[String]) {
+        let rows = self.list_rows_in(slot);
         let set: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let chosen: Vec<&ListRow> = rows.iter().filter(|r| set.contains(r.id())).collect();
         let mut lanes: Vec<LaneRef> = vec![];
@@ -531,54 +632,150 @@ impl DocumentModel {
         });
     }
 
-    /// Gives this list its own filter.
     pub fn list_set_filter(&mut self, filter: ListFilter) {
-        self.update_layout(|l| {
-            if let Some(d) = &mut l.detail {
-                d.list_filter = Some(filter);
-            }
-        });
+        self.list_set_filter_in(DetailSlot::Pane, filter);
+    }
+
+    /// Gives `slot`'s list its own filter (in its detail); nothing for a
+    /// slot with no list.
+    pub fn list_set_filter_in(&mut self, slot: DetailSlot, filter: ListFilter) {
+        if self.list_in(slot).is_none() {
+            return;
+        }
+        self.update_detail_in(slot, |d| d.list_filter = Some(filter));
     }
 
     pub fn list_toggle_kind(&mut self, kind: ListKind) {
-        let mut f = self.list_filter();
+        self.list_toggle_kind_in(DetailSlot::Pane, kind);
+    }
+
+    pub fn list_toggle_kind_in(&mut self, slot: DetailSlot, kind: ListKind) {
+        let mut f = self.list_filter_in(slot);
         if !f.hidden_kinds.remove(&kind) {
             f.hidden_kinds.insert(kind);
         }
-        self.list_set_filter(f);
+        self.list_set_filter_in(slot, f);
     }
 
     pub fn list_shows_dest(&self, dest: u64) -> bool {
-        self.list_filter()
+        self.list_shows_dest_in(DetailSlot::Pane, dest)
+    }
+
+    pub fn list_shows_dest_in(&self, slot: DetailSlot, dest: u64) -> bool {
+        self.list_filter_in(slot)
             .shown_dests
             .is_none_or(|d| d.contains(&dest))
     }
 
-    /// Shows or hides destination `dest`; showing them all is no
-    /// destination filter.
     pub fn list_toggle_dest(&mut self, dest: u64) {
-        let mut f = self.list_filter();
+        self.list_toggle_dest_in(DetailSlot::Pane, dest);
+    }
+
+    /// Shows or hides destination `dest` in `slot`'s list; showing them
+    /// all is no destination filter.
+    pub fn list_toggle_dest_in(&mut self, slot: DetailSlot, dest: u64) {
+        let mut f = self.list_filter_in(slot);
         let all: BTreeSet<u64> = self.list_destinations().iter().map(|d| d.id).collect();
         let mut shown = f.shown_dests.clone().unwrap_or_else(|| all.clone());
         if !shown.remove(&dest) {
             shown.insert(dest);
         }
         f.shown_dests = (shown != all).then_some(shown);
-        self.list_set_filter(f);
+        self.list_set_filter_in(slot, f);
+    }
+
+    pub fn list_show_everything(&mut self) {
+        self.list_show_everything_in(DetailSlot::Pane);
     }
 
     /// "Show Everything": no kinds hidden, every destination.
-    pub fn list_show_everything(&mut self) {
-        self.list_set_filter(ListFilter::default());
+    pub fn list_show_everything_in(&mut self, slot: DetailSlot) {
+        self.list_set_filter_in(slot, ListFilter::default());
     }
 
-    /// The table has the keyboard: Return no longer returns to start
-    /// (Space still plays).
+    /// Some list's table has the keyboard: Return no longer returns to
+    /// start (Space still plays).
     pub fn list_focused(&self) -> bool {
-        self.list_focused
+        self.list_focused.is_some()
+    }
+
+    /// `slot`'s table has the keyboard.
+    pub fn list_focused_in(&self, slot: DetailSlot) -> bool {
+        self.list_focused == Some(slot)
     }
 
     pub fn set_list_focused(&mut self, focused: bool) {
-        self.list_focused = focused;
+        self.set_list_focused_in(DetailSlot::Pane, focused);
+    }
+
+    /// `slot`'s table took (`true`) or gave up the keyboard. Taking it
+    /// makes `slot` the active list; giving it up clears the focus only
+    /// when `slot` holds it, so a blur elsewhere keeps it
+    /// (`T/TornFocusTests.swift:24-31`). A slot showing no List is ignored.
+    pub fn set_list_focused_in(&mut self, slot: DetailSlot, focused: bool) {
+        if focused {
+            if self.list_open_in(slot) {
+                self.list_focused = Some(slot);
+                self.active_list = Some(slot);
+            }
+        } else if self.list_focused == Some(slot) {
+            self.list_focused = None;
+        }
+    }
+
+    /// The list the keyboard was last in (Insert Event's), if any.
+    pub fn active_list(&self) -> Option<DetailSlot> {
+        self.active_list
+    }
+
+    /// The list Insert Event acts on: the active list while its slot
+    /// shows a List (`M/DocumentModel.swift:489-493`), else the pane's
+    /// while it is open (10d Ruling 8).
+    pub fn list_command_slot(&self) -> Option<DetailSlot> {
+        if let Some(slot) = self.active_list
+            && self.list_open_in(slot)
+        {
+            return Some(slot);
+        }
+        self.list_open().then_some(DetailSlot::Pane)
+    }
+
+    /// A slot that stops showing a List loses its list: a window's is
+    /// dropped and the pane's retargeted, and the active list and the
+    /// focus go when they name it (`M/DocumentModel.swift:472-487`). A
+    /// window that starts showing one gets a fresh list; one whose target
+    /// changed is retargeted.
+    pub(crate) fn list_slots_changed(&mut self, before: &SlotStates) {
+        let is_list = |s: Option<&(DetailEditorKind, EditorTarget)>| {
+            s.is_some_and(|(k, _)| *k == DetailEditorKind::List)
+        };
+        let now = self.slot_states();
+        if is_list(before.get(&DetailSlot::Pane)) && !is_list(now.get(&DetailSlot::Pane)) {
+            self.editor.lists.pane.retarget();
+        }
+        for id in self.editor.lists.window_ids() {
+            if !is_list(now.get(&DetailSlot::Window(id))) {
+                self.editor.lists.remove(id);
+            }
+        }
+        for (slot, (kind, target)) in &now {
+            let DetailSlot::Window(id) = *slot else {
+                continue;
+            };
+            if *kind != DetailEditorKind::List {
+                continue;
+            }
+            let moved = before.get(slot).is_some_and(|(_, t)| t != target);
+            let l = self.editor.lists.ensure(id);
+            if moved {
+                l.retarget();
+            }
+        }
+        if self.active_list.is_some_and(|s| !self.list_open_in(s)) {
+            self.active_list = None;
+        }
+        if self.list_focused.is_some_and(|s| !self.list_open_in(s)) {
+            self.list_focused = None;
+        }
     }
 }

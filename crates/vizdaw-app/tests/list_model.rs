@@ -568,3 +568,84 @@ fn rows_are_found_by_id_without_a_scan() {
         "debug build bound: {elapsed:?}"
     );
 }
+
+/// Swift `T/ListEditorModelTests.swift:100-107` ("a new list starts from
+/// the default"; Apply to All and Save as Default are not in this app).
+#[test]
+fn a_window_list_and_the_pane_list_keep_their_own_filter() {
+    use vizdaw_app::editor::DetailSlot::{Pane, Window};
+    let (_f, mut m) = list_model(lane_target());
+    m.list_set_cursor(Some("e1".into()));
+    m.list_toggle_kind_in(Pane, ListKind::Note);
+    assert!(m.list_rows().is_empty());
+    let w = m.tear_off(DetailEditorKind::List).unwrap();
+    assert_eq!(
+        m.list_rows_in(Window(w)).len(),
+        2,
+        "a new list starts from the default"
+    );
+    assert_eq!(m.list_filter_in(Window(w)), m.list_prefs().default_filter);
+    m.list_set_cursor_in(Window(w), Some("e2".into()));
+    assert_eq!(m.list_in(Window(w)).unwrap().cursor(), Some("e2"));
+    assert_eq!(m.list().cursor(), Some("e1"), "the pane's cursor stays");
+    // The window's filter is its own detail's.
+    m.list_toggle_kind_in(Window(w), ListKind::Note);
+    assert!(m.list_rows_in(Window(w)).is_empty());
+    m.list_toggle_kind_in(Pane, ListKind::Note);
+    assert_eq!(m.list_rows().len(), 2);
+    assert!(
+        m.list_rows_in(Window(w)).is_empty(),
+        "the window keeps its own"
+    );
+    // A window on another track lists that track, with the pane closed.
+    m.list_show_everything_in(Window(w));
+    m.close_detail();
+    m.set_window_target(w, EditorTarget::Lane { seq: 3, lane: 32 });
+    assert_eq!(ids_in(&m, Window(w)), ["e3"]);
+    assert_eq!(m.list_in(Window(w)).unwrap().cursor(), None, "a new target");
+}
+
+fn ids_in(m: &DocumentModel, slot: vizdaw_app::editor::DetailSlot) -> Vec<String> {
+    m.list_rows_in(slot)
+        .iter()
+        .map(|r| r.id().to_owned())
+        .collect()
+}
+
+/// Swift `T/ListEditorModelTests.swift:311-330`'s rule: Insert Event acts
+/// on the list last focused, else the pane's (10d Ruling 8).
+#[test]
+fn insert_event_goes_to_the_list_last_focused() {
+    use vizdaw_app::editor::DetailSlot::{Pane, Window};
+    let (f, mut m) = list_model(lane_target());
+    let w = m.tear_off(DetailEditorKind::List).unwrap();
+    m.set_window_target(w, EditorTarget::Lane { seq: 3, lane: 32 });
+    m.list_set_cursor(Some("e1".into()));
+    assert_eq!(
+        m.list_command_slot(),
+        Some(Pane),
+        "the pane's while none was focused"
+    );
+    m.set_list_focused_in(Window(w), true);
+    m.set_list_focused_in(Window(w), false);
+    assert_eq!(m.list_command_slot(), Some(Window(w)));
+    commands::run("editors.insert_event", &[], &mut m).unwrap();
+    let lane_of = |f: &FakeSession| match f.edits().last() {
+        Some(EditCommand::Event {
+            edit: EventEdit::Insert { seq, lane, .. },
+        }) => (*seq, *lane),
+        other => panic!("no insert: {other:?}"),
+    };
+    assert_eq!(lane_of(&f), (3, 32));
+    assert_eq!(m.list().cursor(), Some("e1"), "the pane's cursor stays");
+    m.set_list_focused_in(Pane, true);
+    commands::run("editors.insert_event", &[], &mut m).unwrap();
+    assert_eq!(lane_of(&f), (3, 31));
+    // The window gone, the pane's again; no list at all, unavailable.
+    m.set_list_focused_in(Window(w), true);
+    m.close_window(w);
+    assert_eq!(m.list_command_slot(), Some(Pane));
+    m.open_detail(lane_target(), Some(DetailEditorKind::PianoRoll));
+    assert_eq!(m.list_command_slot(), None);
+    assert!(commands::run("editors.insert_event", &[], &mut m).is_err());
+}

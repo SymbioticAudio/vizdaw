@@ -42,7 +42,7 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     DEAD_ZONE, MeterBars, PageFollow, RULER_HEIGHT, TimeAxis, WheelScroll,
 };
-use vizdaw_app::editor::{DetailEditorKind, DetailState, EditorTarget, PaneView};
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, DetailState, EditorTarget, PaneView};
 use vizdaw_app::list::PitchName;
 use vizdaw_app::position::Bbu;
 use vizdaw_app::select_modify::WaveKind;
@@ -373,6 +373,10 @@ impl StripChart {
                 .detail
                 .clone()
                 .filter(|x| x.kind == DetailEditorKind::StripChart),
+            ChartSlot::Window(id) => d
+                .detail_in(DetailSlot::Window(id))
+                .cloned()
+                .filter(|x| x.kind == DetailEditorKind::StripChart),
             ChartSlot::Controllers => {
                 let right = d.layout().views.current().right;
                 (right.shown && right.view == PaneView::Controllers)
@@ -477,6 +481,10 @@ impl StripChartState {
                 .layout()
                 .detail
                 .clone()
+                .filter(|x| x.kind == DetailEditorKind::StripChart)?,
+            ChartSlot::Window(id) => doc
+                .detail_in(DetailSlot::Window(id))
+                .cloned()
                 .filter(|x| x.kind == DetailEditorKind::StripChart)?,
             ChartSlot::Controllers => doc.strip_state(slot)?,
         };
@@ -679,7 +687,7 @@ fn body(
     .left_0()
     .size_full();
     div()
-        .id(("strip-chart", slot as usize))
+        .id(("strip-chart", slot_index(slot)))
         .track_focus(&chart.focus)
         .relative()
         .flex_1()
@@ -1148,10 +1156,23 @@ fn strip_point(
     )
 }
 
+/// A chart's element ID number: the pane 0, the Controllers 1, a window
+/// 2 + its ID (window IDs are never reused).
+fn slot_index(slot: ChartSlot) -> usize {
+    match slot {
+        ChartSlot::Pane => 0,
+        ChartSlot::Controllers => 1,
+        ChartSlot::Window(id) => usize::try_from(id.0)
+            .unwrap_or(usize::MAX - 2)
+            .saturating_add(2),
+    }
+}
+
 impl DocumentWindow {
     pub(crate) fn chart_mut(&mut self, slot: ChartSlot) -> &mut StripChart {
         match slot {
-            ChartSlot::Pane => &mut self.strip_chart,
+            // An editor window's chart is its own `strip_chart`.
+            ChartSlot::Pane | ChartSlot::Window(_) => &mut self.strip_chart,
             ChartSlot::Controllers => &mut self.controllers_chart,
         }
     }
@@ -1159,7 +1180,7 @@ impl DocumentWindow {
     /// The chart in `slot`.
     pub fn strip_chart(&self, slot: ChartSlot) -> &StripChart {
         match slot {
-            ChartSlot::Pane => &self.strip_chart,
+            ChartSlot::Pane | ChartSlot::Window(_) => &self.strip_chart,
             ChartSlot::Controllers => &self.controllers_chart,
         }
     }
@@ -1204,18 +1225,28 @@ impl DocumentWindow {
     /// The window lost the keyboard: each chart's press is dropped and its
     /// stroke cancelled (its release may go elsewhere).
     pub(crate) fn charts_deactivated(&mut self, cx: &mut Context<Self>) {
-        for slot in [ChartSlot::Pane, ChartSlot::Controllers] {
+        for slot in self.chart_slots() {
             self.end_chart_stroke(slot, cx);
         }
     }
 
-    /// The document window closes: the charts' strokes go first.
-    pub(crate) fn charts_closing(
-        pane: &mut StripChart,
-        controllers: &mut StripChart,
+    /// The charts this window draws: an editor window's own, else the
+    /// pane's and the Controllers'. A window never ends another's stroke.
+    fn chart_slots(&self) -> Vec<ChartSlot> {
+        match self.kind() {
+            crate::app_state::WindowKind::Editor(id) => vec![ChartSlot::Window(id)],
+            // The Mixer window draws no chart: it ends nobody's stroke.
+            crate::app_state::WindowKind::Mixer => vec![],
+            _ => vec![ChartSlot::Pane, ChartSlot::Controllers],
+        }
+    }
+
+    /// The window closes: its charts' strokes go first.
+    pub(crate) fn charts_closing<'a>(
+        charts: impl IntoIterator<Item = &'a mut StripChart>,
         d: &mut DocumentModel,
     ) {
-        for c in [pane, controllers] {
+        for c in charts {
             c.drop_press();
             d.strip_stroke_cancelled(c.slot);
         }
@@ -1573,7 +1604,7 @@ fn bar(
     let slot = state.slot;
     let s = state.settings;
     let close: fn(&mut DocumentWindow) = match slot {
-        ChartSlot::Pane => close_pane_menu,
+        ChartSlot::Pane | ChartSlot::Window(_) => close_pane_menu,
         ChartSlot::Controllers => close_controllers_menu,
     };
     let mut row = div()

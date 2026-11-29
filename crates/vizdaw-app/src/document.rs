@@ -85,8 +85,12 @@ pub struct DocumentModel {
     reads: Mutex<Reads>,
     /// The app's list preferences (default filter, columns), as last given.
     pub(crate) list_prefs: crate::list::ListPrefs,
-    /// The list table has the keyboard (Swift `EditorModel.listFocused`).
-    pub(crate) list_focused: bool,
+    /// The list whose table has the keyboard (Swift
+    /// `EditorModel.listFocused`).
+    pub(crate) list_focused: Option<crate::editor::DetailSlot>,
+    /// The list the keyboard was last in: Insert Event's (Swift
+    /// `DocumentModel.activeList`).
+    pub(crate) active_list: Option<crate::editor::DetailSlot>,
     /// The mixer, made when first asked, and its strip selection.
     pub(crate) mixer: crate::mixer::DocMixer,
     /// The plug-in tick's news for the plug-in windows (host H2).
@@ -177,8 +181,15 @@ pub struct DocumentModel {
     /// The bottom pane's and the Controllers' Strip Charts, and the
     /// automation targets they share (slice 10c).
     pub(crate) strip_charts: crate::strip_chart::StripCharts,
-    /// The bottom pane's Drum Grid (slice 10d).
-    pub(crate) drum_grid: crate::drum_grid::DrumGridModel,
+    /// One Drum Grid per slot: the bottom pane's, and each torn-off
+    /// window's while it shows one (slice 10e).
+    pub(crate) drum_grids: crate::editor::SlotModels<crate::drum_grid::DrumGridModel>,
+    /// The grid last pressed in, which the Drum menu acts on
+    /// (`M/DocumentModel.swift:396`).
+    pub(crate) active_drum_grid: Option<crate::editor::DetailSlot>,
+    /// The extend every grid's strokes call (`None`: the core's; a test
+    /// seam).
+    pub(crate) drum_extend: Option<crate::drum_grid::DrumExtend>,
 }
 
 /// What the arrangement reads of one track, read when first asked for.
@@ -277,7 +288,8 @@ impl DocumentModel {
             lane_reads: vec![],
             reads: Mutex::new(Reads::default()),
             list_prefs: crate::list::ListPrefs::default(),
-            list_focused: false,
+            list_focused: None,
+            active_list: None,
             mixer: crate::mixer::DocMixer::default(),
             plugin_news: crate::plugin_window::PluginNews::default(),
             jobs: vec![],
@@ -316,13 +328,17 @@ impl DocumentModel {
             select_modify: Default::default(),
             nudge_settings: Default::default(),
             strip_charts: Default::default(),
-            drum_grid: Default::default(),
+            drum_grids: Default::default(),
+            active_drum_grid: None,
+            drum_extend: None,
         };
         model.refresh_project_info();
         // The time left reads the core's free space from the start.
         model.refresh_record(true);
         model.reset_infos();
         model.refresh_lanes();
+        // The windows saved with the project get their editors' models.
+        model.slots_changed(crate::editor::SlotStates::new());
         Ok(model)
     }
 
@@ -339,6 +355,7 @@ impl DocumentModel {
         if gone {
             self.selected_seq = first_sequence(&s);
         }
+        let slots = self.slot_states();
         self.editor.prune(&s);
         {
             let reads = self.reads.get_mut().unwrap_or_else(|e| e.into_inner());
@@ -365,6 +382,11 @@ impl DocumentModel {
         // Step entry ends the moment its track is gone.
         self.check_step_target();
         self.after_sync();
+        // A pruned pane or window: each editor's slot follows (after the
+        // gesture's own check, which says why it ended).
+        if self.slot_states() != slots {
+            self.slots_changed(slots);
+        }
     }
 
     fn reset_infos(&mut self) {
@@ -767,7 +789,7 @@ impl DocumentModel {
     /// Return (Return to Start) also waits while the list table has the
     /// keyboard; Space still plays.
     pub fn return_key_enabled(&self) -> bool {
-        self.surface_acting || (self.transport_keys_enabled() && !self.list_focused)
+        self.surface_acting || (self.transport_keys_enabled() && self.list_focused.is_none())
     }
 
     /// Where the last Play started; Stop returns there.

@@ -324,14 +324,14 @@ fn a_saved_drum_grid_last_editor_opens_the_drum_grid() {
     assert_eq!(v["lastKind"], json);
 }
 
-/// `editors.strip_chart` (⌘3) shows the Strip Chart; the torn-off window
-/// comes later.
+/// `editors.strip_chart` (⌘3) shows the Strip Chart; Open Strip Chart in
+/// Window is an editor command too.
 #[test]
 fn editors_strip_chart_shows_the_chart() {
     let f = Arc::new(editor_fake());
     let mut m = model(&f);
     assert!(commands::EDITOR_COMMANDS.contains(&"editors.strip_chart"));
-    assert!(!commands::EDITOR_COMMANDS.contains(&"editors.strip_chart_window"));
+    assert!(commands::EDITOR_COMMANDS.contains(&"editors.strip_chart_window"));
     commands::run("editors.strip_chart", &[], &mut m).unwrap();
     assert_eq!(m.detail_kind_name(), "strip_chart");
 }

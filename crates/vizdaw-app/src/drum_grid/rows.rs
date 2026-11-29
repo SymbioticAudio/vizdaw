@@ -3,7 +3,9 @@
 //! row header's drop, and the track menu's play quantize and nudge. Each
 //! is one edit (one undo step). The row edits act on the selected row by
 //! track and row ID, read from the shown sequence's drum tracks, never on
-//! the row now at some index. The rules are the core's (Ruling 1).
+//! the row now at some index. The rules are the core's (Ruling 1). Each
+//! takes the slot whose grid it acts on (`*_in`); the plain names are the
+//! pane's.
 
 use std::sync::OnceLock;
 
@@ -14,6 +16,7 @@ use vizdaw_ffi::edit::{EditCommand, LaneEdit, QuantizeRow};
 
 use super::{DrumRowKey, NO_ROW, NO_TRACK_TO_ADD, every_note_taken};
 use crate::document::DocumentModel;
+use crate::editor::DetailSlot;
 
 /// The track menu's play quantize choices, built once
 /// (`M/DrumGridModel.swift:351`).
@@ -36,8 +39,8 @@ impl DocumentModel {
 
     /// The shown sequence and the selected row while it exists; else the
     /// status says to select one.
-    fn drum_selected_or_say(&mut self) -> Option<(u64, DrumLaneRow, DrumRowRow)> {
-        match (self.drum_seq(), self.drum_selected()) {
+    fn drum_selected_or_say(&mut self, slot: DetailSlot) -> Option<(u64, DrumLaneRow, DrumRowRow)> {
+        match (self.drum_seq_in(slot), self.drum_selected_in(slot)) {
             (Some(seq), Some((lane, row))) => Some((seq, lane, row)),
             _ => {
                 self.status = Some(NO_ROW.into());
@@ -46,10 +49,15 @@ impl DocumentModel {
         }
     }
 
+    pub fn drum_add_row(&mut self) -> bool {
+        self.drum_add_row_in(DetailSlot::Pane)
+    }
+
     /// A row for the next free kit note in the current track; it becomes
     /// the selected row (`M/DrumGridModel.swift:279-294`).
-    pub fn drum_add_row(&mut self) -> bool {
-        let (Some(seq), Some(lane)) = (self.drum_seq(), self.drum_current_lane()) else {
+    pub fn drum_add_row_in(&mut self, slot: DetailSlot) -> bool {
+        let (Some(seq), Some(lane)) = (self.drum_seq_in(slot), self.drum_current_lane_in(slot))
+        else {
             self.status = Some(NO_TRACK_TO_ADD.into());
             return false;
         };
@@ -68,13 +76,14 @@ impl DocumentModel {
         }) {
             return false;
         }
-        let lanes = self.drum_lanes();
+        let lanes = self.drum_lanes_in(slot);
         if let Some(r) = lanes
             .iter()
             .find(|l| l.lane == lane.lane)
             .and_then(|l| l.rows.iter().find(|r| r.note == note && r.dest.is_none()))
+            && let Some(g) = self.drum_grid_mut(slot)
         {
-            self.drum_grid.selected = Some(DrumRowKey {
+            g.selected = Some(DrumRowKey {
                 lane: lane.lane,
                 row: r.id,
             });
@@ -82,9 +91,13 @@ impl DocumentModel {
         true
     }
 
-    /// Removes the selected row and its notes (`:298-304`).
     pub fn drum_remove_selected_row(&mut self) -> bool {
-        let Some((seq, lane, row)) = self.drum_selected_or_say() else {
+        self.drum_remove_selected_row_in(DetailSlot::Pane)
+    }
+
+    /// Removes the selected row and its notes (`:298-304`).
+    pub fn drum_remove_selected_row_in(&mut self, slot: DetailSlot) -> bool {
+        let Some((seq, lane, row)) = self.drum_selected_or_say(slot) else {
             return false;
         };
         self.drum_edit(DrumEdit::RemoveRow {
@@ -94,9 +107,13 @@ impl DocumentModel {
         })
     }
 
-    /// Moves the selected row to a track of its own (`:307-313`).
     pub fn drum_split_selected_row(&mut self) -> bool {
-        let Some((seq, lane, row)) = self.drum_selected_or_say() else {
+        self.drum_split_selected_row_in(DetailSlot::Pane)
+    }
+
+    /// Moves the selected row to a track of its own (`:307-313`).
+    pub fn drum_split_selected_row_in(&mut self, slot: DetailSlot) -> bool {
+        let Some((seq, lane, row)) = self.drum_selected_or_say(slot) else {
             return false;
         };
         self.drum_edit(DrumEdit::SplitRow {
@@ -106,10 +123,14 @@ impl DocumentModel {
         })
     }
 
+    pub fn drum_show_velocity(&mut self, on: Option<bool>) -> bool {
+        self.drum_show_velocity_in(DetailSlot::Pane, on)
+    }
+
     /// Shows or hides the selected row's velocity lane (`None` toggles).
     /// Asking for the state it is in sends nothing and is done (`:317-325`).
-    pub fn drum_show_velocity(&mut self, on: Option<bool>) -> bool {
-        let Some((seq, lane, row)) = self.drum_selected_or_say() else {
+    pub fn drum_show_velocity_in(&mut self, slot: DetailSlot, on: Option<bool>) -> bool {
+        let Some((seq, lane, row)) = self.drum_selected_or_say(slot) else {
             return false;
         };
         let show = on.unwrap_or(!row.show_velocity);
@@ -124,14 +145,18 @@ impl DocumentModel {
         })
     }
 
+    pub fn drum_rename(&mut self, key: DrumRowKey, name: &str) -> bool {
+        self.drum_rename_in(DetailSlot::Pane, key, name)
+    }
+
     /// Renames row `key` to `name`, trimmed. An empty name, the current
     /// one or a row the grid does not show sends nothing (`:328-333`).
-    pub fn drum_rename(&mut self, key: DrumRowKey, name: &str) -> bool {
+    pub fn drum_rename_in(&mut self, slot: DetailSlot, key: DrumRowKey, name: &str) -> bool {
         let name = name.trim();
-        let Some(seq) = self.drum_seq() else {
+        let Some(seq) = self.drum_seq_in(slot) else {
             return false;
         };
-        let lanes = self.drum_lanes();
+        let lanes = self.drum_lanes_in(slot);
         let Some(current) = lanes
             .iter()
             .find(|l| l.lane == key.lane)
@@ -150,16 +175,20 @@ impl DocumentModel {
         })
     }
 
+    pub fn drum_drop(&mut self, lane: usize, row: usize, y: f64) -> bool {
+        self.drum_drop_in(DetailSlot::Pane, lane, row, y)
+    }
+
     /// Row `row` of shown track `lane` dragged by its header and released
     /// at height `y` (content coordinates): reordered, moved to another
     /// drum track or split into a new one (the core decides). Indexes that
     /// no longer exist, and a drop that changes nothing, send nothing
     /// (`:339-347`).
-    pub fn drum_drop(&mut self, lane: usize, row: usize, y: f64) -> bool {
-        let Some(seq) = self.drum_seq() else {
+    pub fn drum_drop_in(&mut self, slot: DetailSlot, lane: usize, row: usize, y: f64) -> bool {
+        let Some(seq) = self.drum_seq_in(slot) else {
             return false;
         };
-        let lanes = self.drum_lanes();
+        let lanes = self.drum_lanes_in(slot);
         let Some(r) = lanes.get(lane).and_then(|l| l.rows.get(row)) else {
             return false;
         };
@@ -167,7 +196,7 @@ impl DocumentModel {
             return false;
         };
         let cmd = drum_row_drop(
-            (*self.drum_layout()).clone(),
+            (*self.drum_layout_in(slot)).clone(),
             lanes.iter().map(|l| l.lane).collect(),
             seq,
             lane_index,
@@ -181,9 +210,18 @@ impl DocumentModel {
         }
     }
 
-    /// Sets track `lane`'s play quantize (`None`: off) (`:358-361`).
     pub fn drum_set_quantize(&mut self, lane: u64, q: Option<QuantizeRow>) -> bool {
-        let Some(seq) = self.drum_seq() else {
+        self.drum_set_quantize_in(DetailSlot::Pane, lane, q)
+    }
+
+    /// Sets track `lane`'s play quantize (`None`: off) (`:358-361`).
+    pub fn drum_set_quantize_in(
+        &mut self,
+        slot: DetailSlot,
+        lane: u64,
+        q: Option<QuantizeRow>,
+    ) -> bool {
+        let Some(seq) = self.drum_seq_in(slot) else {
             return false;
         };
         self.edit(EditCommand::Lane {
@@ -195,14 +233,18 @@ impl DocumentModel {
         })
     }
 
+    pub fn drum_nudge(&mut self, lane: u64, steps: i64) -> bool {
+        self.drum_nudge_in(DetailSlot::Pane, lane, steps)
+    }
+
     /// Moves shown track `lane`'s nudge (play shift) by `steps` steps; at
     /// the end of its range it sends nothing and is done (`:365-370`).
-    pub fn drum_nudge(&mut self, lane: u64, steps: i64) -> bool {
-        let Some(seq) = self.drum_seq() else {
+    pub fn drum_nudge_in(&mut self, slot: DetailSlot, lane: u64, steps: i64) -> bool {
+        let Some(seq) = self.drum_seq_in(slot) else {
             return false;
         };
         let Some(current) = self
-            .drum_lanes()
+            .drum_lanes_in(slot)
             .iter()
             .find(|l| l.lane == lane)
             .map(|l| l.play_shift)

@@ -15,7 +15,7 @@ use crate::arrangement::{
     MachineEvent, MeterBars, Modifiers, PPQ, Phase, Point, Rect, TimeAxis, ToolMachine, bar_at,
 };
 use crate::document::DocumentModel;
-use crate::editor::{GESTURE_OPEN, Snap, Tool};
+use crate::editor::{DetailSlot, GESTURE_OPEN, Snap, Tool};
 use crate::select_modify::{GestureOrigin, select_request};
 
 /// Ticks held within the time axis's reach, so sums cannot overflow.
@@ -422,10 +422,8 @@ pub struct RollPointer {
 
 impl DocumentModel {
     /// The meter of the roll's sequence (empty: 4/4, or nothing open).
-    fn roll_meter(&self) -> Vec<MeterEntryRow> {
-        self.layout()
-            .detail
-            .as_ref()
+    fn roll_meter(&self, slot: DetailSlot) -> Vec<MeterEntryRow> {
+        self.detail_in(slot)
             .and_then(|d| self.sequence_info(d.target.seq()))
             .map(|i| i.meter.clone())
             .unwrap_or_default()
@@ -440,15 +438,32 @@ impl DocumentModel {
         width: f32,
         height: f32,
     ) -> RollFrame {
-        RollFrame::new(axis, pitch, width, height, &self.roll_meter())
+        self.roll_frame_in(DetailSlot::Pane, axis, pitch, width, height)
+    }
+
+    /// [`roll_frame`](Self::roll_frame) with `slot`'s meter.
+    pub fn roll_frame_in(
+        &self,
+        slot: DetailSlot,
+        axis: TimeAxis,
+        pitch: PitchAxis,
+        width: f32,
+        height: f32,
+    ) -> RollFrame {
+        RollFrame::new(axis, pitch, width, height, &self.roll_meter(slot))
     }
 
     /// What `p` lands on: the edit track's notes first.
     pub fn roll_hit(&self, frame: &RollFrame, p: Point) -> RollHit {
+        self.roll_hit_in(DetailSlot::Pane, frame, p)
+    }
+
+    /// What `p` lands on in `slot`'s roll: its edit track's notes first.
+    pub fn roll_hit_in(&self, slot: DetailSlot, frame: &RollFrame, p: Point) -> RollHit {
         RollGeometry::hit(
             p,
-            &self.roll_lane_notes(),
-            self.roll_edit_lane(),
+            &self.roll_lane_notes_in(slot),
+            self.roll_edit_lane_in(slot),
             &frame.axis,
             &frame.pitch,
         )
@@ -456,10 +471,14 @@ impl DocumentModel {
 
     /// The pointer's shape over `p` (an arrow above the note area).
     pub fn roll_cursor(&self, frame: &RollFrame, p: Point) -> CursorKind {
+        self.roll_cursor_in(DetailSlot::Pane, frame, p)
+    }
+
+    pub fn roll_cursor_in(&self, slot: DetailSlot, frame: &RollFrame, p: Point) -> CursorKind {
         if p.y < 0. {
             return CursorKind::Arrow;
         }
-        CursorKind::of(&self.roll_hit(frame, p), self.tool())
+        CursorKind::of(&self.roll_hit_in(slot, frame, p), self.tool())
     }
 
     /// A press at `p`: a drag whose release was lost is dropped, then the
@@ -473,13 +492,26 @@ impl DocumentModel {
         clicks: u32,
         modifiers: Modifiers,
     ) -> RollOutcome {
-        let hit = self.roll_hit(frame, p);
+        self.roll_mouse_down_in(DetailSlot::Pane, pointer, frame, p, clicks, modifiers)
+    }
+
+    /// [`roll_mouse_down`](Self::roll_mouse_down) in `slot`'s roll.
+    pub fn roll_mouse_down_in(
+        &mut self,
+        slot: DetailSlot,
+        pointer: &mut RollPointer,
+        frame: &RollFrame,
+        p: Point,
+        clicks: u32,
+        modifiers: Modifiers,
+    ) -> RollOutcome {
+        let hit = self.roll_hit_in(slot, frame, p);
         let events = pointer.machine.down(hit.clone(), p, clicks, modifiers);
-        let mut out = self.roll_drag_events(frame, &mut pointer.drag, &events);
+        let mut out = self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events);
         match (self.tool(), &hit) {
             (Tool::Eraser, _) => {}
             (_, RollHit::Note(n)) => {
-                self.editor.roll.chosen_lane = Some(n.lane);
+                self.roll_choose(slot, n.lane);
                 out.audition.push(AuditionRequest::Sound {
                     pitch: n.row.pitch,
                     velocity: n.row.velocity,
@@ -487,7 +519,7 @@ impl DocumentModel {
                 });
             }
             (Tool::Pencil, RollHit::Empty { pitch, .. }) => {
-                if let Some(lane) = self.roll_edit_lane() {
+                if let Some(lane) = self.roll_edit_lane_in(slot) {
                     out.audition.push(AuditionRequest::Sound {
                         pitch: *pitch,
                         velocity: Pencil::VELOCITY,
@@ -507,8 +539,19 @@ impl DocumentModel {
         p: Point,
         modifiers: Modifiers,
     ) -> RollOutcome {
+        self.roll_mouse_drag_in(DetailSlot::Pane, pointer, frame, p, modifiers)
+    }
+
+    pub fn roll_mouse_drag_in(
+        &mut self,
+        slot: DetailSlot,
+        pointer: &mut RollPointer,
+        frame: &RollFrame,
+        p: Point,
+        modifiers: Modifiers,
+    ) -> RollOutcome {
         let events = pointer.machine.drag(p, modifiers);
-        self.roll_drag_events(frame, &mut pointer.drag, &events)
+        self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events)
     }
 
     /// The release: a click or the drag's end, then silence.
@@ -519,8 +562,19 @@ impl DocumentModel {
         p: Point,
         modifiers: Modifiers,
     ) -> RollOutcome {
+        self.roll_mouse_up_in(DetailSlot::Pane, pointer, frame, p, modifiers)
+    }
+
+    pub fn roll_mouse_up_in(
+        &mut self,
+        slot: DetailSlot,
+        pointer: &mut RollPointer,
+        frame: &RollFrame,
+        p: Point,
+        modifiers: Modifiers,
+    ) -> RollOutcome {
         let events = pointer.machine.up(p, modifiers);
-        let mut out = self.roll_drag_events(frame, &mut pointer.drag, &events);
+        let mut out = self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events);
         out.audition.push(AuditionRequest::Silence);
         out
     }
@@ -534,19 +588,43 @@ impl DocumentModel {
         pointer: &mut RollPointer,
         frame: &RollFrame,
     ) -> RollOutcome {
-        let mut out = self.drop_roll_press(pointer, frame);
+        self.cancel_roll_drag_in(DetailSlot::Pane, pointer, frame)
+    }
+
+    pub fn cancel_roll_drag_in(
+        &mut self,
+        slot: DetailSlot,
+        pointer: &mut RollPointer,
+        frame: &RollFrame,
+    ) -> RollOutcome {
+        let mut out = self.drop_roll_press(slot, pointer, frame);
         out.audition.push(AuditionRequest::Silence);
-        if self.gesture_open() {
+        if self.roll_owns_gesture(slot) {
             self.cancel_gesture();
         }
         out
+    }
+
+    /// The open gesture is the one `slot`'s roll opened.
+    pub(crate) fn roll_owns_gesture(&self, slot: DetailSlot) -> bool {
+        let mine = self.piano_roll_in(slot).and_then(|r| r.serial);
+        mine.is_some() && self.gesture_serial() == mine
     }
 
     /// The canvas was removed from its window (its pane or document
     /// closed; Swift `viewWillMove(toWindow: nil)` → `windowLost`): as
     /// Escape, so a final edit pending on Busy is aborted too.
     pub fn roll_detached(&mut self, pointer: &mut RollPointer, frame: &RollFrame) -> RollOutcome {
-        self.cancel_roll_drag(pointer, frame)
+        self.roll_detached_in(DetailSlot::Pane, pointer, frame)
+    }
+
+    pub fn roll_detached_in(
+        &mut self,
+        slot: DetailSlot,
+        pointer: &mut RollPointer,
+        frame: &RollFrame,
+    ) -> RollOutcome {
+        self.cancel_roll_drag_in(slot, pointer, frame)
     }
 
     /// The window lost the keyboard: a press still held (its release
@@ -558,20 +636,34 @@ impl DocumentModel {
         pointer: &mut RollPointer,
         frame: &RollFrame,
     ) -> RollOutcome {
+        self.roll_deactivated_in(DetailSlot::Pane, pointer, frame)
+    }
+
+    pub fn roll_deactivated_in(
+        &mut self,
+        slot: DetailSlot,
+        pointer: &mut RollPointer,
+        frame: &RollFrame,
+    ) -> RollOutcome {
         if matches!(pointer.machine.phase(), Phase::Idle) {
             return RollOutcome::default();
         }
-        let mut out = self.drop_roll_press(pointer, frame);
+        let mut out = self.drop_roll_press(slot, pointer, frame);
         out.audition.push(AuditionRequest::Silence);
         out
     }
 
     /// The machine's cancel runs and the drag is dropped (its gesture
     /// without an undo step); a press inside the dead zone is forgotten.
-    fn drop_roll_press(&mut self, pointer: &mut RollPointer, frame: &RollFrame) -> RollOutcome {
+    fn drop_roll_press(
+        &mut self,
+        slot: DetailSlot,
+        pointer: &mut RollPointer,
+        frame: &RollFrame,
+    ) -> RollOutcome {
         let events = pointer.machine.cancel();
-        let mut out = self.roll_drag_events(frame, &mut pointer.drag, &events);
-        self.abandon_roll_drag(&mut pointer.drag);
+        let mut out = self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events);
+        self.abandon_roll_drag(slot, &mut pointer.drag);
         out.band = None;
         out
     }
@@ -584,26 +676,37 @@ impl DocumentModel {
         drag: &mut Option<RollDragState>,
         events: &[MachineEvent<RollHit>],
     ) -> RollOutcome {
+        self.roll_drag_events_in(DetailSlot::Pane, frame, drag, events)
+    }
+
+    /// [`roll_drag_events`](Self::roll_drag_events) in `slot`'s roll.
+    pub fn roll_drag_events_in(
+        &mut self,
+        slot: DetailSlot,
+        frame: &RollFrame,
+        drag: &mut Option<RollDragState>,
+        events: &[MachineEvent<RollHit>],
+    ) -> RollOutcome {
         let mut out = RollOutcome::default();
         for e in events {
             match e {
                 MachineEvent::Click { hit, modifiers, .. } => {
-                    self.roll_click(hit, *modifiers, &mut out);
+                    self.roll_click(slot, hit, *modifiers, &mut out);
                 }
                 MachineEvent::Begin {
                     hit,
                     from,
                     modifiers,
                 } => {
-                    *drag = self.roll_begin(frame, hit, *from, *modifiers, &mut out);
+                    *drag = self.roll_begin(slot, frame, hit, *from, *modifiers, &mut out);
                 }
-                MachineEvent::Move { to, .. } => self.roll_move(frame, drag, *to, &mut out),
+                MachineEvent::Move { to, .. } => self.roll_move(slot, frame, drag, *to, &mut out),
                 MachineEvent::End { to, .. } => {
                     if let Some(d) = drag.take() {
-                        self.roll_end(frame, d, *to);
+                        self.roll_end(slot, frame, d, *to);
                     }
                 }
-                MachineEvent::Cancel => self.abandon_roll_drag(drag),
+                MachineEvent::Cancel => self.abandon_roll_drag(slot, drag),
             }
         }
         out.band = drag.as_ref().and_then(RollDragState::band);
@@ -612,16 +715,24 @@ impl DocumentModel {
 
     /// Drops the drag in progress; its gesture (a rubber band has none)
     /// goes without an undo step.
-    fn abandon_roll_drag(&mut self, drag: &mut Option<RollDragState>) {
+    fn abandon_roll_drag(&mut self, slot: DetailSlot, drag: &mut Option<RollDragState>) {
         match drag.take() {
             None | Some(RollDragState::Band { .. }) => {}
             Some(_) => {
-                self.cancel_gesture();
+                if self.roll_owns_gesture(slot) {
+                    self.cancel_gesture();
+                }
             }
         }
     }
 
-    fn roll_click(&mut self, hit: &RollHit, modifiers: Modifiers, out: &mut RollOutcome) {
+    fn roll_click(
+        &mut self,
+        slot: DetailSlot,
+        hit: &RollHit,
+        modifiers: Modifiers,
+        out: &mut RollOutcome,
+    ) {
         match (self.tool(), hit) {
             (Tool::Eraser, RollHit::Note(n)) => {
                 self.edit(EditCommand::Event {
@@ -632,17 +743,18 @@ impl DocumentModel {
             }
             (_, RollHit::Note(n)) => {
                 if modifiers.shift {
-                    self.roll_toggle(n.row.id, n.lane);
+                    self.roll_toggle_in(slot, n.row.id, n.lane);
                 } else {
-                    self.roll_select(&[(n.lane, n.row.id)], false);
+                    self.roll_select_in(slot, &[(n.lane, n.row.id)], false);
                 }
             }
             (Tool::Pencil, RollHit::Empty { tick, pitch }) => {
                 // A gesture, so the undo step reads "Insert Note".
-                let Some(lane) = self.roll_edit_lane() else {
+                let Some(lane) = self.roll_edit_lane_in(slot) else {
                     return;
                 };
                 if !self.open_roll_gesture(
+                    slot,
                     Pencil::LABEL,
                     vec![(lane.seq, lane.lane)],
                     GestureOrigin::Other,
@@ -651,7 +763,7 @@ impl DocumentModel {
                     return;
                 }
                 let snap = self.layout().snap;
-                let meter = self.roll_meter();
+                let meter = self.roll_meter(slot);
                 let start = Pencil::start(*tick, &snap, &meter);
                 let length = Pencil::step(start, &snap, &meter);
                 self.end_gesture(Some(Pencil::command(lane, start, *pitch, length)));
@@ -666,6 +778,7 @@ impl DocumentModel {
 
     fn roll_begin(
         &mut self,
+        slot: DetailSlot,
         frame: &RollFrame,
         hit: &RollHit,
         from: Point,
@@ -676,11 +789,11 @@ impl DocumentModel {
             (Tool::Eraser, _) => {
                 let erased = Eraser::adding_hit(hit, &[]);
                 let lanes = self
-                    .roll_shown_lanes()
+                    .roll_shown_lanes_in(slot)
                     .iter()
                     .map(|l| (l.seq, l.lane))
                     .collect();
-                if !self.open_roll_gesture(Eraser::LABEL, lanes, GestureOrigin::Other, out) {
+                if !self.open_roll_gesture(slot, Eraser::LABEL, lanes, GestureOrigin::Other, out) {
                     return None;
                 }
                 self.update_gesture(Eraser::command(&erased));
@@ -688,14 +801,14 @@ impl DocumentModel {
             }
             (_, RollHit::Note(n)) => {
                 if !self.is_event_selected(n.row.id) {
-                    self.roll_select(&[(n.lane, n.row.id)], false);
+                    self.roll_select_in(slot, &[(n.lane, n.row.id)], false);
                 }
                 // ⌘ on the end zone is Scale Time: not in this slice, so
                 // the drag does nothing (no gesture, no edit).
                 if modifiers.command && n.zone == NoteZone::End {
                     return None;
                 }
-                let lanes = self.roll_lane_notes();
+                let lanes = self.roll_lane_notes_in(slot);
                 let selected: HashSet<u64> = self.selection().events.iter().copied().collect();
                 let ids = NoteDrag::events(n.row.id, &selected, &lanes);
                 let wanted: HashSet<u64> = ids.iter().copied().collect();
@@ -721,7 +834,7 @@ impl DocumentModel {
                     highest,
                     modifiers.option,
                 );
-                if !self.open_roll_gesture(d.label(), touched, GestureOrigin::Notes, out) {
+                if !self.open_roll_gesture(slot, d.label(), touched, GestureOrigin::Notes, out) {
                     return None;
                 }
                 Some(RollDragState::Notes {
@@ -731,8 +844,9 @@ impl DocumentModel {
                 })
             }
             (Tool::Pencil, RollHit::Empty { tick, pitch }) => {
-                let lane = self.roll_edit_lane()?;
+                let lane = self.roll_edit_lane_in(slot)?;
                 if !self.open_roll_gesture(
+                    slot,
                     Pencil::LABEL,
                     vec![(lane.seq, lane.lane)],
                     GestureOrigin::Other,
@@ -740,7 +854,7 @@ impl DocumentModel {
                 ) {
                     return None;
                 }
-                let start = Pencil::start(*tick, &self.layout().snap, &self.roll_meter());
+                let start = Pencil::start(*tick, &self.layout().snap, &self.roll_meter(slot));
                 Some(RollDragState::Pencil {
                     lane,
                     start,
@@ -760,6 +874,7 @@ impl DocumentModel {
     /// stops (as for any refusal).
     fn open_roll_gesture(
         &mut self,
+        slot: DetailSlot,
         label: &str,
         lanes: Vec<(u64, u64)>,
         origin: GestureOrigin,
@@ -767,6 +882,10 @@ impl DocumentModel {
     ) -> bool {
         let pending = self.gesture_open();
         if self.begin_gesture_from(label, lanes, origin) {
+            let serial = self.gesture_serial();
+            if let Some(r) = self.editor.rolls.get_mut(slot) {
+                r.serial = serial;
+            }
             return true;
         }
         if pending {
@@ -778,6 +897,7 @@ impl DocumentModel {
 
     fn roll_move(
         &mut self,
+        slot: DetailSlot,
         frame: &RollFrame,
         drag: &mut Option<RollDragState>,
         to: Point,
@@ -795,19 +915,19 @@ impl DocumentModel {
                     velocity: nd.pressed.velocity,
                     dest: self.roll_dest(&nd.pressed, nd.lane),
                 };
-                let target = self.roll_target(frame, d, to);
+                let target = self.roll_target(slot, frame, d, to);
                 self.update_gesture(target);
                 out.audition.push(sound);
             }
             RollDragState::Pencil { .. } => {
-                let target = self.roll_target(frame, d, to);
+                let target = self.roll_target(slot, frame, d, to);
                 self.update_gesture(target);
             }
             RollDragState::Erase { erased, last } => {
                 let crossed = Eraser::crossed(
                     *last,
                     to,
-                    &self.roll_lane_notes(),
+                    &self.roll_lane_notes_in(slot),
                     &frame.axis,
                     &frame.pitch,
                 );
@@ -823,7 +943,7 @@ impl DocumentModel {
         }
     }
 
-    fn roll_end(&mut self, frame: &RollFrame, d: RollDragState, to: Point) {
+    fn roll_end(&mut self, slot: DetailSlot, frame: &RollFrame, d: RollDragState, to: Point) {
         if let RollDragState::Band { from, adding, .. } = d {
             let rect = band_rect(from, to);
             // Exact Mode: the band is a Select by Rule over the shown
@@ -834,7 +954,7 @@ impl DocumentModel {
                 let a = frame.pitch.pitch_at(rect.y);
                 let b = frame.pitch.pitch_at(rect.y + rect.height);
                 let lanes = self
-                    .roll_shown_lanes()
+                    .roll_shown_lanes_in(slot)
                     .into_iter()
                     .map(|l| (l.seq, l.lane))
                     .collect();
@@ -846,19 +966,29 @@ impl DocumentModel {
                 ));
                 return;
             }
-            let found =
-                RollGeometry::notes_in(&rect, &self.roll_lane_notes(), &frame.axis, &frame.pitch);
-            self.roll_select(&found, adding);
+            let found = RollGeometry::notes_in(
+                &rect,
+                &self.roll_lane_notes_in(slot),
+                &frame.axis,
+                &frame.pitch,
+            );
+            self.roll_select_in(slot, &found, adding);
             return;
         }
-        let target = self.roll_target(frame, &d, to);
+        let target = self.roll_target(slot, frame, &d, to);
         self.end_gesture(target);
     }
 
     /// The drag's full target with the pointer at `to`.
-    fn roll_target(&self, frame: &RollFrame, d: &RollDragState, to: Point) -> Option<EditCommand> {
+    fn roll_target(
+        &self,
+        slot: DetailSlot,
+        frame: &RollFrame,
+        d: &RollDragState,
+        to: Point,
+    ) -> Option<EditCommand> {
         let snap = self.layout().snap;
-        let meter = self.roll_meter();
+        let meter = self.roll_meter(slot);
         match d {
             RollDragState::Notes {
                 drag,
@@ -881,7 +1011,7 @@ impl DocumentModel {
                 let crossed = Eraser::crossed(
                     *last,
                     to,
-                    &self.roll_lane_notes(),
+                    &self.roll_lane_notes_in(slot),
                     &frame.axis,
                     &frame.pitch,
                 );

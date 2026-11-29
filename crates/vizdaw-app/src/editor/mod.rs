@@ -8,7 +8,9 @@ mod detail;
 mod gesture;
 mod layout;
 mod nudge;
+mod slots;
 mod snap;
+mod windows;
 
 pub use detail::{DetailEditorKind, DetailState, EditorTarget, ListFilter};
 pub use gesture::{Gesture, LANE_REMOVED};
@@ -18,7 +20,12 @@ pub use layout::{
     TransportMarks, ViewLayouts, controllers_key, off_list,
 };
 pub use nudge::NudgeDirection;
+pub(crate) use slots::SlotModels;
 pub use snap::{Division, Snap};
+pub use windows::{
+    DetailSlot, MAX_WINDOWS, NOTHING_TO_TEAR_OFF, SlotStates, TornId, TornWindow, sane_frame,
+    window_title,
+};
 
 use vizdaw_ffi::snapshot::DocSnapshot;
 
@@ -67,16 +74,22 @@ pub struct EditorModel {
     /// The `ui.json` last read or stored: what a save merges into when the
     /// session cannot answer.
     pub(crate) ui_json: Option<String>,
-    /// The detail pane's list (cursor, last inserted kind, cached rows).
-    pub(crate) list: crate::list::ListModel,
-    /// The detail pane's piano roll (edit lane, reveal, cached notes).
-    pub(crate) roll: crate::piano_roll::PianoRollModel,
+    /// Each slot's list (cursor, last inserted kind, cached rows): the
+    /// pane's always, a window's while it shows a List.
+    pub(crate) lists: SlotModels<crate::list::ListModel>,
+    /// Each slot's piano roll (edit lane, reveal, cached notes, held
+    /// note): the pane's always, a window's while it shows a Piano Roll.
+    pub(crate) rolls: SlotModels<crate::piano_roll::PianoRollModel>,
     /// The audition notes held, the note-offs to retry.
     pub(crate) audition: crate::audition::Audition,
     /// Exact Mode: a note or block drag opens the Modify panel with its
     /// amounts instead of applying (Swift `EditorModel.exactMode`). Not
     /// saved.
     pub(crate) exact_mode: bool,
+    /// The largest torn-off window ID this document has held: a closed
+    /// or pruned window's ID is never issued again, so a late event from
+    /// its window cannot reach a new one. Not saved.
+    pub(crate) torn_high_water: u64,
 }
 
 impl EditorModel {
@@ -88,10 +101,24 @@ impl EditorModel {
             gesture: None,
             gestures_begun: 0,
             ui_json: json.map(String::from),
-            list: crate::list::ListModel::default(),
-            roll: crate::piano_roll::PianoRollModel::default(),
+            lists: SlotModels::default(),
+            rolls: SlotModels::default(),
             audition: crate::audition::Audition::default(),
             exact_mode: false,
+            torn_high_water: 0,
+        }
+        .noting_ids()
+    }
+
+    fn noting_ids(mut self) -> Self {
+        self.note_torn_ids();
+        self
+    }
+
+    /// Raises the high-water mark to every window ID the layout holds.
+    fn note_torn_ids(&mut self) {
+        if let Some(max) = self.layout.windows.iter().map(|w| w.id.0).max() {
+            self.torn_high_water = self.torn_high_water.max(max);
         }
     }
 
@@ -109,7 +136,9 @@ impl EditorModel {
     }
 
     pub fn update_layout(&mut self, change: impl FnOnce(&mut EditorLayout)) {
+        self.note_torn_ids();
         change(&mut self.layout);
+        self.note_torn_ids();
     }
 
     /// A drag holds an open edit (until its end or abort went through).
@@ -139,7 +168,7 @@ impl EditorModel {
         kind: Option<DetailEditorKind>,
         main: MainView,
     ) {
-        self.roll.reveal = None;
+        self.rolls.pane.reveal = None;
         let l = &mut self.layout;
         let bottom = &mut l.views.setup_mut(main).bottom;
         bottom.shown = true;
@@ -151,7 +180,7 @@ impl EditorModel {
         let kind = opening;
         let mut next = DetailState::new(kind, target);
         if l.detail.as_ref().is_none_or(|old| old.target != target) {
-            self.list.retarget();
+            self.lists.pane.retarget();
         }
         if let Some(old) = l.detail.take() {
             next.list_filter = old.list_filter;
@@ -186,32 +215,19 @@ impl EditorModel {
             .map_or("none", |d| d.kind.name())
     }
 
-    /// Drops the detail when its sequence or track is gone from `s`; the
-    /// piano roll's shown tracks that are gone leave it silently (none
-    /// left is none).
+    /// Drops the detail and the windows whose sequence or track is gone
+    /// from `s`; the piano roll's shown tracks that are gone leave them
+    /// silently (none left is none; `M/EditorModel+Windows.swift:93-129`).
     pub fn prune(&mut self, s: &DocSnapshot) {
+        self.note_torn_ids();
+        windows::prune_windows(&mut self.layout.windows, s);
         let Some(d) = &mut self.layout.detail else {
             return;
         };
-        let t = d.target;
-        let alive = |lane: u64| {
-            s.lane_revs
-                .iter()
-                .any(|r| r.seq == t.seq() && r.lane == lane)
-        };
-        let seq_gone = !s.sequences.iter().any(|q| q.id == t.seq());
-        let lane_gone = t.lane().is_some_and(|lane| !alive(lane));
-        if seq_gone || lane_gone {
+        if windows::target_gone(s, &d.target) {
             self.layout.detail = None;
             return;
         }
-        if let Some(extra) = d.lanes() {
-            // As Swift: an empty list (a sequence showing none) becomes
-            // the default set too.
-            let kept: Vec<u64> = extra.iter().copied().filter(|&l| alive(l)).collect();
-            if kept.is_empty() || kept.len() != extra.len() {
-                d.set_lanes((!kept.is_empty()).then_some(kept));
-            }
-        }
+        windows::clean_lanes(s, d);
     }
 }

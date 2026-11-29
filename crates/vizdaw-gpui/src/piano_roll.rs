@@ -45,7 +45,7 @@ use vizdaw_app::arrangement::{
     self as model, AutoScroll, DEAD_ZONE, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect,
     TimeAxis, WheelScroll,
 };
-use vizdaw_app::editor::{DetailEditorKind, EditorTarget, Tool};
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
 use vizdaw_app::piano_roll::{
     CursorKind, LaneNotes, PianoRollSettings, PitchAxis, RollFrame, RollGeometry, RollOutcome,
     RollPointer, a11y_label, is_black, key_label,
@@ -135,6 +135,8 @@ pub(crate) enum RollMenu {
 /// The roll's view state, owned by the document window. None of it is
 /// saved; the zoom it shows is the layout's.
 pub struct PianoRoll {
+    /// The pane's roll, or an editor window's.
+    pub(crate) slot: DetailSlot,
     focus: FocusHandle,
     axis: TimeAxis,
     pitch: PitchAxis,
@@ -178,8 +180,9 @@ pub struct PianoRoll {
 }
 
 impl PianoRoll {
-    pub fn new(cx: &mut Context<DocumentWindow>) -> Self {
+    pub fn new(slot: DetailSlot, cx: &mut Context<DocumentWindow>) -> Self {
         PianoRoll {
+            slot,
             focus: cx.focus_handle(),
             axis: Self::fresh_axis(),
             pitch: PitchAxis::default(),
@@ -314,10 +317,9 @@ impl PianoRoll {
     /// zoom (keeping the origin), centres on a new target once its height
     /// is known, and applies a new Pencil reveal for its target.
     pub(crate) fn prepare(&mut self, d: &DocumentModel) -> bool {
+        let slot = self.slot;
         let Some(detail) = d
-            .layout()
-            .detail
-            .as_ref()
+            .detail_in(slot)
             .filter(|x| x.kind == DetailEditorKind::PianoRoll)
         else {
             if self.mounted {
@@ -343,7 +345,7 @@ impl PianoRoll {
         if h > 0. && self.centred_on != Some(target) {
             self.centre(d, target, h);
         }
-        if let Some(r) = d.piano_roll().reveal()
+        if let Some(r) = d.piano_roll_in(slot).and_then(|r| r.reveal())
             && r.target == target
             && self.revealed != Some(r.serial)
         {
@@ -358,8 +360,9 @@ impl PianoRoll {
     /// The shown notes' middle pitch (middle C with none) in the middle
     /// of the view; a block target scrolls to 16 points before its start.
     fn centre(&mut self, d: &DocumentModel, target: EditorTarget, height: f32) {
+        let slot = self.slot;
         self.centred_on = Some(target);
-        let lanes = d.roll_lane_notes();
+        let lanes = d.roll_lane_notes_in(slot);
         let span = lanes
             .iter()
             .flat_map(|l| l.notes().iter().map(|n| n.pitch))
@@ -369,7 +372,7 @@ impl PianoRoll {
             });
         let middle = span.map_or(60, |(lo, hi)| ((u16::from(lo) + u16::from(hi)) / 2) as u8);
         self.pitch = self.pitch.centering(middle, height);
-        if let Some(r) = d.roll_focus_range() {
+        if let Some(r) = d.roll_focus_range_in(slot) {
             let tpp = self.axis.ticks_per_point();
             self.axis = self.axis.scrolled_to(r.start as f64 - 16. * tpp);
         }
@@ -425,17 +428,16 @@ pub struct RollState {
 }
 
 impl RollState {
-    /// The roll on `doc`'s detail target, with `transport`'s playhead at
-    /// `now`; `None` when the detail is not a Piano Roll.
+    /// The roll on `slot`'s detail target, with `transport`'s playhead at
+    /// `now`; `None` when that detail is not a Piano Roll.
     pub fn of(
         doc: &DocumentModel,
+        slot: DetailSlot,
         transport: Option<&TransportModel>,
         now: Instant,
     ) -> Option<Self> {
         let detail = doc
-            .layout()
-            .detail
-            .as_ref()
+            .detail_in(slot)
             .filter(|d| d.kind == DetailEditorKind::PianoRoll)?;
         let target = detail.target;
         let seq = target.seq();
@@ -445,9 +447,9 @@ impl RollState {
                 .find(|r| r.id == id)
                 .map_or_else(|| "Track".to_owned(), |r| r.name.clone())
         };
-        let lane_notes = doc.roll_lane_notes();
+        let lane_notes = doc.roll_lane_notes_in(slot);
         let several = lane_notes.len() > 1;
-        let edit_lane = doc.roll_edit_lane();
+        let edit_lane = doc.roll_edit_lane_in(slot);
         let lanes = lane_notes
             .iter()
             .map(|l| LaneDraw {
@@ -496,7 +498,7 @@ impl RollState {
             range: doc
                 .selection()
                 .time_range
-                .or_else(|| doc.roll_focus_range()),
+                .or_else(|| doc.roll_focus_range_in(slot)),
             playhead,
             playing,
             follow: doc.layout().follow,
@@ -596,7 +598,8 @@ fn bar(
             .map(|(id, name, shown, enabled)| {
                 let id = *id;
                 Entry::toggle(name, *shown, move |this, cx| {
-                    this.with_model(cx, |d| d.roll_toggle_shown(id));
+                    let slot = this.piano_roll.slot;
+                    this.with_model(cx, |d| d.roll_toggle_shown_in(slot, id));
                 })
                 .enabled(*enabled)
             })
@@ -639,7 +642,8 @@ fn bar(
                     None,
                     state.edit_lane == Some(lane),
                     move |this, cx| {
-                        this.with_model(cx, |d| d.roll_set_edit_lane(lane));
+                        let slot = this.piano_roll.slot;
+                        this.with_model(cx, |d| d.roll_set_edit_lane_in(slot, lane));
                     },
                 )
             })
@@ -1164,13 +1168,14 @@ impl DocumentWindow {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut DocumentModel, &mut RollPointer, &RollFrame) -> RollOutcome,
     ) {
+        let slot = self.piano_roll.slot;
         let r = &mut self.piano_roll;
         let mut pointer = std::mem::take(&mut r.pointer);
         let (axis, pitch, w, h) = (r.axis, r.pitch, r.width(), r.body_height());
         let out = self.with_model(cx, |d| {
-            let frame = d.roll_frame(axis, pitch, w, h);
+            let frame = d.roll_frame_in(slot, axis, pitch, w, h);
             let out = f(d, &mut pointer, &frame);
-            d.roll_audition(&out.audition);
+            d.roll_audition_in(slot, &out.audition);
             out
         });
         self.piano_roll.pointer = pointer;
@@ -1187,11 +1192,12 @@ impl DocumentWindow {
     /// The document knows whether the roll has the keyboard (the
     /// channel's keys and Delete read it; GPUI's focus events come late).
     fn set_roll_focused(&mut self, on: bool, cx: &mut Context<Self>) {
+        let slot = self.piano_roll.slot;
         if self
-            .read_model(cx, DocumentModel::roll_focused)
+            .read_model(cx, |d: &DocumentModel| d.roll_focused_in(slot))
             .is_some_and(|f| f != on)
         {
-            self.with_model(cx, |d| d.set_roll_focused(on));
+            self.with_model(cx, |d| d.set_roll_focused_in(slot, on));
         }
     }
 
@@ -1206,6 +1212,7 @@ impl DocumentWindow {
     /// starts a click or a range drag; below, a press of the tool machine
     /// (which may sound the note).
     fn roll_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = self.piano_roll.slot;
         window.focus(&self.piano_roll.focus, cx);
         self.set_roll_focused(true, cx);
         let at = self.piano_roll.content_point(e.position);
@@ -1225,21 +1232,24 @@ impl DocumentWindow {
         self.piano_roll.drag_at = Some((at, m));
         self.piano_roll.released = None;
         self.piano_roll.open_at_down = self.read_model(cx, DocumentModel::gesture_serial).flatten();
-        self.with_roll_pointer(cx, |d, p, f| d.roll_mouse_down(p, f, at, clicks, m));
+        self.with_roll_pointer(cx, |d, p, f| {
+            d.roll_mouse_down_in(slot, p, f, at, clicks, m)
+        });
     }
 
     /// The pointer over the canvas with no press: its shape follows what
     /// it is over.
     fn roll_hover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let slot = self.piano_roll.slot;
         let r = &self.piano_roll;
         if r.pressing() || r.ruler.is_some() || r.key.is_some() {
             return;
         }
         let p = r.content_point(at);
         let (axis, pitch, w, h) = (r.axis, r.pitch, r.width(), r.body_height());
-        let Some(kind) =
-            self.read_model(cx, |d| d.roll_cursor(&d.roll_frame(axis, pitch, w, h), p))
-        else {
+        let Some(kind) = self.read_model(cx, |d| {
+            d.roll_cursor_in(slot, &d.roll_frame_in(slot, axis, pitch, w, h), p)
+        }) else {
             return;
         };
         if kind != self.piano_roll.cursor {
@@ -1260,29 +1270,32 @@ impl DocumentWindow {
     /// A press on the keyboard strip (below its top): the key sounds
     /// through the edit track.
     fn roll_key_press(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let slot = self.piano_roll.slot;
         let Some(pitch) = self.key_pitch(at.y) else {
             return;
         };
         self.piano_roll.key = Some(pitch);
-        self.with_model(cx, |d| d.roll_key_sound(pitch));
+        self.with_model(cx, |d| d.roll_key_sound_in(slot, pitch));
     }
 
     /// A key held on the strip is let go (its release, Escape, or a move
     /// with no button down when the release was missed). Whether one was.
     pub(crate) fn release_roll_key(&mut self, cx: &mut Context<Self>) -> bool {
+        let slot = self.piano_roll.slot;
         if self.piano_roll.key.take().is_none() {
             return false;
         }
-        self.with_model(cx, DocumentModel::roll_key_release);
+        self.with_model(cx, |d: &mut DocumentModel| d.roll_key_release_in(slot));
         true
     }
 
     /// The snapped range between a ruler press at `anchor` and canvas x
     /// `x` (Swift `RulerSelection.range`); `None` when empty.
     fn roll_ruler_range(&self, anchor: i64, x: f32, cx: &App) -> Option<TickRange> {
+        let slot = self.piano_roll.slot;
         let other = self.piano_roll.axis.tick_at(x);
         self.read_model(cx, |d| {
-            let (snap, meter) = roll_snap(d);
+            let (snap, meter) = roll_snap(d, slot);
             let a = snap.apply(anchor.min(other), &meter);
             let b = snap.apply(anchor.max(other), &meter);
             (b > a).then_some(TickRange { start: a, end: b })
@@ -1301,6 +1314,7 @@ impl DocumentWindow {
         held: bool,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.piano_roll.slot;
         if let Some(mut d) = self.piano_roll.ruler {
             d.x = f32::from(at.x - self.piano_roll.layout.get().origin.x);
             if !d.moved && (d.x - d.start_x).abs() <= DEAD_ZONE {
@@ -1322,7 +1336,7 @@ impl DocumentWindow {
                 && pitch != key
             {
                 self.piano_roll.key = Some(pitch);
-                self.with_model(cx, |d| d.roll_key_sound(pitch));
+                self.with_model(cx, |d| d.roll_key_sound_in(slot, pitch));
             }
             return;
         }
@@ -1332,7 +1346,7 @@ impl DocumentWindow {
         let at = self.piano_roll.content_point(at);
         let m = machine_modifiers(m);
         self.piano_roll.drag_at = Some((at, m));
-        self.with_roll_pointer(cx, |d, p, f| d.roll_mouse_drag(p, f, at, m));
+        self.with_roll_pointer(cx, |d, p, f| d.roll_mouse_drag_in(slot, p, f, at, m));
         let r = &self.piano_roll;
         if matches!(r.pointer.machine.phase(), Phase::Dragging { .. })
             && AutoScroll::speed(at.x, r.width()) != 0.
@@ -1346,12 +1360,13 @@ impl DocumentWindow {
     /// tracks; a key is released; below the ruler, a click or the drag's
     /// end. Every release silences.
     fn roll_release(&mut self, at: Point<Pixels>, m: Modifiers, cx: &mut Context<Self>) {
+        let slot = self.piano_roll.slot;
         self.piano_roll._auto_scroll = None;
         if let Some(d) = self.piano_roll.ruler.take() {
             if d.moved {
                 if let Some(range) = d.preview {
                     self.with_model(cx, |m| {
-                        let lanes = m.roll_shown_lanes();
+                        let lanes = m.roll_shown_lanes_in(slot);
                         m.set_selection(SelectionRow {
                             time_range: Some(range),
                             lanes,
@@ -1361,7 +1376,7 @@ impl DocumentWindow {
                 }
             } else {
                 self.with_model(cx, |m| {
-                    let (snap, meter) = roll_snap(m);
+                    let (snap, meter) = roll_snap(m, slot);
                     m.locate(snap.apply(d.anchor, &meter));
                 });
                 let doc = self.doc();
@@ -1382,7 +1397,7 @@ impl DocumentWindow {
         let at = self.piano_roll.content_point(at);
         let m = machine_modifiers(m);
         self.piano_roll.drag_at = None;
-        self.with_roll_pointer(cx, |d, p, f| d.roll_mouse_up(p, f, at, m));
+        self.with_roll_pointer(cx, |d, p, f| d.roll_mouse_up_in(slot, p, f, at, m));
         // An Exact Mode drag or band opens the panel.
         self.present_modify_if_wanted(cx);
         // Only a gesture this press opened is the roll's.
@@ -1397,6 +1412,7 @@ impl DocumentWindow {
     /// cancelled without an undo step (also one whose final edit waits on
     /// Busy) and the sound stops. Whether there was anything to cancel.
     fn cancel_roll(&mut self, cx: &mut Context<Self>) -> bool {
+        let slot = self.piano_roll.slot;
         if self.piano_roll.ruler.take().is_some() {
             self.piano_roll._auto_scroll = None;
             cx.notify();
@@ -1411,7 +1427,7 @@ impl DocumentWindow {
         self.piano_roll.drag_at = None;
         self.piano_roll._auto_scroll = None;
         self.piano_roll.released = None;
-        self.with_roll_pointer(cx, |d, p, f| d.cancel_roll_drag(p, f));
+        self.with_roll_pointer(cx, |d, p, f| d.cancel_roll_drag_in(slot, p, f));
         true
     }
 
@@ -1419,6 +1435,7 @@ impl DocumentWindow {
     /// and a press still held is dropped (its release may go elsewhere);
     /// a released drag waiting on Busy is left to the poll's tick.
     pub(crate) fn roll_deactivated(&mut self, cx: &mut Context<Self>) {
+        let slot = self.piano_roll.slot;
         self.piano_roll._auto_scroll = None;
         if self.piano_roll.ruler.take().is_some() {
             cx.notify();
@@ -1426,7 +1443,7 @@ impl DocumentWindow {
         self.release_roll_key(cx);
         if self.piano_roll.pressing() {
             self.piano_roll.drag_at = None;
-            self.with_roll_pointer(cx, |d, p, f| d.roll_deactivated(p, f));
+            self.with_roll_pointer(cx, |d, p, f| d.roll_deactivated_in(slot, p, f));
         }
     }
 
@@ -1434,19 +1451,20 @@ impl DocumentWindow {
     /// are dropped, a released drag's final edit still waiting on Busy
     /// too (Swift: the view leaves its window), and the sound stops.
     fn drop_roll_presses(&mut self, cx: &mut Context<Self>) {
+        let slot = self.piano_roll.slot;
         let r = &mut self.piano_roll;
         r._auto_scroll = None;
         r.ruler = None;
         r.drag_at = None;
         if r.key.take().is_some() {
-            self.with_model(cx, DocumentModel::roll_key_release);
+            self.with_model(cx, |d: &mut DocumentModel| d.roll_key_release_in(slot));
         }
         // Still the roll's own drag (not one begun since elsewhere).
         let open = self.piano_roll.released.take().is_some_and(|own| {
             self.read_model(cx, DocumentModel::gesture_serial).flatten() == Some(own)
         });
         if self.piano_roll.pressing() || open {
-            self.with_roll_pointer(cx, |d, p, f| d.roll_detached(p, f));
+            self.with_roll_pointer(cx, |d, p, f| d.roll_detached_in(slot, p, f));
         }
     }
 
@@ -1470,11 +1488,12 @@ impl DocumentWindow {
     /// Delete or Forward Delete while the canvas has the keyboard: the
     /// selected notes go, as one "Delete Events" step.
     fn roll_delete(&mut self, cx: &mut Context<Self>) {
+        let slot = self.piano_roll.slot;
         if self
-            .read_model(cx, DocumentModel::roll_focused)
+            .read_model(cx, |d: &DocumentModel| d.roll_focused_in(slot))
             .unwrap_or(false)
         {
-            self.with_model(cx, DocumentModel::roll_delete_selected);
+            self.with_model(cx, |d: &mut DocumentModel| d.roll_delete_selected_in(slot));
         }
     }
 
@@ -1497,6 +1516,7 @@ impl DocumentWindow {
     /// pointer left the edges. A drag runs again with the pointer where
     /// it is, so what it moves follows the scrolled view.
     fn roll_auto_scroll_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let slot = self.piano_roll.slot;
         let r = &mut self.piano_roll;
         let width = r.width();
         if let Some(mut d) = r.ruler {
@@ -1524,7 +1544,7 @@ impl DocumentWindow {
             return false;
         }
         r.axis = r.axis.scrolled_by(v / 60.);
-        self.with_roll_pointer(cx, |d, p, f| d.roll_mouse_drag(p, f, at, m));
+        self.with_roll_pointer(cx, |d, p, f| d.roll_mouse_drag_in(slot, p, f, at, m));
         true
     }
 
@@ -1542,13 +1562,20 @@ impl DocumentWindow {
     /// The window closes: a press still held is dropped and its sound
     /// stops, before the document goes.
     pub(crate) fn roll_closing(roll: &mut PianoRoll, d: &mut DocumentModel) {
+        let slot = roll.slot;
         if roll.key.take().is_some() {
-            d.roll_key_release();
+            d.roll_key_release_in(slot);
         }
         if roll.pressing() {
-            let frame = d.roll_frame(roll.axis, roll.pitch, roll.width(), roll.body_height());
-            let out = d.roll_detached(&mut roll.pointer, &frame);
-            d.roll_audition(&out.audition);
+            let frame = d.roll_frame_in(
+                slot,
+                roll.axis,
+                roll.pitch,
+                roll.width(),
+                roll.body_height(),
+            );
+            let out = d.roll_detached_in(slot, &mut roll.pointer, &frame);
+            d.roll_audition_in(slot, &out.audition);
         }
     }
 
@@ -1569,14 +1596,13 @@ impl DocumentWindow {
 /// The snap and the meter the roll's sequence uses.
 fn roll_snap(
     d: &DocumentModel,
+    slot: DetailSlot,
 ) -> (
     vizdaw_app::editor::Snap,
     Vec<vizdaw_ffi::events::MeterEntryRow>,
 ) {
     let meter = d
-        .layout()
-        .detail
-        .as_ref()
+        .detail_in(slot)
         .and_then(|x| d.sequence_info(x.target.seq()))
         .map(|i| i.meter.clone())
         .unwrap_or_default();

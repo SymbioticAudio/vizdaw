@@ -661,5 +661,6 @@ pub fn run_audio_set(
         focus: None,
         open_mixer_window: false,
         open_modify_panel: false,
+        open_editor_window: None,
     })
 }

@@ -1,7 +1,7 @@
 //! The Drum menu (Plan 4e Ruling 13, `M/DrumCommands.swift`): one
 //! implementation for the menu items, keys and the control channel's
-//! `command.run`. It acts on the pane's Drum Grid while it shows
-//! (Ruling 2: there is no torn-off grid yet).
+//! `command.run`. It acts on the grid last pressed in while it shows,
+//! else the pane's (`drum_command_slot`, README 96, Ruling 7).
 
 use core_control::registry::ArgValue;
 use core_control::{ControlError, ErrorCode};
@@ -24,10 +24,12 @@ pub const DRUM_COMMANDS: [&str; 5] = [
 pub fn drum_enabled(id: &str, doc: &DocumentModel) -> bool {
     match id {
         "drum.timeline" => true,
-        "drum.add_row" => doc.drum_showing() && doc.drum_current_lane().is_some(),
-        "drum.show_velocity" | "drum.split_row" | "drum.remove_row" => {
-            doc.drum_showing() && doc.drum_selected().is_some()
-        }
+        "drum.add_row" => doc
+            .drum_command_slot()
+            .is_some_and(|g| doc.drum_current_lane_in(g).is_some()),
+        "drum.show_velocity" | "drum.split_row" | "drum.remove_row" => doc
+            .drum_command_slot()
+            .is_some_and(|g| doc.drum_selected_in(g).is_some()),
         _ => false,
     }
 }
@@ -36,9 +38,10 @@ pub fn drum_enabled(id: &str, doc: &DocumentModel) -> bool {
 /// (`M/DrumCommands.swift:39-45`).
 pub fn drum_is_on(id: &str, doc: &DocumentModel) -> bool {
     match id {
-        "drum.show_velocity" => {
-            doc.drum_showing() && doc.drum_selected().is_some_and(|(_, r)| r.show_velocity)
-        }
+        "drum.show_velocity" => doc
+            .drum_command_slot()
+            .and_then(|g| doc.drum_selected_in(g))
+            .is_some_and(|(_, r)| r.show_velocity),
         "drum.timeline" => doc.drum_settings().view == DrumView::Timeline,
         _ => false,
     }
@@ -75,22 +78,22 @@ pub fn run_drum(
             format!("There is no command {id}."),
         ));
     }
-    if !doc.drum_showing() {
+    let Some(g) = doc.drum_command_slot() else {
         return Err(unavailable(NO_GRID));
-    }
+    };
     let ok = if id == "drum.add_row" {
-        if doc.drum_current_lane().is_none() {
+        if doc.drum_current_lane_in(g).is_none() {
             return Err(unavailable(NO_DRUM_TRACK));
         }
-        doc.drum_add_row()
+        doc.drum_add_row_in(g)
     } else {
-        if doc.drum_selected().is_none() {
+        if doc.drum_selected_in(g).is_none() {
             return Err(unavailable(NO_ROW));
         }
         match id {
-            "drum.show_velocity" => doc.drum_show_velocity(on),
-            "drum.split_row" => doc.drum_split_selected_row(),
-            _ => doc.drum_remove_selected_row(),
+            "drum.show_velocity" => doc.drum_show_velocity_in(g, on),
+            "drum.split_row" => doc.drum_split_selected_row_in(g),
+            _ => doc.drum_remove_selected_row_in(g),
         }
     };
     if !ok {

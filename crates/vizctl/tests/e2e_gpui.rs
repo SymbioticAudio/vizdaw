@@ -6312,3 +6312,96 @@ fn gpui_drum_grid_paints_and_erases_by_element() {
     wait_for_role_value(&mut app, &w2, "menu", "View", "Timeline");
     app.quit();
 }
+
+/// The first `state.get windows` row that `ok` accepts, polled until
+/// `WAIT_MS`.
+fn wait_for_window_row(app: &mut App, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    loop {
+        let w = app.call("state.get", json!({"target": "windows"}));
+        if let Some(row) = w["windows"].as_array().unwrap().iter().find(|x| ok(x)) {
+            return row.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no {what} within {WAIT_MS} ms: {w}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Polls `state.get windows` until a torn-off editor window is listed;
+/// returns its row.
+fn wait_for_editor_window(app: &mut App) -> Value {
+    wait_for_window_row(app, "editor window", |x| x["kind"] == "editor")
+}
+
+/// Swift's `drum_grid_paints_and_erases_by_element`, in a torn-off window
+/// as Swift ran it (`crates/vizctl/tests/e2e.rs:340-408`), plus the
+/// reopen: Beat's Drums block opens in Editors › Open Drum Grid in Window;
+/// its cells paint and erase by element in that window, which is never
+/// made key (Ruling 11); the Drum menu aimed at it adds a row and turns
+/// the Timeline on; and the window, with its Timeline, comes back with
+/// the project.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_drum_grid_paints_in_a_torn_window() {
+    use core_engine::fixtures::{Builder, Q};
+    let home = temp_home();
+    let mut app = App::start(home.path(), false);
+    let mut b = Builder::new();
+    let kit = b.dest("Kit", "builtin:synth", 9).unwrap();
+    let (seq, drums) = b.sequence("Beat", "Drums", Some(kit)).unwrap();
+    b.drum_rows(seq, drums, &[("Kick", 36), ("Snare", 38)])
+        .unwrap();
+    b.notes(seq, drums, &[(0, 36, 0x8000, Q / 4)]).unwrap();
+    let path = home.path().join("Beat.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+
+    // 1. The Drums block, in a Drum Grid window of its own.
+    let block = wait_in_tree(&mut app, &w, "the Drums block", |n| block_on(n, "Drums"));
+    app.call("ui.click", json!({"window": w, "element": block}));
+    run_in(&mut app, &w, "editors.drum_grid_window", json!({}));
+    let torn = wait_for_editor_window(&mut app);
+    // "‹editor› — ‹project›" (`S/EditorWindows.swift:90`).
+    assert_eq!(torn["title"], "Drum Grid \u{2014} Beat", "{torn}");
+    let t = torn["number"].clone();
+
+    // 2. Read without making the window key: the Kick's hit is on; a
+    // click on the Snare's first cell paints it, and a click on the hit
+    // erases it.
+    wait_for_node(&mut app, &t, "Kick, bar 1 beat 1, on, velocity 64");
+    let cell = wait_for_node(&mut app, &t, "Snare, bar 1 beat 1, off");
+    app.call("ui.click", json!({"window": t, "element": cell["id"]}));
+    wait_for_undo(&mut app, &w, "Paint Drum Hits");
+    let hit = wait_for_node(&mut app, &t, "Snare, bar 1 beat 1, on, velocity 100");
+    app.call("ui.click", json!({"window": t, "element": hit["id"]}));
+    wait_for_undo(&mut app, &w, "Erase Drum Hits");
+
+    // 3. The Drum menu aimed at the window: a row for the next kit note,
+    // then the Timeline. Off macOS the window's own menu bar has a "View"
+    // too, so the picker is found by its value.
+    run_in(&mut app, &t, "drum.add_row", json!({}));
+    wait_for_undo(&mut app, &w, "Add Drum Row");
+    wait_for_node(&mut app, &t, "Closed Hat, bar 1 beat 1, off");
+    run_in(&mut app, &t, "drum.timeline", json!({"on": true}));
+    wait_for_role_value(&mut app, &t, "menu", "View", "Timeline");
+
+    // 4. Saved with the project: the window comes back, on the Timeline.
+    let saved = home.path().join("Beat 2.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": saved}));
+    app.call("command.run", json!({"id": "file.close", "window": w}));
+    let w2 = app.call("app.open", json!({"path": saved}))["window"].clone();
+    app.wait(&w2, json!({"condition": "documents_at_least", "count": 1}));
+    let back = wait_for_window_row(&mut app, "the reopened Drum Grid window", |x| {
+        x["kind"] == "editor" && x["title"] == "Drum Grid \u{2014} Beat 2"
+    });
+    wait_for_role_value(&mut app, &back["number"], "menu", "View", "Timeline");
+    let e = wait_for_editor(&mut app, &w2, "the reopened window", |e| {
+        e["windows"].as_array().is_some_and(|w| w.len() == 1)
+    });
+    assert_eq!(e["windows"][0]["detail"]["kind"], "drum_grid", "{e}");
+    app.quit();
+}

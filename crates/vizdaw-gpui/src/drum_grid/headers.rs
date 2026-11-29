@@ -445,6 +445,7 @@ impl DocumentWindow {
 
     /// The row under window point `at` of the headers, by indexes and ID.
     fn header_row(&self, at: Point<Pixels>, cx: &Context<Self>) -> Option<(u32, u32, DrumRowKey)> {
+        let slot = self.drum_grid.slot;
         let g = &self.drum_grid;
         let local = g.headers.local_y(at);
         // The ruler's height is no row's.
@@ -453,10 +454,10 @@ impl DocumentWindow {
         }
         let y = f64::from(local - RULER_HEIGHT + g.offset);
         self.read_model(cx, |d| {
-            let DrumSpotRow::Row { lane, row, .. } = d.drum_spot(y) else {
+            let DrumSpotRow::Row { lane, row, .. } = d.drum_spot_in(slot, y) else {
                 return None;
             };
-            let lanes = d.drum_lanes();
+            let lanes = d.drum_lanes_in(slot);
             let l = lanes.get(lane as usize)?;
             let r = l.rows.get(row as usize)?;
             Some((
@@ -480,7 +481,10 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.drum_grid.slot;
         self.end_drum_stroke(cx);
+        // A press in the headers makes this grid the Drum menu's.
+        self.with_model(cx, |d| d.drum_grid_pressed(slot));
         self.drum_grid.headers.menu = None;
         self.drum_grid.headers.drag = None;
         window.focus(&self.drum_grid.headers.focus, cx);
@@ -490,7 +494,7 @@ impl DocumentWindow {
             cx.notify();
             return;
         };
-        self.with_model(cx, |d| d.drum_select(lane as usize, row as usize));
+        self.with_model(cx, |d| d.drum_select_in(slot, lane as usize, row as usize));
         if e.click_count >= 2 {
             self.begin_drum_rename(key, window, cx);
         } else {
@@ -523,6 +527,7 @@ impl DocumentWindow {
     /// content height of the release (`:183-192`); a press without one
     /// only selected.
     fn header_release(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let slot = self.drum_grid.slot;
         let Some(d) = self.drum_grid.headers.drag.take() else {
             return;
         };
@@ -533,8 +538,8 @@ impl DocumentWindow {
         let g = &self.drum_grid;
         let y = f64::from(g.headers.local_y(at) - RULER_HEIGHT + g.offset);
         self.with_model(cx, |m| {
-            if let Some((lane, row)) = indexes(&m.drum_lanes(), d.key) {
-                m.drum_drop(lane, row, y);
+            if let Some((lane, row)) = indexes(&m.drum_lanes_in(slot), d.key) {
+                m.drum_drop_in(slot, lane, row, y);
             }
         });
     }
@@ -558,7 +563,9 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.drum_grid.slot;
         self.end_drum_stroke(cx);
+        self.with_model(cx, |d| d.drum_grid_pressed(slot));
         self.drum_grid.headers.menu = None;
         window.focus(&self.drum_grid.headers.focus, cx);
         window.prevent_default();
@@ -568,8 +575,8 @@ impl DocumentWindow {
         };
         let shown = self
             .with_model(cx, |d| {
-                d.drum_select(lane as usize, row as usize);
-                d.drum_row(lane as usize, row as usize)
+                d.drum_select_in(slot, lane as usize, row as usize);
+                d.drum_row_in(slot, lane as usize, row as usize)
                     .is_some_and(|r| r.show_velocity)
             })
             .unwrap_or(false);
@@ -584,14 +591,15 @@ impl DocumentWindow {
     /// A row menu item: it acts on the menu's row, selected again by its
     /// ID; a row gone since does nothing.
     fn row_menu_choose(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = self.drum_grid.slot;
         let Some(m) = self.drum_grid.headers.menu.take() else {
             return;
         };
         cx.notify();
         let found = self
             .with_model(cx, |d| {
-                let (lane, row) = indexes(&d.drum_lanes(), m.key)?;
-                d.drum_select(lane, row);
+                let (lane, row) = indexes(&d.drum_lanes_in(slot), m.key)?;
+                d.drum_select_in(slot, lane, row);
                 Some(())
             })
             .flatten()
@@ -603,13 +611,13 @@ impl DocumentWindow {
             RENAME => self.begin_drum_rename(m.key, window, cx),
             SHOW_VELOCITY => {
                 let show = !m.shown;
-                self.with_model(cx, |d| d.drum_show_velocity(Some(show)));
+                self.with_model(cx, |d| d.drum_show_velocity_in(slot, Some(show)));
             }
             SPLIT_ROW => {
-                self.with_model(cx, |d| d.drum_split_selected_row());
+                self.with_model(cx, |d| d.drum_split_selected_row_in(slot));
             }
             REMOVE_ROW => {
-                self.with_model(cx, |d| d.drum_remove_selected_row());
+                self.with_model(cx, |d| d.drum_remove_selected_row_in(slot));
             }
             _ => {}
         }
@@ -619,10 +627,11 @@ impl DocumentWindow {
     /// selected (`:239-256`). A rename already open is committed first;
     /// a row not shown does nothing.
     fn begin_drum_rename(&mut self, key: DrumRowKey, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = self.drum_grid.slot;
         self.end_drum_rename(true, true, window, cx);
         let Some(name) = self
             .read_model(cx, |d| {
-                let lanes = d.drum_lanes();
+                let lanes = d.drum_lanes_in(slot);
                 let (l, r) = indexes(&lanes, key)?;
                 Some(lanes[l].rows[r].name.clone())
             })
@@ -664,6 +673,7 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.drum_grid.slot;
         let Some(r) = self.drum_grid.headers.rename.take() else {
             return;
         };
@@ -671,7 +681,7 @@ impl DocumentWindow {
         let name = r.field.read(cx).text().to_owned();
         self.with_model(cx, |d| d.end_text_editing(RENAME_OWNER));
         if commit {
-            self.with_model(cx, |d| d.drum_rename(r.key, &name));
+            self.with_model(cx, |d| d.drum_rename_in(slot, r.key, &name));
         }
         if window.focused(cx).is_none_or(|f| f == focus) {
             let to = if refocus {

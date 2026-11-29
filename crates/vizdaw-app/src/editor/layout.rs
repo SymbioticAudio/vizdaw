@@ -2,8 +2,9 @@
 //! `WindowLayout.swift`): stored by the session in the package's
 //! `ui.json`, written on Save, never an undo step. Decoding is tolerant (a
 //! missing or malformed field keeps its default); writing merges into the
-//! JSON already there, so keys this app does not model (torn windows,
-//! the drum grid, …) survive.
+//! JSON already there, so keys this app does not model (the sequence
+//! order, …) survive. Torn-off windows are modelled (`windows`, slice 10e)
+//! and replaced whole.
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
@@ -15,6 +16,7 @@ use vizdaw_ffi::blocks::BlockRule;
 
 use super::detail::{DetailEditorKind, DetailState};
 use super::snap::Snap;
+use super::windows::{TornWindow, decode_windows};
 use crate::arrangement::PPQ;
 use crate::drum_grid::DrumGridSettings;
 use crate::piano_roll::PianoRollSettings;
@@ -508,6 +510,9 @@ pub struct EditorLayout {
     /// The right pane's controllers chart rows, per track (`controllers`,
     /// keyed by `controllers_key`; Plan 7a Ruling 7).
     pub controllers: BTreeMap<String, Vec<StripLane>>,
+    /// The torn-off editor windows (`windows`), at most `MAX_WINDOWS`
+    /// when decoded.
+    pub windows: Vec<TornWindow>,
 }
 
 /// The `controllers` key of a track: `"seq:lane"`
@@ -544,6 +549,7 @@ impl Default for EditorLayout {
             strip_chart: StripChartSettings::default(),
             drum_grid: DrumGridSettings::default(),
             controllers: BTreeMap::new(),
+            windows: Vec::new(),
         }
     }
 }
@@ -632,6 +638,7 @@ impl EditorLayout {
             controllers: obj
                 .get("controllers")
                 .map_or_else(BTreeMap::new, decode_controllers),
+            windows: obj.get("windows").map_or_else(Vec::new, decode_windows),
         }
     }
 
@@ -653,6 +660,7 @@ impl EditorLayout {
             ("stripChart", Some(to_value(&self.strip_chart))),
             ("drumGrid", Some(to_value(&self.drum_grid))),
             ("controllers", Some(to_value(&self.controllers))),
+            ("windows", Some(to_value(&self.windows))),
         ]
     }
 
@@ -687,9 +695,9 @@ impl EditorLayout {
 
 /// Struct-shaped objects are merged into what is there, so keys this app
 /// does not model inside them survive; enum-shaped values (`blockRule`,
-/// `lastKind`, `lightMode`, `detail.target`), the `controllers` map and
-/// the detail itself (its unmodelled fields ride in `DetailState::extra`)
-/// are replaced whole.
+/// `lastKind`, `lightMode`, `detail.target`), the `controllers` map,
+/// the detail itself and the `windows` (each detail's unmodelled fields
+/// ride in `DetailState::extra`) are replaced whole.
 fn merge_key(key: &str, old: Option<&Value>, new: Value) -> Value {
     match key {
         "snap" | "pianoRoll" | "transport" | "stripChart" | "drumGrid" => {

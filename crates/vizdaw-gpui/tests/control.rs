@@ -1715,8 +1715,8 @@ fn close_detail_with_nothing_open_is_unavailable(cx: &mut TestAppContext) {
     assert_eq!(e["detail"], Value::Null);
 }
 
-/// The Drum Grid's commands run over the channel (slice 10d); its torn-off
-/// window comes in a later slice.
+/// The Drum Grid's commands run over the channel (slice 10d), and so does
+/// its torn-off window (slice 10e).
 #[gpui::test]
 fn the_drum_grid_commands_run_over_the_channel(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());
@@ -1740,15 +1740,83 @@ fn the_drum_grid_commands_run_over_the_channel(cx: &mut TestAppContext) {
     let e = call(&s, cx, "command.run", json!({"id": "drum.remove_row"})).unwrap_err();
     assert_eq!(e.code, ErrorCode::Unavailable);
     assert!(!e.message.contains("GPUI app yet"), "{}", e.message);
-    let e = call(
+    ok(call(
         &s,
         cx,
         "command.run",
         json!({"id": "editors.drum_grid_window"}),
-    )
-    .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Unavailable);
-    assert!(e.message.contains("GPUI app yet"), "{}", e.message);
+    ));
+    let windows = ok(call(&s, cx, "state.get", json!({"target": "windows"})));
+    let kinds: Vec<&str> = windows["windows"]
+        .as_array()
+        .expect("the windows")
+        .iter()
+        .filter_map(|w| w["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"editor"), "{kinds:?}");
+}
+
+/// The torn-off editor windows over the channel (slice 10e Task 7):
+/// `state.get editor` lists them (`M/ControlCommands.swift:945`), a
+/// command aimed at one acts on it, and `file.close` aimed at one closes
+/// only that window (Ruling 10).
+#[gpui::test]
+fn editor_windows_over_the_channel(cx: &mut TestAppContext) {
+    let s = setup(cx, demo_fake());
+    let opened = ok(call(&s, cx, "app.new_demo", json!({})));
+    let doc_window = opened["window"].clone();
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "editors.piano_roll_window"}),
+    ));
+    let windows = ok(call(&s, cx, "state.get", json!({"target": "windows"})));
+    let rows = windows["windows"].as_array().expect("the windows");
+    let doc_title = rows
+        .iter()
+        .find(|w| w["number"] == doc_window)
+        .and_then(|w| w["title"].as_str())
+        .expect("the document window")
+        .to_owned();
+    let torn = rows
+        .iter()
+        .find(|w| w["kind"] == "editor")
+        .expect("an editor window")
+        .clone();
+    // "‹editor› — ‹project›", with U+2014 (`S/EditorWindows.swift:90`).
+    assert_eq!(torn["title"], format!("Piano Roll \u{2014} {doc_title}"));
+    let number = torn["number"].clone();
+
+    let e = ok(call(&s, cx, "state.get", json!({"target": "editor"})));
+    let torn_rows = e["windows"].as_array().expect("the torn windows");
+    assert_eq!(torn_rows.len(), 1, "{e}");
+    assert_eq!(torn_rows[0]["detail"]["kind"], "piano_roll");
+    assert!(torn_rows[0]["id"].is_string(), "{e}");
+    let pane = e["detail"].clone();
+
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "editors.list", "window": number}),
+    ));
+    let e = ok(call(&s, cx, "state.get", json!({"target": "editor"})));
+    assert_eq!(e["windows"][0]["detail"]["kind"], "list", "{e}");
+    assert_eq!(e["detail"], pane, "the pane is left alone");
+
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "file.close", "window": number}),
+    ));
+    let e = ok(call(&s, cx, "state.get", json!({"target": "editor"})));
+    assert_eq!(e["windows"], json!([]), "{e}");
+    let windows = ok(call(&s, cx, "state.get", json!({"target": "windows"})));
+    let rows = windows["windows"].as_array().expect("the windows");
+    assert!(rows.iter().any(|w| w["number"] == doc_window), "{windows}");
+    assert!(!rows.iter().any(|w| w["kind"] == "editor"), "{windows}");
 }
 
 #[gpui::test]

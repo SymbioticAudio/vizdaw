@@ -15,7 +15,7 @@ use vizdaw_ffi::automation::automation_suspended;
 use crate::alerts::error_message;
 use crate::document::DocumentModel;
 pub use crate::drum_grid::{DRUM_COMMANDS, drum_enabled, drum_is_on, run_drum};
-use crate::editor::{DetailEditorKind, GESTURE_OPEN, NudgeDirection};
+use crate::editor::{DetailEditorKind, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, TornId};
 pub use crate::lane_inputs::LANE_INPUT_COMMANDS;
 use crate::mixer::commands::{SELECTION_FILLED, SUSPEND, mode_of, suspend};
 use crate::mixer::strips_text;
@@ -47,6 +47,10 @@ pub const EDITOR_COMMANDS: &[&str] = &[
     "editors.list",
     "editors.strip_chart",
     "editors.drum_grid",
+    "editors.piano_roll_window",
+    "editors.list_window",
+    "editors.strip_chart_window",
+    "editors.drum_grid_window",
     "editors.close_detail",
     "editors.insert_event",
     "editors.nudge_earlier",
@@ -114,6 +118,24 @@ pub const MIXER_COMMANDS: &[&str] = &[
     "mixer.set_vca",
     "mixer.delete_vca",
     "destination.set_midi_mix",
+];
+
+/// The Editors menu's Open … in Window commands (⌥⌘1–⌥⌘4) and the editor
+/// each opens (`M/ControlCommands.swift:291`, `S/AppCommands.swift:206-212`).
+pub const WINDOW_COMMANDS: [(&str, DetailEditorKind); 4] = [
+    ("editors.piano_roll_window", DetailEditorKind::PianoRoll),
+    ("editors.list_window", DetailEditorKind::List),
+    ("editors.strip_chart_window", DetailEditorKind::StripChart),
+    ("editors.drum_grid_window", DetailEditorKind::DrumGrid),
+];
+
+/// The Editors menu's ⌘1–⌘4 and the editor each shows
+/// (`M/ControlCommands.swift:287-290`).
+const DETAIL_COMMANDS: [(&str, DetailEditorKind); 4] = [
+    ("editors.piano_roll", DetailEditorKind::PianoRoll),
+    ("editors.list", DetailEditorKind::List),
+    ("editors.strip_chart", DetailEditorKind::StripChart),
+    ("editors.drum_grid", DetailEditorKind::DrumGrid),
 ];
 
 const NO_DETAIL: &str = "No detail editor is open.";
@@ -248,6 +270,9 @@ pub struct Ran {
     /// The UI is to show this document's Select and Modify panel, or
     /// bring it to the front (a Modify menu task).
     pub open_modify_panel: bool,
+    /// The UI is to open this editor window, or bring it to the front
+    /// (an Open … in Window command).
+    pub open_editor_window: Option<TornId>,
 }
 
 /// A transport bar field a command asks the UI to focus. The UI answers
@@ -292,6 +317,7 @@ pub fn run_app(
         focus: None,
         open_mixer_window: false,
         open_modify_panel: false,
+        open_editor_window: None,
     };
     let write = |r: Result<(), String>| r.map_err(failed);
     match id {
@@ -325,6 +351,7 @@ pub fn run_app(
                 focus: None,
                 open_mixer_window: false,
                 open_modify_panel: false,
+                open_editor_window: None,
             })
         }
         _ => Err(ControlError::new(
@@ -442,6 +469,17 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
 /// busy core; Rename asks the UI to start the header's rename field. What
 /// cannot run shows in the status line (and is returned).
 pub fn perform_from_menu(id: &str, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
+    perform_from_menu_in(id, doc, None)
+}
+
+/// [`perform_from_menu`] from editor window `window` (the key window), or
+/// from the document window with `None`: the Editors menu's commands act
+/// on that window (Ruling 2; `S/AppCommands.swift:191-213`).
+pub fn perform_from_menu_in(
+    id: &str,
+    doc: &mut DocumentModel,
+    window: Option<TornId>,
+) -> Result<Ran, ControlError> {
     if id == SUSPEND {
         suspend(&[]).map_err(|e| refused(doc, e))?;
         return Ok(ran(doc));
@@ -478,7 +516,7 @@ pub fn perform_from_menu(id: &str, doc: &mut DocumentModel) -> Result<Ran, Contr
         return run_drum(id, &[], doc).map_err(|e| refused(doc, e));
     }
     if EDITOR_COMMANDS.contains(&id) {
-        return run_editor(id, &[], doc).map_err(|e| refused(doc, e));
+        return run_editor(id, &[], doc, window).map_err(|e| refused(doc, e));
     }
     if !DOCUMENT_COMMANDS.contains(&id) {
         return Err(unavailable(&format!("There is no command {id}.")));
@@ -536,6 +574,7 @@ pub(crate) fn ran(doc: &DocumentModel) -> Ran {
         focus: None,
         open_mixer_window: false,
         open_modify_panel: false,
+        open_editor_window: None,
     }
 }
 
@@ -597,6 +636,18 @@ pub fn run(
     args: &[(String, ArgValue)],
     doc: &mut DocumentModel,
 ) -> Result<Ran, ControlError> {
+    run_in(id, args, doc, None)
+}
+
+/// [`run`] aimed at editor window `window`, or at the document window with
+/// `None`: an editor command acts on that window, and a window that is
+/// gone changes nothing (Ruling 2).
+pub fn run_in(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+    window: Option<TornId>,
+) -> Result<Ran, ControlError> {
     if TRANSPORT_COMMANDS.contains(&id) {
         return run_transport(id, args, doc);
     }
@@ -616,7 +667,7 @@ pub fn run(
         return run_drum(id, args, doc);
     }
     if EDITOR_COMMANDS.contains(&id) {
-        return run_editor(id, args, doc);
+        return run_editor(id, args, doc, window);
     }
     if VIEW_COMMANDS.contains(&id) {
         return crate::view::run(id, args, doc);
@@ -779,29 +830,52 @@ pub(crate) fn on_flag(id: &str, args: &[(String, ArgValue)]) -> Result<Option<bo
 }
 
 /// An editor command: Snap to Grid (`on`, absent toggles), Piano Roll,
-/// List, Strip Chart and Drum Grid (each opens on the open detail's target or the
-/// selection; nothing to show opens nothing), Close Detail Editor, Insert Event and the nudges (with the
-/// settings the UI handed the document).
+/// List, Strip Chart and Drum Grid (each opens on the open detail's target
+/// or the selection; nothing to show opens nothing; from editor window
+/// `window`, that window switches editor), Open … in Window (a window on
+/// the pane's target or the selection's, or on `window`'s), Close Detail
+/// Editor, Insert Event and the nudges (with the settings the UI handed
+/// the document).
 fn run_editor(
     id: &str,
     args: &[(String, ArgValue)],
     doc: &mut DocumentModel,
+    window: Option<TornId>,
 ) -> Result<Ran, ControlError> {
     check_names(id, args)?;
+    if let Some(&(_, kind)) = WINDOW_COMMANDS.iter().find(|(w, _)| *w == id) {
+        // `S/AppCommands.swift:209`: from a window, a copy of its detail;
+        // a window that is gone tears off nothing.
+        let torn = match window {
+            Some(w) => doc.tear_off_from(w, kind),
+            None => doc.tear_off(kind),
+        };
+        let Some(torn) = torn else {
+            return Err(unavailable(NOTHING_TO_TEAR_OFF));
+        };
+        return Ok(Ran {
+            open_editor_window: Some(torn),
+            ..ran(doc)
+        });
+    }
+    if let Some(&(_, kind)) = DETAIL_COMMANDS.iter().find(|(d, _)| *d == id) {
+        // `S/AppCommands.swift:194-197`; a stale window is a no-op.
+        match window {
+            Some(w) => doc.set_window_kind(w, kind),
+            None => doc.show_detail(kind),
+        }
+        return Ok(ran(doc));
+    }
     match id {
         "editors.snap" => {
             let on = on_flag(id, args)?;
             doc.update_layout(|l| l.snap.enabled = on.unwrap_or(!l.snap.enabled));
         }
-        "editors.piano_roll" => doc.show_detail(DetailEditorKind::PianoRoll),
-        "editors.list" => doc.show_detail(DetailEditorKind::List),
-        "editors.strip_chart" => doc.show_detail(DetailEditorKind::StripChart),
-        "editors.drum_grid" => doc.show_detail(DetailEditorKind::DrumGrid),
         "editors.insert_event" => {
-            if !insert_event_ready(doc) {
+            let Some(slot) = doc.list_command_slot().filter(|_| insert_event_ready(doc)) else {
                 return Err(unavailable(NO_LIST));
-            }
-            doc.list_insert(None);
+            };
+            doc.list_insert_in(slot, None);
         }
         _ if NudgeDirection::of_command(id).is_some() => {
             let dir = NudgeDirection::of_command(id).unwrap_or(NudgeDirection::Later);
@@ -819,7 +893,10 @@ fn run_editor(
             }
         }
         _ => {
-            if doc.layout().detail.is_none() {
+            // Close Detail Editor is the pane's: from an editor window it
+            // does nothing (Task 4 carry; Swift closed the pane's detail
+            // from there, `S/AppCommands.swift:215`).
+            if window.is_some() || doc.layout().detail.is_none() {
                 return Err(unavailable(NO_DETAIL));
             }
             doc.close_detail();
@@ -834,9 +911,10 @@ fn nudge_ready(doc: &DocumentModel) -> bool {
     doc.transport_keys_enabled() && !doc.selection().events.is_empty() && !doc.selection_hidden()
 }
 
-/// Insert Event works with a list open and no text being typed in.
+/// Insert Event works with a list to act on (the one last focused, else
+/// the pane's) and no text being typed in.
 fn insert_event_ready(doc: &DocumentModel) -> bool {
-    doc.list_open() && doc.transport_keys_enabled()
+    doc.list_command_slot().is_some() && doc.transport_keys_enabled()
 }
 
 /// Whether `id` waits while a text field has the keyboard: every

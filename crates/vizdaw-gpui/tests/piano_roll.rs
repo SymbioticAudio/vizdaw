@@ -324,6 +324,7 @@ fn editors_piano_roll_opens_the_roll(cx: &mut TestAppContext) {
         bar,
         [
             PANE,
+            "Open in Window",
             "Close Detail Editor",
             "Arrow",
             "Pencil",

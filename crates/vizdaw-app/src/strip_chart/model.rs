@@ -3,6 +3,7 @@
 //! right pane's Controllers chart, their values and the write in progress,
 //! and the one automation target cache they share (Ruling 4).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
@@ -16,19 +17,32 @@ use super::{
     stroke_op, v32,
 };
 use crate::document::DocumentModel;
-use crate::editor::{DetailEditorKind, DetailState, EditorTarget, GESTURE_OPEN, controllers_key};
+use crate::editor::{
+    DetailEditorKind, DetailSlot, DetailState, EditorTarget, GESTURE_OPEN, SlotStates, TornId,
+    controllers_key,
+};
 use crate::select_modify::GestureOrigin;
 
 /// An Erase stroke on a row with no series to erase
 /// (`M/StripChartModel.swift:104`).
 pub const ERASE_NOTES: &str = "Erase works on controller, program and automation rows.";
 
-/// Which chart: the bottom pane's, or the right pane's Controllers (no
-/// window slot: torn-off editors come later, Ruling 12).
+/// Which chart: the bottom pane's, the right pane's Controllers, or a
+/// torn-off window's (Ruling 12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChartSlot {
     Pane,
     Controllers,
+    Window(TornId),
+}
+
+impl From<DetailSlot> for ChartSlot {
+    fn from(s: DetailSlot) -> Self {
+        match s {
+            DetailSlot::Pane => ChartSlot::Pane,
+            DetailSlot::Window(id) => ChartSlot::Window(id),
+        }
+    }
 }
 
 /// A Strip Chart drag in progress, in track space
@@ -72,13 +86,23 @@ struct TargetsCache {
     targets: Arc<AutomationTargets>,
 }
 
-/// A document's two charts and the target cache.
+/// A document's charts and the target cache: the pane's and the
+/// Controllers', and one per window while it shows a Strip Chart
+/// (`M/DocumentModel.swift:348-390`).
 #[derive(Default)]
 pub(crate) struct StripCharts {
     pane: StripChartModel,
     controllers: StripChartModel,
+    windows: BTreeMap<TornId, StripChartModel>,
     targets: Mutex<Option<TargetsCache>>,
 }
+
+/// What a window with no chart reads as.
+static NO_CHART: StripChartModel = StripChartModel {
+    chosen_lane: None,
+    stroke: None,
+    seed: None,
+};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -109,19 +133,23 @@ pub fn opening(t: AutomationTargetRow, kept: &[StripLane]) -> Vec<StripLane> {
 }
 
 impl DocumentModel {
-    /// The chart in `slot`.
+    /// The chart in `slot`; a window that shows none (or is gone) reads
+    /// as an empty chart.
     pub fn strip_chart(&self, slot: ChartSlot) -> &StripChartModel {
         match slot {
             ChartSlot::Pane => &self.strip_charts.pane,
             ChartSlot::Controllers => &self.strip_charts.controllers,
+            ChartSlot::Window(id) => self.strip_charts.windows.get(&id).unwrap_or(&NO_CHART),
         }
     }
 
-    /// The chart in `slot`, to change (Task 4's strokes).
-    pub fn strip_chart_mut(&mut self, slot: ChartSlot) -> &mut StripChartModel {
+    /// The chart in `slot`, to change; `None` for a window that shows no
+    /// Strip Chart (it has no chart to change).
+    fn strip_chart_mut(&mut self, slot: ChartSlot) -> Option<&mut StripChartModel> {
         match slot {
-            ChartSlot::Pane => &mut self.strip_charts.pane,
-            ChartSlot::Controllers => &mut self.strip_charts.controllers,
+            ChartSlot::Pane => Some(&mut self.strip_charts.pane),
+            ChartSlot::Controllers => Some(&mut self.strip_charts.controllers),
+            ChartSlot::Window(id) => self.strip_charts.windows.get_mut(&id),
         }
     }
 
@@ -156,13 +184,15 @@ impl DocumentModel {
         }
     }
 
-    /// What `slot`'s chart shows: the pane's detail; for the Controllers,
+    /// What `slot`'s chart shows: the pane's or the window's detail; for
+    /// the Controllers,
     /// the focused track of the shown sequence as a Strip Chart with that
     /// track's saved rows (`M/StripChartModel.swift:118-131`); `None`
     /// with no track focused.
     pub fn strip_state(&self, slot: ChartSlot) -> Option<DetailState> {
         match slot {
             ChartSlot::Pane => self.layout().detail.clone(),
+            ChartSlot::Window(id) => self.detail_in(DetailSlot::Window(id)).cloned(),
             ChartSlot::Controllers => {
                 let seq = self.selected_seq()?;
                 let lane = self.focus_lanes().first()?.id;
@@ -212,7 +242,9 @@ impl DocumentModel {
 
     /// For a sequence target: shows `lane`.
     pub fn set_strip_chosen_lane(&mut self, slot: ChartSlot, lane: (u64, u64)) {
-        self.strip_chart_mut(slot).chosen_lane = Some(lane);
+        if let Some(c) = self.strip_chart_mut(slot) {
+            c.chosen_lane = Some(lane);
+        }
     }
 
     /// The rows: the saved ones (else Velocity) without automation rows
@@ -294,7 +326,8 @@ impl DocumentModel {
     }
 
     /// Writes the changed rows, with the track shown as theirs: into the
-    /// detail for the pane; for the Controllers into `controllers` under
+    /// detail for the pane or a window (only that slot's); for the
+    /// Controllers into `controllers` under
     /// the key of the track the state was read for, never the focus now
     /// (`M/StripChartModel.swift:120-131,224-231`).
     fn update_strip_rows(&mut self, slot: ChartSlot, change: impl FnOnce(&mut Vec<StripLane>)) {
@@ -308,6 +341,9 @@ impl DocumentModel {
         state.set_strip_rows_lane(lane);
         match slot {
             ChartSlot::Pane => self.update_layout(|l| l.detail = Some(state)),
+            ChartSlot::Window(id) => {
+                self.update_detail_in(DetailSlot::Window(id), |d| *d = state);
+            }
             ChartSlot::Controllers => {
                 if let EditorTarget::Lane { seq, lane } = state.target {
                     self.update_layout(|l| {
@@ -412,20 +448,24 @@ impl DocumentModel {
 
     /// Every later stroke in `slot` seeds its random line with `seed`.
     pub fn set_strip_seed_for_test(&mut self, slot: ChartSlot, seed: u64) {
-        self.strip_chart_mut(slot).seed = Some(seed);
+        if let Some(c) = self.strip_chart_mut(slot) {
+            c.seed = Some(seed);
+        }
     }
 
-    /// `slot`'s chart is on screen: the pane's while its detail is a
-    /// Strip Chart; the Controllers' while it has a track.
+    /// `slot`'s chart is on screen: the pane's or a window's while its
+    /// detail is a Strip Chart; the Controllers' while it has a track.
     fn strip_showing(&self, slot: ChartSlot) -> bool {
         match slot {
-            ChartSlot::Pane => self
-                .layout()
-                .detail
-                .as_ref()
-                .is_some_and(|d| d.kind == DetailEditorKind::StripChart),
+            ChartSlot::Pane => self.slot_shows_chart(DetailSlot::Pane),
+            ChartSlot::Window(id) => self.slot_shows_chart(DetailSlot::Window(id)),
             ChartSlot::Controllers => self.strip_state(slot).is_some(),
         }
+    }
+
+    fn slot_shows_chart(&self, slot: DetailSlot) -> bool {
+        self.detail_in(slot)
+            .is_some_and(|d| d.kind == DetailEditorKind::StripChart)
     }
 
     /// The open gesture is `s`'s own.
@@ -455,7 +495,10 @@ impl DocumentModel {
         };
         let set = *self.strip_settings();
         let seed = self.strip_chart(slot).seed.unwrap_or_else(fresh_seed);
-        self.strip_chart_mut(slot).stroke = Some(StripStroke {
+        let Some(chart) = self.strip_chart_mut(slot) else {
+            return;
+        };
+        chart.stroke = Some(StripStroke {
             row,
             lane,
             start: p,
@@ -474,7 +517,7 @@ impl DocumentModel {
     /// the gesture, each one re-sends the stroke's full command
     /// (`M/StripChartModel.swift:344-358`).
     pub fn strip_stroke_moved(&mut self, slot: ChartSlot, p: StripPoint) {
-        let Some(mut s) = self.strip_chart_mut(slot).stroke.take() else {
+        let Some(mut s) = self.strip_chart_mut(slot).and_then(|c| c.stroke.take()) else {
             return;
         };
         if !self.strip_showing(slot) {
@@ -494,7 +537,9 @@ impl DocumentModel {
             return;
         }
         let cmd = self.stroke_command(&s);
-        self.strip_chart_mut(slot).stroke = Some(s);
+        if let Some(c) = self.strip_chart_mut(slot) {
+            c.stroke = Some(s);
+        }
         self.update_gesture(cmd);
     }
 
@@ -503,7 +548,7 @@ impl DocumentModel {
     /// gesture; in Modify it does nothing
     /// (`M/StripChartModel.swift:360-370`).
     pub fn strip_stroke_ended(&mut self, slot: ChartSlot, p: StripPoint) {
-        let Some(mut s) = self.strip_chart_mut(slot).stroke.take() else {
+        let Some(mut s) = self.strip_chart_mut(slot).and_then(|c| c.stroke.take()) else {
             return;
         };
         if !self.strip_showing(slot) {
@@ -530,27 +575,50 @@ impl DocumentModel {
     /// Escape, or the chart went away: no undo step
     /// (`M/StripChartModel.swift:372-376`).
     pub fn strip_stroke_cancelled(&mut self, slot: ChartSlot) {
-        if let Some(s) = self.strip_chart_mut(slot).stroke.take()
+        if let Some(s) = self.strip_chart_mut(slot).and_then(|c| c.stroke.take())
             && self.owns(&s)
         {
             self.cancel_gesture();
         }
     }
 
-    /// The pane's detail changed from `before`: a stroke of a pane that no
-    /// longer shows that Strip Chart (another editor, another target, or
-    /// none) is cancelled (Review Focus 1).
-    pub(crate) fn strip_detail_changed(&mut self, before: Option<DetailState>) {
-        if self.strip_stroke(ChartSlot::Pane).is_none() {
-            return;
-        }
-        let now = self.layout().detail.as_ref();
-        let same = match (before.as_ref(), now) {
-            (Some(b), Some(n)) => b.kind == n.kind && b.target == n.target,
-            _ => false,
-        };
-        if !same || !self.strip_showing(ChartSlot::Pane) {
-            self.strip_stroke_cancelled(ChartSlot::Pane);
+    /// The slots changed from `before`, for the pane and every window: a
+    /// stroke whose slot no longer shows that Strip Chart (another editor,
+    /// another target, or none) is cancelled (Review Focus 1). A window's
+    /// chart goes when it stops showing one (or the window goes), and a
+    /// fresh one is made when it starts to (`M/DocumentModel.swift:
+    /// 376-385`). Only that slot's stroke ends.
+    pub(crate) fn strip_slots_changed(&mut self, before: &SlotStates) {
+        let mut slots: Vec<DetailSlot> = vec![DetailSlot::Pane];
+        slots.extend(before.keys().copied().filter(|s| *s != DetailSlot::Pane));
+        slots.extend(
+            self.strip_charts
+                .windows
+                .keys()
+                .map(|id| DetailSlot::Window(*id)),
+        );
+        slots.extend(
+            self.editor_windows()
+                .iter()
+                .map(|w| DetailSlot::Window(w.id)),
+        );
+        slots.sort();
+        slots.dedup();
+        for slot in slots {
+            let chart = ChartSlot::from(slot);
+            let now = self.detail_in(slot).map(|d| (d.kind, d.target));
+            let showing = self.slot_shows_chart(slot);
+            let same = before.get(&slot).is_some_and(|b| Some(*b) == now);
+            if self.strip_stroke(chart).is_some() && (!same || !showing) {
+                self.strip_stroke_cancelled(chart);
+            }
+            if let DetailSlot::Window(id) = slot {
+                if showing {
+                    self.strip_charts.windows.entry(id).or_default();
+                } else {
+                    self.strip_charts.windows.remove(&id);
+                }
+            }
         }
     }
 

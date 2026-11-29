@@ -13,6 +13,7 @@ use vizdaw_app::editor::DetailEditorKind;
 
 use crate::drum_grid::{self, DrumGridState, DrumGridView};
 use crate::list_editor::{self, ListEditor, ListState};
+use crate::menus;
 use crate::piano_roll::{self, PianoRoll, RollState};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
@@ -106,6 +107,7 @@ fn detail(
                 .child(scope.control("text", title, true)),
         )
         .child(div().flex_1())
+        .child(open_in_window(kind, scope, cx))
         .child(
             transport_bar::cluster_button(
                 "close-detail",
@@ -120,6 +122,63 @@ fn detail(
                 this.with_model(cx, DocumentModel::close_detail);
             })),
         );
+    let editor = editor_area(kind, list, roll, chart, drum, scope, window, cx);
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(header)
+        .child(divider())
+        .child(editor)
+        .into_any_element()
+}
+
+/// "Open in Window" (`S/DetailPane.swift:38-41`): tears the pane's editor
+/// off into a window of its own, then closes the pane's detail
+/// (`:74-77`). Its help is the command's key.
+fn open_in_window(
+    kind: DetailEditorKind,
+    scope: &mut RegistryScope,
+    cx: &mut Context<DocumentWindow>,
+) -> impl IntoElement {
+    let id = crate::editor_windows::window_command(kind);
+    let help = crate::app_state::try_global(cx)
+        .and_then(|app| menus::key_text(id, app.read(cx).keys.keymap(), cfg!(target_os = "macos")));
+    let button = crate::arrangement::bar_button(
+        "open-in-window",
+        crate::editor_windows::OPEN_IN_WINDOW,
+        crate::editor_windows::OPEN_IN_WINDOW,
+        110.,
+        false,
+        None,
+        scope,
+    )
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.run_command(&menus::RunCommand::new(id), window, cx);
+        this.with_model(cx, DocumentModel::close_detail);
+    }));
+    match help {
+        Some(help) => crate::sheet_host::with_help(button, help),
+        None => button,
+    }
+}
+
+/// The editor of `kind` (`S/DetailPane.swift:46-55`), in the pane or in
+/// an editor window: `list` is the List editor's, when one is open, `roll`
+/// the Piano Roll's, `chart` the Strip Chart's and `drum` the Drum
+/// Grid's, each on the slot shown.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn editor_area(
+    kind: DetailEditorKind,
+    list: Option<(&ListEditor, &ListState)>,
+    roll: Option<(&PianoRoll, RollState)>,
+    chart: Option<(&StripChart, StripChartState)>,
+    drum: Option<(&DrumGridView, DrumGridState)>,
+    scope: &mut RegistryScope,
+    window: &Window,
+    cx: &mut Context<DocumentWindow>,
+) -> AnyElement {
     let editor = match (kind, list, roll, chart, drum) {
         (DetailEditorKind::PianoRoll, _, Some((roll, state)), _, _) => div()
             .flex()
@@ -172,15 +231,7 @@ fn detail(
         // No other kind opens this slice.
         _ => div().flex_1().min_h_0(),
     };
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .child(header)
-        .child(divider())
-        .child(editor)
-        .into_any_element()
+    editor.into_any_element()
 }
 
 /// Nothing open (Swift's `ContentUnavailableView`).

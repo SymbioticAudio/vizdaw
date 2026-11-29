@@ -960,3 +960,37 @@ fn the_cursor_follows_the_zone_and_is_an_arrow_over_the_ruler() {
         CursorKind::Arrow
     );
 }
+
+/// A window roll's Escape or detach cancels only its own gesture: a pane
+/// transpose pending on Busy stays open, nothing aborted (10e Review
+/// Focus 1).
+#[test]
+fn a_window_rolls_escape_leaves_another_slots_gesture_open() {
+    use vizdaw_app::editor::DetailSlot::Window;
+    let mut v = released_on_busy();
+    let w = v.m.tear_off(DetailEditorKind::PianoRoll).unwrap();
+    let serial = v.m.gesture_serial();
+    let mut wp = RollPointer::default();
+    v.f.clear_calls();
+    v.m.cancel_roll_drag_in(Window(w), &mut wp, &v.frame);
+    v.m.roll_detached_in(Window(w), &mut wp, &v.frame);
+    v.m.roll_deactivated_in(Window(w), &mut wp, &v.frame);
+    assert!(v.m.gesture_open(), "the pane's gesture stays open");
+    assert_eq!(v.m.gesture_serial(), serial);
+    assert!(v.m.gesture().unwrap().finishing);
+    assert!(!v.f.calls().iter().any(|c| c == "abort_edit"));
+    // The pane's own Escape still aborts it.
+    v.cancel();
+    assert!(!v.m.gesture_open());
+    assert_eq!(v.f.calls().last().unwrap(), "abort_edit");
+    // And a window's own drag is ended by the window's Escape.
+    let p = v.point(1, NoteZone::Middle);
+    v.m.roll_mouse_down_in(Window(w), &mut wp, &v.frame, p, 1, NONE);
+    v.m.roll_mouse_drag_in(Window(w), &mut wp, &v.frame, up_by(p, 3., v.row()), NONE);
+    assert!(v.m.gesture_open());
+    v.m.cancel_roll_drag(&mut v.pointer, &v.frame);
+    assert!(v.m.gesture_open(), "the pane's Escape leaves the window's");
+    v.m.cancel_roll_drag_in(Window(w), &mut wp, &v.frame);
+    assert!(!v.m.gesture_open());
+    assert_eq!(v.f.calls().last().unwrap(), "abort_edit");
+}

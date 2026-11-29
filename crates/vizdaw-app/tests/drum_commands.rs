@@ -12,7 +12,7 @@ use support::{FakeSession, drum_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands::{self, DRUM_COMMANDS, EDITOR_COMMANDS};
 use vizdaw_app::drum_grid::{DrumView, NO_GRID, NO_ROW};
-use vizdaw_app::editor::{DetailEditorKind, EditorTarget};
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::drum::DrumEdit;
 use vizdaw_ffi::edit::EditCommand;
@@ -193,7 +193,7 @@ fn the_drum_menu_leaves_other_editors_alone() {
 fn editors_drum_grid_shows_the_grid() {
     let (_f, mut m) = new();
     assert!(EDITOR_COMMANDS.contains(&"editors.drum_grid"));
-    assert!(!EDITOR_COMMANDS.contains(&"editors.drum_grid_window"));
+    assert!(EDITOR_COMMANDS.contains(&"editors.drum_grid_window"));
     m.open_detail(DRUMS, Some(DetailEditorKind::List));
     assert!(commands::enabled("editors.drum_grid", &m));
     commands::run("editors.drum_grid", &[], &mut m).unwrap();
@@ -202,4 +202,48 @@ fn editors_drum_grid_shows_the_grid() {
     commands::perform_from_menu("editors.list", &mut m).unwrap();
     commands::perform_from_menu("editors.drum_grid", &mut m).unwrap();
     assert_eq!(m.detail_kind_name(), "drum_grid");
+}
+
+/// The Drum menu acts on the grid last pressed in (README 96), never on
+/// one that is gone.
+#[test]
+fn the_drum_menu_acts_on_the_grid_last_pressed_in() {
+    let (f, mut m) = grid();
+    m.drum_select(0, 1);
+    let w = m.tear_off(DetailEditorKind::DrumGrid).unwrap();
+    let ws = DetailSlot::Window(w);
+    m.set_window_target(w, EditorTarget::Lane { seq: 3, lane: 41 });
+    m.drum_select_in(ws, 1, 0);
+    m.drum_grid_pressed(ws);
+    assert!(commands::enabled("drum.remove_row", &m));
+    commands::run("drum.remove_row", &[], &mut m).unwrap();
+    assert_eq!(
+        f.edits().last(),
+        Some(&drum(DrumEdit::RemoveRow {
+            seq: 3,
+            lane: 41,
+            row: 3,
+        }))
+    );
+    m.drum_grid_pressed(DetailSlot::Pane);
+    commands::run("drum.remove_row", &[], &mut m).unwrap();
+    assert_eq!(
+        f.edits().last(),
+        Some(&drum(DrumEdit::RemoveRow {
+            seq: 3,
+            lane: 40,
+            row: 2,
+        }))
+    );
+    // A window pressed in, then closed: the menu falls back to the pane.
+    m.drum_grid_pressed(ws);
+    m.close_window(w);
+    assert_eq!(m.drum_command_slot(), Some(DetailSlot::Pane));
+    // A stale window pressed in is not a grid.
+    m.drum_grid_pressed(ws);
+    assert_eq!(m.drum_command_slot(), Some(DetailSlot::Pane));
+    m.close_detail();
+    assert_eq!(m.drum_command_slot(), None);
+    let e = commands::run("drum.remove_row", &[], &mut m).unwrap_err();
+    assert_eq!(e.message, NO_GRID);
 }

@@ -27,7 +27,7 @@ use gpui::{
     canvas, deferred, div, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
-use vizdaw_app::editor::EditorTarget;
+use vizdaw_app::editor::{DetailSlot, EditorTarget};
 use vizdaw_app::list::{ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte};
 use vizdaw_app::select_modify::PanelTask;
 
@@ -176,6 +176,8 @@ struct CellEdit {
 
 /// The table's state, owned by the document window.
 pub struct ListEditor {
+    /// The pane's list, or an editor window's.
+    pub(crate) slot: DetailSlot,
     focus: FocusHandle,
     /// The selected rows' IDs, in the order they were chosen, and as a set.
     selected: Vec<String>,
@@ -196,8 +198,9 @@ pub struct ListEditor {
 }
 
 impl ListEditor {
-    pub fn new(cx: &mut Context<DocumentWindow>) -> Self {
+    pub fn new(slot: DetailSlot, cx: &mut Context<DocumentWindow>) -> Self {
         ListEditor {
+            slot,
             focus: cx.focus_handle(),
             selected: Vec::new(),
             selected_set: HashSet::new(),
@@ -255,7 +258,10 @@ impl ListEditor {
         if self.editing.is_some() {
             return;
         }
-        let cursor = d.list().cursor().map(str::to_owned);
+        let cursor = d
+            .list_in(self.slot)
+            .and_then(|l| l.cursor())
+            .map(str::to_owned);
         if cursor == self.seen_cursor {
             return;
         }
@@ -293,7 +299,8 @@ impl ListEditor {
     /// keeps the scroll inside the rows. Answers what the window must do
     /// next turn.
     pub(crate) fn prepare(&mut self, d: &DocumentModel, fallback: f32) -> ListAfter {
-        if !d.list_open() {
+        let slot = self.slot;
+        if !d.list_open_in(slot) {
             self.menu = None;
             self.scroll = 0.;
             self.set_selected(vec![]);
@@ -309,7 +316,7 @@ impl ListEditor {
         if self
             .editing
             .as_ref()
-            .is_some_and(|e| d.list_target() != Some(e.target))
+            .is_some_and(|e| d.list_target_in(slot) != Some(e.target))
         {
             return ListAfter {
                 cancel_edit: true,
@@ -319,7 +326,7 @@ impl ListEditor {
         self.follow(d);
         let h = self.body_height(fallback);
         if let Some(id) = self.scroll_to.take()
-            && let Some(i) = d.list_index(&id)
+            && let Some(i) = d.list_index_in(slot, &id)
         {
             let top = i as f32 * ROW_HEIGHT;
             if top < self.scroll {
@@ -328,7 +335,7 @@ impl ListEditor {
                 self.scroll = top + ROW_HEIGHT - h;
             }
         }
-        let max = (d.list_rows().len() as f32 * ROW_HEIGHT - h).max(0.);
+        let max = (d.list_rows_in(slot).len() as f32 * ROW_HEIGHT - h).max(0.);
         self.scroll = self.scroll.clamp(0., max);
         ListAfter::default()
     }
@@ -382,9 +389,10 @@ impl ListState {
     /// The rows in view only; their cells' text is made here, never for
     /// rows out of view.
     pub fn of(d: &DocumentModel, editor: &ListEditor, fallback: f32) -> Self {
-        let rows = d.list_rows();
-        let context = d.list_context();
-        let columns = d.list_columns();
+        let slot = editor.slot;
+        let rows = d.list_rows_in(slot);
+        let context = d.list_context_in(slot);
+        let columns = d.list_columns_in(slot);
         let range = editor.visible(rows.len(), fallback);
         let first = range.start;
         let drawn = rows[range]
@@ -399,14 +407,16 @@ impl ListState {
                 selected: editor.selected_set.contains(r.id()),
             })
             .collect();
-        let filter = d.list_filter();
+        let filter = d.list_filter_in(slot);
         ListState {
             count: rows.len(),
             columns,
             first,
             rows: drawn,
-            last_kind: d.list().last_insert_kind(),
-            insert_kinds: d.list_insert_kinds(),
+            last_kind: d
+                .list_in(slot)
+                .map_or_else(|| d.list().last_insert_kind(), |l| l.last_insert_kind()),
+            insert_kinds: d.list_insert_kinds_in(slot),
             prefs: d.list_prefs().columns,
             kinds: ListKind::ALL
                 .into_iter()
@@ -415,7 +425,7 @@ impl ListState {
             dests: d
                 .list_destinations()
                 .iter()
-                .map(|x| (x.id, x.name.clone(), d.list_shows_dest(x.id)))
+                .map(|x| (x.id, x.name.clone(), d.list_shows_dest_in(slot, x.id)))
                 .collect(),
         }
     }
@@ -479,8 +489,9 @@ fn bar(
     let title = format!("Insert {}", state.last_kind.title());
     let insert = bar_button("list-insert", &title, &title, 166., scope).on_click(cx.listener(
         |this, _, _, cx| {
+            let slot = this.list_editor.slot;
             this.list_editor.menu = None;
-            this.with_model(cx, |d| d.list_insert(None));
+            this.with_model(cx, |d| d.list_insert_in(slot, None));
         },
     ));
     let mut kinds = bar_button("list-insert-kind", "\u{25be}", INSERT_KIND, 24., scope)
@@ -493,7 +504,8 @@ fn bar(
             .iter()
             .map(|&k| {
                 Entry::item(k.title(), None, false, move |this, cx| {
-                    this.with_model(cx, |d| d.list_insert(Some(k)));
+                    let slot = this.list_editor.slot;
+                    this.with_model(cx, |d| d.list_insert_in(slot, Some(k)));
                 })
             })
             .collect();
@@ -544,7 +556,8 @@ fn bar(
             .iter()
             .map(|&(k, on)| {
                 Entry::toggle(k.title(), on, move |this, cx| {
-                    this.with_model(cx, |d| d.list_toggle_kind(k));
+                    let slot = this.list_editor.slot;
+                    this.with_model(cx, |d| d.list_toggle_kind_in(slot, k));
                 })
             })
             .collect();
@@ -552,12 +565,14 @@ fn bar(
         for (id, name, on) in &state.dests {
             let id = *id;
             items.push(Entry::toggle(name, *on, move |this, cx| {
-                this.with_model(cx, |d| d.list_toggle_dest(id));
+                let slot = this.list_editor.slot;
+                this.with_model(cx, |d| d.list_toggle_dest_in(slot, id));
             }));
         }
         items.push(Entry::Separator);
         items.push(Entry::item(SHOW_EVERYTHING, None, false, |this, cx| {
-            this.with_model(cx, DocumentModel::list_show_everything);
+            let slot = this.list_editor.slot;
+            this.with_model(cx, |d: &mut DocumentModel| d.list_show_everything_in(slot));
         }));
         items.push(Entry::item(SAVE_AS_DEFAULT, None, false, |this, cx| {
             this.save_list_filter_as_default(cx)
@@ -576,10 +591,11 @@ fn bar(
         MODIFY_HELP,
     )
     .on_click(cx.listener(|this, _, _, cx| {
+        let slot = this.list_editor.slot;
         this.list_editor.menu = None;
         let doc = this.doc();
         this.with_model(cx, |d| {
-            let filter = d.list_filter().view_filter();
+            let filter = d.list_filter_in(slot).view_filter();
             d.open_modify(PanelTask::Change, filter);
         });
         cx.defer(move |cx| crate::modify_panel::open_modify_panel(doc, cx));
@@ -960,15 +976,31 @@ impl DocumentWindow {
         self.set_list_focused(true, cx);
     }
 
+    /// This window's table takes (`on`) or gives up the keyboard: only
+    /// its own slot's focus is compared, so focus moves between the pane's
+    /// list and a window's, and nothing is written (or redrawn) when this
+    /// slot already is as asked.
     fn set_list_focused(&mut self, on: bool, cx: &mut Context<Self>) {
-        let app = self.app().clone();
-        let now = app
-            .read(cx)
-            .store
-            .document(self.doc())
-            .map(DocumentModel::list_focused);
-        if now.is_some_and(|f| f != on) {
-            self.with_model(cx, |d| d.set_list_focused(on));
+        let slot = self.list_editor.slot;
+        let held = self.read_model(cx, |d| d.list_focused_in(slot));
+        if held.is_some_and(|h| h != on) {
+            self.with_model(cx, |d| d.set_list_focused_in(slot, on));
+        }
+    }
+
+    /// The window is closed by hand: an open cell edit commits, as a field
+    /// losing the keyboard does (GPUI sends a removed window no blur).
+    pub(crate) fn list_cell_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_editor.editing.is_some() {
+            self.end_list_cell(true, Movement::Other, window, cx);
+        }
+    }
+
+    /// The window goes (closed, pruned, its document gone): a cell edit
+    /// still open ends unsaved and gives the document its keys back.
+    pub(crate) fn list_closing(editor: &mut ListEditor, d: &mut DocumentModel) {
+        if let Some(e) = editor.editing.take() {
+            d.end_text_editing(&owner(e.column));
         }
     }
 
@@ -977,7 +1009,17 @@ impl DocumentWindow {
     /// elsewhere, or the list closed, gives Return back).
     pub(crate) fn sync_list_focus(&mut self, open: bool, window: &Window, cx: &mut Context<Self>) {
         let on = open && self.list_editor.focus.is_focused(window);
-        self.set_list_focused(on, cx);
+        // A table that keeps its window's focus while another list took
+        // the keyboard (a click there) does not take it back each frame;
+        // it gives it up as before.
+        let (held, any) = self
+            .read_model(cx, |d| {
+                (d.list_focused_in(self.list_editor.slot), d.list_focused())
+            })
+            .unwrap_or((false, false));
+        if (on && !any) || (!on && held) {
+            self.set_list_focused(on, cx);
+        }
     }
 
     /// The bottom pane is not shown: the list gives up the keyboard (a
@@ -1046,6 +1088,7 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.list_editor.slot;
         // The table's own focus-on-press would take the keyboard back
         // from a cell this press starts editing.
         window.prevent_default();
@@ -1072,10 +1115,10 @@ impl DocumentWindow {
                 return;
             };
             let ed = &self.list_editor;
-            let anchor = ed.anchor.as_deref().and_then(|a| d.list_index(a));
-            match (m.shift, anchor, d.list_index(id)) {
+            let anchor = ed.anchor.as_deref().and_then(|a| d.list_index_in(slot, a));
+            match (m.shift, anchor, d.list_index_in(slot, id)) {
                 (true, Some(a), Some(i)) => {
-                    let rows = d.list_rows();
+                    let rows = d.list_rows_in(slot);
                     rows[a.min(i)..=a.max(i)]
                         .iter()
                         .map(|r| r.id().to_owned())
@@ -1104,20 +1147,21 @@ impl DocumentWindow {
         };
         self.list_editor.seen_cursor = cursor.clone();
         self.with_model(cx, |d| {
-            d.list_set_cursor(cursor);
-            d.list_select(&ids);
+            d.list_set_cursor_in(slot, cursor);
+            d.list_select_in(slot, &ids);
         });
     }
 
     /// Return in the table: the selected row's Position is edited.
     fn list_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = self.list_editor.slot;
         self.list_follow(cx);
         let cursor = {
             let app = self.app().clone();
             let s = app.read(cx);
             s.store
                 .document(self.doc())
-                .and_then(|d| d.list().cursor().map(str::to_owned))
+                .and_then(|d| d.list_in(slot).and_then(|l| l.cursor()).map(str::to_owned))
         };
         let ed = &self.list_editor;
         let row = cursor
@@ -1130,6 +1174,7 @@ impl DocumentWindow {
 
     /// Delete or Forward Delete in the table: the selected rows go.
     fn list_delete_rows(&mut self, cx: &mut Context<Self>) {
+        let slot = self.list_editor.slot;
         self.list_follow(cx);
         let ids: Vec<String> = {
             let app = self.app().clone();
@@ -1140,14 +1185,14 @@ impl DocumentWindow {
             self.list_editor
                 .selected
                 .iter()
-                .filter(|id| d.list_index(id).is_some())
+                .filter(|id| d.list_index_in(slot, id).is_some())
                 .cloned()
                 .collect()
         };
         if ids.is_empty() {
             return;
         }
-        self.with_model(cx, |d| d.list_delete(&ids));
+        self.with_model(cx, |d| d.list_delete_in(slot, &ids));
     }
 
     fn list_wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
@@ -1172,6 +1217,7 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.list_editor.slot;
         if self
             .list_editor
             .editing
@@ -1184,14 +1230,14 @@ impl DocumentWindow {
             let app = self.app().clone();
             let s = app.read(cx);
             s.store.document(self.doc()).and_then(|d| {
-                let r = d.list_row(id)?;
-                let target = d.list_target()?;
-                (d.list_open()
-                    && d.list_columns().contains(&column)
+                let r = d.list_row_in(slot, id)?;
+                let target = d.list_target_in(slot)?;
+                (d.list_open_in(slot)
+                    && d.list_columns_in(slot).contains(&column)
                     && ListText::editable(&r, column))
                 .then(|| {
                     (
-                        ListText::cell(&r, column, &d.list_context()),
+                        ListText::cell(&r, column, &d.list_context_in(slot)),
                         target,
                         r.source.clone(),
                     )
@@ -1222,9 +1268,10 @@ impl DocumentWindow {
         ];
         window.focus(&focus, cx);
         // The cell has the keyboard, not the table.
+        let slot = self.list_editor.slot;
         self.with_model(cx, |d| {
             d.begin_text_editing(&owner(column));
-            d.set_list_focused(false);
+            d.set_list_focused_in(slot, false);
         });
         self.list_editor.scroll_to = Some(id.to_owned());
         self.list_editor.editing = Some(CellEdit {
@@ -1251,6 +1298,7 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.list_editor.slot;
         let Some(e) = self.list_editor.editing.take() else {
             return;
         };
@@ -1263,10 +1311,10 @@ impl DocumentWindow {
             // its ID; a map row by its kind, tick and value): else the
             // edit ends unsaved.
             let same = d
-                .list_row(&row)
+                .list_row_in(slot, &row)
                 .is_some_and(|r| same_row(&r.source, &e.source));
             if changed && same {
-                d.list_commit(&text, &row, column);
+                d.list_commit_in(slot, &text, &row, column);
             }
         });
         let table = self.list_editor.focus.clone();
@@ -1276,8 +1324,8 @@ impl DocumentWindow {
                     let app = self.app().clone();
                     let s = app.read(cx);
                     s.store.document(self.doc()).and_then(|d| {
-                        let r = d.list_row(&row)?;
-                        let columns = d.list_columns();
+                        let r = d.list_row_in(slot, &row)?;
+                        let columns = d.list_columns_in(slot);
                         let at = columns.iter().position(|&c| c == column)?;
                         let order: Vec<ListColumn> = if movement == Movement::Tab {
                             columns[at + 1..].to_vec()
@@ -1321,9 +1369,14 @@ impl DocumentWindow {
 
     /// "Save as Default": this list's hidden kinds become the default.
     fn save_list_filter_as_default(&mut self, cx: &mut Context<Self>) {
+        let slot = self.list_editor.slot;
         let doc = self.doc();
         self.app().clone().update(cx, |s, cx| {
-            let Some(filter) = s.store.document(doc).map(DocumentModel::list_filter) else {
+            let Some(filter) = s
+                .store
+                .document(doc)
+                .map(|d: &DocumentModel| d.list_filter_in(slot))
+            else {
                 return;
             };
             let written = s.prefs.set_list_default_filter(&filter);
