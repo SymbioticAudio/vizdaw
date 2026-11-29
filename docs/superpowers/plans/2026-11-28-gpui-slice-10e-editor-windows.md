@@ -629,10 +629,6 @@
 - Ruling 2: commands aimed at an editor window act on it (Swift's channel acted on the pane). Confirm.
 - Ruling 5: the cap of 16 saved windows.
 
-## Outcome
-
-Filled in by the controller after the final review.
-
 ## Outcome (2026-11-29)
 
 Eight tasks, 14 commits (2a0e7a11..15f9e6db), each task reviewed; final whole-branch review: one Important finding, fixed in 15f9e6db and re-reviewed. Controller rulings:
