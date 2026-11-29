@@ -6,6 +6,7 @@ pub mod entry;
 pub mod geometry;
 pub mod handles;
 pub mod model;
+pub mod press;
 pub mod waves;
 
 pub use axis::FrameAxis;
@@ -16,3 +17,4 @@ pub use model::{
     DEFAULT_PEAK_DB, EMPTY_MESSAGE, EditedRegion, NO_SELECTION, PEAK_RANGE, RADIUS_SECONDS,
     REGION_BUSY,
 };
+pub use press::{AudioPress, ShapeItem};

@@ -58,7 +58,7 @@ pub struct EditedRegion {
 
 impl EditedRegion {
     /// The media's rate; 0 without a media row.
-    fn rate(&self) -> u32 {
+    pub(crate) fn rate(&self) -> u32 {
         self.media.as_ref().map_or(0, |m| m.sample_rate)
     }
 
@@ -91,6 +91,11 @@ pub(crate) struct AudioEditorModel {
     shown_region: Option<u64>,
     width: f32,
     peak_db: f64,
+    /// The gesture the editor's drag opened, by serial, and the region it
+    /// edits: [`DocumentModel::audio_editor_pruned`] ends it when the
+    /// region or the pane goes. Not counted in `writes` (user actions
+    /// only set it).
+    pub(super) drag: Option<super::press::DragRecord>,
     /// How many calls changed something.
     writes: u64,
 }
@@ -103,6 +108,7 @@ impl Default for AudioEditorModel {
             shown_region: None,
             width: 0.,
             peak_db: DEFAULT_PEAK_DB,
+            drag: None,
             writes: 0,
         }
     }
@@ -447,8 +453,12 @@ impl DocumentModel {
 
     /// After the snapshot is taken in (`idle`): a shown region that is no
     /// longer the edited one keeps `shown_region` until the next sync, as
-    /// Swift's does. Task 5 ends the editor's own drag here.
-    pub(crate) fn audio_editor_pruned(&mut self) {}
+    /// Swift's does. The editor's own drag ends here, with no undo step,
+    /// when its region is no longer the edited one or the pane no longer
+    /// shows the editor (see [`DocumentModel::audio_prune_drag`]).
+    pub(crate) fn audio_editor_pruned(&mut self) {
+        self.audio_prune_drag();
+    }
 
     /// Settings › Editing › snap trims to zero crossings, stamped by the
     /// window before each commit and press (Ruling 4).
