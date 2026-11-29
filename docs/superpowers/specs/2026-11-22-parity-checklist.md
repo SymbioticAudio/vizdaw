@@ -74,10 +74,10 @@ item (false: keys, the Keys settings and the control channel only).
 | editors.strip_chart | Editors | Strip Chart | ⌘3 | true | S10c (`gpui_strip_chart_opens_draws_rows_and_saves_them`) | S10c (CI run 46121632090; on screen: L34) |
 | editors.drum_grid | Editors | Drum Grid | ⌘4 | true | S10d (`gpui_drum_grid_paints_and_erases_by_element`) | S10d (CI run 46143767072; on screen: L35) |
 | editors.audio_editor | Editors | Audio Editor | ⌘5 | true | | |
-| editors.piano_roll_window | Editors | Open Piano Roll in Window | ⌥⌘1 | true | | |
-| editors.list_window | Editors | Open List in Window | ⌥⌘2 | true | | |
-| editors.strip_chart_window | Editors | Open Strip Chart in Window | ⌥⌘3 | true | | |
-| editors.drum_grid_window | Editors | Open Drum Grid in Window | ⌥⌘4 | true | | |
+| editors.piano_roll_window | Editors | Open Piano Roll in Window | ⌥⌘1 | true | S10e (on screen: M30) | |
+| editors.list_window | Editors | Open List in Window | ⌥⌘2 | true | S10e (on screen: M30) | |
+| editors.strip_chart_window | Editors | Open Strip Chart in Window | ⌥⌘3 | true | S10e (on screen: M30) | |
+| editors.drum_grid_window | Editors | Open Drum Grid in Window | ⌥⌘4 | true | S10e (`gpui_drum_grid_paints_in_a_torn_window`) | |
 | editors.close_detail | Editors | Close Detail Editor |  | true | S4 | S4 |
 | editors.insert_event | Editors | Insert Event | ⌘I | true | S4 | S4 |
 | editors.nudge_earlier | Editors | Nudge Earlier | ⌥← | true | S10b | S10b (CI run 46095836737) |
@@ -380,10 +380,10 @@ editors). The record popover is a popover, not a window.
 | Window | Kind | Mac | Linux |
 |---|---|---|---|
 | Document window (one per project) | `WindowGroup(for: UUID)` | S1 | S1 |
-| Torn-off editor: Piano Roll | `DetailEditorKind.pianoRoll` (⌥⌘1) | | |
-| Torn-off editor: List | `DetailEditorKind.list` (⌥⌘2) | | |
-| Torn-off editor: Strip Chart | `DetailEditorKind.stripChart` (⌥⌘3) | | |
-| Torn-off editor: Drum Grid | `DetailEditorKind.drumGrid` (⌥⌘4) | | |
+| Torn-off editor: Piano Roll | `DetailEditorKind.pianoRoll` (⌥⌘1) | S10e | |
+| Torn-off editor: List | `DetailEditorKind.list` (⌥⌘2) | S10e | |
+| Torn-off editor: Strip Chart | `DetailEditorKind.stripChart` (⌥⌘3) | S10e | |
+| Torn-off editor: Drum Grid | `DetailEditorKind.drumGrid` (⌥⌘4) | S10e (e2e) | |
 | Plug-in editor window (one per insert or instrument slot) | `PluginWindows.show`, AppKit `NSWindow` (`PluginWindows.swift`) | H2 (CLAP editor and parameter list by e2e; AU and VST3 editors open in `manual-checks.md`) | H2 (CLAP and VST3 X11 editors, parameter list and Built-in Synth by CI e2e under Xvfb; real-session checks in `manual-checks.md`) |
 | Built-in Synth window | `BuiltinSynthWindow.swift`, AppKit `NSWindow` | H2 | H2 |
 | Modify panel (floating, one per document) | `ModifyPanels.show`, AppKit `NSPanel` (`ModifyPanel.swift`) | S10b (`gpui_modify_panel_transposes_saves_a_template_and_repeats`; on screen: M27) | S10b (CI run 46095836737; on screen: L33) |
@@ -502,9 +502,9 @@ a group of by-eye steps the GPUI app must pass.
 | Editors (plan 4a) | | |
 | Piano roll (plan 4b) | | |
 | List editor and Select and Modify (plan 4c) | S4 (List editor), S10b (Select and Modify), S10c (Strip Chart Line and Automation Target: `gpui_modify_strip_chart_line_sets_velocities`) | S4, S10b (CI run 46095836737), S10c (CI run 46121632090) |
-| Strip Chart and automation (plan 4d) | S10c (Strip Chart, Controllers pane, automation rows in the list, the panel's Strip Chart Line and Automation Target; torn-off windows: later slice; on screen: M28) | S10c (CI run 46121632090; on screen: L34) |
+| Strip Chart and automation (plan 4d) | S10c (Strip Chart, Controllers pane, automation rows in the list, the panel's Strip Chart Line and Automation Target; torn-off windows: S10e; on screen: M28) | S10c (CI run 46121632090; on screen: L34) |
 | Control channel (plan CC) | | |
-| Drum grid (plan 4e) | S10d (Drum Grid, bar, row headers, Drum menu; torn-off windows: later slice; on screen: M29) | S10d (CI run 46143767072; on screen: L35) |
+| Drum grid (plan 4e) | S10d (Drum Grid, bar, row headers, Drum menu; torn-off windows: S10e; on screen: M29) | S10d (CI run 46143767072; on screen: L35) |
 | Keys and step entry (plan 4f) | | |
 | Audio playback (plan 5a) | | |
 | Regions in the editors (plan 5b) | | |
