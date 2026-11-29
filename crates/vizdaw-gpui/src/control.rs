@@ -1568,10 +1568,14 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     // The List's table, with the keyboard, takes Return (it edits the
     // row's Position) and Delete and Forward Delete (they delete the
     // selected rows): Swift `ListEditorView.key`.
+    let slot = entry.kind.torn().map_or(
+        vizdaw_app::editor::DetailSlot::Pane,
+        vizdaw_app::editor::DetailSlot::Window,
+    );
     let table = s
         .store
         .document(entry.doc)
-        .is_some_and(|d| d.list_focused());
+        .is_some_and(|d| d.list_focused_in(slot));
     if table && !m.command && !m.control && !m.option && matches!(k.key_code, 36 | 76 | 51 | 117) {
         return None;
     }
@@ -1579,10 +1583,6 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     // Forward Delete (they delete the selected notes): Swift
     // `PianoRollView.keyDown`.
     // The aimed window's own roll: an editor window's, else the pane's.
-    let slot = entry.kind.torn().map_or(
-        vizdaw_app::editor::DetailSlot::Pane,
-        vizdaw_app::editor::DetailSlot::Window,
-    );
     let roll = s
         .store
         .document(entry.doc)

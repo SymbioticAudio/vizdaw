@@ -611,6 +611,10 @@ impl DocumentWindow {
     /// The window lost the keyboard: the grid's press is dropped and its
     /// stroke cancelled (its release may go elsewhere).
     pub(crate) fn drum_deactivated(&mut self, cx: &mut Context<Self>) {
+        // The Mixer window draws no grid: it ends nobody's stroke.
+        if self.kind() == crate::app_state::WindowKind::Mixer {
+            return;
+        }
         self.end_drum_stroke(cx);
     }
 

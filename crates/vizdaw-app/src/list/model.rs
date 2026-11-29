@@ -699,6 +699,11 @@ impl DocumentModel {
         self.list_focused.is_some()
     }
 
+    /// `slot`'s table has the keyboard.
+    pub fn list_focused_in(&self, slot: DetailSlot) -> bool {
+        self.list_focused == Some(slot)
+    }
+
     pub fn set_list_focused(&mut self, focused: bool) {
         self.set_list_focused_in(DetailSlot::Pane, focused);
     }

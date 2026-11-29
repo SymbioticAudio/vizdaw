@@ -334,6 +334,18 @@ fn a_window_comes_back_at_its_frame(cx: &mut TestAppContext) {
     let opened = s.editors_of(doc);
     assert_eq!(opened.len(), 1, "it opens with the project");
     assert_eq!(s.title_and_size(opened[0].1).1, size(px(800.), px(500.)));
+    let origin = opened[0]
+        .1
+        .update(&mut s.cx, |_, window, _| window.bounds().origin)
+        .unwrap();
+    assert_eq!(
+        (
+            f64::from(f32::from(origin.x)),
+            f64::from(f32::from(origin.y))
+        ),
+        (frame[0], frame[1]),
+        "and where it was"
+    );
 }
 
 #[gpui::test]
@@ -478,4 +490,60 @@ fn a_key_editor_window_makes_its_project_the_front_one(cx: &mut TestAppContext) 
         .unwrap();
     s.cx.run_until_parked();
     assert_eq!(s.app.read_with(&s.cx, |a, _| a.store.front()), Some(first));
+}
+
+/// The first `row` drawn in `h`.
+fn first_row(s: &mut Setup, h: WindowHandle<DocumentWindow>) -> Element {
+    s.elements_of(h)
+        .into_iter()
+        .find(|e| e.role == "row")
+        .expect("a row")
+}
+
+#[gpui::test]
+fn a_torn_lists_cell_edit_commits_when_the_pane_shows_no_list(cx: &mut TestAppContext) {
+    let mut s = roll_pane(cx);
+    s.keys("secondary-alt-2");
+    let (_, h) = s.only_editor();
+    s.update_model(|d| d.close_detail());
+    s.fake.clear_calls();
+    h.update(&mut s.cx, |v, window, cx| {
+        v.begin_list_cell("e1", vizdaw_app::list::ListColumn::Position, window, cx)
+    })
+    .unwrap();
+    s.cx.run_until_parked();
+    let mut wcx = s.window_cx(h);
+    wcx.simulate_input("2");
+    wcx.simulate_keystrokes("enter");
+    wcx.run_until_parked();
+    s.cx.run_until_parked();
+    assert!(!s.fake.edits().is_empty(), "the window's edit was sent");
+}
+
+#[gpui::test]
+fn focusing_a_torn_list_makes_insert_event_use_it(cx: &mut TestAppContext) {
+    use vizdaw_app::editor::DetailSlot;
+    let mut s = pane_on(cx, roll_fake(), 31, DetailEditorKind::List);
+    s.keys("secondary-alt-2");
+    let (w, h) = s.only_editor();
+    // The pane's table takes the keyboard first.
+    let doc_window = s.window;
+    let pane_row = first_row(&mut s, doc_window);
+    s.cx.simulate_click(pane_row.bounds.center(), gpui::Modifiers::none());
+    s.cx.run_until_parked();
+    assert_eq!(s.model(|d| d.active_list()), Some(DetailSlot::Pane));
+    // Then the window's.
+    let row = first_row(&mut s, h);
+    s.click_in(h, &row);
+    assert_eq!(s.model(|d| d.active_list()), Some(DetailSlot::Window(w)));
+    assert_eq!(
+        s.model(|d| d.list_command_slot()),
+        Some(DetailSlot::Window(w))
+    );
+    // And back: the pane's table again.
+    let doc_window = s.window;
+    let pane_row = first_row(&mut s, doc_window);
+    s.cx.simulate_click(pane_row.bounds.center(), gpui::Modifiers::none());
+    s.cx.run_until_parked();
+    assert_eq!(s.model(|d| d.active_list()), Some(DetailSlot::Pane));
 }

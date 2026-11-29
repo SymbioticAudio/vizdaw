@@ -976,15 +976,14 @@ impl DocumentWindow {
         self.set_list_focused(true, cx);
     }
 
+    /// This window's table takes (`on`) or gives up the keyboard: only
+    /// its own slot's focus is compared, so focus moves between the pane's
+    /// list and a window's, and nothing is written (or redrawn) when this
+    /// slot already is as asked.
     fn set_list_focused(&mut self, on: bool, cx: &mut Context<Self>) {
         let slot = self.list_editor.slot;
-        let app = self.app().clone();
-        let now = app
-            .read(cx)
-            .store
-            .document(self.doc())
-            .map(DocumentModel::list_focused);
-        if now.is_some_and(|f| f != on) {
+        let held = self.read_model(cx, |d| d.list_focused_in(slot));
+        if held.is_some_and(|h| h != on) {
             self.with_model(cx, |d| d.set_list_focused_in(slot, on));
         }
     }
@@ -994,7 +993,17 @@ impl DocumentWindow {
     /// elsewhere, or the list closed, gives Return back).
     pub(crate) fn sync_list_focus(&mut self, open: bool, window: &Window, cx: &mut Context<Self>) {
         let on = open && self.list_editor.focus.is_focused(window);
-        self.set_list_focused(on, cx);
+        // A table that keeps its window's focus while another list took
+        // the keyboard (a click there) does not take it back each frame;
+        // it gives it up as before.
+        let (held, any) = self
+            .read_model(cx, |d| {
+                (d.list_focused_in(self.list_editor.slot), d.list_focused())
+            })
+            .unwrap_or((false, false));
+        if (on && !any) || (!on && held) {
+            self.set_list_focused(on, cx);
+        }
     }
 
     /// The bottom pane is not shown: the list gives up the keyboard (a
@@ -1129,13 +1138,14 @@ impl DocumentWindow {
 
     /// Return in the table: the selected row's Position is edited.
     fn list_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = self.list_editor.slot;
         self.list_follow(cx);
         let cursor = {
             let app = self.app().clone();
             let s = app.read(cx);
             s.store
                 .document(self.doc())
-                .and_then(|d| d.list().cursor().map(str::to_owned))
+                .and_then(|d| d.list_in(slot).and_then(|l| l.cursor()).map(str::to_owned))
         };
         let ed = &self.list_editor;
         let row = cursor
@@ -1285,7 +1295,7 @@ impl DocumentWindow {
             // its ID; a map row by its kind, tick and value): else the
             // edit ends unsaved.
             let same = d
-                .list_row(&row)
+                .list_row_in(slot, &row)
                 .is_some_and(|r| same_row(&r.source, &e.source));
             if changed && same {
                 d.list_commit_in(slot, &text, &row, column);

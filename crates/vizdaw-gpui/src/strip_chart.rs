@@ -1233,9 +1233,11 @@ impl DocumentWindow {
     /// The charts this window draws: an editor window's own, else the
     /// pane's and the Controllers'. A window never ends another's stroke.
     fn chart_slots(&self) -> Vec<ChartSlot> {
-        match self.kind().torn() {
-            Some(id) => vec![ChartSlot::Window(id)],
-            None => vec![ChartSlot::Pane, ChartSlot::Controllers],
+        match self.kind() {
+            crate::app_state::WindowKind::Editor(id) => vec![ChartSlot::Window(id)],
+            // The Mixer window draws no chart: it ends nobody's stroke.
+            crate::app_state::WindowKind::Mixer => vec![],
+            _ => vec![ChartSlot::Pane, ChartSlot::Controllers],
         }
     }
 
