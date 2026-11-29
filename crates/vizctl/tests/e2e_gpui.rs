@@ -6405,3 +6405,340 @@ fn gpui_drum_grid_paints_in_a_torn_window() {
     assert_eq!(e["windows"][0]["detail"]["kind"], "drum_grid", "{e}");
     app.quit();
 }
+
+/// The last edit is one undo step named `label` (Swift `e2e.rs:2685`):
+/// one Undo gives `undone` and the undo label `prev`, one Redo gives
+/// `redone` and `label` again.
+fn one_undo_step(
+    app: &mut App,
+    w: &Value,
+    label: &str,
+    prev: &str,
+    undone: impl Fn(&Value) -> bool,
+    redone: impl Fn(&Value) -> bool,
+) {
+    wait_for_undo(app, w, label);
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(app, w, "audio_editor", undone);
+    wait_for_undo(app, w, prev);
+    app.call("command.run", json!({"id": "edit.redo", "window": w}));
+    wait_for_state(app, w, "audio_editor", redone);
+    wait_for_undo(app, w, label);
+}
+
+/// The nodes inside the "Audio Editor Pane" group, as a flat list.
+fn audio_editor_nodes(nodes: &Value) -> Option<Vec<Value>> {
+    let pane = find_group(nodes, "Audio Editor Pane")?;
+    let path = path_of(&pane)?.to_owned();
+    Some(
+        nodes
+            .as_array()?
+            .iter()
+            .filter(|n| under(n, &path))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// Polls the tree until a node labelled `label` exists inside the "Audio
+/// Editor Pane" group; returns it (Swift's `in_editor`, `e2e.rs:2702`).
+/// Never the menu bar's or the arrangement's node of the same label.
+fn in_audio_editor(app: &mut App, window: &Value, label: &str) -> Value {
+    wait_in_tree(
+        app,
+        window,
+        &format!("{label:?} in the Audio Editor Pane"),
+        |t| {
+            audio_editor_nodes(t)?
+                .into_iter()
+                .find(|n| n["label"].as_str() == Some(label))
+        },
+    )
+}
+
+/// Clicks the Audio Editor's box labelled `label` until it is editing,
+/// then types `text` into it (`focus_number_box`, inside the pane).
+fn type_in_audio_editor(app: &mut App, window: &Value, label: &str, text: &str) {
+    let editing = |app: &mut App| {
+        let tree = app.call("ui.tree", json!({"window": window}));
+        audio_editor_nodes(&tree["nodes"])
+            .unwrap_or_default()
+            .iter()
+            .any(|n| n["label"].as_str() == Some(label) && n["focused"] == true)
+    };
+    'focus: {
+        for _ in 0..3 {
+            let el = in_audio_editor(app, window, label)["id"].clone();
+            app.call("ui.click", json!({"window": window, "element": el}));
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < deadline {
+                if editing(app) {
+                    break 'focus;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        panic!("{label} never started editing");
+    }
+    app.call("ui.key", json!({"window": window, "text": text}));
+}
+
+/// Clicks Normalize until the gain satisfies `ok`. Normalize answers Busy
+/// while the overview is still being built (README 222), so it is clicked
+/// again only while the status says so.
+fn normalize_until(app: &mut App, w: &Value, ok: impl Fn(f64) -> bool) -> f64 {
+    let gain = |s: &Value| s["region"]["gain_db"].as_f64().unwrap_or(f64::NAN);
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    loop {
+        let id = in_audio_editor(app, w, "Normalize")["id"].clone();
+        app.call("ui.click", json!({"window": w, "element": id}));
+        loop {
+            let s = app.call("state.get", json!({"target": "audio_editor", "window": w}));
+            if ok(gain(&s)) {
+                return gain(&s);
+            }
+            let e = app.call("state.get", json!({"target": "editor", "window": w}));
+            let busy = e["status"]
+                .as_str()
+                .is_some_and(|m| m.contains("still being built"));
+            assert!(
+                Instant::now() < deadline,
+                "Normalize within {WAIT_MS} ms: {s}\n{e}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+            if busy {
+                break;
+            }
+        }
+    }
+}
+
+/// Swift's `edits_a_region_in_the_audio_editor` (README steps 217-224,
+/// `e2e.rs:2727-2985`): hostile calls that change nothing, ⌘5 on the
+/// selected region, no pan in the editor, the typed gain, fade, length
+/// and start, Normalize and its undo, a zoom, and the edits and the
+/// bottom view saved. Swift's gain-drag step is skipped: the GPUI channel
+/// has no `ui.drag` (Ruling 5); `a_gain_drag_is_one_undo_step` and M31
+/// cover it.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_edits_a_region_in_the_audio_editor() {
+    use core_control::ErrorCode;
+    let home = temp_home();
+    let mut app = App::start(home.path(), false);
+
+    // 1. 2 s of stereo at 0.25 (−12.04 dBFS) at bar 1 of the demo, its
+    // region selected by its element.
+    let tone = app.launched.home.join("tone.caf");
+    audio_file(&tone, 96_000);
+    let demo = app.call("command.run", json!({"id": "file.create_demo"}));
+    let w = demo["window"].clone();
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = doc["selected_seq"].as_u64().unwrap();
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": tone, "seq": seq, "tick": 0}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    let region = wait_in_tree(&mut app, &w, "the tone region", |n| {
+        node_like(n, "Region tone on ", "gain 0.0 dB")
+    });
+    app.call("ui.click", json!({"window": w, "element": region["id"]}));
+    let sel = selection(&mut app, &w);
+    assert_eq!(
+        sel["events"].as_array().unwrap().len(),
+        1,
+        "{region}: {sel}"
+    );
+    let event = sel["events"][0].clone();
+
+    // 2. Hostile calls change nothing and open no dialog.
+    let layout =
+        |app: &mut App, w: &Value| app.call("state.get", json!({"target": "layout", "window": w}));
+    let l0 = layout(&mut app, &w);
+    let e = app.call_err("state.get", json!({"target": "audio-editor", "window": w}));
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e}");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "ui.pane", "params": {"pane": "left", "view": "audio_editor"}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e}");
+    assert_eq!(
+        e.message, "audio_editor is not on the left pane's list in the arrange view.",
+        "{e}"
+    );
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "ui.pane", "params": {"pane": "bottom", "view": "audio"}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e}");
+    assert_eq!(layout(&mut app, &w), l0, "no layout change");
+    let ws = app.call("state.get", json!({"target": "windows"}));
+    assert_eq!(ws["alerts"].as_array().unwrap().len(), 0, "{ws}");
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    assert!(doc["alert"].is_null(), "no dialog: {doc}");
+
+    // 3. ⌘5: the bottom pane shows the editor on the region.
+    app.call(
+        "command.run",
+        json!({"id": "editors.audio_editor", "window": w}),
+    );
+    wait_for_state(&mut app, &w, "layout", |l| {
+        let b = layout_pane(l, "arrange", "bottom");
+        b["view"] == "audio_editor" && b["shown"] == true
+    });
+    let s = wait_for_state(&mut app, &w, "audio_editor", |s| {
+        s["shown"] == true && s["region"]["event"] == event
+    });
+    assert_eq!(
+        (
+            s["boxes"]["gain"].clone(),
+            s["boxes"]["start"].clone(),
+            s["boxes"]["length"].clone()
+        ),
+        (json!("0.0 dB"), json!("0:00.000"), json!("0:02.000")),
+        "{s}"
+    );
+    // No pan anywhere in the editor (Ruling 11): "Bottom Pane" and the
+    // left strip's "Pan of …" lie outside its group.
+    in_audio_editor(&mut app, &w, "Audio Editor");
+    let tree = app.call("ui.tree", json!({"window": w}));
+    let pans: Vec<String> = audio_editor_nodes(&tree["nodes"])
+        .expect("the pane")
+        .iter()
+        .filter_map(|n| n["label"].as_str())
+        .filter(|l| {
+            l.split(|c: char| !c.is_alphanumeric())
+                .any(|word| word == "Pan")
+        })
+        .map(str::to_owned)
+        .collect();
+    assert!(pans.is_empty(), "pan in the audio editor: {pans:?}");
+
+    let region_of = |s: &Value| s["region"].clone();
+    let gain = |s: &Value| s["region"]["gain_db"].as_f64().unwrap_or(f64::NAN);
+    let state = |app: &mut App, w: &Value| {
+        app.call("state.get", json!({"target": "audio_editor", "window": w}))
+    };
+
+    // 4. The typed gain; a refused one changes nothing.
+    type_in_audio_editor(&mut app, &w, "Region Gain", "-4.2\n");
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        (gain(s) + 4.2).abs() < 1e-6
+    });
+    wait_for_undo(&mut app, &w, "Set Region Gain");
+    type_in_audio_editor(&mut app, &w, "Region Gain", "abc\n");
+    wait_for_state(&mut app, &w, "editor", |e| {
+        e["status"] == "Type a gain in dB, like \u{2212}4.2 or +6."
+    });
+    let s = state(&mut app, &w);
+    assert!((gain(&s) + 4.2).abs() < 1e-6, "{s}");
+    wait_for_undo(&mut app, &w, "Set Region Gain");
+
+    // 5. The fade in, in ms: 250 ms at 48 kHz.
+    type_in_audio_editor(&mut app, &w, "Fade In Length", "250\n");
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        region_of(s)["fade_in"]["frames"] == 12_000
+    });
+    one_undo_step(
+        &mut app,
+        &w,
+        "Set Region Fades",
+        "Set Region Gain",
+        |s| region_of(s)["fade_in"]["frames"] == 0,
+        |s| region_of(s)["fade_in"]["frames"] == 12_000,
+    );
+
+    // 6. The length, then the start: the end stays.
+    type_in_audio_editor(&mut app, &w, "Region Length", "1.5\n");
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        region_of(s)["length"] == 72_000
+    });
+    one_undo_step(
+        &mut app,
+        &w,
+        "Trim Region",
+        "Set Region Fades",
+        |s| region_of(s)["length"] == 96_000,
+        |s| region_of(s)["length"] == 72_000,
+    );
+    type_in_audio_editor(&mut app, &w, "Region Start", "0.5\n");
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        region_of(s)["source_offset"] == 24_000 && region_of(s)["length"] == 48_000
+    });
+    // One step: a start sent as two edits would undo to a third state.
+    one_undo_step(
+        &mut app,
+        &w,
+        "Trim Region",
+        "Trim Region",
+        |s| region_of(s)["source_offset"] == 0 && region_of(s)["length"] == 72_000,
+        |s| region_of(s)["source_offset"] == 24_000 && region_of(s)["length"] == 48_000,
+    );
+
+    // 7. Skipped: Swift dragged the gain band here (Ruling 5). The later
+    // steps compare against the typed −4.2 dB.
+    let typed = -4.2;
+
+    // 8. Normalize to −1 dBFS: −1 − (−12.04) = +11.04 dB; undo brings the
+    // typed gain back.
+    type_in_audio_editor(&mut app, &w, "Normalize Peak", "-1\n");
+    normalize_until(&mut app, &w, |g| (g - 11.04).abs() < 0.05);
+    wait_for_undo(&mut app, &w, "Normalize");
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        (gain(s) - typed).abs() < 1e-6
+    });
+    // A bare Return on a negative gain that is not a tenth sends nothing
+    // (final review I1): Normalize to −13 dBFS gives −0.96 dB, shown as
+    // "−1.0 dB"; then undo it.
+    type_in_audio_editor(&mut app, &w, "Normalize Peak", "-13\n");
+    let normalized = normalize_until(&mut app, &w, |g| (g + 0.96).abs() < 0.05);
+    wait_for_undo(&mut app, &w, "Normalize");
+    type_in_audio_editor(&mut app, &w, "Region Gain", "\n");
+    let s = state(&mut app, &w);
+    assert_eq!(gain(&s), normalized, "{s}");
+    wait_for_undo(&mut app, &w, "Normalize");
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        (gain(s) - typed).abs() < 1e-6
+    });
+
+    // 9. Zoom In halves the frames per point.
+    let fpp = state(&mut app, &w)["frames_per_point"].as_f64().unwrap();
+    let id = in_audio_editor(&mut app, &w, "Zoom In")["id"].clone();
+    app.call("ui.click", json!({"window": w, "element": id}));
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        (s["frames_per_point"].as_f64().unwrap_or(f64::NAN) - fpp / 2.0).abs() <= 1.0
+    });
+
+    // 10. Saved and opened again: the edits and the bottom view.
+    let path = home.path().join("edited.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": path}));
+    app.call("command.run", json!({"id": "file.close", "window": w}));
+    let w3 = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w3, json!({"condition": "documents_at_least", "count": 1}));
+    let region = wait_in_tree(&mut app, &w3, "the reopened tone region", |n| {
+        node_like(n, "Region tone on ", "")
+    });
+    app.call("ui.click", json!({"window": w3, "element": region["id"]}));
+    let s = wait_for_state(&mut app, &w3, "audio_editor", |s| !s["region"].is_null());
+    let r = region_of(&s);
+    assert!((gain(&s) - typed).abs() < 1e-6, "{s}");
+    assert_eq!(
+        (
+            r["fade_in"]["frames"].clone(),
+            r["source_offset"].clone(),
+            r["length"].clone()
+        ),
+        (json!(12_000), json!(24_000), json!(48_000)),
+        "{s}"
+    );
+    let l = layout(&mut app, &w3);
+    assert_eq!(
+        layout_pane(&l, "arrange", "bottom")["view"],
+        "audio_editor",
+        "{l}"
+    );
+    app.quit();
+}
