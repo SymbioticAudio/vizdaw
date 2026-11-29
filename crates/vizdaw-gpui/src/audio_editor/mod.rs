@@ -127,6 +127,9 @@ pub struct AudioEditorView {
     shapes_open: Option<AudioBox>,
     /// The region shown at the last draw: another one closes the menus.
     region: Option<u64>,
+    /// The shown region changed since the last draw: a box being typed
+    /// in ends without a commit (final review, Minor 1).
+    boxes_stale: bool,
     /// The main view the pane showed in at the last draw: another one
     /// drops the press (a view switch), though the pane still shows.
     main: Option<MainView>,
@@ -149,6 +152,7 @@ impl AudioEditorView {
             boxes: HashMap::new(),
             shapes_open: None,
             region: None,
+            boxes_stale: false,
             main: None,
             painted: Rc::default(),
             defers: Rc::default(),
@@ -212,8 +216,23 @@ impl AudioEditorView {
             self.region = region;
             self.shapes_open = None;
             self.menu = None;
+            self.boxes_stale = true;
         }
         true
+    }
+
+    /// After the shown region changed: every box being typed in ends
+    /// without a commit, releasing its text owner, so text typed for one
+    /// region never lands on another.
+    pub(crate) fn end_stale_box_edits(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        if !std::mem::take(&mut self.boxes_stale) {
+            return;
+        }
+        for nb in self.boxes.values() {
+            if nb.read(cx).editing() {
+                nb.update(cx, |n, cx| n.cancel(window, cx));
+            }
+        }
     }
 
     /// The boxes, made the first time.

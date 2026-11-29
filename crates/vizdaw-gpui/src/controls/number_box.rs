@@ -270,6 +270,12 @@ impl NumberBox {
         cx.notify();
     }
 
+    /// Ends an open edit without a commit (as Escape does): the value in
+    /// use shows again and the text owner is released.
+    pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(End::Escape, window, cx);
+    }
+
     fn end(&mut self, how: End, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editing {
             return;

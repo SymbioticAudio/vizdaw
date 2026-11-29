@@ -2655,6 +2655,7 @@ impl Render for DocumentWindow {
         self.audio_detach(window, cx);
         if audio.is_some() {
             self.audio_editor.make_boxes(window, cx);
+            self.audio_editor.end_stale_box_edits(window, cx);
             self.audio_check_press(cx);
         }
         // The picker's track went: so does the picker.

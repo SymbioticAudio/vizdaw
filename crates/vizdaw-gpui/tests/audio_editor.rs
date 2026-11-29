@@ -340,6 +340,27 @@ fn typing_the_gain_commits_one_edit(cx: &mut TestAppContext) {
     assert!(!s.control("textfield", "Region Gain").focused, "it reverts");
 }
 
+/// Final review, Minor 1: a box being typed in when the shown region
+/// changes ends without a commit, gives back the keys, and a later Return
+/// sends nothing to either region.
+#[gpui::test]
+fn a_box_edit_does_not_follow_a_region_change(cx: &mut TestAppContext) {
+    let mut s = editing(cx, audio_fake(), &[71]);
+    s.click("textfield", "Region Gain");
+    assert!(s.control("textfield", "Region Gain").focused, "it edits");
+    s.cx.simulate_input("-6");
+    assert!(!s.model(|d| d.transport_keys_enabled()), "a box types");
+    s.select(&[72]);
+    let field = s.control("textfield", "Region Gain");
+    assert!(!field.focused, "the edit ended");
+    assert_eq!(field.value.as_deref(), Some("0.0 dB"), "72's gain shows");
+    assert!(
+        s.model(|d| d.transport_keys_enabled()),
+        "the keys came back"
+    );
+    s.keys("enter");
+    assert!(s.edits().is_empty(), "{:?}", s.edits());
+}
 /// Carried from Task 3's review: a commit refused because the region is
 /// still being read keeps the typed text and the keyboard, so Return
 /// tries again.
