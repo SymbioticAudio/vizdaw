@@ -195,6 +195,7 @@ fn the_menu_model_follows_the_swift_order() {
             Some("editors.list"),
             Some("editors.strip_chart"),
             Some("editors.drum_grid"),
+            Some("editors.audio_editor"),
             None,
             Some("editors.piano_roll_window"),
             Some("editors.list_window"),
@@ -689,6 +690,12 @@ fn off_macos_the_command_keys_own_the_control_keys() {
     assert_eq!(
         menus::key_text("editors.drum_grid", &keymap, false).as_deref(),
         Some("⌘4")
+    );
+    // ⌘5 is Ctrl+5 off macOS; no ⌃5 chord exists, so nothing yields.
+    assert_eq!(menus::owner(&c("⌃5"), &keymap, false), Some(c("⌘5")));
+    assert_eq!(
+        menus::key_text("editors.audio_editor", &keymap, false).as_deref(),
+        Some("⌘5")
     );
     assert_eq!(
         menus::key_text("ui.toggle_left", &keymap, false).as_deref(),

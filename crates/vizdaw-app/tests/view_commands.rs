@@ -1127,3 +1127,38 @@ fn opening_a_detail_over_the_mixer_commits_the_strip_rename() {
     assert_eq!(f.count("rename_strip(1,Vox 3)"), 1);
     assert_eq!(d.layout().views.mix.bottom.view, PaneView::Editor);
 }
+
+/// ⌘5 (Swift `ViewCommands.audioEditor`, `M/ViewCommands.swift:52-65`):
+/// the current main view's bottom pane shows the Audio Editor.
+#[test]
+fn editors_audio_editor_shows_the_bottom_pane_on_it() {
+    let (_f, mut d) = doc();
+    assert!(VIEW_COMMANDS.contains(&"editors.audio_editor"));
+    view::choose(
+        PaneSide::Bottom,
+        PaneView::Editor,
+        Some(DetailEditorKind::PianoRoll),
+        Some(false),
+        None,
+        None,
+        &mut d,
+    )
+    .unwrap();
+    assert!(!d.layout().views.arrange.bottom.shown);
+    assert!(commands::enabled("editors.audio_editor", &d));
+    assert!(!commands::is_on("editors.audio_editor", &d));
+    run("editors.audio_editor", &[], &mut d).unwrap();
+    let bottom = pane(&d, MainView::Arrange, PaneSide::Bottom);
+    assert_eq!(bottom.view, PaneView::AudioEditor);
+    assert!(bottom.shown);
+    assert!(!commands::is_on("editors.audio_editor", &d));
+    // In Mix it sets Mix's bottom pane.
+    run("ui.view_mix", &[], &mut d).unwrap();
+    run("ui.toggle_bottom", &[b("on", false)], &mut d).unwrap();
+    perform_from_menu("editors.audio_editor", &mut d).unwrap();
+    let mix = pane(&d, MainView::Mix, PaneSide::Bottom);
+    assert_eq!(mix.view, PaneView::AudioEditor);
+    assert!(mix.shown);
+    assert!(commands::enabled("editors.audio_editor", &d));
+    assert!(!commands::is_on("editors.audio_editor", &d));
+}

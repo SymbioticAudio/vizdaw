@@ -21,6 +21,9 @@ use crate::editor::{
 pub const SET_PANE_NEEDS: &str = "Set Pane needs `pane` and a `view`, `shown` or `size`.";
 
 /// The main view `id` shows, for `ui.view_arrange` and `ui.view_mix`.
+/// Editors › Audio Editor (⌘5, `M/ViewCommands.swift:16-17`).
+const AUDIO_EDITOR: &str = "editors.audio_editor";
+
 fn main_of(id: &str) -> Option<MainView> {
     match id {
         "ui.view_arrange" => Some(MainView::Arrange),
@@ -67,6 +70,21 @@ pub(crate) fn run(
             doc.end_pane_edits();
             doc.update_layout(|l| l.views.main = main);
         }
+        return Ok(ran(doc));
+    }
+    if id == AUDIO_EDITOR {
+        // ⌘5: the current main view's bottom pane on the Audio Editor
+        // (`M/ViewCommands.swift:52-65`).
+        choose(
+            PaneSide::Bottom,
+            PaneView::AudioEditor,
+            None,
+            Some(true),
+            None,
+            None,
+            doc,
+        )
+        .map_err(|m| ControlError::new(ErrorCode::Unavailable, m))?;
         return Ok(ran(doc));
     }
     let Some(side) = side_of(id) else {

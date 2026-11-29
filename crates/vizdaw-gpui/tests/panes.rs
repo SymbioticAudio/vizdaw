@@ -569,8 +569,9 @@ fn pane_pickers_choose_views(cx: &mut TestAppContext) {
     );
     s.click("menuitem", "Audio Editor");
     assert_eq!(s.pane(PaneSide::Bottom).view, PaneView::AudioEditor);
+    assert!(s.group("Audio Editor Pane").is_some());
     assert!(
-        s.find("text", "Audio Editor comes in a later version.")
+        s.find("text", "Select one audio region to edit it.")
             .is_some()
     );
     // Escape closes an open picker.

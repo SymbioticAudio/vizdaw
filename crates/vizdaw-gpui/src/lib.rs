@@ -4,6 +4,7 @@ pub mod alerts;
 pub mod app_state;
 pub mod appearance;
 pub mod arrangement;
+pub mod audio_editor;
 pub mod banners;
 mod cascade_menu;
 mod channel_strip_pane;

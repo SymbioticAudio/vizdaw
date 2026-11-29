@@ -48,6 +48,7 @@ use vizdaw_ffi::snapshot::LaneRow;
 
 use crate::app_state::{AppState, WindowKind};
 use crate::arrangement::{self, Arrangement, ArrangementState, ToolbarState};
+use crate::audio_editor::{AudioEditorState, AudioEditorView};
 use crate::banners;
 use crate::channel_strip_pane;
 use crate::controls::MixerRef;
@@ -142,6 +143,8 @@ pub struct DocumentWindow {
     pub(crate) controllers_chart: StripChart,
     /// The bottom pane's Drum Grid.
     pub(crate) drum_grid: DrumGridView,
+    /// The bottom pane's Audio Editor (slice 10f), in either main view.
+    pub(crate) audio_editor: AudioEditorView,
     /// The size of the pane host's area (under the transport bar, above
     /// the status line), at the last draw (zero before the first).
     regions: Rc<Cell<gpui::Size<gpui::Pixels>>>,
@@ -543,6 +546,7 @@ impl DocumentWindow {
             strip_chart: StripChart::new(ChartSlot::from(slot), cx),
             controllers_chart: StripChart::new(ChartSlot::Controllers, cx),
             drum_grid: DrumGridView::new(slot, cx),
+            audio_editor: AudioEditorView::new(cx),
             regions: Rc::default(),
             fit_log: Rc::default(),
             mix_view: None,
@@ -1585,7 +1589,8 @@ impl DocumentWindow {
         let roll = self.piano_roll.close_menu();
         let charts = self.strip_chart.close_menu()
             | self.controllers_chart.close_menu()
-            | self.drum_grid.close_menu();
+            | self.drum_grid.close_menu()
+            | self.audio_editor.close_menu();
         if self.menu_bar.as_mut().is_some_and(MenuBar::close)
             || headers
             || more
@@ -1871,6 +1876,8 @@ struct RegionParts<'a> {
     controlled: Option<StripChartState>,
     /// The bottom pane's Drum Grid.
     drummed: Option<DrumGridState>,
+    /// The bottom pane's Audio Editor.
+    audio: Option<AudioEditorState>,
 }
 
 impl DocumentWindow {
@@ -2054,12 +2061,22 @@ impl DocumentWindow {
             let chosen = host.editor_chosen();
             let other = (!chosen).then(|| {
                 let mut inner = scope.container();
-                match &pane_mixer {
-                    Some(view) => {
+                match (&pane_mixer, &parts.audio) {
+                    (Some(view), _) => {
                         let content = mixer_view::render(view, &mut inner, window, cx);
                         panes::mixer(content, &inner)
                     }
-                    None => panes::content(host.setup.bottom.view, host, &mut inner, cx),
+                    // The Audio Editor, in either main view (Ruling 10).
+                    (None, Some(audio)) if host.setup.bottom.view == PaneView::AudioEditor => {
+                        crate::audio_editor::render(
+                            &self.audio_editor,
+                            audio,
+                            &mut inner,
+                            window,
+                            cx,
+                        )
+                    }
+                    _ => panes::content(host.setup.bottom.view, host, &mut inner, cx),
                 }
             });
             let content = div()
@@ -2507,8 +2524,10 @@ impl Render for DocumentWindow {
             charted,
             controlled,
             drummed,
+            audio,
             banners,
         ) = {
+            let mixer = self.audio_mixer_ref();
             let s = self.app.read(cx);
             let d = s.store.document(doc);
             (
@@ -2585,6 +2604,9 @@ impl Render for DocumentWindow {
                 d.filter(|d| self.drum_grid.prepare(d)).and_then(|d| {
                     DrumGridState::of(d, DetailSlot::Pane, s.transport(doc), Instant::now())
                 }),
+                // The Audio Editor: the window's own document only.
+                d.filter(|d| self.audio_editor.prepare(d))
+                    .map(|d| AudioEditorState::of(d, &mixer)),
                 d.map(banners::bars).unwrap_or_default(),
             )
         };
@@ -2623,6 +2645,13 @@ impl Render for DocumentWindow {
                 }
             }
             None => self.drum_detach(window, cx),
+        }
+        match &audio {
+            Some(a) => {
+                self.audio_editor.make_boxes(window, cx);
+                self.audio_sync(a, cx);
+            }
+            None => self.audio_detach(window, cx),
         }
         // The picker's track went: so does the picker.
         if picker.is_none() {
@@ -2757,6 +2786,7 @@ impl Render for DocumentWindow {
                 charted,
                 controlled,
                 drummed,
+                audio,
             },
             &mut root,
             window,

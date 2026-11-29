@@ -564,10 +564,13 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
             target: StateTarget::Surfaces,
             window,
         } => surfaces_state(window.as_ref(), cx),
-        Command::StateGet { target, .. } => Err(not_yet(&format!(
-            "state.get {}",
-            format!("{target:?}").to_lowercase()
-        ))),
+        Command::StateGet {
+            target: StateTarget::AudioEditor,
+            window,
+        } => {
+            let entry = target(window.as_ref(), cx)?;
+            audio_editor_state(entry.doc, cx)
+        }
         Command::UiTree { window, .. } => {
             let (handle, registry) = ui_window(window.as_ref(), cx)?;
             fresh_frame(handle, cx)?;
@@ -1133,6 +1136,18 @@ fn selection_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
     Ok(result_json(&ControlResult::Selection {
         doc: doc_id(doc),
         selection: d.selection().clone(),
+    }))
+}
+
+/// `state.get audio_editor` (plan 7c Ruling 10): the window's document's
+/// editor, read only.
+fn audio_editor_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
+    let s = AppState::global(cx);
+    let s = s.read(cx);
+    let d = s.store.document(doc).ok_or_else(closed)?;
+    Ok(result_json(&ControlResult::AudioEditor {
+        doc: doc_id(doc),
+        editor: d.audio_editor_state(),
     }))
 }
 
@@ -1819,7 +1834,7 @@ fn not_yet(what: &str) -> ControlError {
              file.interchange_report / media.import / media.convert / media.relink / \
              transport.* / locator.* / record.* / marker.* / midi.inject / step.* / ui.set_transport_bar / \
              ui.reset_transport_bar / audio.set / edit.undo / edit.redo / track.* / editors.snap / \
-             editors.list / editors.strip_chart / editors.drum_grid / drum.* / \
+             editors.list / editors.strip_chart / editors.drum_grid / editors.audio_editor / drum.* / \
              editors.close_detail / editors.insert_event / ui.view_arrange / \
              ui.view_mix / ui.toggle_left / ui.toggle_bottom / ui.toggle_right / ui.pane / \
              automation.set_mode / automation.gesture / automation.release_all / \
@@ -1829,7 +1844,7 @@ fn not_yet(what: &str) -> ControlError {
              mixer.set_bypass / mixer.set_eq / mixer.set_param / mixer.set_colour / \
              mixer.*group* / mixer.*vca* / window.mixer / window.plugin_manager, \
              state.get transport / windows / document / editor / selection / \
-             mixer / layout / automation / media / project / record / input, ui.tree, ui.click, ui.key, ui.screenshot and wait)"
+             mixer / layout / automation / media / project / record / input / audio_editor, ui.tree, ui.click, ui.key, ui.screenshot and wait)"
         ),
     )
 }
