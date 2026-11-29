@@ -606,7 +606,7 @@ impl DocumentModel {
     }
 
     /// The open gesture is the one `slot`'s roll opened.
-    fn roll_owns_gesture(&self, slot: DetailSlot) -> bool {
+    pub(crate) fn roll_owns_gesture(&self, slot: DetailSlot) -> bool {
         let mine = self.piano_roll_in(slot).and_then(|r| r.serial);
         mine.is_some() && self.gesture_serial() == mine
     }

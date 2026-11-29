@@ -893,7 +893,10 @@ fn run_editor(
             }
         }
         _ => {
-            if doc.layout().detail.is_none() {
+            // Close Detail Editor is the pane's: from an editor window it
+            // does nothing (Task 4 carry; Swift closed the pane's detail
+            // from there, `S/AppCommands.swift:215`).
+            if window.is_some() || doc.layout().detail.is_none() {
                 return Err(unavailable(NO_DETAIL));
             }
             doc.close_detail();

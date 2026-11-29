@@ -483,6 +483,8 @@ impl DocumentWindow {
     ) {
         let slot = self.drum_grid.slot;
         self.end_drum_stroke(cx);
+        // A press in the headers makes this grid the Drum menu's.
+        self.with_model(cx, |d| d.drum_grid_pressed(slot));
         self.drum_grid.headers.menu = None;
         self.drum_grid.headers.drag = None;
         window.focus(&self.drum_grid.headers.focus, cx);
@@ -563,6 +565,7 @@ impl DocumentWindow {
     ) {
         let slot = self.drum_grid.slot;
         self.end_drum_stroke(cx);
+        self.with_model(cx, |d| d.drum_grid_pressed(slot));
         self.drum_grid.headers.menu = None;
         window.focus(&self.drum_grid.headers.focus, cx);
         window.prevent_default();

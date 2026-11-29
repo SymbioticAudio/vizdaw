@@ -491,6 +491,11 @@ impl DocumentModel {
             .collect();
         for id in self.editor.rolls.window_ids() {
             if !showing.contains(&id) {
+                // Its drag goes with it, with no undo step (Review Focus
+                // 1): once its model is gone nothing could cancel it.
+                if self.roll_owns_gesture(DetailSlot::Window(id)) {
+                    self.cancel_gesture();
+                }
                 self.roll_silence_in(DetailSlot::Window(id));
                 self.editor.rolls.remove(id);
             }

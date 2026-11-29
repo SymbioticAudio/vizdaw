@@ -691,6 +691,9 @@ impl DocumentWindow {
         // A stroke still held lost its release: it goes first, wherever
         // this press lands (Swift's `ToolMachine.down`).
         self.end_drum_stroke(cx);
+        // Any press in the grid (the ruler, a row, a band) makes it the
+        // one the Drum menu acts on (`M/DrumGridModel.swift:71`).
+        self.with_model(cx, |d| d.drum_grid_pressed(slot));
         let g = &mut self.drum_grid;
         window.focus(&g.focus, cx);
         let at = g.content_point(e.position);
