@@ -988,6 +988,22 @@ impl DocumentWindow {
         }
     }
 
+    /// The window is closed by hand: an open cell edit commits, as a field
+    /// losing the keyboard does (GPUI sends a removed window no blur).
+    pub(crate) fn list_cell_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_editor.editing.is_some() {
+            self.end_list_cell(true, Movement::Other, window, cx);
+        }
+    }
+
+    /// The window goes (closed, pruned, its document gone): a cell edit
+    /// still open ends unsaved and gives the document its keys back.
+    pub(crate) fn list_closing(editor: &mut ListEditor, d: &mut DocumentModel) {
+        if let Some(e) = editor.editing.take() {
+            d.end_text_editing(&owner(e.column));
+        }
+    }
+
     /// While drawing: the document's list is focused exactly while the
     /// open list's table has the window's keyboard (the keyboard moved
     /// elsewhere, or the list closed, gives Return back).

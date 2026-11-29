@@ -1004,3 +1004,55 @@ fn close_detail_in_an_editor_window_leaves_the_pane(cx: &mut TestAppContext) {
     assert_eq!(s.model(|d| d.detail_kind_name()), "list", "the pane stays");
     assert!(s.window_detail(w).is_some(), "and so does the window");
 }
+
+/// A List window on Chords with its first Position cell being edited to
+/// "2", the pane closed; calls cleared.
+fn editing_in_a_list_window(
+    cx: &mut TestAppContext,
+) -> (Setup, TornId, WindowHandle<DocumentWindow>) {
+    let mut s = roll_pane(cx);
+    s.keys("secondary-alt-2");
+    let (w, h) = s.only_editor();
+    s.update_model(|d| d.close_detail());
+    s.fake.clear_calls();
+    h.update(&mut s.cx, |v, window, cx| {
+        v.begin_list_cell("e1", vizdaw_app::list::ListColumn::Position, window, cx)
+    })
+    .unwrap();
+    s.cx.run_until_parked();
+    let mut wcx = s.window_cx(h);
+    wcx.simulate_input("2");
+    wcx.run_until_parked();
+    assert!(
+        !s.model(|d| d.transport_keys_enabled()),
+        "the cell has the keys"
+    );
+    (s, w, h)
+}
+
+#[gpui::test]
+fn closing_a_window_mid_cell_edit_commits_and_frees_the_keys(cx: &mut TestAppContext) {
+    let (mut s, _, h) = editing_in_a_list_window(cx);
+    let mut wcx = s.window_cx(h);
+    wcx.dispatch_action(CloseWindow);
+    wcx.run_until_parked();
+    s.cx.run_until_parked();
+    assert!(s.editors().is_empty());
+    assert!(!s.fake.edits().is_empty(), "the typed value was committed");
+    assert!(
+        s.model(|d| d.transport_keys_enabled()),
+        "the keys came back"
+    );
+}
+
+#[gpui::test]
+fn pruning_a_window_mid_cell_edit_frees_the_keys(cx: &mut TestAppContext) {
+    let (mut s, w, _) = editing_in_a_list_window(cx);
+    s.update_model(|d| d.close_window(w));
+    s.cx.run_until_parked();
+    assert!(s.editors().is_empty(), "the window went with its entry");
+    assert!(
+        s.model(|d| d.transport_keys_enabled()),
+        "the keys came back"
+    );
+}

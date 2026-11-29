@@ -421,6 +421,7 @@ impl DocumentWindow {
             let (pane_chart, controllers_chart) =
                 (&mut this.strip_chart, &mut this.controllers_chart);
             let drum_grid = &mut this.drum_grid;
+            let list_editor = &mut this.list_editor;
             // A sheet's field edit ends with its window: the document's
             // keys come back.
             let sheet_owner = this
@@ -464,6 +465,7 @@ impl DocumentWindow {
                         // Its views' presses on its own slot only
                         // (Review Focus 1).
                         WindowKind::Editor(_) => {
+                            DocumentWindow::list_closing(list_editor, d);
                             DocumentWindow::roll_closing(roll, d);
                             DocumentWindow::charts_closing([pane_chart], d);
                             DocumentWindow::drum_closing(drum_grid, d);
@@ -1768,6 +1770,7 @@ impl DocumentWindow {
         // (`S/EditorWindows.swift:23`). Its views' presses go first, while
         // its slot is still there to cancel them in.
         if let WindowKind::Editor(id) = self.kind {
+            self.list_cell_closing(window, cx);
             self.editor_closing(cx);
             self.with_model(cx, |d| d.close_window(id));
             return true;
