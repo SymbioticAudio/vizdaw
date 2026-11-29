@@ -201,19 +201,35 @@ fn closing_the_document_mid_read_drops_the_reply() {
     assert!(!store.want_audio_wave(id, w), "no document: nothing asked");
 }
 
-/// A read that can never land (its work panicked) frees the document to
-/// ask again.
+/// A read that can never land (its work panicked) counts as a failed
+/// one: the editor stays quiet until news or a snapshot, then asks again
+/// (no want → panic → cancel → notify loop).
 #[test]
 fn a_lost_read_asks_again() {
     let f = Arc::new(audio_fake());
     let (mut store, id) = store_with(&f);
     let w = want_of(store.document(id).unwrap());
+    let lose = |store: &mut DocumentStore| {
+        let read = store.take_reads().pop().expect("a read");
+        store.cancel_read(read.ticket());
+        drop(read);
+    };
     assert!(store.want_audio_wave(id, w.clone()));
-    let read = store.take_reads().pop().unwrap();
-    store.cancel_read(read.ticket());
-    drop(read);
+    lose(&mut store);
+    assert!(!store.document(id).unwrap().audio_wave(&w).needs, "quiet");
+    assert!(!store.want_audio_wave(id, w.clone()), "never before news");
+    assert!(store.take_reads().is_empty());
+    // Overview news: asked again, once.
+    f.set_idle_overviews_changed();
+    store.document_mut(id).unwrap().idle();
     assert!(store.document(id).unwrap().audio_wave(&w).needs);
-    assert!(store.want_audio_wave(id, w));
+    assert!(store.want_audio_wave(id, w.clone()));
+    lose(&mut store);
+    assert!(!store.want_audio_wave(id, w.clone()), "lost again: quiet");
+    // A new snapshot asks again too.
+    next_snapshot_on_idle(&f, store.document_mut(id).unwrap());
+    assert!(store.document(id).unwrap().audio_wave(&w).needs);
+    assert!(store.want_audio_wave(id, w.clone()));
     assert_eq!(store.take_reads().len(), 1);
 }
 

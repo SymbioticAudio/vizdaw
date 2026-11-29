@@ -188,6 +188,10 @@ pub struct AudioWaves {
     waiting: Option<AudioWant>,
     /// The newest read handed to the store and not landed.
     asked: Option<(u64, AudioWant)>,
+    /// The newest read lost (its work panicked or was dropped), with its
+    /// generation: unsettled, as a failed read is, so it is asked again
+    /// only after news or a snapshot.
+    lost: Option<(u64, AudioWant)>,
     held: Option<Held>,
 }
 
@@ -203,6 +207,7 @@ impl AudioWaves {
             newest: None,
             waiting: None,
             asked: None,
+            lost: None,
             held: None,
         }
     }
@@ -212,6 +217,7 @@ impl AudioWaves {
     pub fn media_changed(&mut self) {
         self.held = None;
         self.asked = None;
+        self.lost = None;
         self.born = self.next;
     }
 
@@ -227,14 +233,21 @@ impl AudioWaves {
         self.stale_before = self.next;
     }
 
-    /// Whether nothing needs asking for `want`: it waits, runs (asked
-    /// since the last snapshot and news) or is held (since the last
-    /// snapshot, and settled or asked since the last news).
+    /// Whether nothing needs asking for `want`: it waits, runs or was lost
+    /// (asked since the last snapshot and news) or is held (since the
+    /// last snapshot, and settled or asked since the last news).
     fn quiet(&self, want: &AudioWant) -> bool {
         if self.waiting.as_ref() == Some(want) {
             return true;
         }
         if let Some((g, w)) = &self.asked
+            && w == want
+            && *g >= self.stale_before
+            && *g >= self.news_before
+        {
+            return true;
+        }
+        if let Some((g, w)) = &self.lost
             && w == want
             && *g >= self.stale_before
             && *g >= self.news_before
@@ -299,9 +312,12 @@ impl AudioWaves {
     }
 
     /// The read handed out will never land (its work panicked or was
-    /// dropped): it is asked again when wanted.
+    /// dropped): like a failed read, it is asked again only after the
+    /// next news or snapshot (a read that always panics never loops).
     pub fn lose(&mut self) {
-        self.asked = None;
+        if let Some(a) = self.asked.take() {
+            self.lost = Some(a);
+        }
     }
 
     /// A read's answer: kept unless it is older than the rows held, from
