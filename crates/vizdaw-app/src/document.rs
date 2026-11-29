@@ -196,6 +196,9 @@ pub struct DocumentModel {
     /// Settings › Editing's zero-crossing snap, as the window last stamped
     /// it (Ruling 4; default on).
     pub(crate) zero_crossings: bool,
+    /// The Audio Editor's waveform and envelope (rows held, the read to
+    /// run; slice 10f Task 4).
+    pub(crate) audio_waves: crate::audio_editor::waves::AudioWaves,
 }
 
 /// What the arrangement reads of one track, read when first asked for.
@@ -272,6 +275,7 @@ impl DocumentModel {
         // (and stays on disk until the next save).
         let editor = EditorModel::new(session.ui_layout().ok().flatten().as_deref());
         let waves = crate::region_waves::DocWaves::new(session.clone());
+        let audio_waves = crate::audio_editor::waves::AudioWaves::new(session.clone());
         let learn = crate::learn::LearnModel::new(session.clone());
         let mut model = DocumentModel {
             waves,
@@ -339,6 +343,7 @@ impl DocumentModel {
             drum_extend: None,
             audio: Default::default(),
             zero_crossings: true,
+            audio_waves,
         };
         model.refresh_project_info();
         // The time left reads the core's free space from the start.
@@ -376,6 +381,7 @@ impl DocumentModel {
         }
         if moved {
             self.waves.cache.document_changed();
+            self.audio_waves.document_changed();
             // Templates and Modify Again are read again for this version.
             self.select_modify.snapshot_moved();
         }
@@ -482,6 +488,7 @@ impl DocumentModel {
         }
         if news.overviews_changed {
             self.waves.cache.overviews_changed();
+            self.audio_waves.overviews_changed();
             arrived = true;
         }
         if news.media_changed {

@@ -63,7 +63,7 @@ impl EditedRegion {
     }
 
     /// The media's frames; without a media row, the region's end.
-    fn media_frames(&self) -> u64 {
+    pub(crate) fn media_frames(&self) -> u64 {
         self.media.as_ref().map_or_else(
             || self.row.source_offset.wrapping_add(self.row.frames),
             |m| m.frames,

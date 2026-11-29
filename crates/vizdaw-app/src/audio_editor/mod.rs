@@ -6,6 +6,7 @@ pub mod entry;
 pub mod geometry;
 pub mod handles;
 pub mod model;
+pub mod waves;
 
 pub use axis::FrameAxis;
 pub use entry::{AudioBox, AudioEditorEntry, Unit};

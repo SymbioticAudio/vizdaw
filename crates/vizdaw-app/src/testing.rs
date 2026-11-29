@@ -314,6 +314,9 @@ struct AudioScript {
     normalize_error: Option<VizError>,
     crossing: Option<fn(u64, u64, u64) -> u64>,
     crossing_calls: Vec<(u64, u64, u64)>,
+    /// The thread each `overview` and `region_envelope` read ran on.
+    threads: Vec<std::thread::ThreadId>,
+    envelope_holds: VecDeque<Arc<ReadHold>>,
 }
 
 /// How a scripted job ends.
@@ -815,6 +818,20 @@ impl FakeSession {
     /// Every `region_envelope` read: (event, from frame, to frame, columns).
     pub fn envelope_asks(&self) -> Vec<(u64, u64, u64, u32)> {
         self.st().audio.envelope_asks.clone()
+    }
+
+    /// The thread each `overview` and `region_envelope` read ran on, in
+    /// order.
+    pub fn audio_read_threads(&self) -> Vec<std::thread::ThreadId> {
+        self.st().audio.threads.clone()
+    }
+
+    /// Holds the next `region_envelope` read (queued): it takes its
+    /// answer, then waits for the release.
+    pub fn hold_region_envelope(&self) -> Arc<ReadHold> {
+        let h = Arc::new(ReadHold::default());
+        self.st().audio.envelope_holds.push_back(h.clone());
+        h
     }
 
     /// Every `normalize_regions(events, peak_db)` that went through (Swift
@@ -3764,6 +3781,7 @@ impl DocSession for FakeSession {
         s.audio
             .overview_asks
             .push((media, from_frame, to_frame, columns));
+        s.audio.threads.push(std::thread::current().id());
         Self::scripted(&mut s, "overview")?;
         vizdaw_ffi::overviews::check_columns(columns)?;
         if from_frame >= to_frame {
@@ -3798,20 +3816,31 @@ impl DocSession for FakeSession {
         to_frame: u64,
         columns: u32,
     ) -> Result<Vec<f32>, VizError> {
-        let mut s = self.st();
-        s.calls.push("region_envelope".into());
-        s.audio
-            .envelope_asks
-            .push((event, from_frame, to_frame, columns));
-        Self::scripted(&mut s, "region_envelope")?;
-        vizdaw_ffi::overviews::check_columns(columns)?;
-        if from_frame >= to_frame {
-            return Err(VizError::Model {
-                message: "from_frame must be before to_frame".into(),
-            });
+        let (answer, hold) = {
+            let mut s = self.st();
+            s.calls.push("region_envelope".into());
+            s.audio
+                .envelope_asks
+                .push((event, from_frame, to_frame, columns));
+            s.audio.threads.push(std::thread::current().id());
+            let hold = s.audio.envelope_holds.pop_front();
+            let answer = Self::scripted(&mut s, "region_envelope")
+                .and_then(|()| vizdaw_ffi::overviews::check_columns(columns))
+                .and_then(|()| {
+                    if from_frame >= to_frame {
+                        return Err(VizError::Model {
+                            message: "from_frame must be before to_frame".into(),
+                        });
+                    }
+                    let v = s.audio.envelopes.get(&event).copied().unwrap_or(1.0);
+                    Ok(vec![v; columns as usize])
+                });
+            (answer, hold)
+        };
+        if let Some(h) = hold {
+            h.hold();
         }
-        let v = s.audio.envelopes.get(&event).copied().unwrap_or(1.0);
-        Ok(vec![v; columns as usize])
+        answer
     }
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
         let mut s = self.st();

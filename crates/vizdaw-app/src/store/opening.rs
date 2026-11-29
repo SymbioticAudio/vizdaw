@@ -350,6 +350,7 @@ pub struct Landed {
 enum ReadAnswer {
     Sources(crate::lane_inputs::SourcesRead),
     Waves(Vec<crate::region_waves::WaveReply>),
+    AudioWave(crate::audio_editor::waves::AudioWaveReply),
     Takes(crate::growing_take::TakeReply),
     Dawproject(Result<DawprojectInfoRow, VizError>),
     Aaf(Result<AafInfoRow, VizError>),
@@ -365,6 +366,9 @@ pub(super) enum ReadFor {
     WarmSources,
     /// Region waveforms of document `doc` (each reply has its generation).
     Waves(DocId),
+    /// The Audio Editor's waveform and envelope of document `doc` (one at
+    /// a time; the reply has its generation).
+    AudioWave(DocId),
     /// The recording takes' pieces of document `doc`.
     Takes(DocId),
     OpenDawproject(String),
@@ -1037,6 +1041,46 @@ impl DocumentStore {
         });
     }
 
+    /// The Audio Editor of document `doc` shows `want`: a read is queued
+    /// only when the look needs one, and runs off the UI thread, one at a
+    /// time per document (the newest want replaces one still waiting).
+    /// True when a read was queued.
+    pub fn want_audio_wave(
+        &mut self,
+        doc: DocId,
+        want: crate::audio_editor::waves::AudioWant,
+    ) -> bool {
+        let queued = self
+            .documents
+            .get_mut(&doc)
+            .is_some_and(|d| d.want_audio_wave(want));
+        self.start_audio_wave_read(doc);
+        queued
+    }
+
+    /// Runs document `doc`'s waiting Audio Editor read off the UI thread,
+    /// unless one of its reads is still running.
+    pub(crate) fn start_audio_wave_read(&mut self, doc: DocId) {
+        if self
+            .reads
+            .waiting
+            .values()
+            .any(|p| matches!(p, ReadFor::AudioWave(d) if *d == doc))
+        {
+            return;
+        }
+        let Some(read) = self
+            .documents
+            .get_mut(&doc)
+            .and_then(crate::DocumentModel::take_audio_wave_read)
+        else {
+            return;
+        };
+        self.read(ReadFor::AudioWave(doc), move || {
+            ReadAnswer::AudioWave(read.run())
+        });
+    }
+
     /// Runs document `doc`'s waiting read of its recording takes' pieces
     /// off the UI thread.
     pub(crate) fn start_take_reads(&mut self, doc: DocId) {
@@ -1107,10 +1151,21 @@ impl DocumentStore {
     pub fn cancel_read(&mut self, ticket: u64) {
         // A take read that never lands frees its document to read again
         // (fix round 1 M2).
-        if let Some(ReadFor::Takes(doc)) = self.reads.waiting.remove(&ticket)
-            && let Some(d) = self.documents.get_mut(&doc)
-        {
-            d.lose_growing_read();
+        match self.reads.waiting.remove(&ticket) {
+            Some(ReadFor::Takes(doc)) => {
+                if let Some(d) = self.documents.get_mut(&doc) {
+                    d.lose_growing_read();
+                }
+            }
+            // A lost Audio Editor read frees its document to ask again,
+            // and the want waiting starts.
+            Some(ReadFor::AudioWave(doc)) => {
+                if let Some(d) = self.documents.get_mut(&doc) {
+                    d.lose_audio_wave_read();
+                }
+                self.start_audio_wave_read(doc);
+            }
+            _ => {}
         }
     }
 
@@ -1135,6 +1190,16 @@ impl DocumentStore {
                 .documents
                 .get_mut(&doc)
                 .is_some_and(|d| d.land_growing_read(r)),
+            // A dropped reply (an old span, a closed document) asks no
+            // redraw; the want waiting starts either way.
+            (ReadFor::AudioWave(doc), ReadAnswer::AudioWave(r)) => {
+                let kept = self
+                    .documents
+                    .get_mut(&doc)
+                    .is_some_and(|d| d.land_audio_wave(r));
+                self.start_audio_wave_read(doc);
+                kept
+            }
             (purpose, answer) => {
                 self.land_answer(purpose, answer);
                 true
