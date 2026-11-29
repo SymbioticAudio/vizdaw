@@ -28,7 +28,7 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::Point;
 use vizdaw_app::audio_editor::handles::FADE_SHAPES;
-use vizdaw_app::audio_editor::{AudioBox, AudioPress, EMPTY_MESSAGE, ShapeItem};
+use vizdaw_app::audio_editor::{AudioBox, AudioPress, EMPTY_MESSAGE};
 use vizdaw_app::editor::MainView;
 use vizdaw_app::mixer::MixerPlacement;
 use vizdaw_ffi::events::FadeShapeRow;
@@ -85,13 +85,23 @@ fn shape_index(b: AudioBox) -> usize {
     }
 }
 
+/// What a canvas menu item does when picked. A shape is set from the row
+/// shown at the pick (`audio_set_shape`, as the bar's picker does), never
+/// from the row the menu was opened on: an edit made while the menu was
+/// open is kept, and a busy read refuses it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuPick {
+    Shape(AudioBox, FadeShapeRow),
+    RemoveCrossfade,
+}
+
 /// The canvas's right-click shape menu: the region it was opened on, where
-/// (window points), and its items.
+/// (window points), and its items (title, checked, pick).
 #[derive(Debug, Clone)]
 pub struct FadeMenu {
     pub event: u64,
     pub at: Point,
-    pub items: Vec<ShapeItem>,
+    pub items: Vec<(String, bool, MenuPick)>,
 }
 
 /// The pane's view state, owned by the document window (plan 10f Ruling

@@ -21,9 +21,10 @@ use vizdaw_app::testing::{
 };
 use vizdaw_app::{DocumentStore, commands};
 use vizdaw_ffi::edit::{AudioEdit, EditCommand};
-use vizdaw_ffi::events::{FadeRow, FadeShapeRow};
+use vizdaw_ffi::events::{EventKindRow, EventRow, FadeRow, FadeShapeRow};
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::{OfflineReasonRow, OverviewStateRow, VizError};
+use vizdaw_gpui::audio_editor::MenuPick;
 use vizdaw_gpui::registry::Element;
 use vizdaw_gpui::{AppState, CloseWindow, DocumentWindow, WindowKind};
 
@@ -797,7 +798,8 @@ fn closing_the_window_mid_drag_leaves_no_undo_step(cx: &mut TestAppContext) {
     s.cx.dispatch_action(CloseWindow);
     s.cx.run_until_parked();
     s.cx.cx.update(|_| {});
-    // The window and its document are gone: only the calls are left.
+    // The window and its document are gone: no gesture can be read, so
+    // the session's calls stand in for "no gesture open".
     assert_eq!(s.last_edit_call().as_deref(), Some("abort_edit"));
     assert!(!s.edit_calls().iter().any(|c| c == "end_edit"));
 }
@@ -1033,8 +1035,8 @@ fn a_late_canvas_menu_pick_sends_nothing(cx: &mut TestAppContext) {
     let pick = s
         .window
         .update(&mut s.cx, |w, _, cx| {
-            let cmd = audio(AudioEdit::RemoveCrossfade { event: 71 });
-            w.audio_pick_menu(71, cmd, cx)
+            let pick = MenuPick::Shape(AudioBox::FadeIn, FadeShapeRow::SCurve);
+            w.audio_pick_menu(71, pick, cx)
         })
         .unwrap();
     s.cx.run_until_parked();
@@ -1099,4 +1101,95 @@ fn an_offline_region_is_hatched_and_keeps_its_handles(cx: &mut TestAppContext) {
     let p = s.view(|v| v.audio_editor().painted()).expect("painted");
     assert!(p.hatched, "hatched");
     assert!(s.fake.overview_asks().is_empty(), "no overview is asked");
+}
+
+/// Region 71 of [`audio_fake`] with these fade lengths (linear), and 72
+/// and 73 as they are.
+fn regions_with_fades(fade_in: i64, fade_out: i64) -> Vec<EventRow> {
+    let region = |id: u64, tick: i64, duration: i64, offset: u64, frames: u64| {
+        let mut r = EventRow::blank(id, tick, EventKindRow::AudioRegion);
+        r.duration = duration;
+        r.media = Some(5);
+        r.source_offset = offset;
+        r.frames = frames;
+        r
+    };
+    let mut r71 = region(71, 48_000, 61_440, 24_000, 48_000);
+    r71.fade_in.length = fade_in;
+    r71.fade_out.length = fade_out;
+    vec![
+        r71,
+        region(72, 0, 30_720, 0, 24_000),
+        region(73, 0, 30_720, 24_000, 24_000),
+    ]
+}
+
+impl Setup {
+    /// Opens the canvas menu inside region 71's 12 000-frame fade in.
+    fn open_fade_in_menu(&mut self) {
+        let start = self.handle("Start Handle").bounds;
+        let at = point(
+            start.origin.x + start.size.width + px(6.),
+            start.origin.y + start.size.height / 2.,
+        );
+        self.right_click_at(at);
+        assert!(
+            self.find("menuitem", "Fade In: S-Curve").is_some(),
+            "the menu"
+        );
+    }
+}
+
+/// Fix round 1 (review Important 1): a pick builds its edit from the row
+/// shown at the pick, so an edit made while the menu was open (an undo,
+/// a typed value) is never sent back.
+#[gpui::test]
+fn a_shape_pick_after_an_edit_keeps_the_current_lengths(cx: &mut TestAppContext) {
+    let fake = audio_fake_with(AudioFakeOptions {
+        fade_in: 12_000,
+        ..Default::default()
+    });
+    let mut s = editing(cx, fake, &[71]);
+    s.open_fade_in_menu();
+    let item = s.find("menuitem", "Fade In: S-Curve").unwrap();
+    // The fades change under the open menu (an undo, say).
+    s.fake.set_events(3, 30, regions_with_fades(6_000, 3_000));
+    s.next_snapshot();
+    assert!(
+        s.find("menuitem", "Fade In: S-Curve").is_some(),
+        "still open"
+    );
+    s.click_at(item.bounds.center());
+    assert_eq!(
+        s.edits(),
+        [audio(AudioEdit::SetFades {
+            event: 71,
+            fade_in: FadeRow {
+                length: 6_000,
+                shape: FadeShapeRow::SCurve,
+            },
+            fade_out: FadeRow {
+                length: 3_000,
+                shape: FadeShapeRow::Linear,
+            },
+        })]
+    );
+}
+
+/// A pick while the region's read is not yet fresh is refused, as the
+/// bar's is.
+#[gpui::test]
+fn a_shape_pick_while_busy_sends_nothing(cx: &mut TestAppContext) {
+    let fake = audio_fake_with(AudioFakeOptions {
+        fade_in: 12_000,
+        ..Default::default()
+    });
+    let mut s = editing(cx, fake, &[71]);
+    s.open_fade_in_menu();
+    let item = s.find("menuitem", "Fade In: S-Curve").unwrap();
+    s.fake.set_call_error("lane_events", Some(busy("busy")));
+    s.next_snapshot();
+    s.click_at(item.bounds.center());
+    assert!(s.edits().is_empty(), "{:?}", s.edits());
+    assert_eq!(s.status().as_deref(), Some(REGION_BUSY));
 }

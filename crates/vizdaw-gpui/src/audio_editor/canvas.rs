@@ -31,17 +31,19 @@ use gpui::{
     anchored, canvas, deferred, div, fill, point, px, quad, rgb,
 };
 use vizdaw_app::arrangement::{Point, Rect, WheelScroll};
+use vizdaw_app::audio_editor::AudioBox;
+use vizdaw_app::audio_editor::geometry::MAX_COLUMNS;
 use vizdaw_app::audio_editor::geometry::{
     self, AudioHandle, RULER_HEIGHT, drawn, region_rect, ruler_marks, scale_marks,
 };
-use vizdaw_app::audio_editor::handles::fade_in_x;
+use vizdaw_app::audio_editor::handles::{FADE_SHAPES, RegionHandle, fade_in_x};
 use vizdaw_app::audio_editor::waves::{AudioWant, AudioWaveLook};
 use vizdaw_app::audio_editor::{EditedRegion, FrameAxis};
 use vizdaw_app::{DocId, DocumentModel};
 use vizdaw_ffi::OverviewRows;
-use vizdaw_ffi::edit::EditCommand;
+use vizdaw_ffi::edit::{AudioEdit, EditCommand};
 
-use super::{AudioEditorView, FadeMenu, TITLE};
+use super::{AudioEditorView, FadeMenu, MenuPick, TITLE};
 use crate::app_state::{AppState, WindowKind};
 use crate::arrangement::{canvas_rect, colors, menu_list, with_alpha};
 use crate::controls::MixerRef;
@@ -225,6 +227,8 @@ fn shape(text: &str, colour: u32, size: f32, window: &Window) -> ShapedLine {
 /// stretched to the overview's by the nearest column, never indexed out
 /// of range.
 pub fn fit_envelope(env: &[f32], n: usize) -> Vec<f32> {
+    // Never more than the core's column limit (a malformed reply).
+    let n = n.min(MAX_COLUMNS as usize);
     if env.is_empty() || n == 0 {
         return Vec::new();
     }
@@ -991,7 +995,7 @@ pub(super) fn shape_menu(
     .into_any_element();
     let mut list = menu_list("audio-editor-canvas-menu");
     let event = m.event;
-    for (n, (title, checked, cmd)) in m.items.iter().cloned().enumerate() {
+    for (n, (title, checked, pick)) in m.items.iter().cloned().enumerate() {
         let mark = if checked { "\u{2713} " } else { "    " };
         list = list.child(
             div()
@@ -1003,15 +1007,8 @@ pub(super) fn shape_menu(
                 .hover(|s| s.bg(rgb(bar_colors::button())))
                 .child(format!("{mark}{title}"))
                 .child(scope.control_selected("menuitem", &title, true, None, checked))
-                .on_click(cx.listener(move |this, _, _, cx| match cmd.clone() {
-                    Some(c) => {
-                        this.audio_pick_menu(event, c, cx);
-                    }
-                    // The same shape: it lists and sends nothing.
-                    None => {
-                        this.audio_editor.menu = None;
-                        cx.notify();
-                    }
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.audio_pick_menu(event, pick.clone(), cx);
                 })),
         );
     }
@@ -1249,7 +1246,24 @@ impl DocumentWindow {
         let menu = self
             .read_model(cx, |d| {
                 let event = d.edited_region()?.row.id;
-                let (_, items) = d.audio_shape_menu(at, wave)?;
+                let (h, items) = d.audio_shape_menu(at, wave)?;
+                let which = match h {
+                    RegionHandle::FadeOut => AudioBox::FadeOut,
+                    RegionHandle::Crossfade => AudioBox::Crossfade,
+                    _ => AudioBox::FadeIn,
+                };
+                // The four shapes in `FADE_SHAPES`' order, then Remove
+                // Crossfade: each edit is built again at the pick.
+                let items: Vec<(String, bool, MenuPick)> = items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (title, checked, _))| {
+                        let pick = FADE_SHAPES
+                            .get(i)
+                            .map_or(MenuPick::RemoveCrossfade, |s| MenuPick::Shape(which, s.0));
+                        (title, checked, pick)
+                    })
+                    .collect();
                 Some((event, items))
             })
             .flatten();
@@ -1265,18 +1279,28 @@ impl DocumentWindow {
     }
 
     /// A canvas menu pick drawn for region `event`: it closes the menus
-    /// and sends `cmd` only while `event` is still the region the editor
-    /// shows, as [`DocumentWindow::audio_pick_shape`] does. Whether it was
-    /// sent.
-    pub fn audio_pick_menu(
-        &mut self,
-        event: u64,
-        cmd: EditCommand,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    /// and acts only while `event` is still the region the editor shows, as
+    /// [`DocumentWindow::audio_pick_shape`] does. A shape is set from the
+    /// row shown now (`audio_set_shape`: its lengths kept, a busy read
+    /// refused); Remove Crossfade only while the region still has one.
+    /// Whether the guard let it through.
+    pub fn audio_pick_menu(&mut self, event: u64, pick: MenuPick, cx: &mut Context<Self>) -> bool {
         self.audio_editor.close_menu();
         self.with_model(cx, |d| {
-            d.edited_region().map(|r| r.row.id) == Some(event) && d.edit(cmd)
+            let Some(r) = d.edited_region().filter(|r| r.row.id == event) else {
+                return false;
+            };
+            match pick {
+                MenuPick::Shape(which, shape) => d.audio_set_shape(which, shape),
+                MenuPick::RemoveCrossfade => {
+                    if r.row.crossfade {
+                        d.edit(EditCommand::Audio {
+                            edit: AudioEdit::RemoveCrossfade { event },
+                        });
+                    }
+                }
+            }
+            true
         })
         .unwrap_or(false)
     }
