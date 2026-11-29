@@ -11,21 +11,25 @@
 //! the document's (`vizdaw_app::audio_editor`): the boxes commit through
 //! `audio_editor_type`, the shape pickers through `audio_set_shape`, the
 //! buttons through `audio_normalize`, `audio_zoom_in`/`out`, `audio_fit`
-//! and `audio_taller`/`shorter`.
+//! and `audio_taller`/`shorter`; the canvas ([`canvas`]) through the
+//! document's drags, zoom and scroll.
 
-use std::cell::Cell;
+pub mod canvas;
+
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled,
-    Window, canvas, div, px, rgb,
+    Window, div, px, rgb,
 };
 use vizdaw_app::DocumentModel;
-use vizdaw_app::arrangement::{Point, Rect};
+use vizdaw_app::arrangement::Point;
 use vizdaw_app::audio_editor::handles::FADE_SHAPES;
-use vizdaw_app::audio_editor::{AudioBox, AudioPress, EMPTY_MESSAGE, ShapeItem, geometry};
+use vizdaw_app::audio_editor::{AudioBox, AudioPress, EMPTY_MESSAGE, ShapeItem};
+use vizdaw_app::editor::MainView;
 use vizdaw_app::mixer::MixerPlacement;
 use vizdaw_ffi::events::FadeShapeRow;
 
@@ -81,8 +85,8 @@ fn shape_index(b: AudioBox) -> usize {
     }
 }
 
-/// The canvas's right-click shape menu (Task 7): the region it was opened
-/// on, where, and its items.
+/// The canvas's right-click shape menu: the region it was opened on, where
+/// (window points), and its items.
 #[derive(Debug, Clone)]
 pub struct FadeMenu {
     pub event: u64,
@@ -96,11 +100,11 @@ pub struct AudioEditorView {
     focus: FocusHandle,
     /// The canvas's bounds at the last draw (zero before the first).
     layout: Rc<Cell<Bounds<Pixels>>>,
-    /// The canvas's press (Task 7).
+    /// The canvas's press.
     press: Option<AudioPress>,
-    /// A drag's readout and where it shows (Task 7).
+    /// A drag's readout and where it shows (canvas points).
     readout: Option<(String, Point)>,
-    /// The canvas's shape menu (Task 7).
+    /// The canvas's shape menu.
     menu: Option<FadeMenu>,
     /// The pane showed at the last draw.
     mounted: bool,
@@ -113,6 +117,13 @@ pub struct AudioEditorView {
     shapes_open: Option<AudioBox>,
     /// The region shown at the last draw: another one closes the menus.
     region: Option<u64>,
+    /// The main view the pane showed in at the last draw: another one
+    /// drops the press (a view switch), though the pane still shows.
+    main: Option<MainView>,
+    /// What the last frame painted (a test seam).
+    painted: Rc<RefCell<Option<canvas::Painted>>>,
+    /// How many syncs and reads the frames deferred (a test seam).
+    defers: Rc<Cell<u64>>,
 }
 
 impl AudioEditorView {
@@ -128,6 +139,9 @@ impl AudioEditorView {
             boxes: HashMap::new(),
             shapes_open: None,
             region: None,
+            main: None,
+            painted: Rc::default(),
+            defers: Rc::default(),
         }
     }
 
@@ -165,23 +179,10 @@ impl AudioEditorView {
         self.shapes_open.take().is_some() | self.menu.take().is_some()
     }
 
-    /// The wave rect's width at the last draw (0 before the first).
-    fn wave_width(&self) -> f32 {
-        let b = self.layout.get();
-        let w = geometry::wave_rect(Rect {
-            x: 0.,
-            y: 0.,
-            width: f32::from(b.size.width),
-            height: f32::from(b.size.height),
-        })
-        .width;
-        if w.is_finite() { w } else { 0. }
-    }
-
     /// Before drawing: whether the pane shows (the current main view's
     /// bottom pane is shown on the Audio Editor). Another region than the
-    /// last one closes the menus, so a pick never lands on it. Leaving
-    /// sets a detach the window acts on.
+    /// last one closes the menus, so a pick never lands on it. Leaving, or
+    /// another main view, sets a detach the window acts on.
     pub(crate) fn prepare(&mut self, d: &DocumentModel) -> bool {
         if !d.audio_editor_showing() {
             if self.mounted {
@@ -190,6 +191,11 @@ impl AudioEditorView {
             }
             return false;
         }
+        let main = d.layout().views.main;
+        if self.mounted && self.main != Some(main) {
+            self.detach_pending = true;
+        }
+        self.main = Some(main);
         self.mounted = true;
         let region = d.edited_region().map(|r| r.row.id);
         if region != self.region {
@@ -220,6 +226,8 @@ impl AudioEditorView {
         self.shapes_open = None;
         self.mounted = false;
         self.region = None;
+        self.main = None;
+        *self.painted.borrow_mut() = None;
         self.press.take()
     }
 }
@@ -230,9 +238,8 @@ pub struct AudioEditorState {
     region: Option<RegionDraw>,
     /// The boxes as they show now.
     boxes: HashMap<AudioBox, NumberBinding>,
-    /// The width the document last synced, and the region it fitted.
-    synced_width: f32,
-    shown_region: Option<u64>,
+    /// The canvas's part.
+    canvas: Option<canvas::CanvasState>,
 }
 
 struct RegionDraw {
@@ -245,7 +252,8 @@ struct RegionDraw {
 impl AudioEditorState {
     /// The pane on `d` (reads only); its boxes commit through `mixer`.
     pub fn of(d: &DocumentModel, mixer: &MixerRef) -> Self {
-        let region = d.edited_region().map(|r| RegionDraw {
+        let edited = d.edited_region();
+        let region = edited.as_ref().map(|r| RegionDraw {
             event: r.row.id,
             crossfade: r.row.crossfade,
             fade_in: r.row.fade_in.shape,
@@ -261,8 +269,7 @@ impl AudioEditorState {
         AudioEditorState {
             region,
             boxes,
-            synced_width: d.audio_width(),
-            shown_region: d.audio_shown_region(),
+            canvas: edited.map(|r| canvas::CanvasState::of(d, r, mixer)),
         }
     }
 
@@ -295,7 +302,13 @@ pub(crate) fn render(
         Some(r) => pane
             .child(bar(view, r, state, &mut scope.container(), window, cx))
             .child(detail_pane::divider())
-            .child(canvas_area(view, &mut scope.container(), cx)),
+            .child(canvas::canvas_area(
+                view,
+                state.canvas.clone(),
+                &mut scope.container(),
+                cx,
+            ))
+            .children(canvas::shape_menu(view, &mut scope.container(), window, cx)),
     };
     pane.child(scope.this("group", PANE_GROUP, true))
         .into_any_element()
@@ -326,43 +339,6 @@ fn empty_state(scope: &mut RegistryScope) -> AnyElement {
                 .child(EMPTY_MESSAGE)
                 .child(scope.control("text", EMPTY_MESSAGE, true)),
         )
-        .into_any_element()
-}
-
-/// The canvas's place (Task 7 draws in it): a `group` "Audio Editor"
-/// whose bounds are measured each draw; a new size draws again.
-fn canvas_area(
-    view: &AudioEditorView,
-    scope: &mut RegistryScope,
-    cx: &mut Context<DocumentWindow>,
-) -> AnyElement {
-    let layout = view.layout.clone();
-    let weak = cx.entity().downgrade();
-    div()
-        .id("audio-editor-canvas")
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .child(
-            canvas(
-                move |bounds, _, cx| {
-                    if layout.get().size != bounds.size {
-                        let weak = weak.clone();
-                        cx.defer(move |cx| {
-                            weak.update(cx, |_, cx| cx.notify()).ok();
-                        });
-                    }
-                    layout.set(bounds);
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .child(scope.this("group", TITLE, true))
         .into_any_element()
 }
 
@@ -655,43 +631,18 @@ impl DocumentWindow {
         });
     }
 
-    /// After a draw with the pane showing a region: the document learns
-    /// the wave rect's width (fitting a newly shown region), deferred,
-    /// and only when it would change something. A write redraws; a
-    /// steady pane neither writes nor redraws.
-    pub(crate) fn audio_sync(&mut self, state: &AudioEditorState, cx: &mut Context<Self>) {
-        let Some(event) = state.event() else {
-            return;
-        };
-        let width = self.audio_editor.wave_width();
-        let stale =
-            width != state.synced_width || (width > 0. && state.shown_region != Some(event));
-        if !stale {
-            return;
-        }
-        let (app, doc) = (self.app().clone(), self.doc());
-        cx.defer(move |cx| {
-            app.update(cx, |s, cx| {
-                let wrote = s
-                    .store
-                    .with_document(doc, |d, _| {
-                        let before = d.audio_editor_writes();
-                        d.audio_editor_sync(width);
-                        d.audio_editor_writes() != before
-                    })
-                    .unwrap_or(false);
-                if wrote {
-                    cx.notify();
-                }
-            });
-        });
-    }
-
-    /// After a draw without the pane: one that left drops its press (no
-    /// undo step: only its own gesture), its menus and its keyboard, and
-    /// starts afresh.
+    /// After a draw: a pane that left drops its press (no undo step: only
+    /// its own gesture), its menus and its keyboard, and starts afresh. One
+    /// still shown in another main view drops its press and its menus.
     pub(crate) fn audio_detach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.audio_editor.detach_pending) {
+            return;
+        }
+        if self.audio_editor.mounted {
+            self.audio_editor.close_menu();
+            if self.audio_drop_press(cx) {
+                cx.notify();
+            }
             return;
         }
         if let Some(press) = self.audio_editor.unmount() {

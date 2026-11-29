@@ -381,6 +381,8 @@ impl DocumentWindow {
                     this.charts_deactivated(cx);
                     // So does a Drum Grid stroke.
                     this.drum_deactivated(cx);
+                    // And an Audio Editor drag (a document window's only).
+                    this.audio_deactivated(cx);
                 }
             }),
         ];
@@ -424,6 +426,7 @@ impl DocumentWindow {
             let (pane_chart, controllers_chart) =
                 (&mut this.strip_chart, &mut this.controllers_chart);
             let drum_grid = &mut this.drum_grid;
+            let audio_editor = &mut this.audio_editor;
             let list_editor = &mut this.list_editor;
             // A sheet's field edit ends with its window: the document's
             // keys come back.
@@ -464,6 +467,7 @@ impl DocumentWindow {
                             DocumentWindow::roll_closing(roll, d);
                             DocumentWindow::charts_closing([pane_chart, controllers_chart], d);
                             DocumentWindow::drum_closing(drum_grid, d);
+                            DocumentWindow::audio_closing(audio_editor, d);
                         }
                         // Its views' presses on its own slot only
                         // (Review Focus 1).
@@ -2646,12 +2650,12 @@ impl Render for DocumentWindow {
             }
             None => self.drum_detach(window, cx),
         }
-        match &audio {
-            Some(a) => {
-                self.audio_editor.make_boxes(window, cx);
-                self.audio_sync(a, cx);
-            }
-            None => self.audio_detach(window, cx),
+        // The Audio Editor: a pane that left, or a main view switch,
+        // drops its press; a press held is checked each frame.
+        self.audio_detach(window, cx);
+        if audio.is_some() {
+            self.audio_editor.make_boxes(window, cx);
+            self.audio_check_press(cx);
         }
         // The picker's track went: so does the picker.
         if picker.is_none() {

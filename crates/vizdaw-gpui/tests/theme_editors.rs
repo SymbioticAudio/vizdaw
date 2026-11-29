@@ -80,6 +80,45 @@ fn the_arrangement_takes_the_theme(cx: &mut TestAppContext) {
     assert_eq!(colors::canvas(), light.surface.inset.rgb);
 }
 
+/// `ET/ThemeScanTests.swift:299-310`, README 224: the Audio Editor's
+/// roles (`E/EditorTheme.swift:162-173`).
+#[gpui::test]
+fn the_audio_editor_takes_the_theme(cx: &mut TestAppContext) {
+    use vizdaw_gpui::audio_editor::canvas::colours;
+    app(cx);
+    for id in [
+        "classic-light",
+        "studio-dark",
+        "flat",
+        "console",
+        "symbiotic",
+        "eg13",
+    ] {
+        let t = use_theme(cx, id);
+        assert_eq!(colours::wave(), colors::paint(t.graph.line), "{id}");
+        assert_eq!(colours::scale_line(), colors::paint(t.graph.grid), "{id}");
+        assert_eq!(colours::handle(), colors::paint(t.graph.handle), "{id}");
+        assert_eq!(
+            colours::handle_selected(),
+            colors::paint(t.graph.handle_selected),
+            "{id}"
+        );
+        assert_eq!(colours::envelope(), colors::paint(t.graph.handle), "{id}");
+        assert_eq!(
+            colours::wave_outside(),
+            colors::paint(t.text.disabled),
+            "{id}"
+        );
+        assert_eq!(colours::clip(), colors::paint(t.meter.clip), "{id}");
+        assert_eq!(colours::scale_text(), t.text.secondary.rgb, "{id}");
+        assert_eq!(colours::outside(), colors::paint(t.surface.panel), "{id}");
+    }
+    let a = use_theme(cx, "classic-light");
+    let b = use_theme(cx, "studio-dark");
+    assert_ne!(colors::paint(a.graph.line), colors::paint(b.graph.line));
+    assert_eq!(colours::wave(), colors::paint(b.graph.line));
+}
+
 #[gpui::test]
 fn the_piano_roll_keys_take_the_theme(cx: &mut TestAppContext) {
     app(cx);

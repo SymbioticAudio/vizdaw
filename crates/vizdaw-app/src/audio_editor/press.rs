@@ -240,6 +240,22 @@ impl DocumentModel {
         self.audio_cancel_own(press.serial);
     }
 
+    /// Whether the editor's drag holds its gesture open (by its record).
+    pub fn audio_dragging(&self) -> bool {
+        self.audio
+            .drag
+            .is_some_and(|d| self.audio_owns(Some(d.serial)))
+    }
+
+    /// The document closes, or Escape reaches the canvas after its press
+    /// went: the drag the editor recorded is cancelled with no undo step,
+    /// only while its gesture is still the open one.
+    pub fn audio_end_drag(&mut self) {
+        if let Some(d) = self.audio.drag {
+            self.audio_cancel_own(Some(d.serial));
+        }
+    }
+
     /// The prune on `idle`: a drag whose region is no longer the edited
     /// one (deselected, deleted or undone away), or whose pane no longer
     /// shows the editor, ends with no undo step. A gesture that is no
