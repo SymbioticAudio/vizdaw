@@ -81,7 +81,7 @@ use vizdaw_app::step_entry::STEP_COMMANDS;
 use vizdaw_app::surface_commands::{self, SURFACE_COMMANDS};
 use vizdaw_app::{DocId, SaveAction};
 use vizdaw_ffi::control::{
-    AlertRow, ControlResult, DetailRow, EditorStateRow, TransportMarksRow, result_json,
+    AlertRow, ControlResult, DetailRow, EditorStateRow, TornRow, TransportMarksRow, result_json,
 };
 
 use crate::app_state::{AppState, WindowEntry, WindowKind};
@@ -751,6 +751,14 @@ fn run_command(
             let ran = ran.ok_or_else(closed)??;
             return Ok(ran_json(id, doc, entry, ran.undo, ran.status));
         }
+        // Aimed at an editor window, it closes only that window, as its
+        // close button does: the document stays (Ruling 10).
+        "file.close" if matches!(entry.kind, WindowKind::Editor(_)) => {
+            let h = entry.document_window().ok_or_else(gone)?;
+            h.update(cx, |v, window, cx| v.close_by_hand(window, cx))
+                .map_err(|_| gone())?;
+            return Ok(ran_json(id, doc, entry, None, None));
+        }
         "file.close" => {
             // Never asks (Swift `control_close_never_prompts`): the window
             // closes without its save prompt and the document goes, saved
@@ -1003,7 +1011,7 @@ fn document_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
 }
 
 /// `state.get editor`, in the Swift shape (`ControlResult::Editor`): the
-/// detail, no torn-off windows, the tool, the grid, no exact mode, whether
+/// detail, the torn-off windows, the tool, the grid, no exact mode, whether
 /// a drag is open and the status, step entry (`step`, `null` while off
 /// or ended; its position read now) and the transport marks (locators,
 /// punch points, punch and overdub; `transport` on the wire).
@@ -1011,7 +1019,7 @@ fn editor_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
     let s = AppState::global(cx);
     let s = s.read(cx);
     let d = s.store.document(doc).ok_or_else(closed)?;
-    let detail = d.layout().detail.as_ref().map(|detail| {
+    let row = |detail: &vizdaw_app::editor::DetailState| {
         let t = detail.target;
         let (start, end) = match t {
             vizdaw_app::editor::EditorTarget::Block { start, end, .. } => (Some(start), Some(end)),
@@ -1024,14 +1032,25 @@ fn editor_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
             start,
             end,
         }
-    });
+    };
+    let detail = d.layout().detail.as_ref().map(row);
+    // One row per torn-off window (`M/ControlCommands.swift:945`).
+    let windows = d
+        .layout()
+        .windows
+        .iter()
+        .map(|w| TornRow {
+            id: w.id.to_string(),
+            detail: row(&w.detail),
+        })
+        .collect();
     let snap = d.layout().snap;
     let marks = &d.layout().transport;
     Ok(result_json(&ControlResult::Editor {
         doc: doc_id(doc),
         editor: EditorStateRow {
             detail,
-            windows: vec![],
+            windows,
             tool: d.tool().name().to_owned(),
             snap_enabled: snap.enabled,
             snap_division: snap.division.name().to_owned(),
@@ -1502,11 +1521,16 @@ fn manager_keys(
     Ok(json!({ "window": number(handle), "events": sent, "x": 0.0, "y": 0.0 }))
 }
 
-/// Whether `id` is Close in a plug-in or Built-in Synth window, which
-/// closes that window, not its document (its own ⌘W binding, as Swift's
-/// `performClose`): the key is delivered to the window.
+/// Whether `id` is Close in a plug-in, Built-in Synth or editor window,
+/// which closes that window, not its document (its own ⌘W binding, as
+/// Swift's `performClose`; an editor window by Ruling 10): the key is
+/// delivered to the window.
 fn closes_itself(entry: &WindowEntry, id: &str) -> bool {
-    id == "file.close" && matches!(entry.kind, WindowKind::Plugin | WindowKind::Other)
+    id == "file.close"
+        && matches!(
+            entry.kind,
+            WindowKind::Plugin | WindowKind::Other | WindowKind::Editor(_)
+        )
 }
 
 /// Whether a document window's key bindings or key handler run command

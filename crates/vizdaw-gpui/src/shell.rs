@@ -1678,6 +1678,12 @@ impl DocumentWindow {
     }
 
     fn close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_by_hand(window, cx);
+    }
+
+    /// Closes the window as its close button does (`should_close` first):
+    /// an editor window leaves the layout, the document stays.
+    pub(crate) fn close_by_hand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.should_close(window, cx) {
             window.remove_window();
         }
