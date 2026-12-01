@@ -386,6 +386,33 @@ pub trait DocSession: Send + Sync {
         to_tick: i64,
         columns: u32,
     ) -> Result<OverviewRows, VizError>;
+    /// `columns` columns (1–8192) of media item `media` over frames
+    /// `[from_frame, to_frame)` (cut to the file); never waits for a file:
+    /// what is not loaded answers `Pending` (the Audio Editor's waveform).
+    fn overview(
+        &self,
+        media: u64,
+        from_frame: u64,
+        to_frame: u64,
+        columns: u32,
+    ) -> Result<OverviewRows, VizError>;
+    /// The gain the engine plays across region `event`, one value per
+    /// column of media frames `[from_frame, to_frame)` (0 outside the
+    /// region); needs no file.
+    fn region_envelope(
+        &self,
+        event: u64,
+        from_frame: u64,
+        to_frame: u64,
+        columns: u32,
+    ) -> Result<Vec<f32>, VizError>;
+    /// Normalize: each region among `events` so its loudest sample
+    /// reaches `peak_db` (−96…0 dBFS), one undo step; `Busy` while an
+    /// overview is still being built.
+    fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError>;
+    /// The frame of `media` nearest `frame` where the signal crosses zero,
+    /// within `radius` frames each side (`frame` when none is found).
+    fn zero_crossing(&self, media: u64, frame: u64, radius: u64) -> Result<u64, VizError>;
     /// The recordings offered for recovery (package-relative paths).
     fn recovered_recordings(&self) -> Result<Vec<String>, VizError>;
     /// Moves record arm to the next or previous track, one undo step
@@ -943,6 +970,30 @@ impl DocSession for Session {
         columns: u32,
     ) -> Result<OverviewRows, VizError> {
         Session::region_waveform(self, event, from_tick, to_tick, columns)
+    }
+    fn overview(
+        &self,
+        media: u64,
+        from_frame: u64,
+        to_frame: u64,
+        columns: u32,
+    ) -> Result<OverviewRows, VizError> {
+        Session::overview(self, media, from_frame, to_frame, columns)
+    }
+    fn region_envelope(
+        &self,
+        event: u64,
+        from_frame: u64,
+        to_frame: u64,
+        columns: u32,
+    ) -> Result<Vec<f32>, VizError> {
+        Session::region_envelope(self, event, from_frame, to_frame, columns)
+    }
+    fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
+        Session::normalize_regions(self, events, peak_db)
+    }
+    fn zero_crossing(&self, media: u64, frame: u64, radius: u64) -> Result<u64, VizError> {
+        Session::zero_crossing(self, media, frame, radius)
     }
     fn recovered_recordings(&self) -> Result<Vec<String>, VizError> {
         Session::recovered_recordings(self)

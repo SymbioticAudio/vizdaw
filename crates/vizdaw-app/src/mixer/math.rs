@@ -102,7 +102,7 @@ impl StripEntry {
 
     /// The text trimmed, U+2212 read as "-"; `None` when too long or
     /// holding a control character.
-    fn clean(s: &str) -> Option<String> {
+    pub(crate) fn clean(s: &str) -> Option<String> {
         let t = s.trim().replace(MINUS, "-");
         if t.chars().count() > Self::MAX_LENGTH {
             return None;
@@ -115,7 +115,7 @@ impl StripEntry {
     }
 
     /// `digits`, `digits.digits` or `.digits`, ASCII only.
-    fn number(s: &str) -> Option<f64> {
+    pub(crate) fn number(s: &str) -> Option<f64> {
         let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
         match s.split_once('.') {
             None => digits(s).then_some(())?,

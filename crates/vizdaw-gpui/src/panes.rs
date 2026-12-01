@@ -782,6 +782,9 @@ pub fn note(view: PaneView, nothing_focused: bool) -> String {
     match view {
         PaneView::Strip if nothing_focused => "Select a track to see its channel strip.".into(),
         PaneView::Controllers => CONTROLLERS_NOTE.into(),
+        // The Audio Editor draws itself (`crate::audio_editor`); its empty
+        // state says this.
+        PaneView::AudioEditor => vizdaw_app::audio_editor::EMPTY_MESSAGE.into(),
         v => format!("{} comes in a later version.", view_title(v)),
     }
 }

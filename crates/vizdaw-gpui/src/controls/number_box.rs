@@ -20,6 +20,8 @@ use super::MixerRef;
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
 use crate::text_input::{TextInput, TextInputEvent};
+use vizdaw_app::DocumentModel;
+use vizdaw_app::audio_editor::{AudioBox, REGION_BUSY};
 use vizdaw_app::mixer::{MidiStripLabels, MidiStripMath, MixerModel, StripEntry, VcaStripLabels};
 
 /// The box's drawn size (Swift `ControlMetrics.numberBox`).
@@ -52,6 +54,11 @@ pub enum Entry {
     /// An external MIDI destination's pan ("L 24", "C", "R 10", 0 to 127).
     MidiPan {
         dest: u64,
+    },
+    /// One of the Audio Editor's boxes, on the region it shows (slice
+    /// 10f).
+    Audio {
+        which: AudioBox,
     },
 }
 
@@ -141,6 +148,21 @@ impl NumberBinding {
             value: MidiStripMath::pan_label(m.midi_mix(dest)?.pan),
             enabled: true,
         })
+    }
+}
+
+impl NumberBinding {
+    /// The Audio Editor's box `which` on `d` (`mixer` names the window's
+    /// document): labelled `which.label()`, showing what the box shows
+    /// now (`S/AudioEditorPane.swift:64-71`).
+    pub fn audio(mixer: &MixerRef, d: &DocumentModel, which: AudioBox) -> Self {
+        NumberBinding {
+            mixer: mixer.clone(),
+            entry: Entry::Audio { which },
+            label: which.label().to_owned(),
+            value: d.audio_box_text(which),
+            enabled: true,
+        }
     }
 }
 
@@ -248,14 +270,44 @@ impl NumberBox {
         cx.notify();
     }
 
+    /// Ends an open edit without a commit (as Escape does): the value in
+    /// use shows again and the text owner is released.
+    pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(End::Escape, window, cx);
+    }
+
     fn end(&mut self, how: End, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editing {
             return;
         }
-        self.editing = false;
         let Some(b) = self.binding.clone() else {
+            self.editing = false;
             return;
         };
+        // The Audio Editor commits before the edit ends: a refusal because
+        // the region is still being read keeps the typed text, and the
+        // keyboard, so Return tries again.
+        if let (End::Submit, Entry::Audio { which }) = (how, b.entry) {
+            let text = self.draft(cx);
+            let (accepted, busy) = Self::type_audio(&b, which, &text, cx);
+            if busy {
+                self.refused = true;
+                cx.notify();
+                return;
+            }
+            self.editing = false;
+            self.refused = !accepted;
+            let (doc, owner) = (b.mixer.doc, self.owner.clone());
+            b.mixer.app.update(cx, |s, cx| {
+                s.store
+                    .with_document(doc, |d, _| d.end_text_editing(&owner));
+                cx.notify();
+            });
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        self.editing = false;
         let (doc, owner) = (b.mixer.doc, self.owner.clone());
         b.mixer.app.update(cx, |s, cx| {
             s.store
@@ -276,6 +328,8 @@ impl NumberBox {
                         Entry::Vca { vca } => m.type_vca_level(d, vca, &text, now),
                         Entry::MidiVolume { dest } => m.type_midi_volume(d, dest, &text),
                         Entry::MidiPan { dest } => m.type_midi_pan(d, dest, &text),
+                        // Committed above.
+                        Entry::Audio { .. } => false,
                     }
                 })
                 .unwrap_or(false);
@@ -285,6 +339,27 @@ impl NumberBox {
             window.focus(&self.focus, cx);
         }
         cx.notify();
+    }
+}
+
+impl NumberBox {
+    /// Box `which`'s text, committed to the region the editor shows, with
+    /// Settings › Editing's zero-crossing snap (Ruling 6): whether it was
+    /// taken, and whether it was refused because the region is still
+    /// being read.
+    fn type_audio(b: &NumberBinding, which: AudioBox, text: &str, cx: &mut App) -> (bool, bool) {
+        let doc = b.mixer.doc;
+        b.mixer.app.update(cx, |s, cx| {
+            cx.notify();
+            let zero = s.editing.zero_crossings();
+            s.store
+                .with_document(doc, |d, _| {
+                    d.set_zero_crossings(zero);
+                    let accepted = d.audio_editor_type(which, text);
+                    (accepted, !accepted && d.status() == Some(REGION_BUSY))
+                })
+                .unwrap_or((false, false))
+        })
     }
 }
 

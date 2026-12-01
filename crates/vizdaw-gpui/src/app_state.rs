@@ -444,6 +444,9 @@ impl AppState {
     /// Apply against the closing document (the panel model is told by the
     /// store's close).
     pub fn close_document(&mut self, doc: DocId) {
+        // Its Audio Editor drag goes first, with no undo step: the
+        // document window's view may let go only after the document.
+        self.store.with_document(doc, |d, _| d.audio_end_drag());
         self.windows
             .retain(|w| !(w.doc == doc && w.kind == WindowKind::ModifyPanel));
         self.plugin_windows.close_document(doc, &mut self.store);

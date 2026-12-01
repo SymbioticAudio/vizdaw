@@ -320,7 +320,6 @@ fn commands_outside_the_slice_are_unavailable(cx: &mut TestAppContext) {
             "command.run",
             json!({"id": "mixer.make_mine", "params": {"strip": 1}}),
         ),
-        ("state.get", json!({"target": "audio_editor"})),
         (
             "ui.drag",
             json!({"from": {"x": 1, "y": 1}, "to": {"x": 2, "y": 2}}),
@@ -3378,4 +3377,50 @@ fn window_plugin_manager_opens_one_window_listed_as_plugin_manager(cx: &mut Test
     });
     cx.run_until_parked();
     assert_eq!(managers(&s, cx).len(), 1, "the bar's button opened it");
+}
+
+/// `state.get audio_editor` (plan 7c Ruling 10, slice 10f): the window's
+/// document's editor, its region, boxes and zoom.
+#[gpui::test]
+fn state_get_audio_editor_answers(cx: &mut TestAppContext) {
+    let s = setup(cx, vizdaw_app::testing::audio_fake());
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let window = cx.update(|cx| cx.windows()[0]);
+    let select = |cx: &mut TestAppContext, events: Vec<u64>| {
+        cx.update(|cx| {
+            AppState::global(cx).update(cx, |a, cx| {
+                let doc = a.store.front().expect("a document");
+                a.store.with_document(doc, |d, _| {
+                    d.set_selection(vizdaw_ffi::selection::SelectionRow {
+                        time_range: None,
+                        lanes: vec![],
+                        events,
+                    })
+                });
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    // A window 865 points wide leaves the canvas a 600-point wave rect,
+    // Ruling 10's example (`fit(24_000, 48_000, 600, 96_000)`).
+    cx.simulate_window_resize(window, gpui::size(gpui::px(865.), gpui::px(900.)));
+    select(cx, vec![71]);
+    cx.simulate_keystrokes(window, "secondary-5");
+    cx.run_until_parked();
+    let e = ok(call(&s, cx, "state.get", json!({"target": "audio_editor"})));
+    assert_eq!(e["shown"], true, "{e}");
+    assert_eq!(e["region"]["event"], 71, "{e}");
+    assert_eq!(e["boxes"]["gain"], "0.0 dB");
+    assert_eq!(e["boxes"]["start"], "0:00.500");
+    assert_eq!(e["boxes"]["length"], "0:01.000");
+    assert_eq!(e["frames_per_point"], 88.0, "{e}");
+    assert_eq!(e["origin_frame"], 21_600.0, "{e}");
+    select(cx, vec![]);
+    let e = ok(call(&s, cx, "state.get", json!({"target": "audio_editor"})));
+    assert_eq!(e["region"], Value::Null);
+    assert_eq!(e["message"], vizdaw_app::audio_editor::EMPTY_MESSAGE);
+    assert_eq!(e["boxes"], json!({}));
+    let e = call(&s, cx, "state.get", json!({"target": "audio-editor"})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
 }

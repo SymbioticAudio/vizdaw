@@ -73,11 +73,11 @@ item (false: keys, the Keys settings and the control channel only).
 | editors.list | Editors | List | ⌘2 | true | S4 | S4 |
 | editors.strip_chart | Editors | Strip Chart | ⌘3 | true | S10c (`gpui_strip_chart_opens_draws_rows_and_saves_them`) | S10c (CI run 46121632090; on screen: L34) |
 | editors.drum_grid | Editors | Drum Grid | ⌘4 | true | S10d (`gpui_drum_grid_paints_and_erases_by_element`) | S10d (CI run 46143767072; on screen: L35) |
-| editors.audio_editor | Editors | Audio Editor | ⌘5 | true | | |
-| editors.piano_roll_window | Editors | Open Piano Roll in Window | ⌥⌘1 | true | S10e (on screen: M30) | |
-| editors.list_window | Editors | Open List in Window | ⌥⌘2 | true | S10e (on screen: M30) | |
-| editors.strip_chart_window | Editors | Open Strip Chart in Window | ⌥⌘3 | true | S10e (on screen: M30) | |
-| editors.drum_grid_window | Editors | Open Drum Grid in Window | ⌥⌘4 | true | S10e (`gpui_drum_grid_paints_in_a_torn_window`) | |
+| editors.audio_editor | Editors | Audio Editor | ⌘5 | true | S10f (`gpui_edits_a_region_in_the_audio_editor`) | |
+| editors.piano_roll_window | Editors | Open Piano Roll in Window | ⌥⌘1 | true | S10e (on screen: M30) | S10e (CI run 46299979374; on screen: L36) |
+| editors.list_window | Editors | Open List in Window | ⌥⌘2 | true | S10e (on screen: M30) | S10e (CI run 46299979374; on screen: L36) |
+| editors.strip_chart_window | Editors | Open Strip Chart in Window | ⌥⌘3 | true | S10e (on screen: M30) | S10e (CI run 46299979374; on screen: L36) |
+| editors.drum_grid_window | Editors | Open Drum Grid in Window | ⌥⌘4 | true | S10e (`gpui_drum_grid_paints_in_a_torn_window`) | S10e (CI run 46299979374) |
 | editors.close_detail | Editors | Close Detail Editor |  | true | S4 | S4 |
 | editors.insert_event | Editors | Insert Event | ⌘I | true | S4 | S4 |
 | editors.nudge_earlier | Editors | Nudge Earlier | ⌥← | true | S10b | S10b (CI run 46095836737) |
@@ -380,10 +380,10 @@ editors). The record popover is a popover, not a window.
 | Window | Kind | Mac | Linux |
 |---|---|---|---|
 | Document window (one per project) | `WindowGroup(for: UUID)` | S1 | S1 |
-| Torn-off editor: Piano Roll | `DetailEditorKind.pianoRoll` (⌥⌘1) | S10e | |
-| Torn-off editor: List | `DetailEditorKind.list` (⌥⌘2) | S10e | |
-| Torn-off editor: Strip Chart | `DetailEditorKind.stripChart` (⌥⌘3) | S10e | |
-| Torn-off editor: Drum Grid | `DetailEditorKind.drumGrid` (⌥⌘4) | S10e (e2e) | |
+| Torn-off editor: Piano Roll | `DetailEditorKind.pianoRoll` (⌥⌘1) | S10e | S10e (CI run 46299979374) |
+| Torn-off editor: List | `DetailEditorKind.list` (⌥⌘2) | S10e | S10e (CI run 46299979374) |
+| Torn-off editor: Strip Chart | `DetailEditorKind.stripChart` (⌥⌘3) | S10e | S10e (CI run 46299979374) |
+| Torn-off editor: Drum Grid | `DetailEditorKind.drumGrid` (⌥⌘4) | S10e (e2e) | S10e (CI run 46299979374) |
 | Plug-in editor window (one per insert or instrument slot) | `PluginWindows.show`, AppKit `NSWindow` (`PluginWindows.swift`) | H2 (CLAP editor and parameter list by e2e; AU and VST3 editors open in `manual-checks.md`) | H2 (CLAP and VST3 X11 editors, parameter list and Built-in Synth by CI e2e under Xvfb; real-session checks in `manual-checks.md`) |
 | Built-in Synth window | `BuiltinSynthWindow.swift`, AppKit `NSWindow` | H2 | H2 |
 | Modify panel (floating, one per document) | `ModifyPanels.show`, AppKit `NSPanel` (`ModifyPanel.swift`) | S10b (`gpui_modify_panel_transposes_saves_a_template_and_repeats`; on screen: M27) | S10b (CI run 46095836737; on screen: L33) |
@@ -519,7 +519,7 @@ a group of by-eye steps the GPUI app must pass.
 | Host-integration keyboards (plan 5f-4) | S9d (the keyboard over the channel; on screen: M24) | S9d (the keyboard over the channel) |
 | Window, main views and panes (plan 7a) | | |
 | Themes and the channel strip (plan 7b) | | |
-| Audio editor (plan 7c) | | |
+| Audio editor (plan 7c) | S10f (bar, canvas, handles, typed boxes, Normalize, zoom, ⌘5, `state.get audio_editor`; on screen: M31) | |
 | Clean-up (plan 7d) | | |
 | Tracks (plan tracks) | | |
 | MIDI input effects (plan 5g-1) | | |
@@ -527,7 +527,7 @@ a group of by-eye steps the GPUI app must pass.
 | MPE input and output (plan 5g-2) | | |
 | MIDI files (plan 6a) | | |
 | Export for another DAW (plan 6b) | | |
-| Crossfades (plan 6c) | | |
+| Crossfades (plan 6c) | S10f (the Audio Editor's Crossfade box, shape and X handle; the Region menu's Crossfade and Remove Crossfade: later Region slice) | |
 | DAWproject (plan 6d) | | |
 | DAWproject merge (plan 6e) | | |
 | Fader groups, VCAs and the transport bar (plan groups-vcas-transport) | | |
@@ -558,7 +558,7 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | edits_a_region_through_the_stub_editor | | |
 | window_views_and_panes_over_the_channel | S6a (views and panes; mixer-window step later), S8c (markers step) | S6a (views via ui.view_*; ⌃2 is ⌘2 on Linux), S8c (markers step) |
 | themes_and_the_strip_over_the_channel | S9b (`gpui_themes_and_the_strip_over_the_channel`; all steps ported) | S9b (CI run 45762262336) |
-| edits_a_region_in_the_audio_editor | | |
+| edits_a_region_in_the_audio_editor | S10f (`gpui_edits_a_region_in_the_audio_editor`; the gain drag step needs `ui.drag`: GPUI test and M31) | |
 | transport_jumps_readouts_and_fields_over_the_channel | S3 (steps 0–6), S8b (step 7) | S3 (steps 0–6); step 7 S8b |
 | new_project_tracks_over_the_channel | S3 (passed with the screen locked once the channel draws a fresh frame) | S2 |
 | loop_wraps_at_the_end | S3 | S3 |

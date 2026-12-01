@@ -139,6 +139,8 @@ struct State {
     idle_problems: Vec<String>,
     /// The scripted region waveforms and their reads.
     waves: Waves,
+    /// The Audio Editor's reads, Normalize and the zero crossings.
+    audio: AudioScript,
     /// The slots safe mode holds off.
     held: Vec<u64>,
     /// Every `load_plugins(slots)`.
@@ -297,6 +299,24 @@ struct Waves {
     threads: Vec<std::thread::ThreadId>,
     holds: VecDeque<Arc<ReadHold>>,
     idle_overviews_changed: bool,
+}
+
+/// The Audio Editor's seams (slice 10f): the overviews and envelopes
+/// each item answers and the reads made, Normalize's calls and its error,
+/// and the zero crossings.
+#[derive(Default)]
+struct AudioScript {
+    overviews: HashMap<u64, ScriptedWave>,
+    overview_asks: Vec<(u64, u64, u64, u32)>,
+    envelopes: HashMap<u64, f32>,
+    envelope_asks: Vec<(u64, u64, u64, u32)>,
+    normalizations: Vec<(Vec<u64>, f32)>,
+    normalize_error: Option<VizError>,
+    crossing: Option<fn(u64, u64, u64) -> u64>,
+    crossing_calls: Vec<(u64, u64, u64)>,
+    /// The thread each `overview` and `region_envelope` read ran on.
+    threads: Vec<std::thread::ThreadId>,
+    envelope_holds: VecDeque<Arc<ReadHold>>,
 }
 
 /// How a scripted job ends.
@@ -635,6 +655,7 @@ impl FakeSession {
             idle_media_changed: false,
             idle_problems: vec![],
             waves: Waves::default(),
+            audio: AudioScript::default(),
             held: vec![],
             loaded: vec![],
             add_inserts: vec![],
@@ -775,6 +796,69 @@ impl FakeSession {
         let h = Arc::new(ReadHold::default());
         self.st().waves.holds.push_back(h.clone());
         h
+    }
+
+    /// What `overview(media, …)` answers from now on: every column
+    /// `min`…`max` (default: `Pending`, mono silence).
+    pub fn set_overview(&self, media: u64, wave: ScriptedWave) {
+        self.st().audio.overviews.insert(media, wave);
+    }
+
+    /// Every `overview` read: (media, from frame, to frame, columns).
+    pub fn overview_asks(&self) -> Vec<(u64, u64, u64, u32)> {
+        self.st().audio.overview_asks.clone()
+    }
+
+    /// What `region_envelope(event, …)` answers from now on: every column
+    /// `value` (default 1.0).
+    pub fn set_envelope(&self, event: u64, value: f32) {
+        self.st().audio.envelopes.insert(event, value);
+    }
+
+    /// Every `region_envelope` read: (event, from frame, to frame, columns).
+    pub fn envelope_asks(&self) -> Vec<(u64, u64, u64, u32)> {
+        self.st().audio.envelope_asks.clone()
+    }
+
+    /// The thread each `overview` and `region_envelope` read ran on, in
+    /// order.
+    pub fn audio_read_threads(&self) -> Vec<std::thread::ThreadId> {
+        self.st().audio.threads.clone()
+    }
+
+    /// Holds the next `region_envelope` read (queued): it takes its
+    /// answer, then waits for the release.
+    pub fn hold_region_envelope(&self) -> Arc<ReadHold> {
+        let h = Arc::new(ReadHold::default());
+        self.st().audio.envelope_holds.push_back(h.clone());
+        h
+    }
+
+    /// Every `normalize_regions(events, peak_db)` that went through (Swift
+    /// `normalizations`; a refused one is not listed).
+    pub fn normalizations(&self) -> Vec<(Vec<u64>, f32)> {
+        self.st().audio.normalizations.clone()
+    }
+
+    /// The error `normalize_regions` answers with (`None`: it applies).
+    pub fn set_normalize_error(&self, e: Option<VizError>) {
+        self.st().audio.normalize_error = e;
+    }
+
+    /// Where `zero_crossing(media, frame, radius)` snaps (`None`: the
+    /// frame itself).
+    pub fn set_crossing(&self, f: Option<fn(u64, u64, u64) -> u64>) {
+        self.st().audio.crossing = f;
+    }
+
+    /// Every `zero_crossing` call: (media, frame, radius).
+    pub fn crossing_calls(&self) -> Vec<(u64, u64, u64)> {
+        self.st().audio.crossing_calls.clone()
+    }
+
+    /// The error every `seconds_at` answers with (`None`: normally again).
+    pub fn set_seconds_at_error(&self, e: Option<VizError>) {
+        self.set_call_error("seconds_at", e);
     }
 
     /// Makes the session hold exactly `s` as its selection.
@@ -3685,6 +3769,94 @@ impl DocSession for FakeSession {
         }
         answer
     }
+    fn overview(
+        &self,
+        media: u64,
+        from_frame: u64,
+        to_frame: u64,
+        columns: u32,
+    ) -> Result<OverviewRows, VizError> {
+        let mut s = self.st();
+        s.calls.push("overview".into());
+        s.audio
+            .overview_asks
+            .push((media, from_frame, to_frame, columns));
+        s.audio.threads.push(std::thread::current().id());
+        Self::scripted(&mut s, "overview")?;
+        vizdaw_ffi::overviews::check_columns(columns)?;
+        if from_frame >= to_frame {
+            return Err(VizError::Model {
+                message: "from_frame must be before to_frame".into(),
+            });
+        }
+        let w = s
+            .audio
+            .overviews
+            .get(&media)
+            .copied()
+            .unwrap_or(ScriptedWave {
+                state: OverviewStateRow::Pending,
+                channels: 1,
+                min: 0.0,
+                max: 0.0,
+            });
+        let n = usize::from(w.channels) * columns as usize;
+        Ok(OverviewRows {
+            state: w.state,
+            channels: w.channels,
+            columns,
+            min: vec![w.min; n],
+            max: vec![w.max; n],
+        })
+    }
+    fn region_envelope(
+        &self,
+        event: u64,
+        from_frame: u64,
+        to_frame: u64,
+        columns: u32,
+    ) -> Result<Vec<f32>, VizError> {
+        let (answer, hold) = {
+            let mut s = self.st();
+            s.calls.push("region_envelope".into());
+            s.audio
+                .envelope_asks
+                .push((event, from_frame, to_frame, columns));
+            s.audio.threads.push(std::thread::current().id());
+            let hold = s.audio.envelope_holds.pop_front();
+            let answer = Self::scripted(&mut s, "region_envelope")
+                .and_then(|()| vizdaw_ffi::overviews::check_columns(columns))
+                .and_then(|()| {
+                    if from_frame >= to_frame {
+                        return Err(VizError::Model {
+                            message: "from_frame must be before to_frame".into(),
+                        });
+                    }
+                    let v = s.audio.envelopes.get(&event).copied().unwrap_or(1.0);
+                    Ok(vec![v; columns as usize])
+                });
+            (answer, hold)
+        };
+        if let Some(h) = hold {
+            h.hold();
+        }
+        answer
+    }
+    fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        s.calls.push("normalize_regions".into());
+        if let Some(e) = s.audio.normalize_error.clone() {
+            return Err(e);
+        }
+        s.audio.normalizations.push((events, peak_db));
+        Ok(Self::command_result(&mut s))
+    }
+    fn zero_crossing(&self, media: u64, frame: u64, radius: u64) -> Result<u64, VizError> {
+        let mut s = self.st();
+        s.audio.crossing_calls.push((media, frame, radius));
+        Self::scripted(&mut s, "zero_crossing")?;
+        Ok(s.audio.crossing.map_or(frame, |c| c(media, frame, radius)))
+    }
     fn recovered_recordings(&self) -> Result<Vec<String>, VizError> {
         let mut s = self.st();
         Self::read(&mut s, "recovered_recordings")?;
@@ -3985,6 +4157,96 @@ pub fn editor_fake() -> FakeSession {
         }],
     );
     f.set_blocks(3, 31, vec![block_row(0, BAR, &[1])]);
+    f
+}
+
+/// Media 5, "tone": 48 kHz, 96 000 frames, stereo, online (Swift
+/// `mediaRow(5, "tone")`).
+pub fn audio_media_row() -> MediaRow {
+    MediaRow {
+        id: 5,
+        name: "tone".into(),
+        path: "Media/tone.caf".into(),
+        channels: 2,
+        frames: 96_000,
+        sample_rate: 48_000,
+        origin: vizdaw_ffi::MediaOriginRow::Imported,
+        original_name: Some("tone.wav".into()),
+        offline: None,
+        uses: 0,
+        used_percent: 0.0,
+        peak: None,
+    }
+}
+
+/// [`audio_fake_with`]'s arguments (Swift `audioEditorDocument`'s).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioFakeOptions {
+    /// Region 71's gain.
+    pub gain_db: f32,
+    /// Region 71's fade in, in frames (linear).
+    pub fade_in: i64,
+    /// Region 71's fade out, in frames (linear).
+    pub fade_out: i64,
+    /// Whether the media pool lists media 5 (false: no media rows).
+    pub media: bool,
+    /// Region 71's fade in is a crossfade with region 72, over this many
+    /// frames of overlap.
+    pub overlap: Option<u64>,
+}
+
+impl Default for AudioFakeOptions {
+    fn default() -> Self {
+        AudioFakeOptions {
+            gain_db: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+            media: true,
+            overlap: None,
+        }
+    }
+}
+
+/// [`audio_fake_with`] with the defaults.
+pub fn audio_fake() -> FakeSession {
+    audio_fake_with(AudioFakeOptions::default())
+}
+
+/// [`editor_fake`] with three audio regions on Groove (3, 30), all of
+/// media 5 ([`audio_media_row`]; Swift `audioEditorDocument`,
+/// `T/AudioEditorModelTests.swift:9-35`):
+/// - 71: tick 48 000 (1.5625 s, so 75 000 frames of room before tick 0),
+///   61 440 ticks, offset 24 000, 48 000 frames, with `o`'s gain and fades;
+/// - 72: tick 0, 30 720 ticks, offset 0, 24 000 frames;
+/// - 73: tick 0, 30 720 ticks, offset 24 000, 24 000 frames.
+pub fn audio_fake_with(o: AudioFakeOptions) -> FakeSession {
+    let region = |id: u64, tick: i64, duration: i64, offset: u64, frames: u64| {
+        let mut r = EventRow::blank(id, tick, EventKindRow::AudioRegion);
+        r.duration = duration;
+        r.media = Some(5);
+        r.source_offset = offset;
+        r.frames = frames;
+        r
+    };
+    let f = editor_fake();
+    let mut r71 = region(71, 48_000, 61_440, 24_000, 48_000);
+    r71.gain_db = o.gain_db;
+    r71.fade_in.length = o.fade_in;
+    r71.fade_out.length = o.fade_out;
+    if let Some(overlap) = o.overlap {
+        // Its fade in is a crossfade with region 72 (plan 6c).
+        r71.crossfade = true;
+        r71.overlap_with = Some(72);
+        r71.overlap_frames = overlap;
+    }
+    let r72 = region(72, 0, 30_720, 0, 24_000);
+    let r73 = region(73, 0, 30_720, 24_000, 24_000);
+    f.set_events(3, 30, vec![r71, r72, r73]);
+    f.set_media(if o.media {
+        vec![audio_media_row()]
+    } else {
+        vec![]
+    });
     f
 }
 

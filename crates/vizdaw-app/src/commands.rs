@@ -60,7 +60,8 @@ pub const EDITOR_COMMANDS: &[&str] = &[
 ];
 
 /// The registry IDs of the View menu's commands `run` handles: the main
-/// views, the pane toggles and `ui.pane` (Swift `ViewCommands`).
+/// views, the pane toggles, `ui.pane` and Editors › Audio Editor (⌘5;
+/// Swift `ViewCommands`, `M/ViewCommands.swift:16-17`).
 pub const VIEW_COMMANDS: &[&str] = &[
     "ui.view_arrange",
     "ui.view_mix",
@@ -68,6 +69,7 @@ pub const VIEW_COMMANDS: &[&str] = &[
     "ui.toggle_bottom",
     "ui.toggle_right",
     "ui.pane",
+    "editors.audio_editor",
 ];
 
 /// The registry IDs of the mixer's commands `run` handles: the Mixer

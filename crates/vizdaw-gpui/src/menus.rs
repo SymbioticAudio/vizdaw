@@ -704,9 +704,8 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                     ),
                 ],
             ),
-            // The detail editors, then their windows (`S/AppCommands.swift:
-            // 191-213`; the Audio Editor comes with its view), then the
-            // rest (`:455-467`).
+            // The detail editors and the Audio Editor, then their windows
+            // (`S/AppCommands.swift:191-213`), then the rest (`:455-467`).
             menu(
                 "Editors",
                 vec![
@@ -714,6 +713,7 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                     cmd("editors.list"),
                     cmd("editors.strip_chart"),
                     cmd("editors.drum_grid"),
+                    cmd("editors.audio_editor"),
                     ItemSpec::Separator,
                     cmd("editors.piano_roll_window"),
                     cmd("editors.list_window"),
