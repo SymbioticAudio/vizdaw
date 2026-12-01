@@ -10,7 +10,9 @@ env:
 jobs:
   rust:
     name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    # macOS runs on the owner's Mac mini (self-hosted, label vizdaw-mac):
+    # the hosted macOS arm64 pool kept failing to hand out a runner (PR #25).
+    runs-on: ${{ matrix.runner }}
     env:
       # Line tables only: full debug info for every test binary of the
       # workspace outgrows the hosted runners' disk.
@@ -19,14 +21,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-latest]
+        include:
+          - os: macos-26
+            runner: [self-hosted, macOS, ARM64, vizdaw-mac]
+          - os: ubuntu-latest
+            runner: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space (macOS)
         # The workspace's test binaries outgrow the hosted runner's free
         # space ("ld: write() failed, errno=28"): drop preinstalled
-        # toolchains this project never uses.
-        if: runner.os == 'macOS'
+        # toolchains this project never uses. Hosted runners only: on the
+        # self-hosted Mac this would delete the owner's Xcodes.
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
         run: |
           df -h /
           sudo rm -rf "$ANDROID_HOME" "$ANDROID_SDK_ROOT" /Users/runner/Library/Android \
@@ -124,7 +131,8 @@ jobs:
           VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out cargo test -p core-ffi --test multiq_render -- --ignored
           VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out cargo test -p platform-macos --test multiq_au -- --ignored
       - name: Device test (macOS runners have a null output device)
-        if: runner.os == 'macOS'
+        # Hosted only: the self-hosted Mac has a real output device.
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
         run: cargo test -p platform-macos --test hal -- --ignored || echo "no output device on this runner"
       - name: Offline render matches the fixture
         run: |
@@ -133,8 +141,9 @@ jobs:
       - name: Drop the debug build before the release-mode steps (macOS)
         # The debug and release builds together outgrow the macos-26
         # runner's disk (PR #23: "No space left on device"); every debug
-        # step has run by now.
-        if: runner.os == 'macOS'
+        # step has run by now. Hosted only: the self-hosted Mac has the
+        # disk and keeps the debug build warm between runs.
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
         run: |
           rm -rf target/debug
           df -h /
