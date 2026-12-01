@@ -210,20 +210,20 @@ item (false: keys, the Keys settings and the control channel only).
 |---|---|---|---|---|---|---|
 | lane.set_input | Track | Set Track Input |  | false | S8c | S8c |
 | lane.set_monitor | Track | Set Track Monitor |  | false | S8c | S8c |
-| lane.set_output | Track | Set Track Output |  | false | S10h (`track_routing` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | |
-| lane.set_input_fx | Track | Set Input Effects |  | false | S10h (`track_routing_channel` tests, `gpui_track_routing_and_make_mine_over_the_channel`) | |
-| lane.set_mpe | Track | Set Track MPE |  | false | S10h (`track_routing_channel` and `track_routing_mpe` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | |
-| lane.track_synth | Track | Track Synth |  | false | S10h (`track_routing_channel` tests, `gpui_track_routing_and_make_mine_over_the_channel`; the header menu's Track Synth… sheet: later slice) | |
+| lane.set_output | Track | Set Track Output |  | false | S10h (`track_routing` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
+| lane.set_input_fx | Track | Set Input Effects |  | false | S10h (`track_routing_channel` tests, `gpui_track_routing_and_make_mine_over_the_channel`) | S10h (CI run 46699195908) |
+| lane.set_mpe | Track | Set Track MPE |  | false | S10h (`track_routing_channel` and `track_routing_mpe` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
+| lane.track_synth | Track | Track Synth |  | false | S10h (`track_routing_channel` tests, `gpui_track_routing_and_make_mine_over_the_channel`; the header menu's Track Synth… sheet: later slice) | S10h (CI run 46699195908) |
 | track.new_audio | Track | New Audio Track | ⌥⌘A | true | S2 | S2 |
 | track.new_instrument | Track | New Instrument Track | ⌥⌘S | true | S2 | S2 |
 | track.new_midi | Track | New MIDI Track | ⌥⌘X | true | S2 | S2 |
 | track.duplicate | Track | Duplicate Track |  | true | S2 | S2 |
 | track.delete | Track | Delete Track |  | true | S2 | S2 |
 | track.rename | Track | Rename Track |  | true | S2 | S2 |
-| track.make_mine | Track | Make Mine |  | true | S10h (`tracks` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | |
-| track.choose_take | Track | Choose Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | |
-| track.rename_take | Track | Rename Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | |
-| track.delete_take | Track | Delete Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | |
+| track.make_mine | Track | Make Mine |  | true | S10h (`tracks` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
+| track.choose_take | Track | Choose Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
+| track.rename_take | Track | Rename Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
+| track.delete_take | Track | Delete Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
 | track.new_plugin_instrument | Track | New Plug-in Instrument Track |  | false | S10a | S10a (CI run 46060100604) |
 
 ### Mixer
@@ -235,7 +235,7 @@ item (false: keys, the Keys settings and the control channel only).
 | automation.release_all | Mixer | Release Channel Touches |  | false | S6a | S6a |
 | automation.write | Mixer | Write Automation |  | false | | |
 | mixer.new_bus | Mixer | New Bus |  | false | S6a | S6a |
-| mixer.make_mine | Mixer | Make Mine |  | false | S10h (`mixer_commands` and GPUI strip tests; a marked strip is not reachable over the channel; on screen: M33) | |
+| mixer.make_mine | Mixer | Make Mine |  | false | S10h (`mixer_commands` and GPUI strip tests; a marked strip is not reachable over the channel; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
 | mixer.set_colour | Mixer | Colour |  | false | S6b | S6b |
 | mixer.set_strip | Mixer | Set Strip |  | false | S6b | S6b |
 | mixer.set_output | Mixer | Set Strip Output |  | false | S6b | S6b |
@@ -334,7 +334,7 @@ item (false: keys, the Keys settings and the control channel only).
 | destination.set_return_latency | Destination | Set Return Latency |  | false | | |
 | destination.set_sound | Destination | Set Built-in Synth Sound |  | false | | |
 | destination.set_midi_mix | Destination | Set MIDI Mix |  | false | | |
-| destination.set_mpe | Destination | Set Destination MPE |  | false | S10h (`track_routing_channel` and `track_routing_mpe` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | |
+| destination.set_mpe | Destination | Set Destination MPE |  | false | S10h (`track_routing_channel` and `track_routing_mpe` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
 | destination.measure_return | Destination | Measure Return Latency |  | false | | |
 | destination.add_midi | Destination | New MIDI Destination |  | false | | |
 | destination.edit_midi | Destination | Edit Destination |  | false | | |
@@ -509,7 +509,7 @@ a group of by-eye steps the GPUI app must pass.
 | Audio playback (plan 5a) | | |
 | Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later) | S10g (CI run 46621383497) |
 | Recording (plan 5c) | | |
-| Synth tracking (plan 5c-2) | S10h (step 140 over the channel; Measure, the sheets and `tracks_the_fake_synth`: Destination slice) | |
+| Synth tracking (plan 5c-2) | S10h (step 140 over the channel; Measure, the sheets and `tracks_the_fake_synth`: Destination slice) | S10h (CI run 46699195908) |
 | Record UI and monitoring (plans 5d-1 and 5d-2) | | |
 | Automation recording, the engine (plan 5e-1) | | |
 | Automation recording, the UI (plan 5e-2) | | |
@@ -521,10 +521,10 @@ a group of by-eye steps the GPUI app must pass.
 | Themes and the channel strip (plan 7b) | | |
 | Audio editor (plan 7c) | S10f (bar, canvas, handles, typed boxes, Normalize, zoom, ⌘5, `state.get audio_editor`; on screen: M31) | S10f (CI run 46571354712; on screen: L37) |
 | Clean-up (plan 7d) | | |
-| Tracks (plan tracks) | S10h (step 234's routing row; the rest: owner's check M33) | |
-| MIDI input effects (plan 5g-1) | S10h (`lane.set_input_fx` on the channel only; the strip's MIDI FX section: later slice) | |
+| Tracks (plan tracks) | S10h (step 234's routing row; the rest: owner's check M33) | S10h (CI run 46699195908) |
+| MIDI input effects (plan 5g-1) | S10h (`lane.set_input_fx` on the channel only; the strip's MIDI FX section: later slice) | S10h (CI run 46699195908) |
 | MIDI strips (plan 5g-1b) | | |
-| MPE input and output (plan 5g-2) | S10h (251, and 252's menu half; by ear: M33; `records_mpe_as_per_note_expression`: later) | |
+| MPE input and output (plan 5g-2) | S10h (251, and 252's menu half; by ear: M33; `records_mpe_as_per_note_expression`: later) | S10h (CI run 46699195908) |
 | MIDI files (plan 6a) | | |
 | Export for another DAW (plan 6b) | | |
 | Crossfades (plan 6c) | S10f (the Audio Editor's Crossfade box, shape and X handle; the Region menu's Crossfade and Remove Crossfade: later Region slice); S10g (Region › Crossfade and Remove Crossfade, `region.crossfade`, `region.remove_crossfade`, `gpui_crossfades_over_the_channel`; the arrangement's X handle: later) | S10f (CI run 46571354712); S10g (CI run 46621383497) |
@@ -573,7 +573,7 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | dawproject_merge_over_the_channel | | |
 | multiq_install_and_switch_over_the_channel | S9c (`gpui_multiq_install_and_switch_over_the_channel`) | S9c (unavailable branch, CI run 45876230282) |
 | default_eq_and_new_bus_over_the_channel | S6b, S9c (default-EQ steps in `gpui_new_bus_and_sends_over_the_channel`) | S6b, S9c (CI run 45876230282) |
-| takes_and_layered_midi_loop_over_the_channel | S10h (`gpui_takes_and_layered_midi_loop_over_the_channel`; the header menu's Takes by UI) | |
+| takes_and_layered_midi_loop_over_the_channel | S10h (`gpui_takes_and_layered_midi_loop_over_the_channel`; the header menu's Takes by UI) | S10h (CI run 46699195908) |
 | co_producer_over_mcp | | |
 | co_producer_librarian_over_mcp | | |
 | co_producer_approval_over_mcp | | |
