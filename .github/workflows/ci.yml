@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-latest]
+        os: [macos-26, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space (macOS)
@@ -131,7 +131,7 @@ jobs:
           cargo run -p vizdaw-play -- fixtures/demo.vizdaw --seq Song --offline "$RUNNER_TEMP/demo.txt"
           diff fixtures/demo.offline.txt "$RUNNER_TEMP/demo.txt"
       - name: Drop the debug build before the release-mode steps (macOS)
-        # The debug and release builds together outgrow the macos-15
+        # The debug and release builds together outgrow the macos-26
         # runner's disk (PR #23: "No space left on device"); every debug
         # step has run by now.
         if: runner.os == 'macOS'
@@ -148,7 +148,7 @@ jobs:
     # The Swift app is retired: 27.1.0 is the first release (one Rust/GPUI
     # codebase), so this job keeps the FFI, Multi-Q and notices checks only.
     name: app (macOS)
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       VIZDAW_AUDIO: offline
     steps:
