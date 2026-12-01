@@ -115,14 +115,6 @@ jobs:
           VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out cargo test -p core-ffi --test new_channel_eq -- --ignored
           VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out cargo test -p core-ffi --test multiq_render -- --ignored
           VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out cargo test -p platform-macos --test multiq_au -- --ignored
-      - name: Big lane read speed (release, spec 4a §3.1)
-        if: runner.os == 'macOS'
-        run: |
-          cargo test --release -p core-ffi --test events lane_events_of_100_000_events_is_fast
-          # The release build is a second full copy of the build output;
-          # left in place, the steps after it run out of disk (PR #23).
-          rm -rf target/release
-          df -h /
       - name: Device test (macOS runners have a null output device)
         if: runner.os == 'macOS'
         run: cargo test -p platform-macos --test hal -- --ignored || echo "no output device on this runner"
@@ -130,6 +122,17 @@ jobs:
         run: |
           cargo run -p vizdaw-play -- fixtures/demo.vizdaw --seq Song --offline "$RUNNER_TEMP/demo.txt"
           diff fixtures/demo.offline.txt "$RUNNER_TEMP/demo.txt"
+      - name: Drop the debug build before the release-mode steps (macOS)
+        # The debug and release builds together outgrow the macos-15
+        # runner's disk (PR #23: "No space left on device"); every debug
+        # step has run by now.
+        if: runner.os == 'macOS'
+        run: |
+          rm -rf target/debug
+          df -h /
+      - name: Big lane read speed (release, spec 4a §3.1)
+        if: runner.os == 'macOS'
+        run: cargo test --release -p core-ffi --test events lane_events_of_100_000_events_is_fast
       - name: Benchmarks compile
         run: cargo bench --workspace --no-run
 
