@@ -6742,3 +6742,502 @@ fn gpui_edits_a_region_in_the_audio_editor() {
     );
     app.quit();
 }
+
+// ---------------------------------------------------------------------
+// The Region menu over the channel (slice 10g): crossfades, the stub
+// external editor, Normalize and the fades to the cursor.
+
+/// A 48 kHz float CAF of `frames` frames of `channels` channels, every
+/// sample at `level` (Swift `e2e.rs:599`: [`audio_file`] with a level).
+fn audio_file_level(path: &std::path::Path, frames: usize, level: f32, channels: u16) {
+    let mut w = core_media::caf::CafWriter::create(
+        path,
+        48_000,
+        channels,
+        core_model::format::BitDepth::Float32,
+        core_media::caf::WriteMode::Normal,
+    )
+    .unwrap();
+    w.write(&vec![level; usize::from(channels) * frames])
+        .unwrap();
+    w.finish().unwrap();
+}
+
+/// A 48 kHz mono 16-bit WAV of `frames` frames at `level`: a sample
+/// editor's save (Swift `e2e.rs:2031`).
+fn wav(path: &std::path::Path, frames: usize, level: f32) {
+    let fmt = core_media::export::ExportFormat {
+        container: core_media::export::Container::Wav,
+        depth: core_model::format::BitDepth::Int16,
+        rate: 48_000,
+        dither: false,
+        dither_stream: 0,
+    };
+    let mut w = core_media::export::PcmWriter::create(path, &fmt, 1).unwrap();
+    w.write(&vec![level; frames]).unwrap();
+    w.finish().unwrap();
+}
+
+/// Polls the tree until a node's label starts with `prefix` and holds
+/// `part`; returns it (Swift's `wait_for_label_like`, `e2e.rs:784`, with
+/// the whole node so its frame comes along).
+fn wait_for_label_like(app: &mut App, window: &Value, prefix: &str, part: &str) -> Value {
+    wait_in_tree(app, window, &format!("{prefix:?}…{part:?}"), |n| {
+        node_like(n, prefix, part)
+    })
+}
+
+/// Selects the region labelled "Region `name` on …" by element; one
+/// event is selected after.
+fn select_region_by_element(app: &mut App, w: &Value, name: &str, part: &str) -> Value {
+    let region = wait_for_label_like(app, w, &format!("Region {name} on "), part);
+    app.call("ui.click", json!({"window": w, "element": region["id"]}));
+    let sel = selection(app, w);
+    assert_eq!(
+        sel["events"].as_array().unwrap().len(),
+        1,
+        "{region}: {sel}"
+    );
+    sel["events"][0].clone()
+}
+
+/// Swift's `crossfades_over_the_channel` (`e2e.rs:4149-4337`, README
+/// 277): two overlapping mono regions on one track; hostile calls change
+/// nothing and open nothing; a 100 ms Linear crossfade is heard halfway
+/// at its middle; Remove Crossfade then the default 10 ms Equal Power is
+/// heard at 0.7071 of each side; two undos bring Linear back; Remove
+/// Fades on the later region drops the crossfade and says so.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_crossfades_over_the_channel() {
+    use core_control::ErrorCode;
+    let tmp = temp_home();
+    let mut app = App::start(tmp.path(), false);
+    let home = app.launched.home.clone();
+    // 1. Mono files make one track each (F20): 2 s at 0.25 and at 0.5.
+    let (a_file, b_file) = (home.join("a.caf"), home.join("b.caf"));
+    audio_file_level(&a_file, 96_000, 0.25, 1);
+    audio_file_level(&b_file, 96_000, 0.5, 1);
+    let made = app.call("command.run", json!({"id": "file.new"}));
+    let w = made["window"].clone();
+    wait_in_tree(&mut app, &w, "Track Headers", |n| {
+        find_node(n, "Track Headers")
+    });
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = doc["selected_seq"].as_u64().unwrap();
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": a_file, "seq": seq, "tick": 0}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let lanes = doc["lanes"].as_array().unwrap();
+    assert_eq!(lanes.len(), 1, "one track for a mono file: {doc}");
+    let lane = lanes[0]["id"].as_u64().unwrap();
+    // 0.5 s in at 120 BPM: the overlap is 1.5 s.
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": b_file, "seq": seq, "lane": lane, "tick": 15_360}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(doc["lanes"].as_array().unwrap().len(), 1, "{doc}");
+    assert_eq!(doc["lanes"][0]["regions"], 2, "{doc}");
+
+    // 2. Each region by its element's frame; `b` ends selected. The click
+    // lands on the region's gain band (its top edge, the later region on
+    // top), at `at` of its width, as Swift's `select` did. Swift's gain
+    // band selected that region alone; the GPUI arrangement has no region
+    // handles yet ("Regions in the editors", plan 5b), so the click
+    // selects the block of both, and the region's row in the List
+    // ("Audio Region, bar 1 beat N, …") selects it alone.
+    let select = |app: &mut App, name: &str, at: f64| -> (Value, Value) {
+        let n = wait_for_label_like(app, &w, &format!("Region {name} on "), "");
+        let f = n["frame"].clone();
+        let num = |k: &str| f[k].as_f64().unwrap();
+        let (x, y) = (num("x") + at * num("width"), num("y") + 2.0);
+        app.call("ui.click", json!({"window": w, "point": {"x": x, "y": y}}));
+        if selection(app, &w)["events"].as_array().unwrap().len() != 1 {
+            app.call("command.run", json!({"id": "editors.list", "window": w}));
+            let at = if name == "a" {
+                "bar 1 beat 1,"
+            } else {
+                "bar 1 beat 2,"
+            };
+            let row = wait_in_tree(app, &w, &format!("the List row {at}"), |t| {
+                node_like(t, "Audio Region, ", at).filter(|r| r["role"] == "row")
+            });
+            app.call("ui.click", json!({"window": w, "element": row["id"]}));
+        }
+        let sel = selection(app, &w);
+        assert_eq!(sel["events"].as_array().unwrap().len(), 1, "{n}: {sel}");
+        (sel["events"][0].clone(), sel["lanes"][0]["lane"].clone())
+    };
+    // `a` 0.2 s in, before `b` starts; `b` 0.2 s before its end, after
+    // `a` ends.
+    let (a, a_lane) = select(&mut app, "a", 0.1);
+    let (b, b_lane) = select(&mut app, "b", 0.9);
+    assert_ne!(a, b);
+    assert_eq!((a_lane, b_lane.clone()), (json!(lane), json!(lane)));
+    let lane = b_lane;
+
+    // 3. Hostile calls change nothing and open nothing.
+    let undo = |app: &mut App| {
+        app.call("state.get", json!({"target": "document", "window": w}))["undo"].clone()
+    };
+    let undo0 = undo(&mut app);
+    let windows = window_numbers(&mut app);
+    for params in [
+        json!({"seq": seq, "lane": lane, "event": b, "length_ms": "0"}),
+        json!({"seq": seq, "lane": lane, "event": b, "shape": "cubic"}),
+        json!({"seq": seq}),
+    ] {
+        let e = app.call_err(
+            "command.run",
+            json!({"id": "region.crossfade", "params": params.clone(), "window": w}),
+        );
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{params}: {e:?}");
+    }
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "region.crossfade", "params": {"seq": seq, "lane": lane, "event": a}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::Failed, "a starts inside nothing: {e:?}");
+    // Longer than the 1.5 s overlap: refused, nothing changes.
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "region.crossfade", "params": {"seq": seq, "lane": lane, "event": b, "length_ms": "2000"}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::Failed, "past the overlap: {e:?}");
+    assert_eq!(undo(&mut app), undo0);
+    assert_eq!(window_numbers(&mut app), windows, "no sheet or panel");
+
+    // 4. 100 ms, Linear: 4800 frames at 48 kHz, crossing `a`.
+    let r = app.call(
+        "command.run",
+        json!({"id": "region.crossfade", "params": {"seq": seq, "lane": lane, "event": b, "length_ms": "100", "shape": "linear"}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Crossfade", "{r}");
+    app.call(
+        "command.run",
+        json!({"id": "editors.audio_editor", "window": w}),
+    );
+    let crossfade = |frames: u64, shape: &str| json!({"frames": frames, "shape": shape, "with": a});
+    let s = wait_for_state(&mut app, &w, "audio_editor", |s| {
+        s["region"]["event"] == b && s["region"]["crossfade"] == crossfade(4800, "linear")
+    });
+    assert_eq!(s["boxes"]["crossfade"], "100 ms", "{s}");
+
+    // 5. The bounce, dither off (F18): ratios, not levels, so the strip's
+    // gain does not matter.
+    let bounce = |app: &mut App, name: &str| -> Vec<i32> {
+        let path = home.join(name);
+        let r = app.call(
+            "command.run",
+            json!({"id": "file.bounce", "params": {"path": path, "bits": "16", "rate": 48_000, "dither": false, "range": "selection", "start": 0, "end": 46_080}, "window": w}),
+        );
+        assert!(
+            r["status"].as_str().unwrap_or("").starts_with("wrote "),
+            "{r}"
+        );
+        let (rate, ch, bits, frames, samples) = read_wav16(&path);
+        assert_eq!((rate, bits), (48_000, 16), "{r}");
+        assert!(frames >= 72_000, "{frames}");
+        let ch = usize::from(ch);
+        samples.iter().step_by(ch).map(|s| i32::from(*s)).collect()
+    };
+    let left = bounce(&mut app, "x.wav");
+    let s = |f: usize| left[f];
+    let (before, mid, after) = (s(12_000), s(26_400), s(40_000));
+    assert!(after > before, "b is louder: {before} {after}");
+    assert!(
+        (2 * mid - (before + after)).abs() <= 6,
+        "Linear's midpoint {mid} is halfway between {before} and {after}"
+    );
+
+    // 6. Remove Crossfade on the selection, then the default: 10 ms
+    // (480 frames), Equal Power, heard at 0.7071 of each side at its middle.
+    let r = app.call(
+        "command.run",
+        json!({"id": "region.remove_crossfade", "window": w}),
+    );
+    assert_eq!(r["undo"], "Remove Crossfade", "{r}");
+    let r = app.call(
+        "command.run",
+        json!({"id": "region.crossfade", "window": w}),
+    );
+    assert_eq!(r["undo"], "Crossfade", "{r}");
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        s["region"]["crossfade"] == crossfade(480, "equal_power")
+    });
+    let left = bounce(&mut app, "y.wav");
+    let ep = left[24_240];
+    let want = std::f64::consts::FRAC_1_SQRT_2 * f64::from(before + after);
+    assert!(
+        (f64::from(ep) - want).abs() <= 3.0,
+        "Equal Power's midpoint {ep} is 0.7071 × ({before} + {after}) = {want}"
+    );
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_undo(&mut app, &w, "Crossfade");
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        s["region"]["crossfade"] == crossfade(4800, "linear")
+    });
+
+    // 7. Remove Fades on `b` takes its fade in to 0: settle drops the
+    // crossfade, and the status says so (F1).
+    let (again, _) = select(&mut app, "b", 0.9);
+    assert_eq!(again, b);
+    let r = app.call(
+        "command.run",
+        json!({"id": "region.remove_fades", "window": w}),
+    );
+    let status = r["status"].as_str().unwrap_or("");
+    assert!(status.contains("Crossfade removed"), "{r}");
+    let s = wait_for_state(&mut app, &w, "audio_editor", |s| {
+        s["region"]["event"] == b && s["region"]["crossfade"].is_null()
+    });
+    assert_eq!(s["region"]["fade_in"]["frames"], 0, "{s}");
+    assert_eq!(window_numbers(&mut app), windows, "no sheet or panel");
+    app.quit();
+}
+
+/// Swift's `edits_a_region_through_the_stub_editor` (`e2e.rs:2054-2178`,
+/// README 185-188): with `VIZDAW_EXTERNAL_EDITOR=stub`, which launches
+/// nothing, the tone's region opens in the "editor"; the test saves the
+/// copy as a sample editor that replaces its file would, and the region
+/// plays the edit as one "External Edit" step; a second save in place, on
+/// the file the rename put there, lands too; Reload with nothing changed
+/// is "unchanged"; hostile calls are refused.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_edits_a_region_through_the_stub_editor() {
+    use core_control::ErrorCode;
+    let tmp = temp_home();
+    let mut app = App::start_with(tmp.path(), false, &[("VIZDAW_EXTERNAL_EDITOR", "stub")]);
+    let home = app.launched.home.clone();
+    let tone = home.join("tone.caf");
+    audio_file(&tone, 96_000);
+    let demo = app.call("command.run", json!({"id": "file.create_demo"}));
+    let w = demo["window"].clone();
+
+    // 1. Nothing selected: refused; a relative `app`: refused by type.
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "region.open_external", "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::Unavailable, "{e}");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "region.open_external", "params": {"app": "relative.app"}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e}");
+
+    // 2. The tone at bar 1 (the demo's own audio is offline), its region
+    // selected by its element.
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = doc["selected_seq"].as_u64().unwrap();
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": tone, "seq": seq, "tick": 0}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    select_region_by_element(&mut app, &w, "tone", "gain 0.0 dB");
+
+    // 3. Open: the copy's path, in the scratch package in the home.
+    let r = app.call(
+        "command.run",
+        json!({"id": "region.open_external", "window": w}),
+    );
+    let status = r["status"].as_str().unwrap_or("").to_string();
+    let copy = PathBuf::from(
+        status
+            .strip_prefix("editing ")
+            .unwrap_or_else(|| panic!("{r}")),
+    );
+    assert!(
+        copy.starts_with(&home) && copy.ends_with("Media/Edits/tone edit 1.wav"),
+        "{r}"
+    );
+    assert!(copy.is_file(), "{}", copy.display());
+    let r = app.call(
+        "command.run",
+        json!({"id": "region.reload_external", "window": w}),
+    );
+    assert_eq!(r["status"], "unchanged", "right after Open: {r}");
+
+    // 4. The editor saves by replacing the file.
+    let tmp_copy = copy.with_file_name(".tone edit 1.tmp.wav");
+    wav(&tmp_copy, 24_000, 0.5);
+    std::fs::rename(&tmp_copy, &copy).unwrap();
+    wait_for_undo(&mut app, &w, "External Edit");
+    let edited = |m: &Value, frames: u64| {
+        m["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["origin"] == "external_edit" && i["frames"] == frames)
+    };
+    wait_for_state(&mut app, &w, "media", |m| edited(m, 24_000));
+
+    // 5. A second save, in place on the file the rename put there: it
+    // lands only if the watch followed the rename.
+    let bytes = {
+        let t = home.join("short.wav");
+        wav(&t, 12_000, 0.25);
+        std::fs::read(&t).unwrap()
+    };
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&copy)
+            .unwrap();
+        f.write_all(&bytes).unwrap();
+        f.sync_all().unwrap();
+    }
+    let m = wait_for_state(&mut app, &w, "media", |m| edited(m, 12_000));
+    let edits = m["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["origin"] == "external_edit")
+        .count();
+    assert_eq!(edits, 2, "one import per save: {m}");
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(doc["undo"], "External Edit", "{doc}");
+
+    // 6. Reload with nothing changed since; an `app` that is no application.
+    let r = app.call(
+        "command.run",
+        json!({"id": "region.reload_external", "window": w}),
+    );
+    assert_eq!(r["status"], "unchanged", "{r}");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "region.open_external", "params": {"app": "/Applications/Nope-VizDAW-e2e.app"}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::Failed, "{e}");
+    app.quit();
+}
+
+/// The Normalize half of Swift's `regions_normalize_relink_and_trash`
+/// (`e2e.rs:812-860`, README 121; Ruling 10), then README 121's fades: a
+/// region selected by its element is normalized through the channel (no
+/// level names the dialog, nonsense is refused, −1 dBFS gives +11.0 dB);
+/// with the playhead 1 s in, Fade In to Cursor, Fade Out from Cursor and
+/// Remove Fades each make one step; with the playhead past the region a
+/// fade to the cursor is refused.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_regions_normalize_and_fade_to_cursor() {
+    use core_control::ErrorCode;
+    let tmp = temp_home();
+    let mut app = App::start(tmp.path(), false);
+    let home = app.launched.home.clone();
+    // 1. 2 s of stereo at 0.25 (−12.04 dBFS) at tick 0 of the demo, its
+    // region selected by its element.
+    let tone = home.join("tone.caf");
+    audio_file(&tone, 96_000);
+    let demo = app.call("command.run", json!({"id": "file.create_demo"}));
+    let w = demo["window"].clone();
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = doc["selected_seq"].as_u64().unwrap();
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": tone, "seq": seq, "tick": 0}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    select_region_by_element(&mut app, &w, "tone", "gain 0.0 dB");
+
+    // 2. Normalize: no level names the dialog; nonsense is refused.
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "region.normalize", "window": w}),
+    );
+    assert_eq!(e.dialog.as_deref(), Some("Normalize"), "{e}");
+    for bad in [json!("loud"), json!("nan"), json!("1"), json!(-1)] {
+        let e = app.call_err(
+            "command.run",
+            json!({"id": "region.normalize", "params": {"peak_db": bad}, "window": w}),
+        );
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{bad}: {e}");
+    }
+
+    // 3. −1 dBFS: the answer comes when measuring starts (Ruling 2), so
+    // the step is waited for. −1 − (−12.04) = +11.04 dB.
+    app.call(
+        "command.run",
+        json!({"id": "region.normalize", "params": {"peak_db": "-1"}, "window": w}),
+    );
+    wait_for_undo(&mut app, &w, "Normalize");
+    wait_for_label_like(&mut app, &w, "Region tone on ", "gain +11.0 dB");
+
+    // 4. The playhead 1 s in (beat 3 of bar 1 at 120 BPM), typed into
+    // the Position field. A bar of just that field, so nothing folds
+    // into the overflow button in a small window.
+    app.call(
+        "command.run",
+        json!({"id": "ui.set_transport_bar",
+            "params": {"items": "cluster,bar,position_field"}}),
+    );
+    let type_position = |app: &mut App, from: &str, text: &str| {
+        let field = wait_in_tree(app, &w, "the Position field", |t| {
+            find_role_value(t, "textfield", "Position", from)
+        });
+        app.call("ui.click", json!({"window": w, "element": field["id"]}));
+        app.call("ui.key", json!({"window": w, "text": text}));
+    };
+    wait_for_tick(&mut app, &w, 0);
+    type_position(&mut app, "1.1.0", "1.3.0\n");
+    wait_for_tick(&mut app, &w, 30_720);
+    app.call(
+        "command.run",
+        json!({"id": "editors.audio_editor", "window": w}),
+    );
+    let fades = |s: &Value| {
+        (
+            s["region"]["fade_in"]["frames"].as_u64(),
+            s["region"]["fade_out"]["frames"].as_u64(),
+        )
+    };
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        fades(s) == (Some(0), Some(0))
+    });
+    let run = |app: &mut App, id: &str| {
+        app.call("command.run", json!({"id": id, "window": w}));
+    };
+    run(&mut app, "region.fade_in_to_cursor");
+    wait_for_undo(&mut app, &w, "Fade In to Cursor");
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        fades(s) == (Some(48_000), Some(0))
+    });
+    run(&mut app, "region.fade_out_from_cursor");
+    wait_for_undo(&mut app, &w, "Fade Out from Cursor");
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        fades(s) == (Some(48_000), Some(48_000))
+    });
+    run(&mut app, "region.remove_fades");
+    wait_for_undo(&mut app, &w, "Remove Fades");
+    wait_for_state(&mut app, &w, "audio_editor", |s| {
+        fades(s) == (Some(0), Some(0))
+    });
+
+    // 5. The playhead at bar 3, past the 2 s region: refused, nothing
+    // changes.
+    type_position(&mut app, "1.3.0", "3\n");
+    wait_for_tick(&mut app, &w, 2 * 61_440);
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "region.fade_out_from_cursor", "window": w}),
+    );
+    assert!(
+        e.message
+            .contains("the cursor is not inside a selected audio region"),
+        "{e:?}"
+    );
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(doc["undo"], "Remove Fades", "{doc}");
+    app.quit();
+}
