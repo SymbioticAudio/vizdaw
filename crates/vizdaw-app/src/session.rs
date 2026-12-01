@@ -263,6 +263,25 @@ pub trait DocSession: Send + Sync {
     fn held_slots(&self) -> Result<Vec<u64>, VizError>;
     /// Sets an external destination's MIDI strip mix, one undo step.
     fn set_midi_mix(&self, dest: u64, mix: MidiMixRow) -> Result<DocSnapshot, VizError>;
+    /// Destination `dest`'s MPE output (`None`: off), one undo step "Set
+    /// Destination MPE" (plan 5g-2 Ruling 7).
+    fn set_destination_mpe(
+        &self,
+        dest: u64,
+        mpe: Option<vizdaw_ffi::mpe::MpeRow>,
+    ) -> Result<DocSnapshot, VizError>;
+    /// Track Synth on MIDI track `lane` of `seq` (plan 5c-2; spec §6.7),
+    /// one undo step "Track Synth": the return recorded from device input
+    /// `first` (0-based; and the next with `stereo`).
+    fn track_synth(
+        &self,
+        seq: u64,
+        lane: u64,
+        first: u16,
+        stereo: bool,
+        arm_midi: bool,
+        mute_after: bool,
+    ) -> Result<DocSnapshot, VizError>;
     /// Sends a drag's volume and pan to `dest` without touching the
     /// document (`None` leaves that controller). False: nothing was sent.
     fn preview_midi_mix(
@@ -830,6 +849,24 @@ impl DocSession for Session {
     }
     fn set_midi_mix(&self, dest: u64, mix: MidiMixRow) -> Result<DocSnapshot, VizError> {
         Session::set_midi_mix(self, dest, mix)
+    }
+    fn set_destination_mpe(
+        &self,
+        dest: u64,
+        mpe: Option<vizdaw_ffi::mpe::MpeRow>,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::set_destination_mpe(self, dest, mpe)
+    }
+    fn track_synth(
+        &self,
+        seq: u64,
+        lane: u64,
+        first: u16,
+        stereo: bool,
+        arm_midi: bool,
+        mute_after: bool,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::track_synth(self, seq, lane, first, stereo, arm_midi, mute_after)
     }
     fn preview_midi_mix(
         &self,

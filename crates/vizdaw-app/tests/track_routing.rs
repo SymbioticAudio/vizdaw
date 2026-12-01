@@ -272,13 +272,17 @@ fn the_destination_menu_checks_the_tracks() {
     let groove = lane(&m, 30);
     let menu = track_routing::destination_menu(&mut m, &groove);
     assert_eq!(
-        menu,
-        vec![
+        menu[..3],
+        [
             choice("No Destination", RoutingPick::Dest(None), false),
             choice("Piano", RoutingPick::Dest(Some(5)), true),
             choice("Bass Synth", RoutingPick::Dest(Some(6)), false),
         ]
     );
+    // Task 3: Piano's MPE Output section follows (Off, Lower, Upper).
+    assert_eq!(menu[3], RoutingRow::Separator);
+    assert_eq!(menu[4], RoutingRow::Title("MPE Output: Piano".into()));
+    assert_eq!(menu.len(), 8);
     assert_eq!(f.destination_reads(), 1);
     assert!(track_routing::pick(
         &mut m,
@@ -336,7 +340,7 @@ fn a_stale_output_pick_is_refused() {
 
 #[test]
 fn the_routing_commands_are_key_only() {
-    let (_f, mut m) = model(routing_fake());
+    let (f, mut m) = model(routing_fake());
     for id in ROUTING_COMMANDS {
         assert!(commands::enabled(id, &m), "{id}");
         assert!(!commands::is_on(id, &m), "{id}");
@@ -345,12 +349,18 @@ fn the_routing_commands_are_key_only() {
             Some((ErrorCode::Unavailable, format!("There is no command {id}.")))
         );
     }
+    // On the channel, each runs (Task 3 filled the last four): with no
+    // arguments each is refused before the core.
+    let calls = f.calls();
     for id in &ROUTING_COMMANDS[1..] {
         assert_eq!(
-            failure(commands::run(id, &[], &mut m)),
-            Some((ErrorCode::Unavailable, format!("There is no command {id}.")))
+            failure(commands::run(id, &[], &mut m)).map(|e| e.0),
+            Some(ErrorCode::InvalidParams),
+            "{id}"
         );
     }
+    assert_eq!(f.calls(), calls);
+    assert!(f.edits().is_empty());
     m.select(None);
     assert!(!commands::enabled(SET_OUTPUT, &m));
 }

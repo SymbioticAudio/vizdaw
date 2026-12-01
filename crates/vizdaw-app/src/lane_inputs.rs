@@ -31,6 +31,7 @@ use crate::editor::GESTURE_OPEN;
 use crate::mixer::MixerMath;
 use crate::mixer::commands::thrown;
 use crate::session::{CoreCalls, LiveCore};
+use crate::track_routing::mpe::{MpeSection, mpe_input_sections};
 
 /// The channel's track input commands (key-only: they take arguments).
 pub const LANE_INPUT_COMMANDS: &[&str] = &["lane.set_input", "lane.set_monitor"];
@@ -353,6 +354,13 @@ impl LaneInputs {
             });
         }
         out
+    }
+
+    /// The whole input picker of `lane`: [`LaneInputs::groups`], then the
+    /// "MPE Input" sections of a MIDI-input track, each drawn after a
+    /// separator (`E/LaneHeaderView.swift:566-568`).
+    pub fn input_menu(&self, lane: &LaneRow) -> (Vec<InputGroup>, Vec<MpeSection>) {
+        (self.groups(lane), mpe_input_sections(lane))
     }
 
     fn channel_title(&self, c: usize) -> String {
