@@ -184,6 +184,10 @@ pub struct DocumentStore {
     /// The document whose learn the core waits on, shared by every
     /// document's learn model (a newer learn replaces the older).
     learn_owner: crate::learn::LearnOwner,
+    /// Makes each new document's external editor tools (slice 10g): the
+    /// fakes unless the app asks for the live ones, a fresh set per
+    /// document so a late open failure stays on its own document.
+    external_tools: Box<dyn Fn() -> crate::external::ExternalTools>,
 }
 
 impl DocumentStore {
@@ -227,12 +231,22 @@ impl DocumentStore {
             surface_focus: None,
             has_surfaces: false,
             learn_owner: Default::default(),
+            external_tools: Box::new(crate::external::ExternalTools::default),
         }
+    }
+
+    /// Every document made from now on gets the live external editor
+    /// tools (its own opener, the disk's stamps, the system's clock); the
+    /// stub opener with `stub` (`VIZDAW_EXTERNAL_EDITOR=stub`).
+    pub fn use_live_external_tools(&mut self, stub: bool) {
+        self.external_tools = Box::new(move || crate::external::live::live_tools(stub));
     }
 
     /// A store over real core sessions.
     pub fn live() -> Self {
-        DocumentStore::with_core(Arc::new(LiveCore))
+        let mut s = DocumentStore::with_core(Arc::new(LiveCore));
+        s.use_live_external_tools(crate::editing_prefs::stub_editor());
+        s
     }
 
     /// The core calls this store makes and reads files with (a clone can
@@ -349,6 +363,7 @@ impl DocumentStore {
                 model.inputs.attach(self.core.clone(), &self.input_sources);
                 model.inputs.set_claimed_ports(self.claimed_ports.clone());
                 model.learn.share_owner(self.learn_owner.clone());
+                model.set_external_tools((self.external_tools)());
                 let id = DocId(self.next_id);
                 self.next_id += 1;
                 self.documents.insert(id, model);

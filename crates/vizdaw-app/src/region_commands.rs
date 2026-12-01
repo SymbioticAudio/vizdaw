@@ -8,19 +8,21 @@
 //! Every entry takes the document it acts on and reads its selection and
 //! rows at the call: no edit is built from an earlier read.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use core_control::registry::ArgValue;
 use core_control::{ControlError, ErrorCode};
 use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand};
 use vizdaw_ffi::events::{EventKindRow, EventRow, FadeShapeRow};
 
+use crate::alerts::AlertItem;
 use crate::audio_editor::handles::FADE_SHAPES;
 pub use crate::audio_editor::model::{DEFAULT_PEAK_DB, NO_SELECTION};
 use crate::commands::{Ran, check_names, ran};
 use crate::document::DocumentModel;
 use crate::editing_prefs::CROSSFADE_DEFAULT;
 use crate::editor::GESTURE_OPEN;
+use crate::external::model::{ExternalOutcome, OPEN_FAILED_TITLE};
 use crate::mixer::StripEntry;
 use crate::mixer::commands::thrown;
 use crate::normalize::NORMALIZE_RUNNING;
@@ -84,9 +86,13 @@ const BAD_PEAK: &str = "`peak_db` must be a level from -96 to 0 dB, like \"-0.3\
 const REGION_REFUSED: &str = "The region command was refused.";
 const CROSSFADE_REFUSED: &str = "The crossfade was refused.";
 const REMOVE_CROSSFADE_REFUSED: &str = "Remove Crossfade was refused.";
-/// The external pair until its watcher lands (`M/RegionCommands.swift:86-87`).
-const USE_OPEN_MENU: &str = "Use Region \u{203A} Open in External Editor.";
-const USE_RELOAD_MENU: &str = "Use Region \u{203A} Reload External Edit.";
+/// The dialog Open in External Editor names with no editor chosen
+/// (`registry.rs`, Ruling 9), answered by `app`.
+pub const CHOOSE_EDITOR_DIALOG: &str = "Choose External Editor";
+/// Reload's refusal alert from the menu (`M/RegionCommands.swift:463`).
+pub const RELOAD_FAILED_TITLE: &str = "Reload External Edit Failed";
+/// The menu's Reload with nothing changed (`M/RegionCommands.swift:462`).
+pub const UNCHANGED_MESSAGE: &str = "The external edit is unchanged.";
 /// `bad(...)`'s texts (`M/RegionCommands.swift:201-247,287-317`).
 const IDS_MISSING: &str =
     "is missing: give `seq`, `lane` and `event` together, or none for the selection";
@@ -288,6 +294,10 @@ pub fn perform_from_menu(id: &str, d: &mut DocumentModel) -> Result<Ran, Control
         }
         CROSSFADE => menu_crossfade(d),
         REMOVE_CROSSFADE => menu_remove_crossfade(d),
+        // A surface button runs as its menu item, but never asks for an
+        // editor (Ruling 9): it goes the key's way.
+        OPEN_EXTERNAL if d.surface_acting => run(id, &[], d),
+        OPEN_EXTERNAL | RELOAD_EXTERNAL => return menu_external(id, d),
         _ => run(id, &[], d),
     };
     result.inspect_err(|e| {
@@ -315,6 +325,9 @@ pub fn run(
         _ => {}
     }
     check_names(id, args)?;
+    if id == OPEN_EXTERNAL || id == RELOAD_EXTERNAL {
+        return run_external(id, args, d);
+    }
     if id == NORMALIZE {
         // `M/ControlCommands.swift:620-625`: no text level names the
         // dialog.
@@ -337,8 +350,6 @@ pub fn run(
         return Err(unavailable(GESTURE_OPEN));
     }
     let edit = match id {
-        OPEN_EXTERNAL => return Err(unavailable(USE_OPEN_MENU)),
-        RELOAD_EXTERNAL => return Err(unavailable(USE_RELOAD_MENU)),
         REMOVE_FADES => AudioEdit::RemoveFades { events },
         _ => AudioEdit::FadeTo {
             events,
@@ -350,6 +361,198 @@ pub fn run(
         return Err(refusal(d, REGION_REFUSED));
     }
     Ok(ran(d))
+}
+
+/// What a key press comes to after its command ran (Swift `KeyAfter`):
+/// used up, or passed on to the menus and views as with a disabled menu
+/// item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyAfter {
+    Handled,
+    Pass,
+}
+
+/// A key bound to a Region command (Swift `KeyDispatch.command`,
+/// `M/KeyBindings.swift:262-270`): Reload External Edit on one region
+/// goes the menu item's way, so its import shows its banner and a
+/// failure its alert (final review M9); everything else runs as the
+/// channel's, so Open with no editor says [`NO_EDITOR`] in the status
+/// line and never asks (Ruling 9). A refusal shows in the status line as
+/// `KeyDispatch.after` (`:240-255`) shows it.
+pub fn perform_from_key(id: &str, d: &mut DocumentModel) -> KeyAfter {
+    if id == RELOAD_EXTERNAL && enabled(id, d) {
+        let _ = menu_external(id, d);
+        return KeyAfter::Handled;
+    }
+    match run(id, &[], d) {
+        Ok(_) => KeyAfter::Handled,
+        Err(e) => match e.code {
+            // No editor chosen: the key says so; passed on, it would
+            // reach the menu item, which opens the chooser.
+            ErrorCode::Unavailable if e.message == NO_EDITOR => {
+                d.set_status(Some(e.message));
+                KeyAfter::Handled
+            }
+            ErrorCode::Unavailable
+            | ErrorCode::DialogRequired
+            | ErrorCode::UnknownId
+            | ErrorCode::NoDocument => KeyAfter::Pass,
+            _ => {
+                d.set_status(Some(e.message));
+                KeyAfter::Handled
+            }
+        },
+    }
+}
+
+/// The application `region.open_external` and keys open the copy with
+/// (`M/RegionCommands.swift:378-408`): `arg` when given, else the
+/// preference; the stub needs none (`Ok(None)`). An application is an
+/// absolute path that exists: on macOS a folder ending in `.app`, on
+/// Linux an executable regular file (Ruling 6). Checked before anything
+/// is written.
+pub fn editor_app(
+    arg: Option<&str>,
+    choice: &ExternalEditorChoice,
+) -> Result<Option<PathBuf>, ControlError> {
+    let path = match (arg, choice) {
+        (Some(a), _) => PathBuf::from(a),
+        (None, ExternalEditorChoice::None) => return Err(unavailable(NO_EDITOR)),
+        (None, ExternalEditorChoice::Stub) => return Ok(None),
+        (None, ExternalEditorChoice::App(p)) => p.clone(),
+    };
+    if path.is_absolute() && is_application(&path) {
+        return Ok(Some(path));
+    }
+    Err(ControlError::new(
+        ErrorCode::Failed,
+        format!("{} is not an application.", path.display()),
+    ))
+}
+
+/// An absolute `path` names an application (Ruling 6).
+fn is_application(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if cfg!(target_os = "macos") {
+        meta.is_dir() && path.extension().is_some_and(|e| e == "app")
+    } else {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+}
+
+/// The one selected event, or `None` (`M/RegionCommands.swift:410-413`).
+fn one_region(d: &DocumentModel) -> Option<u64> {
+    match d.selection().events.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
+/// `region.open_external` and `region.reload_external` on the channel
+/// (`runExternal`, `M/RegionCommands.swift:415-449`), also Open for keys
+/// and surface buttons: never a dialog. Open answers "editing <copy>";
+/// Reload answers its import job (`Ran::job`), or "unchanged".
+fn run_external(
+    id: &str,
+    args: &[(String, ArgValue)],
+    d: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    let Some(region) = one_region(d) else {
+        return Err(unavailable(ONE_REGION_MESSAGE));
+    };
+    if d.gesture_open() {
+        return Err(unavailable(GESTURE_OPEN));
+    }
+    if d.normalizing() {
+        return Err(running());
+    }
+    if id == RELOAD_EXTERNAL {
+        return match d.external_reload(region, false) {
+            ExternalOutcome::Importing(job) => Ok(Ran {
+                job: Some(job),
+                ..ran(d)
+            }),
+            ExternalOutcome::Unchanged => {
+                d.set_status(Some("unchanged".into()));
+                Ok(ran(d))
+            }
+            ExternalOutcome::Unavailable(why) => Err(unavailable(&why)),
+            ExternalOutcome::Busy(why) => Err(ControlError::new(ErrorCode::Busy, why)),
+            ExternalOutcome::Failed(why) => Err(ControlError::new(ErrorCode::Failed, why)),
+        };
+    }
+    let arg = match args.iter().find(|(n, _)| n == "app") {
+        None => None,
+        Some((_, ArgValue::Text(t))) => Some(t.as_str()),
+        Some(_) => return Err(ControlError::params(id, "`app` must be a path")),
+    };
+    let app = editor_app(arg, &d.region_prefs.editor)?;
+    let path = d
+        .external_open(region, app.as_deref())
+        .map_err(|e| thrown(&e, OPEN_FAILED_TITLE))?;
+    d.set_status(Some(format!("editing {path}")));
+    Ok(ran(d))
+}
+
+/// The Region menu's two items (`runMenu`, `M/RegionCommands.swift:
+/// 451-480`). Open with no editor chosen asks for one (the
+/// [`CHOOSE_EDITOR_DIALOG`]; Ruling 9). Reload's import shows its banner
+/// and a failure's alert, as any job; a refusal is an alert titled for
+/// the item; `unavailable` and `busy` go to the status line. Open shows
+/// "editing <copy>" as the key does.
+fn menu_external(id: &str, d: &mut DocumentModel) -> Result<Ran, ControlError> {
+    let Some(region) = one_region(d) else {
+        return Err(status(d, unavailable(ONE_REGION_MESSAGE)));
+    };
+    if d.gesture_open() {
+        return Err(status(d, unavailable(GESTURE_OPEN)));
+    }
+    if d.normalizing() {
+        return Err(status(d, running()));
+    }
+    if id == RELOAD_EXTERNAL {
+        return match d.external_reload(region, true) {
+            ExternalOutcome::Importing(job) => Ok(Ran {
+                job: Some(job),
+                ..ran(d)
+            }),
+            ExternalOutcome::Unchanged => {
+                d.set_status(Some(UNCHANGED_MESSAGE.into()));
+                Ok(ran(d))
+            }
+            ExternalOutcome::Failed(why) => {
+                d.alert = Some(AlertItem::new(RELOAD_FAILED_TITLE, why.clone()));
+                Err(ControlError::new(ErrorCode::Failed, why))
+            }
+            ExternalOutcome::Unavailable(why) => Err(status(d, unavailable(&why))),
+            ExternalOutcome::Busy(why) => Err(status(d, ControlError::new(ErrorCode::Busy, why))),
+        };
+    }
+    if d.region_prefs.editor == ExternalEditorChoice::None {
+        return Err(ControlError::dialog(CHOOSE_EDITOR_DIALOG, &["app"]));
+    }
+    let app = editor_app(None, &d.region_prefs.editor).inspect_err(|e| {
+        d.alert = Some(AlertItem::new(OPEN_FAILED_TITLE, e.message.clone()));
+    })?;
+    match d.external_open(region, app.as_deref()) {
+        Ok(path) => {
+            d.set_status(Some(format!("editing {path}")));
+            Ok(ran(d))
+        }
+        Err(e) => {
+            d.alert = Some(AlertItem::from_error(&e, OPEN_FAILED_TITLE));
+            Err(thrown(&e, OPEN_FAILED_TITLE))
+        }
+    }
+}
+
+/// A refusal the status line shows, returned.
+fn status(d: &mut DocumentModel, e: ControlError) -> ControlError {
+    d.set_status(Some(e.message.clone()));
+    e
 }
 
 /// `dialog_required` for Normalize…, answered by `peak_db`.

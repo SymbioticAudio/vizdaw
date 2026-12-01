@@ -3,6 +3,7 @@
 //! edit copies, watches them by polling their stamps on its tick
 //! (Ruling 5), and imports a copy once it is stable.
 
+pub mod live;
 pub mod model;
 pub mod opener;
 pub mod watcher;
@@ -14,7 +15,7 @@ use watcher::{Clock, FakeClock, FakeProbe, FileProbe};
 
 /// How documents open and watch edit copies (Swift `ExternalTools`,
 /// `M/ExternalEditModel.swift:77-96`): the app hands each document the
-/// live ones (Task 4); fakes otherwise, so no test launches an
+/// live ones ([`live::live_tools`]); fakes otherwise, so no test launches an
 /// application or reads the disk.
 #[derive(Clone)]
 pub struct ExternalTools {

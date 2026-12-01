@@ -277,6 +277,9 @@ pub struct Ran {
     /// The UI is to open this editor window, or bring it to the front
     /// (an Open … in Window command).
     pub open_editor_window: Option<TornId>,
+    /// The job the command started, which the channel answers when it
+    /// ends, as `media.import`'s (Reload External Edit).
+    pub job: Option<u64>,
 }
 
 /// A transport bar field a command asks the UI to focus. The UI answers
@@ -322,6 +325,7 @@ pub fn run_app(
         open_mixer_window: false,
         open_modify_panel: false,
         open_editor_window: None,
+        job: None,
     };
     let write = |r: Result<(), String>| r.map_err(failed);
     match id {
@@ -356,6 +360,7 @@ pub fn run_app(
                 open_mixer_window: false,
                 open_modify_panel: false,
                 open_editor_window: None,
+                job: None,
             })
         }
         _ => Err(ControlError::new(
@@ -590,6 +595,7 @@ pub(crate) fn ran(doc: &DocumentModel) -> Ran {
         open_mixer_window: false,
         open_modify_panel: false,
         open_editor_window: None,
+        job: None,
     }
 }
 
@@ -874,6 +880,7 @@ fn run_editor(
         };
         return Ok(Ran {
             open_editor_window: Some(torn),
+            job: None,
             ..ran(doc)
         });
     }

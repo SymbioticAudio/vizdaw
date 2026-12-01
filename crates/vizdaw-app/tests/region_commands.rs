@@ -11,7 +11,8 @@ use vizdaw_app::commands::{self, Ran};
 use vizdaw_app::editor::GESTURE_OPEN;
 use vizdaw_app::region_commands::{
     self, CROSSFADED_START, NO_CROSSFADE_MESSAGE, NO_CROSSFADE_TARGET, NO_SELECTION,
-    REGION_COMMANDS, RegionPrefs, SET_FADE_SHAPE,
+    ONE_REGION_MESSAGE, OPEN_EXTERNAL, REGION_COMMANDS, RELOAD_EXTERNAL, RegionPrefs,
+    SET_FADE_SHAPE,
 };
 use vizdaw_app::testing::{FakeSession, crossfade_fake, fade_shape_fake, region_fake};
 use vizdaw_ffi::VizError;
@@ -142,9 +143,16 @@ fn every_command_needs_selected_events() {
         } else {
             vec![]
         };
+        // The external pair needs one region (`runExternal`,
+        // `M/RegionCommands.swift:399`).
+        let message = if id == OPEN_EXTERNAL || id == RELOAD_EXTERNAL {
+            ONE_REGION_MESSAGE
+        } else {
+            NO_SELECTION
+        };
         assert_eq!(
             region_commands::run(id, &args, &mut m),
-            Err(unavailable(NO_SELECTION)),
+            Err(unavailable(message)),
             "{id}"
         );
     }

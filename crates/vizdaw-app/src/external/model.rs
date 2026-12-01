@@ -100,6 +100,11 @@ impl DocumentModel {
         self.external.tools = tools;
     }
 
+    /// The opener, probe and clock this document uses.
+    pub fn external_tools(&self) -> &ExternalTools {
+        &self.external.tools
+    }
+
     /// Regions whose copy is watched, in order.
     pub fn external_watched(&self) -> Vec<u64> {
         self.external.watchers.keys().copied().collect()

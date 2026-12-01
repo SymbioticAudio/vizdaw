@@ -116,6 +116,7 @@ fn app_ran(status: Option<String>) -> Ran {
         open_mixer_window: false,
         open_modify_panel: false,
         open_editor_window: None,
+        job: None,
     }
 }
 
