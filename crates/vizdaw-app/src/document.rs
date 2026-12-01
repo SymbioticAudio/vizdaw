@@ -196,9 +196,19 @@ pub struct DocumentModel {
     /// Settings › Editing's zero-crossing snap, as the window last stamped
     /// it (Ruling 4; default on).
     pub(crate) zero_crossings: bool,
+    /// Settings › Editing's default crossfade and external editor, as the
+    /// window last stamped them before a Region command (slice 10g
+    /// Ruling 7).
+    pub(crate) region_prefs: crate::region_commands::RegionPrefs,
     /// The Audio Editor's waveform and envelope (rows held, the read to
     /// run; slice 10f Task 4).
     pub(crate) audio_waves: crate::audio_editor::waves::AudioWaves,
+    /// The Normalize waiting or running off the UI thread; it holds the
+    /// document's edits off (slice 10g Ruling 2).
+    pub(crate) normalize: crate::normalize::NormalizeState,
+    /// The external sample editor's copies, watches and imports (slice
+    /// 10g Task 3): this document's only.
+    pub(crate) external: crate::external::model::ExternalEdits,
 }
 
 /// What the arrangement reads of one track, read when first asked for.
@@ -343,7 +353,10 @@ impl DocumentModel {
             drum_extend: None,
             audio: Default::default(),
             zero_crossings: true,
+            region_prefs: Default::default(),
             audio_waves,
+            normalize: Default::default(),
+            external: Default::default(),
         };
         model.refresh_project_info();
         // The time left reads the core's free space from the start.
@@ -442,6 +455,11 @@ impl DocumentModel {
         }
         if !self.jobs.is_empty() {
             self.poll_jobs();
+            arrived = true;
+        }
+        // Edit copies that are due start their import (Ruling 5): true
+        // only when a stamp changed or an import started or ended.
+        if self.external_tick() {
             arrived = true;
         }
         // A held Recovered Recordings offer shows again.
@@ -1062,7 +1080,8 @@ impl DocumentModel {
     }
 
     /// Undo and Redo do nothing, silently, while the plugin host is busy;
-    /// while a drag is open they are refused in the status line.
+    /// while a drag or a Normalize is open they are refused in the status
+    /// line.
     pub fn undo(&mut self) {
         self.step("Undo Failed", |s| s.undo());
     }
@@ -1078,6 +1097,9 @@ impl DocumentModel {
     ) {
         if self.editor.gesture_open() {
             self.status = Some(GESTURE_OPEN.into());
+            return;
+        }
+        if self.refuse_while_normalizing() {
             return;
         }
         match body(self.session.as_ref()) {
@@ -1160,6 +1182,7 @@ impl DocumentModel {
 
     pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
         self.store_layout();
+        let untitled = self.needs_save_as();
         let result = self
             .session
             .save_as(path.to_string_lossy().into_owned())
@@ -1167,6 +1190,11 @@ impl DocumentModel {
         match result {
             Ok(snapshot) => {
                 self.apply(snapshot);
+                // An untitled project's copies went to the Trash: their
+                // watches stop (`M/DocumentModel.swift:929-931`).
+                if untitled && !self.needs_save_as() {
+                    self.external_forget_gone();
+                }
                 Ok(())
             }
             Err(e) => {

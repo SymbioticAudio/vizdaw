@@ -36,8 +36,8 @@ use vizdaw_ffi::modify::{ConditionTest, ModifyRow};
 use crate::app_state::{AppState, WindowKind, modify_panel_title};
 use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::menus::{
-    CloseWindow, FileCommand, MODIFY_PANEL_CONTEXT, MixerMenuItem, PlayStop, RunCommand,
-    RunModifyTemplate, Save, SaveAs, StepKey, StopAndReturn,
+    CloseWindow, FileCommand, MODIFY_PANEL_CONTEXT, MixerMenuItem, PlayStop, RegionCommand,
+    RunCommand, RunModifyTemplate, Save, SaveAs, StepKey, StopAndReturn,
 };
 use crate::registry::{RegistryScope, SharedRegistry};
 use crate::shell::DocumentWindow;
@@ -385,6 +385,10 @@ impl ModifyPanel {
         .on_action(cx.listener(|this, a: &StepKey, _, cx| {
             let a = a.clone();
             this.forward(cx, move |v, w, cx| v.step_key(&a, w, cx));
+        }))
+        .on_action(cx.listener(|this, a: &RegionCommand, _, cx| {
+            let a = a.clone();
+            this.forward(cx, move |v, w, cx| v.region_command(&a, w, cx));
         }))
         .on_action(cx.listener(|this, a: &MixerMenuItem, _, cx| {
             let a = a.clone();

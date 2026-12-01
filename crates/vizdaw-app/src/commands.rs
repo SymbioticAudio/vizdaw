@@ -21,6 +21,8 @@ use crate::mixer::commands::{SELECTION_FILLED, SUSPEND, mode_of, suspend};
 use crate::mixer::strips_text;
 pub use crate::modify_commands::MODIFY_COMMANDS;
 use crate::prefs::Prefs;
+pub use crate::region_commands::REGION_COMMANDS;
+use crate::region_commands::SET_FADE_SHAPE;
 use crate::select_modify::model::HIDDEN_SELECTION;
 use crate::step_entry::STEP_COMMANDS;
 use crate::transport_bar::TransportLayout;
@@ -275,6 +277,9 @@ pub struct Ran {
     /// The UI is to open this editor window, or bring it to the front
     /// (an Open … in Window command).
     pub open_editor_window: Option<TornId>,
+    /// The job the command started, which the channel answers when it
+    /// ends, as `media.import`'s (Reload External Edit).
+    pub job: Option<u64>,
 }
 
 /// A transport bar field a command asks the UI to focus. The UI answers
@@ -320,6 +325,7 @@ pub fn run_app(
         open_mixer_window: false,
         open_modify_panel: false,
         open_editor_window: None,
+        job: None,
     };
     let write = |r: Result<(), String>| r.map_err(failed);
     match id {
@@ -354,6 +360,7 @@ pub fn run_app(
                 open_mixer_window: false,
                 open_modify_panel: false,
                 open_editor_window: None,
+                job: None,
             })
         }
         _ => Err(ControlError::new(
@@ -445,6 +452,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if MODIFY_COMMANDS.contains(&id) {
         return crate::modify_commands::enabled(id, doc);
     }
+    if is_region(id) {
+        return crate::region_commands::enabled(id, doc);
+    }
     if DRUM_COMMANDS.contains(&id) {
         return drum_enabled(id, doc);
     }
@@ -514,6 +524,9 @@ pub fn perform_from_menu_in(
     if MODIFY_COMMANDS.contains(&id) {
         return crate::modify_commands::perform_from_menu(id, doc);
     }
+    if is_region(id) {
+        return crate::region_commands::perform_from_menu(id, doc);
+    }
     if DRUM_COMMANDS.contains(&id) {
         return run_drum(id, &[], doc).map_err(|e| refused(doc, e));
     }
@@ -563,6 +576,11 @@ pub fn perform_from_menu_in(
     run(id, &[], doc).map_err(|e| refused(doc, e))
 }
 
+/// A Region menu command, or the channel's key-only Set Fade Shape.
+fn is_region(id: &str) -> bool {
+    REGION_COMMANDS.contains(&id) || id == SET_FADE_SHAPE
+}
+
 /// A refusal shows in the status line, and is returned.
 fn refused(doc: &mut DocumentModel, e: ControlError) -> ControlError {
     doc.set_status(Some(e.message.clone()));
@@ -577,6 +595,7 @@ pub(crate) fn ran(doc: &DocumentModel) -> Ran {
         open_mixer_window: false,
         open_modify_panel: false,
         open_editor_window: None,
+        job: None,
     }
 }
 
@@ -589,6 +608,7 @@ pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
         "transport.punch" => doc.layout().transport.punch,
         "transport.click" => doc.last_transport().click.is_some_and(|c| c.on),
         "modify.exact_mode" => doc.exact_mode(),
+        _ if is_region(id) => crate::region_commands::is_on(id, doc),
         SUSPEND => automation_suspended(),
         _ if STEP_COMMANDS.contains(&id) => crate::step_entry::step_is_on(id, doc),
         _ if DRUM_COMMANDS.contains(&id) => drum_is_on(id, doc),
@@ -664,6 +684,9 @@ pub fn run_in(
     }
     if MODIFY_COMMANDS.contains(&id) {
         return crate::modify_commands::run(id, args, doc);
+    }
+    if is_region(id) {
+        return crate::region_commands::run(id, args, doc);
     }
     if DRUM_COMMANDS.contains(&id) {
         return run_drum(id, args, doc);
@@ -857,6 +880,7 @@ fn run_editor(
         };
         return Ok(Ran {
             open_editor_window: Some(torn),
+            job: None,
             ..ran(doc)
         });
     }

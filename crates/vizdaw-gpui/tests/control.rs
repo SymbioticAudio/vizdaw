@@ -3424,3 +3424,159 @@ fn state_get_audio_editor_answers(cx: &mut TestAppContext) {
     let e = call(&s, cx, "state.get", json!({"target": "audio-editor"})).unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidParams);
 }
+
+/// Slice 10g Task 5: the Region commands on the channel. Normalize with
+/// no level names its dialog; with one it answers when the measure
+/// starts and the undo label follows once it lands (Ruling 2); Crossfade
+/// takes `length_ms` and `shape`. No sheet and no alert come up.
+#[gpui::test]
+fn region_commands_answer_on_the_channel(cx: &mut TestAppContext) {
+    let s = setup(cx, vizdaw_app::testing::crossfade_fake());
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let window = cx
+        .update(|cx| cx.windows()[0])
+        .downcast::<vizdaw_gpui::DocumentWindow>()
+        .expect("the demo's window");
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, cx| {
+            let doc = a.store.front().expect("a document");
+            a.store.with_document(doc, |d, _| {
+                d.set_selection(vizdaw_ffi::selection::SelectionRow {
+                    time_range: None,
+                    lanes: vec![vizdaw_ffi::edit::LaneRef { seq: 3, lane: 30 }],
+                    events: vec![11],
+                })
+            });
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let nothing_up = |cx: &mut TestAppContext| {
+        let sheet = window.read_with(cx, |v, _| v.sheet_label()).unwrap();
+        assert_eq!(sheet, None, "no sheet under the channel");
+        assert!(!cx.has_pending_prompt(), "no alert under the channel");
+    };
+    let e = call(&s, cx, "command.run", json!({"id": "region.normalize"})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::DialogRequired);
+    assert_eq!(e.dialog.as_deref(), Some("Normalize"));
+    nothing_up(cx);
+    // The core's label for the step (the fake labels no edit itself).
+    s.fake.set_undo_label(Some("Normalize"));
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "region.normalize", "params": {"peak_db": "-1"}}),
+    ));
+    cx.run_until_parked();
+    assert_eq!(s.fake.normalizations(), [(vec![11], -1.0)]);
+    let undo = cx.update(|cx| {
+        let a = AppState::global(cx).read(cx);
+        let doc = a.store.front().unwrap();
+        a.store.document(doc).unwrap().snapshot().undo_label.clone()
+    });
+    assert_eq!(undo.as_deref(), Some("Normalize"));
+    nothing_up(cx);
+    s.fake.set_undo_label(Some("Crossfade"));
+    let r = ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({
+            "id": "region.crossfade",
+            "params": {"length_ms": "100", "shape": "linear"}
+        }),
+    ));
+    assert_eq!(r["undo"], "Crossfade", "{r}");
+    assert_eq!(
+        s.fake.edits().last(),
+        Some(&vizdaw_ffi::edit::EditCommand::Audio {
+            edit: vizdaw_ffi::edit::AudioEdit::Crossfade {
+                event: 11,
+                length: vizdaw_ffi::edit::CrossfadeLengthRow::Frames { frames: 4_800 },
+                shape: vizdaw_ffi::events::FadeShapeRow::Linear,
+            }
+        })
+    );
+    nothing_up(cx);
+}
+
+/// Slice 10g Task 5: `region.reload_external` answers when the import it
+/// started ends, as `media.import` does (`Ran::job`).
+#[gpui::test]
+fn reload_external_answers_when_its_import_ends(cx: &mut TestAppContext) {
+    use std::rc::Rc;
+    use std::time::UNIX_EPOCH;
+    use vizdaw_app::external::ExternalTools;
+    use vizdaw_app::external::opener::FakeOpener;
+    use vizdaw_app::external::watcher::{FakeClock, FakeProbe, FileStamp};
+    use vizdaw_app::testing::EXTERNAL_COPY;
+
+    let s = setup(cx, vizdaw_app::testing::region_fake());
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let probe = Rc::new(FakeProbe::default());
+    let stamp = |size: u64| FileStamp {
+        size,
+        modified: UNIX_EPOCH + Duration::from_secs(1_000),
+    };
+    probe.set(std::path::Path::new(EXTERNAL_COPY), stamp(1_000));
+    let tools = ExternalTools {
+        opener: Rc::new(FakeOpener::default()),
+        probe: probe.clone(),
+        clock: Rc::new(FakeClock::new()),
+    };
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, cx| {
+            let doc = a.store.front().expect("a document");
+            a.store.with_document(doc, |d, _| {
+                d.set_external_tools(tools);
+                d.set_selection(vizdaw_ffi::selection::SelectionRow {
+                    time_range: None,
+                    lanes: vec![],
+                    events: vec![71],
+                })
+            });
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    // An editor the checks accept: a `.app` folder on macOS, an
+    // executable file elsewhere (Ruling 6).
+    let dir = tempfile::tempdir().unwrap();
+    let editor = dir.path().join("Editor.app");
+    if cfg!(target_os = "macos") {
+        std::fs::create_dir_all(&editor).unwrap();
+    } else {
+        std::fs::write(&editor, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let app = editor.display().to_string();
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "region.open_external", "params": {"app": app}}),
+    ));
+    // The editor saved the copy: Reload starts the import, and the call
+    // waits for it.
+    probe.set(std::path::Path::new(EXTERNAL_COPY), stamp(2_000));
+    let token = s
+        .calls
+        .push("command.run", json!({"id": "region.reload_external"}));
+    cx.update(|cx| control::pump(&s.calls, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        s.calls.reply_to(token),
+        None,
+        "answered when the import ends"
+    );
+    assert_eq!(s.fake.applied_external(), [(71, EXTERNAL_COPY.to_owned())]);
+    s.fake.set_job_state(5001, vizdaw_ffi::JobStateRow::Done);
+    cx.update(|cx| control::pump(&s.calls, cx));
+    cx.run_until_parked();
+    let r = ok(s
+        .calls
+        .reply_to(token)
+        .expect("answered once the job ended"));
+    assert_eq!(r["command"], "region.reload_external", "{r}");
+}

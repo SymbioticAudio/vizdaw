@@ -31,6 +31,13 @@ fn make_with(o: AudioFakeOptions) -> (Arc<FakeSession>, DocumentModel) {
     (f, m)
 }
 
+/// Runs the waiting Normalize on this thread and lands it (slice 10g
+/// Task 2).
+fn run_normalize(m: &mut DocumentModel) {
+    let req = m.take_normalize_read().expect("a Normalize waits");
+    assert!(m.land_normalize(req.run()));
+}
+
 fn select(m: &mut DocumentModel, events: &[u64]) {
     m.set_selection(SelectionRow {
         time_range: None,
@@ -345,10 +352,13 @@ fn normalize_uses_the_typed_peak_and_never_a_dialog() {
     assert!(f.edits().is_empty());
     assert_eq!(m.audio_box_text(AudioBox::Peak), "\u{2212}1.0 dB");
     assert_eq!(m.audio_normalize(), Ok(()));
+    run_normalize(&mut m);
     assert_eq!(f.normalizations(), vec![(vec![71], -1.0)]);
     let message = "The waveform of tone is still being built; try again in a moment.";
     f.set_normalize_error(Some(busy(message)));
-    assert!(m.audio_normalize().is_err());
+    // It runs off the UI thread (slice 10g Ruling 2): busy lands later.
+    assert_eq!(m.audio_normalize(), Ok(()));
+    run_normalize(&mut m);
     assert_eq!(m.status(), Some(message));
     assert!(m.alert.is_none());
     assert_eq!(f.normalizations().len(), 1);

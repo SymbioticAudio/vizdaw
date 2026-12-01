@@ -899,3 +899,27 @@ fn two_hundred_host_values_in_one_block_all_survive_a_capture() {
     assert_eq!(reload(&hist), 0, "values lost after a block");
     drop(engine);
 }
+
+/// Module entry, factory and exit are serialised across threads: the
+/// plug-in SDK's are not thread-safe (a plain refcount and a
+/// check-then-create factory singleton), which once crashed the latency
+/// test above when another test thread loaded the same bundle.
+#[test]
+fn one_bundle_loads_and_unloads_on_many_threads_at_once() {
+    let Some(path) = sample("host-checker.vst3") else {
+        return;
+    };
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let p = path.clone();
+            std::thread::spawn(move || {
+                for _ in 0..3000 {
+                    assert!(!list_bundle(&p).unwrap().is_empty());
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+}

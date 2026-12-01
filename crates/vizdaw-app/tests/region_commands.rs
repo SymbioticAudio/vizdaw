@@ -1,0 +1,1014 @@
+//! The Region menu's commands (slice 10g Task 1): Swift
+//! `T/RegionCommandsTests.swift`, ported by name with every assertion,
+//! plus the two-track, second-document and menu-dialog checks of 10g.
+
+use std::sync::Arc;
+
+use core_control::registry::ArgValue;
+use core_control::{ControlError, ErrorCode};
+use vizdaw_app::DocumentModel;
+use vizdaw_app::commands::{self, Ran};
+use vizdaw_app::editor::GESTURE_OPEN;
+use vizdaw_app::region_commands::{
+    self, CROSSFADED_START, NO_CROSSFADE_MESSAGE, NO_CROSSFADE_TARGET, NO_SELECTION,
+    ONE_REGION_MESSAGE, OPEN_EXTERNAL, REGION_COMMANDS, RELOAD_EXTERNAL, RegionPrefs,
+    SET_FADE_SHAPE,
+};
+use vizdaw_app::testing::{FakeSession, crossfade_fake, fade_shape_fake, region_fake};
+use vizdaw_ffi::VizError;
+use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand, LaneRef};
+use vizdaw_ffi::events::{EventKindRow, EventRow, FadeRow, FadeShapeRow};
+use vizdaw_ffi::selection::SelectionRow;
+
+const CROSSFADE: &str = "region.crossfade";
+const REMOVE_CROSSFADE: &str = "region.remove_crossfade";
+const NORMALIZE: &str = "region.normalize";
+const FADE_IN: &str = "region.fade_in_to_cursor";
+const FADE_OUT: &str = "region.fade_out_from_cursor";
+const REMOVE_FADES: &str = "region.remove_fades";
+
+type Args = Vec<(String, ArgValue)>;
+
+fn model(f: FakeSession) -> (Arc<FakeSession>, DocumentModel) {
+    let f = Arc::new(f);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    (f, m)
+}
+
+fn audio(edit: AudioEdit) -> EditCommand {
+    EditCommand::Audio { edit }
+}
+
+fn xfade(event: u64, length: CrossfadeLengthRow, shape: FadeShapeRow) -> EditCommand {
+    audio(AudioEdit::Crossfade {
+        event,
+        length,
+        shape,
+    })
+}
+
+fn up_to(frames: u64) -> CrossfadeLengthRow {
+    CrossfadeLengthRow::UpTo { frames }
+}
+
+fn remove_xfade(event: u64) -> EditCommand {
+    audio(AudioEdit::RemoveCrossfade { event })
+}
+
+fn select(m: &mut DocumentModel, events: &[u64]) {
+    m.set_selection(SelectionRow {
+        time_range: None,
+        lanes: vec![],
+        events: events.to_vec(),
+    });
+}
+
+/// Swift `pick`: `events` on `lanes` (default: Groove, 3/30).
+fn pick_on(m: &mut DocumentModel, events: &[u64], lanes: &[(u64, u64)]) {
+    m.set_selection(SelectionRow {
+        time_range: None,
+        lanes: lanes
+            .iter()
+            .map(|&(seq, lane)| LaneRef { seq, lane })
+            .collect(),
+        events: events.to_vec(),
+    });
+}
+
+/// Runs the waiting Normalize on this thread and lands it (slice 10g
+/// Task 2).
+fn run_normalize(m: &mut DocumentModel) {
+    let req = m.take_normalize_read().expect("a Normalize waits");
+    assert!(m.land_normalize(req.run()));
+}
+
+fn pick(m: &mut DocumentModel, events: &[u64]) {
+    pick_on(m, events, &[(3, 30)]);
+}
+
+fn text(name: &str, v: &str) -> (String, ArgValue) {
+    (name.to_owned(), ArgValue::Text(v.to_owned()))
+}
+
+fn int(name: &str, v: i64) -> (String, ArgValue) {
+    (name.to_owned(), ArgValue::Int(v))
+}
+
+fn flag(name: &str, v: bool) -> (String, ArgValue) {
+    (name.to_owned(), ArgValue::Flag(v))
+}
+
+fn ids(seq: i64, lane: i64, event: i64) -> Args {
+    vec![int("seq", seq), int("lane", lane), int("event", event)]
+}
+
+fn cat(a: &[(String, ArgValue)], b: &[(String, ArgValue)]) -> Args {
+    a.iter().chain(b).cloned().collect()
+}
+
+fn unavailable(message: &str) -> ControlError {
+    ControlError::new(ErrorCode::Unavailable, message)
+}
+
+fn status_of(r: &Result<Ran, ControlError>) -> Option<String> {
+    r.as_ref().ok().and_then(|r| r.status.clone())
+}
+
+fn prefs(ms: f64) -> RegionPrefs {
+    RegionPrefs {
+        crossfade_ms: ms,
+        ..RegionPrefs::default()
+    }
+}
+
+/// Every command but the crossfades, in menu order.
+fn plain_ids() -> Vec<&'static str> {
+    REGION_COMMANDS
+        .iter()
+        .copied()
+        .filter(|id| *id != CROSSFADE && *id != REMOVE_CROSSFADE)
+        .collect()
+}
+
+// Ports of `T/RegionCommandsTests.swift`.
+
+#[test]
+fn every_command_needs_selected_events() {
+    let (f, mut m) = model(region_fake());
+    for id in plain_ids() {
+        assert!(!region_commands::enabled(id, &m), "{id}");
+        // Normalize asks for its level first; given one, it needs events.
+        let args = if id == NORMALIZE {
+            vec![text("peak_db", "-0.3")]
+        } else {
+            vec![]
+        };
+        // The external pair needs one region (`runExternal`,
+        // `M/RegionCommands.swift:399`).
+        let message = if id == OPEN_EXTERNAL || id == RELOAD_EXTERNAL {
+            ONE_REGION_MESSAGE
+        } else {
+            NO_SELECTION
+        };
+        assert_eq!(
+            region_commands::run(id, &args, &mut m),
+            Err(unavailable(message)),
+            "{id}"
+        );
+    }
+    assert!(f.edits().is_empty() && f.normalizations().is_empty());
+}
+
+#[test]
+fn fades_use_the_transport_position() {
+    let (f, mut m) = model(region_fake());
+    select(&mut m, &[71]);
+    f.set_transport(|t| t.tick = 15_360);
+    m.poll_transport().unwrap();
+    assert!(region_commands::enabled(FADE_IN, &m));
+    assert!(region_commands::run(FADE_IN, &[], &mut m).is_ok());
+    assert_eq!(
+        f.edits().last(),
+        Some(&audio(AudioEdit::FadeTo {
+            events: vec![71],
+            at: 15_360,
+            fade_in: true
+        }))
+    );
+    assert!(region_commands::run(FADE_OUT, &[], &mut m).is_ok());
+    assert_eq!(
+        f.edits().last(),
+        Some(&audio(AudioEdit::FadeTo {
+            events: vec![71],
+            at: 15_360,
+            fade_in: false
+        }))
+    );
+    assert!(region_commands::run(REMOVE_FADES, &[], &mut m).is_ok());
+    assert_eq!(
+        f.edits().last(),
+        Some(&audio(AudioEdit::RemoveFades { events: vec![71] }))
+    );
+    let sentence = "the cursor is not inside a selected audio region";
+    f.set_edit_error(Some(VizError::Model {
+        message: sentence.into(),
+    }));
+    assert_eq!(
+        region_commands::run(FADE_IN, &[], &mut m),
+        Err(ControlError::new(ErrorCode::Failed, sentence))
+    );
+}
+
+#[test]
+fn normalize_sends_the_peak_and_reports_busy() {
+    let (f, mut m) = model(region_fake());
+    select(&mut m, &[71, 72]);
+    assert!(region_commands::run(NORMALIZE, &[text("peak_db", "-1")], &mut m).is_ok());
+    run_normalize(&mut m);
+    assert_eq!(f.normalizations().last(), Some(&(vec![71, 72], -1.0)));
+    // Without a level the channel names the dialog.
+    let e = region_commands::run(NORMALIZE, &[], &mut m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::DialogRequired);
+    assert_eq!(e.dialog.as_deref(), Some("Normalize"));
+    assert!(region_commands::run(NORMALIZE, &[text("peak_db", "\u{2212}0.3")], &mut m).is_ok());
+    run_normalize(&mut m);
+    assert_eq!(
+        f.normalizations().last().map(|n| n.1),
+        Some(region_commands::DEFAULT_PEAK_DB as f32)
+    );
+    f.set_normalize_error(Some(VizError::Busy {
+        message: "still being built".into(),
+    }));
+    // It answers when the measure starts (slice 10g Ruling 2): busy lands
+    // later, in the status line.
+    assert!(region_commands::run(NORMALIZE, &[text("peak_db", "-1")], &mut m).is_ok());
+    run_normalize(&mut m);
+    assert_eq!(m.status(), Some("still being built"));
+    f.set_normalize_error(None);
+    for bad in ["0.5", "-96.5", "nan", "inf"] {
+        assert_eq!(
+            region_commands::run(NORMALIZE, &[text("peak_db", bad)], &mut m),
+            Err(ControlError::new(
+                ErrorCode::InvalidParams,
+                "`peak_db` must be a level from -96 to 0 dB, like \"-0.3\""
+            )),
+            "{bad} was accepted"
+        );
+    }
+    assert_eq!(f.normalizations().len(), 2);
+}
+
+#[test]
+fn peak_text_parses() {
+    assert_eq!(region_commands::parse_peak("-0.3"), Some(-0.3));
+    assert_eq!(region_commands::parse_peak(" \u{2212}1 "), Some(-1.0));
+    assert_eq!(region_commands::parse_peak("0"), Some(0.0));
+    for bad in [
+        "", "abc", "nan", "inf", "-inf", "1", "-96.01", "1e999", "0x10", "-0.3dB", "-97",
+    ] {
+        assert_eq!(region_commands::parse_peak(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_gesture_blocks_the_commands() {
+    let (f, mut m) = model(region_fake());
+    select(&mut m, &[71]);
+    assert!(m.begin_gesture("Drag", vec![]));
+    assert!(!region_commands::enabled(REMOVE_FADES, &m));
+    assert_eq!(
+        region_commands::run(REMOVE_FADES, &[], &mut m),
+        Err(unavailable(GESTURE_OPEN))
+    );
+    assert_eq!(
+        region_commands::run(NORMALIZE, &[text("peak_db", "-1")], &mut m),
+        Err(unavailable(GESTURE_OPEN))
+    );
+    assert!(f.normalizations().is_empty());
+    assert!(f.edits().is_empty());
+}
+
+// Crossfades (plan 6c Task 5).
+
+#[test]
+fn crossfade_targets_the_later_region() {
+    let (f, mut m) = model(crossfade_fake());
+    for events in [[11].as_slice(), &[10, 11], &[11, 10]] {
+        pick(&mut m, events);
+        let t = region_commands::crossfade_target(&m);
+        assert_eq!(t.as_ref().map(|t| t.0.id), Some(11), "{events:?}");
+        assert_eq!(t.map(|t| t.1), Some((3, 30)));
+    }
+    pick(&mut m, &[10]);
+    assert_eq!(region_commands::crossfade_target(&m), None);
+    pick(&mut m, &[]);
+    assert_eq!(region_commands::crossfade_target(&m), None);
+    pick_on(&mut m, &[1], &[(3, 31)]);
+    assert_eq!(region_commands::crossfade_target(&m), None, "the note");
+    pick_on(&mut m, &[11, 12], &[(3, 30), (3, 31)]);
+    assert_eq!(region_commands::crossfade_target(&m), None, "two tracks");
+    pick_on(&mut m, &[10, 11, 12], &[(3, 30), (3, 31)]);
+    assert_eq!(region_commands::crossfade_target(&m), None);
+    // A duplicated id is no target either.
+    pick(&mut m, &[11, 11]);
+    assert_eq!(m.selection().events, [11, 11]);
+    assert_eq!(region_commands::crossfade_target(&m), None, "duplicated");
+    assert!(f.edits().is_empty());
+}
+
+#[test]
+fn menu_crossfade_sends_the_default_up_to() {
+    let (f, mut m) = model(crossfade_fake());
+    m.set_region_prefs(prefs(10.));
+    pick(&mut m, &[10, 11]);
+    assert!(region_commands::enabled(CROSSFADE, &m));
+    assert!(region_commands::perform_from_menu(CROSSFADE, &mut m).is_ok());
+    assert_eq!(
+        f.edits(),
+        vec![xfade(11, up_to(480), FadeShapeRow::EqualPower)]
+    );
+    pick(&mut m, &[10]);
+    assert!(!region_commands::enabled(CROSSFADE, &m));
+    assert_eq!(
+        region_commands::perform_from_menu(CROSSFADE, &mut m),
+        Err(unavailable(NO_CROSSFADE_TARGET))
+    );
+    assert_eq!(m.status(), Some(NO_CROSSFADE_TARGET));
+    assert_eq!(f.edits().len(), 1);
+}
+
+#[test]
+fn crossfade_channel_builds_the_edit() {
+    let (f, mut m) = model(crossfade_fake());
+    m.set_region_prefs(prefs(10.));
+    let by_ids = ids(3, 30, 11);
+    let out = region_commands::run(
+        CROSSFADE,
+        &cat(
+            &by_ids,
+            &[text("length_ms", "100"), text("shape", "linear")],
+        ),
+        &mut m,
+    );
+    assert!(out.is_ok(), "{out:?}");
+    assert_eq!(
+        f.edits().last(),
+        Some(&xfade(
+            11,
+            CrossfadeLengthRow::Frames { frames: 4_800 },
+            FadeShapeRow::Linear
+        ))
+    );
+    for (name, shape) in [
+        ("equal_power", FadeShapeRow::EqualPower),
+        ("exponential", FadeShapeRow::Exponential),
+        ("s_curve", FadeShapeRow::SCurve),
+    ] {
+        let _ = region_commands::run(CROSSFADE, &cat(&by_ids, &[text("shape", name)]), &mut m);
+        assert_eq!(f.edits().last(), Some(&xfade(11, up_to(480), shape)));
+    }
+    // No arguments: the selection, as the menu.
+    pick(&mut m, &[10, 11]);
+    m.set_region_prefs(prefs(20.));
+    let _ = region_commands::run(CROSSFADE, &[], &mut m);
+    assert_eq!(
+        f.edits().last(),
+        Some(&xfade(11, up_to(960), FadeShapeRow::EqualPower))
+    );
+    // Remove, by ids.
+    let r = region_commands::run(REMOVE_CROSSFADE, &by_ids, &mut m);
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(f.edits().last(), Some(&remove_xfade(11)));
+}
+
+#[test]
+fn crossfade_channel_refuses_hostile_arguments() {
+    let (f, mut m) = model(crossfade_fake());
+    let mut refused = |id: &str, args: &[(String, ArgValue)], param: &str, why: &str| {
+        let out = region_commands::run(id, args, &mut m);
+        let Err(e) = out else {
+            panic!("{why}: {out:?}");
+        };
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{why}: {e:?}");
+        assert!(
+            e.message.contains(id) && e.message.contains(&format!("`{param}`")),
+            "{why}: {}",
+            e.message
+        );
+        e.message
+    };
+    for bad in [
+        "0", "-5", "NaN", "inf", "1e400", "", "abc", "3600001", "0x10", " ",
+    ] {
+        refused(
+            CROSSFADE,
+            &cat(&ids(3, 30, 11), &[text("length_ms", bad)]),
+            "length_ms",
+            bad,
+        );
+    }
+    refused(
+        CROSSFADE,
+        &cat(&ids(3, 30, 11), &[int("length_ms", 5)]),
+        "length_ms",
+        "int",
+    );
+    refused(CROSSFADE, &[text("shape", "cubic")], "shape", "cubic");
+    refused(CROSSFADE, &[int("shape", 1)], "shape", "int shape");
+    let all = ids(3, 30, 11);
+    let partials: [(Args, &str); 4] = [
+        (all[..2].to_vec(), "event"),
+        (vec![all[2].clone()], "seq"),
+        (vec![all[0].clone()], "lane"),
+        (vec![all[1].clone()], "seq"),
+    ];
+    for (part, missing) in &partials {
+        for id in [CROSSFADE, REMOVE_CROSSFADE] {
+            let message = refused(id, part, missing, &format!("partial {part:?} {id}"));
+            assert!(
+                message.contains(&format!("`{missing}` is missing")),
+                "{message}"
+            );
+        }
+    }
+    let twice = [text("length_ms", "5"), text("length_ms", "6")];
+    refused(
+        CROSSFADE,
+        &cat(&all, &twice),
+        "length_ms",
+        "duplicated length_ms",
+    );
+    refused(
+        CROSSFADE,
+        &cat(&all, &[all[0].clone()]),
+        "seq",
+        "duplicated seq",
+    );
+    refused(
+        CROSSFADE,
+        &ids(3, 30, i64::MAX),
+        "event",
+        "event at Int64.max",
+    );
+    refused(
+        CROSSFADE,
+        &ids(i64::MAX, 30, 11),
+        "lane",
+        "seq at Int64.max",
+    );
+    refused(
+        CROSSFADE,
+        &[all[0].clone(), all[1].clone(), text("event", "11.5")],
+        "event",
+        "text id",
+    );
+    refused(
+        CROSSFADE,
+        &[all[0].clone(), all[1].clone(), flag("event", true)],
+        "event",
+        "flag id",
+    );
+    refused(CROSSFADE, &ids(3, 31, 1), "event", "the note");
+    refused(CROSSFADE, &ids(3, 30, 999), "event", "unknown event");
+    refused(
+        CROSSFADE,
+        &ids(3, 30, 12),
+        "event",
+        "another track's region",
+    );
+    refused(CROSSFADE, &ids(3, 99, 11), "lane", "unknown track");
+    refused(CROSSFADE, &ids(-1, 30, 11), "seq", "negative");
+    refused(
+        REMOVE_CROSSFADE,
+        &ids(3, 31, 1),
+        "event",
+        "remove on the note",
+    );
+    let wrong_type = vec![text("seq", "3"), int("lane", 30), int("event", 11)];
+    refused(CROSSFADE, &wrong_type, "seq", "text id");
+    assert!(
+        f.edits().is_empty(),
+        "none of them reached the session's edit"
+    );
+    // A, which starts inside nothing, reaches the core and fails with its
+    // sentence.
+    f.set_edit_error(Some(VizError::Model {
+        message: "that region does not start inside another".into(),
+    }));
+    let e = region_commands::run(CROSSFADE, &ids(3, 30, 10), &mut m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Failed);
+    assert!(
+        e.message
+            .contains("that region does not start inside another")
+    );
+    assert!(e.message.contains("Crossfade Failed"));
+}
+
+#[test]
+fn crossfade_channel_carries_the_settle_notes() {
+    let (f, mut m) = model(crossfade_fake());
+    pick(&mut m, &[11]);
+    let mut s = f.snap();
+    s.version += 1;
+    s.edit_notes = vec!["The crossfade was shortened to fit.".into()];
+    f.bump(s);
+    let out = region_commands::run(CROSSFADE, &[], &mut m);
+    assert!(
+        status_of(&out).is_some_and(|s| s.contains("The crossfade was shortened to fit.")),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn crossfade_is_unavailable_during_a_gesture() {
+    let (f, mut m) = model(crossfade_fake());
+    pick(&mut m, &[11]);
+    assert!(m.begin_gesture("Drag", vec![]));
+    assert!(!region_commands::enabled(CROSSFADE, &m));
+    assert_eq!(
+        region_commands::perform_from_menu(CROSSFADE, &mut m),
+        Err(unavailable(GESTURE_OPEN))
+    );
+    assert_eq!(
+        region_commands::perform_from_menu(REMOVE_CROSSFADE, &mut m),
+        Err(unavailable(GESTURE_OPEN))
+    );
+    let out = region_commands::run(CROSSFADE, &[], &mut m);
+    assert_eq!(out.map_err(|e| e.code), Err(ErrorCode::Unavailable));
+    assert!(f.edits().is_empty());
+}
+
+#[test]
+fn remove_crossfade_needs_a_crossfade() {
+    let (f, mut m) = model(crossfade_fake());
+    pick(&mut m, &[10, 11]);
+    assert!(region_commands::enabled(REMOVE_CROSSFADE, &m));
+    assert!(region_commands::perform_from_menu(REMOVE_CROSSFADE, &mut m).is_ok());
+    assert_eq!(f.edits(), vec![remove_xfade(11)]);
+    // The later region has an overlap but no crossfade flag.
+    let mut b = region(11, 30_720, 61_440, 96_000);
+    b.overlap_with = Some(10);
+    b.overlap_frames = 24_000;
+    f.set_events(3, 30, vec![region(10, 0, 61_440, 96_000), b]);
+    let mut s = f.snap();
+    s.version += 1;
+    m.apply(s);
+    assert!(!region_commands::enabled(REMOVE_CROSSFADE, &m));
+    assert_eq!(
+        region_commands::perform_from_menu(REMOVE_CROSSFADE, &mut m),
+        Err(unavailable("The selected region has no crossfade."))
+    );
+    pick(&mut m, &[10]);
+    assert_eq!(
+        region_commands::perform_from_menu(REMOVE_CROSSFADE, &mut m),
+        Err(unavailable(NO_CROSSFADE_MESSAGE))
+    );
+    assert_eq!(f.edits().len(), 1);
+}
+
+#[test]
+fn crossfade_ids_never_run_fade_to() {
+    let (f, mut m) = model(crossfade_fake());
+    pick(&mut m, &[10, 11]);
+    for id in [CROSSFADE, REMOVE_CROSSFADE] {
+        assert!(REGION_COMMANDS.contains(&id));
+        let _ = commands::perform_from_menu(id, &mut m);
+        let _ = commands::run(id, &[], &mut m);
+    }
+    assert_eq!(
+        f.edits(),
+        vec![
+            xfade(11, up_to(480), FadeShapeRow::EqualPower),
+            xfade(11, up_to(480), FadeShapeRow::EqualPower),
+            remove_xfade(11),
+            remove_xfade(11),
+        ]
+    );
+    // No target: nothing is sent, and the sentence is the crossfade's.
+    let before = f.edits().len();
+    pick_on(&mut m, &[], &[]);
+    for id in [CROSSFADE, REMOVE_CROSSFADE] {
+        assert!(!commands::enabled(id, &m));
+        assert!(commands::perform_from_menu(id, &mut m).is_err());
+        let out = commands::run(id, &[], &mut m);
+        assert_eq!(out.map_err(|e| e.code), Err(ErrorCode::Unavailable), "{id}");
+    }
+    assert_eq!(f.edits().len(), before);
+    // The default length comes from the settings stamped on the document.
+    m.set_region_prefs(prefs(50.));
+    pick(&mut m, &[11]);
+    let _ = commands::run(CROSSFADE, &[], &mut m);
+    assert_eq!(
+        f.edits().last(),
+        Some(&xfade(11, up_to(2_400), FadeShapeRow::EqualPower))
+    );
+}
+
+#[test]
+fn channel_remove_without_a_crossfade_is_unavailable_before_the_core() {
+    let f = crossfade_fake();
+    let mut b = region(11, 30_720, 61_440, 96_000);
+    b.overlap_with = Some(10);
+    b.overlap_frames = 24_000;
+    f.set_events(3, 30, vec![region(10, 0, 61_440, 96_000), b]);
+    let (f, mut m) = model(f);
+    pick(&mut m, &[11]);
+    assert_eq!(
+        region_commands::run(REMOVE_CROSSFADE, &[], &mut m),
+        Err(unavailable("The selected region has no crossfade."))
+    );
+    assert!(f.edits().is_empty());
+}
+
+#[test]
+fn a_bad_default_length_still_makes_one_frame() {
+    let (f, mut m) = model(crossfade_fake());
+    pick(&mut m, &[11]);
+    for ms in [f64::NAN, 0., -4.] {
+        m.set_region_prefs(prefs(ms));
+        assert!(region_commands::perform_from_menu(CROSSFADE, &mut m).is_ok());
+        assert_eq!(
+            f.edits().last(),
+            Some(&xfade(11, up_to(1), FadeShapeRow::EqualPower))
+        );
+    }
+}
+
+// region.set_fade_shape (plan release-fixes Task 7).
+
+fn fade(length: i64, shape: FadeShapeRow) -> FadeRow {
+    FadeRow { length, shape }
+}
+
+fn set_fades(event: u64, fade_in: FadeRow, fade_out: FadeRow) -> EditCommand {
+    audio(AudioEdit::SetFades {
+        event,
+        fade_in,
+        fade_out,
+    })
+}
+
+#[test]
+fn set_fade_shape_keeps_the_length() {
+    let (f, mut m) = model(fade_shape_fake());
+    let out = region_commands::run(
+        SET_FADE_SHAPE,
+        &cat(
+            &ids(3, 30, 13),
+            &[text("fade", "out"), text("shape", "s_curve")],
+        ),
+        &mut m,
+    );
+    assert_eq!(
+        status_of(&out).as_deref(),
+        Some("Fade Out: S-Curve"),
+        "{out:?}"
+    );
+    assert_eq!(
+        f.edits(),
+        vec![set_fades(
+            13,
+            fade(96, FadeShapeRow::Linear),
+            fade(480, FadeShapeRow::SCurve)
+        )]
+    );
+    // The selection, without ids; the fade in of a region that is not
+    // crossfaded.
+    pick(&mut m, &[13]);
+    let sel = region_commands::run(
+        SET_FADE_SHAPE,
+        &[text("fade", "in"), text("shape", "exponential")],
+        &mut m,
+    );
+    assert_eq!(
+        status_of(&sel).as_deref(),
+        Some("Fade In: Exponential"),
+        "{sel:?}"
+    );
+    assert_eq!(
+        f.edits().last(),
+        Some(&set_fades(
+            13,
+            fade(96, FadeShapeRow::Exponential),
+            fade(480, FadeShapeRow::Linear)
+        ))
+    );
+    // A crossfaded region's fade out is its own.
+    let _ = region_commands::run(
+        SET_FADE_SHAPE,
+        &cat(
+            &ids(3, 30, 11),
+            &[text("fade", "out"), text("shape", "equal_power")],
+        ),
+        &mut m,
+    );
+    assert_eq!(
+        f.edits().last(),
+        Some(&set_fades(
+            11,
+            fade(0, FadeShapeRow::Linear),
+            fade(0, FadeShapeRow::EqualPower)
+        ))
+    );
+    // Through the channel's dispatch.
+    let routed = commands::run(
+        SET_FADE_SHAPE,
+        &cat(
+            &ids(3, 30, 13),
+            &[text("fade", "out"), text("shape", "linear")],
+        ),
+        &mut m,
+    );
+    assert!(routed.is_ok(), "{routed:?}");
+    assert!(
+        !REGION_COMMANDS.contains(&SET_FADE_SHAPE),
+        "never a menu item"
+    );
+}
+
+#[test]
+fn set_fade_shape_refuses_hostile_arguments() {
+    let (f, mut m) = model(fade_shape_fake());
+    let by_ids = ids(3, 30, 13);
+    let good = vec![text("fade", "in"), text("shape", "linear")];
+    let refused = |m: &mut DocumentModel,
+                   args: &[(String, ArgValue)],
+                   code: ErrorCode,
+                   why: &str,
+                   mentions: Option<&str>| {
+        let out = region_commands::run(SET_FADE_SHAPE, args, m);
+        let Err(e) = out else {
+            panic!("{why}: {out:?}");
+        };
+        assert_eq!(e.code, code, "{why}: {e:?}");
+        if let Some(mentions) = mentions {
+            assert!(e.message.contains(mentions), "{why}: {}", e.message);
+        }
+    };
+    let invalid = ErrorCode::InvalidParams;
+    refused(
+        &mut m,
+        &cat(&by_ids, &good[1..]),
+        invalid,
+        "missing fade",
+        Some("`fade`"),
+    );
+    refused(
+        &mut m,
+        &cat(&by_ids, &good[..1]),
+        invalid,
+        "missing shape",
+        Some("`shape`"),
+    );
+    refused(&mut m, &by_ids, invalid, "neither", Some("`fade`"));
+    refused(
+        &mut m,
+        &cat(&by_ids, &[text("fade", "middle"), text("shape", "linear")]),
+        invalid,
+        "middle",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(&by_ids, &[text("fade", "in"), int("shape", 3)]),
+        invalid,
+        "int shape",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(&by_ids, &[flag("fade", true), text("shape", "linear")]),
+        invalid,
+        "flag fade",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(
+            &by_ids,
+            &[text("fade", "in"), text("shape", &"s".repeat(70_000))],
+        ),
+        invalid,
+        "long shape",
+        Some("`shape`"),
+    );
+    refused(
+        &mut m,
+        &cat(&by_ids, &[text("fade", "in"), text("shape", "linear\u{0}")]),
+        invalid,
+        "NUL",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(&by_ids, &[text("fade", "in\u{0}"), text("shape", "linear")]),
+        invalid,
+        "NUL fade",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(&by_ids[..1], &good),
+        invalid,
+        "only seq",
+        Some("`lane` is missing"),
+    );
+    refused(
+        &mut m,
+        &cat(&cat(&by_ids, &good), &[int("extra", 1)]),
+        invalid,
+        "unknown param",
+        Some("`extra`"),
+    );
+    refused(
+        &mut m,
+        &cat(&cat(&by_ids, &good), &good[..1]),
+        invalid,
+        "fade twice",
+        Some("`fade`"),
+    );
+    let unknown = ErrorCode::UnknownId;
+    refused(
+        &mut m,
+        &cat(&ids(3, 30, 999), &good),
+        unknown,
+        "event 999",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(&ids(3, 99, 13), &good),
+        unknown,
+        "unknown track",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(&ids(3, 30, i64::MAX), &good),
+        unknown,
+        "event at Int64.max",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(&ids(-1, 30, 13), &good),
+        invalid,
+        "negative seq",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(
+            &[text("seq", "3"), int("lane", 30), int("event", 13)],
+            &good,
+        ),
+        invalid,
+        "text seq",
+        None,
+    );
+    refused(
+        &mut m,
+        &cat(&ids(3, 31, 1), &good),
+        invalid,
+        "the note",
+        Some("`event`"),
+    );
+    // Decision 9: a crossfaded start's shape is the crossfade's.
+    refused(
+        &mut m,
+        &cat(&ids(3, 30, 11), &good),
+        ErrorCode::Failed,
+        "crossfaded",
+        Some(CROSSFADED_START),
+    );
+    // No ids and nothing selected.
+    pick(&mut m, &[]);
+    refused(&mut m, &good, ErrorCode::Unavailable, "no selection", None);
+    // An open gesture.
+    pick(&mut m, &[13]);
+    assert!(m.begin_gesture("Drag", vec![]));
+    refused(&mut m, &good, ErrorCode::Unavailable, "a gesture", None);
+    refused(
+        &mut m,
+        &cat(&by_ids, &good),
+        ErrorCode::Unavailable,
+        "a gesture, by ids",
+        None,
+    );
+    assert!(m.cancel_gesture());
+    assert!(
+        f.edits().is_empty(),
+        "none of them reached the session's edit"
+    );
+}
+
+// New in 10g.
+
+/// An audio region of media 5 (Swift `regionRow`, `media` aside).
+fn region(id: u64, tick: i64, duration: i64, frames: u64) -> EventRow {
+    let mut r = EventRow::blank(id, tick, EventKindRow::AudioRegion);
+    r.duration = duration;
+    r.media = Some(5);
+    r.frames = frames;
+    r
+}
+
+/// Review Focus 2: regions on two tracks are never one crossfade, even
+/// when a row claims to overlap a region of the other track.
+#[test]
+fn the_target_never_spans_two_tracks() {
+    let f = crossfade_fake();
+    let mut d = region(14, 30_720, 61_440, 96_000);
+    d.overlap_with = Some(10);
+    d.overlap_frames = 24_000;
+    d.crossfade = true;
+    f.set_events(3, 31, vec![region(12, 0, 100, 10), d]);
+    let (f, mut m) = model(f);
+    for events in [[10, 14], [14, 10]] {
+        pick_on(&mut m, &events, &[(3, 30), (3, 31)]);
+        assert_eq!(region_commands::crossfade_target(&m), None, "{events:?}");
+        assert!(!region_commands::enabled(CROSSFADE, &m));
+        assert!(!region_commands::enabled(REMOVE_CROSSFADE, &m));
+        assert!(region_commands::perform_from_menu(CROSSFADE, &mut m).is_err());
+        assert!(region_commands::run(CROSSFADE, &[], &mut m).is_err());
+    }
+    assert!(f.edits().is_empty());
+}
+
+/// 10e Outcome 5: a command acts on the document it is given, never on
+/// another's selection.
+#[test]
+fn the_commands_act_on_their_own_document() {
+    let (fa, mut a) = model(region_fake());
+    let (fb, mut b) = model(region_fake());
+    select(&mut a, &[71]);
+    assert!(region_commands::perform_from_menu(REMOVE_FADES, &mut a).is_ok());
+    assert_eq!(
+        fa.edits(),
+        vec![audio(AudioEdit::RemoveFades { events: vec![71] })]
+    );
+    assert!(fb.edits().is_empty());
+    assert!(!region_commands::enabled(REMOVE_FADES, &b));
+    assert_eq!(
+        region_commands::perform_from_menu(REMOVE_FADES, &mut b),
+        Err(unavailable(NO_SELECTION))
+    );
+    assert_eq!(b.status(), Some(NO_SELECTION));
+    assert_eq!(a.status(), None);
+    assert_eq!(fa.edits().len(), 1);
+    assert!(fb.edits().is_empty());
+}
+
+#[test]
+fn normalize_from_the_menu_names_its_dialog() {
+    let (f, mut m) = model(region_fake());
+    select(&mut m, &[71]);
+    assert!(region_commands::enabled(NORMALIZE, &m));
+    let e = region_commands::perform_from_menu(NORMALIZE, &mut m).unwrap_err();
+    assert_eq!(e.dialog.as_deref(), Some("Normalize"));
+    assert_eq!(e.code, ErrorCode::DialogRequired);
+    // Through the shared entry too.
+    let e = commands::perform_from_menu(NORMALIZE, &mut m).unwrap_err();
+    assert_eq!(e.dialog.as_deref(), Some("Normalize"));
+    assert!(f.normalizations().is_empty());
+    assert!(f.edits().is_empty());
+}
+
+#[test]
+fn the_region_commands_are_never_on_and_route_through_commands() {
+    let (_f, mut m) = model(region_fake());
+    select(&mut m, &[71]);
+    for id in REGION_COMMANDS.iter().chain([&SET_FADE_SHAPE]) {
+        assert!(!commands::is_on(id, &m), "{id}");
+        assert!(!region_commands::is_on(id, &m), "{id}");
+        assert_eq!(
+            commands::enabled(id, &m),
+            region_commands::enabled(id, &m),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        REGION_COMMANDS,
+        [
+            "region.normalize",
+            "region.fade_in_to_cursor",
+            "region.fade_out_from_cursor",
+            "region.remove_fades",
+            "region.crossfade",
+            "region.remove_crossfade",
+            "region.open_external",
+            "region.reload_external",
+        ]
+    );
+}
+
+#[test]
+fn lengths_and_shapes_parse() {
+    assert_eq!(region_commands::parse_length_ms("12.5"), Some(12.5));
+    assert_eq!(
+        region_commands::parse_length_ms(" 3600000 "),
+        Some(3_600_000.)
+    );
+    for bad in [
+        "0", "-5", "NaN", "inf", "1e400", "", " ", "abc", "3600001", "0x10",
+    ] {
+        assert_eq!(region_commands::parse_length_ms(bad), None, "{bad}");
+    }
+    assert_eq!(
+        region_commands::shape("s_curve"),
+        Some(FadeShapeRow::SCurve)
+    );
+    assert_eq!(region_commands::shape("Linear"), None);
+    let (_f, m) = model(crossfade_fake());
+    let row = region(11, 0, 1, 1);
+    assert_eq!(region_commands::sample_rate(&row, &m), 48_000);
+    assert_eq!(region_commands::frames_for_ms(10., &row, &m), 480);
+    assert_eq!(
+        region_commands::frames_for_ms(1e300, &row, &m),
+        1_000_000_000_000_000
+    );
+    assert_eq!(
+        region_commands::frames_for_ms(f64::INFINITY, &row, &m),
+        1_000_000_000_000_000
+    );
+}

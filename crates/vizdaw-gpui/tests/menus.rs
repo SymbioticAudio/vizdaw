@@ -72,6 +72,7 @@ fn the_menu_model_follows_the_swift_order() {
                 "Editors",
                 "Modify",
                 "Track",
+                "Region",
                 "Drum",
                 "Transport",
                 "Step",
@@ -158,12 +159,12 @@ fn the_menu_model_follows_the_swift_order() {
         assert!(enabled);
     }
     assert_eq!(
-        ids(12),
+        ids(13),
         [Some("window.mixer"), Some("window.plugin_manager")]
     );
     // Swift `AppCommands.swift:354-365`.
     assert_eq!(
-        ids(9),
+        ids(10),
         [
             Some("step.entry"),
             None,
@@ -182,7 +183,7 @@ fn the_menu_model_follows_the_swift_order() {
         ]
     );
     assert!(
-        m.menus[9]
+        m.menus[10]
             .items
             .iter()
             .all(|i| matches!(i, ItemSpec::Command { .. } | ItemSpec::Separator)),
@@ -220,6 +221,60 @@ fn the_menu_model_follows_the_swift_order() {
 /// Their keys are bare chords: they act in the document window only where
 /// no text field has the keyboard (there ⌥-arrows move its cursor), and
 /// the Select and Modify panel does not take them.
+/// Slice 10g Ruling 8: the Region menu after Track and before Drum, with
+/// Swift's separator before the external pair (`S/AppCommands.swift:
+/// 276-310`); with nothing selected every item is off.
+#[test]
+fn the_region_menu_follows_the_track_menu() {
+    let keymap = Keymap::default();
+    let doc = demo_doc();
+    assert!(doc.selection().events.is_empty());
+    let m = menu_model(Some(&doc), &keymap);
+    let t = titles(&m);
+    let track = t.iter().position(|t| *t == "Track").unwrap();
+    assert_eq!(
+        &t[track - 1..track + 3],
+        ["Modify", "Track", "Region", "Drum"]
+    );
+    let items: Vec<Option<(&str, &str, bool)>> = menu_of(&m, "Region")
+        .iter()
+        .map(|i| match i {
+            ItemSpec::Command {
+                id,
+                title,
+                enabled,
+                checked,
+                ..
+            } => {
+                assert_eq!(*checked, None, "{id} is no toggle");
+                Some((*id, title.as_str(), *enabled))
+            }
+            ItemSpec::Separator => None,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            Some(("region.normalize", "Normalize\u{2026}", false)),
+            Some(("region.fade_in_to_cursor", "Fade In to Cursor", false)),
+            Some(("region.fade_out_from_cursor", "Fade Out from Cursor", false)),
+            Some(("region.remove_fades", "Remove Fades", false)),
+            Some(("region.crossfade", "Crossfade", false)),
+            Some(("region.remove_crossfade", "Remove Crossfade", false)),
+            None,
+            Some(("region.open_external", "Open in External Editor", false)),
+            Some(("region.reload_external", "Reload External Edit", false)),
+        ]
+    );
+    // With no document the menu is there, all off.
+    let none = menu_model(None, &keymap);
+    assert!(menu_of(&none, "Region").iter().all(|i| match i {
+        ItemSpec::Command { enabled, .. } => !enabled,
+        _ => true,
+    }));
+}
+
 #[test]
 fn the_editors_menu_lists_the_four_nudges_with_their_keys() {
     let keymap = Keymap::default();

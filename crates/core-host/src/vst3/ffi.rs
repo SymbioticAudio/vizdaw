@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::ManuallyDrop;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use vst3::com_scrape_types::Unknown;
 use vst3::{Class, ComPtr, ComWrapper, Interface};
 
@@ -184,6 +184,19 @@ impl std::fmt::Debug for Module {
     }
 }
 
+/// The plug-in SDK's module entry and exit, `GetPluginFactory` and the
+/// factory's own reference count around them are not thread-safe (a plain
+/// counter and a check-then-create singleton), so every module-level call
+/// into any plug-in binary (entry, factory, host context; factory release,
+/// exit) holds this one process-wide lock. Not reentrant: a `Module` must
+/// not drop while its thread holds it.
+static MODULE_CALLS: Mutex<()> = Mutex::new(());
+
+/// Takes `MODULE_CALLS`, past a panic that poisoned it (it guards no data).
+fn module_calls() -> MutexGuard<'static, ()> {
+    MODULE_CALLS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn load_failed(path: &Path, why: impl std::fmt::Display) -> HostError {
     HostError::LoadFailed(format!("{}: {why}", path.display()))
 }
@@ -192,6 +205,24 @@ impl Module {
     /// Loads the VST3 bundle at `bundle` into this process: opens its
     /// binary, runs the module entry and takes the factory.
     pub(crate) fn load(bundle: &Path) -> Result<Module, HostError> {
+        let mut built = None;
+        let loaded = {
+            let _calls = module_calls();
+            Self::enter(bundle, &mut built)
+        };
+        // A module that failed after its entry drops here, after the guard:
+        // its `Drop` takes the lock again for the exit.
+        loaded.and_then(|()| {
+            built
+                .take()
+                .ok_or_else(|| load_failed(bundle, "no module after its entry"))
+        })
+    }
+
+    /// `load`'s work, under the module-call lock: the module goes into
+    /// `slot` as soon as its entry has run, so a failure after that still
+    /// runs its exit (when the caller drops it).
+    fn enter(bundle: &Path, slot: &mut Option<Module>) -> Result<(), HostError> {
         let binary = binary_path(bundle)?;
         #[cfg(target_os = "macos")]
         let (library, entered, cf_bundle) = {
@@ -256,14 +287,14 @@ impl Module {
                     .flatten()
                     .map(|s| *s)
             });
-        let mut module = Module {
+        let module = slot.insert(Module {
             factory: None,
             exit,
             host: ComWrapper::new(HostApp::new()),
             _library: library,
             #[cfg(target_os = "macos")]
             _bundle: cf_bundle,
-        };
+        });
         // SAFETY: `GetPluginFactory` takes nothing and returns a factory
         // with a reference for the caller, or null.
         let get = unsafe { module._library.get::<GetFactory>(b"GetPluginFactory\0") }
@@ -280,7 +311,7 @@ impl Module {
             unsafe { f3.setHostContext(module.host_context()) };
         }
         module.factory = Some(factory);
-        Ok(module)
+        Ok(())
     }
 
     /// The host context (`IHostApplication`) as the `FUnknown` that
@@ -401,11 +432,14 @@ impl Drop for Module {
     fn drop(&mut self) {
         // The SDK's order: release the factory, then the module exit, then
         // unload (the fields dropping after this).
-        drop(self.factory.take());
-        if let Some(exit) = self.exit {
-            // SAFETY: the entry ran (a `Module` exists only then) and the
-            // library is still loaded.
-            unsafe { exit() };
+        {
+            let _calls = module_calls();
+            drop(self.factory.take());
+            if let Some(exit) = self.exit {
+                // SAFETY: the entry ran (a `Module` exists only then) and the
+                // library is still loaded.
+                unsafe { exit() };
+            }
         }
         // What the module left in its host context's run loop goes with it.
         #[cfg(unix)]

@@ -58,8 +58,8 @@ use crate::frame_stats::{self, FrameStats};
 use crate::list_editor::{ListEditor, ListState};
 use crate::menu_bar::MenuBar;
 use crate::menus::{
-    self, CloseWindow, FileCommand, MixerMenuItem, PlayStop, RunCommand, RunModifyTemplate, Save,
-    SaveAs, StepKey, StopAndReturn,
+    self, CloseWindow, FileCommand, MixerMenuItem, PlayStop, RegionCommand, RunCommand,
+    RunModifyTemplate, Save, SaveAs, StepKey, StopAndReturn,
 };
 use crate::mixer_view::{self, MixerView};
 use crate::panes::{self, HostState, PaneDrag};
@@ -816,16 +816,24 @@ impl DocumentWindow {
             crate::sheets::customize_transport::show(self, window, cx);
             return;
         }
+        // A Region command asks as its menu item does.
+        if commands::REGION_COMMANDS.contains(&action.id.as_ref()) {
+            self.region_command(&RegionCommand::menu(action.id.clone()), window, cx);
+            return;
+        }
         let doc = self.doc;
         // From an editor window, the Editors menu acts on it (Ruling 2).
         let torn = self.kind.torn();
         let (result, lane) = self.app.update(cx, |s, cx| {
             cx.notify();
-            // The nudges read the app's Settings › Editing steps.
+            // The nudges read the app's Settings › Editing steps, the
+            // Region commands its crossfade and editor (Ruling 7).
             let nudge = s.editing.nudge().clone();
+            let region = s.region_prefs();
             s.store
                 .with_document(doc, |d, _| {
                     d.set_nudge_settings(nudge);
+                    d.set_region_prefs(region);
                     (
                         commands::perform_from_menu_in(&action.id, d, torn),
                         d.selected_lane(),
@@ -871,6 +879,88 @@ impl DocumentWindow {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// A Region menu item or key, on this window's document (slice 10g
+    /// Task 5). The item asks for what it needs: Normalize… shows its
+    /// sheet on this window, Open in External Editor with no editor the
+    /// chooser (Ruling 9). A key runs as Swift's `KeyDispatch`: Open with
+    /// no editor says so in the status line and never asks; a key passed
+    /// on reaches the menu item, as the keyboard passes it to the menus,
+    /// only when the item is enabled and never to ask for an editor.
+    pub fn region_command(
+        &mut self,
+        action: &RegionCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use vizdaw_app::region_commands::{self as region, CHOOSE_EDITOR_DIALOG, KeyAfter};
+        let doc = self.doc;
+        let id = action.id.clone();
+        let from_menu = action.from_menu;
+        let asked = self.app.update(cx, |s, cx| {
+            cx.notify();
+            let prefs = s.region_prefs();
+            s.store
+                .with_document(doc, |d, _| {
+                    d.set_region_prefs(prefs);
+                    // A key passed on runs the item when it is enabled.
+                    let as_item = from_menu
+                        || (region::perform_from_key(&id, d) == KeyAfter::Pass
+                            && region::enabled(&id, d));
+                    if !as_item {
+                        return None;
+                    }
+                    region::perform_from_menu(&id, d)
+                        .err()
+                        .and_then(|e| e.dialog)
+                })
+                .flatten()
+        });
+        match asked.as_deref() {
+            Some(region::NORMALIZE_TITLE) => crate::sheets::normalize::show(self, window, cx),
+            Some(CHOOSE_EDITOR_DIALOG) if from_menu => self.choose_editor_then_open(window, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Open in External Editor with no editor chosen (`S/AppCommands.swift:
+    /// 500-506`): Settings › Editing's panel asks for one; the choice is
+    /// kept, then the item runs again on this window's document. A
+    /// cancelled panel does nothing.
+    fn choose_editor_then_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = crate::file_panels::PanelPlace {
+            directory: cfg!(target_os = "macos").then(|| std::path::PathBuf::from("/Applications")),
+            ..Default::default()
+        };
+        let chosen = crate::file_panels::choose(
+            &crate::settings_window::EDITOR_PANEL,
+            place,
+            Some(window.window_handle()),
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Some(paths)) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.app.update(cx, |s, cx| {
+                    let AppState { editing, prefs, .. } = s;
+                    // A failed write keeps the choice for this run (the
+                    // Editing tab's problem line).
+                    let _ = editing.set_external_editor(Some(path), prefs);
+                    s.push_region_prefs();
+                    cx.notify();
+                });
+                let open = vizdaw_app::region_commands::OPEN_EXTERNAL;
+                this.region_command(&RegionCommand::menu(open), window, cx);
+            });
+        })
+        .detach();
     }
 
     /// A step entry key: runs its command, except that a held key repeats
@@ -2168,6 +2258,7 @@ impl DocumentWindow {
             )
             .on_action(cx.listener(Self::run_command))
             .on_action(cx.listener(Self::step_key))
+            .on_action(cx.listener(Self::region_command))
             .on_action(cx.listener(Self::run_mixer_item))
             .on_action(cx.listener(Self::run_modify_template))
             .on_action(cx.listener(Self::play_stop))

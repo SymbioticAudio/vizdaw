@@ -458,6 +458,25 @@ pub fn handle(command: &Command, cx: &mut App) -> Handled {
         {
             files::run_plugins(id, args, cx)
         }
+        // A Region command: Reload's import is answered when it ends, as
+        // `media.import`'s.
+        Command::CommandRun { id, args, window } if menus::is_region(id) => {
+            let entry = match target(window.as_ref(), cx) {
+                Ok(entry) => entry,
+                Err(e) => return Handled::Reply(Err(e)),
+            };
+            match run_routed(id, args, &entry, cx) {
+                Ok(commands::Ran { job: Some(job), .. }) => Handled::Job {
+                    command: id.clone(),
+                    doc: entry.doc,
+                    job,
+                },
+                Ok(ran) => {
+                    Handled::Reply(Ok(ran_json(id, entry.doc, &entry, ran.undo, ran.status)))
+                }
+                Err(e) => Handled::Reply(Err(e)),
+            }
+        }
         other => Handled::Reply(answer(other, cx)),
     }
 }
@@ -686,43 +705,7 @@ fn run_command(
         // The Modify commands run as the document's; a panel task opens
         // the panel afterwards.
         _ if menus::routed(id) || MODIFY_COMMANDS.contains(&id) => {
-            let ran = app.update(cx, |s, cx| {
-                cx.notify();
-                // The nudges read the app's Settings › Editing steps.
-                let nudge = s.editing.nudge().clone();
-                s.store.with_document(doc, |d, _| {
-                    // A result's `status` is this command's own: what an
-                    // earlier action left is cleared first.
-                    d.set_status(None);
-                    d.set_nudge_settings(nudge);
-                    // Aimed at an editor window, an editor command acts
-                    // on that window (Ruling 2).
-                    commands::run_in(id, args, d, entry.kind.torn())
-                })
-            });
-            let ran = ran.ok_or_else(closed)??;
-            if alert_id(cx) != before {
-                return Err(failure(before, "the command failed", cx));
-            }
-            if let Some(w) = ran.open_editor_window
-                && crate::editor_windows::open_editor_window(doc, w, cx).is_none()
-            {
-                return Err(failure(before, "the window did not open", cx));
-            }
-            if ran.open_mixer_window {
-                // Opened here, once: the key is not delivered to the
-                // window as well (see `key_strokes`), so its binding does
-                // not open it again.
-                if let Err(m) = DocumentWindow::open_mixer(&app, doc, cx) {
-                    return Err(failure(before, &m, cx));
-                }
-            }
-            if ran.open_modify_panel {
-                crate::modify_panel::open_modify_panel(doc, cx);
-                if alert_id(cx) != before {
-                    return Err(failure(before, "the panel did not open", cx));
-                }
-            }
+            let ran = run_routed(id, args, entry, cx)?;
             return Ok(ran_json(id, doc, entry, ran.undo, ran.status));
         }
         // Record, step entry, the channel's record commands and the track
@@ -811,6 +794,62 @@ fn run_command(
         .document(doc)
         .and_then(|d| d.snapshot().undo_label.clone());
     Ok(ran_json(id, doc, entry, undo, None))
+}
+
+/// A routed command (`menus::routed`) on `entry`'s document, as
+/// `commands::run_in` runs it; what it asks the UI for (an editor window,
+/// the Mixer window, the Modify panel) opens here. An alert it raised is
+/// the call's failure.
+fn run_routed(
+    id: &str,
+    args: &[(String, ArgValue)],
+    entry: &WindowEntry,
+    cx: &mut App,
+) -> Result<commands::Ran, ControlError> {
+    let app = AppState::global(cx);
+    let doc = entry.doc;
+    let before = alert_id(cx);
+    let ran = app.update(cx, |s, cx| {
+        cx.notify();
+        // The nudges read the app's Settings › Editing steps, the Region
+        // commands its crossfade and editor (slice 10g Ruling 7).
+        let nudge = s.editing.nudge().clone();
+        let region = s.region_prefs();
+        // `with_document` starts a Normalize the command queued.
+        s.store.with_document(doc, |d, _| {
+            // A result's `status` is this command's own: what an earlier
+            // action left is cleared first.
+            d.set_status(None);
+            d.set_nudge_settings(nudge);
+            d.set_region_prefs(region);
+            // Aimed at an editor window, an editor command acts on that
+            // window (Ruling 2).
+            commands::run_in(id, args, d, entry.kind.torn())
+        })
+    });
+    let ran = ran.ok_or_else(closed)??;
+    if alert_id(cx) != before {
+        return Err(failure(before, "the command failed", cx));
+    }
+    if let Some(w) = ran.open_editor_window
+        && crate::editor_windows::open_editor_window(doc, w, cx).is_none()
+    {
+        return Err(failure(before, "the window did not open", cx));
+    }
+    if ran.open_mixer_window {
+        // Opened here, once: the key is not delivered to the window as
+        // well (see `key_strokes`), so its binding does not open it again.
+        if let Err(m) = DocumentWindow::open_mixer(&app, doc, cx) {
+            return Err(failure(before, &m, cx));
+        }
+    }
+    if ran.open_modify_panel {
+        crate::modify_panel::open_modify_panel(doc, cx);
+        if alert_id(cx) != before {
+            return Err(failure(before, "the panel did not open", cx));
+        }
+    }
+    Ok(ran)
 }
 
 /// A command a surface's programmatic event asked for (`surface.inject`,
@@ -1483,6 +1522,19 @@ fn key_strokes(
         if let Some(id) = bound_command(entry, k, cx)
             && !closes_itself(entry, id)
         {
+            // A Region key runs as the keyboard runs it, through the
+            // window (Ruling 9: Open with no editor says so in the status
+            // line and never asks).
+            if commands::REGION_COMMANDS.contains(&id)
+                && let Some(h) = entry.document_window()
+            {
+                h.update(cx, |v, window, cx| {
+                    v.region_command(&menus::RegionCommand::key(id), window, cx)
+                })
+                .map_err(|_| gone())?;
+                sent += 2;
+                continue;
+            }
             let ran = match app_wide(id, &[], cx) {
                 Some(r) => r,
                 None => run_command(id, &[], entry, cx),

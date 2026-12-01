@@ -418,6 +418,30 @@ impl AppState {
             handle: handle.into(),
             kind,
         });
+        // A document opening takes Settings › Editing's Region parts.
+        self.push_region_prefs();
+    }
+
+    /// Settings › Editing's parts the Region commands read (slice 10g
+    /// Ruling 7): the default crossfade and the external editor.
+    pub fn region_prefs(&self) -> vizdaw_app::region_commands::RegionPrefs {
+        vizdaw_app::region_commands::RegionPrefs {
+            crossfade_ms: self.editing.crossfade_ms(),
+            editor: self.editing.external_editor_choice(),
+        }
+    }
+
+    /// Stamps [`region_prefs`](Self::region_prefs) on every document with
+    /// a window: when one opens and when Settings › Editing changes. A
+    /// document writes them only when they changed.
+    pub fn push_region_prefs(&mut self) {
+        let prefs = self.region_prefs();
+        let docs: Vec<DocId> = self.windows.iter().map(|w| w.doc).collect();
+        for doc in docs {
+            if let Some(d) = self.store.document_mut(doc) {
+                d.set_region_prefs(prefs.clone());
+            }
+        }
     }
 
     /// The window `token` went (a Mixer window closing; its document

@@ -377,9 +377,14 @@ fn the_drum_menu_is_in_the_menu_bar(cx: &mut TestAppContext) {
     let mut s = drums_grid(cx);
     let m = s.menu_model();
     let titles: Vec<&str> = m.menus.iter().map(|m| m.title.as_str()).collect();
+    // After Track and the Region menu (slice 10g Ruling 8).
     let track = titles.iter().position(|t| *t == "Track").unwrap();
-    assert_eq!(titles[track + 1], "Drum", "{titles:?}");
-    let drum = &m.menus[track + 1];
+    assert_eq!(
+        titles[track + 1..track + 3],
+        ["Region", "Drum"],
+        "{titles:?}"
+    );
+    let drum = &m.menus[track + 2];
     let items: Vec<(Option<&str>, Option<bool>)> = drum
         .items
         .iter()

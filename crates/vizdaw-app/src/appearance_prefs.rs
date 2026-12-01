@@ -122,5 +122,6 @@ pub fn run_ui_theme(
         open_mixer_window: false,
         open_modify_panel: false,
         open_editor_window: None,
+        job: None,
     })
 }

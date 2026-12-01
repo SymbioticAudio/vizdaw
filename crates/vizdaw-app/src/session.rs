@@ -33,9 +33,10 @@ use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, AafInfoRow, AudioSettingsRow, BounceCheckRow,
     BounceRequestRow, BounceResultRow, BounceSettingsRow, ClipExportRequestRow, ClipNamesRow,
     DawprojectExportRequestRow, DawprojectImportRequestRow, DawprojectInfoRow,
-    DawprojectMergeRequestRow, ForDawCheckRow, ForDawRequestRow, ImportTargetRow, JobRow, MediaRow,
-    MidiFileInfoRow, MidiImportRequestRow, OpenOptions, ProjectFormatRow, ProjectInfoRow,
-    RecoveryInfo, ReportRow, SmfExportRequestRow, SnapshotRow, SongInfoRow,
+    DawprojectMergeRequestRow, ExternalEditRow, ExternalEditStateRow, ForDawCheckRow,
+    ForDawRequestRow, ImportTargetRow, JobRow, MediaRow, MidiFileInfoRow, MidiImportRequestRow,
+    OpenOptions, ProjectFormatRow, ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow,
+    SnapshotRow, SongInfoRow,
 };
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
 use vizdaw_ffi::{ClickRow, InputInfoRow, OverviewRows};
@@ -410,6 +411,16 @@ pub trait DocSession: Send + Sync {
     /// reaches `peak_db` (−96…0 dBFS), one undo step; `Busy` while an
     /// overview is still being built.
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError>;
+    /// Open in External Editor: writes region `event`'s span as a WAV
+    /// copy under `Media/Edits` and keeps it as the region's copy while
+    /// the project is open.
+    fn open_external(&self, event: u64) -> Result<ExternalEditRow, VizError>;
+    /// What Reload finds for region `event`: its copy, a copy that is
+    /// gone, or no external edit.
+    fn external_edit(&self, event: u64) -> Result<ExternalEditStateRow, VizError>;
+    /// Starts importing region `event`'s copy at `path` (an External Edit
+    /// job): its ID. `Busy` while a media job is unapplied.
+    fn apply_external_edit(&self, event: u64, path: String) -> Result<u64, VizError>;
     /// The frame of `media` nearest `frame` where the signal crosses zero,
     /// within `radius` frames each side (`frame` when none is found).
     fn zero_crossing(&self, media: u64, frame: u64, radius: u64) -> Result<u64, VizError>;
@@ -991,6 +1002,15 @@ impl DocSession for Session {
     }
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
         Session::normalize_regions(self, events, peak_db)
+    }
+    fn open_external(&self, event: u64) -> Result<ExternalEditRow, VizError> {
+        Session::open_external(self, event)
+    }
+    fn external_edit(&self, event: u64) -> Result<ExternalEditStateRow, VizError> {
+        Session::external_edit(self, event)
+    }
+    fn apply_external_edit(&self, event: u64, path: String) -> Result<u64, VizError> {
+        Session::apply_external_edit(self, event, path)
     }
     fn zero_crossing(&self, media: u64, frame: u64, radius: u64) -> Result<u64, VizError> {
         Session::zero_crossing(self, media, frame, radius)

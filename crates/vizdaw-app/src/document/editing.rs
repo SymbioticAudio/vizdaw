@@ -50,7 +50,7 @@ impl DocumentModel {
 
     /// Sends one editor command (one undo step): its snapshot is applied
     /// and the selection re-read. A refusal is the status; refused while a
-    /// drag is open. Whether it applied.
+    /// drag or a Normalize is open. Whether it applied.
     pub fn edit(&mut self, cmd: EditCommand) -> bool {
         self.change(|s| s.edit(cmd))
     }
@@ -77,6 +77,9 @@ impl DocumentModel {
     ) -> bool {
         if self.editor.gesture_open() {
             self.status = Some(GESTURE_OPEN.into());
+            return false;
+        }
+        if self.refuse_while_normalizing() {
             return false;
         }
         match body(self.session.as_ref()) {

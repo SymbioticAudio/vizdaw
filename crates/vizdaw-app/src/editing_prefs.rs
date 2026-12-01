@@ -17,11 +17,15 @@ use vizdaw_ffi::events::MeterEntryRow;
 use crate::arrangement::{PPQ, bar_at};
 use crate::editor::{Division, Snap};
 use crate::prefs::Prefs;
+use crate::region_commands::ExternalEditorChoice;
 
 pub const NUDGE_KEY: &str = "nudge";
 pub const CROSSFADE_KEY: &str = "crossfadeMs";
 pub const ZERO_CROSSINGS_KEY: &str = "zeroCrossings";
 pub const EXTERNAL_EDITOR_KEY: &str = "externalEditor";
+/// `VIZDAW_EXTERNAL_EDITOR=stub`: the e2e's editor, which opens nothing
+/// (`M/ExternalEditModel.swift:64-75`).
+pub const EXTERNAL_EDITOR_ENV: &str = "VIZDAW_EXTERNAL_EDITOR";
 
 /// The default crossfade's range and default, ms (`Nudge.swift:97-98`).
 pub const CROSSFADE_MIN: f64 = 1.;
@@ -315,6 +319,18 @@ impl NudgeSettings {
     }
 }
 
+/// Whether `value` (of `VIZDAW_EXTERNAL_EDITOR`) asks for the stub:
+/// exactly `stub`.
+pub fn stub_requested(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "stub")
+}
+
+/// `VIZDAW_EXTERNAL_EDITOR=stub` in the app's environment, read once.
+pub fn stub_editor() -> bool {
+    static STUB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STUB.get_or_init(|| stub_requested(std::env::var_os(EXTERNAL_EDITOR_ENV).as_deref()))
+}
+
 fn clamp_crossfade(v: f64) -> f64 {
     if v.is_nan() {
         CROSSFADE_DEFAULT
@@ -400,6 +416,23 @@ impl EditingPrefs {
 
     pub fn external_editor(&self) -> Option<&Path> {
         self.external_editor.as_deref()
+    }
+
+    /// The editor the Region commands use: the stub under
+    /// `VIZDAW_EXTERNAL_EDITOR=stub` (read once, at the first call), else
+    /// the chosen application, else none.
+    pub fn external_editor_choice(&self) -> ExternalEditorChoice {
+        self.external_editor_choice_with(stub_editor())
+    }
+
+    /// [`external_editor_choice`](Self::external_editor_choice) with the
+    /// stub flag given (tests).
+    pub fn external_editor_choice_with(&self, stub: bool) -> ExternalEditorChoice {
+        match (&self.external_editor, stub) {
+            (_, true) => ExternalEditorChoice::Stub,
+            (Some(p), false) => ExternalEditorChoice::App(p.clone()),
+            (None, false) => ExternalEditorChoice::None,
+        }
     }
 
     /// Why the last write failed (`None` after one that took).

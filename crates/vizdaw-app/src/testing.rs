@@ -50,10 +50,10 @@ use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, AafInfoRow, BitDepthRow, BounceCheckRow,
     BounceRequestRow, BounceResultRow, BounceSettingsRow, ClipExportRequestRow, ClipNamesRow,
     DawprojectExportRequestRow, DawprojectImportRequestRow, DawprojectInfoRow,
-    DawprojectMergeRequestRow, ForDawCheckRow, ForDawRequestRow, ImportTargetRow, JobKindRow,
-    JobRow, JobStateRow, MediaRow, MergePreviewRow, MidiFileInfoRow, MidiImportRequestRow,
-    OpenOptions, ProjectFormatRow, ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow,
-    SnapshotRow, SongInfoRow,
+    DawprojectMergeRequestRow, ExternalEditRow, ExternalEditStateRow, ForDawCheckRow,
+    ForDawRequestRow, ImportTargetRow, JobKindRow, JobRow, JobStateRow, MediaRow, MergePreviewRow,
+    MidiFileInfoRow, MidiImportRequestRow, OpenOptions, ProjectFormatRow, ProjectInfoRow,
+    RecoveryInfo, ReportRow, SmfExportRequestRow, SnapshotRow, SongInfoRow,
 };
 use vizdaw_ffi::{AudioSettingsRow, ClickRow, InputInfoRow, OverviewRows, OverviewStateRow};
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
@@ -69,6 +69,8 @@ struct State {
     step_error: Option<VizError>,
     save_error: Option<VizError>,
     calls: Vec<String>,
+    /// Whether `snapshot()` is listed in `calls`.
+    log_snapshots: bool,
     lanes: HashMap<u64, Vec<LaneRow>>,
     edits: Vec<EditCommand>,
     edit_error: Option<VizError>,
@@ -167,7 +169,31 @@ struct State {
     modify: Modify,
     /// The Drum Grid's drum tracks (slice 10d).
     drums: Drums,
+    /// The external sample editor's copies and imports (slice 10g).
+    external: External,
 }
+
+/// The fake's external sample editor (slice 10g Task 3; Swift
+/// `T/FakeSession.swift:1255-1291`).
+#[derive(Default)]
+struct External {
+    /// The copy `open_external` writes per region (else
+    /// [`EXTERNAL_COPY`]).
+    copies: HashMap<u64, String>,
+    /// What `external_edit` answers per region: the copy `open_external`
+    /// made, else `NoEdit`.
+    states: HashMap<u64, ExternalEditStateRow>,
+    /// Every `apply_external_edit(event, path)` that started a job.
+    applied: Vec<(u64, String)>,
+    /// What `apply_external_edit` refuses with, while set.
+    apply_error: Option<VizError>,
+    /// The External Edit jobs' rows, by ID (running until set).
+    jobs: HashMap<u64, JobRow>,
+}
+
+/// The copy `open_external` writes when none is scripted (Swift
+/// `T/FakeSession.swift:1277`).
+pub const EXTERNAL_COPY: &str = "/tmp/p.vizdaw/Media/Edits/Kick edit 1.wav";
 
 /// The fake's Drum Grid side (slice 10d): the drum tracks per sequence
 /// and their reads.
@@ -317,6 +343,10 @@ struct AudioScript {
     /// The thread each `overview` and `region_envelope` read ran on.
     threads: Vec<std::thread::ThreadId>,
     envelope_holds: VecDeque<Arc<ReadHold>>,
+    /// The thread each `normalize_regions` ran on, and the holds queued
+    /// for it (slice 10g Task 2).
+    normalize_threads: Vec<std::thread::ThreadId>,
+    normalize_holds: VecDeque<Arc<ReadHold>>,
 }
 
 /// How a scripted job ends.
@@ -603,6 +633,7 @@ impl FakeSession {
             winds: vec![],
             wind_attempts: 0,
             hold_ends: 0,
+            log_snapshots: false,
             jump_error: None,
             loop_error: None,
             looped: false,
@@ -672,6 +703,7 @@ impl FakeSession {
             surfaces: Surfaces::default(),
             modify: Modify::default(),
             drums: Drums::default(),
+            external: External::default(),
         }))
     }
 
@@ -838,6 +870,25 @@ impl FakeSession {
     /// `normalizations`; a refused one is not listed).
     pub fn normalizations(&self) -> Vec<(Vec<u64>, f32)> {
         self.st().audio.normalizations.clone()
+    }
+
+    /// The thread each `normalize_regions` ran on, in order.
+    pub fn normalize_threads(&self) -> Vec<std::thread::ThreadId> {
+        self.st().audio.normalize_threads.clone()
+    }
+
+    /// Holds the next `normalize_regions` (queued): it takes its answer,
+    /// then waits for the release.
+    pub fn hold_normalize(&self) -> Arc<ReadHold> {
+        let h = Arc::new(ReadHold::default());
+        self.st().audio.normalize_holds.push_back(h.clone());
+        h
+    }
+
+    /// Whether `snapshot()` is listed in [`FakeSession::calls`] from now on
+    /// (off by default: every document reads one when it opens).
+    pub fn log_snapshots(&self, on: bool) {
+        self.st().log_snapshots = on;
     }
 
     /// The error `normalize_regions` answers with (`None`: it applies).
@@ -1598,6 +1649,46 @@ impl FakeSession {
     }
 }
 
+/// The external sample editor (slice 10g Task 3).
+impl FakeSession {
+    /// The copy `open_external(event)` writes.
+    pub fn set_external_copy(&self, event: u64, path: &str) {
+        self.st().external.copies.insert(event, path.into());
+    }
+
+    /// What `external_edit(event)` answers.
+    pub fn set_external_state(&self, event: u64, state: ExternalEditStateRow) {
+        self.st().external.states.insert(event, state);
+    }
+
+    /// `apply_external_edit` refuses with `e` (`None`: it starts a job).
+    pub fn set_apply_external_error(&self, e: Option<VizError>) {
+        self.st().external.apply_error = e;
+    }
+
+    /// Every `apply_external_edit(event, path)` that started a job.
+    pub fn applied_external(&self) -> Vec<(u64, String)> {
+        self.st().external.applied.clone()
+    }
+
+    /// External Edit job `id` answers `state` from now on.
+    pub fn set_job_state(&self, id: u64, state: JobStateRow) {
+        if let Some(j) = self.st().external.jobs.get_mut(&id) {
+            j.state = state;
+            if state != JobStateRow::Running {
+                j.progress = 1.0;
+            }
+        }
+    }
+
+    /// External Edit job `id`'s message (a failure's why).
+    pub fn set_job_message(&self, id: u64, message: Option<&str>) {
+        if let Some(j) = self.st().external.jobs.get_mut(&id) {
+            j.message = message.map(String::from);
+        }
+    }
+}
+
 /// Files and jobs (slice 7a): scripted jobs and the file reads.
 impl FakeSession {
     /// The next job started runs `script` (queued: several start in turn;
@@ -2337,6 +2428,12 @@ impl DocSession for FakeSession {
         Ok(())
     }
     fn snapshot(&self) -> Result<DocSnapshot, VizError> {
+        {
+            let mut s = self.st();
+            if s.log_snapshots {
+                s.calls.push("snapshot".into());
+            }
+        }
         Ok(self.snap())
     }
     fn undo(&self) -> Result<DocSnapshot, VizError> {
@@ -3344,6 +3441,9 @@ impl DocSession for FakeSession {
     fn job(&self, id: u64) -> Result<JobRow, VizError> {
         let mut s = self.st();
         Self::read(&mut s, "job")?;
+        if let Some(j) = s.external.jobs.get(&id) {
+            return Ok(j.clone());
+        }
         let row = Self::poll(&mut s.files, id)?;
         let just_ended = Self::job_mut(&mut s.files, id)
             .is_ok_and(|j| j.polls == j.script.steps.len() + 1 && !j.cancelled);
@@ -3843,13 +3943,80 @@ impl DocSession for FakeSession {
         answer
     }
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
+        let (answer, hold) = {
+            let mut s = self.st();
+            s.calls.push("normalize_regions".into());
+            s.audio.normalize_threads.push(std::thread::current().id());
+            let hold = s.audio.normalize_holds.pop_front();
+            let answer = match s.audio.normalize_error.clone() {
+                Some(e) => Err(e),
+                None => {
+                    s.audio.normalizations.push((events, peak_db));
+                    Ok(Self::command_result(&mut s))
+                }
+            };
+            (answer, hold)
+        };
+        if let Some(h) = hold {
+            h.hold();
+        }
+        answer
+    }
+    fn open_external(&self, event: u64) -> Result<ExternalEditRow, VizError> {
         let mut s = self.st();
-        s.calls.push("normalize_regions".into());
-        if let Some(e) = s.audio.normalize_error.clone() {
+        Self::scripted(&mut s, "open_external")?;
+        s.calls.push(format!("open_external({event})"));
+        let path = s
+            .external
+            .copies
+            .get(&event)
+            .cloned()
+            .unwrap_or_else(|| EXTERNAL_COPY.into());
+        let row = ExternalEditRow {
+            event,
+            path,
+            from: 1,
+        };
+        s.external
+            .states
+            .insert(event, ExternalEditStateRow::Copy { row: row.clone() });
+        Ok(row)
+    }
+    fn external_edit(&self, event: u64) -> Result<ExternalEditStateRow, VizError> {
+        let mut s = self.st();
+        Self::read(&mut s, "external_edit")?;
+        Ok(s.external
+            .states
+            .get(&event)
+            .cloned()
+            .unwrap_or(ExternalEditStateRow::NoEdit))
+    }
+    fn apply_external_edit(&self, event: u64, path: String) -> Result<u64, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "apply_external_edit")?;
+        if let Some(e) = s.external.apply_error.clone() {
             return Err(e);
         }
-        s.audio.normalizations.push((events, peak_db));
-        Ok(Self::command_result(&mut s))
+        s.calls.push(format!("apply_external_edit({event},{path})"));
+        s.external.applied.push((event, path));
+        // Swift's IDs: 5001, 5002 … (`T/FakeSession.swift:1285`).
+        let id = 5000 + s.external.applied.len() as u64;
+        s.external.jobs.insert(
+            id,
+            JobRow {
+                id,
+                kind: JobKindRow::ExternalEdit,
+                progress: 0.4,
+                state: JobStateRow::Running,
+                message: None,
+                problems: vec![],
+                created: vec![],
+                report: None,
+                written: vec![],
+                merge: None,
+            },
+        );
+        Ok(id)
     }
     fn zero_crossing(&self, media: u64, frame: u64, radius: u64) -> Result<u64, VizError> {
         let mut s = self.st();
@@ -4247,6 +4414,63 @@ pub fn audio_fake_with(o: AudioFakeOptions) -> FakeSession {
     } else {
         vec![]
     });
+    f
+}
+
+/// The Region menu's document (Swift `RegionCommandsTests.model()`,
+/// `T/RegionCommandsTests.swift:10-14`): [`audio_fake`], so its regions
+/// 71–73 on Groove (3, 30) take Swift's events 5 and 6's place.
+pub fn region_fake() -> FakeSession {
+    audio_fake()
+}
+
+/// An audio region of media 5 ([`audio_media_row`], 48 kHz) with no
+/// fades (Swift `regionRow`, which used media 7 and the project's rate).
+fn xfade_region(id: u64, tick: i64, duration: i64, frames: u64) -> EventRow {
+    let mut r = EventRow::blank(id, tick, EventKindRow::AudioRegion);
+    r.duration = duration;
+    r.media = Some(5);
+    r.frames = frames;
+    r
+}
+
+/// The crossfade rows of 3/30 (`T/RegionCommandsTests.swift:85-93`): A
+/// (10, from tick 0) and B (11), which starts inside it, crossfaded over
+/// 24 000 frames.
+fn xfade_rows() -> Vec<EventRow> {
+    let a = xfade_region(10, 0, 61_440, 96_000);
+    let mut b = xfade_region(11, 30_720, 61_440, 96_000);
+    b.overlap_with = Some(10);
+    b.overlap_frames = 24_000;
+    b.crossfade = true;
+    vec![a, b]
+}
+
+/// Swift `crossfadeModel()` (`T/RegionCommandsTests.swift:85-100`) on
+/// [`region_fake`]: Groove (3, 30) holds A (10) and B (11), crossfaded
+/// over A; Chords (3, 31) holds the note (1) and a lone region C (12).
+pub fn crossfade_fake() -> FakeSession {
+    let f = region_fake();
+    f.set_events(3, 30, xfade_rows());
+    f.set_events(
+        3,
+        31,
+        vec![note_row(1, 0, 60), xfade_region(12, 0, 100, 10)],
+    );
+    f
+}
+
+/// Swift `fadeShapeModel()` (`T/RegionCommandsTests.swift:362-377`):
+/// [`crossfade_fake`] with D (13) on Groove, its fade in 96 frames and
+/// its fade out 480 (10 ms), both linear.
+pub fn fade_shape_fake() -> FakeSession {
+    let f = crossfade_fake();
+    let mut d = xfade_region(13, 200_000, 61_440, 96_000);
+    d.fade_in.length = 96;
+    d.fade_out.length = 480;
+    let mut rows = xfade_rows();
+    rows.push(d);
+    f.set_events(3, 30, rows);
     f
 }
 
