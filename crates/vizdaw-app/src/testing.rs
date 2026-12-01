@@ -26,8 +26,8 @@ use vizdaw_ffi::events::{
 };
 use vizdaw_ffi::live::InputChannelsRow;
 use vizdaw_ffi::mixer::{
-    BusRow, DestRow, GroupRow, MidiMixRow, MixerLevels, MixerSnapshot, StripColourRow,
-    StripKindRow, StripRow, SwatchRow, VcaRow,
+    BusRow, DestRow, GroupRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow,
+    StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow, SettingsEdit};
 use vizdaw_ffi::record::{RecordLaneRow, RecordSpecRow, RecordStateRow, RecoveredFileRow};
@@ -37,7 +37,7 @@ use vizdaw_ffi::session::CopiesSizeRow;
 use vizdaw_ffi::session::click::ClickModeRow;
 use vizdaw_ffi::snapshot::ParamRow;
 use vizdaw_ffi::snapshot::{
-    DocSnapshot, LaneRow, PluginFormatTag, PluginRefRow, SeqRow, SlotRow, SlotStatus,
+    DocSnapshot, LaneRow, PluginFormatTag, PluginRefRow, SeqRow, SlotRow, SlotStatus, TakeRow,
     TransportState,
 };
 use vizdaw_ffi::step::{StepInputRow, StepKindRow, StepRecordRow, StepResultRow, StepStateRow};
@@ -107,6 +107,11 @@ struct State {
     next_errors: HashMap<String, VecDeque<VizError>>,
     dests: Vec<DestRow>,
     dest_reads: usize,
+    /// Each `track_synth` the fake took: seq, lane, first, stereo,
+    /// arm_midi, mute_after.
+    track_synth_calls: Vec<(u64, u64, u16, bool, bool, bool)>,
+    /// What `output_paths` answers with.
+    output_paths: Vec<OutputPathRow>,
     lanes_reads: usize,
     event_reads: usize,
     auditions: Vec<(String, u8, u64, u16)>,
@@ -650,6 +655,8 @@ impl FakeSession {
             next_errors: HashMap::new(),
             dests: vec![],
             dest_reads: 0,
+            track_synth_calls: vec![],
+            output_paths: vec![],
             lanes_reads: 0,
             event_reads: 0,
             auditions: vec![],
@@ -764,6 +771,21 @@ impl FakeSession {
     /// Scripts the lanes `lanes(seq)` returns.
     pub fn set_lanes(&self, seq: u64, rows: Vec<LaneRow>) {
         self.st().lanes.insert(seq, rows);
+    }
+
+    /// Marks track `lane` of `seq` as Co-Producer's (or not), as the
+    /// core's `co_producer` flag reads.
+    pub fn set_co_producer(&self, seq: u64, lane: u64, on: bool) {
+        if let Some(l) = Self::lane_mut(&mut self.st(), seq, lane) {
+            l.co_producer = on;
+        }
+    }
+
+    /// Marks strip `strip` as Co-Producer's (or not).
+    pub fn set_strip_co_producer(&self, strip: u64, on: bool) {
+        if let Some(s) = self.st().mixer.strips.iter_mut().find(|s| s.id == strip) {
+            s.co_producer = on;
+        }
     }
 
     /// Sequence `seq`'s lanes as the session holds them now.
@@ -1165,7 +1187,9 @@ impl FakeSession {
 
     /// Makes `call` (`begin_edit`, `edit_gesture`, `end_edit`,
     /// `abort_edit`, `edit_all`, `seconds_at`, `ticks_at`, `ui_layout`,
-    /// `set_ui_layout`, `destinations`, `lanes`, `lane_events`, `audition`) answer `e` every time (`None`: normally again).
+    /// `set_ui_layout`, `destinations`, `lanes`, `lane_events`, `audition`,
+    /// `set_destination_mpe`, `track_synth`) answer `e` every time
+    /// (`None`: normally again).
     pub fn set_call_error(&self, call: &str, e: Option<VizError>) {
         let mut s = self.st();
         match e {
@@ -1216,6 +1240,27 @@ impl FakeSession {
     /// The instrument list `destinations` answers with.
     pub fn set_destinations(&self, rows: Vec<DestRow>) {
         self.st().dests = rows;
+    }
+
+    /// The output paths `output_paths` answers with.
+    pub fn set_output_paths(&self, rows: Vec<OutputPathRow>) {
+        self.st().output_paths = rows;
+    }
+
+    /// What `output_paths` fails with every time (`None`: it answers).
+    pub fn set_output_paths_error(&self, e: Option<VizError>) {
+        self.set_call_error("output_paths", e);
+    }
+
+    /// Each `track_synth` the fake took (a refused one is not listed):
+    /// seq, lane, first channel (0-based), stereo, arm_midi, mute_after.
+    pub fn track_synth_calls(&self) -> Vec<(u64, u64, u16, bool, bool, bool)> {
+        self.st().track_synth_calls.clone()
+    }
+
+    /// What `track_synth` fails with every time (`None`: it answers).
+    pub fn set_synth_error(&self, e: Option<VizError>) {
+        self.set_call_error("track_synth", e);
     }
 
     /// `destinations` calls.
@@ -2570,6 +2615,27 @@ impl DocSession for FakeSession {
         }
         Ok(Self::command_result(&mut s))
     }
+    fn make_mine_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "make_mine_track")?;
+        s.calls.push(format!("make_mine_track({seq},{lane})"));
+        if let Some(l) = Self::lane_mut(&mut s, seq, lane) {
+            l.co_producer = false;
+        }
+        Ok(Self::command_result(&mut s))
+    }
+    fn make_mine_strip(&self, strip: u64) -> Result<DocSnapshot, VizError> {
+        self.mixer_edit(
+            "make_mine_strip",
+            format!("make_mine_strip({strip})"),
+            |m| {
+                if let Some(s) = m.strips.iter_mut().find(|s| s.id == strip) {
+                    s.co_producer = false;
+                }
+                Ok(())
+            },
+        )
+    }
     fn edit(&self, cmd: EditCommand) -> Result<DocSnapshot, VizError> {
         let mut s = self.st();
         if s.open_edit.is_some() {
@@ -2631,8 +2697,31 @@ impl DocSession for FakeSession {
         {
             l.is_drum = *drum;
         }
+        // As the core's: a chain that breaks the model's rules (more than
+        // eight effects, a value out of range) is refused. It reached the
+        // core, so the attempt is listed in `edits`; nothing applies.
+        if let EditCommand::Lane {
+            edit: LaneEdit::SetInputFx { chain, .. },
+        } = &cmd
+        {
+            let model: Vec<core_model::input_fx::InputFx> = chain.iter().map(Into::into).collect();
+            if let Err(e) = core_model::input_fx::check_chain(&model) {
+                s.edits.push(cmd);
+                return Err(e.into());
+            }
+        }
         if let EditCommand::Lane { edit } = &cmd {
             match edit {
+                LaneEdit::SetMpe { seq, lane, mpe } => {
+                    if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                        l.mpe = *mpe;
+                    }
+                }
+                LaneEdit::SetInputFx { seq, lane, chain } => {
+                    if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                        l.input_fx = chain.clone();
+                    }
+                }
                 LaneEdit::Rename { seq, lane, name } => {
                     if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
                         l.name = name.clone();
@@ -2831,6 +2920,12 @@ impl DocSession for FakeSession {
         s.dest_reads += 1;
         Self::scripted(&mut s, "destinations")?;
         Ok(s.dests.clone())
+    }
+    fn output_paths(&self) -> Result<Vec<OutputPathRow>, VizError> {
+        let mut s = self.st();
+        s.calls.push("output_paths".into());
+        Self::scripted(&mut s, "output_paths")?;
+        Ok(s.output_paths.clone())
     }
     fn begin_edit(&self, label: &str) -> Result<(), VizError> {
         let mut s = self.st();
@@ -3375,6 +3470,47 @@ impl DocSession for FakeSession {
         if let Some(d) = s.dests.iter_mut().find(|d| d.id == dest) {
             d.midi_mix = mix;
         }
+        Ok(Self::command_result(&mut s))
+    }
+    fn set_destination_mpe(
+        &self,
+        dest: u64,
+        mpe: Option<vizdaw_ffi::mpe::MpeRow>,
+    ) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "set_destination_mpe")?;
+        let shown = match mpe {
+            None => "None".to_owned(),
+            Some(m) => format!("Some({:?},{},{})", m.zone, m.members, m.bend_range),
+        };
+        s.calls.push(format!("set_destination_mpe({dest},{shown})"));
+        if let Some(d) = s.dests.iter_mut().find(|d| d.id == dest) {
+            d.mpe = mpe;
+        }
+        Ok(Self::command_result(&mut s))
+    }
+    fn track_synth(
+        &self,
+        seq: u64,
+        lane: u64,
+        first: u16,
+        stereo: bool,
+        arm_midi: bool,
+        mute_after: bool,
+    ) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "track_synth")?;
+        // As the core's `check_idle`: not with an edit open.
+        if s.open_edit.is_some() {
+            return Err(VizError::Busy {
+                message: "Finish the open edit first.".into(),
+            });
+        }
+        s.calls.push(format!(
+            "track_synth({seq},{lane},{first},{stereo},{arm_midi},{mute_after})"
+        ));
+        s.track_synth_calls
+            .push((seq, lane, first, stereo, arm_midi, mute_after));
         Ok(Self::command_result(&mut s))
     }
     fn preview_midi_mix(
@@ -4324,6 +4460,56 @@ pub fn editor_fake() -> FakeSession {
         }],
     );
     f.set_blocks(3, 31, vec![block_row(0, BAR, &[1])]);
+    f
+}
+
+/// [`editor_fake`] with takes (Swift `takesDemo()`,
+/// `T/TakeCommandsTests.swift:10-24`): Song (3)'s Groove (30) holds Take 1
+/// (300) and Take 2 (301, playing); Chords (31) its one take, Take 1
+/// (310).
+pub fn takes_fake() -> FakeSession {
+    let f = editor_fake();
+    let take = |id: u64, name: &str| TakeRow {
+        id,
+        name: name.into(),
+        midi_event_count: 0,
+        region_count: 0,
+    };
+    let mut lanes = f.lanes_of(3);
+    lanes[0].takes = vec![take(300, "Take 1"), take(301, "Take 2")];
+    lanes[0].active_take_id = 301;
+    lanes[0].take_count = 2;
+    lanes[0].active_take = "Take 2".into();
+    lanes[1].takes = vec![take(310, "Take 1")];
+    lanes[1].active_take_id = 310;
+    f.set_lanes(3, lanes);
+    f
+}
+
+/// [`editor_fake`] with routing (Swift `T/TrackCommandsTests.swift:174-177`):
+/// Chords (31) is an audio track on output 5; the output paths are 5
+/// "Audio 1" and 6 "Audio 2". Groove (30) plays destination Piano (5) of
+/// Piano (5) and Bass Synth (6).
+pub fn routing_fake() -> FakeSession {
+    let f = editor_fake();
+    let mut lanes = f.lanes_of(3);
+    lanes[0].midi_dest = Some(5);
+    lanes[0].destination = Some("Piano".into());
+    lanes[1].kind = TrackKindRow::Audio;
+    lanes[1].audio_out = Some(5);
+    lanes[1].audio_out_name = Some("Audio 1".into());
+    f.set_lanes(3, lanes);
+    f.set_output_paths(vec![
+        OutputPathRow {
+            id: 5,
+            name: "Audio 1".into(),
+        },
+        OutputPathRow {
+            id: 6,
+            name: "Audio 2".into(),
+        },
+    ]);
+    f.set_destinations(vec![dest_row(5, "Piano"), dest_row(6, "Bass Synth")]);
     f
 }
 

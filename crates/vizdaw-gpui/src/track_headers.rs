@@ -9,9 +9,11 @@
 //! input and monitoring (the M/S/R toggles are not separate elements, as
 //! in the Swift app), and "Add Track" is the last child. A row's own
 //! children are its monitor `button` (labelled with its help, which is
-//! also its tooltip and its value), its input `menu` ("Input of <track>",
-//! the text it shows as its value) and, while it shows, its input meter
-//! (`level` "Input level of <track>").
+//! also its tooltip and its value), its routing `menu` ("Output of
+//! <track>" or "Destination of <track>", see [`crate::routing_picker`]),
+//! its input `menu` ("Input of <track>", the text it shows as its value)
+//! and, while it shows, its input meter (`level` "Input level of
+//! <track>").
 //!
 //! A click on a row's icon, name, input row (which also opens the input
 //! picker) or empty space selects the track (Shift or the secondary
@@ -19,28 +21,42 @@
 //! state and leave the selection. A control-channel click on a row
 //! toggles mute. A double-click on the name opens the rename field, which
 //! the document window owns (see [`DocumentWindow::begin_rename`]).
+//!
+//! A right press on a row opens its menu ([`header_menu`]: Takes ▸,
+//! Colour ▸ and, on a Co-Producer track, Make Mine) and leaves the
+//! selection as it is (Swift `menu(for:)`, `E/LaneHeaderView.swift:378-
+//! 385`). Its picks act on this window's document.
 
 use crate::appearance::ThemedCorners as _;
 use gpui::prelude::FluentBuilder;
 use std::rc::Rc;
 
+use core_control::registry::ArgValue;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, point, px,
-    rgb,
+    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, anchored, deferred, div, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::commands;
 use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
 use vizdaw_app::mixer::MixerMath;
+use vizdaw_app::mixer::StripPalette;
+use vizdaw_app::take_commands::{self, takes_menu};
+use vizdaw_app::track_routing::RoutingRow;
+use vizdaw_app::track_routing::mpe::{self, MpeChoice};
 use vizdaw_app::view::StripFocus;
 use vizdaw_ffi::edit::MonitorModeRow;
+use vizdaw_ffi::mixer::{DestRow, StripRow, SwatchRow};
 use vizdaw_ffi::snapshot::LaneRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
+use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::control;
-use crate::input_picker::{self, PickerRow};
+use crate::input_picker::{self, Picked, PickerRow};
 use crate::menus::RunCommand;
 use crate::registry::RegistryScope;
+use crate::routing_picker;
 use crate::sheet_host::with_help;
 use crate::shell::DocumentWindow;
 use crate::strip_palette::{Bar, tokens};
@@ -128,6 +144,275 @@ pub struct TrackHeaders {
     pub(crate) add_menu_open: bool,
     /// The track whose input picker is open.
     pub(crate) input_picker: Option<u64>,
+    /// The open header menu.
+    pub(crate) menu: Option<HeaderMenu>,
+    /// The open output or destination picker: its track and the rows read
+    /// as it opened (Ruling 5; see [`crate::routing_picker`]).
+    pub(crate) routing_picker: Option<(u64, Vec<RoutingRow>)>,
+}
+
+/// An open header menu: its track, where it opened (window points), and
+/// the submenu open at each depth.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HeaderMenu {
+    pub lane: u64,
+    pub at: Point<Pixels>,
+    pub open: Vec<usize>,
+}
+
+/// What a header or block menu item does, on the document of the window
+/// that drew it. Each take is checked against the track's takes at the
+/// pick (`take_commands`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HeaderAction {
+    ChooseTake {
+        seq: u64,
+        lane: u64,
+        take: u64,
+    },
+    /// Asks for the name in the Rename Take sheet.
+    RenameTake {
+        seq: u64,
+        lane: u64,
+        take: u64,
+    },
+    DeleteTake {
+        seq: u64,
+        lane: u64,
+        take: u64,
+    },
+    /// `mixer.set_colour` on `strip` (`None`: the kind's colour).
+    Colour {
+        strip: u64,
+        colour: Option<SwatchRow>,
+    },
+    MakeMine {
+        seq: u64,
+        lane: u64,
+    },
+}
+
+/// One line of a header menu; one to one with a
+/// [`CascadeEntry`](crate::cascade_menu::CascadeEntry).
+#[derive(Debug, Clone, PartialEq)]
+pub enum HeaderEntry {
+    Item {
+        title: String,
+        checked: bool,
+        enabled: bool,
+        action: HeaderAction,
+    },
+    Separator,
+    Submenu {
+        title: String,
+        enabled: bool,
+        items: Vec<HeaderEntry>,
+    },
+}
+
+impl HeaderEntry {
+    fn item(title: impl Into<String>, checked: bool, enabled: bool, action: HeaderAction) -> Self {
+        HeaderEntry::Item {
+            title: title.into(),
+            checked,
+            enabled,
+            action,
+        }
+    }
+}
+
+/// "Takes ▸" of track `lane` of sequence `seq` (`E/TakesMenu.swift`):
+/// one item per take, the playing one checked, a separator, then
+/// Rename “…”… and Delete “…” of the playing take, enabled as
+/// [`takes_menu`] says. Built from the row held: no session call.
+pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
+    let menu = takes_menu(lane);
+    let id = lane.id;
+    let take = menu.playing.as_ref().map_or(lane.active_take_id, |p| p.0);
+    let mut items: Vec<HeaderEntry> = menu
+        .takes
+        .iter()
+        .map(|(t, name, playing)| {
+            HeaderEntry::item(
+                name.clone(),
+                *playing,
+                true,
+                HeaderAction::ChooseTake {
+                    seq,
+                    lane: id,
+                    take: *t,
+                },
+            )
+        })
+        .collect();
+    items.push(HeaderEntry::Separator);
+    items.push(HeaderEntry::item(
+        menu.rename_title,
+        false,
+        menu.rename_enabled,
+        HeaderAction::RenameTake {
+            seq,
+            lane: id,
+            take,
+        },
+    ));
+    items.push(HeaderEntry::item(
+        menu.delete_title,
+        false,
+        menu.delete_enabled,
+        HeaderAction::DeleteTake {
+            seq,
+            lane: id,
+            take,
+        },
+    ));
+    HeaderEntry::Submenu {
+        title: "Takes".into(),
+        enabled: true,
+        items,
+    }
+}
+
+/// Track `lane`'s header menu (Swift `laneMenu`,
+/// `E/LaneHeaderView.swift:387-419`, without the Track Synth and
+/// destination items, Ruling 1): Takes ▸, a separator, Colour ▸ (None, a
+/// separator and the eight swatches, the strip's checked; disabled when
+/// the track plays through no strip, `:432-453`), then, on a Co-Producer
+/// track, a separator and Make Mine. Pure: built from the rows `d` holds.
+pub fn header_menu(
+    d: &DocumentModel,
+    lane: &LaneRow,
+    strips: &[StripRow],
+    dests: &[DestRow],
+) -> Vec<HeaderEntry> {
+    let Some(seq) = d.selected_seq() else {
+        return vec![];
+    };
+    let strip =
+        StripFocus::strip_of(lane, dests, strips).and_then(|id| strips.iter().find(|s| s.id == id));
+    let colour = match strip {
+        None => HeaderEntry::Submenu {
+            title: "Colour".into(),
+            enabled: false,
+            items: vec![],
+        },
+        Some(s) => {
+            let pick = |c: Option<SwatchRow>| {
+                let title = c.map_or(StripPalette::NO_COLOUR_TITLE, StripPalette::title);
+                HeaderEntry::item(
+                    title,
+                    s.colour == c,
+                    true,
+                    HeaderAction::Colour {
+                        strip: s.id,
+                        colour: c,
+                    },
+                )
+            };
+            let mut items = vec![pick(None), HeaderEntry::Separator];
+            items.extend(StripPalette::SWATCHES.map(|c| pick(Some(c))));
+            HeaderEntry::Submenu {
+                title: "Colour".into(),
+                enabled: true,
+                items,
+            }
+        }
+    };
+    let mut out = vec![takes_entries(seq, lane), HeaderEntry::Separator, colour];
+    if lane.co_producer {
+        out.push(HeaderEntry::Separator);
+        out.push(HeaderEntry::item(
+            "Make Mine",
+            false,
+            true,
+            HeaderAction::MakeMine { seq, lane: lane.id },
+        ));
+    }
+    out
+}
+
+impl HeaderAction {
+    /// Runs on `view`'s document (a refusal is its status line).
+    pub(crate) fn run(
+        self,
+        view: &mut DocumentWindow,
+        window: &mut Window,
+        cx: &mut Context<DocumentWindow>,
+    ) {
+        match self {
+            HeaderAction::ChooseTake { seq, lane, take } => {
+                view.with_model(cx, |d| take_commands::choose(d, seq, lane, take).ok());
+            }
+            HeaderAction::RenameTake { seq, lane, take } => {
+                crate::sheets::rename_take::show(view, seq, lane, take, window, cx);
+            }
+            HeaderAction::DeleteTake { seq, lane, take } => {
+                view.with_model(cx, |d| take_commands::delete(d, seq, lane, take).ok());
+            }
+            HeaderAction::Colour { strip, colour } => {
+                let name =
+                    colour.map_or("none".to_owned(), |c| StripPalette::title(c).to_lowercase());
+                let args = [
+                    ("strip".to_owned(), ArgValue::Int(strip as i64)),
+                    ("colour".to_owned(), ArgValue::Text(name)),
+                ];
+                view.with_model(cx, |d| {
+                    if let Err(e) = commands::run("mixer.set_colour", &args, d) {
+                        d.set_status(Some(e.message));
+                    }
+                });
+            }
+            HeaderAction::MakeMine { seq, lane } => {
+                view.with_model(cx, |d| commands::make_mine_track(d, seq, lane).ok());
+            }
+        }
+    }
+}
+
+/// `entries` as a cascading menu's, each pick run on `view`'s document
+/// after `close` has closed the menu.
+pub(crate) fn cascade_entries(
+    entries: Vec<HeaderEntry>,
+    view: &WeakEntity<DocumentWindow>,
+    close: fn(&mut DocumentWindow),
+) -> Vec<CascadeEntry> {
+    entries
+        .into_iter()
+        .map(|e| match e {
+            HeaderEntry::Separator => CascadeEntry::Separator,
+            HeaderEntry::Submenu {
+                title,
+                enabled,
+                items,
+            } => CascadeEntry::Submenu {
+                title,
+                enabled,
+                help: None,
+                items: cascade_entries(items, view, close),
+            },
+            HeaderEntry::Item {
+                title,
+                checked,
+                enabled,
+                action,
+            } => {
+                let view = view.clone();
+                CascadeEntry::Item {
+                    title,
+                    checked,
+                    enabled,
+                    pick: Rc::new(move |window, cx| {
+                        view.update(cx, |v, cx| {
+                            close(v);
+                            cx.notify();
+                            action.run(v, window, cx);
+                        })
+                        .ok();
+                    }),
+                }
+            }
+        })
+        .collect()
 }
 
 /// An open rename field.
@@ -153,6 +438,27 @@ impl TrackHeaders {
         self.input_picker
     }
 
+    /// The track whose output or destination picker is open.
+    pub fn routing_picker(&self) -> Option<u64> {
+        self.routing_picker.as_ref().map(|(lane, _)| *lane)
+    }
+
+    /// The track whose header menu is open.
+    pub fn menu_lane(&self) -> Option<u64> {
+        self.menu.as_ref().map(|m| m.lane)
+    }
+
+    /// The open header menu's entries for `d`'s track, from the rows `d`
+    /// holds (`None`: none open, or its track is gone).
+    pub(crate) fn menu_entries(&self, d: &DocumentModel) -> Option<Vec<HeaderEntry>> {
+        let menu = self.menu.as_ref()?;
+        let lane = d.lanes().iter().find(|l| l.id == menu.lane)?;
+        Some(match d.mixer() {
+            Some(m) => header_menu(d, lane, &m.snapshot().strips, m.destinations()),
+            None => header_menu(d, lane, &[], &[]),
+        })
+    }
+
     /// The open picker's rows for `d`'s track (`None`: none open, or its
     /// track is gone).
     pub(crate) fn picker_rows(&self, d: &DocumentModel) -> Option<(u64, Vec<PickerRow>)> {
@@ -160,7 +466,7 @@ impl TrackHeaders {
         let lane = d.lanes().iter().find(|l| l.id == id)?;
         Some((
             id,
-            input_picker::rows(d.inputs().groups(lane), lane.input.as_ref()),
+            input_picker::rows(d.inputs().input_menu(lane), lane.input.as_ref()),
         ))
     }
 }
@@ -339,13 +645,15 @@ pub struct HeadersState<'a> {
     pub bars: &'a [Option<Bar>],
     /// The open input picker: its track and rows.
     pub picker: Option<(u64, Vec<PickerRow>)>,
+    /// The open header menu's entries (see [`TrackHeaders::menu_entries`]).
+    pub menu: Option<Vec<HeaderEntry>>,
     /// The rows' scroll, shared with the arrangement canvas.
     pub vertical_offset: f32,
 }
 
 /// A row's controls (Swift `LaneHeaderLayout.controls`): x, y from the
 /// row's top, width, height.
-mod place {
+pub(crate) mod place {
     pub const KIND: (f32, f32, f32, f32) = (8., 5., 16., 16.);
     pub const NAME: (f32, f32, f32, f32) = (28., 4., 81., 18.);
     pub const MONITOR: (f32, f32, f32, f32) = (113., 4., 18., 18.);
@@ -353,6 +661,8 @@ mod place {
     pub const SOLO: (f32, f32, f32, f32) = (155., 4., 18., 18.);
     pub const ARM: (f32, f32, f32, f32) = (176., 4., 18., 18.);
     pub const INPUT: (f32, f32, f32, f32) = (104., 24., 90., 17.);
+    /// The routing row (`E/ArrangementLayout.swift:235`).
+    pub const DESTINATION: (f32, f32, f32, f32) = (8., 24., 92., 17.);
 
     /// The input meter (3 high at 48 points and up, else 2 high a point
     /// higher, clear of the separator).
@@ -371,7 +681,7 @@ mod place {
     }
 }
 
-fn at(r: (f32, f32, f32, f32)) -> gpui::Div {
+pub(crate) fn at(r: (f32, f32, f32, f32)) -> gpui::Div {
     div()
         .absolute()
         .left(px(r.0))
@@ -418,6 +728,10 @@ impl TrackHeaders {
             rows = rows.child(self.row(lane, &input, bar, picker, selected, scope, window, cx));
         }
         rows = rows.child(self.add_row(scope, window, cx));
+        let menu = match (&self.menu, &state.menu) {
+            (Some(open), Some(entries)) => self.menu_elements(open, entries.clone(), scope, cx),
+            _ => vec![],
+        };
         let column = div()
             .relative()
             .w(px(WIDTH))
@@ -443,7 +757,8 @@ impl TrackHeaders {
                     .overflow_hidden()
                     .child(rows)
                     .child(scope.clip()),
-            );
+            )
+            .children(menu);
         // The rows are the full 200 px; the line to the arrangement is
         // outside them.
         div()
@@ -564,10 +879,12 @@ impl TrackHeaders {
                     })
                     .ok();
             });
-            let choose: input_picker::Choose = Rc::new(move |c: &InputChoice, _, cx| {
-                let c = c.clone();
-                weak.update(cx, |this, cx| this.choose_input(id, &c, cx))
-                    .ok();
+            let choose: input_picker::Choose = Rc::new(move |p: Picked, _, cx| {
+                weak.update(cx, |this, cx| match p {
+                    Picked::Input(c) => this.choose_input(id, &c, cx),
+                    Picked::Mpe(c) => this.choose_mpe_input(id, &c, cx),
+                })
+                .ok();
             });
             input_row = input_row.children(input_picker::popup(
                 "input-picker",
@@ -578,6 +895,16 @@ impl TrackHeaders {
                 choose,
             ));
         }
+        let routing = routing_picker::routing_row(
+            lane,
+            self.routing_picker
+                .as_ref()
+                .filter(|(l, _)| *l == id)
+                .map(|(_, rows)| rows.as_slice()),
+            &mut rs,
+            window,
+            cx,
+        );
         let mut row = div()
             .id(("track-row", id))
             .relative()
@@ -643,11 +970,20 @@ impl TrackHeaders {
                     this.set_flags(id, None, None, arm, cx);
                 },
             ))
+            .child(routing)
             .child(input_row);
         if let Some(m) = input.meter.filter(|_| shows_meter(ROW_HEIGHT)) {
             row = row.children(meter(lane, &m, ROW_HEIGHT, &mut rs));
         }
-        row.on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+        row.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                // The menu leaves the selection as it is (Ruling 11).
+                cx.stop_propagation();
+                this.open_header_menu(id, e.position, cx);
+            }),
+        )
+        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
             if control::is_channel_click() {
                 // Swift parity: the row's press toggles mute.
                 let mute = this.lane(id, cx).map(|l| !l.mute);
@@ -659,6 +995,43 @@ impl TrackHeaders {
             this.select_track(id, extend, cx);
         }))
         .into_any_element()
+    }
+
+    /// The open header menu, at the press ("track-header-menu").
+    fn menu_elements(
+        &self,
+        open: &HeaderMenu,
+        entries: Vec<HeaderEntry>,
+        scope: &mut RegistryScope,
+        cx: &mut Context<DocumentWindow>,
+    ) -> Vec<AnyElement> {
+        let view = cx.entity().downgrade();
+        let (opening, closing) = (view.clone(), view.clone());
+        cascade(
+            "track-header-menu",
+            cascade_entries(entries, &view, |v| v.track_headers_mut().menu = None),
+            &open.open,
+            Some(open.at),
+            Rc::new(move |path, _, cx| {
+                opening
+                    .update(cx, |v, cx| {
+                        if let Some(m) = v.track_headers_mut().menu.as_mut() {
+                            m.open = path;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+            }),
+            Rc::new(move |_, cx| {
+                closing
+                    .update(cx, |v, cx| {
+                        v.track_headers_mut().menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+            }),
+            &mut scope.container(),
+        )
     }
 
     fn add_row(
@@ -846,6 +1219,31 @@ impl DocumentWindow {
         self.with_model(cx, |d| d.cycle_lane_monitor(&l));
     }
 
+    /// Opens track `lane`'s header menu at window point `at`, closing the
+    /// column's other menus.
+    pub(crate) fn open_header_menu(
+        &mut self,
+        lane: u64,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let headers = self.track_headers_mut();
+        headers.menu = Some(HeaderMenu {
+            lane,
+            at,
+            open: vec![],
+        });
+        headers.add_menu_open = false;
+        headers.input_picker = None;
+        headers.routing_picker = None;
+        // Colour ▸ needs the mixer's strips: made now, once, if no mixer
+        // was drawn yet (never while drawing).
+        self.with_model(cx, |d| {
+            d.ensure_mixer();
+        });
+        cx.notify();
+    }
+
     /// Opens track `lane`'s input picker (reading the sources again, off
     /// the UI thread), or closes it when it is open.
     pub(crate) fn toggle_input_picker(&mut self, lane: u64, cx: &mut Context<Self>) {
@@ -855,6 +1253,7 @@ impl DocumentWindow {
         } else {
             headers.input_picker = Some(lane);
             headers.add_menu_open = false;
+            headers.routing_picker = None;
             self.refresh_inputs(cx);
         }
         cx.notify();
@@ -865,5 +1264,15 @@ impl DocumentWindow {
     pub(crate) fn choose_input(&mut self, lane: u64, choice: &InputChoice, cx: &mut Context<Self>) {
         let Some(l) = self.lane(lane, cx) else { return };
         self.with_model(cx, |d| d.choose_input(choice, &l));
+    }
+
+    /// An MPE Input choice for track `lane` of the shown sequence, over
+    /// the track's setting now (`choose_mpe_input`).
+    pub(crate) fn choose_mpe_input(&mut self, lane: u64, c: &MpeChoice, cx: &mut Context<Self>) {
+        self.with_model(cx, |d| {
+            if let Some(seq) = d.selected_seq() {
+                mpe::choose_mpe_input(d, seq, lane, c);
+            }
+        });
     }
 }

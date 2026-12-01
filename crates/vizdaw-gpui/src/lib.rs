@@ -37,6 +37,7 @@ pub mod plugins_pane;
 pub mod record_popover;
 pub mod region_drawing;
 pub mod registry;
+pub mod routing_picker;
 pub mod screenshot;
 pub mod settings_window;
 pub mod sheet_host;

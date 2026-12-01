@@ -113,15 +113,15 @@ item (false: keys, the Keys settings and the control channel only).
 
 | ID | Menu | Title | Shortcut | Menu item | Mac | Linux |
 |---|---|---|---|---|---|---|
-| region.normalize | Region | Normalize… |  | true | S10g (`region_commands` tests, `gpui_regions_normalize_and_fade_to_cursor`; on screen: M32) | |
-| region.fade_in_to_cursor | Region | Fade In to Cursor |  | true | S10g (`region_commands` tests, `gpui_regions_normalize_and_fade_to_cursor`; on screen: M32) | |
-| region.fade_out_from_cursor | Region | Fade Out from Cursor |  | true | S10g (`region_commands` tests, `gpui_regions_normalize_and_fade_to_cursor`; on screen: M32) | |
-| region.remove_fades | Region | Remove Fades |  | true | S10g (`region_commands` tests, `gpui_regions_normalize_and_fade_to_cursor`; on screen: M32) | |
-| region.crossfade | Region | Crossfade |  | true | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`; on screen: M32) | |
-| region.set_fade_shape | Region | Set Fade Shape |  | false | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`) | |
-| region.remove_crossfade | Region | Remove Crossfade |  | true | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`; on screen: M32) | |
-| region.open_external | Region | Open in External Editor |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | |
-| region.reload_external | Region | Reload External Edit |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | |
+| region.normalize | Region | Normalize… |  | true | S10g (`region_commands` tests, `gpui_regions_normalize_and_fade_to_cursor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
+| region.fade_in_to_cursor | Region | Fade In to Cursor |  | true | S10g (`region_commands` tests, `gpui_regions_normalize_and_fade_to_cursor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
+| region.fade_out_from_cursor | Region | Fade Out from Cursor |  | true | S10g (`region_commands` tests, `gpui_regions_normalize_and_fade_to_cursor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
+| region.remove_fades | Region | Remove Fades |  | true | S10g (`region_commands` tests, `gpui_regions_normalize_and_fade_to_cursor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
+| region.crossfade | Region | Crossfade |  | true | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
+| region.set_fade_shape | Region | Set Fade Shape |  | false | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`) | S10g (CI run 46621383497) |
+| region.remove_crossfade | Region | Remove Crossfade |  | true | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
+| region.open_external | Region | Open in External Editor |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38; the save is refused on Linux until H4, and the e2e asserts the refusal) |
+| region.reload_external | Region | Reload External Edit |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38; the save is refused on Linux until H4, and the e2e asserts the refusal) |
 
 ### Drum
 
@@ -210,20 +210,20 @@ item (false: keys, the Keys settings and the control channel only).
 |---|---|---|---|---|---|---|
 | lane.set_input | Track | Set Track Input |  | false | S8c | S8c |
 | lane.set_monitor | Track | Set Track Monitor |  | false | S8c | S8c |
-| lane.set_output | Track | Set Track Output |  | false | | |
-| lane.set_input_fx | Track | Set Input Effects |  | false | | |
-| lane.set_mpe | Track | Set Track MPE |  | false | | |
-| lane.track_synth | Track | Track Synth |  | false | | |
+| lane.set_output | Track | Set Track Output |  | false | S10h (`track_routing` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | |
+| lane.set_input_fx | Track | Set Input Effects |  | false | S10h (`track_routing_channel` tests, `gpui_track_routing_and_make_mine_over_the_channel`) | |
+| lane.set_mpe | Track | Set Track MPE |  | false | S10h (`track_routing_channel` and `track_routing_mpe` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | |
+| lane.track_synth | Track | Track Synth |  | false | S10h (`track_routing_channel` tests, `gpui_track_routing_and_make_mine_over_the_channel`; the header menu's Track Synth… sheet: later slice) | |
 | track.new_audio | Track | New Audio Track | ⌥⌘A | true | S2 | S2 |
 | track.new_instrument | Track | New Instrument Track | ⌥⌘S | true | S2 | S2 |
 | track.new_midi | Track | New MIDI Track | ⌥⌘X | true | S2 | S2 |
 | track.duplicate | Track | Duplicate Track |  | true | S2 | S2 |
 | track.delete | Track | Delete Track |  | true | S2 | S2 |
 | track.rename | Track | Rename Track |  | true | S2 | S2 |
-| track.make_mine | Track | Make Mine |  | true | | |
-| track.choose_take | Track | Choose Take |  | true | | |
-| track.rename_take | Track | Rename Take |  | true | | |
-| track.delete_take | Track | Delete Take |  | true | | |
+| track.make_mine | Track | Make Mine |  | true | S10h (`tracks` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | |
+| track.choose_take | Track | Choose Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | |
+| track.rename_take | Track | Rename Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | |
+| track.delete_take | Track | Delete Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | |
 | track.new_plugin_instrument | Track | New Plug-in Instrument Track |  | false | S10a | S10a (CI run 46060100604) |
 
 ### Mixer
@@ -235,7 +235,7 @@ item (false: keys, the Keys settings and the control channel only).
 | automation.release_all | Mixer | Release Channel Touches |  | false | S6a | S6a |
 | automation.write | Mixer | Write Automation |  | false | | |
 | mixer.new_bus | Mixer | New Bus |  | false | S6a | S6a |
-| mixer.make_mine | Mixer | Make Mine |  | false | | |
+| mixer.make_mine | Mixer | Make Mine |  | false | S10h (`mixer_commands` and GPUI strip tests; a marked strip is not reachable over the channel; on screen: M33) | |
 | mixer.set_colour | Mixer | Colour |  | false | S6b | S6b |
 | mixer.set_strip | Mixer | Set Strip |  | false | S6b | S6b |
 | mixer.set_output | Mixer | Set Strip Output |  | false | S6b | S6b |
@@ -334,7 +334,7 @@ item (false: keys, the Keys settings and the control channel only).
 | destination.set_return_latency | Destination | Set Return Latency |  | false | | |
 | destination.set_sound | Destination | Set Built-in Synth Sound |  | false | | |
 | destination.set_midi_mix | Destination | Set MIDI Mix |  | false | | |
-| destination.set_mpe | Destination | Set Destination MPE |  | false | | |
+| destination.set_mpe | Destination | Set Destination MPE |  | false | S10h (`track_routing_channel` and `track_routing_mpe` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | |
 | destination.measure_return | Destination | Measure Return Latency |  | false | | |
 | destination.add_midi | Destination | New MIDI Destination |  | false | | |
 | destination.edit_midi | Destination | Edit Destination |  | false | | |
@@ -507,27 +507,27 @@ a group of by-eye steps the GPUI app must pass.
 | Drum grid (plan 4e) | S10d (Drum Grid, bar, row headers, Drum menu; torn-off windows: S10e; on screen: M29) | S10d (CI run 46143767072; on screen: L35) |
 | Keys and step entry (plan 4f) | | |
 | Audio playback (plan 5a) | | |
-| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later) | |
+| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later) | S10g (CI run 46621383497) |
 | Recording (plan 5c) | | |
-| Synth tracking (plan 5c-2) | | |
+| Synth tracking (plan 5c-2) | S10h (step 140 over the channel; Measure, the sheets and `tracks_the_fake_synth`: Destination slice) | |
 | Record UI and monitoring (plans 5d-1 and 5d-2) | | |
 | Automation recording, the engine (plan 5e-1) | | |
 | Automation recording, the UI (plan 5e-2) | | |
 | Control surfaces and MIDI learn (plan 5f-1) | complete (S9d) | S9d (offline transport; live ports: gap H3) |
 | Bounce and export (plan 5f-2) | | |
-| External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | |
+| External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | S10g (CI run 46621383497; on screen: L38; the save is refused on Linux until H4, and the e2e asserts the refusal) |
 | Host-integration keyboards (plan 5f-4) | S9d (the keyboard over the channel; on screen: M24) | S9d (the keyboard over the channel) |
 | Window, main views and panes (plan 7a) | | |
 | Themes and the channel strip (plan 7b) | | |
 | Audio editor (plan 7c) | S10f (bar, canvas, handles, typed boxes, Normalize, zoom, ⌘5, `state.get audio_editor`; on screen: M31) | S10f (CI run 46571354712; on screen: L37) |
 | Clean-up (plan 7d) | | |
-| Tracks (plan tracks) | | |
-| MIDI input effects (plan 5g-1) | | |
+| Tracks (plan tracks) | S10h (step 234's routing row; the rest: owner's check M33) | |
+| MIDI input effects (plan 5g-1) | S10h (`lane.set_input_fx` on the channel only; the strip's MIDI FX section: later slice) | |
 | MIDI strips (plan 5g-1b) | | |
-| MPE input and output (plan 5g-2) | | |
+| MPE input and output (plan 5g-2) | S10h (251, and 252's menu half; by ear: M33; `records_mpe_as_per_note_expression`: later) | |
 | MIDI files (plan 6a) | | |
 | Export for another DAW (plan 6b) | | |
-| Crossfades (plan 6c) | S10f (the Audio Editor's Crossfade box, shape and X handle; the Region menu's Crossfade and Remove Crossfade: later Region slice); S10g (Region › Crossfade and Remove Crossfade, `region.crossfade`, `region.remove_crossfade`, `gpui_crossfades_over_the_channel`; the arrangement's X handle: later) | S10f (CI run 46571354712) |
+| Crossfades (plan 6c) | S10f (the Audio Editor's Crossfade box, shape and X handle; the Region menu's Crossfade and Remove Crossfade: later Region slice); S10g (Region › Crossfade and Remove Crossfade, `region.crossfade`, `region.remove_crossfade`, `gpui_crossfades_over_the_channel`; the arrangement's X handle: later) | S10f (CI run 46571354712); S10g (CI run 46621383497) |
 | DAWproject (plan 6d) | | |
 | DAWproject merge (plan 6e) | | |
 | Fader groups, VCAs and the transport bar (plan groups-vcas-transport) | | |
@@ -545,7 +545,7 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | drum_grid_paints_and_erases_by_element | S10d (`gpui_drum_grid_paints_and_erases_by_element`, docked pane) | S10d (CI run 46143767072) |
 | keys_drive_step_entry_locators_and_bindings | S4, S8a, S9c (bindings half: `gpui_keys_drive_step_entry_and_locators`) | S4, S8a, S9c (CI run 45876230282) |
 | audio_import_plays_and_reports_media | | |
-| regions_normalize_relink_and_trash | S10g (Normalize half: `gpui_regions_normalize_and_fade_to_cursor`; relink, trash and the Media Pool: later) | |
+| regions_normalize_relink_and_trash | S10g (Normalize half: `gpui_regions_normalize_and_fade_to_cursor`; relink, trash and the Media Pool: later) | S10g (CI run 46621383497) |
 | records_audio_loop_takes_and_midi | S8a (`gpui_records_audio_loop_takes_and_midi`; `record.recover`: `gpui_record_recover_trash_over_the_channel`) | S8a (offline device, fake input; Trash: gap H4) |
 | tracks_the_fake_synth | | |
 | arms_meters_counts_in_and_draws_the_take | S8c, S9a (`gpui_arms_meters_counts_in_and_draws_the_take`, with the `audio.set` steps) | S8c, S9a (offline device, fake input, with the `audio.set` steps; CI run 45743593726) |
@@ -555,7 +555,7 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | midi_learn_over_the_channel | S9d (`gpui_midi_learn_over_the_channel`) | S9d (CI run 45941286835) |
 | a_damaged_surfaces_file_is_kept_aside | S9d (`gpui_a_damaged_surfaces_file_is_kept_aside`) | S9d (CI run 45941286835) |
 | bounces_the_demo_and_checks_the_file | | |
-| edits_a_region_through_the_stub_editor | S10g (`gpui_edits_a_region_through_the_stub_editor`) | |
+| edits_a_region_through_the_stub_editor | S10g (`gpui_edits_a_region_through_the_stub_editor`) | S10g (CI run 46621383497; the save is refused on Linux until H4, and the e2e asserts the refusal) |
 | window_views_and_panes_over_the_channel | S6a (views and panes; mixer-window step later), S8c (markers step) | S6a (views via ui.view_*; ⌃2 is ⌘2 on Linux), S8c (markers step) |
 | themes_and_the_strip_over_the_channel | S9b (`gpui_themes_and_the_strip_over_the_channel`; all steps ported) | S9b (CI run 45762262336) |
 | edits_a_region_in_the_audio_editor | S10f (`gpui_edits_a_region_in_the_audio_editor`; the gain drag step needs `ui.drag`: GPUI test and M31) | S10f (CI run 46571354712) |
@@ -567,13 +567,13 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | records_mpe_as_per_note_expression | | |
 | midi_files_round_trip_over_the_channel | | |
 | exports_for_another_daw_over_the_channel | | |
-| crossfades_over_the_channel | S10g (`gpui_crossfades_over_the_channel`) | |
+| crossfades_over_the_channel | S10g (`gpui_crossfades_over_the_channel`) | S10g (CI run 46621383497) |
 | dawproject_round_trip_over_the_channel | | |
 | aaf_round_trip_over_the_channel | | |
 | dawproject_merge_over_the_channel | | |
 | multiq_install_and_switch_over_the_channel | S9c (`gpui_multiq_install_and_switch_over_the_channel`) | S9c (unavailable branch, CI run 45876230282) |
 | default_eq_and_new_bus_over_the_channel | S6b, S9c (default-EQ steps in `gpui_new_bus_and_sends_over_the_channel`) | S6b, S9c (CI run 45876230282) |
-| takes_and_layered_midi_loop_over_the_channel | | |
+| takes_and_layered_midi_loop_over_the_channel | S10h (`gpui_takes_and_layered_midi_loop_over_the_channel`; the header menu's Takes by UI) | |
 | co_producer_over_mcp | | |
 | co_producer_librarian_over_mcp | | |
 | co_producer_approval_over_mcp | | |

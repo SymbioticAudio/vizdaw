@@ -330,7 +330,7 @@ fn rename_from_the_menu_asks_for_the_name() {
 
 #[test]
 fn every_document_command_is_in_the_registry() {
-    assert_eq!(DOCUMENT_COMMANDS.len(), 8);
+    assert_eq!(DOCUMENT_COMMANDS.len(), 9);
     for id in DOCUMENT_COMMANDS {
         let spec = registry::find(id).unwrap_or_else(|| panic!("{id} is not registered"));
         assert!(spec.document, "{id}");

@@ -1102,6 +1102,16 @@ impl MixerModel {
         });
     }
 
+    /// Make Mine (plan 8b Ruling 1; `M/MixerModel.swift:580-583`): a
+    /// Co-Producer strip, its sends and its plug-ins become the
+    /// composer's, one undo step; any other strip sends nothing.
+    pub fn make_mine(&mut self, doc: &mut DocumentModel, strip: u64) {
+        if !self.strip(strip).is_some_and(|s| s.co_producer) {
+            return;
+        }
+        self.command(doc, "Make Mine Failed", |s| s.make_mine_strip(strip));
+    }
+
     pub fn begin_rename(&mut self, strip: u64, p: MixerPlacement) {
         self.rename_draft = self.strip_name(strip);
         self.renaming = Some((strip, p));

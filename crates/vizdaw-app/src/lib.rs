@@ -61,9 +61,11 @@ pub mod strip_chart;
 pub mod surface_commands;
 pub mod surface_relay;
 pub mod surface_settings;
+pub mod take_commands;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod theme;
+pub mod track_routing;
 pub mod transport;
 pub mod transport_bar;
 pub mod transport_customize;

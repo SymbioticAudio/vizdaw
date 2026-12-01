@@ -905,6 +905,11 @@ fn the_tree_names_the_monitor_button_input_row_and_meter(cx: &mut TestAppContext
         s.row_children(vocal),
         vec![
             ("button".into(), INPUT_HELP.into(), Some(INPUT_HELP.into())),
+            (
+                "menu".into(),
+                "Output of Vocal".into(),
+                Some("\u{2192} Out 1".into())
+            ),
             ("menu".into(), "Input of Vocal".into(), Some("In 2".into())),
             (
                 "level".into(),
@@ -918,6 +923,11 @@ fn the_tree_names_the_monitor_button_input_row_and_meter(cx: &mut TestAppContext
         s.row_children("Audio track, Room, output Out 1, monitoring off"),
         vec![
             ("button".into(), OFF_HELP.into(), Some(OFF_HELP.into())),
+            (
+                "menu".into(),
+                "Output of Room".into(),
+                Some("\u{2192} Out 1".into())
+            ),
             (
                 "menu".into(),
                 "Input of Room".into(),
@@ -1180,13 +1190,16 @@ fn a_midi_track_picker_lists_sources_and_channels(cx: &mut TestAppContext) {
     let channel = titles.iter().position(|t| *t == "MIDI Channel").unwrap();
     assert_eq!(titles[channel + 1], "Any Channel");
     assert_eq!(titles[channel + 2], "Channel 1");
-    assert_eq!(titles.last(), Some(&"Channel 16"));
+    // The MIDI Channel section ends before the MPE Input section (slice
+    // 10h Task 5).
+    let mpe = titles.iter().position(|t| *t == "MPE Input").unwrap();
+    assert_eq!(titles[mpe - 1], "Channel 16");
     let checked: Vec<&str> = items
         .iter()
         .filter(|(_, _, on)| *on)
         .map(|(t, _, _)| t.as_str())
         .collect();
-    assert_eq!(checked, vec!["All MIDI Inputs", "Channel 1"]);
+    assert_eq!(checked, vec!["All MIDI Inputs", "Channel 1", "Off"]);
 }
 
 /// While a pass records, the core refuses an input change: the status

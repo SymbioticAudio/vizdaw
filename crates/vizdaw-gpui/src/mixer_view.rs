@@ -65,7 +65,7 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::builtin_synth_window::builtin_synth_destination;
-use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
+use vizdaw_app::lane_inputs::LaneInputs;
 use vizdaw_app::mixer::layout::{
     RowHeights, StripGrid, StripLayout, StripRowKind, midi_rows, rows_of, vca_rows,
 };
@@ -3366,7 +3366,7 @@ fn input_row(
                 d.lanes()
                     .iter()
                     .find(|l| l.id == lane)
-                    .map(|l| input_picker::rows(d.inputs().groups(l), l.input.as_ref()))
+                    .map(|l| input_picker::rows(d.inputs().input_menu(l), l.input.as_ref()))
             })
             .flatten()
             .unwrap_or_default();
@@ -3375,13 +3375,21 @@ fn input_row(
             closing.update(cx, |v, cx| v.close_menu(cx)).ok();
         });
         let chooser = mixer.clone();
-        let choose: input_picker::Choose = Rc::new(move |c: &InputChoice, _, cx| {
-            let c = c.clone();
+        let choose: input_picker::Choose = Rc::new(move |p: input_picker::Picked, _, cx| {
             let doc = chooser.doc;
             chooser.app.update(cx, |s, cx| {
-                s.store.with_document(doc, |d, _| {
-                    if let Some(l) = d.lanes().iter().find(|l| l.id == lane).cloned() {
-                        d.choose_input(&c, &l);
+                s.store.with_document(doc, |d, _| match p {
+                    input_picker::Picked::Input(c) => {
+                        if let Some(l) = d.lanes().iter().find(|l| l.id == lane).cloned() {
+                            d.choose_input(&c, &l);
+                        }
+                    }
+                    // README 251: the strip's input picker has the MPE
+                    // Input sections too, over the track's setting now.
+                    input_picker::Picked::Mpe(c) => {
+                        if let Some(seq) = d.selected_seq() {
+                            vizdaw_app::track_routing::mpe::choose_mpe_input(d, seq, lane, &c);
+                        }
                     }
                 });
                 cx.notify();
@@ -3508,7 +3516,8 @@ fn mixer_entries(
 }
 
 /// The strip name's menu (Swift `StripHeader.menu`, `StripGroupItems`,
-/// `StripColourMenu`): Rename…, Set All Strips to ▸, Remove Bus (a bus),
+/// `StripColourMenu`): Rename…, Make Mine (a Co-Producer strip), Set All
+/// Strips to ▸, Remove Bus (a bus),
 /// Colour ▸ (None and the eight colours), then, but on master, Group,
 /// Assign to VCA ▸ (each VCA, then New VCA) and Remove from VCA ▸, on
 /// the selection when it holds the strip, else on the strip; then MIDI
@@ -3530,6 +3539,14 @@ fn strip_entries(
             .update(cx, |v, cx| v.begin_rename(strip, window, cx))
             .ok();
     })];
+    // Only a Co-Producer strip can be made the composer's
+    // (`S/ChannelStrip.swift:384-387`).
+    if s.co_producer {
+        let mx = mixer.clone();
+        out.push(MenuEntry::item("Make Mine", move |_, cx| {
+            mx.with(cx, |m, d| m.make_mine(d, strip));
+        }));
+    }
     let modes = AutomationModes::ALL
         .iter()
         .map(|&mode| {

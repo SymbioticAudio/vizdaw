@@ -14,7 +14,7 @@ use gpui::{Action, App, Global, KeyBinding, Menu, MenuItem, SharedString, action
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands::{
     self, DOCUMENT_COMMANDS, DRUM_COMMANDS, MIXER_COMMANDS, MODIFY_COMMANDS, REGION_COMMANDS,
-    TRANSPORT_COMMANDS, VIEW_COMMANDS,
+    ROUTING_COMMANDS, TAKE_COMMANDS, TRANSPORT_COMMANDS, VIEW_COMMANDS,
 };
 use vizdaw_app::region_commands::SET_FADE_SHAPE;
 
@@ -247,9 +247,13 @@ pub const ROUTED_EDITOR_COMMANDS: &[&str] = &[
 /// `commands::run`: the document, editor, Drum, view, mixer, Modify and
 /// Region commands (`commands::DRUM_COMMANDS`, `commands::VIEW_COMMANDS`,
 /// `commands::MIXER_COMMANDS`, `commands::MODIFY_COMMANDS`,
-/// `commands::REGION_COMMANDS` and the channel's Set Fade Shape).
+/// `commands::REGION_COMMANDS` and the channel's Set Fade Shape), and the
+/// take and track routing commands (`commands::TAKE_COMMANDS`,
+/// `commands::ROUTING_COMMANDS`; slice 10h).
 pub fn routed(id: &str) -> bool {
     DOCUMENT_COMMANDS.contains(&id)
+        || TAKE_COMMANDS.contains(&id)
+        || ROUTING_COMMANDS.contains(&id)
         || ROUTED_EDITOR_COMMANDS.contains(&id)
         || DRUM_COMMANDS.contains(&id)
         || VIEW_COMMANDS.contains(&id)
@@ -806,6 +810,9 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                     cmd("track.duplicate"),
                     cmd("track.delete"),
                     cmd("track.rename"),
+                    // `S/AppCommands.swift:273-274`.
+                    ItemSpec::Separator,
+                    cmd("track.make_mine"),
                 ],
             ),
             // After Track and before Drum, with Swift's separator before

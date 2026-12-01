@@ -276,14 +276,14 @@ fn a_refused_colour_is_failed_in_the_sessions_words_or_busy() {
     assert!(d.alert.is_none());
 }
 
-/// Make Mine is Co-Producer's: not handled in this slice.
+/// Make Mine (plan 8b Ruling 1; slice 10h Task 1): one session call on
+/// the strip, routed with the mixer's commands.
 #[test]
-fn make_mine_is_not_handled_yet() {
+fn make_mine_reaches_the_session() {
     let (f, mut d) = doc();
-    assert!(!MIXER_COMMANDS.contains(&"mixer.make_mine"));
-    let e = err(run("mixer.make_mine", &[i("strip", 1)], &mut d));
-    assert_eq!(e.code, ErrorCode::UnknownId);
-    assert!(f.calls().is_empty());
+    assert!(MIXER_COMMANDS.contains(&"mixer.make_mine"));
+    run("mixer.make_mine", &[i("strip", 1)], &mut d).unwrap();
+    assert_eq!(f.calls(), ["make_mine_strip(1)"]);
 }
 
 // `automation.mode.*` (Swift `AutomationCommands.runMode`).

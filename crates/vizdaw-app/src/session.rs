@@ -15,7 +15,9 @@ use vizdaw_ffi::edit::{EditCommand, MonitorModeRow, ViewFilterRow};
 use vizdaw_ffi::events::{AutomationTargetRow, LaneEvents, MarkerRow, SequenceInfo};
 use vizdaw_ffi::host::InputDeviceRow;
 use vizdaw_ffi::live::InputChannelsRow;
-use vizdaw_ffi::mixer::{DestRow, MidiMixRow, MixerLevels, MixerSnapshot, SendRow, SwatchRow};
+use vizdaw_ffi::mixer::{
+    DestRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow, SendRow, SwatchRow,
+};
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow};
 use vizdaw_ffi::record::{RecordSpecRow, RecordStateRow, RecoveredFileRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
@@ -95,6 +97,12 @@ pub trait DocSession: Send + Sync {
         after: Option<u64>,
     ) -> Result<DocSnapshot, VizError>;
     fn duplicate_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError>;
+    /// Make Mine (plan 8b Ruling 1): the composer takes over Co-Producer's
+    /// track `lane`, its strip and that strip's sends and plug-ins (one
+    /// undo step "Make Mine").
+    fn make_mine_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError>;
+    /// Make Mine on Co-Producer's strip `strip`, its sends and plug-ins.
+    fn make_mine_strip(&self, strip: u64) -> Result<DocSnapshot, VizError>;
     fn edit(&self, cmd: EditCommand) -> Result<DocSnapshot, VizError>;
     /// [`DocSession::edit`] through a view's filter: what it hides is
     /// left alone (a list-opened Modify panel, Modify Again).
@@ -134,6 +142,9 @@ pub trait DocSession: Send + Sync {
     fn markers(&self, seq: u64) -> Result<Vec<MarkerRow>, VizError>;
     /// The destinations, with their return latency and MIDI mix.
     fn destinations(&self) -> Result<Vec<DestRow>, VizError>;
+    /// The document's output paths, in id order (release-fixes Task 6:
+    /// an audio track's output picker).
+    fn output_paths(&self) -> Result<Vec<OutputPathRow>, VizError>;
     /// Opens an edit (a drag) that becomes one undo step named `label`.
     fn begin_edit(&self, label: &str) -> Result<(), VizError>;
     /// Inside an open edit: rewinds it and runs `cmd` (a drag's whole
@@ -252,6 +263,25 @@ pub trait DocSession: Send + Sync {
     fn held_slots(&self) -> Result<Vec<u64>, VizError>;
     /// Sets an external destination's MIDI strip mix, one undo step.
     fn set_midi_mix(&self, dest: u64, mix: MidiMixRow) -> Result<DocSnapshot, VizError>;
+    /// Destination `dest`'s MPE output (`None`: off), one undo step "Set
+    /// Destination MPE" (plan 5g-2 Ruling 7).
+    fn set_destination_mpe(
+        &self,
+        dest: u64,
+        mpe: Option<vizdaw_ffi::mpe::MpeRow>,
+    ) -> Result<DocSnapshot, VizError>;
+    /// Track Synth on MIDI track `lane` of `seq` (plan 5c-2; spec §6.7),
+    /// one undo step "Track Synth": the return recorded from device input
+    /// `first` (0-based; and the next with `stereo`).
+    fn track_synth(
+        &self,
+        seq: u64,
+        lane: u64,
+        first: u16,
+        stereo: bool,
+        arm_midi: bool,
+        mute_after: bool,
+    ) -> Result<DocSnapshot, VizError>;
     /// Sends a drag's volume and pan to `dest` without touching the
     /// document (`None` leaves that controller). False: nothing was sent.
     fn preview_midi_mix(
@@ -600,6 +630,12 @@ impl DocSession for Session {
     fn duplicate_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {
         Session::duplicate_track(self, seq, lane)
     }
+    fn make_mine_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {
+        Session::make_mine_track(self, seq, lane)
+    }
+    fn make_mine_strip(&self, strip: u64) -> Result<DocSnapshot, VizError> {
+        Session::make_mine_strip(self, strip)
+    }
     fn edit(&self, cmd: EditCommand) -> Result<DocSnapshot, VizError> {
         Session::edit(self, cmd, None)
     }
@@ -660,6 +696,9 @@ impl DocSession for Session {
     }
     fn destinations(&self) -> Result<Vec<DestRow>, VizError> {
         Session::destinations(self)
+    }
+    fn output_paths(&self) -> Result<Vec<OutputPathRow>, VizError> {
+        Session::output_paths(self)
     }
     fn begin_edit(&self, label: &str) -> Result<(), VizError> {
         Session::begin_edit(self, label.to_owned())
@@ -810,6 +849,24 @@ impl DocSession for Session {
     }
     fn set_midi_mix(&self, dest: u64, mix: MidiMixRow) -> Result<DocSnapshot, VizError> {
         Session::set_midi_mix(self, dest, mix)
+    }
+    fn set_destination_mpe(
+        &self,
+        dest: u64,
+        mpe: Option<vizdaw_ffi::mpe::MpeRow>,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::set_destination_mpe(self, dest, mpe)
+    }
+    fn track_synth(
+        &self,
+        seq: u64,
+        lane: u64,
+        first: u16,
+        stereo: bool,
+        arm_midi: bool,
+        mute_after: bool,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::track_synth(self, seq, lane, first, stereo, arm_midi, mute_after)
     }
     fn preview_midi_mix(
         &self,

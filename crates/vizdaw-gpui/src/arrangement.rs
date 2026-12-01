@@ -51,6 +51,7 @@ use vizdaw_ffi::events::{EventKindRow, EventRow};
 use vizdaw_ffi::selection::TickRange;
 use vizdaw_ffi::{OverviewRows, OverviewStateRow};
 
+use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::region_drawing::{RegionDraw, paint_region, paint_waveform, wave_rect};
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::shell::DocumentWindow;
@@ -225,11 +226,13 @@ pub struct Arrangement {
     division_open: bool,
 }
 
-/// A right-clicked block's menu: the block, and where it opened.
+/// A right-clicked block's menu: the block, where it opened, and the
+/// submenu open at each depth.
 struct BlockMenu {
     lane: u64,
     block: BlockRow,
     at: Point<Pixels>,
+    open: Vec<usize>,
 }
 
 /// A press in the ruler: a click until it moves past the dead zone, then
@@ -299,6 +302,19 @@ impl Arrangement {
         self.block_menu = None;
         self.division_open = false;
         open
+    }
+
+    /// The open block menu's Takes ▸, for its track as `d` holds it now
+    /// (`None`: no menu, or the track is gone; `E/ArrangementView.swift:
+    /// 593-595`).
+    pub(crate) fn block_takes(
+        &self,
+        d: &DocumentModel,
+    ) -> Option<crate::track_headers::HeaderEntry> {
+        let lane = self.block_menu.as_ref()?.lane;
+        let seq = d.selected_seq()?;
+        let row = d.lanes().iter().find(|l| l.id == lane)?;
+        Some(crate::track_headers::takes_entries(seq, row))
     }
 
     /// How many rows the last frame built state for (only the visible
@@ -404,8 +420,8 @@ impl Arrangement {
     pub(crate) fn render(
         &self,
         state: ArrangementState,
+        takes: Option<crate::track_headers::HeaderEntry>,
         scope: &mut RegistryScope,
-        window: &Window,
         cx: &mut Context<DocumentWindow>,
     ) -> AnyElement {
         self.rows_built.set(state.rows.len());
@@ -525,7 +541,7 @@ impl Arrangement {
             .child(group.this("group", GROUP, true))
             .child(group.clip())
             .when_some(self.block_menu.as_ref(), |d, menu| {
-                d.children(block_menu(menu, &mut scope.container(), window, cx))
+                d.children(block_menu(menu, takes, &mut scope.container(), cx))
             })
             .into_any_element()
     }
@@ -547,48 +563,64 @@ impl ToolbarState {
     }
 }
 
-/// The open block menu: a backdrop that closes it, and its items at the
-/// press.
+/// The open block menu at the press (Swift `blockMenu`,
+/// `E/ArrangementView.swift:565-597`, without the reference items,
+/// Ruling 10): the detail editors for an events block, Takes ▸ for the
+/// block's track, a separator, then Delete.
 fn block_menu(
     menu: &BlockMenu,
+    takes: Option<crate::track_headers::HeaderEntry>,
     scope: &mut RegistryScope,
-    window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> Vec<AnyElement> {
-    let size = window.viewport_size();
-    let backdrop = deferred(
-        anchored().position(point(px(0.), px(0.))).child(
-            div()
-                .id("block-menu-backdrop")
-                .w(size.width)
-                .h(size.height)
-                .occlude()
-                .on_any_mouse_down(cx.listener(|this, _, _, cx| {
-                    this.arrangement.block_menu = None;
-                    cx.notify();
-                })),
-        ),
-    )
-    .with_priority(1)
-    .into_any_element();
-    let mut items: Vec<Option<&'static str>> = vec![];
+    let view = cx.entity().downgrade();
+    let choose = |title: &'static str| {
+        let view = view.clone();
+        CascadeEntry::item(title, move |_, cx| {
+            view.update(cx, |v, cx| v.block_menu_choose(title, cx)).ok();
+        })
+    };
+    let mut items = vec![];
     if menu.block.kind == BlockKind::Events {
-        items.extend([Some(OPEN_IN_PIANO_ROLL), Some(OPEN_IN_LIST), None]);
+        items.extend([choose(OPEN_IN_PIANO_ROLL), choose(OPEN_IN_LIST)]);
     }
-    items.push(Some(DELETE));
-    let mut list = menu_list("block-menu");
-    for (row, item) in items.into_iter().enumerate() {
-        list = list.child(match item {
-            None => menu_separator(),
-            Some(title) => menu_item(("block-menu-item", row), title, scope)
-                .on_click(cx.listener(move |this, _, _, cx| this.block_menu_choose(title, cx)))
-                .into_any_element(),
-        });
+    if let Some(takes) = takes {
+        items.extend(crate::track_headers::cascade_entries(
+            vec![takes],
+            &view,
+            |v| v.arrangement.block_menu = None,
+        ));
     }
-    let list = deferred(anchored().position(menu.at).snap_to_window().child(list))
-        .with_priority(2)
-        .into_any_element();
-    vec![backdrop, list]
+    if !items.is_empty() {
+        items.push(CascadeEntry::Separator);
+    }
+    items.push(choose(DELETE));
+    let (opening, closing) = (view.clone(), view);
+    cascade(
+        "block-menu",
+        items,
+        &menu.open,
+        Some(menu.at),
+        Rc::new(move |path, _, cx| {
+            opening
+                .update(cx, |v, cx| {
+                    if let Some(m) = v.arrangement.block_menu.as_mut() {
+                        m.open = path;
+                    }
+                    cx.notify();
+                })
+                .ok();
+        }),
+        Rc::new(move |_, cx| {
+            closing
+                .update(cx, |v, cx| {
+                    v.arrangement.block_menu = None;
+                    cx.notify();
+                })
+                .ok();
+        }),
+        scope,
+    )
 }
 
 pub(crate) fn menu_list(id: &'static str) -> gpui::Stateful<gpui::Div> {
@@ -613,22 +645,6 @@ pub(crate) fn menu_separator() -> AnyElement {
         .my_1()
         .bg(rgb(bar_colors::border()))
         .into_any_element()
-}
-
-fn menu_item(
-    id: impl Into<gpui::ElementId>,
-    title: &str,
-    scope: &mut RegistryScope,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .relative()
-        .px_3()
-        .py_1()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(bar_colors::button())))
-        .child(title.to_owned())
-        .child(scope.control("menuitem", title, true))
 }
 
 /// A tool bar button showing `text`, recorded as a `button` labelled
@@ -1855,6 +1871,7 @@ impl DocumentWindow {
                 lane,
                 block,
                 at: e.position,
+                open: vec![],
             });
         }
         cx.notify();

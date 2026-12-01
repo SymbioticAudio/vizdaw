@@ -71,7 +71,10 @@ impl DocumentModel {
         }
     }
 
-    fn change(
+    /// Runs one session change (one undo step) under the edit guards: its
+    /// snapshot is applied and the selection re-read; a refusal is the
+    /// status. Whether it applied.
+    pub(crate) fn change(
         &mut self,
         body: impl FnOnce(&dyn crate::DocSession) -> Result<DocSnapshot, VizError>,
     ) -> bool {
