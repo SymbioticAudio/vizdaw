@@ -595,3 +595,17 @@
 - Ruling 2: Takes ▸ only in the header and block menus, as Swift. Confirm, or ask for Track › Takes ▸ too.
 - Ruling 6: the header's pickers open under the control channel. Confirm.
 - Ruling 9: no Co-Producer badge glyph yet. Confirm.
+
+## Outcome (2026-12-01)
+
+Seven tasks, 7 commits after the plan (c811bd79..d7b905c7, then this docs commit), each task reviewed; every review clean, and the final whole-branch review found 0 Critical and 0 Important. Controller rulings, with their cost if wrong:
+
+1. Plan Rulings 1-13 stand as written, with Rulings 1, 2, 6 and 9 awaiting the owner's confirmation (see the controller decisions above).
+2. Task 1: `mixer.make_mine` sits in `MIXER_COMMANDS` in `commands.rs`, where the table lives; a bad take name from a menu answers `failed` (`invalid_params` on the channel only); `mixer.make_mine` has the gesture guard but no recording refusal, as in Swift. Cost if wrong: none.
+3. Task 2: `destinations` reads are not logged in the fake's `calls()`, because 18 mixer tests compare `calls()` exactly; `destination_reads()` counts them. Cost if wrong: none, the count exists.
+4. Task 3: a wrongly typed `channel`, flag or `members` is `invalid_params`, where Swift treated it as absent (or channel 1); a bad flag reads "lane.track_synth: `<name>` is true or false". This follows Review Focus 3. Cost if wrong: a script sending `"1"` as text gets an error where Swift used channel 1.
+5. Task 4: the GPUI `routed()` took `ROUTING_COMMANDS` in Task 4, not 5, because Task 4's control test needs `lane.set_output`; opening the header menu builds the mixer model once on the right press (`ensure_mixer`), never in render, so Colour ▸ works in the Arrange view. Cost if wrong: none.
+6. Task 5: the routing row and pickers live in `routing_picker.rs`; a pick uses the drawing document's selected sequence at the moment of the pick. Cost if wrong: none.
+7. Task 6: under the control channel Rename… shows no sheet (plan Ruling 3), so the e2e asserts no sheet and renames through `track.rename_take`; the sheet's OK is covered by GPUI tests and M33. Built-in-synth rows read "Instrument track, …"; the fixture gives Mic an audio input so it stays an audio track once its output is removed; no output is sent as JSON `null`. Cost if wrong: the sheet's OK is not driven end to end.
+8. Task 7: its check was folded into the final review, which read the cells against the tests. Cost if wrong: a wrong test name in a cell.
+9. Final review: a ledgered gap ("`RoutingPick::Dest` skips the gesture guard") was not real (`doc.edit` goes through `DocumentModel::change`, which refuses an open drag) and was struck from the backlog; M33 gained Colour ▸; the stale header menu after an Undo went to the backlog.
