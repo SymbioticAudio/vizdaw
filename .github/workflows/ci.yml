@@ -157,7 +157,8 @@ jobs:
     # The Swift app is retired: 27.1.0 is the first release (one Rust/GPUI
     # codebase), so this job keeps the FFI, Multi-Q and notices checks only.
     name: app (macOS)
-    runs-on: macos-26
+    # The self-hosted Mac mini, as the rust job's macOS leg (PR #25).
+    runs-on: [self-hosted, macOS, ARM64, vizdaw-mac]
     env:
       VIZDAW_AUDIO: offline
     steps:
