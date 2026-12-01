@@ -7008,7 +7008,8 @@ fn gpui_crossfades_over_the_channel() {
 /// copy as a sample editor that replaces its file would, and the region
 /// plays the edit as one "External Edit" step; a second save in place, on
 /// the file the rename put there, lands too; Reload with nothing changed
-/// is "unchanged"; hostile calls are refused.
+/// is "unchanged"; hostile calls are refused. On Linux the first save ends
+/// in the External Edit Failed alert (gap H4: only CAF imports there).
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_edits_a_region_through_the_stub_editor() {
@@ -7070,6 +7071,22 @@ fn gpui_edits_a_region_through_the_stub_editor() {
     let tmp_copy = copy.with_file_name(".tone edit 1.tmp.wav");
     wav(&tmp_copy, 24_000, 0.5);
     std::fs::rename(&tmp_copy, &copy).unwrap();
+    if cfg!(target_os = "linux") {
+        // Linux gap, answered by host track H4 (Linux audio import reads
+        // WAV/AIFF and other formats, with a resampler): the copy is a WAV
+        // (plan 5f-3 Ruling 2) and today the Linux engine imports only
+        // VizDAW CAF files (plan 5f-3 "Linux CI"), so the watch's import
+        // fails with its alert and the region keeps its media; the later
+        // saves and Reload are skipped. When H4 lands this assertion fails
+        // and forces the update.
+        let d = wait_for_state(&mut app, &w, "document", |d| !d["alert"].is_null());
+        assert_eq!(d["alert"]["title"], "External Edit Failed", "{d}");
+        let why = d["alert"]["message"].as_str().unwrap_or("");
+        assert!(why.contains("not a VizDAW CAF file"), "{d}");
+        assert_ne!(d["undo"], "External Edit", "{d}");
+        app.quit();
+        return;
+    }
     wait_for_undo(&mut app, &w, "External Edit");
     let edited = |m: &Value, frames: u64| {
         m["items"]
