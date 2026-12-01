@@ -11,34 +11,28 @@
 
 use std::rc::Rc;
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, PromptLevel,
-    Render, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, WeakEntity, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, WeakEntity, Window,
     WindowBounds, WindowOptions, div, px, rgb, size,
 };
 use vizdaw_app::alerts::AlertItem;
-use vizdaw_app::media_pool::{self as pool, CompactOutcome, CopiesOffer, DeleteQuestion};
-use vizdaw_app::panels;
 use vizdaw_app::relink::HELD_HELP;
 use vizdaw_app::{DocId, DocumentModel, WindowToken};
 
-use super::{PoolAction, PoolClick, PoolLabels, PoolState, RowMenu, draw_table};
+use super::{
+    PoolAction, PoolClick, PoolLabels, PoolState, PoolView, RowMenu, button, draw_report,
+    draw_table, press_row, run_action,
+};
 use crate::app_state::{AppState, WindowKind, media_pool_title};
 use crate::cascade_menu::{CascadeEntry, cascade};
-use crate::file_menu::choose_at;
-use crate::file_panels::PanelPlace;
 use crate::menus::{
     CloseWindow, FileCommand, MEDIA_POOL_CONTEXT, MixerMenuItem, PlayStop, RegionCommand,
     RunCommand, RunModifyTemplate, Save, SaveAs, StepKey, StopAndReturn,
 };
 use crate::registry::{RegistryScope, SharedRegistry};
-use crate::sheet_host::{
-    Ask, AskSheet, ButtonRole, Sheet, SheetButton, SheetHost, SheetKey, render_card, sheet_owner,
-};
-use crate::sheets::copies_offer::CopiesOfferSheet;
-use crate::sheets::rename_media;
+use crate::sheet_host::{Sheet, SheetHost, SheetKey, render_card, sheet_owner};
 use crate::shell::DocumentWindow;
 use crate::strip_palette::tokens;
 
@@ -165,102 +159,13 @@ impl MediaPoolWindow {
         self.sheet.label()
     }
 
-    /// Runs `f` on the window's document (nothing once it is closed), then
-    /// redraws its windows.
-    fn with_doc<R>(
-        &mut self,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut DocumentModel) -> R,
-    ) -> Option<R> {
-        let doc = self.doc;
-        let r = self.app.update(cx, |s, cx| {
-            cx.notify();
-            s.store.with_document(doc, |d, _| f(d))
-        });
-        cx.notify();
-        r
-    }
-
     /// A pool action: acts on this window's document, with what is read
-    /// now (a row that went reaches the core, which refuses it).
+    /// now (the shared body is [`run_action`]).
     fn run(&mut self, action: PoolAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.menu = None;
-        let doc = self.doc;
-        match action {
-            PoolAction::SelectRegions(id) => {
-                self.with_doc(cx, |d| pool::select_users(d, id));
-            }
-            PoolAction::SelectUnused => {
-                self.state.select_unused();
-                cx.notify();
-            }
-            PoolAction::Compact => {
-                let channel = crate::control::channel_on(cx);
-                let outcome = self.with_doc(cx, |d| pool::compact_from_menu(d, channel));
-                match outcome {
-                    Some(CompactOutcome::Done) => self.state.report.clear(),
-                    Some(CompactOutcome::Report(lines)) => self.state.report = lines,
-                    Some(CompactOutcome::Offer(offer)) => {
-                        self.state.report.clear();
-                        self.show_offer(offer, window, cx);
-                    }
-                    Some(CompactOutcome::Failed) | None => {}
-                }
-            }
-            PoolAction::Rename(id) => self.rename(id, window, cx),
-            PoolAction::Delete(id) => self.delete(id, window, cx),
-            PoolAction::Relink(id) => {
-                let Some(name) = self.state.row(id).map(|r| r.name.clone()) else {
-                    return;
-                };
-                let place = PanelPlace {
-                    name,
-                    ..PanelPlace::default()
-                };
-                choose_at(&panels::RELINK, place, window, cx, move |paths, cx| {
-                    let Some(path) = paths.first() else { return };
-                    let path = path.to_string_lossy().into_owned();
-                    AppState::global(cx).update(cx, |s, cx| {
-                        s.store.with_document(doc, |d, _| d.relink(id, &path));
-                        cx.notify();
-                    });
-                });
-            }
-            PoolAction::Reveal(id) => {
-                let file = self.with_doc(cx, |d| pool::file(d, id)).flatten();
-                if let Some(file) = file {
-                    let revealer = self.app.read(cx).plugin_revealer.clone();
-                    revealer.reveal(&file);
-                }
-            }
-            PoolAction::Import => {
-                choose_at(
-                    &panels::IMPORT_AUDIO,
-                    PanelPlace::default(),
-                    window,
-                    cx,
-                    move |paths, cx| {
-                        let paths = paths
-                            .into_iter()
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .collect();
-                        AppState::global(cx).update(cx, |s, cx| {
-                            s.store
-                                .with_document(doc, |d, _| pool::import_into_pool(d, paths));
-                            cx.notify();
-                        });
-                    },
-                );
-            }
-            PoolAction::DismissReport => {
-                self.state.report.clear();
-                cx.notify();
-            }
-        }
+        run_action(self, action, window, cx);
     }
 
-    /// A press on row `id`: it selects (`secondary-` toggles, shift
-    /// extends); a second click on it is Select Regions.
+    /// A press on row `id` (the shared [`press_row`]).
     fn press_row(
         &mut self,
         id: u64,
@@ -268,19 +173,7 @@ impl MediaPoolWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state.menu = None;
-        let how = if e.modifiers.shift {
-            PoolClick::Extend
-        } else if e.modifiers.secondary(cx) {
-            PoolClick::Toggle
-        } else {
-            PoolClick::Plain
-        };
-        self.state.click(id, how);
-        cx.notify();
-        if e.click_count >= 2 && how == PoolClick::Plain {
-            self.run(PoolAction::SelectRegions(id), window, cx);
-        }
+        press_row(self, id, e, window, cx);
     }
 
     /// A right press on row `id`: the row's menu, unless the row is one of
@@ -385,119 +278,6 @@ impl MediaPoolWindow {
             }
             cx.notify();
         });
-    }
-
-    /// Rename… (`S/MediaPoolWindow.swift:177-184`): the sheet, with the
-    /// name read now. An item that went shows nothing, as Swift's guard.
-    fn rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_up() || crate::control::channel_on(cx) {
-            return;
-        }
-        let name = self
-            .app
-            .read(cx)
-            .store
-            .document(self.doc)
-            .and_then(|d| d.media_rows().into_iter().find(|r| r.id == id))
-            .map(|r| r.name);
-        let Some(name) = name else { return };
-        let (sheet, field) = rename_media::sheet(self.doc, id, &name, cx);
-        if self.show_sheet(sheet, window, cx).is_ok() {
-            window.focus(&field, cx);
-        }
-    }
-
-    /// Delete (`:196-201`), from the button, the row menu and the key
-    /// alike: the question when regions use the item, else at once. The
-    /// question reads the users now; its answer reads them again (Ruling
-    /// 6). `delete_question` is also `None` for an item that is gone, or
-    /// whose users could not be read, so an item is removed without
-    /// asking only when its row is there now and no region counts it.
-    fn delete(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_up() {
-            return;
-        }
-        enum Plan {
-            Ask(DeleteQuestion),
-            Now,
-            Nothing,
-        }
-        let plan =
-            self.app.read(cx).store.document(self.doc).map(|d| {
-                match pool::delete_question(d, id) {
-                    Some(q) => Plan::Ask(q),
-                    None if d.media_rows().iter().any(|r| r.id == id && r.uses == 0) => Plan::Now,
-                    None => Plan::Nothing,
-                }
-            });
-        match plan {
-            Some(Plan::Ask(q)) => self.ask_delete(q, window, cx),
-            Some(Plan::Now) => {
-                if self.with_doc(cx, |d| pool::remove(d, id)) == Some(true) {
-                    self.forget(id);
-                }
-            }
-            Some(Plan::Nothing) | None => {}
-        }
-    }
-
-    /// The Delete question as a sheet of this window: its answer acts on
-    /// this window's document, if it is still there.
-    fn ask_delete(&mut self, q: DeleteQuestion, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = Ask {
-            level: PromptLevel::Warning,
-            message: "Delete Media".to_owned(),
-            detail: Some(q.text.clone()),
-            buttons: vec![
-                SheetButton::new("Delete", ButtonRole::Destructive),
-                SheetButton::new("Cancel", ButtonRole::DefaultCancel),
-            ],
-        };
-        let (sheet, answer) = AskSheet::new(ask);
-        if self.show_sheet(Box::new(sheet), window, cx).is_err() {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            // Cancel, Esc, or the window going: nothing.
-            if answer.await != Ok(0) {
-                return;
-            }
-            this.update(cx, |this, cx| {
-                if this.with_doc(cx, |d| pool::delete_answered(d, &q)) == Some(true) {
-                    this.forget(q.media);
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Item `id` left the pool: it leaves the selection too (Ruling 4).
-    fn forget(&mut self, id: u64) {
-        self.state.selection.remove(&id);
-        if self.state.anchor == Some(id) {
-            self.state.anchor = None;
-        }
-    }
-
-    /// Compact's offer to remove old Co-Producer copies, as a sheet of this
-    /// window; Remove Selected's problem lines become its report.
-    fn show_offer(&mut self, offer: CopiesOffer, window: &mut Window, cx: &mut Context<Self>) {
-        let (sheet, answer) = CopiesOfferSheet::new(self.doc, offer);
-        if self.show_sheet(Box::new(sheet), window, cx).is_err() {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            // Keep All, or the window going: nothing.
-            let Ok(lines) = answer.await else { return };
-            this.update(cx, |this, cx| {
-                this.state.report = lines;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// A menu command or document key while the window is key: its
@@ -633,56 +413,6 @@ impl MediaPoolWindow {
         )
     }
 
-    /// The copies report under the table (`:99-118`): one line each over
-    /// Dismiss.
-    fn report(&self, scope: &mut RegistryScope, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.state.report.is_empty() {
-            return None;
-        }
-        let t = tokens();
-        let joined = self.state.report.join(" ");
-        let lines = self.state.report.iter().map(|l| {
-            div()
-                .text_size(px(11.))
-                .text_color(rgb(t.text_secondary))
-                .child(l.clone())
-        });
-        let dismiss = button(
-            ("pool-dismiss", 0),
-            PoolLabels::DISMISS,
-            PoolLabels::DISMISS_LABEL,
-            true,
-            None,
-            false,
-            scope,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.run(PoolAction::DismissReport, window, cx);
-        }));
-        Some(
-            div()
-                .relative()
-                .flex()
-                .flex_row()
-                .flex_none()
-                .items_start()
-                .gap_2()
-                .p_2()
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .children(lines)
-                        .child(scope.control("text", &joined, true)),
-                )
-                .child(dismiss)
-                .into_any_element(),
-        )
-    }
-
     /// The full pool's button row (`:70-86`).
     fn buttons(
         &self,
@@ -787,44 +517,34 @@ impl MediaPoolWindow {
     }
 }
 
-/// A button of the window: `title` over its accessibility `label`, `help`
-/// as its tooltip and `value` in the tree; a destructive one's text is the
-/// error colour.
-fn button(
-    id: (&'static str, usize),
-    title: &'static str,
-    label: &'static str,
-    enabled: bool,
-    help: Option<&str>,
-    destructive: bool,
-    scope: &mut RegistryScope,
-) -> gpui::Stateful<gpui::Div> {
-    let t = tokens();
-    let face = div()
-        .id(id)
-        .relative()
-        .flex_none()
-        .h(px(22.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded(px(t.radius))
-        .border_1()
-        .border_color(rgb(t.surface_separator))
-        .whitespace_nowrap()
-        .bg(rgb(t.surface_raised))
-        .text_color(rgb(if destructive && enabled {
-            t.state_error
-        } else {
-            t.text_primary
-        }))
-        .when(enabled, |d| d.cursor_pointer())
-        .when(!enabled, |d| d.opacity(0.45))
-        .child(title)
-        .child(scope.control_with("button", label, enabled, help, false));
-    match help {
-        Some(h) => crate::sheet_host::with_help(face, h.to_owned()),
-        None => face,
+impl PoolView for MediaPoolWindow {
+    fn pool_app(&self) -> &Entity<AppState> {
+        &self.app
+    }
+
+    fn pool_doc(&self) -> DocId {
+        self.doc
+    }
+
+    fn pool_state(&self) -> &PoolState {
+        &self.state
+    }
+
+    fn pool_state_mut(&mut self) -> &mut PoolState {
+        &mut self.state
+    }
+
+    fn sheet_up(&self, _: &App) -> bool {
+        self.sheet.is_up()
+    }
+
+    fn put_sheet(
+        &mut self,
+        sheet: Box<dyn Sheet>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Box<dyn Sheet>> {
+        self.show_sheet(sheet, window, cx)
     }
 }
 
@@ -871,7 +591,7 @@ impl Render for MediaPoolWindow {
             |this: &mut Self, id, e, _, cx| this.menu_row(id, e, cx),
             cx,
         );
-        let report = self.report(&mut scope, cx);
+        let report = draw_report(&self.state, &mut scope, cx);
         let buttons = self.buttons(blocked, &mut scope, cx);
         let menu = self
             .state

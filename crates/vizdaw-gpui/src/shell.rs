@@ -110,6 +110,8 @@ pub struct DocumentWindow {
     pub(crate) record_popover: RecordPopover,
     /// The right pane's Plug-ins view's search.
     pub(crate) plugins_pane: crate::plugins_pane::PluginsPane,
+    /// The right pane's Media Pool view (slice 10j Task 5).
+    media_pool: Entity<crate::media_pool::pane::MediaPoolPane>,
     /// Rewind and Fast Forward held, and their held keys.
     shuttle: Shuttle,
     /// Winds a held button every `Shuttle::TICK_EVERY` until it ends.
@@ -322,6 +324,7 @@ impl DocumentWindow {
                     WindowKind::Document => {
                         this.end_stale_rename(window, cx);
                         this.follow_views(window, cx);
+                        this.refresh_media_pool(cx);
                     }
                     // Its document went (closed, quit), or its layout
                     // entry did (pruned): an editor window goes too, its
@@ -503,6 +506,10 @@ impl DocumentWindow {
         let list_editor = ListEditor::new(slot, cx);
         let record_popover = RecordPopover::new(window, cx);
         let plugins_pane = crate::plugins_pane::PluginsPane::new(window, cx);
+        let media_pool = {
+            let shell = cx.entity().downgrade();
+            cx.new(|_| crate::media_pool::pane::MediaPoolPane::new(app.clone(), doc, shell))
+        };
         let views_seen = app.read(cx).store.document(doc).map(seen_views);
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -537,6 +544,7 @@ impl DocumentWindow {
             transport_fields: TransportFields::new(cx),
             record_popover,
             plugins_pane,
+            media_pool,
             shuttle: Shuttle::new(),
             _hold: None,
             more_open: false,
@@ -771,6 +779,11 @@ impl DocumentWindow {
             });
         }
         slot.as_ref().map(|p| p.view.clone())
+    }
+
+    /// The right pane's Media Pool view (it reads only while it shows).
+    pub fn media_pool_pane(&self) -> &Entity<crate::media_pool::pane::MediaPoolPane> {
+        &self.media_pool
     }
 
     /// The title last drawn (the document's title, marked when edited).
@@ -1551,6 +1564,18 @@ impl DocumentWindow {
         }
     }
 
+    /// The Media Pool pane reads its rows here, once per media version,
+    /// and only while the right pane shows it (Ruling 5).
+    fn refresh_media_pool(&mut self, cx: &mut Context<Self>) {
+        let shown = self.read_model(cx, |d| {
+            let right = d.layout().views.current().right;
+            right.shown && right.view == PaneView::MediaPool
+        });
+        if shown == Some(true) {
+            self.media_pool.update(cx, |p, cx| p.refresh(cx));
+        }
+    }
+
     /// The main view or a pane changed (a menu item, a key, the channel,
     /// the transport bar, a picker): the track header's rename is
     /// committed (Swift ends the text edits of what the panes and the
@@ -2109,6 +2134,8 @@ impl DocumentWindow {
                     window,
                     cx,
                 )
+            } else if side == PaneSide::Right && view == PaneView::MediaPool {
+                crate::media_pool::pane::render(&self.media_pool, &mut scope.container(), cx)
             } else if view == PaneView::Plugins {
                 crate::plugins_pane::render(self, &mut scope.container(), window, cx)
             } else if side == PaneSide::Right
