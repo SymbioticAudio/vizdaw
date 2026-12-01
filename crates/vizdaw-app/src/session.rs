@@ -30,6 +30,7 @@ use vizdaw_ffi::surfaces::{
     CommandMapRow, LearnMapRow, LearnModeRow, LearnSourceRow, LearnStateRow, SurfaceEventRow,
     SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
 };
+use vizdaw_ffi::synth::MeasureRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, AafInfoRow, AudioSettingsRow, BounceCheckRow,
@@ -563,6 +564,31 @@ pub trait DocSession: Send + Sync {
 
     /// The drum tracks of sequence `seq`, in track order.
     fn drum_lanes(&self, seq: u64) -> Result<Vec<DrumLaneRow>, VizError>;
+
+    // Destinations (slice 10i).
+
+    /// Sets external destination `dest`'s return latency (0-500 ms), one
+    /// undo step "Set Return Latency".
+    fn set_return_latency(&self, dest: u64, ms: f32) -> Result<DocSnapshot, VizError>;
+    /// Adds an external MIDI destination on `port`, 0-based `channel`
+    /// (undo step "Add Destination").
+    fn add_midi_destination(
+        &self,
+        name: String,
+        port: String,
+        channel: u8,
+    ) -> Result<DocSnapshot, VizError>;
+    /// Sets external destination `dest`'s name, port and 0-based channel.
+    fn edit_midi_destination(
+        &self,
+        dest: u64,
+        name: String,
+        port: String,
+        channel: u8,
+    ) -> Result<DocSnapshot, VizError>;
+    /// Measures `dest`'s return latency and sets it ("Set Return
+    /// Latency"). Blocks for up to 10 s: call it off the UI thread.
+    fn measure_return(&self, dest: u64) -> Result<MeasureRow, VizError>;
 }
 
 impl DocSession for Session {
@@ -1181,6 +1207,29 @@ impl DocSession for Session {
     fn drum_lanes(&self, seq: u64) -> Result<Vec<DrumLaneRow>, VizError> {
         Session::drum_lanes(self, seq)
     }
+    fn set_return_latency(&self, dest: u64, ms: f32) -> Result<DocSnapshot, VizError> {
+        Session::set_return_latency(self, dest, ms)
+    }
+    fn add_midi_destination(
+        &self,
+        name: String,
+        port: String,
+        channel: u8,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::add_midi_destination(self, name, port, channel)
+    }
+    fn edit_midi_destination(
+        &self,
+        dest: u64,
+        name: String,
+        port: String,
+        channel: u8,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::edit_midi_destination(self, dest, name, port, channel)
+    }
+    fn measure_return(&self, dest: u64) -> Result<MeasureRow, VizError> {
+        Session::measure_return(self, dest)
+    }
 }
 
 /// The core's constructors and free functions the app uses (open, new,
@@ -1379,6 +1428,12 @@ pub trait CoreCalls: Send + Sync {
         Err(VizError::Model {
             message: "there are no plug-in settings to change".into(),
         })
+    }
+    /// The MIDI destination ports New MIDI Destination and the destination
+    /// editor offer (core `midi_destination_ports`). Slow (a CoreMIDI
+    /// listing): call it off the UI thread.
+    fn midi_destination_ports(&self) -> Vec<String> {
+        vizdaw_ffi::host::midi_destination_ports()
     }
 }
 

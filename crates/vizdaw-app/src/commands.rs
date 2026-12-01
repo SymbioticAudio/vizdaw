@@ -15,6 +15,7 @@ use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_ffi::automation::automation_suspended;
 
 use crate::alerts::error_message;
+pub use crate::destination_commands::DESTINATION_COMMANDS;
 use crate::document::DocumentModel;
 pub use crate::drum_grid::{DRUM_COMMANDS, drum_enabled, drum_is_on, run_drum};
 use crate::editor::{DetailEditorKind, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, TornId};
@@ -466,6 +467,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if ROUTING_COMMANDS.contains(&id) {
         return doc.selected_seq().is_some();
     }
+    if DESTINATION_COMMANDS.contains(&id) {
+        return true;
+    }
     if DRUM_COMMANDS.contains(&id) {
         return drum_enabled(id, doc);
     }
@@ -551,6 +555,9 @@ pub fn perform_from_menu_in(
     }
     // Key-only: the header's pickers run them, never the menu bar.
     if ROUTING_COMMANDS.contains(&id) {
+        return Err(unavailable(&format!("There is no command {id}.")));
+    }
+    if DESTINATION_COMMANDS.contains(&id) {
         return Err(unavailable(&format!("There is no command {id}.")));
     }
     if DRUM_COMMANDS.contains(&id) {
@@ -641,6 +648,7 @@ pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
         "modify.exact_mode" => doc.exact_mode(),
         _ if is_region(id) => crate::region_commands::is_on(id, doc),
         _ if TAKE_COMMANDS.contains(&id) || ROUTING_COMMANDS.contains(&id) => false,
+        _ if DESTINATION_COMMANDS.contains(&id) => false,
         SUSPEND => automation_suspended(),
         _ if STEP_COMMANDS.contains(&id) => crate::step_entry::step_is_on(id, doc),
         _ if DRUM_COMMANDS.contains(&id) => drum_is_on(id, doc),
@@ -729,6 +737,9 @@ pub fn run_in(
     }
     if ROUTING_COMMANDS.contains(&id) {
         return crate::track_routing::run(id, args, doc);
+    }
+    if DESTINATION_COMMANDS.contains(&id) {
+        return crate::destination_commands::run(id, args, doc);
     }
     if DRUM_COMMANDS.contains(&id) {
         return run_drum(id, args, doc);

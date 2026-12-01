@@ -39,6 +39,7 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands;
+use vizdaw_app::destination_sheets::synth_of;
 use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
 use vizdaw_app::mixer::MixerMath;
 use vizdaw_app::mixer::StripPalette;
@@ -190,6 +191,22 @@ pub enum HeaderAction {
         seq: u64,
         lane: u64,
     },
+    /// Track Synth…: the Track Synth sheet.
+    TrackSynth {
+        seq: u64,
+        lane: u64,
+    },
+    /// Edit Destination…: the destination editor on external destination
+    /// `dest`.
+    EditDestination {
+        dest: u64,
+    },
+    /// New MIDI Destination…: the sheet, then the track plays the new
+    /// destination.
+    NewDestination {
+        seq: u64,
+        lane: u64,
+    },
 }
 
 /// One line of a header menu; one to one with a
@@ -274,11 +291,13 @@ pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
 }
 
 /// Track `lane`'s header menu (Swift `laneMenu`,
-/// `E/LaneHeaderView.swift:387-419`, without the Track Synth and
-/// destination items, Ruling 1): Takes ▸, a separator, Colour ▸ (None, a
-/// separator and the eight swatches, the strip's checked; disabled when
-/// the track plays through no strip, `:432-453`), then, on a Co-Producer
-/// track, a separator and Make Mine. Pure: built from the rows `d` holds.
+/// `E/LaneHeaderView.swift:387-419`): Track Synth… and Edit Destination…
+/// (each enabled when the track plays an external destination) and New
+/// MIDI Destination… (always enabled; `:396-407`), then Takes ▸, a
+/// separator, Colour ▸ (None, a separator and the eight swatches, the
+/// strip's checked; disabled when the track plays through no strip,
+/// `:432-453`), then, on a Co-Producer track, a separator and Make Mine.
+/// Pure: built from the rows `d` holds.
 pub fn header_menu(
     d: &DocumentModel,
     lane: &LaneRow,
@@ -318,7 +337,32 @@ pub fn header_menu(
             }
         }
     };
-    let mut out = vec![takes_entries(seq, lane), HeaderEntry::Separator, colour];
+    let synth = synth_of(lane, dests);
+    let mut out = vec![
+        HeaderEntry::item(
+            "Track Synth\u{2026}",
+            false,
+            synth.is_some(),
+            HeaderAction::TrackSynth { seq, lane: lane.id },
+        ),
+        HeaderEntry::item(
+            "Edit Destination\u{2026}",
+            false,
+            synth.is_some(),
+            HeaderAction::EditDestination {
+                dest: synth.as_ref().map_or(0, |d| d.id),
+            },
+        ),
+        HeaderEntry::item(
+            "New MIDI Destination\u{2026}",
+            false,
+            true,
+            HeaderAction::NewDestination { seq, lane: lane.id },
+        ),
+        takes_entries(seq, lane),
+        HeaderEntry::Separator,
+        colour,
+    ];
     if lane.co_producer {
         out.push(HeaderEntry::Separator);
         out.push(HeaderEntry::item(
@@ -364,6 +408,15 @@ impl HeaderAction {
             }
             HeaderAction::MakeMine { seq, lane } => {
                 view.with_model(cx, |d| commands::make_mine_track(d, seq, lane).ok());
+            }
+            HeaderAction::TrackSynth { seq, lane } => {
+                crate::sheets::track_synth::show(view, seq, lane, window, cx);
+            }
+            HeaderAction::EditDestination { dest } => {
+                crate::sheets::edit_destination::show(view, dest, window, cx);
+            }
+            HeaderAction::NewDestination { seq, lane } => {
+                crate::sheets::new_destination::show(view, seq, lane, window, cx);
             }
         }
     }

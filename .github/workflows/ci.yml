@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # Slice branches and next run only through their pull requests,
+  # so two slices in flight don't queue duplicate runs on the Mac mini.
   push:
+    branches: [main]
   pull_request:
 
 env:
