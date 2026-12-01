@@ -13,9 +13,10 @@ use core_control::registry;
 use gpui::{Action, App, Global, KeyBinding, Menu, MenuItem, SharedString, actions};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands::{
-    self, DOCUMENT_COMMANDS, DRUM_COMMANDS, MIXER_COMMANDS, MODIFY_COMMANDS, TRANSPORT_COMMANDS,
-    VIEW_COMMANDS,
+    self, DOCUMENT_COMMANDS, DRUM_COMMANDS, MIXER_COMMANDS, MODIFY_COMMANDS, REGION_COMMANDS,
+    TRANSPORT_COMMANDS, VIEW_COMMANDS,
 };
+use vizdaw_app::region_commands::SET_FADE_SHAPE;
 
 use crate::text_input;
 
@@ -107,6 +108,45 @@ impl PartialEq for StepKey {
 }
 
 impl Eq for StepKey {}
+
+/// A Region menu item or a key bound to a Region command (slice 10g
+/// Task 5). The menu item asks for what it needs (Normalize…'s level, an
+/// editor for Open in External Editor); a key never does: it runs as
+/// Swift's `KeyDispatch` (`region_commands::perform_from_key`, Ruling 9).
+/// Equality ignores `from_menu`, so macOS finds the item's key among the
+/// key bindings and shows it, as [`StepKey`].
+#[derive(Clone, Debug, gpui::Action)]
+#[action(namespace = vizdaw, no_json)]
+pub struct RegionCommand {
+    pub id: SharedString,
+    pub from_menu: bool,
+}
+
+impl RegionCommand {
+    /// The key's action, as [`bindings`] binds it.
+    pub fn key(id: impl Into<SharedString>) -> Self {
+        RegionCommand {
+            id: id.into(),
+            from_menu: false,
+        }
+    }
+
+    /// The Region menu item's action.
+    pub fn menu(id: impl Into<SharedString>) -> Self {
+        RegionCommand {
+            id: id.into(),
+            from_menu: true,
+        }
+    }
+}
+
+impl PartialEq for RegionCommand {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for RegionCommand {}
 
 /// A File menu item on the window's document (Swift `AppCommands`):
 /// Import Audio…, Import MIDI File…, Open Co-Producer Copy…, Project
@@ -204,9 +244,10 @@ pub const ROUTED_EDITOR_COMMANDS: &[&str] = &[
 ];
 
 /// Whether the menus, keys and control channel route `id` to
-/// `commands::run`: the document, editor, Drum, view, mixer and Modify
-/// commands (`commands::DRUM_COMMANDS`, `commands::VIEW_COMMANDS`,
-/// `commands::MIXER_COMMANDS`, `commands::MODIFY_COMMANDS`).
+/// `commands::run`: the document, editor, Drum, view, mixer, Modify and
+/// Region commands (`commands::DRUM_COMMANDS`, `commands::VIEW_COMMANDS`,
+/// `commands::MIXER_COMMANDS`, `commands::MODIFY_COMMANDS`,
+/// `commands::REGION_COMMANDS` and the channel's Set Fade Shape).
 pub fn routed(id: &str) -> bool {
     DOCUMENT_COMMANDS.contains(&id)
         || ROUTED_EDITOR_COMMANDS.contains(&id)
@@ -214,6 +255,12 @@ pub fn routed(id: &str) -> bool {
         || VIEW_COMMANDS.contains(&id)
         || MIXER_COMMANDS.contains(&id)
         || MODIFY_COMMANDS.contains(&id)
+        || is_region(id)
+}
+
+/// A Region menu command, or the channel's key-only Set Fade Shape.
+pub fn is_region(id: &str) -> bool {
+    REGION_COMMANDS.contains(&id) || id == SET_FADE_SHAPE
 }
 
 /// Where unmodified keys act: in a document window, but never while a text
@@ -407,7 +454,8 @@ const FILE_BOUND: &[&str] = &["file.open_copy", "media.import", "media.relink"];
 
 /// The action a menu item's `id` dispatches: the slice 1 action for a
 /// slice 1 item, [`AppFileCommand`] or [`FileCommand`] for the other
-/// File items, [`StepKey`] for the Step items, else [`RunCommand`].
+/// File items, [`StepKey`] for the Step items, [`RegionCommand`] for the
+/// Region items, else [`RunCommand`].
 pub fn action_for(id: &str) -> Box<dyn Action> {
     match id {
         APP_QUIT => Box::new(Quit),
@@ -434,6 +482,7 @@ pub fn action_for(id: &str) -> Box<dyn Action> {
         id if vizdaw_app::step_entry::STEP_COMMANDS.contains(&id) => {
             Box::new(StepKey::menu(SharedString::new(id)))
         }
+        id if REGION_COMMANDS.contains(&id) => Box::new(RegionCommand::menu(SharedString::new(id))),
         id => Box::new(RunCommand::new(SharedString::new(id))),
     }
 }
@@ -455,8 +504,8 @@ pub fn key_text(id: &str, keymap: &Keymap, mac: bool) -> Option<String> {
 }
 
 /// The commands whose chords the window binds ([`bindings`]): the
-/// document, editor, view, mixer and Modify commands, and the transport
-/// commands but the held keys and the slice 1 ones.
+/// document, editor, view, mixer, Modify and Region commands, and the
+/// transport commands but the held keys and the slice 1 ones.
 fn bound_ids() -> Vec<&'static str> {
     let transport = TRANSPORT_COMMANDS.iter().filter(|id| {
         !matches!(
@@ -474,6 +523,7 @@ fn bound_ids() -> Vec<&'static str> {
         .chain(VIEW_COMMANDS)
         .chain(MIXER_COMMANDS)
         .chain(MODIFY_COMMANDS)
+        .chain(REGION_COMMANDS)
         .chain(std::iter::once(&"automation.suspend"))
         .chain(transport)
         .copied()
@@ -644,6 +694,20 @@ fn command(id: &'static str, front: Option<&DocumentModel>, keymap: &Keymap) -> 
     }
 }
 
+/// The Region menu's items (`S/AppCommands.swift:276-310`): each of
+/// `REGION_COMMANDS` in order, a separator before Open in External
+/// Editor.
+fn region_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
+    let mut items = Vec::new();
+    for &id in REGION_COMMANDS {
+        if id == vizdaw_app::region_commands::OPEN_EXTERNAL {
+            items.push(ItemSpec::Separator);
+        }
+        items.push(command(id, front, keymap));
+    }
+    items
+}
+
 fn menu(title: &str, items: Vec<ItemSpec>) -> MenuSpec {
     MenuSpec {
         title: title.to_owned(),
@@ -744,6 +808,10 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                     cmd("track.rename"),
                 ],
             ),
+            // After Track and before Drum, with Swift's separator before
+            // the external pair; no default keys (slice 10g Ruling 8;
+            // `S/AppCommands.swift:276-310`).
+            menu("Region", region_items(front, keymap)),
             // After Track (Plan 10d Ruling 7). No default keys (Plan 4e
             // Ruling 13). Swift `S/AppCommands.swift:311-318`.
             menu(
@@ -1125,26 +1193,22 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
             } else {
                 UNMODIFIED_KEYS
             };
+            // A Region key runs as a key, never as its menu item.
+            let bind = |k: &'static str, ctx: &str| {
+                if REGION_COMMANDS.contains(&id) {
+                    KeyBinding::new(k, RegionCommand::key(id), Some(ctx))
+                } else {
+                    KeyBinding::new(k, RunCommand::new(id), Some(ctx))
+                }
+            };
             if modified {
-                keys.push(KeyBinding::new(
-                    interned(k.clone()),
-                    RunCommand::new(id),
-                    Some(MODIFY_PANEL_CONTEXT),
-                ));
+                keys.push(bind(interned(k.clone()), MODIFY_PANEL_CONTEXT));
             }
             if let Some(alias) = delivered(&k, &chord) {
                 let us = format!("{context} && {US_LAYOUT_CONTEXT}");
-                keys.push(KeyBinding::new(
-                    interned(alias),
-                    RunCommand::new(id),
-                    Some(&us),
-                ));
+                keys.push(bind(interned(alias), &us));
             }
-            keys.push(KeyBinding::new(
-                interned(k),
-                RunCommand::new(id),
-                Some(context),
-            ));
+            keys.push(bind(interned(k), context));
         }
     }
     keys.extend(step_bindings(keymap));

@@ -1,0 +1,523 @@
+//! The Region menu in GPUI (slice 10g Task 5): Normalize…'s sheet, the
+//! fades at the transport, Crossfade at Settings › Editing's length, Open
+//! in External Editor asking for an editor from the menu item only
+//! (Ruling 9), and each window's menu and sheet acting on that window's
+//! document (Review Focus 5). Driven through GPUI's test platform with the
+//! scripted session, `FakeOpener` and a fake panel backend.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use futures::channel::oneshot;
+use gpui::{AnyWindowHandle, App, Entity, TestAppContext, VisualTestContext, WindowHandle};
+use serde_json::Value;
+use vizdaw_app::external::ExternalTools;
+use vizdaw_app::external::opener::FakeOpener;
+use vizdaw_app::external::watcher::{FakeClock, FakeProbe};
+use vizdaw_app::panels::PanelSpec;
+use vizdaw_app::region_commands::{
+    CROSSFADE, FADE_IN, NO_EDITOR, NORMALIZE, NORMALIZE_BAD_LEVEL, NORMALIZE_LABEL, OPEN_EXTERNAL,
+};
+use vizdaw_app::testing::{FakeSession, crossfade_fake, region_fake};
+use vizdaw_app::{DocId, DocumentModel, DocumentStore};
+use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand, LaneRef};
+use vizdaw_ffi::events::FadeShapeRow;
+use vizdaw_ffi::selection::SelectionRow;
+use vizdaw_gpui::file_panels::{Chosen, PanelBackend, PanelPlace, set_backend};
+use vizdaw_gpui::menus::{self, ItemSpec, MenuModel};
+use vizdaw_gpui::{AppState, DocumentWindow};
+
+/// Panels a test answers itself.
+#[derive(Default)]
+struct FakePanels {
+    shown: RefCell<Vec<(&'static str, oneshot::Sender<Chosen>)>>,
+}
+
+impl PanelBackend for FakePanels {
+    fn show(
+        &self,
+        spec: &PanelSpec,
+        _: &PanelPlace,
+        _: Option<AnyWindowHandle>,
+        done: oneshot::Sender<Chosen>,
+        _: &mut App,
+    ) {
+        self.shown.borrow_mut().push((spec.row, done));
+    }
+}
+
+impl FakePanels {
+    fn rows(&self) -> Vec<&'static str> {
+        self.shown.borrow().iter().map(|(r, _)| *r).collect()
+    }
+
+    fn answer(&self, chosen: Option<&Path>) {
+        let (_, done) = self.shown.borrow_mut().remove(0);
+        done.send(Ok(chosen.map(|p| vec![p.to_path_buf()])))
+            .unwrap();
+    }
+}
+
+/// One demo window: its session, its document's opener and the window.
+struct Win {
+    fake: Arc<FakeSession>,
+    opener: Rc<FakeOpener>,
+    window: WindowHandle<DocumentWindow>,
+    cx: VisualTestContext,
+}
+
+struct Setup {
+    app: Entity<AppState>,
+    panels: Rc<FakePanels>,
+    wins: Vec<Win>,
+}
+
+/// The app with one demo window per fake, in order; each document has
+/// its own `FakeOpener`.
+fn setup(cx: &mut TestAppContext, fakes: Vec<FakeSession>) -> Setup {
+    let fakes: Vec<Arc<FakeSession>> = fakes.into_iter().map(Arc::new).collect();
+    let queue = Mutex::new(fakes.iter().cloned().collect::<VecDeque<_>>());
+    let store = DocumentStore::new(
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(move || {
+            let f = queue.lock().unwrap().pop_front().expect("a fake left");
+            Ok(f as Arc<dyn vizdaw_app::session::DocSession>)
+        }),
+        Box::new(|_| Ok(Arc::new(region_fake()))),
+    );
+    let panels = Rc::new(FakePanels::default());
+    let backend: Rc<dyn PanelBackend> = panels.clone();
+    let app = cx.update(|cx| {
+        let app = vizdaw_gpui::install(store, cx);
+        set_backend(backend, cx);
+        app
+    });
+    let mut wins = Vec::new();
+    for fake in fakes {
+        let window = cx.update(|cx| vizdaw_gpui::new_demo(cx).expect("a demo window"));
+        let vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        let opener = Rc::new(FakeOpener::default());
+        let tools = ExternalTools {
+            opener: opener.clone(),
+            probe: Rc::new(FakeProbe::default()),
+            clock: Rc::new(FakeClock::new()),
+        };
+        let doc = window.read_with(&vcx, |v, _| v.doc()).unwrap();
+        app.update(cx, |a, _| {
+            a.store.document_mut(doc).unwrap().set_external_tools(tools)
+        });
+        fake.clear_calls();
+        wins.push(Win {
+            fake,
+            opener,
+            window,
+            cx: vcx,
+        });
+    }
+    Setup { app, panels, wins }
+}
+
+impl Win {
+    fn doc(&self) -> DocId {
+        self.window.read_with(&self.cx, |v, _| v.doc()).unwrap()
+    }
+
+    fn model<R>(&mut self, app: &Entity<AppState>, f: impl FnOnce(&DocumentModel) -> R) -> R {
+        let doc = self.doc();
+        app.read_with(&self.cx, |a, _| f(a.store.document(doc).unwrap()))
+    }
+
+    fn update_model(&mut self, app: &Entity<AppState>, f: impl FnOnce(&mut DocumentModel)) {
+        let doc = self.doc();
+        app.update(&mut self.cx, |a, cx| {
+            a.store.with_document(doc, |d, _| f(d));
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// `events` selected on `lanes`.
+    fn pick(&mut self, app: &Entity<AppState>, events: &[u64], lanes: &[(u64, u64)]) {
+        let row = SelectionRow {
+            time_range: None,
+            lanes: lanes
+                .iter()
+                .map(|&(seq, lane)| LaneRef { seq, lane })
+                .collect(),
+            events: events.to_vec(),
+        };
+        self.update_model(app, move |d| d.set_selection(row));
+    }
+
+    /// The Region menu item `id`, chosen in this window.
+    fn menu(&mut self, id: &str) {
+        let id = id.to_owned();
+        self.window
+            .update(&mut self.cx, |_, window, cx| {
+                window.dispatch_action(menus::action_for(&id), cx)
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    fn sheet(&mut self) -> Option<String> {
+        self.window
+            .read_with(&self.cx, |v, _| v.sheet_label())
+            .unwrap()
+    }
+
+    fn nodes(&mut self) -> Vec<Value> {
+        let tree = self
+            .window
+            .read_with(&self.cx, |v, _| v.registry().borrow().tree())
+            .unwrap();
+        tree["nodes"].as_array().unwrap().clone()
+    }
+
+    fn node(&mut self, role: &str, label: &str) -> Option<Value> {
+        self.nodes()
+            .into_iter()
+            .find(|n| n["role"] == role && n["label"] == label)
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    fn activate(&mut self) {
+        self.window
+            .update(&mut self.cx, |_, window, _| window.activate_window())
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+}
+
+fn audio(edit: AudioEdit) -> EditCommand {
+    EditCommand::Audio { edit }
+}
+
+/// An editor the checks accept: a `.app` folder on macOS, an executable
+/// file elsewhere (Ruling 6).
+fn real_editor(dir: &Path) -> PathBuf {
+    let p = dir.join("Editor.app");
+    if cfg!(target_os = "macos") {
+        std::fs::create_dir_all(&p).unwrap();
+    } else {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    p
+}
+
+fn editor_of(app: &Entity<AppState>, cx: &mut VisualTestContext) -> Option<PathBuf> {
+    app.read_with(cx, |a, _| {
+        a.editing.external_editor().map(Path::to_path_buf)
+    })
+}
+
+/// README 121: the item shows the sheet with the default level; its OK
+/// normalizes the selection at the typed level, one undo step.
+#[gpui::test]
+fn normalize_opens_the_sheet_with_the_default_level(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![region_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[71], &[]);
+    w.menu(NORMALIZE);
+    assert_eq!(w.sheet().as_deref(), Some("Normalize"));
+    let field = w.node("textfield", NORMALIZE_LABEL).expect("the level");
+    assert_eq!(field["value"], "-0.3");
+    assert!(w.fake.normalizations().is_empty(), "nothing yet");
+    // The core's label for the step (the fake labels no edit itself).
+    w.fake.set_undo_label(Some("Normalize"));
+    w.type_text("-1");
+    w.keys("enter");
+    assert_eq!(w.sheet(), None);
+    assert_eq!(w.fake.normalizations(), [(vec![71], -1.0)]);
+    assert_eq!(w.model(&app, |d| d.undo_title()), "Undo Normalize");
+}
+
+/// A level out of range is Swift's alert, and nothing is normalized.
+#[gpui::test]
+fn a_bad_level_is_an_alert_and_normalizes_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![region_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[71], &[]);
+    w.menu(NORMALIZE);
+    w.type_text("1");
+    w.keys("enter");
+    assert_eq!(w.sheet(), None);
+    assert_eq!(
+        cx.pending_prompt(),
+        Some(("Normalize".into(), NORMALIZE_BAD_LEVEL.into()))
+    );
+    assert!(s.wins[0].fake.normalizations().is_empty());
+}
+
+#[gpui::test]
+fn escape_cancels_the_sheet(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![region_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[71], &[]);
+    w.menu(NORMALIZE);
+    w.type_text("-1");
+    w.keys("escape");
+    assert_eq!(w.sheet(), None);
+    assert!(w.fake.normalizations().is_empty());
+    assert!(w.fake.edits().is_empty());
+}
+
+/// README 121: Fade In to Cursor fades to the transport's position.
+#[gpui::test]
+fn fade_in_to_cursor_uses_the_transport(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![region_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[71], &[]);
+    w.fake.set_transport(|t| t.tick = 15_360);
+    w.update_model(&app, |d| {
+        d.poll_transport().unwrap();
+    });
+    w.menu(FADE_IN);
+    assert_eq!(
+        w.fake.edits().last(),
+        Some(&audio(AudioEdit::FadeTo {
+            events: vec![71],
+            at: 15_360,
+            fade_in: true
+        }))
+    );
+}
+
+/// README 281: Crossfade takes Settings › Editing's default length.
+#[gpui::test]
+fn crossfade_uses_the_settings_length(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![crossfade_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    app.update(&mut w.cx, |a, _| {
+        let AppState { editing, prefs, .. } = a;
+        editing.set_crossfade_ms(50., prefs).unwrap();
+    });
+    w.pick(&app, &[11], &[(3, 30)]);
+    w.menu(CROSSFADE);
+    assert_eq!(
+        w.fake.edits().last(),
+        Some(&audio(AudioEdit::Crossfade {
+            event: 11,
+            length: CrossfadeLengthRow::UpTo { frames: 2_400 },
+            shape: FadeShapeRow::EqualPower,
+        }))
+    );
+}
+
+/// README 185 and Ruling 9: with no editor set the menu item asks for
+/// one, keeps it, then opens the copy with it; a cancelled panel opens
+/// nothing.
+#[gpui::test]
+fn open_external_with_no_editor_asks_first(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = real_editor(dir.path());
+    let mut s = setup(cx, vec![region_fake()]);
+    let app = s.app.clone();
+    let panels = s.panels.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[71], &[]);
+    // Cancelled: nothing is kept or opened.
+    w.menu(OPEN_EXTERNAL);
+    assert_eq!(panels.rows(), ["editing-external-editor"]);
+    panels.answer(None);
+    w.cx.run_until_parked();
+    assert_eq!(editor_of(&app, &mut w.cx), None);
+    assert!(w.opener.opened().is_empty());
+    assert!(
+        !w.fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("open_external("))
+    );
+    // Chosen: kept, then the copy opens with it.
+    w.menu(OPEN_EXTERNAL);
+    assert_eq!(panels.rows(), ["editing-external-editor"]);
+    panels.answer(Some(&editor));
+    w.cx.run_until_parked();
+    assert_eq!(editor_of(&app, &mut w.cx), Some(editor.clone()));
+    let opened = w.opener.opened();
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0].1.as_deref(), Some(editor.as_path()));
+    // Asked once only: the editor is set now.
+    w.menu(OPEN_EXTERNAL);
+    assert!(panels.rows().is_empty());
+    assert_eq!(w.opener.opened().len(), 2);
+}
+
+/// Ruling 9: a key bound to Open with no editor says so in the status
+/// line and never shows the chooser.
+#[gpui::test]
+fn a_bound_key_with_no_editor_says_so_and_never_asks(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![region_fake()]);
+    let app = s.app.clone();
+    let panels = s.panels.clone();
+    let w = &mut s.wins[0];
+    w.cx.update(|_, cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            let AppState { keys, prefs, .. } = a;
+            keys.record(OPEN_EXTERNAL, "⌥⌘J", prefs);
+            assert_eq!(keys.message(), None);
+        });
+        menus::rebind(cx);
+    });
+    w.pick(&app, &[71], &[]);
+    w.keys("secondary-alt-j");
+    assert!(panels.rows().is_empty(), "the key never asks");
+    assert!(w.opener.opened().is_empty());
+    assert_eq!(
+        w.model(&app, |d| d.status().map(str::to_owned)).as_deref(),
+        Some(NO_EDITOR)
+    );
+    // The menu item still asks.
+    w.menu(OPEN_EXTERNAL);
+    assert_eq!(panels.rows(), ["editing-external-editor"]);
+}
+
+fn region_items(m: &MenuModel) -> Vec<(&'static str, bool)> {
+    m.menus
+        .iter()
+        .find(|s| s.title == "Region")
+        .expect("a Region menu")
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            ItemSpec::Command { id, enabled, .. } => Some((*id, *enabled)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn model_for(app: &Entity<AppState>, doc: DocId, cx: &mut VisualTestContext) -> MenuModel {
+    app.read_with(cx, |a, _| {
+        menus::menu_model(a.store.document(doc), a.keys.keymap())
+    })
+}
+
+/// Review Focus 5: each window's menu reads and acts on its own document.
+#[gpui::test]
+fn the_menu_acts_on_its_own_windows_document(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![crossfade_fake(), crossfade_fake()]);
+    let app = s.app.clone();
+    s.wins[0].pick(&app, &[11], &[(3, 30)]);
+    let (a_doc, b_doc) = (s.wins[0].doc(), s.wins[1].doc());
+    s.wins[1].activate();
+    let b_model = model_for(&app, b_doc, &mut s.wins[1].cx);
+    assert!(region_items(&b_model).contains(&(CROSSFADE, false)));
+    let a_model = model_for(&app, a_doc, &mut s.wins[1].cx);
+    assert!(region_items(&a_model).contains(&(CROSSFADE, true)));
+    // From B's window: B has nothing to cross, and A is left alone.
+    s.wins[1].menu(CROSSFADE);
+    assert!(s.wins[0].fake.edits().is_empty(), "A untouched");
+    assert!(s.wins[1].fake.edits().is_empty());
+    // From A's window: A's pair.
+    s.wins[0].activate();
+    s.wins[0].menu(CROSSFADE);
+    assert_eq!(s.wins[0].fake.edits().len(), 1);
+    assert!(s.wins[1].fake.edits().is_empty());
+}
+
+/// Review Focus 5: the sheet's OK acts on the window that opened it, even
+/// with another window key.
+#[gpui::test]
+fn the_normalize_sheet_keeps_its_window(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![region_fake(), region_fake()]);
+    let app = s.app.clone();
+    s.wins[0].pick(&app, &[71], &[]);
+    s.wins[1].pick(&app, &[71], &[]);
+    s.wins[0].activate();
+    s.wins[0].menu(NORMALIZE);
+    assert_eq!(s.wins[0].sheet().as_deref(), Some("Normalize"));
+    s.wins[1].activate();
+    assert_eq!(s.wins[1].sheet(), None);
+    s.wins[0].type_text("-1");
+    s.wins[0].keys("enter");
+    assert_eq!(s.wins[0].fake.normalizations(), [(vec![71], -1.0)]);
+    assert!(s.wins[1].fake.normalizations().is_empty());
+}
+
+/// No per-frame writes: redrawing a steady window calls nothing and
+/// changes no menu.
+#[gpui::test]
+fn a_steady_window_rebuilds_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![crossfade_fake()]);
+    let app = s.app.clone();
+    let w = &mut s.wins[0];
+    w.pick(&app, &[11], &[(3, 30)]);
+    // One frame first: the mixer model is made once, when first drawn.
+    w.cx.update(|_, cx| cx.refresh_windows());
+    w.cx.run_until_parked();
+    let doc = w.doc();
+    let calls = w.fake.calls().len();
+    let model = model_for(&app, doc, &mut w.cx);
+    let shown = w.cx.update(|_, cx| menus::shown(cx));
+    for _ in 0..3 {
+        w.cx.update(|_, cx| cx.refresh_windows());
+        w.cx.run_until_parked();
+    }
+    assert_eq!(w.fake.calls().len(), calls, "{:?}", w.fake.calls());
+    assert_eq!(model_for(&app, doc, &mut w.cx), model);
+    assert_eq!(w.cx.update(|_, cx| menus::shown(cx)), shown);
+}
+
+/// Ruling 7: a document takes Settings › Editing's Region parts when its
+/// window opens, and again when they change, before any command runs.
+#[gpui::test]
+fn a_document_takes_the_editing_settings_when_it_opens(cx: &mut TestAppContext) {
+    use vizdaw_app::region_commands::ExternalEditorChoice;
+    let dir = tempfile::tempdir().unwrap();
+    let editor = real_editor(dir.path());
+    let store = DocumentStore::new(
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(|| Ok(Arc::new(region_fake()))),
+        Box::new(|_| Ok(Arc::new(region_fake()))),
+    );
+    let app = cx.update(|cx| {
+        let app = vizdaw_gpui::install(store, cx);
+        app.update(cx, |a, _| {
+            let AppState { editing, prefs, .. } = a;
+            editing
+                .set_external_editor(Some(editor.clone()), prefs)
+                .unwrap();
+            editing.set_crossfade_ms(50., prefs).unwrap();
+        });
+        app
+    });
+    let window = cx.update(|cx| vizdaw_gpui::new_demo(cx).expect("a demo window"));
+    cx.run_until_parked();
+    let doc = window.read_with(cx, |v, _| v.doc()).unwrap();
+    let prefs = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, _| {
+            a.store.document(doc).unwrap().region_prefs().clone()
+        })
+    };
+    let p = prefs(cx);
+    assert_eq!(p.editor, ExternalEditorChoice::App(editor));
+    assert_eq!(p.crossfade_ms, 50.);
+    // Settings › Editing's Clear: the open document follows.
+    app.update(cx, |a, _| {
+        let AppState { editing, prefs, .. } = a;
+        editing.set_external_editor(None, prefs).unwrap();
+        a.push_region_prefs();
+    });
+    assert_eq!(prefs(cx).editor, ExternalEditorChoice::None);
+}

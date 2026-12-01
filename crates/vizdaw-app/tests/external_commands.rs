@@ -543,13 +543,27 @@ fn editor_app_refuses_what_is_not_an_application() {
 /// Runs `cmd` through `opener` until it starts: a script just written
 /// can be busy for an instant while another test's child is forking.
 fn launch(opener: &LiveOpener, make: impl Fn() -> std::process::Command, app: &Path, file: &Path) {
-    for _ in 0..50 {
-        match opener.launch(make(), app, file) {
-            Err(VizError::Io { message }) if message.contains("busy") => continue,
+    until_not_busy(|| opener.launch(make(), app, file));
+}
+
+/// Runs `start` until it is not refused as busy (ETXTBSY: a script just
+/// written is held open by another test's child between its fork and its
+/// exec). Each refusal yields, then backs off (1 ms doubling to 50 ms),
+/// for at most five seconds in all; a script still busy then fails.
+fn until_not_busy(mut start: impl FnMut() -> Result<(), VizError>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut wait = Duration::from_millis(1);
+    loop {
+        match start() {
+            Err(VizError::Io { message }) if message.contains("busy") => {
+                assert!(Instant::now() < deadline, "the script stayed busy");
+                std::thread::yield_now();
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_millis(50));
+            }
             r => return r.unwrap(),
         }
     }
-    panic!("the script stayed busy");
 }
 
 /// Review Focus 4: the copy is one argument and no shell reads it.
@@ -597,15 +611,7 @@ fn the_live_opener_passes_one_argument_and_no_shell() {
         // Off macOS `open` is that form, end to end.
         std::fs::remove_file(&out).unwrap();
         let x_before = Path::new("x").exists();
-        for _ in 0..50 {
-            match opener.open(&copy, Some(&editor)) {
-                Err(VizError::Io { message }) if message.contains("busy") => continue,
-                r => {
-                    r.unwrap();
-                    break;
-                }
-            }
-        }
+        until_not_busy(|| opener.open(&copy, Some(&editor)));
         opener.wait();
         assert_eq!(
             std::fs::read_to_string(&out).unwrap(),

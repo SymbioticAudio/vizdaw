@@ -61,6 +61,8 @@ pub const EDITOR_PANEL: PanelSpec = PanelSpec {
 fn edit(cx: &mut App, f: impl FnOnce(&mut EditingPrefs, &mut Prefs)) {
     AppState::global(cx).update(cx, |s, cx| {
         f(&mut s.editing, &mut s.prefs);
+        // The open documents take the new crossfade and editor.
+        s.push_region_prefs();
         cx.notify();
     });
 }
