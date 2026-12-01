@@ -196,9 +196,17 @@ pub enum HeaderAction {
         seq: u64,
         lane: u64,
     },
-    /// A disabled item that does nothing until its sheet lands (Edit
-    /// Destination… and New MIDI Destination…, slice 10i Task 5).
-    Pending,
+    /// Edit Destination…: the destination editor on external destination
+    /// `dest`.
+    EditDestination {
+        dest: u64,
+    },
+    /// New MIDI Destination…: the sheet, then the track plays the new
+    /// destination.
+    NewDestination {
+        seq: u64,
+        lane: u64,
+    },
 }
 
 /// One line of a header menu; one to one with a
@@ -328,26 +336,27 @@ pub fn header_menu(
             }
         }
     };
-    let synth = synth_of(lane, dests).is_some();
+    let synth = synth_of(lane, dests);
     let mut out = vec![
         HeaderEntry::item(
             "Track Synth\u{2026}",
             false,
-            synth,
+            synth.is_some(),
             HeaderAction::TrackSynth { seq, lane: lane.id },
         ),
-        // Edit Destination… and New MIDI Destination… wait for Task 5's sheets.
         HeaderEntry::item(
             "Edit Destination\u{2026}",
             false,
-            false,
-            HeaderAction::Pending,
+            synth.is_some(),
+            HeaderAction::EditDestination {
+                dest: synth.as_ref().map_or(0, |d| d.id),
+            },
         ),
         HeaderEntry::item(
             "New MIDI Destination\u{2026}",
             false,
-            false,
-            HeaderAction::Pending,
+            true,
+            HeaderAction::NewDestination { seq, lane: lane.id },
         ),
         takes_entries(seq, lane),
         HeaderEntry::Separator,
@@ -402,7 +411,12 @@ impl HeaderAction {
             HeaderAction::TrackSynth { seq, lane } => {
                 crate::sheets::track_synth::show(view, seq, lane, window, cx);
             }
-            HeaderAction::Pending => {}
+            HeaderAction::EditDestination { dest } => {
+                crate::sheets::edit_destination::show(view, dest, window, cx);
+            }
+            HeaderAction::NewDestination { seq, lane } => {
+                crate::sheets::new_destination::show(view, seq, lane, window, cx);
+            }
         }
     }
 }

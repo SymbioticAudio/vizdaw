@@ -3,8 +3,7 @@
 //! drew it. Driven through GPUI's test platform with the scripted
 //! session's `synth_fake()`.
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use core_control::ControlError;
 use core_control::server::Call;
@@ -13,11 +12,14 @@ use gpui::{
     TestAppContext, VisualTestContext, WindowHandle, point, px,
 };
 use serde_json::Value;
-use vizdaw_app::destination_sheets::TRACK_SYNTH_ON_CHANNEL;
-use vizdaw_app::session::DocSession;
-use vizdaw_app::testing::{FakeSession, synth_fake};
+use vizdaw_app::destination_sheets::{
+    EDIT_DESTINATION_ON_CHANNEL, NEW_DESTINATION_ON_CHANNEL, TRACK_SYNTH_ON_CHANNEL,
+};
+use vizdaw_app::session::{CoreCalls, DocSession};
+use vizdaw_app::testing::{FakeCore, FakeSession, synth_fake};
 use vizdaw_app::{DocId, DocumentModel, DocumentStore};
 use vizdaw_ffi::VizError;
+use vizdaw_ffi::edit::{EditCommand, LaneEdit};
 use vizdaw_gpui::control::{self, CallSource};
 use vizdaw_gpui::registry::Element;
 use vizdaw_gpui::{AppState, DocumentWindow};
@@ -31,21 +33,20 @@ struct Win {
 
 struct Setup {
     app: Entity<AppState>,
+    core: Arc<FakeCore>,
     wins: Vec<Win>,
 }
 
 /// The app with one demo window per fake, in order, no calls logged yet.
 fn setup(cx: &mut TestAppContext, fakes: Vec<FakeSession>) -> Setup {
     let fakes: Vec<Arc<FakeSession>> = fakes.into_iter().map(Arc::new).collect();
-    let queue = Mutex::new(fakes.iter().cloned().collect::<VecDeque<_>>());
-    let store = DocumentStore::new(
-        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
-        Box::new(move || {
-            let f = queue.lock().unwrap().pop_front().expect("a fake left");
-            Ok(f as Arc<dyn vizdaw_app::session::DocSession>)
-        }),
-        Box::new(|_| Ok(Arc::new(synth_fake()))),
-    );
+    let core = Arc::new(FakeCore::new());
+    for f in &fakes {
+        core.hand_out("new_demo", f.clone());
+    }
+    core.set_midi_destinations(vec!["Fake Synth".into(), "Second Port".into()]);
+    let calls: Arc<dyn CoreCalls> = core.clone();
+    let store = DocumentStore::with_core(calls);
     let app = cx.update(|cx| vizdaw_gpui::install(store, cx));
     let mut wins = Vec::new();
     for fake in fakes {
@@ -69,7 +70,7 @@ fn setup(cx: &mut TestAppContext, fakes: Vec<FakeSession>) -> Setup {
         w.relanes(&app);
         w.fake.clear_calls();
     }
-    Setup { app, wins }
+    Setup { app, core, wins }
 }
 
 impl Win {
@@ -289,14 +290,13 @@ fn the_header_menu_starts_with_the_destination_items(cx: &mut TestAppContext) {
     let w = &mut s.wins[0];
     w.right_press_row("Chords");
     assert_eq!(w.header_menu(), Some(31));
-    // Chords plays Fake Synth: the first two are enabled; the third waits
-    // for Task 5's sheet.
+    // Chords plays Fake Synth: all three are enabled.
     assert_eq!(
         w.items()[..5],
         [
             ("Track Synth\u{2026}".into(), true, false),
-            ("Edit Destination\u{2026}".into(), false, false),
-            ("New MIDI Destination\u{2026}".into(), false, false),
+            ("Edit Destination\u{2026}".into(), true, false),
+            ("New MIDI Destination\u{2026}".into(), true, false),
             ("Takes".into(), true, false),
             // An external destination has no strip to colour.
             ("Colour".into(), false, false),
@@ -310,6 +310,21 @@ fn the_header_menu_starts_with_the_destination_items(cx: &mut TestAppContext) {
         ("Track Synth\u{2026}".into(), false, false)
     );
     assert!(!w.item("Edit Destination\u{2026}").1);
+}
+
+/// README 155: on Groove (the Built-in Synth) Edit Destination… is off and
+/// New MIDI Destination… stays on.
+#[gpui::test]
+fn the_destination_items_are_wired(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let w = &mut s.wins[0];
+    w.right_press_row("Chords");
+    assert!(w.item("Edit Destination\u{2026}").1);
+    assert!(w.item("New MIDI Destination\u{2026}").1);
+    w.keys("escape");
+    w.right_press_row("Groove");
+    assert!(!w.item("Edit Destination\u{2026}").1);
+    assert!(w.item("New MIDI Destination\u{2026}").1);
 }
 
 /// README 155: Track Synth sets the return up and the sheet stays open.
@@ -448,4 +463,240 @@ fn a_steady_sheet_reads_nothing(cx: &mut TestAppContext) {
     }
     assert_eq!(w.fake.destination_reads(), reads);
     assert_eq!(w.fake.calls().len(), calls);
+}
+
+// ---------------------------------------------------------------------
+// New MIDI Destination… and Edit Destination… (slice 10i Task 5)
+
+impl Win {
+    fn field(&mut self, label: &str) -> Option<String> {
+        self.find("textfield", label).and_then(|e| e.value)
+    }
+
+    fn menu(&mut self, label: &str) -> Option<String> {
+        self.find("menu", label).and_then(|e| e.value)
+    }
+
+    fn open_new(&mut self, name: &str) {
+        self.right_press_row(name);
+        self.click("menuitem", "New MIDI Destination\u{2026}");
+    }
+
+    fn open_edit(&mut self, name: &str) {
+        self.right_press_row(name);
+        self.click("menuitem", "Edit Destination\u{2026}");
+    }
+
+    fn pick(&mut self, menu: &str, item: &str) {
+        self.click("menu", menu);
+        self.click("menuitem", item);
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
+    fn dest_edits(&self) -> Vec<EditCommand> {
+        self.fake.edits()
+    }
+}
+
+/// README 156: New MIDI Destination adds the destination and points the
+/// track at it.
+#[gpui::test]
+fn new_destination_adds_it_and_points_the_track_at_it(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let w = &mut s.wins[0];
+    w.open_new("Chords");
+    assert_eq!(w.sheet().as_deref(), Some("New MIDI Destination"));
+    assert_eq!(w.field("Name").as_deref(), Some("Fake Synth"));
+    assert_eq!(w.menu("MIDI port").as_deref(), Some("Fake Synth"));
+    assert!(w.has_text("Channel 1"));
+    w.pick("MIDI port", "Second Port");
+    assert_eq!(w.menu("MIDI port").as_deref(), Some("Second Port"));
+    w.click("button", "Increase Channel");
+    assert!(w.has_text("Channel 2"));
+    // A click elsewhere took the keyboard off the field: click it back.
+    w.click("textfield", "Name");
+    w.keys("secondary-a");
+    w.type_text("Sub");
+    assert_eq!(w.field("Name").as_deref(), Some("Sub"));
+    w.keys("enter");
+    assert_eq!(w.sheet(), None);
+    assert_eq!(
+        w.fake.added_destinations(),
+        [("Sub".to_owned(), "Second Port".to_owned(), 1)]
+    );
+    assert_eq!(
+        w.dest_edits().last(),
+        Some(&EditCommand::Lane {
+            edit: LaneEdit::SetDest {
+                seq: 3,
+                lane: 31,
+                dest: Some(8),
+            }
+        })
+    );
+}
+
+/// README 156: with no port Add is off.
+#[gpui::test]
+fn with_no_port_add_is_disabled(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    s.core.set_midi_destinations(vec![]);
+    let w = &mut s.wins[0];
+    w.open_new("Chords");
+    assert_eq!(w.sheet().as_deref(), Some("New MIDI Destination"));
+    assert!(w.has_text("No MIDI destination is connected."));
+    assert!(w.find("menu", "MIDI port").is_none());
+    assert!(!w.element("button", "Add").enabled);
+    w.keys("enter");
+    assert_eq!(w.sheet().as_deref(), Some("New MIDI Destination"));
+    assert!(w.fake.added_destinations().is_empty());
+    assert!(w.dest_edits().is_empty());
+}
+
+/// README 379: the editor commits on Return and measures.
+#[gpui::test]
+fn the_destination_editor_commits_and_measures(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let w = &mut s.wins[0];
+    set_latency(w, 12.);
+    w.open_edit("Chords");
+    assert_eq!(w.sheet().as_deref(), Some("Fake Synth"));
+    assert_eq!(w.field("Return latency (ms)").as_deref(), Some("12"));
+    w.click("textfield", "Return latency (ms)");
+    w.keys("secondary-a");
+    w.type_text("abc");
+    w.keys("enter");
+    assert_eq!(w.sheet().as_deref(), Some("Fake Synth"));
+    assert!(w.has_text("The return latency is 0 to 500 ms."));
+    assert!(w.fake.return_latencies().is_empty());
+    assert!(w.fake.edited_destinations().is_empty());
+    w.keys("secondary-a");
+    w.type_text("12.5");
+    w.keys("enter");
+    assert_eq!(w.fake.return_latencies(), [(7, 12.5)]);
+    assert!(w.fake.edited_destinations().is_empty());
+    assert_eq!(w.sheet(), None);
+    w.fake.set_measured(14.5, 5);
+    w.open_edit("Chords");
+    w.click("button", "Measure");
+    assert_eq!(w.fake.measures(), [7]);
+    assert_eq!(w.field("Return latency (ms)").as_deref(), Some("14.5"));
+    assert!(w.element("button", "Measure").enabled);
+}
+
+fn set_latency(w: &mut Win, ms: f32) {
+    let mut d = w.fake.destinations().unwrap();
+    for r in &mut d {
+        if r.id == 7 {
+            r.return_latency_ms = ms;
+        }
+    }
+    w.fake.set_destinations(d);
+}
+
+/// README 460: the name, port and channel.
+#[gpui::test]
+fn the_destination_editor_edits_the_name_port_and_channel(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let w = &mut s.wins[0];
+    w.open_edit("Chords");
+    assert_eq!(w.field("Destination name").as_deref(), Some("Fake Synth"));
+    assert_eq!(w.menu("MIDI channel").as_deref(), Some("1"));
+    w.type_text("Synth B");
+    w.pick("MIDI port", "Second Port");
+    w.pick("MIDI channel", "10");
+    w.click("button", "Done");
+    assert_eq!(w.sheet(), None);
+    assert_eq!(
+        w.fake.edited_destinations(),
+        [(7, "Synth B".to_owned(), "Second Port".to_owned(), 9)]
+    );
+}
+
+#[gpui::test]
+fn an_offline_port_stays_a_choice(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    s.core.set_midi_destinations(vec!["Second Port".into()]);
+    let w = &mut s.wins[0];
+    w.open_edit("Chords");
+    assert_eq!(w.menu("MIDI port").as_deref(), Some("Fake Synth (offline)"));
+    w.click("menu", "MIDI port");
+    assert!(w.find("menuitem", "Fake Synth (offline)").is_some());
+    assert!(w.find("menuitem", "Second Port").is_some());
+}
+
+/// README 157: under the channel no sheet shows and no port is read.
+#[gpui::test]
+fn under_the_channel_the_destination_sheets_open_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let app = s.app.clone();
+    let core = s.core.clone();
+    let w = &mut s.wins[0];
+    w.cx.update(|_, cx| control::pump(&NoCalls, cx));
+    w.open_new("Chords");
+    assert_eq!(w.sheet(), None);
+    assert_eq!(w.status(&app).as_deref(), Some(NEW_DESTINATION_ON_CHANNEL));
+    w.open_edit("Chords");
+    assert_eq!(w.sheet(), None);
+    assert_eq!(w.status(&app).as_deref(), Some(EDIT_DESTINATION_ON_CHANNEL));
+    assert_eq!(core.destination_port_reads(), 0);
+}
+
+/// Review Focus 5: each sheet acts on the window that opened it.
+#[gpui::test]
+fn the_destination_sheets_keep_their_window(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake(), synth_fake()]);
+    s.wins[0].activate();
+    s.wins[0].open_new("Chords");
+    assert_eq!(s.wins[0].sheet().as_deref(), Some("New MIDI Destination"));
+    s.wins[1].activate();
+    assert_eq!(s.wins[1].sheet(), None);
+    s.wins[0].keys("enter");
+    assert_eq!(s.wins[0].fake.added_destinations().len(), 1);
+    assert!(s.wins[1].fake.added_destinations().is_empty());
+    s.wins[0].activate();
+    s.wins[0].open_edit("Chords");
+    s.wins[1].activate();
+    s.wins[0].type_text("Renamed");
+    s.wins[0].keys("enter");
+    assert_eq!(s.wins[0].fake.edited_destinations().len(), 1);
+    assert!(s.wins[1].fake.edited_destinations().is_empty());
+}
+
+/// Ruling 5: a read that lands after its window closed shows nothing and
+/// does not fail.
+#[gpui::test]
+fn a_port_read_that_lands_after_its_window_closed_is_dropped(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let core = s.core.clone();
+    let w = &mut s.wins[0];
+    w.right_press_row("Chords");
+    let at = w
+        .element("menuitem", "New MIDI Destination\u{2026}")
+        .bounds
+        .center();
+    w.click_unparked(at);
+    w.cx.update(|window, _| window.remove_window());
+    w.cx.run_until_parked();
+    assert_eq!(core.destination_port_reads(), 1);
+}
+
+/// Add follows the typed name: an empty one turns it off.
+#[gpui::test]
+fn an_empty_name_turns_add_off(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let w = &mut s.wins[0];
+    w.open_new("Chords");
+    assert!(w.element("button", "Add").enabled);
+    w.keys("secondary-a backspace");
+    assert_eq!(w.field("Name").as_deref(), Some(""));
+    assert!(!w.element("button", "Add").enabled);
+    w.keys("enter");
+    assert!(w.fake.added_destinations().is_empty());
+    w.type_text("X");
+    assert!(w.element("button", "Add").enabled);
 }

@@ -254,7 +254,7 @@ fn the_header_menu_lists_takes_colour_and_make_mine(cx: &mut TestAppContext) {
         [
             (TS.into(), false, false),
             (EDIT.into(), false, false),
-            (NEW.into(), false, false),
+            (NEW.into(), true, false),
             ("Takes".into(), true, false),
             ("Colour".into(), false, false),
             ("Take 1".into(), true, false),
