@@ -50,10 +50,10 @@ use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, AafInfoRow, BitDepthRow, BounceCheckRow,
     BounceRequestRow, BounceResultRow, BounceSettingsRow, ClipExportRequestRow, ClipNamesRow,
     DawprojectExportRequestRow, DawprojectImportRequestRow, DawprojectInfoRow,
-    DawprojectMergeRequestRow, ForDawCheckRow, ForDawRequestRow, ImportTargetRow, JobKindRow,
-    JobRow, JobStateRow, MediaRow, MergePreviewRow, MidiFileInfoRow, MidiImportRequestRow,
-    OpenOptions, ProjectFormatRow, ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow,
-    SnapshotRow, SongInfoRow,
+    DawprojectMergeRequestRow, ExternalEditRow, ExternalEditStateRow, ForDawCheckRow,
+    ForDawRequestRow, ImportTargetRow, JobKindRow, JobRow, JobStateRow, MediaRow, MergePreviewRow,
+    MidiFileInfoRow, MidiImportRequestRow, OpenOptions, ProjectFormatRow, ProjectInfoRow,
+    RecoveryInfo, ReportRow, SmfExportRequestRow, SnapshotRow, SongInfoRow,
 };
 use vizdaw_ffi::{AudioSettingsRow, ClickRow, InputInfoRow, OverviewRows, OverviewStateRow};
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
@@ -169,7 +169,31 @@ struct State {
     modify: Modify,
     /// The Drum Grid's drum tracks (slice 10d).
     drums: Drums,
+    /// The external sample editor's copies and imports (slice 10g).
+    external: External,
 }
+
+/// The fake's external sample editor (slice 10g Task 3; Swift
+/// `T/FakeSession.swift:1255-1291`).
+#[derive(Default)]
+struct External {
+    /// The copy `open_external` writes per region (else
+    /// [`EXTERNAL_COPY`]).
+    copies: HashMap<u64, String>,
+    /// What `external_edit` answers per region: the copy `open_external`
+    /// made, else `NoEdit`.
+    states: HashMap<u64, ExternalEditStateRow>,
+    /// Every `apply_external_edit(event, path)` that started a job.
+    applied: Vec<(u64, String)>,
+    /// What `apply_external_edit` refuses with, while set.
+    apply_error: Option<VizError>,
+    /// The External Edit jobs' rows, by ID (running until set).
+    jobs: HashMap<u64, JobRow>,
+}
+
+/// The copy `open_external` writes when none is scripted (Swift
+/// `T/FakeSession.swift:1277`).
+pub const EXTERNAL_COPY: &str = "/tmp/p.vizdaw/Media/Edits/Kick edit 1.wav";
 
 /// The fake's Drum Grid side (slice 10d): the drum tracks per sequence
 /// and their reads.
@@ -679,6 +703,7 @@ impl FakeSession {
             surfaces: Surfaces::default(),
             modify: Modify::default(),
             drums: Drums::default(),
+            external: External::default(),
         }))
     }
 
@@ -1621,6 +1646,46 @@ impl FakeSession {
             s.snap.undo_label = Some(label.into());
         }
         Ok(self.snap())
+    }
+}
+
+/// The external sample editor (slice 10g Task 3).
+impl FakeSession {
+    /// The copy `open_external(event)` writes.
+    pub fn set_external_copy(&self, event: u64, path: &str) {
+        self.st().external.copies.insert(event, path.into());
+    }
+
+    /// What `external_edit(event)` answers.
+    pub fn set_external_state(&self, event: u64, state: ExternalEditStateRow) {
+        self.st().external.states.insert(event, state);
+    }
+
+    /// `apply_external_edit` refuses with `e` (`None`: it starts a job).
+    pub fn set_apply_external_error(&self, e: Option<VizError>) {
+        self.st().external.apply_error = e;
+    }
+
+    /// Every `apply_external_edit(event, path)` that started a job.
+    pub fn applied_external(&self) -> Vec<(u64, String)> {
+        self.st().external.applied.clone()
+    }
+
+    /// External Edit job `id` answers `state` from now on.
+    pub fn set_job_state(&self, id: u64, state: JobStateRow) {
+        if let Some(j) = self.st().external.jobs.get_mut(&id) {
+            j.state = state;
+            if state != JobStateRow::Running {
+                j.progress = 1.0;
+            }
+        }
+    }
+
+    /// External Edit job `id`'s message (a failure's why).
+    pub fn set_job_message(&self, id: u64, message: Option<&str>) {
+        if let Some(j) = self.st().external.jobs.get_mut(&id) {
+            j.message = message.map(String::from);
+        }
     }
 }
 
@@ -3376,6 +3441,9 @@ impl DocSession for FakeSession {
     fn job(&self, id: u64) -> Result<JobRow, VizError> {
         let mut s = self.st();
         Self::read(&mut s, "job")?;
+        if let Some(j) = s.external.jobs.get(&id) {
+            return Ok(j.clone());
+        }
         let row = Self::poll(&mut s.files, id)?;
         let just_ended = Self::job_mut(&mut s.files, id)
             .is_ok_and(|j| j.polls == j.script.steps.len() + 1 && !j.cancelled);
@@ -3893,6 +3961,62 @@ impl DocSession for FakeSession {
             h.hold();
         }
         answer
+    }
+    fn open_external(&self, event: u64) -> Result<ExternalEditRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "open_external")?;
+        s.calls.push(format!("open_external({event})"));
+        let path = s
+            .external
+            .copies
+            .get(&event)
+            .cloned()
+            .unwrap_or_else(|| EXTERNAL_COPY.into());
+        let row = ExternalEditRow {
+            event,
+            path,
+            from: 1,
+        };
+        s.external
+            .states
+            .insert(event, ExternalEditStateRow::Copy { row: row.clone() });
+        Ok(row)
+    }
+    fn external_edit(&self, event: u64) -> Result<ExternalEditStateRow, VizError> {
+        let mut s = self.st();
+        Self::read(&mut s, "external_edit")?;
+        Ok(s.external
+            .states
+            .get(&event)
+            .cloned()
+            .unwrap_or(ExternalEditStateRow::NoEdit))
+    }
+    fn apply_external_edit(&self, event: u64, path: String) -> Result<u64, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "apply_external_edit")?;
+        if let Some(e) = s.external.apply_error.clone() {
+            return Err(e);
+        }
+        s.calls.push(format!("apply_external_edit({event},{path})"));
+        s.external.applied.push((event, path));
+        // Swift's IDs: 5001, 5002 … (`T/FakeSession.swift:1285`).
+        let id = 5000 + s.external.applied.len() as u64;
+        s.external.jobs.insert(
+            id,
+            JobRow {
+                id,
+                kind: JobKindRow::ExternalEdit,
+                progress: 0.4,
+                state: JobStateRow::Running,
+                message: None,
+                problems: vec![],
+                created: vec![],
+                report: None,
+                written: vec![],
+                merge: None,
+            },
+        );
+        Ok(id)
     }
     fn zero_crossing(&self, media: u64, frame: u64, radius: u64) -> Result<u64, VizError> {
         let mut s = self.st();

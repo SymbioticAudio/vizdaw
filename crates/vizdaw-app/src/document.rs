@@ -206,6 +206,9 @@ pub struct DocumentModel {
     /// The Normalize waiting or running off the UI thread; it holds the
     /// document's edits off (slice 10g Ruling 2).
     pub(crate) normalize: crate::normalize::NormalizeState,
+    /// The external sample editor's copies, watches and imports (slice
+    /// 10g Task 3): this document's only.
+    pub(crate) external: crate::external::model::ExternalEdits,
 }
 
 /// What the arrangement reads of one track, read when first asked for.
@@ -353,6 +356,7 @@ impl DocumentModel {
             region_prefs: Default::default(),
             audio_waves,
             normalize: Default::default(),
+            external: Default::default(),
         };
         model.refresh_project_info();
         // The time left reads the core's free space from the start.
@@ -451,6 +455,11 @@ impl DocumentModel {
         }
         if !self.jobs.is_empty() {
             self.poll_jobs();
+            arrived = true;
+        }
+        // Edit copies that are due start their import (Ruling 5): true
+        // only when a stamp changed or an import started or ended.
+        if self.external_tick() {
             arrived = true;
         }
         // A held Recovered Recordings offer shows again.
@@ -1173,6 +1182,7 @@ impl DocumentModel {
 
     pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
         self.store_layout();
+        let untitled = self.needs_save_as();
         let result = self
             .session
             .save_as(path.to_string_lossy().into_owned())
@@ -1180,6 +1190,11 @@ impl DocumentModel {
         match result {
             Ok(snapshot) => {
                 self.apply(snapshot);
+                // An untitled project's copies went to the Trash: their
+                // watches stop (`M/DocumentModel.swift:929-931`).
+                if untitled && !self.needs_save_as() {
+                    self.external_forget_gone();
+                }
                 Ok(())
             }
             Err(e) => {

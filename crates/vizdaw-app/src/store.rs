@@ -476,6 +476,9 @@ impl DocumentStore {
             }
         }
         if let Some(mut doc) = self.documents.remove(&id) {
+            // Its external edits stop first: no import starts for a
+            // closed document (Review Focus 3).
+            doc.external_stop_all();
             // Review Focus 2: no learn lands in a closed session.
             if doc.learn.is_learning() {
                 self.core.cancel_learn();

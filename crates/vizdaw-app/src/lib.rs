@@ -22,6 +22,7 @@ pub mod document;
 pub mod drum_grid;
 pub mod editing_prefs;
 pub mod editor;
+pub mod external;
 pub mod for_daw;
 pub mod formats;
 pub mod growing_take;
