@@ -221,6 +221,10 @@ pub const PLUGIN_MANAGER_CONTEXT: &str = "PluginManagerWindow";
 /// document's chords (keys with ⌘ or ⌃) act on that document, as its menu
 /// commands do; its bare keys do not (a field types them).
 pub const MODIFY_PANEL_CONTEXT: &str = "ModifyPanel";
+/// A Media Pool window's key context: the Select and Modify panel's (so
+/// its document's chords, keys with ⌘ or ⌃, act on that document, as its
+/// menu commands do, and its bare keys do not) and its own name.
+pub const MEDIA_POOL_CONTEXT: &str = "ModifyPanel MediaPool";
 /// The editor commands (`commands::EDITOR_COMMANDS`) the GPUI app routes
 /// to its menus, keys and control channel: the grid, the Piano Roll, the
 /// List, the Strip Chart, the Drum Grid, closing the detail, Insert Event

@@ -457,7 +457,8 @@ impl DocumentWindow {
                         | WindowKind::Plugin
                         | WindowKind::Other
                         | WindowKind::PluginManager
-                        | WindowKind::ModifyPanel => None,
+                        | WindowKind::ModifyPanel
+                        | WindowKind::MediaPool => None,
                     };
                     if host.is_some_and(|h| d.record().shows_popover_in(h)) {
                         d.set_record_popover(false);
@@ -490,7 +491,8 @@ impl DocumentWindow {
                     | WindowKind::Plugin
                     | WindowKind::Other
                     | WindowKind::PluginManager
-                    | WindowKind::ModifyPanel => s.remove_window(token),
+                    | WindowKind::ModifyPanel
+                    | WindowKind::MediaPool => s.remove_window(token),
                 }
                 cx.notify();
             });
@@ -865,6 +867,11 @@ impl DocumentWindow {
                 // update, as the Mixer window.
                 if ran.open_modify_panel {
                     cx.defer(move |cx| crate::modify_panel::open_modify_panel(doc, cx));
+                }
+                // Window › Media Pool: the document's pool window, after
+                // this update.
+                if ran.open_media_pool {
+                    cx.defer(move |cx| crate::media_pool::window::open_media_pool(doc, cx));
                 }
                 // Open … in Window: the new window, after this update.
                 if let Some(w) = ran.open_editor_window {

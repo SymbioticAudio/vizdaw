@@ -3638,3 +3638,49 @@ fn track_commands_answer_on_the_channel(cx: &mut TestAppContext) {
     no_sheet(cx);
     no_alert(&s, cx);
 }
+
+/// Slice 10j Task 3: `window.media_pool` opens the document's pool window,
+/// `media.compact` answers its undo step, and `media.rename` without a
+/// name asks for the Rename Media dialog; none raises a sheet or an alert.
+#[gpui::test]
+fn media_commands_answer_on_the_channel(cx: &mut TestAppContext) {
+    let s = setup(cx, vizdaw_app::testing::media_fake());
+    let opened = ok(call(&s, cx, "app.new_demo", json!({})));
+    let doc = opened["doc"].as_str().expect("a doc").to_owned();
+    let kinds = |cx: &mut TestAppContext| -> Vec<(String, Value)> {
+        let w = ok(call(&s, cx, "state.get", json!({"target": "windows"})));
+        w["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["kind"].as_str().unwrap().to_owned(), r["doc"].clone()))
+            .collect()
+    };
+    assert!(kinds(cx).iter().all(|(k, _)| k != "media_pool"));
+    ok(run_id(&s, cx, "window.media_pool", json!({})));
+    let pools: Vec<_> = kinds(cx)
+        .into_iter()
+        .filter(|(k, _)| k == "media_pool")
+        .collect();
+    assert_eq!(pools, [("media_pool".to_owned(), json!(doc))]);
+    // A second run adds none.
+    ok(run_id(&s, cx, "window.media_pool", json!({})));
+    assert_eq!(
+        kinds(cx).iter().filter(|(k, _)| k == "media_pool").count(),
+        1
+    );
+    no_alert(&s, cx);
+
+    let r = ok(run_id(&s, cx, "media.compact", json!({})));
+    assert_eq!(r["undo"], "Compact Media", "{r}");
+    assert_eq!(s.fake.count("compact_media"), 1);
+    // The channel's calls open no sheet, and offer no copies.
+    no_sheet(cx);
+    assert_eq!(s.fake.count("co_producer_copies"), 0);
+    no_alert(&s, cx);
+
+    let e = run_id(&s, cx, "media.rename", json!({"media": 3})).expect_err("a dialog");
+    assert_eq!(e.code, ErrorCode::DialogRequired);
+    assert_eq!(e.dialog.as_deref(), Some("Rename Media"));
+    no_sheet(cx);
+}

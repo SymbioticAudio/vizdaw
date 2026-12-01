@@ -631,7 +631,7 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
             let entry = target(window.as_ref(), cx)?;
             // The Select and Modify panel types into its fields, and its
             // Return is Apply: no stroke runs a document key there.
-            if entry.kind == WindowKind::ModifyPanel {
+            if matches!(entry.kind, WindowKind::ModifyPanel | WindowKind::MediaPool) {
                 let registry = entry.registry(cx).ok_or_else(gone)?;
                 return manager_keys(entry.handle, &registry, focus, strokes, cx);
             }
@@ -847,6 +847,12 @@ fn run_routed(
         crate::modify_panel::open_modify_panel(doc, cx);
         if alert_id(cx) != before {
             return Err(failure(before, "the panel did not open", cx));
+        }
+    }
+    if ran.open_media_pool {
+        crate::media_pool::window::open_media_pool(doc, cx);
+        if alert_id(cx) != before {
+            return Err(failure(before, "the window did not open", cx));
         }
     }
     Ok(ran)
