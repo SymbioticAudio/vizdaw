@@ -34,6 +34,7 @@ pub mod lane_inputs;
 pub mod learn;
 pub mod list;
 pub mod marker_list;
+pub mod media_pool;
 pub mod merge;
 pub mod mixer;
 pub mod modify_commands;

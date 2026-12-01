@@ -563,6 +563,27 @@ pub trait DocSession: Send + Sync {
 
     /// The drum tracks of sequence `seq`, in track order.
     fn drum_lanes(&self, seq: u64) -> Result<Vec<DrumLaneRow>, VizError>;
+
+    // The Media Pool (slice 10j).
+
+    /// Renames media item `media`, one undo step "Rename Media".
+    fn rename_media(&self, media: u64, name: String) -> Result<DocSnapshot, VizError>;
+    /// Removes item `media` and the regions using it, one undo step
+    /// "Remove Media".
+    fn remove_media(&self, media: u64) -> Result<DocSnapshot, VizError>;
+    /// Removes every unused item, one undo step "Compact Media".
+    fn compact_media(&self) -> Result<DocSnapshot, VizError>;
+    /// The regions using `media`, in sequence, track and time order.
+    fn media_users(&self, media: u64) -> Result<Vec<vizdaw_ffi::MediaUseRow>, VizError>;
+    /// The item's file, as a path.
+    fn media_file(&self, media: u64) -> Result<String, VizError>;
+    /// The song's Co-Producer copies, oldest first.
+    fn co_producer_copies(&self) -> Result<Vec<vizdaw_ffi::session::CopyRow>, VizError>;
+    /// Moves the named Co-Producer copies to the Trash.
+    fn remove_co_producer_copies(
+        &self,
+        names: Vec<String>,
+    ) -> Result<vizdaw_ffi::session::RemovedCopiesRow, VizError>;
 }
 
 impl DocSession for Session {
@@ -1180,6 +1201,30 @@ impl DocSession for Session {
     }
     fn drum_lanes(&self, seq: u64) -> Result<Vec<DrumLaneRow>, VizError> {
         Session::drum_lanes(self, seq)
+    }
+    fn rename_media(&self, media: u64, name: String) -> Result<DocSnapshot, VizError> {
+        Session::rename_media(self, media, name)
+    }
+    fn remove_media(&self, media: u64) -> Result<DocSnapshot, VizError> {
+        Session::remove_media(self, media)
+    }
+    fn compact_media(&self) -> Result<DocSnapshot, VizError> {
+        Session::compact_media(self)
+    }
+    fn media_users(&self, media: u64) -> Result<Vec<vizdaw_ffi::MediaUseRow>, VizError> {
+        Session::media_users(self, media)
+    }
+    fn media_file(&self, media: u64) -> Result<String, VizError> {
+        Session::media_file(self, media)
+    }
+    fn co_producer_copies(&self) -> Result<Vec<vizdaw_ffi::session::CopyRow>, VizError> {
+        Session::co_producer_copies(self)
+    }
+    fn remove_co_producer_copies(
+        &self,
+        names: Vec<String>,
+    ) -> Result<vizdaw_ffi::session::RemovedCopiesRow, VizError> {
+        Session::remove_co_producer_copies(self, names)
     }
 }
 

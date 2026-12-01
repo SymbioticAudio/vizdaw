@@ -422,6 +422,7 @@ pub fn run_plugins_with(
         open_modify_panel: false,
         open_editor_window: None,
         job: None,
+        open_media_pool: false,
     };
     let write = |r: Result<(), String>| r.map_err(|m| ControlError::new(ErrorCode::Failed, m));
     match id {

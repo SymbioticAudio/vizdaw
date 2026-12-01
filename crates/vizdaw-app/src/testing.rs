@@ -51,9 +51,9 @@ use vizdaw_ffi::{
     BounceRequestRow, BounceResultRow, BounceSettingsRow, ClipExportRequestRow, ClipNamesRow,
     DawprojectExportRequestRow, DawprojectImportRequestRow, DawprojectInfoRow,
     DawprojectMergeRequestRow, ExternalEditRow, ExternalEditStateRow, ForDawCheckRow,
-    ForDawRequestRow, ImportTargetRow, JobKindRow, JobRow, JobStateRow, MediaRow, MergePreviewRow,
-    MidiFileInfoRow, MidiImportRequestRow, OpenOptions, ProjectFormatRow, ProjectInfoRow,
-    RecoveryInfo, ReportRow, SmfExportRequestRow, SnapshotRow, SongInfoRow,
+    ForDawRequestRow, ImportTargetRow, JobKindRow, JobRow, JobStateRow, MediaOriginRow, MediaRow,
+    MergePreviewRow, MidiFileInfoRow, MidiImportRequestRow, OpenOptions, ProjectFormatRow,
+    ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow, SnapshotRow, SongInfoRow,
 };
 use vizdaw_ffi::{AudioSettingsRow, ClickRow, InputInfoRow, OverviewRows, OverviewStateRow};
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
@@ -536,6 +536,14 @@ struct Files {
     /// Holds on the next `input_info` reads (queued).
     input_holds: VecDeque<Arc<ReadHold>>,
     media: Vec<MediaRow>,
+    /// The regions using each media item (slice 10j).
+    media_users: HashMap<u64, Vec<vizdaw_ffi::MediaUseRow>>,
+    /// What `rename_media`, `remove_media` and `compact_media` refuse with.
+    pool_error: Option<VizError>,
+    /// The Co-Producer copies `co_producer_copies` lists.
+    copies_list: Vec<vizdaw_ffi::session::CopyRow>,
+    /// The problem lines `remove_co_producer_copies` answers.
+    remove_problems: Vec<String>,
     recheck: bool,
     project_info: Option<ProjectInfoRow>,
     bounce_check: Option<BounceCheckRow>,
@@ -4385,6 +4393,120 @@ impl DocSession for FakeSession {
         Self::read(&mut s, "save_as_refusal")?;
         Ok(s.rec.save_as_refusal.clone())
     }
+    fn rename_media(&self, media: u64, name: String) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::pool_edit(&mut s, format!("rename_media({media},{name})"))?;
+        match s.files.media.iter_mut().find(|r| r.id == media) {
+            Some(row) => row.name = name,
+            None => return Err(no_media(media)),
+        }
+        Ok(Self::pool_done(&mut s, "Rename Media"))
+    }
+    fn remove_media(&self, media: u64) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::pool_edit(&mut s, format!("remove_media({media})"))?;
+        if !s.files.media.iter().any(|r| r.id == media) {
+            return Err(no_media(media));
+        }
+        s.files.media.retain(|r| r.id != media);
+        s.files.media_users.remove(&media);
+        Ok(Self::pool_done(&mut s, "Remove Media"))
+    }
+    fn compact_media(&self) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::pool_edit(&mut s, "compact_media".into())?;
+        s.files.media.retain(|r| r.uses > 0);
+        Ok(Self::pool_done(&mut s, "Compact Media"))
+    }
+    fn media_users(&self, media: u64) -> Result<Vec<vizdaw_ffi::MediaUseRow>, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "media_users")?;
+        s.calls.push(format!("media_users({media})"));
+        Ok(s.files.media_users.get(&media).cloned().unwrap_or_default())
+    }
+    fn media_file(&self, media: u64) -> Result<String, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "media_file")?;
+        s.calls.push(format!("media_file({media})"));
+        s.files
+            .media
+            .iter()
+            .find(|r| r.id == media)
+            .map(|r| format!("/project.vizdaw/{}", r.path))
+            .ok_or_else(|| no_media(media))
+    }
+    fn co_producer_copies(&self) -> Result<Vec<vizdaw_ffi::session::CopyRow>, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "co_producer_copies")?;
+        s.calls.push("co_producer_copies".into());
+        Ok(s.files.copies_list.clone())
+    }
+    fn remove_co_producer_copies(
+        &self,
+        names: Vec<String>,
+    ) -> Result<vizdaw_ffi::session::RemovedCopiesRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "remove_co_producer_copies")?;
+        s.calls
+            .push(format!("remove_co_producer_copies([{}])", names.join(",")));
+        s.files.copies_list.retain(|c| !names.contains(&c.name));
+        Ok(vizdaw_ffi::session::RemovedCopiesRow {
+            removed: names.len() as u64,
+            problems: s.files.remove_problems.clone(),
+        })
+    }
+}
+
+/// "There is no media item <id>." (the fake's refusal of an unknown item).
+fn no_media(media: u64) -> VizError {
+    VizError::Model {
+        message: format!("There is no media item {media}."),
+    }
+}
+
+/// The Media Pool's scripts and reads (slice 10j Task 1).
+impl FakeSession {
+    /// The regions using media item `media` (`media_users` answers them).
+    pub fn set_media_users(&self, media: u64, rows: Vec<vizdaw_ffi::MediaUseRow>) {
+        self.st().files.media_users.insert(media, rows);
+    }
+
+    /// Makes `rename_media`, `remove_media` and `compact_media` answer
+    /// `e` (`None`: normally again).
+    pub fn set_pool_error(&self, e: Option<VizError>) {
+        self.st().files.pool_error = e;
+    }
+
+    /// The Co-Producer copies `co_producer_copies` lists.
+    pub fn set_copies(&self, rows: Vec<vizdaw_ffi::session::CopyRow>) {
+        self.st().files.copies_list = rows;
+    }
+
+    /// The problem lines `remove_co_producer_copies` answers.
+    pub fn set_remove_problems(&self, lines: Vec<String>) {
+        self.st().files.remove_problems = lines;
+    }
+
+    /// How often the session's `media` was read (successfully).
+    pub fn media_reads(&self) -> usize {
+        self.reads("media")
+    }
+
+    /// The refusal of a pool edit, else its log entry.
+    fn pool_edit(s: &mut State, call: String) -> Result<(), VizError> {
+        if let Some(e) = s.files.pool_error.clone() {
+            return Err(e);
+        }
+        s.calls.push(call);
+        Ok(())
+    }
+
+    /// A pool edit's snapshot: one undo step named `label`.
+    fn pool_done(s: &mut State, label: &str) -> DocSnapshot {
+        Self::command_result(s);
+        s.snap.undo_label = Some(label.into());
+        s.snap.clone()
+    }
 }
 
 /// Every slot of every strip: instrument, EQ, inserts.
@@ -4460,6 +4582,51 @@ pub fn editor_fake() -> FakeSession {
         }],
     );
     f.set_blocks(3, 31, vec![block_row(0, BAR, &[1])]);
+    f
+}
+
+/// [`editor_fake`] with the Media Pool's three items (slice 10j): 3 "kick"
+/// (stereo, 96 000 frames at 48 kHz, Imported, used by two regions, 74.6 %
+/// played), 4 "spare" (mono, 4 800 frames, Recorded, unused) and 5 "pad"
+/// (stereo, Bounced, unused, offline: Changed). Kick's users are events 9
+/// and 10 on Song (3), track Chords (31), at bars 1 and 2.
+pub fn media_fake() -> FakeSession {
+    let f = editor_fake();
+    let item = |id: u64, name: &str, channels: u16, frames: u64, origin: MediaOriginRow| MediaRow {
+        id,
+        name: name.into(),
+        path: format!("Media/{name}.caf"),
+        channels,
+        frames,
+        sample_rate: 48_000,
+        origin,
+        original_name: None,
+        offline: None,
+        uses: 0,
+        used_percent: 0.0,
+        peak: None,
+    };
+    f.set_media(vec![
+        MediaRow {
+            uses: 2,
+            used_percent: 74.6,
+            ..item(3, "kick", 2, 96_000, MediaOriginRow::Imported)
+        },
+        item(4, "spare", 1, 4_800, MediaOriginRow::Recorded),
+        MediaRow {
+            offline: Some(vizdaw_ffi::OfflineReasonRow::Changed),
+            ..item(5, "pad", 2, 96_000, MediaOriginRow::Bounced)
+        },
+    ]);
+    let user = |event: u64, tick: i64| vizdaw_ffi::MediaUseRow {
+        seq: 3,
+        lane: 31,
+        event,
+        tick,
+        sequence: "Song".into(),
+        lane_name: "Chords".into(),
+    };
+    f.set_media_users(3, vec![user(9, 0), user(10, BAR)]);
     f
 }
 

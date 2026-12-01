@@ -19,6 +19,7 @@ use crate::document::DocumentModel;
 pub use crate::drum_grid::{DRUM_COMMANDS, drum_enabled, drum_is_on, run_drum};
 use crate::editor::{DetailEditorKind, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, TornId};
 pub use crate::lane_inputs::LANE_INPUT_COMMANDS;
+pub use crate::media_pool::MEDIA_POOL_COMMANDS;
 use crate::mixer::commands::{SELECTION_FILLED, SUSPEND, mode_of, suspend};
 use crate::mixer::strips_text;
 pub use crate::modify_commands::MODIFY_COMMANDS;
@@ -285,6 +286,9 @@ pub struct Ran {
     /// The job the command started, which the channel answers when it
     /// ends, as `media.import`'s (Reload External Edit).
     pub job: Option<u64>,
+    /// The UI is to open this document's Media Pool window, or bring it to
+    /// the front (`window.media_pool`).
+    pub open_media_pool: bool,
 }
 
 /// A transport bar field a command asks the UI to focus. The UI answers
@@ -331,6 +335,7 @@ pub fn run_app(
         open_modify_panel: false,
         open_editor_window: None,
         job: None,
+        open_media_pool: false,
     };
     let write = |r: Result<(), String>| r.map_err(failed);
     match id {
@@ -366,6 +371,7 @@ pub fn run_app(
                 open_modify_panel: false,
                 open_editor_window: None,
                 job: None,
+                open_media_pool: false,
             })
         }
         _ => Err(ControlError::new(
@@ -463,6 +469,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if TAKE_COMMANDS.contains(&id) {
         return doc.selected_seq().is_some() && doc.selected_lane().is_some();
     }
+    if MEDIA_POOL_COMMANDS.contains(&id) {
+        return true;
+    }
     if ROUTING_COMMANDS.contains(&id) {
         return doc.selected_seq().is_some();
     }
@@ -549,6 +558,9 @@ pub fn perform_from_menu_in(
     if TAKE_COMMANDS.contains(&id) {
         return crate::take_commands::run(id, &[], doc).map_err(|e| refused(doc, e));
     }
+    if MEDIA_POOL_COMMANDS.contains(&id) {
+        return crate::media_pool::perform_from_menu(id, doc).map_err(|e| refused(doc, e));
+    }
     // Key-only: the header's pickers run them, never the menu bar.
     if ROUTING_COMMANDS.contains(&id) {
         return Err(unavailable(&format!("There is no command {id}.")));
@@ -627,6 +639,7 @@ pub(crate) fn ran(doc: &DocumentModel) -> Ran {
         open_modify_panel: false,
         open_editor_window: None,
         job: None,
+        open_media_pool: false,
     }
 }
 
@@ -640,7 +653,12 @@ pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
         "transport.click" => doc.last_transport().click.is_some_and(|c| c.on),
         "modify.exact_mode" => doc.exact_mode(),
         _ if is_region(id) => crate::region_commands::is_on(id, doc),
-        _ if TAKE_COMMANDS.contains(&id) || ROUTING_COMMANDS.contains(&id) => false,
+        _ if TAKE_COMMANDS.contains(&id)
+            || ROUTING_COMMANDS.contains(&id)
+            || MEDIA_POOL_COMMANDS.contains(&id) =>
+        {
+            false
+        }
         SUSPEND => automation_suspended(),
         _ if STEP_COMMANDS.contains(&id) => crate::step_entry::step_is_on(id, doc),
         _ if DRUM_COMMANDS.contains(&id) => drum_is_on(id, doc),
@@ -726,6 +744,9 @@ pub fn run_in(
     }
     if TAKE_COMMANDS.contains(&id) {
         return crate::take_commands::run(id, args, doc);
+    }
+    if MEDIA_POOL_COMMANDS.contains(&id) {
+        return crate::media_pool::run(id, args, doc);
     }
     if ROUTING_COMMANDS.contains(&id) {
         return crate::track_routing::run(id, args, doc);
