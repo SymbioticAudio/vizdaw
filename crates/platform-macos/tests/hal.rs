@@ -27,13 +27,19 @@ fn hal_default_device_opens() {
     engine.load(&doc, seq).unwrap();
     engine.play().unwrap();
     backend.start(renderer).unwrap();
+    // Measure the time that really passed: a loaded CI runner has slept
+    // well past 1 s (PR #23 saw 60928 frames at 48 kHz). The check is that
+    // the device plays at its own rate, not how long the sleep took.
+    let started = std::time::Instant::now();
     std::thread::sleep(Duration::from_secs(1));
     let pos = engine.position_frames() as f64;
+    let elapsed = started.elapsed().as_secs_f64();
     let renderer = backend.stop().unwrap();
     drop(renderer);
+    let expected = info.sample_rate * elapsed;
     assert!(
-        (pos - info.sample_rate).abs() < info.sample_rate * 0.25,
-        "advanced {pos} frames in 1 s at {}",
+        (pos - expected).abs() < info.sample_rate * 0.25,
+        "advanced {pos} frames in {elapsed:.3} s at {}",
         info.sample_rate
     );
     assert!(engine.faults().is_empty());
