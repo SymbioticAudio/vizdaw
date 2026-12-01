@@ -18,6 +18,7 @@ pub mod builtin_synth_window;
 pub mod close_prompts;
 pub mod commands;
 pub mod dawproject;
+pub mod destination_commands;
 pub mod document;
 pub mod drum_grid;
 pub mod editing_prefs;
