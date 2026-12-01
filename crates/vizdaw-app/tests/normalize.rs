@@ -282,3 +282,20 @@ fn the_audio_editor_normalize_runs_in_the_background() {
     assert!(m.land_normalize(req.run()));
     assert_eq!(f.normalizations(), vec![(vec![71], -2.0)]);
 }
+
+/// A Normalize queued inside `with_document` (every GPUI path: the bar,
+/// the menu, the channel) starts at once: nothing is left locked.
+#[test]
+fn with_document_starts_the_normalize() {
+    let f = Arc::new(audio_fake());
+    let other = Arc::new(audio_fake());
+    let mut store = store_of(&f, &other);
+    let id = store.new_demo().unwrap();
+    store_select(&mut store, id, &[71]);
+    let started = store.with_document(id, |d, _| d.normalize_events(&[71], -1.));
+    assert_eq!(started, Some(Ok(())));
+    assert!(store.reading(), "the read was started");
+    store.run_reads();
+    assert!(!store.document(id).unwrap().normalizing());
+    assert_eq!(f.normalizations(), vec![(vec![71], -1.0)]);
+}

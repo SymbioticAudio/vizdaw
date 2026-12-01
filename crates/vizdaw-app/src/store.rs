@@ -272,6 +272,10 @@ impl DocumentStore {
         self.start_source_read(id);
         self.start_wave_reads(id);
         self.start_take_reads(id);
+        // A Normalize `f` queued (the Audio Editor bar, the channel)
+        // starts now, so no path leaves the document locked (slice 10g
+        // Ruling 2).
+        self.start_normalize(id);
         if let Some(alert) = alert {
             self.post_document_alert(id, alert);
         }
