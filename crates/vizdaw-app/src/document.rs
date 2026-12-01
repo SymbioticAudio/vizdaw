@@ -203,6 +203,9 @@ pub struct DocumentModel {
     /// The Audio Editor's waveform and envelope (rows held, the read to
     /// run; slice 10f Task 4).
     pub(crate) audio_waves: crate::audio_editor::waves::AudioWaves,
+    /// The Normalize waiting or running off the UI thread; it holds the
+    /// document's edits off (slice 10g Ruling 2).
+    pub(crate) normalize: crate::normalize::NormalizeState,
 }
 
 /// What the arrangement reads of one track, read when first asked for.
@@ -349,6 +352,7 @@ impl DocumentModel {
             zero_crossings: true,
             region_prefs: Default::default(),
             audio_waves,
+            normalize: Default::default(),
         };
         model.refresh_project_info();
         // The time left reads the core's free space from the start.
@@ -1067,7 +1071,8 @@ impl DocumentModel {
     }
 
     /// Undo and Redo do nothing, silently, while the plugin host is busy;
-    /// while a drag is open they are refused in the status line.
+    /// while a drag or a Normalize is open they are refused in the status
+    /// line.
     pub fn undo(&mut self) {
         self.step("Undo Failed", |s| s.undo());
     }
@@ -1083,6 +1088,9 @@ impl DocumentModel {
     ) {
         if self.editor.gesture_open() {
             self.status = Some(GESTURE_OPEN.into());
+            return;
+        }
+        if self.refuse_while_normalizing() {
             return;
         }
         match body(self.session.as_ref()) {

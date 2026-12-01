@@ -69,6 +69,8 @@ struct State {
     step_error: Option<VizError>,
     save_error: Option<VizError>,
     calls: Vec<String>,
+    /// Whether `snapshot()` is listed in `calls`.
+    log_snapshots: bool,
     lanes: HashMap<u64, Vec<LaneRow>>,
     edits: Vec<EditCommand>,
     edit_error: Option<VizError>,
@@ -317,6 +319,10 @@ struct AudioScript {
     /// The thread each `overview` and `region_envelope` read ran on.
     threads: Vec<std::thread::ThreadId>,
     envelope_holds: VecDeque<Arc<ReadHold>>,
+    /// The thread each `normalize_regions` ran on, and the holds queued
+    /// for it (slice 10g Task 2).
+    normalize_threads: Vec<std::thread::ThreadId>,
+    normalize_holds: VecDeque<Arc<ReadHold>>,
 }
 
 /// How a scripted job ends.
@@ -603,6 +609,7 @@ impl FakeSession {
             winds: vec![],
             wind_attempts: 0,
             hold_ends: 0,
+            log_snapshots: false,
             jump_error: None,
             loop_error: None,
             looped: false,
@@ -838,6 +845,25 @@ impl FakeSession {
     /// `normalizations`; a refused one is not listed).
     pub fn normalizations(&self) -> Vec<(Vec<u64>, f32)> {
         self.st().audio.normalizations.clone()
+    }
+
+    /// The thread each `normalize_regions` ran on, in order.
+    pub fn normalize_threads(&self) -> Vec<std::thread::ThreadId> {
+        self.st().audio.normalize_threads.clone()
+    }
+
+    /// Holds the next `normalize_regions` (queued): it takes its answer,
+    /// then waits for the release.
+    pub fn hold_normalize(&self) -> Arc<ReadHold> {
+        let h = Arc::new(ReadHold::default());
+        self.st().audio.normalize_holds.push_back(h.clone());
+        h
+    }
+
+    /// Whether `snapshot()` is listed in [`FakeSession::calls`] from now on
+    /// (off by default: every document reads one when it opens).
+    pub fn log_snapshots(&self, on: bool) {
+        self.st().log_snapshots = on;
     }
 
     /// The error `normalize_regions` answers with (`None`: it applies).
@@ -2337,6 +2363,12 @@ impl DocSession for FakeSession {
         Ok(())
     }
     fn snapshot(&self) -> Result<DocSnapshot, VizError> {
+        {
+            let mut s = self.st();
+            if s.log_snapshots {
+                s.calls.push("snapshot".into());
+            }
+        }
         Ok(self.snap())
     }
     fn undo(&self) -> Result<DocSnapshot, VizError> {
@@ -3843,13 +3875,24 @@ impl DocSession for FakeSession {
         answer
     }
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
-        let mut s = self.st();
-        s.calls.push("normalize_regions".into());
-        if let Some(e) = s.audio.normalize_error.clone() {
-            return Err(e);
+        let (answer, hold) = {
+            let mut s = self.st();
+            s.calls.push("normalize_regions".into());
+            s.audio.normalize_threads.push(std::thread::current().id());
+            let hold = s.audio.normalize_holds.pop_front();
+            let answer = match s.audio.normalize_error.clone() {
+                Some(e) => Err(e),
+                None => {
+                    s.audio.normalizations.push((events, peak_db));
+                    Ok(Self::command_result(&mut s))
+                }
+            };
+            (answer, hold)
+        };
+        if let Some(h) = hold {
+            h.hold();
         }
-        s.audio.normalizations.push((events, peak_db));
-        Ok(Self::command_result(&mut s))
+        answer
     }
     fn zero_crossing(&self, media: u64, frame: u64, radius: u64) -> Result<u64, VizError> {
         let mut s = self.st();

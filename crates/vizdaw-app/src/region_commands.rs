@@ -23,6 +23,7 @@ use crate::editing_prefs::CROSSFADE_DEFAULT;
 use crate::editor::GESTURE_OPEN;
 use crate::mixer::StripEntry;
 use crate::mixer::commands::thrown;
+use crate::normalize::NORMALIZE_RUNNING;
 
 pub const NORMALIZE: &str = "region.normalize";
 pub const FADE_IN: &str = "region.fade_in_to_cursor";
@@ -252,7 +253,7 @@ pub fn selected_region(d: &DocumentModel) -> Option<EventRow> {
 /// never during a drag; Crossfade needs a target, Remove Crossfade a
 /// crossfaded one, the external pair one selected event, the rest some.
 pub fn enabled(id: &str, d: &DocumentModel) -> bool {
-    if !REGION_COMMANDS.contains(&id) || d.gesture_open() {
+    if !REGION_COMMANDS.contains(&id) || d.gesture_open() || d.normalizing() {
         return false;
     }
     match id {
@@ -279,6 +280,8 @@ pub fn perform_from_menu(id: &str, d: &mut DocumentModel) -> Result<Ran, Control
                 Err(unavailable(NO_SELECTION))
             } else if d.gesture_open() {
                 Err(unavailable(GESTURE_OPEN))
+            } else if d.normalizing() {
+                Err(running())
             } else {
                 return Err(normalize_dialog());
             }
@@ -447,10 +450,16 @@ fn run_channel(
         if d.gesture_open() {
             return Err(unavailable(GESTURE_OPEN));
         }
+        if d.normalizing() {
+            return Err(running());
+        }
         row.clone()
     } else {
         if d.gesture_open() {
             return Err(unavailable(GESTURE_OPEN));
+        }
+        if d.normalizing() {
+            return Err(running());
         }
         let Some((row, _)) = crossfade_target(d) else {
             return Err(unavailable(NO_CROSSFADE_TARGET));
@@ -546,10 +555,16 @@ fn run_set_fade_shape(
         if d.gesture_open() {
             return Err(unavailable(GESTURE_OPEN));
         }
+        if d.normalizing() {
+            return Err(running());
+        }
         row.clone()
     } else {
         if d.gesture_open() {
             return Err(unavailable(GESTURE_OPEN));
+        }
+        if d.normalizing() {
+            return Err(running());
         }
         selected_region(d).ok_or_else(|| unavailable(ONE_REGION_MESSAGE))?
     };
@@ -620,6 +635,12 @@ fn id_args(args: &[(String, ArgValue)]) -> Result<(u64, u64, u64), (&'static str
     let lane = id_arg(args, "lane").ok_or(("lane", "must be a track ID"))?;
     let event = id_arg(args, "event").ok_or(("event", "must be a region ID"))?;
     Ok((seq, lane, event))
+}
+
+/// A running Normalize holds the channel's own edits off (slice 10g
+/// Ruling 2), as `change` does the others.
+fn running() -> ControlError {
+    ControlError::new(ErrorCode::Busy, NORMALIZE_RUNNING)
 }
 
 fn unavailable(message: &str) -> ControlError {

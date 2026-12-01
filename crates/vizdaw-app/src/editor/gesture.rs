@@ -92,6 +92,10 @@ impl DocumentModel {
         if self.editor.gesture.is_some() {
             return false;
         }
+        // A running Normalize holds drags off before `begin_edit`.
+        if self.refuse_while_normalizing() {
+            return false;
+        }
         match self.session.begin_edit(label) {
             Ok(()) => {
                 self.editor.gestures_begun += 1;

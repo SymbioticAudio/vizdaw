@@ -352,6 +352,7 @@ enum ReadAnswer {
     Waves(Vec<crate::region_waves::WaveReply>),
     AudioWave(crate::audio_editor::waves::AudioWaveReply),
     Takes(crate::growing_take::TakeReply),
+    Normalize(crate::normalize::NormalizeReply),
     Dawproject(Result<DawprojectInfoRow, VizError>),
     Aaf(Result<AafInfoRow, VizError>),
     Midi(Result<MidiFileInfoRow, VizError>),
@@ -371,6 +372,9 @@ pub(super) enum ReadFor {
     AudioWave(DocId),
     /// The recording takes' pieces of document `doc`.
     Takes(DocId),
+    /// Normalize of document `doc` (one at a time; the reply has its
+    /// generation).
+    Normalize(DocId),
     OpenDawproject(String),
     OpenAaf(String),
     /// The Import AAF sheet's read of document `doc`, the `generation`th.
@@ -1094,6 +1098,23 @@ impl DocumentStore {
         self.read(ReadFor::Takes(doc), move || ReadAnswer::Takes(read.run()));
     }
 
+    /// Runs document `doc`'s waiting Normalize off the UI thread (slice
+    /// 10g Ruling 2): call it after `normalize_events`. One runs per
+    /// document, since the document refuses a second while one runs; a
+    /// closed document's reply is dropped.
+    pub fn start_normalize(&mut self, doc: DocId) {
+        let Some(req) = self
+            .documents
+            .get_mut(&doc)
+            .and_then(crate::DocumentModel::take_normalize_read)
+        else {
+            return;
+        };
+        self.read(ReadFor::Normalize(doc), move || {
+            ReadAnswer::Normalize(req.run())
+        });
+    }
+
     /// Reads the MIDI sources and the device's channels once, off the UI
     /// thread, for the documents opened from now on (the app at launch;
     /// Swift `warmSources`).
@@ -1165,6 +1186,12 @@ impl DocumentStore {
                 }
                 self.start_audio_wave_read(doc);
             }
+            // A lost Normalize releases its document's lock.
+            Some(ReadFor::Normalize(doc)) => {
+                if let Some(d) = self.documents.get_mut(&doc) {
+                    d.lose_normalize();
+                }
+            }
             _ => {}
         }
     }
@@ -1217,6 +1244,12 @@ impl DocumentStore {
                 }
             }
             (ReadFor::WarmSources, ReadAnswer::Sources(r)) => self.keep_sources(r),
+            // A closed document's reply is dropped.
+            (ReadFor::Normalize(doc), ReadAnswer::Normalize(r)) => {
+                if let Some(d) = self.documents.get_mut(&doc) {
+                    d.land_normalize(r);
+                }
+            }
             (ReadFor::Waves(doc), ReadAnswer::Waves(r)) => {
                 if let Some(d) = self.documents.get_mut(&doc) {
                     d.land_waves(r);

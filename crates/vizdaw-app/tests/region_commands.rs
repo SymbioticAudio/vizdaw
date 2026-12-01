@@ -74,6 +74,13 @@ fn pick_on(m: &mut DocumentModel, events: &[u64], lanes: &[(u64, u64)]) {
     });
 }
 
+/// Runs the waiting Normalize on this thread and lands it (slice 10g
+/// Task 2).
+fn run_normalize(m: &mut DocumentModel) {
+    let req = m.take_normalize_read().expect("a Normalize waits");
+    assert!(m.land_normalize(req.run()));
+}
+
 fn pick(m: &mut DocumentModel, events: &[u64]) {
     pick_on(m, events, &[(3, 30)]);
 }
@@ -189,12 +196,14 @@ fn normalize_sends_the_peak_and_reports_busy() {
     let (f, mut m) = model(region_fake());
     select(&mut m, &[71, 72]);
     assert!(region_commands::run(NORMALIZE, &[text("peak_db", "-1")], &mut m).is_ok());
+    run_normalize(&mut m);
     assert_eq!(f.normalizations().last(), Some(&(vec![71, 72], -1.0)));
     // Without a level the channel names the dialog.
     let e = region_commands::run(NORMALIZE, &[], &mut m).unwrap_err();
     assert_eq!(e.code, ErrorCode::DialogRequired);
     assert_eq!(e.dialog.as_deref(), Some("Normalize"));
     assert!(region_commands::run(NORMALIZE, &[text("peak_db", "\u{2212}0.3")], &mut m).is_ok());
+    run_normalize(&mut m);
     assert_eq!(
         f.normalizations().last().map(|n| n.1),
         Some(region_commands::DEFAULT_PEAK_DB as f32)
@@ -202,10 +211,10 @@ fn normalize_sends_the_peak_and_reports_busy() {
     f.set_normalize_error(Some(VizError::Busy {
         message: "still being built".into(),
     }));
-    assert_eq!(
-        region_commands::run(NORMALIZE, &[text("peak_db", "-1")], &mut m),
-        Err(ControlError::new(ErrorCode::Busy, "still being built"))
-    );
+    // It answers when the measure starts (slice 10g Ruling 2): busy lands
+    // later, in the status line.
+    assert!(region_commands::run(NORMALIZE, &[text("peak_db", "-1")], &mut m).is_ok());
+    run_normalize(&mut m);
     assert_eq!(m.status(), Some("still being built"));
     f.set_normalize_error(None);
     for bad in ["0.5", "-96.5", "nan", "inf"] {

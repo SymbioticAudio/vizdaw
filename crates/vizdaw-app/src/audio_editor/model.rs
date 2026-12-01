@@ -11,7 +11,6 @@
 
 use core_control::{ControlError, ErrorCode};
 use vizdaw_ffi::MediaRow;
-use vizdaw_ffi::VizError;
 use vizdaw_ffi::control::{AudioEditorBoxRow, AudioEditorRegionRow, AudioEditorStateRow};
 use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand};
 use vizdaw_ffi::events::{EventKindRow, EventRow, FadeShapeRow};
@@ -21,6 +20,7 @@ use super::{AudioBox, AudioEditorEntry, FrameAxis, Unit};
 use crate::document::DocumentModel;
 use crate::editor::{GESTURE_OPEN, PaneView};
 use crate::mixer::StripEntry;
+use crate::normalize::NORMALIZE_RUNNING;
 
 /// What the pane says without one audio region
 /// (`M/AudioEditorModel.swift:50`).
@@ -702,8 +702,13 @@ impl DocumentModel {
     }
 
     /// Normalize… of `events` to `peak_db` (−96…0 dBFS), one undo step
-    /// (`M/RegionCommands.swift:96-114`). Busy sets the status to the
-    /// core's message, with no alert; another error is reported.
+    /// (`M/RegionCommands.swift:96-114`), off the UI thread (slice 10g
+    /// Ruling 2): `Ok` means it started. The request waits for
+    /// [`DocumentModel::take_normalize_read`] (the store's
+    /// [`crate::DocumentStore::start_normalize`]) with the status
+    /// [`crate::normalize::NORMALIZING`];
+    /// [`DocumentModel::land_normalize`] applies it. While
+    /// one runs another is refused with [`NORMALIZE_RUNNING`].
     pub fn normalize_events(&mut self, events: &[u64], peak_db: f64) -> Result<(), String> {
         self.normalize_events_coded(events, peak_db)
             .map_err(|e| e.message)
@@ -711,8 +716,8 @@ impl DocumentModel {
 
     /// [`DocumentModel::normalize_events`] with the channel's codes
     /// (`M/ControlCommands.swift:779-786`): no events or an open drag is
-    /// `unavailable`, a level out of range or a refusal `failed`, a busy
-    /// core `busy`.
+    /// `unavailable`, a level out of range `failed`, a Normalize still
+    /// running `busy`.
     pub(crate) fn normalize_events_coded(
         &mut self,
         events: &[u64],
@@ -727,27 +732,10 @@ impl DocumentModel {
         if !(peak_db.is_finite() && (-96.0..=0.0).contains(&peak_db)) {
             return Err(ControlError::new(ErrorCode::Failed, PEAK_RANGE));
         }
-        match self
-            .session
-            .normalize_regions(events.to_vec(), peak_db as f32)
-        {
-            Ok(snapshot) => {
-                self.apply(snapshot);
-                self.refresh_selection();
-                Ok(())
-            }
-            Err(VizError::Busy { message }) => {
-                self.status = Some(message.clone());
-                Err(ControlError::new(ErrorCode::Busy, message))
-            }
-            Err(e) => {
-                self.report(&e);
-                let message = self
-                    .status
-                    .clone()
-                    .unwrap_or_else(|| "Normalize was refused.".into());
-                Err(ControlError::new(ErrorCode::Failed, message))
-            }
+        if self.normalizing() {
+            return Err(ControlError::new(ErrorCode::Busy, NORMALIZE_RUNNING));
         }
+        self.queue_normalize(events, peak_db as f32);
+        Ok(())
     }
 }
