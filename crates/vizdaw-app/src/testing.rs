@@ -168,6 +168,8 @@ struct State {
     rec: Rec,
     /// Plug-in windows and the Built-in Synth's sounds (host H2).
     windows: Windows,
+    /// The destination calls of slice 10i.
+    destinations: DestLog,
     /// Control surfaces and MIDI learn (slice 9d).
     surfaces: Surfaces,
     /// Select and Modify templates and Modify Again (slice 10b).
@@ -594,6 +596,29 @@ fn stopped() -> TransportState {
     }
 }
 
+/// What the destination calls took, and what Measure finds (slice 10i).
+struct DestLog {
+    latencies: Vec<(u64, f32)>,
+    added: Vec<(String, String, u8)>,
+    edited: Vec<(u64, String, String, u8)>,
+    measures: Vec<u64>,
+    measured_ms: f32,
+    onsets: u32,
+}
+
+impl Default for DestLog {
+    fn default() -> Self {
+        DestLog {
+            latencies: vec![],
+            added: vec![],
+            edited: vec![],
+            measures: vec![],
+            measured_ms: 25.0,
+            onsets: 5,
+        }
+    }
+}
+
 impl FakeSession {
     pub fn new(sequences: Vec<SeqRow>) -> Self {
         FakeSession(Mutex::new(State {
@@ -707,6 +732,7 @@ impl FakeSession {
             },
             rec: Rec::default(),
             windows: Windows::default(),
+            destinations: DestLog::default(),
             surfaces: Surfaces::default(),
             modify: Modify::default(),
             drums: Drums::default(),
@@ -2292,6 +2318,36 @@ fn empty_report() -> ReportRow {
     }
 }
 
+/// The destination calls of slice 10i.
+impl FakeSession {
+    /// Every `set_return_latency(dest, ms)` the session took.
+    pub fn return_latencies(&self) -> Vec<(u64, f32)> {
+        self.st().destinations.latencies.clone()
+    }
+
+    /// Every `add_midi_destination(name, port, channel)` it took.
+    pub fn added_destinations(&self) -> Vec<(String, String, u8)> {
+        self.st().destinations.added.clone()
+    }
+
+    /// Every `edit_midi_destination(dest, name, port, channel)` it took.
+    pub fn edited_destinations(&self) -> Vec<(u64, String, String, u8)> {
+        self.st().destinations.edited.clone()
+    }
+
+    /// Every `measure_return(dest)` it took.
+    pub fn measures(&self) -> Vec<u64> {
+        self.st().destinations.measures.clone()
+    }
+
+    /// What `measure_return` finds from now on (default 25.0 ms, 5 notes).
+    pub fn set_measured(&self, ms: f32, onsets: u32) {
+        let mut s = self.st();
+        s.destinations.measured_ms = ms;
+        s.destinations.onsets = onsets;
+    }
+}
+
 impl DocSession for FakeSession {
     fn params(&self, slot: u64) -> Result<Vec<ParamRow>, VizError> {
         let mut s = self.st();
@@ -3060,6 +3116,71 @@ impl DocSession for FakeSession {
         s.calls.push("drum_lanes".into());
         Self::scripted(&mut s, "drum_lanes")?;
         Ok(s.drums.lanes.get(&seq).cloned().unwrap_or_default())
+    }
+    fn set_return_latency(&self, dest: u64, ms: f32) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "set_return_latency")?;
+        s.calls.push(format!("set_return_latency({dest},{ms})"));
+        s.destinations.latencies.push((dest, ms));
+        if let Some(d) = s.dests.iter_mut().find(|d| d.id == dest) {
+            d.return_latency_ms = ms;
+        }
+        Ok(Self::command_result(&mut s))
+    }
+    fn add_midi_destination(
+        &self,
+        name: String,
+        port: String,
+        channel: u8,
+    ) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "add_midi_destination")?;
+        s.calls
+            .push(format!("add_midi_destination({name},{port},{channel})"));
+        let id = s.dests.iter().map(|d| d.id).max().map_or(1, |m| m + 1);
+        s.dests.push(DestRow {
+            external: true,
+            channel: Some(channel),
+            port: Some(port.clone()),
+            ..dest_row(id, &name)
+        });
+        s.destinations.added.push((name, port, channel));
+        Ok(Self::command_result(&mut s))
+    }
+    fn edit_midi_destination(
+        &self,
+        dest: u64,
+        name: String,
+        port: String,
+        channel: u8,
+    ) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "edit_midi_destination")?;
+        s.calls.push(format!(
+            "edit_midi_destination({dest},{name},{port},{channel})"
+        ));
+        if let Some(d) = s.dests.iter_mut().find(|d| d.id == dest) {
+            d.name = name.clone();
+            d.port = Some(port.clone());
+            d.channel = Some(channel);
+        }
+        s.destinations.edited.push((dest, name, port, channel));
+        Ok(Self::command_result(&mut s))
+    }
+    fn measure_return(&self, dest: u64) -> Result<vizdaw_ffi::synth::MeasureRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "measure_return")?;
+        s.calls.push(format!("measure_return({dest})"));
+        s.destinations.measures.push(dest);
+        let (ms, onsets) = (s.destinations.measured_ms, s.destinations.onsets);
+        if let Some(d) = s.dests.iter_mut().find(|d| d.id == dest) {
+            d.return_latency_ms = ms;
+        }
+        Ok(vizdaw_ffi::synth::MeasureRow {
+            return_latency_ms: ms,
+            onsets,
+            snapshot: Self::command_result(&mut s),
+        })
     }
     fn mixer(&self) -> Result<MixerSnapshot, VizError> {
         let mut s = self.st();
@@ -5023,6 +5144,22 @@ pub fn demo_fake() -> FakeSession {
     f
 }
 
+/// [`demo_fake`] with the destinations of Swift's `synthFake`: the
+/// Built-in Synth (5) and the external Fake Synth (7, port "Fake Synth",
+/// channel 1).
+pub fn synth_fake() -> FakeSession {
+    let f = demo_fake();
+    f.set_destinations(vec![
+        dest_row(5, "Built-in Synth"),
+        DestRow {
+            channel: Some(0),
+            port: Some("Fake Synth".into()),
+            ..ext_dest(7, "Fake Synth", Default::default())
+        },
+    ]);
+    f
+}
+
 #[derive(Default)]
 struct CoreState {
     calls: Vec<String>,
@@ -5040,6 +5177,8 @@ struct CoreState {
     input_channels: Option<InputChannelsRow>,
     /// What `midi_source_ports` answers (default none, as off macOS).
     midi_sources: Vec<String>,
+    /// What `midi_destination_ports` answers.
+    midi_destinations: Vec<String>,
     /// What `audio_settings` answers (`None`: the core's).
     audio_settings: Option<AudioSettingsRow>,
     /// What `audio_input_device_list` answers (default none, as off macOS).
@@ -5254,6 +5393,20 @@ impl FakeCore {
     /// What `midi_source_ports` answers from now on.
     pub fn set_midi_sources(&self, ports: Vec<String>) {
         self.st().midi_sources = ports;
+    }
+
+    /// What `midi_destination_ports` answers from now on.
+    pub fn set_midi_destinations(&self, ports: Vec<String>) {
+        self.st().midi_destinations = ports;
+    }
+
+    /// `midi_destination_ports` calls.
+    pub fn destination_port_reads(&self) -> usize {
+        self.st()
+            .calls
+            .iter()
+            .filter(|c| *c == "midi_destination_ports")
+            .count()
     }
 
     /// What `audio_settings` answers from now on (`None`: the core's).
@@ -5556,6 +5709,9 @@ impl CoreCalls for FakeCore {
     }
     fn midi_source_ports(&self) -> Vec<String> {
         self.source("midi_source_ports", |s| s.midi_sources.clone())
+    }
+    fn midi_destination_ports(&self) -> Vec<String> {
+        self.source("midi_destination_ports", |s| s.midi_destinations.clone())
     }
     fn set_software_monitoring(&self, on: bool) {
         self.st()

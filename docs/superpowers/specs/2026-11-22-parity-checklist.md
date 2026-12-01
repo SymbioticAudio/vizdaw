@@ -213,7 +213,7 @@ item (false: keys, the Keys settings and the control channel only).
 | lane.set_output | Track | Set Track Output |  | false | S10h (`track_routing` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
 | lane.set_input_fx | Track | Set Input Effects |  | false | S10h (`track_routing_channel` tests, `gpui_track_routing_and_make_mine_over_the_channel`) | S10h (CI run 46699195908) |
 | lane.set_mpe | Track | Set Track MPE |  | false | S10h (`track_routing_channel` and `track_routing_mpe` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
-| lane.track_synth | Track | Track Synth |  | false | S10h (`track_routing_channel` tests, `gpui_track_routing_and_make_mine_over_the_channel`; the header menu's Track Synth… sheet: later slice) | S10h (CI run 46699195908) |
+| lane.track_synth | Track | Track Synth |  | false | S10h (`track_routing_channel` tests, `gpui_track_routing_and_make_mine_over_the_channel`; the sheet: S10i (`destination_sheets`)) | S10h (CI run 46699195908) |
 | track.new_audio | Track | New Audio Track | ⌥⌘A | true | S2 | S2 |
 | track.new_instrument | Track | New Instrument Track | ⌥⌘S | true | S2 | S2 |
 | track.new_midi | Track | New MIDI Track | ⌥⌘X | true | S2 | S2 |
@@ -331,13 +331,13 @@ item (false: keys, the Keys settings and the control channel only).
 
 | ID | Menu | Title | Shortcut | Menu item | Mac | Linux |
 |---|---|---|---|---|---|---|
-| destination.set_return_latency | Destination | Set Return Latency |  | false | | |
-| destination.set_sound | Destination | Set Built-in Synth Sound |  | false | | |
-| destination.set_midi_mix | Destination | Set MIDI Mix |  | false | | |
+| destination.set_return_latency | Destination | Set Return Latency |  | false | S10i (`destination_commands` and `gpui_destinations_over_the_channel`) | |
+| destination.set_sound | Destination | Set Built-in Synth Sound |  | false | S10i (`destination_commands` and `gpui_destinations_over_the_channel`) | |
+| destination.set_midi_mix | Destination | Set MIDI Mix |  | false | S6b (`midi_strips.rs` `set_midi_mix_*`, `gpui_midi_mix_reaches_state_get`) | |
 | destination.set_mpe | Destination | Set Destination MPE |  | false | S10h (`track_routing_channel` and `track_routing_mpe` tests, `gpui_track_routing_and_make_mine_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
-| destination.measure_return | Destination | Measure Return Latency |  | false | | |
-| destination.add_midi | Destination | New MIDI Destination |  | false | | |
-| destination.edit_midi | Destination | Edit Destination |  | false | | |
+| destination.measure_return | Destination | Measure Return Latency |  | false | S10i (`control_measure`, `destination_sheets` and `gpui_tracks_the_fake_synth`) | |
+| destination.add_midi | Destination | New MIDI Destination |  | false | S10i (`destination_commands` and `gpui_destinations_over_the_channel`) | |
+| destination.edit_midi | Destination | Edit Destination |  | false | S10i (`destination_commands` and `gpui_destinations_over_the_channel`) | |
 
 ### Surfaces
 
@@ -420,9 +420,9 @@ Maps is opened from two places.
 | Export DAWproject | document | | |
 | Export AAF | document | | |
 | Import AAF | document | | |
-| Track synth (`TrackSynthSheet`, titled "Track" and the synth name) | document | | |
-| New MIDI Destination | document | | |
-| Destination editor (`DestinationEditorSheet`) | document | | |
+| Track synth (`TrackSynthSheet`, titled "Track" and the synth name) | document | S10i (`destination_sheets`; on screen: M34) | |
+| New MIDI Destination | document | S10i (`destination_sheets`; on screen: M34) | |
+| Destination editor (`DestinationEditorSheet`) | document | S10i (`destination_sheets`; on screen: M34) | |
 | Co-Producer approval (`CoProducerApprovalSheet`) | document | | |
 | Import MIDI File | document | | |
 | Export MIDI (`MidiExportSheet`) | document | | |
@@ -509,8 +509,8 @@ a group of by-eye steps the GPUI app must pass.
 | Audio playback (plan 5a) | | |
 | Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later) | S10g (CI run 46621383497) |
 | Recording (plan 5c) | | |
-| Synth tracking (plan 5c-2) | S10h (step 140 over the channel; Measure, the sheets and `tracks_the_fake_synth`: Destination slice) | S10h (CI run 46699195908) |
-| Record UI and monitoring (plans 5d-1 and 5d-2) | | |
+| Synth tracking (plan 5c-2) | S10h, S10i (140–142 by e2e; the sheets: `destination_sheets`; 143 by hand: M34) | S10h (CI run 46699195908) |
+| Record UI and monitoring (plans 5d-1 and 5d-2) | S10i (155–157 only; the rest: later) | |
 | Automation recording, the engine (plan 5e-1) | | |
 | Automation recording, the UI (plan 5e-2) | | |
 | Control surfaces and MIDI learn (plan 5f-1) | complete (S9d) | S9d (offline transport; live ports: gap H3) |
@@ -531,7 +531,7 @@ a group of by-eye steps the GPUI app must pass.
 | DAWproject (plan 6d) | | |
 | DAWproject merge (plan 6e) | | |
 | Fader groups, VCAs and the transport bar (plan groups-vcas-transport) | | |
-| Small fixes on `next` (after the beta) | | |
+| Small fixes on `next` (after the beta) | S10i (460 only: `the_destination_editor_edits_the_name_port_and_channel`; the rest: later) | |
 
 ## e2e
 
@@ -547,7 +547,7 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | audio_import_plays_and_reports_media | | |
 | regions_normalize_relink_and_trash | S10g (Normalize half: `gpui_regions_normalize_and_fade_to_cursor`; relink, trash and the Media Pool: later) | S10g (CI run 46621383497) |
 | records_audio_loop_takes_and_midi | S8a (`gpui_records_audio_loop_takes_and_midi`; `record.recover`: `gpui_record_recover_trash_over_the_channel`) | S8a (offline device, fake input; Trash: gap H4) |
-| tracks_the_fake_synth | | |
+| tracks_the_fake_synth | S10i (`gpui_tracks_the_fake_synth`) | |
 | arms_meters_counts_in_and_draws_the_take | S8c, S9a (`gpui_arms_meters_counts_in_and_draws_the_take`, with the `audio.set` steps) | S8c, S9a (offline device, fake input, with the `audio.set` steps; CI run 45743593726) |
 | touch_writes_a_fader_over_the_channel | S6a (mixer parts) | S6a (mixer parts) |
 | drives_a_fader_and_a_button_from_an_mcu | S9d (`gpui_drives_a_fader_and_a_button_from_an_mcu`) | S9d (CI 45941286835; the no-document step is Mac-only: GPUI quits on the last window close on Linux) |

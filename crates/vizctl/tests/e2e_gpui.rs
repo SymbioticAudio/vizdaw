@@ -7833,3 +7833,287 @@ fn gpui_track_routing_and_make_mine_over_the_channel() {
     assert_eq!(window_numbers(&mut app), windows);
     app.quit();
 }
+
+/// Swift's `tracks_the_fake_synth` (`e2e.rs:1207-1352`, README 140-142)
+/// step for step: Track Synth sets up the return track in one undo step,
+/// Measure finds the Fake Synth's 25 ms with the transport stopped, and one
+/// Replace pass lands its clicks within 48 frames of the notes that played
+/// them in the saved CAF. The offline device: no hardware.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_tracks_the_fake_synth() {
+    use core_engine::fixtures::{Builder, Q};
+    use core_model::command::{Command, LaneCmd, RoutingCmd, SequenceCmd};
+    use core_model::event::EventBody;
+    use core_model::sequence::SeqLength;
+    use core_model::time::Tick;
+    let home = temp_home();
+    let mut app = App::start_with(home.path(), false, &[("VIZDAW_FAKE_SYNTH", "25")]);
+    // Two bars at 120 BPM: "Part" plays "Fake Synth" at beats 1, 2 and 3.
+    let mut b = Builder::new();
+    let synth = b.dest("Fake Synth", "Fake Synth", 0).unwrap();
+    let (seq, part) = b.sequence("Track", "Part", Some(synth)).unwrap();
+    b.notes(
+        seq,
+        part,
+        &[
+            (Q, 60, 0x8000, Q / 2),
+            (2 * Q, 62, 0x8000, Q / 2),
+            (3 * Q, 64, 0x8000, Q / 2),
+        ],
+    )
+    .unwrap();
+    // Armed, so Track Synth disarming it is seen (pre-flight M13).
+    b.run(Command::Lane(LaneCmd::SetFlags {
+        seq,
+        lane: part,
+        mute: None,
+        solo: None,
+        arm: Some(true),
+    }))
+    .unwrap();
+    b.run(Command::Routing(RoutingCmd::AddOutput {
+        name: "Audio 1".into(),
+        reference: "audio:1-2".into(),
+    }))
+    .unwrap();
+    b.run(Command::Sequence(SequenceCmd::SetLength {
+        seq,
+        length: SeqLength::Locked(Tick(8 * Q)),
+    }))
+    .unwrap();
+    let path = home.path().join("Synth.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    let windows = window_numbers(&mut app);
+    assert_eq!(lane_named(&mut app, &w, "Part")["arm"], true);
+
+    // Step 140: Track Synth on input 3.
+    let r = app.call(
+        "command.run",
+        json!({"id": "lane.track_synth", "params": {"seq": seq.0, "lane": part.0, "channel": 3}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Track Synth", "{r}");
+    let rec = lane_named(&mut app, &w, "Fake Synth audio");
+    assert_eq!(rec["arm"], true, "{rec}");
+    assert_eq!(
+        rec["input"],
+        json!({"kind": "audio", "channel": 3, "stereo": false, "return_of": synth.0})
+    );
+    assert_eq!(lane_named(&mut app, &w, "Part")["arm"], false);
+
+    // Step 141: Measure. The offline measurement is exact (1200 frames),
+    // so 0.25 ms leaves the alignment check below to catch its own error.
+    let m = app.call(
+        "command.run",
+        json!({"id": "destination.measure_return", "params": {"dest": synth.0}, "window": w}),
+    );
+    let ms = m["return_latency_ms"].as_f64().unwrap();
+    assert!((ms - 25.0).abs() <= 0.25, "{m}");
+    assert_eq!(m["onsets"], 5, "{m}");
+    // A destination the document lacks is not external.
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "destination.measure_return", "params": {"dest": 999_999}, "window": w}),
+    );
+    assert_eq!(e.code, core_control::ErrorCode::InvalidParams, "{e}");
+
+    // Step 142: one pass to the end of the sequence.
+    app.call(
+        "command.run",
+        json!({"id": "record.set", "params": {"replace": true, "loop": false, "pre_roll": 0}, "window": w}),
+    );
+    app.call(
+        "command.run",
+        json!({"id": "transport.record", "window": w}),
+    );
+    wait_for_record(&mut app, &w, |r| r["recording"] == true);
+    wait_for_record(&mut app, &w, |r| r["recording"] == false);
+    wait_for_undo(&mut app, &w, "Record");
+    app.call("command.run", json!({"id": "file.save", "window": w}));
+
+    // Where each click landed against the note that played it: a sample
+    // above 0.3 after at least 5 ms at or below it, at 24 000 frames a beat.
+    let doc = core_model::file::load(&path).unwrap();
+    let s = doc.sequence(seq).unwrap();
+    let lane = s
+        .lanes
+        .iter()
+        .find(|l| l.name == "Fake Synth audio")
+        .unwrap();
+    let (tick, media, offset) = lane
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .find_map(|e| match e.body {
+            EventBody::AudioRegion {
+                media,
+                source_offset,
+                ..
+            } => Some((e.tick.0, media, source_offset)),
+            _ => None,
+        })
+        .expect("a recorded region");
+    let item = doc.media().get(&media).unwrap();
+    let reader = core_media::caf::CafReader::open(&path.join(&item.path)).unwrap();
+    let info = reader.info().clone();
+    assert_eq!(info.channels, 1);
+    assert_eq!(info.sample_rate, 48_000);
+    let mut data = vec![0.0f32; info.frames as usize];
+    reader.read(0, &mut data, &mut Vec::new()).unwrap();
+    let clicks: Vec<i64> = core_engine::fixtures::clicks(&data, offset as usize, 0.3, 240)
+        .into_iter()
+        .map(|k| tick * 24_000 / Q + k as i64)
+        .collect();
+    assert_eq!(clicks.len(), 3, "{clicks:?}");
+    for (at, note) in clicks.iter().zip([24_000i64, 48_000, 72_000]) {
+        assert!(
+            (at - note).abs() <= 48,
+            "a click landed at frame {at}, its note at {note}"
+        );
+    }
+    assert_eq!(window_numbers(&mut app), windows);
+    app.quit();
+}
+
+/// The Destination commands and the header's sheet items over the channel
+/// (Ruling 15: new; Swift spread these over its model tests): add and edit
+/// a MIDI destination, its return latency, its sound, the header menu's
+/// Track Synth… and New MIDI Destination… under the channel (README 157),
+/// and Measure with no track recording the return.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_destinations_over_the_channel() {
+    use core_control::ErrorCode;
+    use core_engine::fixtures::Builder;
+    let home = temp_home();
+    let mut app = App::start_with(home.path(), false, &[("VIZDAW_FAKE_SYNTH", "25")]);
+    // "Keys" on the built-in "Synth", "Part" on the external "Fake Synth".
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", "builtin:synth", 0).unwrap();
+    let fake = b.dest("Fake Synth", "Fake Synth", 0).unwrap();
+    let (seq, _keys) = b.sequence("Track", "Keys", Some(synth)).unwrap();
+    b.lane(seq, "Part", Some(fake)).unwrap();
+    let path = home.path().join("Destinations.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    wait_in_tree(&mut app, &w, "Track Headers", |n| {
+        find_node(n, "Track Headers")
+    });
+    let windows = window_numbers(&mut app);
+    let (synth, fake) = (synth.0, fake.0);
+    let run = |app: &mut App, id: &str, params: Value| run_in(app, &w, id, params);
+    let fail = |app: &mut App, id: &str, params: Value| {
+        app.call_err(
+            "command.run",
+            json!({"id": id, "params": params, "window": w}),
+        )
+    };
+    let dest_named = |app: &mut App, name: &str| -> Option<Value> {
+        let doc = app.call("state.get", json!({"target": "document", "window": w}));
+        doc["destinations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == name)
+            .cloned()
+    };
+
+    // 1. Add and edit.
+    let r = run(
+        &mut app,
+        "destination.add_midi",
+        json!({"name": " Second ", "port": "Fake Synth", "channel": 2}),
+    );
+    assert_eq!(r["undo"], "Add Destination", "{r}");
+    let second = dest_named(&mut app, "Second").expect("a destination named Second");
+    let e = fail(
+        &mut app,
+        "destination.add_midi",
+        json!({"name": "Lost", "port": "Nowhere", "channel": 1}),
+    );
+    assert_eq!(e.code, ErrorCode::Failed, "{e:?}");
+    let r = run(
+        &mut app,
+        "destination.edit_midi",
+        json!({"dest": second["id"], "name": "Third", "port": "Fake Synth", "channel": 3}),
+    );
+    assert_eq!(r["undo"], "Edit Destination", "{r}");
+    assert!(dest_named(&mut app, "Third").is_some());
+    assert!(dest_named(&mut app, "Second").is_none());
+    let e = fail(
+        &mut app,
+        "destination.edit_midi",
+        json!({"dest": second["id"], "name": "Third", "port": "Fake Synth", "channel": 17}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+
+    // 2. Latency.
+    let r = run(
+        &mut app,
+        "destination.set_return_latency",
+        json!({"dest": fake, "ms": "6.5"}),
+    );
+    assert_eq!(r["undo"], "Set Return Latency", "{r}");
+    let d = dest_named(&mut app, "Fake Synth").unwrap();
+    assert_eq!(d["return_latency_ms"].as_f64(), Some(6.5), "{r} {d}");
+    for params in [
+        json!({"dest": fake, "ms": "501"}),
+        json!({"dest": synth, "ms": "6.5"}),
+    ] {
+        let e = fail(&mut app, "destination.set_return_latency", params);
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+    }
+
+    // 3. Sound.
+    let r = run(
+        &mut app,
+        "destination.set_sound",
+        json!({"dest": synth, "sound": "drums"}),
+    );
+    assert_eq!(r["status"], "Drums", "{r}");
+    let d = dest_named(&mut app, "Synth").unwrap();
+    assert_eq!(d["sound"], "drums", "{d}");
+    let e = fail(
+        &mut app,
+        "destination.set_sound",
+        json!({"dest": fake, "sound": "drums"}),
+    );
+    assert_eq!(
+        (e.code, e.message.as_str()),
+        (ErrorCode::Failed, "Only a Built-in Synth has these sounds."),
+        "{e:?}"
+    );
+
+    // 4. The header under the channel: no sheet, a status.
+    for (item, status) in [
+        (
+            "Track Synth…",
+            "Track Synth opens a sheet: use lane.track_synth over the control channel.",
+        ),
+        (
+            "New MIDI Destination…",
+            "New MIDI Destination opens a sheet: use destination.add_midi over the control channel.",
+        ),
+    ] {
+        open_header_menu(&mut app, &w, "MIDI track, Part");
+        click_header_item(&mut app, &w, item);
+        wait_for_editor(&mut app, &w, item, |e| e["status"] == status);
+        assert_eq!(window_numbers(&mut app), windows, "{item} opened a window");
+    }
+
+    // 5. Measure with no track recording its return.
+    let e = fail(
+        &mut app,
+        "destination.measure_return",
+        json!({"dest": fake}),
+    );
+    assert_eq!(e.code, ErrorCode::Failed, "{e:?}");
+    assert!(e.message.contains("Track Synth first"), "{e:?}");
+
+    assert_eq!(window_numbers(&mut app), windows);
+    app.quit();
+}
