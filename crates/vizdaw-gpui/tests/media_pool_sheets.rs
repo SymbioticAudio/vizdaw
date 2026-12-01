@@ -490,8 +490,28 @@ fn a_question_open_at_close_does_nothing(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(w.pool(0, cx).is_none());
-    for d in &w.docs {
-        assert!(calls_with(&d.fake, "remove_media").is_empty());
-        assert!(calls_with(&d.fake, "rename_media").is_empty());
-    }
+    // Closing the document closes its session, and that is all that
+    // reaches either fake.
+    assert_eq!(w.docs[0].fake.calls(), ["close"]);
+    assert_eq!(w.docs[1].fake.calls(), Vec::<String>::new());
+}
+
+/// Delete's guard: a used item whose users cannot be read is not removed
+/// without asking, and nothing shows.
+#[gpui::test]
+fn delete_does_nothing_when_the_users_cannot_be_read(cx: &mut TestAppContext) {
+    let w = world(cx, 1);
+    w.open_pool(0, cx);
+    w.click(0, "row", "kick", cx);
+    w.docs[0].fake.set_call_error(
+        "media_users",
+        Some(vizdaw_ffi::VizError::Model {
+            message: "gone".into(),
+        }),
+    );
+    w.docs[0].fake.clear_calls();
+    w.click(0, "button", PoolLabels::DELETE, cx);
+    assert!(calls_with(&w.docs[0].fake, "remove_media").is_empty());
+    assert_eq!(w.sheet(0, cx), None);
+    assert!(w.find(0, "row", "kick", cx).is_some());
 }
