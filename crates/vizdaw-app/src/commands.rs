@@ -28,6 +28,7 @@ use crate::region_commands::SET_FADE_SHAPE;
 use crate::select_modify::model::HIDDEN_SELECTION;
 use crate::step_entry::STEP_COMMANDS;
 pub use crate::take_commands::TAKE_COMMANDS;
+pub use crate::track_routing::ROUTING_COMMANDS;
 use crate::transport_bar::TransportLayout;
 use crate::transport_fields::TransportField;
 
@@ -462,6 +463,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if TAKE_COMMANDS.contains(&id) {
         return doc.selected_seq().is_some() && doc.selected_lane().is_some();
     }
+    if ROUTING_COMMANDS.contains(&id) {
+        return doc.selected_seq().is_some();
+    }
     if DRUM_COMMANDS.contains(&id) {
         return drum_enabled(id, doc);
     }
@@ -544,6 +548,10 @@ pub fn perform_from_menu_in(
     }
     if TAKE_COMMANDS.contains(&id) {
         return crate::take_commands::run(id, &[], doc).map_err(|e| refused(doc, e));
+    }
+    // Key-only: the header's pickers run them, never the menu bar.
+    if ROUTING_COMMANDS.contains(&id) {
+        return Err(unavailable(&format!("There is no command {id}.")));
     }
     if DRUM_COMMANDS.contains(&id) {
         return run_drum(id, &[], doc).map_err(|e| refused(doc, e));
@@ -632,7 +640,7 @@ pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
         "transport.click" => doc.last_transport().click.is_some_and(|c| c.on),
         "modify.exact_mode" => doc.exact_mode(),
         _ if is_region(id) => crate::region_commands::is_on(id, doc),
-        _ if TAKE_COMMANDS.contains(&id) => false,
+        _ if TAKE_COMMANDS.contains(&id) || ROUTING_COMMANDS.contains(&id) => false,
         SUSPEND => automation_suspended(),
         _ if STEP_COMMANDS.contains(&id) => crate::step_entry::step_is_on(id, doc),
         _ if DRUM_COMMANDS.contains(&id) => drum_is_on(id, doc),
@@ -718,6 +726,9 @@ pub fn run_in(
     }
     if TAKE_COMMANDS.contains(&id) {
         return crate::take_commands::run(id, args, doc);
+    }
+    if ROUTING_COMMANDS.contains(&id) {
+        return crate::track_routing::run(id, args, doc);
     }
     if DRUM_COMMANDS.contains(&id) {
         return run_drum(id, args, doc);

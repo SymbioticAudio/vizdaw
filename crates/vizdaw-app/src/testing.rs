@@ -26,8 +26,8 @@ use vizdaw_ffi::events::{
 };
 use vizdaw_ffi::live::InputChannelsRow;
 use vizdaw_ffi::mixer::{
-    BusRow, DestRow, GroupRow, MidiMixRow, MixerLevels, MixerSnapshot, StripColourRow,
-    StripKindRow, StripRow, SwatchRow, VcaRow,
+    BusRow, DestRow, GroupRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow,
+    StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow, SettingsEdit};
 use vizdaw_ffi::record::{RecordLaneRow, RecordSpecRow, RecordStateRow, RecoveredFileRow};
@@ -107,6 +107,8 @@ struct State {
     next_errors: HashMap<String, VecDeque<VizError>>,
     dests: Vec<DestRow>,
     dest_reads: usize,
+    /// What `output_paths` answers with.
+    output_paths: Vec<OutputPathRow>,
     lanes_reads: usize,
     event_reads: usize,
     auditions: Vec<(String, u8, u64, u16)>,
@@ -650,6 +652,7 @@ impl FakeSession {
             next_errors: HashMap::new(),
             dests: vec![],
             dest_reads: 0,
+            output_paths: vec![],
             lanes_reads: 0,
             event_reads: 0,
             auditions: vec![],
@@ -1231,6 +1234,16 @@ impl FakeSession {
     /// The instrument list `destinations` answers with.
     pub fn set_destinations(&self, rows: Vec<DestRow>) {
         self.st().dests = rows;
+    }
+
+    /// The output paths `output_paths` answers with.
+    pub fn set_output_paths(&self, rows: Vec<OutputPathRow>) {
+        self.st().output_paths = rows;
+    }
+
+    /// What `output_paths` fails with every time (`None`: it answers).
+    pub fn set_output_paths_error(&self, e: Option<VizError>) {
+        self.set_call_error("output_paths", e);
     }
 
     /// `destinations` calls.
@@ -2868,6 +2881,12 @@ impl DocSession for FakeSession {
         Self::scripted(&mut s, "destinations")?;
         Ok(s.dests.clone())
     }
+    fn output_paths(&self) -> Result<Vec<OutputPathRow>, VizError> {
+        let mut s = self.st();
+        s.calls.push("output_paths".into());
+        Self::scripted(&mut s, "output_paths")?;
+        Ok(s.output_paths.clone())
+    }
     fn begin_edit(&self, label: &str) -> Result<(), VizError> {
         let mut s = self.st();
         Self::scripted(&mut s, "begin_edit")?;
@@ -4383,6 +4402,33 @@ pub fn takes_fake() -> FakeSession {
     lanes[1].takes = vec![take(310, "Take 1")];
     lanes[1].active_take_id = 310;
     f.set_lanes(3, lanes);
+    f
+}
+
+/// [`editor_fake`] with routing (Swift `T/TrackCommandsTests.swift:174-177`):
+/// Chords (31) is an audio track on output 5; the output paths are 5
+/// "Audio 1" and 6 "Audio 2". Groove (30) plays destination Piano (5) of
+/// Piano (5) and Bass Synth (6).
+pub fn routing_fake() -> FakeSession {
+    let f = editor_fake();
+    let mut lanes = f.lanes_of(3);
+    lanes[0].midi_dest = Some(5);
+    lanes[0].destination = Some("Piano".into());
+    lanes[1].kind = TrackKindRow::Audio;
+    lanes[1].audio_out = Some(5);
+    lanes[1].audio_out_name = Some("Audio 1".into());
+    f.set_lanes(3, lanes);
+    f.set_output_paths(vec![
+        OutputPathRow {
+            id: 5,
+            name: "Audio 1".into(),
+        },
+        OutputPathRow {
+            id: 6,
+            name: "Audio 2".into(),
+        },
+    ]);
+    f.set_destinations(vec![dest_row(5, "Piano"), dest_row(6, "Bass Synth")]);
     f
 }
 

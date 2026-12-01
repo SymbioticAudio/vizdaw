@@ -15,7 +15,9 @@ use vizdaw_ffi::edit::{EditCommand, MonitorModeRow, ViewFilterRow};
 use vizdaw_ffi::events::{AutomationTargetRow, LaneEvents, MarkerRow, SequenceInfo};
 use vizdaw_ffi::host::InputDeviceRow;
 use vizdaw_ffi::live::InputChannelsRow;
-use vizdaw_ffi::mixer::{DestRow, MidiMixRow, MixerLevels, MixerSnapshot, SendRow, SwatchRow};
+use vizdaw_ffi::mixer::{
+    DestRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow, SendRow, SwatchRow,
+};
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow};
 use vizdaw_ffi::record::{RecordSpecRow, RecordStateRow, RecoveredFileRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
@@ -140,6 +142,9 @@ pub trait DocSession: Send + Sync {
     fn markers(&self, seq: u64) -> Result<Vec<MarkerRow>, VizError>;
     /// The destinations, with their return latency and MIDI mix.
     fn destinations(&self) -> Result<Vec<DestRow>, VizError>;
+    /// The document's output paths, in id order (release-fixes Task 6:
+    /// an audio track's output picker).
+    fn output_paths(&self) -> Result<Vec<OutputPathRow>, VizError>;
     /// Opens an edit (a drag) that becomes one undo step named `label`.
     fn begin_edit(&self, label: &str) -> Result<(), VizError>;
     /// Inside an open edit: rewinds it and runs `cmd` (a drag's whole
@@ -672,6 +677,9 @@ impl DocSession for Session {
     }
     fn destinations(&self) -> Result<Vec<DestRow>, VizError> {
         Session::destinations(self)
+    }
+    fn output_paths(&self) -> Result<Vec<OutputPathRow>, VizError> {
+        Session::output_paths(self)
     }
     fn begin_edit(&self, label: &str) -> Result<(), VizError> {
         Session::begin_edit(self, label.to_owned())
