@@ -39,6 +39,9 @@ pub enum WindowKind {
     /// A document's Select and Modify panel ([`crate::modify_panel`]): a
     /// floating window, at most one per document, that closes with it.
     ModifyPanel,
+    /// A document's Media Pool window ([`crate::media_pool::window`]): a
+    /// normal window, at most one per document, that closes with it.
+    MediaPool,
     /// A torn-off editor window ([`crate::editor_windows`]): a
     /// [`DocumentWindow`] showing the layout's window `id`, titled
     /// "‹editor› — ‹project›" (Swift's `.editor` tag,
@@ -56,6 +59,7 @@ impl WindowKind {
             WindowKind::Other => "other",
             WindowKind::PluginManager => "plugin_manager",
             WindowKind::ModifyPanel => "modify_panel",
+            WindowKind::MediaPool => "media_pool",
             WindowKind::Editor(_) => "editor",
         }
     }
@@ -103,6 +107,12 @@ impl WindowEntry {
             return h.read(cx).ok().map(|v| v.registry().clone());
         }
         if let Some(h) = self.handle.downcast::<crate::modify_panel::ModifyPanel>() {
+            return h.read(cx).ok().map(|v| v.registry().clone());
+        }
+        if let Some(h) = self
+            .handle
+            .downcast::<crate::media_pool::window::MediaPoolWindow>()
+        {
             return h.read(cx).ok().map(|v| v.registry().clone());
         }
         crate::plugin_windows::registry(self.handle, cx)
@@ -334,6 +344,13 @@ impl AppState {
             .find(|w| w.doc == doc && w.kind == WindowKind::ModifyPanel)
     }
 
+    /// `doc`'s Media Pool window, while it is open.
+    pub fn media_pool_of(&self, doc: DocId) -> Option<&WindowEntry> {
+        self.windows
+            .iter()
+            .find(|w| w.doc == doc && w.kind == WindowKind::MediaPool)
+    }
+
     /// The plug-in and Built-in Synth windows' registry.
     pub fn plugin_windows(&self) -> &PluginWindows {
         &self.plugin_windows
@@ -358,6 +375,7 @@ impl AppState {
             WindowKind::Plugin | WindowKind::Other => self.plugin_windows.title(w.token),
             WindowKind::PluginManager => Some(vizdaw_app::plugin_manager::TITLE.to_owned()),
             WindowKind::ModifyPanel => self.store.document(w.doc).map(modify_panel_title),
+            WindowKind::MediaPool => self.store.document(w.doc).map(media_pool_title),
             WindowKind::Editor(id) => self
                 .store
                 .document(w.doc)
@@ -784,6 +802,12 @@ pub fn modify_panel_title(d: &DocumentModel) -> String {
         vizdaw_app::select_modify::PANEL_TITLE_PREFIX,
         d.snapshot().title
     )
+}
+
+/// A Media Pool window's title (`S/MediaPoolWindow.swift:29`): "Media
+/// Pool — <title>".
+pub fn media_pool_title(d: &DocumentModel) -> String {
+    format!("Media Pool \u{2014} {}", d.snapshot().title)
 }
 
 /// Editor window `id`'s title (`S/EditorWindows.swift:90`): "‹editor› —

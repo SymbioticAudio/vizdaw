@@ -13,8 +13,9 @@ use core_control::registry;
 use gpui::{Action, App, Global, KeyBinding, Menu, MenuItem, SharedString, actions};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands::{
-    self, DESTINATION_COMMANDS, DOCUMENT_COMMANDS, DRUM_COMMANDS, MIXER_COMMANDS, MODIFY_COMMANDS,
-    REGION_COMMANDS, ROUTING_COMMANDS, TAKE_COMMANDS, TRANSPORT_COMMANDS, VIEW_COMMANDS,
+    self, DESTINATION_COMMANDS, DOCUMENT_COMMANDS, DRUM_COMMANDS, MEDIA_POOL_COMMANDS,
+    MIXER_COMMANDS, MODIFY_COMMANDS, REGION_COMMANDS, ROUTING_COMMANDS, TAKE_COMMANDS,
+    TRANSPORT_COMMANDS, VIEW_COMMANDS,
 };
 use vizdaw_app::region_commands::SET_FADE_SHAPE;
 
@@ -221,6 +222,10 @@ pub const PLUGIN_MANAGER_CONTEXT: &str = "PluginManagerWindow";
 /// document's chords (keys with ⌘ or ⌃) act on that document, as its menu
 /// commands do; its bare keys do not (a field types them).
 pub const MODIFY_PANEL_CONTEXT: &str = "ModifyPanel";
+/// A Media Pool window's key context: the Select and Modify panel's (so
+/// its document's chords, keys with ⌘ or ⌃, act on that document, as its
+/// menu commands do, and its bare keys do not) and its own name.
+pub const MEDIA_POOL_CONTEXT: &str = "ModifyPanel MediaPool";
 /// The editor commands (`commands::EDITOR_COMMANDS`) the GPUI app routes
 /// to its menus, keys and control channel: the grid, the Piano Roll, the
 /// List, the Strip Chart, the Drum Grid, closing the detail, Insert Event
@@ -260,6 +265,7 @@ pub fn routed(id: &str) -> bool {
         || MIXER_COMMANDS.contains(&id)
         || MODIFY_COMMANDS.contains(&id)
         || DESTINATION_COMMANDS.contains(&id)
+        || MEDIA_POOL_COMMANDS.contains(&id)
         || is_region(id)
 }
 
@@ -869,14 +875,16 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                 ],
             ),
             menu("Mixer", mixer_items(front)),
-            // The Media Pool and Song Notes come with their windows;
-            // macOS adds the window list. The Plugin Manager needs no
-            // document (`S/AppCommands.swift:161-162`).
+            // The Media Pool and Song Notes follow the Plugin Manager
+            // (`S/AppCommands.swift:166-172`); macOS adds the window list.
+            // The Plugin Manager needs no document (`:161-162`).
             menu(
                 "Window",
                 vec![
                     cmd("window.mixer"),
                     slice1(WINDOW_PLUGIN_MANAGER, "Plugin Manager", None, keymap),
+                    cmd("window.media_pool"),
+                    cmd("window.song_notes"),
                 ],
             ),
         ],

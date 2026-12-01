@@ -371,6 +371,21 @@ impl SheetHost {
         close
     }
 
+    /// Records whether a field of the sheet has the keyboard; true when
+    /// that changed.
+    pub(crate) fn set_editing(&mut self, editing: bool) -> bool {
+        let changed = self.editing != editing;
+        self.editing = editing;
+        changed
+    }
+
+    /// A field inside the card has the keyboard (not the card itself).
+    pub(crate) fn field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.sheet.is_some()
+            && self.focus.contains_focused(window, cx)
+            && !self.focus.is_focused(window)
+    }
+
     /// Takes the sheet down without a press; true if one was up.
     pub(crate) fn take_down(&mut self) -> bool {
         self.sheet.take().is_some()
@@ -1132,13 +1147,27 @@ pub(crate) fn sheet_is(window: AnyWindowHandle, label: &str, cx: &App) -> bool {
 }
 
 /// Keeps every key of a window with a sheet up inside the sheet
-/// ([`DocumentWindow::sheet_key`], and the Settings window's). Interceptors run before any binding
+/// ([`DocumentWindow::sheet_key`], and the Settings and Media Pool windows'). Interceptors run before any binding
 /// matches.
 pub fn install(cx: &mut App) {
     cx.intercept_keystrokes(|e, window, cx| {
         // The Settings window's sheet (Add Surface) keeps its keys the
         // same way.
         if let Some(Some(root)) = window.root::<crate::settings_window::SettingsWindow>() {
+            if crate::file_panels::is_up(cx) {
+                if root.read(cx).sheet_label().is_some() {
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            if root.update(cx, |v, cx| v.sheet_key(&e.keystroke, window, cx)) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        // The Media Pool window's sheets (Rename Media, the Delete question,
+        // the copies offer) keep theirs the same way.
+        if let Some(Some(root)) = window.root::<crate::media_pool::window::MediaPoolWindow>() {
             if crate::file_panels::is_up(cx) {
                 if root.read(cx).sheet_label().is_some() {
                     cx.stop_propagation();
