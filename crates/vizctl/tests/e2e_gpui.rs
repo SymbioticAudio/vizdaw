@@ -7258,3 +7258,578 @@ fn gpui_regions_normalize_and_fade_to_cursor() {
     assert_eq!(doc["undo"], "Remove Fades", "{doc}");
     app.quit();
 }
+
+// ---- Slice 10h: takes, the track's routing and Make Mine. The header
+// menu and the routing pickers are found inside the "Track Headers"
+// group by role: "Takes", "Make Mine" and take names also name other
+// controls (the Linux menu bar's Track menu, the header's own label).
+
+/// The ID of the tree's button labelled exactly `label` (Swift's
+/// `button_labelled`, `e2e.rs:4866`; GPUI's role is `button`).
+fn button_labelled(nodes: &Value, label: &str) -> Option<Value> {
+    find_role(nodes, "button", label).map(|n| n["id"].clone())
+}
+
+/// The `menuitem` labelled `label` inside the "Track Headers" group: the
+/// open header menu's rows and its pickers' lists are drawn there.
+fn header_menu_item(nodes: &Value, label: &str) -> Option<Value> {
+    let group = find_node(nodes, "Track Headers")?;
+    let path = path_of(&group)?.to_owned();
+    let inside: Vec<Value> = nodes
+        .as_array()?
+        .iter()
+        .filter(|n| under(n, &path))
+        .cloned()
+        .collect();
+    find_role(&Value::Array(inside), "menuitem", label)
+}
+
+/// Clicks the header menu's (or open picker's) item `label` in window `w`.
+fn click_header_item(app: &mut App, w: &Value, label: &str) {
+    let item = wait_in_tree(app, w, label, |n| header_menu_item(n, label));
+    app.call("ui.click", json!({"window": w, "element": item["id"]}));
+}
+
+/// Right-clicks the header row whose label starts with `prefix`, then
+/// waits for its menu ("Takes" is its first row).
+fn open_header_menu(app: &mut App, w: &Value, prefix: &str) {
+    let (row, _) = wait_in_tree(app, w, prefix, |n| labelled_like(n, prefix));
+    app.call(
+        "ui.click",
+        json!({"window": w, "element": row, "button": "right"}),
+    );
+    wait_in_tree(app, w, "the header menu", |n| header_menu_item(n, "Takes"));
+}
+
+/// Swift's `takes_and_layered_midi_loop_over_the_channel`
+/// (`e2e.rs:4888-5083`, README 326–331) step for step: a new file records
+/// in Overdub; a MIDI loop run layers its passes onto the one take and
+/// one Undo removes them; with MIDI passes as takes on, the passes make
+/// takes, which `track.choose_take`, `track.rename_take` and
+/// `track.delete_take` choose, rename and delete, each one undo step.
+/// Then the header menu: Takes › Take 3 plays it, and Takes › Rename…
+/// shows no sheet under the channel (Ruling 3), so the rename is the
+/// channel's. The offline device: no audio hardware, no permission
+/// prompt.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_takes_and_layered_midi_loop_over_the_channel() {
+    use core_engine::fixtures::{Builder, Q};
+    use core_model::command::{Command, LaneCmd, SequenceCmd};
+    use core_model::lane::LaneInput;
+    use core_model::sequence::SeqLength;
+    use core_model::tempo::{Bpm, TempoMap, TempoPoint};
+    use core_model::time::Tick;
+    let home = temp_home();
+    let mut app = App::start(home.path(), false);
+    // Four bars at 120 BPM (eight seconds a pass): "Keys" takes MIDI from
+    // port "Keys" on the built-in synth, with two notes in Take 1.
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", "builtin:synth", 0).unwrap();
+    let (seq, keys) = b.sequence("Take", "Keys", Some(synth)).unwrap();
+    b.notes(
+        seq,
+        keys,
+        &[(0, 60, 0x8000, Q / 2), (8 * Q, 64, 0x8000, Q / 2)],
+    )
+    .unwrap();
+    b.run(Command::Lane(LaneCmd::SetInput {
+        seq,
+        lane: keys,
+        input: Some(LaneInput::Midi {
+            port: Some("Keys".into()),
+            channel: None,
+        }),
+    }))
+    .unwrap();
+    b.run(Command::Sequence(SequenceCmd::SetTempo {
+        seq,
+        tempo: TempoMap::new(vec![TempoPoint {
+            tick: Tick(0),
+            bpm: Bpm::whole(120),
+            ramp: false,
+        }])
+        .unwrap(),
+    }))
+    .unwrap();
+    b.run(Command::Sequence(SequenceCmd::SetLength {
+        seq,
+        length: SeqLength::Locked(Tick(16 * Q)),
+    }))
+    .unwrap();
+    let path = home.path().join("Takes.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    let lane = lane_named(&mut app, &w, "Keys");
+    assert_eq!(
+        (lane["takes"].clone(), lane["events"].clone()),
+        (json!(1), json!(2))
+    );
+    let keys_id = lane["id"].clone();
+    let windows = window_numbers(&mut app);
+
+    // The bar's switch reads Overdub in a new file, and a click flips it
+    // (the record spec exists only while recording, so the label is what
+    // shows the idle mode).
+    let wait_button = |app: &mut App, label: &str| -> Value {
+        wait_in_tree(app, &w, label, |n| button_labelled(n, label))
+    };
+    let mode = wait_button(&mut app, "Record mode: Overdub");
+    app.call("ui.click", json!({"window": w, "element": mode}));
+    let back = wait_button(&mut app, "Record mode: Replace");
+    app.call("ui.click", json!({"window": w, "element": back}));
+    wait_button(&mut app, "Record mode: Overdub");
+    let record = |app: &mut App| app.call("state.get", json!({"target": "record", "window": w}));
+
+    // One note in pass `n` (counted from 1): a note-on a little way in,
+    // a note-off a little later, both inside that pass.
+    let note = |app: &mut App, n: u64, pitch: &str| {
+        wait_for_record(app, &w, |r| r["pass"].as_u64() >= Some(n));
+        let r = record(app);
+        let at = r["pass_start_file_frame"].as_u64().unwrap();
+        wait_for_record(app, &w, |r| r["frames"].as_u64() >= Some(at + 2_400));
+        app.call(
+            "command.run",
+            json!({"id": "midi.inject", "params": {"port": "Keys", "bytes": format!("90 {pitch} 64")}, "window": w}),
+        );
+        wait_for_record(app, &w, |r| r["frames"].as_u64() >= Some(at + 9_600));
+        app.call(
+            "command.run",
+            json!({"id": "midi.inject", "params": {"port": "Keys", "bytes": format!("80 {pitch} 00")}, "window": w}),
+        );
+        // Half a second in: a pass cut short before it is heard makes no take.
+        wait_for_record(app, &w, |r| r["frames"].as_u64() >= Some(at + 30_000));
+    };
+    let loop_run = |app: &mut App, as_takes: bool| {
+        app.call(
+            "command.run",
+            json!({"id": "transport.return_to_start", "window": w}),
+        );
+        wait_for_tick(app, &w, 0);
+        app.call(
+            "command.run",
+            json!({"id": "transport.record", "window": w}),
+        );
+        // The defaults: Overdub, and MIDI passes layered unless asked.
+        let r = wait_for_record(app, &w, |r| r["spec"].is_object());
+        assert_eq!(
+            (
+                r["spec"]["replace"].clone(),
+                r["spec"]["passes_as_takes"].clone()
+            ),
+            (json!(false), json!(as_takes)),
+            "{r}"
+        );
+        note(app, 1, "3e");
+        note(app, 2, "40");
+        app.call(
+            "command.run",
+            json!({"id": "transport.record", "window": w}),
+        );
+        wait_for_record(app, &w, |r| r["recording"] == false);
+        wait_for_undo(app, &w, "Record");
+    };
+
+    // Layering: two passes, one note each, on the one take; one Undo.
+    app.call(
+        "command.run",
+        json!({"id": "transport.arm_previous", "window": w}),
+    );
+    assert_eq!(lane_named(&mut app, &w, "Keys")["arm"], true);
+    app.call(
+        "command.run",
+        json!({"id": "record.set", "params": {"loop": true, "pre_roll": 0}, "window": w}),
+    );
+    loop_run(&mut app, false);
+    let lane = lane_named(&mut app, &w, "Keys");
+    assert_eq!(
+        (lane["takes"].clone(), lane["events"].clone()),
+        (json!(1), json!(4)),
+        "{lane}"
+    );
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 2);
+
+    // Takes: with MIDI passes as takes on, two passes make Take 2 and 3.
+    app.call(
+        "command.run",
+        json!({"id": "record.set", "params": {"passes_as_takes": true}, "window": w}),
+    );
+    loop_run(&mut app, true);
+    let lane = lane_named(&mut app, &w, "Keys");
+    assert_eq!(
+        (lane["takes"].clone(), lane["active_take"].clone()),
+        (json!(3), json!("Take 3")),
+        "{lane}"
+    );
+    let take = |lane: &Value, name: &str| -> Value {
+        lane["take_list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("no take {name} in {lane}"))["id"]
+            .clone()
+    };
+    let (t1, t3) = (take(&lane, "Take 1"), take(&lane, "Take 3"));
+    let r = app.call(
+        "command.run",
+        json!({"id": "track.choose_take", "params": {"lane": keys_id, "take": t1}, "window": w}),
+    );
+    assert_eq!(r["status"], "Take 1", "{r}");
+    assert_eq!(r["undo"], "Set Active Take", "{r}");
+    assert_eq!(lane_named(&mut app, &w, "Keys")["events"], 2);
+    let r = app.call(
+        "command.run",
+        json!({"id": "track.rename_take", "params": {"lane": keys_id, "take": t1, "name": "Verse"}, "window": w}),
+    );
+    assert_eq!(r["status"], "Verse", "{r}");
+    app.call(
+        "command.run",
+        json!({"id": "track.delete_take", "params": {"lane": keys_id, "take": t3}, "window": w}),
+    );
+    assert_eq!(lane_named(&mut app, &w, "Keys")["takes"], 2);
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    assert_eq!(lane_named(&mut app, &w, "Keys")["takes"], 3);
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "track.delete_take", "params": {"lane": keys_id, "take": 999_999}, "window": w}),
+    );
+    assert_eq!(e.code, core_control::ErrorCode::UnknownId, "{e:?}");
+
+    // The header menu: Takes › Take 3 plays it, one undo step.
+    open_header_menu(&mut app, &w, "Instrument track, Keys");
+    click_header_item(&mut app, &w, "Takes");
+    click_header_item(&mut app, &w, "Take 3");
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["name"] == "Keys" && l["active_take"] == "Take 3")
+    });
+    wait_for_undo(&mut app, &w, "Set Active Take");
+
+    // Takes › Rename “Take 3”…: under the channel no sheet shows and
+    // nothing is renamed (Ruling 3; `rename_take::show`); the channel's
+    // `track.rename_take` takes the name instead.
+    open_header_menu(&mut app, &w, "Instrument track, Keys");
+    click_header_item(&mut app, &w, "Takes");
+    click_header_item(&mut app, &w, "Rename \u{201C}Take 3\u{201D}\u{2026}");
+    wait_in_tree(&mut app, &w, "the closed header menu", |n| {
+        header_menu_item(n, "Takes").is_none().then_some(())
+    });
+    let tree = app.call("ui.tree", json!({"window": w}));
+    assert!(
+        find_role_value(&tree["nodes"], "textfield", "Take name", "Take 3").is_none()
+            && !tree["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["role"] == "sheet"),
+        "no Rename Take sheet under the channel: {tree}"
+    );
+    let lane = lane_named(&mut app, &w, "Keys");
+    let t3 = take(&lane, "Take 3");
+    let r = app.call(
+        "command.run",
+        json!({"id": "track.rename_take", "params": {"lane": keys_id, "take": t3, "name": "Chorus"}, "window": w}),
+    );
+    assert_eq!(r["status"], "Chorus", "{r}");
+    wait_for_undo(&mut app, &w, "Rename Take");
+    let lane = lane_named(&mut app, &w, "Keys");
+    assert_eq!(take(&lane, "Chorus"), t3, "{lane}");
+    assert_eq!(lane["active_take"], "Chorus", "{lane}");
+
+    // No leftover sheet or menu window.
+    assert_eq!(window_numbers(&mut app), windows);
+    app.quit();
+}
+
+/// The track's routing and Make Mine over the channel and the header
+/// (Ruling 13: new; Swift spread these over `tracks_the_fake_synth`,
+/// `release_fixes_over_the_channel` and the Co-Producer tests): an audio
+/// track's output by command and by its picker; a MIDI track's MPE by
+/// command and by its input picker, and a destination's MPE; input
+/// effects; Track Synth (README 140); Make Mine on a track marked in the
+/// saved file (README 350), by command, Undo and the header menu.
+/// `mixer.make_mine` on a marked strip is left to the app and GPUI tests:
+/// a strip cannot be marked through the saved `Document`.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_track_routing_and_make_mine_over_the_channel() {
+    use core_control::ErrorCode;
+    use core_engine::fixtures::Builder;
+    use core_model::command::{Command, LaneCmd, RoutingCmd, SequenceCmd};
+    use core_model::document::{Document, DocumentRepr};
+    use core_model::ids::AnyId;
+    use core_model::lane::{InputChannels, LaneInput, MonitorMode};
+    use core_model::tempo::{Bpm, TempoMap, TempoPoint};
+    use core_model::time::Tick;
+    let home = temp_home();
+    let mut app = App::start_with(home.path(), false, &[("VIZDAW_FAKE_SYNTH", "25")]);
+    // One sequence at 120 BPM with outputs "Audio 1" and "Audio 2": "Mic"
+    // (audio, on Audio 1), "Keys" (the built-in synth, MIDI from port
+    // "Keys"), "Part" (armed, on the external "Fake Synth") and "Pad
+    // (Co-Producer)" (the built-in synth, marked).
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", "builtin:synth", 0).unwrap();
+    let fake = b.dest("Fake Synth", "Fake Synth", 0).unwrap();
+    let (seq, mic) = b.sequence("Track", "Mic", None).unwrap();
+    let keys = b.lane(seq, "Keys", Some(synth)).unwrap();
+    let part = b.lane(seq, "Part", Some(fake)).unwrap();
+    let pad = b.lane(seq, "Pad (Co-Producer)", Some(synth)).unwrap();
+    let mut outputs = Vec::new();
+    for (name, reference) in [("Audio 1", "audio:1-2"), ("Audio 2", "audio:3-4")] {
+        let r = b
+            .run(Command::Routing(RoutingCmd::AddOutput {
+                name: name.into(),
+                reference: reference.into(),
+            }))
+            .unwrap();
+        outputs.push(
+            r.created
+                .iter()
+                .find_map(|id| match id {
+                    AnyId::Output(o) => Some(*o),
+                    _ => None,
+                })
+                .unwrap(),
+        );
+    }
+    for c in [
+        LaneCmd::SetOutput {
+            seq,
+            lane: mic,
+            output: Some(outputs[0]),
+        },
+        // An audio input keeps Mic an audio track with no output
+        // (`track_kind`); heard never.
+        LaneCmd::SetInput {
+            seq,
+            lane: mic,
+            input: Some(LaneInput::Audio {
+                channels: InputChannels::Mono(0),
+                return_of: None,
+            }),
+        },
+        LaneCmd::SetMonitor {
+            seq,
+            lane: mic,
+            monitor: MonitorMode::Off,
+        },
+        LaneCmd::SetInput {
+            seq,
+            lane: keys,
+            input: Some(LaneInput::Midi {
+                port: Some("Keys".into()),
+                channel: None,
+            }),
+        },
+        // Armed, so Track Synth disarming it is seen.
+        LaneCmd::SetFlags {
+            seq,
+            lane: part,
+            mute: None,
+            solo: None,
+            arm: Some(true),
+        },
+    ] {
+        b.run(Command::Lane(c)).unwrap();
+    }
+    b.run(Command::Sequence(SequenceCmd::SetTempo {
+        seq,
+        tempo: TempoMap::new(vec![TempoPoint {
+            tick: Tick(0),
+            bpm: Bpm::whole(120),
+            ramp: false,
+        }])
+        .unwrap(),
+    }))
+    .unwrap();
+    // Co-Producer's mark, as its socket (not ported) would leave it.
+    let mut repr = DocumentRepr::from(b.finish());
+    for s in repr.sequences.iter_mut() {
+        for l in s.lanes.iter_mut() {
+            if l.id == pad {
+                l.co_producer = true;
+            }
+        }
+    }
+    let path = home.path().join("Routing.vizdaw");
+    core_model::file::save(&Document::from_parts(repr).unwrap(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    wait_in_tree(&mut app, &w, "Track Headers", |n| {
+        find_node(n, "Track Headers")
+    });
+    let windows = window_numbers(&mut app);
+    let (seq, mic, keys, part, pad, fake) = (seq.0, mic.0, keys.0, part.0, pad.0, fake.0);
+    let (out1, out2) = (outputs[0].0, outputs[1].0);
+    let run = |app: &mut App, id: &str, params: Value| run_in(app, &w, id, params);
+    let fail = |app: &mut App, id: &str, params: Value| {
+        app.call_err(
+            "command.run",
+            json!({"id": id, "params": params, "window": w}),
+        )
+    };
+    assert_eq!(lane_named(&mut app, &w, "Mic")["audio_out"], out1);
+
+    // 1. Output: Audio 2, none, an unknown path, a MIDI track; then the
+    // picker.
+    let r = run(
+        &mut app,
+        "lane.set_output",
+        json!({"seq": seq, "lane": mic, "output": out2}),
+    );
+    assert_eq!(
+        (r["status"].clone(), r["undo"].clone()),
+        (json!("Audio 2"), json!("Set Track Output")),
+        "{r}"
+    );
+    assert_eq!(lane_named(&mut app, &w, "Mic")["audio_out"], out2);
+    let r = run(
+        &mut app,
+        "lane.set_output",
+        json!({"seq": seq, "lane": mic, "output": null}),
+    );
+    assert_eq!(r["status"], "No Output", "{r}");
+    assert_eq!(lane_named(&mut app, &w, "Mic")["audio_out"], Value::Null);
+    let e = fail(
+        &mut app,
+        "lane.set_output",
+        json!({"seq": seq, "lane": mic, "output": 999_999}),
+    );
+    assert_eq!(e.code, ErrorCode::UnknownId, "{e:?}");
+    let e = fail(
+        &mut app,
+        "lane.set_output",
+        json!({"seq": seq, "lane": keys, "output": out1}),
+    );
+    assert_eq!(
+        (e.code, e.message.as_str()),
+        (ErrorCode::Failed, "Only an audio track has an output."),
+        "{e:?}"
+    );
+    let picker = wait_in_tree(&mut app, &w, "Output of Mic", |n| {
+        find_role(n, "menu", "Output of Mic")
+    });
+    app.call("ui.click", json!({"window": w, "element": picker["id"]}));
+    click_header_item(&mut app, &w, "Audio 1");
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["name"] == "Mic" && l["audio_out"] == out1)
+    });
+
+    // 2. MPE: Keys' lower zone, a member count out of range, the input
+    // picker's Upper Zone, and the destination's.
+    let r = run(
+        &mut app,
+        "lane.set_mpe",
+        json!({"seq": seq, "lane": keys, "zone": "lower"}),
+    );
+    assert_eq!(r["undo"], "Set Track MPE", "{r}");
+    assert_eq!(lane_named(&mut app, &w, "Keys")["mpe"]["zone"], "lower");
+    let e = fail(
+        &mut app,
+        "lane.set_mpe",
+        json!({"seq": seq, "lane": keys, "zone": "lower", "members": 16}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+    let input = wait_in_tree(&mut app, &w, "Input of Keys", |n| {
+        find_role(n, "menu", "Input of Keys")
+    });
+    app.call("ui.click", json!({"window": w, "element": input["id"]}));
+    click_header_item(&mut app, &w, "Upper Zone");
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["name"] == "Keys" && l["mpe"]["zone"] == "upper")
+    });
+    run(
+        &mut app,
+        "destination.set_mpe",
+        json!({"dest": fake, "zone": "lower"}),
+    );
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let dest = doc["destinations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == fake)
+        .unwrap_or_else(|| panic!("no Fake Synth in {doc}"))
+        .clone();
+    assert_eq!(dest["mpe"]["zone"], "lower", "{dest}");
+
+    // 3. Input effects: one Transpose, text that is no chain, then none.
+    let r = run(
+        &mut app,
+        "lane.set_input_fx",
+        json!({"seq": seq, "lane": keys, "chain": "[{\"kind\": {\"transpose\": {\"semitones\": 12}}}]"}),
+    );
+    assert_eq!(r["undo"], "Set Input Effects", "{r}");
+    assert_eq!(
+        lane_named(&mut app, &w, "Keys")["input_fx"],
+        json!([{"kind": {"transpose": {"semitones": 12}}}])
+    );
+    let e = fail(
+        &mut app,
+        "lane.set_input_fx",
+        json!({"seq": seq, "lane": keys, "chain": "["}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+    run(
+        &mut app,
+        "lane.set_input_fx",
+        json!({"seq": seq, "lane": keys, "chain": "[]"}),
+    );
+    assert_eq!(lane_named(&mut app, &w, "Keys")["input_fx"], json!([]));
+
+    // 4. Track Synth (README 140): Part's synth on input 3.
+    let r = run(
+        &mut app,
+        "lane.track_synth",
+        json!({"seq": seq, "lane": part, "channel": 3}),
+    );
+    assert_eq!(r["undo"], "Track Synth", "{r}");
+    let rec = lane_named(&mut app, &w, "Fake Synth audio");
+    assert_eq!(
+        rec["input"],
+        json!({"kind": "audio", "channel": 3, "stereo": false, "return_of": fake}),
+        "{rec}"
+    );
+    assert_eq!(lane_named(&mut app, &w, "Part")["arm"], false);
+    let e = fail(
+        &mut app,
+        "lane.track_synth",
+        json!({"seq": seq, "lane": part, "channel": 257}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+
+    // 5. Make Mine (README 350): by command, undone, a strip that is
+    // text, then the header menu.
+    let r = run(&mut app, "track.make_mine", json!({"lane": pad}));
+    assert_eq!(r["undo"], "Make Mine", "{r}");
+    let mine = lane_named(&mut app, &w, "Pad");
+    assert_eq!(mine["co_producer"], false, "{mine}");
+    run(&mut app, "edit.undo", json!({}));
+    let theirs = lane_named(&mut app, &w, "Pad (Co-Producer)");
+    assert_eq!(theirs["co_producer"], true, "{theirs}");
+    let e = fail(&mut app, "mixer.make_mine", json!({"strip": "x"}));
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+    open_header_menu(&mut app, &w, "Instrument track, Pad (Co-Producer)");
+    click_header_item(&mut app, &w, "Make Mine");
+    wait_for_undo(&mut app, &w, "Make Mine");
+    let mine = lane_named(&mut app, &w, "Pad");
+    assert_eq!(mine["co_producer"], false, "{mine}");
+
+    // 6. No leftover sheet, menu or picker window.
+    assert_eq!(window_numbers(&mut app), windows);
+    app.quit();
+}
