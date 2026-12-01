@@ -13,8 +13,8 @@ use core_control::registry;
 use gpui::{Action, App, Global, KeyBinding, Menu, MenuItem, SharedString, actions};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands::{
-    self, DOCUMENT_COMMANDS, DRUM_COMMANDS, MIXER_COMMANDS, MODIFY_COMMANDS, REGION_COMMANDS,
-    ROUTING_COMMANDS, TAKE_COMMANDS, TRANSPORT_COMMANDS, VIEW_COMMANDS,
+    self, DESTINATION_COMMANDS, DOCUMENT_COMMANDS, DRUM_COMMANDS, MIXER_COMMANDS, MODIFY_COMMANDS,
+    REGION_COMMANDS, ROUTING_COMMANDS, TAKE_COMMANDS, TRANSPORT_COMMANDS, VIEW_COMMANDS,
 };
 use vizdaw_app::region_commands::SET_FADE_SHAPE;
 
@@ -259,6 +259,7 @@ pub fn routed(id: &str) -> bool {
         || VIEW_COMMANDS.contains(&id)
         || MIXER_COMMANDS.contains(&id)
         || MODIFY_COMMANDS.contains(&id)
+        || DESTINATION_COMMANDS.contains(&id)
         || is_region(id)
 }
 

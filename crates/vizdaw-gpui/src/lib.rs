@@ -22,6 +22,7 @@ pub mod frame_stats;
 pub mod input_picker;
 pub mod learn_banner;
 pub mod list_editor;
+pub mod measure;
 pub mod menu_bar;
 pub mod menus;
 mod midi_strip;

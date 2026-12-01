@@ -91,6 +91,7 @@ use crate::shell::DocumentWindow;
 use crate::transport_fields::NO_FIELDS;
 
 pub(crate) mod files;
+mod measure;
 
 thread_local! {
     static CHANNEL_CLICK: Cell<bool> = const { Cell::new(false) };
@@ -247,6 +248,11 @@ pub fn pump(calls: &impl CallSource, cx: &mut App) -> Tick {
                 let r = screenshot(window.as_ref(), path, *scale, *live, cx);
                 calls.reply(call.token, r);
             }
+            Command::CommandRun { id, args, window }
+                if id.as_str() == vizdaw_app::destination_commands::MEASURE_RETURN =>
+            {
+                measure::start(calls, call.token, args, window.as_ref(), cx)
+            }
             command => match handle(command, cx) {
                 Handled::Reply(r) => {
                     calls.reply(call.token, r);
@@ -265,10 +271,11 @@ pub fn pump(calls: &impl CallSource, cx: &mut App) -> Tick {
         check_waits(calls, cx);
         answer_questions(cx);
         files::check(calls, cx);
+        measure::check(calls, cx);
         files::settle(cx);
     }
     tick.waiting = cx.try_global::<Waits>().map_or(0, |w| w.0.len());
-    tick.deferred = files::deferred_count(cx);
+    tick.deferred = files::deferred_count(cx) + measure::pending(cx);
     tick
 }
 
