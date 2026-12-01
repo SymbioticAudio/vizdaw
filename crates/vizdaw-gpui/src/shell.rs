@@ -1581,6 +1581,7 @@ impl DocumentWindow {
         self.arrangement.close_menus();
         self.track_headers.add_menu_open = false;
         self.track_headers.input_picker = None;
+        self.track_headers.routing_picker = None;
         self.track_headers.menu = None;
         if self.arrangement.focus_handle().is_focused(window) {
             window.focus(&self.focus, cx);
@@ -1671,6 +1672,7 @@ impl DocumentWindow {
         }
         let headers = std::mem::take(&mut self.track_headers.add_menu_open)
             | self.track_headers.input_picker.take().is_some()
+            | self.track_headers.routing_picker.take().is_some()
             | self.track_headers.menu.take().is_some()
             | self.close_strip_input_pickers(cx);
         let more = std::mem::take(&mut self.more_open);
@@ -2763,6 +2765,14 @@ impl Render for DocumentWindow {
         // The picker's track went: so does the picker.
         if picker.is_none() {
             self.track_headers.input_picker = None;
+        }
+        if self
+            .track_headers
+            .routing_picker
+            .as_ref()
+            .is_some_and(|(id, _)| !lanes.iter().any(|l| l.id == *id))
+        {
+            self.track_headers.routing_picker = None;
         }
         // A retry waits: poll at once, and often.
         let fast = self

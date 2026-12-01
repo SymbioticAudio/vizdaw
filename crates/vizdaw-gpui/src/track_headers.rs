@@ -9,9 +9,11 @@
 //! input and monitoring (the M/S/R toggles are not separate elements, as
 //! in the Swift app), and "Add Track" is the last child. A row's own
 //! children are its monitor `button` (labelled with its help, which is
-//! also its tooltip and its value), its input `menu` ("Input of <track>",
-//! the text it shows as its value) and, while it shows, its input meter
-//! (`level` "Input level of <track>").
+//! also its tooltip and its value), its routing `menu` ("Output of
+//! <track>" or "Destination of <track>", see [`crate::routing_picker`]),
+//! its input `menu` ("Input of <track>", the text it shows as its value)
+//! and, while it shows, its input meter (`level` "Input level of
+//! <track>").
 //!
 //! A click on a row's icon, name, input row (which also opens the input
 //! picker) or empty space selects the track (Shift or the secondary
@@ -41,6 +43,8 @@ use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
 use vizdaw_app::mixer::MixerMath;
 use vizdaw_app::mixer::StripPalette;
 use vizdaw_app::take_commands::{self, takes_menu};
+use vizdaw_app::track_routing::RoutingRow;
+use vizdaw_app::track_routing::mpe::{self, MpeChoice};
 use vizdaw_app::view::StripFocus;
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::mixer::{DestRow, StripRow, SwatchRow};
@@ -49,9 +53,10 @@ use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::control;
-use crate::input_picker::{self, PickerRow};
+use crate::input_picker::{self, Picked, PickerRow};
 use crate::menus::RunCommand;
 use crate::registry::RegistryScope;
+use crate::routing_picker;
 use crate::sheet_host::with_help;
 use crate::shell::DocumentWindow;
 use crate::strip_palette::{Bar, tokens};
@@ -141,6 +146,9 @@ pub struct TrackHeaders {
     pub(crate) input_picker: Option<u64>,
     /// The open header menu.
     pub(crate) menu: Option<HeaderMenu>,
+    /// The open output or destination picker: its track and the rows read
+    /// as it opened (Ruling 5; see [`crate::routing_picker`]).
+    pub(crate) routing_picker: Option<(u64, Vec<RoutingRow>)>,
 }
 
 /// An open header menu: its track, where it opened (window points), and
@@ -430,6 +438,11 @@ impl TrackHeaders {
         self.input_picker
     }
 
+    /// The track whose output or destination picker is open.
+    pub fn routing_picker(&self) -> Option<u64> {
+        self.routing_picker.as_ref().map(|(lane, _)| *lane)
+    }
+
     /// The track whose header menu is open.
     pub fn menu_lane(&self) -> Option<u64> {
         self.menu.as_ref().map(|m| m.lane)
@@ -453,7 +466,7 @@ impl TrackHeaders {
         let lane = d.lanes().iter().find(|l| l.id == id)?;
         Some((
             id,
-            input_picker::rows(d.inputs().groups(lane), lane.input.as_ref()),
+            input_picker::rows(d.inputs().input_menu(lane), lane.input.as_ref()),
         ))
     }
 }
@@ -640,7 +653,7 @@ pub struct HeadersState<'a> {
 
 /// A row's controls (Swift `LaneHeaderLayout.controls`): x, y from the
 /// row's top, width, height.
-mod place {
+pub(crate) mod place {
     pub const KIND: (f32, f32, f32, f32) = (8., 5., 16., 16.);
     pub const NAME: (f32, f32, f32, f32) = (28., 4., 81., 18.);
     pub const MONITOR: (f32, f32, f32, f32) = (113., 4., 18., 18.);
@@ -648,6 +661,8 @@ mod place {
     pub const SOLO: (f32, f32, f32, f32) = (155., 4., 18., 18.);
     pub const ARM: (f32, f32, f32, f32) = (176., 4., 18., 18.);
     pub const INPUT: (f32, f32, f32, f32) = (104., 24., 90., 17.);
+    /// The routing row (`E/ArrangementLayout.swift:235`).
+    pub const DESTINATION: (f32, f32, f32, f32) = (8., 24., 92., 17.);
 
     /// The input meter (3 high at 48 points and up, else 2 high a point
     /// higher, clear of the separator).
@@ -666,7 +681,7 @@ mod place {
     }
 }
 
-fn at(r: (f32, f32, f32, f32)) -> gpui::Div {
+pub(crate) fn at(r: (f32, f32, f32, f32)) -> gpui::Div {
     div()
         .absolute()
         .left(px(r.0))
@@ -864,10 +879,12 @@ impl TrackHeaders {
                     })
                     .ok();
             });
-            let choose: input_picker::Choose = Rc::new(move |c: &InputChoice, _, cx| {
-                let c = c.clone();
-                weak.update(cx, |this, cx| this.choose_input(id, &c, cx))
-                    .ok();
+            let choose: input_picker::Choose = Rc::new(move |p: Picked, _, cx| {
+                weak.update(cx, |this, cx| match p {
+                    Picked::Input(c) => this.choose_input(id, &c, cx),
+                    Picked::Mpe(c) => this.choose_mpe_input(id, &c, cx),
+                })
+                .ok();
             });
             input_row = input_row.children(input_picker::popup(
                 "input-picker",
@@ -878,6 +895,16 @@ impl TrackHeaders {
                 choose,
             ));
         }
+        let routing = routing_picker::routing_row(
+            lane,
+            self.routing_picker
+                .as_ref()
+                .filter(|(l, _)| *l == id)
+                .map(|(_, rows)| rows.as_slice()),
+            &mut rs,
+            window,
+            cx,
+        );
         let mut row = div()
             .id(("track-row", id))
             .relative()
@@ -943,6 +970,7 @@ impl TrackHeaders {
                     this.set_flags(id, None, None, arm, cx);
                 },
             ))
+            .child(routing)
             .child(input_row);
         if let Some(m) = input.meter.filter(|_| shows_meter(ROW_HEIGHT)) {
             row = row.children(meter(lane, &m, ROW_HEIGHT, &mut rs));
@@ -1207,6 +1235,7 @@ impl DocumentWindow {
         });
         headers.add_menu_open = false;
         headers.input_picker = None;
+        headers.routing_picker = None;
         // Colour ▸ needs the mixer's strips: made now, once, if no mixer
         // was drawn yet (never while drawing).
         self.with_model(cx, |d| {
@@ -1224,6 +1253,7 @@ impl DocumentWindow {
         } else {
             headers.input_picker = Some(lane);
             headers.add_menu_open = false;
+            headers.routing_picker = None;
             self.refresh_inputs(cx);
         }
         cx.notify();
@@ -1234,5 +1264,15 @@ impl DocumentWindow {
     pub(crate) fn choose_input(&mut self, lane: u64, choice: &InputChoice, cx: &mut Context<Self>) {
         let Some(l) = self.lane(lane, cx) else { return };
         self.with_model(cx, |d| d.choose_input(choice, &l));
+    }
+
+    /// An MPE Input choice for track `lane` of the shown sequence, over
+    /// the track's setting now (`choose_mpe_input`).
+    pub(crate) fn choose_mpe_input(&mut self, lane: u64, c: &MpeChoice, cx: &mut Context<Self>) {
+        self.with_model(cx, |d| {
+            if let Some(seq) = d.selected_seq() {
+                mpe::choose_mpe_input(d, seq, lane, c);
+            }
+        });
     }
 }
