@@ -1,7 +1,7 @@
 //! Hostile DAWproject files (plan 6d Task 8): damaged packages, hostile
 //! ZIPs and hostile XML each end in `Ok` or `Refused`, never a panic and
 //! never an `Io` error (the faults are in the bytes, not the disk), within
-//! 2 s and 256 MiB on the case's own thread.
+//! [`TIME_BUDGET`] and 256 MiB on the case's own thread.
 
 mod common;
 
@@ -35,6 +35,17 @@ static ALLOC: CountingAlloc = CountingAlloc;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dawproject");
 const MIB: usize = 1024 * 1024;
+
+/// How long one case may take. The bound catches a pathological (super-
+/// linear) blowup, not a slow machine: the largest case (100,000 tracks,
+/// refused at the track cap) is linear work that takes about 0.9 s in a
+/// local debug build and 2.75 s on a busy shared CI runner. An unoptimised
+/// build gets 10 s; an optimised one keeps the tight 2 s.
+const TIME_BUDGET: Duration = if cfg!(debug_assertions) {
+    Duration::from_secs(10)
+} else {
+    Duration::from_secs(2)
+};
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("{DIR}/{name}"))
@@ -256,7 +267,7 @@ fn run_case(bytes: &[u8]) {
         seen.peak / MIB,
         bytes.len()
     );
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert!(took < TIME_BUDGET, "{took:?}");
 }
 
 // ---------------------------------------------------------------- damaged packages
