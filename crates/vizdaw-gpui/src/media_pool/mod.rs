@@ -14,7 +14,9 @@ use gpui::{
     MouseDownEvent, ParentElement, Pixels, Point, PromptLevel, StatefulInteractiveElement, Styled,
     Window, div, px, rgb,
 };
-use vizdaw_app::media_pool::{self as pool, CompactOutcome, CopiesOffer, DeleteQuestion};
+use vizdaw_app::media_pool::{
+    self as pool, CompactOutcome, CopiesOffer, DeletePlan, DeleteQuestion,
+};
 use vizdaw_app::media_pool::{PoolRow, unused};
 use vizdaw_app::{DocId, DocumentModel, panels};
 
@@ -545,25 +547,6 @@ fn rename<V: PoolView>(this: &mut V, id: u64, window: &mut Window, cx: &mut Cont
     }
 }
 
-/// What Delete does for an item (`:196-201`).
-enum DeletePlan {
-    Ask(DeleteQuestion),
-    Now,
-    Nothing,
-}
-
-/// Delete's plan from what is read now: the question when regions use the
-/// item. `delete_question` is also `None` for an item that is gone, or
-/// whose users could not be read, so an item is removed without asking only
-/// when its row is there now and no region counts it.
-fn delete_plan(d: &DocumentModel, id: u64) -> DeletePlan {
-    match pool::delete_question(d, id) {
-        Some(q) => DeletePlan::Ask(q),
-        None if d.media_rows().iter().any(|r| r.id == id && r.uses == 0) => DeletePlan::Now,
-        None => DeletePlan::Nothing,
-    }
-}
-
 /// Delete, from a button, a menu and the key alike: the question when
 /// regions use the item, else at once. The question reads the users now;
 /// its answer reads them again (Ruling 6).
@@ -571,12 +554,8 @@ fn delete<V: PoolView>(this: &mut V, id: u64, window: &mut Window, cx: &mut Cont
     if this.sheet_up(cx) {
         return;
     }
-    let plan = this
-        .pool_app()
-        .read(cx)
-        .store
-        .document(this.pool_doc())
-        .map(|d| delete_plan(d, id));
+    // The users are read now, not the rows' Uses (`pool::delete_plan`).
+    let plan = with_doc(this, cx, |d| pool::delete_plan(d, id));
     match plan {
         Some(DeletePlan::Ask(q)) => ask_delete(this, q, window, cx),
         Some(DeletePlan::Now) => {

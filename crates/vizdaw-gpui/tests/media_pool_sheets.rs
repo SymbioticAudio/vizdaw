@@ -514,4 +514,38 @@ fn delete_does_nothing_when_the_users_cannot_be_read(cx: &mut TestAppContext) {
     assert!(calls_with(&w.docs[0].fake, "remove_media").is_empty());
     assert_eq!(w.sheet(0, cx), None);
     assert!(w.find(0, "row", "kick", cx).is_some());
+    // The status says why.
+    assert_eq!(
+        w.status(0, cx).as_deref(),
+        Some("The regions using \u{201C}kick\u{201D} could not be read: gone.")
+    );
+}
+
+/// The final review's fix 1: the rows still say kick is used (they are
+/// read once per media version, and a region edit does not move it), but
+/// its regions went. Delete reads the users now and removes it at once,
+/// as Swift's `delete` did (`S/MediaPoolWindow.swift:196-201`).
+#[gpui::test]
+fn delete_removes_an_item_whose_regions_went_without_asking(cx: &mut TestAppContext) {
+    let w = world(cx, 1);
+    w.open_pool(0, cx);
+    assert!(w.find(0, "row", "kick", cx).is_some());
+    let uses = w
+        .pool(0, cx)
+        .unwrap()
+        .read_with(cx, |v, _| {
+            v.state().rows.iter().find(|r| r.id == 3).map(|r| r.uses)
+        })
+        .unwrap();
+    assert_eq!(uses, Some(2));
+    w.click(0, "row", "kick", cx);
+    w.docs[0].fake.set_media_users(3, vec![]);
+    w.docs[0].fake.clear_calls();
+    w.click(0, "button", PoolLabels::DELETE, cx);
+    assert_eq!(w.sheet(0, cx), None);
+    assert_eq!(
+        calls_with(&w.docs[0].fake, "remove_media"),
+        ["remove_media(3)"]
+    );
+    assert!(!w.selection(0, cx).contains(&3));
 }

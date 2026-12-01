@@ -253,6 +253,11 @@ pub fn delete_question(doc: &DocumentModel, media: u64) -> Option<DeleteQuestion
     if used.is_empty() {
         return None;
     }
+    Some(question(doc, media, name, &used))
+}
+
+/// The question for `used`, which is not empty (`M/MediaModel.swift:193-200`).
+fn question(doc: &DocumentModel, media: u64, name: String, used: &[MediaUseRow]) -> DeleteQuestion {
     let places: Vec<String> = used
         .iter()
         .take(8)
@@ -273,12 +278,59 @@ pub fn delete_question(doc: &DocumentModel, media: u64) -> Option<DeleteQuestion
         if n == 1 { "" } else { "s" },
         places.join("\n"),
     );
-    Some(DeleteQuestion {
+    DeleteQuestion {
         media,
         name,
         text,
         users: used.iter().map(|u| u.event).collect(),
-    })
+    }
+}
+
+/// The status when Delete cannot read the regions using an item. Swift
+/// read an unreadable list as empty and removed the item without asking
+/// (`M/MediaModel.swift:183-186`, `S/MediaPoolWindow.swift:196-201`); we
+/// refuse instead (the 10j final review, fix 1). New text, shaped as
+/// `song_notes::not_opened` (`M/SongNotes.swift:18`).
+pub fn users_unread(name: &str, e: &VizError) -> String {
+    format!(
+        "The regions using \u{201C}{name}\u{201D} could not be read: {}.",
+        sentence(e)
+    )
+}
+
+/// What Delete does for an item (`S/MediaPoolWindow.swift:196-201`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeletePlan {
+    /// Regions use the item: ask first.
+    Ask(DeleteQuestion),
+    /// No region uses it: remove it at once.
+    Now,
+    /// An unknown item, or users that could not be read (the status says
+    /// why): nothing.
+    Nothing,
+}
+
+/// Delete's plan from the item's users read now, never the rows' Uses:
+/// those are read once per media version, which a region edit does not
+/// move (the 10j final review, fix 1). An item is removed without asking
+/// only when its row is there and the read found no region.
+pub fn delete_plan(doc: &mut DocumentModel, media: u64) -> DeletePlan {
+    let Some(name) = doc
+        .media_rows()
+        .iter()
+        .find(|r| r.id == media)
+        .map(|r| r.name.clone())
+    else {
+        return DeletePlan::Nothing;
+    };
+    match doc.session().media_users(media) {
+        Err(e) => {
+            doc.set_status(Some(users_unread(&name, &e)));
+            DeletePlan::Nothing
+        }
+        Ok(used) if used.is_empty() => DeletePlan::Now,
+        Ok(used) => DeletePlan::Ask(question(doc, media, name, &used)),
+    }
 }
 
 /// Delete's answer: the users are read again, and the item goes only when

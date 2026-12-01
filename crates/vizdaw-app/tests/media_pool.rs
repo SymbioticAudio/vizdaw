@@ -359,6 +359,55 @@ fn delete_rechecks_its_users_at_the_answer() {
     assert_eq!(count(&f, "remove_media(3)"), 1);
 }
 
+/// The final review's fix 1: Delete decides from the users read now, not
+/// from the rows' Uses (read once per media version, which a region edit
+/// does not move).
+#[test]
+fn delete_plan_reads_the_users_now() {
+    use media_pool::DeletePlan;
+    let (f, mut m) = model(media_fake());
+    // The rows say kick is used twice; its regions are there: ask.
+    assert_eq!(
+        m.media_rows().iter().find(|r| r.id == 3).map(|r| r.uses),
+        Some(2)
+    );
+    match media_pool::delete_plan(&mut m, 3) {
+        DeletePlan::Ask(q) => assert_eq!(q, media_pool::delete_question(&m, 3).unwrap()),
+        other => panic!("expected a question, got {other:?}"),
+    }
+    // Its regions went (the rows still say 2): now, without asking.
+    f.set_media_users(3, vec![]);
+    assert_eq!(
+        m.media_rows().iter().find(|r| r.id == 3).map(|r| r.uses),
+        Some(2)
+    );
+    assert_eq!(media_pool::delete_plan(&mut m, 3), DeletePlan::Now);
+    // The rows say spare is unused, but a region uses it now: ask.
+    f.set_media_users(4, vec![user(3, 31, 12, 0, "Song", "Chords")]);
+    match media_pool::delete_plan(&mut m, 4) {
+        DeletePlan::Ask(q) => {
+            assert_eq!(q.users, vec![12]);
+            assert!(
+                q.text
+                    .contains("\u{201C}spare\u{201D} is used by 1 region:")
+            );
+        }
+        other => panic!("expected a question, got {other:?}"),
+    }
+    // The users cannot be read: nothing, and the status says why.
+    assert_eq!(m.status(), None);
+    f.set_call_error("media_users", Some(refused("gone")));
+    assert_eq!(media_pool::delete_plan(&mut m, 4), DeletePlan::Nothing);
+    assert_eq!(
+        m.status(),
+        Some("The regions using \u{201C}spare\u{201D} could not be read: gone.")
+    );
+    f.set_call_error("media_users", None);
+    // An unknown id: nothing.
+    assert_eq!(media_pool::delete_plan(&mut m, 99), DeletePlan::Nothing);
+    assert_eq!(count(&f, "remove_media"), 0);
+}
+
 // ---- The gesture-serial guard ----
 
 #[test]
