@@ -33,6 +33,14 @@ jobs:
             /usr/local/share/dotnet /Users/runner/.dotnet || true
           xcrun simctl delete all >/dev/null 2>&1 || true
           sudo rm -rf /Users/runner/Library/Developer/CoreSimulator/Caches || true
+          # Every Xcode but the selected one (each is tens of GB); the debug
+          # build and its tests alone filled the rest (PR #23).
+          keep="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          echo "keeping $keep"
+          for x in /Applications/Xcode*.app; do
+            [ -L "$x" ] && continue
+            [ "$(cd "$x" && pwd -P)" = "$keep" ] || sudo rm -rf "$x"
+          done
           df -h /
       - uses: dtolnay/rust-toolchain@stable
         with:
