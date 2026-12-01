@@ -121,6 +121,8 @@ fn the_menu_model_follows_the_swift_order() {
             Some("track.duplicate"),
             Some("track.delete"),
             Some("track.rename"),
+            None,
+            Some("track.make_mine"),
         ]
     );
 
@@ -414,6 +416,48 @@ fn track_items_need_a_selected_track() {
     // No document: nothing in Track runs.
     let none = menu_model(None, &keymap);
     assert!(!item(&none, "Track", "New Audio Track").3);
+}
+
+/// Track › Make Mine (`S/AppCommands.swift:273-274`): after a separator,
+/// enabled only while the selection's first track is Co-Producer's.
+#[test]
+fn the_track_menu_ends_with_make_mine() {
+    let keymap = Keymap::default();
+    let mut doc = demo_doc();
+    let m = menu_model(Some(&doc), &keymap);
+    let track = m.menus.iter().find(|s| s.title == "Track").unwrap();
+    let titles: Vec<Option<&str>> = track
+        .items
+        .iter()
+        .map(|i| match i {
+            ItemSpec::Command { title, .. } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            Some("New Audio Track"),
+            Some("New Instrument Track"),
+            Some("New MIDI Track"),
+            None,
+            Some("Duplicate Track"),
+            Some("Delete Track"),
+            Some("Rename Track"),
+            None,
+            Some("Make Mine"),
+        ]
+    );
+    doc.select_track(31, false);
+    let m = menu_model(Some(&doc), &keymap);
+    assert_eq!(item(&m, "Track", "Make Mine").0, "track.make_mine");
+    assert!(!item(&m, "Track", "Make Mine").3, "Chords is unmarked");
+    let fake = demo_fake();
+    fake.set_co_producer(3, 31, true);
+    let mut marked = DocumentModel::new(Arc::new(fake)).unwrap();
+    marked.select_track(31, false);
+    let m = menu_model(Some(&marked), &keymap);
+    assert!(item(&m, "Track", "Make Mine").3, "Chords is marked");
 }
 
 #[test]

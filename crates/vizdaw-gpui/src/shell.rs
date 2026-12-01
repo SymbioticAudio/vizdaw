@@ -1581,6 +1581,7 @@ impl DocumentWindow {
         self.arrangement.close_menus();
         self.track_headers.add_menu_open = false;
         self.track_headers.input_picker = None;
+        self.track_headers.menu = None;
         if self.arrangement.focus_handle().is_focused(window) {
             window.focus(&self.focus, cx);
         }
@@ -1670,6 +1671,7 @@ impl DocumentWindow {
         }
         let headers = std::mem::take(&mut self.track_headers.add_menu_open)
             | self.track_headers.input_picker.take().is_some()
+            | self.track_headers.menu.take().is_some()
             | self.close_strip_input_pickers(cx);
         let more = std::mem::take(&mut self.more_open);
         self.more_click = None;
@@ -1960,6 +1962,10 @@ struct RegionParts<'a> {
     inputs: &'a [HeaderInput],
     bars: &'a [Option<crate::strip_palette::Bar>],
     picker: Option<(u64, Vec<crate::input_picker::PickerRow>)>,
+    /// The open header menu's entries.
+    header_menu: Option<Vec<track_headers::HeaderEntry>>,
+    /// The open block menu's Takes ▸.
+    block_takes: Option<track_headers::HeaderEntry>,
     selected: &'a [u64],
     arranged: ArrangementState,
     pane: &'a DetailPaneState,
@@ -2048,6 +2054,7 @@ impl DocumentWindow {
                                 inputs: parts.inputs,
                                 bars: parts.bars,
                                 picker: parts.picker,
+                                menu: parts.header_menu,
                                 vertical_offset: self.arrangement.vertical_offset(),
                             },
                             &mut root.container(),
@@ -2056,8 +2063,8 @@ impl DocumentWindow {
                         ))
                         .child(self.arrangement.render(
                             parts.arranged,
+                            parts.block_takes,
                             &mut root.container(),
-                            window,
                             cx,
                         )),
                 )
@@ -2606,6 +2613,8 @@ impl Render for DocumentWindow {
             header_inputs,
             header_bars,
             picker,
+            header_menu,
+            block_takes,
             selected,
             status,
             layout,
@@ -2648,6 +2657,8 @@ impl Render for DocumentWindow {
                 })
                 .unwrap_or_default(),
                 d.and_then(|d| self.track_headers.picker_rows(d)),
+                d.and_then(|d| self.track_headers.menu_entries(d)),
+                d.and_then(|d| self.arrangement.block_takes(d)),
                 d.map(DocumentModel::selected_lanes).unwrap_or_default(),
                 d.and_then(|d| d.status().map(String::from)),
                 s.transport_layout(),
@@ -2874,6 +2885,8 @@ impl Render for DocumentWindow {
                 inputs: &header_inputs,
                 bars: &header_bars,
                 picker,
+                header_menu,
+                block_takes,
                 selected: &selected,
                 arranged,
                 pane: &pane,

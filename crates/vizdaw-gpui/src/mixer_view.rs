@@ -3508,7 +3508,8 @@ fn mixer_entries(
 }
 
 /// The strip name's menu (Swift `StripHeader.menu`, `StripGroupItems`,
-/// `StripColourMenu`): Rename…, Set All Strips to ▸, Remove Bus (a bus),
+/// `StripColourMenu`): Rename…, Make Mine (a Co-Producer strip), Set All
+/// Strips to ▸, Remove Bus (a bus),
 /// Colour ▸ (None and the eight colours), then, but on master, Group,
 /// Assign to VCA ▸ (each VCA, then New VCA) and Remove from VCA ▸, on
 /// the selection when it holds the strip, else on the strip; then MIDI
@@ -3530,6 +3531,14 @@ fn strip_entries(
             .update(cx, |v, cx| v.begin_rename(strip, window, cx))
             .ok();
     })];
+    // Only a Co-Producer strip can be made the composer's
+    // (`S/ChannelStrip.swift:384-387`).
+    if s.co_producer {
+        let mx = mixer.clone();
+        out.push(MenuEntry::item("Make Mine", move |_, cx| {
+            mx.with(cx, |m, d| m.make_mine(d, strip));
+        }));
+    }
     let modes = AutomationModes::ALL
         .iter()
         .map(|&mode| {

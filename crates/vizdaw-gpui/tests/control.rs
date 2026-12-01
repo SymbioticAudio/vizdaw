@@ -3576,3 +3576,65 @@ fn reload_external_answers_when_its_import_ends(cx: &mut TestAppContext) {
         .expect("answered once the job ended"));
     assert_eq!(r["command"], "region.reload_external", "{r}");
 }
+
+/// No sheet up in any document window.
+fn no_sheet(cx: &mut TestAppContext) {
+    let windows = cx.update(|cx| cx.windows());
+    for w in windows {
+        if let Some(h) = w.downcast::<vizdaw_gpui::DocumentWindow>() {
+            let sheet = h.read_with(cx, |v, _| v.sheet_label()).unwrap();
+            assert_eq!(sheet, None);
+        }
+    }
+}
+
+/// Slice 10h Task 4: the take commands, Make Mine and the routing
+/// commands answer on the channel, with no sheet and no alert.
+#[gpui::test]
+fn track_commands_answer_on_the_channel(cx: &mut TestAppContext) {
+    let s = setup(cx, vizdaw_app::testing::takes_fake());
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    s.fake.bump(edited(&s.fake, "Set Active Take"));
+    let r = ok(run_id(
+        &s,
+        cx,
+        "track.choose_take",
+        json!({"lane": 30, "take": 300}),
+    ));
+    assert_eq!(
+        (&r["status"], &r["undo"]),
+        (&json!("Take 1"), &json!("Set Active Take")),
+        "{r}"
+    );
+    no_sheet(cx);
+    no_alert(&s, cx);
+    let edits = s.fake.edits().len();
+    let (code, _) = refusal(run_id(
+        &s,
+        cx,
+        "track.rename_take",
+        json!({"lane": 30, "take": 301}),
+    ));
+    assert_eq!(code, ErrorCode::InvalidParams);
+    assert_eq!(s.fake.edits().len(), edits);
+    no_sheet(cx);
+    no_alert(&s, cx);
+    let r = ok(run_id(&s, cx, "track.make_mine", json!({"lane": 31})));
+    assert_eq!(r["undo"], "Set Active Take", "no new step: {r}");
+    no_sheet(cx);
+    no_alert(&s, cx);
+    assert_eq!(
+        refusal(run_id(
+            &s,
+            cx,
+            "lane.set_output",
+            json!({"lane": 30, "output": 5}),
+        )),
+        (
+            ErrorCode::Failed,
+            "Only an audio track has an output.".to_owned()
+        )
+    );
+    no_sheet(cx);
+    no_alert(&s, cx);
+}

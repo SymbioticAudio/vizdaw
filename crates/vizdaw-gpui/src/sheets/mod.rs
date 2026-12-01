@@ -1,5 +1,6 @@
-//! The document sheets of the File menu (slices 7b Tasks 4–6 and 7c) and
-//! Region › Normalize… (slice 10g), each a [`crate::sheet_host::Sheet`].
+//! The document sheets of the File menu (slices 7b Tasks 4–6 and 7c),
+//! Region › Normalize… (slice 10g) and Takes › Rename… (slice 10h), each
+//! a [`crate::sheet_host::Sheet`].
 
 pub mod aaf;
 pub mod add_surface;
@@ -15,4 +16,5 @@ pub mod merge;
 pub mod normalize;
 pub mod project_settings;
 pub mod relink;
+pub mod rename_take;
 pub mod report;

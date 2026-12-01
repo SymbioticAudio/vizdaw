@@ -1099,7 +1099,10 @@ fn the_block_menu_opens_the_list_and_deletes(cx: &mut TestAppContext) {
         .filter(|e| e.role == "menuitem")
         .map(|e| e.label)
         .collect();
-    assert_eq!(items, ["Open in Piano Roll", "Open in List", "Delete"]);
+    assert_eq!(
+        items,
+        ["Open in Piano Roll", "Open in List", "Takes", "Delete"]
+    );
     s.click("menuitem", "Open in List");
     assert!(s.find("menuitem", "Open in List").is_none(), "it closes");
     let detail = s.model(|d| d.layout().detail.clone()).expect("a detail");
@@ -1131,7 +1134,7 @@ fn the_block_menu_opens_the_list_and_deletes(cx: &mut TestAppContext) {
     // On empty space there is no menu.
     s.right_click(EMPTY_CHORDS);
     assert!(s.find("menuitem", "Delete").is_none());
-    // A reference has only Delete.
+    // A reference has only Takes ▸ and Delete (slice 10h Ruling 10).
     s.right_click(ON_GROOVE);
     let items: Vec<String> = s
         .elements()
@@ -1139,7 +1142,7 @@ fn the_block_menu_opens_the_list_and_deletes(cx: &mut TestAppContext) {
         .filter(|e| e.role == "menuitem")
         .map(|e| e.label)
         .collect();
-    assert_eq!(items, ["Delete"]);
+    assert_eq!(items, ["Takes", "Delete"]);
 }
 
 #[gpui::test]
