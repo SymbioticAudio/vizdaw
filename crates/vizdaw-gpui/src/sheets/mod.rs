@@ -18,3 +18,4 @@ pub mod project_settings;
 pub mod relink;
 pub mod rename_take;
 pub mod report;
+pub mod track_synth;

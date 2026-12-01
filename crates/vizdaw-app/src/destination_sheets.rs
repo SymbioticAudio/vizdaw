@@ -33,9 +33,9 @@ pub const NEEDS_EXTERNAL: &str =
     "Track Synth needs a track that plays an external MIDI destination.";
 /// `M/SynthSheets.swift:170`.
 pub const MEASURING: &str = "Measuring\u{2026}";
-/// `M/SynthSheets.swift:333`.
+/// `M/SynthSheets.swift:332`.
 pub const PORT_AND_CHANNEL: &str = "Choose a MIDI port and a channel from 1 to 16.";
-/// `M/SynthSheets.swift:337`.
+/// `M/SynthSheets.swift:336`.
 pub const LATENCY_RANGE: &str = "The return latency is 0 to 500 ms.";
 
 /// What Track Synth says once the return is set up (`M/SynthSheets.swift:155`).

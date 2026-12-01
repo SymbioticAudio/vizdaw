@@ -39,6 +39,7 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands;
+use vizdaw_app::destination_sheets::synth_of;
 use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
 use vizdaw_app::mixer::MixerMath;
 use vizdaw_app::mixer::StripPalette;
@@ -190,6 +191,14 @@ pub enum HeaderAction {
         seq: u64,
         lane: u64,
     },
+    /// Track Synth…: the Track Synth sheet.
+    TrackSynth {
+        seq: u64,
+        lane: u64,
+    },
+    /// A disabled item that does nothing until its sheet lands (Edit
+    /// Destination… and New MIDI Destination…, slice 10i Task 5).
+    Pending,
 }
 
 /// One line of a header menu; one to one with a
@@ -274,8 +283,9 @@ pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
 }
 
 /// Track `lane`'s header menu (Swift `laneMenu`,
-/// `E/LaneHeaderView.swift:387-419`, without the Track Synth and
-/// destination items, Ruling 1): Takes ▸, a separator, Colour ▸ (None, a
+/// `E/LaneHeaderView.swift:387-419`): Track Synth… (enabled when the track
+/// plays an external destination), Edit Destination… and New MIDI
+/// Destination… (`:396-407`; both drawn disabled until Task 5), then Takes ▸, a separator, Colour ▸ (None, a
 /// separator and the eight swatches, the strip's checked; disabled when
 /// the track plays through no strip, `:432-453`), then, on a Co-Producer
 /// track, a separator and Make Mine. Pure: built from the rows `d` holds.
@@ -318,7 +328,31 @@ pub fn header_menu(
             }
         }
     };
-    let mut out = vec![takes_entries(seq, lane), HeaderEntry::Separator, colour];
+    let synth = synth_of(lane, dests).is_some();
+    let mut out = vec![
+        HeaderEntry::item(
+            "Track Synth\u{2026}",
+            false,
+            synth,
+            HeaderAction::TrackSynth { seq, lane: lane.id },
+        ),
+        // Edit Destination… and New MIDI Destination… wait for Task 5's sheets.
+        HeaderEntry::item(
+            "Edit Destination\u{2026}",
+            false,
+            false,
+            HeaderAction::Pending,
+        ),
+        HeaderEntry::item(
+            "New MIDI Destination\u{2026}",
+            false,
+            false,
+            HeaderAction::Pending,
+        ),
+        takes_entries(seq, lane),
+        HeaderEntry::Separator,
+        colour,
+    ];
     if lane.co_producer {
         out.push(HeaderEntry::Separator);
         out.push(HeaderEntry::item(
@@ -365,6 +399,10 @@ impl HeaderAction {
             HeaderAction::MakeMine { seq, lane } => {
                 view.with_model(cx, |d| commands::make_mine_track(d, seq, lane).ok());
             }
+            HeaderAction::TrackSynth { seq, lane } => {
+                crate::sheets::track_synth::show(view, seq, lane, window, cx);
+            }
+            HeaderAction::Pending => {}
         }
     }
 }

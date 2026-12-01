@@ -228,6 +228,9 @@ impl Win {
     }
 }
 
+const TS: &str = "Track Synth\u{2026}";
+const EDIT: &str = "Edit Destination\u{2026}";
+const NEW: &str = "New MIDI Destination\u{2026}";
 const RENAME_2: &str = "Rename \u{201C}Take 2\u{201D}\u{2026}";
 const DELETE_2: &str = "Delete \u{201C}Take 2\u{201D}";
 
@@ -242,13 +245,16 @@ fn the_header_menu_lists_takes_colour_and_make_mine(cx: &mut TestAppContext) {
     assert_eq!(w.header_menu(), None);
     w.right_press_row("Groove");
     assert_eq!(w.header_menu(), Some(30));
-    assert_eq!(w.titles(), ["Takes", "Colour"]);
+    assert_eq!(w.titles(), [TS, EDIT, NEW, "Takes", "Colour"]);
     w.click("menuitem", "Takes");
     // The tree records the open submenu's list after the menu's own rows;
     // Groove plays through no strip here, so Colour ▸ is disabled.
     assert_eq!(
         w.items(),
         [
+            (TS.into(), false, false),
+            (EDIT.into(), false, false),
+            (NEW.into(), false, false),
             ("Takes".into(), true, false),
             ("Colour".into(), false, false),
             ("Take 1".into(), true, false),
@@ -264,7 +270,7 @@ fn the_header_menu_lists_takes_colour_and_make_mine(cx: &mut TestAppContext) {
     w.fake.set_co_producer(3, 30, true);
     w.relanes(&app);
     w.right_press_row("Groove");
-    assert_eq!(w.titles(), ["Takes", "Colour", "Make Mine"]);
+    assert_eq!(w.titles(), [TS, EDIT, NEW, "Takes", "Colour", "Make Mine"]);
     w.click("menuitem", "Make Mine");
     assert_eq!(w.header_menu(), None);
     assert!(
@@ -511,7 +517,7 @@ fn the_header_colour_menu_sets_the_strip_colour(cx: &mut TestAppContext) {
     w.click("menuitem", "Colour");
     let titles = w.titles();
     assert_eq!(
-        titles[2..],
+        titles[5..],
         [
             "None", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"
         ],
