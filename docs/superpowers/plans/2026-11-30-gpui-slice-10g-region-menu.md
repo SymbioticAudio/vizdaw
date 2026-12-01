@@ -455,6 +455,17 @@
 - Ruling 5: external copies are polled every 250 ms rather than watched with file-system events. Confirm.
 - Ruling 6: on Linux the external editor is an executable run with the copy as its argument. Confirm, or ask for desktop-entry support.
 
-## Outcome
+## Outcome (2026-12-01)
 
-(Filled by Task 7.)
+Seven tasks, 8 commits including the plan (3454377e..9ff2b8cb, then this docs commit), each task reviewed; every review clean. Controller rulings, with their cost if wrong:
+
+1. Plan Rulings 1-11 stand as written, with Rulings 2, 5 and 6 awaiting the owner's confirmation (see the controller decisions above): the channel's `region.normalize` answers at the start of the measure; external copies are polled every 250 ms; Linux editors are executables.
+2. Task 2: two 10f busy assertions changed form (Err became Ok plus a status after landing), forced by plan Ruling 2. Cost if wrong: a busy Normalize could report success to a scripted caller; the status still says busy.
+3. Task 4: the live `ExternalTools` are installed by `DocumentStore::live()`'s single add path, not `app_state.rs`. Cost if wrong: a store built another way in the app would run with fakes (tests pin `live()`).
+4. Task 5: a key that `perform_from_key` passes on falls through to the enabled menu item (a Normalize key opens the sheet), as Swift's keys fall to menus; the chooser is never opened by a key. Cost if wrong: a key opens a sheet where the owner wanted a status line.
+5. Task 5: `drum_grid.rs` `the_drum_menu_is_in_the_menu_bar` now expects Track, Region, Drum, as the plan places Region between them. Cost if wrong: none.
+6. Task 6: the e2e types `1.3.0`, not the brief's `1.3.1.0` (`parse_position` takes bar.beat.unit; the same target tick, 30720). Cost if wrong: none.
+7. Task 6: in the crossfade e2e, where Swift's gain-band click selects both regions of an overlapping pair, the test selects the one region through `editors.list`, because the arrangement's hit test knows only blocks. Cost if wrong: the e2e does not prove clicking one region of a pair in the arrangement; backlogged with the region handles.
+8. Test waits: `tests/external_commands.rs` `until_not_busy` uses a bounded sleep backoff, a deadline wait outside the no-sleep rule, because ETXTBSY on Linux is a real OS race. Cost if wrong: a flake on slow CI.
+9. Controller checks of two reviewer doubts (Task 6): an in-place truncate and write cannot race the watch (the watcher's one-second stable rule), and `editors.list` called twice goes through the same open-editor command path.
+10. Backlog: "The Region menu" is marked done with the arrangement's region handles left; "Normalize and the trim snap off the UI thread" is narrowed to the trim snap and notes the lock's reach (`change`, gestures, undo, redo); new rows for file-system events, Linux desktop-entry editors and "GPUI slice 10g: review leftovers". The checklist's Mac cells are filled; the Linux cells and the manual checks M32 and L38 are open.
