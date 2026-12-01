@@ -21,10 +21,6 @@ use crate::strip_palette::tokens;
 
 pub mod window;
 
-/// Whether Rename… and Delete are wired (Task 4 turns them on): until
-/// then their buttons and menu items are off.
-pub const SHEETS_WIRED: bool = false;
-
 /// Every button and item title of the pool, each cited to
 /// `S/MediaPoolWindow.swift`.
 pub struct PoolLabels;

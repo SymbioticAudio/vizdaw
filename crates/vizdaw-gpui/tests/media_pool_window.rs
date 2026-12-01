@@ -541,6 +541,12 @@ fn the_row_menu_lists_its_items(cx: &mut TestAppContext) {
         .map(|e| (e.label, e.enabled))
         .collect();
     let titles: Vec<&str> = items.iter().map(|(t, _)| t.as_str()).collect();
+    // Rename… and Delete are on for a single selection (Task 4).
+    for (title, enabled) in &items {
+        if title == "Delete" || title == "Rename\u{2026}" {
+            assert!(enabled, "{title} is enabled");
+        }
+    }
     assert_eq!(
         titles,
         [
@@ -551,6 +557,20 @@ fn the_row_menu_lists_its_items(cx: &mut TestAppContext) {
             "Delete"
         ]
     );
+    // The separator sits between Reveal and Delete: a wider gap there than
+    // between any two neighbours above.
+    let menu = w.elements(0, cx);
+    let bounds = |label: &str| {
+        menu.iter()
+            .find(|e| e.role == "menuitem" && e.label == label)
+            .unwrap()
+            .bounds
+    };
+    let gap = |a: &str, b: &str| bounds(b).top() - bounds(a).bottom();
+    let above = gap("Select Regions", "Rename\u{2026}");
+    assert!(gap(REVEAL, "Delete") > above);
+    assert!(gap("Rename\u{2026}", "Relink\u{2026}") <= above);
+    assert!(gap("Relink\u{2026}", REVEAL) <= above);
     // Reveal on the row runs on the row, with nothing selected by hand.
     w.docs[0].fake.clear_calls();
     w.click(0, "menuitem", REVEAL, cx);

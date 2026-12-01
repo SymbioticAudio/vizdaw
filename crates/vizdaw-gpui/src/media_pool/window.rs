@@ -14,17 +14,17 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, WeakEntity, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, PromptLevel,
+    Render, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, WeakEntity, Window,
     WindowBounds, WindowOptions, div, px, rgb, size,
 };
 use vizdaw_app::alerts::AlertItem;
-use vizdaw_app::media_pool::{self as pool, CompactOutcome};
+use vizdaw_app::media_pool::{self as pool, CompactOutcome, CopiesOffer, DeleteQuestion};
 use vizdaw_app::panels;
 use vizdaw_app::relink::HELD_HELP;
 use vizdaw_app::{DocId, DocumentModel, WindowToken};
 
-use super::{PoolAction, PoolClick, PoolLabels, PoolState, RowMenu, SHEETS_WIRED, draw_table};
+use super::{PoolAction, PoolClick, PoolLabels, PoolState, RowMenu, draw_table};
 use crate::app_state::{AppState, WindowKind, media_pool_title};
 use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::file_menu::choose_at;
@@ -34,7 +34,11 @@ use crate::menus::{
     RunCommand, RunModifyTemplate, Save, SaveAs, StepKey, StopAndReturn,
 };
 use crate::registry::{RegistryScope, SharedRegistry};
-use crate::sheet_host::{SheetHost, render_card};
+use crate::sheet_host::{
+    Ask, AskSheet, ButtonRole, Sheet, SheetButton, SheetHost, SheetKey, render_card, sheet_owner,
+};
+use crate::sheets::copies_offer::CopiesOfferSheet;
+use crate::sheets::rename_media;
 use crate::shell::DocumentWindow;
 use crate::strip_palette::tokens;
 
@@ -78,6 +82,11 @@ impl MediaPoolWindow {
             let state = app.clone();
             move |_, cx| {
                 state.update(cx, |s, cx| {
+                    // A field of a sheet left open does not hold the
+                    // document's keys off.
+                    if let Some(d) = s.store.document_mut(doc) {
+                        d.end_text_editing(&sheet_owner(token));
+                    }
                     s.remove_window(token);
                     cx.notify();
                 });
@@ -174,7 +183,7 @@ impl MediaPoolWindow {
 
     /// A pool action: acts on this window's document, with what is read
     /// now (a row that went reaches the core, which refuses it).
-    fn run(&mut self, action: PoolAction, window: &Window, cx: &mut Context<Self>) {
+    fn run(&mut self, action: PoolAction, window: &mut Window, cx: &mut Context<Self>) {
         self.state.menu = None;
         let doc = self.doc;
         match action {
@@ -191,13 +200,15 @@ impl MediaPoolWindow {
                 match outcome {
                     Some(CompactOutcome::Done) => self.state.report.clear(),
                     Some(CompactOutcome::Report(lines)) => self.state.report = lines,
-                    // The offer's sheet is Task 4's.
-                    Some(CompactOutcome::Offer(_)) => self.state.report.clear(),
+                    Some(CompactOutcome::Offer(offer)) => {
+                        self.state.report.clear();
+                        self.show_offer(offer, window, cx);
+                    }
                     Some(CompactOutcome::Failed) | None => {}
                 }
             }
-            // The Rename and Delete sheets are Task 4's.
-            PoolAction::Rename(_) | PoolAction::Delete(_) => {}
+            PoolAction::Rename(id) => self.rename(id, window, cx),
+            PoolAction::Delete(id) => self.delete(id, window, cx),
             PoolAction::Relink(id) => {
                 let Some(name) = self.state.row(id).map(|r| r.name.clone()) else {
                     return;
@@ -250,7 +261,13 @@ impl MediaPoolWindow {
 
     /// A press on row `id`: it selects (`secondary-` toggles, shift
     /// extends); a second click on it is Select Regions.
-    fn press_row(&mut self, id: u64, e: &MouseDownEvent, window: &Window, cx: &mut Context<Self>) {
+    fn press_row(
+        &mut self,
+        id: u64,
+        e: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.state.menu = None;
         let how = if e.modifiers.shift {
             PoolClick::Extend
@@ -283,7 +300,11 @@ impl MediaPoolWindow {
 
     /// The Delete and Backspace keys: Delete on the one selected item
     /// (`:56-58`).
-    fn delete_key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+    fn delete_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A sheet's field keeps its own Backspace.
+        if self.sheet.is_up() {
+            return;
+        }
         let k = &e.keystroke;
         let m = &k.modifiers;
         let bare = !(m.control || m.alt || m.platform || m.function || m.shift);
@@ -296,12 +317,187 @@ impl MediaPoolWindow {
         }
     }
 
-    /// A button press of the sheet host (Task 4's sheets).
+    /// Shows `sheet` over the window; refused (handed back) while another
+    /// is up or under the control channel (no sheet ever shows then).
+    fn show_sheet(
+        &mut self,
+        sheet: Box<dyn Sheet>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Box<dyn Sheet>> {
+        if self.sheet.is_up() || crate::control::channel_on(cx) {
+            return Err(sheet);
+        }
+        self.state.menu = None;
+        self.sheet.put_up(sheet, window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// A button press of the sheet host; the sheet closes if it says so.
     fn press_sheet(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.sheet.press(index, window, cx) {
-            window.focus(&self.focus, cx);
+            self.sheet_closed(window, cx);
         }
         cx.notify();
+    }
+
+    fn sheet_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_editing(false, cx);
+        window.focus(&self.focus, cx);
+        // What waited for the window (an alert) shows.
+        cx.defer(crate::alerts::present);
+    }
+
+    /// A key while a sheet is up (the keystroke interceptor's call): Esc
+    /// and Return press its cancel and default buttons, Tab moves between
+    /// its fields. True: the key stops here.
+    pub(crate) fn sheet_key(
+        &mut self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.sheet.key(key, window, cx) {
+            SheetKey::Press(i) => {
+                self.press_sheet(i, window, cx);
+                true
+            }
+            SheetKey::Stop => true,
+            SheetKey::Pass => false,
+        }
+    }
+
+    /// A field of the sheet has the keyboard or not: while it has, the
+    /// document's keys are off (as the document window holds them).
+    fn set_editing(&mut self, editing: bool, cx: &mut Context<Self>) {
+        if !self.sheet.set_editing(editing) {
+            return;
+        }
+        let (doc, owner) = (self.doc, sheet_owner(self.token));
+        self.app.update(cx, |s, cx| {
+            if let Some(d) = s.store.document_mut(doc) {
+                if editing {
+                    d.begin_text_editing(&owner);
+                } else {
+                    d.end_text_editing(&owner);
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    /// Rename… (`S/MediaPoolWindow.swift:177-184`): the sheet, with the
+    /// name read now. An item that went shows nothing, as Swift's guard.
+    fn rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_up() || crate::control::channel_on(cx) {
+            return;
+        }
+        let name = self
+            .app
+            .read(cx)
+            .store
+            .document(self.doc)
+            .and_then(|d| d.media_rows().into_iter().find(|r| r.id == id))
+            .map(|r| r.name);
+        let Some(name) = name else { return };
+        let (sheet, field) = rename_media::sheet(self.doc, id, &name, cx);
+        if self.show_sheet(sheet, window, cx).is_ok() {
+            window.focus(&field, cx);
+        }
+    }
+
+    /// Delete (`:196-201`), from the button, the row menu and the key
+    /// alike: the question when regions use the item, else at once. The
+    /// question reads the users now; its answer reads them again (Ruling
+    /// 6). `delete_question` is also `None` for an item that is gone, or
+    /// whose users could not be read, so an item is removed without
+    /// asking only when its row is there now and no region counts it.
+    fn delete(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_up() {
+            return;
+        }
+        enum Plan {
+            Ask(DeleteQuestion),
+            Now,
+            Nothing,
+        }
+        let plan =
+            self.app.read(cx).store.document(self.doc).map(|d| {
+                match pool::delete_question(d, id) {
+                    Some(q) => Plan::Ask(q),
+                    None if d.media_rows().iter().any(|r| r.id == id && r.uses == 0) => Plan::Now,
+                    None => Plan::Nothing,
+                }
+            });
+        match plan {
+            Some(Plan::Ask(q)) => self.ask_delete(q, window, cx),
+            Some(Plan::Now) => {
+                if self.with_doc(cx, |d| pool::remove(d, id)) == Some(true) {
+                    self.forget(id);
+                }
+            }
+            Some(Plan::Nothing) | None => {}
+        }
+    }
+
+    /// The Delete question as a sheet of this window: its answer acts on
+    /// this window's document, if it is still there.
+    fn ask_delete(&mut self, q: DeleteQuestion, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = Ask {
+            level: PromptLevel::Warning,
+            message: "Delete Media".to_owned(),
+            detail: Some(q.text.clone()),
+            buttons: vec![
+                SheetButton::new("Delete", ButtonRole::Destructive),
+                SheetButton::new("Cancel", ButtonRole::DefaultCancel),
+            ],
+        };
+        let (sheet, answer) = AskSheet::new(ask);
+        if self.show_sheet(Box::new(sheet), window, cx).is_err() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            // Cancel, Esc, or the window going: nothing.
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                if this.with_doc(cx, |d| pool::delete_answered(d, &q)) == Some(true) {
+                    this.forget(q.media);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Item `id` left the pool: it leaves the selection too (Ruling 4).
+    fn forget(&mut self, id: u64) {
+        self.state.selection.remove(&id);
+        if self.state.anchor == Some(id) {
+            self.state.anchor = None;
+        }
+    }
+
+    /// Compact's offer to remove old Co-Producer copies, as a sheet of this
+    /// window; Remove Selected's problem lines become its report.
+    fn show_offer(&mut self, offer: CopiesOffer, window: &mut Window, cx: &mut Context<Self>) {
+        let (sheet, answer) = CopiesOfferSheet::new(self.doc, offer);
+        if self.show_sheet(Box::new(sheet), window, cx).is_err() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            // Keep All, or the window going: nothing.
+            let Ok(lines) = answer.await else { return };
+            this.update(cx, |this, cx| {
+                this.state.report = lines;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// A menu command or document key while the window is key: its
@@ -392,11 +588,11 @@ impl MediaPoolWindow {
                 true,
                 PoolAction::SelectRegions(media),
             ),
-            item(PoolLabels::RENAME, SHEETS_WIRED, PoolAction::Rename(media)),
+            item(PoolLabels::RENAME, true, PoolAction::Rename(media)),
             item(PoolLabels::RELINK, !blocked, PoolAction::Relink(media)),
             item(PoolLabels::REVEAL, true, PoolAction::Reveal(media)),
             CascadeEntry::Separator,
-            item(PoolLabels::DELETE, SHEETS_WIRED, PoolAction::Delete(media)),
+            item(PoolLabels::DELETE, true, PoolAction::Delete(media)),
         ]
     }
 
@@ -535,9 +731,8 @@ impl MediaPoolWindow {
             false,
         )
         .on_click(run(PoolAction::Compact));
-        let rename_on = on && SHEETS_WIRED;
-        let rename = make(3, PoolLabels::RENAME, rename_on, None, false);
-        let rename = if rename_on {
+        let rename = make(3, PoolLabels::RENAME, on, None, false);
+        let rename = if on {
             rename.on_click(run(PoolAction::Rename(id)))
         } else {
             rename
@@ -563,9 +758,8 @@ impl MediaPoolWindow {
         };
         let import =
             make(6, PoolLabels::IMPORT, true, None, false).on_click(run(PoolAction::Import));
-        let delete_on = on && SHEETS_WIRED;
-        let delete = make(7, PoolLabels::DELETE, delete_on, None, true);
-        let delete = if delete_on {
+        let delete = make(7, PoolLabels::DELETE, on, None, true);
+        let delete = if on {
             delete.on_click(run(PoolAction::Delete(id)))
         } else {
             delete
@@ -650,6 +844,9 @@ impl Render for MediaPoolWindow {
             .store
             .document(self.doc)
             .is_some_and(DocumentModel::relink_blocked);
+        // A field of the sheet has the keyboard (on a change only).
+        let editing = self.sheet.field_focused(window, cx);
+        self.set_editing(editing, cx);
         let root = div()
             .id("media-pool")
             .track_focus(&self.focus)
