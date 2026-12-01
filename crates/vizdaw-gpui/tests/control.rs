@@ -315,20 +315,16 @@ fn ui_tree_and_click_press_play(cx: &mut TestAppContext) {
 fn commands_outside_the_slice_are_unavailable(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());
     ok(call(&s, cx, "app.new_demo", json!({})));
-    for (cmd, params) in [
-        (
-            "command.run",
-            json!({"id": "mixer.make_mine", "params": {"strip": 1}}),
-        ),
-        (
-            "ui.drag",
-            json!({"from": {"x": 1, "y": 1}, "to": {"x": 2, "y": 2}}),
-        ),
-    ] {
-        let e = call(&s, cx, cmd, params).unwrap_err();
-        assert_eq!(e.code, ErrorCode::Unavailable, "{cmd}");
-        assert!(e.message.contains("slice 8a"), "{cmd}: {}", e.message);
-    }
+    // `mixer.make_mine` left this test in slice 10h (Task 1 routes it).
+    let e = call(
+        &s,
+        cx,
+        "ui.drag",
+        json!({"from": {"x": 1, "y": 1}, "to": {"x": 2, "y": 2}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unavailable);
+    assert!(e.message.contains("slice 8a"), "{}", e.message);
 }
 
 /// The track names of `state.get document`, in order.

@@ -12,7 +12,8 @@
 //! from 1 as the channel does), and so is every group and VCA edit
 //! (registry `GROUP_IDS`); `track.new_plugin_instrument` is one too,
 //! with the selection's sequence and track filled in; `mixer.set_colour`
-//! sets a strip's colour; `automation.mode.*` set the selected strips'
+//! sets a strip's colour; `mixer.make_mine` takes a Co-Producer strip
+//! over; `automation.mode.*` set the selected strips'
 //! mode; `automation.suspend` is the app-wide switch;
 //! `destination.set_midi_mix` sets a MIDI strip's mix.
 //!
@@ -62,6 +63,8 @@ pub const NO_STRIPS_SELECTED: &str = "Select strips in the mixer first.";
 pub const SUSPEND: &str = "automation.suspend";
 /// A MIDI strip's mix from the channel.
 pub const SET_MIDI_MIX: &str = "destination.set_midi_mix";
+/// Make Mine on a Co-Producer strip (plan 8b Ruling 1).
+pub const MAKE_MINE: &str = "mixer.make_mine";
 const MIDI_MIX_USAGE: &str = "destination.set_midi_mix: `dest` names an external MIDI \
                               destination; `volume` and `pan` are 0 to 127 or null, `mute` is \
                               true or false; give at least one";
@@ -218,6 +221,7 @@ pub(crate) fn run(
         "automation.release_all" => release_all(args, doc),
         "mixer.new_bus" => new_bus(args, doc),
         "mixer.set_colour" => set_colour(args, doc),
+        MAKE_MINE => make_mine(args, doc),
         SET_MIDI_MIX => set_midi_mix(args, doc),
         NEW_PLUGIN_INSTRUMENT => new_plugin_instrument(args, doc),
         _ if STRIP_EDITS.contains(&id) || registry::GROUP_IDS.contains(&id) => {
@@ -488,6 +492,27 @@ fn set_colour(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ra
         return Err(ControlError::new(ErrorCode::Unavailable, GESTURE_OPEN));
     }
     let result = doc.session().set_strip_colour(strip, colour);
+    doc.apply_result(result).map_err(|e| from_viz(&e))?;
+    Ok(ran(doc))
+}
+
+/// `mixer.make_mine {strip}` (plan 8b Ruling 1; Swift `runStrip`,
+/// `M/ControlCommands.swift:734-760`): Co-Producer's strip, its sends
+/// and plug-ins become the composer's, one undo step "Make Mine". A strip
+/// the song lacks, or the composer's own, is the session's answer.
+fn make_mine(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran, ControlError> {
+    let strip = match arg(args, "strip") {
+        Some(ArgValue::Int(i)) if *i >= 0 => *i as u64,
+        _ => {
+            return Err(invalid(format!(
+                "{MAKE_MINE}: `strip` is a strip ID (see state.get mixer)"
+            )));
+        }
+    };
+    if doc.gesture_open() {
+        return Err(ControlError::new(ErrorCode::Unavailable, GESTURE_OPEN));
+    }
+    let result = doc.session().make_mine_strip(strip);
     doc.apply_result(result).map_err(|e| from_viz(&e))?;
     Ok(ran(doc))
 }

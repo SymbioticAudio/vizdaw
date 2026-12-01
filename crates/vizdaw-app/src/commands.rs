@@ -8,6 +8,8 @@ use core_control::registry::{self, ArgValue};
 use core_control::{ControlError, ErrorCode};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+use vizdaw_ffi::session::RECORDING_LANES;
+use vizdaw_ffi::snapshot::LaneRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
 use vizdaw_ffi::automation::automation_suspended;
@@ -25,6 +27,7 @@ pub use crate::region_commands::REGION_COMMANDS;
 use crate::region_commands::SET_FADE_SHAPE;
 use crate::select_modify::model::HIDDEN_SELECTION;
 use crate::step_entry::STEP_COMMANDS;
+pub use crate::take_commands::TAKE_COMMANDS;
 use crate::transport_bar::TransportLayout;
 use crate::transport_fields::TransportField;
 
@@ -38,6 +41,7 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "track.duplicate",
     "track.delete",
     "track.rename",
+    "track.make_mine",
 ];
 
 /// The registry IDs of the editor commands `run` handles (the detail pane,
@@ -78,9 +82,8 @@ pub const VIEW_COMMANDS: &[&str] = &[
 /// window (the UI opens it, see [`Ran::open_mixer_window`]), the channel's
 /// automation commands, the Automation menu's modes, New Bus, the strip
 /// edits, the plug-in edits and New Plug-in Instrument Track, the strip
-/// colour, the group and VCA edits (registry
-/// `GROUP_IDS`) and a MIDI strip's mix. (Make Mine is Co-Producer's: not
-/// yet.)
+/// colour, Make Mine on a Co-Producer strip, the group and VCA edits
+/// (registry `GROUP_IDS`) and a MIDI strip's mix.
 pub const MIXER_COMMANDS: &[&str] = &[
     "window.mixer",
     "automation.set_mode",
@@ -107,6 +110,7 @@ pub const MIXER_COMMANDS: &[&str] = &[
     "track.new_plugin_instrument",
     "mixer.remove_bus",
     "mixer.set_colour",
+    "mixer.make_mine",
     "mixer.new_group",
     "mixer.rename_group",
     "mixer.set_group_colour",
@@ -455,6 +459,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if is_region(id) {
         return crate::region_commands::enabled(id, doc);
     }
+    if TAKE_COMMANDS.contains(&id) {
+        return doc.selected_seq().is_some() && doc.selected_lane().is_some();
+    }
     if DRUM_COMMANDS.contains(&id) {
         return drum_enabled(id, doc);
     }
@@ -473,6 +480,14 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         "edit.undo" => doc.can_undo() && !doc.gesture_open(),
         "edit.redo" => doc.can_redo() && !doc.gesture_open(),
         _ if kind_of(id).is_some() => doc.selected_seq().is_some(),
+        // Plan 8b Ruling 1: only a Co-Producer track (`M/TrackCommands.swift:61-65`).
+        "track.make_mine" => {
+            doc.selected_seq().is_some()
+                && doc
+                    .selected_lane()
+                    .and_then(|l| doc.lanes().iter().find(|r| r.id == l))
+                    .is_some_and(|r| r.co_producer)
+        }
         _ => doc.selected_seq().is_some() && doc.selected_lane().is_some(),
     }
 }
@@ -527,6 +542,9 @@ pub fn perform_from_menu_in(
     if is_region(id) {
         return crate::region_commands::perform_from_menu(id, doc);
     }
+    if TAKE_COMMANDS.contains(&id) {
+        return crate::take_commands::run(id, &[], doc).map_err(|e| refused(doc, e));
+    }
     if DRUM_COMMANDS.contains(&id) {
         return run_drum(id, &[], doc).map_err(|e| refused(doc, e));
     }
@@ -570,10 +588,15 @@ pub fn perform_from_menu_in(
             return Err(refused(doc, unavailable(NO_TRACK)));
         }
     }
+    // Ruling 8: an open drag or a recording refuses first, as Swift's
+    // `execute` (`M/TrackCommands.swift:96`).
+    if let Some(e) = wait_refusal(doc) {
+        return Err(refused(doc, e));
+    }
     if id == "track.rename" {
         return Err(ControlError::dialog("Rename Track", &["name"]));
     }
-    run(id, &[], doc).map_err(|e| refused(doc, e))
+    run_track(id, &[], doc, false).map_err(|e| refused(doc, e))
 }
 
 /// A Region menu command, or the channel's key-only Set Fade Shape.
@@ -609,6 +632,7 @@ pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
         "transport.click" => doc.last_transport().click.is_some_and(|c| c.on),
         "modify.exact_mode" => doc.exact_mode(),
         _ if is_region(id) => crate::region_commands::is_on(id, doc),
+        _ if TAKE_COMMANDS.contains(&id) => false,
         SUSPEND => automation_suspended(),
         _ if STEP_COMMANDS.contains(&id) => crate::step_entry::step_is_on(id, doc),
         _ if DRUM_COMMANDS.contains(&id) => drum_is_on(id, doc),
@@ -639,7 +663,11 @@ pub(crate) fn from_viz(e: &VizError) -> ControlError {
 }
 
 /// The whole-number argument `name`: absent, a value, or an error.
-fn number(id: &str, args: &[(String, ArgValue)], name: &str) -> Result<Option<u64>, ControlError> {
+pub(crate) fn number(
+    id: &str,
+    args: &[(String, ArgValue)],
+    name: &str,
+) -> Result<Option<u64>, ControlError> {
     let Some((_, v)) = args.iter().find(|(n, _)| n == name) else {
         return Ok(None);
     };
@@ -688,6 +716,9 @@ pub fn run_in(
     if is_region(id) {
         return crate::region_commands::run(id, args, doc);
     }
+    if TAKE_COMMANDS.contains(&id) {
+        return crate::take_commands::run(id, args, doc);
+    }
     if DRUM_COMMANDS.contains(&id) {
         return run_drum(id, args, doc);
     }
@@ -716,6 +747,18 @@ pub fn run_in(
     if matches!(id, "edit.undo" | "edit.redo") {
         return run_step(id == "edit.undo", doc);
     }
+    run_track(id, args, doc, true)
+}
+
+/// A Track command (New, Duplicate, Delete, Rename, Make Mine) with the
+/// channel's `args`. `wait`: check [`wait_refusal`] after the arguments
+/// (the menu's entry has checked it already).
+fn run_track(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+    wait: bool,
+) -> Result<Ran, ControlError> {
     check_names(id, args)?;
     let seq_arg = number(id, args, "seq")?;
     let lane_arg = number(id, args, "lane")?;
@@ -751,6 +794,18 @@ pub fn run_in(
         None => None,
     };
 
+    if kind_of(id).is_none() {
+        if lane.is_none() {
+            return Err(unavailable(NO_TRACK));
+        }
+        if id == "track.rename" && name.is_none() {
+            return Err(ControlError::dialog("Rename Track", &["name"]));
+        }
+    }
+    // Ruling 8: refused before any call (`M/TrackCommands.swift:96`).
+    if wait && let Some(e) = wait_refusal(doc) {
+        return Err(e);
+    }
     let before: Vec<u64> = rows.iter().map(|l| l.id).collect();
     if let Some(kind) = kind_of(id) {
         let anchor = after_arg.or(if shown { doc.selected_lane() } else { None });
@@ -773,6 +828,10 @@ pub fn run_in(
             select_new(doc, seq, &before);
         }
         "track.delete" => lane_edit(doc, LaneEdit::Remove { seq, lane })?,
+        "track.make_mine" => {
+            let result = doc.session().make_mine_track(seq, lane);
+            doc.apply_result(result).map_err(|e| from_viz(&e))?;
+        }
         _ => {
             let Some(name) = name else {
                 return Err(ControlError::dialog("Rename Track", &["name"]));
@@ -797,6 +856,73 @@ pub(crate) fn check_names(id: &str, args: &[(String, ArgValue)]) -> Result<(), C
         }
     }
     Ok(())
+}
+
+/// Why a Track or take edit cannot start now (Ruling 8; Swift
+/// `waitRefusal`, `M/TrackCommands.swift:147-156`): an open drag is
+/// `unavailable` [`GESTURE_OPEN`]; a recording, read fresh, is `busy`
+/// [`RECORDING_LANES`], and the status line says so. The core refuses New
+/// and Duplicate while recording, Delete and Rename it does not, so all
+/// are refused here before any call.
+pub(crate) fn wait_refusal(doc: &mut DocumentModel) -> Option<ControlError> {
+    if doc.gesture_open() {
+        return Some(unavailable(GESTURE_OPEN));
+    }
+    doc.refresh_record(true);
+    if doc.record().is_recording() {
+        doc.set_status(Some(RECORDING_LANES.into()));
+        return Some(ControlError::new(ErrorCode::Busy, RECORDING_LANES));
+    }
+    None
+}
+
+/// The track header's Make Mine, for the track it was opened on (plan 8b
+/// Ruling 1; `M/TrackCommands.swift:85-90`): one undo step "Make Mine".
+/// A refusal shows in the status line (and is returned).
+pub fn make_mine_track(doc: &mut DocumentModel, seq: u64, lane: u64) -> Result<Ran, ControlError> {
+    if let Some(e) = wait_refusal(doc) {
+        return Err(refused(doc, e));
+    }
+    let result = doc.session().make_mine_track(seq, lane);
+    doc.apply_result(result)
+        .map_err(|e| refused(doc, from_viz(&e)))?;
+    Ok(ran(doc))
+}
+
+/// The track a channel call acts on (Swift `TrackCommands.target`,
+/// `M/TrackCommands.swift:172-186`): sequence `seq` (else the shown one)
+/// and track `lane` (else the selection's first track, in the shown
+/// sequence), read now; or the refusal `track.rename` gives.
+pub(crate) fn track_target(
+    doc: &DocumentModel,
+    seq_arg: Option<u64>,
+    lane_arg: Option<u64>,
+) -> Result<(u64, LaneRow), ControlError> {
+    let Some(seq) = seq_arg.or(doc.selected_seq()) else {
+        return Err(unavailable(NO_SEQUENCE));
+    };
+    if !doc.snapshot().sequences.iter().any(|q| q.id == seq) {
+        return Err(failed(format!("There is no sequence {seq}.")));
+    }
+    let shown = Some(seq) == doc.selected_seq();
+    let rows = if shown {
+        doc.lanes().to_vec()
+    } else {
+        doc.session().lanes(seq).unwrap_or_default()
+    };
+    let lane = match lane_arg {
+        Some(l) => l,
+        None => match doc.selected_lane().filter(|_| shown) {
+            Some(l) => l,
+            None => return Err(unavailable(NO_TRACK)),
+        },
+    };
+    let row = rows.into_iter().find(|r| r.id == lane);
+    match row {
+        Some(row) => Ok((seq, row)),
+        None if lane_arg.is_some() => Err(no_track(lane)),
+        None => Err(unavailable(NO_TRACK)),
+    }
 }
 
 fn lane_edit(doc: &mut DocumentModel, edit: LaneEdit) -> Result<(), ControlError> {

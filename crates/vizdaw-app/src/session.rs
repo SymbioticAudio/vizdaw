@@ -95,6 +95,12 @@ pub trait DocSession: Send + Sync {
         after: Option<u64>,
     ) -> Result<DocSnapshot, VizError>;
     fn duplicate_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError>;
+    /// Make Mine (plan 8b Ruling 1): the composer takes over Co-Producer's
+    /// track `lane`, its strip and that strip's sends and plug-ins (one
+    /// undo step "Make Mine").
+    fn make_mine_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError>;
+    /// Make Mine on Co-Producer's strip `strip`, its sends and plug-ins.
+    fn make_mine_strip(&self, strip: u64) -> Result<DocSnapshot, VizError>;
     fn edit(&self, cmd: EditCommand) -> Result<DocSnapshot, VizError>;
     /// [`DocSession::edit`] through a view's filter: what it hides is
     /// left alone (a list-opened Modify panel, Modify Again).
@@ -599,6 +605,12 @@ impl DocSession for Session {
     }
     fn duplicate_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {
         Session::duplicate_track(self, seq, lane)
+    }
+    fn make_mine_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {
+        Session::make_mine_track(self, seq, lane)
+    }
+    fn make_mine_strip(&self, strip: u64) -> Result<DocSnapshot, VizError> {
+        Session::make_mine_strip(self, strip)
     }
     fn edit(&self, cmd: EditCommand) -> Result<DocSnapshot, VizError> {
         Session::edit(self, cmd, None)

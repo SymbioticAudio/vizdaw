@@ -37,7 +37,7 @@ use vizdaw_ffi::session::CopiesSizeRow;
 use vizdaw_ffi::session::click::ClickModeRow;
 use vizdaw_ffi::snapshot::ParamRow;
 use vizdaw_ffi::snapshot::{
-    DocSnapshot, LaneRow, PluginFormatTag, PluginRefRow, SeqRow, SlotRow, SlotStatus,
+    DocSnapshot, LaneRow, PluginFormatTag, PluginRefRow, SeqRow, SlotRow, SlotStatus, TakeRow,
     TransportState,
 };
 use vizdaw_ffi::step::{StepInputRow, StepKindRow, StepRecordRow, StepResultRow, StepStateRow};
@@ -764,6 +764,21 @@ impl FakeSession {
     /// Scripts the lanes `lanes(seq)` returns.
     pub fn set_lanes(&self, seq: u64, rows: Vec<LaneRow>) {
         self.st().lanes.insert(seq, rows);
+    }
+
+    /// Marks track `lane` of `seq` as Co-Producer's (or not), as the
+    /// core's `co_producer` flag reads.
+    pub fn set_co_producer(&self, seq: u64, lane: u64, on: bool) {
+        if let Some(l) = Self::lane_mut(&mut self.st(), seq, lane) {
+            l.co_producer = on;
+        }
+    }
+
+    /// Marks strip `strip` as Co-Producer's (or not).
+    pub fn set_strip_co_producer(&self, strip: u64, on: bool) {
+        if let Some(s) = self.st().mixer.strips.iter_mut().find(|s| s.id == strip) {
+            s.co_producer = on;
+        }
     }
 
     /// Sequence `seq`'s lanes as the session holds them now.
@@ -2570,6 +2585,27 @@ impl DocSession for FakeSession {
         }
         Ok(Self::command_result(&mut s))
     }
+    fn make_mine_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "make_mine_track")?;
+        s.calls.push(format!("make_mine_track({seq},{lane})"));
+        if let Some(l) = Self::lane_mut(&mut s, seq, lane) {
+            l.co_producer = false;
+        }
+        Ok(Self::command_result(&mut s))
+    }
+    fn make_mine_strip(&self, strip: u64) -> Result<DocSnapshot, VizError> {
+        self.mixer_edit(
+            "make_mine_strip",
+            format!("make_mine_strip({strip})"),
+            |m| {
+                if let Some(s) = m.strips.iter_mut().find(|s| s.id == strip) {
+                    s.co_producer = false;
+                }
+                Ok(())
+            },
+        )
+    }
     fn edit(&self, cmd: EditCommand) -> Result<DocSnapshot, VizError> {
         let mut s = self.st();
         if s.open_edit.is_some() {
@@ -4324,6 +4360,29 @@ pub fn editor_fake() -> FakeSession {
         }],
     );
     f.set_blocks(3, 31, vec![block_row(0, BAR, &[1])]);
+    f
+}
+
+/// [`editor_fake`] with takes (Swift `takesDemo()`,
+/// `T/TakeCommandsTests.swift:10-24`): Song (3)'s Groove (30) holds Take 1
+/// (300) and Take 2 (301, playing); Chords (31) its one take, Take 1
+/// (310).
+pub fn takes_fake() -> FakeSession {
+    let f = editor_fake();
+    let take = |id: u64, name: &str| TakeRow {
+        id,
+        name: name.into(),
+        midi_event_count: 0,
+        region_count: 0,
+    };
+    let mut lanes = f.lanes_of(3);
+    lanes[0].takes = vec![take(300, "Take 1"), take(301, "Take 2")];
+    lanes[0].active_take_id = 301;
+    lanes[0].take_count = 2;
+    lanes[0].active_take = "Take 2".into();
+    lanes[1].takes = vec![take(310, "Take 1")];
+    lanes[1].active_take_id = 310;
+    f.set_lanes(3, lanes);
     f
 }
 
