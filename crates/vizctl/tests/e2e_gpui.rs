@@ -2517,6 +2517,7 @@ fn gpui_audio_import_plays_and_reports_media() {
         pane["frame"]["x"].as_f64().unwrap(),
         pane["frame"]["width"].as_f64().unwrap(),
     );
+    assert!(px > 0.0, "the left pane is shown: {pane}");
     for label in [
         "Audio Editor",
         "Region Gain",
