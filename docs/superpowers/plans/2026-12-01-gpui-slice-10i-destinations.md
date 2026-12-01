@@ -624,9 +624,9 @@
 4. **The channel's Measure answers when it ends.**
    - The pump takes `command.run destination.measure_return` before `handle`. It extends the call by 15 s, never runs a call whose client left, and runs Measure on the background executor. Other calls keep answering (plan 5d-2 Ruling 6).
    - Reached any other way (a key bound in Settings › Keys), it answers "There is no command destination.measure_return.", as 10h's key-only commands do.
-5. **The two port sheets read the MIDI ports off the UI thread, and show when the read lands.** (owner to confirm) Swift read them on the main thread as the sheet opened. A CoreMIDI listing can stall, which is why the input picker's sources moved off the main thread. Cost if wrong: the sheet appears a moment after the click, where Swift's appeared at once.
+5. **The two port sheets read the MIDI ports off the UI thread, and show when the read lands.** (owner confirmed 2026-12-01) Swift read them on the main thread as the sheet opened. A CoreMIDI listing can stall, which is why the input picker's sources moved off the main thread. Cost if wrong: the sheet appears a moment after the click, where Swift's appeared at once.
 6. **A sheet reads the session at four moments only:** when it opens, at its own commit, when its Measure lands, and when the port read lands. Swift's SwiftUI re-read the return latency at every render. Cost if wrong: a latency changed by the channel while the Track Synth sheet is open shows only after the next Measure or reopen.
-7. **Return in the destination editor is Done.** (owner to confirm)
+7. **Return in the destination editor is Done.** (owner confirmed 2026-12-01)
    - In Swift, Return in a field committed and kept the sheet, and only Done closed it (`S/SynthSheetViews.swift:177-185`). `sheet_host` presses the default button on Return, and `TextInput` has no submit of its own.
    - Here Return commits and closes on success. A refused value keeps the sheet with its message.
    - The other option is a plain Done with Return doing nothing. Cost if wrong: typing a latency then pressing Return to stay for Measure closes the sheet.
@@ -644,6 +644,15 @@
 - Ruling 5: the port sheets show when the off-thread port read lands. Confirm, or read on the UI thread as Swift did.
 - Ruling 7: Return is Done in the destination editor. Confirm, or ask for a plain Done.
 
-## Outcome
+## Outcome (2026-12-01)
 
-(Filled in by Task 7.)
+Seven tasks, 6 commits after the plan's base (014b5e0b..168eb496, then this docs commit), each task reviewed; every review clean. Controller rulings, with their cost if wrong:
+
+1. Plan Rulings 1-15 stand as written; Rulings 5 and 7 were confirmed by the owner on 2026-12-01.
+2. Task 1: the Destination commands are in `destination_commands.rs`; the edit and add validation is a near-duplicate and `destination.set_sound` ignores a failed `snapshot()` after success, both parked in the backlog. Cost if wrong: two copies to keep in step.
+3. Task 2: Measure runs on the background executor and the channel answers when it ends; the panic path is untested and parked. Cost if wrong: a panicking Measure is unproven.
+4. Task 3: the sheets' model carries the Swift strings byte for byte; two doc citations in `destination_sheets.rs` were corrected, and Add stays disabled while `!can_add`. Cost if wrong: none.
+5. Task 4: Track Synth… applies the Measure snapshot once, on spawn; a sheet reopened mid-Measure, or two sheets measuring at once, shows a stale latency (backlog). Cost if wrong: a stale number until the next read.
+6. Task 5: the `press` bodies in `new_destination.rs` and `edit_destination.rs` are near-duplicates, ruled Important but not fixed (no crash or data loss; owner review-pace rule); a shared `commit_and_report` is in the backlog. The 16-item channel overlay may clip below about 460 px (backlog). Cost if wrong: two copies to keep in step.
+7. Task 6: both e2e tests pass on the Mac with no app fixes; `wait_for_editor` ignores its `what` (pre-existing helper). Cost if wrong: a weak failure message.
+8. Task 7: `state.get document` destinations lack `port` and `channel` (Ruling 14), so the backlog gained a row; M34 and L40 hold the by-hand checks. The checklist's Linux cells wait for CI. Cost if wrong: none.
