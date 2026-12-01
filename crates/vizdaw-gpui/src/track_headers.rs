@@ -291,12 +291,13 @@ pub fn takes_entries(seq: u64, lane: &LaneRow) -> HeaderEntry {
 }
 
 /// Track `lane`'s header menu (Swift `laneMenu`,
-/// `E/LaneHeaderView.swift:387-419`): Track Synth… (enabled when the track
-/// plays an external destination), Edit Destination… and New MIDI
-/// Destination… (`:396-407`; both drawn disabled until Task 5), then Takes ▸, a separator, Colour ▸ (None, a
-/// separator and the eight swatches, the strip's checked; disabled when
-/// the track plays through no strip, `:432-453`), then, on a Co-Producer
-/// track, a separator and Make Mine. Pure: built from the rows `d` holds.
+/// `E/LaneHeaderView.swift:387-419`): Track Synth… and Edit Destination…
+/// (each enabled when the track plays an external destination) and New
+/// MIDI Destination… (always enabled; `:396-407`), then Takes ▸, a
+/// separator, Colour ▸ (None, a separator and the eight swatches, the
+/// strip's checked; disabled when the track plays through no strip,
+/// `:432-453`), then, on a Co-Producer track, a separator and Make Mine.
+/// Pure: built from the rows `d` holds.
 pub fn header_menu(
     d: &DocumentModel,
     lane: &LaneRow,

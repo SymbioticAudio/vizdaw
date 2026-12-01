@@ -700,3 +700,87 @@ fn an_empty_name_turns_add_off(cx: &mut TestAppContext) {
     w.type_text("X");
     assert!(w.element("button", "Add").enabled);
 }
+
+impl Win {
+    /// Starts a Measure of `dest` as an earlier sheet's Measure did, and
+    /// lets nothing run: it is in flight until the next park. Then draws.
+    fn measure_in_flight(&mut self, dest: u64) {
+        let doc = self.doc();
+        self.cx.update(|window, cx| {
+            assert!(vizdaw_gpui::measure::spawn(doc, dest, cx, |_, _| {}));
+            window.refresh();
+            let needed = window.draw(cx);
+            needed.clear(cx);
+        });
+    }
+}
+
+/// Final review 1: an editor reopened while a Measure runs on its
+/// destination shows Measuring…, takes what the Measure finds, and Done
+/// does not write the old latency back over it
+/// (`M/SynthSheets.swift:167-187`).
+#[gpui::test]
+fn an_editor_open_when_a_measure_lands_keeps_the_measured_latency(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let w = &mut s.wins[0];
+    set_latency(w, 12.);
+    w.fake.set_measured(25., 5);
+    w.open_edit("Chords");
+    assert_eq!(w.field("Return latency (ms)").as_deref(), Some("12"));
+    w.measure_in_flight(7);
+    w.cx.run_until_parked();
+    assert_eq!(w.fake.measures(), [7]);
+    w.type_text("Renamed");
+    w.click("button", "Done");
+    assert_eq!(w.sheet(), None);
+    let latency = w
+        .fake
+        .destinations()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == 7)
+        .map(|d| d.return_latency_ms);
+    assert_eq!(latency, Some(25.));
+    assert!(w.fake.return_latencies().is_empty());
+}
+
+/// Final review 1: an open editor shows a Measure that started after it
+/// opened, and takes its result.
+#[gpui::test]
+fn an_open_editor_follows_a_measure_on_its_destination(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let w = &mut s.wins[0];
+    set_latency(w, 12.);
+    w.fake.set_measured(25., 5);
+    w.open_edit("Chords");
+    w.measure_in_flight(7);
+    assert!(!w.element("button", "Measure").enabled);
+    assert!(w.has_text("Measuring\u{2026}"));
+    w.cx.run_until_parked();
+    assert_eq!(w.field("Return latency (ms)").as_deref(), Some("25"));
+    assert!(w.has_text("Return latency 25.0 ms (5 of 5 notes heard)."));
+    assert!(w.element("button", "Measure").enabled);
+}
+
+/// Final review 1: a sheet opened while a Measure runs shows Measure off
+/// and Measuring…, then the result when it lands.
+#[gpui::test]
+fn a_sheet_opened_mid_measure_has_measure_off(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    let w = &mut s.wins[0];
+    w.fake.set_measured(12.5, 5);
+    w.right_press_row("Chords");
+    let at = w.element("menuitem", "Track Synth\u{2026}").bounds.center();
+    w.measure_in_flight(7);
+    w.click_unparked(at);
+    assert_eq!(w.sheet().as_deref(), Some("Track Fake Synth"));
+    assert!(!w.element("button", "Measure").enabled);
+    assert!(w.has_text("Measuring\u{2026}"));
+    let at = w.element("button", "Measure").bounds.center();
+    w.click_unparked(at);
+    w.cx.run_until_parked();
+    assert_eq!(w.fake.measures(), [7]);
+    assert!(w.has_text("Return latency 12.5 ms (5 of 5 notes heard)."));
+    assert!(w.has_text("Return latency: 12.5 ms"));
+    assert!(w.element("button", "Measure").enabled);
+}

@@ -4,7 +4,8 @@
 //! sets the return up and keeps the sheet open for Measure; Done closes
 //! it. Under the control channel no sheet shows and the status says which
 //! command to use (Ruling 3). The sheet reads the session when it opens
-//! and when its Measure lands, never while drawing (Ruling 6).
+//! and when a Measure of its destination lands, never while drawing
+//! (Ruling 6).
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -46,7 +47,6 @@ pub struct TrackSynthState {
     pub draft: TrackSynthDraft,
     /// The synth's return latency as last read.
     pub latency: Option<f32>,
-    pub measuring: bool,
     pub message: Option<String>,
 }
 
@@ -73,40 +73,42 @@ fn edit(state: &Entity<TrackSynthState>, cx: &mut App, f: impl FnOnce(&mut Track
     });
 }
 
-/// Measure: one at a time, off the UI thread. Its result lands in the
-/// sheet if the sheet is still up; the step is applied either way
-/// (`measure::spawn`).
+/// Measure: one at a time per document, off the UI thread
+/// (`measure::spawn`, which applies the step whether or not the sheet is
+/// still up). The result reaches every open sheet on the destination
+/// ([`hear_measures`]).
 fn start_measure(doc: DocId, state: &Entity<TrackSynthState>, cx: &mut App) {
-    let dest = state.update(cx, |s, cx| {
-        if s.measuring {
-            return None;
-        }
-        s.measuring = true;
-        s.message = Some(MEASURING.into());
-        cx.notify();
-        Some(s.draft.dest)
-    });
-    let Some(dest) = dest else { return };
-    let weak = state.downgrade();
-    let started = measure::spawn(doc, dest, cx, move |r, cx| {
-        let Some(state) = weak.upgrade() else { return };
-        let latency = AppState::global(cx)
-            .read(cx)
-            .store
-            .document(doc)
-            .and_then(|d| latency_of(d, dest));
-        edit(&state, cx, |s| {
-            s.message = Some(measured(None, dest, &r));
-            s.measuring = false;
-            s.latency = latency.or(s.latency);
-        });
-    });
-    if !started {
-        edit(state, cx, |s| {
-            s.measuring = false;
-            s.message = None;
-        });
+    if measure::running(doc, cx) {
+        return;
     }
+    let dest = state.read(cx).draft.dest;
+    measure::spawn(doc, dest, cx, |_, _| {});
+}
+
+/// The sheet takes what a Measure of its destination finds, whoever
+/// started it (`M/SynthSheets.swift:177-190`).
+fn hear_measures(doc: DocId, state: &Entity<TrackSynthState>, cx: &mut App) {
+    let weak = state.downgrade();
+    measure::on_landed(
+        doc,
+        state.downgrade().into(),
+        move |dest, r, cx| {
+            let Some(state) = weak.upgrade() else { return };
+            if state.read(cx).draft.dest != dest {
+                return;
+            }
+            let latency = AppState::global(cx)
+                .read(cx)
+                .store
+                .document(doc)
+                .and_then(|d| latency_of(d, dest));
+            edit(&state, cx, |s| {
+                s.message = Some(measured(None, dest, r));
+                s.latency = latency.or(s.latency);
+            });
+        },
+        cx,
+    );
 }
 
 /// A line of text, in the tree as a `text`.
@@ -125,8 +127,13 @@ impl Sheet for TrackSynthSheet {
 
     fn render(&mut self, scope: &mut RegistryScope, _: &mut Window, cx: &mut App) -> AnyElement {
         let s = self.state.read(cx);
-        let (d, latency, measuring, message) =
-            (s.draft.clone(), s.latency, s.measuring, s.message.clone());
+        let measuring = measure::running(self.doc, cx);
+        let (d, latency) = (s.draft.clone(), s.latency);
+        let message = if measuring {
+            Some(MEASURING.to_owned())
+        } else {
+            s.message.clone()
+        };
         let title = self.title.clone();
         let state = self.state.clone();
         let doc = self.doc;
@@ -332,9 +339,9 @@ pub fn show(
     let state = cx.new(|_| TrackSynthState {
         draft,
         latency,
-        measuring: false,
         message: None,
     });
+    hear_measures(view.doc(), &state, cx);
     let sheet = TrackSynthSheet {
         doc: view.doc(),
         title: format!("{TITLE_PREFIX}{}", state.read(cx).draft.synth_name),

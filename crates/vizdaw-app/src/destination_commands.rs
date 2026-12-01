@@ -132,10 +132,10 @@ fn thrown(e: &VizError, title: &str) -> ControlError {
 
 /// What a Measure that failed answers (`thrown(_, "Measure Failed")`,
 /// `M/SynthCommands.swift:120-122`): the core's `Busy` is `busy` with its
-/// message unchanged; anything else is `failed` with the core's words, no
-/// dialog and no alert.
+/// message unchanged; anything else is `failed` "Measure Failed: " and the
+/// core's words, no dialog and no alert.
 pub fn measure_failure(e: &VizError) -> ControlError {
-    from_viz(e)
+    thrown(e, "Measure Failed")
 }
 
 /// Runs `id` (one of [`DESTINATION_COMMANDS`] but Measure) on `doc`.

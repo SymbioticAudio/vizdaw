@@ -553,8 +553,8 @@ fn apply_measured_keeps_a_newer_document() {
 }
 
 /// `T/SynthCommandsTests.swift:268-296`: the core's Busy messages pass
-/// through unchanged; its other refusals are `failed` with its words, no
-/// dialog.
+/// through unchanged; its other refusals are `failed` "Measure Failed: "
+/// and its words (`thrown(_, "Measure Failed")`), no dialog.
 #[test]
 fn measure_failure_keeps_the_cores_words() {
     for busy in [
@@ -597,6 +597,7 @@ fn measure_failure_keeps_the_cores_words() {
         let e = measure_failure(&error);
         assert_eq!(e.code, ErrorCode::Failed, "{words}");
         assert!(e.message.contains(words), "{words}: {}", e.message);
+        assert!(e.message.starts_with("Measure Failed: "), "{}", e.message);
         assert_eq!(e.dialog, None);
     }
 }

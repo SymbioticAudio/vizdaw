@@ -5,8 +5,8 @@
 //! keeps the sheet with its message. The ports are read off the UI thread
 //! and the sheet shows when the read lands (Ruling 5); under the control
 //! channel nothing shows and nothing is read (Ruling 3). The sheet reads
-//! the session when it opens, at Done, and when its Measure lands
-//! (Ruling 6).
+//! the session when it opens, at Done, and when a Measure of its
+//! destination lands (Ruling 6).
 
 use std::rc::Rc;
 
@@ -43,7 +43,6 @@ struct EditState {
     draft: EditDestinationDraft,
     name: Entity<TextInput>,
     latency: Entity<TextInput>,
-    measuring: bool,
     /// The line under the fields, and whether it is a refusal.
     message: Option<(String, bool)>,
     open: Entity<Option<usize>>,
@@ -67,41 +66,43 @@ impl EditDestinationSheet {
     }
 }
 
-/// Measure: one at a time, off the UI thread, through `measure::spawn`,
-/// which applies the step once whether or not the sheet is still up. What
-/// it measured fills the latency field.
+/// Measure: one at a time per document, off the UI thread, through
+/// `measure::spawn`, which applies the step once whether or not the sheet
+/// is still up. The result reaches every open editor on the destination
+/// ([`hear_measures`]).
 fn start_measure(doc: DocId, state: &Entity<EditState>, cx: &mut App) {
-    let dest = state.update(cx, |s, cx| {
-        if s.measuring {
-            return None;
-        }
-        s.measuring = true;
-        s.message = Some((MEASURING.into(), false));
-        cx.notify();
-        Some(s.draft.dest)
-    });
-    let Some(dest) = dest else { return };
-    let weak = state.downgrade();
-    let started = measure::spawn(doc, dest, cx, move |r, cx| {
-        let Some(state) = weak.upgrade() else { return };
-        let (text, field) = state.update(cx, |s, cx| {
-            let m = measured(Some(&mut s.draft), dest, &r);
-            s.message = Some((m, r.is_err()));
-            s.measuring = false;
-            cx.notify();
-            (s.draft.latency_text.clone(), s.latency.clone())
-        });
-        if r.is_ok() {
-            field.update(cx, |t, cx| t.set_text(&text, cx));
-        }
-    });
-    if !started {
-        state.update(cx, |s, cx| {
-            s.measuring = false;
-            s.message = None;
-            cx.notify();
-        });
+    if measure::running(doc, cx) {
+        return;
     }
+    let dest = state.read(cx).draft.dest;
+    measure::spawn(doc, dest, cx, |_, _| {});
+}
+
+/// What a Measure of the editor's destination finds fills its latency
+/// field, whoever started it, so Done never writes an older value back
+/// (`M/SynthSheets.swift:177-187`).
+fn hear_measures(doc: DocId, state: &Entity<EditState>, cx: &mut App) {
+    let weak = state.downgrade();
+    measure::on_landed(
+        doc,
+        state.downgrade().into(),
+        move |dest, r, cx| {
+            let Some(state) = weak.upgrade() else { return };
+            if state.read(cx).draft.dest != dest {
+                return;
+            }
+            let (text, field) = state.update(cx, |s, cx| {
+                let m = measured(Some(&mut s.draft), dest, r);
+                s.message = Some((m, r.is_err()));
+                cx.notify();
+                (s.draft.latency_text.clone(), s.latency.clone())
+            });
+            if r.is_ok() {
+                field.update(cx, |t, cx| t.set_text(&text, cx));
+            }
+        },
+        cx,
+    );
 }
 
 impl Sheet for EditDestinationSheet {
@@ -116,15 +117,15 @@ impl Sheet for EditDestinationSheet {
         cx: &mut App,
     ) -> AnyElement {
         let d = self.current(cx);
-        let (name, latency, measuring, message, open) = {
+        let measuring = measure::running(self.doc, cx);
+        let (name, latency, message, open) = {
             let s = self.state.read(cx);
-            (
-                s.name.clone(),
-                s.latency.clone(),
-                s.measuring,
-                s.message.clone(),
-                s.open.clone(),
-            )
+            let message = if measuring {
+                Some((MEASURING.to_owned(), false))
+            } else {
+                s.message.clone()
+            };
+            (s.name.clone(), s.latency.clone(), message, s.open.clone())
         };
         let field =
             |label: &str, input: &Entity<TextInput>, text: &str, scope: &mut RegistryScope| {
@@ -317,10 +318,10 @@ pub fn show(
             draft,
             name,
             latency,
-            measuring: false,
             message: None,
             open,
         });
+        hear_measures(view.doc(), &state, cx);
         let sheet = EditDestinationSheet {
             doc: view.doc(),
             title,

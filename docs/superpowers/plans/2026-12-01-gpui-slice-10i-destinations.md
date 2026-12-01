@@ -263,7 +263,7 @@
     - `pub fn apply_measured(doc: &mut DocumentModel, row: &MeasureRow)` (`:106-108`). If the row's version is older, it applies a fresh `snapshot()` read instead.
     - `pub fn measured_message(row: &MeasureRow) -> String`: "Return latency {:.1} ms ({} of 5 notes heard)." (`M/SynthSheets.swift:186`).
     - `pub fn measure_failure(e: &VizError) -> ControlError` (`:120-122`, `thrown(_, "Measure Failed")`). A `Busy` is `busy` with its message unchanged; anything else is `failed` with the core's message, no dialog and no alert.
-- [ ] **Step 1: Write the failing tests** (`synth_fake()`). Port each by name, with every assertion. Swift's "Juno" (7) is Fake Synth (7), and its "Juno MIDI" port is "Fake Synth".
+- [ ] **Step 1: Write the failing tests** (`synth_fake()`). Port each by name, with every assertion. Swift's external synth (7) is Fake Synth (7), and its MIDI port is "Fake Synth".
   - `edit_midi_takes_a_name_port_and_channel` (`T/SynthCommandsTests.swift:109-135`)
   - `return_latency_is_text_milliseconds_from_0_to_500` (`:137-173`), with the `parse_ms` edge asserts
   - `add_midi_destination_checks_its_values` (`T/AudioCommandsTests.swift:94-134`), except the `noDocument` line: the GPUI's `target()` covers that, in Task 2
