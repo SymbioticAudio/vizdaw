@@ -196,6 +196,10 @@ pub struct DocumentModel {
     /// Settings › Editing's zero-crossing snap, as the window last stamped
     /// it (Ruling 4; default on).
     pub(crate) zero_crossings: bool,
+    /// Settings › Editing's default crossfade and external editor, as the
+    /// window last stamped them before a Region command (slice 10g
+    /// Ruling 7).
+    pub(crate) region_prefs: crate::region_commands::RegionPrefs,
     /// The Audio Editor's waveform and envelope (rows held, the read to
     /// run; slice 10f Task 4).
     pub(crate) audio_waves: crate::audio_editor::waves::AudioWaves,
@@ -343,6 +347,7 @@ impl DocumentModel {
             drum_extend: None,
             audio: Default::default(),
             zero_crossings: true,
+            region_prefs: Default::default(),
             audio_waves,
         };
         model.refresh_project_info();

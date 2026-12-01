@@ -1,0 +1,633 @@
+//! The Region menu's commands (slice 10g Task 1; Swift
+//! `M/RegionCommands.swift` and the arms of
+//! `M/ControlCommands.swift:618-631`): Normalize…, the fades to and from
+//! the cursor, Remove Fades, Crossfade, Remove Crossfade, the external
+//! sample editor's pair, and the channel's key-only
+//! `region.set_fade_shape`.
+//!
+//! Every entry takes the document it acts on and reads its selection and
+//! rows at the call: no edit is built from an earlier read.
+
+use std::path::PathBuf;
+
+use core_control::registry::ArgValue;
+use core_control::{ControlError, ErrorCode};
+use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand};
+use vizdaw_ffi::events::{EventKindRow, EventRow, FadeShapeRow};
+
+use crate::audio_editor::handles::FADE_SHAPES;
+pub use crate::audio_editor::model::{DEFAULT_PEAK_DB, NO_SELECTION};
+use crate::commands::{Ran, check_names, ran};
+use crate::document::DocumentModel;
+use crate::editing_prefs::CROSSFADE_DEFAULT;
+use crate::editor::GESTURE_OPEN;
+use crate::mixer::StripEntry;
+use crate::mixer::commands::thrown;
+
+pub const NORMALIZE: &str = "region.normalize";
+pub const FADE_IN: &str = "region.fade_in_to_cursor";
+pub const FADE_OUT: &str = "region.fade_out_from_cursor";
+pub const REMOVE_FADES: &str = "region.remove_fades";
+pub const CROSSFADE: &str = "region.crossfade";
+pub const REMOVE_CROSSFADE: &str = "region.remove_crossfade";
+/// Open in External Editor and Reload External Edit (plan 5f-3): one
+/// region (`M/RegionCommands.swift:13-18`).
+pub const OPEN_EXTERNAL: &str = "region.open_external";
+pub const RELOAD_EXTERNAL: &str = "region.reload_external";
+
+/// The Region menu's commands, in menu order (`M/RegionCommands.swift:31-33`,
+/// `S/AppCommands.swift:276-310`).
+pub const REGION_COMMANDS: &[&str] = &[
+    NORMALIZE,
+    FADE_IN,
+    FADE_OUT,
+    REMOVE_FADES,
+    CROSSFADE,
+    REMOVE_CROSSFADE,
+    OPEN_EXTERNAL,
+    RELOAD_EXTERNAL,
+];
+
+/// A fade's shape on the control channel (`M/RegionCommands.swift:24-26`):
+/// no menu item, so not in [`REGION_COMMANDS`].
+pub const SET_FADE_SHAPE: &str = "region.set_fade_shape";
+
+/// Decision 9: a crossfaded start's shape is the crossfade's
+/// (`M/RegionCommands.swift:28`).
+pub const CROSSFADED_START: &str =
+    "This region's start is a crossfade: set its shape with region.crossfade.";
+/// `M/RegionCommands.swift:47`.
+pub const NO_CROSSFADE_TARGET: &str =
+    "Select two overlapping audio regions on one track, or the later one.";
+/// `M/RegionCommands.swift:48`.
+pub const NO_CROSSFADE_MESSAGE: &str = "The selected region has no crossfade.";
+/// Keys, surfaces and the channel without a chosen editor
+/// (`M/RegionCommands.swift:52`, U+203A).
+pub const NO_EDITOR: &str = "Choose an external editor in Settings \u{203A} Editing.";
+/// `M/RegionCommands.swift:53`.
+pub const ONE_REGION_MESSAGE: &str = "Select one audio region first.";
+/// The longest `length_ms` the channel takes: an hour
+/// (`M/RegionCommands.swift:122`).
+pub const MAX_CROSSFADE_MS: f64 = 3_600_000.;
+
+/// The Normalize… sheet's strings (`S/AppCommands.swift:510-516`).
+pub const NORMALIZE_TITLE: &str = "Normalize";
+pub const NORMALIZE_MESSAGE: &str =
+    "Set the gain of each selected region so its loudest sample reaches this peak level (dB).";
+pub const NORMALIZE_LABEL: &str = "Peak level in dB";
+pub const NORMALIZE_BAD_LEVEL: &str = "Enter a level from \u{2212}96 to 0 dB, like -0.3.";
+
+/// The channel's bad `peak_db` (`M/ControlCommands.swift:623`).
+const BAD_PEAK: &str = "`peak_db` must be a level from -96 to 0 dB, like \"-0.3\"";
+/// Refusals with no word from the core (`M/RegionCommands.swift:90,170,180`).
+const REGION_REFUSED: &str = "The region command was refused.";
+const CROSSFADE_REFUSED: &str = "The crossfade was refused.";
+const REMOVE_CROSSFADE_REFUSED: &str = "Remove Crossfade was refused.";
+/// The external pair until its watcher lands (`M/RegionCommands.swift:86-87`).
+const USE_OPEN_MENU: &str = "Use Region \u{203A} Open in External Editor.";
+const USE_RELOAD_MENU: &str = "Use Region \u{203A} Reload External Edit.";
+/// `bad(...)`'s texts (`M/RegionCommands.swift:201-247,287-317`).
+const IDS_MISSING: &str =
+    "is missing: give `seq`, `lane` and `event` together, or none for the selection";
+const SHAPES: &str = "is linear, equal_power, exponential or s_curve";
+
+/// The editor `region.open_external` and keys use without `app`
+/// (`M/ExternalEditModel.swift:6-10`): none chosen, the chosen
+/// application, or the stub, which needs none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ExternalEditorChoice {
+    #[default]
+    None,
+    App(PathBuf),
+    Stub,
+}
+
+/// Settings › Editing's parts the Region commands read, stamped on the
+/// document before each command (Ruling 7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionPrefs {
+    /// The default crossfade, in milliseconds.
+    pub crossfade_ms: f64,
+    /// The external sample editor.
+    pub editor: ExternalEditorChoice,
+}
+
+impl Default for RegionPrefs {
+    fn default() -> Self {
+        RegionPrefs {
+            crossfade_ms: CROSSFADE_DEFAULT,
+            editor: ExternalEditorChoice::None,
+        }
+    }
+}
+
+impl DocumentModel {
+    /// The Region settings as the window last stamped them.
+    pub fn region_prefs(&self) -> &RegionPrefs {
+        &self.region_prefs
+    }
+
+    /// Hands Settings › Editing's Region parts to the document before a
+    /// command runs; written only when they changed.
+    pub fn set_region_prefs(&mut self, prefs: RegionPrefs) {
+        // A NaN length never equals itself: compare its bits.
+        let same = self.region_prefs.crossfade_ms.to_bits() == prefs.crossfade_ms.to_bits()
+            && self.region_prefs.editor == prefs.editor;
+        if !same {
+            self.region_prefs = prefs;
+        }
+    }
+}
+
+// The pure helpers.
+
+/// The level a text names ("-0.3", "−1", "0"): `None` unless it is a
+/// finite number from −96 to 0 (`M/RegionCommands.swift:117-121`).
+pub fn parse_peak(text: &str) -> Option<f64> {
+    let t = text.trim().replace('\u{2212}', "-");
+    let v: f64 = t.parse().ok()?;
+    (v.is_finite() && (-96.0..=0.0).contains(&v)).then_some(v)
+}
+
+/// A length in milliseconds: decimal text, finite, more than 0, at most
+/// an hour (`M/RegionCommands.swift:125-132`).
+pub fn parse_length_ms(text: &str) -> Option<f64> {
+    let t = StripEntry::clean(text)?;
+    if t.is_empty() || !t.chars().all(|c| "0123456789.eE+-".contains(c)) {
+        return None;
+    }
+    let v: f64 = t.parse().ok()?;
+    (v.is_finite() && v > 0. && v <= MAX_CROSSFADE_MS).then_some(v)
+}
+
+/// The shape a `shape` argument names (`M/RegionCommands.swift:135-143`).
+pub fn shape(text: &str) -> Option<FadeShapeRow> {
+    Some(match text {
+        "linear" => FadeShapeRow::Linear,
+        "equal_power" => FadeShapeRow::EqualPower,
+        "exponential" => FadeShapeRow::Exponential,
+        "s_curve" => FadeShapeRow::SCurve,
+        _ => return None,
+    })
+}
+
+/// The region's media rate, the project rate when the media is unknown,
+/// else 48 kHz (`M/RegionCommands.swift:147-151`).
+pub fn sample_rate(row: &EventRow, d: &DocumentModel) -> u32 {
+    let media = row.media.and_then(|id| {
+        d.media_rows()
+            .into_iter()
+            .find(|m| m.id == id)
+            .map(|m| m.sample_rate)
+    });
+    if let Some(r) = media.filter(|&r| r > 0) {
+        return r;
+    }
+    match d.project_info().map(|i| i.format.sample_rate) {
+        Some(r) if r > 0 => r,
+        _ => 48_000,
+    }
+}
+
+/// `ms` as frames at [`sample_rate`]: rounded, at least 1, at most 1e15
+/// (`M/RegionCommands.swift:155-159`). NaN is 1.
+pub fn frames_for_ms(ms: f64, row: &EventRow, d: &DocumentModel) -> u64 {
+    let f = (ms * f64::from(sample_rate(row, d)) / 1_000.).round();
+    if f >= 1. { f.min(1e15) as u64 } else { 1 }
+}
+
+// The selection.
+
+/// The later region the selection names (`M/RegionCommands.swift:60-79`):
+/// one selected region that starts inside another, or two selected
+/// regions of one selected track of which one starts inside the other,
+/// with its `(seq, lane)`. `None` for anything else.
+pub fn crossfade_target(d: &DocumentModel) -> Option<(EventRow, (u64, u64))> {
+    let s = d.selection();
+    let wanted = &s.events;
+    if !(wanted.len() == 1 || wanted.len() == 2) {
+        return None;
+    }
+    if wanted.len() == 2 && wanted[0] == wanted[1] {
+        return None;
+    }
+    for r in &s.lanes {
+        let rows = d.lane_events(r.seq, r.lane);
+        let picked: Vec<&EventRow> = rows.iter().filter(|e| wanted.contains(&e.id)).collect();
+        if picked.len() != wanted.len()
+            || !picked.iter().all(|e| e.kind == EventKindRow::AudioRegion)
+        {
+            continue;
+        }
+        let key = (r.seq, r.lane);
+        if let [one] = picked.as_slice() {
+            return one.overlap_with.map(|_| ((*one).clone(), key));
+        }
+        return picked
+            .iter()
+            .find(|r| picked.iter().any(|o| Some(o.id) == r.overlap_with))
+            .map(|r| ((*r).clone(), key));
+    }
+    None
+}
+
+/// The one selected event when it is an audio region on a selected
+/// track's active take (`M/RegionCommands.swift:332-341`).
+pub fn selected_region(d: &DocumentModel) -> Option<EventRow> {
+    let s = d.selection();
+    let [only] = s.events.as_slice() else {
+        return None;
+    };
+    for r in &s.lanes {
+        if let Some(e) = d.lane_events(r.seq, r.lane).iter().find(|e| e.id == *only) {
+            return (e.kind == EventKindRow::AudioRegion).then(|| e.clone());
+        }
+    }
+    None
+}
+
+// The entries.
+
+/// Whether `id`'s menu item is enabled (`M/RegionCommands.swift:65-71`):
+/// never during a drag; Crossfade needs a target, Remove Crossfade a
+/// crossfaded one, the external pair one selected event, the rest some.
+pub fn enabled(id: &str, d: &DocumentModel) -> bool {
+    if !REGION_COMMANDS.contains(&id) || d.gesture_open() {
+        return false;
+    }
+    match id {
+        CROSSFADE => crossfade_target(d).is_some(),
+        REMOVE_CROSSFADE => crossfade_target(d).is_some_and(|t| t.0.crossfade),
+        OPEN_EXTERNAL | RELOAD_EXTERNAL => d.selection().events.len() == 1,
+        _ => !d.selection().events.is_empty(),
+    }
+}
+
+/// No Region item shows a check mark (`M/RegionCommands.swift:72`).
+pub fn is_on(_id: &str, _d: &DocumentModel) -> bool {
+    false
+}
+
+/// The menu and keys. Normalize asks the UI for its level (the
+/// `"Normalize"` dialog); Crossfade takes the stamped default length. A
+/// refusal shows in the status line, and is returned.
+pub fn perform_from_menu(id: &str, d: &mut DocumentModel) -> Result<Ran, ControlError> {
+    let result = match id {
+        NORMALIZE => {
+            // Ask only when there is something to normalize.
+            if d.selection().events.is_empty() {
+                Err(unavailable(NO_SELECTION))
+            } else if d.gesture_open() {
+                Err(unavailable(GESTURE_OPEN))
+            } else {
+                return Err(normalize_dialog());
+            }
+        }
+        CROSSFADE => menu_crossfade(d),
+        REMOVE_CROSSFADE => menu_remove_crossfade(d),
+        _ => run(id, &[], d),
+    };
+    result.inspect_err(|e| {
+        if e.code != ErrorCode::DialogRequired {
+            d.set_status(Some(e.message.clone()));
+        }
+    })
+}
+
+/// The control channel: `id` with `args` on `d`.
+pub fn run(
+    id: &str,
+    args: &[(String, ArgValue)],
+    d: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    match id {
+        CROSSFADE | REMOVE_CROSSFADE => return run_channel(id, args, d),
+        SET_FADE_SHAPE => return run_set_fade_shape(args, d),
+        _ if !REGION_COMMANDS.contains(&id) => {
+            return Err(ControlError::new(
+                ErrorCode::UnknownId,
+                format!("There is no command {id}."),
+            ));
+        }
+        _ => {}
+    }
+    check_names(id, args)?;
+    if id == NORMALIZE {
+        // `M/ControlCommands.swift:620-625`: no text level names the
+        // dialog.
+        let Some(text) = text_arg(args, "peak_db") else {
+            return Err(normalize_dialog());
+        };
+        let Some(peak) = parse_peak(text) else {
+            return Err(ControlError::new(ErrorCode::InvalidParams, BAD_PEAK));
+        };
+        let events = d.selection().events.clone();
+        d.normalize_events_coded(&events, peak)?;
+        return Ok(ran(d));
+    }
+    // `M/RegionCommands.swift:80-91`.
+    let events = d.selection().events.clone();
+    if events.is_empty() {
+        return Err(unavailable(NO_SELECTION));
+    }
+    if d.gesture_open() {
+        return Err(unavailable(GESTURE_OPEN));
+    }
+    let edit = match id {
+        OPEN_EXTERNAL => return Err(unavailable(USE_OPEN_MENU)),
+        RELOAD_EXTERNAL => return Err(unavailable(USE_RELOAD_MENU)),
+        REMOVE_FADES => AudioEdit::RemoveFades { events },
+        _ => AudioEdit::FadeTo {
+            events,
+            at: d.last_transport().tick,
+            fade_in: id == FADE_IN,
+        },
+    };
+    if !d.edit(EditCommand::Audio { edit }) {
+        return Err(refusal(d, REGION_REFUSED));
+    }
+    Ok(ran(d))
+}
+
+/// `dialog_required` for Normalize…, answered by `peak_db`.
+fn normalize_dialog() -> ControlError {
+    ControlError::dialog(NORMALIZE_TITLE, &["peak_db"])
+}
+
+/// Region › Crossfade: the stamped default length, or the overlap if
+/// shorter, equal power, as one edit (`M/RegionCommands.swift:163-172`).
+fn menu_crossfade(d: &mut DocumentModel) -> Result<Ran, ControlError> {
+    if d.gesture_open() {
+        return Err(unavailable(GESTURE_OPEN));
+    }
+    let Some((row, _)) = crossfade_target(d) else {
+        return Err(unavailable(NO_CROSSFADE_TARGET));
+    };
+    let frames = frames_for_ms(d.region_prefs.crossfade_ms, &row, d);
+    let edit = AudioEdit::Crossfade {
+        event: row.id,
+        length: CrossfadeLengthRow::UpTo { frames },
+        shape: FadeShapeRow::EqualPower,
+    };
+    if !d.edit(EditCommand::Audio { edit }) {
+        return Err(refusal(d, CROSSFADE_REFUSED));
+    }
+    Ok(ran(d))
+}
+
+/// Region › Remove Crossfade: the fade in stays as a plain one
+/// (`M/RegionCommands.swift:175-183`).
+fn menu_remove_crossfade(d: &mut DocumentModel) -> Result<Ran, ControlError> {
+    if d.gesture_open() {
+        return Err(unavailable(GESTURE_OPEN));
+    }
+    let Some((row, _)) = crossfade_target(d).filter(|t| t.0.crossfade) else {
+        return Err(unavailable(NO_CROSSFADE_MESSAGE));
+    };
+    let edit = AudioEdit::RemoveCrossfade { event: row.id };
+    if !d.edit(EditCommand::Audio { edit }) {
+        return Err(refusal(d, REMOVE_CROSSFADE_REFUSED));
+    }
+    Ok(ran(d))
+}
+
+/// `region.crossfade` and `region.remove_crossfade` on the channel
+/// (`M/RegionCommands.swift:191-268`): the ids name the later region, or
+/// none name the selection's. Bad arguments are `invalid_params` before
+/// any edit; the core's refusals `failed`; a drag or no target
+/// `unavailable`. Never a dialog.
+fn run_channel(
+    id: &str,
+    args: &[(String, ArgValue)],
+    d: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    let bad = |param: &str, why: &str| ControlError::params(id, format!("`{param}` {why}"));
+    for name in ["seq", "lane", "event", "length_ms", "shape"] {
+        if args.iter().filter(|(n, _)| n == name).count() > 1 {
+            return Err(bad(name, "is given more than once"));
+        }
+    }
+    check_names(id, args)?;
+    ids_together(args).map_err(|missing| bad(missing, IDS_MISSING))?;
+    let mut length_ms = None;
+    let mut shape_row = FadeShapeRow::EqualPower;
+    if id == CROSSFADE {
+        if has(args, "length_ms") {
+            let ms = text_arg(args, "length_ms").and_then(parse_length_ms);
+            let Some(ms) = ms else {
+                return Err(bad(
+                    "length_ms",
+                    "must be text for milliseconds more than 0 and at most 3600000, like \"12.5\"",
+                ));
+            };
+            length_ms = Some(ms);
+        }
+        if has(args, "shape") {
+            let Some(s) = text_arg(args, "shape").and_then(shape) else {
+                return Err(bad("shape", SHAPES));
+            };
+            shape_row = s;
+        }
+    }
+    let row = if has(args, "event") {
+        let (seq, lane, event) = id_args(args).map_err(|(p, why)| bad(p, why))?;
+        if !d.lane_rows(seq).iter().any(|l| l.id == lane) {
+            return Err(bad("lane", "names no track of that sequence"));
+        }
+        let rows = d.lane_events(seq, lane);
+        let Some(row) = rows
+            .iter()
+            .find(|e| e.id == event && e.kind == EventKindRow::AudioRegion)
+        else {
+            return Err(bad(
+                "event",
+                "must be an audio region on that track's active take",
+            ));
+        };
+        if d.gesture_open() {
+            return Err(unavailable(GESTURE_OPEN));
+        }
+        row.clone()
+    } else {
+        if d.gesture_open() {
+            return Err(unavailable(GESTURE_OPEN));
+        }
+        let Some((row, _)) = crossfade_target(d) else {
+            return Err(unavailable(NO_CROSSFADE_TARGET));
+        };
+        if id == REMOVE_CROSSFADE && !row.crossfade {
+            return Err(unavailable(NO_CROSSFADE_MESSAGE));
+        }
+        row
+    };
+    let (edit, title) = if id == CROSSFADE {
+        let length = match length_ms {
+            Some(ms) => CrossfadeLengthRow::Frames {
+                frames: frames_for_ms(ms, &row, d),
+            },
+            None => CrossfadeLengthRow::UpTo {
+                frames: frames_for_ms(d.region_prefs.crossfade_ms, &row, d),
+            },
+        };
+        let edit = AudioEdit::Crossfade {
+            event: row.id,
+            length,
+            shape: shape_row,
+        };
+        (edit, "Crossfade Failed")
+    } else {
+        let edit = AudioEdit::RemoveCrossfade { event: row.id };
+        (edit, "Remove Crossfade Failed")
+    };
+    let result = d.session().edit(EditCommand::Audio { edit });
+    d.apply_result(result).map_err(|e| thrown(&e, title))?;
+    Ok(ran(d))
+}
+
+/// `region.set_fade_shape` (`M/RegionCommands.swift:281-330`): `fade`
+/// ("in" or "out") of the region the ids name, or of the one selected
+/// audio region, takes `shape`; both lengths are kept. Answers
+/// "Fade In: S-Curve". Bad arguments are `invalid_params`, an id that
+/// names nothing `unknown_id`, a crossfaded start `failed`, all before
+/// any edit.
+fn run_set_fade_shape(
+    args: &[(String, ArgValue)],
+    d: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    let id = SET_FADE_SHAPE;
+    let bad = |param: &str, why: &str| ControlError::params(id, format!("`{param}` {why}"));
+    let names = ["seq", "lane", "event", "fade", "shape"];
+    if let Some((other, _)) = args.iter().find(|(n, _)| !names.contains(&n.as_str())) {
+        let name: String = other.chars().take(64).collect();
+        return Err(bad(&name, &format!("is not a parameter of {id}")));
+    }
+    for name in names {
+        if args.iter().filter(|(n, _)| n == name).count() > 1 {
+            return Err(bad(name, "is given more than once"));
+        }
+    }
+    ids_together(args).map_err(|missing| bad(missing, IDS_MISSING))?;
+    if !has(args, "fade") {
+        return Err(bad("fade", "is missing: in or out"));
+    }
+    let fade_in = match text_arg(args, "fade") {
+        Some("in") => true,
+        Some("out") => false,
+        _ => return Err(bad("fade", "is in or out")),
+    };
+    if !has(args, "shape") {
+        return Err(bad(
+            "shape",
+            "is missing: linear, equal_power, exponential or s_curve",
+        ));
+    }
+    let shape_text = text_arg(args, "shape").unwrap_or_default();
+    let Some(new_shape) = shape(shape_text) else {
+        return Err(bad("shape", SHAPES));
+    };
+    let row = if has(args, "event") {
+        let (seq, lane, event) = id_args(args).map_err(|(p, why)| bad(p, why))?;
+        if !d.lane_rows(seq).iter().any(|l| l.id == lane) {
+            return Err(ControlError::new(
+                ErrorCode::UnknownId,
+                format!("{id}: `lane` names no track of that sequence"),
+            ));
+        }
+        let rows = d.lane_events(seq, lane);
+        let Some(row) = rows.iter().find(|e| e.id == event) else {
+            return Err(ControlError::new(
+                ErrorCode::UnknownId,
+                format!("{id}: `event` names no event on that track's active take"),
+            ));
+        };
+        if row.kind != EventKindRow::AudioRegion {
+            return Err(bad("event", "must be an audio region"));
+        }
+        if d.gesture_open() {
+            return Err(unavailable(GESTURE_OPEN));
+        }
+        row.clone()
+    } else {
+        if d.gesture_open() {
+            return Err(unavailable(GESTURE_OPEN));
+        }
+        selected_region(d).ok_or_else(|| unavailable(ONE_REGION_MESSAGE))?
+    };
+    if fade_in && row.crossfade {
+        return Err(ControlError::new(ErrorCode::Failed, CROSSFADED_START));
+    }
+    let mut new_in = row.fade_in;
+    let mut new_out = row.fade_out;
+    if fade_in {
+        new_in.shape = new_shape;
+    } else {
+        new_out.shape = new_shape;
+    }
+    if new_in != row.fade_in || new_out != row.fade_out {
+        let edit = AudioEdit::SetFades {
+            event: row.id,
+            fade_in: new_in,
+            fade_out: new_out,
+        };
+        let result = d.session().edit(EditCommand::Audio { edit });
+        d.apply_result(result)
+            .map_err(|e| thrown(&e, "Set Fade Shape Failed"))?;
+    }
+    let title = FADE_SHAPES
+        .iter()
+        .find(|(s, _)| *s == new_shape)
+        .map_or(shape_text, |(_, t)| *t);
+    let which = if fade_in { "Fade In" } else { "Fade Out" };
+    d.set_status(Some(format!("{which}: {title}")));
+    Ok(ran(d))
+}
+
+// Arguments.
+
+fn has(args: &[(String, ArgValue)], name: &str) -> bool {
+    args.iter().any(|(n, _)| n == name)
+}
+
+/// Swift `args.text(name)`: the first `name`'s text, if it is text.
+fn text_arg<'a>(args: &'a [(String, ArgValue)], name: &str) -> Option<&'a str> {
+    match args.iter().find(|(n, _)| n == name) {
+        Some((_, ArgValue::Text(t))) => Some(t),
+        _ => None,
+    }
+}
+
+/// Swift `MpeCommands.id`: a whole number from 0.
+fn id_arg(args: &[(String, ArgValue)], name: &str) -> Option<u64> {
+    match args.iter().find(|(n, _)| n == name) {
+        Some((_, ArgValue::Int(i))) => u64::try_from(*i).ok(),
+        _ => None,
+    }
+}
+
+/// `seq`, `lane` and `event` together or none: the first one missing.
+fn ids_together(args: &[(String, ArgValue)]) -> Result<(), &'static str> {
+    let names = ["seq", "lane", "event"];
+    let given = names.iter().filter(|n| has(args, n)).count();
+    if given == 0 || given == names.len() {
+        return Ok(());
+    }
+    Err(names.into_iter().find(|n| !has(args, n)).unwrap_or("event"))
+}
+
+/// The three ids, or the first bad one and why.
+fn id_args(args: &[(String, ArgValue)]) -> Result<(u64, u64, u64), (&'static str, &'static str)> {
+    let seq = id_arg(args, "seq").ok_or(("seq", "must be a sequence ID"))?;
+    let lane = id_arg(args, "lane").ok_or(("lane", "must be a track ID"))?;
+    let event = id_arg(args, "event").ok_or(("event", "must be a region ID"))?;
+    Ok((seq, lane, event))
+}
+
+fn unavailable(message: &str) -> ControlError {
+    ControlError::new(ErrorCode::Unavailable, message)
+}
+
+/// A refused edit: the status line's words, else `fallback`.
+fn refusal(d: &DocumentModel, fallback: &str) -> ControlError {
+    let message = d.status().filter(|s| !s.is_empty()).unwrap_or(fallback);
+    ControlError::new(ErrorCode::Failed, message)
+}

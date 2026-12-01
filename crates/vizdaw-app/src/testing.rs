@@ -4250,6 +4250,63 @@ pub fn audio_fake_with(o: AudioFakeOptions) -> FakeSession {
     f
 }
 
+/// The Region menu's document (Swift `RegionCommandsTests.model()`,
+/// `T/RegionCommandsTests.swift:10-14`): [`audio_fake`], so its regions
+/// 71–73 on Groove (3, 30) take Swift's events 5 and 6's place.
+pub fn region_fake() -> FakeSession {
+    audio_fake()
+}
+
+/// An audio region of media 5 ([`audio_media_row`], 48 kHz) with no
+/// fades (Swift `regionRow`, which used media 7 and the project's rate).
+fn xfade_region(id: u64, tick: i64, duration: i64, frames: u64) -> EventRow {
+    let mut r = EventRow::blank(id, tick, EventKindRow::AudioRegion);
+    r.duration = duration;
+    r.media = Some(5);
+    r.frames = frames;
+    r
+}
+
+/// The crossfade rows of 3/30 (`T/RegionCommandsTests.swift:85-93`): A
+/// (10, from tick 0) and B (11), which starts inside it, crossfaded over
+/// 24 000 frames.
+fn xfade_rows() -> Vec<EventRow> {
+    let a = xfade_region(10, 0, 61_440, 96_000);
+    let mut b = xfade_region(11, 30_720, 61_440, 96_000);
+    b.overlap_with = Some(10);
+    b.overlap_frames = 24_000;
+    b.crossfade = true;
+    vec![a, b]
+}
+
+/// Swift `crossfadeModel()` (`T/RegionCommandsTests.swift:85-100`) on
+/// [`region_fake`]: Groove (3, 30) holds A (10) and B (11), crossfaded
+/// over A; Chords (3, 31) holds the note (1) and a lone region C (12).
+pub fn crossfade_fake() -> FakeSession {
+    let f = region_fake();
+    f.set_events(3, 30, xfade_rows());
+    f.set_events(
+        3,
+        31,
+        vec![note_row(1, 0, 60), xfade_region(12, 0, 100, 10)],
+    );
+    f
+}
+
+/// Swift `fadeShapeModel()` (`T/RegionCommandsTests.swift:362-377`):
+/// [`crossfade_fake`] with D (13) on Groove, its fade in 96 frames and
+/// its fade out 480 (10 ms), both linear.
+pub fn fade_shape_fake() -> FakeSession {
+    let f = crossfade_fake();
+    let mut d = xfade_region(13, 200_000, 61_440, 96_000);
+    d.fade_in.length = 96;
+    d.fade_out.length = 480;
+    let mut rows = xfade_rows();
+    rows.push(d);
+    f.set_events(3, 30, rows);
+    f
+}
+
 /// A drum hit a sixteenth long, velocity `100 << 9` (Swift `drumHit`).
 pub fn drum_hit(id: u64, tick: i64) -> DrumHitRow {
     DrumHitRow {

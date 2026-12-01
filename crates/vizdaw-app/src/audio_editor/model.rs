@@ -9,6 +9,7 @@
 //! write nothing, and every write compares first: `writes` counts the
 //! calls that really changed something (10e Outcome 6).
 
+use core_control::{ControlError, ErrorCode};
 use vizdaw_ffi::MediaRow;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::control::{AudioEditorBoxRow, AudioEditorRegionRow, AudioEditorStateRow};
@@ -704,14 +705,27 @@ impl DocumentModel {
     /// (`M/RegionCommands.swift:96-114`). Busy sets the status to the
     /// core's message, with no alert; another error is reported.
     pub fn normalize_events(&mut self, events: &[u64], peak_db: f64) -> Result<(), String> {
+        self.normalize_events_coded(events, peak_db)
+            .map_err(|e| e.message)
+    }
+
+    /// [`DocumentModel::normalize_events`] with the channel's codes
+    /// (`M/ControlCommands.swift:779-786`): no events or an open drag is
+    /// `unavailable`, a level out of range or a refusal `failed`, a busy
+    /// core `busy`.
+    pub(crate) fn normalize_events_coded(
+        &mut self,
+        events: &[u64],
+        peak_db: f64,
+    ) -> Result<(), ControlError> {
         if events.is_empty() {
-            return Err(NO_SELECTION.into());
+            return Err(ControlError::new(ErrorCode::Unavailable, NO_SELECTION));
         }
         if self.gesture_open() {
-            return Err(GESTURE_OPEN.into());
+            return Err(ControlError::new(ErrorCode::Unavailable, GESTURE_OPEN));
         }
         if !(peak_db.is_finite() && (-96.0..=0.0).contains(&peak_db)) {
-            return Err(PEAK_RANGE.into());
+            return Err(ControlError::new(ErrorCode::Failed, PEAK_RANGE));
         }
         match self
             .session
@@ -724,14 +738,15 @@ impl DocumentModel {
             }
             Err(VizError::Busy { message }) => {
                 self.status = Some(message.clone());
-                Err(message)
+                Err(ControlError::new(ErrorCode::Busy, message))
             }
             Err(e) => {
                 self.report(&e);
-                Err(self
+                let message = self
                     .status
                     .clone()
-                    .unwrap_or_else(|| "Normalize was refused.".into()))
+                    .unwrap_or_else(|| "Normalize was refused.".into());
+                Err(ControlError::new(ErrorCode::Failed, message))
             }
         }
     }
