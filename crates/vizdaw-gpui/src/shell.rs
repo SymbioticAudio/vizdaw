@@ -872,6 +872,10 @@ impl DocumentWindow {
                         crate::editor_windows::open_editor_window(doc, w, cx);
                     });
                 }
+                // Window › Song Notes: the launch runs off the UI thread.
+                if let Some(path) = ran.open_notes {
+                    cx.defer(move |cx| crate::song_notes::launch(doc, path, cx));
+                }
                 if let Some(focus) = ran.focus {
                     self.focus_field(focus.field(), window, cx);
                 }

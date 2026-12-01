@@ -118,6 +118,7 @@ fn app_ran(status: Option<String>) -> Ran {
         open_editor_window: None,
         job: None,
         open_media_pool: false,
+        open_notes: None,
     }
 }
 

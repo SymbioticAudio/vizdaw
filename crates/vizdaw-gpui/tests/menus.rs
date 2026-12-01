@@ -162,7 +162,12 @@ fn the_menu_model_follows_the_swift_order() {
     }
     assert_eq!(
         ids(13),
-        [Some("window.mixer"), Some("window.plugin_manager")]
+        [
+            Some("window.mixer"),
+            Some("window.plugin_manager"),
+            Some("window.media_pool"),
+            Some("window.song_notes"),
+        ]
     );
     // Swift `AppCommands.swift:354-365`.
     assert_eq!(
@@ -2218,4 +2223,36 @@ mod modify_menu {
                 .partial_eq(&RunCommand::new("transport.play_stop"))
         }));
     }
+}
+
+#[test]
+fn the_window_menu_lists_the_pool_and_the_notes() {
+    let keymap = Keymap::default();
+    let doc = DocumentModel::new(Arc::new(vizdaw_app::testing::media_fake())).unwrap();
+    let m = menu_model(Some(&doc), &keymap);
+    let window = m.menus.iter().find(|s| s.title == "Window").unwrap();
+    let titles: Vec<&str> = window
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            ItemSpec::Command { title, .. } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        ["Mixer", "Plugin Manager", "Media Pool", "Song Notes"]
+    );
+    assert_eq!(item(&m, "Window", "Media Pool").0, "window.media_pool");
+    assert_eq!(item(&m, "Window", "Song Notes").0, "window.song_notes");
+    assert!(item(&m, "Window", "Media Pool").3);
+    assert!(item(&m, "Window", "Song Notes").3);
+    // With no document both are off (the Plugin Manager needs none).
+    let none = menu_model(None, &keymap);
+    assert!(!item(&none, "Window", "Media Pool").3);
+    assert!(!item(&none, "Window", "Song Notes").3);
+    assert!(item(&none, "Window", "Plugin Manager").3);
+    // Both are routed to the document commands.
+    assert!(menus::routed("window.media_pool"));
+    assert!(menus::routed("window.song_notes"));
 }

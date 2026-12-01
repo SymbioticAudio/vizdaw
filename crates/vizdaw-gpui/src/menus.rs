@@ -13,8 +13,8 @@ use core_control::registry;
 use gpui::{Action, App, Global, KeyBinding, Menu, MenuItem, SharedString, actions};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands::{
-    self, DOCUMENT_COMMANDS, DRUM_COMMANDS, MIXER_COMMANDS, MODIFY_COMMANDS, REGION_COMMANDS,
-    ROUTING_COMMANDS, TAKE_COMMANDS, TRANSPORT_COMMANDS, VIEW_COMMANDS,
+    self, DOCUMENT_COMMANDS, DRUM_COMMANDS, MEDIA_POOL_COMMANDS, MIXER_COMMANDS, MODIFY_COMMANDS,
+    REGION_COMMANDS, ROUTING_COMMANDS, TAKE_COMMANDS, TRANSPORT_COMMANDS, VIEW_COMMANDS,
 };
 use vizdaw_app::region_commands::SET_FADE_SHAPE;
 
@@ -259,6 +259,7 @@ pub fn routed(id: &str) -> bool {
         || VIEW_COMMANDS.contains(&id)
         || MIXER_COMMANDS.contains(&id)
         || MODIFY_COMMANDS.contains(&id)
+        || MEDIA_POOL_COMMANDS.contains(&id)
         || is_region(id)
 }
 
@@ -868,14 +869,16 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                 ],
             ),
             menu("Mixer", mixer_items(front)),
-            // The Media Pool and Song Notes come with their windows;
-            // macOS adds the window list. The Plugin Manager needs no
-            // document (`S/AppCommands.swift:161-162`).
+            // The Media Pool and Song Notes follow the Plugin Manager
+            // (`S/AppCommands.swift:166-172`); macOS adds the window list.
+            // The Plugin Manager needs no document (`:161-162`).
             menu(
                 "Window",
                 vec![
                     cmd("window.mixer"),
                     slice1(WINDOW_PLUGIN_MANAGER, "Plugin Manager", None, keymap),
+                    cmd("window.media_pool"),
+                    cmd("window.song_notes"),
                 ],
             ),
         ],

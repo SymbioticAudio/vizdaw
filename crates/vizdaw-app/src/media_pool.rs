@@ -17,12 +17,13 @@ use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::session::CopyRow;
 use vizdaw_ffi::{DocSnapshot, MediaOriginRow, MediaRow, MediaUseRow, VizError};
 
-use crate::alerts::{AlertItem, error_message};
+use crate::alerts::AlertItem;
 use crate::arrangement::bar_at;
 use crate::commands::{Ran, check_names, from_viz, ran};
 use crate::document::DocumentModel;
 use crate::editor::GESTURE_OPEN;
 use crate::relink::reason_text;
+use crate::song_notes::sentence;
 
 /// The alert title of a failed rename (`M/MediaModel.swift:144`).
 pub const RENAME_FAILED: &str = "Rename Failed";
@@ -55,13 +56,6 @@ pub const MEDIA_POOL_COMMANDS: &[&str] = &[
 /// answer (Ruling 6; new text).
 pub fn users_changed(name: &str) -> String {
     format!("The regions using \u{201C}{name}\u{201D} changed; choose Delete again.")
-}
-
-/// The session's words without their closing full stop, to end a sentence
-/// of ours (Swift `SongNotes.sentence`).
-pub fn sentence(e: &VizError) -> String {
-    let text = error_message(e);
-    text.strip_suffix('.').map(str::to_owned).unwrap_or(text)
 }
 
 // ---- The rows ----
@@ -441,14 +435,15 @@ fn unknown(id: &str) -> ControlError {
     ControlError::new(ErrorCode::Unavailable, format!("There is no command {id}."))
 }
 
-/// A menu entry (`Window › Media Pool`); Compact and Rename are key-only,
-/// and Song Notes is Task 2's.
+/// A menu entry (`Window › Media Pool` and `Window › Song Notes`); Compact
+/// and Rename are key-only.
 pub fn perform_from_menu(id: &str, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
     match id {
         "window.media_pool" => Ok(Ran {
             open_media_pool: true,
             ..ran(doc)
         }),
+        crate::song_notes::COMMAND => crate::song_notes::from_menu(doc),
         _ => Err(unknown(id)),
     }
 }
@@ -468,6 +463,7 @@ pub fn run(
                 ..ran(doc)
             })
         }
+        crate::song_notes::COMMAND => crate::song_notes::run(args, doc),
         "media.compact" => {
             check_names(id, args)?;
             refuse_drag(doc)?;

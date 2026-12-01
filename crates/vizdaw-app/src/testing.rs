@@ -544,6 +544,8 @@ struct Files {
     copies_list: Vec<vizdaw_ffi::session::CopyRow>,
     /// The problem lines `remove_co_producer_copies` answers.
     remove_problems: Vec<String>,
+    /// What `notes_path` answers (`None`: [`DEFAULT_NOTES_PATH`]).
+    notes_path: Option<Result<String, VizError>>,
     recheck: bool,
     project_info: Option<ProjectInfoRow>,
     bounce_check: Option<BounceCheckRow>,
@@ -4455,7 +4457,18 @@ impl DocSession for FakeSession {
             problems: s.files.remove_problems.clone(),
         })
     }
+    fn notes_path(&self) -> Result<String, VizError> {
+        let mut s = self.st();
+        s.calls.push("notes_path".into());
+        s.files
+            .notes_path
+            .clone()
+            .unwrap_or_else(|| Ok(DEFAULT_NOTES_PATH.into()))
+    }
 }
+
+/// What the fake's `notes_path` answers unless scripted.
+pub const DEFAULT_NOTES_PATH: &str = "/tmp/Song.vizdaw/Notes.md";
 
 /// "There is no media item <id>." (the fake's refusal of an unknown item).
 fn no_media(media: u64) -> VizError {
@@ -4480,6 +4493,12 @@ impl FakeSession {
     /// The Co-Producer copies `co_producer_copies` lists.
     pub fn set_copies(&self, rows: Vec<vizdaw_ffi::session::CopyRow>) {
         self.st().files.copies_list = rows;
+    }
+
+    /// What `notes_path` answers (Song Notes; default
+    /// [`DEFAULT_NOTES_PATH`]).
+    pub fn set_notes_path(&self, r: Result<String, VizError>) {
+        self.st().files.notes_path = Some(r);
     }
 
     /// The problem lines `remove_co_producer_copies` answers.

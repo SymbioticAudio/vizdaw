@@ -553,14 +553,20 @@ fn the_window_and_menu_entries() {
             Some((ErrorCode::Unavailable, format!("There is no command {id}.")))
         );
     }
-    assert_eq!(
-        failure(media_pool::run("window.song_notes", &[], &mut m)),
-        Some((
-            ErrorCode::Unavailable,
-            "There is no command window.song_notes.".into()
-        ))
+    // Song Notes is `song_notes`' (its own tests); it opens no pool.
+    assert!(
+        !media_pool::run("window.song_notes", &[], &mut m)
+            .unwrap()
+            .open_media_pool
     );
-    assert_eq!(f.calls(), before);
+    assert!(
+        !media_pool::perform_from_menu("window.song_notes", &mut m)
+            .unwrap()
+            .open_media_pool
+    );
+    let mut expected = before;
+    expected.extend(["notes_path".to_owned(), "notes_path".to_owned()]);
+    assert_eq!(f.calls(), expected);
     // The shared entries route here.
     assert_eq!(
         MEDIA_POOL_COMMANDS,

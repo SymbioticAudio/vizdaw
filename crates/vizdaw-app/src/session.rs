@@ -584,6 +584,8 @@ pub trait DocSession: Send + Sync {
         &self,
         names: Vec<String>,
     ) -> Result<vizdaw_ffi::session::RemovedCopiesRow, VizError>;
+    /// The song's notes file, made when absent (Window › Song Notes).
+    fn notes_path(&self) -> Result<String, VizError>;
 }
 
 impl DocSession for Session {
@@ -1225,6 +1227,9 @@ impl DocSession for Session {
         names: Vec<String>,
     ) -> Result<vizdaw_ffi::session::RemovedCopiesRow, VizError> {
         Session::remove_co_producer_copies(self, names)
+    }
+    fn notes_path(&self) -> Result<String, VizError> {
+        Session::notes_path(self)
     }
 }
 

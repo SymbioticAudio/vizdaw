@@ -56,6 +56,7 @@ pub mod relink;
 pub mod report_text;
 pub mod select_modify;
 pub mod session;
+pub mod song_notes;
 pub mod step_entry;
 pub mod store;
 pub mod strip_chart;

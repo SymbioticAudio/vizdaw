@@ -289,6 +289,9 @@ pub struct Ran {
     /// The UI is to open this document's Media Pool window, or bring it to
     /// the front (`window.media_pool`).
     pub open_media_pool: bool,
+    /// The UI is to open this file in the composer's own editor, off the UI
+    /// thread (Window › Song Notes; the channel never sets it).
+    pub open_notes: Option<String>,
 }
 
 /// A transport bar field a command asks the UI to focus. The UI answers
@@ -336,6 +339,7 @@ pub fn run_app(
         open_editor_window: None,
         job: None,
         open_media_pool: false,
+        open_notes: None,
     };
     let write = |r: Result<(), String>| r.map_err(failed);
     match id {
@@ -372,6 +376,7 @@ pub fn run_app(
                 open_editor_window: None,
                 job: None,
                 open_media_pool: false,
+                open_notes: None,
             })
         }
         _ => Err(ControlError::new(
@@ -640,6 +645,7 @@ pub(crate) fn ran(doc: &DocumentModel) -> Ran {
         open_editor_window: None,
         job: None,
         open_media_pool: false,
+        open_notes: None,
     }
 }
 

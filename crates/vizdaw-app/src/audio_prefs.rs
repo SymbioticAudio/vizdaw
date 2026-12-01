@@ -664,5 +664,6 @@ pub fn run_audio_set(
         open_editor_window: None,
         job: None,
         open_media_pool: false,
+        open_notes: None,
     })
 }

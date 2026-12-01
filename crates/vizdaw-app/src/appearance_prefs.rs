@@ -124,5 +124,6 @@ pub fn run_ui_theme(
         open_editor_window: None,
         job: None,
         open_media_pool: false,
+        open_notes: None,
     })
 }
