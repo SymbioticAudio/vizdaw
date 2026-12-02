@@ -1033,6 +1033,29 @@ fn many_waits_do_not_stall_other_calls(cx: &mut TestAppContext) {
     assert!(s.calls.reply_to(gone).is_none());
 }
 
+/// A slot's key reaches the window through `ui.key` (no command has it)
+/// and chooses its sequence, as the keyboard does.
+#[gpui::test]
+fn ui_key_presses_a_sequence_slot(cx: &mut TestAppContext) {
+    let mut beat = vizdaw_app::testing::seq(1, "Beat", false, 1);
+    beat.keyboard_slot = Some(vizdaw_ffi::snapshot::KeySlotRow {
+        key: "g".into(),
+        modifiers: 8,
+    });
+    let s = setup(
+        cx,
+        FakeSession::new(vec![beat, vizdaw_app::testing::seq(3, "Song", true, 0)]),
+    );
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    ok(call(
+        &s,
+        cx,
+        "ui.key",
+        json!({"key": "g", "modifiers": ["command"]}),
+    ));
+    assert_eq!(s.fake.plays_from().last(), Some(&(1, 0, None)));
+}
+
 #[gpui::test]
 fn ui_key_space_plays_and_stops(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());

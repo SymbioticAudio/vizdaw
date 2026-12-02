@@ -1708,12 +1708,34 @@ impl DocumentWindow {
             self.app.update(cx, |s, _| s.poll(doc));
             return;
         }
+        if let Some(seq) = self.slot_key(&event.keystroke, cx) {
+            cx.stop_propagation();
+            let doc = self.doc;
+            self.app.update(cx, |s, _| {
+                s.store.with_document(doc, |d, _| {
+                    if let Err(why) = d.press_slot(seq) {
+                        d.set_status(Some(why));
+                    }
+                });
+                s.poll(doc);
+            });
+            cx.notify();
+            return;
+        }
         if event.keystroke.key != "escape" {
             return;
         }
         if self.escape_menus(window, cx) {
             cx.stop_propagation();
         }
+    }
+
+    /// The sequence whose keyboard slot `k` presses in this window.
+    fn slot_key(&self, k: &Keystroke, cx: &Context<Self>) -> Option<u64> {
+        let s = self.app.read(cx);
+        let reserve = s.keys.reserve_number_row(&s.prefs);
+        let d = s.store.document(self.doc)?;
+        crate::sequences_pane::slot_pressed(k, d, s.keys.keymap(), reserve)
     }
 
     /// Escape's first work: a key held on the roll's keyboard strip is

@@ -9,13 +9,15 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use core_control::bindings::{self, Chord, Keymap};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, rgb,
 };
-use vizdaw_app::sequences::{NEW_SEQUENCE, Section, key_slot_text};
+use vizdaw_app::DocumentModel;
+use vizdaw_app::sequences::{NEW_SEQUENCE, Section, key_slot_text, slot_at};
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::snapshot::SeqRow;
 
@@ -39,6 +41,58 @@ pub const EMPTY: &str = "Empty";
 pub const DRUM_KIT: &str = "Drum Kit";
 
 /// A template item copying `name`'s tracks (`:65`).
+/// The chord a key press is, as `slot_at` takes it. A slot's ⌘ is Ctrl off
+/// macOS (as `menus::keystroke` draws it), so there Ctrl is ⌘.
+fn chord_of(k: &gpui::Keystroke, mac: bool) -> Option<Chord> {
+    let m = &k.modifiers;
+    let (command, control) = if mac {
+        (m.platform, m.control)
+    } else {
+        (m.control, false)
+    };
+    let mods =
+        u8::from(m.shift) | u8::from(control) << 1 | u8::from(m.alt) << 2 | u8::from(command) << 3;
+    // A key by its name (`g`, `f5`), else a named key as GPUI spells it
+    // (`enter`, `left`), the main key before the keypad's.
+    Chord::of_slot(&k.key, 0)
+        .map(|c| c.code)
+        .or_else(|| {
+            (0..=255u16).find(|&code| {
+                bindings::key_name(code)
+                    .filter(|n| !n.contains("Keypad"))
+                    .and_then(crate::menus::gpui_key)
+                    .is_some_and(|key| key == k.key)
+            })
+        })
+        .and_then(|code| Chord::new(code, mods))
+}
+
+/// The sequence whose keyboard slot `k` presses (Swift `KeyBindings`
+/// `:174-207`). `None` while a field has the keyboard and the stroke has
+/// no ⌘ or ⌃, and when a command has the chord: a command wins.
+pub(crate) fn slot_pressed(
+    k: &gpui::Keystroke,
+    d: &DocumentModel,
+    keys: &Keymap,
+    reserve: bool,
+) -> Option<u64> {
+    let mac = cfg!(target_os = "macos");
+    let m = &k.modifiers;
+    let chorded = if mac {
+        m.platform || m.control
+    } else {
+        m.control
+    };
+    if !d.transport_keys_enabled() && !chorded {
+        return None;
+    }
+    let chord = chord_of(k, mac)?;
+    let seq = slot_at(chord, &d.snapshot().sequences)?;
+    keys.lookup(chord, d.step_entry_on(), reserve)
+        .is_none()
+        .then_some(seq)
+}
+
 pub fn same_tracks_as(name: &str) -> String {
     format!("Same Tracks as {name}")
 }
