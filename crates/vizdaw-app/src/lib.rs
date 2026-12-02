@@ -35,6 +35,7 @@ pub mod jobs;
 pub mod key_prefs;
 pub mod lane_inputs;
 pub mod learn;
+pub mod licences;
 pub mod list;
 pub mod marker_list;
 pub mod media_pool;

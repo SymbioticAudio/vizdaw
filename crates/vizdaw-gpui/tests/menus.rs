@@ -2256,3 +2256,31 @@ fn the_window_menu_lists_the_pool_and_the_notes() {
     assert!(menus::routed("window.media_pool"));
     assert!(menus::routed("window.song_notes"));
 }
+
+#[test]
+fn the_app_menu_starts_with_licences() {
+    let keymap = Keymap::default();
+    let m = menu_model(None, &keymap);
+    let app = &m.menus[0];
+    assert_eq!(app.title, "VizDAW");
+    let shape: Vec<String> = app
+        .items
+        .iter()
+        .map(|i| match i {
+            ItemSpec::Command { title, .. } => title.clone(),
+            ItemSpec::Separator => "-".into(),
+            _ => "?".into(),
+        })
+        .collect();
+    assert_eq!(shape.len(), 5, "{shape:?}");
+    assert_eq!(shape[0], "Licences…");
+    assert_eq!(shape[1], "-");
+    assert_eq!(shape[2], "Settings…");
+    assert_eq!(shape[3], "-");
+    assert!(shape[4].starts_with("Quit"), "{shape:?}");
+    // Enabled with no document.
+    let (id, _, keys, enabled) = item(&m, "VizDAW", "Licences…");
+    assert_eq!(id, "app.licences");
+    assert!(enabled);
+    assert_eq!(keys, None);
+}
