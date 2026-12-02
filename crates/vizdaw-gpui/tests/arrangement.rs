@@ -2344,3 +2344,59 @@ fn a_channel_drag_moves_a_block(cx: &mut TestAppContext) {
     assert_eq!(s.fake.gesture_edits().last(), Some(&mv(&[1, 2], BAR, None)));
     assert!(!s.model(|d| d.gesture_open()), "released");
 }
+
+#[gpui::test]
+fn the_ruler_snaps_its_range_and_its_click(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(45., 10.), s.at(195., 10.));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(
+        s.time_range(),
+        Some(TickRange {
+            start: BAR / 4,
+            end: 5 * BAR / 4
+        })
+    );
+    let at = s.at(165., 10.);
+    s.click_at(at);
+    assert_eq!(s.locates().last(), Some(&format!("locate({BAR})")));
+    s.model_mut(|d| d.update_layout(|l| l.snap.enabled = false));
+    s.click_at(at);
+    assert_eq!(s.locates().last(), Some(&format!("locate({})", 165 * 384)));
+}
+
+#[gpui::test]
+fn follow_off_leaves_the_view(cx: &mut TestAppContext) {
+    let fake = with_blocks();
+    fake.set_transport(|t| {
+        t.seq = Some(3);
+        t.playing = false;
+        t.tick = 400 * BAR;
+        t.ticks_per_second = 0.;
+    });
+    let mut s = setup(cx, fake);
+    assert_eq!(s.value("button", "Follow").as_deref(), Some("on"));
+    s.click("button", "Follow");
+    assert_eq!(s.value("button", "Follow").as_deref(), Some("off"));
+    assert!(!s.model(|d| d.layout().follow));
+    s.fake.set_transport(|t| t.playing = true);
+    s.cx.executor().advance_clock(Duration::from_millis(300));
+    s.cx.run_until_parked();
+    let origin = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.arrangement().axis().origin())
+            .unwrap()
+    };
+    let doc = s.doc();
+    let playing = s.app.read_with(&s.cx, |a, _| {
+        a.transport(doc).is_some_and(|t| t.state().playing)
+    });
+    assert!(playing, "the transport is playing and read");
+    assert_eq!(origin(&mut s), 0, "the view stays put");
+    s.click("button", "Follow");
+    assert_eq!(s.value("button", "Follow").as_deref(), Some("on"));
+    s.cx.executor().advance_clock(Duration::from_millis(300));
+    s.cx.run_until_parked();
+    assert_eq!(origin(&mut s), 400 * BAR - 16 * 384);
+}

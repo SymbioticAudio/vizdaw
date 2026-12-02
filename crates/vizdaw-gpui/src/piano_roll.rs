@@ -1438,12 +1438,10 @@ impl DocumentWindow {
     /// `x` (Swift `RulerSelection.range`); `None` when empty.
     fn roll_ruler_range(&self, anchor: i64, x: f32, cx: &App) -> Option<TickRange> {
         let slot = self.piano_roll.slot;
-        let other = self.piano_roll.axis.tick_at(x);
+        let axis = self.piano_roll.axis;
         self.read_model(cx, |d| {
             let (snap, meter) = roll_snap(d, slot);
-            let a = snap.apply(anchor.min(other), &meter);
-            let b = snap.apply(anchor.max(other), &meter);
-            (b > a).then_some(TickRange { start: a, end: b })
+            vizdaw_app::arrangement::RulerSelection::range(anchor, x, &axis, &snap, &meter)
         })
         .flatten()
     }

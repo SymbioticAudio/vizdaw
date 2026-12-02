@@ -6,6 +6,7 @@
 
 use std::ops::RangeInclusive;
 
+use crate::editor::Snap;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
@@ -535,11 +536,18 @@ pub struct RulerSelection;
 
 impl RulerSelection {
     /// The range between the press (`anchor`, a tick, so it survives
-    /// auto-scroll) and the pointer at `x`; `None` when empty. Slice 3 has
-    /// no Snap setting: the ticks are raw.
-    pub fn range(anchor: i64, x: f32, axis: &TimeAxis) -> Option<TickRange> {
+    /// auto-scroll) and the pointer at `x`, both ends snapped by `snap`
+    /// over `meter`; `None` when empty (Swift `RulerSelection.range`).
+    pub fn range(
+        anchor: i64,
+        x: f32,
+        axis: &TimeAxis,
+        snap: &Snap,
+        meter: &[MeterEntryRow],
+    ) -> Option<TickRange> {
         let other = axis.tick_at(x);
-        let (a, b) = (anchor.min(other), anchor.max(other));
+        let a = snap.apply(anchor.min(other), meter);
+        let b = snap.apply(anchor.max(other), meter);
         (b > a).then_some(TickRange { start: a, end: b })
     }
 }

@@ -73,6 +73,8 @@ pub const DOTTED: &str = "Dotted";
 /// The Blocks rule menu's label and the Light menu's.
 pub const BLOCKS: &str = "Blocks";
 pub const LIGHT: &str = "Light";
+/// The tool bar's Follow toggle (`S/ArrangementPane.swift:107`).
+pub const FOLLOW: &str = "Follow";
 /// The block menu's items (Swift `ArrangementView.blockMenu`,
 /// `E/ArrangementView.swift:573-591`; the other detail editors come
 /// later).
@@ -497,6 +499,7 @@ impl Arrangement {
     pub(crate) fn follow(&mut self, state: &ArrangementState) {
         let width = self.width();
         if state.playing
+            && state.follow
             && width > 0.
             && let Some(tick) = state.playhead
             && let Some(origin) = PageFollow::origin(tick, &self.axis, width)
@@ -695,6 +698,7 @@ pub struct ToolbarState {
     pub snap: Snap,
     pub block_rule: BlockRuleSetting,
     pub light_mode: LightMode,
+    pub follow: bool,
     /// The Back button's title: "◀ " and the parent's name.
     pub back: Option<String>,
 }
@@ -706,6 +710,7 @@ impl ToolbarState {
             snap: doc.layout().snap,
             block_rule: doc.layout().block_rule,
             light_mode: doc.layout().light_mode,
+            follow: doc.layout().follow,
             back: doc.back_title(),
         }
     }
@@ -1011,6 +1016,18 @@ pub(crate) fn toolbar(
             cx,
         ));
     }
+    let follow = bar_button(
+        "follow",
+        FOLLOW,
+        FOLLOW,
+        62.,
+        state.follow,
+        Some(if state.follow { "on" } else { "off" }),
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.with_model(cx, |d| d.update_layout(|l| l.follow = !l.follow));
+    }));
     let zoom_out = transport_bar::cluster_button(
         "zoom-out",
         "\u{2212}",
@@ -1039,6 +1056,7 @@ pub(crate) fn toolbar(
         .child(division)
         .child(blocks)
         .child(light)
+        .child(follow)
         .child(div().flex_1())
         .child(zoom_out)
         .child(zoom_in)
@@ -1220,6 +1238,8 @@ pub struct ArrangementState {
     pub take_view: Option<TakeView>,
     /// How the blocks are drawn (light: outlines only).
     pub light_mode: LightMode,
+    /// The view follows the playhead (the layout's Follow).
+    pub follow: bool,
 }
 
 /// A take being recorded on row `index`, with its pieces' rows.
@@ -1272,6 +1292,7 @@ impl ArrangementState {
             takes: vec![],
             take_view: None,
             light_mode: LightMode::Auto,
+            follow: true,
         }
     }
 
@@ -1372,6 +1393,7 @@ impl ArrangementState {
             takes,
             take_view: doc.take_view(),
             light_mode: doc.layout().light_mode,
+            follow: doc.layout().follow,
         }
     }
 }
@@ -2371,9 +2393,24 @@ impl DocumentWindow {
         }));
     }
 
+    /// The arrangement's own Snap and the shown sequence's meter, as its
+    /// block drags use them.
+    fn ruler_snap(&self, cx: &App) -> (Snap, Vec<vizdaw_ffi::events::MeterEntryRow>) {
+        self.read_model(cx, |d| {
+            let meter = d
+                .selected_seq()
+                .and_then(|s| d.sequence_info(s))
+                .map(|i| i.meter.clone())
+                .unwrap_or_default();
+            (d.layout().snap, meter)
+        })
+        .unwrap_or_default()
+    }
+
     /// The pointer moved to window x `at` during a ruler press.
     fn ruler_drag_to(&mut self, at: Pixels, cx: &mut Context<Self>) {
         let origin = self.arrangement.layout.get().origin.x;
+        let (snap, meter) = self.ruler_snap(cx);
         let a = &mut self.arrangement;
         let Some(d) = a.drag.as_mut() else { return };
         d.x = f32::from(at - origin);
@@ -2383,7 +2420,7 @@ impl DocumentWindow {
             }
             d.moved = true;
         }
-        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis);
+        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis, &snap, &meter);
         if AutoScroll::speed(d.x, a.width()) != 0. {
             self.start_auto_scroll(cx);
         }
@@ -2394,6 +2431,7 @@ impl DocumentWindow {
     /// left the edges. A block drag runs again with the pointer where it
     /// is, so the block follows the scrolled view.
     fn auto_scroll_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let (snap, meter) = self.ruler_snap(cx);
         let a = &mut self.arrangement;
         let width = a.width();
         if a.drag.is_none()
@@ -2421,7 +2459,7 @@ impl DocumentWindow {
             return false;
         }
         a.axis = a.axis.scrolled_by(v / 60.);
-        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis);
+        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis, &snap, &meter);
         cx.notify();
         true
     }
@@ -2438,7 +2476,9 @@ impl DocumentWindow {
                 self.with_model(cx, |m| m.select_range(range));
             }
         } else {
-            self.with_model(cx, |m| m.locate(d.anchor));
+            let (snap, meter) = self.ruler_snap(cx);
+            let at = snap.apply(d.anchor, &meter);
+            self.with_model(cx, |m| m.locate(at));
             let doc = self.doc();
             self.app().update(cx, |s, cx| {
                 s.poll(doc);
