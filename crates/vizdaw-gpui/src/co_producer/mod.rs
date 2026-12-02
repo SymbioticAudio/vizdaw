@@ -14,6 +14,7 @@ pub mod facts_macos;
 pub mod live;
 #[cfg(target_os = "linux")]
 pub mod peer_linux;
+pub mod press;
 pub mod secret;
 #[cfg(target_os = "linux")]
 pub mod store_linux;

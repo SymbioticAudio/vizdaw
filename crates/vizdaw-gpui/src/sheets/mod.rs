@@ -1,12 +1,13 @@
 //! The document sheets of the File menu (slices 7b Tasks 4–6 and 7c),
-//! Region › Normalize… (slice 10g), Takes › Rename… (slice 10h) and the
-//! Media Pool's Rename Media and copies offer (slice 10j), each a
-//! [`crate::sheet_host::Sheet`].
+//! Region › Normalize… (slice 10g), Takes › Rename… (slice 10h), the
+//! Media Pool's Rename Media and copies offer (slice 10j) and Co-Producer's
+//! approval sheet (slice 10l), each a [`crate::sheet_host::Sheet`].
 
 pub mod aaf;
 pub mod add_surface;
 pub(crate) mod audio_format;
 pub mod bounce;
+pub mod co_producer_approval;
 pub mod copies_offer;
 pub mod customize_transport;
 pub mod dawproject;

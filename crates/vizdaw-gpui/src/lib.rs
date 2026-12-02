@@ -303,6 +303,8 @@ pub fn commit_renames(cx: &mut App) {
 /// Closes every plug-in editor, then every document (stopping its
 /// transport, dropping it so no poll reads a closed session), and quits.
 pub fn quit_now(cx: &mut App) {
+    // Co-Producer's requests end first (Swift `applicationWillTerminate`).
+    control::co_producer::quit(cx);
     let app = AppState::global(cx);
     app.update(cx, |s, cx| {
         // Before any session drops: no plug-in outlives its parent view.

@@ -1108,11 +1108,16 @@ fn apply_call(
     match decided {
         Err(e) => now(Err(e)),
         Ok(Approve::Run(approval)) => now(apply_plan(token, &plan, doc, &stamp, approval, cx)),
-        Ok(Approve::Wait) => Answer::Later(Later::Approval {
-            doc,
-            preview: token.to_owned(),
-            outcome: None,
-        }),
+        Ok(Approve::Wait) => {
+            // The sheet shows itself; VizDAW asks for the composer's
+            // attention, once (`SheetApprover.ask`).
+            crate::sheets::co_producer_approval::ask(cx);
+            Answer::Later(Later::Approval {
+                doc,
+                preview: token.to_owned(),
+                outcome: None,
+            })
+        }
     }
 }
 
@@ -1550,6 +1555,21 @@ pub(crate) fn alert_failure(a: &AlertItem) -> ControlError {
 
 // ---------------------------------------------------------------------
 // Requests and the switch
+
+/// The app quits (`S/VizDAWApp.swift:327-331`, `CoProducerSettings.quit`):
+/// before any document closes, the server stops (its waiting calls hear
+/// `shutting_down`) and every request ends, every open approval sheet a
+/// no, so no later Allow applies what its caller was never answered. The
+/// off marker and the saved switch stay as they are.
+pub fn quit(cx: &mut App) {
+    let was_on = AppState::global(cx).update(cx, |s, _| {
+        s.co_producer.as_mut().is_some_and(|co| co.settings.quit())
+    });
+    if was_on {
+        stop(cx);
+    }
+    tidy(true, cx);
+}
 
 /// Every document's request (`:441-453`): ended when idle for
 /// [`IDLE_MS`], or, when `all` (the switch went off), ended now, every
