@@ -13,7 +13,7 @@ pub mod ticker;
 pub use clients::{
     ApprovalStore, ClientFacts, ClientIdentity, CodeFacts, MemoryApprovalStore, NoClientFacts,
     StandingApproval, parse_nul_list, parse_proc_args, parse_proc_stat, shown,
-    standing_approval_for,
+    standing_approval_for, unsigned_facts,
 };
 pub use settings::{ApprovalRow, CoProducerSettings, CoProducerSink, make_private, support_path};
 pub use stand_ins::{StandInFolders, byte_count_file};

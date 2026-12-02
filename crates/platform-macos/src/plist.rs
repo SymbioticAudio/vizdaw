@@ -14,7 +14,7 @@
 
 use objc2_core_foundation::{
     CFData, CFDictionary, CFPropertyListCreateData, CFPropertyListCreateWithData,
-    CFPropertyListFormat,
+    CFPropertyListFormat, CFString, CFType,
 };
 use std::ptr;
 
@@ -123,6 +123,28 @@ pub fn to_binary(plist: &[u8]) -> Result<Vec<u8>, String> {
     }
     let xml = CFPropertyListFormat::XMLFormat_v1_0;
     convert(plist, CFPropertyListFormat::BinaryFormat_v1_0, xml, NOT_XML)
+}
+
+/// The string under `key` in a property-list dictionary (an `.app`'s
+/// `Info.plist`, XML or binary); None when the list cannot be read, is
+/// not a dictionary, or holds no string there. Reading builds the list
+/// once, so a binary list's shared objects cost nothing extra.
+pub fn string_value(plist: &[u8], key: &str) -> Option<String> {
+    sized(plist).ok()?;
+    let data = CFData::from_bytes(plist);
+    let mut got = CFPropertyListFormat(0);
+    // SAFETY: `data` is a valid CFData; options 0 (immutable); `got` is a
+    // valid format out-pointer; a null error pointer is allowed.
+    let parsed = unsafe {
+        CFPropertyListCreateWithData(None, Some(&data), 0, &raw mut got, ptr::null_mut())
+    }?;
+    let dict = parsed.downcast_ref::<CFDictionary>()?;
+    // SAFETY: a property list's dictionary holds CF objects under string
+    // keys; every value is only read as a `CFType` and checked by
+    // `downcast_ref` before use.
+    let dict = unsafe { dict.cast_unchecked::<CFString, CFType>() };
+    let value = dict.get(&CFString::from_str(key))?;
+    value.downcast_ref::<CFString>().map(ToString::to_string)
 }
 
 // ---- a binary list's written size ----

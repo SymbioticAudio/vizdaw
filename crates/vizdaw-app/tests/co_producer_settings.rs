@@ -15,7 +15,7 @@ use vizdaw_app::co_producer::settings::{
 use vizdaw_app::co_producer::{
     ApprovalStore, ClientIdentity, CoProducerSettings, CodeFacts, MemoryApprovalStore,
     NoClientFacts, StandInFolders, StandingApproval, byte_count_file, make_private, parse_nul_list,
-    parse_proc_args, parse_proc_stat, shown, standing_approval_for, support_path,
+    parse_proc_args, parse_proc_stat, shown, standing_approval_for, support_path, unsigned_facts,
 };
 use vizdaw_app::testing::{FakeClientFacts as F, FakeSink};
 use vizdaw_ffi::VizError;
@@ -824,6 +824,42 @@ fn proc_parsers_read_what_the_os_writes() {
 
     assert_eq!(parse_nul_list(b"a\0b\0\0"), ["a", "b"]);
     assert!(parse_nul_list(b"").is_empty());
+}
+
+/// A process with no code signature to check (Linux, Ruling 8): its path,
+/// parent, start and launch list, never valid and with no team or cdhash,
+/// so `decide` can only make it unverified.
+#[test]
+fn unsigned_facts_are_never_valid() {
+    let stat = "4242 (x y) S 17 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000";
+    let f = unsigned_facts(
+        4242,
+        Some("/usr/bin/x".into()),
+        stat,
+        b"x\0--a\0",
+        b"HOME=/h\0",
+    )
+    .unwrap();
+    assert_eq!((f.pid, f.parent, f.started), (4242, 17, 987_654));
+    assert_eq!(f.path.as_deref(), Some("/usr/bin/x"));
+    assert_eq!(f.launch, ["x", "--a", "HOME=/h"]);
+    assert!(!f.valid && !f.hardened && !f.get_task_allow);
+    assert_eq!(
+        (f.team, f.identifier, f.cdhash, f.app_bundle),
+        (None, None, None, None)
+    );
+    // An unreadable stat is no process; an unreadable path is no path.
+    assert_eq!(unsigned_facts(4242, None, "garbage", b"", b""), None);
+    assert_eq!(
+        unsigned_facts(4242, None, stat, b"", b"").unwrap().path,
+        None
+    );
+}
+
+/// A store says what it is; memory unless it is the platform's.
+#[test]
+fn the_memory_store_says_memory() {
+    assert_eq!(MemoryApprovalStore::new().kind(), "memory");
 }
 
 #[cfg(unix)]

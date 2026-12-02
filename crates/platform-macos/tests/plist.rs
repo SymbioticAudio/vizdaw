@@ -6,6 +6,7 @@
 use core_host::PluginInstance;
 use core_model::mixer::ParamId;
 use platform_macos::au;
+use platform_macos::plist;
 use platform_macos::plist::{to_binary, to_xml, written_size};
 
 const DELAY: &str = "aufx/dely/appl";
@@ -280,4 +281,36 @@ fn the_estimate_covers_indents_and_escapes() {
         let est = written_size(&list, u64::MAX).unwrap();
         assert!(est >= real, "{est} < {real}");
     }
+}
+
+/// An `.app`'s `Info.plist` strings (slice 10l Task 5: the name of an app
+/// that asks through Co-Producer), from XML and binary lists alike.
+#[test]
+fn info_strings_are_read() {
+    let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Tool</string>
+<key>CFBundleExecutable</key><string>tool-bin</string>
+<key>LSUIElement</key><true/>
+</dict></plist>"#;
+    assert_eq!(
+        plist::string_value(xml, "CFBundleName").as_deref(),
+        Some("Tool")
+    );
+    assert_eq!(
+        plist::string_value(xml, "CFBundleExecutable").as_deref(),
+        Some("tool-bin")
+    );
+    // Missing, or not a string: none.
+    assert_eq!(plist::string_value(xml, "CFBundleDisplayName"), None);
+    assert_eq!(plist::string_value(xml, "LSUIElement"), None);
+    let binary = plist::to_binary(xml).unwrap();
+    assert_eq!(
+        plist::string_value(&binary, "CFBundleName").as_deref(),
+        Some("Tool")
+    );
+    assert_eq!(plist::string_value(b"not a list", "CFBundleName"), None);
+    assert_eq!(plist::string_value(b"", "CFBundleName"), None);
+    let array = br#"<plist version="1.0"><array><string>a</string></array></plist>"#;
+    assert_eq!(plist::string_value(array, "CFBundleName"), None);
 }

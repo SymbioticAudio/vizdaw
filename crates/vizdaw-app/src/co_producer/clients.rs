@@ -303,6 +303,11 @@ pub trait ApprovalStore: Send + Sync {
     fn load(&self) -> Vec<StandingApproval>;
     /// Replaces them all.
     fn save(&self, all: &[StandingApproval]) -> Result<(), String>;
+    /// Which store this is: "memory", or the platform's ("keychain" on
+    /// macOS, "secret-service" on Linux).
+    fn kind(&self) -> &'static str {
+        "memory"
+    }
 }
 
 /// Approvals in memory, as the store's JSON (so bad bytes read as none).
@@ -403,4 +408,35 @@ pub fn parse_nul_list(bytes: &[u8]) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect()
+}
+
+/// The facts of a process with no code signature to check (Linux, Ruling
+/// 8): its executable's `path`, the parent and start time from its
+/// `/proc/<pid>/stat` text, and its `cmdline` then `environ`. Never valid,
+/// with no team, identifier or cdhash, so [`ClientIdentity::decide`] can
+/// only make its caller unverified. None when `stat` cannot be read.
+pub fn unsigned_facts(
+    pid: i32,
+    path: Option<String>,
+    stat: &str,
+    cmdline: &[u8],
+    environ: &[u8],
+) -> Option<CodeFacts> {
+    let (parent, started) = parse_proc_stat(stat)?;
+    let mut launch = parse_nul_list(cmdline);
+    launch.extend(parse_nul_list(environ));
+    Some(CodeFacts {
+        pid,
+        parent,
+        started,
+        valid: false,
+        team: None,
+        identifier: None,
+        cdhash: None,
+        hardened: false,
+        get_task_allow: false,
+        path,
+        app_bundle: None,
+        launch,
+    })
 }

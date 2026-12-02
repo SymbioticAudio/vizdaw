@@ -173,6 +173,10 @@ pub struct AppState {
     /// What the Plugin Manager's Reveal runs (the system's file manager,
     /// off the UI thread; tests record).
     pub plugin_revealer: std::sync::Arc<dyn vizdaw_app::plugin_manager::Revealer>,
+    /// Co-Producer: the switch, time counting, the stand-ins and the
+    /// approvals waiting ([`crate::co_producer::live::install`] at launch;
+    /// none in tests until a test installs one).
+    pub co_producer: Option<vizdaw_app::co_producer::CoProducer>,
 }
 
 /// The poll's interval while a retry waits on Busy (Swift's 60 Hz tick).
@@ -217,6 +221,7 @@ impl AppState {
             plugin_manager_open: false,
             plugin_manager_window: None,
             plugin_revealer: std::sync::Arc::new(vizdaw_app::plugin_manager::SystemRevealer),
+            co_producer: None,
         }
     }
 

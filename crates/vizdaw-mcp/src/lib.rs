@@ -58,11 +58,21 @@ const MAX_FIRST_NOTES: usize = 64 << 10;
 const MAX_SCREENSHOT: u64 = 64 << 20;
 
 /// Where VizDAW keeps its files, found as the app finds it (Ruling 10):
-/// `VIZDAW_SUPPORT_DIR`, else `$HOME/Library/Application Support/VizDAW`.
-/// Err, a sentence for stderr, when the one used is missing or not
+/// `VIZDAW_SUPPORT_DIR`, else `$HOME/Library/Application Support/VizDAW`
+/// on macOS and `$HOME/.local/share/vizdaw` elsewhere. Err, a sentence for stderr, when the one used is missing or not
 /// absolute: there is no fallback to a folder other users may write.
 pub fn support_dir_from_env() -> Result<PathBuf, String> {
-    if let Some(d) = std::env::var_os("VIZDAW_SUPPORT_DIR") {
+    support_dir_from(|k| std::env::var_os(k))
+}
+
+/// [`support_dir_from_env`] over `var`, the environment's reader: the
+/// default is `$HOME/Library/Application Support/VizDAW` on macOS and
+/// `$HOME/.local/share/vizdaw` elsewhere, the folder the app's
+/// Co-Producer uses.
+pub fn support_dir_from(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, String> {
+    if let Some(d) = var("VIZDAW_SUPPORT_DIR") {
         let d = PathBuf::from(d);
         if !d.is_absolute() {
             return Err("vizdaw-mcp: VIZDAW_SUPPORT_DIR must be an absolute path.".into());
@@ -75,11 +85,14 @@ pub fn support_dir_from_env() -> Result<PathBuf, String> {
         }
         return Ok(d);
     }
-    match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) if home.is_absolute() => Ok(home
-            .join("Library")
-            .join("Application Support")
-            .join("VizDAW")),
+    match var("HOME").map(PathBuf::from) {
+        Some(home) if home.is_absolute() => Ok(if cfg!(target_os = "macos") {
+            home.join("Library")
+                .join("Application Support")
+                .join("VizDAW")
+        } else {
+            home.join(".local").join("share").join("vizdaw")
+        }),
         _ => Err(
             "vizdaw-mcp: HOME is not set to an absolute path, so VizDAW's folder cannot be found."
                 .into(),
@@ -1347,6 +1360,27 @@ fn other_song() -> Value {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    /// The default folder is the app's Co-Producer folder on each
+    /// platform; `VIZDAW_SUPPORT_DIR` wins when set (Ruling 3).
+    #[test]
+    fn support_dir_follows_the_platform() {
+        let home = |k: &str| (k == "HOME").then(|| std::ffi::OsString::from("/h"));
+        let want = if cfg!(target_os = "macos") {
+            "/h/Library/Application Support/VizDAW"
+        } else {
+            "/h/.local/share/vizdaw"
+        };
+        assert_eq!(support_dir_from(home).unwrap(), PathBuf::from(want));
+        let set = |k: &str| match k {
+            "HOME" => Some("/h".into()),
+            "VIZDAW_SUPPORT_DIR" => Some("/s/vizdaw".into()),
+            _ => None,
+        };
+        assert_eq!(support_dir_from(set).unwrap(), PathBuf::from("/s/vizdaw"));
+        assert!(support_dir_from(|k| (k == "HOME").then(|| "h".into())).is_err());
+        assert!(support_dir_from(|_| None).is_err());
+    }
 
     #[test]
     fn screenshot_names() {
