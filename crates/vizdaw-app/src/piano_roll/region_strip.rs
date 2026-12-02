@@ -4,12 +4,18 @@
 
 use std::collections::HashMap;
 
+use std::time::Instant;
+
+use vizdaw_ffi::StripKindRow;
+use vizdaw_ffi::StripRow;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
-use vizdaw_ffi::events::{EventRow, MeterEntryRow};
+use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 
 use super::NoteDrag;
-use crate::arrangement::{Point, Rect, TimeAxis};
-use crate::editor::Snap;
+use crate::arrangement::{MachineEvent, Modifiers, Point, Rect, TimeAxis, ToolMachine};
+use crate::document::DocumentModel;
+use crate::editor::{DetailSlot, GESTURE_OPEN, Snap};
+use crate::select_modify::GestureOrigin;
 use crate::track_routing::NO_OUTPUT;
 
 /// One line's height (`E/RegionStrip.swift:35`).
@@ -202,5 +208,339 @@ pub fn strip_label(name: &str, offline: bool) -> String {
         (false, _) => name.to_owned(),
         (true, true) => "Offline".to_owned(),
         (true, false) => format!("{name} \u{2014} Offline"),
+    }
+}
+
+/// The strip's frame for one pointer event: the time axis and the lines
+/// as drawn, in strip points (x includes the side column, y runs from the
+/// strip's top).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripFrame {
+    pub axis: TimeAxis,
+    pub lines: Vec<RegionLine>,
+}
+
+/// A region move in progress: the region, the tick it was pressed at and
+/// the gesture it opened.
+#[derive(Debug, Clone, PartialEq)]
+struct StripMove {
+    item: RegionItem,
+    start_tick: i64,
+    serial: Option<u64>,
+}
+
+/// The strip's pointer state: the tool machine and the move in progress.
+#[derive(Debug, Clone, Default)]
+pub struct StripPointer {
+    machine: ToolMachine<RegionHit>,
+    moving: Option<StripMove>,
+}
+
+impl StripPointer {
+    /// A press is held (not yet released or cancelled).
+    pub fn pressing(&self) -> bool {
+        !matches!(self.machine.phase(), crate::arrangement::Phase::Idle)
+    }
+
+    /// A region move is open.
+    pub fn moving(&self) -> bool {
+        self.moving.is_some()
+    }
+}
+
+impl DocumentModel {
+    /// The shown tracks with their output path and audio regions
+    /// (`M/PianoRollModel.swift:136-138`); events are the cached reads.
+    pub fn roll_region_lanes_in(&self, slot: DetailSlot) -> Vec<RegionLane> {
+        self.roll_lane_notes_in(slot)
+            .iter()
+            .map(|l| RegionLane {
+                lane: l.lane,
+                output: self.roll_row(l.lane).and_then(|r| r.audio_out),
+                regions: self
+                    .lane_events_read(l.lane.seq, l.lane.lane)
+                    .rows
+                    .iter()
+                    .filter(|e| e.kind == EventKindRow::AudioRegion)
+                    .cloned()
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// The mixer's audio-path strips by path; empty while no mixer is
+    /// made, and never makes one (`:142-151`).
+    pub fn roll_output_strips(&self) -> HashMap<u64, StripRow> {
+        self.mixer()
+            .map(|m| {
+                m.strips()
+                    .filter_map(|s| match s.kind {
+                        StripKindRow::AudioPath { path } => Some((path, s.clone())),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// [`lines`] over `slot`'s region lanes, named by their strips, else
+    /// by the first track's output name.
+    pub fn roll_region_lines_in(&self, slot: DetailSlot) -> Vec<RegionLine> {
+        let lanes = self.roll_region_lanes_in(slot);
+        let strips = self.roll_output_strips();
+        let mut names: HashMap<u64, String> =
+            strips.iter().map(|(o, s)| (*o, s.name.clone())).collect();
+        for l in &lanes {
+            let Some(o) = l.output else { continue };
+            if names.contains_key(&o) {
+                continue;
+            }
+            if let Some(n) = self.roll_row(l.lane).and_then(|r| r.audio_out_name) {
+                names.insert(o, n);
+            }
+        }
+        lines(&lanes, &names)
+    }
+
+    /// Mutes or unmutes the output path's strip (`:156-190`).
+    pub fn set_output_mute(&mut self, output: u64, on: bool) {
+        self.click_output(output, on, false);
+    }
+
+    /// Solos or unsolos the output path's strip.
+    pub fn set_output_solo(&mut self, output: u64, on: bool) {
+        self.click_output(output, on, true);
+    }
+
+    /// M or S as the mixer's click gesture, so a strip that writes records
+    /// it; nothing while a drag is open.
+    fn click_output(&mut self, output: u64, on: bool, solo: bool) {
+        if self.gesture().is_some() {
+            self.set_status(Some(GESTURE_OPEN.into()));
+            return;
+        }
+        let clicked = self.with_mixer(|m, d| {
+            let Some(s) = m
+                .strips()
+                .find(|s| matches!(s.kind, StripKindRow::AudioPath { path } if path == output))
+            else {
+                d.set_status(Some(NO_STRIP_MESSAGE.into()));
+                return;
+            };
+            let (id, now) = (s.id, if solo { s.solo } else { s.mute });
+            if now != on {
+                let at = Instant::now();
+                if solo {
+                    m.toggle_solo(d, id, at);
+                } else {
+                    m.toggle_mute(d, id, at);
+                }
+            }
+        });
+        // No mixer: its own alert says why.
+        let _ = clicked;
+    }
+
+    /// A press on the strip.
+    pub fn strip_mouse_down_in(
+        &mut self,
+        slot: DetailSlot,
+        p: &mut StripPointer,
+        f: &StripFrame,
+        at: Point,
+        clicks: u32,
+        m: Modifiers,
+    ) {
+        let hit = hit(at, &f.lines, &f.axis);
+        let events = p.machine.down(hit, at, clicks, m);
+        self.region_strip_events(slot, p, f, &events);
+    }
+
+    /// The pointer moved with the button down.
+    pub fn strip_mouse_drag_in(
+        &mut self,
+        slot: DetailSlot,
+        p: &mut StripPointer,
+        f: &StripFrame,
+        to: Point,
+        m: Modifiers,
+    ) {
+        let events = p.machine.drag(to, m);
+        self.region_strip_events(slot, p, f, &events);
+    }
+
+    /// The release: a click, or the move's end.
+    pub fn strip_mouse_up_in(
+        &mut self,
+        slot: DetailSlot,
+        p: &mut StripPointer,
+        f: &StripFrame,
+        at: Point,
+        m: Modifiers,
+    ) {
+        let events = p.machine.up(at, m);
+        self.region_strip_events(slot, p, f, &events);
+    }
+
+    /// Escape, or the canvas leaving its window: the press is dropped and
+    /// the move's gesture is aborted, only when it is the strip's own.
+    /// True when anything was cancelled.
+    pub fn strip_cancel_in(&mut self, _slot: DetailSlot, p: &mut StripPointer) -> bool {
+        let pressed = p.pressing();
+        p.machine.cancel();
+        self.abort_strip_move(p) || pressed
+    }
+
+    /// Aborts the move in progress (if its gesture is still the open one).
+    fn abort_strip_move(&mut self, p: &mut StripPointer) -> bool {
+        let Some(mv) = p.moving.take() else {
+            return false;
+        };
+        if mv.serial.is_some() && self.gesture_serial() == mv.serial {
+            self.cancel_gesture();
+        }
+        true
+    }
+
+    fn region_strip_events(
+        &mut self,
+        slot: DetailSlot,
+        p: &mut StripPointer,
+        f: &StripFrame,
+        events: &[MachineEvent<RegionHit>],
+    ) {
+        for e in events {
+            match e {
+                MachineEvent::Click { hit, modifiers, .. } => {
+                    self.strip_click(slot, hit, *modifiers);
+                }
+                MachineEvent::Begin { hit, from, .. } => {
+                    if let RegionHit::Region(item) = hit {
+                        let lane = vec![(item.lane.seq, item.lane.lane)];
+                        if self.begin_gesture_from(MOVE_REGION, lane, GestureOrigin::RegionStrip) {
+                            p.moving = Some(StripMove {
+                                item: item.clone(),
+                                start_tick: f.axis.tick_at(from.x - SIDE),
+                                serial: self.gesture_serial(),
+                            });
+                        }
+                    }
+                }
+                MachineEvent::Move { to, .. } => {
+                    if let Some(c) = self.region_move_target(slot, p, f, *to) {
+                        self.update_gesture(c);
+                    }
+                }
+                MachineEvent::End { to, .. } => {
+                    let target = self.region_move_target(slot, p, f, *to);
+                    if let Some(c) = target {
+                        self.end_gesture(c);
+                    }
+                    p.moving = None;
+                }
+                MachineEvent::Cancel => {
+                    self.abort_strip_move(p);
+                }
+            }
+        }
+    }
+
+    /// The move's full target at `to` (`Some(None)`: no change); `None`
+    /// when there is no move of the strip's own open.
+    fn region_move_target(
+        &self,
+        slot: DetailSlot,
+        p: &StripPointer,
+        f: &StripFrame,
+        to: Point,
+    ) -> Option<Option<EditCommand>> {
+        let mv = p.moving.as_ref()?;
+        if mv.serial.is_none() || self.gesture_serial() != mv.serial {
+            return None;
+        }
+        let raw = f.axis.tick_at(to.x - SIDE) - mv.start_tick;
+        Some(move_command(
+            &mv.item,
+            raw,
+            &self.layout().snap,
+            &self.roll_meter(slot),
+        ))
+    }
+
+    fn strip_click(&mut self, slot: DetailSlot, hit: &RegionHit, m: Modifiers) {
+        match hit {
+            RegionHit::Mute(o) => {
+                let on = self.roll_output_strips().get(o).is_none_or(|s| !s.mute);
+                self.set_output_mute(*o, on);
+            }
+            RegionHit::Solo(o) => {
+                let on = self.roll_output_strips().get(o).is_none_or(|s| !s.solo);
+                self.set_output_solo(*o, on);
+            }
+            RegionHit::Region(item) => {
+                self.roll_select_in(slot, &[(item.lane, item.row.id)], m.shift);
+            }
+            RegionHit::None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use vizdaw_ffi::selection::TickRange;
+
+    use super::*;
+    use crate::editor::{DetailEditorKind, EditorTarget, TornId};
+    use crate::region_waves::RegionWant;
+    use crate::testing::region_out_fake;
+
+    /// Closing a roll drops its own waveform cache and nothing else: the
+    /// arrangement's and another roll's are kept.
+    #[test]
+    fn closing_a_roll_drops_only_its_waveform_cache() {
+        let mut m = DocumentModel::new(Arc::new(region_out_fake())).unwrap();
+        m.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::PianoRoll),
+        );
+        let region = m
+            .roll_region_lanes_in(DetailSlot::Pane)
+            .into_iter()
+            .find_map(|l| l.regions.into_iter().next())
+            .expect("a region");
+        let want = RegionWant {
+            region: region.clone(),
+            visible: TickRange {
+                start: 0,
+                end: 61_440,
+            },
+            width: 640.,
+        };
+        let other = DetailSlot::Window(TornId(1));
+        m.want_region_waves(96., std::slice::from_ref(&want));
+        m.want_roll_region_waves(DetailSlot::Pane, 96., std::slice::from_ref(&want));
+        m.want_roll_region_waves(other, 96., std::slice::from_ref(&want));
+        let replies = m
+            .take_wave_reads()
+            .into_iter()
+            .map(|r| r.run())
+            .collect::<Vec<_>>();
+        assert_eq!(replies.len(), 3, "one read per view");
+        assert!(m.land_waves(replies));
+        let media = m.media_rows();
+        let held = |m: &DocumentModel, slot: Option<DetailSlot>| {
+            let look = match slot {
+                None => m.region_wave_in(&region, &media, 96.),
+                Some(s) => m.roll_region_wave_in(s, &region, &media, 96.),
+            };
+            look.held.is_some()
+        };
+        assert!(held(&m, None) && held(&m, Some(DetailSlot::Pane)) && held(&m, Some(other)));
+        m.waves.drop_roll(DetailSlot::Pane);
+        assert!(!held(&m, Some(DetailSlot::Pane)), "its cache is gone");
+        assert!(held(&m, None), "the arrangement's is kept");
+        assert!(held(&m, Some(other)), "another roll's is kept");
     }
 }

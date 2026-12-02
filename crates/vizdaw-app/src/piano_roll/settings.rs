@@ -9,9 +9,9 @@ use serde_json::{Map, Value, json};
 use crate::editor::EditorLayout;
 
 /// The settings under Swift's keys; all six are always written. The
-/// expression pane and the region strip are not drawn yet, so
-/// `expression`, `show_regions` and `show_expression` are carried as
-/// read (`expression` is Swift's enum JSON, e.g. `{"registered":{"_0":74}}`).
+/// region strip is drawn now (`show_regions`); the expression pane is
+/// not, so `expression` and `show_expression` are carried as read
+/// (`expression` is Swift's enum JSON, e.g. `{"registered":{"_0":74}}`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PianoRollSettings {

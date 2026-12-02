@@ -422,7 +422,7 @@ pub struct RollPointer {
 
 impl DocumentModel {
     /// The meter of the roll's sequence (empty: 4/4, or nothing open).
-    fn roll_meter(&self, slot: DetailSlot) -> Vec<MeterEntryRow> {
+    pub(crate) fn roll_meter(&self, slot: DetailSlot) -> Vec<MeterEntryRow> {
         self.detail_in(slot)
             .and_then(|d| self.sequence_info(d.target.seq()))
             .map(|i| i.meter.clone())
