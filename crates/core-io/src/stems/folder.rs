@@ -235,58 +235,115 @@ struct Parsed {
     instrument: String,
     /// Numbered zero: the full mix.
     zero: bool,
+    /// The whole stem, cleaned and not empty.
+    whole: String,
 }
 
-fn parse(path: &Path) -> Parsed {
+/// The ways a name can be read; `parse` picks one.
+struct Readings {
+    bracket: Option<Parsed>,
+    numbered: Option<Parsed>,
+    plain: Parsed,
+}
+
+fn readings(path: &Path) -> Readings {
     let name = file_name_of(path);
     let stem = Path::new(&name)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let whole = clean(&stem);
-    let whole_or_fallback = || {
-        if whole.is_empty() {
-            FALLBACK_NAME.to_string()
-        } else {
-            whole.clone()
-        }
+    let cleaned = clean(&stem);
+    let whole = if cleaned.is_empty() {
+        FALLBACK_NAME.to_string()
+    } else {
+        cleaned
     };
-    if let Some((song, inner)) = bracketed(&stem) {
+    let bracket = bracketed(&stem).and_then(|(song, inner)| {
         let inner = clean(inner);
-        if !inner.is_empty() {
-            let song = clean(song);
-            return Parsed {
-                song: (!song.is_empty()).then_some(song),
-                zero_label: None,
-                instrument: inner,
-                zero: false,
-            };
-        }
-    }
-    if let Some((zero, rest)) = numbered(&stem) {
+        let song = clean(song);
+        (!inner.is_empty()).then(|| Parsed {
+            song: (!song.is_empty()).then_some(song),
+            zero_label: None,
+            instrument: inner,
+            zero: false,
+            whole: whole.clone(),
+        })
+    });
+    let numbered = numbered(&stem).and_then(|(zero, rest)| {
         let rest = clean(rest);
-        if !rest.is_empty() {
-            return Parsed {
-                song: None,
-                zero_label: zero.then(|| rest.clone()),
-                instrument: rest,
-                zero,
-            };
-        }
-    }
-    Parsed {
-        song: None,
-        zero_label: None,
-        instrument: whole_or_fallback(),
-        zero: false,
+        (!rest.is_empty()).then(|| Parsed {
+            song: None,
+            zero_label: zero.then(|| rest.clone()),
+            instrument: rest,
+            zero,
+            whole: whole.clone(),
+        })
+    });
+    Readings {
+        bracket,
+        numbered,
+        plain: Parsed {
+            song: None,
+            zero_label: None,
+            instrument: whole.clone(),
+            zero: false,
+            whole,
+        },
     }
 }
 
-/// The song: the commonest bracketed song (the first on a tie), else the
+/// Reads every name. A name that is both numbered and bracketed
+/// (`0 Song (Live)`) is numbered, unless its bracketed song is shared by
+/// two or more different instruments in the folder (`99 Days (Bass)` beside
+/// `99 Days (Drums)`): then the folder uses the `Song (Instrument)` form.
+fn parse_all(paths: &[&Path]) -> Vec<Parsed> {
+    let all: Vec<Readings> = paths.iter().map(|p| readings(p)).collect();
+    // (song key, instrument key) of every bracketed reading, deduplicated.
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for b in all.iter().filter_map(|r| r.bracket.as_ref()) {
+        if let Some(song) = &b.song {
+            let pair = (norm(song), norm(&b.instrument));
+            if !seen.contains(&pair) {
+                seen.push(pair);
+            }
+        }
+    }
+    let shared = |b: &Parsed| {
+        let song = b.song.as_deref().map(norm);
+        song.is_some_and(|s| seen.iter().filter(|(k, _)| *k == s).count() >= 2)
+    };
+    all.into_iter()
+        .map(|r| match (r.bracket, r.numbered) {
+            (Some(b), Some(n)) => {
+                if shared(&b) {
+                    b
+                } else {
+                    n
+                }
+            }
+            (Some(b), None) => b,
+            (None, Some(n)) => n,
+            (None, None) => r.plain,
+        })
+        .collect()
+}
+
+/// The song: the commonest bracketed song (the first on a tie; a name that
+/// is another file's song does not vote), else the
 /// zero file's label unless it is generic, else the folder's name.
 fn song_of(parsed: &[Parsed], folder_name: &str) -> String {
     let mut counts: Vec<(String, &str, usize)> = Vec::new();
-    for s in parsed.iter().filter_map(|p| p.song.as_deref()) {
+    let songs: Vec<String> = parsed
+        .iter()
+        .filter_map(|p| p.song.as_deref().map(norm))
+        .collect();
+    for p in parsed {
+        let Some(s) = p.song.as_deref() else { continue };
+        // `Song (Remastered).wav` is the full mix of "Song (Remastered)",
+        // not a vote for "Song".
+        if songs.contains(&norm(&p.whole)) {
+            continue;
+        }
         let key = norm(s);
         match counts.iter_mut().find(|c| c.0 == key) {
             Some(c) => c.2 = c.2.saturating_add(1),
@@ -317,8 +374,9 @@ struct Acc {
     key: String,
     name: String,
     role: Role,
-    audio: Vec<PathBuf>,
-    midi: Vec<PathBuf>,
+    /// Each file with the key of its bracketed song (empty when it has none).
+    audio: Vec<(PathBuf, String)>,
+    midi: Vec<(PathBuf, String)>,
 }
 
 /// Groups `files` into tracks. Pure: it looks only at the names.
@@ -333,14 +391,16 @@ pub fn group(folder_name: &str, files: FoundFiles) -> StemsFolder {
         .map(|p| (p, true))
         .chain(midi.into_iter().map(|p| (p, false)))
         .collect();
-    let parsed: Vec<Parsed> = all.iter().map(|(p, _)| parse(p)).collect();
+    let paths: Vec<&Path> = all.iter().map(|(p, _)| p.as_path()).collect();
+    let parsed = parse_all(&paths);
     let song = song_of(&parsed, folder_name);
     let song_key = norm(&song);
 
     let mut accs: Vec<Acc> = Vec::new();
     for ((path, is_audio), p) in all.into_iter().zip(&parsed) {
         let key = norm(&p.instrument);
-        let full = p.zero || (!song_key.is_empty() && key == song_key);
+        let full =
+            p.zero || (!song_key.is_empty() && (key == song_key || norm(&p.whole) == song_key));
         let (key, name, role) = if full {
             (
                 FULL_MIX_KEY.to_string(),
@@ -365,26 +425,56 @@ pub fn group(folder_name: &str, files: FoundFiles) -> StemsFolder {
             }
         };
         if let Some(a) = accs.get_mut(at) {
+            let song = p.song.as_deref().map(norm).unwrap_or_default();
             if is_audio {
-                a.audio.push(path);
+                a.audio.push((path, song));
             } else {
-                a.midi.push(path);
+                a.midi.push((path, song));
             }
         }
     }
 
-    // Repeats pair in order: the second audio file with the second MIDI file.
+    // A MIDI file pairs first with the audio file of the same song; what is
+    // left over pairs in order (repeats: the second audio with the second
+    // MIDI file).
     let mut groups: Vec<StemGroup> = Vec::new();
     for a in accs {
-        let n = a.audio.len().max(a.midi.len());
-        let mut audio = a.audio.into_iter();
-        let mut midi = a.midi.into_iter();
-        for _ in 0..n {
+        let mut midi: Vec<Option<(PathBuf, String)>> = a.midi.into_iter().map(Some).collect();
+        let mut audio: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
+        for (path, song) in a.audio {
+            let own = midi
+                .iter_mut()
+                .find(|m| {
+                    m.as_ref()
+                        .is_some_and(|(_, s)| *s == song && !song.is_empty())
+                })
+                .and_then(Option::take);
+            if own.is_none() {
+                open.push(audio.len());
+            }
+            audio.push((path, own.map(|(p, _)| p)));
+        }
+        let mut rest = midi.into_iter().flatten().map(|(p, _)| p);
+        for at in open {
+            if let Some(slot) = audio.get_mut(at) {
+                slot.1 = rest.next();
+            }
+        }
+        for (path, mid) in audio {
             groups.push(StemGroup {
                 name: a.name.clone(),
                 role: a.role,
-                audio: audio.next(),
-                midi: midi.next(),
+                audio: Some(path),
+                midi: mid,
+            });
+        }
+        for mid in rest {
+            groups.push(StemGroup {
+                name: a.name.clone(),
+                role: a.role,
+                audio: None,
+                midi: Some(mid),
             });
         }
     }

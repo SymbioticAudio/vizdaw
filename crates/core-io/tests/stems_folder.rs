@@ -462,13 +462,91 @@ fn odd_names_become_usable_names() {
 
 #[test]
 fn an_empty_song_name_falls_back_to_the_folder() {
-    let mut files = FoundFiles::default();
-    files
-        .audio
-        .push(PathBuf::from("/nowhere/(\u{200B}) Bass.wav"));
-    let f = group("Test Song Folder", files);
+    // A real bracketed name whose song part cleans to nothing.
+    let f = grouped(&["\u{200B}(Bass).wav", "\u{200B}(Drums).wav"]);
     assert_eq!(f.song, "Test Song Folder");
-    assert!(!f.groups[0].name.trim().is_empty());
+    assert_eq!(names(&f), ["Drums", "Bass"]);
+}
+
+#[test]
+fn a_full_mix_name_may_end_in_a_bracket() {
+    for stems in [
+        &[
+            "Test Song (Remastered).wav",
+            "Test Song (Remastered) (Bass).wav",
+            "Test Song (Remastered) (Drums).wav",
+        ][..],
+        // A single stem makes the votes tie; the mix is still found.
+        &[
+            "Test Song (Remastered).wav",
+            "Test Song (Remastered) (Bass).wav",
+        ][..],
+    ] {
+        let f = grouped(stems);
+        assert_eq!(f.song, "Test Song (Remastered)", "{stems:?}");
+        let last = f.groups.last().unwrap();
+        assert_eq!(last.role, Role::FullMix, "{stems:?}");
+        assert_eq!(last.name, "Full Mix");
+        assert_eq!(f.groups.len(), stems.len());
+        assert!(
+            last.audio
+                .as_ref()
+                .unwrap()
+                .ends_with("Test Song (Remastered).wav")
+        );
+    }
+}
+
+#[test]
+fn midi_pairs_with_the_same_song_first() {
+    let f = grouped(&["A (Synth).wav", "B (Synth).wav", "B (Synth).mid"]);
+    assert_eq!(names(&f), ["Synth", "Synth 2"]);
+    assert_eq!(
+        file_name(&f.groups[0].audio).as_deref(),
+        Some("A (Synth).wav")
+    );
+    assert!(f.groups[0].midi.is_none());
+    assert_eq!(
+        file_name(&f.groups[1].audio).as_deref(),
+        Some("B (Synth).wav")
+    );
+    assert_eq!(
+        file_name(&f.groups[1].midi).as_deref(),
+        Some("B (Synth).mid")
+    );
+    // What is left over still pairs in order.
+    let f = grouped(&["A (Synth).wav", "B (Synth).wav", "C (Synth).mid"]);
+    assert_eq!(
+        file_name(&f.groups[0].midi).as_deref(),
+        Some("C (Synth).mid")
+    );
+    assert!(f.groups[1].midi.is_none());
+    assert_eq!(f.groups.len(), 2);
+}
+
+#[test]
+fn a_number_prefix_with_a_bracket_is_numbered() {
+    let f = grouped(&["0 Test Song (Live).wav", "1 Drums (Overheads).wav"]);
+    assert_eq!(f.song, "Test Song (Live)");
+    assert_eq!(names(&f), ["Drums (Overheads)", "Full Mix"]);
+    assert_eq!(f.groups[0].role, Role::Drums);
+    assert_eq!(f.groups[1].role, Role::FullMix);
+    // The wav and its MIDI file are one instrument, so still numbered.
+    let f = grouped(&["1 Drums (Overheads).wav", "1 Drums (Overheads).mid"]);
+    assert_eq!(names(&f), ["Drums (Overheads)"]);
+    assert!(f.groups[0].audio.is_some() && f.groups[0].midi.is_some());
+}
+
+#[test]
+fn a_song_title_that_starts_with_a_number_still_brackets() {
+    let f = grouped(&[
+        "99 Days (Bass).wav",
+        "99 Days (Drums).wav",
+        "99 Days (Bass).mid",
+    ]);
+    assert_eq!(f.song, "99 Days");
+    assert_eq!(names(&f), ["Drums", "Bass"]);
+    assert!(f.groups[1].audio.is_some() && f.groups[1].midi.is_some());
 }
 
 #[test]
