@@ -8395,3 +8395,72 @@ fn wait_for_state_windows(app: &mut App, what: &str, ok: impl Fn(&[Value]) -> bo
         std::thread::sleep(Duration::from_millis(200));
     }
 }
+
+/// How many nodes (at any depth) are labelled starting with `prefix`.
+fn count_like(nodes: &Value, prefix: &str) -> usize {
+    nodes.as_array().into_iter().flatten().fold(0, |n, node| {
+        let own = node["label"]
+            .as_str()
+            .is_some_and(|l| l.starts_with(prefix)) as usize;
+        n + own + count_like(&node["children"], prefix)
+    })
+}
+
+/// The arrangement bar's Blocks and Light menus: "1 Bar" cuts the Chords
+/// block into one block per bar, "Whole Track" joins them again, Light
+/// goes to "On", and all of it survives Save As and reopen.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_arrangement_blocks_and_light_menus() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+
+    // 1. Zoom out so the demo's bars all show.
+    for _ in 0..4 {
+        click_role(&mut app, &w, "button", "Zoom Out");
+    }
+
+    // 2. At the default Silence of 4 Beats the Chords track is one block.
+    wait_for_role_value(&mut app, &w, "menu", "Blocks", "Silence of 4 Beats");
+    wait_in_tree(&mut app, &w, "one Chords block", |t| {
+        (count_like(t, "Block on Chords") == 1).then_some(())
+    });
+
+    // 3. 1 Bar: one Chords block per bar.
+    click_role(&mut app, &w, "menu", "Blocks");
+    click_role(&mut app, &w, "menuitem", "1 Bar");
+    wait_for_role_value(&mut app, &w, "menu", "Blocks", "1 Bar");
+    // The GPUI demo's Chords is twelve bars long.
+    wait_in_tree(&mut app, &w, "twelve Chords blocks", |t| {
+        (count_like(t, "Block on Chords") == 12).then_some(())
+    });
+
+    // 4. Whole Track joins them again.
+    click_role(&mut app, &w, "menu", "Blocks");
+    click_role(&mut app, &w, "menuitem", "Whole Track");
+    wait_in_tree(&mut app, &w, "one Chords block again", |t| {
+        (count_like(t, "Block on Chords") == 1).then_some(())
+    });
+
+    // 5. Light: Automatic, then On.
+    wait_for_role_value(&mut app, &w, "menu", "Light", "Automatic");
+    click_role(&mut app, &w, "menu", "Light");
+    click_role(&mut app, &w, "menuitem", "On");
+    wait_for_role_value(&mut app, &w, "menu", "Light", "On");
+    wait_in_tree(&mut app, &w, "the Chords block", |t| {
+        (count_like(t, "Block on Chords") == 1).then_some(())
+    });
+
+    // 6. Saved with the project.
+    let path = home.path().join("bar-menus.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": path}));
+    app.call("command.run", json!({"id": "file.close", "window": w}));
+    let w2 = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w2, json!({"condition": "documents_at_least", "count": 1}));
+    wait_for_role_value(&mut app, &w2, "menu", "Light", "On");
+    wait_for_role_value(&mut app, &w2, "menu", "Blocks", "Whole Track");
+    wait_in_tree(&mut app, &w2, "one reopened Chords block", |t| {
+        (count_like(t, "Block on Chords") == 1).then_some(())
+    });
+    app.quit();
+}

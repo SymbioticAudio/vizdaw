@@ -470,6 +470,8 @@ impl DocumentModel {
         let mut still = Vec::with_capacity(listed.len());
         // The kinds that ended (a job the session no longer knows ended).
         let mut ended: Vec<JobKindRow> = vec![];
+        // The dropped-file import jobs among them: ID, and whether cancelled.
+        let mut imports: Vec<(u64, bool)> = vec![];
         for j in listed {
             let r = match self.session.job(j.id) {
                 Ok(r) => r,
@@ -479,12 +481,18 @@ impl DocumentModel {
                 }
                 Err(_) => {
                     ended.push(j.kind);
+                    if j.kind == JobKindRow::ImportMidi {
+                        imports.push((j.id, false));
+                    }
                     continue;
                 }
             };
             let answer = self.job_answer(&r);
             if !matches!(answer, JobAnswer::Wait) {
                 ended.push(r.kind);
+                if r.kind == JobKindRow::ImportMidi {
+                    imports.push((r.id, r.state == JobStateRow::Cancelled));
+                }
             }
             let opens = matches!(
                 r.kind,
@@ -560,6 +568,15 @@ impl DocumentModel {
         // A job started while polling (none yet) would be in `self.jobs`.
         still.append(&mut self.jobs);
         self.jobs = still;
+        // Dropped files waiting for an import start now (Swift
+        // `importEnded`, then `blockingEnded`), before the exports: a drop
+        // goes first, the exports wait for it.
+        for (id, cancelled) in imports {
+            self.drop_job_ended(id, cancelled);
+        }
+        if ended.iter().any(|k| crate::for_daw::BLOCKING.contains(k)) {
+            self.start_next_drop();
+        }
         // An export waiting for a job goes once the list is settled.
         if ended.iter().any(|k| crate::for_daw::blocks(*k, true)) {
             self.for_daw_job_ended();
@@ -600,6 +617,7 @@ impl DocumentModel {
     pub fn set_merge_held(&mut self, held: bool) {
         self.merge_held = held;
         if !held {
+            self.start_next_drop();
             self.for_daw_job_ended();
             self.dawproject_job_ended();
             self.aaf_export_job_ended();

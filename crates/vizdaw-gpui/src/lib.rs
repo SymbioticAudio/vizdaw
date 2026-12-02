@@ -21,6 +21,7 @@ pub mod format_panel;
 pub mod frame_stats;
 pub mod input_picker;
 pub mod learn_banner;
+pub mod licences_window;
 pub mod list_editor;
 pub mod measure;
 pub mod media_pool;
@@ -106,6 +107,12 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     cx.on_action(|_: &OpenSettings, cx| {
         cx.defer(|cx| settings_window::open_settings(None, cx));
     });
+    cx.set_global(licences_window::LicencesFolder(
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| vizdaw_app::licences::bundled_folder(&exe, cfg!(target_os = "macos"))),
+    ));
+    cx.on_action(|_: &licences_window::OpenLicences, cx| cx.defer(licences_window::open_licences));
     cx.on_action(|_: &OpenPluginManager, cx| {
         cx.defer(plugin_manager_window::open_plugin_manager);
     });

@@ -35,7 +35,11 @@ impl DocumentModel {
 
     /// Changes the layout; the next save writes it.
     pub fn update_layout(&mut self, change: impl FnOnce(&mut EditorLayout)) {
+        let rule = self.layout().block_rule;
         self.editor.update_layout(change);
+        if self.layout().block_rule != rule {
+            self.reset_block_reads();
+        }
     }
 
     /// A drag holds an open edit: edits, undo and redo wait.
