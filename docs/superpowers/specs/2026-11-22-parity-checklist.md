@@ -500,14 +500,14 @@ a group of by-eye steps the GPUI app must pass.
 |---|---|---|
 | Plugins (plan 3c) | S10a (browser, inserts, EQ, Manager, launch scan, control verbs) | S10a (CI run 46060100604) |
 | Editors (plan 4a) | S10k (26's Light menu and 27's Blocks menu: `gpui_arrangement_blocks_and_light_menus`; on screen: M36; the rest: open); S10m (29–31: `gpui_references_open_back_make_and_flatten`; on screen: M38; 28 and the sidebar halves of 29–30: later, Sequences pane) | S10k (CI run 46800483293; on screen: L42), S10m (CI run 46862644538; on screen: L44) |
-| Piano roll (plan 4b) | S10o (44: `gpui_the_region_strip_mutes_solos_and_selects`; the drag and the Audio toggle: `piano_roll` tests; on screen: M40; 45, the Expression pane: later) | |
+| Piano roll (plan 4b) | S10o (44: `gpui_the_region_strip_mutes_solos_and_selects`; the drag and the Audio toggle: `piano_roll` tests; on screen: M40; 45, the Expression pane: later) | S10o (CI run 46906970654; on screen: L46) |
 | List editor and Select and Modify (plan 4c) | S4 (List editor), S10b (Select and Modify), S10c (Strip Chart Line and Automation Target: `gpui_modify_strip_chart_line_sets_velocities`) | S4, S10b (CI run 46095836737), S10c (CI run 46121632090) |
 | Strip Chart and automation (plan 4d) | S10c (Strip Chart, Controllers pane, automation rows in the list, the panel's Strip Chart Line and Automation Target; torn-off windows: S10e; on screen: M28) | S10c (CI run 46121632090; on screen: L34) |
 | Control channel (plan CC) | | |
 | Drum grid (plan 4e) | S10d (Drum Grid, bar, row headers, Drum menu; torn-off windows: S10e; on screen: M29) | S10d (CI run 46143767072; on screen: L35) |
 | Keys and step entry (plan 4f) | | |
 | Audio playback (plan 5a) | S7 (import, formats, convert), S10j (`gpui_audio_import_plays_and_reports_media` complete; by hand: M35) | S10j (CI run 46766261639) |
-| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later); S10j (123–125, 127–128: the Media Pool, relink and retention; by hand: M35; drag-in 122: S10k (the arrangement; the region strip: later); the region handles 119–120: later); S10o (118's region strip waveform: `the_strip_draws_ready_waveforms_without_more_reads`; on screen: M40; the strip's handles and drop: later) | S10g (CI run 46621383497), S10j (CI run 46766261639), S10k (CI run 46800483293) |
+| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later); S10j (123–125, 127–128: the Media Pool, relink and retention; by hand: M35; drag-in 122: S10k (the arrangement; the region strip: later); the region handles 119–120: later); S10o (118's region strip waveform: `the_strip_draws_ready_waveforms_without_more_reads`; on screen: M40; the strip's handles and drop: later) | S10g (CI run 46621383497), S10j (CI run 46766261639), S10k (CI run 46800483293), S10o (CI run 46906970654; on screen: L46) |
 | Recording (plan 5c) | | |
 | Synth tracking (plan 5c-2) | S10h, S10i (140–142 by e2e; the sheets: `destination_sheets`; 143 by hand: M34) | S10h (CI run 46699195908) |
 | Record UI and monitoring (plans 5d-1 and 5d-2) | S10i (155–157 only; the rest: later) | S10i (CI run 46748417401) |
