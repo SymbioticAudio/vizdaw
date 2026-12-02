@@ -4,9 +4,13 @@
 //! `S/` is `app/Sources/VizDAW`, `M/` is `VizDAWAppModel`, `E/` is
 //! `VizDAWEditors`.
 
-use serde_json::{Map, Value, json};
-use vizdaw_ffi::events::PerNoteKindRow;
+use std::collections::{BTreeMap, HashSet};
 
+use serde_json::{Map, Value, json};
+use vizdaw_ffi::edit::{EditCommand, EventEdit};
+use vizdaw_ffi::events::{EventRow, PerNoteKindRow, PerNoteValueRow};
+
+use crate::arrangement::{Point, TimeAxis};
 use crate::document::DocumentModel;
 
 /// The pane's accessibility group and the bar's toggle title
@@ -141,4 +145,173 @@ impl DocumentModel {
     pub fn set_roll_expression_kind(&mut self, kind: ExpressionKind) {
         self.update_layout(|l| l.piano_roll.expression = kind.json());
     }
+}
+
+/// The pane's height in points (`E/Expression.swift:7`).
+pub const PANE_HEIGHT: f32 = 96.;
+/// One stroke point is kept per this many points of x (`:9`).
+pub const POINT_SPACING: f32 = 4.;
+/// The pencil's title in the pane (`E/ExpressionPaneView.swift:159`).
+pub const DRAW_EXPRESSION: &str = "Draw Expression";
+/// The eraser's title in the pane.
+pub const ERASE_EXPRESSION: &str = "Erase Expression";
+
+/// A 32-bit value to y inside a pane `height` tall: the maximum at the
+/// top, `inset` points kept free above and below (`E/PitchAxis.swift:78`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ValueAxis {
+    height: f32,
+    inset: f32,
+}
+
+impl ValueAxis {
+    pub const INSET: f32 = 3.;
+
+    pub fn new(height: f32, inset: f32) -> Self {
+        let finite = |v: f32| if v.is_finite() { v } else { 0. };
+        ValueAxis {
+            height: finite(height),
+            inset: finite(inset),
+        }
+    }
+
+    fn span(&self) -> f64 {
+        (f64::from(self.height) - 2. * f64::from(self.inset)).max(1.)
+    }
+
+    pub fn y(&self, v: u32) -> f32 {
+        let f = f64::from(v) / f64::from(u32::MAX);
+        (f64::from(self.inset) + self.span() * (1. - f)) as f32
+    }
+
+    pub fn value_at(&self, y: f32) -> u32 {
+        if !y.is_finite() {
+            return 0;
+        }
+        let f = (1. - (f64::from(y) - f64::from(self.inset)) / self.span()).clamp(0., 1.);
+        if !f.is_finite() {
+            return 0;
+        }
+        (f * f64::from(u32::MAX)).round() as u32
+    }
+}
+
+/// One held value over `from..to` ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub from: i64,
+    pub to: i64,
+    pub value: u32,
+}
+
+/// A note's values of `kind` as steps over its span: `neutral` until the
+/// first point, then each value until the next point or the note's end
+/// (`E/Expression.swift:13-28`).
+pub fn steps(n: &EventRow, kind: PerNoteKindRow, neutral: u32) -> Vec<Step> {
+    let end = n.tick + n.duration.max(0);
+    let mut out = Vec::new();
+    let mut at = n.tick;
+    let mut value = neutral;
+    for p in n.per_note.iter().filter(|p| p.kind == kind) {
+        let t = (n.tick + p.offset).clamp(n.tick, end);
+        if t > at {
+            out.push(Step {
+                from: at,
+                to: t,
+                value,
+            });
+        }
+        at = at.max(t);
+        value = p.value;
+    }
+    out.push(Step {
+        from: at,
+        to: end,
+        value,
+    });
+    out
+}
+
+/// The notes a stroke over `from..=to` edits: the selected ones among
+/// those it overlaps, else all it overlaps (`:32-36`).
+pub fn targets(notes: &[EventRow], from: i64, to: i64, selected: &HashSet<u64>) -> Vec<u64> {
+    let under: Vec<&EventRow> = notes
+        .iter()
+        .filter(|n| n.tick <= to && n.tick + n.duration >= from)
+        .collect();
+    let chosen: Vec<u64> = under
+        .iter()
+        .filter(|n| selected.contains(&n.id))
+        .map(|n| n.id)
+        .collect();
+    if chosen.is_empty() {
+        under.iter().map(|n| n.id).collect()
+    } else {
+        chosen
+    }
+}
+
+/// Stroke points (time-area coordinates) as values, ascending, one per
+/// `POINT_SPACING` points; on one tick the later point wins. The last
+/// point replaces a close kept point, but never the first (`:42-59`).
+pub fn points(stroke: &[Point], time: &TimeAxis, values: &ValueAxis) -> Vec<PerNoteValueRow> {
+    let spacing = TimeAxis::clamp_tick(f64::from(POINT_SPACING) * time.ticks_per_point()).max(1);
+    let mut by_tick: BTreeMap<i64, u32> = BTreeMap::new();
+    for p in stroke {
+        by_tick.insert(time.tick_at(p.x), values.value_at(p.y));
+    }
+    let count = by_tick.len();
+    let mut out: Vec<PerNoteValueRow> = Vec::new();
+    for (i, (tick, value)) in by_tick.into_iter().enumerate() {
+        let row = PerNoteValueRow { tick, value };
+        match out.last() {
+            Some(last) if tick - last.tick < spacing => {
+                if i != count - 1 {
+                    continue;
+                }
+                if out.len() > 1 {
+                    let end = out.len() - 1;
+                    out[end] = row;
+                } else {
+                    out.push(row);
+                }
+            }
+            _ => out.push(row),
+        }
+    }
+    out
+}
+
+/// A stroke's full target: one `SetPerNote` over its time range (`:62-73`).
+pub fn command(
+    stroke: &[Point],
+    erase: bool,
+    kind: PerNoteKindRow,
+    notes: &[EventRow],
+    selected: &HashSet<u64>,
+    time: &TimeAxis,
+    values: &ValueAxis,
+) -> Option<EditCommand> {
+    let lo = stroke.iter().map(|p| p.x).min_by(f32::total_cmp)?;
+    let hi = stroke.iter().map(|p| p.x).max_by(f32::total_cmp)?;
+    let from = time.tick_at(lo);
+    let to = time.tick_at(hi);
+    let events = targets(notes, from, to, selected);
+    if events.is_empty() {
+        return None;
+    }
+    let points = if erase {
+        Vec::new()
+    } else {
+        points(stroke, time, values)
+    };
+    Some(EditCommand::Event {
+        edit: EventEdit::SetPerNote {
+            events,
+            kind,
+            from,
+            to,
+            points,
+        },
+    })
 }
