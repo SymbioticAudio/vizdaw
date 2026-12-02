@@ -293,6 +293,9 @@ pub struct Ran {
     /// The UI is to open this file in the composer's own editor, off the UI
     /// thread (Window › Song Notes; the channel never sets it).
     pub open_notes: Option<String>,
+    /// The Co-Producer switch went off: the caller ends every request and
+    /// makes every open approval sheet a no (Swift `didTurnOff`).
+    pub did_turn_off: bool,
 }
 
 /// A transport bar field a command asks the UI to focus. The UI answers
@@ -341,6 +344,7 @@ pub fn run_app(
         job: None,
         open_media_pool: false,
         open_notes: None,
+        did_turn_off: false,
     };
     let write = |r: Result<(), String>| r.map_err(failed);
     match id {
@@ -378,6 +382,7 @@ pub fn run_app(
                 job: None,
                 open_media_pool: false,
                 open_notes: None,
+                did_turn_off: false,
             })
         }
         _ => Err(ControlError::new(
@@ -653,6 +658,7 @@ pub(crate) fn ran(doc: &DocumentModel) -> Ran {
         job: None,
         open_media_pool: false,
         open_notes: None,
+        did_turn_off: false,
     }
 }
 
@@ -758,6 +764,9 @@ pub fn run_in(
     }
     if TAKE_COMMANDS.contains(&id) {
         return crate::take_commands::run(id, args, doc);
+    }
+    if crate::creative::IDS.contains(&id) {
+        return crate::creative::run(id, args, doc);
     }
     if MEDIA_POOL_COMMANDS.contains(&id) {
         return crate::media_pool::run(id, args, doc);

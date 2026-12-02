@@ -119,6 +119,7 @@ fn app_ran(status: Option<String>) -> Ran {
         job: None,
         open_media_pool: false,
         open_notes: None,
+        did_turn_off: false,
     }
 }
 

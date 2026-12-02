@@ -424,6 +424,7 @@ pub fn run_plugins_with(
         job: None,
         open_media_pool: false,
         open_notes: None,
+        did_turn_off: false,
     };
     let write = |r: Result<(), String>| r.map_err(|m| ControlError::new(ErrorCode::Failed, m));
     match id {

@@ -15,7 +15,8 @@ use vizdaw_ffi::automation::{
     StripModeRow,
 };
 use vizdaw_ffi::blocks::{BlockKind, BlockRow, BlockRule};
-use vizdaw_ffi::control::{ControlArg, ControlValue};
+use vizdaw_ffi::co_producer::{CoProducerApproval, CoProducerRequestRow, PlannedRow, PreviewRow};
+use vizdaw_ffi::control::{ControlArg, ControlValue, ExportWhatRow};
 use vizdaw_ffi::drum::{DrumEdit, DrumHitRow, DrumLaneRow, DrumRowRow};
 use vizdaw_ffi::edit::{
     EditCommand, LaneEdit, LaneInputRow, LaneRef, MonitorModeRow, ViewFilterRow,
@@ -178,6 +179,21 @@ struct State {
     drums: Drums,
     /// The external sample editor's copies and imports (slice 10g).
     external: External,
+    /// Co-Producer's scripts (slice 10l).
+    co: CoScript,
+}
+
+/// What the fake's Co-Producer calls answer (slice 10l Task 3).
+#[derive(Default)]
+struct CoScript {
+    /// The open request (`begin` opens it, `end` closes it).
+    request: Option<CoProducerRequestRow>,
+    /// What `preview` and `pending` answer (`None`: a preview needing no yes).
+    pending: Option<Result<PreviewRow, VizError>>,
+    /// What `idle` answers.
+    idle: Option<String>,
+    /// Every `run_creative(id, args)`, refused or not.
+    creatives: Vec<(String, Vec<ControlArg>)>,
 }
 
 /// The fake's external sample editor (slice 10g Task 3; Swift
@@ -747,6 +763,7 @@ impl FakeSession {
             modify: Modify::default(),
             drums: Drums::default(),
             external: External::default(),
+            co: CoScript::default(),
         }))
     }
 
@@ -4585,6 +4602,280 @@ impl DocSession for FakeSession {
             .notes_path
             .clone()
             .unwrap_or_else(|| Ok(DEFAULT_NOTES_PATH.into()))
+    }
+    fn co_producer_begin(&self, name: String) -> Result<CoProducerRequestRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "co_producer_begin")?;
+        s.calls.push(format!("co_producer_begin({name})"));
+        let name = name.trim().to_owned();
+        let row = CoProducerRequestRow {
+            label: format!("Co-Producer: {name}"),
+            name,
+            group_open: false,
+            continued: false,
+        };
+        s.co.request = Some(row.clone());
+        Ok(row)
+    }
+    fn co_producer_set_stamp(&self, stamp: String) -> Result<(), VizError> {
+        self.co_call(
+            "co_producer_set_stamp",
+            format!("co_producer_set_stamp({stamp})"),
+        )
+    }
+    fn co_producer_set_asked(&self, asked: String) -> Result<(), VizError> {
+        self.co_call(
+            "co_producer_set_asked",
+            format!("co_producer_set_asked({asked})"),
+        )
+    }
+    fn co_producer_end(&self) -> Result<Option<String>, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "co_producer_end")?;
+        s.calls.push("co_producer_end".into());
+        Ok(s.co.request.take().map(|r| r.label))
+    }
+    fn co_producer_request(&self) -> Option<CoProducerRequestRow> {
+        self.st().co.request.clone()
+    }
+    fn co_producer_enter(&self, stamp: String) -> Result<Option<String>, VizError> {
+        self.co_call("co_producer_enter", format!("co_producer_enter({stamp})"))?;
+        Ok(None)
+    }
+    fn co_producer_leave(&self) {
+        self.st().calls.push("co_producer_leave".into());
+    }
+    fn co_producer_idle(&self, idle_ms: u64) -> Option<String> {
+        let mut s = self.st();
+        s.calls.push(format!("co_producer_idle({idle_ms})"));
+        let ended = s.co.idle.clone();
+        if ended.is_some() {
+            s.co.request = None;
+        }
+        ended
+    }
+    fn co_producer_preview(&self, plan: Vec<PlannedRow>) -> Result<PreviewRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "co_producer_preview")?;
+        s.calls
+            .push(format!("co_producer_preview({} commands)", plan.len()));
+        Self::scripted_preview(&s)
+    }
+    fn co_producer_pending(
+        &self,
+        _token: String,
+        _plan: Vec<PlannedRow>,
+    ) -> Result<PreviewRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "co_producer_pending")?;
+        Self::scripted_preview(&s)
+    }
+    fn co_producer_take(
+        &self,
+        token: String,
+        plan: Vec<PlannedRow>,
+        approval: CoProducerApproval,
+    ) -> Result<(), VizError> {
+        self.co_call(
+            "co_producer_take",
+            format!(
+                "co_producer_take({token},{} commands,{approval:?})",
+                plan.len()
+            ),
+        )
+    }
+    fn co_producer_forget(&self, token: String) {
+        self.st().calls.push(format!("co_producer_forget({token})"));
+    }
+    fn co_producer_notes(&self) -> Result<vizdaw_ffi::session::NotesRow, VizError> {
+        self.co_call("co_producer_notes", "co_producer_notes".into())?;
+        Ok(vizdaw_ffi::session::NotesRow {
+            text: String::new(),
+            truncated: false,
+            path: DEFAULT_NOTES_PATH.into(),
+        })
+    }
+    fn co_producer_note(&self, text: String) -> Result<(), VizError> {
+        self.co_call("co_producer_note", format!("co_producer_note({text})"))
+    }
+    fn co_producer_file(&self, path: String) -> Result<(), VizError> {
+        self.co_call("co_producer_file", format!("co_producer_file({path})"))
+    }
+    fn co_producer_export_folder(
+        &self,
+        what: ExportWhatRow,
+        date: String,
+        parent: Option<String>,
+    ) -> Result<String, VizError> {
+        self.co_call(
+            "co_producer_export_folder",
+            format!("co_producer_export_folder({what:?},{date})"),
+        )?;
+        Ok(format!(
+            "{}/{what:?} {date}",
+            parent.as_deref().unwrap_or("/tmp/exports")
+        ))
+    }
+    fn co_producer_export_plan(
+        &self,
+        what: ExportWhatRow,
+        date: String,
+        parent: Option<String>,
+        _strips: Option<Vec<u64>>,
+    ) -> Result<vizdaw_ffi::chores::ExportPlanRow, VizError> {
+        self.co_call(
+            "co_producer_export_plan",
+            format!("co_producer_export_plan({what:?},{date})"),
+        )?;
+        let folder = format!(
+            "{}/{what:?} {date}",
+            parent.as_deref().unwrap_or("/tmp/exports")
+        );
+        Ok(vizdaw_ffi::chores::ExportPlanRow {
+            folder: folder.clone(),
+            id: "file.bounce".into(),
+            args: vec![ControlArg {
+                name: "path".into(),
+                value: ControlValue::Text { value: folder },
+            }],
+        })
+    }
+    fn co_producer_drop_export(&self, folder: String) -> Result<bool, VizError> {
+        self.co_call(
+            "co_producer_drop_export",
+            format!("co_producer_drop_export({folder})"),
+        )?;
+        Ok(true)
+    }
+    fn co_producer_params(
+        &self,
+        slot: u64,
+    ) -> Result<vizdaw_ffi::session::co_producer_mixer::CoProducerParamsRow, VizError> {
+        self.co_call("co_producer_params", format!("co_producer_params({slot})"))?;
+        Ok(
+            vizdaw_ffi::session::co_producer_mixer::CoProducerParamsRow {
+                slot,
+                plugin: "multi-q".into(),
+                running: true,
+                params: vec![],
+            },
+        )
+    }
+    fn co_producer_starter(
+        &self,
+        spec: String,
+    ) -> Result<vizdaw_ffi::starter::CoProducerStarterRow, VizError> {
+        self.co_call("co_producer_starter", "co_producer_starter".into())?;
+        let title = serde_json::from_str::<serde_json::Value>(&spec)
+            .ok()
+            .and_then(|v| v.get("title")?.as_str().map(|t| t.trim().to_owned()))
+            .unwrap_or_default();
+        Ok(vizdaw_ffi::starter::CoProducerStarterRow {
+            undo_label: format!("Co-Producer: Start {title}"),
+            title,
+            tracks: vec![],
+            buses: vec![],
+            lines: vec![],
+        })
+    }
+    fn co_producer_midi_notes(
+        &self,
+        seq: u64,
+        lane: u64,
+        _start: Option<u64>,
+        _end: Option<u64>,
+    ) -> Result<vizdaw_ffi::creative::CoProducerNotesRow, VizError> {
+        self.co_call(
+            "co_producer_midi_notes",
+            format!("co_producer_midi_notes({seq},{lane})"),
+        )?;
+        Ok(vizdaw_ffi::creative::CoProducerNotesRow {
+            seq,
+            lane,
+            name: String::new(),
+            notes: vec![],
+            truncated: false,
+        })
+    }
+    fn co_producer_automation(
+        &self,
+        seq: u64,
+        target: String,
+        start: u64,
+        end: u64,
+    ) -> Result<vizdaw_ffi::creative::CoProducerCurveRow, VizError> {
+        self.co_call(
+            "co_producer_automation",
+            format!("co_producer_automation({seq},{target})"),
+        )?;
+        let _ = (start, end);
+        Ok(vizdaw_ffi::creative::CoProducerCurveRow {
+            target_name: target.clone(),
+            target,
+            unit: "dB".into(),
+            min: -144.0,
+            max: 6.0,
+            start_bar: 1,
+            end_bar: 1,
+            points: vec![],
+            truncated: false,
+        })
+    }
+    fn run_creative(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        s.co.creatives.push((id.clone(), args));
+        Self::scripted(&mut s, "run_creative")?;
+        s.calls.push(format!("run_creative({id})"));
+        Ok(Self::command_result(&mut s))
+    }
+}
+
+/// The scripts and logs of Co-Producer's calls (slice 10l Task 3).
+impl FakeSession {
+    /// The open request `co_producer_request` reads (`None`: none).
+    pub fn set_co_producer_request(&self, row: Option<CoProducerRequestRow>) {
+        self.st().co.request = row;
+    }
+
+    /// What `co_producer_preview` and `co_producer_pending` answer
+    /// (default: a token with no yes needed and no items).
+    pub fn set_pending(&self, row: Result<PreviewRow, VizError>) {
+        self.st().co.pending = Some(row);
+    }
+
+    /// Makes Co-Producer call `method` (`co_producer_note`, `run_creative`
+    /// and so on) answer `e` every time.
+    pub fn set_co_producer_error(&self, method: &str, e: VizError) {
+        self.set_call_error(method, Some(e));
+    }
+
+    /// What `co_producer_idle` answers: the name of the request it ended.
+    pub fn set_co_producer_idle(&self, ended: Option<String>) {
+        self.st().co.idle = ended;
+    }
+
+    /// Every `run_creative(id, args)`, in order, refused or not.
+    pub fn creatives_run(&self) -> Vec<(String, Vec<ControlArg>)> {
+        self.st().co.creatives.clone()
+    }
+
+    /// A fallible Co-Producer call: refused as scripted (not logged), else
+    /// logged as `entry`.
+    fn co_call(&self, call: &str, entry: String) -> Result<(), VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, call)?;
+        s.calls.push(entry);
+        Ok(())
+    }
+
+    fn scripted_preview(s: &State) -> Result<PreviewRow, VizError> {
+        s.co.pending.clone().unwrap_or_else(|| {
+            Ok(PreviewRow {
+                token: "0".repeat(32),
+                needs_yes: false,
+                items: vec![],
+            })
+        })
     }
 }
 

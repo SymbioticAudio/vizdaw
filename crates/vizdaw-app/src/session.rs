@@ -9,7 +9,10 @@ use vizdaw_ffi::automation::{
 };
 use vizdaw_ffi::blocks::{BlockRow, BlockRule};
 use vizdaw_ffi::bundled::DefaultEqRow;
-use vizdaw_ffi::control::ControlArg;
+use vizdaw_ffi::chores::ExportPlanRow;
+use vizdaw_ffi::co_producer::{CoProducerApproval, CoProducerRequestRow, PlannedRow, PreviewRow};
+use vizdaw_ffi::control::{ControlArg, ExportWhatRow};
+use vizdaw_ffi::creative::{CoProducerCurveRow, CoProducerNotesRow};
 use vizdaw_ffi::drum::DrumLaneRow;
 use vizdaw_ffi::edit::{EditCommand, MonitorModeRow, ViewFilterRow};
 use vizdaw_ffi::events::{AutomationTargetRow, LaneEvents, MarkerRow, SequenceInfo};
@@ -22,9 +25,12 @@ use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow};
 use vizdaw_ffi::record::{RecordSpecRow, RecordStateRow, RecoveredFileRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::session::CopiesSizeRow;
+use vizdaw_ffi::session::NotesRow;
 use vizdaw_ffi::session::Session;
+use vizdaw_ffi::session::co_producer_mixer::CoProducerParamsRow;
 use vizdaw_ffi::snapshot::ParamRow;
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, PluginRefRow, TransportState};
+use vizdaw_ffi::starter::CoProducerStarterRow;
 use vizdaw_ffi::step::{StepInputRow, StepResultRow, StepStateRow};
 use vizdaw_ffi::surfaces::{
     CommandMapRow, LearnMapRow, LearnModeRow, LearnSourceRow, LearnStateRow, SurfaceEventRow,
@@ -611,6 +617,87 @@ pub trait DocSession: Send + Sync {
     ) -> Result<vizdaw_ffi::session::RemovedCopiesRow, VizError>;
     /// The song's notes file, made when absent (Window › Song Notes).
     fn notes_path(&self) -> Result<String, VizError>;
+
+    // ---- Co-Producer (slice 10l Task 3): one forward per core call ----
+
+    /// Opens request `name`.
+    fn co_producer_begin(&self, name: String) -> Result<CoProducerRequestRow, VizError>;
+    /// Names the saved copy's time for a request that never enters.
+    fn co_producer_set_stamp(&self, stamp: String) -> Result<(), VizError>;
+    /// What the composer asked, as the request's entry says.
+    fn co_producer_set_asked(&self, asked: String) -> Result<(), VizError>;
+    /// Ends the request: its undo label.
+    fn co_producer_end(&self) -> Result<Option<String>, VizError>;
+    /// The open request, if any.
+    fn co_producer_request(&self) -> Option<CoProducerRequestRow>;
+    /// Co-Producer acts, on this thread only, until `co_producer_leave`.
+    fn co_producer_enter(&self, stamp: String) -> Result<Option<String>, VizError>;
+    /// Co-Producer stops acting.
+    fn co_producer_leave(&self);
+    /// Ends a request idle for `idle_ms`: its name.
+    fn co_producer_idle(&self, idle_ms: u64) -> Option<String>;
+    /// What `plan` would change, and the token to apply it with.
+    fn co_producer_preview(&self, plan: Vec<PlannedRow>) -> Result<PreviewRow, VizError>;
+    /// The preview a take needs, checked again.
+    fn co_producer_pending(
+        &self,
+        token: String,
+        plan: Vec<PlannedRow>,
+    ) -> Result<PreviewRow, VizError>;
+    /// Takes the preview's token with VizDAW's own approval.
+    fn co_producer_take(
+        &self,
+        token: String,
+        plan: Vec<PlannedRow>,
+        approval: CoProducerApproval,
+    ) -> Result<(), VizError>;
+    /// Drops the latest preview when its token is `token`.
+    fn co_producer_forget(&self, token: String);
+    /// The song's notes as Co-Producer reads them.
+    fn co_producer_notes(&self) -> Result<NotesRow, VizError>;
+    /// Adds a line to the request's entry.
+    fn co_producer_note(&self, text: String) -> Result<(), VizError>;
+    /// Lists a file the request wrote in its entry.
+    fn co_producer_file(&self, path: String) -> Result<(), VizError>;
+    /// The new, empty, dated folder an export goes into.
+    fn co_producer_export_folder(
+        &self,
+        what: ExportWhatRow,
+        date: String,
+        parent: Option<String>,
+    ) -> Result<String, VizError>;
+    /// One export chore: its folder and the command that fills it.
+    fn co_producer_export_plan(
+        &self,
+        what: ExportWhatRow,
+        date: String,
+        parent: Option<String>,
+        strips: Option<Vec<u64>>,
+    ) -> Result<ExportPlanRow, VizError>;
+    /// Removes an export's empty folder from the entry: whether it is gone.
+    fn co_producer_drop_export(&self, folder: String) -> Result<bool, VizError>;
+    /// A loaded plug-in's parameters.
+    fn co_producer_params(&self, slot: u64) -> Result<CoProducerParamsRow, VizError>;
+    /// Builds a starter project in a new song.
+    fn co_producer_starter(&self, spec: String) -> Result<CoProducerStarterRow, VizError>;
+    /// A track's notes in `start..=end`.
+    fn co_producer_midi_notes(
+        &self,
+        seq: u64,
+        lane: u64,
+        start: Option<u64>,
+        end: Option<u64>,
+    ) -> Result<CoProducerNotesRow, VizError>;
+    /// A target's automation in `start..=end`.
+    fn co_producer_automation(
+        &self,
+        seq: u64,
+        target: String,
+        start: u64,
+        end: u64,
+    ) -> Result<CoProducerCurveRow, VizError>;
+    /// A creative command (`automation.write`) as one undo step.
+    fn run_creative(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError>;
 }
 
 impl DocSession for Session {
@@ -1278,6 +1365,107 @@ impl DocSession for Session {
     }
     fn notes_path(&self) -> Result<String, VizError> {
         Session::notes_path(self)
+    }
+    fn co_producer_begin(&self, name: String) -> Result<CoProducerRequestRow, VizError> {
+        Session::co_producer_begin(self, name)
+    }
+    fn co_producer_set_stamp(&self, stamp: String) -> Result<(), VizError> {
+        Session::co_producer_set_stamp(self, stamp)
+    }
+    fn co_producer_set_asked(&self, asked: String) -> Result<(), VizError> {
+        Session::co_producer_set_asked(self, asked)
+    }
+    fn co_producer_end(&self) -> Result<Option<String>, VizError> {
+        Session::co_producer_end(self)
+    }
+    fn co_producer_request(&self) -> Option<CoProducerRequestRow> {
+        Session::co_producer_request(self)
+    }
+    fn co_producer_enter(&self, stamp: String) -> Result<Option<String>, VizError> {
+        Session::co_producer_enter(self, stamp)
+    }
+    fn co_producer_leave(&self) {
+        Session::co_producer_leave(self)
+    }
+    fn co_producer_idle(&self, idle_ms: u64) -> Option<String> {
+        Session::co_producer_idle(self, idle_ms)
+    }
+    fn co_producer_preview(&self, plan: Vec<PlannedRow>) -> Result<PreviewRow, VizError> {
+        Session::co_producer_preview(self, plan)
+    }
+    fn co_producer_pending(
+        &self,
+        token: String,
+        plan: Vec<PlannedRow>,
+    ) -> Result<PreviewRow, VizError> {
+        Session::co_producer_pending(self, token, plan)
+    }
+    fn co_producer_take(
+        &self,
+        token: String,
+        plan: Vec<PlannedRow>,
+        approval: CoProducerApproval,
+    ) -> Result<(), VizError> {
+        Session::co_producer_take(self, token, plan, approval)
+    }
+    fn co_producer_forget(&self, token: String) {
+        Session::co_producer_forget(self, token)
+    }
+    fn co_producer_notes(&self) -> Result<NotesRow, VizError> {
+        Session::co_producer_notes(self)
+    }
+    fn co_producer_note(&self, text: String) -> Result<(), VizError> {
+        Session::co_producer_note(self, text)
+    }
+    fn co_producer_file(&self, path: String) -> Result<(), VizError> {
+        Session::co_producer_file(self, path)
+    }
+    fn co_producer_export_folder(
+        &self,
+        what: ExportWhatRow,
+        date: String,
+        parent: Option<String>,
+    ) -> Result<String, VizError> {
+        Session::co_producer_export_folder(self, what, date, parent)
+    }
+    fn co_producer_export_plan(
+        &self,
+        what: ExportWhatRow,
+        date: String,
+        parent: Option<String>,
+        strips: Option<Vec<u64>>,
+    ) -> Result<ExportPlanRow, VizError> {
+        Session::co_producer_export_plan(self, what, date, parent, strips)
+    }
+    fn co_producer_drop_export(&self, folder: String) -> Result<bool, VizError> {
+        Session::co_producer_drop_export(self, folder)
+    }
+    fn co_producer_params(&self, slot: u64) -> Result<CoProducerParamsRow, VizError> {
+        Session::co_producer_params(self, slot)
+    }
+    fn co_producer_starter(&self, spec: String) -> Result<CoProducerStarterRow, VizError> {
+        Session::co_producer_starter(self, spec)
+    }
+    fn co_producer_midi_notes(
+        &self,
+        seq: u64,
+        lane: u64,
+        start: Option<u64>,
+        end: Option<u64>,
+    ) -> Result<CoProducerNotesRow, VizError> {
+        Session::co_producer_midi_notes(self, seq, lane, start, end)
+    }
+    fn co_producer_automation(
+        &self,
+        seq: u64,
+        target: String,
+        start: u64,
+        end: u64,
+    ) -> Result<CoProducerCurveRow, VizError> {
+        Session::co_producer_automation(self, seq, target, start, end)
+    }
+    fn run_creative(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
+        Session::run_creative(self, id, args)
     }
 }
 

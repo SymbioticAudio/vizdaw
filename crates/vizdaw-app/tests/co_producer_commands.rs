@@ -1,0 +1,530 @@
+//! Co-Producer's command rules in the app (slice 10l Task 3; Swift
+//! `CoProducerCommandsTests`, the tests that need no window): the stamp,
+//! the three settings on the developer channel, the 26.0.0 refusals, what
+//! changes the composer's work, and the session seams.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use core_control::registry::ArgValue;
+use core_control::{ControlError, ErrorCode};
+use vizdaw_app::co_producer::commands::{
+    ANSWER_HOOK, CANNOT_CALL, DELETE_TIME_RECORDS, HOST_BUSY, METRICS_SETTING, NO_DOCUMENT,
+    NO_NEW_SONG, NO_WINDOW, NOT_RUN, OPEN_COPY, SETTING, STARTER_BUSY, STARTER_WINDOW_WAIT,
+    changes_work, failure, outward_path, refused_in_26, run_app_wide, stamp, starter_title,
+    written,
+};
+use vizdaw_app::co_producer::metrics::MetricsRecording;
+use vizdaw_app::co_producer::{
+    CoProducer, CoProducerMetrics, CoProducerSettings, MemoryApprovalStore, NoClientFacts,
+    StandInFolders,
+};
+use vizdaw_app::commands::Ran;
+use vizdaw_app::testing::{FakeRecorder, FakeSink, demo_fake};
+use vizdaw_app::{DocSession, Prefs};
+use vizdaw_ffi::VizError;
+use vizdaw_ffi::co_producer::{CoProducerApproval, PlannedRow};
+use vizdaw_ffi::control::ExportWhatRow;
+use vizdaw_ffi::{JobKindRow, JobRow, JobStateRow};
+
+type Args = Vec<(String, ArgValue)>;
+
+fn text(name: &str, v: &str) -> (String, ArgValue) {
+    (name.into(), ArgValue::Text(v.into()))
+}
+
+fn int(name: &str, v: i64) -> (String, ArgValue) {
+    (name.into(), ArgValue::Int(v))
+}
+
+fn flag(name: &str, v: bool) -> (String, ArgValue) {
+    (name.into(), ArgValue::Flag(v))
+}
+
+struct Rig {
+    co: CoProducer,
+    prefs: Prefs,
+    sink: FakeSink,
+    recorder: FakeRecorder,
+    dir: tempfile::TempDir,
+    private_problem: Arc<Mutex<Option<String>>>,
+}
+
+fn rig() -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let mut prefs = Prefs::in_memory();
+    let sink = FakeSink::new();
+    let recorder = FakeRecorder::new();
+    let private_problem = Arc::new(Mutex::new(None::<String>));
+    let settings = CoProducerSettings::new(
+        &mut prefs,
+        dir.path().to_path_buf(),
+        Box::new(sink.clone()),
+        Box::new(NoClientFacts),
+        Box::new(MemoryApprovalStore::new()),
+        HashMap::new(),
+    );
+    let problem = private_problem.clone();
+    let rec = recorder.clone();
+    let metrics = CoProducerMetrics::new(
+        &mut prefs,
+        dir.path().to_path_buf(),
+        HashMap::new(),
+        Box::new(move |_: &Path| problem.lock().unwrap().clone()),
+        Box::new(move |_: &Path, _, _| {
+            let r: Arc<dyn MetricsRecording> = Arc::new(rec.clone());
+            Ok(r)
+        }),
+    );
+    let stand_ins = StandInFolders::new(dir.path().to_path_buf(), Box::new(|| Ok(vec![])));
+    Rig {
+        co: CoProducer::new(settings, metrics, stand_ins, Box::new(|| 0)),
+        prefs,
+        sink,
+        recorder,
+        dir,
+        private_problem,
+    }
+}
+
+impl Rig {
+    fn run(&mut self, id: &str, args: &Args) -> Option<Result<Ran, ControlError>> {
+        run_app_wide(id, args, &mut self.co, &mut self.prefs)
+    }
+}
+
+fn code(r: Option<Result<Ran, ControlError>>) -> Option<ErrorCode> {
+    r.and_then(|r| r.err()).map(|e| e.code)
+}
+
+#[test]
+fn stamp_is_local_minutes() {
+    // 2026-11-14 15:02:59 UTC.
+    let t = 1_794_668_579;
+    assert_eq!(stamp(t, 0), "2026-11-14 15-02");
+    assert_eq!(stamp(t, -8 * 3600), "2026-11-14 07-02");
+    assert_eq!(stamp(t, 10 * 3600), "2026-11-15 01-02");
+    assert_eq!(stamp(0, 0), "1970-01-01 00-00");
+}
+
+#[test]
+fn constants_are_swifts() {
+    assert_eq!(SETTING, "settings.co_producer");
+    assert_eq!(OPEN_COPY, "file.open_copy");
+    assert_eq!(METRICS_SETTING, "settings.co_producer_metrics");
+    assert_eq!(DELETE_TIME_RECORDS, "settings.delete_time_records");
+    assert_eq!(ANSWER_HOOK, "settings.co_producer_answer");
+    assert_eq!(NO_WINDOW, "No such VizDAW window (see state.get windows).");
+    assert_eq!(NOT_RUN, "not run (an earlier command failed)");
+    assert_eq!(
+        HOST_BUSY,
+        "a plugin call is running on the main thread; try again"
+    );
+    assert_eq!(NO_DOCUMENT, "No document is open.");
+    assert_eq!(CANNOT_CALL, "Co-Producer cannot make that call.");
+    assert_eq!(STARTER_BUSY, "A starter project is being made.");
+    assert_eq!(NO_NEW_SONG, "No new song was made.");
+    assert_eq!(STARTER_WINDOW_WAIT, std::time::Duration::from_secs(30));
+}
+
+#[test]
+fn setting_and_open_copy_commands_refuse_bad_input() {
+    let mut r = rig();
+    let on = r.run(SETTING, &vec![flag("on", true)]).unwrap();
+    assert!(on.is_ok());
+    assert!(r.co.settings.on());
+    // A missing or wrongly typed `on` changes nothing.
+    let no_on = r.run(SETTING, &vec![]);
+    assert_eq!(code(no_on), Some(ErrorCode::InvalidParams));
+    for bad in [
+        ArgValue::Text("yes".into()),
+        ArgValue::Text("a".repeat(70_000)),
+        ArgValue::Int(1),
+    ] {
+        let o = r.run(SETTING, &vec![("on".into(), bad)]);
+        assert_eq!(code(o), Some(ErrorCode::InvalidParams));
+    }
+    let e = r.run(SETTING, &vec![]).unwrap().unwrap_err();
+    assert_eq!(e.message, "settings.co_producer: `on` is true or false");
+    assert!(r.co.settings.on());
+    // `file.open_copy` is not app-wide here (a later task opens songs).
+    assert!(r.run(OPEN_COPY, &vec![text("path", "/x")]).is_none());
+    assert!(r.run("track.rename", &vec![]).is_none());
+}
+
+#[test]
+fn a_failed_start_is_failed_with_the_problem() {
+    let mut r = rig();
+    r.sink.set_start_problem(Some("the socket is taken"));
+    let e = r
+        .run(SETTING, &vec![flag("on", true)])
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Failed);
+    assert_eq!(
+        e.message,
+        "Co-Producer could not start: the socket is taken"
+    );
+    assert!(!r.co.settings.on());
+}
+
+#[test]
+fn the_switch_over_the_channel_starts_and_stops() {
+    let mut r = rig();
+    let ran = r.run(SETTING, &vec![flag("on", true)]).unwrap().unwrap();
+    assert!(!ran.did_turn_off);
+    let socket = r.dir.path().join("co-producer.sock");
+    let calls = r.sink.calls();
+    assert!(
+        calls.contains(&format!("start {}", socket.display())),
+        "{calls:?}"
+    );
+    assert!(calls.contains(&"markOff false".to_string()), "{calls:?}");
+    let ran = r.run(SETTING, &vec![flag("on", false)]).unwrap().unwrap();
+    assert!(ran.did_turn_off, "requests must end");
+    let calls = r.sink.calls();
+    assert!(calls.contains(&"stop".to_string()), "{calls:?}");
+    assert!(calls.contains(&"markOff true".to_string()), "{calls:?}");
+    // Off again: nothing turned off.
+    let ran = r.run(SETTING, &vec![flag("on", false)]).unwrap().unwrap();
+    assert!(!ran.did_turn_off);
+}
+
+#[test]
+fn time_settings_over_the_developer_channel() {
+    let mut r = rig();
+    let on = r.run(METRICS_SETTING, &vec![flag("on", true)]).unwrap();
+    assert!(on.is_ok());
+    assert!(r.co.metrics.on());
+    // Hostile input: a missing or wrongly typed `on` changes nothing.
+    assert_eq!(
+        code(r.run(METRICS_SETTING, &vec![])),
+        Some(ErrorCode::InvalidParams)
+    );
+    for bad in [
+        ArgValue::Text("yes".into()),
+        ArgValue::Text("a".repeat(70_000)),
+        ArgValue::Text("\0".into()),
+        ArgValue::Int(1),
+    ] {
+        let o = r.run(METRICS_SETTING, &vec![("on".into(), bad)]);
+        assert_eq!(code(o), Some(ErrorCode::InvalidParams));
+    }
+    let e = r.run(METRICS_SETTING, &vec![]).unwrap().unwrap_err();
+    assert_eq!(
+        e.message,
+        "settings.co_producer_metrics: `on` is true or false"
+    );
+    assert!(r.co.metrics.on());
+    // Delete All without the alert: programmatic calls open nothing.
+    let del = r.run(DELETE_TIME_RECORDS, &vec![]).unwrap();
+    assert!(del.is_ok());
+    assert_eq!(r.recorder.calls(), vec!["clearAndDeleteAll".to_string()]);
+    assert!(!r.co.metrics.confirming_delete);
+    assert!(r.co.metrics.on());
+    // Off; a start that fails is a failure with its reason.
+    let off = r.run(METRICS_SETTING, &vec![flag("on", false)]).unwrap();
+    assert!(off.is_ok());
+    assert!(!r.co.metrics.on());
+    *r.private_problem.lock().unwrap() = Some("the folder belongs to another user".into());
+    let e = r
+        .run(METRICS_SETTING, &vec![flag("on", true)])
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Failed);
+    assert_eq!(
+        e.message,
+        "Time counting could not start: the folder belongs to another user"
+    );
+    assert!(!r.co.metrics.on());
+}
+
+#[test]
+fn co_producer_import_onto_a_track_is_refused() {
+    let args: [(&str, Args); 7] = [
+        ("file.import_midi", vec![text("path", "/tmp/a.mid")]),
+        (
+            "file.import_midi",
+            vec![
+                text("path", "/tmp/a.mid"),
+                int("seq", 1),
+                int("lane", 2),
+                int("tick", 0),
+            ],
+        ),
+        (
+            "file.import_midi",
+            vec![text("path", "/tmp/a.mid"), flag("new_project", true)],
+        ),
+        (
+            "media.import",
+            vec![
+                text("path", "/tmp/a.wav"),
+                int("seq", 1),
+                int("lane", 2),
+                int("tick", 0),
+            ],
+        ),
+        (
+            "media.import",
+            vec![text("path", "/tmp/a.wav"), int("lane", 0)],
+        ),
+        ("track.duplicate", vec![]),
+        ("track.duplicate", vec![int("seq", 1), int("lane", 2)]),
+    ];
+    for (id, a) in &args {
+        assert!(refused_in_26(id, a), "{id} {a:?}");
+    }
+    assert!(!refused_in_26(
+        "media.import",
+        &[text("path", "/tmp/a.wav"), int("seq", 1)]
+    ));
+    assert!(!refused_in_26("track.new_midi", &[]));
+}
+
+#[test]
+fn fixes_changes_are_refused_on_command_run() {
+    let fades: Args = vec![
+        int("seq", 1),
+        int("lane", 2),
+        int("event", 3),
+        text("fade", "in"),
+        text("shape", "s_curve"),
+    ];
+    assert!(changes_work("region.set_fade_shape", &fades));
+    assert!(changes_work(
+        "destination.set_sound",
+        &[int("dest", 1), text("sound", "pad")]
+    ));
+    assert!(changes_work(
+        "lane.set_output",
+        &[int("seq", 1), int("lane", 2), int("output", 0)]
+    ));
+    assert!(changes_work("automation.write", &[]));
+    // Chores that change or remove work.
+    for id in ["track.delete", "track.rename", "edit.undo", "marker.remove"] {
+        assert!(changes_work(id, &[]), "{id}");
+    }
+    // Adds and reads do not.
+    for id in [
+        "marker.add",
+        "track.new_midi",
+        "track.new_plugin_instrument",
+        "state.get",
+    ] {
+        assert!(!changes_work(id, &[]), "{id}");
+    }
+    assert!(!changes_work(
+        "track.new_plugin_instrument",
+        &[int("seq", 1)]
+    ));
+}
+
+#[test]
+fn empty_groups_and_vcas_are_adds() {
+    for new in ["mixer.new_group", "mixer.new_vca"] {
+        assert!(!changes_work(new, &[]), "{new}");
+        assert!(!changes_work(new, &[text("name", "Kit")]), "{new}");
+        assert!(changes_work(new, &[text("strips", "2")]), "{new}");
+    }
+    assert!(!changes_work("mixer.new_bus", &[text("name", "Verb")]));
+    assert!(changes_work("mixer.new_bus", &[int("strip", 2)]));
+    // Every other group and VCA command changes work, whatever its args.
+    for edit in core_control::registry::GROUP_IDS {
+        if matches!(*edit, "mixer.new_group" | "mixer.new_vca") {
+            continue;
+        }
+        assert!(changes_work(edit, &[]), "{edit}");
+    }
+}
+
+#[test]
+fn outward_paths_skip_dry_runs() {
+    let a: Args = vec![text("path", "/tmp/out.wav")];
+    assert_eq!(
+        outward_path("file.bounce", &a).as_deref(),
+        Some("/tmp/out.wav")
+    );
+    let dry: Args = vec![text("path", "/tmp/out.wav"), flag("dry_run", true)];
+    assert_eq!(outward_path("file.bounce", &dry), None);
+    assert_eq!(outward_path("track.rename", &a), None);
+    for id in [
+        "file.export_midi",
+        "file.export_midi_clip",
+        "file.export_dawproject",
+        "file.export_aaf",
+        "file.export_for_daw",
+    ] {
+        assert!(outward_path(id, &a).is_some(), "{id}");
+    }
+    assert_eq!(outward_path("file.bounce", &[]), None);
+}
+
+#[test]
+fn starter_titles_are_trimmed_text() {
+    assert_eq!(
+        starter_title(r#"{"title":"  Night Drive "}"#).as_deref(),
+        Some("Night Drive")
+    );
+    for bad in [
+        "",
+        "[]",
+        "{}",
+        r#"{"title":3}"#,
+        r#"{"title":"   "}"#,
+        "not json",
+    ] {
+        assert_eq!(starter_title(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_busy_core_is_busy_and_the_rest_failed() {
+    let busy = failure(&VizError::Busy {
+        message: "Finish the edit first.".into(),
+    });
+    assert_eq!(busy.code, ErrorCode::Busy);
+    assert_eq!(busy.message, "Finish the edit first.");
+    let other = failure(&VizError::Model {
+        message: "No such slot.".into(),
+    });
+    assert_eq!(other.code, ErrorCode::Failed);
+    assert_eq!(other.message, "No such slot.");
+}
+
+fn job(kind: JobKindRow, written: &[&str]) -> JobRow {
+    JobRow {
+        id: 1,
+        kind,
+        progress: 1.0,
+        state: JobStateRow::Done,
+        message: None,
+        problems: vec![],
+        created: vec![],
+        report: None,
+        written: written.iter().map(|s| s.to_string()).collect(),
+        merge: None,
+    }
+}
+
+#[test]
+fn written_lists_each_file_once() {
+    let export = job(JobKindRow::ExportMidi, &["/a.mid", "/b.mid", "/a.mid"]);
+    assert_eq!(written(&export, None), ["/a.mid", "/b.mid"]);
+    // A bounce's files come from its result, not `written`.
+    let bounce = job(JobKindRow::Bounce, &["/ignored.wav"]);
+    assert_eq!(
+        written(
+            &bounce,
+            Some(vec!["/x.wav".into(), "/x.wav".into(), "/y.wav".into()])
+        ),
+        ["/x.wav", "/y.wav"]
+    );
+    assert!(written(&bounce, None).is_empty());
+}
+
+#[test]
+fn every_seam_reaches_the_fake() {
+    let f = demo_fake();
+    let plan = vec![PlannedRow {
+        id: "track.rename".into(),
+        args: vec![],
+    }];
+    f.clear_calls();
+    f.co_producer_begin("make a beat".into()).unwrap();
+    f.co_producer_set_stamp("2026-11-14 15-02".into()).unwrap();
+    f.co_producer_set_asked("a beat".into()).unwrap();
+    f.co_producer_enter("2026-11-14 15-02".into()).unwrap();
+    f.co_producer_leave();
+    f.co_producer_idle(300_000);
+    let _ = f.co_producer_request();
+    f.co_producer_preview(plan.clone()).unwrap();
+    let _ = f.co_producer_pending("tok".into(), plan.clone());
+    f.co_producer_take("tok".into(), plan, CoProducerApproval::Sheet)
+        .unwrap();
+    f.co_producer_forget("tok".into());
+    f.co_producer_notes().unwrap();
+    f.co_producer_note("hello".into()).unwrap();
+    f.co_producer_file("/tmp/out.wav".into()).unwrap();
+    f.co_producer_export_folder(ExportWhatRow::Stems, "2026-11-14".into(), None)
+        .unwrap();
+    f.co_producer_export_plan(ExportWhatRow::Mix, "2026-11-14".into(), None, None)
+        .unwrap();
+    f.co_producer_drop_export("/tmp/folder".into()).unwrap();
+    f.co_producer_params(1).unwrap();
+    f.co_producer_starter(r#"{"title":"T"}"#.into()).unwrap();
+    f.co_producer_midi_notes(1, 2, None, None).unwrap();
+    f.co_producer_automation(1, "fader:1".into(), 0, 100)
+        .unwrap();
+    f.run_creative("automation.write".into(), vec![]).unwrap();
+    f.co_producer_end().unwrap();
+    let calls = f.calls();
+    for want in [
+        "co_producer_begin(make a beat)",
+        "co_producer_set_stamp(2026-11-14 15-02)",
+        "co_producer_set_asked(a beat)",
+        "co_producer_enter(2026-11-14 15-02)",
+        "co_producer_leave",
+        "co_producer_idle(300000)",
+        "co_producer_preview(1 commands)",
+        "co_producer_take(tok,1 commands,Sheet)",
+        "co_producer_forget(tok)",
+        "co_producer_notes",
+        "co_producer_note(hello)",
+        "co_producer_file(/tmp/out.wav)",
+        "co_producer_export_folder(Stems,2026-11-14)",
+        "co_producer_export_plan(Mix,2026-11-14)",
+        "co_producer_drop_export(/tmp/folder)",
+        "co_producer_params(1)",
+        "co_producer_starter",
+        "co_producer_midi_notes(1,2)",
+        "co_producer_automation(1,fader:1)",
+        "run_creative(automation.write)",
+        "co_producer_end",
+    ] {
+        assert_eq!(
+            calls.iter().filter(|c| c.as_str() == want).count(),
+            1,
+            "{want} in {calls:?}"
+        );
+    }
+    // Reads are not logged.
+    assert!(!calls.iter().any(|c| c.starts_with("co_producer_request")));
+    assert!(!calls.iter().any(|c| c.starts_with("co_producer_pending")));
+}
+
+#[test]
+fn the_fake_scripts_what_the_core_answers() {
+    use vizdaw_ffi::co_producer::{ChangeItemRow, PreviewRow};
+    let f = demo_fake();
+    assert_eq!(f.co_producer_request(), None);
+    f.co_producer_begin("beat".into()).unwrap();
+    assert_eq!(f.co_producer_request().unwrap().name, "beat");
+    f.co_producer_end().unwrap();
+    assert_eq!(f.co_producer_request(), None);
+    let row = PreviewRow {
+        token: "abc".into(),
+        needs_yes: true,
+        items: vec![ChangeItemRow {
+            thing: "Track".into(),
+            change: "Deleted".into(),
+            composers_work: true,
+        }],
+    };
+    f.set_pending(Ok(row.clone()));
+    assert_eq!(f.co_producer_pending("abc".into(), vec![]).unwrap(), row);
+    f.set_pending(Err(VizError::Model {
+        message: "gone".into(),
+    }));
+    assert!(f.co_producer_pending("abc".into(), vec![]).is_err());
+    f.set_co_producer_idle(Some("Co-Producer: beat".into()));
+    assert_eq!(f.co_producer_idle(1), Some("Co-Producer: beat".into()));
+    f.set_co_producer_error(
+        "co_producer_note",
+        VizError::Busy {
+            message: "busy".into(),
+        },
+    );
+    assert!(f.co_producer_note("x".into()).is_err());
+}
