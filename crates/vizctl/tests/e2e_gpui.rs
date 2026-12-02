@@ -8395,3 +8395,810 @@ fn wait_for_state_windows(app: &mut App, what: &str, ok: impl Fn(&[Value]) -> bo
         std::thread::sleep(Duration::from_millis(200));
     }
 }
+
+/// The app in `tmp` for the Co-Producer tests: the test hooks on (the
+/// approval store stays in memory, so no Keychain or Secret Service is
+/// touched on either platform) and the trash inside the temp home.
+fn co_app(tmp: &tempfile::TempDir, extra: &[(&str, &str)]) -> App {
+    let trash = tmp.path().join("Trash").to_string_lossy().into_owned();
+    let mut env = vec![("VIZDAW_TEST_HOOKS", "1"), ("VIZDAW_TRASH_DIR", &trash)];
+    env.extend_from_slice(extra);
+    App::start_with(tmp.path(), false, &env)
+}
+
+/// `vizdaw-mcp` beside the app, spoken to over its pipes (plan 8a).
+struct McpProc {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    out: std::sync::mpsc::Receiver<String>,
+    next: i64,
+}
+
+impl McpProc {
+    /// Spawns it with the launch's support folder and home, and sends
+    /// `initialize` with `capabilities`, then `initialized`.
+    fn start(app: &App, capabilities: Value) -> McpProc {
+        McpProc::start_named(app, capabilities, "e2e")
+    }
+
+    /// [`McpProc::start`] with the `clientInfo` name the host calls itself.
+    fn start_named(app: &App, capabilities: Value, client: &str) -> McpProc {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        // `vizdaw-mcp` sits beside the app: in `Contents/MacOS` of a
+        // bundle, else in the binary's own folder (`target/debug`).
+        let exe = app_path();
+        let mcp = if exe.extension().is_some_and(|e| e == "app") {
+            exe.join("Contents/MacOS/vizdaw-mcp")
+        } else {
+            exe.parent().expect("the app's folder").join("vizdaw-mcp")
+        };
+        assert!(mcp.exists(), "{} is beside the app", mcp.display());
+        let mut child = Command::new(mcp)
+            .env("HOME", &app.launched.home)
+            .env("VIZDAW_SUPPORT_DIR", app.launched.home.join("support"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, out) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { return };
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut m = McpProc {
+            stdin: child.stdin.take(),
+            child,
+            out,
+            next: 1,
+        };
+        let r = m.request(
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": capabilities,
+                "clientInfo": {"name": client, "version": "1"}}),
+        );
+        assert!(r.get("error").is_none(), "{r}");
+        m.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        m
+    }
+
+    fn send(&mut self, v: &Value) {
+        use std::io::Write;
+        let w = self.stdin.as_mut().unwrap();
+        writeln!(w, "{v}").unwrap();
+        w.flush().unwrap();
+    }
+
+    fn recv(&self) -> Value {
+        let line = self
+            .out
+            .recv_timeout(Duration::from_millis(WAIT_MS))
+            .expect("vizdaw-mcp answered");
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"))
+    }
+
+    /// Sends a request and returns its reply.
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next;
+        self.next += 1;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let r = self.recv();
+        assert_eq!(r["id"], id, "{r}");
+        r
+    }
+
+    /// A tool call: its result (`content`, `isError`).
+    fn tool(&mut self, name: &str, arguments: Value) -> Value {
+        let r = self.request("tools/call", json!({"name": name, "arguments": arguments}));
+        assert!(r.get("error").is_none(), "{name}: {r}");
+        r["result"].clone()
+    }
+
+    /// A tool call that must answer without an error.
+    fn ok(&mut self, name: &str, arguments: Value) -> String {
+        let r = self.tool(name, arguments);
+        assert_eq!(r["isError"], false, "{name}: {r}");
+        mcp_text(&r)
+    }
+}
+
+impl Drop for McpProc {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+fn mcp_text(result: &Value) -> String {
+    result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{result}"))
+        .to_string()
+}
+
+/// Waits (a condition, not a sleep) until `path` exists.
+fn wait_for_path(path: &std::path::Path, present: bool) {
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    while path.exists() != present {
+        assert!(
+            Instant::now() < deadline,
+            "{} did not {} within {WAIT_MS} ms",
+            path.display(),
+            if present { "appear" } else { "go" }
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// What `settings.co_producer_answer` says when no sheet is open.
+const NO_SHEET: &str = "No Co-Producer approval is waiting.";
+
+/// One try at the test-only hook (plan 8b Ruling 11) over the developer
+/// channel: the sheet's answer, or the app's refusal.
+fn try_answer(app: &mut App, params: Value) -> Result<Value, core_control::ControlError> {
+    match app.client.call(
+        "command.run",
+        json!({"id": "settings.co_producer_answer", "params": params}),
+        Duration::from_secs(30),
+    ) {
+        Ok(v) => Ok(v),
+        Err(CallError::Reply(e)) => Err(e),
+        Err(e) => panic!("settings.co_producer_answer: {e:?}"),
+    }
+}
+
+/// Answers VizDAW's approval sheet through the hook, never a GUI. The
+/// sheet opens a moment after the apply was sent, so a "no sheet" answer
+/// is retried every 100 ms for up to 10 s.
+fn answer_sheet_with(app: &mut App, params: Value) -> Result<Value, core_control::ControlError> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match try_answer(app, params.clone()) {
+            Err(e) if e.message == NO_SHEET && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// [`answer_sheet_with`] for a plain Allow or Don't Allow; panics on a refusal.
+fn answer_sheet(app: &mut App, allow: bool) -> Value {
+    answer_sheet_with(app, json!({"allow": allow}))
+        .unwrap_or_else(|e| panic!("answering the sheet: {e:?}"))
+}
+
+/// No sheet is open: the hook says so at once.
+fn assert_no_sheet(app: &mut App) {
+    let e = try_answer(app, json!({"allow": false})).expect_err("a sheet is open");
+    assert_eq!(e.code, core_control::ErrorCode::Failed, "{e:?}");
+    assert_eq!(e.message, NO_SHEET, "{e:?}");
+}
+
+impl McpProc {
+    /// Sends a tool call without waiting, and returns the request's ID.
+    fn send_tool(&mut self, name: &str, arguments: Value) -> i64 {
+        let id = self.next;
+        self.next += 1;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}));
+        id
+    }
+
+    /// The reply to `id`, as a tool result.
+    fn reply(&self, id: i64) -> Value {
+        let r = self.recv();
+        assert_eq!(r["id"], id, "{r}");
+        assert!(r.get("error").is_none(), "{r}");
+        r["result"].clone()
+    }
+}
+
+/// The lane named `name`'s ID, or the first lane with `co_producer` set to
+/// `mark`.
+fn lane_marked(app: &mut App, window: &Value, mark: bool) -> Value {
+    let doc = app.call("state.get", json!({"target": "document", "window": window}));
+    doc["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["co_producer"] == mark)
+        .unwrap_or_else(|| panic!("no lane marked {mark} in {doc}"))
+        .clone()
+}
+
+/// Plan 8a README steps 334-344 through `vizdaw-mcp`: off by default, the
+/// socket and its modes, one undo step and one copy per request, the
+/// token flow, the socket's refusals, elicitation, Undo from VizDAW, and
+/// off again. Everything stays in the throwaway home.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_co_producer_over_mcp() {
+    use core_control::ErrorCode;
+    const OFF: &str = "Co-Producer is turned off in VizDAW's Settings.";
+    let tmp = temp_home();
+    let mut app = co_app(&tmp, &[]);
+    let home = app.launched.home.clone();
+    let support = home.join("support");
+    let sock = support.join("co-producer.sock");
+    let mut mcp = McpProc::start(&app, json!({}));
+
+    // Off on a fresh install: a tool call says so (step 334).
+    let r = mcp.tool("begin_request", json!({"name": "add two tracks"}));
+    assert_eq!(mcp_text(&r), OFF, "{r}");
+    assert!(!sock.exists());
+
+    // On: the socket exists at 0600 in a 0700 folder.
+    let r = app.call(
+        "command.run",
+        json!({"id": "settings.co_producer", "params": {"on": true}}),
+    );
+    assert!(r.is_object(), "{r}");
+    wait_for_path(&sock, true);
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&sock), 0o600);
+    assert_eq!(mode(&support), 0o700);
+
+    // The song, saved so its copies have a package.
+    let made = app.call("command.run", json!({"id": "file.new"}));
+    let w = made["window"].clone();
+    let song = home.join("Song.vizdaw");
+    app.call(
+        "command.run",
+        json!({"id": "file.save", "params": {"path": song.display().to_string()}, "window": w}),
+    );
+    let doc = |app: &mut App| app.call("state.get", json!({"target": "document", "window": w}));
+    let lanes = |app: &mut App| -> Vec<Value> { doc(app)["lanes"].as_array().unwrap().clone() };
+
+    // A request in the initialize era, no elicitation (step 335).
+    mcp.ok("begin_request", json!({"name": "add two tracks"}));
+    mcp.ok("track_new_audio", json!({"window": w}));
+    mcp.ok("track_new_audio", json!({"window": w}));
+    mcp.ok("end_request", json!({}));
+    wait_for_undo(&mut app, &w, "Co-Producer: Add Two Tracks");
+    assert_eq!(lanes(&mut app).len(), 2);
+    let copies = song.join("Co-Producer/Copies");
+    let count = |p: &std::path::Path| std::fs::read_dir(p).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(count(&copies), 1, "one copy per request");
+
+    // The two tracks your assistant added are marked and named "(Co-Producer)"
+    // (plan 8b Ruling 2); renaming those needs no yes. The track the
+    // composer makes over the developer channel is theirs, so changing
+    // it still needs one.
+    assert!(lanes(&mut app).iter().all(
+        |l| l["co_producer"] == true && l["name"].as_str().unwrap().ends_with(" (Co-Producer)")
+    ));
+    app.call("command.run", json!({"id": "track.new_audio", "window": w}));
+    let d = doc(&mut app);
+    let seq = d["selected_seq"].clone();
+    let first = lanes(&mut app)
+        .iter()
+        .find(|l| l["co_producer"] == false)
+        .expect("the composer's own track")["id"]
+        .clone();
+    assert_eq!(lanes(&mut app).len(), 3);
+    let rename =
+        json!([{"id": "track.rename", "params": {"seq": seq, "lane": first, "name": "Kick"}}]);
+    mcp.ok("begin_request", json!({"name": "rename the first track"}));
+    let listed = mcp.ok("change", json!({"commands": rename, "window": w}));
+    let token = listed
+        .split_whitespace()
+        .skip_while(|t| *t != "token")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no token in {listed}"))
+        .trim_end_matches(['.', ','])
+        .to_string();
+    assert_eq!(token.len(), 32, "{listed}");
+    assert!(lanes(&mut app).iter().all(|l| l["name"] != "Kick"));
+    // A bad token is refused at once, with no sheet (Ruling 11).
+    let r = mcp.tool(
+        "apply_change",
+        json!({"token": "0".repeat(32), "commands": rename, "window": w}),
+    );
+    assert_eq!(r["isError"], true, "{r}");
+    assert_no_sheet(&mut app);
+    assert!(lanes(&mut app).iter().all(|l| l["name"] != "Kick"));
+    // The composer's track needs VizDAW's yes: the sheet is answered
+    // through the test hook.
+    let id = mcp.send_tool(
+        "apply_change",
+        json!({"token": token, "commands": rename, "window": w}),
+    );
+    answer_sheet(&mut app, true);
+    let r = mcp.reply(id);
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(lanes(&mut app).iter().any(|l| l["name"] == "Kick"));
+    let r = mcp.tool(
+        "apply_change",
+        json!({"token": token, "commands": rename, "window": w}),
+    );
+    assert_eq!(r["isError"], true, "the token is used up: {r}");
+    assert_no_sheet(&mut app);
+    mcp.ok("end_request", json!({}));
+    wait_for_undo(&mut app, &w, "Co-Producer: Rename the First Track");
+
+    // The socket's own gate (steps 339 and 340).
+    let mut raw = Client::connect(&sock).expect("the Co-Producer socket");
+    let exists = home.join("exists.mid");
+    std::fs::write(&exists, b"keep").unwrap();
+    let t = Duration::from_secs(30);
+    for (cmd, params) in [
+        (
+            "ui.click",
+            json!({"window": w, "element": {"x": 1, "y": 1}}),
+        ),
+        ("command.run", json!({"id": "media.compact", "window": w})),
+        (
+            "command.run",
+            json!({"id": "track.delete", "params": {"seq": seq, "lane": first}, "window": w}),
+        ),
+        (
+            "command.run",
+            json!({"id": "file.export_midi", "params": {"path": exists.display().to_string()}, "window": w}),
+        ),
+    ] {
+        match raw.call(cmd, params.clone(), t) {
+            Err(CallError::Reply(e)) => {
+                assert_eq!(e.code, ErrorCode::NotAllowed, "{cmd} {params}: {e:?}")
+            }
+            other => panic!("{cmd} {params}: expected not_allowed, got {other:?}"),
+        }
+    }
+    assert_eq!(std::fs::read(&exists).unwrap(), b"keep");
+    drop(raw);
+
+    // A second process that can ask the composer (step 337).
+    let mut ask = McpProc::start(&app, json!({"elicitation": {}}));
+    let kick = first.clone();
+    let delete = json!([{"id": "track.delete", "params": {"seq": seq, "lane": kick}}]);
+    ask.ok("begin_request", json!({"name": "delete the kick"}));
+    let answer = |ask: &mut McpProc, app: &mut App, id: i64, result: Value| -> Value {
+        ask.send(
+            &json!({"jsonrpc": "2.0", "id": 1000 + id, "method": "tools/call",
+            "params": {"name": "change", "arguments": {"commands": delete, "window": w}}}),
+        );
+        let e = ask.recv();
+        assert_eq!(e["method"], "elicitation/create", "{e}");
+        let accepted = result["action"] == "accept";
+        ask.send(&json!({"jsonrpc": "2.0", "id": e["id"], "result": result}));
+        if accepted {
+            // The composer said yes to your assistant's question; VizDAW asks too.
+            answer_sheet(app, true);
+        }
+        let r = ask.recv();
+        assert_eq!(r["id"], 1000 + id, "{r}");
+        r["result"].clone()
+    };
+    answer(&mut ask, &mut app, 1, json!({"action": "decline"}));
+    assert_eq!(lanes(&mut app).len(), 3, "declined: the track stays");
+    assert_no_sheet(&mut app);
+    let r = answer(
+        &mut ask,
+        &mut app,
+        2,
+        json!({"action": "accept", "content": {"allow": true}}),
+    );
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(lanes(&mut app).len(), 2, "one step deletes it");
+    ask.ok("end_request", json!({}));
+    wait_for_undo(&mut app, &w, "Co-Producer: Delete the Kick");
+    drop(ask);
+
+    // Undo from VizDAW brings the track back.
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    let back = lanes(&mut app);
+    assert_eq!(back.len(), 3, "{back:?}");
+    assert!(back.iter().any(|l| l["name"] == "Kick"), "{back:?}");
+
+    // Off again: the next call says so, and the socket file goes.
+    app.call(
+        "command.run",
+        json!({"id": "settings.co_producer", "params": {"on": false}}),
+    );
+    wait_for_path(&sock, false);
+    let r = mcp.tool("begin_request", json!({"name": "one more"}));
+    assert_eq!(mcp_text(&r), OFF, "{r}");
+    drop(mcp);
+    app.quit();
+}
+
+/// The approval sheet of Co-Producer's socket, answered through the test
+/// hook, and the approvals it keeps in memory.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_co_producer_approval_over_mcp() {
+    const DENIED: &str = "The composer did not allow this in VizDAW.";
+    const WARNING: &str = "can't check which program";
+    let tmp = temp_home();
+    let mut app = co_app(&tmp, &[("VIZDAW_APPROVAL_WAIT_MS", "2000")]);
+    let home = app.launched.home.clone();
+    let sock = home.join("support").join("co-producer.sock");
+    app.call(
+        "command.run",
+        json!({"id": "settings.co_producer", "params": {"on": true}}),
+    );
+    wait_for_path(&sock, true);
+    let made = app.call("command.run", json!({"id": "file.new"}));
+    let w = made["window"].clone();
+    app.call(
+        "command.run",
+        json!({"id": "file.save", "params": {"path": home.join("Song.vizdaw").display().to_string()}, "window": w}),
+    );
+    // The composer's own track, made over the developer channel.
+    app.call("command.run", json!({"id": "track.new_audio", "window": w}));
+    let seq =
+        app.call("state.get", json!({"target": "document", "window": w}))["selected_seq"].clone();
+    let mine = lane_marked(&mut app, &w, false);
+    let lane = mine["id"].clone();
+    let name_of = |app: &mut App| -> String {
+        let d = app.call("state.get", json!({"target": "document", "window": w}));
+        d["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["id"] == lane)
+            .unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let original = name_of(&mut app);
+    let rename = |name: &str| json!([{"id": "track.rename", "params": {"seq": seq, "lane": lane, "name": name}}]);
+    let t = Duration::from_secs(60);
+    let me = std::env::current_exe().unwrap();
+
+    // A raw client on the Co-Producer socket, no click: Don't Allow.
+    let raw_apply = |app: &mut App, name: &str, allow: bool| -> Value {
+        let mut raw = Client::connect(&sock).expect("the Co-Producer socket");
+        raw.call(
+            "co_producer.begin",
+            json!({"name": "rename", "window": w}),
+            t,
+        )
+        .unwrap();
+        let pre = raw
+            .call(
+                "co_producer.preview",
+                json!({"commands": rename(name), "window": w}),
+                t,
+            )
+            .unwrap();
+        assert_eq!(pre["needs_yes"], true, "{pre}");
+        let token = pre["token"].as_str().unwrap().to_string();
+        let commands = rename(name);
+        let window = w.clone();
+        let used = token.clone();
+        let worker = std::thread::spawn(move || {
+            let r = raw.call(
+                "co_producer.apply",
+                json!({"token": token, "commands": commands, "window": window}),
+                Duration::from_secs(90),
+            );
+            (raw, r)
+        });
+        let asked = answer_sheet(app, allow);
+        let (mut raw, r) = worker.join().unwrap();
+        if allow {
+            r.unwrap();
+        } else {
+            match r {
+                Err(CallError::Reply(e)) => assert_eq!(e.message, DENIED, "{e:?}"),
+                other => panic!("expected the no, got {other:?}"),
+            }
+            // The used token is refused at once, with no sheet.
+            let again = raw.call(
+                "co_producer.apply",
+                json!({"token": used, "commands": rename(name), "window": w}),
+                t,
+            );
+            assert!(matches!(again, Err(CallError::Reply(_))), "{again:?}");
+            assert_no_sheet(app);
+        }
+        raw.call("co_producer.end", json!({"window": w}), t)
+            .unwrap();
+        asked
+    };
+    let asked = raw_apply(&mut app, "Raw", false);
+    assert_eq!(asked["kind"], "unverified", "{asked}");
+    assert_eq!(
+        std::path::Path::new(asked["path"].as_str().unwrap()).file_name(),
+        me.file_name(),
+        "the test binary's path: {asked}"
+    );
+    assert!(
+        asked["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["change"].as_str().unwrap_or("").contains("Raw")),
+        "the rename is listed: {asked}"
+    );
+    assert_eq!(name_of(&mut app), original, "the track keeps its name");
+
+    // A forged label asks for the same rename; always allow needs the
+    // warning confirmed.
+    let mut helper = McpProc::start_named(&app, json!({}), "Helper Chat");
+    let ask = |p: &mut McpProc, name: &str| -> i64 {
+        p.ok("begin_request", json!({"name": "rename", "window": w}));
+        let listed = p.ok("change", json!({"commands": rename(name), "window": w}));
+        let token = listed
+            .split_whitespace()
+            .skip_while(|t| *t != "token")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no token in {listed}"))
+            .trim_end_matches(['.', ','])
+            .to_string();
+        p.send_tool(
+            "apply_change",
+            json!({"token": token, "commands": rename(name), "window": w}),
+        )
+    };
+    let id = ask(&mut helper, "Snare");
+    let e = answer_sheet_with(&mut app, json!({"allow": true, "always": true}))
+        .expect_err("the warning comes first");
+    assert_eq!(e.code, core_control::ErrorCode::NotAllowed, "{e:?}");
+    assert!(e.message.contains(WARNING), "{e:?}");
+    assert_eq!(
+        name_of(&mut app),
+        original,
+        "nothing applied; the sheet stays"
+    );
+    let asked = answer_sheet_with(
+        &mut app,
+        json!({"allow": true, "always": true, "confirm": true}),
+    )
+    .expect("confirmed");
+    assert_eq!(asked["kind"], "unverified", "{asked}");
+    assert_eq!(asked["label"], "Helper Chat", "{asked}");
+    assert_eq!(helper.reply(id)["isError"], false);
+    assert_eq!(name_of(&mut app), "Snare");
+    helper.ok("end_request", json!({}));
+
+    // That unverified approval is used, and contained to its own key.
+    let id = ask(&mut helper, "Tom");
+    assert_eq!(helper.reply(id)["isError"], false, "applies with no sheet");
+    assert_no_sheet(&mut app);
+    assert_eq!(name_of(&mut app), "Tom");
+    helper.ok("end_request", json!({}));
+    let mut other = McpProc::start_named(&app, json!({}), "Other Chat");
+    let id = ask(&mut other, "Floor");
+    let asked = answer_sheet(&mut app, false);
+    assert_eq!(asked["label"], "Other Chat", "{asked}");
+    assert_eq!(other.reply(id)["isError"], true);
+    other.ok("end_request", json!({}));
+    let asked = raw_apply(&mut app, "Raw2", false);
+    assert_eq!(asked["kind"], "unverified", "{asked}");
+    assert_eq!(name_of(&mut app), "Tom");
+
+    // No yes needed, no sheet: your assistant renames a track it added.
+    other.ok("begin_request", json!({"name": "pad", "window": w}));
+    other.ok("track_new_audio", json!({"window": w}));
+    let added = lane_marked(&mut app, &w, true);
+    let r = other.ok(
+        "change",
+        json!({"commands": [{"id": "track.rename",
+            "params": {"seq": seq, "lane": added["id"], "name": "Pad"}}], "window": w}),
+    );
+    assert!(!r.contains("token"), "applied at once: {r}");
+    assert_no_sheet(&mut app);
+    assert!(
+        lane_marked(&mut app, &w, true)["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("Pad")
+    );
+    other.ok("end_request", json!({}));
+
+    // Unanswered: the shortened wait is a no, and nothing changes.
+    let id = ask(&mut other, "Never");
+    let begun = Instant::now();
+    let r = other.reply(id);
+    let waited = begun.elapsed();
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(mcp_text(&r).contains(DENIED), "{r}");
+    assert!(
+        waited >= Duration::from_millis(1500) && waited < Duration::from_secs(30),
+        "about 2 s: {waited:?}"
+    );
+    assert_eq!(name_of(&mut app), "Tom");
+    other.ok("end_request", json!({}));
+
+    drop(helper);
+    drop(other);
+    let left = std::process::Command::new("pgrep")
+        .args(["-lf", "vizdaw-mcp"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&left.stdout).trim().is_empty(),
+        "{}",
+        String::from_utf8_lossy(&left.stdout)
+    );
+    app.quit();
+}
+
+/// Time counting through `vizdaw-mcp`: off
+/// until the composer turns it on, counts transport time and friction with
+/// Co-Producer off from reading it, keeps a private file with nothing of
+/// the song's inside, stops sampling when the switch goes off, is read only
+/// on the Co-Producer socket, and Delete All removes it.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_co_producer_time_over_mcp() {
+    use core_control::ErrorCode;
+    let tmp = temp_home();
+    let mut app = co_app(&tmp, &[("VIZDAW_METRICS_FAST", "1")]);
+    let home = app.launched.home.clone();
+    let support = home.join("support");
+    let metrics = support.join("Metrics");
+    let time_json = metrics.join("time.json");
+    let sock = support.join("co-producer.sock");
+    let mut mcp = McpProc::start(
+        &app,
+        json!({"elicitation": {},
+            "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}}),
+    );
+    app.call(
+        "command.run",
+        json!({"id": "settings.co_producer", "params": {"on": true}}),
+    );
+    wait_for_path(&sock, true);
+    let demo = app.call("command.run", json!({"id": "file.create_demo"}));
+    let w = demo["window"].clone();
+    let song = home.join("Song.vizdaw");
+    app.call(
+        "command.run",
+        json!({"id": "file.save", "params": {"path": song.display().to_string()}, "window": w}),
+    );
+    let run = |app: &mut App, id: &str, params: Value| {
+        app.call(
+            "command.run",
+            json!({"id": id, "params": params, "window": w}),
+        )
+    };
+    let play_for = |app: &mut App, secs: u64| {
+        run(app, "transport.play", json!({}));
+        std::thread::sleep(Duration::from_secs(secs));
+        run(app, "transport.stop", json!({}));
+    };
+    let counting = |app: &mut App, on: bool| {
+        app.call(
+            "command.run",
+            json!({"id": "settings.co_producer_metrics", "params": {"on": on}}),
+        )
+    };
+    let t = Duration::from_secs(30);
+
+    // Off by default: nothing is written and nothing is counted.
+    play_for(&mut app, 3);
+    assert!(!metrics.exists(), "no Metrics folder while counting is off");
+    let off_text = mcp.ok("time_report", json!({}));
+    assert!(off_text.starts_with("Time counting is off."), "{off_text}");
+
+    // Counting: three fast blocks of play, then six of one task and undos.
+    counting(&mut app, true);
+    play_for(&mut app, 6);
+    for _ in 0..6 {
+        run(&mut app, "track.new_audio", json!({}));
+    }
+    for _ in 0..5 {
+        run(&mut app, "edit.undo", json!({}));
+    }
+    // A host that asks for MCP Apps gets the text and the data of the
+    // "time" view although no ui:// resource exists for it.
+    // The probe passes the steps and undos on at its next sample (the
+    // report does not flush them), so the report is read until they show.
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    let (shown, text) = loop {
+        let shown = mcp.tool("time_report", json!({}));
+        let text = mcp_text(&shown);
+        if text.contains("repeated tasks: ") && !text.contains("repeated tasks: none") {
+            break (shown, text);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no friction within {WAIT_MS} ms: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(shown["isError"], false, "{shown}");
+    assert_eq!(shown["structuredContent"]["view"], "time", "{shown}");
+    assert!(shown["_meta"]["ui"].is_null(), "{shown}");
+    assert!(text.contains("- Song: "), "{text}");
+    let bursts = text
+        .split_once("undo burst")
+        .and_then(|(head, _)| head.trim_end().rsplit(' ').next())
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("an undo burst count in {text}"));
+    assert!(bursts >= 1, "{text}");
+    let ui = mcp.request("resources/read", json!({"uri": "ui://vizdaw/time"}));
+    assert!(ui.get("error").is_some(), "no time view resource: {ui}");
+    // The developer channel cannot read the records: that is Co-Producer's.
+    let e = app.call_err("co_producer.metrics", json!({}));
+    assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+
+    // Private: modes, and nothing of the song's in the file.
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&support), 0o700);
+    assert_eq!(mode(&metrics), 0o700);
+    assert_eq!(mode(&time_json), 0o600);
+    let bytes = std::fs::read(&time_json).unwrap();
+    let body = String::from_utf8(bytes.clone()).expect("UTF-8");
+    assert!(!body.contains('/'), "no path in {body}");
+    assert!(!body.contains(".vizdaw"), "no file name in {body}");
+    let demo_doc = app.call("state.get", json!({"target": "document", "window": w}));
+    for lane in demo_doc["lanes"].as_array().unwrap() {
+        let name = lane["name"].as_str().unwrap_or_default();
+        if name.len() > 2 {
+            assert!(!body.contains(name), "track name {name} in {body}");
+        }
+    }
+    let store: Value = serde_json::from_str(&body).unwrap();
+    let mut keys: Vec<&str> = store
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["since", "songs", "untitled", "version"], "{body}");
+    assert_eq!(store["version"], 1, "{body}");
+    assert_eq!(store["songs"].as_object().unwrap().len(), 1, "{body}");
+
+    // Only the composer: the Co-Producer socket cannot change the settings.
+    let mut raw = Client::connect(&sock).expect("the Co-Producer socket");
+    for (id, params) in [
+        ("settings.delete_time_records", json!({})),
+        ("settings.co_producer_metrics", json!({"on": false})),
+    ] {
+        match raw.call("command.run", json!({"id": id, "params": params}), t) {
+            Err(CallError::Reply(e)) => assert_eq!(e.code, ErrorCode::NotAllowed, "{id}: {e:?}"),
+            other => panic!("{id}: expected not_allowed, got {other:?}"),
+        }
+    }
+    assert!(time_json.exists(), "the refusals deleted nothing");
+    drop(raw);
+
+    // Switching off stops the sampling: the file does not move while play
+    // goes on, and the earlier records still read.
+    counting(&mut app, false);
+    let frozen = std::fs::read(&time_json).unwrap();
+    let frozen_at = std::fs::metadata(&time_json).unwrap().modified().unwrap();
+    play_for(&mut app, 4);
+    assert_eq!(
+        std::fs::read(&time_json).unwrap(),
+        frozen,
+        "sampling stopped"
+    );
+    assert_eq!(
+        std::fs::metadata(&time_json).unwrap().modified().unwrap(),
+        frozen_at
+    );
+    let earlier = mcp.ok("time_report", json!({}));
+    assert!(earlier.contains("Counting is off now"), "{earlier}");
+
+    // Delete all, over the developer channel.
+    counting(&mut app, true);
+    app.call(
+        "command.run",
+        json!({"id": "settings.delete_time_records", "params": {}}),
+    );
+    wait_for_path(&metrics, false);
+    assert_eq!(
+        mcp.ok("time_report", json!({})),
+        "No time has been counted yet."
+    );
+
+    // Off again: nothing is written.
+    counting(&mut app, false);
+    play_for(&mut app, 3);
+    assert!(!metrics.exists(), "no Metrics folder after switching off");
+    drop(mcp);
+    app.quit();
+}
