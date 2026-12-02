@@ -260,6 +260,8 @@ pub struct DocumentModel {
     /// The external sample editor's copies, watches and imports (slice
     /// 10g Task 3): this document's only.
     pub(crate) external: crate::external::model::ExternalEdits,
+    /// VizDAW's Co-Producer approval sheet, while it asks (slice 10l).
+    pub co_producer_approval: Option<crate::co_producer::approval::ApprovalSheetModel>,
 }
 
 /// What the arrangement reads of one track, read when first asked for.
@@ -411,6 +413,7 @@ impl DocumentModel {
             audio_waves,
             normalize: Default::default(),
             external: Default::default(),
+            co_producer_approval: None,
         };
         model
             .step_watch

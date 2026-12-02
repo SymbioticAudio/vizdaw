@@ -2,6 +2,7 @@
 //! switch in Settings, who is asking and the standing approvals, and the
 //! stand-in folders of songs never saved.
 
+pub mod approval;
 pub mod clients;
 pub mod commands;
 pub mod metrics;
@@ -38,6 +39,10 @@ pub struct CoProducer {
     pub outward_jobs: HashMap<DocId, BTreeSet<u64>>,
     /// The song a starter project is being made in, until its window is up.
     pub starter: Option<DocId>,
+    /// VizDAW's approval sheets, at most one per document: asking, or
+    /// refused and waiting for the channel to answer its caller
+    /// ([`approval`]).
+    pub waiting: HashMap<DocId, approval::ApprovalWait>,
     /// The clock, in unix milliseconds (tests pass a fake).
     pub now: Box<dyn Fn() -> u64>,
 }
@@ -56,6 +61,7 @@ impl CoProducer {
             stand_ins,
             outward_jobs: HashMap::new(),
             starter: None,
+            waiting: HashMap::new(),
             now,
         }
     }
