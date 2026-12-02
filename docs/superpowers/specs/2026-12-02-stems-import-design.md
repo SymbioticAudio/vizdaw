@@ -1,6 +1,6 @@
 # Import Stems Folder: design
 
-Status: draft for the owner's approval. Release: 27.1 (owner, 2026-12-02).
+Status: approved as written by the owner, 2026-12-02. Release: 27.1 (owner, 2026-12-02).
 Items marked **(owner)** are the owner's words or choices. Items marked **(call)** are the controller's and can be changed.
 
 ## Intent
@@ -22,7 +22,6 @@ Every new take is played against the imported song, so the grid has to be right.
 - A back-and-forth workflow with the song service for single tracks. **(owner)** Replacing a stem is an ordinary file drop onto a track, then muting the old one. **(call)**
 - Tempo or beat detection from audio. **(call, part of the picked approach)**
 - MIDI note correction, key detection, and choosing between alternative stems. **(call)** The owner re-tracks the MIDI.
-
 - A timing nudge control. The owner is happy to nudge by hand, and their scripts' latest import of the sample felt very clean. **(owner)**
 - Re-timing MIDI whose tempo map differs from the others. **(call)**
 
