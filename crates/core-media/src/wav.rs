@@ -127,9 +127,9 @@ fn parse_fmt(fmt: &[u8]) -> Result<(u32, u16, WavEncoding), String> {
         (tag, _) => return Err(format!("a compressed WAV (format {tag}) isn't read")),
     };
     // Valid bits are left-justified, so the samples read at the container
-    // size whatever the count.
+    // size whatever the count; 0 (a writer that left it unset) means all.
     let valid = le_u16(fmt, 18);
-    if extensible && !(1..=bits).contains(&valid) {
+    if extensible && valid > bits {
         return Err(format!("{valid} valid bits in a {bits}-bit sample"));
     }
     if !(1..=MAX_CHANNELS).contains(&channels) {

@@ -116,6 +116,38 @@ fn twenty_valid_bits_in_24_read_at_the_container_size() {
 }
 
 #[test]
+fn zero_valid_bits_read_at_the_container_size() {
+    let fmt = extensible(1, 1, 48_000, 24, 0);
+    let r = open(&wav(&fmt, &[], &[0, 0, 0x80, 0, 0, 0, 0, 0, 0x40])).unwrap();
+    assert_eq!(r.info().encoding, WavEncoding::Int24);
+    assert_eq!(all(&r), [-1.0, 0.0, 0.5]);
+}
+
+#[test]
+fn a_chunk_after_the_audio_is_never_played() {
+    let mut b = wav(
+        &plain(1, 1, 48_000, 16),
+        &[],
+        &le16(&[-32768, 0, 16384, 8192]),
+    );
+    // The size as written; a LIST chunk follows the audio.
+    b.extend_from_slice(b"LIST\x08\0\0\0abcdefgh");
+    assert_eq!(open(&b).unwrap().info().frames, 4);
+    assert_eq!(all(&open(&b).unwrap()), [-1.0, 0.0, 0.5, 0.25]);
+}
+
+#[test]
+fn the_low_byte_of_24_bit_samples_counts() {
+    // 1 and -1 in the last place, and a value with every byte set.
+    let data = [1, 0, 0, 0xFF, 0xFF, 0xFF, 0x34, 0x12, 0x40];
+    let r = open(&wav(&plain(1, 1, 48_000, 24), &[], &data)).unwrap();
+    let got = all(&r);
+    assert_eq!(got[0], 1.0 / 8_388_608.0);
+    assert_eq!(got[1], -1.0 / 8_388_608.0);
+    assert_eq!(got[2], 0x401234 as f32 / 8_388_608.0);
+}
+
+#[test]
 fn an_18_byte_fmt_is_read() {
     // The same fields and an empty extension, as many programs write it.
     for (tag, bits, data) in [
@@ -202,7 +234,7 @@ fn what_the_reader_does_not_read_says_so() {
         refused(&file(with(good.clone(), 12, align)), "block align");
     }
     // Valid bits are at 18.
-    for valid in [0, 25, u16::MAX] {
+    for valid in [25, u16::MAX] {
         refused(&file(extensible(1, 1, 48_000, 24, valid)), "valid bits");
     }
 
