@@ -8,7 +8,7 @@
 //! | `vizdaw.test.synth4` | instrument with 4 stereo outputs: notes on MIDI channel k sound on output k |
 //! | `vizdaw.test.nan` | writes NaN into every block |
 //! | `vizdaw.test.bank` | passes audio through; 24 automatable parameters (ids 100–123) that only store their values |
-//! | `vizdaw.test.crasher` | crashes (SIGSEGV) when activated |
+//! | `vizdaw.test.crasher` | crashes when activated: SIGSEGV, unless [`set_crash`] chose another way for its copy of the bundle |
 //! | `vizdaw.test.hanger` | never returns from activate |
 //! | `vizdaw.test.timer` | passes audio through; registers host timers and file descriptors (CLAP `timer-support`, `posix-fd-support`) on command: the unlisted `PARAM_TIMER_*`/`PARAM_FD_*` switches; it counts its callbacks, read back as parameter values. It has a headless embedded editor (CLAP `gui`, Cocoa or X11) that draws nothing and reports what the host told it (`PARAM_GUI_*`) |
 //! | `vizdaw.test.gui` | passes audio through; on Linux, a real embedded X11 editor (CLAP `gui`): in `gui.create` it connects to the X server and registers a host timer and its connection's descriptor; it draws a [`GUI_COLOR`] child window under the host's parent, and from its first timer callback after `show` asks the host to grow it by [`GUI_GROW`] points (`request_resize`). What it saw reads back as `PARAM_GUI_*` values. Elsewhere it has no editor |
@@ -22,6 +22,7 @@
 //! the `.clap` bundle for tests and [`vst3_bundle`] the `.vst3` one.
 
 mod bundle;
+mod crash;
 mod editor;
 #[cfg(target_os = "linux")]
 mod gui;
@@ -31,6 +32,7 @@ mod vst3_module;
 mod vst3_view;
 
 pub use bundle::{bundle, copy_bundle, copy_vst3_bundle, scanner, vst3_bundle};
+pub use crash::{Crash, set_crash};
 pub use editor::{BASE_SIZE, MAX_SIZE, MIN_SIZE};
 pub use vst3_module::{
     VST3_BANK_BASE, VST3_BANK_ID, VST3_BANK_SIZE, VST3_COMPONENT_GAIN, VST3_CONTROLLER_ID,

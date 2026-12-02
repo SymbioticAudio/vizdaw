@@ -6,6 +6,7 @@ use core_host::scan::{ScanOutcome, ScanReply, ScanRequest, run, scan_all};
 use core_model::mixer::PluginFormat;
 use std::path::Path;
 use std::time::Duration;
+use test_plugins::{Crash, set_crash};
 
 fn exe() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_vizdaw-scan"))
@@ -64,6 +65,128 @@ fn crashes_hangs_and_errors_have_reasons() {
         why.starts_with("failed: ") && why.contains("not found"),
         "{why}"
     );
+}
+
+/// A copy of the bundle whose crasher a test may tell how to go down. One
+/// per test, used again for each way: macOS checks every new library, which
+/// is slow enough to trip the other tests' time limits.
+fn crash_copy() -> (tempfile::TempDir, std::path::PathBuf) {
+    let d = tempfile::tempdir().unwrap();
+    let copy = d.path().join("Copy.clap");
+    test_plugins::copy_bundle(&copy);
+    (d, copy)
+}
+
+/// Scans the crasher of `copy`, which goes down as `how`.
+fn crash(copy: &Path, how: Crash) -> ScanOutcome {
+    set_crash(copy, how);
+    run(
+        exe(),
+        &ScanRequest {
+            path: copy.to_path_buf(),
+            ..req(Some("vizdaw.test.crasher"), Duration::from_secs(20))
+        },
+    )
+}
+
+/// The ways a plug-in goes down: each is still a crash with its signal.
+#[test]
+fn every_kind_of_crash_gives_its_signal() {
+    let (_d, copy) = crash_copy();
+    for (how, signals) in [
+        (Crash::Write, &[11][..]),
+        (Crash::Abort, &[6]),
+        // A guard page: which of the two depends on the system.
+        (Crash::Overflow, &[11, 10, 7]),
+        (Crash::Thread, &[11]),
+        (Crash::Quiet, &[11]),
+        // A plug-in with a handler of its own that hands over to the one
+        // it replaced.
+        (Crash::Chained, &[11]),
+    ] {
+        let got = crash(&copy, how);
+        let ScanOutcome::Crashed(Some(s)) = got else {
+            panic!("{how:?}: {got:?}");
+        };
+        assert!(signals.contains(&s), "{how:?}: {got:?}");
+        assert_eq!(got.reason(), Some(format!("crashed (signal {s})")));
+    }
+    // A plug-in that calls `exit` with the very status the handler uses for
+    // SIGSEGV is a failure, as before, not a crash.
+    assert_eq!(
+        crash(&copy, Crash::Exit),
+        ScanOutcome::Failed("exit status exit status: 211".into())
+    );
+}
+
+/// The scanner's process ends by itself on a crash: the system never sees
+/// a process die from a signal, so it makes no report, no core file and no
+/// "quit unexpectedly" window.
+///
+/// The scanner runs as a copy under a name of its own: macOS stops writing
+/// reports for a program that crashed often that day (by its name), and
+/// other builds' scanners must not count.
+#[cfg(unix)]
+#[test]
+fn a_crash_is_not_a_death_by_signal_for_the_system() {
+    use std::os::unix::process::ExitStatusExt;
+    let name = format!("vizdaw-scan-test-{}", std::process::id());
+    let scanners = tempfile::tempdir().unwrap();
+    let scanner = scanners.path().join(&name);
+    std::fs::copy(exe(), &scanner).unwrap();
+    let (_d, copy) = crash_copy();
+    let mut deaths = Vec::new();
+    for how in [
+        Crash::Write,
+        Crash::Abort,
+        Crash::Overflow,
+        Crash::Thread,
+        Crash::Chained,
+    ] {
+        set_crash(&copy, how);
+        let status = std::process::Command::new(&scanner)
+            .args(["--format", "clap", "--id", "vizdaw.test.crasher", "--path"])
+            .arg(&copy)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        if status.signal().is_some() {
+            deaths.push((how, status));
+        }
+    }
+    // Both at once, so a failure shows what the deaths cost.
+    assert_eq!((new_report(&name), deaths), (None, vec![]));
+}
+
+/// The system's crash report of program `name` (macOS), if one appears
+/// within a few seconds.
+#[cfg(target_os = "macos")]
+fn new_report(name: &str) -> Option<String> {
+    let home = std::env::var_os("HOME")?;
+    let dir = Path::new(&home).join("Library/Logs/DiagnosticReports");
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("skipped the report check: {} ({e})", dir.display());
+                return None;
+            }
+        };
+        for e in entries.flatten() {
+            let file = e.file_name().to_string_lossy().into_owned();
+            if file.starts_with(name) && file.ends_with(".ips") {
+                return Some(file);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn new_report(_: &str) -> Option<String> {
+    None
 }
 
 #[test]
