@@ -2084,3 +2084,18 @@ fn cancelling_a_strip_handle_drag_leaves_another_views_gesture(cx: &mut TestAppC
         });
     }
 }
+
+/// A second press on a handle inside the double-click interval still
+/// drags the gain (the strip has no double-click rule).
+#[gpui::test]
+fn a_double_press_on_a_strip_handle_still_drags_it(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let r = s.element("button", TONE).bounds;
+    let from = point(r.center().x, r.origin.y + px(1.));
+    s.click_with(from, Modifiers::none());
+    s.fake.clear_calls();
+    s.down(from, Modifiers::none());
+    s.move_to(point(from.x, from.y - px(20.)), Modifiers::none());
+    assert_eq!(s.begins(), ["begin_edit(Region Gain)"]);
+    s.up(point(from.x, from.y - px(20.)), Modifiers::none());
+}

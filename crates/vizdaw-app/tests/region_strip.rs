@@ -621,3 +621,30 @@ fn cancelling_a_strip_handle_drag_leaves_another_views_gesture() {
     assert!(m.gesture().is_some_and(|g| g.label == "Other"));
     assert!(!f.calls().iter().any(|c| c == "end_edit"));
 }
+
+/// Swift's strip has no double-click rule (`RegionStripView.swift:205-211`):
+/// a second press on a handle drags it, and a second click only selects
+/// (⌥ resets the gain once: the second finds it at 0 dB).
+#[test]
+fn a_second_press_on_a_handle_still_drags_it() {
+    let (f, mut m) = song();
+    let fr = frame(&m);
+    let band = at(SIDE + 300., 3.);
+    let mut p = StripPointer::default();
+    m.strip_mouse_down_in(PANE, &mut p, &fr, band, 2, Modifiers::NONE);
+    m.strip_mouse_drag_in(PANE, &mut p, &fr, at(band.x, -17.), Modifiers::NONE);
+    assert_eq!(begins(&f), ["begin_edit(Region Gain)"]);
+    m.strip_mouse_up_in(PANE, &mut p, &fr, at(band.x, -17.), Modifiers::NONE);
+    // A second click does nothing a first did not: it selects, no edit.
+    f.clear_calls();
+    let (mut m, f) = {
+        let (f, m) = song();
+        (m, f)
+    };
+    let mut p = StripPointer::default();
+    m.strip_mouse_down_in(PANE, &mut p, &fr, band, 2, Modifiers::NONE);
+    m.strip_mouse_up_in(PANE, &mut p, &fr, band, Modifiers::NONE);
+    assert_eq!(m.selection().events, [8]);
+    assert!(begins(&f).is_empty());
+    assert!(!f.calls().iter().any(|c| c.starts_with("begin_edit")));
+}

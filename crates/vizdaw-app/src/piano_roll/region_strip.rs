@@ -395,7 +395,7 @@ impl DocumentModel {
         clicks: u32,
         m: Modifiers,
     ) {
-        let handle = if self.tool() == Tool::Arrow && clicks < 2 {
+        let handle = if self.tool() == Tool::Arrow {
             handle_hit(at, &f.lines, &f.axis)
         } else {
             None
