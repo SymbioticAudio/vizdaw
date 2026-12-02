@@ -475,7 +475,7 @@ impl DocumentModel {
             });
         }
         if moved {
-            self.waves.cache.document_changed();
+            self.waves.document_changed();
             self.audio_waves.document_changed();
             // Templates and Modify Again are read again for this version.
             self.select_modify.snapshot_moved();
@@ -587,7 +587,7 @@ impl DocumentModel {
             arrived = true;
         }
         if news.overviews_changed {
-            self.waves.cache.overviews_changed();
+            self.waves.overviews_changed();
             self.audio_waves.overviews_changed();
             arrived = true;
         }

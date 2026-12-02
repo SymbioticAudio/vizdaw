@@ -19,17 +19,26 @@
 //! a new document snapshot asks every region again (a tempo edit moves
 //! the audio under the ticks), keeping the old rows drawn meanwhile.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use vizdaw_ffi::events::{EventKindRow, EventRow, FadeRow};
 use vizdaw_ffi::selection::TickRange;
 use vizdaw_ffi::{MediaRow, OverviewRows, OverviewStateRow, VizError};
 
+use crate::editor::DetailSlot;
 use crate::session::DocSession;
 
 /// The most columns one read asks for (the core's limit).
 pub const MAX_COLUMNS: u32 = 8192;
+
+/// The view a cache belongs to: each zooms on its own, so each holds
+/// its own rows (one shared cache would clear on every frame).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WaveView {
+    Arrangement,
+    Roll(DetailSlot),
+}
 
 /// What a region's waveform is doing, as its tree element's value says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +136,7 @@ impl WaveLook {
 
 /// One read to run off the UI thread ([`WaveRequest::run`]).
 pub struct WaveRequest {
+    pub view: WaveView,
     pub generation: u64,
     pub event: u64,
     pub media: u64,
@@ -137,6 +147,7 @@ pub struct WaveRequest {
 impl std::fmt::Debug for WaveRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WaveRequest")
+            .field("view", &self.view)
             .field("generation", &self.generation)
             .field("event", &self.event)
             .field("media", &self.media)
@@ -153,6 +164,7 @@ impl WaveRequest {
             .session
             .region_waveform(self.event, s.from_tick, s.to_tick, s.columns);
         WaveReply {
+            view: self.view,
             generation: self.generation,
             event: self.event,
             media: self.media,
@@ -165,6 +177,7 @@ impl WaveRequest {
 /// A read's answer, for [`RegionWaves::land`].
 #[derive(Debug, Clone)]
 pub struct WaveReply {
+    pub view: WaveView,
     pub generation: u64,
     pub event: u64,
     pub media: u64,
@@ -224,6 +237,8 @@ struct Entry {
 /// The regions' waveform cache (one per document).
 pub struct RegionWaves {
     session: Arc<dyn DocSession>,
+    /// The view the requests are stamped for.
+    view: WaveView,
     /// The zoom the entries are for.
     ticks_per_point: Option<f64>,
     /// The next request's generation.
@@ -237,9 +252,16 @@ pub struct RegionWaves {
 }
 
 impl RegionWaves {
+    /// The arrangement's cache.
     pub fn new(session: Arc<dyn DocSession>) -> Self {
+        Self::for_view(session, WaveView::Arrangement)
+    }
+
+    /// The cache of `view`.
+    pub fn for_view(session: Arc<dyn DocSession>, view: WaveView) -> Self {
         RegionWaves {
             session,
+            view,
             ticks_per_point: None,
             next: 1,
             stale_before: 0,
@@ -314,6 +336,7 @@ impl RegionWaves {
         self.next += 1;
         e.asked = Some((generation, slice));
         Some(WaveRequest {
+            view: self.view,
             generation,
             event: region.id,
             media: id,
@@ -427,10 +450,13 @@ pub struct RegionWant {
     pub width: f32,
 }
 
-/// A document's waveforms: the cache, the media version it was filled
-/// at and the reads waiting for the store to run them.
+/// A document's waveforms: one cache per view, the media version they
+/// were filled at and the reads waiting for the store to run them.
 pub struct DocWaves {
+    session: Arc<dyn DocSession>,
     pub(crate) cache: RegionWaves,
+    /// The piano rolls' caches, made on first use.
+    rolls: BTreeMap<DetailSlot, RegionWaves>,
     media_version: u64,
     pending: Vec<WaveRequest>,
 }
@@ -438,15 +464,47 @@ pub struct DocWaves {
 impl DocWaves {
     pub(crate) fn new(session: Arc<dyn DocSession>) -> Self {
         DocWaves {
-            cache: RegionWaves::new(session),
+            cache: RegionWaves::new(session.clone()),
+            session,
+            rolls: BTreeMap::new(),
             media_version: 0,
             pending: vec![],
+        }
+    }
+
+    /// A new snapshot: every view's regions are asked again.
+    pub(crate) fn document_changed(&mut self) {
+        self.cache.document_changed();
+        self.rolls
+            .values_mut()
+            .for_each(RegionWaves::document_changed);
+    }
+
+    /// Overview news: every view's unsettled rows are asked again.
+    pub(crate) fn overviews_changed(&mut self) {
+        self.cache.overviews_changed();
+        self.rolls
+            .values_mut()
+            .for_each(RegionWaves::overviews_changed);
+    }
+
+    /// The roll of `slot` is gone: its cache goes (replies still in
+    /// flight for it are ignored).
+    pub(crate) fn drop_roll(&mut self, slot: DetailSlot) {
+        self.rolls.remove(&slot);
+    }
+
+    /// The cache of `view`, if it has one yet.
+    fn cache_of(&self, view: WaveView) -> Option<&RegionWaves> {
+        match view {
+            WaveView::Arrangement => Some(&self.cache),
+            WaveView::Roll(slot) => self.rolls.get(&slot),
         }
     }
 }
 
 impl crate::DocumentModel {
-    /// The regions' waveform cache.
+    /// The arrangement's waveform cache.
     pub fn region_waves(&self) -> &RegionWaves {
         &self.waves.cache
     }
@@ -465,35 +523,88 @@ impl crate::DocumentModel {
         media: &[MediaRow],
         ticks_per_point: f64,
     ) -> WaveLook {
-        if self.waves.media_version != self.media_version {
-            // The media moved: what is held is for the old rows.
-            let offline = region.media.is_some_and(|id| offline(id, media));
-            return WaveLook::nothing(if offline {
-                WaveState::Offline
-            } else {
-                WaveState::None
-            });
-        }
-        self.waves.cache.look(region, media, ticks_per_point)
+        self.wave_look(WaveView::Arrangement, region, media, ticks_per_point)
     }
 
-    /// The view shows `wants` at `ticks_per_point`: the reads they need
-    /// wait for the store ([`crate::DocumentStore::want_region_waves`]
-    /// runs them off the UI thread). How many reads were asked for.
-    pub fn want_region_waves(&mut self, ticks_per_point: f64, wants: &[RegionWant]) -> usize {
-        if self.waves.media_version != self.media_version {
-            self.waves.cache.media_changed();
-            self.waves.media_version = self.media_version;
-        }
-        self.waves.cache.zoom(ticks_per_point);
-        let media = self.media_rows();
-        let before = self.waves.pending.len();
-        for w in wants {
-            if let Some(r) = self.waves.cache.want(&w.region, &media, w.visible, w.width) {
-                self.waves.pending.push(r);
+    /// [`Self::region_wave_in`] for the roll of `slot`: nothing until the
+    /// slot has asked once.
+    pub fn roll_region_wave_in(
+        &self,
+        slot: DetailSlot,
+        region: &EventRow,
+        media: &[MediaRow],
+        ticks_per_point: f64,
+    ) -> WaveLook {
+        self.wave_look(WaveView::Roll(slot), region, media, ticks_per_point)
+    }
+
+    fn wave_look(
+        &self,
+        view: WaveView,
+        region: &EventRow,
+        media: &[MediaRow],
+        ticks_per_point: f64,
+    ) -> WaveLook {
+        let cache = self
+            .waves
+            .cache_of(view)
+            .filter(|_| self.waves.media_version == self.media_version);
+        match cache {
+            Some(c) => c.look(region, media, ticks_per_point),
+            None => {
+                // No cache yet, or the media moved: what is held is for
+                // the old rows.
+                let offline = region.media.is_some_and(|id| offline(id, media));
+                WaveLook::nothing(if offline {
+                    WaveState::Offline
+                } else {
+                    WaveState::None
+                })
             }
         }
-        self.waves.pending.len() - before
+    }
+
+    /// The arrangement shows `wants` at `ticks_per_point`: the reads they
+    /// need wait for the store ([`crate::DocumentStore::want_region_waves`]
+    /// runs them off the UI thread). How many reads were asked for.
+    pub fn want_region_waves(&mut self, ticks_per_point: f64, wants: &[RegionWant]) -> usize {
+        self.want_waves(WaveView::Arrangement, ticks_per_point, wants)
+    }
+
+    /// [`Self::want_region_waves`] for the roll of `slot`, whose cache is
+    /// made on first use.
+    pub fn want_roll_region_waves(
+        &mut self,
+        slot: DetailSlot,
+        ticks_per_point: f64,
+        wants: &[RegionWant],
+    ) -> usize {
+        self.want_waves(WaveView::Roll(slot), ticks_per_point, wants)
+    }
+
+    fn want_waves(&mut self, view: WaveView, ticks_per_point: f64, wants: &[RegionWant]) -> usize {
+        let media = self.media_rows();
+        let w = &mut self.waves;
+        if w.media_version != self.media_version {
+            w.cache.media_changed();
+            w.rolls.values_mut().for_each(RegionWaves::media_changed);
+            w.media_version = self.media_version;
+        }
+        let cache = match view {
+            WaveView::Arrangement => &mut w.cache,
+            WaveView::Roll(slot) => w
+                .rolls
+                .entry(slot)
+                .or_insert_with(|| RegionWaves::for_view(w.session.clone(), view)),
+        };
+        cache.zoom(ticks_per_point);
+        let before = w.pending.len();
+        for want in wants {
+            if let Some(r) = cache.want(&want.region, &media, want.visible, want.width) {
+                w.pending.push(r);
+            }
+        }
+        w.pending.len() - before
     }
 
     /// The waveform reads waiting, taken (the store runs them).
@@ -501,11 +612,16 @@ impl crate::DocumentModel {
         std::mem::take(&mut self.waves.pending)
     }
 
-    /// Waveform reads landed; true when any was kept (redraw).
+    /// Waveform reads landed; true when any was kept (redraw). A reply
+    /// for a roll cache since dropped is ignored.
     pub(crate) fn land_waves(&mut self, replies: Vec<WaveReply>) -> bool {
         let mut kept = false;
         for r in replies {
-            kept |= self.waves.cache.land(r);
+            let cache = match r.view {
+                WaveView::Arrangement => Some(&mut self.waves.cache),
+                WaveView::Roll(slot) => self.waves.rolls.get_mut(&slot),
+            };
+            kept |= cache.is_some_and(|c| c.land(r));
         }
         kept
     }
