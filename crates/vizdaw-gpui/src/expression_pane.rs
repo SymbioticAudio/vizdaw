@@ -30,7 +30,8 @@ use vizdaw_ffi::events::EventRow;
 pub use vizdaw_app::piano_roll::EXPRESSION;
 
 use crate::arrangement::{canvas_rect, colors, paint_text, with_alpha};
-use crate::piano_roll::PianoRoll;
+use crate::list_editor::{Entry, bar_menu};
+use crate::piano_roll::{PianoRoll, RollMenu, close_roll_menu};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
 
@@ -182,12 +183,32 @@ pub(crate) fn render(
     state: ExpressionState,
     axis: TimeAxis,
     scope: &mut RegistryScope,
+    window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let weak = cx.entity().downgrade();
     let mut recorder = scope.children();
     let layout_cell = roll.expression_layout.clone();
     let kind = state.kind;
+    let menu = (roll.menu == Some(RollMenu::Expression)).then(|| {
+        // Swift's checkmark is the toggle's on.
+        let entries = ExpressionKind::CHOICES
+            .iter()
+            .map(|&k| {
+                Entry::toggle(&k.title(), k == kind, move |this, cx| {
+                    this.with_model(cx, |d| d.set_roll_expression_kind(k));
+                })
+            })
+            .collect();
+        bar_menu(
+            "roll-expression-menu",
+            entries,
+            close_roll_menu,
+            &mut scope.container(),
+            window,
+            cx,
+        )
+    });
     let painter = canvas(
         move |bounds, _, _| {
             layout_cell.set(bounds);
@@ -227,12 +248,9 @@ pub(crate) fn render(
         },
     )
     .size_full();
-    div()
+    let pane = div()
         .id("piano-roll-expression")
-        .relative()
-        .flex_none()
-        .w_full()
-        .h(px(PANE_HEIGHT))
+        .size_full()
         .overflow_hidden()
         .on_mouse_down(
             MouseButton::Left,
@@ -241,7 +259,24 @@ pub(crate) fn render(
             }),
         )
         .child(painter)
-        .child(scope.this("group", &group_label(kind), true))
+        .child(scope.this("group", &group_label(kind), true));
+    // The menu hangs from the side column, outside the pane's clip; the
+    // anchor keeps it inside the window at the bottom edge.
+    div()
+        .relative()
+        .flex_none()
+        .w_full()
+        .h(px(PANE_HEIGHT))
+        .child(pane)
+        .children(menu.map(|m| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(SIDE))
+                .h_full()
+                .children(m)
+        }))
         .into_any_element()
 }
 
@@ -281,6 +316,13 @@ impl DocumentWindow {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.piano_roll.focus, cx);
+        // The side column opens the kind menu and starts no stroke
+        // (`E/ExpressionPaneView.swift:186-189`).
+        if f32::from(e.position.x - self.piano_roll.expression_layout.get().origin.x) < SIDE {
+            self.toggle_roll_menu(RollMenu::Expression, cx);
+            cx.stop_propagation();
+            return;
+        }
         let slot = self.piano_roll.slot;
         let at = self.expression_point(e.position);
         self.with_expression_stroke(cx, |d, s, _| d.expression_began_in(slot, s, at));

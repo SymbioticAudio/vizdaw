@@ -340,6 +340,7 @@ fn editors_piano_roll_opens_the_roll(cx: &mut TestAppContext) {
             "Insert Into: Chords",
             "Exact",
             "Audio",
+            "Expression",
             "Shorter Rows",
             "Taller Rows",
             "Zoom Out",
@@ -1803,4 +1804,113 @@ fn a_side_column_press_writes_nothing(cx: &mut TestAppContext) {
     s.drag(a, b, Modifiers::none());
     assert!(s.begins().is_empty());
     assert!(s.fake.gesture_edits().is_empty());
+}
+
+impl Setup {
+    fn viewport_height(&mut self) -> Pixels {
+        self.window
+            .update(&mut self.cx, |_, window, _| window.viewport_size().height)
+            .unwrap()
+    }
+}
+
+#[gpui::test]
+fn the_kind_menu_checks_and_saves_the_choice(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    // The Linux test window's size: the menu must fit it.
+    s.cx.simulate_resize(gpui::size(px(1152.), px(720.)));
+    s.cx.run_until_parked();
+    let side = s.element("button", "Bend").bounds.center();
+    s.click_at(side);
+    let items: Vec<(String, Option<String>)> = s
+        .menu_items()
+        .into_iter()
+        .map(|e| (e.label, e.value))
+        .collect();
+    let titles: Vec<&str> = items.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Per-Note Pitch Bend",
+            "Registered 1 (Modulation)",
+            "Registered 2 (Breath)",
+            "Registered 3 (Pitch 7.25)",
+            "Registered 7 (Volume)",
+            "Registered 10 (Pan)",
+            "Registered 74 (Timbre)",
+            "Assignable 1",
+            "Assignable 2",
+            "Assignable 3",
+            "Assignable 4",
+        ]
+    );
+    assert_eq!(items[0].1.as_deref(), Some("on"));
+    assert_eq!(items[6].1.as_deref(), Some("off"));
+    let bottom = s.viewport_height();
+    for e in s.menu_items() {
+        assert!(
+            e.bounds.origin.y + e.bounds.size.height <= bottom,
+            "{} on screen",
+            e.label
+        );
+    }
+    let timbre = s
+        .element("menuitem", "Registered 74 (Timbre)")
+        .bounds
+        .center();
+    s.click_at(timbre);
+    assert!(s.menu_items().is_empty(), "the menu closes");
+    assert!(
+        s.find("group", "Expression: Registered 74 (Timbre)")
+            .is_some()
+    );
+    assert!(s.find("button", "Reg 74").is_some());
+    let saved = s.saved_layout("vizdaw-10p-kind.vizdaw");
+    assert_eq!(
+        saved["pianoRoll"]["expression"],
+        serde_json::json!({"registered": {"_0": 74}})
+    );
+    // A stroke now writes Registered 74.
+    s.fake.clear_calls();
+    let group = s
+        .element("group", "Expression: Registered 74 (Timbre)")
+        .bounds;
+    let at = |x: f32, y: f32| point(group.origin.x + px(x), group.origin.y + px(y));
+    let (a, b) = (at(74., 3.), at(84., 48.));
+    s.down(a, Modifiers::none());
+    s.move_to(b, Modifiers::none());
+    s.up(b, Modifiers::none());
+    let Some(EditCommand::Event {
+        edit: EventEdit::SetPerNote { kind, .. },
+    }) = s.fake.gesture_edits().last().cloned()
+    else {
+        panic!("no per-note edit");
+    };
+    assert_eq!(kind, PerNoteKindRow::Registered { index: 74 });
+}
+
+#[gpui::test]
+fn the_expression_toggle_hides_the_pane_and_is_saved(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    let before = s.canvas().size.height;
+    assert_eq!(
+        s.roll_control("button", "Expression").value.as_deref(),
+        Some("on")
+    );
+    s.click("button", "Expression");
+    assert_eq!(
+        s.roll_control("button", "Expression").value.as_deref(),
+        Some("off")
+    );
+    assert!(s.find("group", BEND_PANE).is_none());
+    assert_eq!(
+        s.canvas().size.height,
+        before + px(96.),
+        "the notes get the room"
+    );
+    assert!(!s.model(|d| d.layout().piano_roll.show_expression));
+    let saved = s.saved_layout("vizdaw-10p-expression-toggle.vizdaw");
+    assert_eq!(saved["pianoRoll"]["showExpression"], false);
+    s.click("button", "Expression");
+    assert!(s.find("group", BEND_PANE).is_some());
 }

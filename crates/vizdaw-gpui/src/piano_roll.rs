@@ -48,8 +48,8 @@ use vizdaw_app::arrangement::{
 };
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
 use vizdaw_app::piano_roll::{
-    CursorKind, ExpressionStroke, LaneNotes, PianoRollSettings, PitchAxis, RollFrame, RollGeometry,
-    RollOutcome, RollPointer, StripPointer, a11y_label, is_black, key_label,
+    CursorKind, EXPRESSION, ExpressionStroke, LaneNotes, PianoRollSettings, PitchAxis, RollFrame,
+    RollGeometry, RollOutcome, RollPointer, StripPointer, a11y_label, is_black, key_label,
 };
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::edit::LaneRef;
@@ -139,6 +139,8 @@ struct RulerDrag {
 pub(crate) enum RollMenu {
     Tracks,
     InsertInto,
+    /// The expression pane's kind menu.
+    Expression,
 }
 
 /// The roll's view state, owned by the document window. None of it is
@@ -458,6 +460,7 @@ pub struct RollState {
     /// Exact Mode: a drag opens Select and Modify with its amounts.
     exact: bool,
     show_regions: bool,
+    show_expression: bool,
     lanes: Vec<LaneDraw>,
     selected: HashSet<u64>,
     bars: MeterBars,
@@ -549,6 +552,7 @@ impl RollState {
             show_keyboard: doc.layout().piano_roll.show_keyboard,
             exact: doc.exact_mode(),
             show_regions: doc.layout().piano_roll.show_regions,
+            show_expression: doc.layout().piano_roll.show_expression,
             lanes,
             selected: doc.selection().events.iter().copied().collect(),
             bars,
@@ -604,6 +608,7 @@ pub(crate) fn render(
             e,
             roll.axis,
             &mut scope.container(),
+            window,
             cx,
         )),
         None => {
@@ -639,7 +644,7 @@ pub(crate) fn render(
         .into_any_element()
 }
 
-fn close_roll_menu(this: &mut DocumentWindow) {
+pub(crate) fn close_roll_menu(this: &mut DocumentWindow) {
     this.piano_roll.menu = None;
 }
 
@@ -780,6 +785,22 @@ fn bar(
             d.update_layout(|l| l.piano_roll.show_regions = !l.piano_roll.show_regions)
         });
     }));
+    // Swift `S/PianoRollPane.swift:70-71`; no help text there.
+    let expression = bar_button(
+        "roll-expression",
+        EXPRESSION,
+        EXPRESSION,
+        80.,
+        state.show_expression,
+        Some(if state.show_expression { "on" } else { "off" }),
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.piano_roll.menu = None;
+        this.with_model(cx, |d| {
+            d.update_layout(|l| l.piano_roll.show_expression = !l.piano_roll.show_expression)
+        });
+    }));
     let button = |id: &'static str, glyph: &str, label: &str, scope: &mut RegistryScope| {
         transport_bar::cluster_button(id, glyph, label, true, bar_colors::button(), scope)
     };
@@ -806,6 +827,7 @@ fn bar(
         .child(insert)
         .child(exact)
         .child(audio)
+        .child(expression)
         .child(div().flex_1())
         .child(
             div()
@@ -1187,7 +1209,7 @@ impl DocumentWindow {
         &self.piano_roll
     }
 
-    fn toggle_roll_menu(&mut self, m: RollMenu, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_roll_menu(&mut self, m: RollMenu, cx: &mut Context<Self>) {
         let r = &mut self.piano_roll;
         r.menu = if r.menu == Some(m) { None } else { Some(m) };
         cx.notify();
