@@ -8464,3 +8464,265 @@ fn gpui_arrangement_blocks_and_light_menus() {
     });
     app.quit();
 }
+
+/// The Inspector (README 204, 232, 266): a region's gain and fade rows,
+/// and the Region name field, which a click opens, Return commits as one
+/// "Rename Region" step, and Undo puts back.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_inspector_renames_a_region() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let src = home.path().join("tone.caf");
+    audio_file(&src, 96_000);
+
+    // 1. The tone, imported at bar 1 and selected by element.
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = doc["selected_seq"].as_u64().unwrap();
+    run_in(
+        &mut app,
+        &w,
+        "media.import",
+        json!({"path": src, "seq": seq, "tick": 0}),
+    );
+    select_region_by_element(&mut app, &w, "tone", "gain 0.0 dB");
+
+    // 2. The Inspector in the left pane.
+    run_in(
+        &mut app,
+        &w,
+        "ui.pane",
+        json!({"pane": "left", "view": "inspector", "shown": true}),
+    );
+    wait_in_tree(&mut app, &w, "Gain 0.0 dB", |n| {
+        find_role_value(n, "text", "Gain", "0.0 dB")
+    });
+    wait_for_role_value(&mut app, &w, "text", "Fade In", "0 ms");
+    wait_for_role_value(&mut app, &w, "textfield", "Region name", "tone");
+
+    // 3. A click opens the field; Return commits the new name.
+    click_role(&mut app, &w, "textfield", "Region name");
+    app.call("ui.key", json!({"window": w, "text": "Lead\n"}));
+    wait_for_undo(&mut app, &w, "Rename Region");
+    wait_for_role_value(&mut app, &w, "textfield", "Region name", "Lead");
+    wait_in_tree(&mut app, &w, "the renamed region", |n| {
+        labelled_like(n, "Region Lead on ")
+    });
+
+    // 4. Undo gives the own name back.
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    wait_for_role_value(&mut app, &w, "textfield", "Region name", "tone");
+    app.quit();
+}
+
+/// The MIDI FX section and the Inspector's destination rows (README 203,
+/// 245): the section's group says on or off, "+" and a slot open nothing
+/// under the channel and say so, `lane.set_input_fx` fills the chain, and
+/// the bypass dot is one "Set Input Effects" step.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_midi_fx_section_and_the_inspector_name_the_destination() {
+    use core_engine::fixtures::Builder;
+    let home = temp_home();
+    let mut app = App::start_with(home.path(), false, &[("VIZDAW_FAKE_SYNTH", "25")]);
+    let mut b = Builder::new();
+    let rack = b.dest("Rack", "Fake Synth", 3).unwrap();
+    let (seq, keys) = b.sequence("Song", "Keys", Some(rack)).unwrap();
+    b.notes(seq, keys, &[(0, 60, 0x8000, core_engine::fixtures::Q)])
+        .unwrap();
+    let path = home.path().join("Rack.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+
+    // 1. The Keys block focuses the track: its strip's MIDI FX group is off.
+    // A header clicked over the channel toggles its mute (parity with the
+    // Swift app), so the track is focused through its block.
+    let block = wait_in_tree(&mut app, &w, "the Keys block", |n| block_on(n, "Keys"));
+    app.call("ui.click", json!({"window": w, "element": block}));
+    wait_in_tree(&mut app, &w, "MIDI FX of Keys off", |n| {
+        let p = in_pane(n, "Left Pane")?;
+        find_role_value(&p, "group", "MIDI FX of Keys", "off")
+    });
+
+    // 2. "+" under the channel opens no menu and says why.
+    click_role(&mut app, &w, "button", "Add a MIDI effect to Keys");
+    wait_for_editor(&mut app, &w, "the status", |e| {
+        e["status"]
+            == "MIDI FX opens a menu or a popover: use lane.set_input_fx over the control channel."
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let tree = app.call("ui.tree", json!({"window": w}));
+    assert!(
+        find_role(&tree["nodes"], "menuitem", "Transpose").is_none(),
+        "no menu under the channel: {tree}"
+    );
+
+    // 3. The channel sets the chain: the slot shows, the group is on.
+    let chain = json!([{"kind": {"transpose": {"semitones": 12}}}]).to_string();
+    run_in(
+        &mut app,
+        &w,
+        "lane.set_input_fx",
+        json!({"seq": seq.0, "lane": keys.0, "chain": chain}),
+    );
+    wait_for_role_value(&mut app, &w, "group", "MIDI FX of Keys", "on");
+    wait_for_node(&mut app, &w, "Transpose, +12");
+
+    // 4. The bypass dot is one undo step.
+    click_role(&mut app, &w, "button", "Bypass Transpose");
+    wait_for_undo(&mut app, &w, "Set Input Effects");
+    wait_for_role_value(&mut app, &w, "button", "Transpose, +12", "bypassed");
+
+    // 5. The Inspector names the destination and the track.
+    run_in(
+        &mut app,
+        &w,
+        "ui.pane",
+        json!({"pane": "left", "view": "inspector"}),
+    );
+    wait_for_role_value(&mut app, &w, "text", "Plays", "Rack");
+    wait_for_role_value(&mut app, &w, "text", "Name", "Keys");
+    app.quit();
+}
+
+/// References (README 29-31): a double-click opens the referenced
+/// sequence, Back returns (and refuses at the top), Make Reference needs a
+/// selection, and the block menu makes one from a block and flattens it.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_references_open_back_make_and_flatten() {
+    use core_control::ErrorCode;
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let song = doc["selected_seq"].clone();
+    let groove_seq = doc["sequences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["name"] == "Groove")
+        .map(|q| q["id"].clone())
+        .expect("a Groove sequence");
+    let sequences = doc["sequences"].as_array().unwrap().len();
+
+    // 1. A double-click on Groove's reference opens Groove.
+    let groove = wait_in_tree(&mut app, &w, "the Groove block", |n| block_on(n, "Groove"));
+    app.call(
+        "ui.click",
+        json!({"window": w, "element": groove, "count": 2}),
+    );
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["selected_seq"] == groove_seq
+    });
+
+    // 2. Back is Song; a second Back has no parent.
+    run_in(&mut app, &w, "sequence.back", json!({}));
+    wait_for_state(&mut app, &w, "document", |d| d["selected_seq"] == song);
+    let e = app.call_err("command.run", json!({"id": "sequence.back", "window": w}));
+    assert_eq!(e.code, ErrorCode::Unavailable, "{e:?}");
+    assert_eq!(e.message, "There is no parent sequence to go back to.");
+
+    // 3. Make Reference with nothing selected.
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "sequence.make_reference", "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::Failed, "{e:?}");
+    assert_eq!(
+        e.message,
+        "Select a time range in the ruler (or a block) first."
+    );
+
+    // 4. The block menu makes a reference of Chords' block.
+    let chords = wait_in_tree(&mut app, &w, "the Chords block", |n| block_on(n, "Chords"));
+    app.call(
+        "ui.click",
+        json!({"window": w, "element": chords, "button": "right"}),
+    );
+    click_role(&mut app, &w, "menuitem", "Make Reference");
+    wait_for_undo(&mut app, &w, "Make Reference from Selection");
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(
+        doc["sequences"].as_array().unwrap().len(),
+        sequences + 1,
+        "{doc}"
+    );
+    let made = wait_in_tree(&mut app, &w, "Chords' reference", |n| {
+        node_like(n, "Reference to ", " on Chords, ")
+    });
+
+    // 5. Flatten turns it back into a block.
+    app.call(
+        "ui.click",
+        json!({"window": w, "element": made["id"], "button": "right"}),
+    );
+    click_role(&mut app, &w, "menuitem", "Flatten");
+    wait_for_undo(&mut app, &w, "Flatten Reference");
+    wait_in_tree(&mut app, &w, "Chords' block again", |n| {
+        labelled_like(n, "Block on Chords")
+    });
+    app.quit();
+}
+
+/// The Write half of the held fast-forward key (README 226): the key's
+/// down steps a bar, and its up, with the transport still playing, lands
+/// the Write pass; the After Write default leaves the strip in Latch.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_a_held_fast_forward_key_lands_one_write_pass() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let state = app.call("state.get", json!({"target": "automation", "window": w}));
+    let synth = state["modes"][0]["strip"]
+        .as_u64()
+        .expect("the synth strip first");
+    run_in(
+        &mut app,
+        &w,
+        "automation.set_mode",
+        json!({"strips": synth.to_string(), "mode": "write"}),
+    );
+
+    run_in(&mut app, &w, "transport.play_stop", json!({}));
+    app.wait(&w, json!({"condition": "playing"}));
+    wait_for_state(&mut app, &w, "automation", |a| a["writing"] == true);
+    std::thread::sleep(Duration::from_millis(300));
+    app.call(
+        "ui.key",
+        json!({"window": w, "key": ".", "modifiers": ["shift"]}),
+    );
+
+    wait_for_undo(&mut app, &w, "Write Automation");
+    let t = app.call("state.get", json!({"target": "transport", "window": w}));
+    assert_eq!(t["playing"], true, "{t}");
+    let state = app.call("state.get", json!({"target": "automation", "window": w}));
+    assert_eq!(state["modes"][0]["mode"], "latch", "{state}");
+    run_in(&mut app, &w, "transport.play_stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+    app.quit();
+}
+
+/// Close Detail Editor, run from a torn-off editor window, closes that
+/// window and leaves the document window's detail alone (owner ruling
+/// 2026-12-01).
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_close_detail_closes_an_editor_window() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let chords = wait_in_tree(&mut app, &w, "the Chords block", |n| block_on(n, "Chords"));
+    app.call("ui.click", json!({"window": w, "element": chords}));
+    run_in(&mut app, &w, "editors.list", json!({}));
+    app.wait(&w, json!({"condition": "detail_kind", "kind": "list"}));
+
+    run_in(&mut app, &w, "editors.piano_roll_window", json!({}));
+    let torn = wait_for_editor_window(&mut app);
+    run_in(&mut app, &torn["number"], "editors.close_detail", json!({}));
+    wait_for_state_windows(&mut app, "no editor window", |ws| {
+        ws.iter().all(|x| x["kind"] != "editor")
+    });
+    let e = app.call("state.get", json!({"target": "editor", "window": w}));
+    assert_eq!(e["detail"]["kind"], "list", "{e}");
+    app.quit();
+}
