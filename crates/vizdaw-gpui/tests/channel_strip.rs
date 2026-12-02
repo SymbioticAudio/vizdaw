@@ -324,3 +324,94 @@ fn a_focus_change_to_the_inspector_mid_drag_drops_the_placement(cx: &mut TestApp
     assert!(strip_view(&mut s).is_some());
     assert_eq!(s.fader_labels(), ["Fader of Synth"]);
 }
+
+// The MIDI FX section's two placements.
+
+use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+use vizdaw_ffi::input_fx::{InputFxKindRow, InputFxRow};
+
+fn semitones(n: i8, bypass: bool) -> InputFxRow {
+    InputFxRow {
+        kind: InputFxKindRow::Transpose { semitones: n },
+        bypass,
+    }
+}
+
+fn chain_edit(lane: u64, chain: Vec<InputFxRow>) -> EditCommand {
+    EditCommand::Lane {
+        edit: LaneEdit::SetInputFx {
+            seq: 3,
+            lane,
+            chain,
+        },
+    }
+}
+
+/// Two tracks on the Built-in Synth: A (40) and B (46, armed), each with
+/// a Transpose of its own.
+fn two_on_the_synth() -> FakeSession {
+    let f = fake();
+    let mut a = lane_row(40, "A", false);
+    a.midi_dest = Some(5);
+    a.input_fx = vec![semitones(12, false)];
+    let mut b = lane_row(46, "B", false);
+    b.midi_dest = Some(5);
+    b.arm = true;
+    b.input_fx = vec![semitones(7, false)];
+    f.set_lanes(3, vec![a, b]);
+    f
+}
+
+/// Review Focus 4: the left pane's section edits the focused track, the
+/// Mix view's the armed one.
+#[gpui::test]
+fn a_bypass_in_the_left_pane_edits_the_focused_track(cx: &mut TestAppContext) {
+    let mut s = setup(cx, two_on_the_synth());
+    s.cx.dispatch_action(vizdaw_gpui::RunCommand::new("ui.view_arrange"));
+    s.cx.run_until_parked();
+    select(&mut s, 40);
+    assert_eq!(
+        s.value("group", "MIDI FX of A").as_deref(),
+        Some("on"),
+        "{:?}",
+        s.elements()
+    );
+    s.click("button", "Bypass Transpose");
+    assert_eq!(
+        s.fake.edits(),
+        [chain_edit(40, vec![semitones(12, true)])],
+        "A's chain"
+    );
+    // The Mix view's strip follows the armed track.
+    s.fake.clear_calls();
+    s.cx.dispatch_action(vizdaw_gpui::RunCommand::new("ui.view_mix"));
+    s.cx.run_until_parked();
+    assert!(s.find("group", "MIDI FX of B").is_some());
+    s.click("button", "Bypass Transpose");
+    assert_eq!(
+        s.fake.edits().last(),
+        Some(&chain_edit(46, vec![semitones(7, true)])),
+        "B's chain"
+    );
+}
+
+/// 10e Outcome 5: a click in one window opens and edits that window's
+/// document only.
+#[gpui::test]
+fn the_midi_fx_section_acts_on_its_own_window(cx: &mut TestAppContext) {
+    let mut s = setup(cx, two_on_the_synth());
+    let other = cx
+        .update(vizdaw_gpui::new_document)
+        .expect("a second window");
+    cx.run_until_parked();
+    let b_doc = other.read_with(cx, |v, _| v.doc()).unwrap();
+    assert_ne!(b_doc, s.doc());
+    // The Mix view's strip follows the armed track B.
+    s.click("button", "Transpose, +7");
+    assert_eq!(s.model(|d| d.input_fx().lane()), Some(46));
+    let (lane, settings) = s.app.read_with(&s.cx, |a, _| {
+        let d = a.store.document(b_doc).unwrap();
+        (d.input_fx().lane(), d.input_fx().settings())
+    });
+    assert_eq!((lane, settings), (None, None), "the other window's own");
+}

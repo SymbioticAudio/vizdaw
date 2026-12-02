@@ -49,6 +49,11 @@ pub(crate) fn midi_strip(
     if let (Some(y), Some(_)) = place.row(StripRowKind::Header) {
         out = out.child(at(side, y, inner, RowHeights::HEADER).child(header(&x, inner, scope)));
     }
+    // The MIDI FX section (the track R arms).
+    if let (Some(y), Some(h)) = place.row(StripRowKind::MidiFx) {
+        let el = crate::midi_fx::section(&x.midi_fx, view, scope, window, cx);
+        out = out.child(at(side, y, inner, h).child(el));
+    }
     // The pan.
     if let (Some(y), Some(h)) = place.row(StripRowKind::Pan) {
         let nb = view.update(cx, |v, cx| v.number_box((key, BoxKind::Pan), window, cx));

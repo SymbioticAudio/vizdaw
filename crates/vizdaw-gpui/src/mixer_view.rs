@@ -50,6 +50,7 @@
 //! and is drawn fallen by the time since the read (`level_at`).
 
 use crate::appearance::ThemedCorners as _;
+use crate::midi_fx::FxLane;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -73,8 +74,8 @@ use vizdaw_app::mixer::meters::{METER_PERIOD, POLL_INTERVAL};
 use vizdaw_app::mixer::{
     AutomationModes, BrowserTarget, GroupLabels, InstrumentMenu, InstrumentMenuItem, InstrumentRow,
     MeterLevel, MidiControl, MidiStripLabels, MidiStripMath, MixerColumn, MixerModel,
-    MixerPlacement, SendLabels, SlotLabels, SlotMenuItem, SlotPlace, SlotState, StripPalette,
-    VcaStripLabels,
+    MixerPlacement, NO_TRACK_THROUGH_STRIP, SendLabels, SlotLabels, SlotMenuItem, SlotPlace,
+    SlotState, StripPalette, VcaStripLabels, midi_fx_key,
 };
 use vizdaw_app::plugin_browser::SEARCH;
 use vizdaw_app::view::StripFocus;
@@ -183,6 +184,9 @@ pub enum StripMenu {
     Mute,
     /// S's menu: MIDI Learn (`:1013`); master has no S.
     Solo,
+    /// The MIDI FX section's effect menu, under its "+"; the key is the
+    /// strip's (`midi_fx_key` for a MIDI strip).
+    MidiFx,
 }
 
 impl StripMenu {
@@ -191,6 +195,13 @@ impl StripMenu {
     fn column(self, id: u64) -> ColumnKey {
         match self {
             StripMenu::Vca | StripMenu::VcaMode => ColumnKey::Vca(id),
+            // A MIDI strip's section keys by `midi_fx_key`: a destination
+            // (top bits 10) or, with none, its track (11).
+            StripMenu::MidiFx => match id >> 62 {
+                2 => ColumnKey::Dest(id & !(1 << 63)),
+                3 => ColumnKey::Track(id & !(3 << 62)),
+                _ => ColumnKey::Strip(id),
+            },
             _ => ColumnKey::Strip(id),
         }
     }
@@ -1159,6 +1170,8 @@ struct StripParts {
     group: Option<GroupTag>,
     /// The VCA offset row, while the mixer has a VCA.
     offset: Option<OffsetParts>,
+    /// The MIDI FX section, on a strip that has one.
+    midi_fx: Option<crate::midi_fx::Fx>,
 }
 
 /// A strip's input row (Swift `StripInputView`): the input track's picker
@@ -1235,6 +1248,8 @@ pub(crate) struct MidiParts {
     pub(crate) activity: f64,
     /// A focused track plays it (in the mixer's placements).
     pub(crate) selected: bool,
+    /// The MIDI FX section: the track R arms, or none.
+    pub(crate) midi_fx: crate::midi_fx::Fx,
 }
 
 /// One column in view (made and drawn once a frame each, so not boxed).
@@ -1540,6 +1555,12 @@ fn audio_parts(
         meter: m.meters().level_at(s.id, now),
         group,
         offset,
+        midi_fx: m.shows_midi_fx(s).then(|| crate::midi_fx::Fx {
+            lane: m.midi_fx_lane(d, s, mixer.placement).map(FxLane::of),
+            key: s.id,
+            name: s.name.clone(),
+            empty_help: NO_TRACK_THROUGH_STRIP,
+        }),
     })
 }
 
@@ -1727,6 +1748,12 @@ fn midi_parts(
         lane: lane.map(|l| l.id),
         activity: dest.map_or(0., |dest| m.midi_activity(dest)),
         selected,
+        midi_fx: crate::midi_fx::Fx {
+            lane: lane.map(FxLane::of),
+            key: midi_fx_key(dest, lane.map_or(0, |l| l.id)),
+            name: name.clone(),
+            empty_help: MidiStripLabels::NO_TRACK_HELP,
+        },
         name,
     })
 }
@@ -2162,6 +2189,10 @@ fn strip(
         let el = inserts(view, &s, scope, window, cx);
         out = out.child(at(side, y, inner, h).child(el));
     }
+    if let (Some(fx), (Some(y), Some(h))) = (&s.midi_fx, row(StripRowKind::MidiFx)) {
+        let el = crate::midi_fx::section(fx, view, scope, window, cx);
+        out = out.child(at(side, y, inner, h).child(el));
+    }
     if let (Some(sends), (Some(y), Some(h))) = (&s.sends, row(StripRowKind::Sends)) {
         let el = sends_row(view, &s, sends, scope, window, cx);
         out = out.child(at(side, y, inner, h).child(el));
@@ -2586,6 +2617,11 @@ fn group_tag(
 /// A strip section's small heading (Swift `StripHeading`; not in the
 /// tree, as Swift hides it from VoiceOver).
 fn heading(text: &str) -> gpui::Div {
+    heading_lit(text, false)
+}
+
+/// [`heading`], in the accent while `lit` (Swift `StripHeading(lit:)`).
+pub(crate) fn heading_lit(text: &str, lit: bool) -> gpui::Div {
     let t = tokens();
     div()
         .h(px(RowHeights::HEADING as f32))
@@ -2593,7 +2629,7 @@ fn heading(text: &str) -> gpui::Div {
         .items_center()
         .text_size(px(9.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(t.text_secondary))
+        .text_color(rgb(if lit { t.accent } else { t.text_secondary }))
         .child(text.to_uppercase())
 }
 
