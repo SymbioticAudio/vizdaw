@@ -2426,28 +2426,28 @@ fn gpui_audio_import_plays_and_reports_media() {
     if cfg!(target_os = "linux") {
         // Linux gap, answered by host track H4 (Linux audio import adds a
         // resampler): the 48 kHz file cannot go into a 44.1 kHz project, so
-        // the import is refused and every later step (which needs it) is
-        // skipped. When H4 lands this assertion fails and forces the update.
+        // the import is refused. The demo half below is 48 kHz and runs
+        // there (Ruling 12). When H4 lands this assertion fails and forces
+        // the update.
         let e = app.call_err("command.run", import);
         assert_eq!(e.code, core_control::ErrorCode::Failed, "{e:?}");
         assert!(
             e.message.contains("resampling needs the system importer"),
             "{e:?}"
         );
-        app.quit();
-        return;
+    } else {
+        let r = app.call("command.run", import);
+        assert_eq!(r["undo"], "Import Audio", "{r}");
+        let m = app.call("state.get", json!({"target": "media", "window": window}));
+        let item = &m["items"][0];
+        assert_eq!(item["name"], "tone", "{m}");
+        assert_eq!(item["rate"], 44_100);
+        assert_eq!(item["offline"], false);
+        assert!(
+            item["frames"].as_u64().unwrap().abs_diff(88_200) <= 1,
+            "converted to 44.1 kHz: {item}"
+        );
     }
-    let r = app.call("command.run", import);
-    assert_eq!(r["undo"], "Import Audio", "{r}");
-    let m = app.call("state.get", json!({"target": "media", "window": window}));
-    let item = &m["items"][0];
-    assert_eq!(item["name"], "tone", "{m}");
-    assert_eq!(item["rate"], 44_100);
-    assert_eq!(item["offline"], false);
-    assert!(
-        item["frames"].as_u64().unwrap().abs_diff(88_200) <= 1,
-        "converted to 44.1 kHz: {item}"
-    );
 
     // The demo: import into a new lane at bar 1 and play it.
     let demo = app.call("command.run", json!({"id": "file.create_demo"}));
@@ -2491,9 +2491,58 @@ fn gpui_audio_import_plays_and_reports_media() {
     );
     app.wait(&w2, json!({"condition": "stopped"}));
 
-    // Skipped: the audio editor step (a region clicked by its element,
-    // `editors.audio_editor` and its controls inside the left pane) waits
-    // for the Audio Editor slice; it is not in 7a.
+    // The audio editor: the region is selected by its element, then
+    // `editors.audio_editor` shows the pane, and every control Swift lists
+    // lies inside the pane and the window (Swift `e2e.rs:707-750`). Each
+    // is found inside the pane's group, never by a bare label. The GPUI
+    // labels are 10f's and equal Swift's.
+    select_region_by_element(&mut app, &w2, "tone", "gain 0.0 dB");
+    app.call(
+        "command.run",
+        json!({"id": "editors.audio_editor", "window": w2}),
+    );
+    in_audio_editor(&mut app, &w2, "Audio Editor");
+    let windows = app.call("state.get", json!({"target": "windows"}));
+    let win = windows["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["number"] == w2)
+        .unwrap()
+        .clone();
+    let width = win["frame"]["width"].as_f64().unwrap();
+    let tree = app.call("ui.tree", json!({"window": w2}));
+    let pane = find_group(&tree["nodes"], "Audio Editor Pane").expect("the pane");
+    let (px, pw) = (
+        pane["frame"]["x"].as_f64().unwrap(),
+        pane["frame"]["width"].as_f64().unwrap(),
+    );
+    assert!(px > 0.0, "the left pane is shown: {pane}");
+    for label in [
+        "Audio Editor",
+        "Region Gain",
+        "Fade In Length",
+        "Fade Out Length",
+        "Region Start",
+        "Region Length",
+        "Normalize Peak",
+        "Normalize",
+        "Zoom Out",
+        "Zoom In",
+        "Fit Region",
+        "Shorter Waveform",
+        "Taller Waveform",
+    ] {
+        let n = in_audio_editor(&mut app, &w2, label);
+        let (x, wd) = (
+            n["frame"]["x"].as_f64().unwrap(),
+            n["frame"]["width"].as_f64().unwrap(),
+        );
+        assert!(
+            x >= px - 0.5 && x + wd <= px + pw + 0.5 && x + wd <= width + 0.5,
+            "{label:?} at {x}+{wd} is outside the pane {px}+{pw} or the window {width}"
+        );
+    }
 
     // Project Settings: 24-bit to float, every file converted.
     let r = app.call(
@@ -2602,9 +2651,12 @@ fn gpui_relinks_imported_media() {
     );
     // Another edit drops the redo history; Save moves the orphan to the
     // trash folder. (An autosave written meanwhile would rightly keep it,
-    // so none is left lying around.) Swift's edit was `media.rename`,
-    // which waits for the Media Pool slice: a new track is an edit too.
-    app.call("command.run", json!({"id": "track.new_audio", "window": w}));
+    // so none is left lying around.)
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.rename", "params": {"media": media, "name": "Tone"}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Rename Media", "{r}");
     let _ = std::fs::remove_dir_all(pkg.join("Autosave"));
     app.call("command.run", json!({"id": "file.save", "window": w}));
     assert!(
@@ -2636,14 +2688,13 @@ fn gpui_relinks_imported_media() {
     assert_eq!(r["undo"], "Relink Media", "{r}");
     let m = app.call("state.get", json!({"target": "media", "window": w}));
     let item = &m["items"][0];
-    // Swift's name was "Tone" (its `media.rename`).
     assert_eq!(
         (
             item["name"].clone(),
             item["path"].clone(),
             item["offline"].clone()
         ),
-        (json!("tone"), json!("Media/tone 2.caf"), json!(false)),
+        (json!("Tone"), json!("Media/tone 2.caf"), json!(false)),
         "{m}"
     );
     // Under the channel the Relink sheet never showed.
@@ -2657,8 +2708,12 @@ fn gpui_relinks_imported_media() {
         "no sheet under the channel"
     );
 
-    // Skipped: the media pool window (`window.media_pool`) waits for the
-    // Media Pool slice.
+    // The media pool window, by ID.
+    app.call(
+        "command.run",
+        json!({"id": "window.media_pool", "window": w}),
+    );
+    wait_for_window_row(&mut app, "media pool", |x| x["kind"] == "media_pool");
     app.quit();
 }
 
@@ -8116,4 +8171,227 @@ fn gpui_destinations_over_the_channel() {
 
     assert_eq!(window_numbers(&mut app), windows);
     app.quit();
+}
+
+/// The item named `name` in `state.get media`, if any.
+fn media_item(app: &mut App, w: &Value, name: &str) -> Option<Value> {
+    let m = app.call("state.get", json!({"target": "media", "window": w}));
+    m["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == name)
+        .cloned()
+}
+
+/// The Media Pool and Song Notes over the channel (slice 10j, Ruling 11):
+/// the pool's items and uses, `media.rename`'s refusals, the pool window
+/// opened once, its Select Unused and Compact buttons, `media.compact`
+/// with the trash on Save, `window.song_notes` answering the notes path
+/// without a window, and the pool closing with its document.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_media_pool_and_song_notes_over_the_channel() {
+    use core_control::ErrorCode;
+    let tmp = temp_home();
+    let trash = tmp.path().join("Trash");
+    let trash_env = trash.to_string_lossy().into_owned();
+    let mut app = App::start_with(tmp.path(), false, &[("VIZDAW_TRASH_DIR", &trash_env)]);
+    let home = app.launched.home.clone();
+
+    // 1. The pool: the tone is placed, the extra file goes into the pool
+    // only.
+    let tone = home.join("tone.caf");
+    audio_file(&tone, 96_000);
+    let extra = home.join("extra.caf");
+    audio_file(&extra, 4_800);
+    let demo = app.call("command.run", json!({"id": "file.create_demo"}));
+    let w = demo["window"].clone();
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let title = doc["title"].as_str().unwrap().to_string();
+    let seq = doc["selected_seq"].as_u64().unwrap();
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": tone, "seq": seq, "tick": 0}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": extra}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    let item = media_item(&mut app, &w, "tone").expect("tone");
+    let media = item["id"].as_u64().unwrap();
+    let spare = media_item(&mut app, &w, "extra").expect("extra");
+    assert_eq!(spare["uses"], 0, "{spare}");
+    assert_eq!(item["frames"], 96_000, "{item}");
+
+    // 2. Rename: the dialog, the refusals, then the edit (trimmed).
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "media.rename", "params": {"media": media}, "window": w}),
+    );
+    assert_eq!(e.dialog.as_deref(), Some("Rename Media"), "{e}");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "media.rename", "params": {"media": 999_999, "name": "x"}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e}");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "media.rename", "params": {"media": media, "name": "  "}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e}");
+    assert_eq!(e.message, "media.rename: the name is empty", "{e}");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "media.rename", "params": {"media": media, "name": "a\u{0}b"}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e}");
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.rename", "params": {"media": media, "name": " Tone "}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Rename Media", "{r}");
+    assert!(media_item(&mut app, &w, "Tone").is_some());
+    assert!(media_item(&mut app, &w, "tone").is_none());
+
+    // 3. The window: one, however many calls; its rows and buttons.
+    let pool_rows = |app: &mut App| {
+        let ws = app.call("state.get", json!({"target": "windows"}));
+        ws["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["kind"] == "media_pool")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    app.call(
+        "command.run",
+        json!({"id": "window.media_pool", "window": w}),
+    );
+    let pool = wait_for_window_row(&mut app, "media pool", |x| x["kind"] == "media_pool");
+    assert_eq!(
+        pool["title"].as_str().unwrap(),
+        format!("Media Pool \u{2014} {title}"),
+        "{pool}"
+    );
+    app.call(
+        "command.run",
+        json!({"id": "window.media_pool", "window": w}),
+    );
+    assert_eq!(pool_rows(&mut app).len(), 1, "a second call adds none");
+    let pw = pool["number"].clone();
+    wait_in_tree(&mut app, &pw, "the extra row", |n| {
+        find_role(n, "row", "extra")
+    });
+    let unused = wait_in_tree(&mut app, &pw, "Select Unused", |n| {
+        find_role(n, "button", "Select Unused")
+    });
+    app.call("ui.click", json!({"window": pw, "element": unused["id"]}));
+    let compact = wait_in_tree(&mut app, &pw, "Compact", |n| {
+        find_role(n, "button", "Compact")
+    });
+    app.call("ui.click", json!({"window": pw, "element": compact["id"]}));
+    wait_for_undo(&mut app, &w, "Compact Media");
+    assert!(media_item(&mut app, &w, "extra").is_none());
+    let tree = app.call("ui.tree", json!({"window": pw}));
+    assert!(
+        !tree["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["role"] == "sheet"),
+        "no offer under the channel: {tree}"
+    );
+
+    // 4. Compact over the channel, and its files in the trash on Save.
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    assert!(media_item(&mut app, &w, "extra").is_some(), "undo");
+    let r = app.call("command.run", json!({"id": "media.compact", "window": w}));
+    assert_eq!(r["undo"], "Compact Media", "{r}");
+    assert!(media_item(&mut app, &w, "extra").is_none());
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "media.compact", "params": {"x": 1}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e}");
+    let pkg = home.join("Pool.vizdaw");
+    app.call(
+        "command.run",
+        json!({"id": "file.save_as", "params": {"path": pkg}, "window": w}),
+    );
+    assert!(pkg.join("Media/tone.caf").is_file());
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.rename", "params": {"media": media, "name": "tone"}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Rename Media", "{r}");
+    let _ = std::fs::remove_dir_all(pkg.join("Autosave"));
+    app.call("command.run", json!({"id": "file.save", "window": w}));
+    // The undo history still names it (Compact is undoable), so Save keeps
+    // the file (`core-ffi/tests/retention.rs`, "Compacting A keeps its
+    // file"); closing the document ends the history and moves it.
+    assert!(
+        pkg.join("Media/extra.caf").is_file(),
+        "Compact's undo needs it"
+    );
+
+    // 5. Song Notes: the path comes back as the status; nothing opens.
+    let windows = window_numbers(&mut app);
+    let r = app.call(
+        "command.run",
+        json!({"id": "window.song_notes", "window": w}),
+    );
+    let path = std::path::PathBuf::from(r["status"].as_str().expect("a status path"));
+    assert!(path.ends_with("Notes.md"), "{r}");
+    assert!(path.starts_with(&pkg), "inside the package: {r}");
+    let notes = std::fs::read_to_string(&path).unwrap();
+    assert!(notes.starts_with("# "), "{notes:?}");
+    // No window was added: the pool and the documents are all there is.
+    assert_eq!(window_numbers(&mut app), windows);
+    assert!(
+        windows.iter().any(|(_, k)| k == "media_pool"),
+        "{windows:?}"
+    );
+
+    // 6. The pool closes with its document (`file.close` takes no
+    // `discard`; the document is saved, so nothing is asked).
+    app.call("command.run", json!({"id": "file.close", "window": w}));
+    wait_for_state_windows(&mut app, "the pool gone", |ws| {
+        !ws.iter().any(|x| x["kind"] == "media_pool")
+    });
+    // A fresh session has no history: one more edit, then Save, moves the
+    // file to the trash folder, never unlinks it. (No autosave is left
+    // lying around to name it.)
+    let w2 = app.call("app.open", json!({"path": pkg}))["window"].clone();
+    app.wait(&w2, json!({"condition": "documents_at_least", "count": 1}));
+    let item = media_item(&mut app, &w2, "tone").expect("tone");
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.rename", "params": {"media": item["id"], "name": "Tone"}, "window": w2}),
+    );
+    assert_eq!(r["undo"], "Rename Media", "{r}");
+    let _ = std::fs::remove_dir_all(pkg.join("Autosave"));
+    app.call("command.run", json!({"id": "file.save", "window": w2}));
+    assert!(!pkg.join("Media/extra.caf").exists(), "compacted away");
+    assert!(trash.join("extra.caf").is_file(), "moved, never unlinked");
+    app.quit();
+}
+
+/// Polls `state.get windows` until `ok` holds for its rows.
+fn wait_for_state_windows(app: &mut App, what: &str, ok: impl Fn(&[Value]) -> bool) {
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    loop {
+        let ws = app.call("state.get", json!({"target": "windows"}));
+        if ok(ws["windows"].as_array().unwrap()) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no {what} within {WAIT_MS} ms: {ws}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }

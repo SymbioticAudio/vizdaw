@@ -23,6 +23,7 @@ pub mod input_picker;
 pub mod learn_banner;
 pub mod list_editor;
 pub mod measure;
+pub mod media_pool;
 pub mod menu_bar;
 pub mod menus;
 mod midi_strip;
@@ -44,6 +45,7 @@ pub mod settings_window;
 pub mod sheet_host;
 pub mod sheets;
 pub mod shell;
+pub mod song_notes;
 pub mod strip_chart;
 pub mod strip_palette;
 pub mod text_input;
@@ -85,6 +87,8 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     alerts::install(&state, cx);
     // Any quit closes every plug-in editor before a session drops.
     plugin_windows::install(cx);
+    // Window › Song Notes opens the file with the system's command.
+    song_notes::install(cx);
     // The store's file reads (DAWproject and AAF opens) run off the UI
     // thread from now on.
     control::files::install_spawner(cx);

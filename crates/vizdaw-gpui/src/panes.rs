@@ -785,6 +785,9 @@ pub fn note(view: PaneView, nothing_focused: bool) -> String {
         // The Audio Editor draws itself (`crate::audio_editor`); its empty
         // state says this.
         PaneView::AudioEditor => vizdaw_app::audio_editor::EMPTY_MESSAGE.into(),
+        // The Media Pool draws itself (`crate::media_pool::pane`); only a
+        // pane that cannot show it comes here.
+        PaneView::MediaPool => String::new(),
         v => format!("{} comes in a later version.", view_title(v)),
     }
 }
