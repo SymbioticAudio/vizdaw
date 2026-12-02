@@ -492,7 +492,7 @@ mod tests {
     use vizdaw_ffi::selection::TickRange;
 
     use super::*;
-    use crate::editor::{DetailEditorKind, EditorTarget, TornId};
+    use crate::editor::{DetailEditorKind, EditorTarget};
     use crate::region_waves::RegionWant;
     use crate::testing::region_out_fake;
 
@@ -518,7 +518,10 @@ mod tests {
             },
             width: 640.,
         };
-        let other = DetailSlot::Window(TornId(1));
+        let other = DetailSlot::Window(
+            m.tear_off(DetailEditorKind::PianoRoll)
+                .expect("a torn window"),
+        );
         m.want_region_waves(96., std::slice::from_ref(&want));
         m.want_roll_region_waves(DetailSlot::Pane, 96., std::slice::from_ref(&want));
         m.want_roll_region_waves(other, 96., std::slice::from_ref(&want));
@@ -542,5 +545,46 @@ mod tests {
         assert!(!held(&m, Some(DetailSlot::Pane)), "its cache is gone");
         assert!(held(&m, None), "the arrangement's is kept");
         assert!(held(&m, Some(other)), "another roll's is kept");
+    }
+
+    /// A late ask for a torn window already closed makes no cache, and
+    /// so no read.
+    #[test]
+    fn a_closed_windows_late_ask_does_not_remake_its_cache() {
+        let mut m = DocumentModel::new(Arc::new(region_out_fake())).unwrap();
+        m.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::PianoRoll),
+        );
+        let region = m
+            .roll_region_lanes_in(DetailSlot::Pane)
+            .into_iter()
+            .find_map(|l| l.regions.into_iter().next())
+            .expect("a region");
+        let want = RegionWant {
+            region,
+            visible: TickRange {
+                start: 0,
+                end: 61_440,
+            },
+            width: 640.,
+        };
+        let id = m.tear_off(DetailEditorKind::PianoRoll).expect("a window");
+        let slot = DetailSlot::Window(id);
+        assert_eq!(
+            m.want_roll_region_waves(slot, 96., std::slice::from_ref(&want)),
+            1,
+            "an open window asks"
+        );
+        m.close_window(id);
+        m.take_wave_reads();
+        assert_eq!(
+            m.want_roll_region_waves(slot, 96., std::slice::from_ref(&want)),
+            0
+        );
+        assert!(
+            m.take_wave_reads().is_empty(),
+            "no read for a closed window"
+        );
     }
 }

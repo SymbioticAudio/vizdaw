@@ -572,13 +572,17 @@ impl crate::DocumentModel {
     }
 
     /// [`Self::want_region_waves`] for the roll of `slot`, whose cache is
-    /// made on first use.
+    /// made on first use. Nothing for a torn window already closed: a late
+    /// ask must not make its cache again.
     pub fn want_roll_region_waves(
         &mut self,
         slot: DetailSlot,
         ticks_per_point: f64,
         wants: &[RegionWant],
     ) -> usize {
+        if matches!(slot, DetailSlot::Window(id) if self.editor_window(id).is_none()) {
+            return 0;
+        }
         self.want_waves(WaveView::Roll(slot), ticks_per_point, wants)
     }
 

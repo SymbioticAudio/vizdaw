@@ -16,7 +16,9 @@ use vizdaw_app::DocumentStore;
 use vizdaw_app::arrangement::{RULER_HEIGHT, TimeAxis};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, Snap, Tool};
 use vizdaw_app::piano_roll::{CursorKind, Pencil, PitchAxis};
-use vizdaw_app::testing::{FakeSession, demo_fake, note_row, roll_fake};
+use vizdaw_app::testing::region_out_fake;
+use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, note_row, roll_fake};
+use vizdaw_ffi::OverviewStateRow;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{EventRow, MeterEntryRow};
@@ -1379,4 +1381,117 @@ fn exact_mode_shows_a_check_mark_that_matches_the_roll_toggle(cx: &mut TestAppCo
         Some("off")
     );
     assert_eq!(s.menu_item("Modify", "Exact Mode"), (true, Some(false)));
+}
+
+// ---------------------------------------------------------------------
+// The audio region strip under the notes (slice 10o Task 4)
+
+const STRIP: &str = "Audio Regions";
+const TONE: &str = "Region tone on Loop, bar 1, gain 0.0 dB";
+
+/// Song's roll on `region_out_fake` (Chords, Bass and Loop shown).
+fn song_roll(cx: &mut TestAppContext) -> Setup {
+    roll_on(cx, region_out_fake(), EditorTarget::Sequence { seq: 3 })
+}
+
+impl Setup {
+    fn strip(&mut self) -> Vec<Element> {
+        let g = self.element("group", STRIP);
+        self.inside(&g)
+    }
+
+    /// The stopped poll (every 250 ms) runs the idle tick, then the
+    /// window draws.
+    fn tick(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_millis(300));
+        self.cx.run_until_parked();
+    }
+
+    /// Draws the window again, `n` times.
+    fn redraw(&mut self, n: usize) {
+        for _ in 0..n {
+            self.window
+                .update(&mut self.cx, |_, _, cx| cx.notify())
+                .unwrap();
+            self.cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
+fn the_strip_shows_under_the_notes_with_its_buttons_and_region(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    assert_eq!(
+        vizdaw_app::piano_roll::SIDE,
+        vizdaw_gpui::piano_roll::SIDE_WIDTH
+    );
+    let group = s.element("group", STRIP);
+    let canvas = s.canvas();
+    assert_eq!(group.bounds.size.height, px(23.), "one line: 22 + 1");
+    assert_eq!(group.bounds.origin.y, canvas.origin.y + canvas.size.height);
+    let labels: Vec<(String, Option<String>)> =
+        s.strip().into_iter().map(|e| (e.label, e.value)).collect();
+    assert_eq!(
+        labels,
+        vec![
+            ("Mute Audio 1-2".into(), Some("off".into())),
+            ("Solo Audio 1-2".into(), Some("off".into())),
+            (TONE.into(), Some("pending".into())),
+        ]
+    );
+    let region = s.element("button", TONE);
+    assert_eq!(region.bounds.origin.x, group.bounds.origin.x + px(64.));
+    assert_eq!(
+        region.bounds.size.width,
+        px(640.).min(group.bounds.size.width - px(64.))
+    );
+}
+
+#[gpui::test]
+fn the_strip_makes_the_mixer_once(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let reads = s.fake.mixer_reads();
+    assert!(reads >= 1, "made after the first frame");
+    s.redraw(3);
+    assert_eq!(s.fake.mixer_reads(), reads, "not every frame");
+}
+
+#[gpui::test]
+fn the_strip_draws_ready_waveforms_without_more_reads(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let asked = s.fake.count("region_waveform");
+    assert!(asked >= 1);
+    s.redraw(3);
+    assert_eq!(s.fake.count("region_waveform"), asked, "no busy loop");
+    s.fake.set_region_waveform(
+        8,
+        ScriptedWave {
+            state: OverviewStateRow::Ready,
+            channels: 1,
+            min: -0.5,
+            max: 0.5,
+        },
+    );
+    s.fake.set_idle_overviews_changed();
+    s.tick();
+    s.redraw(2);
+    let value = s
+        .strip()
+        .into_iter()
+        .find(|e| e.label == TONE)
+        .and_then(|e| e.value);
+    assert_eq!(value.as_deref(), Some("ready"));
+    let settled = s.fake.count("region_waveform");
+    s.redraw(3);
+    assert_eq!(
+        s.fake.count("region_waveform"),
+        settled,
+        "render reads none"
+    );
+}
+
+#[gpui::test]
+fn a_track_target_without_regions_has_no_strip(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    assert!(s.find("group", STRIP).is_none());
 }

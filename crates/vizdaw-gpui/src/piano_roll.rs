@@ -7,8 +7,9 @@
 //! canvas: a 22-point ruler over the pitch rows (black keys shaded, a line
 //! under every C), the grid, the shown tracks' notes in their colours
 //! (the edit track's on top), the selected range's shade and the
-//! playhead. The region strip and the expression pane are not here yet;
-//! no space is kept for them.
+//! playhead. The audio region strip (`region_strip`) sits under the
+//! notes; the expression pane is not here yet, and no space is kept for
+//! it.
 //!
 //! The roll has its own time axis (`pianoRoll.ticksPerPoint`, saved) and
 //! pitch scroll (not saved). The wheel scrolls; with the secondary
@@ -48,7 +49,7 @@ use vizdaw_app::arrangement::{
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
 use vizdaw_app::piano_roll::{
     CursorKind, LaneNotes, PianoRollSettings, PitchAxis, RollFrame, RollGeometry, RollOutcome,
-    RollPointer, a11y_label, is_black, key_label,
+    RollPointer, StripPointer, a11y_label, is_black, key_label,
 };
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::edit::LaneRef;
@@ -61,6 +62,7 @@ use crate::arrangement::{
 };
 use crate::detail_pane;
 use crate::list_editor::{Entry, bar_menu};
+use crate::region_strip::{self, StripState};
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::shell::DocumentWindow;
 use crate::transport_bar::{self, colors as bar_colors};
@@ -82,6 +84,8 @@ pub const ZOOM_IN: &str = "Zoom In";
 /// The side column's width (Swift `PianoRollContainer.sideWidth`): the
 /// keyboard, or blank while it is hidden.
 pub const SIDE_WIDTH: f32 = 64.;
+/// The notes' least height: the strip under them never takes it.
+const MIN_NOTES_HEIGHT: f32 = 80.;
 /// A row-height button's step (Swift ±2).
 const ROW_STEP: f64 = 2.;
 /// The zoom buttons' factor (Swift ×1.5 and ÷1.5).
@@ -177,6 +181,13 @@ pub struct PianoRoll {
     keyboard_layout: Rc<Cell<Bounds<Pixels>>>,
     /// The pointer's shape over the canvas.
     cursor: CursorKind,
+    /// The region strip's bounds at the last draw (zero while it shows
+    /// none).
+    pub(crate) strip_layout: Rc<Cell<Bounds<Pixels>>>,
+    /// The strip's tool machine and region move.
+    strip_pointer: StripPointer,
+    /// The strip has asked for the mixer (once per mounting).
+    pub(crate) mixer_asked: Rc<Cell<bool>>,
 }
 
 impl PianoRoll {
@@ -204,6 +215,9 @@ impl PianoRoll {
             key: None,
             keyboard_layout: Rc::default(),
             cursor: CursorKind::Arrow,
+            strip_layout: Rc::default(),
+            strip_pointer: StripPointer::default(),
+            mixer_asked: Rc::default(),
         }
     }
 
@@ -235,6 +249,16 @@ impl PianoRoll {
     /// The playhead's x in the canvas as last drawn; `None` when hidden.
     pub fn playhead_x(&self) -> Option<f32> {
         self.playhead.get()
+    }
+
+    /// The region strip's bounds at the last draw (window points).
+    pub fn strip_bounds(&self) -> Bounds<Pixels> {
+        self.strip_layout.get()
+    }
+
+    /// The region strip's press and region move.
+    pub fn strip_pointer(&self) -> &StripPointer {
+        &self.strip_pointer
     }
 
     /// The pointer's shape over the canvas.
@@ -310,6 +334,9 @@ impl PianoRoll {
         self.mounted = false;
         self.notes_drawn.set(0);
         self.playhead.set(None);
+        self.strip_layout.set(Bounds::default());
+        self.strip_pointer = StripPointer::default();
+        self.mixer_asked.set(false);
     }
 
     /// Before drawing: whether the roll shows (the detail is a Piano
@@ -425,14 +452,18 @@ pub struct RollState {
     /// The Insert Into menu: the shown tracks and their names.
     shown: Vec<(LaneRef, String)>,
     edit_lane: Option<LaneRef>,
+    /// The audio region strip, when it shows.
+    pub(crate) strip: Option<StripState>,
 }
 
 impl RollState {
-    /// The roll on `slot`'s detail target, with `transport`'s playhead at
-    /// `now`; `None` when that detail is not a Piano Roll.
+    /// The roll on `slot`'s detail target showing `axis`, with
+    /// `transport`'s playhead at `now`; `None` when that detail is not a
+    /// Piano Roll.
     pub fn of(
         doc: &DocumentModel,
         slot: DetailSlot,
+        axis: &TimeAxis,
         transport: Option<&TransportModel>,
         now: Instant,
     ) -> Option<Self> {
@@ -485,16 +516,18 @@ impl RollState {
             }
             _ => (None, false),
         };
+        let bars = MeterBars::new(
+            doc.sequence_info(seq)
+                .map_or(&[][..], |i| i.meter.as_slice()),
+        );
         Some(RollState {
+            strip: StripState::of(doc, slot, axis, &bars),
             tool: doc.tool(),
             show_keyboard: doc.layout().piano_roll.show_keyboard,
             exact: doc.exact_mode(),
             lanes,
             selected: doc.selection().events.iter().copied().collect(),
-            bars: MeterBars::new(
-                doc.sequence_info(seq)
-                    .map_or(&[][..], |i| i.meter.as_slice()),
-            ),
+            bars,
             range: doc
                 .selection()
                 .time_range
@@ -518,14 +551,28 @@ impl RollState {
 /// its own container.
 pub(crate) fn render(
     roll: &PianoRoll,
-    state: RollState,
+    mut state: RollState,
     scope: &mut RegistryScope,
     window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let bar = bar(roll, &state, &mut scope.container(), window, cx);
     let keyboard = keyboard(roll, &state, &mut scope.container(), cx);
+    let strip = state.strip.take();
     let notes = note_canvas(roll, state, &mut scope.container(), cx);
+    let strip = match strip {
+        Some(s) => Some(region_strip::render(
+            roll,
+            s,
+            roll.axis,
+            &mut scope.container(),
+            cx,
+        )),
+        None => {
+            roll.strip_layout.set(Bounds::default());
+            None
+        }
+    };
     div()
         .flex()
         .flex_col()
@@ -540,7 +587,7 @@ pub(crate) fn render(
                 .flex()
                 .flex_row()
                 .flex_1()
-                .min_h_0()
+                .min_h(px(MIN_NOTES_HEIGHT))
                 .overflow_hidden()
                 // The keyboard's wheel is the canvas's (Swift's container
                 // forwards it).
@@ -549,6 +596,7 @@ pub(crate) fn render(
                 .child(keyboard)
                 .child(notes),
         )
+        .children(strip)
         .into_any_element()
 }
 
@@ -1085,6 +1133,23 @@ impl DocumentWindow {
         let r = &mut self.piano_roll;
         r.menu = if r.menu == Some(m) { None } else { Some(m) };
         cx.notify();
+    }
+
+    /// The roll of `slot` shows `wants` at `ticks_per_point`: the store
+    /// runs the reads off the UI thread and the window redraws when they
+    /// land.
+    pub(crate) fn want_roll_region_waves(
+        &mut self,
+        slot: DetailSlot,
+        ticks_per_point: f64,
+        wants: &[vizdaw_app::region_waves::RegionWant],
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.doc();
+        self.app().clone().update(cx, |s, _| {
+            s.store
+                .want_roll_region_waves(doc, slot, ticks_per_point, wants);
+        });
     }
 
     /// Shorter or Taller Rows: the saved row height by `step`, kept in
