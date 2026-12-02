@@ -9831,3 +9831,62 @@ fn gpui_the_region_strip_mutes_solos_and_selects() {
     assert_eq!(s["lanes"][0]["lane"], loop_id, "{s}");
     app.quit();
 }
+
+// ---- Slice 10p: the Piano Roll's expression pane. The channel has no
+// `ui.drag` and the roll's bar may be clipped at the Linux CI width, so
+// strokes, the eraser and the Expression toggle are left to the GPUI
+// tests and M41/L47; here a tap draws one point.
+
+/// README 45: ⌘1 on the demo shows the pane "Expression: Per-Note Pitch
+/// Bend" under the notes; a note clicked, a tap over it in the pane is one
+/// "Draw Expression" step (Undo reverts it); "Bend ▾" › Registered 74
+/// (Timbre) shows that kind.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_expression_pane_draws_and_changes_kind() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    app.call(
+        "command.run",
+        json!({"id": "editors.piano_roll", "window": w}),
+    );
+    app.wait(
+        &w,
+        json!({"condition": "detail_kind", "kind": "piano_roll"}),
+    );
+    let pane = wait_in_tree(&mut app, &w, "the expression pane", |n| {
+        find_node(n, "Expression: Per-Note Pitch Bend")
+    });
+    let note = wait_in_tree(&mut app, &w, "a roll note", |n| {
+        children_of(n, "Piano Roll")?
+            .as_array()?
+            .iter()
+            .find(|e| e["label"].as_str().is_some_and(|l| l.starts_with("Note ")))
+            .cloned()
+    });
+    // The note is the selection and its track the edit track.
+    click_middle(&mut app, &w, &note);
+    let s = selection(&mut app, &w);
+    assert_eq!(s["events"].as_array().unwrap().len(), 1, "{s}");
+
+    let num = |v: &Value, k: &str| v["frame"][k].as_f64().unwrap();
+    let x = num(&note, "x") + (num(&note, "width") / 2.0).min(4.0);
+    let y = num(&pane, "y") + 10.0;
+    app.call("ui.click", json!({"window": w, "point": {"x": x, "y": y}}));
+    wait_for_undo(&mut app, &w, "Draw Expression");
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["undo"].as_str() != Some("Draw Expression")
+    });
+
+    let side = wait_in_tree(&mut app, &w, "Bend", |n| find_node(n, "Bend"));
+    click_middle(&mut app, &w, &side);
+    let timbre = wait_in_tree(&mut app, &w, "Registered 74 (Timbre)", |n| {
+        find_node(n, "Registered 74 (Timbre)")
+    });
+    click_middle(&mut app, &w, &timbre);
+    wait_in_tree(&mut app, &w, "the Timbre pane", |n| {
+        find_node(n, "Expression: Registered 74 (Timbre)")
+    });
+    app.quit();
+}
