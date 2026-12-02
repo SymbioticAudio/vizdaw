@@ -11,6 +11,7 @@ pub mod layout;
 pub mod math;
 pub mod meters;
 mod midi;
+mod midi_fx;
 mod model;
 mod palette;
 mod sends;
@@ -32,6 +33,7 @@ pub use meters::{MeterLevel, Meters};
 pub use midi::{
     MIDI_PREVIEW_INTERVAL, MidiControl, MidiStripLabels, MidiStripMath, SET_MIDI_MIX_FAILED,
 };
+pub use midi_fx::{NO_TRACK_THROUGH_STRIP, midi_fx_key};
 pub use model::{
     MAX_HEARD_TARGETS, MIXER_UNAVAILABLE, MixerColumn, MixerModel, MixerPlacement, RELEASE_WINDOW,
     failure_title, monitor_help, next_monitor, norm_of, reset_value, send_index,

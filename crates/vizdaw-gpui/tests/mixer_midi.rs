@@ -224,3 +224,225 @@ fn the_activity_meter_shows_the_notes_going_out(cx: &mut TestAppContext) {
     assert_eq!(drawn.len(), 1);
     assert!(drawn[0].1 > 0.9, "{drawn:?}");
 }
+
+// The MIDI FX section (Swift `StripMidiFx`, `MidiFxSlot`, `InputFxSettings`).
+
+use vizdaw_app::input_fx::SECTION_ON_CHANNEL;
+use vizdaw_ffi::input_fx::{InputFxKindRow, InputFxRow};
+
+fn transpose(bypass: bool) -> InputFxRow {
+    InputFxRow {
+        kind: InputFxKindRow::Transpose { semitones: 12 },
+        bypass,
+    }
+}
+
+fn velocity() -> InputFxRow {
+    InputFxRow {
+        kind: InputFxKindRow::Velocity {
+            scale: 100,
+            offset: 0,
+            min: 1,
+            max: 127,
+            fixed: None,
+        },
+        bypass: false,
+    }
+}
+
+fn set_input_fx(lane: u64, chain: Vec<InputFxRow>) -> EditCommand {
+    EditCommand::Lane {
+        edit: LaneEdit::SetInputFx {
+            seq: 3,
+            lane,
+            chain,
+        },
+    }
+}
+
+/// "Rack" (7, external) played by "Keys" (31), whose chain is
+/// `[Transpose +12]`.
+fn rack(chain: Vec<InputFxRow>) -> FakeSession {
+    let f = mixer_fake();
+    f.set_destinations(vec![ext_dest(7, "Rack", MidiMixRow::default())]);
+    let mut keys = lane_row(31, "Keys", false);
+    keys.midi_dest = Some(7);
+    keys.input_fx = chain;
+    f.set_lanes(3, vec![keys]);
+    f
+}
+
+fn edits_of_chain(s: &Setup) -> Vec<EditCommand> {
+    s.fake
+        .edits()
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                EditCommand::Lane {
+                    edit: LaneEdit::SetInputFx { .. }
+                }
+            )
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn the_midi_strip_shows_the_midi_fx_section(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    assert_eq!(s.value("group", "MIDI FX of Keys").as_deref(), Some("on"));
+    assert_eq!(s.value("button", "Transpose, +12").as_deref(), Some("on"));
+    assert!(s.find("button", "Add a MIDI effect to Keys").is_some());
+    // The section sits under the header, above the pan.
+    let fx = s.element("button", "Transpose, +12").bounds;
+    let pan = s.element("slider", "Pan knob of Rack").bounds;
+    assert!(fx.bottom() <= pan.top(), "{fx:?} {pan:?}");
+}
+
+#[gpui::test]
+fn the_bypass_dot_edits_once(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    s.click("button", "Bypass Transpose");
+    assert_eq!(s.fake.edits(), [set_input_fx(31, vec![transpose(true)])]);
+}
+
+#[gpui::test]
+fn plus_opens_the_effect_menu_and_adds(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    s.click("button", "Add a MIDI effect to Keys");
+    assert_eq!(
+        s.titles(),
+        [
+            "Arpeggiator",
+            "Transpose",
+            "Velocity",
+            "Chord",
+            "Input Quantize"
+        ]
+    );
+    s.click("menuitem", "Chord");
+    assert_eq!(
+        s.fake.edits(),
+        [set_input_fx(
+            31,
+            vec![
+                transpose(false),
+                InputFxRow {
+                    kind: InputFxKindRow::Chord {
+                        intervals: vec![4, 7]
+                    },
+                    bypass: false
+                }
+            ]
+        )]
+    );
+    assert!(s.titles().is_empty(), "the menu closed");
+}
+
+#[gpui::test]
+fn a_slot_click_shows_its_popover_and_remove_removes(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    s.click("button", "Transpose, +12");
+    assert!(s.find("text", "Transpose").is_some(), "the popover's title");
+    assert!(s.find("checkbox", "Bypass").is_some());
+    s.click("button", "Remove Transpose");
+    assert_eq!(s.fake.edits(), [set_input_fx(31, vec![])]);
+    assert!(s.find("button", "Remove Transpose").is_none(), "closed");
+    assert!(s.model(|d| d.input_fx().settings().is_none()));
+}
+
+#[gpui::test]
+fn the_popovers_bypass_toggle_edits_and_a_click_outside_closes_it(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    s.click("button", "Transpose, +12");
+    s.click("checkbox", "Bypass");
+    assert_eq!(s.fake.edits(), [set_input_fx(31, vec![transpose(true)])]);
+    assert!(s.find("button", "Remove Transpose").is_some(), "still open");
+    s.click("button", "Add Bus");
+    assert!(s.find("button", "Remove Transpose").is_none(), "closed");
+    assert!(s.model(|d| d.input_fx().settings().is_none()));
+}
+
+#[gpui::test]
+fn under_the_channel_plus_and_a_slot_open_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    s.cx.update(|_, cx| vizdaw_gpui::control::pump(&NoCalls, cx));
+    s.click("button", "Add a MIDI effect to Keys");
+    assert!(s.titles().is_empty(), "no menu");
+    assert_eq!(s.status().as_deref(), Some(SECTION_ON_CHANNEL));
+    s.show_status_cleared();
+    s.click("button", "Transpose, +12");
+    assert!(s.find("button", "Remove Transpose").is_none(), "no popover");
+    assert_eq!(s.status().as_deref(), Some(SECTION_ON_CHANNEL));
+    assert!(s.fake.edits().is_empty());
+    // The dot is a plain toggle: it still edits.
+    s.click("button", "Bypass Transpose");
+    assert_eq!(s.fake.edits(), [set_input_fx(31, vec![transpose(true)])]);
+}
+
+#[gpui::test]
+fn a_strip_with_no_track_disables_plus(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    let plus = s.element("button", "Add a MIDI effect");
+    assert!(!plus.enabled);
+    s.click("button", "Add a MIDI effect");
+    assert!(s.titles().is_empty());
+    assert!(s.fake.edits().is_empty());
+    assert_eq!(s.value("group", "MIDI FX of Juno").as_deref(), Some("off"));
+}
+
+/// Controller ruling 1: a click acts on the strip that was clicked, never
+/// on the track that was open before.
+#[gpui::test]
+fn a_click_acts_on_its_own_strip_not_the_one_opened_before(cx: &mut TestAppContext) {
+    let f = mixer_fake();
+    f.set_destinations(vec![
+        ext_dest(7, "Rack", MidiMixRow::default()),
+        ext_dest(8, "Juno", MidiMixRow::default()),
+    ]);
+    let mut keys = lane_row(31, "Keys", false);
+    keys.midi_dest = Some(7);
+    keys.input_fx = vec![transpose(false)];
+    let mut pad = lane_row(32, "Pad", false);
+    pad.midi_dest = Some(8);
+    pad.input_fx = vec![velocity()];
+    f.set_lanes(3, vec![keys, pad]);
+    let mut s = setup(cx, f);
+    // Open strip A's chain (its slot's popover), close the popover, then
+    // press strip B's dot.
+    s.click("button", "Transpose, +12");
+    assert_eq!(s.model(|d| d.input_fx().lane()), Some(31));
+    s.click("button", "Add Bus");
+    s.click("button", "Bypass Velocity");
+    let mut v = velocity();
+    v.bypass = true;
+    assert_eq!(s.fake.edits(), [set_input_fx(32, vec![v])]);
+    assert_eq!(s.model(|d| d.input_fx().lane()), Some(32));
+    // The same for the menu: B's "+" adds to B.
+    s.click("button", "Add a MIDI effect to Keys");
+    s.click("menuitem", "Chord");
+    let last = edits_of_chain(&s).pop().unwrap();
+    let EditCommand::Lane {
+        edit: LaneEdit::SetInputFx { lane, chain, .. },
+    } = last
+    else {
+        unreachable!()
+    };
+    assert_eq!(lane, 31, "A's own plus adds to A");
+    assert_eq!(chain.len(), 2);
+    // The pad's popover removes from the pad.
+    s.click("button", "Velocity, \u{D7}100% +0");
+    s.click("button", "Remove Velocity");
+    assert_eq!(edits_of_chain(&s).pop(), Some(set_input_fx(32, vec![])));
+}
+
+struct NoCalls;
+
+impl vizdaw_gpui::control::CallSource for NoCalls {
+    fn next_call(&self) -> Option<core_control::server::Call> {
+        None
+    }
+    fn reply(&self, _: u64, _: Result<serde_json::Value, core_control::ControlError>) -> bool {
+        true
+    }
+}

@@ -996,14 +996,80 @@ fn a_held_roll_key_stops_when_its_window_closes(cx: &mut TestAppContext) {
     );
 }
 
-/// The Task 4 carry: Close Detail Editor from an editor window never
-/// closes the pane's detail.
+/// Close Detail Editor run from an editor window closes that window, as
+/// the close button and Close Window do (owner ruling 2026-12-01); the
+/// pane and the document stay.
 #[gpui::test]
-fn close_detail_in_an_editor_window_leaves_the_pane(cx: &mut TestAppContext) {
+fn close_detail_in_an_editor_window_closes_that_window(cx: &mut TestAppContext) {
     let (mut s, w, h) = roll_window(cx);
     s.menu_in(h, "editors.close_detail");
+    assert!(s.window_detail(w).is_none(), "the window's detail is gone");
+    assert!(s.editors().is_empty(), "and so is the window");
     assert_eq!(s.model(|d| d.detail_kind_name()), "list", "the pane stays");
-    assert!(s.window_detail(w).is_some(), "and so does the window");
+    assert_eq!(s.app.read_with(&s.cx, |a, _| a.store.count()), 1);
+}
+
+/// From the document window it is still the pane's: the detail goes and
+/// the editor window stays.
+#[gpui::test]
+fn close_detail_from_the_document_window_still_closes_the_pane(cx: &mut TestAppContext) {
+    let (mut s, w, _) = roll_window(cx);
+    let doc_window = s.window;
+    s.menu_in(doc_window, "editors.close_detail");
+    assert_eq!(s.model(|d| d.detail_kind_name()), "none", "the pane closed");
+    assert!(s.window_detail(w).is_some(), "the window stays");
+    assert_eq!(s.editors().len(), 1);
+}
+
+/// Only the window it is run from closes, in this project or another.
+#[gpui::test]
+fn close_detail_in_one_window_leaves_the_others(cx: &mut TestAppContext) {
+    let (mut s, first, h1) = roll_window(cx);
+    s.keys("secondary-alt-2");
+    assert_eq!(s.editors().len(), 2);
+    let second =
+        s.cx.update(|_, cx| vizdaw_gpui::new_demo(cx))
+            .expect("a second project");
+    s.cx.run_until_parked();
+    s.menu_in(second, "editors.list_window");
+    assert_eq!(s.editors().len(), 3, "one in the second project");
+    let other = s.editors().last().copied().unwrap();
+    s.menu_in(h1, "editors.close_detail");
+    let left: Vec<_> = s.editors().iter().map(|e| e.1.window_id()).collect();
+    assert_eq!(left.len(), 2);
+    assert!(!left.contains(&h1.window_id()), "the aimed one closed");
+    assert!(
+        left.contains(&other.1.window_id()),
+        "the other project's stays"
+    );
+    assert!(s.model(|d| d.editor_window(first).is_none()));
+}
+
+/// Swift enabled Close Detail Editor only with a detail open
+/// (`S/AppCommands.swift:216`); the one extension is an editor window in
+/// front, whose window it closes.
+#[gpui::test]
+fn close_detail_is_enabled_as_swift_does_and_in_an_editor_window(cx: &mut TestAppContext) {
+    let (mut s, _, _) = roll_window(cx);
+    let keymap = s.app.read_with(&s.cx, |a, _| a.keys.keymap().clone());
+    let enabled = |s: &mut Setup, torn: bool| {
+        let m = s.model(|d| menus::menu_model_in(Some(d), &keymap, torn));
+        let found = m
+            .menus
+            .iter()
+            .flat_map(|m| m.items.iter())
+            .find_map(|i| match i {
+                ItemSpec::Command { id, enabled, .. } if *id == "editors.close_detail" => {
+                    Some(*enabled)
+                }
+                _ => None,
+            });
+        found.expect("the item")
+    };
+    assert!(enabled(&mut s, false), "a detail is open");
+    s.update_model(|d| d.close_detail());
+    assert!(!enabled(&mut s, false), "document window, no detail");
+    assert!(enabled(&mut s, true), "an editor window in front");
 }
 
 /// A List window on Chords with its first Position cell being edited to

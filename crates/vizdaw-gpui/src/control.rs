@@ -758,6 +758,14 @@ fn run_command(
         _ => None,
     });
     match id {
+        // Close Detail Editor aimed at an editor window closes that window
+        // too (owner ruling 2026-12-01).
+        "editors.close_detail" if matches!(entry.kind, WindowKind::Editor(_)) => {
+            let h = entry.document_window().ok_or_else(gone)?;
+            h.update(cx, |v, window, cx| v.close_by_hand(window, cx))
+                .map_err(|_| gone())?;
+            return Ok(ran_json(id, doc, entry, None, None));
+        }
         // The Modify commands run as the document's; a panel task opens
         // the panel afterwards.
         _ if menus::routed(id) || MODIFY_COMMANDS.contains(&id) => {

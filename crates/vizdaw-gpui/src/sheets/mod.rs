@@ -20,6 +20,7 @@ pub mod merge;
 pub mod new_destination;
 pub mod normalize;
 pub mod project_settings;
+pub mod reference;
 pub mod relink;
 pub mod rename_media;
 pub mod rename_take;

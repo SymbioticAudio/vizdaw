@@ -13,11 +13,11 @@ use vizdaw_ffi::edit::{EditCommand, LaneEdit};
 use vizdaw_ffi::mixer::MidiMixRow;
 use vizdaw_ffi::mpe::{MpeRow, MpeZoneRow};
 use vizdaw_ffi::snapshot::LaneRow;
-use vizdaw_ffi::tracks::TrackKindRow;
 
 use super::gesture::{ControlGesture, MIN_DRAG_DISTANCE};
 use super::model::{MixerModel, MixerPlacement};
 use crate::document::DocumentModel;
+use crate::input_fx::shows_section;
 
 /// The alert title of a refused MIDI mix.
 pub const SET_MIDI_MIX_FAILED: &str = "Set MIDI Mix Failed";
@@ -420,7 +420,18 @@ impl MixerModel {
         dest: u64,
         p: MixerPlacement,
     ) -> Option<&'d LaneRow> {
-        let plays = |l: &LaneRow| l.kind != TrackKindRow::Audio && l.midi_dest == Some(dest);
+        self.playing_lane(doc, p, |l| shows_section(l) && l.midi_dest == Some(dest))
+    }
+
+    /// The left pane: the focused track when it `plays`. Every other
+    /// placement: of the shown sequence's tracks that play, the first
+    /// armed one, else the first.
+    pub(super) fn playing_lane<'d>(
+        &self,
+        doc: &'d DocumentModel,
+        p: MixerPlacement,
+        plays: impl Fn(&LaneRow) -> bool,
+    ) -> Option<&'d LaneRow> {
         if p == MixerPlacement::Strip {
             return doc.focus_lanes().first().copied().filter(|l| plays(l));
         }

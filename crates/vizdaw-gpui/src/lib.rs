@@ -22,6 +22,7 @@ pub mod format_panel;
 #[doc(hidden)]
 pub mod frame_stats;
 pub mod input_picker;
+mod inspector_pane;
 pub mod learn_banner;
 pub mod licences_window;
 pub mod list_editor;
@@ -29,6 +30,7 @@ pub mod measure;
 pub mod media_pool;
 pub mod menu_bar;
 pub mod menus;
+mod midi_fx;
 mod midi_strip;
 pub mod mixer_bar_menus;
 pub mod mixer_view;

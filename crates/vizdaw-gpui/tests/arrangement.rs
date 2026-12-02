@@ -16,12 +16,15 @@ use vizdaw_app::DocSession;
 use vizdaw_app::DocumentStore;
 use vizdaw_app::arrangement::{Rect, ZOOM_STEP};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, Tool};
-use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, lane_row};
+use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, editor_fake, lane_row};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, ReferenceEdit};
 use vizdaw_ffi::events::{EventKindRow, EventRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::{MediaOriginRow, MediaRow, OfflineReasonRow, OverviewRows, OverviewStateRow};
+use vizdaw_gpui::arrangement::{
+    FLATTEN, MAKE_PRIVATE_COPY, MAKE_REFERENCE, OPEN_SEQUENCE, PARAMETERS, RE_POINT_TO,
+};
 use vizdaw_gpui::control;
 use vizdaw_gpui::menus::{self, ItemSpec};
 use vizdaw_gpui::region_drawing::{
@@ -695,6 +698,15 @@ impl Setup {
             .read_with(&self.cx, |a, _| f(a.store.document(doc).unwrap()))
     }
 
+    fn model_mut(&mut self, f: impl FnOnce(&mut vizdaw_app::DocumentModel)) {
+        let doc = self.doc();
+        self.app.update(&mut self.cx, |a, cx| {
+            a.store.with_document(doc, |d, _| f(d));
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
     fn selection(&mut self) -> SelectionRow {
         self.model(|d| d.selection().clone())
     }
@@ -1101,7 +1113,13 @@ fn the_block_menu_opens_the_list_and_deletes(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(
         items,
-        ["Open in Piano Roll", "Open in List", "Takes", "Delete"]
+        [
+            "Open in Piano Roll",
+            "Open in List",
+            "Make Reference",
+            "Takes",
+            "Delete"
+        ]
     );
     s.click("menuitem", "Open in List");
     assert!(s.find("menuitem", "Open in List").is_none(), "it closes");
@@ -1134,7 +1152,7 @@ fn the_block_menu_opens_the_list_and_deletes(cx: &mut TestAppContext) {
     // On empty space there is no menu.
     s.right_click(EMPTY_CHORDS);
     assert!(s.find("menuitem", "Delete").is_none());
-    // A reference has only Takes ▸ and Delete (slice 10h Ruling 10).
+    // A reference's items are `a_reference_blocks_menu_offers_swifts_items`.
     s.right_click(ON_GROOVE);
     let items: Vec<String> = s
         .elements()
@@ -1142,7 +1160,8 @@ fn the_block_menu_opens_the_list_and_deletes(cx: &mut TestAppContext) {
         .filter(|e| e.role == "menuitem")
         .map(|e| e.label)
         .collect();
-    assert_eq!(items, ["Takes", "Delete"]);
+    assert_eq!(items[0], OPEN_SEQUENCE);
+    assert_eq!(items.last().map(String::as_str), Some("Delete"));
 }
 
 #[gpui::test]
@@ -1966,4 +1985,317 @@ fn a_zoom_asks_before_the_next_frame(cx: &mut TestAppContext) {
         assert_eq!(s.value("button", KICK_LABEL).as_deref(), Some("ready"));
         assert_eq!(s.drawn_waves().len(), 1, "{button}: drawn");
     }
+}
+
+fn menu_items(s: &mut Setup) -> Vec<String> {
+    s.elements()
+        .into_iter()
+        .filter(|e| e.role == "menuitem")
+        .map(|e| e.label)
+        .collect()
+}
+
+fn reference_edits(s: &Setup) -> Vec<ReferenceEdit> {
+    s.fake
+        .edits()
+        .into_iter()
+        .filter_map(|e| match e {
+            EditCommand::Reference { edit } => Some(edit),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `E/ArrangementView.swift:573-591`.
+#[gpui::test]
+fn a_reference_blocks_menu_offers_swifts_items(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click(ON_GROOVE);
+    let items = menu_items(&mut s);
+    assert_eq!(
+        items,
+        [
+            OPEN_SEQUENCE,
+            PARAMETERS,
+            MAKE_PRIVATE_COPY,
+            FLATTEN,
+            RE_POINT_TO,
+            "Takes",
+            "Delete"
+        ]
+    );
+    s.click("menuitem", RE_POINT_TO);
+    let items = menu_items(&mut s);
+    assert_eq!(&items[items.len() - 2..], ["Beat", "Song"], "not Groove");
+}
+
+#[gpui::test]
+fn an_events_blocks_menu_offers_make_reference(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click(ON_CHORDS);
+    let items = menu_items(&mut s);
+    assert_eq!(
+        items,
+        [
+            "Open in Piano Roll",
+            "Open in List",
+            MAKE_REFERENCE,
+            "Takes",
+            "Delete"
+        ]
+    );
+    s.click("menuitem", MAKE_REFERENCE);
+    assert_eq!(
+        reference_edits(&s),
+        [ReferenceEdit::FromSelection {
+            seq: 3,
+            per_lane: false,
+            round_to_bars: true,
+            loop_count: 1
+        }]
+    );
+    let range = s.model(|d| d.selection().time_range);
+    assert_eq!(range, Some(TickRange { start: 0, end: BAR }));
+}
+
+#[gpui::test]
+fn the_reference_items_send_their_edits(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", MAKE_PRIVATE_COPY);
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", FLATTEN);
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", RE_POINT_TO);
+    s.click("menuitem", "Beat");
+    assert_eq!(
+        reference_edits(&s),
+        [
+            ReferenceEdit::MakePrivateCopy { event: 7 },
+            ReferenceEdit::Flatten { event: 7 },
+            ReferenceEdit::RePoint {
+                event: 7,
+                target: 1
+            },
+        ]
+    );
+}
+
+#[gpui::test]
+fn parameters_starts_the_draft(cx: &mut TestAppContext) {
+    let f = editor_fake();
+    f.set_events(
+        3,
+        30,
+        vec![EventRow {
+            kind: EventKindRow::Reference,
+            ref_seq: Some(2),
+            duration: 4 * BAR,
+            ..EventRow::blank(7, 0, EventKindRow::Reference)
+        }],
+    );
+    let mut s = setup(cx, f);
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", PARAMETERS);
+    assert_eq!(s.model(|d| d.reference_draft().map(|r| r.event)), Some(7));
+}
+
+#[gpui::test]
+fn a_double_click_on_a_reference_opens_its_sequence(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.double_click(ON_GROOVE);
+    assert_eq!(s.model(|d| d.selected_seq()), Some(2));
+    assert_eq!(s.model(|d| d.navigation().to_vec()), [3]);
+    assert!(s.model(|d| d.layout().detail.is_none()));
+}
+
+#[gpui::test]
+fn the_back_button_names_the_parent_and_hides_with_the_trail(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    assert!(s.find("button", "◀ Song").is_none());
+    s.double_click(ON_GROOVE);
+    let back = s.element("button", "◀ Song");
+    assert!(back.enabled);
+    s.click("button", "◀ Song");
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+    assert!(s.find("button", "◀ Song").is_none());
+}
+
+#[gpui::test]
+fn secondary_left_bracket_goes_back(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.double_click(ON_GROOVE);
+    s.keys("secondary-[");
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+    assert!(s.model(|d| d.navigation().is_empty()));
+}
+
+/// Two documents: Flatten from A's block menu reaches A's session only
+/// (slice 10e Outcome 5).
+#[gpui::test]
+fn a_block_menu_acts_on_its_own_window(cx: &mut TestAppContext) {
+    let (a, b) = (Arc::new(editor_fake()), Arc::new(editor_fake()));
+    let queue = std::sync::Mutex::new(std::collections::VecDeque::from([a.clone(), b.clone()]));
+    let store = DocumentStore::new(
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(move || {
+            let f = queue.lock().unwrap().pop_front().expect("a fake left");
+            Ok(f as Arc<dyn vizdaw_app::session::DocSession>)
+        }),
+        Box::new(|_| Ok(Arc::new(demo_fake()))),
+    );
+    let app = cx.update(|cx| vizdaw_gpui::install(store, cx));
+    let mut wins = vec![];
+    for fake in [a.clone(), b.clone()] {
+        let window = cx.update(|cx| vizdaw_gpui::new_demo(cx).expect("a demo window"));
+        let vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        fake.clear_calls();
+        wins.push((window, vcx));
+    }
+    let (window, vcx) = wins.remove(0);
+    let mut s = Setup {
+        fake: a.clone(),
+        app,
+        window,
+        cx: vcx,
+    };
+    s.cx.update(|window, _| window.activate_window());
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", FLATTEN);
+    assert_eq!(reference_edits(&s), [ReferenceEdit::Flatten { event: 7 }]);
+    assert!(
+        b.edits()
+            .iter()
+            .all(|e| !matches!(e, EditCommand::Reference { .. }))
+    );
+}
+
+fn reference_fake(loops: i64) -> FakeSession {
+    let f = editor_fake();
+    f.set_events(
+        3,
+        30,
+        vec![EventRow {
+            kind: EventKindRow::Reference,
+            ref_seq: Some(2),
+            duration: 4 * BAR,
+            ref_loops: loops as u32,
+            ..EventRow::blank(7, 0, EventKindRow::Reference)
+        }],
+    );
+    f
+}
+
+fn open_parameters(s: &mut Setup) {
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", PARAMETERS);
+}
+
+fn sheet_label(s: &mut Setup) -> Option<String> {
+    s.window.read_with(&s.cx, |v, _| v.sheet_label()).unwrap()
+}
+
+#[gpui::test]
+fn parameters_opens_the_reference_sheet_on_its_draft(cx: &mut TestAppContext) {
+    let mut s = setup(cx, reference_fake(2));
+    open_parameters(&mut s);
+    assert_eq!(
+        sheet_label(&mut s).as_deref(),
+        Some(vizdaw_gpui::sheets::reference::LABEL)
+    );
+    assert!(s.find("text", "Repeats: 2").is_some());
+    s.click("button", "Increase Transpose");
+    s.click("button", "Increase Transpose");
+    assert!(s.find("text", "Transpose: 2 semitones").is_some());
+    s.fake.clear_calls();
+    s.click("button", "Apply");
+    assert_eq!(
+        reference_edits(&s),
+        [ReferenceEdit::SetParams {
+            event: 7,
+            length: None,
+            loop_count: 2,
+            transpose: 2
+        }]
+    );
+    assert_eq!(sheet_label(&mut s), None);
+}
+
+#[gpui::test]
+fn cancel_sends_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, reference_fake(2));
+    open_parameters(&mut s);
+    s.fake.clear_calls();
+    s.click("button", "Increase Transpose");
+    s.click("button", "Cancel");
+    assert!(reference_edits(&s).is_empty());
+    assert_eq!(sheet_label(&mut s), None);
+    assert!(s.model(|d| d.reference_draft().is_none()));
+}
+
+#[gpui::test]
+fn the_steppers_follow_their_toggles(cx: &mut TestAppContext) {
+    let mut s = setup(cx, reference_fake(2));
+    open_parameters(&mut s);
+    let len = "Increase Length";
+    assert!(!s.element("button", len).enabled);
+    s.click("checkbox", "Use the sequence's length");
+    assert!(s.element("button", len).enabled);
+    assert!(s.element("button", "Increase Repeats").enabled);
+    s.click("checkbox", "Fill the length with repeats");
+    assert!(!s.element("button", "Increase Repeats").enabled);
+}
+
+#[gpui::test]
+fn parameters_on_a_missing_row_does_not_reuse_a_stale_draft(cx: &mut TestAppContext) {
+    // The block lists event 7, but the lane read holds only an older
+    // reference (event 8): Parameters... finds no row for the block.
+    let f = reference_fake(2);
+    f.set_events(
+        3,
+        30,
+        vec![EventRow {
+            kind: EventKindRow::Reference,
+            ref_seq: Some(2),
+            duration: 4 * BAR,
+            ref_loops: 2,
+            ..EventRow::blank(8, 0, EventKindRow::Reference)
+        }],
+    );
+    let mut s = setup(cx, f);
+    // A draft left behind for reference 8 (its sheet was taken down by hand).
+    let mut old = reference_block(0, 4 * BAR, "Old");
+    old.events = vec![8];
+    s.model_mut(|d| d.edit_reference(30, &old));
+    assert_eq!(s.model(|d| d.reference_draft().map(|r| r.event)), Some(8));
+    s.fake.clear_calls();
+    open_parameters(&mut s);
+    assert_eq!(sheet_label(&mut s), None);
+    assert!(s.model(|d| d.reference_draft().is_none()));
+    assert!(reference_edits(&s).is_empty());
+}
+
+struct NoCalls;
+
+impl vizdaw_gpui::control::CallSource for NoCalls {
+    fn next_call(&self) -> Option<core_control::server::Call> {
+        None
+    }
+    fn reply(&self, _: u64, _: Result<serde_json::Value, core_control::ControlError>) -> bool {
+        true
+    }
+}
+
+#[gpui::test]
+fn under_the_channel_parameters_opens_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, reference_fake(2));
+    s.cx.update(|_, cx| control::pump(&NoCalls, cx));
+    open_parameters(&mut s);
+    assert_eq!(sheet_label(&mut s), None);
+    assert_eq!(
+        s.status().as_deref(),
+        Some(vizdaw_gpui::sheets::reference::ON_CHANNEL)
+    );
+    assert!(s.model(|d| d.reference_draft().is_none()));
 }

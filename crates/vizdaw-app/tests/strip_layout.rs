@@ -63,19 +63,23 @@ fn strips_share_their_rows_and_master_keeps_none_of_its_missing_ones() {
     let synth = strip_row(1, "Synth", StripKindRow::BuiltinSynth);
     let audio = strip_row(5, "Audio 1", StripKindRow::AudioPath { path: 1 });
     let master = strip_row(0, "Master", StripKindRow::Master);
-    let m = rows_of(&master, false);
+    let m = rows_of(&master, false, None);
     assert!(!m.contains_key(&K::Sends) && !m.contains_key(&K::Output) && !m.contains_key(&K::Pan));
-    assert_eq!(rows_of(&synth, false)[&K::Instrument], RowHeights::SLOT);
-    assert!(!rows_of(&audio, false).contains_key(&K::Input));
-    assert_eq!(rows_of(&audio, true)[&K::Input], RowHeights::INPUT);
-    assert!(
-        !rows_of(&synth, false).contains_key(&K::MidiFx),
-        "not drawn yet"
+    assert_eq!(
+        rows_of(&synth, false, None)[&K::Instrument],
+        RowHeights::SLOT
+    );
+    assert!(!rows_of(&audio, false, None).contains_key(&K::Input));
+    assert_eq!(rows_of(&audio, true, None)[&K::Input], RowHeights::INPUT);
+    assert!(!rows_of(&synth, false, None).contains_key(&K::MidiFx));
+    assert_eq!(
+        rows_of(&synth, false, Some(0))[&K::MidiFx],
+        RowHeights::INSERTS
     );
     let all = [
-        rows_of(&synth, false),
-        rows_of(&audio, true),
-        rows_of(&master, false),
+        rows_of(&synth, false, None),
+        rows_of(&audio, true, None),
+        rows_of(&master, false, None),
     ];
     let g = StripGrid::new(&all, 700.);
     // Every row of any strip, in order, one gap apart.
@@ -101,7 +105,7 @@ fn strips_share_their_rows_and_master_keeps_none_of_its_missing_ones() {
     let up = StripGrid::upper(&g.rows);
     assert_eq!(g.fader_top, StripLayout::PADDING + up + StripLayout::GAP);
     // One strip's own rows alone would put its fader higher.
-    let alone = StripGrid::new([&rows_of(&master, false)], 700.);
+    let alone = StripGrid::new([&rows_of(&master, false, None)], 700.);
     assert!(alone.fader_top < g.fader_top);
     assert_eq!(g.total, StripLayout::content_height(up, g.throw));
     assert_eq!(
@@ -149,7 +153,7 @@ fn each_row_is_as_tall_as_the_tallest_strips() {
 #[test]
 fn inserts_and_sends_grow_with_their_count() {
     let mut audio = strip_row(5, "Audio 1", StripKindRow::AudioPath { path: 1 });
-    let plain = rows_of(&audio, false);
+    let plain = rows_of(&audio, false, None);
     assert_eq!(plain[&K::Inserts], RowHeights::INSERTS);
     assert_eq!(plain[&K::Sends], RowHeights::SENDS);
     assert_eq!(plain[&K::Eq], 24.0, "the EQ face's 24-point hit");
@@ -166,14 +170,14 @@ fn inserts_and_sends_grow_with_their_count() {
         };
         3
     ];
-    let rows = rows_of(&audio, false);
+    let rows = rows_of(&audio, false, None);
     // The heading (14), two slots (20) and the "+" (24), 2 apart.
     assert_eq!(rows[&K::Inserts], 14.0 + 2.0 * 20.0 + 24.0 + 3.0 * 2.0);
     // The heading, three sends (name 14, gap 2, knob 28) and the menu.
     assert_eq!(rows[&K::Sends], 14.0 + 3.0 * 44.0 + 24.0 + 4.0 * 2.0);
     // Every strip takes the tallest strip's rows: the faders line up.
     let synth = strip_row(1, "Synth", StripKindRow::BuiltinSynth);
-    let g = StripGrid::new([&rows, &rows_of(&synth, false)], 700.);
+    let g = StripGrid::new([&rows, &rows_of(&synth, false, None)], 700.);
     assert_eq!(g.rows[&K::Inserts], rows[&K::Inserts]);
     assert_eq!(g.rows[&K::Sends], rows[&K::Sends]);
 }
@@ -185,18 +189,18 @@ fn inserts_and_sends_grow_with_their_count() {
 #[test]
 fn group_tags_vca_offsets_and_columns_keep_the_strip_fitting() {
     let mut kick = strip_row(2, "Kick", StripKindRow::AudioPath { path: 1 });
-    assert_eq!(rows_of(&kick, false)[&K::Header], RowHeights::HEADER);
+    assert_eq!(rows_of(&kick, false, None)[&K::Header], RowHeights::HEADER);
     kick.group = Some(1);
     assert_eq!(
-        rows_of(&kick, false)[&K::Header],
+        rows_of(&kick, false, None)[&K::Header],
         RowHeights::HEADER + 2.0 + 24.0
     );
     assert_eq!(vca_rows().keys().copied().collect::<Vec<_>>(), [K::Header]);
     assert_eq!(
-        midi_rows().keys().copied().collect::<Vec<_>>(),
-        [K::Header, K::Pan]
+        midi_rows(0).keys().copied().collect::<Vec<_>>(),
+        [K::Header, K::MidiFx, K::Pan]
     );
-    let rows = [rows_of(&kick, false), vca_rows(), midi_rows()];
+    let rows = [rows_of(&kick, false, None), vca_rows(), midi_rows(0)];
     let plain = StripGrid::new(&rows, 800.);
     assert_eq!(plain.offset, 0.0);
     assert_eq!(

@@ -1814,6 +1814,39 @@ fn editor_windows_over_the_channel(cx: &mut TestAppContext) {
     assert!(!rows.iter().any(|w| w["kind"] == "editor"), "{windows}");
 }
 
+/// Close Detail Editor aimed at an editor window closes that window, as
+/// `file.close` does; the document stays.
+#[gpui::test]
+fn close_detail_aimed_at_an_editor_window_closes_it(cx: &mut TestAppContext) {
+    let s = setup(cx, demo_fake());
+    let opened = ok(call(&s, cx, "app.new_demo", json!({})));
+    let doc_window = opened["window"].clone();
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "editors.piano_roll_window"}),
+    ));
+    let windows = ok(call(&s, cx, "state.get", json!({"target": "windows"})));
+    let number = windows["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["kind"] == "editor")
+        .expect("an editor window")["number"]
+        .clone();
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "editors.close_detail", "window": number}),
+    ));
+    let windows = ok(call(&s, cx, "state.get", json!({"target": "windows"})));
+    let rows = windows["windows"].as_array().expect("the windows");
+    assert!(!rows.iter().any(|w| w["kind"] == "editor"), "{windows}");
+    assert!(rows.iter().any(|w| w["number"] == doc_window), "{windows}");
+}
+
 #[gpui::test]
 fn the_wait_reads_the_detail_kind(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());

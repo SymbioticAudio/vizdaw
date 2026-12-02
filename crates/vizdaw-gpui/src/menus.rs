@@ -17,6 +17,7 @@ use vizdaw_app::commands::{
     MIXER_COMMANDS, MODIFY_COMMANDS, REGION_COMMANDS, ROUTING_COMMANDS, TAKE_COMMANDS,
     TRANSPORT_COMMANDS, VIEW_COMMANDS,
 };
+use vizdaw_app::references::SEQUENCE_COMMANDS;
 use vizdaw_app::region_commands::SET_FADE_SHAPE;
 
 use crate::text_input;
@@ -264,6 +265,7 @@ pub fn routed(id: &str) -> bool {
         || VIEW_COMMANDS.contains(&id)
         || MIXER_COMMANDS.contains(&id)
         || MODIFY_COMMANDS.contains(&id)
+        || SEQUENCE_COMMANDS.contains(&id)
         || DESTINATION_COMMANDS.contains(&id)
         || MEDIA_POOL_COMMANDS.contains(&id)
         || is_region(id)
@@ -519,8 +521,8 @@ pub fn key_text(id: &str, keymap: &Keymap, mac: bool) -> Option<String> {
 }
 
 /// The commands whose chords the window binds ([`bindings`]): the
-/// document, editor, view, mixer, Modify and Region commands, and the
-/// transport commands but the held keys and the slice 1 ones.
+/// document, editor, view, mixer, Modify, Sequence and Region commands,
+/// and the transport commands but the held keys and the slice 1 ones.
 fn bound_ids() -> Vec<&'static str> {
     let transport = TRANSPORT_COMMANDS.iter().filter(|id| {
         !matches!(
@@ -538,6 +540,7 @@ fn bound_ids() -> Vec<&'static str> {
         .chain(VIEW_COMMANDS)
         .chain(MIXER_COMMANDS)
         .chain(MODIFY_COMMANDS)
+        .chain(SEQUENCE_COMMANDS.iter())
         .chain(REGION_COMMANDS)
         .chain(std::iter::once(&"automation.suspend"))
         .chain(transport)
@@ -709,6 +712,16 @@ fn command(id: &'static str, front: Option<&DocumentModel>, keymap: &Keymap) -> 
     }
 }
 
+/// Close Detail Editor: enabled as Swift enabled it (a detail open), and
+/// with an editor window in front, whose window it closes.
+fn close_detail(front: Option<&DocumentModel>, keymap: &Keymap, torn_front: bool) -> ItemSpec {
+    let mut item = command("editors.close_detail", front, keymap);
+    if let ItemSpec::Command { enabled, .. } = &mut item {
+        *enabled |= torn_front && front.is_some();
+    }
+    item
+}
+
 /// The Region menu's items (`S/AppCommands.swift:276-310`): each of
 /// `REGION_COMMANDS` in order, a separator before Open in External
 /// Editor.
@@ -733,6 +746,17 @@ fn menu(title: &str, items: Vec<ItemSpec>) -> MenuSpec {
 /// The menus for the front document (`None`: no document window), in the
 /// Swift app's order. Menus not built yet are left out.
 pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
+    menu_model_in(front, keymap, false)
+}
+
+/// [`menu_model`] with an editor window in front (`torn_front`): Close
+/// Detail Editor is then enabled too, as it closes that window (owner
+/// ruling 2026-12-01); Swift enabled it only with a detail open.
+pub fn menu_model_in(
+    front: Option<&DocumentModel>,
+    keymap: &Keymap,
+    torn_front: bool,
+) -> MenuModel {
     // Quit's key and title as the registry keeps them for macOS.
     let (quit_key, quit_title) = bindings::RESERVED
         .iter()
@@ -801,7 +825,7 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                     cmd("editors.strip_chart_window"),
                     cmd("editors.drum_grid_window"),
                     ItemSpec::Separator,
-                    cmd("editors.close_detail"),
+                    close_detail(front, keymap, torn_front),
                     cmd("editors.insert_event"),
                     ItemSpec::Separator,
                     cmd("editors.nudge_earlier"),
@@ -813,6 +837,11 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                 ],
             ),
             menu("Modify", modify_items(front, keymap)),
+            // `S/AppCommands.swift:255-264`.
+            menu(
+                "Sequence",
+                vec![cmd("sequence.make_reference"), cmd("sequence.back")],
+            ),
             menu(
                 "Track",
                 vec![
@@ -1441,7 +1470,12 @@ pub fn rebind(cx: &mut App) {
         let s = app.read(cx);
         let keymap = s.keys.keymap().clone();
         let front = s.store.front().and_then(|d| s.store.document(d));
-        let model = menu_model(front, &keymap);
+        let torn_front = s
+            .store
+            .key_window()
+            .and_then(|(_, token)| s.windows().iter().find(|w| w.token == token))
+            .is_some_and(|w| w.kind.torn().is_some());
+        let model = menu_model_in(front, &keymap, torn_front);
         (keymap, model)
     };
     cx.clear_key_bindings();

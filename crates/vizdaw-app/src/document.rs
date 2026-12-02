@@ -105,6 +105,10 @@ pub struct DocumentModel {
     /// The error showing, if any.
     pub alert: Option<AlertItem>,
     selected_seq: Option<u64>,
+    /// The sequences a reference was opened from, for Back.
+    pub(crate) navigation: Vec<u64>,
+    /// The reference parameters being edited.
+    pub(crate) reference_draft: Option<crate::references::ReferenceDraft>,
     lanes: Arc<[LaneRow]>,
     /// What the lanes were fetched for (Swift: `LanesKey`).
     lanes_key: Option<(u64, Option<u64>)>,
@@ -153,6 +157,10 @@ pub struct DocumentModel {
     shows_faults: bool,
     /// The project format and mismatches, as last read.
     pub(crate) project_info: Option<vizdaw_ffi::ProjectInfoRow>,
+    /// The strip's MIDI FX section's editor state.
+    pub(crate) input_fx: crate::input_fx::InputFx,
+    /// The Region name field's draft (the inspector).
+    pub(crate) region_name_draft: Option<crate::inspector::RegionNameDraft>,
     pub(crate) media_version: u64,
     /// Disk too slow was dismissed; a transport read without an underrun
     /// clears it (the transport model shares it).
@@ -346,6 +354,8 @@ impl DocumentModel {
             waves,
             session,
             selected_seq: first_sequence(&snapshot),
+            navigation: Vec::new(),
+            reference_draft: None,
             snapshot,
             alert: None,
             lanes: Arc::from([]),
@@ -372,6 +382,8 @@ impl DocumentModel {
             problems: vec![],
             shows_faults: false,
             project_info: None,
+            region_name_draft: None,
+            input_fx: Default::default(),
             media_version: 0,
             disk_warning_dismissed: Arc::new(AtomicBool::new(false)),
             opened_file: false,
@@ -448,6 +460,8 @@ impl DocumentModel {
             .is_none_or(|id| !s.sequences.iter().any(|q| q.id == id));
         if gone {
             self.selected_seq = first_sequence(&s);
+            // The MIDI FX editor closes with the sequence it showed.
+            self.input_fx.close();
         }
         let slots = self.slot_states();
         self.editor.prune(&s);
@@ -644,6 +658,7 @@ impl DocumentModel {
             return;
         }
         self.selected_seq = seq;
+        self.input_fx.close();
         self.refresh_lanes();
         // Step entry ends the moment another sequence is shown.
         self.check_step_target();
