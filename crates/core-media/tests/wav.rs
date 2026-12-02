@@ -383,3 +383,196 @@ fn the_projects_own_wavs_read_back() {
         assert_eq!(all(&r), samples, "{depth:?}");
     }
 }
+
+// Task 2: the importer that picks the reader.
+
+mod importer {
+    use super::common::{plain, wav};
+    use core_media::MediaError;
+    use core_media::caf::{CafReader, CafWriter, WriteMode};
+    use core_media::import::{
+        FileImporter, INCOMING_DIR, Imported, MEDIA_DIR, MediaImporter, import_file,
+    };
+    use core_model::format::{AudioFormat, BitDepth};
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+
+    const RATE_MESSAGE: &str = "unsupported audio: the file is 44100 Hz and the project is 48000 Hz; this platform can't convert sample rates yet";
+    const KIND_MESSAGE: &str = "only WAV and VizDAW CAF files can be read on this platform yet";
+
+    fn import(src: &Path, pkg: &Path, cancel: &AtomicBool) -> Result<Vec<Imported>, MediaError> {
+        let format = AudioFormat {
+            sample_rate: 48_000,
+            depth: BitDepth::Int24,
+        };
+        import_file(&FileImporter, src, pkg, format, &mut |_| {}, cancel)
+    }
+
+    fn go(src: &Path, pkg: &Path) -> Result<Vec<Imported>, MediaError> {
+        import(src, pkg, &AtomicBool::new(false))
+    }
+
+    /// The 24-bit sample at frame `f`, channel `k`.
+    fn value(f: usize, k: usize) -> i32 {
+        ((f * 37 + k * 1000) % 16_000_000) as i32 - 8_000_000
+    }
+
+    /// A 24-bit WAV of `frames` frames of `ch` channels.
+    fn wav24(path: &Path, rate: u32, ch: u16, frames: usize) {
+        let mut data = Vec::new();
+        for f in 0..frames {
+            for k in 0..usize::from(ch) {
+                data.extend_from_slice(&value(f, k).to_le_bytes()[..3]);
+            }
+        }
+        std::fs::write(path, wav(&plain(1, ch, rate, 24), &[], &data)).unwrap();
+    }
+
+    fn samples(pkg: &Path, i: &Imported) -> Vec<f32> {
+        let r = CafReader::open(&pkg.join(&i.path)).unwrap();
+        let mut out = vec![0.0; r.info().frames as usize * usize::from(r.info().channels)];
+        let n = r.read(0, &mut out, &mut Vec::new()).unwrap();
+        assert_eq!(n as u64, r.info().frames);
+        out
+    }
+
+    fn expected(ch: usize, frames: usize, only: Option<usize>) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|f| {
+                (0..ch)
+                    .filter(move |k| only.is_none_or(|o| o == *k))
+                    .map(move |k| value(f, k) as f32 / 8_388_608.0)
+            })
+            .collect()
+    }
+
+    fn media_is_empty(pkg: &Path) {
+        for d in [MEDIA_DIR, INCOMING_DIR] {
+            let n = std::fs::read_dir(pkg.join(d))
+                .map(|r| {
+                    r.filter_map(|e| e.ok())
+                        .filter(|e| e.path().is_file())
+                        .count()
+                })
+                .unwrap_or(0);
+            assert_eq!(n, 0, "{d} holds files");
+        }
+    }
+
+    #[test]
+    fn a_wav_imports_into_the_projects_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, pkg) = (dir.path().join("x.wav"), dir.path().join("pkg"));
+        wav24(&src, 48_000, 2, 20_000);
+        let got = go(&src, &pkg).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].channels, 2);
+        assert_eq!(got[0].length_frames, 20_000);
+        assert_eq!(samples(&pkg, &got[0]), expected(2, 20_000, None));
+        let info = FileImporter.probe(&src).unwrap();
+        assert_eq!(info.format_name, "WAVE");
+        assert_eq!((info.bits, info.channels, info.frames), (24, 2, 20_000));
+    }
+
+    #[test]
+    fn a_wide_wav_splits_into_mono_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, pkg) = (dir.path().join("x.wav"), dir.path().join("pkg"));
+        wav24(&src, 48_000, 3, 9_000);
+        let got = go(&src, &pkg).unwrap();
+        let names: Vec<&str> = got.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["x ch1", "x ch2", "x ch3"]);
+        for (k, i) in got.iter().enumerate() {
+            assert_eq!(i.channels, 1);
+            assert_eq!(samples(&pkg, i), expected(3, 9_000, Some(k)));
+        }
+    }
+
+    #[test]
+    fn another_rate_is_refused_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        let w = dir.path().join("x.wav");
+        wav24(&w, 44_100, 2, 1_000);
+        let c = dir.path().join("x.caf");
+        let mut cw = CafWriter::create(&c, 44_100, 2, BitDepth::Int24, WriteMode::Normal).unwrap();
+        cw.write(&[0.25; 2_000]).unwrap();
+        cw.finish().unwrap();
+        for src in [&w, &c] {
+            let e = go(src, &pkg).unwrap_err();
+            assert!(matches!(e, MediaError::Unsupported(_)), "{e:?}");
+            assert_eq!(e.to_string(), RATE_MESSAGE);
+            media_is_empty(&pkg);
+        }
+        let info = FileImporter.probe(&w).unwrap();
+        assert_eq!(info.sample_rate, 44_100.0);
+        assert_eq!(info.format_name, "WAVE");
+    }
+
+    #[test]
+    fn the_content_decides_not_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        // A CAF named a.wav, a WAV named b.caf.
+        let a = dir.path().join("a.wav");
+        let mut cw = CafWriter::create(&a, 48_000, 1, BitDepth::Int24, WriteMode::Normal).unwrap();
+        cw.write(&[0.5; 100]).unwrap();
+        cw.finish().unwrap();
+        let b = dir.path().join("b.caf");
+        wav24(&b, 48_000, 1, 100);
+        assert_eq!(FileImporter.probe(&a).unwrap().format_name, "CAF");
+        assert_eq!(FileImporter.probe(&b).unwrap().format_name, "WAVE");
+        for src in [&a, &b] {
+            assert_eq!(go(src, &pkg).unwrap()[0].length_frames, 100);
+        }
+        for (name, bytes) in [
+            ("c.wav", b"ID3\x04 and then some".to_vec()),
+            ("d.wav", b"abc".to_vec()),
+            ("e.wav", Vec::new()),
+        ] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            let want = format!("unsupported audio: {}: {KIND_MESSAGE}", p.display());
+            assert_eq!(go(&p, &pkg).unwrap_err().to_string(), want);
+            assert_eq!(FileImporter.probe(&p).unwrap_err().to_string(), want);
+        }
+    }
+
+    #[test]
+    fn a_folder_is_refused_before_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let want = format!(
+            "unsupported audio: {}: not a regular file",
+            dir.path().display()
+        );
+        let pkg = dir.path().join("pkg");
+        assert_eq!(go(dir.path(), &pkg).unwrap_err().to_string(), want);
+        assert_eq!(
+            FileImporter.probe(dir.path()).unwrap_err().to_string(),
+            want
+        );
+        let dev = Path::new("/dev/null");
+        let want = "unsupported audio: /dev/null: not a regular file";
+        assert_eq!(FileImporter.probe(dev).unwrap_err().to_string(), want);
+    }
+
+    #[test]
+    fn a_wav_with_no_frames_holds_no_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, pkg) = (dir.path().join("x.wav"), dir.path().join("pkg"));
+        wav24(&src, 48_000, 2, 0);
+        let e = go(&src, &pkg).unwrap_err();
+        assert_eq!(e.to_string(), "unsupported audio: the file holds no audio");
+        media_is_empty(&pkg);
+    }
+
+    #[test]
+    fn a_set_cancel_flag_stops_the_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, pkg) = (dir.path().join("x.wav"), dir.path().join("pkg"));
+        wav24(&src, 48_000, 2, 20_000);
+        let e = import(&src, &pkg, &AtomicBool::new(true)).unwrap_err();
+        assert!(matches!(e, MediaError::Cancelled), "{e:?}");
+        media_is_empty(&pkg);
+    }
+}
