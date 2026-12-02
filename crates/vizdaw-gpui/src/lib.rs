@@ -9,6 +9,7 @@ pub mod banners;
 mod cascade_menu;
 mod channel_strip_pane;
 pub mod co_producer;
+pub mod co_producer_badge;
 pub mod control;
 pub mod controls;
 pub mod detail_pane;

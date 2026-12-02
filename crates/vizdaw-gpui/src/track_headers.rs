@@ -858,11 +858,24 @@ impl TrackHeaders {
                 .id(("track-name", id))
                 .flex()
                 .items_center()
+                .gap(px(4.))
                 .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
                 .text_sm()
-                .child(name_text(lane))
+                // The name gives the badge its room (Swift
+                // `LaneHeaderView`: `SIDE` and 4 points).
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(name_text(lane)),
+                )
+                .children(
+                    lane.co_producer
+                        .then(|| crate::co_producer_badge::badge(&mut rs)),
+                )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     let m = e.modifiers();
                     let extend = m.shift || m.secondary(cx);
