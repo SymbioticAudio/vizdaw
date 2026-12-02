@@ -158,6 +158,13 @@ impl DocumentWindow {
                 TextInputEvent::Cancel => this.end_region_name(false, window, cx),
                 TextInputEvent::Tab | TextInputEvent::BackTab => {}
             }),
+            // The draft starts on the first keystroke, as Swift's does,
+            // while the region is still shown: its base name is then right
+            // even if the selection moves before the field ends.
+            cx.observe(&field, move |this, field, cx| {
+                let text = field.read(cx).text().to_owned();
+                this.with_model(cx, |d| d.edit_region_name(event, &text));
+            }),
             // Swift's `onDisappear` commits.
             cx.on_blur(&focus, window, |this, window, cx| {
                 this.end_region_name(true, window, cx)

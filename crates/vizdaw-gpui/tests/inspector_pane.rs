@@ -251,6 +251,21 @@ fn selecting_another_region_commits_the_typed_name_to_the_first(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_cleared_name_is_cleared_when_the_selection_moves(cx: &mut TestAppContext) {
+    let f = audio_fake();
+    let mut rows = f.lane_events(3, 30).unwrap().events;
+    rows.iter_mut()
+        .filter(|r: &&mut EventRow| r.id == 71)
+        .for_each(|r| r.region_name = Some("tone".into()));
+    f.set_events(3, 30, rows);
+    let mut s = inspecting(cx, f);
+    s.click_box();
+    s.cx.simulate_keystrokes("secondary-a backspace");
+    s.select(&[30], &[72]);
+    assert_eq!(s.renames(), vec![set_name(71, None)]);
+}
+
+#[gpui::test]
 fn a_name_typed_in_one_window_renames_in_its_own_document(cx: &mut TestAppContext) {
     let first = Arc::new(audio_fake());
     let second = Arc::new(audio_fake());
