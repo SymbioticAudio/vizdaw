@@ -6550,3 +6550,91 @@ impl crate::co_producer::ClientFacts for FakeClientFacts {
         self.names.get(app).cloned()
     }
 }
+
+/// A [`MetricsRecording`](crate::co_producer::metrics::MetricsRecording)
+/// that writes nothing and keeps every call in a log shared by its clones.
+#[derive(Clone, Default)]
+pub struct FakeRecorder {
+    /// Every call, in order ("sample", "undo", "step <label>", "menu",
+    /// "flush", "close", "clear", "clearAndDeleteAll").
+    pub log: Arc<Mutex<Vec<String>>>,
+    /// What `problem()` answers.
+    pub problem_answer: Arc<Mutex<Option<String>>>,
+    /// What `clear_and_delete_all` fails with.
+    pub delete_error: Arc<Mutex<Option<VizError>>>,
+}
+
+impl FakeRecorder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The log so far.
+    pub fn calls(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// Forgets the log.
+    pub fn clear_log(&self) {
+        self.log.lock().unwrap().clear();
+    }
+
+    fn push(&self, s: impl Into<String>) {
+        self.log.lock().unwrap().push(s.into());
+    }
+}
+
+impl crate::co_producer::metrics::MetricsRecording for FakeRecorder {
+    fn problem(&self) -> Option<String> {
+        self.problem_answer.lock().unwrap().clone()
+    }
+    fn sample(
+        &self,
+        _clock: vizdaw_ffi::metrics::MetricsClockRow,
+        _category: Option<vizdaw_ffi::metrics::MetricsCategoryRow>,
+        _song: Option<vizdaw_ffi::metrics::MetricsSongRow>,
+    ) {
+        self.push("sample");
+    }
+    fn note_undo(
+        &self,
+        _clock: vizdaw_ffi::metrics::MetricsClockRow,
+        _song: Option<vizdaw_ffi::metrics::MetricsSongRow>,
+    ) {
+        self.push("undo");
+    }
+    fn note_step(
+        &self,
+        _clock: vizdaw_ffi::metrics::MetricsClockRow,
+        _song: Option<vizdaw_ffi::metrics::MetricsSongRow>,
+        label: String,
+    ) {
+        self.push(format!("step {label}"));
+    }
+    fn note_menu(
+        &self,
+        _clock: vizdaw_ffi::metrics::MetricsClockRow,
+        _duration_ms: u64,
+        _chosen: Option<String>,
+    ) {
+        self.push("menu");
+    }
+    fn flush(&self) -> Result<(), VizError> {
+        self.push("flush");
+        Ok(())
+    }
+    fn close(&self) -> Result<(), VizError> {
+        self.push("close");
+        Ok(())
+    }
+    fn clear(&self) {
+        self.push("clear");
+    }
+    fn clear_and_delete_all(&self) -> Result<(), VizError> {
+        self.push("clearAndDeleteAll");
+        match self.delete_error.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}

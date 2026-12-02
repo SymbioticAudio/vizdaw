@@ -3,8 +3,10 @@
 //! stand-in folders of songs never saved.
 
 pub mod clients;
+pub mod metrics;
 pub mod settings;
 pub mod stand_ins;
+pub mod ticker;
 
 pub use clients::{
     ApprovalStore, ClientFacts, ClientIdentity, CodeFacts, MemoryApprovalStore, NoClientFacts,
