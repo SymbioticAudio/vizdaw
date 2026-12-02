@@ -771,8 +771,7 @@ fn a_region_move_applies_in_exact_mode() {
 
 #[test]
 fn an_expression_stroke_applies_in_exact_mode() {
-    // The expression pane is not ported; its gesture's origin is what
-    // counts.
+    // This checks the gesture origin in exact mode.
     let (f, mut m) = open(true);
     let stroke = ev(EventEdit::SetPerNote {
         events: vec![1],

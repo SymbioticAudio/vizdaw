@@ -8,8 +8,8 @@
 //! under every C), the grid, the shown tracks' notes in their colours
 //! (the edit track's on top), the selected range's shade and the
 //! playhead. The audio region strip (`region_strip`) sits under the
-//! notes; the expression pane is not here yet, and no space is kept for
-//! it.
+//! notes, and the expression pane (`expression_pane`) under the strip; a
+//! short roll clips the pane, where the strip gives up its height first.
 //!
 //! The roll has its own time axis (`pianoRoll.ticksPerPoint`, saved) and
 //! pitch scroll (not saved). The wheel scrolls; with the secondary
@@ -48,8 +48,8 @@ use vizdaw_app::arrangement::{
 };
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
 use vizdaw_app::piano_roll::{
-    CursorKind, LaneNotes, PianoRollSettings, PitchAxis, RollFrame, RollGeometry, RollOutcome,
-    RollPointer, StripPointer, a11y_label, is_black, key_label,
+    CursorKind, EXPRESSION, ExpressionStroke, LaneNotes, PianoRollSettings, PitchAxis, RollFrame,
+    RollGeometry, RollOutcome, RollPointer, StripPointer, a11y_label, is_black, key_label,
 };
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::edit::LaneRef;
@@ -61,6 +61,7 @@ use crate::arrangement::{
     with_alpha,
 };
 use crate::detail_pane;
+use crate::expression_pane::{self, ExpressionState};
 use crate::list_editor::{Entry, bar_menu};
 use crate::region_strip::{self, StripState};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -138,6 +139,8 @@ struct RulerDrag {
 pub(crate) enum RollMenu {
     Tracks,
     InsertInto,
+    /// The expression pane's kind menu.
+    Expression,
 }
 
 /// The roll's view state, owned by the document window. None of it is
@@ -192,6 +195,11 @@ pub struct PianoRoll {
     pub(crate) strip_pointer: StripPointer,
     /// The strip has asked for the mixer (once per mounting).
     pub(crate) mixer_asked: Rc<Cell<bool>>,
+    /// The expression pane's bounds at the last draw (zero while it is
+    /// hidden).
+    pub(crate) expression_layout: Rc<Cell<Bounds<Pixels>>>,
+    /// The expression pane's stroke in progress.
+    pub(crate) expression_stroke: ExpressionStroke,
 }
 
 impl PianoRoll {
@@ -222,6 +230,8 @@ impl PianoRoll {
             strip_layout: Rc::default(),
             strip_pointer: StripPointer::default(),
             mixer_asked: Rc::default(),
+            expression_layout: Rc::default(),
+            expression_stroke: ExpressionStroke::default(),
         }
     }
 
@@ -258,6 +268,11 @@ impl PianoRoll {
     /// The region strip's bounds at the last draw (window points).
     pub fn strip_bounds(&self) -> Bounds<Pixels> {
         self.strip_layout.get()
+    }
+
+    /// The expression pane's bounds at the last draw (window points).
+    pub fn expression_bounds(&self) -> Bounds<Pixels> {
+        self.expression_layout.get()
     }
 
     /// The region strip's press and region move.
@@ -339,7 +354,9 @@ impl PianoRoll {
         self.notes_drawn.set(0);
         self.playhead.set(None);
         self.strip_layout.set(Bounds::default());
+        self.expression_layout.set(Bounds::default());
         self.strip_pointer = StripPointer::default();
+        self.expression_stroke = ExpressionStroke::default();
         self.mixer_asked.set(false);
     }
 
@@ -443,6 +460,7 @@ pub struct RollState {
     /// Exact Mode: a drag opens Select and Modify with its amounts.
     exact: bool,
     show_regions: bool,
+    show_expression: bool,
     lanes: Vec<LaneDraw>,
     selected: HashSet<u64>,
     bars: MeterBars,
@@ -459,6 +477,8 @@ pub struct RollState {
     edit_lane: Option<LaneRef>,
     /// The audio region strip, when it shows.
     pub(crate) strip: Option<StripState>,
+    /// The expression pane, when it shows.
+    pub(crate) expression: Option<ExpressionState>,
 }
 
 impl RollState {
@@ -527,10 +547,12 @@ impl RollState {
         );
         Some(RollState {
             strip: StripState::of(doc, slot, axis, &bars),
+            expression: ExpressionState::of(doc, slot),
             tool: doc.tool(),
             show_keyboard: doc.layout().piano_roll.show_keyboard,
             exact: doc.exact_mode(),
             show_regions: doc.layout().piano_roll.show_regions,
+            show_expression: doc.layout().piano_roll.show_expression,
             lanes,
             selected: doc.selection().events.iter().copied().collect(),
             bars,
@@ -565,6 +587,7 @@ pub(crate) fn render(
     let bar = bar(roll, &state, &mut scope.container(), window, cx);
     let keyboard = keyboard(roll, &state, &mut scope.container(), cx);
     let strip = state.strip.take();
+    let expression = state.expression.take();
     let notes = note_canvas(roll, state, &mut scope.container(), cx);
     let strip = match strip {
         Some(s) => Some(region_strip::render(
@@ -576,6 +599,20 @@ pub(crate) fn render(
         )),
         None => {
             roll.strip_layout.set(Bounds::default());
+            None
+        }
+    };
+    let expression = match expression {
+        Some(e) => Some(expression_pane::render(
+            roll,
+            e,
+            roll.axis,
+            &mut scope.container(),
+            window,
+            cx,
+        )),
+        None => {
+            roll.expression_layout.set(Bounds::default());
             None
         }
     };
@@ -603,10 +640,11 @@ pub(crate) fn render(
                 .child(notes),
         )
         .children(strip)
+        .children(expression)
         .into_any_element()
 }
 
-fn close_roll_menu(this: &mut DocumentWindow) {
+pub(crate) fn close_roll_menu(this: &mut DocumentWindow) {
     this.piano_roll.menu = None;
 }
 
@@ -747,6 +785,22 @@ fn bar(
             d.update_layout(|l| l.piano_roll.show_regions = !l.piano_roll.show_regions)
         });
     }));
+    // Swift `S/PianoRollPane.swift:70-71`; no help text there.
+    let expression = bar_button(
+        "roll-expression",
+        EXPRESSION,
+        EXPRESSION,
+        80.,
+        state.show_expression,
+        Some(if state.show_expression { "on" } else { "off" }),
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.piano_roll.menu = None;
+        this.with_model(cx, |d| {
+            d.update_layout(|l| l.piano_roll.show_expression = !l.piano_roll.show_expression)
+        });
+    }));
     let button = |id: &'static str, glyph: &str, label: &str, scope: &mut RegistryScope| {
         transport_bar::cluster_button(id, glyph, label, true, bar_colors::button(), scope)
     };
@@ -773,6 +827,7 @@ fn bar(
         .child(insert)
         .child(exact)
         .child(audio)
+        .child(expression)
         .child(div().flex_1())
         .child(
             div()
@@ -1154,7 +1209,7 @@ impl DocumentWindow {
         &self.piano_roll
     }
 
-    fn toggle_roll_menu(&mut self, m: RollMenu, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_roll_menu(&mut self, m: RollMenu, cx: &mut Context<Self>) {
         let r = &mut self.piano_roll;
         r.menu = if r.menu == Some(m) { None } else { Some(m) };
         cx.notify();
@@ -1508,7 +1563,7 @@ impl DocumentWindow {
             cx.notify();
             return true;
         }
-        if self.cancel_strip(cx) {
+        if self.cancel_strip(cx) || self.cancel_expression(cx) {
             return true;
         }
         let open = self
@@ -1560,6 +1615,7 @@ impl DocumentWindow {
             self.with_roll_pointer(cx, |d, p, f| d.roll_detached_in(slot, p, f));
         }
         self.cancel_strip(cx);
+        self.cancel_expression(cx);
     }
 
     /// While drawing a hidden pane: the roll keeps no press and no
@@ -1568,6 +1624,7 @@ impl DocumentWindow {
         let r = &self.piano_roll;
         if r.pressing()
             || r.strip_pointer.pressing()
+            || r.expression_stroke.pressing()
             || r.ruler.is_some()
             || r.key.is_some()
             || r.released.is_some()
@@ -1677,6 +1734,7 @@ impl DocumentWindow {
             d.roll_audition_in(slot, &out.audition);
         }
         d.strip_cancel_in(slot, &mut roll.strip_pointer);
+        d.expression_cancel_in(slot, &mut roll.expression_stroke);
     }
 
     /// After a draw without the roll: a canvas that kept the keyboard

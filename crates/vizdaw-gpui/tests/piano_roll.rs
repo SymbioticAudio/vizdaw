@@ -69,8 +69,9 @@ fn setup(cx: &mut TestAppContext, fake: FakeSession) -> Setup {
 /// The roll fake with a Piano Roll on `target`.
 fn roll_on(cx: &mut TestAppContext, fake: FakeSession, target: EditorTarget) -> Setup {
     let mut s = setup(cx, fake);
-    // A pane tall enough for a couple of octaves.
-    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 360.));
+    // A pane tall enough for a couple of octaves, and for the expression
+    // pane (96) under them.
+    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 360. + 96.));
     s.update_model(|d| d.open_detail(target, Some(DetailEditorKind::PianoRoll)));
     // The first frame measures the canvas; the next centres in it.
     s.cx.run_until_parked();
@@ -302,6 +303,9 @@ impl Setup {
 #[gpui::test]
 fn editors_piano_roll_opens_the_roll(cx: &mut TestAppContext) {
     let mut s = setup(cx, roll_fake());
+    // This test lists the pane's buttons, which are the bar's: the
+    // expression pane's own button (its tests are below) is left out.
+    s.update_model(|d| d.update_layout(|l| l.piano_roll.show_expression = false));
     assert!(s.find("group", ROLL).is_none());
     assert_eq!(s.menu_item("Editors", "Piano Roll"), (true, None));
 
@@ -336,6 +340,7 @@ fn editors_piano_roll_opens_the_roll(cx: &mut TestAppContext) {
             "Insert Into: Chords",
             "Exact",
             "Audio",
+            "Expression",
             "Shorter Rows",
             "Taller Rows",
             "Zoom Out",
@@ -1614,4 +1619,298 @@ fn the_audio_toggle_hides_the_strip_and_is_saved(cx: &mut TestAppContext) {
     assert_eq!(saved["pianoRoll"]["showRegions"], false);
     s.click("button", "Audio");
     assert!(s.find("group", STRIP).is_some());
+}
+
+const BEND_PANE: &str = "Expression: Per-Note Pitch Bend";
+
+impl Setup {
+    fn pane_bounds(&mut self) -> Bounds<Pixels> {
+        self.element("group", BEND_PANE).bounds
+    }
+}
+
+#[gpui::test]
+fn the_pane_shows_under_the_notes_with_its_kind(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    let pane = s.pane_bounds();
+    let canvas = s.canvas();
+    assert_eq!(pane.size.height, px(96.));
+    assert_eq!(
+        pane.origin.y,
+        canvas.origin.y + canvas.size.height,
+        "no strip: right under the notes"
+    );
+    let side = s.element("button", "Bend");
+    assert_eq!(side.bounds.size.width, px(64.));
+    assert_eq!(side.bounds.origin, pane.origin);
+    let group = s.element("group", BEND_PANE);
+    assert!(s.inside(&group).iter().any(|e| e.label == "Bend"));
+}
+
+#[gpui::test]
+fn the_pane_sits_under_the_strip(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let strip = s.element("group", STRIP).bounds;
+    let pane = s.pane_bounds();
+    assert_eq!(strip.size.height, px(23.));
+    assert_eq!(pane.origin.y, strip.origin.y + strip.size.height);
+    assert_eq!(pane.size.height, px(96.));
+}
+
+/// Swift's container: the pane keeps 96 and the notes keep 80; the strip
+/// gives way first.
+#[gpui::test]
+fn the_strip_yields_before_the_pane(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 230.));
+    s.cx.run_until_parked();
+    let canvas = s.canvas().size.height;
+    let pane = s.pane_bounds().size.height;
+    let strip = s
+        .find("group", STRIP)
+        .map_or(px(0.), |e| e.bounds.size.height);
+    assert!(
+        canvas + strip + pane < px(80. + 23. + 96.),
+        "precondition: a short roll"
+    );
+    assert!(canvas >= px(80.), "the notes keep 80");
+    assert_eq!(pane, px(96.), "the pane keeps its height");
+    assert!(strip < px(23.), "the strip gives way");
+}
+
+#[gpui::test]
+fn the_pane_hides_with_show_expression_off(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    let before = s.canvas().size.height;
+    s.update_model(|d| d.update_layout(|l| l.piano_roll.show_expression = false));
+    assert!(s.find("group", BEND_PANE).is_none());
+    assert!(s.find("button", "Bend").is_none());
+    assert_eq!(
+        s.canvas().size.height,
+        before + px(96.),
+        "the notes get the room"
+    );
+}
+
+use vizdaw_ffi::events::PerNoteKindRow;
+
+impl Setup {
+    /// Window point `(x, y)` in pane points (x includes the side column).
+    fn in_pane(&mut self, x: f32, y: f32) -> gpui::Point<Pixels> {
+        let p = self.pane_bounds();
+        point(p.origin.x + px(x), p.origin.y + px(y))
+    }
+}
+
+#[gpui::test]
+fn a_pane_stroke_draws_one_step(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.fake.clear_calls();
+    let (a, b) = (s.in_pane(74., 3.), s.in_pane(84., 48.));
+    s.down(a, Modifiers::none());
+    s.move_to(b, Modifiers::none());
+    s.up(b, Modifiers::none());
+    let axis = s.axis();
+    let (from, to) = (axis.tick_at(10.), axis.tick_at(20.));
+    assert!(to < 15_360, "over note 1");
+    let Some(EditCommand::Event {
+        edit:
+            EventEdit::SetPerNote {
+                events,
+                kind,
+                from: f,
+                to: t,
+                points,
+            },
+    }) = s.fake.gesture_edits().last().cloned()
+    else {
+        panic!("no per-note edit: {:?}", s.fake.gesture_edits());
+    };
+    assert_eq!(
+        (events, kind, f, t),
+        (vec![1], PerNoteKindRow::PitchBend, from, to)
+    );
+    assert_eq!(points.first().map(|p| p.value), Some(u32::MAX));
+    assert_eq!(s.begins(), ["begin_edit(Draw Expression)"]);
+    assert_eq!(s.fake.calls().last().map(String::as_str), Some("end_edit"));
+}
+
+#[gpui::test]
+fn an_eraser_tap_in_the_pane_erases(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.update_model(|d| d.set_tool(Tool::Eraser));
+    s.fake.clear_calls();
+    let at = s.in_pane(74., 40.);
+    s.click_with(at, Modifiers::none());
+    assert_eq!(s.begins(), ["begin_edit(Erase Expression)"]);
+    let tick = s.axis().tick_at(10.);
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&EditCommand::Event {
+            edit: EventEdit::SetPerNote {
+                events: vec![1],
+                kind: PerNoteKindRow::PitchBend,
+                from: tick,
+                to: tick,
+                points: vec![],
+            }
+        })
+    );
+}
+
+#[gpui::test]
+fn escape_cancels_a_pane_stroke(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.fake.clear_calls();
+    let (a, b) = (s.in_pane(74., 3.), s.in_pane(94., 48.));
+    s.down(a, Modifiers::none());
+    s.move_to(b, Modifiers::none());
+    assert!(s.model(|d| d.gesture_open()));
+    s.keys("escape");
+    assert!(!s.model(|d| d.gesture_open()));
+    assert_eq!(
+        s.fake.calls().last().map(String::as_str),
+        Some("abort_edit")
+    );
+    s.up(b, Modifiers::none());
+    assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[gpui::test]
+fn leaving_the_roll_cancels_a_stroke(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.fake.clear_calls();
+    let (a, b) = (s.in_pane(74., 3.), s.in_pane(94., 48.));
+    s.down(a, Modifiers::none());
+    s.move_to(b, Modifiers::none());
+    s.update_model(|d| {
+        let target = d.layout().detail.as_ref().unwrap().target;
+        d.open_detail(target, Some(DetailEditorKind::List));
+    });
+    assert!(!s.model(|d| d.gesture_open()));
+    assert_eq!(
+        s.fake.calls().last().map(String::as_str),
+        Some("abort_edit")
+    );
+    s.up(b, Modifiers::none());
+    assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[gpui::test]
+fn a_side_column_press_writes_nothing(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.fake.clear_calls();
+    let (a, b) = (s.in_pane(10., 30.), s.in_pane(40., 30.));
+    s.drag(a, b, Modifiers::none());
+    assert!(s.begins().is_empty());
+    assert!(s.fake.gesture_edits().is_empty());
+}
+
+impl Setup {
+    fn viewport_height(&mut self) -> Pixels {
+        self.window
+            .update(&mut self.cx, |_, window, _| window.viewport_size().height)
+            .unwrap()
+    }
+}
+
+#[gpui::test]
+fn the_kind_menu_checks_and_saves_the_choice(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    // The Linux test window's size: the menu must fit it.
+    s.cx.simulate_resize(gpui::size(px(1152.), px(720.)));
+    s.cx.run_until_parked();
+    let side = s.element("button", "Bend").bounds.center();
+    s.click_at(side);
+    let items: Vec<(String, Option<String>)> = s
+        .menu_items()
+        .into_iter()
+        .map(|e| (e.label, e.value))
+        .collect();
+    let titles: Vec<&str> = items.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Per-Note Pitch Bend",
+            "Registered 1 (Modulation)",
+            "Registered 2 (Breath)",
+            "Registered 3 (Pitch 7.25)",
+            "Registered 7 (Volume)",
+            "Registered 10 (Pan)",
+            "Registered 74 (Timbre)",
+            "Assignable 1",
+            "Assignable 2",
+            "Assignable 3",
+            "Assignable 4",
+        ]
+    );
+    assert_eq!(items[0].1.as_deref(), Some("on"));
+    assert_eq!(items[6].1.as_deref(), Some("off"));
+    let bottom = s.viewport_height();
+    for e in s.menu_items() {
+        assert!(
+            e.bounds.origin.y + e.bounds.size.height <= bottom,
+            "{} on screen",
+            e.label
+        );
+    }
+    let timbre = s
+        .element("menuitem", "Registered 74 (Timbre)")
+        .bounds
+        .center();
+    s.click_at(timbre);
+    assert!(s.menu_items().is_empty(), "the menu closes");
+    assert!(
+        s.find("group", "Expression: Registered 74 (Timbre)")
+            .is_some()
+    );
+    assert!(s.find("button", "Reg 74").is_some());
+    let saved = s.saved_layout("vizdaw-10p-kind.vizdaw");
+    assert_eq!(
+        saved["pianoRoll"]["expression"],
+        serde_json::json!({"registered": {"_0": 74}})
+    );
+    // A stroke now writes Registered 74.
+    s.fake.clear_calls();
+    let group = s
+        .element("group", "Expression: Registered 74 (Timbre)")
+        .bounds;
+    let at = |x: f32, y: f32| point(group.origin.x + px(x), group.origin.y + px(y));
+    let (a, b) = (at(74., 3.), at(84., 48.));
+    s.down(a, Modifiers::none());
+    s.move_to(b, Modifiers::none());
+    s.up(b, Modifiers::none());
+    let Some(EditCommand::Event {
+        edit: EventEdit::SetPerNote { kind, .. },
+    }) = s.fake.gesture_edits().last().cloned()
+    else {
+        panic!("no per-note edit");
+    };
+    assert_eq!(kind, PerNoteKindRow::Registered { index: 74 });
+}
+
+#[gpui::test]
+fn the_expression_toggle_hides_the_pane_and_is_saved(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    let before = s.canvas().size.height;
+    assert_eq!(
+        s.roll_control("button", "Expression").value.as_deref(),
+        Some("on")
+    );
+    s.click("button", "Expression");
+    assert_eq!(
+        s.roll_control("button", "Expression").value.as_deref(),
+        Some("off")
+    );
+    assert!(s.find("group", BEND_PANE).is_none());
+    assert_eq!(
+        s.canvas().size.height,
+        before + px(96.),
+        "the notes get the room"
+    );
+    assert!(!s.model(|d| d.layout().piano_roll.show_expression));
+    let saved = s.saved_layout("vizdaw-10p-expression-toggle.vizdaw");
+    assert_eq!(saved["pianoRoll"]["showExpression"], false);
+    s.click("button", "Expression");
+    assert!(s.find("group", BEND_PANE).is_some());
 }

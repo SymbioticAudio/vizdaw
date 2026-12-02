@@ -6,6 +6,7 @@
 //! canvas is the GPUI crate's.
 
 mod drag;
+mod expression;
 mod geometry;
 mod model;
 mod region_strip;
@@ -13,6 +14,11 @@ mod settings;
 
 pub use drag::{
     AuditionRequest, Eraser, NoteDrag, Pencil, RollDragState, RollFrame, RollOutcome, RollPointer,
+};
+pub use expression::{
+    DRAW_EXPRESSION, ERASE_EXPRESSION, EXPRESSION, ExpressionFrame, ExpressionKind,
+    ExpressionStroke, PANE_HEIGHT, POINT_SPACING, Step, ValueAxis, command, group_label, points,
+    steps, targets,
 };
 pub use geometry::{
     CursorKind, NoteHit, NoteZone, PitchAxis, RollGeometry, RollHit, a11y_label, band_rect,
