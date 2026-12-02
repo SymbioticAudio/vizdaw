@@ -101,14 +101,10 @@ impl gpui::Render for DragRow {
     }
 }
 
-/// Where a drop on row `index` of `len` rows lands: before the row, or
-/// after the last one when it falls on that row's lower half.
-fn drop_target(index: usize, len: usize, lower_half: bool) -> usize {
-    if lower_half && index + 1 == len {
-        len
-    } else {
-        index
-    }
+/// Where a drop on row `index` lands: before the row on its upper half,
+/// after it on its lower half (as SwiftUI's `onMove`).
+fn drop_target(index: usize, lower_half: bool) -> usize {
+    if lower_half { index + 1 } else { index }
 }
 
 /// The open rename field.
@@ -310,7 +306,6 @@ pub(crate) fn render(
         for (index, r) in rows.iter().enumerate() {
             let id = r.id;
             let section = *section;
-            let section_len = rows.len();
             let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
             let painted = bounds.clone();
             let drag = SeqDrag {
@@ -384,7 +379,7 @@ pub(crate) fn render(
                     }
                     let b = bounds.get();
                     let lower = window.mouse_position().y > b.origin.y + b.size.height / 2.;
-                    let to = drop_target(index, section_len, lower);
+                    let to = drop_target(index, lower);
                     let from = d.index;
                     this.with_model(cx, |m| {
                         let rows = match section {

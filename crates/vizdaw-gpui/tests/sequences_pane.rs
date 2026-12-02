@@ -951,3 +951,24 @@ fn the_order_marks_the_document_layout_only(cx: &mut TestAppContext) {
     assert_eq!(s.order(), [2, 1, 3]);
     assert!(s.edits().is_empty());
 }
+
+#[gpui::test]
+fn a_drop_on_the_lower_half_of_a_middle_row_lands_after_it(cx: &mut TestAppContext) {
+    let f = FakeSession::new(vec![
+        seq(1, "Alpha", false, 1),
+        seq(2, "Bravo", false, 1),
+        seq(3, "Charlie", false, 1),
+        seq(4, "Song", true, 0),
+    ]);
+    let mut s = setup(cx, f);
+    s.drag_row("Alpha", "Bravo", true);
+    assert_eq!(
+        s.list()[3..],
+        [
+            row("row", "Bravo"),
+            row("row", "Alpha"),
+            row("row", "Charlie")
+        ]
+    );
+    assert!(s.edits().is_empty());
+}
