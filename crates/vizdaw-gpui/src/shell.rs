@@ -112,6 +112,8 @@ pub struct DocumentWindow {
     pub(crate) plugins_pane: crate::plugins_pane::PluginsPane,
     /// The left pane's Inspector: its open Region name field.
     pub(crate) inspector_name: Option<crate::inspector_pane::NameEdit>,
+    /// The left pane's Sequences view: its open rename field.
+    pub(crate) sequences: crate::sequences_pane::PaneState,
     /// The right pane's Media Pool view (slice 10j Task 5).
     media_pool: Entity<crate::media_pool::pane::MediaPoolPane>,
     /// Rewind and Fast Forward held, and their held keys.
@@ -326,6 +328,7 @@ impl DocumentWindow {
                     WindowKind::Document => {
                         this.end_stale_rename(window, cx);
                         this.follow_region_name(window, cx);
+                        this.follow_sequence_rename(window, cx);
                         this.follow_views(window, cx);
                         this.refresh_media_pool(cx);
                     }
@@ -548,6 +551,7 @@ impl DocumentWindow {
             record_popover,
             plugins_pane,
             inspector_name: None,
+            sequences: Default::default(),
             media_pool,
             shuttle: Shuttle::new(),
             _hold: None,
@@ -1550,6 +1554,8 @@ impl DocumentWindow {
         self.end_rename(true, window, cx);
         // The Inspector's Region name too.
         self.end_region_name(true, window, cx);
+        // The Sequences view's too.
+        self.end_sequence_rename(true, window, cx);
         // A drum row's too.
         self.end_drum_rename(true, false, window, cx);
         // A strip's rename in the mixer too.
@@ -2149,6 +2155,8 @@ impl DocumentWindow {
                 )
             } else if side == PaneSide::Right && view == PaneView::MediaPool {
                 crate::media_pool::pane::render(&self.media_pool, &mut scope.container(), cx)
+            } else if side == PaneSide::Left && view == PaneView::Sequences {
+                crate::sequences_pane::render(self, &mut scope.container(), window, cx)
             } else if view == PaneView::Plugins {
                 crate::plugins_pane::render(self, &mut scope.container(), window, cx)
             } else if side == PaneSide::Right

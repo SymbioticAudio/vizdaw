@@ -46,6 +46,7 @@ pub mod region_drawing;
 pub mod registry;
 pub mod routing_picker;
 pub mod screenshot;
+mod sequences_pane;
 pub mod settings_window;
 pub mod sheet_host;
 pub mod sheets;

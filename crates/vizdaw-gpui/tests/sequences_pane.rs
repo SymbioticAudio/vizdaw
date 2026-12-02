@@ -1,0 +1,429 @@
+//! The left pane's Sequences view (Swift `SequenceSidebar`,
+//! `S/SequenceSidebar.swift`) through GPUI's test platform with the
+//! scripted session: the two sections, a row's comment, slot and uses, a
+//! click that shows the sequence, and the in-place rename.
+
+use std::sync::Arc;
+
+use gpui::{
+    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+    VisualTestContext, WindowHandle,
+};
+use vizdaw_app::DocumentStore;
+use vizdaw_app::editor::PaneView;
+use vizdaw_app::testing::{FakeSession, audio_fake, block_row, editor_fake, seq};
+use vizdaw_ffi::blocks::{BlockKind, BlockRow};
+use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+use vizdaw_ffi::snapshot::KeySlotRow;
+use vizdaw_gpui::registry::Element;
+use vizdaw_gpui::{AppState, DocumentWindow};
+
+struct Setup {
+    fake: Arc<FakeSession>,
+    app: Entity<AppState>,
+    window: WindowHandle<DocumentWindow>,
+    cx: VisualTestContext,
+}
+
+fn setup(cx: &mut TestAppContext, fake: FakeSession) -> Setup {
+    let fake = Arc::new(fake);
+    let shared = fake.clone();
+    let store = DocumentStore::new(
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(move || Ok(shared.clone())),
+        Box::new(|_| Ok(Arc::new(audio_fake()))),
+    );
+    let (app, window) = cx.update(|cx| {
+        let app = vizdaw_gpui::install(store, cx);
+        let window = vizdaw_gpui::new_demo(cx).expect("a demo window");
+        (app, window)
+    });
+    let vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    let mut s = Setup {
+        fake,
+        app,
+        window,
+        cx: vcx,
+    };
+    s.show_sequences();
+    s
+}
+
+impl Setup {
+    fn doc(&self) -> vizdaw_app::DocId {
+        self.window.read_with(&self.cx, |v, _| v.doc()).unwrap()
+    }
+
+    fn model<R>(&mut self, f: impl FnOnce(&vizdaw_app::DocumentModel) -> R) -> R {
+        let doc = self.doc();
+        self.app
+            .read_with(&self.cx, |a, _| f(a.store.document(doc).unwrap()))
+    }
+
+    fn update_model(&mut self, f: impl FnOnce(&mut vizdaw_app::DocumentModel)) {
+        let doc = self.doc();
+        self.app.update(&mut self.cx, |a, cx| {
+            a.store.with_document(doc, |d, _| f(d));
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn show_sequences(&mut self) {
+        self.update_model(|d| {
+            d.update_layout(|l| {
+                let left = &mut l.views.current_mut().left;
+                left.view = PaneView::Sequences;
+                left.shown = true;
+            })
+        });
+    }
+
+    fn elements(&mut self) -> Vec<Element> {
+        self.window
+            .read_with(&self.cx, |v, _| v.registry().borrow().elements().to_vec())
+            .unwrap()
+    }
+
+    fn find(&mut self, role: &str, label: &str) -> Option<Element> {
+        self.elements()
+            .into_iter()
+            .find(|e| e.role == role && e.label == label)
+    }
+
+    fn get(&mut self, role: &str, label: &str) -> Element {
+        let all = self.elements();
+        self.find(role, label)
+            .unwrap_or_else(|| panic!("no {role} {label:?} in {all:#?}"))
+    }
+
+    /// The pane's headers and rows, in drawing order.
+    fn list(&mut self) -> Vec<(String, String)> {
+        self.elements()
+            .into_iter()
+            .filter(|e| e.role == "header" || e.role == "row")
+            .map(|e| (e.role, e.label))
+            .collect()
+    }
+
+    fn click_row(&mut self, name: &str) {
+        let at = self.get("row", name).bounds.center();
+        self.cx.simulate_click(at, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    fn double_click_row(&mut self, name: &str) {
+        let position = self.get("row", name).bounds.center();
+        for count in [1, 2] {
+            self.cx.simulate_event(MouseDownEvent {
+                position,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: count,
+                first_mouse: false,
+            });
+            self.cx.simulate_event(MouseUpEvent {
+                position,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: count,
+            });
+        }
+        self.cx.run_until_parked();
+    }
+
+    fn edits(&self) -> Vec<EditCommand> {
+        self.fake.edits()
+    }
+}
+
+fn rename(seq: u64, name: &str) -> EditCommand {
+    EditCommand::Sequence {
+        edit: SequenceEdit::Rename {
+            seq,
+            name: name.into(),
+        },
+    }
+}
+
+fn row(role: &str, label: &str) -> (String, String) {
+    (role.to_owned(), label.to_owned())
+}
+
+#[gpui::test]
+fn the_list_has_two_sections_with_uses(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    assert_eq!(
+        s.list(),
+        [
+            row("header", "Top-level"),
+            row("row", "Song"),
+            row("header", "Used as reference"),
+            row("row", "Beat"),
+            row("row", "Groove"),
+        ]
+    );
+    assert!(s.get("row", "Song").selected);
+    assert_eq!(
+        s.get("row", "Groove").value.as_deref(),
+        Some("Used by 2 reference(s)")
+    );
+    assert_eq!(
+        s.get("row", "Beat").value.as_deref(),
+        Some("Used by 1 reference(s)")
+    );
+}
+
+#[gpui::test]
+fn a_row_shows_its_comment_and_slot(cx: &mut TestAppContext) {
+    let mut groove = seq(2, "Groove", false, 2);
+    groove.comment = "verse idea".into();
+    groove.keyboard_slot = Some(KeySlotRow {
+        key: "a".into(),
+        modifiers: 4,
+    });
+    let f = FakeSession::new(vec![
+        seq(1, "Beat", false, 1),
+        groove,
+        seq(3, "Song", true, 0),
+    ]);
+    let mut s = setup(cx, f);
+    assert_eq!(
+        s.get("row", "Groove").value.as_deref(),
+        Some("verse idea, ⌥A, Used by 2 reference(s)")
+    );
+    assert_eq!(s.get("text", "⌥A").value.as_deref(), Some("Keyboard slot"));
+    assert_eq!(
+        s.get("text", "2").value.as_deref(),
+        Some("Used by 2 reference(s)")
+    );
+}
+
+#[gpui::test]
+fn the_saved_order_orders_each_section(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.update_model(|d| d.update_layout(|l| l.sequence_order = vec![2, 1, 3]));
+    assert_eq!(
+        s.list(),
+        [
+            row("header", "Top-level"),
+            row("row", "Song"),
+            row("header", "Used as reference"),
+            row("row", "Groove"),
+            row("row", "Beat"),
+        ]
+    );
+}
+
+fn reference_to_groove() -> BlockRow {
+    BlockRow {
+        kind: BlockKind::Reference,
+        label: Some("Groove".into()),
+        ref_seq: Some(2),
+        ..block_row(0, 1, &[])
+    }
+}
+
+#[gpui::test]
+fn a_click_shows_the_sequence(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.click_row("Beat");
+    assert_eq!(s.model(|d| d.selected_seq()), Some(1));
+    assert!(s.get("row", "Beat").selected);
+    s.update_model(|d| {
+        d.choose(Some(3));
+        d.open_reference(&reference_to_groove());
+    });
+    assert_eq!(s.model(|d| d.navigation().len()), 1);
+    s.click_row("Song");
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+    assert!(s.model(|d| d.navigation().is_empty()));
+}
+
+#[gpui::test]
+fn opening_a_reference_selects_its_row(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.update_model(|d| d.open_reference(&reference_to_groove()));
+    assert!(s.get("row", "Groove").selected);
+    assert!(!s.get("row", "Song").selected);
+}
+
+#[gpui::test]
+fn a_double_click_renames_in_place(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.double_click_row("Beat");
+    assert_eq!(s.model(|d| d.renaming_seq()), Some(1));
+    assert_eq!(s.get("textfield", "Name").value.as_deref(), Some("Beat"));
+    s.cx.simulate_keystrokes("secondary-a");
+    s.cx.simulate_input("Kit");
+    s.cx.simulate_keystrokes("enter");
+    assert_eq!(s.edits(), [rename(1, "Kit")]);
+    assert!(s.find("textfield", "Name").is_none());
+    assert_eq!(s.model(|d| d.renaming_seq()), None);
+    // Escape leaves it.
+    s.double_click_row("Beat");
+    s.cx.simulate_input("x");
+    s.cx.simulate_keystrokes("escape");
+    assert_eq!(s.edits().len(), 1);
+    assert!(s.find("textfield", "Name").is_none());
+}
+
+#[gpui::test]
+fn clicking_another_row_commits_the_rename_to_the_first(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.double_click_row("Beat");
+    s.cx.simulate_keystrokes("secondary-a");
+    s.cx.simulate_input("Kit");
+    s.click_row("Groove");
+    assert_eq!(s.edits().last(), Some(&rename(1, "Kit")));
+    assert!(!s.edits().iter().any(|e| matches!(
+        e,
+        EditCommand::Sequence {
+            edit: SequenceEdit::Rename { seq: 2, .. }
+        }
+    )));
+    assert_eq!(s.model(|d| d.selected_seq()), Some(2));
+    assert!(s.find("textfield", "Name").is_none());
+}
+
+#[gpui::test]
+fn the_transport_keys_wait_while_a_name_is_typed(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    assert!(s.model(|d| d.transport_keys_enabled()));
+    s.double_click_row("Beat");
+    assert!(!s.model(|d| d.transport_keys_enabled()));
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.model(|d| d.transport_keys_enabled()));
+}
+
+#[gpui::test]
+fn a_rename_cleared_to_blank_sends_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.double_click_row("Beat");
+    s.cx.simulate_keystrokes("secondary-a backspace");
+    assert_eq!(s.model(|d| d.rename_draft().to_owned()), "");
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.edits().is_empty());
+}
+
+#[gpui::test]
+fn closing_commits_a_rename_still_being_typed(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.double_click_row("Beat");
+    s.cx.simulate_keystrokes("secondary-a");
+    s.cx.simulate_input("Kit");
+    s.window
+        .update(&mut s.cx, |v, window, cx| v.commit_rename(window, cx))
+        .unwrap();
+    s.cx.run_until_parked();
+    assert_eq!(s.edits(), [rename(1, "Kit")]);
+    assert!(s.find("textfield", "Name").is_none());
+}
+
+#[gpui::test]
+fn a_row_click_acts_on_its_own_window(cx: &mut TestAppContext) {
+    let first = Arc::new(editor_fake());
+    let second = Arc::new(editor_fake());
+    let (a, b) = (first.clone(), second.clone());
+    let store = DocumentStore::new(
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(move || Ok(a.clone())),
+        Box::new(move |_| Ok(b.clone())),
+    );
+    let (app, w1, w2) = cx.update(|cx| {
+        let app = vizdaw_gpui::install(store, cx);
+        let w1 = vizdaw_gpui::new_demo(cx).expect("window one");
+        let w2 = vizdaw_gpui::new_demo(cx).expect("window two");
+        (app, w1, w2)
+    });
+    let mut shown = vec![];
+    for w in [w1, w2] {
+        let mut vcx = VisualTestContext::from_window(w.into(), cx);
+        vcx.run_until_parked();
+        let doc = w.read_with(&vcx, |v, _| v.doc()).unwrap();
+        app.update(&mut vcx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                d.update_layout(|l| {
+                    let left = &mut l.views.current_mut().left;
+                    left.view = PaneView::Sequences;
+                    left.shown = true;
+                })
+            });
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        shown.push((w, doc, vcx));
+    }
+    let (w2, doc2, mut vcx2) = shown.pop().unwrap();
+    let (w1, doc1, mut vcx1) = shown.pop().unwrap();
+    let point = |w: WindowHandle<DocumentWindow>, vcx: &VisualTestContext, name: &str| {
+        w.read_with(vcx, |v, _| v.registry().borrow().elements().to_vec())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.role == "row" && e.label == name)
+            .expect("the row")
+            .bounds
+            .center()
+    };
+    // A rename in A reaches A's session only.
+    let at = point(w1, &vcx1, "Beat");
+    for count in [1, 2] {
+        vcx1.simulate_event(MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: count,
+            first_mouse: false,
+        });
+        vcx1.simulate_event(MouseUpEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: count,
+        });
+    }
+    vcx1.run_until_parked();
+    vcx1.simulate_keystrokes("secondary-a");
+    vcx1.simulate_input("Kit");
+    vcx1.simulate_keystrokes("enter");
+    let renames = |f: &Arc<FakeSession>| {
+        f.edits()
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    EditCommand::Sequence {
+                        edit: SequenceEdit::Rename { .. }
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!((renames(&first), renames(&second)), (1, 0));
+    // A click in B changes B's shown sequence only.
+    let before = app.read_with(&vcx1, |a, _| a.store.document(doc1).unwrap().selected_seq());
+    let at = point(w2, &vcx2, "Beat");
+    vcx2.simulate_click(at, Modifiers::none());
+    vcx2.run_until_parked();
+    let (one, two) = app.read_with(&vcx2, |a, _| {
+        (
+            a.store.document(doc1).unwrap().selected_seq(),
+            a.store.document(doc2).unwrap().selected_seq(),
+        )
+    });
+    assert_eq!(one, before);
+    assert_eq!(two, Some(1));
+}
+
+#[gpui::test]
+fn the_list_reads_nothing_per_frame(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.cx.run_until_parked();
+    let calls = s.fake.calls().len();
+    for _ in 0..10 {
+        s.cx.refresh().ok();
+        s.cx.run_until_parked();
+    }
+    assert_eq!(s.fake.calls().len(), calls);
+}

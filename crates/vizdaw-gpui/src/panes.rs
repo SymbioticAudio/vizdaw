@@ -835,6 +835,8 @@ pub fn note(view: PaneView, nothing_focused: bool) -> String {
         // The Media Pool draws itself (`crate::media_pool::pane`); only a
         // pane that cannot show it comes here.
         PaneView::MediaPool => String::new(),
+        // The Sequences view draws itself (`crate::sequences_pane`).
+        PaneView::Sequences => String::new(),
         v => format!("{} comes in a later version.", view_title(v)),
     }
 }
