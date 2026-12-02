@@ -107,6 +107,8 @@ pub struct DocumentModel {
     shows_faults: bool,
     /// The project format and mismatches, as last read.
     pub(crate) project_info: Option<vizdaw_ffi::ProjectInfoRow>,
+    /// The Region name field's draft (the inspector).
+    pub(crate) region_name_draft: Option<crate::inspector::RegionNameDraft>,
     pub(crate) media_version: u64,
     /// Disk too slow was dismissed; a transport read without an underrun
     /// clears it (the transport model shares it).
@@ -319,6 +321,7 @@ impl DocumentModel {
             problems: vec![],
             shows_faults: false,
             project_info: None,
+            region_name_draft: None,
             media_version: 0,
             disk_warning_dismissed: Arc::new(AtomicBool::new(false)),
             opened_file: false,
