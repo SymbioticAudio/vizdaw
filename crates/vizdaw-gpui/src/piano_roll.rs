@@ -8,8 +8,8 @@
 //! under every C), the grid, the shown tracks' notes in their colours
 //! (the edit track's on top), the selected range's shade and the
 //! playhead. The audio region strip (`region_strip`) sits under the
-//! notes; the expression pane is not here yet, and no space is kept for
-//! it.
+//! notes, and the expression pane (`expression_pane`) under the strip; a
+//! short roll clips the pane, where the strip gives up its height first.
 //!
 //! The roll has its own time axis (`pianoRoll.ticksPerPoint`, saved) and
 //! pitch scroll (not saved). The wheel scrolls; with the secondary
@@ -61,6 +61,7 @@ use crate::arrangement::{
     with_alpha,
 };
 use crate::detail_pane;
+use crate::expression_pane::{self, ExpressionState};
 use crate::list_editor::{Entry, bar_menu};
 use crate::region_strip::{self, StripState};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -192,6 +193,9 @@ pub struct PianoRoll {
     pub(crate) strip_pointer: StripPointer,
     /// The strip has asked for the mixer (once per mounting).
     pub(crate) mixer_asked: Rc<Cell<bool>>,
+    /// The expression pane's bounds at the last draw (zero while it is
+    /// hidden).
+    pub(crate) expression_layout: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl PianoRoll {
@@ -222,6 +226,7 @@ impl PianoRoll {
             strip_layout: Rc::default(),
             strip_pointer: StripPointer::default(),
             mixer_asked: Rc::default(),
+            expression_layout: Rc::default(),
         }
     }
 
@@ -258,6 +263,11 @@ impl PianoRoll {
     /// The region strip's bounds at the last draw (window points).
     pub fn strip_bounds(&self) -> Bounds<Pixels> {
         self.strip_layout.get()
+    }
+
+    /// The expression pane's bounds at the last draw (window points).
+    pub fn expression_bounds(&self) -> Bounds<Pixels> {
+        self.expression_layout.get()
     }
 
     /// The region strip's press and region move.
@@ -339,6 +349,7 @@ impl PianoRoll {
         self.notes_drawn.set(0);
         self.playhead.set(None);
         self.strip_layout.set(Bounds::default());
+        self.expression_layout.set(Bounds::default());
         self.strip_pointer = StripPointer::default();
         self.mixer_asked.set(false);
     }
@@ -459,6 +470,8 @@ pub struct RollState {
     edit_lane: Option<LaneRef>,
     /// The audio region strip, when it shows.
     pub(crate) strip: Option<StripState>,
+    /// The expression pane, when it shows.
+    pub(crate) expression: Option<ExpressionState>,
 }
 
 impl RollState {
@@ -527,6 +540,7 @@ impl RollState {
         );
         Some(RollState {
             strip: StripState::of(doc, slot, axis, &bars),
+            expression: ExpressionState::of(doc, slot),
             tool: doc.tool(),
             show_keyboard: doc.layout().piano_roll.show_keyboard,
             exact: doc.exact_mode(),
@@ -565,6 +579,7 @@ pub(crate) fn render(
     let bar = bar(roll, &state, &mut scope.container(), window, cx);
     let keyboard = keyboard(roll, &state, &mut scope.container(), cx);
     let strip = state.strip.take();
+    let expression = state.expression.take();
     let notes = note_canvas(roll, state, &mut scope.container(), cx);
     let strip = match strip {
         Some(s) => Some(region_strip::render(
@@ -576,6 +591,18 @@ pub(crate) fn render(
         )),
         None => {
             roll.strip_layout.set(Bounds::default());
+            None
+        }
+    };
+    let expression = match expression {
+        Some(e) => Some(expression_pane::render(
+            roll,
+            e,
+            roll.axis,
+            &mut scope.container(),
+        )),
+        None => {
+            roll.expression_layout.set(Bounds::default());
             None
         }
     };
@@ -603,6 +630,7 @@ pub(crate) fn render(
                 .child(notes),
         )
         .children(strip)
+        .children(expression)
         .into_any_element()
 }
 

@@ -490,7 +490,10 @@ pub(crate) fn render(
     div()
         .id("piano-roll-strip")
         .relative()
-        .flex_none()
+        // Its height is the lines'; it never grows, and gives way before
+        // the notes' least height and the expression pane.
+        .flex_shrink(1.)
+        .min_h_0()
         .w_full()
         .h(px(height))
         .overflow_hidden()

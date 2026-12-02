@@ -69,8 +69,9 @@ fn setup(cx: &mut TestAppContext, fake: FakeSession) -> Setup {
 /// The roll fake with a Piano Roll on `target`.
 fn roll_on(cx: &mut TestAppContext, fake: FakeSession, target: EditorTarget) -> Setup {
     let mut s = setup(cx, fake);
-    // A pane tall enough for a couple of octaves.
-    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 360.));
+    // A pane tall enough for a couple of octaves, and for the expression
+    // pane (96) under them.
+    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 360. + 96.));
     s.update_model(|d| d.open_detail(target, Some(DetailEditorKind::PianoRoll)));
     // The first frame measures the canvas; the next centres in it.
     s.cx.run_until_parked();
@@ -302,6 +303,9 @@ impl Setup {
 #[gpui::test]
 fn editors_piano_roll_opens_the_roll(cx: &mut TestAppContext) {
     let mut s = setup(cx, roll_fake());
+    // This test lists the pane's buttons, which are the bar's: the
+    // expression pane's own button (its tests are below) is left out.
+    s.update_model(|d| d.update_layout(|l| l.piano_roll.show_expression = false));
     assert!(s.find("group", ROLL).is_none());
     assert_eq!(s.menu_item("Editors", "Piano Roll"), (true, None));
 
@@ -1614,4 +1618,75 @@ fn the_audio_toggle_hides_the_strip_and_is_saved(cx: &mut TestAppContext) {
     assert_eq!(saved["pianoRoll"]["showRegions"], false);
     s.click("button", "Audio");
     assert!(s.find("group", STRIP).is_some());
+}
+
+const BEND_PANE: &str = "Expression: Per-Note Pitch Bend";
+
+impl Setup {
+    fn pane_bounds(&mut self) -> Bounds<Pixels> {
+        self.element("group", BEND_PANE).bounds
+    }
+}
+
+#[gpui::test]
+fn the_pane_shows_under_the_notes_with_its_kind(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    let pane = s.pane_bounds();
+    let canvas = s.canvas();
+    assert_eq!(pane.size.height, px(96.));
+    assert_eq!(
+        pane.origin.y,
+        canvas.origin.y + canvas.size.height,
+        "no strip: right under the notes"
+    );
+    let side = s.element("button", "Bend");
+    assert_eq!(side.bounds.size.width, px(64.));
+    assert_eq!(side.bounds.origin, pane.origin);
+    let group = s.element("group", BEND_PANE);
+    assert!(s.inside(&group).iter().any(|e| e.label == "Bend"));
+}
+
+#[gpui::test]
+fn the_pane_sits_under_the_strip(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let strip = s.element("group", STRIP).bounds;
+    let pane = s.pane_bounds();
+    assert_eq!(strip.size.height, px(23.));
+    assert_eq!(pane.origin.y, strip.origin.y + strip.size.height);
+    assert_eq!(pane.size.height, px(96.));
+}
+
+/// Swift's container: the pane keeps 96 and the notes keep 80; the strip
+/// gives way first.
+#[gpui::test]
+fn the_strip_yields_before_the_pane(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 230.));
+    s.cx.run_until_parked();
+    let canvas = s.canvas().size.height;
+    let pane = s.pane_bounds().size.height;
+    let strip = s
+        .find("group", STRIP)
+        .map_or(px(0.), |e| e.bounds.size.height);
+    assert!(
+        canvas + strip + pane < px(80. + 23. + 96.),
+        "precondition: a short roll"
+    );
+    assert!(canvas >= px(80.), "the notes keep 80");
+    assert_eq!(pane, px(96.), "the pane keeps its height");
+    assert!(strip < px(23.), "the strip gives way");
+}
+
+#[gpui::test]
+fn the_pane_hides_with_show_expression_off(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    let before = s.canvas().size.height;
+    s.update_model(|d| d.update_layout(|l| l.piano_roll.show_expression = false));
+    assert!(s.find("group", BEND_PANE).is_none());
+    assert!(s.find("button", "Bend").is_none());
+    assert_eq!(
+        s.canvas().size.height,
+        before + px(96.),
+        "the notes get the room"
+    );
 }
