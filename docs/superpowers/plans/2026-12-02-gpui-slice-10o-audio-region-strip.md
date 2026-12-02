@@ -1098,4 +1098,10 @@ Each gets or keeps a backlog row (Task 7).
 
 ## Outcome
 
-To be filled by Task 7.
+Six implementation tasks plus this docs task (5090095f plan commit; implementation f45bb74b..9423fc87, then this docs commit), each task reviewed and approved, with no fix round. Controller rulings, with their cost if wrong:
+
+1. Planning rulings 1-8 stand as written (one wave cache per view; the strip is one canvas with Swift's hit test; the press model is `StripPointer` in the app crate). Cost if wrong: a rework of the strip's model.
+2. Ruling 3: a line's title falls back to the track's output name until the mixer is made, once per mount from a deferred call. Cost if wrong: a brief wrong title.
+3. Ruling 6: the region drag and the "Audio" toggle are covered by GPUI tests and by hand (M40/L46), not the e2e (no `ui.drag`; the bar may clip at the Linux CI width). Cost if wrong: no channel coverage for those two.
+4. Task 6: the e2e clicks by point, because the tree nodes carry no press action, and waits for one region (the roll lists on-screen regions only, as Swift). Cost if wrong: a looser e2e.
+5. Left out, with backlog rows: the strip's handles and fade-shape menu, the drop, the accessibility press, and the Expression pane (README 45). The review's minors are in the "GPUI slice 10o: review leftovers" row. The strip row's height in a 720 px pane is unverified until M40/L46.
