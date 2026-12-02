@@ -18,6 +18,7 @@ use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::snapshot::KeySlotRow;
 use vizdaw_gpui::registry::Element;
 use vizdaw_gpui::sequences_pane::{DELETE_DETAIL, DELETE_QUESTION};
+use vizdaw_gpui::sheets::{key_slot, sequence_comment};
 use vizdaw_gpui::{AppState, DocumentWindow};
 
 struct Setup {
@@ -571,6 +572,7 @@ fn comment_and_slot_begin_their_drafts(cx: &mut TestAppContext) {
     s.right_click_row("Groove");
     s.click("menuitem", "Comment\u{2026}");
     assert_eq!(s.model(|d| d.comment_draft().map(|c| c.seq)), Some(2));
+    s.click("button", "Cancel");
     s.right_click_row("Beat");
     s.click("menuitem", "Keyboard Slot\u{2026}");
     assert_eq!(s.model(|d| d.slot_draft().map(|c| c.seq)), Some(1));
@@ -688,4 +690,184 @@ fn the_menus_act_on_their_own_window(cx: &mut TestAppContext) {
             .count()
     };
     assert_eq!((dups(&first), dups(&second)), (1, 0));
+}
+
+fn set_comment(seq: u64, comment: &str) -> EditCommand {
+    EditCommand::Sequence {
+        edit: SequenceEdit::SetComment {
+            seq,
+            comment: comment.into(),
+        },
+    }
+}
+
+fn set_slot(seq: u64, slot: Option<(&str, u8)>) -> EditCommand {
+    EditCommand::Sequence {
+        edit: SequenceEdit::SetKeyboardSlot {
+            seq,
+            slot: slot.map(|(key, modifiers)| KeySlotRow {
+                key: key.into(),
+                modifiers,
+            }),
+        },
+    }
+}
+
+impl Setup {
+    fn sheet(&mut self) -> Option<String> {
+        self.window
+            .read_with(&self.cx, |v, _| v.sheet_label())
+            .unwrap()
+    }
+
+    fn status(&mut self) -> Option<String> {
+        self.model(|d| d.status().map(str::to_owned))
+    }
+}
+
+#[gpui::test]
+fn comment_saves_the_typed_text(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Song");
+    s.click("menuitem", "Comment\u{2026}");
+    assert_eq!(s.sheet().as_deref(), Some(sequence_comment::TITLE));
+    // The current selection moves; the sheet still saves to Song.
+    s.update_model(|d| d.choose(Some(2)));
+    s.cx.simulate_input("verse idea");
+    s.click("button", "Save");
+    assert_eq!(s.edits(), [set_comment(3, "verse idea")]);
+    assert_eq!(s.sheet(), None);
+}
+
+#[gpui::test]
+fn comment_cancel_sends_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Song");
+    s.click("menuitem", "Comment\u{2026}");
+    s.cx.simulate_input("x");
+    s.click("button", "Cancel");
+    assert!(s.edits().is_empty());
+    assert_eq!(s.sheet(), None);
+    assert!(s.model(|d| d.comment_draft().is_none()));
+}
+
+fn open_slot(s: &mut Setup, name: &str) {
+    s.right_click_row(name);
+    s.click("menuitem", "Keyboard Slot\u{2026}");
+    assert_eq!(s.sheet().as_deref(), Some(key_slot::TITLE));
+}
+
+#[gpui::test]
+fn key_slot_saves_option_a(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    open_slot(&mut s, "Song");
+    assert!(s.find("textfield", key_slot::KEY_PLACEHOLDER).is_some());
+    s.cx.simulate_input("a");
+    s.click("checkbox", "\u{2325}");
+    s.click("button", "Save");
+    assert_eq!(s.edits(), [set_slot(3, Some(("a", 4)))]);
+    assert_eq!(s.sheet(), None);
+}
+
+#[gpui::test]
+fn the_toggles_come_in_swifts_order(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    open_slot(&mut s, "Song");
+    let labels: Vec<_> = s
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "checkbox")
+        .map(|e| e.label)
+        .collect();
+    assert_eq!(labels, ["\u{2303}", "\u{2325}", "\u{21E7}", "\u{2318}"]);
+}
+
+#[gpui::test]
+fn a_clashing_slot_keeps_the_sheet_open(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    open_slot(&mut s, "Song");
+    s.cx.simulate_input("s");
+    s.click("checkbox", "\u{2318}");
+    s.click("button", "Save");
+    assert_eq!(s.sheet().as_deref(), Some(key_slot::TITLE));
+    assert!(
+        s.find("text", "\u{2318}S is the key of \u{201C}Save\u{201D}.")
+            .is_some(),
+        "{:#?}",
+        s.elements()
+    );
+    assert!(s.edits().is_empty());
+    s.click("checkbox", "\u{2318}");
+    s.click("checkbox", "\u{2303}");
+    s.click("button", "Save");
+    assert_eq!(s.sheet(), None);
+    assert_eq!(s.edits(), [set_slot(3, Some(("s", 2)))]);
+}
+
+#[gpui::test]
+fn an_empty_key_clears_the_slot(cx: &mut TestAppContext) {
+    let mut groove = seq(2, "Groove", false, 2);
+    groove.keyboard_slot = Some(KeySlotRow {
+        key: "g".into(),
+        modifiers: 4,
+    });
+    let f = FakeSession::new(vec![
+        seq(1, "Beat", false, 1),
+        groove,
+        seq(3, "Song", true, 0),
+    ]);
+    let mut s = setup(cx, f);
+    open_slot(&mut s, "Groove");
+    s.cx.simulate_keystrokes("secondary-a backspace");
+    s.click("button", "Save");
+    assert_eq!(s.edits(), [set_slot(2, None)]);
+    assert_eq!(s.sheet(), None);
+}
+
+#[gpui::test]
+fn return_and_escape_in_the_key_field_save_and_cancel(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    open_slot(&mut s, "Song");
+    s.cx.simulate_input("q");
+    s.cx.simulate_keystrokes("enter");
+    s.cx.run_until_parked();
+    assert_eq!(s.edits(), [set_slot(3, Some(("q", 0)))]);
+    assert_eq!(s.sheet(), None);
+    open_slot(&mut s, "Song");
+    s.cx.simulate_input("j");
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert_eq!(s.edits().len(), 1);
+    assert_eq!(s.sheet(), None);
+    assert!(s.model(|d| d.slot_draft().is_none()));
+}
+
+struct NoCalls;
+
+impl vizdaw_gpui::control::CallSource for NoCalls {
+    fn next_call(&self) -> Option<core_control::server::Call> {
+        None
+    }
+    fn reply(&self, _: u64, _: Result<serde_json::Value, core_control::ControlError>) -> bool {
+        true
+    }
+}
+
+#[gpui::test]
+fn under_the_channel_the_sheets_open_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.cx.update(|_, cx| vizdaw_gpui::control::pump(&NoCalls, cx));
+    s.right_click_row("Song");
+    s.click("menuitem", "Comment\u{2026}");
+    assert_eq!(s.sheet(), None);
+    assert_eq!(
+        s.status().as_deref(),
+        Some(sequence_comment::COMMENT_ON_CHANNEL)
+    );
+    s.right_click_row("Song");
+    s.click("menuitem", "Keyboard Slot\u{2026}");
+    assert_eq!(s.sheet(), None);
+    assert_eq!(s.status().as_deref(), Some(key_slot::SLOT_ON_CHANNEL));
+    assert!(s.edits().is_empty());
+    assert!(s.model(|d| d.comment_draft().is_none() && d.slot_draft().is_none()));
 }

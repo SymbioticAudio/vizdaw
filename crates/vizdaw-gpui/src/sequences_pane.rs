@@ -159,12 +159,8 @@ fn menu_entries(
         on(DUPLICATE, |this, seq, _, cx| {
             this.with_model(cx, |d| d.duplicate_sequence(seq));
         }),
-        on(COMMENT, |this, seq, _, cx| {
-            this.with_model(cx, |d| d.begin_comment(seq));
-        }),
-        on(KEY_SLOT, |this, seq, _, cx| {
-            this.with_model(cx, |d| d.begin_slot(seq));
-        }),
+        on(COMMENT, crate::sheets::sequence_comment::show),
+        on(KEY_SLOT, crate::sheets::key_slot::show),
         templates,
         CascadeEntry::Separator,
         on(DELETE, |this, seq, window, cx| {
