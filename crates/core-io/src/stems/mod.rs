@@ -1,11 +1,17 @@
 //! Importing a folder of exported stems (WAV and MIDI) as a project: this
-//! part reads the folder and groups its files into tracks.
+//! part reads the folder, groups its files into tracks, and works out the
+//! project's tempo and meter maps from the MIDI files' own.
 
 mod folder;
+mod grid;
 
 use std::path::PathBuf;
 
 pub use folder::{group, list, read, role_of};
+pub use grid::{
+    FIT_LIMIT, GRID_LIMIT, Grid, MAX_BEATS, MapOf, beat_times, choose, max_error, shift_for,
+    shift_meter, smooth,
+};
 
 /// What a stem is, in the order its track goes in; `Ord` is that order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
