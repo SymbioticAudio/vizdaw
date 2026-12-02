@@ -680,8 +680,9 @@ fn block_menu(
     let view = cx.entity().downgrade();
     let choose = |title: &'static str| {
         let view = view.clone();
-        CascadeEntry::item(title, move |_, cx| {
-            view.update(cx, |v, cx| v.block_menu_choose(title, cx)).ok();
+        CascadeEntry::item(title, move |window, cx| {
+            view.update(cx, |v, cx| v.block_menu_choose(title, window, cx))
+                .ok();
         })
     };
     let mut items = vec![];
@@ -2265,10 +2266,15 @@ impl DocumentWindow {
     }
 
     /// A block menu item.
-    fn block_menu_choose(&mut self, title: &str, cx: &mut Context<Self>) {
+    fn block_menu_choose(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.arrangement.block_menu.take() else {
             return;
         };
+        if title == PARAMETERS {
+            crate::sheets::reference::show(self, menu.lane, &menu.block, window, cx);
+            cx.notify();
+            return;
+        }
         self.with_model(cx, |d| match title {
             OPEN_IN_PIANO_ROLL => {
                 open_block_detail(d, menu.lane, &menu.block, DetailEditorKind::PianoRoll)
@@ -2278,8 +2284,6 @@ impl DocumentWindow {
                 d.make_reference_from_block(menu.lane, &menu.block);
             }
             OPEN_SEQUENCE => d.open_reference(&menu.block),
-            // Task 5 shows the sheet; for now the draft only starts.
-            PARAMETERS => d.edit_reference(menu.lane, &menu.block),
             MAKE_PRIVATE_COPY | FLATTEN => {
                 if let Some(event) = menu.block.events.first().copied() {
                     if title == FLATTEN {

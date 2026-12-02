@@ -2161,3 +2161,103 @@ fn a_block_menu_acts_on_its_own_window(cx: &mut TestAppContext) {
             .all(|e| !matches!(e, EditCommand::Reference { .. }))
     );
 }
+
+fn reference_fake(loops: i64) -> FakeSession {
+    let f = editor_fake();
+    f.set_events(
+        3,
+        30,
+        vec![EventRow {
+            kind: EventKindRow::Reference,
+            ref_seq: Some(2),
+            duration: 4 * BAR,
+            ref_loops: loops as u32,
+            ..EventRow::blank(7, 0, EventKindRow::Reference)
+        }],
+    );
+    f
+}
+
+fn open_parameters(s: &mut Setup) {
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", PARAMETERS);
+}
+
+fn sheet_label(s: &mut Setup) -> Option<String> {
+    s.window.read_with(&s.cx, |v, _| v.sheet_label()).unwrap()
+}
+
+#[gpui::test]
+fn parameters_opens_the_reference_sheet_on_its_draft(cx: &mut TestAppContext) {
+    let mut s = setup(cx, reference_fake(2));
+    open_parameters(&mut s);
+    assert_eq!(
+        sheet_label(&mut s).as_deref(),
+        Some(vizdaw_gpui::sheets::reference::LABEL)
+    );
+    assert!(s.find("text", "Repeats: 2").is_some());
+    s.click("button", "Increase Transpose");
+    s.click("button", "Increase Transpose");
+    assert!(s.find("text", "Transpose: 2 semitones").is_some());
+    s.fake.clear_calls();
+    s.click("button", "Apply");
+    assert_eq!(
+        reference_edits(&s),
+        [ReferenceEdit::SetParams {
+            event: 7,
+            length: None,
+            loop_count: 2,
+            transpose: 2
+        }]
+    );
+    assert_eq!(sheet_label(&mut s), None);
+}
+
+#[gpui::test]
+fn cancel_sends_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, reference_fake(2));
+    open_parameters(&mut s);
+    s.fake.clear_calls();
+    s.click("button", "Increase Transpose");
+    s.click("button", "Cancel");
+    assert!(reference_edits(&s).is_empty());
+    assert_eq!(sheet_label(&mut s), None);
+    assert!(s.model(|d| d.reference_draft().is_none()));
+}
+
+#[gpui::test]
+fn the_steppers_follow_their_toggles(cx: &mut TestAppContext) {
+    let mut s = setup(cx, reference_fake(2));
+    open_parameters(&mut s);
+    let len = "Increase Length";
+    assert!(!s.element("button", len).enabled);
+    s.click("checkbox", "Use the sequence's length");
+    assert!(s.element("button", len).enabled);
+    assert!(s.element("button", "Increase Repeats").enabled);
+    s.click("checkbox", "Fill the length with repeats");
+    assert!(!s.element("button", "Increase Repeats").enabled);
+}
+
+struct NoCalls;
+
+impl vizdaw_gpui::control::CallSource for NoCalls {
+    fn next_call(&self) -> Option<core_control::server::Call> {
+        None
+    }
+    fn reply(&self, _: u64, _: Result<serde_json::Value, core_control::ControlError>) -> bool {
+        true
+    }
+}
+
+#[gpui::test]
+fn under_the_channel_parameters_opens_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, reference_fake(2));
+    s.cx.update(|_, cx| control::pump(&NoCalls, cx));
+    open_parameters(&mut s);
+    assert_eq!(sheet_label(&mut s), None);
+    assert_eq!(
+        s.status().as_deref(),
+        Some(vizdaw_gpui::sheets::reference::ON_CHANNEL)
+    );
+    assert!(s.model(|d| d.reference_draft().is_none()));
+}
