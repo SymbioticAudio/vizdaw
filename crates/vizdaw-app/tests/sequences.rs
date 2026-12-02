@@ -5,10 +5,11 @@ mod support;
 
 use std::sync::Arc;
 
+use core_control::bindings::{Chord, Keymap, OPTION, SHIFT};
 use support::{block_row, demo_fake, editor_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::editor::EditorLayout;
-use vizdaw_app::sequences::{key_slot_text, moved, sorted};
+use vizdaw_app::sequences::{key_slot_text, moved, slot_at, sorted};
 use vizdaw_app::testing::seq;
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::VizError;
@@ -235,4 +236,136 @@ fn a_refused_template_says_why() {
     assert_eq!(m.selected_seq(), before);
     assert_eq!(m.status(), Some("no"));
     assert!(f.templates().is_empty());
+}
+
+fn slot(key: &str, modifiers: u8) -> Option<KeySlotRow> {
+    Some(KeySlotRow {
+        key: key.into(),
+        modifiers,
+    })
+}
+
+/// Types `key` with the modifier bits into the open slot draft.
+fn type_slot(m: &mut DocumentModel, key: &str, modifiers: u8) {
+    let mut d = m.slot_draft().cloned().unwrap();
+    d.key = key.into();
+    d.shift = modifiers & 1 != 0;
+    d.control = modifiers & 2 != 0;
+    d.option = modifiers & 4 != 0;
+    d.command = modifiers & 8 != 0;
+    m.set_slot_draft(d);
+}
+
+#[test]
+fn comments_and_slots_are_commands() {
+    let (f, mut m) = model();
+    let keys = Keymap::default();
+    m.begin_comment(3);
+    m.set_comment_text("verse idea");
+    m.commit_comment();
+    m.begin_slot(3);
+    type_slot(&mut m, "a", 4);
+    m.commit_slot(&keys);
+    m.begin_slot(3);
+    type_slot(&mut m, "  ", 0);
+    m.commit_slot(&keys);
+    assert_eq!(
+        f.edits(),
+        [
+            seq_edit(SequenceEdit::SetComment {
+                seq: 3,
+                comment: "verse idea".into()
+            }),
+            seq_edit(SequenceEdit::SetKeyboardSlot {
+                seq: 3,
+                slot: slot("a", 4)
+            }),
+            seq_edit(SequenceEdit::SetKeyboardSlot { seq: 3, slot: None }),
+        ]
+    );
+    assert!(m.comment_draft().is_none() && m.slot_draft().is_none());
+}
+
+#[test]
+fn a_slot_that_is_a_commands_key_is_refused() {
+    let (f, mut m) = model();
+    let keys = Keymap::default();
+    m.begin_slot(3);
+    type_slot(&mut m, "s", 8);
+    m.commit_slot(&keys);
+    assert_eq!(
+        m.slot_draft().unwrap().problem.as_deref(),
+        Some("⌘S is the key of “Save”.")
+    );
+    assert!(f.edits().is_empty(), "nothing set");
+    type_slot(&mut m, "s", 2);
+    m.commit_slot(&keys);
+    assert!(m.slot_draft().is_none());
+    m.begin_slot(3);
+    type_slot(&mut m, "=", 0);
+    m.commit_slot(&keys);
+    assert_eq!(
+        m.slot_draft().unwrap().problem.as_deref(),
+        Some("= is the key of “Tie”."),
+        "step entry's keys are refused too"
+    );
+    type_slot(&mut m, "q", 8);
+    m.commit_slot(&keys);
+    assert_eq!(
+        m.slot_draft().unwrap().problem.as_deref(),
+        Some("⌘Q is the key of “Quit VizDAW”.")
+    );
+    m.cancel_slot();
+    assert_eq!(
+        f.edits().last(),
+        Some(&seq_edit(SequenceEdit::SetKeyboardSlot {
+            seq: 3,
+            slot: slot("s", 2)
+        }))
+    );
+}
+
+#[test]
+fn the_slot_and_comment_drafts_hold_the_keyboard() {
+    let (_f, mut m) = model();
+    m.begin_comment(3);
+    assert!(!m.transport_keys_enabled());
+    m.cancel_comment();
+    assert!(m.transport_keys_enabled());
+    assert!(m.comment_draft().is_none());
+    m.begin_slot(3);
+    assert!(!m.transport_keys_enabled());
+    m.cancel_slot();
+    assert!(m.transport_keys_enabled());
+    assert!(m.slot_draft().is_none());
+}
+
+#[test]
+fn begin_slot_reads_the_saved_slot() {
+    let f = editor_fake();
+    let mut s = f.snap();
+    s.sequences
+        .iter_mut()
+        .find(|q| q.id == 3)
+        .unwrap()
+        .keyboard_slot = slot("g", 4);
+    let mut m = DocumentModel::new(Arc::new(f)).unwrap();
+    m.apply(s);
+    m.begin_slot(3);
+    let d = m.slot_draft().unwrap();
+    assert_eq!(d.key, "g");
+    assert!(d.option && !d.shift && !d.control && !d.command);
+    assert_eq!(d.slot(), slot("g", 4));
+}
+
+#[test]
+fn a_slot_press_finds_its_sequence() {
+    let mut r = rows();
+    r[1].keyboard_slot = slot("g", 4);
+    assert_eq!(slot_at(Chord::of_slot("g", OPTION).unwrap(), &r), Some(2));
+    assert_eq!(
+        slot_at(Chord::of_slot("g", OPTION | SHIFT).unwrap(), &r),
+        None
+    );
+    assert_eq!(slot_at(Chord::of_slot("h", OPTION).unwrap(), &r), None);
 }

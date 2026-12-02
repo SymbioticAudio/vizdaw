@@ -4,11 +4,15 @@
 
 use std::collections::{HashMap, HashSet};
 
+use core_control::bindings::{Chord, Keymap};
+use core_control::registry;
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::snapshot::{KeySlotRow, SeqRow};
+use vizdaw_ffi::step::StepInputRow;
 
 use crate::DocumentModel;
+use crate::alerts::AlertItem;
 
 /// The first section's heading.
 pub const TOP_LEVEL: &str = "Top-level";
@@ -281,5 +285,183 @@ impl DocumentModel {
                 delete_references: true,
             },
         });
+    }
+}
+
+/// The text-editing owner of the comment field.
+pub const COMMENT_OWNER: &str = "sequence-comment";
+/// The text-editing owner of the keyboard slot field.
+pub const SLOT_OWNER: &str = "sequence-slot";
+
+/// A sequence's comment being typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentDraft {
+    pub seq: u64,
+    pub text: String,
+}
+
+/// A sequence's keyboard slot being typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeySlotDraft {
+    pub seq: u64,
+    pub key: String,
+    pub shift: bool,
+    pub control: bool,
+    pub option: bool,
+    pub command: bool,
+    /// Why the slot was refused, while the draft stays open.
+    pub problem: Option<String>,
+}
+
+impl KeySlotDraft {
+    /// The slot typed: the trimmed key with its modifier bits (shift 1,
+    /// control 2, option 4, command 8); `None` when the key is empty.
+    pub fn slot(&self) -> Option<KeySlotRow> {
+        let key = self.key.trim();
+        if key.is_empty() {
+            return None;
+        }
+        let modifiers = u8::from(self.shift)
+            | u8::from(self.control) << 1
+            | u8::from(self.option) << 2
+            | u8::from(self.command) << 3;
+        Some(KeySlotRow {
+            key: key.to_owned(),
+            modifiers,
+        })
+    }
+}
+
+/// What a refused slot says: the slot as menus show it, and the command
+/// (by its title) that already has the key.
+pub fn clash_message(slot: &KeySlotRow, holder: &str) -> String {
+    let title = registry::find(holder).map_or(holder, |s| s.title);
+    format!(
+        "{} is the key of \u{201C}{}\u{201D}.",
+        key_slot_text(Some(slot)),
+        title
+    )
+}
+
+/// The first sequence whose keyboard slot is `chord`.
+pub fn slot_at(chord: Chord, sequences: &[SeqRow]) -> Option<u64> {
+    sequences
+        .iter()
+        .find(|q| {
+            q.keyboard_slot
+                .as_ref()
+                .and_then(|s| Chord::of_slot(&s.key, s.modifiers & 15))
+                == Some(chord)
+        })
+        .map(|q| q.id)
+}
+
+impl DocumentModel {
+    pub fn begin_comment(&mut self, seq: u64) {
+        let text = self
+            .snapshot()
+            .sequences
+            .iter()
+            .find(|q| q.id == seq)
+            .map(|q| q.comment.clone())
+            .unwrap_or_default();
+        self.comment_draft = Some(CommentDraft { seq, text });
+        self.begin_text_editing(COMMENT_OWNER);
+    }
+
+    pub fn comment_draft(&self) -> Option<&CommentDraft> {
+        self.comment_draft.as_ref()
+    }
+
+    pub fn set_comment_text(&mut self, text: &str) {
+        if let Some(d) = self.comment_draft.as_mut() {
+            d.text = text.to_owned();
+        }
+    }
+
+    pub fn cancel_comment(&mut self) {
+        self.comment_draft = None;
+        self.end_text_editing(COMMENT_OWNER);
+    }
+
+    /// Sends the comment as typed.
+    pub fn commit_comment(&mut self) {
+        self.end_text_editing(COMMENT_OWNER);
+        let Some(d) = self.comment_draft.take() else {
+            return;
+        };
+        self.edit(EditCommand::Sequence {
+            edit: SequenceEdit::SetComment {
+                seq: d.seq,
+                comment: d.text,
+            },
+        });
+    }
+
+    pub fn begin_slot(&mut self, seq: u64) {
+        let slot = self
+            .snapshot()
+            .sequences
+            .iter()
+            .find(|q| q.id == seq)
+            .and_then(|q| q.keyboard_slot.clone());
+        let m = slot.as_ref().map_or(0, |s| s.modifiers);
+        self.slot_draft = Some(KeySlotDraft {
+            seq,
+            key: slot.map(|s| s.key).unwrap_or_default(),
+            shift: m & 1 != 0,
+            control: m & 2 != 0,
+            option: m & 4 != 0,
+            command: m & 8 != 0,
+            problem: None,
+        });
+        self.begin_text_editing(SLOT_OWNER);
+    }
+
+    pub fn slot_draft(&self) -> Option<&KeySlotDraft> {
+        self.slot_draft.as_ref()
+    }
+
+    pub fn set_slot_draft(&mut self, d: KeySlotDraft) {
+        self.slot_draft = Some(d);
+    }
+
+    pub fn cancel_slot(&mut self) {
+        self.slot_draft = None;
+        self.end_text_editing(SLOT_OWNER);
+    }
+
+    /// Sets the slot; a key that is a command's is refused and the draft
+    /// stays open saying why. An empty key clears the slot.
+    pub fn commit_slot(&mut self, keys: &Keymap) {
+        let Some(mut d) = self.slot_draft.take() else {
+            return;
+        };
+        let slot = d.slot();
+        if let Some(slot) = &slot {
+            if let Some(holder) = keys.slot_clash(&slot.key, slot.modifiers) {
+                d.problem = Some(clash_message(slot, holder));
+                self.slot_draft = Some(d);
+                return;
+            }
+        }
+        self.end_text_editing(SLOT_OWNER);
+        self.edit(EditCommand::Sequence {
+            edit: SequenceEdit::SetKeyboardSlot { seq: d.seq, slot },
+        });
+    }
+
+    /// A sequence's keyboard slot was pressed: with step entry on it
+    /// enters a reference to the sequence; otherwise the sequence is shown
+    /// and plays from its start. A refusal's message is the `Err`.
+    pub fn press_slot(&mut self, seq: u64) -> Result<(), String> {
+        if self.step_entry_on() {
+            return self
+                .step_input(StepInputRow::Reference { seq })
+                .map_err(|e| e.message);
+        }
+        self.choose(Some(seq));
+        self.start_playing(Some(0), None)
+            .map_err(|e| AlertItem::from_error(&e, "").message)
     }
 }

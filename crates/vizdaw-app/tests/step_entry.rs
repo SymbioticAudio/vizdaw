@@ -605,3 +605,17 @@ fn reserve_number_row_is_a_preference() {
     assert!(Prefs::at(&path).reserve_number_row());
     assert!(!Prefs::in_memory().reserve_number_row());
 }
+
+#[test]
+fn keyboard_slots_play_their_sequence_or_enter_a_reference() {
+    let (f, mut m) = demo();
+    assert_eq!(m.press_slot(1), Ok(()));
+    assert_eq!(m.selected_seq(), Some(1));
+    assert_eq!(f.plays_from().last(), Some(&(1, 0, None)));
+    f.set_playing(false);
+    m.choose(Some(3));
+    go("step.entry", &mut m).unwrap();
+    assert_eq!(m.press_slot(1), Ok(()));
+    assert_eq!(inputs(&f).last(), Some(&StepInputRow::Reference { seq: 1 }));
+    assert_eq!(m.selected_seq(), Some(3), "entered, not played");
+}
