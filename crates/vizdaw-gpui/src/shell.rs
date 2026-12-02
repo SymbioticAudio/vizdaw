@@ -2311,7 +2311,7 @@ impl DocumentWindow {
     /// The window's root: its key context, focus, key handlers and
     /// actions, filling the window.
     fn root(&self, cx: &mut Context<Self>) -> gpui::Div {
-        div()
+        crate::co_producer::probe::watch_input(div())
             .key_context(self.key_context(cx).as_str())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))

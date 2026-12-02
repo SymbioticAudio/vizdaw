@@ -118,6 +118,7 @@ pub fn from_menu(doc: &mut DocumentModel) -> Result<Ran, ControlError> {
     match doc.session().notes_path() {
         Ok(path) => Ok(Ran {
             open_notes: Some(path),
+            did_turn_off: false,
             ..ran(doc)
         }),
         Err(e) => {

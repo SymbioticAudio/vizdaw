@@ -12,8 +12,8 @@ profile="${1:-debug}"
 # `screenshot`: ui.screenshot draws the window offscreen (GPUI's
 # render_to_image, behind its test-support feature at this pin).
 case "$profile" in
-    debug) cargo build -p vizdaw-gpui --features screenshot && cargo build -p vizdaw-scan ;;
-    release) cargo build -p vizdaw-gpui --release --features screenshot && cargo build -p vizdaw-scan --release ;;
+    debug) cargo build -p vizdaw-gpui --features screenshot && cargo build -p vizdaw-scan -p vizdaw-mcp ;;
+    release) cargo build -p vizdaw-gpui --release --features screenshot && cargo build -p vizdaw-scan -p vizdaw-mcp --release ;;
     *) echo "usage: make-gpui-app.sh [debug|release]" >&2; exit 2 ;;
 esac
 
@@ -24,6 +24,10 @@ cp "target/$profile/vizdaw-gpui" "$app/Contents/MacOS/vizdaw-gpui"
 # The plug-in scanner the catalog runs, next to the app binary
 # (vizdaw-app session.rs `live_catalog`).
 cp "target/$profile/vizdaw-scan" "$app/Contents/MacOS/vizdaw-scan"
+# Co-Producer's server, next to the app binary, where Settings ›
+# Co-Producer points to it and the app checks its signature
+# (vizdaw-gpui co_producer/live.rs `server_path`).
+cp "target/$profile/vizdaw-mcp" "$app/Contents/MacOS/vizdaw-mcp"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

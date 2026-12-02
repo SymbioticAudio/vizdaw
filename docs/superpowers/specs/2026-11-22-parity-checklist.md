@@ -233,7 +233,7 @@ item (false: keys, the Keys settings and the control channel only).
 | automation.set_mode | Mixer | Set Automation Mode |  | false | S6a | S6a |
 | automation.gesture | Mixer | Automation Gesture |  | false | S6a | S6a |
 | automation.release_all | Mixer | Release Channel Touches |  | false | S6a | S6a |
-| automation.write | Mixer | Write Automation |  | false | | |
+| automation.write | Mixer | Write Automation |  | false | S10l (`automation_write_on_the_developer_channel`; on the Co-Producer socket only through `co_producer.apply`) | |
 | mixer.new_bus | Mixer | New Bus |  | false | S6a | S6a |
 | mixer.make_mine | Mixer | Make Mine |  | false | S10h (`mixer_commands` and GPUI strip tests; a marked strip is not reachable over the channel; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
 | mixer.set_colour | Mixer | Colour |  | false | S6b | S6b |
@@ -356,10 +356,10 @@ item (false: keys, the Keys settings and the control channel only).
 | plugins.new_channel_eq | Settings | Put an EQ on New Channels |  | false | S9c | S9c |
 | plugins.install_multiq | Settings | Install Multi-Q for Other Apps |  | false | S9c | S9c (unavailable: no bundled EQ on Linux) |
 | plugins.default_eq | Settings | EQ for New Channels |  | false | S9c | S9c |
-| settings.co_producer | Settings | Co-Producer |  | false | | |
-| settings.co_producer_answer | Settings | Answer Co-Producer Approval |  | false | | |
-| settings.co_producer_metrics | Settings | Count Where My Time Goes |  | false | | |
-| settings.delete_time_records | Settings | Delete All Time Records |  | false | | |
+| settings.co_producer | Settings | Co-Producer |  | false | S10l (`co_producer_channel`, `settings_co_producer`; `gpui_co_producer_over_mcp`) | |
+| settings.co_producer_answer | Settings | Answer Co-Producer Approval |  | false | S10l (`co_producer_sheet`; `gpui_co_producer_approval_over_mcp`) | |
+| settings.co_producer_metrics | Settings | Count Where My Time Goes |  | false | S10l (`co_producer_channel`, `co_producer_probe`; `gpui_co_producer_time_over_mcp`) | |
+| settings.delete_time_records | Settings | Delete All Time Records |  | false | S10l (`settings_co_producer`; `gpui_co_producer_time_over_mcp`) | |
 
 ### Key Bindings
 
@@ -391,7 +391,7 @@ editors). The record popover is a popover, not a window.
 | Media Pool | `media-pool` | S10j (window and right pane; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
 | Plugin Manager | `plugins` | S10a (`gpui_plugin_manager_lists_toggles_and_rescans`; on screen: M26) | S10a (CI run 46060100604; on screen: L32) |
 | Song Notes | `window.song_notes` (opens the notes file in the system's editor, not a window of its own) | S10j (`song_notes` tests; the channel answers the path; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
-| Licences | `licences` | S10k (`licences` tests in vizdaw-app and `licences_window` tests in vizdaw-gpui; on screen: M36) | |
+| Licences | `licences` | S10k (`licences` tests in vizdaw-app and `licences_window` tests in vizdaw-gpui; on screen: M36) | S10k (CI run 46800483293; on screen: L42) |
 | Settings: Appearance | Settings tab | S9b (user themes: later) | S9b (CI; on screen: L27) |
 | Settings: Editing | Settings tab | S9c (no consumers yet: backlog) | S9c (CI; on screen: owner check) |
 | Settings: Keys | Settings tab | S9c, S9d (Learn MIDI) | S9c, S9d (CI 45941286835; Learn MIDI; on screen: L28) |
@@ -400,7 +400,7 @@ editors). The record popover is a popover, not a window.
 | Settings: Automation | Settings tab | S9a | S9a (CI; on screen: L26) |
 | Settings: Surfaces | Settings tab | S9d (on screen: M23, M24) | S9d (CI; no MIDI ports until H3; on screen: L30) |
 | Settings: Plug-ins | Settings tab | S9c | S9c (CI; no bundled EQ) |
-| Settings: Co-Producer | Settings tab | | |
+| Settings: Co-Producer | Settings tab | S10l (`settings_co_producer`; on screen: M37) | |
 
 ## Sheets and dialogs
 
@@ -423,7 +423,7 @@ Maps is opened from two places.
 | Track synth (`TrackSynthSheet`, titled "Track" and the synth name) | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
 | New MIDI Destination | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
 | Destination editor (`DestinationEditorSheet`) | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
-| Co-Producer approval (`CoProducerApprovalSheet`) | document | | |
+| Co-Producer approval (`CoProducerApprovalSheet`) | document | S10l (`co_producer_sheet`; never under the channel: `settings.co_producer_answer`; on screen: M37) | |
 | Import MIDI File | document | S7c (`tests/import_midi.rs`; on screen: M36) | |
 | Export MIDI (`MidiExportSheet`) | document | S7c (`tests/export_midi.rs`; on screen: M36) | |
 | Report: Export Report, Merge Report, Import Report (`ReportSheet`) | document | S7c (`tests/report.rs`; on screen: M36) | |
@@ -445,8 +445,8 @@ Maps is opened from two places.
 | Replace question (MIDI import and export) | MidiSheets | S7c (`tests/import_midi.rs`, `tests/export_midi.rs`; on screen: M36) | |
 | MIDI Learn alert (title set per error) | MIDI Learn Maps | S9d (a red line in the sheet when it is open) | S9d (CI; on screen: L31) |
 | Surfaces alert (title set per error) | Settings > Surfaces | S9d | S9d (CI; offline fake transport: no MIDI ports until H3) |
-| Delete notes and copies? | Settings > Co-Producer | | |
-| Delete all time records? | Settings > Co-Producer | | |
+| Delete notes and copies? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | |
+| Delete all time records? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | |
 | Delete this sequence and every reference to it? | sequence sidebar | | |
 | Replace the (EQ name) in your Components folder? | Settings > Plug-ins | S9c | Linux gap (no bundled EQ) |
 
@@ -488,7 +488,7 @@ a group of by-eye steps the GPUI app must pass.
 
 | Heading | Mac | Linux |
 |---|---|---|
-| Co-Producer, time coaching and close prompts (README 395-438) | | |
+| Co-Producer, time coaching and close prompts (README 395-438) | S10l (395–432 by hand: M37; 433–438: S2's close and quit questions) | |
 | Fader groups, VCAs and the transport bar (README 439-456) | | |
 | Hand checks from the plan's reviews | | |
 | Small fixes (README 457-464) | | |
@@ -499,7 +499,7 @@ a group of by-eye steps the GPUI app must pass.
 | Heading | Mac | Linux |
 |---|---|---|
 | Plugins (plan 3c) | S10a (browser, inserts, EQ, Manager, launch scan, control verbs) | S10a (CI run 46060100604) |
-| Editors (plan 4a) | S10k (26's Light menu and 27's Blocks menu: `gpui_arrangement_blocks_and_light_menus`; on screen: M36; the rest: open); S10m (29–31: `gpui_references_open_back_make_and_flatten`; on screen: M38; 28 and the sidebar halves of 29–30: later, Sequences pane) | |
+| Editors (plan 4a) | S10k (26's Light menu and 27's Blocks menu: `gpui_arrangement_blocks_and_light_menus`; on screen: M36; the rest: open); S10m (29–31: `gpui_references_open_back_make_and_flatten`; on screen: M38; 28 and the sidebar halves of 29–30: later, Sequences pane) | S10k (CI run 46800483293; on screen: L42) |
 | Piano roll (plan 4b) | | |
 | List editor and Select and Modify (plan 4c) | S4 (List editor), S10b (Select and Modify), S10c (Strip Chart Line and Automation Target: `gpui_modify_strip_chart_line_sets_velocities`) | S4, S10b (CI run 46095836737), S10c (CI run 46121632090) |
 | Strip Chart and automation (plan 4d) | S10c (Strip Chart, Controllers pane, automation rows in the list, the panel's Strip Chart Line and Automation Target; torn-off windows: S10e; on screen: M28) | S10c (CI run 46121632090; on screen: L34) |
@@ -507,7 +507,7 @@ a group of by-eye steps the GPUI app must pass.
 | Drum grid (plan 4e) | S10d (Drum Grid, bar, row headers, Drum menu; torn-off windows: S10e; on screen: M29) | S10d (CI run 46143767072; on screen: L35) |
 | Keys and step entry (plan 4f) | | |
 | Audio playback (plan 5a) | S7 (import, formats, convert), S10j (`gpui_audio_import_plays_and_reports_media` complete; by hand: M35) | S10j (CI run 46766261639) |
-| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later); S10j (123–125, 127–128: the Media Pool, relink and retention; by hand: M35; drag-in 122: S10k (the arrangement; the region strip: later); the region handles 119–120: later) | S10g (CI run 46621383497), S10j (CI run 46766261639) |
+| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later); S10j (123–125, 127–128: the Media Pool, relink and retention; by hand: M35; drag-in 122: S10k (the arrangement; the region strip: later); the region handles 119–120: later) | S10g (CI run 46621383497), S10j (CI run 46766261639), S10k (CI run 46800483293) |
 | Recording (plan 5c) | | |
 | Synth tracking (plan 5c-2) | S10h, S10i (140–142 by e2e; the sheets: `destination_sheets`; 143 by hand: M34) | S10h (CI run 46699195908) |
 | Record UI and monitoring (plans 5d-1 and 5d-2) | S10i (155–157 only; the rest: later) | S10i (CI run 46748417401) |
@@ -525,11 +525,11 @@ a group of by-eye steps the GPUI app must pass.
 | MIDI input effects (plan 5g-1) | S10h (`lane.set_input_fx` on the channel only; the section: S10m (`midi_fx_section` tests; its per-effect settings: later)) | S10h (CI run 46699195908) |
 | MIDI strips (plan 5g-1b) | S10m (245's MIDI FX section: `gpui_the_midi_fx_section_and_the_inspector_name_the_destination`; the rest S6b) | |
 | MPE input and output (plan 5g-2) | S10h (251, and 252's menu half; by ear: M33; `records_mpe_as_per_note_expression`: later) | S10h (CI run 46699195908) |
-| MIDI files (plan 6a) | S7c (sheets), S10k (`gpui_midi_files_round_trip_over_the_channel`; 260: the drop, `file_drop` tests; by hand: M36; 261's file-manager open: later; 266: S10m (`gpui_the_inspector_renames_a_region`)) | |
-| Export for another DAW (plan 6b) | S7c (sheets), S10k (`gpui_exports_for_another_daw_over_the_channel`; 273's drop then export: `drop_import` tests; by hand: M36, M18) | |
+| MIDI files (plan 6a) | S7c (sheets), S10k (`gpui_midi_files_round_trip_over_the_channel`; 260: the drop, `file_drop` tests; by hand: M36; 261's file-manager open: later; 266: S10m (`gpui_the_inspector_renames_a_region`)) | S10k (CI run 46800483293; on screen: L42) |
+| Export for another DAW (plan 6b) | S7c (sheets), S10k (`gpui_exports_for_another_daw_over_the_channel`; 273's drop then export: `drop_import` tests; by hand: M36, M18) | S10k (CI run 46800483293; on screen: L42) |
 | Crossfades (plan 6c) | S10f (the Audio Editor's Crossfade box, shape and X handle; the Region menu's Crossfade and Remove Crossfade: later Region slice); S10g (Region › Crossfade and Remove Crossfade, `region.crossfade`, `region.remove_crossfade`, `gpui_crossfades_over_the_channel`; the arrangement's X handle: later) | S10f (CI run 46571354712); S10g (CI run 46621383497) |
-| DAWproject (plan 6d) | S7c (sheets), S10k (`gpui_dawproject_round_trip_over_the_channel`; by hand: M36, M18; 287's file-manager and Dock opens: later) | |
-| DAWproject merge (plan 6e) | S7c (sheets), S10k (`gpui_dawproject_merge_over_the_channel`, and AAF 300–309: `gpui_aaf_round_trip_over_the_channel`; by hand: M36; 297 and 308's Dock opens: later) | |
+| DAWproject (plan 6d) | S7c (sheets), S10k (`gpui_dawproject_round_trip_over_the_channel`; by hand: M36, M18; 287's file-manager and Dock opens: later) | S10k (CI run 46800483293; on screen: L42) |
+| DAWproject merge (plan 6e) | S7c (sheets), S10k (`gpui_dawproject_merge_over_the_channel`, and AAF 300–309: `gpui_aaf_round_trip_over_the_channel`; by hand: M36; 297 and 308's Dock opens: later) | S10k (CI run 46800483293; on screen: L42) |
 | Fader groups, VCAs and the transport bar (plan groups-vcas-transport) | | |
 | Small fixes on `next` (after the beta) | S10i (460 only: `the_destination_editor_edits_the_name_port_and_channel`; the rest: later) | S10i (CI run 46748417401) |
 
@@ -565,23 +565,23 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | arpeggiates_an_injected_chord_while_recording | S8a | S8a |
 | midi_mix_reaches_state_get | S6b | S6b |
 | records_mpe_as_per_note_expression | | |
-| midi_files_round_trip_over_the_channel | S10k (`gpui_midi_files_round_trip_over_the_channel`, every Swift step) | |
-| exports_for_another_daw_over_the_channel | S10k (`gpui_exports_for_another_daw_over_the_channel`, every Swift step; Linux: the WAV stems' re-import refused until H4) | |
+| midi_files_round_trip_over_the_channel | S10k (`gpui_midi_files_round_trip_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
+| exports_for_another_daw_over_the_channel | S10k (`gpui_exports_for_another_daw_over_the_channel`, every Swift step; Linux: the WAV stems' re-import refused until H4) | S10k (CI run 46800483293) |
 | crossfades_over_the_channel | S10g (`gpui_crossfades_over_the_channel`) | S10g (CI run 46621383497) |
-| dawproject_round_trip_over_the_channel | S10k (`gpui_dawproject_round_trip_over_the_channel`, every Swift step) | |
-| aaf_round_trip_over_the_channel | S10k (`gpui_aaf_round_trip_over_the_channel`, every Swift step) | |
-| dawproject_merge_over_the_channel | S10k (`gpui_dawproject_merge_over_the_channel`, every Swift step) | |
+| dawproject_round_trip_over_the_channel | S10k (`gpui_dawproject_round_trip_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
+| aaf_round_trip_over_the_channel | S10k (`gpui_aaf_round_trip_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
+| dawproject_merge_over_the_channel | S10k (`gpui_dawproject_merge_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
 | multiq_install_and_switch_over_the_channel | S9c (`gpui_multiq_install_and_switch_over_the_channel`) | S9c (unavailable branch, CI run 45876230282) |
 | default_eq_and_new_bus_over_the_channel | S6b, S9c (default-EQ steps in `gpui_new_bus_and_sends_over_the_channel`) | S6b, S9c (CI run 45876230282) |
 | takes_and_layered_midi_loop_over_the_channel | S10h (`gpui_takes_and_layered_midi_loop_over_the_channel`; the header menu's Takes by UI) | S10h (CI run 46699195908) |
-| co_producer_over_mcp | | |
+| co_producer_over_mcp | S10l (`gpui_co_producer_over_mcp`) | |
 | co_producer_librarian_over_mcp | | |
-| co_producer_approval_over_mcp | | |
+| co_producer_approval_over_mcp | S10l (`gpui_co_producer_approval_over_mcp`) | |
 | co_producer_chores_over_mcp | | |
 | co_producer_mixer_over_mcp | | |
 | co_producer_creative_over_mcp | | |
 | release_fixes_over_the_channel | | |
-| co_producer_time_over_mcp | | |
+| co_producer_time_over_mcp | S10l (`gpui_co_producer_time_over_mcp`) | |
 | co_producer_import_midi_is_refused | | |
 | control_close_of_a_dirty_song_does_not_prompt | S2 | S2 |
 | app_quit_refuses_while_a_song_is_unsaved | S2 | S2 |

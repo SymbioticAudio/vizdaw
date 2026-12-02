@@ -122,6 +122,8 @@ pub fn present(cx: &mut App) {
     if crate::control::channel_on(cx) {
         // Nothing shows; the Relink offer still forgets items back online.
         crate::sheets::relink::present(cx, |_, _| false);
+        // An approval sheet already up still goes when its ask ends.
+        crate::sheets::co_producer_approval::present(cx, |_, _| false);
         crate::sheets::import_midi::present(cx, |_, _| false);
         crate::sheets::export_midi::present(cx, |_, _| false);
         crate::sheets::for_daw::present(cx, |_, _| false);
@@ -175,6 +177,9 @@ pub fn present(cx: &mut App) {
     present_question(cx);
     present_return(cx);
     present_recovery(cx);
+    // First of the sheets: a change waiting for the composer's yes beats
+    // the offers queued behind it.
+    crate::sheets::co_producer_approval::present(cx, |w, cx| !busy(Target::Window(w), cx));
     // Last: the sheet would hold back what waits for its window.
     crate::sheets::import_midi::present(cx, |w, cx| !busy(Target::Window(w), cx));
     crate::sheets::export_midi::present(cx, |w, cx| !busy(Target::Window(w), cx));
