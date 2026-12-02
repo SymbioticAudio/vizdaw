@@ -6290,3 +6290,263 @@ pub fn catalog_row(
         status,
     }
 }
+
+// --- Co-Producer (slice 10l Task 1) -----------------------------------
+
+/// Records what Settings › Co-Producer asked of the app (Swift
+/// `FakeCoProducerSink`); never opens a socket or writes a file. Clones
+/// share one record, so a test keeps a handle after boxing one.
+#[derive(Debug, Clone, Default)]
+pub struct FakeSink {
+    calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    start_problem: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl FakeSink {
+    /// A sink that listens.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// What `start` answers: None listens.
+    pub fn set_start_problem(&self, why: Option<&str>) {
+        *self.start_problem.lock().unwrap() = why.map(str::to_owned);
+    }
+
+    /// "start <path>", "stop" and "markOff <bool>", in order.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl crate::co_producer::CoProducerSink for FakeSink {
+    fn start(&mut self, path: &std::path::Path) -> Option<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("start {}", path.display()));
+        self.start_problem.lock().unwrap().clone()
+    }
+
+    fn stop(&mut self) {
+        self.calls.lock().unwrap().push("stop".into());
+    }
+
+    fn mark_off(&mut self, off: bool) {
+        self.calls.lock().unwrap().push(format!("markOff {off}"));
+    }
+}
+
+impl crate::co_producer::CodeFacts {
+    /// A valid, signed, hardened process with the given facts (Swift
+    /// `CodeFacts.fake`).
+    pub fn fake(
+        pid: i32,
+        parent: i32,
+        team: Option<&str>,
+        identifier: Option<&str>,
+        path: Option<&str>,
+        launch: &[&str],
+    ) -> Self {
+        Self {
+            pid,
+            parent,
+            started: 1_000 + pid as u64,
+            valid: true,
+            team: team.map(str::to_owned),
+            identifier: identifier.map(str::to_owned),
+            cdhash: Some(vec![0x01]),
+            hardened: true,
+            get_task_allow: false,
+            path: path.map(str::to_owned),
+            app_bundle: None,
+            launch: launch.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    /// These facts with `change` made.
+    pub fn with(mut self, change: impl FnOnce(&mut Self)) -> Self {
+        change(&mut self);
+        self
+    }
+}
+
+/// The facts `ClientIdentity::decide` reads, made up per test (Swift
+/// `FakeClientFacts`): no signature check, no real process. Every app name
+/// here is invented.
+pub struct FakeClientFacts {
+    /// The peer, by the pid in its audit token's word 5.
+    pub peers: std::collections::HashMap<i32, crate::co_producer::CodeFacts>,
+    /// Every other process, by pid.
+    pub processes: std::collections::HashMap<i32, crate::co_producer::CodeFacts>,
+    /// A start time a pid reports from its second read on (pid reuse).
+    pub later_start: std::collections::HashMap<i32, u64>,
+    /// VizDAW's own `vizdaw-mcp` hash.
+    pub mcp_hash: Option<Vec<u8>>,
+    /// Bundle display names, by app path.
+    pub names: std::collections::HashMap<std::path::PathBuf, String>,
+    reads: std::sync::Mutex<std::collections::HashMap<i32, u32>>,
+}
+
+impl Default for FakeClientFacts {
+    fn default() -> Self {
+        Self {
+            peers: Default::default(),
+            processes: Default::default(),
+            later_start: Default::default(),
+            mcp_hash: Some(Self::OUR_HASH.to_vec()),
+            names: Default::default(),
+            reads: Default::default(),
+        }
+    }
+}
+
+impl FakeClientFacts {
+    /// VizDAW's own `vizdaw-mcp` hash.
+    pub const OUR_HASH: [u8; 3] = [0xAB, 0xCD, 0x01];
+    /// Some other program's hash.
+    pub const OTHER_HASH: [u8; 2] = [0x12, 0x34];
+    /// The helper app's team.
+    pub const TEAM: &'static str = "ABCDE12345";
+    /// The helper app's executable.
+    pub const APP_PATH: &'static str = "/Applications/Helper Chat.app/Contents/MacOS/Helper Chat";
+    /// The helper app's bundle.
+    pub const APP: &'static str = "/Applications/Helper Chat.app";
+    /// The helper's helper process.
+    pub const HELPER_PATH: &'static str = "/Applications/Helper Chat.app/Contents/Frameworks/Helper Chat Helper.app/Contents/MacOS/Helper Chat Helper";
+    /// `vizdaw-mcp`'s pid.
+    pub const MCP_PID: i32 = 500;
+    /// The helper process's pid.
+    pub const HELPER_PID: i32 = 400;
+    /// The app's pid.
+    pub const APP_PID: i32 = 300;
+    /// A command-line client of the socket: not VizDAW's `vizdaw-mcp`.
+    pub const CLI_PID: i32 = 600;
+    /// The command-line client's path.
+    pub const CLI_PATH: &'static str = "/usr/local/bin/helper-cli";
+
+    /// The good chain: VizDAW's own `vizdaw-mcp`, under a helper of team
+    /// ABCDE12345, under `/Applications/Helper Chat.app` (the same team,
+    /// "com.example.chat", hardened), whose parent is 1.
+    pub fn good_chain() -> Self {
+        use crate::co_producer::CodeFacts;
+        let mut f = Self::default();
+        f.peers.insert(Self::MCP_PID, Self::mcp(Self::HELPER_PID));
+        f.processes.insert(
+            Self::HELPER_PID,
+            CodeFacts::fake(
+                Self::HELPER_PID,
+                Self::APP_PID,
+                Some(Self::TEAM),
+                Some("com.example.chat.helper"),
+                Some(Self::HELPER_PATH),
+                &["Helper Chat Helper", "--type=utility"],
+            ),
+        );
+        f.processes.insert(
+            Self::APP_PID,
+            CodeFacts::fake(
+                Self::APP_PID,
+                1,
+                Some(Self::TEAM),
+                Some("com.example.chat"),
+                Some(Self::APP_PATH),
+                &[Self::APP_PATH, "HOME=/Users/composer"],
+            )
+            .with(|c| c.app_bundle = Some(Self::APP.into())),
+        );
+        f.processes.insert(
+            1,
+            CodeFacts::fake(
+                1,
+                0,
+                None,
+                Some("com.example.launchd"),
+                Some("/sbin/launchd"),
+                &["/sbin/launchd"],
+            ),
+        );
+        f.names.insert(Self::APP.into(), "Helper Chat".into());
+        f.peers.insert(
+            Self::CLI_PID,
+            CodeFacts::fake(
+                Self::CLI_PID,
+                350,
+                None,
+                Some("helper-cli"),
+                Some(Self::CLI_PATH),
+                &["helper-cli"],
+            )
+            .with(|c| c.cdhash = Some(Self::OTHER_HASH.to_vec())),
+        );
+        f
+    }
+
+    /// VizDAW's own `vizdaw-mcp`, child of `parent`.
+    pub fn mcp(parent: i32) -> crate::co_producer::CodeFacts {
+        crate::co_producer::CodeFacts::fake(
+            Self::MCP_PID,
+            parent,
+            None,
+            Some("vizdaw-mcp"),
+            Some("/Applications/VizDAW.app/Contents/MacOS/vizdaw-mcp"),
+            &["vizdaw-mcp"],
+        )
+        .with(|c| c.cdhash = Some(Self::OUR_HASH.to_vec()))
+    }
+
+    /// The audit token of `pid`, as the socket reads it.
+    pub fn token(pid: i32) -> Vec<u32> {
+        vec![1, 2, 3, 4, 5, pid as u32, 7, 8]
+    }
+
+    /// The peer row of `pid` on connection `conn`.
+    pub fn peer_row(pid: i32, conn: u64) -> vizdaw_ffi::control::PeerRow {
+        vizdaw_ffi::control::PeerRow {
+            conn,
+            audit_token: Self::token(pid),
+        }
+    }
+
+    /// These facts with `change` made.
+    pub fn with(mut self, change: impl FnOnce(&mut Self)) -> Self {
+        change(&mut self);
+        self
+    }
+
+    fn read(
+        &self,
+        table: &std::collections::HashMap<i32, crate::co_producer::CodeFacts>,
+        pid: i32,
+    ) -> Option<crate::co_producer::CodeFacts> {
+        let f = table.get(&pid)?.clone();
+        let mut reads = self.reads.lock().unwrap();
+        let n = reads.entry(pid).or_insert(0);
+        *n += 1;
+        match self.later_start.get(&pid) {
+            Some(later) if *n > 1 => Some(f.with(|c| c.started = *later)),
+            _ => Some(f),
+        }
+    }
+}
+
+impl crate::co_producer::ClientFacts for FakeClientFacts {
+    fn peer(&self, audit_token: &[u32]) -> Option<crate::co_producer::CodeFacts> {
+        if audit_token.len() != 8 {
+            return None;
+        }
+        self.read(&self.peers, audit_token[5] as i32)
+    }
+
+    fn process(&self, pid: i32) -> Option<crate::co_producer::CodeFacts> {
+        self.read(&self.processes, pid)
+    }
+
+    fn bundled_mcp_hash(&self) -> Option<Vec<u8>> {
+        self.mcp_hash.clone()
+    }
+
+    fn bundle_name(&self, app: &std::path::Path) -> Option<String> {
+        self.names.get(app).cloned()
+    }
+}

@@ -16,6 +16,7 @@ pub mod bounce;
 pub mod bounce_commands;
 pub mod builtin_synth_window;
 pub mod close_prompts;
+pub mod co_producer;
 pub mod commands;
 pub mod dawproject;
 pub mod destination_commands;
