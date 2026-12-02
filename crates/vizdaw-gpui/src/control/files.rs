@@ -216,7 +216,8 @@ pub(super) fn check(calls: &impl CallSource, cx: &mut App) {
 fn check_calls(calls: &impl CallSource, cx: &mut App) {
     let now = cx.background_executor().now();
     let tag = calls.tag();
-    // The other channel's calls (and those not taken yet) wait for it.
+    // Calls of this channel are handled here, and so are those not taken yet
+    // (dropped below, unanswered); the other channel's calls are kept for it.
     let (pending, mut kept): (Vec<_>, Vec<_>) =
         std::mem::take(&mut cx.global_mut::<Deferred>().calls)
             .into_iter()

@@ -1563,6 +1563,9 @@ pub fn quit(cx: &mut App) {
     if was_on {
         stop(cx);
     }
+    // Time counting writes what is pending; the open block is dropped
+    // (Swift: `MetricsProbe.stop()`, then `coProducerMetrics.quit()`).
+    crate::co_producer::probe::quit(cx);
     tidy(true, cx);
 }
 

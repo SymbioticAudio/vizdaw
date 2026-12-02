@@ -112,6 +112,30 @@ pub fn read_metrics(
     })
 }
 
+/// The app quits (Swift `applicationWillTerminate`): the steps and undos
+/// still waiting go to the recorder, the probe stops, and the recorder
+/// is closed so it writes what is pending (the open block is dropped).
+pub fn quit(cx: &mut App) {
+    let Some(state) = AppState::try_global(cx) else {
+        return;
+    };
+    state.update(cx, |s, _| {
+        let Some(co) = s.co_producer.as_ref() else {
+            return;
+        };
+        if let Some(recorder) = co.metrics.recorder() {
+            let clock = CoProducerMetrics::clock((co.metrics.now)());
+            pass_on_steps(&mut s.store, recorder.as_ref(), &clock);
+        }
+    });
+    stop(cx);
+    state.update(cx, |s, _| {
+        if let Some(co) = s.co_producer.as_mut() {
+            co.metrics.quit();
+        }
+    });
+}
+
 /// Starts sampling; a second start is a no-op.
 fn start(cx: &mut App) {
     let p = probe(cx);

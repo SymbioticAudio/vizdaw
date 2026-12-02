@@ -251,6 +251,34 @@ fn a_read_at_once_counts_the_waiting_steps(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quit_passes_on_the_waiting_steps_and_closes_the_recorder(cx: &mut TestAppContext) {
+    let mut r = rig(cx);
+    r.counting(true);
+    r.rec.clear_log();
+    let fake = r.fake.clone();
+    let snap = move |step: u64, label: Option<&str>| {
+        let mut s = fake.snap();
+        s.version += 1;
+        s.step = step;
+        s.undo_label = label.map(str::to_owned);
+        s
+    };
+    r.model(|d| d.apply(snap(0, None)));
+    r.model(|d| d.apply(snap(1, Some("Rename Track"))));
+    r.model(|d| d.apply(snap(0, None)));
+    // No tick: quit itself passes them on, then closes the recorder.
+    r.v.cx.update(vizdaw_gpui::control::co_producer::quit);
+    let calls: Vec<String> = r
+        .rec
+        .calls()
+        .into_iter()
+        .filter(|c| c != "sample")
+        .collect();
+    assert_eq!(calls, vec!["step Rename Track", "undo", "close"]);
+    assert!(!r.running(), "the probe stopped before the recorder closed");
+}
+
+#[gpui::test]
 fn the_probe_stops_with_the_switch(cx: &mut TestAppContext) {
     let mut r = rig(cx);
     r.counting(true);

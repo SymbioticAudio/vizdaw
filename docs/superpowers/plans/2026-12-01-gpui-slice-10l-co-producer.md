@@ -562,3 +562,13 @@
 - Ruling 1: three of the nine MCP e2e in this slice; the other six in a later one. Confirm.
 - Ruling 8 and 10: on Linux every caller is unverified, and the press check cannot refuse a posted click. Confirm both as Linux gaps for 27.1.0.
 - Ruling 5: the plain Secret Service session. Confirm.
+
+## Outcome (2026-12-02)
+
+Twelve tasks and a docs commit, in the commits c0d040b2..f14408f6 (16 commits), each task reviewed, then one final whole-branch review and one fix wave.
+
+1. Final review M1: quit never wrote the pending time records, because `CoProducerMetrics::quit` had no caller and no task named it. Fixed in the fix wave: `control::co_producer::quit` now calls `probe::quit` after the server stops, in Swift's order (`applicationWillTerminate`): the documents' waiting steps go to the recorder, the probe stops, then the recorder closes and writes what is pending. Pinned by `quit_passes_on_the_waiting_steps_and_closes_the_recorder`. Cost if wrong: up to a minute of the composer's time records lost per quit.
+2. The final review closed four earlier minors as fixed in code (Task 4's minors 1 and 2, Task 6's expiry gap, the stuck starter slot) and the `steps_seen` item as covered by the probe's stop; all five left the backlog row.
+3. The `check_calls` comment in `files.rs` was wrong about calls not taken yet (they are dropped, as before the slice); the comment is fixed.
+4. New backlog items from the final review: Delete All Time Records while counting is on counts a few seconds of buffered steps into the fresh records; `store_linux.rs:157` treats a dismissed unlock prompt as success. Both are in "GPUI slice 10l: review leftovers".
+5. The Linux cells of the checklist stay for the controller's post-CI tick; the rulings in the list above stand as accepted by the final review.
