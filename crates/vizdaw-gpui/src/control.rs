@@ -154,6 +154,13 @@ pub trait CallSource {
     fn tag(&self) -> SourceTag {
         SourceTag::Developer
     }
+    /// Which server of its channel the calls come from: a restarted
+    /// server numbers its calls from 1 again, so an answer kept for an
+    /// earlier one is dropped, never given to a new call (Swift
+    /// `Deferred.server`, `S/ControlChannel.swift:88-92`).
+    fn epoch(&self) -> u64 {
+        0
+    }
 }
 
 /// The channel a call came on (Swift `Deferred.server`).
@@ -335,6 +342,8 @@ pub(crate) struct PendingWait {
     token: u64,
     /// The channel it came on: only that channel's pump answers it.
     tag: SourceTag,
+    /// The server of that channel it came from ([`CallSource::epoch`]).
+    epoch: u64,
     condition: WaitCondition,
     window: Option<WindowRef>,
     started: Instant,
@@ -374,6 +383,7 @@ pub(crate) fn start_wait(
     let pending = PendingWait {
         token,
         tag: calls.tag(),
+        epoch: calls.epoch(),
         condition: condition.clone(),
         window,
         started: cx.background_executor().now(),
@@ -397,13 +407,15 @@ pub(crate) fn check_waits(calls: &impl CallSource, cx: &mut App) {
     if waits.0.is_empty() {
         return;
     }
-    let tag = calls.tag();
+    let (tag, epoch) = (calls.tag(), calls.epoch());
     let (pending, mut kept): (Vec<_>, Vec<_>) = std::mem::take(&mut cx.global_mut::<Waits>().0)
         .into_iter()
         .partition(|w| w.tag == tag);
+    // An earlier server's waits are dropped unanswered.
+    let pending = pending.into_iter().filter(|w| w.epoch == epoch);
     let now = cx.background_executor().now();
     let mut seen: Vec<(Option<WindowRef>, Facts)> = Vec::new();
-    for w in pending.into_iter().filter(|w| calls.is_waiting(w.token)) {
+    for w in pending.filter(|w| calls.is_waiting(w.token)) {
         let f = match seen.iter().find(|(r, _)| *r == w.window) {
             Some((_, f)) => f.clone(),
             None => {
@@ -430,6 +442,15 @@ pub(crate) fn check_waits(calls: &impl CallSource, cx: &mut App) {
         }
     }
     cx.global_mut::<Waits>().0.extend(kept);
+}
+
+/// Drops every pending wait of channel `tag` (its server stopped).
+pub(crate) fn forget_waits(tag: SourceTag, cx: &mut App) {
+    if let Some(w) = cx.try_global::<Waits>()
+        && w.0.iter().any(|w| w.tag == tag)
+    {
+        cx.global_mut::<Waits>().0.retain(|w| w.tag != tag);
+    }
 }
 
 /// A met wait's answer: `{condition, elapsed_ms}`.

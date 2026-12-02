@@ -66,6 +66,8 @@ struct FakeCalls {
     extended: RefCell<Vec<(u64, Duration)>>,
     /// The audit token every call carries (a peer the server read).
     peer: RefCell<Option<[u32; 8]>>,
+    /// Which server of the channel this is (a restart is a new one).
+    epoch: u64,
 }
 
 impl FakeCalls {
@@ -78,6 +80,16 @@ impl FakeCalls {
             left: RefCell::default(),
             extended: RefCell::default(),
             peer: RefCell::default(),
+            epoch: 1,
+        }
+    }
+
+    /// A restarted server of the same channel: its calls are numbered
+    /// from `first` again.
+    fn restarted(tag: SourceTag, first: u64, epoch: u64) -> Self {
+        Self {
+            epoch,
+            ..Self::new(tag, first)
         }
     }
 
@@ -144,6 +156,10 @@ impl CallSource for FakeCalls {
 
     fn tag(&self) -> SourceTag {
         self.tag
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch
     }
 }
 
@@ -1789,4 +1805,92 @@ fn the_switch_starts_a_real_server(cx: &mut TestAppContext) {
     let bad = d.path().join("x".repeat(120)).join("co-producer.sock");
     let refused = cx.update(|cx| co_producer::start(&bad, cx));
     assert!(refused.is_some());
+}
+
+/// Review fix 1 (Swift `S/ControlChannel.swift:88-92`): turning the switch
+/// off drops every answer kept for the stopped server's calls, so a
+/// restarted server's call with the same token never hears one.
+#[gpui::test]
+fn a_restarted_server_never_hears_the_last_ones_answers(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    r.needs_yes();
+    let old_apply = r.send(cx, "co_producer.apply", apply(&token('c'), rename()));
+    let old_wait = r.send(
+        cx,
+        "wait",
+        json!({ "condition": "documents_at_least", "count": 3, "timeout_ms": 60000 }),
+    );
+    let set = |on: bool, cx: &mut TestAppContext| {
+        ok(r.dev_call(
+            cx,
+            "command.run",
+            json!({ "id": "settings.co_producer", "params": { "on": on } }),
+        ))
+    };
+    set(false, cx);
+    set(true, cx);
+    // The new server numbers its calls as the old one did.
+    let fresh = FakeCalls::restarted(SourceTag::CoProducer, 1000, 2);
+    // A new preview, with its own token.
+    r.f.set_pending(Ok(PreviewRow {
+        token: token('e'),
+        needs_yes: true,
+        items: items(),
+    }));
+    let new_apply = fresh.push(
+        "co_producer.apply",
+        json!({ "token": token('e'), "commands": rename(), "window": r.window }),
+    );
+    let new_status = fresh.push("co_producer.status", json!({ "window": r.window }));
+    assert_eq!((new_apply, new_status), (old_apply, old_wait));
+    r.new_demo(cx);
+    r.new_demo(cx);
+    cx.update(|cx| co_producer::pump(&fresh, cx));
+    cx.run_until_parked();
+    assert!(
+        fresh.reply_to(new_apply).is_none(),
+        "the new apply waits for its own sheet: {:?}",
+        fresh.reply_to(new_apply)
+    );
+    // The status is answered once, by its own call, not by the old wait.
+    assert_eq!(fresh.replies_to(new_status), 1);
+    assert!(
+        ok(fresh.reply_to(new_status).unwrap())
+            .get("request")
+            .is_some()
+    );
+}
+
+/// The same, when the server stopped where there is no `App` to clear
+/// with (the settings' sink): the old server's answers are dropped by
+/// their epoch on the next pump.
+#[gpui::test]
+fn an_old_servers_answers_are_dropped_by_epoch(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    r.needs_yes();
+    let old = r.send(cx, "co_producer.apply", apply(&token('c'), rename()));
+    let doc = r.doc;
+    // Refused while its server went away; nothing was cleared.
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |s, _| {
+            let co = s.co_producer.as_mut().unwrap();
+            vizdaw_app::co_producer::approval::refuse(co, doc, s.store.document_mut(doc));
+        })
+    });
+    let fresh = FakeCalls::restarted(SourceTag::CoProducer, 1000, 2);
+    r.f.set_pending(Ok(PreviewRow {
+        token: token('e'),
+        needs_yes: true,
+        items: items(),
+    }));
+    let new_apply = fresh.push("co_producer.apply", apply(&token('e'), rename()));
+    assert_eq!(new_apply, old);
+    cx.update(|cx| co_producer::pump(&fresh, cx));
+    cx.run_until_parked();
+    assert!(
+        fresh.reply_to(new_apply).is_none(),
+        "not answered with the old call's no: {:?}",
+        fresh.reply_to(new_apply)
+    );
+    assert!(r.sheet_open(cx, doc), "the new apply asks on its own sheet");
 }

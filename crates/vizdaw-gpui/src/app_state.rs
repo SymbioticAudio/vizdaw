@@ -237,6 +237,11 @@ impl AppState {
         cx.global::<GlobalAppState>().0.clone()
     }
 
+    /// The app's state, when it was installed.
+    pub fn try_global(cx: &App) -> Option<Entity<AppState>> {
+        cx.try_global::<GlobalAppState>().map(|g| g.0.clone())
+    }
+
     pub(crate) fn set_global(state: Entity<AppState>, cx: &mut App) {
         cx.set_global(GlobalAppState(state));
     }

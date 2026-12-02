@@ -34,8 +34,8 @@ use gpui::{App, AsyncApp, Global};
 use serde_json::{Value, json};
 use vizdaw_app::alerts::AlertItem;
 use vizdaw_app::co_producer::approval::{
-    ApprovalWait, Approve, NOT_ALLOWED, active_wait, answer_hook, approve, check_approvals,
-    refuse_all,
+    self as approval, ApprovalWait, Approve, NOT_ALLOWED, active_wait, answer_hook, approve,
+    check_approvals, refuse_all,
 };
 use vizdaw_app::co_producer::commands::{
     self as rules, ANSWER_HOOK, CANNOT_CALL, DELETE_TIME_RECORDS, HOST_BUSY, METRICS_SETTING,
@@ -88,8 +88,10 @@ const REPORTED: [JobKindRow; 3] = [
 // The server
 
 /// The Co-Producer server as a call source: its calls are tagged
-/// `CoProducer`, and its screenshots go where it says.
-pub struct CoProducerCalls(pub Server);
+/// `CoProducer`, its epoch is its start's number (a restarted server's
+/// answers never reach the last one's entries), and its screenshots go
+/// where it says.
+pub struct CoProducerCalls(pub Server, pub u64);
 
 impl CallSource for CoProducerCalls {
     fn next_call(&self) -> Option<Call> {
@@ -114,6 +116,10 @@ impl CallSource for CoProducerCalls {
 
     fn tag(&self) -> SourceTag {
         SourceTag::CoProducer
+    }
+
+    fn epoch(&self) -> u64 {
+        self.1
     }
 }
 
@@ -174,12 +180,19 @@ impl Listener {
         };
         let server = match Server::start(path, config) {
             Ok(s) => s,
-            Err(e) => return Some(e.0),
+            // As Swift's `AlertItem(error, title: "Co-Producer").message`
+            // of the FFI's `VizError::Io` (`S/ControlChannel.swift:79`):
+            // Settings › Co-Producer shows it as its problem line.
+            Err(e) => {
+                return Some(vizdaw_app::alerts::error_message(&VizError::Io {
+                    message: e.to_string(),
+                }));
+            }
         };
         eprintln!("vizdaw: Co-Producer on {}", path.display());
         let generation = self.0.generation.get() + 1;
         self.0.generation.set(generation);
-        let shared = Rc::new(RefCell::new(CoProducerCalls(server)));
+        let shared = Rc::new(RefCell::new(CoProducerCalls(server, generation)));
         *self.0.running.borrow_mut() = Some((shared, generation));
         let state = self.0.clone();
         self.0
@@ -251,9 +264,30 @@ pub fn start(path: &Path, cx: &mut App) -> Option<String> {
     listener(cx).start(path)
 }
 
-/// Stops the Co-Producer server and its timer.
+/// Stops the Co-Producer server and its timer, and drops every answer
+/// still kept for its calls (`S/ControlChannel.swift:88-97`): its waits,
+/// jobs, sheets' calls, exports and starter. A server stopped from inside
+/// the settings (no `App` there) has its answers dropped by their epoch
+/// on the next pump instead.
 pub fn stop(cx: &mut App) {
     listener(cx).stop();
+    forget(cx);
+}
+
+/// Drops every answer kept for a Co-Producer call, and the starter slot.
+fn forget(cx: &mut App) {
+    super::forget_waits(SourceTag::CoProducer, cx);
+    files::forget(SourceTag::CoProducer, cx);
+    if cx.has_global::<PendingList>() {
+        cx.global_mut::<PendingList>().0.clear();
+    }
+    if let Some(app) = AppState::try_global(cx) {
+        app.update(cx, |s, _| {
+            if let Some(co) = s.co_producer.as_mut() {
+                co.starter = None;
+            }
+        });
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -289,6 +323,8 @@ pub fn hold_starter_windows(on: bool, cx: &mut App) {
 /// A call answered later, by its token.
 struct Pending {
     token: u64,
+    /// The server it came from ([`CallSource::epoch`]).
+    epoch: u64,
     deadline: Instant,
     kind: Later,
 }
@@ -392,7 +428,7 @@ fn claimed(calls: &impl CallSource, cx: &App) -> Vec<(DocId, String)> {
     cx.try_global::<PendingList>()
         .map(|p| {
             p.0.iter()
-                .filter(|e| calls.is_waiting(e.token))
+                .filter(|e| e.epoch == calls.epoch() && calls.is_waiting(e.token))
                 .filter_map(|e| match &e.kind {
                     Later::Approval { doc, preview, .. } => Some((*doc, preview.clone())),
                     _ => None,
@@ -503,6 +539,7 @@ fn answer_later(calls: &impl CallSource, token: u64, answer: Answer, cx: &mut Ap
             calls.extend(token, extend);
             cx.default_global::<PendingList>().0.push(Pending {
                 token,
+                epoch: calls.epoch(),
                 deadline: start + wait,
                 kind,
             });
@@ -528,8 +565,18 @@ fn check_pending(calls: &impl CallSource, cx: &mut App) {
     let pending = std::mem::take(&mut cx.global_mut::<PendingList>().0);
     let now = cx.background_executor().now();
     let mut kept = Vec::new();
+    let epoch = calls.epoch();
     for mut p in pending {
-        if !calls.is_waiting(p.token) {
+        // An earlier server's answer, or one whose caller left, is
+        // dropped; a starter's slot is freed with it.
+        if p.epoch != epoch || !calls.is_waiting(p.token) {
+            if let Later::Starter { .. } = p.kind {
+                AppState::global(cx).update(cx, |s, _| {
+                    if let Some(co) = s.co_producer.as_mut() {
+                        co.starter = None;
+                    }
+                });
+            }
             continue;
         }
         let expired = now >= p.deadline;
@@ -580,6 +627,7 @@ fn approval_step(
 ) -> Option<Result<Value, ControlError>> {
     let not_allowed = || Err(ControlError::new(ErrorCode::Failed, NOT_ALLOWED));
     AppState::global(cx).update(cx, |s, _| {
+        let s = &mut *s;
         let Some(co) = s.co_producer.as_mut() else {
             return Some(not_allowed());
         };
@@ -588,7 +636,14 @@ fn approval_step(
                 if w.outcome.is_some() {
                     return co.waiting.remove(&doc).and_then(|w| w.outcome);
                 }
-                expired.then(not_allowed)
+                if !expired {
+                    return None;
+                }
+                // Out of time: the sheet is a no too, so no later Allow
+                // applies what its caller heard refused.
+                approval::refuse(co, doc, s.store.document_mut(doc));
+                co.waiting.remove(&doc);
+                Some(not_allowed())
             }
             _ => Some(not_allowed()),
         }

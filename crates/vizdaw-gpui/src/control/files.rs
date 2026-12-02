@@ -80,6 +80,8 @@ struct PendingJob {
     token: u64,
     /// The channel the call came on: only its pump answers it.
     tag: SourceTag,
+    /// The server of that channel ([`CallSource::epoch`]).
+    epoch: u64,
     command: String,
     doc: DocId,
     job: u64,
@@ -124,6 +126,8 @@ struct PendingCall {
     generation: u64,
     /// The channel the call came on, once the pump took it.
     tag: SourceTag,
+    /// The server of that channel ([`CallSource::epoch`]).
+    epoch: u64,
     /// Set by the pump (a call made outside the pump has none and is
     /// dropped).
     token: Option<u64>,
@@ -142,6 +146,17 @@ struct Deferred {
 }
 
 impl Global for Deferred {}
+
+/// Drops every job and background call channel `tag` waits for (its
+/// server stopped: Swift `deferred.removeAll { $0.server === c }`).
+pub(super) fn forget(tag: SourceTag, cx: &mut App) {
+    if !cx.has_global::<Deferred>() {
+        return;
+    }
+    let d = cx.global_mut::<Deferred>();
+    d.jobs.retain(|j| j.tag != tag);
+    d.calls.retain(|c| c.token.is_none() || c.tag != tag);
+}
 
 /// Pending replies of either kind (the pump's `Tick::deferred`).
 pub(super) fn deferred_count(cx: &App) -> usize {
@@ -162,6 +177,7 @@ pub(super) fn defer(calls: &impl CallSource, token: u64, handled: &Handled, cx: 
             cx.default_global::<Deferred>().jobs.push(PendingJob {
                 token,
                 tag: calls.tag(),
+                epoch: calls.epoch(),
                 command: command.clone(),
                 doc: *doc,
                 job: *job,
@@ -179,6 +195,7 @@ pub(super) fn defer(calls: &impl CallSource, token: u64, handled: &Handled, cx: 
             {
                 c.token = Some(token);
                 c.tag = calls.tag();
+                c.epoch = calls.epoch();
                 c.deadline = Some(deadline);
             }
         }
@@ -204,8 +221,13 @@ fn check_calls(calls: &impl CallSource, cx: &mut App) {
         std::mem::take(&mut cx.global_mut::<Deferred>().calls)
             .into_iter()
             .partition(|c| c.token.is_none() || c.tag == tag);
+    let epoch = calls.epoch();
     for c in pending {
         let Some(token) = c.token else { continue };
+        // An earlier server's call is dropped unanswered.
+        if c.epoch != epoch {
+            continue;
+        }
         if !calls.is_waiting(token) {
             continue;
         }
@@ -250,8 +272,10 @@ fn check_jobs(calls: &impl CallSource, cx: &mut App) {
         std::mem::take(&mut cx.global_mut::<Deferred>().jobs)
             .into_iter()
             .partition(|j| j.tag == tag);
+    let epoch = calls.epoch();
     for j in pending {
-        if !calls.is_waiting(j.token) {
+        // An earlier server's job is dropped unanswered.
+        if j.epoch != epoch || !calls.is_waiting(j.token) {
             continue;
         }
         let expired = now >= j.deadline;
@@ -618,6 +642,7 @@ fn later(work: Box<dyn FnOnce() -> ReadOut + Send>, then: Then, cx: &mut App) ->
     cx.global_mut::<Deferred>().calls.push(PendingCall {
         generation,
         tag: SourceTag::Developer,
+        epoch: 0,
         token: None,
         deadline: None,
         then,
