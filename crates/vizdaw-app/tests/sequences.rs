@@ -10,7 +10,10 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::editor::EditorLayout;
 use vizdaw_app::sequences::{key_slot_text, moved, sorted};
 use vizdaw_app::testing::seq;
+use vizdaw_ffi::SequenceTemplate;
+use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::BlockRow;
+use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::snapshot::{KeySlotRow, SeqRow};
 
 fn rows() -> Vec<SeqRow> {
@@ -97,4 +100,139 @@ fn choosing_a_sequence_starts_the_trail_over() {
     m.choose(Some(1));
     assert_eq!(m.selected_seq(), Some(1));
     assert!(m.navigation().is_empty());
+}
+
+fn model() -> (Arc<vizdaw_app::testing::FakeSession>, DocumentModel) {
+    let f = Arc::new(editor_fake());
+    let m = DocumentModel::new(f.clone()).unwrap();
+    (f, m)
+}
+
+fn seq_edit(edit: SequenceEdit) -> EditCommand {
+    EditCommand::Sequence { edit }
+}
+
+#[test]
+fn duplicate_is_a_command() {
+    let (f, mut m) = model();
+    m.duplicate_sequence(1);
+    assert_eq!(f.edits(), [seq_edit(SequenceEdit::Duplicate { seq: 1 })]);
+}
+
+#[test]
+fn a_new_sequence_from_a_template_is_selected() {
+    let (f, mut m) = model();
+    let mut s = f.snap();
+    s.sequences.push(seq(4, "Sequence 1", true, 0));
+    f.bump(s);
+    m.new_sequence(SequenceTemplate::DrumKit);
+    assert_eq!(
+        f.templates(),
+        [("Sequence 1".to_string(), SequenceTemplate::DrumKit)]
+    );
+    assert_eq!(m.selected_seq(), Some(4));
+}
+
+#[test]
+fn new_names_skip_taken_ones() {
+    let f = editor_fake();
+    let mut s = f.snap();
+    s.sequences.push(seq(4, "Sequence 1", true, 0));
+    let mut m = DocumentModel::new(Arc::new(f)).unwrap();
+    assert_eq!(m.unique_name("Sequence"), "Sequence 1");
+    m.apply(s);
+    assert_eq!(m.unique_name("Sequence"), "Sequence 2");
+}
+
+#[test]
+fn deleting_a_used_sequence_asks_first() {
+    let (f, mut m) = model();
+    m.request_delete(1);
+    assert_eq!(m.pending_delete(), Some(1));
+    assert!(f.edits().is_empty());
+    m.confirm_delete();
+    assert_eq!(
+        f.edits(),
+        [seq_edit(SequenceEdit::Delete {
+            seq: 1,
+            delete_references: true
+        })]
+    );
+    m.request_delete(3);
+    assert_eq!(
+        f.edits().last(),
+        Some(&seq_edit(SequenceEdit::Delete {
+            seq: 3,
+            delete_references: false
+        }))
+    );
+    assert_eq!(m.pending_delete(), None);
+}
+
+#[test]
+fn cancel_delete_sends_nothing() {
+    let (f, mut m) = model();
+    m.request_delete(1);
+    m.cancel_delete();
+    m.confirm_delete();
+    assert!(f.edits().is_empty());
+    assert_eq!(m.pending_delete(), None);
+}
+
+#[test]
+fn blank_or_unchanged_rename_sends_no_command() {
+    let (f, mut m) = model();
+    m.begin_rename(1);
+    assert_eq!(m.rename_draft(), "Beat");
+    assert!(!m.transport_keys_enabled());
+    m.set_rename_draft("   ");
+    m.commit_rename();
+    assert!(f.edits().is_empty());
+    assert!(m.transport_keys_enabled());
+    m.begin_rename(1);
+    m.set_rename_draft("Beat");
+    m.commit_rename();
+    assert!(f.edits().is_empty());
+    m.begin_rename(1);
+    m.set_rename_draft("  Kit ");
+    m.commit_rename();
+    assert_eq!(
+        f.edits(),
+        [seq_edit(SequenceEdit::Rename {
+            seq: 1,
+            name: "Kit".into()
+        })]
+    );
+    assert_eq!(m.renaming_seq(), None);
+}
+
+#[test]
+fn a_rename_of_a_sequence_that_is_gone_is_dropped() {
+    let (f, mut m) = model();
+    m.begin_rename(1);
+    let mut s = f.snap();
+    s.sequences.retain(|q| q.id != 1);
+    s.undo_label = Some("x".into());
+    f.bump(s);
+    m.undo();
+    assert_eq!(m.renaming_seq(), None);
+    assert!(m.transport_keys_enabled());
+    m.commit_rename();
+    assert!(f.edits().is_empty());
+}
+
+#[test]
+fn a_refused_template_says_why() {
+    let (f, mut m) = model();
+    f.refuse_next(
+        "new_sequence_from_template",
+        VizError::Model {
+            message: "no".into(),
+        },
+    );
+    let before = m.selected_seq();
+    m.new_sequence(SequenceTemplate::Empty);
+    assert_eq!(m.selected_seq(), before);
+    assert_eq!(m.status(), Some("no"));
+    assert!(f.templates().is_empty());
 }

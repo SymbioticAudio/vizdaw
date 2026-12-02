@@ -9,6 +9,7 @@ use crate::DocSession;
 use crate::session::CoreCalls;
 use crate::session::IdleNews;
 use std::sync::Arc;
+use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::automation::{
     AutomationModeRow, AutomationStateRow, GestureHolderRow, GesturePhaseRow, PreviewPointRow,
@@ -74,6 +75,8 @@ struct State {
     log_snapshots: bool,
     lanes: HashMap<u64, Vec<LaneRow>>,
     edits: Vec<EditCommand>,
+    /// Every `new_sequence_from_template` that went through.
+    templates: Vec<(String, SequenceTemplate)>,
     edit_error: Option<VizError>,
     unsaved: Option<Result<bool, VizError>>,
     idle_snapshot: Option<DocSnapshot>,
@@ -674,6 +677,7 @@ impl FakeSession {
             calls: vec![],
             lanes: HashMap::new(),
             edits: vec![],
+            templates: vec![],
             edit_error: None,
             unsaved: None,
             idle_snapshot: None,
@@ -1103,6 +1107,12 @@ impl FakeSession {
         self.st().edits.clone()
     }
 
+    /// Every `new_sequence_from_template` that went through: name and
+    /// template.
+    pub fn templates(&self) -> Vec<(String, SequenceTemplate)> {
+        self.st().templates.clone()
+    }
+
     /// Every `edit_filtered` that went through, with its filter (each is
     /// in [`FakeSession::edits`] too).
     pub fn filtered_edits(&self) -> Vec<(EditCommand, Option<ViewFilterRow>)> {
@@ -1274,6 +1284,11 @@ impl FakeSession {
             .entry(call.to_owned())
             .or_default()
             .push_back(e);
+    }
+
+    /// [`FakeSession::fail_next`] under the name the core fake uses.
+    pub fn refuse_next(&self, call: &str, e: VizError) {
+        self.fail_next(call, e);
     }
 
     /// The error `set_selection` answers with (the selection stays).
@@ -2712,6 +2727,17 @@ impl DocSession for FakeSession {
             copy.name = format!("{} copy", copy.name);
             rows.insert(i + 1, copy);
         }
+        Ok(Self::command_result(&mut s))
+    }
+    fn new_sequence_from_template(
+        &self,
+        name: String,
+        template: SequenceTemplate,
+    ) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "new_sequence_from_template")?;
+        s.calls.push(format!("new_sequence_from_template({name})"));
+        s.templates.push((name, template));
         Ok(Self::command_result(&mut s))
     }
     fn make_mine_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {

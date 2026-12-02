@@ -2,8 +2,10 @@
 //! and choosing a sequence (slice 10n; Swift `SequenceOrder`,
 //! `DocumentModel+Sequences` and `SequenceSidebar`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use vizdaw_ffi::SequenceTemplate;
+use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::snapshot::{KeySlotRow, SeqRow};
 
 use crate::DocumentModel;
@@ -143,5 +145,141 @@ impl DocumentModel {
     pub fn choose(&mut self, seq: Option<u64>) {
         self.navigation.clear();
         self.select(seq);
+    }
+}
+
+/// The pane's New menu heading.
+pub const NEW_SEQUENCE: &str = "New Sequence";
+/// The text-editing owner of the rename field.
+pub const RENAME_OWNER: &str = "sequence-name";
+
+impl DocumentModel {
+    pub fn duplicate_sequence(&mut self, seq: u64) {
+        self.edit(EditCommand::Sequence {
+            edit: SequenceEdit::Duplicate { seq },
+        });
+    }
+
+    /// `base n` with the smallest n (from 1) that no sequence has.
+    pub fn unique_name(&self, base: &str) -> String {
+        let taken: HashSet<&str> = self
+            .snapshot()
+            .sequences
+            .iter()
+            .map(|q| q.name.as_str())
+            .collect();
+        (1..)
+            .map(|n| format!("{base} {n}"))
+            .find(|name| !taken.contains(name.as_str()))
+            .unwrap_or_default()
+    }
+
+    /// A new sequence from `template` (one undo step), then shown.
+    pub fn new_sequence(&mut self, template: SequenceTemplate) {
+        let before: HashSet<u64> = self.snapshot().sequences.iter().map(|q| q.id).collect();
+        let name = self.unique_name("Sequence");
+        if !self.change(|s| s.new_sequence_from_template(name, template)) {
+            return;
+        }
+        let made = self
+            .snapshot()
+            .sequences
+            .iter()
+            .find(|q| !before.contains(&q.id))
+            .map(|q| q.id);
+        if let Some(id) = made {
+            self.choose(Some(id));
+        }
+    }
+
+    pub fn begin_rename(&mut self, seq: u64) {
+        self.rename_draft = self
+            .snapshot()
+            .sequences
+            .iter()
+            .find(|q| q.id == seq)
+            .map(|q| q.name.clone())
+            .unwrap_or_default();
+        self.renaming_seq = Some(seq);
+        self.begin_text_editing(RENAME_OWNER);
+    }
+
+    pub fn rename_draft(&self) -> &str {
+        &self.rename_draft
+    }
+
+    pub fn set_rename_draft(&mut self, text: &str) {
+        self.rename_draft = text.to_owned();
+    }
+
+    pub fn renaming_seq(&self) -> Option<u64> {
+        self.renaming_seq
+    }
+
+    pub fn cancel_rename(&mut self) {
+        self.renaming_seq = None;
+        self.end_text_editing(RENAME_OWNER);
+    }
+
+    /// Ends the rename; a blank or unchanged name sends nothing.
+    pub fn commit_rename(&mut self) {
+        self.end_text_editing(RENAME_OWNER);
+        let Some(seq) = self.renaming_seq.take() else {
+            return;
+        };
+        let name = self.rename_draft.trim().to_owned();
+        let current = self
+            .snapshot()
+            .sequences
+            .iter()
+            .find(|q| q.id == seq)
+            .map(|q| q.name.as_str());
+        if name.is_empty() || current == Some(name.as_str()) {
+            return;
+        }
+        self.edit(EditCommand::Sequence {
+            edit: SequenceEdit::Rename { seq, name },
+        });
+    }
+
+    /// Deletes an unused sequence at once; a used one waits for
+    /// [`DocumentModel::confirm_delete`] (its references go too).
+    pub fn request_delete(&mut self, seq: u64) {
+        let uses = self
+            .snapshot()
+            .sequences
+            .iter()
+            .find(|q| q.id == seq)
+            .map_or(0, |q| q.use_count);
+        if uses > 0 {
+            self.pending_delete = Some(seq);
+        } else {
+            self.edit(EditCommand::Sequence {
+                edit: SequenceEdit::Delete {
+                    seq,
+                    delete_references: false,
+                },
+            });
+        }
+    }
+
+    pub fn pending_delete(&self) -> Option<u64> {
+        self.pending_delete
+    }
+
+    pub fn cancel_delete(&mut self) {
+        self.pending_delete = None;
+    }
+
+    pub fn confirm_delete(&mut self) {
+        let Some(seq) = self.pending_delete.take() else {
+            return;
+        };
+        self.edit(EditCommand::Sequence {
+            edit: SequenceEdit::Delete {
+                seq,
+                delete_references: true,
+            },
+        });
     }
 }
