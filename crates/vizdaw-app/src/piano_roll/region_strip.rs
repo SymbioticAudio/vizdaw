@@ -13,8 +13,10 @@ use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 
 use super::NoteDrag;
 use crate::arrangement::{MachineEvent, Modifiers, Point, Rect, TimeAxis, ToolMachine};
+use crate::audio_editor::handles::{self, RegionHandle};
 use crate::document::DocumentModel;
-use crate::editor::{DetailSlot, GESTURE_OPEN, Snap};
+use crate::editor::{DetailSlot, GESTURE_OPEN, Snap, Tool};
+use crate::region_handles::{HandleDrag, RegionHandleHit};
 use crate::select_modify::GestureOrigin;
 use crate::track_routing::NO_OUTPUT;
 
@@ -51,6 +53,9 @@ pub struct RegionLine {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum RegionHit {
+    /// A region's handle: found by [`handle_hit`] before [`hit`], which
+    /// never returns it.
+    Handle(Box<RegionHandleHit>),
     Mute(u64),
     Solo(u64),
     Region(RegionItem),
@@ -184,6 +189,25 @@ pub fn hit(p: Point, lines: &[RegionLine], axis: &TimeAxis) -> RegionHit {
     }
 }
 
+/// A region handle under `p`, if any; checked before [`hit`], with the
+/// Arrow (`E/RegionStrip.swift:108-117`).
+pub fn handle_hit(p: Point, lines: &[RegionLine], axis: &TimeAxis) -> Option<RegionHandleHit> {
+    if p.x < SIDE || !p.y.is_finite() || p.y < -2. {
+        return None;
+    }
+    let i = ((p.y / ROW_HEIGHT).floor().max(0.)) as usize;
+    lines.get(i)?.items.iter().rev().find_map(|item| {
+        let rect = rect(&item.row, i, axis);
+        let handle = handles::hit(p, &item.row, rect)?;
+        Some(RegionHandleHit {
+            lane: item.lane,
+            row: item.row.clone(),
+            handle,
+            rect,
+        })
+    })
+}
+
 /// A region drag's full target: its start snapped (`None`: no change)
 /// (`:120-125`).
 pub fn move_command(
@@ -234,6 +258,8 @@ struct StripMove {
 pub struct StripPointer {
     machine: ToolMachine<RegionHit>,
     moving: Option<StripMove>,
+    /// The region handle drag in progress.
+    handle: Option<HandleDrag>,
 }
 
 impl StripPointer {
@@ -245,6 +271,24 @@ impl StripPointer {
     /// A region move is open.
     pub fn moving(&self) -> bool {
         self.moving.is_some()
+    }
+
+    /// The gain drag's readout and where it shows (strip points): at the
+    /// pointer +12, 18 above, never above the strip. The strip shows none
+    /// for a fade or crossfade (`E/RegionStripView.swift:296-298`).
+    pub fn readout(&self) -> Option<(String, Point)> {
+        let d = self.handle.as_ref()?;
+        if d.handle() != RegionHandle::Gain {
+            return None;
+        }
+        let at = d.at();
+        Some((
+            d.readout()?,
+            Point {
+                x: at.x + 12.,
+                y: (at.y - 18.).max(0.),
+            },
+        ))
     }
 }
 
@@ -351,7 +395,15 @@ impl DocumentModel {
         clicks: u32,
         m: Modifiers,
     ) {
-        let hit = hit(at, &f.lines, &f.axis);
+        let handle = if self.tool() == Tool::Arrow && clicks < 2 {
+            handle_hit(at, &f.lines, &f.axis)
+        } else {
+            None
+        };
+        let hit = match handle {
+            Some(h) => RegionHit::Handle(Box::new(h)),
+            None => hit(at, &f.lines, &f.axis),
+        };
         let events = p.machine.down(hit, at, clicks, m);
         self.region_strip_events(slot, p, f, &events);
     }
@@ -388,7 +440,8 @@ impl DocumentModel {
     pub fn strip_cancel_in(&mut self, _slot: DetailSlot, p: &mut StripPointer) -> bool {
         let pressed = p.pressing();
         p.machine.cancel();
-        self.abort_strip_move(p) || pressed
+        let handle = self.cancel_handle_drag(&mut p.handle);
+        self.abort_strip_move(p) || handle || pressed
     }
 
     /// Aborts the move in progress (if its gesture is still the open one).
@@ -409,6 +462,10 @@ impl DocumentModel {
         f: &StripFrame,
         events: &[MachineEvent<RegionHit>],
     ) {
+        self.handle_drag_events(&mut p.handle, events, |h| match h {
+            RegionHit::Handle(h) => Some(&**h),
+            _ => None,
+        });
         for e in events {
             match e {
                 MachineEvent::Click { hit, modifiers, .. } => {
@@ -476,6 +533,11 @@ impl DocumentModel {
             RegionHit::Solo(o) => {
                 let on = self.roll_output_strips().get(o).is_none_or(|s| !s.solo);
                 self.set_output_solo(*o, on);
+            }
+            RegionHit::Handle(h) => {
+                if !self.reset_gain_click(h, m) {
+                    self.roll_select_in(slot, &[(h.lane, h.row.id)], m.shift);
+                }
             }
             RegionHit::Region(item) => {
                 self.roll_select_in(slot, &[(item.lane, item.row.id)], m.shift);

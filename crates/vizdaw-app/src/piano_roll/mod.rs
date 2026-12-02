@@ -27,7 +27,7 @@ pub use geometry::{
 pub use model::{LaneNotes, PianoRollModel, PianoRollReveal};
 pub use region_strip::{
     AUDIO, GROUP, MOVE_REGION, NO_STRIP_MESSAGE, ROW_HEIGHT, RegionHit, RegionItem, RegionLane,
-    RegionLine, SIDE, StripFrame, StripPointer, height, hit, lines, move_command, mute_rect, rect,
-    solo_rect, strip_label, title_covered,
+    RegionLine, SIDE, StripFrame, StripPointer, handle_hit, height, hit, lines, move_command,
+    mute_rect, rect, solo_rect, strip_label, title_covered,
 };
 pub use settings::PianoRollSettings;

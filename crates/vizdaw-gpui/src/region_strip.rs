@@ -23,7 +23,7 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     self as model, MeterBars, Rect, TimeAxis, region_a11y_label, region_name,
 };
-use vizdaw_app::editor::DetailSlot;
+use vizdaw_app::editor::{DetailSlot, Tool};
 use vizdaw_app::piano_roll::{self as layout, RegionLine, StripFrame, StripPointer};
 use vizdaw_app::region_waves::{RegionWant, WaveLook, WaveState};
 use vizdaw_ffi::{OverviewRows, OverviewStateRow};
@@ -31,7 +31,7 @@ use vizdaw_ffi::{OverviewRows, OverviewStateRow};
 pub use vizdaw_app::piano_roll::{AUDIO, GROUP};
 
 use crate::appearance;
-use crate::arrangement::{canvas_rect, colors, machine_modifiers, paint_text};
+use crate::arrangement::{canvas_rect, colors, machine_modifiers, paint_readout, paint_text};
 use crate::piano_roll::PianoRoll;
 use crate::region_drawing::{BAND, RegionDraw, paint_region_with, visible_want, wave_rect};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -63,6 +63,8 @@ pub(crate) struct StripState {
     pub(crate) buttons: HashMap<u64, (bool, bool)>,
     pub(crate) regions: HashMap<u64, RegionLook>,
     pub(crate) selected: HashSet<u64>,
+    /// Regions show their handles with the Arrow only.
+    pub(crate) tool: Tool,
     /// Some line has an output and no mixer was made (or refused): the
     /// strip makes it, once.
     pub(crate) needs_mixer: bool,
@@ -128,6 +130,7 @@ impl StripState {
             buttons,
             regions,
             selected: d.selection().events.iter().copied().collect(),
+            tool: d.tool(),
             needs_mixer,
         })
     }
@@ -267,7 +270,7 @@ fn prepare(
                     rect: r,
                     offline: look.offline,
                     selected,
-                    handles: false,
+                    handles: state.tool == Tool::Arrow,
                     wave: wave_of(look, r, axis),
                 },
                 label: look.label.clone(),
@@ -292,7 +295,14 @@ fn prepare(
 }
 
 impl Prepared {
-    fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    /// `readout`: a gain drag's, in strip points.
+    fn paint(
+        self,
+        bounds: Bounds<Pixels>,
+        readout: Option<(String, model::Point)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let o = bounds.origin;
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -340,6 +350,9 @@ impl Prepared {
                         );
                     }
                 });
+            }
+            if let Some((text, at)) = &readout {
+                paint_readout(text, *at, o, window, cx);
             }
         });
     }
@@ -428,6 +441,7 @@ pub(crate) fn render(
     let height = layout::height(state.lines.len());
     let mut recorder = scope.children();
     let slot = roll.slot;
+    let readout = roll.strip_pointer.readout();
     let layout_cell = roll.strip_layout.clone();
     let asked = roll.mixer_asked.clone();
     let weak = cx.entity().downgrade();
@@ -463,7 +477,7 @@ pub(crate) fn render(
             prepared
         },
         move |bounds, prepared, window, cx| {
-            prepared.paint(bounds, window, cx);
+            prepared.paint(bounds, readout, window, cx);
             // A press follows the pointer anywhere in the window.
             let moved = weak_events.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {

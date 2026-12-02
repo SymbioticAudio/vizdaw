@@ -20,7 +20,7 @@ use vizdaw_app::testing::region_out_fake;
 use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, note_row, roll_fake};
 use vizdaw_ffi::OverviewStateRow;
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
+use vizdaw_ffi::edit::{AudioEdit, EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{EventRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
 use vizdaw_gpui::menus::{self, ItemSpec};
@@ -1949,4 +1949,138 @@ fn focus_loss_cancels_a_pane_stroke(cx: &mut TestAppContext) {
     assert!(!s.model(|d| d.gesture_open()));
     s.up(b, Modifiers::none());
     assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}
+
+impl Setup {
+    /// A gain drag on the strip's "tone" region in progress: pressed on
+    /// its top edge, 20 points up.
+    fn drag_strip_gain(&mut self) -> (gpui::Point<Pixels>, gpui::Point<Pixels>) {
+        let r = self.element("button", TONE).bounds;
+        let from = point(r.center().x, r.origin.y + px(1.));
+        let to = point(from.x, from.y - px(20.));
+        self.down(from, Modifiers::none());
+        self.move_to(to, Modifiers::none());
+        assert_eq!(
+            self.model(|d| d.gesture().map(|g| g.label.clone()))
+                .as_deref(),
+            Some("Region Gain")
+        );
+        (from, to)
+    }
+
+    /// The open gesture goes and another view opens its own.
+    fn replace_gesture(&mut self) {
+        self.update_model(|d| {
+            assert!(d.cancel_gesture());
+            assert!(d.begin_gesture("Other", vec![(3, 31)]));
+        });
+    }
+
+    fn other_is_open(&mut self) -> bool {
+        self.model(|d| {
+            d.gesture()
+                .is_some_and(|g| g.label == "Other" && !g.finishing && g.applied.is_none())
+        })
+    }
+}
+
+#[gpui::test]
+fn the_strips_top_edge_drags_the_gain(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    s.fake.clear_calls();
+    let r = s.element("button", TONE).bounds;
+    let from = point(r.center().x, r.origin.y + px(1.));
+    let to = point(from.x, from.y - px(20.));
+    s.drag(from, to, Modifiers::none());
+    assert_eq!(s.begins(), ["begin_edit(Region Gain)"]);
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&EditCommand::Audio {
+            edit: AudioEdit::SetGain {
+                event: 8,
+                gain_db: 5.
+            }
+        })
+    );
+    // The body still moves the region.
+    s.fake.clear_calls();
+    let body = point(r.origin.x + px(50.), r.origin.y + px(11.));
+    s.drag(body, point(body.x + px(100.), body.y), Modifiers::none());
+    assert_eq!(s.begins(), ["begin_edit(Move Region)"]);
+}
+
+#[gpui::test]
+fn the_pencil_has_no_strip_handles(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    s.update_model(|d| d.set_tool(Tool::Pencil));
+    s.fake.clear_calls();
+    let r = s.element("button", TONE).bounds;
+    let from = point(r.center().x, r.origin.y + px(1.));
+    s.drag(from, point(from.x + px(60.), from.y), Modifiers::none());
+    assert_eq!(s.begins(), ["begin_edit(Move Region)"]);
+}
+
+#[gpui::test]
+fn escape_cancels_a_strip_handle_drag(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let (_, to) = s.drag_strip_gain();
+    s.keys("escape");
+    assert!(s.model(|d| d.gesture().is_none()));
+    let calls = s.fake.calls();
+    let last = calls
+        .iter()
+        .rev()
+        .find(|c| !c.starts_with("region_waveform"));
+    assert_eq!(last.map(String::as_str), Some("abort_edit"));
+    s.up(to, Modifiers::none());
+    assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[gpui::test]
+fn focus_loss_cancels_a_handle_drag(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let (from, to) = s.drag_strip_gain();
+    s.cx.deactivate_window();
+    s.cx.run_until_parked();
+    assert!(!s.model(|d| d.gesture_open()));
+    assert!(s.fake.calls().iter().any(|c| c == "abort_edit"));
+    let edits = s.fake.gesture_edits().len();
+    s.move_to(from, Modifiers::none());
+    s.up(to, Modifiers::none());
+    assert_eq!(s.fake.gesture_edits().len(), edits);
+    assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}
+
+/// Escape and focus loss end a strip handle drag whose own gesture is
+/// gone, and leave the gesture another view has open since.
+#[gpui::test]
+fn cancelling_a_strip_handle_drag_leaves_another_views_gesture(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    for way in ["escape", "focus"] {
+        let (_, to) = s.drag_strip_gain();
+        s.replace_gesture();
+        s.fake.clear_calls();
+        if way == "escape" {
+            s.keys("escape");
+        } else {
+            s.cx.deactivate_window();
+            s.cx.run_until_parked();
+            s.window
+                .update(&mut s.cx, |_, window, _| window.activate_window())
+                .unwrap();
+            s.cx.run_until_parked();
+        }
+        assert!(s.other_is_open(), "{way}");
+        assert!(
+            !s.fake.calls().iter().any(|c| c == "abort_edit"),
+            "{way}: {:?}",
+            s.fake.calls()
+        );
+        s.up(to, Modifiers::none());
+        assert!(s.other_is_open(), "{way}, released");
+        assert!(!s.fake.calls().iter().any(|c| c == "end_edit"), "{way}");
+        s.update_model(|d| {
+            d.cancel_gesture();
+        });
+    }
 }

@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use vizdaw_app::arrangement::{Point, Rect, TimeAxis};
 use vizdaw_app::editor::Snap;
 use vizdaw_app::piano_roll::{
-    RegionHit, RegionItem, RegionLane, RegionLine, SIDE, height, hit, lines, move_command,
-    strip_label, title_covered,
+    RegionHit, RegionItem, RegionLane, RegionLine, SIDE, handle_hit, height, hit, lines,
+    move_command, strip_label, title_covered,
 };
 use vizdaw_app::track_routing::NO_OUTPUT;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
@@ -214,7 +214,8 @@ use std::sync::Arc;
 use support::{FakeSession, region_out_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::Modifiers;
-use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, GESTURE_OPEN};
+use vizdaw_app::audio_editor::RegionHandle;
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, GESTURE_OPEN, Tool};
 use vizdaw_app::piano_roll::{MOVE_REGION, NO_STRIP_MESSAGE, StripFrame, StripPointer};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::automation::GesturePhaseRow as Phase;
@@ -491,4 +492,132 @@ fn a_side_column_click_toggles_mute() {
         f.gestures().first().map(|g| g.0),
         Some(Target::StripMute { strip: 40 })
     );
+}
+
+/// Song's roll with region 8 crossfaded (its fade in 12 000 frames of
+/// 96 000: the X sits at SIDE + 80).
+fn crossfaded() -> (Arc<FakeSession>, DocumentModel) {
+    let f = Arc::new(region_out_fake());
+    let mut r = EventRow::blank(8, 0, EventKindRow::AudioRegion);
+    r.duration = 61_440;
+    r.media = Some(5);
+    r.frames = 96_000;
+    r.crossfade = true;
+    r.fade_in.length = 12_000;
+    r.overlap_with = Some(9);
+    r.overlap_frames = 30_000;
+    f.set_events(3, 33, vec![r]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(
+        EditorTarget::Sequence { seq: 3 },
+        Some(DetailEditorKind::PianoRoll),
+    );
+    (f, m)
+}
+
+fn at(x: f32, y: f32) -> Point {
+    Point { x, y }
+}
+
+fn begins(f: &FakeSession) -> Vec<String> {
+    f.calls()
+        .into_iter()
+        .filter(|c| c.starts_with("begin_edit("))
+        .collect()
+}
+
+/// Swift `RegionHandleViewTests` (`:130-148`): the handles are the
+/// Arrow's.
+#[test]
+fn the_strips_handles_need_the_arrow() {
+    let (f, mut m) = song();
+    let fr = frame(&m);
+    // The gain band: the region's top edge, clear of the corners.
+    let band = at(SIDE + 300., 3.);
+    let found = handle_hit(band, &fr.lines, &fr.axis).expect("the gain band");
+    assert_eq!(found.handle, RegionHandle::Gain);
+    assert_eq!(found.row.id, 8);
+    assert!(handle_hit(at(SIDE + 300., 11.), &fr.lines, &fr.axis).is_none());
+    assert!(handle_hit(at(SIDE - 1., 3.), &fr.lines, &fr.axis).is_none());
+    // The body is not a handle; `hit` never returns one.
+    assert!(matches!(
+        hit(band, &fr.lines, &fr.axis),
+        RegionHit::Region(_)
+    ));
+
+    m.set_tool(Tool::Pencil);
+    let mut p = StripPointer::default();
+    m.strip_mouse_down_in(PANE, &mut p, &fr, band, 1, Modifiers::NONE);
+    assert!(p.pressing());
+    m.strip_mouse_drag_in(PANE, &mut p, &fr, at(band.x + 100., 3.), Modifiers::NONE);
+    assert_eq!(begins(&f), ["begin_edit(Move Region)"]);
+    assert!(p.readout().is_none());
+    m.strip_cancel_in(PANE, &mut p);
+
+    m.set_tool(Tool::Arrow);
+    f.clear_calls();
+    m.strip_mouse_down_in(PANE, &mut p, &fr, band, 1, Modifiers::NONE);
+    m.strip_mouse_drag_in(PANE, &mut p, &fr, at(band.x, -17.), Modifiers::NONE);
+    assert_eq!(begins(&f), ["begin_edit(Region Gain)"]);
+    let (text, to) = p.readout().expect("the gain's readout");
+    assert_eq!(text, "+5.0 dB");
+    assert_eq!((to.x, to.y), (band.x + 12., 0.), "at the pointer, 18 above");
+    m.strip_mouse_up_in(PANE, &mut p, &fr, at(band.x, -17.), Modifiers::NONE);
+    assert!(p.readout().is_none());
+    assert_eq!(f.calls().last().map(String::as_str), Some("end_edit"));
+}
+
+/// The strip's readout is for the gain only (Ruling 5).
+#[test]
+fn a_strip_crossfade_drag_has_no_readout() {
+    let (f, mut m) = crossfaded();
+    let fr = frame(&m);
+    let x = at(SIDE + 80., 4.);
+    assert_eq!(
+        handle_hit(x, &fr.lines, &fr.axis).map(|h| h.handle),
+        Some(RegionHandle::Crossfade)
+    );
+    let mut p = StripPointer::default();
+    m.strip_mouse_down_in(PANE, &mut p, &fr, x, 1, Modifiers::NONE);
+    m.strip_mouse_drag_in(PANE, &mut p, &fr, at(x.x + 20., 4.), Modifiers::NONE);
+    assert_eq!(begins(&f), ["begin_edit(Crossfade)"]);
+    assert!(p.readout().is_none());
+    m.strip_mouse_up_in(PANE, &mut p, &fr, at(x.x + 20., 4.), Modifiers::NONE);
+    assert!(p.readout().is_none());
+}
+
+/// A click on a handle selects the region and edits nothing.
+#[test]
+fn a_handle_click_selects_the_region() {
+    let (f, mut m) = song();
+    let fr = frame(&m);
+    let band = at(SIDE + 300., 3.);
+    let mut p = StripPointer::default();
+    m.strip_mouse_down_in(PANE, &mut p, &fr, band, 1, Modifiers::NONE);
+    m.strip_mouse_up_in(PANE, &mut p, &fr, band, Modifiers::NONE);
+    assert_eq!(m.selection().events, [8]);
+    assert!(begins(&f).is_empty());
+}
+
+/// Cancelling a strip handle drag leaves another view's gesture open.
+#[test]
+fn cancelling_a_strip_handle_drag_leaves_another_views_gesture() {
+    let (f, mut m) = song();
+    let fr = frame(&m);
+    let band = at(SIDE + 300., 3.);
+    let mut p = StripPointer::default();
+    m.strip_mouse_down_in(PANE, &mut p, &fr, band, 1, Modifiers::NONE);
+    m.strip_mouse_drag_in(PANE, &mut p, &fr, at(band.x, -17.), Modifiers::NONE);
+    // Its own gesture goes; another view opens one.
+    assert!(m.cancel_gesture());
+    assert!(m.begin_gesture("Other", vec![(3, 31)]));
+    f.clear_calls();
+    assert!(m.strip_cancel_in(PANE, &mut p));
+    assert!(p.readout().is_none());
+    assert!(m.gesture().is_some_and(|g| g.label == "Other"));
+    assert!(!f.calls().iter().any(|c| c == "abort_edit"));
+    // The release does nothing to it either.
+    m.strip_mouse_up_in(PANE, &mut p, &fr, at(band.x, -17.), Modifiers::NONE);
+    assert!(m.gesture().is_some_and(|g| g.label == "Other"));
+    assert!(!f.calls().iter().any(|c| c == "end_edit"));
 }
