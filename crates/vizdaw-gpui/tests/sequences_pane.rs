@@ -972,3 +972,25 @@ fn a_drop_on_the_lower_half_of_a_middle_row_lands_after_it(cx: &mut TestAppConte
     );
     assert!(s.edits().is_empty());
 }
+
+#[gpui::test]
+fn a_first_answer_never_deletes_the_second_sequence_asked_about(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    for seq in [1, 2] {
+        s.window
+            .update(&mut s.cx, |v, window, cx| {
+                v.delete_sequence(seq, window, cx)
+            })
+            .unwrap();
+        s.cx.run_until_parked();
+    }
+    // The first question's answer names sequence 1, which is no longer
+    // the one pending: nothing goes.
+    s.cx.simulate_prompt_answer("Delete");
+    s.cx.run_until_parked();
+    assert!(s.edits().is_empty(), "{:?}", s.edits());
+    // The second question deletes its own sequence.
+    s.cx.simulate_prompt_answer("Delete");
+    s.cx.run_until_parked();
+    assert_eq!(s.edits(), [delete(2, true)]);
+}

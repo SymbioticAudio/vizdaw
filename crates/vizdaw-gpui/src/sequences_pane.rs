@@ -564,12 +564,7 @@ pub(crate) fn render(
 impl DocumentWindow {
     /// Delete… on `seq`: an unused one goes at once; a used one asks
     /// first, in this window (`:43-50`).
-    pub(crate) fn delete_sequence(
-        &mut self,
-        seq: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn delete_sequence(&mut self, seq: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.with_model(cx, |d| d.request_delete(seq));
         if self
             .read_model(cx, |d| d.pending_delete())
@@ -594,9 +589,16 @@ impl DocumentWindow {
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             this.update(cx, |this, cx| {
-                this.with_model(cx, |d| match answer {
-                    Ok(0) => d.confirm_delete(),
-                    _ => d.cancel_delete(),
+                // Only the question for the sequence still pending acts: a
+                // later Delete... replaced it, and has its own question.
+                this.with_model(cx, |d| {
+                    if d.pending_delete() != Some(seq) {
+                        return;
+                    }
+                    match answer {
+                        Ok(0) => d.confirm_delete(),
+                        _ => d.cancel_delete(),
+                    }
                 });
             })
             .ok();
