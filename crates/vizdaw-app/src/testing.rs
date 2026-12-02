@@ -18,7 +18,7 @@ use vizdaw_ffi::blocks::{BlockKind, BlockRow, BlockRule};
 use vizdaw_ffi::control::{ControlArg, ControlValue};
 use vizdaw_ffi::drum::{DrumEdit, DrumHitRow, DrumLaneRow, DrumRowRow};
 use vizdaw_ffi::edit::{
-    EditCommand, LaneEdit, LaneInputRow, LaneRef, MonitorModeRow, ViewFilterRow,
+    EditCommand, LaneEdit, LaneInputRow, LaneRef, MonitorModeRow, ReferenceEdit, ViewFilterRow,
 };
 use vizdaw_ffi::events::AutomationTargetRow;
 use vizdaw_ffi::events::{
@@ -997,6 +997,12 @@ impl FakeSession {
         if let Some(q) = s.snap.sequences.iter_mut().find(|q| q.id == seq) {
             q.length_ticks = ticks;
         }
+    }
+
+    /// Removes sequence `seq` from the document (the next snapshot lacks
+    /// it).
+    pub fn remove_sequence(&self, seq: u64) {
+        self.st().snap.sequences.retain(|q| q.id != seq);
     }
 
     /// Scripts what `sequence_info(seq)` answers.
@@ -2759,6 +2765,14 @@ impl DocSession for FakeSession {
             EditCommand::Lane {
                 edit: LaneEdit::SetMonitor { .. },
             } => Some("Set Track Monitor"),
+            EditCommand::Reference { edit } => Some(match edit {
+                ReferenceEdit::Insert { .. } => "Insert Reference",
+                ReferenceEdit::FromSelection { .. } => "Make Reference from Selection",
+                ReferenceEdit::RePoint { .. } => "Re-point Reference",
+                ReferenceEdit::MakePrivateCopy { .. } => "Make Private Copy",
+                ReferenceEdit::Flatten { .. } => "Flatten Reference",
+                ReferenceEdit::SetParams { .. } => "Set Reference Parameters",
+            }),
             _ => None,
         };
         // Like the core: marking a lane gives it (or takes away) its drum

@@ -466,6 +466,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if STEP_COMMANDS.contains(&id) {
         return crate::step_entry::step_enabled(id, doc);
     }
+    if crate::references::SEQUENCE_COMMANDS.contains(&id) {
+        return crate::references::enabled(id, doc);
+    }
     if MODIFY_COMMANDS.contains(&id) {
         return crate::modify_commands::enabled(id, doc);
     }
@@ -680,11 +683,11 @@ pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
     }
 }
 
-fn unavailable(message: &str) -> ControlError {
+pub(crate) fn unavailable(message: &str) -> ControlError {
     ControlError::new(ErrorCode::Unavailable, message)
 }
 
-fn failed(message: impl Into<String>) -> ControlError {
+pub(crate) fn failed(message: impl Into<String>) -> ControlError {
     ControlError::new(ErrorCode::Failed, message)
 }
 
@@ -746,6 +749,9 @@ pub fn run_in(
     }
     if LANE_INPUT_COMMANDS.contains(&id) {
         return crate::lane_inputs::run_lane_input(id, args, doc);
+    }
+    if crate::references::SEQUENCE_COMMANDS.contains(&id) {
+        return crate::references::run(id, args, doc);
     }
     if STEP_COMMANDS.contains(&id) {
         return crate::step_entry::run_step(id, args, doc);

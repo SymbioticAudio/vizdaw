@@ -59,6 +59,10 @@ pub struct DocumentModel {
     /// The error showing, if any.
     pub alert: Option<AlertItem>,
     selected_seq: Option<u64>,
+    /// The sequences a reference was opened from, for Back.
+    pub(crate) navigation: Vec<u64>,
+    /// The reference parameters being edited.
+    pub(crate) reference_draft: Option<crate::references::ReferenceDraft>,
     lanes: Arc<[LaneRow]>,
     /// What the lanes were fetched for (Swift: `LanesKey`).
     lanes_key: Option<(u64, Option<u64>)>,
@@ -295,6 +299,8 @@ impl DocumentModel {
             waves,
             session,
             selected_seq: first_sequence(&snapshot),
+            navigation: Vec::new(),
+            reference_draft: None,
             snapshot,
             alert: None,
             lanes: Arc::from([]),
