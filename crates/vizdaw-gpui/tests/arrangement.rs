@@ -2320,3 +2320,27 @@ fn no_sequence_offers_new_sequence(cx: &mut TestAppContext) {
         [("Sequence 1".to_owned(), vizdaw_ffi::SequenceTemplate::Empty)]
     );
 }
+
+/// A block dragged through the channel lands as a mouse drag does; the
+/// reply counts a press, the moves and a release.
+#[gpui::test]
+fn a_channel_drag_moves_a_block(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.fake.clear_calls();
+    let (from, to) = (s.pt(ON_CHORDS), s.pt((ON_CHORDS.0 + 160., ON_CHORDS.1)));
+    let xy = |p: Point<Pixels>| json!({"x": f32::from(p.x), "y": f32::from(p.y)});
+    let r = s.channel_ok(
+        "ui.drag",
+        json!({"from": xy(from), "to": xy(to), "steps": 4}),
+    );
+    assert_eq!(r["events"], 6);
+    assert_eq!(r["x"].as_f64(), Some(f64::from(f32::from(to.x))));
+    assert_eq!(r["y"].as_f64(), Some(f64::from(f32::from(to.y))));
+    assert_eq!(
+        s.drag_calls().first().map(String::as_str),
+        Some("begin_edit(Move Block)")
+    );
+    assert_eq!(s.drag_calls().last().map(String::as_str), Some("end_edit"));
+    assert_eq!(s.fake.gesture_edits().last(), Some(&mv(&[1, 2], BAR, None)));
+    assert!(!s.model(|d| d.gesture_open()), "released");
+}
