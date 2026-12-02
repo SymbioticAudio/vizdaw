@@ -15,20 +15,23 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Styled, TextRun, Window, canvas, div, fill, px, quad, rgb,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, InteractiveElement,
+    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Styled, TextRun, Window, canvas, div, fill, px, quad, rgb,
 };
 use vizdaw_app::DocumentModel;
-use vizdaw_app::arrangement::{MeterBars, Rect, TimeAxis, region_a11y_label, region_name};
+use vizdaw_app::arrangement::{
+    self as model, MeterBars, Rect, TimeAxis, region_a11y_label, region_name,
+};
 use vizdaw_app::editor::DetailSlot;
-use vizdaw_app::piano_roll::{self as layout, RegionLine};
+use vizdaw_app::piano_roll::{self as layout, RegionLine, StripFrame, StripPointer};
 use vizdaw_app::region_waves::{RegionWant, WaveLook, WaveState};
 use vizdaw_ffi::{OverviewRows, OverviewStateRow};
 
 pub use vizdaw_app::piano_roll::{AUDIO, GROUP};
 
 use crate::appearance;
-use crate::arrangement::{canvas_rect, colors, paint_text};
+use crate::arrangement::{canvas_rect, colors, machine_modifiers, paint_text};
 use crate::piano_roll::PianoRoll;
 use crate::region_drawing::{BAND, RegionDraw, paint_region_with, visible_want, wave_rect};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -427,6 +430,7 @@ pub(crate) fn render(
     let layout_cell = roll.strip_layout.clone();
     let asked = roll.mixer_asked.clone();
     let weak = cx.entity().downgrade();
+    let weak_events = weak.clone();
     let painter = canvas(
         move |bounds, window, cx| {
             layout_cell.set(bounds);
@@ -457,7 +461,30 @@ pub(crate) fn render(
             }
             prepared
         },
-        move |bounds, prepared, window, cx| prepared.paint(bounds, window, cx),
+        move |bounds, prepared, window, cx| {
+            prepared.paint(bounds, window, cx);
+            // A press follows the pointer anywhere in the window.
+            let moved = weak_events.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && e.pressed_button == Some(MouseButton::Left) {
+                    moved
+                        .update(cx, |this, cx| {
+                            this.strip_drag_to(e.position, e.modifiers, cx)
+                        })
+                        .ok();
+                }
+            });
+            let released = weak_events.clone();
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                    released
+                        .update(cx, |this, cx| {
+                            this.strip_release(e.position, e.modifiers, cx)
+                        })
+                        .ok();
+                }
+            });
+        },
     )
     .size_full();
     div()
@@ -467,7 +494,110 @@ pub(crate) fn render(
         .w_full()
         .h(px(height))
         .overflow_hidden()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, e: &MouseDownEvent, window, cx| this.strip_press(e, window, cx)),
+        )
         .child(painter)
         .child(scope.this("group", GROUP, true))
         .into_any_element()
+}
+
+impl DocumentWindow {
+    /// Runs `f` on the document with the strip's pointer and its frame
+    /// now (the roll's axis, the lines as drawn).
+    fn with_strip_pointer(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut DocumentModel, &mut StripPointer, &StripFrame),
+    ) {
+        let slot = self.piano_roll.slot;
+        let axis = *self.piano_roll.axis();
+        let mut pointer = std::mem::take(&mut self.piano_roll.strip_pointer);
+        let out = self.with_model(cx, |d| {
+            let frame = StripFrame {
+                axis,
+                lines: d.roll_region_lines_in(slot),
+            };
+            f(d, &mut pointer, &frame);
+        });
+        let _ = out;
+        self.piano_roll.strip_pointer = pointer;
+        cx.notify();
+    }
+
+    /// Window point `at` in strip points.
+    fn strip_point(&self, at: Point<Pixels>) -> model::Point {
+        let o = self.piano_roll.strip_layout.get().origin;
+        model::Point {
+            x: f32::from(at.x - o.x),
+            y: f32::from(at.y - o.y),
+        }
+    }
+
+    /// A press on the strip: the roll's canvas takes the keyboard (so
+    /// Escape reaches it), then the tool machine gets the press.
+    pub(crate) fn strip_press(
+        &mut self,
+        e: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.piano_roll.focus, cx);
+        let slot = self.piano_roll.slot;
+        let at = self.strip_point(e.position);
+        let m = machine_modifiers(e.modifiers);
+        let clicks = u32::try_from(e.click_count).unwrap_or(u32::MAX).max(1);
+        self.with_strip_pointer(cx, |d, p, f| {
+            d.strip_mouse_down_in(slot, p, f, at, clicks, m)
+        });
+        cx.stop_propagation();
+    }
+
+    /// The pointer moved with the button down.
+    pub(crate) fn strip_drag_to(
+        &mut self,
+        at: Point<Pixels>,
+        m: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.piano_roll.strip_pointer.pressing() {
+            return;
+        }
+        let slot = self.piano_roll.slot;
+        let at = self.strip_point(at);
+        let m = machine_modifiers(m);
+        self.with_strip_pointer(cx, |d, p, f| d.strip_mouse_drag_in(slot, p, f, at, m));
+    }
+
+    /// The button is up: a click, or the move's end.
+    pub(crate) fn strip_release(
+        &mut self,
+        at: Point<Pixels>,
+        m: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.piano_roll.strip_pointer.pressing() {
+            return;
+        }
+        let slot = self.piano_roll.slot;
+        let at = self.strip_point(at);
+        let m = machine_modifiers(m);
+        self.with_strip_pointer(cx, |d, p, f| d.strip_mouse_up_in(slot, p, f, at, m));
+    }
+
+    /// Escape or the roll leaving: the press and move are dropped.
+    /// Whether anything was cancelled.
+    pub(crate) fn cancel_strip(&mut self, cx: &mut Context<Self>) -> bool {
+        let slot = self.piano_roll.slot;
+        let mut pointer = std::mem::take(&mut self.piano_roll.strip_pointer);
+        let cancelled = self
+            .with_model(cx, |d| d.strip_cancel_in(slot, &mut pointer))
+            .unwrap_or(false);
+        self.piano_roll.strip_pointer = pointer;
+        if cancelled {
+            cx.notify();
+        }
+        cancelled
+    }
 }

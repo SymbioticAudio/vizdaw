@@ -335,6 +335,7 @@ fn editors_piano_roll_opens_the_roll(cx: &mut TestAppContext) {
             "Tracks",
             "Insert Into: Chords",
             "Exact",
+            "Audio",
             "Shorter Rows",
             "Taller Rows",
             "Zoom Out",
@@ -1494,4 +1495,123 @@ fn the_strip_draws_ready_waveforms_without_more_reads(cx: &mut TestAppContext) {
 fn a_track_target_without_regions_has_no_strip(cx: &mut TestAppContext) {
     let mut s = chords_roll(cx);
     assert!(s.find("group", STRIP).is_none());
+}
+
+// ---------------------------------------------------------------------
+// The strip's presses and the Audio toggle (slice 10o Task 5)
+
+#[gpui::test]
+fn m_and_s_click_the_outputs_strip(cx: &mut TestAppContext) {
+    use vizdaw_ffi::events::AutomationTargetRow as Target;
+    let mut s = song_roll(cx);
+    s.fake.clear_gestures();
+    let m = s.element("button", "Mute Audio 1-2").bounds.center();
+    s.click_at(m);
+    let solo = s.element("button", "Solo Audio 1-2").bounds.center();
+    s.click_at(solo);
+    let targets: Vec<Target> = s.fake.gestures().into_iter().map(|g| g.0).collect();
+    assert_eq!(targets[..3], [Target::StripMute { strip: 40 }; 3]);
+    assert_eq!(targets[3..], [Target::StripSolo { strip: 40 }; 3]);
+}
+
+#[gpui::test]
+fn a_region_click_selects_it(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let r = s.element("button", TONE).bounds;
+    s.click_at(point(r.origin.x + px(20.), r.center().y));
+    assert_eq!(s.model(|d| d.selection().events.clone()), vec![8]);
+    let selected = s.strip().into_iter().find(|e| e.label == TONE).unwrap();
+    assert_eq!(selected.value.as_deref(), Some("pending"));
+}
+
+#[gpui::test]
+fn shift_click_adds_a_region_to_the_selection(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    s.update_model(|d| {
+        d.set_selection(vizdaw_ffi::selection::SelectionRow {
+            time_range: None,
+            lanes: vec![],
+            events: vec![1],
+        })
+    });
+    let r = s.element("button", TONE).bounds;
+    s.click_with(
+        point(r.origin.x + px(20.), r.center().y),
+        Modifiers::shift(),
+    );
+    assert_eq!(s.model(|d| d.selection().events.clone()), vec![1, 8]);
+}
+
+#[gpui::test]
+fn a_region_drag_moves_it_one_step(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    s.update_model(|d| d.update_layout(|l| l.snap.enabled = false));
+    let r = s.element("button", TONE).bounds;
+    let from = point(r.origin.x + px(20.), r.center().y);
+    s.down(from, Modifiers::none());
+    s.move_to(point(from.x + px(80.), from.y), Modifiers::none());
+    s.move_to(point(from.x + px(160.), from.y), Modifiers::none());
+    s.up(point(from.x + px(160.), from.y), Modifiers::none());
+    let delta = (160. * s.axis().ticks_per_point()).round() as i64;
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&EditCommand::Event {
+            edit: EventEdit::Move {
+                events: vec![8],
+                delta,
+                to_lane: None
+            }
+        })
+    );
+    assert!(
+        s.fake
+            .calls()
+            .contains(&"begin_edit(Move Region)".to_owned())
+    );
+}
+
+#[gpui::test]
+fn escape_cancels_a_strip_drag(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let r = s.element("button", TONE).bounds;
+    let from = point(r.origin.x + px(20.), r.center().y);
+    s.down(from, Modifiers::none());
+    s.move_to(point(from.x + px(120.), from.y), Modifiers::none());
+    s.keys("escape");
+    assert!(s.model(|d| d.gesture().is_none()));
+    // (The frame after it may read waveforms again.)
+    let calls = s.fake.calls();
+    let last = calls
+        .iter()
+        .rev()
+        .find(|c| !c.starts_with("region_waveform"));
+    assert_eq!(last.map(String::as_str), Some("abort_edit"));
+    s.up(point(from.x + px(120.), from.y), Modifiers::none());
+    assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[gpui::test]
+fn the_audio_toggle_hides_the_strip_and_is_saved(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let before = s.canvas().size.height;
+    assert_eq!(
+        s.roll_control("button", "Audio").value.as_deref(),
+        Some("on")
+    );
+    s.click("button", "Audio");
+    assert_eq!(
+        s.roll_control("button", "Audio").value.as_deref(),
+        Some("off")
+    );
+    assert!(s.find("group", STRIP).is_none());
+    assert_eq!(
+        s.canvas().size.height,
+        before + px(23.),
+        "the notes get the room"
+    );
+    assert!(!s.model(|d| d.layout().piano_roll.show_regions));
+    let saved = s.saved_layout("vizdaw-10o-audio-toggle.vizdaw");
+    assert_eq!(saved["pianoRoll"]["showRegions"], false);
+    s.click("button", "Audio");
+    assert!(s.find("group", STRIP).is_some());
 }

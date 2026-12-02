@@ -76,6 +76,10 @@ pub const TRACKS: &str = "Tracks";
 pub const INSERT_INTO: &str = "Insert Into";
 /// The bar's Exact Mode toggle (Swift `S/PianoRollPane.swift:68`).
 pub const EXACT: &str = "Exact";
+/// The bar's toggle that shows the audio region strip (Swift
+/// `S/PianoRollPane.swift:70`).
+pub const AUDIO_TOGGLE: &str = "Audio";
+const AUDIO_HELP: &str = "Show the audio regions under the notes";
 const EXACT_HELP: &str = "Exact mode: a drag opens Select and Modify with its amounts (⌃⌘E)";
 pub const SHORTER_ROWS: &str = "Shorter Rows";
 pub const TALLER_ROWS: &str = "Taller Rows";
@@ -141,7 +145,7 @@ pub(crate) enum RollMenu {
 pub struct PianoRoll {
     /// The pane's roll, or an editor window's.
     pub(crate) slot: DetailSlot,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     axis: TimeAxis,
     pitch: PitchAxis,
     /// The note canvas's bounds at the last draw (ruler included; zero
@@ -185,7 +189,7 @@ pub struct PianoRoll {
     /// none).
     pub(crate) strip_layout: Rc<Cell<Bounds<Pixels>>>,
     /// The strip's tool machine and region move.
-    strip_pointer: StripPointer,
+    pub(crate) strip_pointer: StripPointer,
     /// The strip has asked for the mixer (once per mounting).
     pub(crate) mixer_asked: Rc<Cell<bool>>,
 }
@@ -438,6 +442,7 @@ pub struct RollState {
     show_keyboard: bool,
     /// Exact Mode: a drag opens Select and Modify with its amounts.
     exact: bool,
+    show_regions: bool,
     lanes: Vec<LaneDraw>,
     selected: HashSet<u64>,
     bars: MeterBars,
@@ -525,6 +530,7 @@ impl RollState {
             tool: doc.tool(),
             show_keyboard: doc.layout().piano_roll.show_keyboard,
             exact: doc.exact_mode(),
+            show_regions: doc.layout().piano_roll.show_regions,
             lanes,
             selected: doc.selection().events.iter().copied().collect(),
             bars,
@@ -723,6 +729,24 @@ fn bar(
         this.piano_roll.menu = None;
         this.with_model(cx, |d| d.set_exact_mode(!d.exact_mode()));
     }));
+    let audio = crate::sheet_host::with_help(
+        bar_button(
+            "roll-audio",
+            AUDIO_TOGGLE,
+            AUDIO_TOGGLE,
+            60.,
+            state.show_regions,
+            Some(if state.show_regions { "on" } else { "off" }),
+            scope,
+        ),
+        AUDIO_HELP,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.piano_roll.menu = None;
+        this.with_model(cx, |d| {
+            d.update_layout(|l| l.piano_roll.show_regions = !l.piano_roll.show_regions)
+        });
+    }));
     let button = |id: &'static str, glyph: &str, label: &str, scope: &mut RegistryScope| {
         transport_bar::cluster_button(id, glyph, label, true, bar_colors::button(), scope)
     };
@@ -748,6 +772,7 @@ fn bar(
         .child(tracks)
         .child(insert)
         .child(exact)
+        .child(audio)
         .child(div().flex_1())
         .child(
             div()
@@ -1483,6 +1508,9 @@ impl DocumentWindow {
             cx.notify();
             return true;
         }
+        if self.cancel_strip(cx) {
+            return true;
+        }
         let open = self
             .read_model(cx, DocumentModel::gesture_open)
             .unwrap_or(false);
@@ -1531,13 +1559,19 @@ impl DocumentWindow {
         if self.piano_roll.pressing() || open {
             self.with_roll_pointer(cx, |d, p, f| d.roll_detached_in(slot, p, f));
         }
+        self.cancel_strip(cx);
     }
 
     /// While drawing a hidden pane: the roll keeps no press and no
     /// keyboard (so Delete deletes nothing out of sight).
     pub(crate) fn roll_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let r = &self.piano_roll;
-        if r.pressing() || r.ruler.is_some() || r.key.is_some() || r.released.is_some() {
+        if r.pressing()
+            || r.strip_pointer.pressing()
+            || r.ruler.is_some()
+            || r.key.is_some()
+            || r.released.is_some()
+        {
             self.drop_roll_presses(cx);
         }
         self.set_roll_focused(false, cx);
@@ -1642,6 +1676,7 @@ impl DocumentWindow {
             let out = d.roll_detached_in(slot, &mut roll.pointer, &frame);
             d.roll_audition_in(slot, &out.audition);
         }
+        d.strip_cancel_in(slot, &mut roll.strip_pointer);
     }
 
     /// After a draw without the roll: a canvas that kept the keyboard
