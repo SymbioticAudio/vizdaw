@@ -293,7 +293,6 @@ fn media_samples(
 
 /// A 16-bit WAV of silence (`media_pool.rs`'s, any channel count;
 /// pre-flight M7: `PcmWriter` refuses three channels).
-#[cfg(target_os = "macos")]
 fn wav_at(path: &Path, rate: u32, channels: u16, frames: u32) {
     let data = frames * u32::from(channels) * 2;
     let mut b = Vec::new();
@@ -314,7 +313,6 @@ fn wav_at(path: &Path, rate: u32, channels: u16, frames: u32) {
 }
 
 /// The editor's save: the copy removed and written again (`wav_at`).
-#[cfg(target_os = "macos")]
 fn replace_with_wav(copy: &Path, channels: u16, rate: u32, frames: u32) {
     let _ = std::fs::remove_file(copy);
     wav_at(copy, rate, channels, frames);
@@ -1037,6 +1035,37 @@ fn an_unreadable_or_wide_edit_changes_nothing() {
         assert_eq!(p.s.snapshot().unwrap().undo_label, undo, "{what}");
         assert_eq!(cafs(&pkg), before, "{what}: what it imported is removed");
     }
+    p.s.close().unwrap();
+}
+
+/// Review Focus 5: an edit saved at another sample rate is a Failed job
+/// that names the file's rate, and changes nothing. Linux has no
+/// resampler yet (host track H4); the system importer converts.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn an_edit_saved_at_another_rate_changes_nothing() {
+    let _g = serial();
+    let p = build(BitDepthRow::Int24, true);
+    let pkg = p.pkg();
+    let copy = PathBuf::from(p.s.open_external(p.second).unwrap().path);
+    let region = p.region(p.second);
+    let undo = p.s.snapshot().unwrap().undo_label;
+    let before = cafs(&pkg);
+    replace_with_wav(&copy, 2, 44_100, 4_410);
+    let job =
+        p.s.apply_external_edit(p.second, copy.display().to_string())
+            .unwrap();
+    let j = wait_job(&p.s, job);
+    assert_eq!(j.state, JobStateRow::Failed, "{j:?}");
+    assert!(
+        j.message
+            .as_deref()
+            .is_some_and(|m| m.contains("the file is 44100 Hz")),
+        "{j:?}"
+    );
+    assert_eq!(p.region(p.second), region, "unchanged");
+    assert_eq!(p.s.snapshot().unwrap().undo_label, undo);
+    assert_eq!(cafs(&pkg), before, "what it imported is removed");
     p.s.close().unwrap();
 }
 
