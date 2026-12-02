@@ -2073,7 +2073,7 @@ impl DocumentWindow {
             centre
                 .child(arrangement::toolbar(
                     parts.tools,
-                    self.arrangement.division_open(),
+                    self.arrangement.open_menus(),
                     &mut root.container(),
                     window,
                     cx,

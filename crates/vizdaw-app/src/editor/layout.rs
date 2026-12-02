@@ -33,6 +33,9 @@ pub enum LightMode {
 }
 
 impl LightMode {
+    /// The Light menu's order.
+    pub const ALL: [LightMode; 3] = [LightMode::Auto, LightMode::On, LightMode::Off];
+
     pub fn title(self) -> &'static str {
         match self {
             LightMode::Auto => "Automatic",
@@ -64,6 +67,34 @@ impl Default for BlockRuleSetting {
 }
 
 impl BlockRuleSetting {
+    /// The Blocks menu's choices, in order.
+    pub const CHOICES: [BlockRuleSetting; 8] = [
+        BlockRuleSetting::SilenceGap { beats: 1 },
+        BlockRuleSetting::SilenceGap { beats: 2 },
+        BlockRuleSetting::SilenceGap { beats: 4 },
+        BlockRuleSetting::FixedBars { bars: 1 },
+        BlockRuleSetting::FixedBars { bars: 2 },
+        BlockRuleSetting::FixedBars { bars: 4 },
+        BlockRuleSetting::FixedBars { bars: 8 },
+        BlockRuleSetting::WholeLane {},
+    ];
+
+    /// The menu title: "Silence of 4 Beats", "1 Bar", "Whole Track".
+    pub fn title(self) -> String {
+        match self {
+            BlockRuleSetting::SilenceGap { beats } => {
+                format!(
+                    "Silence of {beats} Beat{}",
+                    if beats == 1 { "" } else { "s" }
+                )
+            }
+            BlockRuleSetting::FixedBars { bars } => {
+                format!("{bars} Bar{}", if bars == 1 { "" } else { "s" })
+            }
+            BlockRuleSetting::WholeLane {} => "Whole Track".to_string(),
+        }
+    }
+
     /// The core's rule.
     pub fn rule(self) -> BlockRule {
         match self {

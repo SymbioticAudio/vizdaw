@@ -8,9 +8,9 @@ use std::sync::Arc;
 use support::demo_fake;
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
-    AutoScroll, BLOCK_RULE, Geometry, GridKind, GridLine, MeterBars, PageFollow, Rect,
-    RulerSelection, TimeAxis, WheelScroll, a11y_label, a11y_label_in, grid_lines,
-    grid_lines_between, label_every, sketch,
+    AutoScroll, Geometry, GridKind, GridLine, MeterBars, PageFollow, Rect, RulerSelection,
+    TimeAxis, WheelScroll, a11y_label, a11y_label_in, grid_lines, grid_lines_between, label_every,
+    sketch,
 };
 use vizdaw_ffi::blocks::{BlockKind, BlockRow, BlockRule};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
@@ -336,7 +336,10 @@ fn accessibility_labels_name_kind_lane_and_bars() {
 
 #[test]
 fn blocks_are_split_at_four_beats_of_silence() {
-    assert_eq!(BLOCK_RULE, BlockRule::SilenceGap { ticks: 4 * Q });
+    assert_eq!(
+        vizdaw_app::editor::BlockRuleSetting::default().rule(),
+        BlockRule::SilenceGap { ticks: 4 * Q }
+    );
 }
 
 #[test]

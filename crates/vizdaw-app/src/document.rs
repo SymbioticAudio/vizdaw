@@ -679,17 +679,15 @@ impl DocumentModel {
         });
     }
 
-    /// Track `lane`'s arrangement blocks (under
-    /// [`crate::arrangement::BLOCK_RULE`]), read once per snapshot; none
+    /// Track `lane`'s arrangement blocks (under the layout's block rule),
+    /// read once per snapshot; none
     /// while the core cannot answer (a refusal is read again next time).
     pub fn blocks(&self, lane: u64) -> Arc<[BlockRow]> {
         let Some((seq, reads)) = self.reads(lane) else {
             return Arc::from([]);
         };
-        read_once(&reads.blocks, || {
-            self.session
-                .blocks(seq, lane, crate::arrangement::BLOCK_RULE)
-        })
+        let rule = self.layout().block_rule.rule();
+        read_once(&reads.blocks, || self.session.blocks(seq, lane, rule))
     }
 
     /// Track `lane` (of the shown sequence)'s events in time order: see
@@ -1037,6 +1035,14 @@ impl DocumentModel {
             .map(|l| (l.id, LaneReads::default()))
             .collect(); // The return badges' names, with the lanes (views never read them).
         self.warm_dest_names();
+    }
+
+    /// Forgets every track's blocks, to be read again (the block rule
+    /// changed).
+    pub(crate) fn reset_block_reads(&mut self) {
+        for (_, reads) in &mut self.lane_reads {
+            *reads = LaneReads::default();
+        }
     }
 
     pub fn session(&self) -> &Arc<dyn DocSession> {
