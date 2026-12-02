@@ -1914,3 +1914,39 @@ fn the_expression_toggle_hides_the_pane_and_is_saved(cx: &mut TestAppContext) {
     s.click("button", "Expression");
     assert!(s.find("group", BEND_PANE).is_some());
 }
+
+/// 10p leftover (1): a release lost to another window must not leave the
+/// next left drag to a held strip drag or stroke.
+#[gpui::test]
+fn focus_loss_cancels_a_strip_drag(cx: &mut TestAppContext) {
+    let mut s = song_roll(cx);
+    let r = s.element("button", TONE).bounds;
+    let from = point(r.origin.x + px(20.), r.center().y);
+    let to = point(from.x + px(120.), from.y);
+    s.down(from, Modifiers::none());
+    s.move_to(to, Modifiers::none());
+    assert!(s.model(|d| d.gesture_open()));
+    s.cx.deactivate_window();
+    s.cx.run_until_parked();
+    assert!(!s.model(|d| d.gesture_open()));
+    assert!(s.fake.calls().iter().any(|c| c == "abort_edit"));
+    let edits = s.fake.gesture_edits().len();
+    s.move_to(from, Modifiers::none());
+    s.up(to, Modifiers::none());
+    assert_eq!(s.fake.gesture_edits().len(), edits);
+    assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[gpui::test]
+fn focus_loss_cancels_a_pane_stroke(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.fake.clear_calls();
+    let (a, b) = (s.in_pane(74., 3.), s.in_pane(94., 48.));
+    s.down(a, Modifiers::none());
+    s.move_to(b, Modifiers::none());
+    s.cx.deactivate_window();
+    s.cx.run_until_parked();
+    assert!(!s.model(|d| d.gesture_open()));
+    s.up(b, Modifiers::none());
+    assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}

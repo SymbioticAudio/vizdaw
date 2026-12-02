@@ -1581,7 +1581,9 @@ impl DocumentWindow {
 
     /// The window lost the keyboard: a ruler press and a held key end,
     /// and a press still held is dropped (its release may go elsewhere);
-    /// a released drag waiting on Busy is left to the poll's tick.
+    /// a released drag waiting on Busy is left to the poll's tick. A
+    /// strip drag and an expression stroke are cancelled too, each on
+    /// its own gesture serial.
     pub(crate) fn roll_deactivated(&mut self, cx: &mut Context<Self>) {
         let slot = self.piano_roll.slot;
         self.piano_roll._auto_scroll = None;
@@ -1593,6 +1595,8 @@ impl DocumentWindow {
             self.piano_roll.drag_at = None;
             self.with_roll_pointer(cx, |d, p, f| d.roll_deactivated_in(slot, p, f));
         }
+        self.cancel_strip(cx);
+        self.cancel_expression(cx);
     }
 
     /// The roll goes out of sight: its ruler press, held key and drag
