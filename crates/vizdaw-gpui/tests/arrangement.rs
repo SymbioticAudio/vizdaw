@@ -2299,3 +2299,24 @@ fn under_the_channel_parameters_opens_nothing(cx: &mut TestAppContext) {
     );
     assert!(s.model(|d| d.reference_draft().is_none()));
 }
+
+#[gpui::test]
+fn no_sequence_offers_new_sequence(cx: &mut TestAppContext) {
+    let mut s = setup(cx, FakeSession::new(vec![]));
+    assert!(
+        s.find("text", "No Sequence").is_some(),
+        "{:#?}",
+        s.elements()
+    );
+    assert!(
+        s.find("text", "Add a sequence to arrange tracks in.")
+            .is_some()
+    );
+    let at = s.element("button", "New Sequence").bounds.center();
+    s.cx.simulate_click(at, Modifiers::none());
+    s.cx.run_until_parked();
+    assert_eq!(
+        s.fake.templates(),
+        [("Sequence 1".to_owned(), vizdaw_ffi::SequenceTemplate::Empty)]
+    );
+}

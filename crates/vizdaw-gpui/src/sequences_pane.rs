@@ -6,17 +6,22 @@
 //! (Return and focus loss commit, Escape cancels). The field goes when the
 //! model's rename ends from anywhere else.
 
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement,
-    IntoElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
-    rgb,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, rgb,
 };
-use vizdaw_app::sequences::{Section, key_slot_text};
+use vizdaw_app::sequences::{NEW_SEQUENCE, Section, key_slot_text};
+use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::snapshot::SeqRow;
 
+use crate::cascade_menu::{CascadeEntry, cascade, cascade_above};
+use crate::media_pool::button;
 use crate::registry::RegistryScope;
-use crate::sheet_host::with_help;
+use crate::sheet_host::{Ask, ButtonRole, SheetButton, with_help};
 use crate::shell::DocumentWindow;
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::transport_bar::colors;
@@ -25,6 +30,31 @@ use crate::transport_bar::colors;
 pub const KEY_SLOT_HELP: &str = "Keyboard slot";
 /// The rename field's placeholder (`:81`).
 pub const NAME_PLACEHOLDER: &str = "Name";
+
+/// The "+" menu's submenu (`:60`).
+pub const NEW_FROM_TEMPLATE: &str = "New from Template";
+/// The template items (`:61-62`).
+pub const EMPTY: &str = "Empty";
+pub const DRUM_KIT: &str = "Drum Kit";
+
+/// A template item copying `name`'s tracks (`:65`).
+pub fn same_tracks_as(name: &str) -> String {
+    format!("Same Tracks as {name}")
+}
+
+/// The row menu's items (`:118-124`).
+pub const RENAME: &str = "Rename";
+pub const DUPLICATE: &str = "Duplicate";
+pub const COMMENT: &str = "Comment\u{2026}";
+pub const KEY_SLOT: &str = "Keyboard Slot\u{2026}";
+pub const DELETE: &str = "Delete\u{2026}";
+
+/// The Delete question (`:43`), its detail (`:50`) and buttons (`:47-48`).
+pub const DELETE_QUESTION: &str = "Delete this sequence and every reference to it?";
+pub const DELETE_DETAIL: &str =
+    "Other sequences use it; their references are removed too. Undo brings both back.";
+const DELETE_BUTTON: &str = "Delete";
+const CANCEL_BUTTON: &str = "Cancel";
 
 /// The use count's help (`:112`).
 pub fn uses_help(n: u32) -> String {
@@ -54,16 +84,151 @@ struct RenameEdit {
     _subscriptions: Vec<Subscription>,
 }
 
+/// An open menu: the "+" under its button, or a row's at the press.
+struct OpenMenu {
+    /// The row it is for (`None`: the "+" menu).
+    seq: Option<u64>,
+    at: Option<Point<Pixels>>,
+    open: Vec<usize>,
+}
+
 /// The pane's state in a window.
 #[derive(Default)]
 pub(crate) struct PaneState {
     rename: Option<RenameEdit>,
+    menu: Option<OpenMenu>,
+}
+
+/// The "New from Template" submenu (`:58-70`): `sequences` are the
+/// document's, in snapshot order.
+fn template_entries(sequences: &[(u64, String)], me: &WeakEntity<DocumentWindow>) -> CascadeEntry {
+    let make = |title: String, template: SequenceTemplate| {
+        let me = me.clone();
+        CascadeEntry::item(title, move |_, cx: &mut App| {
+            me.update(cx, |this, cx| {
+                this.with_model(cx, |d| d.new_sequence(template));
+            })
+            .ok();
+        })
+    };
+    let mut items = vec![
+        make(EMPTY.to_owned(), SequenceTemplate::Empty),
+        make(DRUM_KIT.to_owned(), SequenceTemplate::DrumKit),
+        CascadeEntry::Separator,
+    ];
+    for (id, name) in sequences {
+        items.push(make(
+            same_tracks_as(name),
+            SequenceTemplate::SameLanesAs { seq: *id },
+        ));
+    }
+    CascadeEntry::submenu(NEW_FROM_TEMPLATE, items)
+}
+
+/// The "+" menu (`:36-38`) or the row menu of `seq` (`:118-126`).
+fn menu_entries(
+    seq: Option<u64>,
+    sequences: &[(u64, String)],
+    me: &WeakEntity<DocumentWindow>,
+) -> Vec<CascadeEntry> {
+    let templates = template_entries(sequences, me);
+    let Some(seq) = seq else {
+        let make = me.clone();
+        return vec![
+            CascadeEntry::item(NEW_SEQUENCE, move |_, cx: &mut App| {
+                make.update(cx, |this, cx| {
+                    this.with_model(cx, |d| d.new_sequence(SequenceTemplate::Empty));
+                })
+                .ok();
+            }),
+            templates,
+        ];
+    };
+    let on =
+        |title: &'static str,
+         run: fn(&mut DocumentWindow, u64, &mut Window, &mut Context<DocumentWindow>)| {
+            let me = me.clone();
+            CascadeEntry::item(title, move |window: &mut Window, cx: &mut App| {
+                me.update(cx, |this, cx| run(this, seq, window, cx)).ok();
+            })
+        };
+    vec![
+        on(RENAME, |this, seq, window, cx| {
+            this.begin_sequence_rename(seq, window, cx)
+        }),
+        on(DUPLICATE, |this, seq, _, cx| {
+            this.with_model(cx, |d| d.duplicate_sequence(seq));
+        }),
+        on(COMMENT, |this, seq, _, cx| {
+            this.with_model(cx, |d| d.begin_comment(seq));
+        }),
+        on(KEY_SLOT, |this, seq, _, cx| {
+            this.with_model(cx, |d| d.begin_slot(seq));
+        }),
+        templates,
+        CascadeEntry::Separator,
+        on(DELETE, |this, seq, window, cx| {
+            this.delete_sequence(seq, window, cx)
+        }),
+    ]
+}
+
+/// The menu as the cascade draws it: its backdrop closes it, a submenu
+/// opens along its path.
+fn draw_menu(
+    menu: &OpenMenu,
+    sequences: &[(u64, String)],
+    me: &WeakEntity<DocumentWindow>,
+    scope: &mut RegistryScope,
+) -> Vec<AnyElement> {
+    let (opening, closing) = (me.clone(), me.clone());
+    let on_open: crate::cascade_menu::OnOpen = Rc::new(move |path, _, cx: &mut App| {
+        opening
+            .update(cx, |this, cx| {
+                if let Some(m) = this.sequences.menu.as_mut() {
+                    m.open = path;
+                }
+                cx.notify();
+            })
+            .ok();
+    });
+    let on_close: crate::cascade_menu::Pick = Rc::new(move |_, cx: &mut App| {
+        closing
+            .update(cx, |this, cx| {
+                this.sequences.menu = None;
+                cx.notify();
+            })
+            .ok();
+    });
+    let entries = menu_entries(menu.seq, sequences, me);
+    match menu.at {
+        Some(_) => cascade(
+            "sequences-menu",
+            entries,
+            &menu.open,
+            menu.at,
+            on_open,
+            on_close,
+            scope,
+        ),
+        // The "+" at the foot opens upward.
+        None => cascade_above(
+            "sequences-menu",
+            entries,
+            &menu.open,
+            on_open,
+            on_close,
+            scope,
+        ),
+    }
 }
 
 /// What the list draws, read from the model before drawing.
 struct Shown {
     sections: [(Section, Vec<SeqRow>); 2],
     selected: Option<u64>,
+    /// Every sequence, in snapshot order (the template items').
+    all: Vec<(u64, String)>,
 }
 
 pub(crate) fn render(
@@ -79,11 +244,19 @@ pub(crate) fn render(
                 (Section::Referenced, d.referenced()),
             ],
             selected: d.selected_seq(),
+            all: d
+                .snapshot()
+                .sequences
+                .iter()
+                .map(|q| (q.id, q.name.clone()))
+                .collect(),
         })
         .unwrap_or(Shown {
             sections: [(Section::TopLevel, vec![]), (Section::Referenced, vec![])],
             selected: None,
+            all: vec![],
         });
+    let me = cx.entity().downgrade();
     let renaming = view.sequences.rename.as_ref();
     let mut list = div()
         .id("sequences")
@@ -158,7 +331,19 @@ pub(crate) fn render(
                     d.bg(rgb(colors::accent()))
                         .text_color(rgb(colors::on_accent()))
                 })
-                .child(name_col);
+                .child(name_col)
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        this.end_sequence_rename(true, window, cx);
+                        this.sequences.menu = Some(OpenMenu {
+                            seq: Some(id),
+                            at: Some(e.position),
+                            open: vec![],
+                        });
+                        cx.notify();
+                    }),
+                );
             if r.keyboard_slot.is_some() {
                 let slot = key_slot_text(r.keyboard_slot.as_ref());
                 line = line.child(with_help(
@@ -213,10 +398,101 @@ pub(crate) fn render(
             list = list.child(line);
         }
     }
-    list.into_any_element()
+    // The foot: the "+" with its menu under it (`:30-42`).
+    let face = button(
+        ("sequences-new", 0),
+        "+",
+        NEW_SEQUENCE,
+        true,
+        Some(NEW_SEQUENCE),
+        false,
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        let open = this
+            .sequences
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.seq.is_none());
+        this.sequences.menu = (!open).then_some(OpenMenu {
+            seq: None,
+            at: None,
+            open: vec![],
+        });
+        cx.notify();
+    }));
+    let plus = view
+        .sequences
+        .menu
+        .as_ref()
+        .filter(|m| m.seq.is_none())
+        .map(|m| draw_menu(m, &shown.all, &me, &mut scope.container()));
+    let foot = div()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .p(px(8.))
+        .child(face.children(plus.into_iter().flatten()));
+    let row_menu = view
+        .sequences
+        .menu
+        .as_ref()
+        .filter(|m| m.seq.is_some())
+        .map(|m| draw_menu(m, &shown.all, &me, &mut scope.container()));
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(list)
+        .child(foot)
+        .children(row_menu.into_iter().flatten())
+        .into_any_element()
 }
 
 impl DocumentWindow {
+    /// Delete… on `seq`: an unused one goes at once; a used one asks
+    /// first, in this window (`:43-50`).
+    pub(crate) fn delete_sequence(
+        &mut self,
+        seq: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_model(cx, |d| d.request_delete(seq));
+        if self
+            .read_model(cx, |d| d.pending_delete())
+            .flatten()
+            .is_none()
+        {
+            return;
+        }
+        let answer = crate::alerts::ask(
+            window.window_handle(),
+            Ask {
+                level: gpui::PromptLevel::Warning,
+                message: DELETE_QUESTION.to_owned(),
+                detail: Some(DELETE_DETAIL.to_owned()),
+                buttons: vec![
+                    SheetButton::new(DELETE_BUTTON, ButtonRole::Destructive),
+                    SheetButton::new(CANCEL_BUTTON, ButtonRole::Cancel),
+                ],
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            this.update(cx, |this, cx| {
+                this.with_model(cx, |d| match answer {
+                    Ok(0) => d.confirm_delete(),
+                    _ => d.cancel_delete(),
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Starts the rename of `seq` in its row: a rename already open is
     /// committed first, then the field holds the name, focused with its
     /// text selected. The bare transport keys wait while it is typed.

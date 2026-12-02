@@ -2083,6 +2083,9 @@ impl DocumentWindow {
             window,
             cx,
         );
+        let no_sequence = self
+            .read_model(cx, |d| d.selected_seq().is_none())
+            .unwrap_or(false);
         let centre = if let Some(view) = mix {
             let mut scope = root.container();
             let content = mixer_view::render(&view, &mut scope, window, cx);
@@ -2096,7 +2099,14 @@ impl DocumentWindow {
                     window,
                     cx,
                 ))
-                .child(
+                .child(if no_sequence {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_row()
+                        .child(arrangement::no_sequence(&mut root.container(), cx))
+                } else {
                     div()
                         .flex_1()
                         .min_h_0()
@@ -2122,8 +2132,8 @@ impl DocumentWindow {
                             parts.block_takes,
                             &mut root.container(),
                             cx,
-                        )),
-                )
+                        ))
+                })
         };
         // The left pane's Channel Strip is a placement while the focused
         // track has a strip (or the mixer is still to be read); otherwise

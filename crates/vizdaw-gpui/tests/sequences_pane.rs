@@ -12,10 +12,12 @@ use gpui::{
 use vizdaw_app::DocumentStore;
 use vizdaw_app::editor::PaneView;
 use vizdaw_app::testing::{FakeSession, audio_fake, block_row, editor_fake, seq};
+use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::snapshot::KeySlotRow;
 use vizdaw_gpui::registry::Element;
+use vizdaw_gpui::sequences_pane::{DELETE_DETAIL, DELETE_QUESTION};
 use vizdaw_gpui::{AppState, DocumentWindow};
 
 struct Setup {
@@ -135,6 +137,46 @@ impl Setup {
 
     fn edits(&self) -> Vec<EditCommand> {
         self.fake.edits()
+    }
+
+    fn click(&mut self, role: &str, label: &str) {
+        let at = self.get(role, label).bounds.center();
+        self.cx.simulate_click(at, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    fn right_click_row(&mut self, name: &str) {
+        let at = self.get("row", name).bounds.center();
+        self.cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        self.cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    /// The open menu's titles, in order.
+    fn menu(&mut self) -> Vec<String> {
+        self.elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .map(|e| e.label)
+            .collect()
+    }
+
+    fn selected_row(&mut self) -> Option<String> {
+        self.elements()
+            .into_iter()
+            .find(|e| e.role == "row" && e.selected)
+            .map(|e| e.label)
+    }
+}
+
+fn delete(seq: u64, delete_references: bool) -> EditCommand {
+    EditCommand::Sequence {
+        edit: SequenceEdit::Delete {
+            seq,
+            delete_references,
+        },
     }
 }
 
@@ -426,4 +468,224 @@ fn the_list_reads_nothing_per_frame(cx: &mut TestAppContext) {
         s.cx.run_until_parked();
     }
     assert_eq!(s.fake.calls().len(), calls);
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[gpui::test]
+fn plus_offers_new_and_the_templates(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.click("button", "New Sequence");
+    assert_eq!(s.menu(), strings(&["New Sequence", "New from Template"]));
+    s.click("menuitem", "New from Template");
+    assert_eq!(
+        s.menu(),
+        strings(&[
+            "New Sequence",
+            "New from Template",
+            "Empty",
+            "Drum Kit",
+            "Same Tracks as Beat",
+            "Same Tracks as Groove",
+            "Same Tracks as Song",
+        ])
+    );
+}
+
+#[gpui::test]
+fn drum_kit_makes_and_selects_sequence_1(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    let mut snap = s.fake.snap();
+    snap.sequences.push(seq(4, "Sequence 1", true, 0));
+    s.fake.bump(snap.clone());
+    s.click("button", "New Sequence");
+    s.click("menuitem", "New from Template");
+    s.click("menuitem", "Drum Kit");
+    assert_eq!(
+        s.fake.templates(),
+        [("Sequence 1".to_owned(), SequenceTemplate::DrumKit)]
+    );
+    assert_eq!(s.selected_row().as_deref(), Some("Sequence 1"));
+    assert!(s.menu().is_empty(), "the menu closed");
+    // Same Tracks as Song.
+    s.fake.bump(snap);
+    s.click("button", "New Sequence");
+    s.click("menuitem", "New from Template");
+    s.click("menuitem", "Same Tracks as Song");
+    assert_eq!(
+        s.fake.templates().last().map(|t| t.1),
+        Some(SequenceTemplate::SameLanesAs { seq: 3 })
+    );
+}
+
+#[gpui::test]
+fn the_row_menu_offers_swifts_items(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Groove");
+    assert_eq!(
+        s.menu(),
+        strings(&[
+            "Rename",
+            "Duplicate",
+            "Comment\u{2026}",
+            "Keyboard Slot\u{2026}",
+            "New from Template",
+            "Delete\u{2026}",
+        ])
+    );
+    s.click("menuitem", "Duplicate");
+    assert_eq!(
+        s.edits(),
+        [EditCommand::Sequence {
+            edit: SequenceEdit::Duplicate { seq: 2 }
+        }]
+    );
+    assert!(s.menu().is_empty());
+}
+
+#[gpui::test]
+fn the_row_menu_has_a_separator_before_delete(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Groove");
+    let delete = s.get("menuitem", "Delete\u{2026}").bounds;
+    let template = s.get("menuitem", "New from Template").bounds;
+    // The separator is a gap taller than the plain row pitch.
+    let rename = s.get("menuitem", "Rename").bounds;
+    let pitch = f32::from(template.origin.y - rename.origin.y) / 4.;
+    assert!(f32::from(delete.origin.y - template.origin.y) > pitch + 0.5);
+}
+
+#[gpui::test]
+fn the_row_menu_renames_in_place(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Groove");
+    s.click("menuitem", "Rename");
+    assert!(s.find("textfield", "Name").is_some());
+}
+
+#[gpui::test]
+fn comment_and_slot_begin_their_drafts(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Groove");
+    s.click("menuitem", "Comment\u{2026}");
+    assert_eq!(s.model(|d| d.comment_draft().map(|c| c.seq)), Some(2));
+    s.right_click_row("Beat");
+    s.click("menuitem", "Keyboard Slot\u{2026}");
+    assert_eq!(s.model(|d| d.slot_draft().map(|c| c.seq)), Some(1));
+}
+
+#[gpui::test]
+fn delete_of_an_unused_sequence_needs_no_question(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Song");
+    s.click("menuitem", "Delete\u{2026}");
+    assert_eq!(s.edits(), [delete(3, false)]);
+    assert!(!s.cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn delete_asks_for_a_used_sequence_and_cancel_keeps_it(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Beat");
+    s.click("menuitem", "Delete\u{2026}");
+    assert_eq!(
+        s.cx.pending_prompt(),
+        Some((DELETE_QUESTION.into(), DELETE_DETAIL.into()))
+    );
+    s.cx.simulate_prompt_answer("Cancel");
+    s.cx.run_until_parked();
+    assert!(s.edits().is_empty());
+    assert_eq!(s.model(|d| d.pending_delete()), None);
+    s.right_click_row("Beat");
+    s.click("menuitem", "Delete\u{2026}");
+    s.cx.simulate_prompt_answer("Delete");
+    s.cx.run_until_parked();
+    assert_eq!(s.edits(), [delete(1, true)]);
+}
+
+#[gpui::test]
+fn the_question_deletes_the_sequence_it_asked_about(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Beat");
+    s.click("menuitem", "Delete\u{2026}");
+    assert!(s.cx.has_pending_prompt());
+    // Another row is shown while the question is up.
+    s.update_model(|d| d.choose(Some(2)));
+    s.cx.simulate_prompt_answer("Delete");
+    s.cx.run_until_parked();
+    assert_eq!(s.edits(), [delete(1, true)]);
+}
+
+#[gpui::test]
+fn the_menus_act_on_their_own_window(cx: &mut TestAppContext) {
+    let first = Arc::new(editor_fake());
+    let second = Arc::new(editor_fake());
+    let (a, b) = (first.clone(), second.clone());
+    let store = DocumentStore::new(
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(move || Ok(a.clone())),
+        Box::new(move |_| Ok(b.clone())),
+    );
+    let (app, w1, w2) = cx.update(|cx| {
+        let app = vizdaw_gpui::install(store, cx);
+        let w1 = vizdaw_gpui::new_demo(cx).expect("window one");
+        let w2 = vizdaw_gpui::new_demo(cx).expect("window two");
+        (app, w1, w2)
+    });
+    let mut vcxs = vec![];
+    for w in [w1, w2] {
+        let mut vcx = VisualTestContext::from_window(w.into(), cx);
+        vcx.run_until_parked();
+        let doc = w.read_with(&vcx, |v, _| v.doc()).unwrap();
+        app.update(&mut vcx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                d.update_layout(|l| {
+                    let left = &mut l.views.current_mut().left;
+                    left.view = PaneView::Sequences;
+                    left.shown = true;
+                })
+            });
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        vcxs.push(vcx);
+    }
+    let mut vcx1 = vcxs.remove(0);
+    let at = w1
+        .read_with(&vcx1, |v, _| v.registry().borrow().elements().to_vec())
+        .unwrap()
+        .into_iter()
+        .find(|e| e.role == "row" && e.label == "Groove")
+        .expect("the row")
+        .bounds
+        .center();
+    vcx1.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    vcx1.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    vcx1.run_until_parked();
+    let item = w1
+        .read_with(&vcx1, |v, _| v.registry().borrow().elements().to_vec())
+        .unwrap()
+        .into_iter()
+        .find(|e| e.role == "menuitem" && e.label == "Duplicate")
+        .expect("the item")
+        .bounds
+        .center();
+    vcx1.simulate_click(item, Modifiers::none());
+    vcx1.run_until_parked();
+    let dups = |f: &Arc<FakeSession>| {
+        f.edits()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    EditCommand::Sequence {
+                        edit: SequenceEdit::Duplicate { .. }
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!((dups(&first), dups(&second)), (1, 0));
 }

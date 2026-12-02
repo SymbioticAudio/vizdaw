@@ -643,6 +643,51 @@ impl Arrangement {
     }
 }
 
+/// The empty state when no sequence is shown (`S/ArrangementPane.swift:27-28`).
+pub const NO_SEQUENCE: &str = "No Sequence";
+pub const NO_SEQUENCE_DETAIL: &str = "Add a sequence to arrange tracks in.";
+
+/// The arrangement area with no sequence to arrange in: the message and a
+/// "New Sequence" button (`:30`).
+pub(crate) fn no_sequence(
+    scope: &mut RegistryScope,
+    cx: &mut Context<DocumentWindow>,
+) -> AnyElement {
+    let button = crate::media_pool::button(
+        ("no-sequence-new", 0),
+        vizdaw_app::sequences::NEW_SEQUENCE,
+        vizdaw_app::sequences::NEW_SEQUENCE,
+        true,
+        None,
+        false,
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.with_model(cx, |d| d.new_sequence(vizdaw_ffi::SequenceTemplate::Empty));
+    }));
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .text_color(rgb(bar_colors::text()))
+        .child(div().text_lg().child(NO_SEQUENCE))
+        .child(scope.control("text", NO_SEQUENCE, true))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(bar_colors::dim()))
+                .child(NO_SEQUENCE_DETAIL),
+        )
+        .child(scope.control("text", NO_SEQUENCE_DETAIL, true))
+        .child(button)
+        .into_any_element()
+}
+
 /// What the tool bar shows of the document.
 #[derive(Debug, Clone, Default)]
 pub struct ToolbarState {
