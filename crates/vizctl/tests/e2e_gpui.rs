@@ -4995,6 +4995,12 @@ fn gpui_plugin_manager_lists_toggles_and_rescans() {
         std::thread::sleep(Duration::from_millis(250));
     }
 
+    // The scan may still be on the machine's other plug-ins, and an element's
+    // ID holds its place in the window: wait until the scan is over.
+    wait_in_tree(&mut app, &pm, "the end of the scan", |n| {
+        find_role(n, "button", "Rescan All").filter(|b| b["enabled"] == true)
+    });
+
     // The machine's own plug-ins may push the row out of view: search.
     let search = wait_in_tree(&mut app, &pm, "the Search field", |n| {
         find_role(n, "textfield", "Search")
@@ -9779,6 +9785,13 @@ fn gpui_the_region_strip_mutes_solos_and_selects() {
         &w,
         json!({"condition": "detail_kind", "kind": "piano_roll"}),
     );
+    // The default bottom pane is too short for the notes, the Expression
+    // pane and the strip: the strip gives way first (as Swift's container
+    // did), so the Expression pane is turned off here.
+    let toggle = wait_in_tree(&mut app, &w, "the Expression toggle", |n| {
+        find_node(n, "Expression").filter(|b| b["role"] == "button")
+    });
+    click_middle(&mut app, &w, &toggle);
     let regions = wait_in_tree(&mut app, &w, "a strip region", |n| {
         strip_nodes(n, "Region ").filter(|r| !r.is_empty())
     });
