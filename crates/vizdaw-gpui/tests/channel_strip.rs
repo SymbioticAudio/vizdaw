@@ -20,7 +20,6 @@ use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_gpui::mixer_view::MixerView;
 
 const NOTE: &str = "Select a track to see its channel strip.";
-const INSPECTOR: &str = "Inspector comes in a later version.";
 
 /// Song (3): Keys (40, the built-in synth, 5), Vox (41, audio path 9),
 /// Juno 2 (45, external Juno 7), Juno track (42, Juno too), Chords (43,
@@ -138,7 +137,7 @@ fn a_selected_track_shows_the_strip_it_plays_through(cx: &mut TestAppContext) {
     // A track with no strip: the inspector's placeholder.
     select(&mut s, 44);
     assert!(s.fader_labels().is_empty());
-    assert!(s.find("text", INSPECTOR).is_some());
+    assert_eq!(s.value("text", "Name").as_deref(), Some("Empty"));
 }
 
 #[gpui::test]
@@ -314,7 +313,7 @@ fn a_focus_change_to_the_inspector_mid_drag_drops_the_placement(cx: &mut TestApp
     s.down(at);
     s.move_to(point(at.x, at.y - px(10.)), true);
     select(&mut s, 44);
-    assert!(s.find("text", INSPECTOR).is_some());
+    assert_eq!(s.value("text", "Name").as_deref(), Some("Empty"));
     assert!(strip_view(&mut s).is_none(), "the placement went");
     assert!(!strip_pressed(&mut s), "the drag ended");
     let phases = s.of(T::StripFader { strip: 1 });

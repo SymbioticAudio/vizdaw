@@ -110,6 +110,8 @@ pub struct DocumentWindow {
     pub(crate) record_popover: RecordPopover,
     /// The right pane's Plug-ins view's search.
     pub(crate) plugins_pane: crate::plugins_pane::PluginsPane,
+    /// The left pane's Inspector: its open Region name field.
+    pub(crate) inspector_name: Option<crate::inspector_pane::NameEdit>,
     /// The right pane's Media Pool view (slice 10j Task 5).
     media_pool: Entity<crate::media_pool::pane::MediaPoolPane>,
     /// Rewind and Fast Forward held, and their held keys.
@@ -323,6 +325,7 @@ impl DocumentWindow {
                 match kind {
                     WindowKind::Document => {
                         this.end_stale_rename(window, cx);
+                        this.follow_region_name(window, cx);
                         this.follow_views(window, cx);
                         this.refresh_media_pool(cx);
                     }
@@ -544,6 +547,7 @@ impl DocumentWindow {
             transport_fields: TransportFields::new(cx),
             record_popover,
             plugins_pane,
+            inspector_name: None,
             media_pool,
             shuttle: Shuttle::new(),
             _hold: None,
@@ -1538,6 +1542,8 @@ impl DocumentWindow {
     /// song they check or save.
     pub fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_rename(true, window, cx);
+        // The Inspector's Region name too.
+        self.end_region_name(true, window, cx);
         // A drum row's too.
         self.end_drum_rename(true, false, window, cx);
         // A strip's rename in the mixer too.
@@ -2128,8 +2134,9 @@ impl DocumentWindow {
             let view = host.setup.pane(side).view;
             let content = if side == PaneSide::Left && view == PaneView::Strip {
                 channel_strip_pane::render(
-                    host.left_strip,
+                    host,
                     strip_mixer.as_ref(),
+                    self.inspector_name.as_ref().map(|e| &e.field),
                     &mut scope.container(),
                     window,
                     cx,
@@ -2151,7 +2158,13 @@ impl DocumentWindow {
                     cx,
                 )
             } else {
-                panes::content(view, host, &mut scope.container(), cx)
+                panes::content(
+                    view,
+                    host,
+                    self.inspector_name.as_ref().map(|e| &e.field),
+                    &mut scope.container(),
+                    cx,
+                )
             };
             sides.push(panes::frame(
                 side,
@@ -2217,7 +2230,7 @@ impl DocumentWindow {
                             cx,
                         )
                     }
-                    _ => panes::content(host.setup.bottom.view, host, &mut inner, cx),
+                    _ => panes::content(host.setup.bottom.view, host, None, &mut inner, cx),
                 }
             });
             let content = div()

@@ -11,30 +11,37 @@
 //! note. The placement exists only while a strip shows: when the focus
 //! moves off one it goes, ending its drag.
 
-use gpui::{AnyElement, App, Entity, Window};
-use vizdaw_app::editor::PaneView;
+use gpui::{AnyElement, Context, Entity, Window};
 
+use crate::inspector_pane;
 use crate::mixer_view::{self, MixerView};
-use crate::panes::{self, LeftStrip};
+use crate::panes::{self, HostState, LeftStrip};
 use crate::registry::RegistryScope;
+use crate::shell::DocumentWindow;
+use crate::text_input::TextInput;
 
 /// Swift `StripFocus.nothingMessage`.
 const NOTHING: &str = "Select a track to see its channel strip.";
 
-/// The pane's content for `shows`, the strip drawn by placement `view`
-/// (made while `shows` is placed). `scope` is the pane content's own
-/// container.
+/// The pane's content for `host.left_strip`, the strip drawn by placement
+/// `view` (made while it is placed). `editing` is the Inspector's open
+/// Region name field. `scope` is the pane content's own container.
 pub(crate) fn render(
-    shows: LeftStrip,
+    host: &HostState,
     view: Option<&Entity<MixerView>>,
+    editing: Option<&Entity<TextInput>>,
     scope: &mut RegistryScope,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
-    match (shows, view) {
-        (LeftStrip::Inspector, _) => {
-            panes::note_view(&panes::note(PaneView::Inspector, false), scope)
-        }
+    match (host.left_strip, view) {
+        (LeftStrip::Inspector, _) => inspector_pane::render(
+            &host.inspector,
+            host.inspector_region.as_ref(),
+            editing,
+            scope,
+            cx,
+        ),
         // A strip, or no mixer yet (asked for, or Mixer Unavailable).
         (LeftStrip::Strip | LeftStrip::Unread, Some(view)) => {
             mixer_view::render(view, scope, window, cx)

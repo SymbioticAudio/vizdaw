@@ -17,6 +17,7 @@ use gpui::{
 use vizdaw_app::editor::{
     DetailEditorKind, EditorLayout, MainView, PaneSetup, PaneSide, PaneView, ViewLayouts,
 };
+use vizdaw_app::inspector::InspectorRow;
 use vizdaw_app::marker_list::{self, MarkerList, MarkerListRow};
 use vizdaw_app::{DocumentModel, view};
 
@@ -358,6 +359,11 @@ pub struct HostState {
     /// The Markers view's rows, read only while the right pane shows it:
     /// they follow the snapshot's markers and the layout's locators.
     pub markers: Vec<MarkerListRow>,
+    /// The Inspector's rows, read only while the left pane shows it (as
+    /// its view, or as the Channel Strip view of a track with no strip).
+    pub inspector: Vec<InspectorRow>,
+    /// The Region name's (event, own name, placeholder).
+    pub inspector_region: Option<(u64, String, String)>,
 }
 
 /// What the left pane's Channel Strip view shows (Swift `LeftStripPane`).
@@ -401,21 +407,60 @@ impl LeftStrip {
     }
 }
 
+/// The left pane shows the Inspector: as its view, or as the Channel
+/// Strip view of a track with no strip.
+pub(crate) fn shows_inspector(d: &DocumentModel) -> bool {
+    shows_inspector_with(d, LeftStrip::of(d))
+}
+
+fn shows_inspector_with(d: &DocumentModel, left_strip: LeftStrip) -> bool {
+    let left = d.layout().views.current().left;
+    left.shown
+        && (left.view == PaneView::Inspector
+            || (left.view == PaneView::Strip && left_strip == LeftStrip::Inspector))
+}
+
+/// The Inspector's rows and its Region name's (event, own name,
+/// placeholder).
+fn inspector_of(d: &DocumentModel) -> (Vec<InspectorRow>, Option<(u64, String, String)>) {
+    let (dests, strips) = match d.mixer() {
+        Some(m) => (m.destinations(), m.snapshot().strips.as_slice()),
+        None => (&[][..], &[][..]),
+    };
+    let rows = d.inspector_rows(dests, strips);
+    let region = d.edited_region().map(|r| {
+        (
+            r.row.id,
+            d.region_name_text(r.row.id),
+            r.media.map_or_else(|| "Region".to_owned(), |m| m.name),
+        )
+    });
+    (rows, region)
+}
+
 impl HostState {
     pub fn of(d: &DocumentModel) -> Self {
         let l = d.layout();
         let right = l.views.current().right;
+        let left_strip = LeftStrip::of(d);
+        let (inspector, inspector_region) = if shows_inspector_with(d, left_strip) {
+            inspector_of(d)
+        } else {
+            (vec![], None)
+        };
         HostState {
             main: l.views.main,
             setup: *l.views.current(),
             current: PaneSide::ALL.map(|s| Choice::current(s, l)),
             nothing_focused: d.focus_lanes().is_empty(),
-            left_strip: LeftStrip::of(d),
+            left_strip,
             markers: if right.shown && right.view == PaneView::Markers {
                 MarkerList::of(d)
             } else {
                 vec![]
             },
+            inspector,
+            inspector_region,
         }
     }
 
@@ -433,6 +478,8 @@ impl HostState {
             nothing_focused: true,
             left_strip: LeftStrip::Nothing,
             markers: vec![],
+            inspector: vec![],
+            inspector_region: None,
         }
     }
 
@@ -798,12 +845,20 @@ pub fn note(view: PaneView, nothing_focused: bool) -> String {
 pub(crate) fn content(
     view: PaneView,
     state: &HostState,
+    editing: Option<&gpui::Entity<crate::text_input::TextInput>>,
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     match view {
         PaneView::Mixer => mixer(div().into_any_element(), scope),
         PaneView::Markers => markers(&state.markers, scope, cx),
+        PaneView::Inspector => crate::inspector_pane::render(
+            &state.inspector,
+            state.inspector_region.as_ref(),
+            editing,
+            scope,
+            cx,
+        ),
         _ => note_view(&note(view, state.nothing_focused), scope),
     }
 }
