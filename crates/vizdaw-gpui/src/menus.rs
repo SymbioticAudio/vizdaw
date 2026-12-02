@@ -17,6 +17,7 @@ use vizdaw_app::commands::{
     MIXER_COMMANDS, MODIFY_COMMANDS, REGION_COMMANDS, ROUTING_COMMANDS, TAKE_COMMANDS,
     TRANSPORT_COMMANDS, VIEW_COMMANDS,
 };
+use vizdaw_app::references::SEQUENCE_COMMANDS;
 use vizdaw_app::region_commands::SET_FADE_SHAPE;
 
 use crate::text_input;
@@ -264,6 +265,7 @@ pub fn routed(id: &str) -> bool {
         || VIEW_COMMANDS.contains(&id)
         || MIXER_COMMANDS.contains(&id)
         || MODIFY_COMMANDS.contains(&id)
+        || SEQUENCE_COMMANDS.contains(&id)
         || DESTINATION_COMMANDS.contains(&id)
         || MEDIA_POOL_COMMANDS.contains(&id)
         || is_region(id)
@@ -519,8 +521,8 @@ pub fn key_text(id: &str, keymap: &Keymap, mac: bool) -> Option<String> {
 }
 
 /// The commands whose chords the window binds ([`bindings`]): the
-/// document, editor, view, mixer, Modify and Region commands, and the
-/// transport commands but the held keys and the slice 1 ones.
+/// document, editor, view, mixer, Modify, Sequence and Region commands,
+/// and the transport commands but the held keys and the slice 1 ones.
 fn bound_ids() -> Vec<&'static str> {
     let transport = TRANSPORT_COMMANDS.iter().filter(|id| {
         !matches!(
@@ -538,6 +540,7 @@ fn bound_ids() -> Vec<&'static str> {
         .chain(VIEW_COMMANDS)
         .chain(MIXER_COMMANDS)
         .chain(MODIFY_COMMANDS)
+        .chain(SEQUENCE_COMMANDS.iter())
         .chain(REGION_COMMANDS)
         .chain(std::iter::once(&"automation.suspend"))
         .chain(transport)
@@ -813,6 +816,11 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                 ],
             ),
             menu("Modify", modify_items(front, keymap)),
+            // `S/AppCommands.swift:255-264`.
+            menu(
+                "Sequence",
+                vec![cmd("sequence.make_reference"), cmd("sequence.back")],
+            ),
             menu(
                 "Track",
                 vec![

@@ -353,12 +353,20 @@ fn the_block_menu_has_takes(cx: &mut TestAppContext) {
     let mut s = setup(cx, vec![takes_fake()]);
     let w = &mut s.wins[0];
     w.right_press_block("Reference to Groove on Groove");
-    assert_eq!(w.titles(), ["Takes", "Delete"]);
+    // A reference's own items come first (slice 10m Task 4).
+    let own = [
+        "Open Sequence",
+        "Parameters\u{2026}",
+        "Make Private Copy",
+        "Flatten",
+        "Re-point To",
+    ];
+    let mut want: Vec<&str> = own.to_vec();
+    want.extend(["Takes", "Delete"]);
+    assert_eq!(w.titles(), want);
     w.click("menuitem", "Takes");
-    assert_eq!(
-        w.titles(),
-        ["Takes", "Delete", "Take 1", "Take 2", RENAME_2, DELETE_2]
-    );
+    want.extend(["Take 1", "Take 2", RENAME_2, DELETE_2]);
+    assert_eq!(w.titles(), want);
     w.click("menuitem", "Take 1");
     assert_eq!(
         w.lane_edits(),

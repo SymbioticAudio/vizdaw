@@ -561,6 +561,9 @@ pub fn perform_from_menu_in(
     if STEP_COMMANDS.contains(&id) {
         return crate::step_entry::run_step(id, &[], doc).map_err(|e| refused(doc, e));
     }
+    if crate::references::SEQUENCE_COMMANDS.contains(&id) {
+        return crate::references::run(id, &[], doc).map_err(|e| refused(doc, e));
+    }
     if MODIFY_COMMANDS.contains(&id) {
         return crate::modify_commands::perform_from_menu(id, doc);
     }

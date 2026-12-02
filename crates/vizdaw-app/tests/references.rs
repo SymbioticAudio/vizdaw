@@ -244,3 +244,22 @@ fn the_sequence_commands_refuse_as_swift_did() {
     m.open_reference(&groove_block());
     assert!(commands::enabled("sequence.back", &m));
 }
+
+/// Back skips a gone parent, so the button names the one Back would open.
+#[test]
+fn the_back_title_names_the_nearest_live_parent() {
+    let (f, mut m) = doc();
+    m.open_reference(&groove_block());
+    let beat = BlockRow {
+        ref_seq: Some(1),
+        ..groove_block()
+    };
+    m.open_reference(&beat);
+    assert_eq!(m.navigation(), &[3, 2]);
+    assert_eq!(m.back_title().as_deref(), Some("◀ Groove"));
+    f.remove_sequence(2);
+    m.apply(vizdaw_app::DocSession::snapshot(f.as_ref()).unwrap());
+    assert_eq!(m.back_title().as_deref(), Some("◀ Song"));
+    m.back();
+    assert_eq!(m.selected_seq(), Some(3));
+}

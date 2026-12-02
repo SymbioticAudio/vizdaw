@@ -73,11 +73,17 @@ pub const DOTTED: &str = "Dotted";
 /// The Blocks rule menu's label and the Light menu's.
 pub const BLOCKS: &str = "Blocks";
 pub const LIGHT: &str = "Light";
-/// The block menu's items (Swift `ArrangementView.blockMenu`; the other
-/// detail editors, Make Reference, Takes and the reference commands come
+/// The block menu's items (Swift `ArrangementView.blockMenu`,
+/// `E/ArrangementView.swift:573-591`; the other detail editors come
 /// later).
 pub const OPEN_IN_PIANO_ROLL: &str = "Open in Piano Roll";
 pub const OPEN_IN_LIST: &str = "Open in List";
+pub const OPEN_SEQUENCE: &str = "Open Sequence";
+pub const PARAMETERS: &str = "Parameters\u{2026}";
+pub const MAKE_PRIVATE_COPY: &str = "Make Private Copy";
+pub const FLATTEN: &str = "Flatten";
+pub const RE_POINT_TO: &str = "Re-point To";
+pub const MAKE_REFERENCE: &str = "Make Reference";
 pub const DELETE: &str = "Delete";
 /// A take being recorded, in the tree (a new label: Swift's view had
 /// none; plan 8c Task 5).
@@ -262,6 +268,8 @@ struct BlockMenu {
     block: BlockRow,
     at: Point<Pixels>,
     open: Vec<usize>,
+    /// A reference's Re-point To targets: (sequence, name).
+    targets: Vec<(u64, String)>,
 }
 
 /// A press in the ruler: a click until it moves past the dead zone, then
@@ -636,12 +644,14 @@ impl Arrangement {
 }
 
 /// What the tool bar shows of the document.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ToolbarState {
     pub tool: Tool,
     pub snap: Snap,
     pub block_rule: BlockRuleSetting,
     pub light_mode: LightMode,
+    /// The Back button's title: "◀ " and the parent's name.
+    pub back: Option<String>,
 }
 
 impl ToolbarState {
@@ -651,14 +661,16 @@ impl ToolbarState {
             snap: doc.layout().snap,
             block_rule: doc.layout().block_rule,
             light_mode: doc.layout().light_mode,
+            back: doc.back_title(),
         }
     }
 }
 
 /// The open block menu at the press (Swift `blockMenu`,
-/// `E/ArrangementView.swift:565-597`, without the reference items,
-/// Ruling 10): the detail editors for an events block, Takes ▸ for the
-/// block's track, a separator, then Delete.
+/// `E/ArrangementView.swift:566-598`): a reference's Open Sequence,
+/// Parameters…, Make Private Copy, Flatten and Re-point To ▸; an events
+/// block's detail editors and Make Reference; then Takes ▸ for the
+/// block's track, a separator, and Delete.
 fn block_menu(
     menu: &BlockMenu,
     takes: Option<crate::track_headers::HeaderEntry>,
@@ -674,7 +686,29 @@ fn block_menu(
     };
     let mut items = vec![];
     if menu.block.kind == BlockKind::Events {
-        items.extend([choose(OPEN_IN_PIANO_ROLL), choose(OPEN_IN_LIST)]);
+        items.extend([
+            choose(OPEN_IN_PIANO_ROLL),
+            choose(OPEN_IN_LIST),
+            choose(MAKE_REFERENCE),
+        ]);
+    } else {
+        let targets = menu
+            .targets
+            .iter()
+            .map(|(id, name)| {
+                let (view, id) = (view.clone(), *id);
+                CascadeEntry::item(name.clone(), move |_, cx| {
+                    view.update(cx, |v, cx| v.block_menu_re_point(id, cx)).ok();
+                })
+            })
+            .collect();
+        items.extend([
+            choose(OPEN_SEQUENCE),
+            choose(PARAMETERS),
+            choose(MAKE_PRIVATE_COPY),
+            choose(FLATTEN),
+            CascadeEntry::submenu(RE_POINT_TO, targets),
+        ]);
     }
     if let Some(takes) = takes {
         items.extend(crate::track_headers::cascade_entries(
@@ -845,6 +879,15 @@ pub(crate) fn toolbar(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let picker = tool_picker("tool", state.tool, scope, cx);
+    let back = state.back.as_deref().map(|title| {
+        crate::sheet_host::with_help(
+            bar_button("back", title, title, 100., false, None, scope),
+            vizdaw_app::references::BACK_HELP,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.with_model(cx, |d| d.back());
+        }))
+    });
     let snap = state.snap;
     let toggle = bar_button(
         "snap",
@@ -944,6 +987,7 @@ pub(crate) fn toolbar(
         .px(px(8.))
         .h(px(TOOLBAR_HEIGHT))
         .bg(rgb(bar_colors::bar()))
+        .children(back)
         .child(picker)
         .child(toggle)
         .child(division)
@@ -2105,9 +2149,10 @@ impl DocumentWindow {
                     if tool == Tool::Eraser {
                         d.edit(delete(&block));
                     } else if clicks >= 2 {
-                        // A reference opens its sequence in a later slice.
                         if block.kind == BlockKind::Events {
                             d.open_block_detail(lane, &block);
+                        } else {
+                            d.open_reference(&block);
                         }
                     } else {
                         d.select_block(lane, &block, modifiers.shift);
@@ -2200,14 +2245,20 @@ impl DocumentWindow {
             if !d.is_selected(&block) {
                 d.select_block(lane, &block, false);
             }
-            Some(block)
+            let targets =
+                vizdaw_app::references::re_point_targets(block.ref_seq, &d.snapshot().sequences)
+                    .into_iter()
+                    .map(|q| (q.id, q.name))
+                    .collect();
+            Some((block, targets))
         });
-        if let Some(Some(block)) = block {
+        if let Some(Some((block, targets))) = block {
             self.arrangement.block_menu = Some(BlockMenu {
                 lane,
                 block,
                 at: e.position,
                 open: vec![],
+                targets,
             });
         }
         cx.notify();
@@ -2223,10 +2274,36 @@ impl DocumentWindow {
                 open_block_detail(d, menu.lane, &menu.block, DetailEditorKind::PianoRoll)
             }
             OPEN_IN_LIST => open_block_detail(d, menu.lane, &menu.block, DetailEditorKind::List),
+            MAKE_REFERENCE => {
+                d.make_reference_from_block(menu.lane, &menu.block);
+            }
+            OPEN_SEQUENCE => d.open_reference(&menu.block),
+            // Task 5 shows the sheet; for now the draft only starts.
+            PARAMETERS => d.edit_reference(menu.lane, &menu.block),
+            MAKE_PRIVATE_COPY | FLATTEN => {
+                if let Some(event) = menu.block.events.first().copied() {
+                    if title == FLATTEN {
+                        d.flatten_reference(event);
+                    } else {
+                        d.make_private_copy(event);
+                    }
+                }
+            }
             _ => {
                 d.edit(delete(&menu.block));
             }
         });
+        cx.notify();
+    }
+
+    /// A Re-point To target of the open block menu.
+    fn block_menu_re_point(&mut self, target: u64, cx: &mut Context<Self>) {
+        let Some(menu) = self.arrangement.block_menu.take() else {
+            return;
+        };
+        if let Some(event) = menu.block.events.first().copied() {
+            self.with_model(cx, |d| d.re_point(event, target));
+        }
         cx.notify();
     }
 

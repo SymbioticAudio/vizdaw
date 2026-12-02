@@ -71,6 +71,7 @@ fn the_menu_model_follows_the_swift_order() {
                 "View",
                 "Editors",
                 "Modify",
+                "Sequence",
                 "Track",
                 "Region",
                 "Drum",
@@ -103,7 +104,7 @@ fn the_menu_model_follows_the_swift_order() {
             Some("Select All"),
         ]
     );
-    let track: Vec<Option<&str>> = m.menus[6]
+    let track: Vec<Option<&str>> = m.menus[7]
         .items
         .iter()
         .map(|i| match i {
@@ -161,7 +162,7 @@ fn the_menu_model_follows_the_swift_order() {
         assert!(enabled);
     }
     assert_eq!(
-        ids(13),
+        ids(14),
         [
             Some("window.mixer"),
             Some("window.plugin_manager"),
@@ -171,7 +172,7 @@ fn the_menu_model_follows_the_swift_order() {
     );
     // Swift `AppCommands.swift:354-365`.
     assert_eq!(
-        ids(10),
+        ids(11),
         [
             Some("step.entry"),
             None,
@@ -190,7 +191,7 @@ fn the_menu_model_follows_the_swift_order() {
         ]
     );
     assert!(
-        m.menus[10]
+        m.menus[11]
             .items
             .iter()
             .all(|i| matches!(i, ItemSpec::Command { .. } | ItemSpec::Separator)),
@@ -241,7 +242,7 @@ fn the_region_menu_follows_the_track_menu() {
     let track = t.iter().position(|t| *t == "Track").unwrap();
     assert_eq!(
         &t[track - 1..track + 3],
-        ["Modify", "Track", "Region", "Drum"]
+        ["Sequence", "Track", "Region", "Drum"]
     );
     let items: Vec<Option<(&str, &str, bool)>> = menu_of(&m, "Region")
         .iter()
@@ -2283,4 +2284,22 @@ fn the_app_menu_starts_with_licences() {
     assert_eq!(id, "app.licences");
     assert!(enabled);
     assert_eq!(keys, None);
+}
+
+/// Sequence sits between Modify and Track (`S/AppCommands.swift:255-264`):
+/// Make Reference from Selection and Back, which waits for a parent.
+#[test]
+fn the_sequence_menu_sits_between_modify_and_track() {
+    let keymap = Keymap::default();
+    let doc = demo_doc();
+    let m = menu_model(Some(&doc), &keymap);
+    let t = titles(&m);
+    let at = t.iter().position(|t| *t == "Sequence").unwrap();
+    assert_eq!(&t[at - 1..at + 2], ["Modify", "Sequence", "Track"]);
+    let (id, _, keys, _) = item(&m, "Sequence", "Make Reference from Selection");
+    assert_eq!((id, keys), ("sequence.make_reference", Some("⌥⌘R")));
+    let (id, _, keys, enabled) = item(&m, "Sequence", "Back to Parent Sequence");
+    assert_eq!((id, keys), ("sequence.back", Some("⌘[")));
+    assert!(!enabled, "an empty trail");
+    assert!(menus::routed("sequence.back") && menus::routed("sequence.make_reference"));
 }

@@ -16,12 +16,15 @@ use vizdaw_app::DocSession;
 use vizdaw_app::DocumentStore;
 use vizdaw_app::arrangement::{Rect, ZOOM_STEP};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, Tool};
-use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, lane_row};
+use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, editor_fake, lane_row};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, ReferenceEdit};
 use vizdaw_ffi::events::{EventKindRow, EventRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::{MediaOriginRow, MediaRow, OfflineReasonRow, OverviewRows, OverviewStateRow};
+use vizdaw_gpui::arrangement::{
+    FLATTEN, MAKE_PRIVATE_COPY, MAKE_REFERENCE, OPEN_SEQUENCE, PARAMETERS, RE_POINT_TO,
+};
 use vizdaw_gpui::control;
 use vizdaw_gpui::menus::{self, ItemSpec};
 use vizdaw_gpui::region_drawing::{
@@ -1101,7 +1104,13 @@ fn the_block_menu_opens_the_list_and_deletes(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(
         items,
-        ["Open in Piano Roll", "Open in List", "Takes", "Delete"]
+        [
+            "Open in Piano Roll",
+            "Open in List",
+            "Make Reference",
+            "Takes",
+            "Delete"
+        ]
     );
     s.click("menuitem", "Open in List");
     assert!(s.find("menuitem", "Open in List").is_none(), "it closes");
@@ -1134,7 +1143,7 @@ fn the_block_menu_opens_the_list_and_deletes(cx: &mut TestAppContext) {
     // On empty space there is no menu.
     s.right_click(EMPTY_CHORDS);
     assert!(s.find("menuitem", "Delete").is_none());
-    // A reference has only Takes ▸ and Delete (slice 10h Ruling 10).
+    // A reference's items are `a_reference_blocks_menu_offers_swifts_items`.
     s.right_click(ON_GROOVE);
     let items: Vec<String> = s
         .elements()
@@ -1142,7 +1151,8 @@ fn the_block_menu_opens_the_list_and_deletes(cx: &mut TestAppContext) {
         .filter(|e| e.role == "menuitem")
         .map(|e| e.label)
         .collect();
-    assert_eq!(items, ["Takes", "Delete"]);
+    assert_eq!(items[0], OPEN_SEQUENCE);
+    assert_eq!(items.last().map(String::as_str), Some("Delete"));
 }
 
 #[gpui::test]
@@ -1966,4 +1976,188 @@ fn a_zoom_asks_before_the_next_frame(cx: &mut TestAppContext) {
         assert_eq!(s.value("button", KICK_LABEL).as_deref(), Some("ready"));
         assert_eq!(s.drawn_waves().len(), 1, "{button}: drawn");
     }
+}
+
+fn menu_items(s: &mut Setup) -> Vec<String> {
+    s.elements()
+        .into_iter()
+        .filter(|e| e.role == "menuitem")
+        .map(|e| e.label)
+        .collect()
+}
+
+fn reference_edits(s: &Setup) -> Vec<ReferenceEdit> {
+    s.fake
+        .edits()
+        .into_iter()
+        .filter_map(|e| match e {
+            EditCommand::Reference { edit } => Some(edit),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `E/ArrangementView.swift:573-591`.
+#[gpui::test]
+fn a_reference_blocks_menu_offers_swifts_items(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click(ON_GROOVE);
+    let items = menu_items(&mut s);
+    assert_eq!(
+        items,
+        [
+            OPEN_SEQUENCE,
+            PARAMETERS,
+            MAKE_PRIVATE_COPY,
+            FLATTEN,
+            RE_POINT_TO,
+            "Takes",
+            "Delete"
+        ]
+    );
+    s.click("menuitem", RE_POINT_TO);
+    let items = menu_items(&mut s);
+    assert_eq!(&items[items.len() - 2..], ["Beat", "Song"], "not Groove");
+}
+
+#[gpui::test]
+fn an_events_blocks_menu_offers_make_reference(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click(ON_CHORDS);
+    let items = menu_items(&mut s);
+    assert_eq!(
+        items,
+        [
+            "Open in Piano Roll",
+            "Open in List",
+            MAKE_REFERENCE,
+            "Takes",
+            "Delete"
+        ]
+    );
+    s.click("menuitem", MAKE_REFERENCE);
+    assert_eq!(
+        reference_edits(&s),
+        [ReferenceEdit::FromSelection {
+            seq: 3,
+            per_lane: false,
+            round_to_bars: true,
+            loop_count: 1
+        }]
+    );
+    let range = s.model(|d| d.selection().time_range);
+    assert_eq!(range, Some(TickRange { start: 0, end: BAR }));
+}
+
+#[gpui::test]
+fn the_reference_items_send_their_edits(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", MAKE_PRIVATE_COPY);
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", FLATTEN);
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", RE_POINT_TO);
+    s.click("menuitem", "Beat");
+    assert_eq!(
+        reference_edits(&s),
+        [
+            ReferenceEdit::MakePrivateCopy { event: 7 },
+            ReferenceEdit::Flatten { event: 7 },
+            ReferenceEdit::RePoint {
+                event: 7,
+                target: 1
+            },
+        ]
+    );
+}
+
+#[gpui::test]
+fn parameters_starts_the_draft(cx: &mut TestAppContext) {
+    let f = editor_fake();
+    f.set_events(
+        3,
+        30,
+        vec![EventRow {
+            kind: EventKindRow::Reference,
+            ref_seq: Some(2),
+            duration: 4 * BAR,
+            ..EventRow::blank(7, 0, EventKindRow::Reference)
+        }],
+    );
+    let mut s = setup(cx, f);
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", PARAMETERS);
+    assert_eq!(s.model(|d| d.reference_draft().map(|r| r.event)), Some(7));
+}
+
+#[gpui::test]
+fn a_double_click_on_a_reference_opens_its_sequence(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.double_click(ON_GROOVE);
+    assert_eq!(s.model(|d| d.selected_seq()), Some(2));
+    assert_eq!(s.model(|d| d.navigation().to_vec()), [3]);
+    assert!(s.model(|d| d.layout().detail.is_none()));
+}
+
+#[gpui::test]
+fn the_back_button_names_the_parent_and_hides_with_the_trail(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    assert!(s.find("button", "◀ Song").is_none());
+    s.double_click(ON_GROOVE);
+    let back = s.element("button", "◀ Song");
+    assert!(back.enabled);
+    s.click("button", "◀ Song");
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+    assert!(s.find("button", "◀ Song").is_none());
+}
+
+#[gpui::test]
+fn secondary_left_bracket_goes_back(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.double_click(ON_GROOVE);
+    s.keys("secondary-[");
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+    assert!(s.model(|d| d.navigation().is_empty()));
+}
+
+/// Two documents: Flatten from A's block menu reaches A's session only
+/// (slice 10e Outcome 5).
+#[gpui::test]
+fn a_block_menu_acts_on_its_own_window(cx: &mut TestAppContext) {
+    let (a, b) = (Arc::new(editor_fake()), Arc::new(editor_fake()));
+    let queue = std::sync::Mutex::new(std::collections::VecDeque::from([a.clone(), b.clone()]));
+    let store = DocumentStore::new(
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(move || {
+            let f = queue.lock().unwrap().pop_front().expect("a fake left");
+            Ok(f as Arc<dyn vizdaw_app::session::DocSession>)
+        }),
+        Box::new(|_| Ok(Arc::new(demo_fake()))),
+    );
+    let app = cx.update(|cx| vizdaw_gpui::install(store, cx));
+    let mut wins = vec![];
+    for fake in [a.clone(), b.clone()] {
+        let window = cx.update(|cx| vizdaw_gpui::new_demo(cx).expect("a demo window"));
+        let vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        fake.clear_calls();
+        wins.push((window, vcx));
+    }
+    let (window, vcx) = wins.remove(0);
+    let mut s = Setup {
+        fake: a.clone(),
+        app,
+        window,
+        cx: vcx,
+    };
+    s.cx.update(|window, _| window.activate_window());
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", FLATTEN);
+    assert_eq!(reference_edits(&s), [ReferenceEdit::Flatten { event: 7 }]);
+    assert!(
+        b.edits()
+            .iter()
+            .all(|e| !matches!(e, EditCommand::Reference { .. }))
+    );
 }

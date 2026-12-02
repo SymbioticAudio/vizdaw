@@ -193,10 +193,15 @@ impl DocumentModel {
         &self.navigation
     }
 
-    /// The Back button's title: "◀ " and the last parent's name.
+    /// The Back button's title: "◀ " and the name of the nearest parent
+    /// still there, the one Back would open.
     pub fn back_title(&self) -> Option<String> {
-        let parent = *self.navigation.last()?;
-        let q = self.snapshot().sequences.iter().find(|q| q.id == parent)?;
+        let rows = &self.snapshot().sequences;
+        let q = self
+            .navigation
+            .iter()
+            .rev()
+            .find_map(|p| rows.iter().find(|q| q.id == *p))?;
         Some(format!("◀ {}", q.name))
     }
 }
