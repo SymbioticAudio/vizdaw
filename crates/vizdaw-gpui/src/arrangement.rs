@@ -22,17 +22,18 @@
 
 use crate::appearance::ThemedCorners as _;
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Task, TextAlign, TextRun, Window, anchored,
-    canvas, deferred, div, fill, point, px, quad, rgb, size,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, ExternalPaths,
+    FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Task, TextAlign, TextRun,
+    Window, anchored, canvas, deferred, div, fill, point, px, quad, rgb, size,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
@@ -41,6 +42,7 @@ use vizdaw_app::arrangement::{
     TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length, grid_lines_in,
     hit_test, label_every, region_a11y_label, region_name, sketch,
 };
+use vizdaw_app::drop_import::dropped_files;
 use vizdaw_app::editor::{DetailEditorKind, Division, EditorTarget, Snap, Tool};
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
@@ -526,6 +528,11 @@ impl Arrangement {
                 MouseButton::Right,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| this.block_menu_press(e, cx)),
             )
+            // GPUI's drop listener carries no position: the mouse is where
+            // the files were let go.
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.arrangement_drop(paths.paths(), window.mouse_position(), cx);
+            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key != "escape" {
                     return;
@@ -1661,6 +1668,36 @@ pub(crate) fn paint_text(
 }
 
 impl DocumentWindow {
+    /// Files let go at window point `at`: the track under it imports them
+    /// (MIDI files as MIDI, the rest as audio), at the snapped time; below
+    /// the tracks they get new tracks. The ruler takes no drop. Whether
+    /// anything started.
+    pub fn arrangement_drop(
+        &mut self,
+        paths: &[PathBuf],
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let files = dropped_files(paths);
+        if files.is_empty() {
+            return false;
+        }
+        let a = &self.arrangement;
+        // The ruler is read from the raw point: `row_at` adds the scroll.
+        let body = a.body_point(at);
+        if body.y < 0. {
+            return false;
+        }
+        let tick = a.axis().tick_at(body.x);
+        let geometry = a.geometry();
+        self.with_model(cx, move |d| {
+            let rows = d.lanes().len();
+            let row = geometry.row_at(body.y, rows);
+            d.drop_on_arrangement(files, row, tick)
+        })
+        .unwrap_or(false)
+    }
+
     /// The arrangement canvas's state.
     pub fn arrangement(&self) -> &Arrangement {
         &self.arrangement
