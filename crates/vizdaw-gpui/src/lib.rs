@@ -43,6 +43,7 @@ pub mod plugin_windows;
 pub mod plugins_pane;
 pub mod record_popover;
 pub mod region_drawing;
+pub mod region_strip;
 pub mod registry;
 pub mod routing_picker;
 pub mod screenshot;

@@ -2544,8 +2544,15 @@ impl DocumentWindow {
                 d.map(|d| self.list_editor.prepare(d, fallback)),
                 d.filter(|d| d.list_open_in(slot))
                     .map(|d| ListState::of(d, &self.list_editor, fallback)),
-                d.filter(|d| self.piano_roll.prepare(d))
-                    .and_then(|d| RollState::of(d, slot, s.transport(doc), Instant::now())),
+                d.filter(|d| self.piano_roll.prepare(d)).and_then(|d| {
+                    RollState::of(
+                        d,
+                        slot,
+                        self.piano_roll.axis(),
+                        s.transport(doc),
+                        Instant::now(),
+                    )
+                }),
                 d.filter(|d| self.strip_chart.prepare(d)).and_then(|d| {
                     StripChartState::of(
                         d,
@@ -2743,7 +2750,13 @@ impl Render for DocumentWindow {
                     .map(|d| ListState::of(d, &self.list_editor, fallback)),
                 // The roll's axes first: the notes drawn follow them.
                 d.filter(|d| self.piano_roll.prepare(d)).and_then(|d| {
-                    RollState::of(d, DetailSlot::Pane, s.transport(doc), Instant::now())
+                    RollState::of(
+                        d,
+                        DetailSlot::Pane,
+                        self.piano_roll.axis(),
+                        s.transport(doc),
+                        Instant::now(),
+                    )
                 }),
                 // The charts' axes first, likewise.
                 d.filter(|d| self.strip_chart.prepare(d)).and_then(|d| {

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vizdaw_app::arrangement::{MeterBars, region_a11y_label, region_name};
+use vizdaw_app::editor::{DetailSlot, TornId};
 use vizdaw_app::region_waves::{RegionWant, RegionWaves, Slice, WaveRequest, WaveState};
 use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake};
 use vizdaw_app::{DocId, DocumentStore};
@@ -452,4 +453,65 @@ fn a_snapshot_asks_again_keeping_the_rows() {
     assert!(!w.look(&r, &m, 384.).needs(slice));
     let offline = vec![media(5, Some(OfflineReasonRow::Changed))];
     assert!(!w.look(&r, &offline, 384.).needs(slice), "offline: never");
+}
+
+/// The arrangement (384 ticks per point) and the roll (96) hold their own
+/// rows: each is read once, both read `ready`, and asking again reads
+/// nothing (one shared cache would clear on every zoom).
+#[test]
+fn the_roll_keeps_its_own_waveforms_beside_the_arrangements() {
+    let fake = Arc::new(demo_fake());
+    fake.set_media(vec![media(5, None)]);
+    fake.set_region_waveform(1, wave(OverviewStateRow::Ready));
+    let (mut store, id) = store_with(&fake);
+    let r = region(1, 0, BAR, 5);
+    let pane = DetailSlot::Pane;
+    for _ in 0..3 {
+        store.want_region_waves(id, 384., &[want(&r, span(0, BAR), 160.)]);
+        store.want_roll_region_waves(id, pane, 96., &[want(&r, span(0, BAR), 640.)]);
+        store.run_reads();
+    }
+    assert_eq!(
+        fake.region_waveform_asks(),
+        vec![(1, 0, BAR, 160), (1, 0, BAR, 640)],
+        "once per view"
+    );
+    let d = store.document(id).unwrap();
+    let media_rows = d.media_rows();
+    assert_eq!(d.region_wave(&r, 384.).state, WaveState::Ready);
+    assert_eq!(
+        d.roll_region_wave_in(pane, &r, &media_rows, 96.).state,
+        WaveState::Ready
+    );
+    // A torn roll window has its own cache, empty until it asks.
+    let torn = DetailSlot::Window(TornId(1));
+    assert_eq!(
+        d.roll_region_wave_in(torn, &r, &media_rows, 96.).state,
+        WaveState::None
+    );
+}
+
+/// Overview news and a new snapshot reach the roll's cache too: its
+/// pending rows are asked again once.
+#[test]
+fn news_reaches_the_rolls_cache() {
+    let fake = Arc::new(demo_fake());
+    fake.set_media(vec![media(5, None)]);
+    let (mut store, id) = store_with(&fake);
+    let r = region(1, 0, BAR, 5);
+    let pane = DetailSlot::Pane;
+    store.want_roll_region_waves(id, pane, 96., &[want(&r, span(0, BAR), 640.)]);
+    store.run_reads();
+    assert_eq!(
+        store.want_roll_region_waves(id, pane, 96., &[want(&r, span(0, BAR), 640.)]),
+        0,
+        "pending: not before the news"
+    );
+    fake.set_region_waveform(1, wave(OverviewStateRow::Ready));
+    fake.set_idle_overviews_changed();
+    assert!(store.document_mut(id).unwrap().idle());
+    assert_eq!(
+        store.want_roll_region_waves(id, pane, 96., &[want(&r, span(0, BAR), 640.)]),
+        1
+    );
 }

@@ -498,6 +498,7 @@ impl DocumentModel {
                 }
                 self.roll_silence_in(DetailSlot::Window(id));
                 self.editor.rolls.remove(id);
+                self.waves.drop_roll(DetailSlot::Window(id));
             }
         }
         for id in showing {

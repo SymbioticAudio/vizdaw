@@ -5372,6 +5372,39 @@ pub fn drum_fake() -> FakeSession {
     f
 }
 
+/// [`roll_fake`] plus track Loop (33) routed to output path 7 ("Audio 1-2",
+/// mixer strip 40) holding audio region 8 (Swift `audioFake`,
+/// `T/RegionOutputTests.swift:6-23`).
+pub fn region_out_fake() -> FakeSession {
+    let f = roll_fake();
+    let mut l = lane_row(33, "Loop", false);
+    l.audio_out = Some(7);
+    l.audio_out_name = Some("Audio 1-2".into());
+    l.region_count = 1;
+    l.kind = TrackKindRow::Audio;
+    let mut rows = f.st().lanes.get(&3).cloned().unwrap_or_default();
+    rows.push(l);
+    f.set_lanes(3, rows);
+    let mut r = EventRow::blank(8, 0, EventKindRow::AudioRegion);
+    r.duration = 61_440;
+    r.media = Some(5);
+    r.frames = 96_000;
+    f.set_events(3, 33, vec![r]);
+    f.set_media(vec![audio_media_row()]);
+    f.set_mixer(MixerSnapshot {
+        version: 0,
+        strips: vec![
+            strip_row(40, "Audio 1-2", StripKindRow::AudioPath { path: 7 }),
+            strip_row(0, "Master", StripKindRow::Master),
+        ],
+        buses: vec![],
+        groups: vec![],
+        vcas: vec![],
+    });
+    FakeSession::sync_revs(&mut f.st());
+    f
+}
+
 /// A 4/4, 120 BPM sequence info, 4 bars long (Swift `fourFour`).
 pub fn four_four(seq: u64) -> SequenceInfo {
     SequenceInfo {

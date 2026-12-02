@@ -1030,6 +1030,22 @@ impl DocumentStore {
         n
     }
 
+    /// [`Self::want_region_waves`] for the piano roll of `slot`, which
+    /// zooms on its own and keeps its own cache.
+    pub fn want_roll_region_waves(
+        &mut self,
+        doc: DocId,
+        slot: crate::editor::DetailSlot,
+        ticks_per_point: f64,
+        wants: &[crate::region_waves::RegionWant],
+    ) -> usize {
+        let n = self.documents.get_mut(&doc).map_or(0, |d| {
+            d.want_roll_region_waves(slot, ticks_per_point, wants)
+        });
+        self.start_wave_reads(doc);
+        n
+    }
+
     /// Runs document `doc`'s waiting waveform reads off the UI thread.
     pub(crate) fn start_wave_reads(&mut self, doc: DocId) {
         let Some(reads) = self
