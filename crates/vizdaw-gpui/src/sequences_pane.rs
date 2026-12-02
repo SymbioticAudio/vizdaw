@@ -6,12 +6,13 @@
 //! (Return and focus loss commit, Escape cancels). The field goes when the
 //! model's rename ends from anywhere else.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, Focusable,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, rgb,
 };
 use vizdaw_app::sequences::{NEW_SEQUENCE, Section, key_slot_text};
@@ -75,6 +76,39 @@ pub fn row_value(r: &SeqRow) -> String {
         parts.push(uses_help(r.use_count));
     }
     parts.join(", ")
+}
+
+/// A row being dragged: its section and place in it.
+#[derive(Clone)]
+struct SeqDrag {
+    section: Section,
+    index: usize,
+    name: String,
+}
+
+/// The picture that follows the pointer while a row is dragged.
+struct DragRow(String);
+
+impl gpui::Render for DragRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .text_sm()
+            .bg(rgb(colors::accent()))
+            .text_color(rgb(colors::on_accent()))
+            .child(self.0.clone())
+    }
+}
+
+/// Where a drop on row `index` of `len` rows lands: before the row, or
+/// after the last one when it falls on that row's lower half.
+fn drop_target(index: usize, len: usize, lower_half: bool) -> usize {
+    if lower_half && index + 1 == len {
+        len
+    } else {
+        index
+    }
 }
 
 /// The open rename field.
@@ -273,8 +307,17 @@ pub(crate) fn render(
                 .child(section.title())
                 .child(scope.control("header", section.title(), true)),
         );
-        for r in rows {
+        for (index, r) in rows.iter().enumerate() {
             let id = r.id;
+            let section = *section;
+            let section_len = rows.len();
+            let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+            let painted = bounds.clone();
+            let drag = SeqDrag {
+                section,
+                index,
+                name: r.name.clone(),
+            };
             let selected = shown.selected == Some(id);
             let field = renaming.filter(|e| e.seq == id).map(|e| &e.field);
             let mut name_col = div().flex().flex_col().flex_1().min_w_0();
@@ -328,6 +371,29 @@ pub(crate) fn render(
                         .text_color(rgb(colors::on_accent()))
                 })
                 .child(name_col)
+                .child(
+                    gpui::canvas(move |b, _, _| painted.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .on_drag(drag, |d, _, _, cx| cx.new(|_| DragRow(d.name.clone())))
+                .on_drop(cx.listener(move |this, d: &SeqDrag, window, cx| {
+                    // Each section reorders alone (`:17,21`).
+                    if d.section != section {
+                        return;
+                    }
+                    let b = bounds.get();
+                    let lower = window.mouse_position().y > b.origin.y + b.size.height / 2.;
+                    let to = drop_target(index, section_len, lower);
+                    let from = d.index;
+                    this.with_model(cx, |m| {
+                        let rows = match section {
+                            Section::TopLevel => m.top_level(),
+                            Section::Referenced => m.referenced(),
+                        };
+                        m.move_sequences(&rows, &[from], to);
+                    });
+                }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, window, cx| {

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
-    VisualTestContext, WindowHandle,
+    VisualTestContext, WindowHandle, point,
 };
 use vizdaw_app::DocumentStore;
 use vizdaw_app::editor::PaneView;
@@ -162,6 +162,37 @@ impl Setup {
             .filter(|e| e.role == "menuitem")
             .map(|e| e.label)
             .collect()
+    }
+
+    /// Presses on `from`, moves in steps, releases at `to`.
+    fn drag(&mut self, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+        self.cx
+            .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        for i in 1..=6 {
+            let t = i as f32 / 6.;
+            let p = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+            self.cx
+                .simulate_mouse_move(p, MouseButton::Left, Modifiers::none());
+        }
+        self.cx
+            .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    /// Drags a row onto the upper (`lower` false) or lower half of another.
+    fn drag_row(&mut self, from: &str, onto: &str, lower: bool) {
+        let a = self.get("row", from).bounds.center();
+        let b = self.get("row", onto).bounds;
+        let y = if lower {
+            b.origin.y + b.size.height * 0.8
+        } else {
+            b.origin.y + b.size.height * 0.2
+        };
+        self.drag(a, point(b.center().x, y));
+    }
+
+    fn order(&mut self) -> Vec<u64> {
+        self.model(|d| d.layout().sequence_order.clone())
     }
 
     fn selected_row(&mut self) -> Option<String> {
@@ -870,4 +901,53 @@ fn under_the_channel_the_sheets_open_nothing(cx: &mut TestAppContext) {
     assert_eq!(s.status().as_deref(), Some(key_slot::SLOT_ON_CHANNEL));
     assert!(s.edits().is_empty());
     assert!(s.model(|d| d.comment_draft().is_none() && d.slot_draft().is_none()));
+}
+
+#[gpui::test]
+fn dragging_a_row_reorders_its_section_only(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.drag_row("Groove", "Beat", false);
+    assert_eq!(
+        s.list(),
+        [
+            row("header", "Top-level"),
+            row("row", "Song"),
+            row("header", "Used as reference"),
+            row("row", "Groove"),
+            row("row", "Beat"),
+        ]
+    );
+    assert_eq!(s.order(), [2, 1, 3]);
+    // The drag neither chose the row nor began a rename.
+    assert_eq!(s.selected_row().as_deref(), Some("Song"));
+    assert!(s.find("textfield", "Name").is_none());
+}
+
+#[gpui::test]
+fn a_drop_on_the_lower_half_of_the_last_row_moves_to_the_end(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.update_model(|d| d.update_layout(|l| l.sequence_order = vec![2, 1, 3]));
+    // Groove, Beat: Groove dropped under Beat goes last.
+    s.drag_row("Groove", "Beat", true);
+    assert_eq!(s.order(), [1, 2, 3]);
+    assert_eq!(s.list()[3..], [row("row", "Beat"), row("row", "Groove")]);
+}
+
+#[gpui::test]
+fn a_drop_on_the_other_section_does_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    let before = s.order();
+    s.drag_row("Song", "Beat", false);
+    s.drag_row("Beat", "Song", true);
+    assert_eq!(s.order(), before);
+    assert!(s.edits().is_empty());
+    assert_eq!(s.selected_row().as_deref(), Some("Song"));
+}
+
+#[gpui::test]
+fn the_order_marks_the_document_layout_only(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.drag_row("Groove", "Beat", false);
+    assert_eq!(s.order(), [2, 1, 3]);
+    assert!(s.edits().is_empty());
 }
