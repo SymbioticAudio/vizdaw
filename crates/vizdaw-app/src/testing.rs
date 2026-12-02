@@ -93,6 +93,7 @@ struct State {
     loop_error: Option<VizError>,
     looped: bool,
     info_reads: usize,
+    block_rules: Vec<BlockRule>,
     locate_error: Option<VizError>,
     selection_error: Option<VizError>,
     keep_selection: Option<KeepSelection>,
@@ -697,6 +698,7 @@ impl FakeSession {
             loop_error: None,
             looped: false,
             info_reads: 0,
+            block_rules: Vec::new(),
             locate_error: None,
             selection_error: None,
             keep_selection: None,
@@ -1048,6 +1050,11 @@ impl FakeSession {
     /// Whether `set_loop` last turned looping on.
     pub fn looped(&self) -> bool {
         self.st().looped
+    }
+
+    /// Every rule `blocks` was asked with, in order.
+    pub fn block_rules(&self) -> Vec<BlockRule> {
+        self.st().block_rules.clone()
     }
 
     /// How often `sequence_info` was read (reads stay out of the call log).
@@ -2983,8 +2990,9 @@ impl DocSession for FakeSession {
         s.info_reads += 1;
         Self::info_of(&s, seq)
     }
-    fn blocks(&self, seq: u64, lane: u64, _rule: BlockRule) -> Result<Vec<BlockRow>, VizError> {
-        let s = self.st();
+    fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError> {
+        let mut s = self.st();
+        s.block_rules.push(rule);
         Ok(s.blocks.get(&(seq, lane)).cloned().unwrap_or_default())
     }
     fn lane_events(&self, seq: u64, lane: u64) -> Result<LaneEvents, VizError> {

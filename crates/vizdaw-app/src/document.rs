@@ -201,6 +201,8 @@ pub struct DocumentModel {
     /// A DAWproject merge is held, waiting to be confirmed (Swift
     /// `DocumentModel.mergeHeld`; the merge sheet sets it, slice 7c).
     pub(crate) merge_held: bool,
+    /// Dropped MIDI files waiting to import, and the running one's job.
+    pub(crate) drops: crate::drop_import::DropQueue,
     /// The Merge DAWproject sheet's state (slice 7c Task 6).
     pub(crate) merge: crate::merge::Merge,
     /// The media rows, with the media version they were read at.
@@ -390,6 +392,7 @@ impl DocumentModel {
             report_shown: false,
             report_written: vec![],
             merge_held: false,
+            drops: Default::default(),
             merge: crate::merge::Merge::default(),
             media_rows: Mutex::new(None),
             copies_read: Mutex::new(None),
@@ -741,17 +744,15 @@ impl DocumentModel {
         });
     }
 
-    /// Track `lane`'s arrangement blocks (under
-    /// [`crate::arrangement::BLOCK_RULE`]), read once per snapshot; none
+    /// Track `lane`'s arrangement blocks (under the layout's block rule),
+    /// read once per snapshot; none
     /// while the core cannot answer (a refusal is read again next time).
     pub fn blocks(&self, lane: u64) -> Arc<[BlockRow]> {
         let Some((seq, reads)) = self.reads(lane) else {
             return Arc::from([]);
         };
-        read_once(&reads.blocks, || {
-            self.session
-                .blocks(seq, lane, crate::arrangement::BLOCK_RULE)
-        })
+        let rule = self.layout().block_rule.rule();
+        read_once(&reads.blocks, || self.session.blocks(seq, lane, rule))
     }
 
     /// Track `lane` (of the shown sequence)'s events in time order: see
@@ -1105,6 +1106,14 @@ impl DocumentModel {
             .map(|l| (l.id, LaneReads::default()))
             .collect(); // The return badges' names, with the lanes (views never read them).
         self.warm_dest_names();
+    }
+
+    /// Forgets every track's blocks, to be read again (the block rule
+    /// changed).
+    pub(crate) fn reset_block_reads(&mut self) {
+        for (_, reads) in &mut self.lane_reads {
+            *reads = LaneReads::default();
+        }
     }
 
     pub fn session(&self) -> &Arc<dyn DocSession> {

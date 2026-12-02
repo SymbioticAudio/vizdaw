@@ -22,26 +22,30 @@
 
 use crate::appearance::ThemedCorners as _;
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Task, TextAlign, TextRun, Window, anchored,
-    canvas, deferred, div, fill, point, px, quad, rgb, size,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, ExternalPaths,
+    FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Task, TextAlign, TextRun,
+    Window, anchored, canvas, deferred, div, fill, point, px, quad, rgb, size,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     self as model, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState, Geometry,
     GridKind, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RulerSelection,
     TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length, grid_lines_in,
-    hit_test, label_every, region_a11y_label, region_name, sketch,
+    hit_test, is_light, label_every, region_a11y_label, region_name, sketch,
 };
-use vizdaw_app::editor::{DetailEditorKind, Division, EditorTarget, Snap, Tool};
+use vizdaw_app::drop_import::dropped_files;
+use vizdaw_app::editor::{
+    BlockRuleSetting, DetailEditorKind, Division, EditorTarget, LightMode, Snap, Tool,
+};
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_app::transport::TransportModel;
@@ -66,6 +70,9 @@ pub const ZOOM_IN: &str = "Zoom In";
 pub const SNAP: &str = "Snap";
 pub const TRIPLET: &str = "Triplet";
 pub const DOTTED: &str = "Dotted";
+/// The Blocks rule menu's label and the Light menu's.
+pub const BLOCKS: &str = "Blocks";
+pub const LIGHT: &str = "Light";
 /// The block menu's items (Swift `ArrangementView.blockMenu`; the other
 /// detail editors, Make Reference, Takes and the reference commands come
 /// later).
@@ -224,6 +231,28 @@ pub struct Arrangement {
     block_menu: Option<BlockMenu>,
     /// The tool bar's division menu is open.
     division_open: bool,
+    /// The tool bar's Blocks menu is open.
+    blocks_open: bool,
+    /// The tool bar's Light menu is open.
+    light_open: bool,
+    /// Whether the last frame drew light: a test seam.
+    drew_light: Rc<Cell<bool>>,
+}
+
+/// Which of the tool bar's menus are open.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OpenMenus {
+    pub division: bool,
+    pub blocks: bool,
+    pub light: bool,
+}
+
+/// One of the tool bar's menus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BarMenu {
+    Division,
+    Blocks,
+    Light,
 }
 
 /// A right-clicked block's menu: the block, where it opened, and the
@@ -265,6 +294,9 @@ impl Arrangement {
             pointer: None,
             block_menu: None,
             division_open: false,
+            blocks_open: false,
+            light_open: false,
+            drew_light: Rc::default(),
         }
     }
 
@@ -290,6 +322,52 @@ impl Arrangement {
         self.division_open
     }
 
+    /// The tool bar's Blocks menu is open.
+    pub fn blocks_open(&self) -> bool {
+        self.blocks_open
+    }
+
+    /// The tool bar's Light menu is open.
+    pub fn light_open(&self) -> bool {
+        self.light_open
+    }
+
+    /// Whether the last frame drew outlines only: a test seam.
+    #[doc(hidden)]
+    pub fn drew_light(&self) -> bool {
+        self.drew_light.get()
+    }
+
+    /// The tool bar's open menus.
+    pub fn open_menus(&self) -> OpenMenus {
+        OpenMenus {
+            division: self.division_open,
+            blocks: self.blocks_open,
+            light: self.light_open,
+        }
+    }
+
+    /// Opens `menu` (or closes it when open); the others close.
+    pub(crate) fn toggle_menu(&mut self, menu: BarMenu) {
+        let was = self.menu_open(menu);
+        self.division_open = false;
+        self.blocks_open = false;
+        self.light_open = false;
+        match menu {
+            BarMenu::Division => self.division_open = !was,
+            BarMenu::Blocks => self.blocks_open = !was,
+            BarMenu::Light => self.light_open = !was,
+        }
+    }
+
+    fn menu_open(&self, menu: BarMenu) -> bool {
+        match menu {
+            BarMenu::Division => self.division_open,
+            BarMenu::Blocks => self.blocks_open,
+            BarMenu::Light => self.light_open,
+        }
+    }
+
     /// A press below the ruler is down (its release not seen yet).
     pub(crate) fn pressing(&self) -> bool {
         !matches!(self.machine.phase(), Phase::Idle)
@@ -298,9 +376,12 @@ impl Arrangement {
     /// Closes the block menu and the division menu; false when none was
     /// open.
     pub(crate) fn close_menus(&mut self) -> bool {
-        let open = self.block_menu.is_some() || self.division_open;
+        let open =
+            self.block_menu.is_some() || self.division_open || self.blocks_open || self.light_open;
         self.block_menu = None;
         self.division_open = false;
+        self.blocks_open = false;
+        self.light_open = false;
         open
     }
 
@@ -436,6 +517,7 @@ impl Arrangement {
         let playhead = self.playhead.clone();
         let drawn = self.drawn.clone();
         let keep_drawn = self.keep_drawn.clone();
+        let drew_light = self.drew_light.clone();
         let weak = cx.entity().downgrade();
         let grown = weak.clone();
         let painter = canvas(
@@ -464,6 +546,7 @@ impl Arrangement {
                 }
                 let mut prepared = view.prepare(&state, bounds, &mut recorder);
                 playhead.set(prepared.time.playhead);
+                drew_light.set(prepared.light);
                 if keep_drawn.get() {
                     *drawn.borrow_mut() = prepared.drawn_waves();
                 }
@@ -526,6 +609,11 @@ impl Arrangement {
                 MouseButton::Right,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| this.block_menu_press(e, cx)),
             )
+            // GPUI's drop listener carries no position: the mouse is where
+            // the files were let go.
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.arrangement_drop(paths.paths(), window.mouse_position(), cx);
+            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key != "escape" {
                     return;
@@ -552,6 +640,8 @@ impl Arrangement {
 pub struct ToolbarState {
     pub tool: Tool,
     pub snap: Snap,
+    pub block_rule: BlockRuleSetting,
+    pub light_mode: LightMode,
 }
 
 impl ToolbarState {
@@ -559,6 +649,8 @@ impl ToolbarState {
         ToolbarState {
             tool: doc.tool(),
             snap: doc.layout().snap,
+            block_rule: doc.layout().block_rule,
+            light_mode: doc.layout().light_mode,
         }
     }
 }
@@ -658,6 +750,40 @@ pub(crate) fn bar_button(
     value: Option<&str>,
     scope: &mut RegistryScope,
 ) -> gpui::Stateful<gpui::Div> {
+    bar_button_frame(id, text, width, on).child(scope.control_selected(
+        "button",
+        label,
+        true,
+        value,
+        on && value.is_none(),
+    ))
+}
+
+/// A tool bar menu button (Swift `Menu`): `text` on a `width` points wide
+/// button, recorded as a `menu` labelled `label` with `value`.
+fn menu_button(
+    id: &'static str,
+    text: &str,
+    label: &str,
+    width: f32,
+    value: &str,
+    scope: &mut RegistryScope,
+) -> gpui::Stateful<gpui::Div> {
+    bar_button_frame(id, text, width, false).child(scope.control_with(
+        "menu",
+        label,
+        true,
+        Some(value),
+        false,
+    ))
+}
+
+fn bar_button_frame(
+    id: impl Into<gpui::ElementId>,
+    text: &str,
+    width: f32,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .relative()
@@ -677,7 +803,6 @@ pub(crate) fn bar_button(
         }))
         .text_color(rgb(bar_colors::text()))
         .child(text.to_owned())
-        .child(scope.control_selected("button", label, true, value, on && value.is_none()))
 }
 
 /// The segmented tool picker (Swift `Picker("Tool")`, labels hidden, 210
@@ -714,7 +839,7 @@ pub(crate) fn tool_picker(
 /// then the zoom buttons.
 pub(crate) fn toolbar(
     state: ToolbarState,
-    division_open: bool,
+    open: OpenMenus,
     scope: &mut RegistryScope,
     window: &Window,
     cx: &mut Context<DocumentWindow>,
@@ -738,12 +863,64 @@ pub(crate) fn toolbar(
     let title = snap.division.title();
     let mut division = bar_button("division", title, title, 70., false, None, scope).on_click(
         cx.listener(|this, _, _, cx| {
-            this.arrangement.division_open = !this.arrangement.division_open;
+            this.arrangement.toggle_menu(BarMenu::Division);
             cx.notify();
         }),
     );
-    if division_open {
+    if open.division {
         division = division.children(division_menu(snap, &mut scope.container(), window, cx));
+    }
+    let rule = state.block_rule.title();
+    let mut blocks = menu_button(
+        "blocks",
+        &format!("{BLOCKS}: {rule}"),
+        BLOCKS,
+        210.,
+        &rule,
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.arrangement.toggle_menu(BarMenu::Blocks);
+        cx.notify();
+    }));
+    if open.blocks {
+        let items = BlockRuleSetting::CHOICES
+            .into_iter()
+            .map(|c| (c.title(), c == state.block_rule, Pick::Rule(c)))
+            .collect();
+        blocks = blocks.children(choice_menu(
+            "blocks-menu",
+            items,
+            &mut scope.container(),
+            window,
+            cx,
+        ));
+    }
+    let mode = state.light_mode.title();
+    let mut light = menu_button(
+        "light",
+        &format!("{LIGHT}: {mode}"),
+        LIGHT,
+        140.,
+        mode,
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.arrangement.toggle_menu(BarMenu::Light);
+        cx.notify();
+    }));
+    if open.light {
+        let items = LightMode::ALL
+            .into_iter()
+            .map(|m| (m.title().to_owned(), m == state.light_mode, Pick::Light(m)))
+            .collect();
+        light = light.children(choice_menu(
+            "light-menu",
+            items,
+            &mut scope.container(),
+            window,
+            cx,
+        ));
     }
     let zoom_out = transport_bar::cluster_button(
         "zoom-out",
@@ -770,10 +947,77 @@ pub(crate) fn toolbar(
         .child(picker)
         .child(toggle)
         .child(division)
+        .child(blocks)
+        .child(light)
         .child(div().flex_1())
         .child(zoom_out)
         .child(zoom_in)
         .into_any_element()
+}
+
+/// What a Blocks or Light menu item sets.
+#[derive(Clone, Copy)]
+enum Pick {
+    Rule(BlockRuleSetting),
+    Light(LightMode),
+}
+
+/// The Blocks or Light menu (Swift's `Menu` of plain buttons): one item
+/// per `(title, current, pick)`, the current one ticked. A pick closes
+/// the menu and sets the layout.
+fn choice_menu(
+    id: &'static str,
+    items: Vec<(String, bool, Pick)>,
+    scope: &mut RegistryScope,
+    window: &Window,
+    cx: &mut Context<DocumentWindow>,
+) -> Vec<AnyElement> {
+    let size = window.viewport_size();
+    let backdrop = deferred(
+        anchored().position(point(px(0.), px(0.))).child(
+            div()
+                .id((id, usize::MAX))
+                .w(size.width)
+                .h(size.height)
+                .occlude()
+                .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.arrangement.close_menus();
+                    cx.notify();
+                })),
+        ),
+    )
+    .with_priority(1)
+    .into_any_element();
+    let mut list = menu_list(id);
+    for (row, (title, current, pick)) in items.into_iter().enumerate() {
+        list = list.child(
+            div()
+                .id((id, row))
+                .relative()
+                .px_3()
+                .py_1()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(bar_colors::button())))
+                .child(format!("{}{title}", if current { "\u{2713} " } else { "" }))
+                .child(scope.control_selected("menuitem", &title, true, None, current))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.arrangement.close_menus();
+                    this.with_model(cx, |m| {
+                        m.update_layout(|l| match pick {
+                            Pick::Rule(r) => l.block_rule = r,
+                            Pick::Light(mode) => l.light_mode = mode,
+                        })
+                    });
+                })),
+        );
+    }
+    let list = div()
+        .absolute()
+        .top_full()
+        .left_0()
+        .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+        .into_any_element();
+    vec![backdrop, list]
 }
 
 /// The division menu (Swift's `Menu(snap.division.title)`): the note
@@ -884,6 +1128,8 @@ pub struct ArrangementState {
     pub takes: Vec<TakeState>,
     /// The view the record poll cuts the takes from.
     pub take_view: Option<TakeView>,
+    /// How the blocks are drawn (light: outlines only).
+    pub light_mode: LightMode,
 }
 
 /// A take being recorded on row `index`, with its pieces' rows.
@@ -935,6 +1181,7 @@ impl ArrangementState {
             playing: false,
             takes: vec![],
             take_view: None,
+            light_mode: LightMode::Auto,
         }
     }
 
@@ -1034,6 +1281,7 @@ impl ArrangementState {
             playing,
             takes,
             take_view: doc.take_view(),
+            light_mode: doc.layout().light_mode,
         }
     }
 }
@@ -1055,6 +1303,8 @@ struct Prepared {
     wants: Vec<RegionWant>,
     /// The takes being recorded, over the blocks.
     takes: Vec<TakeDraw>,
+    /// Outlines only: no fills, sketches, labels or regions.
+    light: bool,
 }
 
 /// A take being recorded, laid out for painting: its body and its
@@ -1219,6 +1469,8 @@ struct BlockDraw {
     selected: bool,
     label: Option<String>,
     sketch: Vec<Rect>,
+    /// Outline only.
+    light: bool,
     /// Its audio regions in view.
     regions: Vec<RegionDraw>,
 }
@@ -1247,6 +1499,7 @@ impl Scene {
                 size(px(r.width), px(r.height)),
             )
         };
+        let light = self.light(state, bounds);
         let mut separators = vec![];
         let mut blocks = vec![];
         for row in &state.rows {
@@ -1265,7 +1518,7 @@ impl Scene {
                 if !rect.intersects(&body) {
                     continue;
                 }
-                let mut drawn = self.block(b, rect, row, state);
+                let mut drawn = self.block(b, rect, row, state, light);
                 recorder.record(
                     "button",
                     &a11y_label_in(b, &row.name, &state.bars),
@@ -1325,12 +1578,54 @@ impl Scene {
             blocks,
             wants: self.wants(state, bounds),
             takes,
+            light,
         }
+    }
+
+    /// Whether the frame in `bounds` draws light: the blocks whose rect
+    /// meets the body, counted before any is built.
+    fn light(&self, state: &ArrangementState, bounds: Bounds<Pixels>) -> bool {
+        if self.mode_is_fixed(state) {
+            return is_light(state.light_mode, 0);
+        }
+        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let body = Rect {
+            x: 0.,
+            y: RULER_HEIGHT,
+            width: w,
+            height: (h - RULER_HEIGHT).max(0.),
+        };
+        let g = &self.geometry;
+        let mut count = 0;
+        for row in &state.rows {
+            let top = RULER_HEIGHT + g.row_top(row.index);
+            if top + g.lane_height < RULER_HEIGHT || top > h {
+                continue;
+            }
+            count += row
+                .blocks
+                .iter()
+                .filter(|b| {
+                    let mut rect = g.block_rect(b, row.index, &self.axis);
+                    rect.y += RULER_HEIGHT;
+                    rect.intersects(&body)
+                })
+                .count();
+        }
+        is_light(state.light_mode, count)
+    }
+
+    /// The mode does not depend on the count (On or Off).
+    fn mode_is_fixed(&self, state: &ArrangementState) -> bool {
+        state.light_mode != LightMode::Auto
     }
 
     /// The waveforms the regions in view in `bounds` need read (not held
     /// for the slice in view), as [`Self::prepare`] lays them out.
     fn wants(&self, state: &ArrangementState, bounds: Bounds<Pixels>) -> Vec<RegionWant> {
+        if self.light(state, bounds) {
+            return vec![];
+        }
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let body = Rect {
             x: 0.,
@@ -1460,6 +1755,7 @@ impl Scene {
         rect: Rect,
         row: &RowState,
         state: &ArrangementState,
+        light: bool,
     ) -> BlockDraw {
         let reference = b.kind == BlockKind::Reference;
         let selected =
@@ -1470,9 +1766,10 @@ impl Scene {
             reference,
             muted: b.muted,
             selected,
-            label: (reference && wide)
+            light,
+            label: (reference && wide && !light)
                 .then(|| format!("\u{21bb} {}", b.label.as_deref().unwrap_or(""))),
-            sketch: if !reference && wide {
+            sketch: if !reference && wide && !light {
                 sketch(b, &rect, &row.events, &self.axis)
             } else {
                 vec![]
@@ -1496,7 +1793,7 @@ impl Prepared {
                 rows: rows.clone(),
             })
         });
-        let regions = self.blocks.iter().flat_map(|b| {
+        let regions = self.blocks.iter().filter(|_| !self.light).flat_map(|b| {
             b.regions.iter().flat_map(|r| {
                 r.wave.iter().map(|(wave, rows)| DrawnWave {
                     kind: "region",
@@ -1522,8 +1819,10 @@ impl Prepared {
             }
             for b in &self.blocks {
                 paint_block(b, &rect, window, cx);
-                for r in &b.regions {
-                    paint_region(r, o, window, cx);
+                if !self.light {
+                    for r in &b.regions {
+                        paint_region(r, o, window, cx);
+                    }
                 }
             }
             for t in &self.takes {
@@ -1599,7 +1898,11 @@ fn paint_block(
     window.paint_quad(quad(
         rect(r.x + 0.5, r.y + 0.5, r.width - 1., r.height - 1.),
         px(crate::appearance::corner(colors::RADIUS)),
-        fill_colour,
+        if b.light {
+            gpui::transparent_black()
+        } else {
+            fill_colour
+        },
         px(width),
         rgb(line),
         if b.muted {
@@ -1661,6 +1964,39 @@ pub(crate) fn paint_text(
 }
 
 impl DocumentWindow {
+    /// Files let go at window point `at`: the track under it imports them
+    /// (MIDI files as MIDI, the rest as audio), at the snapped time; below
+    /// the tracks, or on the ruler, they get new tracks. Whether
+    /// anything started.
+    pub fn arrangement_drop(
+        &mut self,
+        paths: &[PathBuf],
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let files = dropped_files(paths);
+        if files.is_empty() {
+            return false;
+        }
+        let a = &self.arrangement;
+        // The ruler is read from the raw point: `row_at` adds the scroll.
+        // It counts as below the tracks (new tracks), as in Swift.
+        let body = a.body_point(at);
+        let on_ruler = body.y < 0.;
+        let tick = a.axis().tick_at(body.x);
+        let geometry = a.geometry();
+        self.with_model(cx, move |d| {
+            let rows = d.lanes().len();
+            let row = if on_ruler {
+                None
+            } else {
+                geometry.row_at(body.y, rows)
+            };
+            d.drop_on_arrangement(files, row, tick)
+        })
+        .unwrap_or(false)
+    }
+
     /// The arrangement canvas's state.
     pub fn arrangement(&self) -> &Arrangement {
         &self.arrangement

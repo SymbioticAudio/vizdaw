@@ -721,3 +721,78 @@ fn the_transport_marks_are_saved_in_the_layout() {
     assert_eq!(reopened.layout().transport.locator(5), Some(999));
     assert!(reopened.layout().transport.punch);
 }
+
+#[test]
+fn block_rule_settings_map_to_rules() {
+    use vizdaw_app::editor::BlockRuleSetting as S;
+    use vizdaw_ffi::blocks::BlockRule;
+    assert_eq!(
+        S::SilenceGap { beats: 2 }.rule(),
+        BlockRule::SilenceGap { ticks: 30_720 }
+    );
+    assert_eq!(
+        S::FixedBars { bars: 4 }.rule(),
+        BlockRule::FixedBars { bars: 4 }
+    );
+    assert_eq!(
+        S::SilenceGap { beats: 0 }.rule(),
+        BlockRule::SilenceGap { ticks: 15_360 }
+    );
+    assert_eq!(S::WholeLane {}.rule(), BlockRule::WholeLane);
+}
+
+#[test]
+fn block_rule_titles_and_choices() {
+    use vizdaw_app::editor::BlockRuleSetting as S;
+    let titles: Vec<String> = S::CHOICES.iter().map(|c| c.title()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Silence of 1 Beat",
+            "Silence of 2 Beats",
+            "Silence of 4 Beats",
+            "1 Bar",
+            "2 Bars",
+            "4 Bars",
+            "8 Bars",
+            "Whole Track"
+        ]
+    );
+    assert!(S::CHOICES.contains(&S::default()));
+}
+
+#[test]
+fn light_mode_follows_the_threshold() {
+    use vizdaw_app::arrangement::{LIGHT_THRESHOLD, is_light};
+    assert_eq!(LIGHT_THRESHOLD, 1_500);
+    assert!(!is_light(LightMode::Auto, 1_500));
+    assert!(is_light(LightMode::Auto, 1_501));
+    assert!(is_light(LightMode::On, 1));
+    assert!(!is_light(LightMode::Off, 100_000));
+    assert_eq!(
+        LightMode::ALL,
+        [LightMode::Auto, LightMode::On, LightMode::Off]
+    );
+}
+
+#[test]
+fn blocks_follow_the_revision_and_the_rule() {
+    use vizdaw_app::editor::BlockRuleSetting as S;
+    use vizdaw_ffi::blocks::BlockRule;
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    assert_eq!(m.blocks(31).len(), 1);
+    let _ = m.blocks(31);
+    assert_eq!(f.block_rules().len(), 1, "the second read is cached");
+    m.update_layout(|l| l.block_rule = S::FixedBars { bars: 2 });
+    let _ = m.blocks(31);
+    assert_eq!(f.block_rules().len(), 2);
+    assert_eq!(
+        f.block_rules().last(),
+        Some(&BlockRule::FixedBars { bars: 2 })
+    );
+    // An unrelated layout change keeps the cache.
+    m.update_layout(|l| l.snap.enabled = false);
+    let _ = m.blocks(31);
+    assert_eq!(f.block_rules().len(), 2);
+}

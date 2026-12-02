@@ -6,7 +6,7 @@
 
 use std::ops::RangeInclusive;
 
-use vizdaw_ffi::blocks::{BlockKind, BlockRow, BlockRule};
+use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
 
@@ -19,10 +19,20 @@ pub use tool_machine::{MachineEvent, Modifiers, Phase, ToolMachine};
 /// Ticks per quarter note.
 pub const PPQ: i64 = 15_360;
 
-/// How the arrangement groups a track's events into blocks: a new block
-/// after four beats of silence (Swift `EditorLayout.blockRule` default
-/// `silenceGap(beats: 4)`).
-pub const BLOCK_RULE: BlockRule = BlockRule::SilenceGap { ticks: 4 * PPQ };
+/// Above this many visible blocks, Automatic light drawing draws outlines
+/// only.
+pub const LIGHT_THRESHOLD: usize = 1_500;
+
+/// Whether the arrangement draws light: On always, Off never, Automatic
+/// above [`LIGHT_THRESHOLD`] visible blocks.
+pub fn is_light(mode: crate::editor::LightMode, visible_blocks: usize) -> bool {
+    use crate::editor::LightMode;
+    match mode {
+        LightMode::On => true,
+        LightMode::Off => false,
+        LightMode::Auto => visible_blocks > LIGHT_THRESHOLD,
+    }
+}
 
 /// The ruler's height above the rows.
 pub const RULER_HEIGHT: f32 = 22.;

@@ -66,6 +66,10 @@ mkdir -p "$app/Contents/PlugIns" "$licences"
 ditto "$multiq/Multi-Q.clap" "$app/Contents/PlugIns/Multi-Q.clap"
 ditto "$multiq/Multi-Q.component" "$app/Contents/PlugIns/Multi-Q.component"
 ditto "$multiq/licences" "$licences"
+# VizDAW's own licence beside Multi-Q's folder (VizDAW > Licences...), as
+# scripts/make-app.sh did. THIRD-PARTY.txt for this build waits for
+# packaging (docs/feature-backlog.md).
+cp LICENSE "$app/Contents/Resources/Licences/LICENSE"
 codesign --force -s - "$app/Contents/PlugIns/Multi-Q.clap"
 codesign --force -s - "$app/Contents/PlugIns/Multi-Q.component"
 # Seal the bundle last, after everything inside it is in place: an
