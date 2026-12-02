@@ -562,4 +562,12 @@ Each gets a backlog row (Task 10).
 
 ## Outcome
 
-(Filled in by Task 10.)
+Nine tasks plus this docs task (627f8249 plan commit; implementation ec69f37c..5b5b0528, then this docs commit), each task reviewed; every review clean, Task 7 after one fix round. Controller rulings, with their cost if wrong:
+
+1. Planning rulings 1-9 stand as written. The Comment and Keyboard Slot sheets open nothing under the channel (two strings) and the comment field is one line; both confirmed by the controller. Cost if wrong: two strings, and a later multi-line editor.
+2. Preflight: Task 8 reuses Task 3's `slot_at`; Task 4's rename field syncs its draft on every change and the rename also commits on Save, Close and Quit; Task 3's and Task 5's drafts have no sheet until Task 6 (an accepted intermediate). Cost if wrong: rework in that task.
+3. Task 5: Delete… asks under the channel like every app question, and the "+" menu opens above its button so hover does not open the submenu. Cost if wrong: none.
+4. Task 7: a drop on a row's lower half inserts after the row, as SwiftUI's `onMove` does (the brief said before); fixed in one round. Cost if wrong: one line.
+5. Task 8: off macOS a slot's ⌘ is Ctrl, so a ⌃ slot is unreachable on Linux and a ⌃G command can lose to a ⌘G slot; a backlog row. The Linux branch type-checks but runs only in CI. Cost if wrong: a slot that does not fire on Linux.
+6. Task 9: the real `state.get` field is `references`, not the preflight's guess. Cost if wrong: none.
+7. Task 10: backlog rows for the "Not in this slice" items, the Linux slot gap and the slice's review leftovers; M39 and L45 hold the by-hand checks; `same_tracks_as` regained its doc comment. The checklist's Linux cells wait for CI. Cost if wrong: none.

@@ -40,7 +40,6 @@ pub const NEW_FROM_TEMPLATE: &str = "New from Template";
 pub const EMPTY: &str = "Empty";
 pub const DRUM_KIT: &str = "Drum Kit";
 
-/// A template item copying `name`'s tracks (`:65`).
 /// The chord a key press is, as `slot_at` takes it. A slot's ⌘ is Ctrl off
 /// macOS (as `menus::keystroke` draws it), so there Ctrl is ⌘.
 fn chord_of(k: &gpui::Keystroke, mac: bool) -> Option<Chord> {
@@ -93,6 +92,7 @@ pub(crate) fn slot_pressed(
         .then_some(seq)
 }
 
+/// A template item copying `name`'s tracks (`:65`).
 pub fn same_tracks_as(name: &str) -> String {
     format!("Same Tracks as {name}")
 }
