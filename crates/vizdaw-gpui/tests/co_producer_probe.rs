@@ -224,6 +224,33 @@ fn steps_and_undos_reach_the_recorder(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_read_at_once_counts_the_waiting_steps(cx: &mut TestAppContext) {
+    let mut r = rig(cx);
+    r.counting(true);
+    r.rec.clear_log();
+    let fake = r.fake.clone();
+    let snap = move |step: u64, label: Option<&str>| {
+        let mut s = fake.snap();
+        s.version += 1;
+        s.step = step;
+        s.undo_label = label.map(str::to_owned);
+        s
+    };
+    r.model(|d| d.apply(snap(0, None)));
+    r.model(|d| d.apply(snap(1, Some("Rename Track"))));
+    r.model(|d| d.apply(snap(0, None)));
+    // No tick: the read itself passes them on.
+    let _ = r.v.cx.update(|cx| probe::read_metrics(None, None, cx));
+    let calls: Vec<String> = r
+        .rec
+        .calls()
+        .into_iter()
+        .filter(|c| c != "sample" && c != "flush")
+        .collect();
+    assert_eq!(calls, vec!["step Rename Track", "undo"]);
+}
+
+#[gpui::test]
 fn the_probe_stops_with_the_switch(cx: &mut TestAppContext) {
     let mut r = rig(cx);
     r.counting(true);

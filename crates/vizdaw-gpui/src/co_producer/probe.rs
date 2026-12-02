@@ -92,6 +92,26 @@ fn now(cx: &App) -> Option<MetricsClockRow> {
     Some(CoProducerMetrics::clock((co.metrics.now)()))
 }
 
+/// `co_producer.metrics`: the steps and undos still waiting in the open
+/// documents go to the recorder first (as the tick does), then the
+/// recorder is flushed and read, so a read at once counts them. None
+/// with no Co-Producer.
+pub fn read_metrics(
+    days: Option<u32>,
+    song_id: Option<String>,
+    cx: &mut App,
+) -> Option<Result<(bool, vizdaw_ffi::metrics::MetricsSummaryRow), vizdaw_ffi::VizError>> {
+    let state = AppState::try_global(cx)?;
+    state.update(cx, |s, _| {
+        let co = s.co_producer.as_ref()?;
+        if let Some(recorder) = co.metrics.recorder() {
+            let clock = CoProducerMetrics::clock((co.metrics.now)());
+            pass_on_steps(&mut s.store, recorder.as_ref(), &clock);
+        }
+        Some(co.metrics.read(days, song_id))
+    })
+}
+
 /// Starts sampling; a second start is a no-op.
 fn start(cx: &mut App) {
     let p = probe(cx);

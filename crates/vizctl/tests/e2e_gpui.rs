@@ -9009,17 +9009,22 @@ fn gpui_co_producer_approval_over_mcp() {
     assert_eq!(name_of(&mut app), "Tom");
     other.ok("end_request", json!({}));
 
+    // Only this test's own children are checked (another run may have
+    // its own `vizdaw-mcp` going).
+    let pids = [helper.child.id(), other.child.id()];
     drop(helper);
     drop(other);
-    let left = std::process::Command::new("pgrep")
-        .args(["-lf", "vizdaw-mcp"])
-        .output()
-        .unwrap();
-    assert!(
-        String::from_utf8_lossy(&left.stdout).trim().is_empty(),
-        "{}",
-        String::from_utf8_lossy(&left.stdout)
-    );
+    for pid in pids {
+        let left = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&left.stdout).trim().is_empty(),
+            "vizdaw-mcp {pid} is still running: {}",
+            String::from_utf8_lossy(&left.stdout)
+        );
+    }
     app.quit();
 }
 
@@ -9092,21 +9097,8 @@ fn gpui_co_producer_time_over_mcp() {
     }
     // A host that asks for MCP Apps gets the text and the data of the
     // "time" view although no ui:// resource exists for it.
-    // The probe passes the steps and undos on at its next sample (the
-    // report does not flush them), so the report is read until they show.
-    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
-    let (shown, text) = loop {
-        let shown = mcp.tool("time_report", json!({}));
-        let text = mcp_text(&shown);
-        if text.contains("repeated tasks: ") && !text.contains("repeated tasks: none") {
-            break (shown, text);
-        }
-        assert!(
-            Instant::now() < deadline,
-            "no friction within {WAIT_MS} ms: {text}"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    let shown = mcp.tool("time_report", json!({}));
+    let text = mcp_text(&shown);
     assert_eq!(shown["isError"], false, "{shown}");
     assert_eq!(shown["structuredContent"]["view"], "time", "{shown}");
     assert!(shown["_meta"]["ui"].is_null(), "{shown}");
@@ -9117,6 +9109,10 @@ fn gpui_co_producer_time_over_mcp() {
         .and_then(|n| n.parse::<u64>().ok())
         .unwrap_or_else(|| panic!("an undo burst count in {text}"));
     assert!(bursts >= 1, "{text}");
+    assert!(
+        text.contains("repeated tasks: ") && !text.contains("repeated tasks: none"),
+        "{text}"
+    );
     let ui = mcp.request("resources/read", json!({"uri": "ui://vizdaw/time"}));
     assert!(ui.get("error").is_some(), "no time view resource: {ui}");
     // The developer channel cannot read the records: that is Co-Producer's.

@@ -951,12 +951,7 @@ fn metrics(
         }
         None => None,
     };
-    let app = AppState::global(cx);
-    let read = app
-        .read(cx)
-        .co_producer
-        .as_ref()
-        .map(|co| co.metrics.read(days, song_id));
+    let read = crate::co_producer::probe::read_metrics(days, song_id, cx);
     match read {
         Some(Ok((on, row))) => Ok(result_json(&ControlResult::CoProducerMetrics { on, row })),
         Some(Err(e)) => Err(failure(&e)),
