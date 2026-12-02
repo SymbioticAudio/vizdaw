@@ -391,7 +391,7 @@ editors). The record popover is a popover, not a window.
 | Media Pool | `media-pool` | S10j (window and right pane; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
 | Plugin Manager | `plugins` | S10a (`gpui_plugin_manager_lists_toggles_and_rescans`; on screen: M26) | S10a (CI run 46060100604; on screen: L32) |
 | Song Notes | `window.song_notes` (opens the notes file in the system's editor, not a window of its own) | S10j (`song_notes` tests; the channel answers the path; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
-| Licences | `licences` | S10k (`licences` and `licences_window` tests; on screen: M36) | |
+| Licences | `licences` | S10k (`licences` tests in vizdaw-app and `licences_window` tests in vizdaw-gpui; on screen: M36) | |
 | Settings: Appearance | Settings tab | S9b (user themes: later) | S9b (CI; on screen: L27) |
 | Settings: Editing | Settings tab | S9c (no consumers yet: backlog) | S9c (CI; on screen: owner check) |
 | Settings: Keys | Settings tab | S9c, S9d (Learn MIDI) | S9c, S9d (CI 45941286835; Learn MIDI; on screen: L28) |
@@ -417,7 +417,7 @@ Maps is opened from two places.
 | Some audio files of this project are missing or changed (`RelinkSheet`) | document | S7 (sheet), S10j (Relink… from the pool; `gpui_relinks_imported_media`) | S10j (CI run 46766261639) |
 | Bounce | document | | |
 | Export for Another DAW | document | S7c (`tests/for_daw.rs`; on screen: M36) | |
-| Export DAWproject | document | S7c (`tests/dawproject.rs`; on screen: M36) | |
+| Export DAWproject | document | S7c (`tests/for_daw.rs`, the DAWproject sheet's tests; on screen: M36) | |
 | Export AAF | document | S7c (`tests/aaf.rs`; on screen: M36) | |
 | Import AAF | document | S7c (`tests/aaf.rs`; on screen: M36) | |
 | Track synth (`TrackSynthSheet`, titled "Track" and the synth name) | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
