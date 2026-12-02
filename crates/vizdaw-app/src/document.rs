@@ -1378,7 +1378,7 @@ fn first_sequence(s: &DocSnapshot) -> Option<u64> {
         .map(|q| q.id)
 }
 
-fn empty_selection() -> SelectionRow {
+pub(crate) fn empty_selection() -> SelectionRow {
     SelectionRow {
         time_range: None,
         lanes: vec![],

@@ -298,6 +298,16 @@ impl Rect {
         self.x < o.max_x() && o.x < self.max_x() && self.y < o.max_y() && o.y < self.max_y()
     }
 
+    /// Grown by `by` points a side (`CGRect.insetBy(-by, -by)`).
+    pub fn outset(&self, by: f32) -> Rect {
+        Rect {
+            x: self.x - by,
+            y: self.y - by,
+            width: self.width + 2. * by,
+            height: self.height + 2. * by,
+        }
+    }
+
     /// The part inside `o`, if any.
     pub fn intersection(&self, o: &Rect) -> Option<Rect> {
         let x = self.x.max(o.x);

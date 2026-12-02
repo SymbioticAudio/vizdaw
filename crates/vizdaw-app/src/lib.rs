@@ -60,6 +60,7 @@ pub mod project_settings;
 pub mod record;
 pub mod references;
 pub mod region_commands;
+pub mod region_handles;
 pub mod region_waves;
 pub mod relink;
 pub mod report_text;
