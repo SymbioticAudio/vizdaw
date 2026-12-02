@@ -7,14 +7,17 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::json;
-use support::roll_fake;
+use support::{FakeSession, roll_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{Point, TimeAxis};
-use vizdaw_app::editor::EditorLayout;
-use vizdaw_app::piano_roll::{
-    EXPRESSION, ExpressionKind, Step, ValueAxis, command, group_label, points, steps, targets,
+use vizdaw_app::editor::{
+    DetailEditorKind, DetailSlot, EditorLayout, EditorTarget, GESTURE_OPEN, Tool,
 };
-use vizdaw_ffi::edit::{EditCommand, EventEdit};
+use vizdaw_app::piano_roll::{
+    DRAW_EXPRESSION, ERASE_EXPRESSION, EXPRESSION, ExpressionFrame, ExpressionKind,
+    ExpressionStroke, SIDE, Step, ValueAxis, command, group_label, points, steps, targets,
+};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{EventKindRow, EventRow, PerNoteKindRow, PerNotePoint, PerNoteValueRow};
 
 #[test]
@@ -305,4 +308,291 @@ fn the_value_axis_has_its_maximum_on_top() {
     assert_eq!(v.value_at(0.), u32::MAX, "above the inset clamps");
     assert_eq!(v.value_at(200.), 0);
     assert_eq!(v.value_at(f32::NAN), 0);
+}
+
+const PANE: DetailSlot = DetailSlot::Pane;
+const CHORDS: LaneRef = LaneRef { seq: 3, lane: 31 };
+
+/// Swift `ExpressionPaneTests.pane()`: Chords' roll, the pane 96 high.
+fn pane() -> (Arc<FakeSession>, DocumentModel) {
+    let f = Arc::new(roll_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(
+        EditorTarget::Lane { seq: 3, lane: 31 },
+        Some(DetailEditorKind::PianoRoll),
+    );
+    (f, m)
+}
+
+fn frame() -> ExpressionFrame {
+    ExpressionFrame {
+        axis: TimeAxis::new(96., 0),
+        height: 96.,
+    }
+}
+
+fn begins(f: &FakeSession) -> Vec<String> {
+    f.calls()
+        .into_iter()
+        .filter(|c| c.starts_with("begin_edit("))
+        .collect()
+}
+
+#[test]
+fn a_stroke_writes_per_note_values_as_one_step() {
+    let (f, mut m) = pane();
+    let mut s = ExpressionStroke::default();
+    // Over note 1 (C4, 0 to 15 360 = x 0 to 160 in the time area).
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    m.expression_moved_in(PANE, &mut s, &frame(), pt(SIDE + 20., 48.));
+    assert_eq!(m.gesture().map(|g| g.label.as_str()), Some(DRAW_EXPRESSION));
+    m.expression_ended_in(PANE, &mut s, &frame());
+    assert!(m.gesture().is_none());
+    let Some(EditCommand::Event {
+        edit:
+            EventEdit::SetPerNote {
+                events,
+                kind,
+                from,
+                to,
+                points,
+            },
+    }) = f.gesture_edits().last().cloned()
+    else {
+        panic!("no per-note edit: {:?}", f.gesture_edits());
+    };
+    assert_eq!((events, kind, from, to), (vec![1], PB, 960, 1_920));
+    let ticks: Vec<i64> = points.iter().map(|p| p.tick).collect();
+    assert_eq!(ticks, [960, 1_920]);
+    assert_eq!(points[0].value, u32::MAX);
+}
+
+#[test]
+fn the_eraser_erases_and_a_click_writes_one_point() {
+    let (f, mut m) = pane();
+    let mut s = ExpressionStroke::default();
+    m.set_tool(Tool::Eraser);
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    m.expression_moved_in(PANE, &mut s, &frame(), pt(SIDE + 20., 3.));
+    m.expression_ended_in(PANE, &mut s, &frame());
+    assert_eq!(
+        f.gesture_edits().last(),
+        Some(&EditCommand::Event {
+            edit: EventEdit::SetPerNote {
+                events: vec![1],
+                kind: PB,
+                from: 960,
+                to: 1_920,
+                points: vec![]
+            }
+        })
+    );
+    m.set_tool(Tool::Pencil);
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 93.));
+    m.expression_ended_in(PANE, &mut s, &frame());
+    // A tap is one step named like a stroke.
+    assert_eq!(
+        begins(&f).last().map(String::as_str),
+        Some("begin_edit(Draw Expression)")
+    );
+    assert_eq!(
+        f.gesture_edits().last(),
+        Some(&EditCommand::Event {
+            edit: EventEdit::SetPerNote {
+                events: vec![1],
+                kind: PB,
+                from: 960,
+                to: 960,
+                points: vec![PerNoteValueRow {
+                    tick: 960,
+                    value: 0
+                }],
+            }
+        })
+    );
+    assert!(f.edits().is_empty());
+    assert!(m.gesture().is_none());
+}
+
+#[test]
+fn an_eraser_tap_is_named_like_an_eraser_stroke() {
+    let (f, mut m) = pane();
+    let mut s = ExpressionStroke::default();
+    m.set_tool(Tool::Eraser);
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    m.expression_ended_in(PANE, &mut s, &frame());
+    assert_eq!(
+        begins(&f).last().map(String::as_str),
+        Some(format!("begin_edit({ERASE_EXPRESSION})").as_str())
+    );
+    assert!(m.gesture().is_none());
+}
+
+#[test]
+fn leaving_the_window_cancels_the_stroke() {
+    let (f, mut m) = pane();
+    let mut s = ExpressionStroke::default();
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    m.expression_moved_in(PANE, &mut s, &frame(), pt(SIDE + 20., 48.));
+    assert_eq!(m.gesture().map(|g| g.label.as_str()), Some(DRAW_EXPRESSION));
+    assert!(m.expression_cancel_in(PANE, &mut s));
+    assert!(m.gesture().is_none());
+    assert_eq!(f.calls().last().map(String::as_str), Some("abort_edit"));
+    let edits = f.gesture_edits().len();
+    m.expression_ended_in(PANE, &mut s, &frame());
+    assert_eq!(
+        f.gesture_edits().len(),
+        edits,
+        "the release after it edits nothing"
+    );
+    assert!(!f.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[test]
+fn the_side_column_is_not_a_time_area() {
+    let (f, mut m) = pane();
+    let mut s = ExpressionStroke::default();
+    m.expression_began_in(PANE, &mut s, pt(10., 3.));
+    assert!(!s.pressing());
+    m.expression_moved_in(PANE, &mut s, &frame(), pt(30., 3.));
+    m.expression_ended_in(PANE, &mut s, &frame());
+    assert!(f.gesture_edits().is_empty() && f.edits().is_empty());
+    assert!(m.gesture().is_none());
+    assert!(begins(&f).is_empty());
+}
+
+#[test]
+fn escape_cancels_the_stroke() {
+    let (f, mut m) = pane();
+    let mut s = ExpressionStroke::default();
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    m.expression_moved_in(PANE, &mut s, &frame(), pt(SIDE + 20., 48.));
+    m.expression_cancel_in(PANE, &mut s);
+    assert!(m.gesture().is_none());
+    assert_eq!(f.calls().last().map(String::as_str), Some("abort_edit"));
+}
+
+/// A pane cancel with no stroke of its own leaves another view's drag.
+#[test]
+fn a_cancel_leaves_another_views_drag() {
+    let (f, mut m) = pane();
+    assert!(m.begin_gesture("Move Notes", vec![(3, 31)]));
+    let mut s = ExpressionStroke::default();
+    assert!(!m.expression_cancel_in(PANE, &mut s));
+    assert!(m.gesture().is_some());
+    assert!(!f.calls().iter().any(|c| c == "abort_edit"));
+}
+
+/// The stroke's gesture was cancelled elsewhere and another drag opened:
+/// the release leaves that drag open.
+#[test]
+fn an_end_never_closes_another_gesture() {
+    let (f, mut m) = pane();
+    let mut s = ExpressionStroke::default();
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    m.expression_moved_in(PANE, &mut s, &frame(), pt(SIDE + 20., 48.));
+    assert!(m.cancel_gesture());
+    assert!(m.begin_gesture("Move Notes", vec![(3, 31)]));
+    m.expression_ended_in(PANE, &mut s, &frame());
+    assert_eq!(m.gesture().map(|g| g.label.as_str()), Some("Move Notes"));
+    assert!(!f.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[test]
+fn a_tap_waits_for_an_open_drag() {
+    let (f, mut m) = pane();
+    assert!(m.begin_gesture("Move Notes", vec![(3, 31)]));
+    let mut s = ExpressionStroke::default();
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    m.expression_ended_in(PANE, &mut s, &frame());
+    assert_eq!(m.status(), Some(GESTURE_OPEN));
+    assert!(f.gesture_edits().is_empty());
+    assert_eq!(m.gesture().map(|g| g.label.as_str()), Some("Move Notes"));
+}
+
+/// Song's roll shows Chords and Bass; Bass's note 3 also starts at 0, but
+/// only the edit track (Chords) is written.
+#[test]
+fn only_the_edit_tracks_notes_are_written() {
+    let f = Arc::new(roll_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(
+        EditorTarget::Sequence { seq: 3 },
+        Some(DetailEditorKind::PianoRoll),
+    );
+    m.roll_set_edit_lane_in(PANE, CHORDS);
+    m.set_roll_expression_kind(ExpressionKind::Registered(74));
+    let mut s = ExpressionStroke::default();
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    m.expression_moved_in(PANE, &mut s, &frame(), pt(SIDE + 20., 3.));
+    // The gesture touches the edit track only.
+    let lanes: Vec<(u64, u64)> = m
+        .gesture()
+        .expect("the stroke opened a gesture")
+        .lanes
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(lanes, [(3, 31)]);
+    m.expression_ended_in(PANE, &mut s, &frame());
+    let Some(EditCommand::Event {
+        edit: EventEdit::SetPerNote { events, kind, .. },
+    }) = f.gesture_edits().last().cloned()
+    else {
+        panic!("no per-note edit");
+    };
+    assert_eq!(events, [1]);
+    assert_eq!(kind, PerNoteKindRow::Registered { index: 74 });
+    assert!(
+        f.calls()
+            .contains(&format!("begin_edit({DRAW_EXPRESSION})"))
+    );
+}
+
+/// Swift `anExpressionStrokeAppliesInExactMode`: no panel for the pane.
+#[test]
+fn an_expression_stroke_applies_in_exact_mode() {
+    let (f, mut m) = pane();
+    m.set_exact_mode(true);
+    let mut s = ExpressionStroke::default();
+    m.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    m.expression_moved_in(PANE, &mut s, &frame(), pt(SIDE + 20., 48.));
+    m.expression_ended_in(PANE, &mut s, &frame());
+    assert_eq!(f.calls().last().map(String::as_str), Some("end_edit"));
+    assert!(!m.take_modify_present());
+}
+
+/// No pane leak: one session, two documents. A stroke of the first, held
+/// by the second, edits nothing there and leaves the first's gesture open.
+#[test]
+fn a_stroke_stays_in_its_document() {
+    let f = Arc::new(roll_fake());
+    let open = || {
+        let mut m = DocumentModel::new(f.clone()).unwrap();
+        m.open_detail(
+            EditorTarget::Lane { seq: 3, lane: 31 },
+            Some(DetailEditorKind::PianoRoll),
+        );
+        m
+    };
+    let (mut first, mut second) = (open(), open());
+    let mut s = ExpressionStroke::default();
+    first.expression_began_in(PANE, &mut s, pt(SIDE + 10., 3.));
+    first.expression_moved_in(PANE, &mut s, &frame(), pt(SIDE + 20., 48.));
+    assert!(first.gesture().is_some());
+    assert!(second.gesture().is_none());
+    let edits = f.gesture_edits().len();
+    // The second document gets the first's stroke: it is not its own.
+    second.expression_ended_in(PANE, &mut s, &frame());
+    assert!(second.gesture().is_none());
+    assert!(!f.calls().iter().any(|c| c == "end_edit"));
+    assert_eq!(f.gesture_edits().len(), edits);
+    // The second's cancel, with no stroke of its own, leaves the first's drag.
+    assert!(!second.expression_cancel_in(PANE, &mut s.clone()));
+    assert!(first.gesture().is_some(), "the first's drag is still open");
+    // A stroke of the second reaches only the second's gesture.
+    let mut u = ExpressionStroke::default();
+    second.expression_began_in(PANE, &mut u, pt(SIDE + 10., 3.));
+    assert!(second.expression_cancel_in(PANE, &mut u));
+    assert!(first.gesture().is_some());
 }

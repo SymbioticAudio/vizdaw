@@ -10,8 +10,12 @@ use serde_json::{Map, Value, json};
 use vizdaw_ffi::edit::{EditCommand, EventEdit};
 use vizdaw_ffi::events::{EventRow, PerNoteKindRow, PerNoteValueRow};
 
-use crate::arrangement::{Point, TimeAxis};
+use crate::arrangement::{DEAD_ZONE, Point, TimeAxis};
 use crate::document::DocumentModel;
+use crate::editor::{DetailSlot, GESTURE_OPEN, Tool};
+use crate::select_modify::GestureOrigin;
+
+use super::SIDE;
 
 /// The pane's accessibility group and the bar's toggle title
 /// (`S/PianoRollPane.swift:71`).
@@ -314,4 +318,161 @@ pub fn command(
             points,
         },
     })
+}
+
+/// The pane's frame for one pointer event: the time axis and the pane's
+/// height, in pane points (x includes the side column, y runs from the
+/// pane's top).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExpressionFrame {
+    pub axis: TimeAxis,
+    pub height: f32,
+}
+
+/// A stroke in progress: its points (time-area coordinates), whether it
+/// erases, where it was pressed and the gesture it opened.
+#[derive(Debug, Clone, Default)]
+pub struct ExpressionStroke {
+    points: Vec<Point>,
+    erasing: bool,
+    start: Option<Point>,
+    serial: Option<u64>,
+}
+
+impl ExpressionStroke {
+    /// A press is held (not yet released or cancelled).
+    pub fn pressing(&self) -> bool {
+        self.start.is_some()
+    }
+
+    /// The stroke opened a gesture.
+    pub fn open(&self) -> bool {
+        self.serial.is_some()
+    }
+}
+
+impl DocumentModel {
+    /// A press on the pane (`E/ExpressionPaneView.swift:119-127`); the side
+    /// column starts nothing.
+    pub fn expression_began_in(&mut self, _slot: DetailSlot, s: &mut ExpressionStroke, at: Point) {
+        *s = ExpressionStroke::default();
+        if at.x < SIDE {
+            return;
+        }
+        s.erasing = self.tool() == Tool::Eraser;
+        s.start = Some(at);
+        s.points = vec![Point {
+            x: at.x - SIDE,
+            y: at.y,
+        }];
+    }
+
+    /// The pointer moved with the button down (`:129-137`).
+    pub fn expression_moved_in(
+        &mut self,
+        slot: DetailSlot,
+        s: &mut ExpressionStroke,
+        f: &ExpressionFrame,
+        to: Point,
+    ) {
+        let Some(start) = s.start else { return };
+        s.points.push(Point {
+            x: to.x.max(SIDE) - SIDE,
+            y: to.y,
+        });
+        if !s.open() {
+            if (to.x - start.x).hypot(to.y - start.y) <= DEAD_ZONE {
+                return;
+            }
+            let Some(lane) = self.roll_edit_lane_in(slot) else {
+                return;
+            };
+            if self.begin_gesture_from(
+                stroke_label(s),
+                vec![(lane.seq, lane.lane)],
+                GestureOrigin::Expression,
+            ) {
+                s.serial = self.gesture_serial();
+            }
+        }
+        if s.open() && self.gesture_serial() == s.serial {
+            let c = self.expression_command(slot, s, f);
+            self.update_gesture(c);
+        }
+    }
+
+    /// The release: the stroke's end, or a tap (`:139-157`).
+    pub fn expression_ended_in(
+        &mut self,
+        slot: DetailSlot,
+        s: &mut ExpressionStroke,
+        f: &ExpressionFrame,
+    ) {
+        if s.pressing() {
+            if s.open() {
+                if self.gesture_serial() == s.serial {
+                    let c = self.expression_command(slot, s, f);
+                    self.end_gesture(c);
+                }
+            } else if let (Some(c), Some(lane)) = (
+                self.expression_command(slot, s, f),
+                self.roll_edit_lane_in(slot),
+            ) {
+                // A tap is one step named like a stroke.
+                let pending = self.gesture().is_some();
+                if self.begin_gesture_from(
+                    stroke_label(s),
+                    vec![(lane.seq, lane.lane)],
+                    GestureOrigin::Expression,
+                ) {
+                    self.end_gesture(Some(c));
+                } else if pending {
+                    self.set_status(Some(GESTURE_OPEN.into()));
+                }
+            }
+        }
+        *s = ExpressionStroke::default();
+    }
+
+    /// Escape, or the pane leaving its window: the stroke is dropped and
+    /// its gesture aborted, only when it is the stroke's own. True when
+    /// anything was held (`:168-173`).
+    pub fn expression_cancel_in(&mut self, _slot: DetailSlot, s: &mut ExpressionStroke) -> bool {
+        let held = s.pressing();
+        if s.open() && self.gesture_serial() == s.serial {
+            self.cancel_gesture();
+        }
+        *s = ExpressionStroke::default();
+        held
+    }
+
+    /// The stroke's full target now (`:176-179`).
+    fn expression_command(
+        &self,
+        slot: DetailSlot,
+        s: &ExpressionStroke,
+        f: &ExpressionFrame,
+    ) -> Option<EditCommand> {
+        let lane = self.roll_edit_lane_in(slot)?;
+        let notes = self.roll_notes_in(slot, lane);
+        let selected: HashSet<u64> = self.selection().events.iter().copied().collect();
+        let values = ValueAxis::new(f.height, ValueAxis::INSET);
+        command(
+            &s.points,
+            s.erasing,
+            self.layout().piano_roll.expression_kind().row(),
+            &notes,
+            &selected,
+            &f.axis,
+            &values,
+        )
+    }
+}
+
+fn stroke_label(s: &ExpressionStroke) -> &'static str {
+    if s.erasing {
+        ERASE_EXPRESSION
+    } else {
+        DRAW_EXPRESSION
+    }
 }
