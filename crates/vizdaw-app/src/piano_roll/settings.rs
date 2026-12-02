@@ -4,14 +4,17 @@
 use std::ops::RangeInclusive;
 
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::editor::EditorLayout;
 
+use super::ExpressionKind;
+
 /// The settings under Swift's keys; all six are always written. The
-/// region strip is drawn now (`show_regions`); the expression pane is
-/// not, so `expression` and `show_expression` are carried as read
-/// (`expression` is Swift's enum JSON, e.g. `{"registered":{"_0":74}}`).
+/// region strip (`show_regions`) and the expression pane
+/// (`show_expression`) are drawn now; `expression` stays raw JSON, Swift's
+/// enum JSON (e.g. `{"registered":{"_0":74}}`), read through
+/// [`PianoRollSettings::expression_kind`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PianoRollSettings {
@@ -41,6 +44,11 @@ impl PianoRollSettings {
     /// The row heights a layout is clamped to.
     pub const ROW_HEIGHT_RANGE: RangeInclusive<f64> = 4.0..=40.;
 
+    /// The kind the expression pane shows; pitch bend when unreadable.
+    pub fn expression_kind(&self) -> ExpressionKind {
+        ExpressionKind::from_json(&self.expression).unwrap_or(ExpressionKind::PitchBend)
+    }
+
     /// Tolerant, field by field: one that is missing or malformed keeps
     /// its default; anything but an object is the default.
     pub(crate) fn decode(v: &Value) -> PianoRollSettings {
@@ -64,32 +72,11 @@ impl PianoRollSettings {
             ),
             expression: obj
                 .get("expression")
-                .filter(|e| is_expression(e))
+                .filter(|e| ExpressionKind::from_json(e).is_some())
                 .cloned()
                 .unwrap_or(d.expression),
             show_regions: flag("showRegions", d.show_regions),
             show_expression: flag("showExpression", d.show_expression),
         }
-    }
-}
-
-/// Swift's `ExpressionKind` JSON: `{"pitchBend":{}}`,
-/// `{"registered":{"_0":n}}` or `{"assignable":{"_0":n}}` with `n` a byte.
-fn is_expression(v: &Value) -> bool {
-    let Some(obj) = v.as_object() else {
-        return false;
-    };
-    let [(kind, payload)] = obj.iter().collect::<Vec<_>>()[..] else {
-        return false;
-    };
-    let index = |p: &Map<String, Value>| {
-        p.get("_0")
-            .and_then(Value::as_u64)
-            .is_some_and(|n| n <= u64::from(u8::MAX))
-    };
-    match (kind.as_str(), payload.as_object()) {
-        ("pitchBend", Some(_)) => true,
-        ("registered" | "assignable", Some(p)) => index(p),
-        _ => false,
     }
 }
