@@ -652,8 +652,8 @@ fn the_model_answers_a_bounce_with_its_files() {
 
 // Real sessions: each job kind the model starts, end to end.
 
-/// A short 48 kHz mono 16-bit WAV at `path`.
-fn write_wav(path: &std::path::Path) {
+/// A short mono 16-bit WAV at `rate` Hz at `path`.
+fn write_wav(path: &std::path::Path, rate: u32) {
     let frames: u32 = 4_800;
     let data = frames * 2;
     let mut b = Vec::new();
@@ -663,8 +663,8 @@ fn write_wav(path: &std::path::Path) {
     b.extend_from_slice(&16u32.to_le_bytes());
     b.extend_from_slice(&1u16.to_le_bytes());
     b.extend_from_slice(&1u16.to_le_bytes());
-    b.extend_from_slice(&48_000u32.to_le_bytes());
-    b.extend_from_slice(&96_000u32.to_le_bytes());
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * 2).to_le_bytes());
     b.extend_from_slice(&2u16.to_le_bytes());
     b.extend_from_slice(&16u16.to_le_bytes());
     b.extend_from_slice(b"data");
@@ -695,7 +695,7 @@ fn real() -> DocumentModel {
 fn a_real_import_runs_as_an_import_job() {
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("tone.wav");
-    write_wav(&wav);
+    write_wav(&wav, 48_000);
     let mut m = real();
     let v = m.media_version();
     let id = m
@@ -706,25 +706,43 @@ fn a_real_import_runs_as_an_import_job() {
     settle(&mut m);
     let r = m.session().job(id).unwrap();
     assert_eq!(r.kind, JobKindRow::Import);
-    if cfg!(target_os = "linux") {
-        // Linux gap, answered by host track H4 (Linux audio import reads
-        // WAV/AIFF and other formats): today only VizDAW CAF files import,
-        // so the WAV is refused. When H4 lands this branch fails and forces
-        // the update.
-        assert!(r.created.is_empty(), "{r:?}");
-        assert!(
-            r.problems
-                .iter()
-                .any(|p| p.contains("not a VizDAW CAF file")),
-            "{r:?}"
-        );
-        return;
-    }
     assert_eq!(r.state, JobStateRow::Done, "{:?}", r.message);
     assert!(!r.created.is_empty(), "{:?}", r.problems);
     assert!(m.alert.is_none(), "{:?}", m.alert);
     assert_eq!(m.media_version(), v + 1);
     assert_eq!(m.session().media().unwrap().len(), 1);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_wav_at_another_rate_is_listed_and_the_rest_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = dir.path().join("slow.wav");
+    let tone = dir.path().join("tone.wav");
+    write_wav(&slow, 44_100);
+    write_wav(&tone, 48_000);
+    let mut m = real();
+    let id = m
+        .start_job(JobKindRow::Import, "Import Failed", |s| {
+            s.import_audio(
+                vec![slow.display().to_string(), tone.display().to_string()],
+                None,
+            )
+        })
+        .unwrap();
+    settle(&mut m);
+    let r = m.session().job(id).unwrap();
+    assert_eq!(r.created.len(), 1, "{r:?}");
+    let p: Vec<_> = r
+        .problems
+        .iter()
+        .filter(|p| p.starts_with("slow.wav: "))
+        .collect();
+    assert_eq!(p.len(), 1, "{r:?}");
+    assert!(
+        p[0].contains("the file is 44100 Hz and the project is 48000 Hz"),
+        "{r:?}"
+    );
 }
 
 #[test]

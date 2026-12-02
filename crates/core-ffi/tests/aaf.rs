@@ -3,8 +3,8 @@
 //! temporary folders at 48 kHz 24-bit with generated CAF media: track
 //! "Mono" plays `Media/mono.caf` (one channel) and "Stereo" plays
 //! `Media/stereo.caf` (two). One test at a time: the engine host and the
-//! scratch folder are process-wide. Tests marked macOS convert WAVs through
-//! the system importer, which Linux CI lacks.
+//! scratch folder are process-wide. WAV audio at the project's rate imports
+//! online on every platform.
 // `im` maps nest deeply; sending a `Session` to a thread needs more depth.
 #![recursion_limit = "256"]
 
@@ -15,9 +15,7 @@ use common::dawproject::*;
 use core_engine::fixtures::{Builder, Q};
 use core_io::aaf::export as ax;
 use core_model::command::{Command, LaneCmd};
-#[cfg(target_os = "macos")]
 use core_model::document::Document;
-#[cfg(target_os = "macos")]
 use core_model::event::EventBody;
 use core_model::event::{Fade, FadeShape};
 use core_model::ids::SeqId;
@@ -130,7 +128,6 @@ fn target() -> Target {
     Target { _dir: dir, pkg, s }
 }
 
-#[cfg(target_os = "macos")]
 fn doc_of(s: &Session) -> Document {
     core_model::file::from_json(&s.debug_document_json()).unwrap()
 }
@@ -180,7 +177,6 @@ fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 /// One audio region as the round trip compares it.
-#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, PartialEq)]
 struct Reg {
     tick: i64,
@@ -193,7 +189,6 @@ struct Reg {
 
 /// Per track name: its audio regions in tick order, and its media's
 /// channels.
-#[cfg(target_os = "macos")]
 fn regions(doc: &Document, seq: SeqId) -> Vec<(String, Vec<Reg>, Vec<u16>)> {
     let s = doc.sequence(seq).unwrap();
     s.lanes
@@ -750,13 +745,12 @@ fn hostile_files_fail_cleanly() {
     assert_eq!(done + failed, 32);
 }
 
-// ---------------------------------------------------------------- import (macOS: conversion)
+// ---------------------------------------------------------------- import (WAV audio)
 
 /// Spec §12: an export read back by the import job into a fresh project at
 /// `aaf_info`'s rate has the same tracks, region ticks and fades; the info
 /// names VizDAW and the MIDI file beside, and the report holds Ruling 12's
 /// Note.
-#[cfg(target_os = "macos")]
 #[test]
 fn round_trip_through_the_jobs() {
     use core_io::aaf::timeline::FROM_VIZDAW;
@@ -804,7 +798,6 @@ fn round_trip_through_the_jobs() {
 
 /// Spec §6.1: added to this project, the import is one undo step "Import
 /// AAF"; one undo gives the old document and media pool.
-#[cfg(target_os = "macos")]
 #[test]
 fn into_this_project_undoes_in_one_step() {
     let _g = serial();
@@ -889,7 +882,6 @@ fn a_tempo_change_mid_import_refuses_it() {
 /// Review Focus 2: an external-audio export with one WAV moved elsewhere
 /// imports that region offline (its item keeps a path to relink); with
 /// `media_folder` naming where it went it is online. MXF media is offline.
-#[cfg(target_os = "macos")]
 #[test]
 fn offline_and_found_media() {
     let _g = serial();
@@ -971,7 +963,6 @@ fn offline_and_found_media() {
 
 /// Ruling 7: a mono-pairs export joins back into one stereo item, its two
 /// mono halves gone from `Media/`; without joining it is two mono tracks.
-#[cfg(target_os = "macos")]
 #[test]
 fn pairs_join_into_stereo_media() {
     let _g = serial();
@@ -1029,7 +1020,6 @@ fn pairs_join_into_stereo_media() {
 /// Hand-off A: two clips each playing one channel of one stereo WAV play
 /// one mono item each, of the right channel, with no "play both channels"
 /// line; a third clip playing the same file whole plays it in stereo.
-#[cfg(target_os = "macos")]
 #[test]
 fn one_channel_of_a_stereo_file_plays_that_channel() {
     use core_io::aaf::dict::{class, pid};
@@ -1172,7 +1162,6 @@ fn one_channel_of_a_stereo_file_plays_that_channel() {
 /// The cancels after conversion: stages 7 (first converted), 8 (joined)
 /// and 9 (mapped) leave `Media/`, `Media/.incoming/` and the document as
 /// they were.
-#[cfg(target_os = "macos")]
 #[test]
 fn cancel_after_conversion_leaves_nothing() {
     let _g = serial();
@@ -1205,7 +1194,6 @@ fn cancel_after_conversion_leaves_nothing() {
 // ---------------------------------------------------------------- fixtures built through core-io
 
 /// `AafOptions` for `seq`: 24-bit, 25 fps, gain and automation on.
-#[cfg(target_os = "macos")]
 fn options(seq: SeqId, embed: bool, stereo: ax::Stereo) -> ax::AafOptions {
     ax::AafOptions {
         seq,
@@ -1220,7 +1208,6 @@ fn options(seq: SeqId, embed: bool, stereo: ax::Stereo) -> ax::AafOptions {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn env() -> ax::ExportEnv<'static> {
     ax::ExportEnv {
         app_version: env!("CARGO_PKG_VERSION"),
@@ -1230,7 +1217,6 @@ fn env() -> ax::ExportEnv<'static> {
 }
 
 /// `s` as UTF-16LE with a NUL.
-#[cfg(target_os = "macos")]
 fn utf16z(s: &str) -> Vec<u8> {
     let mut out: Vec<u8> = s.encode_utf16().flat_map(u16::to_le_bytes).collect();
     out.extend_from_slice(&[0, 0]);
@@ -1238,7 +1224,6 @@ fn utf16z(s: &str) -> Vec<u8> {
 }
 
 /// The 44-byte header of a 24-bit stereo 48 kHz WAV of `frames` frames.
-#[cfg(target_os = "macos")]
 fn ax_wav_header(frames: u32) -> Vec<u8> {
     let data = frames * 6;
     let mut v = Vec::new();
