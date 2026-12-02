@@ -21,6 +21,7 @@ pub mod dawproject;
 pub mod destination_commands;
 pub mod destination_sheets;
 pub mod document;
+pub mod drop_import;
 pub mod drum_grid;
 pub mod editing_prefs;
 pub mod editor;

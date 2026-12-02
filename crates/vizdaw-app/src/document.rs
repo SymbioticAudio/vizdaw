@@ -155,6 +155,8 @@ pub struct DocumentModel {
     /// A DAWproject merge is held, waiting to be confirmed (Swift
     /// `DocumentModel.mergeHeld`; the merge sheet sets it, slice 7c).
     pub(crate) merge_held: bool,
+    /// Dropped MIDI files waiting to import, and the running one's job.
+    pub(crate) drops: crate::drop_import::DropQueue,
     /// The Merge DAWproject sheet's state (slice 7c Task 6).
     pub(crate) merge: crate::merge::Merge,
     /// The media rows, with the media version they were read at.
@@ -337,6 +339,7 @@ impl DocumentModel {
             report_shown: false,
             report_written: vec![],
             merge_held: false,
+            drops: Default::default(),
             merge: crate::merge::Merge::default(),
             media_rows: Mutex::new(None),
             copies_read: Mutex::new(None),

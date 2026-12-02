@@ -6,10 +6,9 @@
 //! export runs and closes when it ends, a failure brings it back with its
 //! message, never an alert.
 //!
-//! Swift's `aDropAndAKeptExportWaitingOnTheSameJobBothProceedInOrder` is
-//! about dropped MIDI files, which this port does not hold back yet: its
-//! place is taken by a DAWproject export and this one kept on the same
-//! job.
+//! Swift's `aDropAndAKeptExportWaitingOnTheSameJobBothProceedInOrder` and
+//! the drop half of `exportWaitsForTheRunningJob` are ported here too:
+//! the app holds dropped MIDI files back like the exports.
 
 mod support;
 
@@ -84,6 +83,16 @@ fn exports(f: &FakeSession) -> Vec<ForDawRequestRow> {
         .into_iter()
         .filter_map(|j| match j.request {
             JobRequest::ForDaw(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+fn imports(f: &FakeSession) -> Vec<MidiImportRequestRow> {
+    f.jobs_started()
+        .into_iter()
+        .filter_map(|j| match j.request {
+            JobRequest::ImportMidi(r) => Some(r),
             _ => None,
         })
         .collect()
@@ -271,7 +280,17 @@ fn start_sends_the_choices() {
 fn export_waits_for_the_running_job() {
     let f = fake();
     let mut m = shown(&f);
-    running(&f, &mut m, JobKindRow::ImportMidi, 1);
+    // Swift starts the import by dropping a MIDI file.
+    f.script_job(JobScript::done().steps(&[0.4, 0.4]));
+    m.import_dropped(
+        vec!["/tmp/a.mid".into()],
+        vizdaw_ffi::ImportTargetRow {
+            seq: 3,
+            lane: None,
+            tick: 0,
+        },
+    );
+    assert_eq!(m.jobs().len(), 1, "the dropped file started");
     f.script_job(JobScript::done().steps(&[0.3]));
     m.start_for_daw("/tmp/x");
     assert!(exports(&f).is_empty() && m.for_daw().waiting() && m.alert.is_none());
@@ -286,13 +305,50 @@ fn export_waits_for_the_running_job() {
     // Cancelled before the job ends: nothing starts.
     m.show_for_daw();
     m.run_for_daw_check();
-    running(&f, &mut m, JobKindRow::ImportMidi, 0);
+    f.script_job(JobScript::done().steps(&[0.4]));
+    m.import_dropped(
+        vec!["/tmp/b.mid".into()],
+        vizdaw_ffi::ImportTargetRow {
+            seq: 3,
+            lane: None,
+            tick: 0,
+        },
+    );
     m.start_for_daw("/tmp/y");
     assert!(m.for_daw().waiting());
     m.cancel_for_daw_waiting();
     assert!(!m.for_daw().waiting());
     m.poll_jobs();
     assert_eq!(exports(&f).len(), 1);
+}
+
+/// Swift `aDropAndAKeptExportWaitingOnTheSameJobBothProceedInOrder`: the
+/// drop starts first, and the export waits for it.
+#[test]
+fn a_drop_and_a_kept_export_waiting_on_the_same_job_both_proceed_in_order() {
+    let f = fake();
+    let mut m = shown(&f);
+    running(&f, &mut m, JobKindRow::Bounce, 0);
+    f.script_job(JobScript::done().steps(&[0.4]));
+    m.import_dropped(
+        vec!["/tmp/a.mid".into()],
+        vizdaw_ffi::ImportTargetRow {
+            seq: 3,
+            lane: None,
+            tick: 0,
+        },
+    );
+    m.start_for_daw("/tmp/x");
+    assert!(imports(&f).is_empty() && exports(&f).is_empty());
+    f.script_job(JobScript::done().steps(&[0.3]));
+    m.poll_jobs();
+    assert!(
+        imports(&f).len() == 1 && exports(&f).is_empty() && m.for_daw().waiting(),
+        "the drop first; the export waits for it"
+    );
+    m.poll_jobs();
+    m.poll_jobs();
+    assert!(exports(&f).len() == 1 && !m.for_daw().waiting());
 }
 
 /// Swift `addWaitsForMediaJobs`.
