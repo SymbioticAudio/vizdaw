@@ -2,7 +2,9 @@
 //! on Linux (plan Ruling 5): one item in the default collection, found by
 //! [`ATTRIBUTES`], holding the approvals as JSON. As with the macOS
 //! store, it may ask the composer to unlock it; that prompt is
-//! followed and waited for. Tests never use it (`MemoryApprovalStore`),
+//! followed and waited for, at most `PROMPT_WAIT`; every call is bounded
+//! by `METHOD_TIMEOUT`, so a stuck service fails safe (none read, the
+//! save refused) rather than freezing the UI thread. Tests never use it (`MemoryApprovalStore`),
 //! nor does the e2e (`VIZDAW_TEST_HOOKS=1`).
 //!
 //! Accepted Linux gap (owner, 27.1.0): the session is `plain`, so the
@@ -19,7 +21,8 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::secret::{
     ALGORITHM, ATTRIBUTES, ATTRIBUTES_PROPERTY, BUS, COLLECTION, CONTENT_TYPE, DEFAULT_COLLECTION,
-    ITEM, LABEL, LABEL_PROPERTY, NO_PROMPT, PROMPT, SERVICE, SERVICE_PATH, SESSION, save_error,
+    ITEM, LABEL, LABEL_PROPERTY, METHOD_TIMEOUT, NO_PROMPT, PROMPT, PROMPT_WAIT, SERVICE,
+    SERVICE_PATH, SESSION, save_error, within,
 };
 
 /// The protocol's `Secret`: the session, its parameters (none for
@@ -44,11 +47,18 @@ impl SecretServiceApprovalStore {
         Self { address }
     }
 
+    /// The bus, with every call bounded by [`METHOD_TIMEOUT`]; opening it
+    /// (its handshake included) is bounded too.
     fn connect(&self) -> zbus::Result<Connection> {
-        match &self.address {
-            Some(a) => connection::Builder::address(a.as_str())?.build(),
-            None => Connection::session(),
-        }
+        let address = self.address.clone();
+        within(METHOD_TIMEOUT, move || {
+            let builder = match address {
+                Some(a) => connection::Builder::address(a.as_str())?,
+                None => connection::Builder::session()?,
+            };
+            builder.method_timeout(METHOD_TIMEOUT).build()
+        })
+        .unwrap_or_else(|| Err(late("the session bus")))
     }
 
     fn load_items(&self) -> zbus::Result<Vec<StandingApproval>> {
@@ -147,8 +157,9 @@ fn unlock(
     follow(bus, prompt).map(|_| ())
 }
 
-/// Shows `prompt` (none is "/") and waits for the composer's answer: true
-/// unless dismissed.
+/// Shows `prompt` (none is "/") and waits for the composer's answer, at
+/// most [`PROMPT_WAIT`]: true unless dismissed. Past the wait the prompt
+/// is dismissed and the call fails.
 fn follow(bus: &Connection, prompt: OwnedObjectPath) -> zbus::Result<bool> {
     if prompt.as_str() == NO_PROMPT {
         return Ok(true);
@@ -156,11 +167,20 @@ fn follow(bus: &Connection, prompt: OwnedObjectPath) -> zbus::Result<bool> {
     let p = Proxy::new(bus, BUS, prompt, PROMPT)?;
     let mut completed = p.receive_signal("Completed")?;
     let _: () = p.call("Prompt", &("",))?;
-    let Some(done) = completed.next() else {
+    let Some(answer) = within(PROMPT_WAIT, move || completed.next()) else {
+        let _: zbus::Result<()> = p.call("Dismiss", &());
+        return Err(late("the unlock prompt"));
+    };
+    let Some(done) = answer else {
         return Ok(false);
     };
     let (dismissed, _result): (bool, OwnedValue) = done.body().deserialize()?;
     Ok(!dismissed)
+}
+
+/// `what` did not answer in time.
+fn late(what: &str) -> zbus::Error {
+    zbus::Error::Failure(format!("{what} did not answer in time"))
 }
 
 /// The D-Bus error's name, else the failure's text.

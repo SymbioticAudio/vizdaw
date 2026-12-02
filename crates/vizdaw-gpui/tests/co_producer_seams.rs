@@ -90,6 +90,30 @@ fn secret_attributes_are_vizdaws() {
     );
 }
 
+/// Review I-1: every Secret Service wait is bounded, so a stuck service
+/// cannot freeze the UI thread. A call is cut off at a few seconds; the
+/// unlock prompt waits longer for the composer, but not for ever.
+#[test]
+fn secret_service_waits_are_bounded() {
+    use std::time::{Duration, Instant};
+    assert!(secret::METHOD_TIMEOUT >= Duration::from_secs(1));
+    assert!(secret::METHOD_TIMEOUT <= Duration::from_secs(10));
+    assert!(secret::PROMPT_WAIT > secret::METHOD_TIMEOUT);
+    assert!(secret::PROMPT_WAIT <= Duration::from_secs(300));
+
+    assert_eq!(secret::within(Duration::from_secs(5), || 7), Some(7));
+    // A call that never answers is given up on at the limit; its thread
+    // ends when the call does (here, when the test lets it go).
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let start = Instant::now();
+    let r = secret::within(Duration::from_millis(200), move || wait.recv().is_ok());
+    let took = start.elapsed();
+    assert_eq!(r, None);
+    assert!(took >= Duration::from_millis(200), "{took:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    drop(release);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn darwin_facts_read_this_process() {
@@ -170,6 +194,34 @@ fn a_missing_secret_service_is_no_approvals() {
     let store = SecretServiceApprovalStore::at(Some(address));
     assert!(store.load().is_empty());
     let e = store.save(&[]).unwrap_err();
+    assert!(
+        e.starts_with("The Co-Producer approvals could not be saved"),
+        "{e}"
+    );
+}
+
+/// Review I-1: a bus that takes the connection and never answers (here a
+/// socket nobody reads) is given up on after `METHOD_TIMEOUT`: the store
+/// reads none and the save fails, as with no service at all.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_silent_secret_service_is_bounded() {
+    use std::time::Instant;
+    use vizdaw_app::co_producer::ApprovalStore;
+    use vizdaw_gpui::co_producer::store_linux::SecretServiceApprovalStore;
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("silent-bus");
+    let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let store = SecretServiceApprovalStore::at(Some(format!("unix:path={}", path.display())));
+    let bound = secret::METHOD_TIMEOUT * 3;
+
+    let start = Instant::now();
+    assert!(store.load().is_empty());
+    assert!(start.elapsed() < bound, "{:?}", start.elapsed());
+
+    let start = Instant::now();
+    let e = store.save(&[]).unwrap_err();
+    assert!(start.elapsed() < bound, "{:?}", start.elapsed());
     assert!(
         e.starts_with("The Co-Producer approvals could not be saved"),
         "{e}"
