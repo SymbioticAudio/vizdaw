@@ -11,7 +11,7 @@ Every new take is played against the imported song, so the grid has to be right.
 ## Goals
 1. Choose a folder and get a project with named, paired audio and MIDI tracks.
 2. The grid follows the song, and the first downbeat is on a bar line. Audio is never stretched.
-3. The result is ready to record against, with nothing to fix by hand in a typical export.
+3. The result is an 85-90% clean import, ready to record against; the user does the rest. **(owner)**
 4. The import works with Co-Producer off.
 5. Co-Producer can read the track names and propose software synths for the MIDI tracks. **(owner)**
 
@@ -22,6 +22,14 @@ Every new take is played against the imported song, so the grid has to be right.
 - A back-and-forth workflow with the song service for single tracks. **(owner)** Replacing a stem is an ordinary file drop onto a track, then muting the old one. **(call)**
 - Tempo or beat detection from audio. **(call, part of the picked approach)**
 - MIDI note correction, key detection, and choosing between alternative stems. **(call)** The owner re-tracks the MIDI.
+
+- A timing nudge control. The owner is happy to nudge by hand, and their scripts' latest import of the sample felt very clean. **(owner)**
+- Re-timing MIDI whose tempo map differs from the others. **(call)**
+
+## Comes first: WAV import on Linux
+**(owner: required for 27.1)** Today Linux reads only VizDAW CAF files (`crates/core-ffi/src/media.rs`, `importer()`), so no WAV can be imported there at any rate. A WAV reader is its own slice, built before this one. It serves ordinary audio import, file drops and the external editor too.
+- **(call)** It reads PCM 16/24/32-bit and 32-bit float WAV, mono and stereo, at the project's sample rate. It refuses malformed or hostile files without a crash, and the Mac importer is unchanged.
+- **(call)** Sample-rate conversion stays with host track H4. A stems import avoids it, because the new project takes the stems' own rate.
 
 ## Anti-goals
 - A grid that is a beat out, or drifts from the drums.
@@ -61,15 +69,17 @@ This is one song. The plan must not assume that every export has a per-beat map.
 
 ### Tracks (call)
 - Each instrument is an audio track with its MIDI track directly below. Order: vocals, backing vocals, drums, percussion, bass, guitar, keyboards, synths, strings, brass, others, FX. The full mix, if there is one, comes last and is muted.
-- Audio tracks are heard. MIDI tracks start muted, with no software instrument chosen, until the user picks one.
+- Audio tracks start unmuted. MIDI tracks have no destination, so they are silent. **(owner)** A MIDI track that is imported to, or later given, a softsynth starts muted until the user unmutes it. **(owner: "maybe"; the exact rule is a call)**
+- Nothing else changes a mute. Approving a synth leaves the MIDI track and its audio stem as they were; the user flips them. **(owner)**
+- The existing MIDI import gives every channel a destination and refuses a project that already has tracks, so this import builds its tracks itself.
 - Files are copied into the project as an ordinary audio import does. Originals are untouched.
 
 ### The grid (call, from the picked approach)
-- If the MIDI files share one tempo map, use it. If they differ, use the drums' map, else the one most files share, and say so in the report.
+- If the MIDI files share one tempo map, use it. If they differ, use the drums' map, else the one most files share. Files with another map are imported with a warning and are not re-timed.
 - Smooth it to a few tempo points. The smoothed grid must stay within 10 ms of the original map at every beat. Notes keep their tick positions, and no note is rewritten.
 - A lone outlier at the first beat must not shift the rest. The audio's start stays aligned with the notes.
 - Meter: 4/4 unless the MIDI states another.
-- **Bar 1:** guess the first downbeat from the drum and bass notes, then move the whole song later by 0-3 beats so the downbeat falls on a bar line. The sheet shows the guess, its time in seconds and `◀ beat ▶` to move it. The choice is applied before anything is imported.
+- **Bar 1:** guess the first downbeat from the drum and bass notes, then move the whole song later by 0-3 beats so the downbeat falls on a bar line. The existing import snaps an off-bar start back to the bar, so this step is new. The sheet shows the guess, its time in seconds and `◀ beat ▶` to move it. The choice is applied before anything is imported.
 - With no tempo in the MIDI, or no MIDI at all, the user types one tempo, and bar 1 is the start of the audio.
 
 ### The sheet
@@ -91,18 +101,18 @@ The existing report sheet lists what was imported, skipped and warned about.
 
 ### Co-Producer (owner's idea; the shape is a call)
 - After an import, Co-Producer can read the track names and propose a set of sounds, such as "Bass MIDI → this synth". The user approves before anything changes, through the existing approval sheet, as one undo step.
-- Known pieces: the installed plug-in list, `track.new_plugin_instrument`, and `lane.set_output`, which is previewable (plan 8e). Swapping the plug-in of an existing instrument is a backlog item and is not needed here.
-- The plan first checks whether those commands are enough to point an imported MIDI track at a new instrument without leaving a stray track. If they aren't, it adds the smallest command that is.
+- Known pieces: the installed plug-in list and `track.new_plugin_instrument`, which always makes a new track and is not previewable. `lane.set_output` is for audio tracks only. So a small new, previewable command is needed that gives an existing MIDI track a software instrument as one undo step. The core's `LaneCmd::SetDest` exists. Swapping the plug-in of an existing instrument stays a backlog item.
+- A MIDI track that gets a synth this way is muted, as above.
 - The proposal itself is made by the connected assistant. VizDAW adds a prompt for it, beside the existing ones.
 
 ### Linux
-The same feature on both platforms. 48 kHz WAV is the normal case. Where Linux still refuses a sample rate (host track H4), the sheet says so before importing.
+The same feature on both platforms, once the WAV reader above has landed. A rate or format it can't read is refused in the sheet, before anything is imported.
 
 ## Testing
 - Unit tests on synthetic folders: both naming styles, missing MIDI, missing audio, mismatched lengths, differing tempo maps, an outlier first beat, a downbeat 0-3 beats off, and the 10 ms limit.
 - A session test that the import leaves no partial project when it is cancelled.
 - One end-to-end test on a generated folder.
-- By hand: the owner imports "Wednesday Soon" and checks the grid by ear, at the start, middle and end. This needs the owner's ears, because the 8-13 ms steady offset seen in the measurement could come from the measuring method.
+- By hand: the owner imports "Wednesday Soon" and checks the grid by ear, at the start, middle and end, against the scripts' version. The measurement showed a steady 8-13 ms offset on both grids, which may come from the method; the scripts' version felt clean, so no correction is planned.
 
 ## Left to the builder
 The smoothing method, the downbeat scoring, the module layout and the exact strings (plain, no brand names).
