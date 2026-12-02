@@ -235,6 +235,16 @@ struct OpenSessionsGlobal(OpenSessions);
 
 impl Global for OpenSessionsGlobal {}
 
+/// Gives the app the open songs' IDs the stand-in folders read, and
+/// returns the reader to build a [`StandInFolders`] with (tests, which do
+/// not [`install`]).
+#[doc(hidden)]
+pub fn open_ids_for_tests(cx: &mut App) -> Box<dyn Fn() -> Result<Vec<String>, VizError>> {
+    let sessions = OpenSessions::default();
+    cx.set_global(OpenSessionsGlobal(sessions.clone()));
+    Box::new(move || sessions.project_ids())
+}
+
 /// Runs `f` on the stand-in folders with the open songs' sessions in
 /// hand (Settings › Co-Producer's refresh and Delete); None before
 /// [`install`].

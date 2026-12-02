@@ -1861,6 +1861,68 @@ fn a_restarted_server_never_hears_the_last_ones_answers(cx: &mut TestAppContext)
     );
 }
 
+/// Slice 10l Task 7, controller ruling 2: the Settings › Co-Producer switch
+/// goes through the same off path as the developer channel's. With a wait
+/// and an approval sheet pending, turning it off from the tab stops the
+/// server, closes the sheet with a no, and drops what was kept for the
+/// stopped server's calls.
+#[gpui::test]
+fn turning_it_off_from_the_tab_closes_the_sheet_and_ends_the_waits(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext};
+    use vizdaw_gpui::settings_window::{SettingsTab, open_settings};
+    let r = rig(cx);
+    r.needs_yes();
+    let apply_call = r.send(cx, "co_producer.apply", apply(&token('c'), rename()));
+    let wait_call = r.send(
+        cx,
+        "wait",
+        json!({ "condition": "documents_at_least", "count": 9, "timeout_ms": 60000 }),
+    );
+    assert!(r.sheet_open(cx, r.doc), "the sheet is up");
+    assert!(r.co.reply_to(wait_call).is_none(), "the wait waits");
+    r.sink.calls();
+
+    // Open Settings › Co-Producer and click its switch.
+    let handle = {
+        cx.update(|cx| open_settings(Some(SettingsTab::CoProducer), cx));
+        cx.run_until_parked();
+        cx.update(|cx| AppState::global(cx).read(cx).settings_window)
+            .expect("the settings window")
+    };
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.run_until_parked();
+    vcx.update(|w, _| w.refresh());
+    vcx.run_until_parked();
+    let on = handle
+        .read_with(&vcx, |v, _| v.registry().borrow().elements().to_vec())
+        .unwrap();
+    let switch = on
+        .iter()
+        .find(|e| e.role == "checkbox" && e.label == "Co-Producer")
+        .expect("the switch");
+    assert_eq!(switch.value.as_deref(), Some("on"));
+    vcx.simulate_click(switch.bounds.center(), Modifiers::none());
+    vcx.run_until_parked();
+
+    assert!(
+        r.sink.calls().contains(&"stop".to_owned()),
+        "the server stopped"
+    );
+    assert!(!r.sheet_open(&mut *cx, r.doc), "the sheet closed");
+    let refused_or_gone = r.with_co(cx, |co| co.waiting.values().all(|w| w.outcome.is_some()));
+    assert!(refused_or_gone, "no sheet is still asking");
+    assert!(!r.with_co(cx, |co| co.settings.on()));
+    // The calls kept for the stopped server are dropped: nothing answers
+    // them afterwards, and the refused preview is forgotten by the core.
+    r.pump(cx);
+    assert!(r.co.reply_to(wait_call).is_none());
+    assert!(r.co.reply_to(apply_call).is_none());
+    assert_eq!(
+        Rig::co_log(&r.f),
+        [format!("co_producer_forget({})", token('c'))]
+    );
+}
+
 /// The same, when the server stopped where there is no `App` to clear
 /// with (the settings' sink): the old server's answers are dropped by
 /// their epoch on the next pump.
