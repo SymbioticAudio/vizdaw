@@ -194,6 +194,9 @@ struct CoScript {
     idle: Option<String>,
     /// Every `run_creative(id, args)`, refused or not.
     creatives: Vec<(String, Vec<ControlArg>)>,
+    /// What `co_producer_export_plan` answers (`None`: a bounce into the
+    /// dated folder).
+    export_plan: Option<vizdaw_ffi::chores::ExportPlanRow>,
 }
 
 /// The fake's external sample editor (slice 10g Task 3; Swift
@@ -4727,6 +4730,9 @@ impl DocSession for FakeSession {
             "co_producer_export_plan",
             format!("co_producer_export_plan({what:?},{date})"),
         )?;
+        if let Some(plan) = self.st().co.export_plan.clone() {
+            return Ok(plan);
+        }
         let folder = format!(
             "{}/{what:?} {date}",
             parent.as_deref().unwrap_or("/tmp/exports")
@@ -4857,6 +4863,12 @@ impl FakeSession {
     /// Every `run_creative(id, args)`, in order, refused or not.
     pub fn creatives_run(&self) -> Vec<(String, Vec<ControlArg>)> {
         self.st().co.creatives.clone()
+    }
+
+    /// What `co_producer_export_plan` answers (`None`: a bounce into the
+    /// dated folder).
+    pub fn set_export_plan(&self, plan: Option<vizdaw_ffi::chores::ExportPlanRow>) {
+        self.st().co.export_plan = plan;
     }
 
     /// A fallible Co-Producer call: refused as scripted (not logged), else

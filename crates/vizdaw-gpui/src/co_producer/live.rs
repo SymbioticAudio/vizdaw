@@ -20,6 +20,7 @@ use vizdaw_app::session::DocSession;
 use vizdaw_ffi::VizError;
 
 use crate::app_state::AppState;
+use crate::control::co_producer::{Listener, listener};
 
 /// Builds the app's Co-Producer over the preferences already opened: the
 /// switch starts listening at once when it was left on.
@@ -29,12 +30,14 @@ pub fn install(cx: &mut App) {
     let dir = support_path(&env).unwrap_or_else(vizdaw_ffi::recovery::support_dir);
     let sessions = OpenSessions::default();
     cx.set_global(OpenSessionsGlobal(sessions.clone()));
+    // The server the switch starts and stops (`control::co_producer`).
+    let server = listener(cx);
     let state = AppState::global(cx);
     state.update(cx, |s, _| {
         let settings = CoProducerSettings::new(
             &mut s.prefs,
             dir.clone(),
-            Box::new(LiveSink::new(dir.clone())),
+            Box::new(LiveSink::with_listener(dir.clone(), server)),
             client_facts(),
             approval_store(&env),
             env.clone(),
@@ -69,12 +72,32 @@ fn now_ms() -> u64 {
 /// The switch's live side (`S/VizDAWApp.swift:63-95`).
 pub struct LiveSink {
     support_dir: PathBuf,
+    /// The Co-Producer server it starts and stops; None: it has none to
+    /// start, and says so.
+    listener: Option<Listener>,
 }
 
+/// Why a sink with no server cannot start.
+pub const NO_SERVER: &str = "the Co-Producer server is not set up";
+
 impl LiveSink {
-    /// The sink of the Co-Producer folder `support_dir`.
+    /// The sink of the Co-Producer folder `support_dir` with no server:
+    /// it marks the switch off and on, and its start fails with
+    /// [`NO_SERVER`].
     pub fn new(support_dir: PathBuf) -> Self {
-        Self { support_dir }
+        Self {
+            support_dir,
+            listener: None,
+        }
+    }
+
+    /// The sink of `support_dir` that starts and stops `listener`'s
+    /// server (the app's).
+    pub fn with_listener(support_dir: PathBuf, listener: Listener) -> Self {
+        Self {
+            support_dir,
+            listener: Some(listener),
+        }
     }
 }
 
@@ -86,13 +109,19 @@ impl CoProducerSink for LiveSink {
         if let Some(why) = make_private(dir) {
             return Some(why);
         }
-        // The Co-Producer server itself starts here from Task 6 on
-        // (`control::co_producer::start`).
-        None
+        match &self.listener {
+            Some(l) => l.start(path),
+            None => Some(NO_SERVER.to_owned()),
+        }
     }
 
-    /// Stops the Co-Producer server (Task 6 adds it).
-    fn stop(&mut self) {}
+    /// Stops the Co-Producer server: its calls are answered
+    /// `shutting_down` and its socket goes.
+    fn stop(&mut self) {
+        if let Some(l) = &self.listener {
+            l.stop();
+        }
+    }
 
     /// Writes the empty marker only where nothing is: a link there is never
     /// followed or replaced. Off removes whatever is there (a link itself,

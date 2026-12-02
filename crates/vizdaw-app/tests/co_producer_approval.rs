@@ -19,7 +19,7 @@ use vizdaw_app::co_producer::approval::{
     ASKING_ALREADY, ApprovalAnswer, ApprovalSheetModel, ApprovalStep, ApprovalWait, Approve,
     CANNOT_NAME, CONFIRM_FIRST, MAX_PRESS_AGE, NO_APPROVAL_WAITING, NOT_ALLOWED, PRESS_KEYS,
     PressFacts, PressKind, Respond, active_wait, answer_hook, approve, check_approvals,
-    is_real_press, refuse_all, respond,
+    is_real_press, refuse, refuse_all, respond, respond_to,
 };
 use vizdaw_app::co_producer::metrics::MetricsRecording;
 use vizdaw_app::co_producer::settings::APPROVAL_WAIT;
@@ -1182,4 +1182,53 @@ fn the_switch_off_refuses_every_wait() {
     ));
     // A new apply on a refused document asks again.
     assert!(is_wait(&approve_on(&mut rig, a)));
+}
+
+/// Task 4's carry, fixed in Task 6: the sheet answers carry the wait's
+/// token. A press from a sheet whose wait was refused and replaced
+/// answers nothing; the new wait's own sheet still answers it.
+#[test]
+fn a_press_from_a_replaced_sheet_answers_nothing() {
+    let mut rig = rig();
+    assert!(is_wait(&rig.apply(None, None)));
+    let old = rig.sheet().unwrap().token().to_owned();
+    assert_eq!(old, token());
+    let id = rig.id;
+    refuse(&mut rig.co, id, rig.docs.document_mut(id));
+    // A new apply on the same document, with its own token.
+    let new_token = "d".repeat(32);
+    let m = rig.docs.document_mut(id).unwrap();
+    let asked = approve(
+        &mut rig.co,
+        m,
+        id,
+        new_token.clone(),
+        plan(),
+        STAMP.into(),
+        None,
+        None,
+    );
+    assert!(is_wait(&asked));
+    assert_eq!(rig.sheet().unwrap().token(), new_token);
+    let allow = ApprovalAnswer::Allow {
+        always: false,
+        confirmed: false,
+    };
+    // The old sheet's press: nothing.
+    let doc = rig.docs.document_mut(id);
+    assert_eq!(
+        respond_to(&mut rig.co, id, &old, allow, doc),
+        Respond::Refused(NO_APPROVAL_WAITING)
+    );
+    assert!(
+        active_wait(&rig.co, id).is_some(),
+        "the new wait still asks"
+    );
+    assert!(rig.sheet().is_some());
+    // The new sheet's press answers its own wait.
+    let doc = rig.docs.document_mut(id);
+    match respond_to(&mut rig.co, id, &new_token, allow, doc) {
+        Respond::Apply(w) => assert_eq!(w.token, new_token),
+        other => panic!("not applied: {other:?}"),
+    }
 }

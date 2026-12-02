@@ -140,6 +140,10 @@ pub struct ApprovalSheetModel {
     pub always: bool,
     /// Shown after a press the check refused, until the next step.
     refused_press: Option<String>,
+    /// The token of the apply this sheet asks about: its answers carry
+    /// it ([`respond_to`]), so a press on a sheet whose wait was replaced
+    /// answers nothing.
+    token: String,
 }
 
 impl ApprovalSheetModel {
@@ -154,15 +158,22 @@ impl ApprovalSheetModel {
     /// The most item lines the sheet lists (`:138`).
     pub const MAX_LINES: usize = 40;
 
-    /// The sheet for `pending` on the song `song`, on its first step.
-    pub fn new(pending: PendingApproval, song: String) -> Self {
+    /// The sheet for `pending` on the song `song`, asking about the
+    /// apply of `token`, on its first step.
+    pub fn new(pending: PendingApproval, song: String, token: String) -> Self {
         Self {
             pending,
             song,
             step: ApprovalStep::Ask,
             always: false,
             refused_press: None,
+            token,
         }
+    }
+
+    /// The token of the apply this sheet asks about.
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     pub fn step(&self) -> ApprovalStep {
@@ -393,7 +404,7 @@ pub fn approve(
         items: preview.items,
     };
     let wait = ApprovalWait {
-        token,
+        token: token.clone(),
         plan,
         doc: doc_id,
         stamp,
@@ -407,6 +418,7 @@ pub fn approve(
     doc.co_producer_approval = Some(ApprovalSheetModel::new(
         pending,
         doc.snapshot().title.clone(),
+        token,
     ));
     Ok(Approve::Wait)
 }
@@ -513,6 +525,23 @@ pub fn respond(
         Some(w) => Respond::Apply(w),
         None => Respond::Refused(NO_APPROVAL_WAITING),
     }
+}
+
+/// The composer's `answer` on the sheet of the apply `token` (Swift's
+/// `waiting[doc] === w` check, `:720`): a sheet whose wait was refused and
+/// replaced by a new apply on the same document answers nothing, so a
+/// press there never answers the new wait.
+pub fn respond_to(
+    co: &mut CoProducer,
+    doc_id: DocId,
+    token: &str,
+    answer: ApprovalAnswer,
+    doc: Option<&mut DocumentModel>,
+) -> Respond {
+    if active_wait(co, doc_id).is_none_or(|w| w.token != token) {
+        return Respond::Refused(NO_APPROVAL_WAITING);
+    }
+    respond(co, doc_id, answer, doc)
 }
 
 /// `doc_id`'s wait is a no (`:758-767`): answered `NOT_ALLOWED`, its token

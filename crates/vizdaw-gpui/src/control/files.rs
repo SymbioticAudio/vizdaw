@@ -36,7 +36,8 @@ use vizdaw_ffi::{
     VizError,
 };
 
-use super::{CallSource, Handled, closed, doc_id, number, ran_json};
+use super::co_producer::{self, AlertMark};
+use super::{CallSource, Handled, SourceTag, closed, doc_id, number, ran_json};
 use crate::app_state::{AppState, WindowEntry};
 use crate::shell::DocumentWindow;
 
@@ -77,10 +78,16 @@ pub const APP_IDS: [&str; 6] = [
 /// A job a call waits for.
 struct PendingJob {
     token: u64,
+    /// The channel the call came on: only its pump answers it.
+    tag: SourceTag,
     command: String,
     doc: DocId,
     job: u64,
     deadline: Instant,
+    /// The alerts showing when it started: for a Co-Producer call, a new
+    /// one is the job's failure, and is taken (Swift `whenJobEnds`,
+    /// `coProducer: true`).
+    alerts_before: AlertMark,
 }
 
 /// What a background call read.
@@ -115,6 +122,8 @@ enum Then {
 /// A call whose answer is read off the UI thread.
 struct PendingCall {
     generation: u64,
+    /// The channel the call came on, once the pump took it.
+    tag: SourceTag,
     /// Set by the pump (a call made outside the pump has none and is
     /// dropped).
     token: Option<u64>,
@@ -149,12 +158,15 @@ pub(super) fn defer(calls: &impl CallSource, token: u64, handled: &Handled, cx: 
     match handled {
         Handled::Job { command, doc, job } => {
             calls.extend(token, Duration::from_millis(JOB_WAIT_MS + EXTRA_MS));
+            let alerts_before = AlertMark::now(*doc, cx);
             cx.default_global::<Deferred>().jobs.push(PendingJob {
                 token,
+                tag: calls.tag(),
                 command: command.clone(),
                 doc: *doc,
                 job: *job,
                 deadline,
+                alerts_before,
             });
         }
         Handled::Later(generation) => {
@@ -166,6 +178,7 @@ pub(super) fn defer(calls: &impl CallSource, token: u64, handled: &Handled, cx: 
                 .find(|c| c.generation == *generation)
             {
                 c.token = Some(token);
+                c.tag = calls.tag();
                 c.deadline = Some(deadline);
             }
         }
@@ -185,8 +198,12 @@ pub(super) fn check(calls: &impl CallSource, cx: &mut App) {
 
 fn check_calls(calls: &impl CallSource, cx: &mut App) {
     let now = cx.background_executor().now();
-    let pending = std::mem::take(&mut cx.global_mut::<Deferred>().calls);
-    let mut kept = Vec::new();
+    let tag = calls.tag();
+    // The other channel's calls (and those not taken yet) wait for it.
+    let (pending, mut kept): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut cx.global_mut::<Deferred>().calls)
+            .into_iter()
+            .partition(|c| c.token.is_none() || c.tag == tag);
     for c in pending {
         let Some(token) = c.token else { continue };
         if !calls.is_waiting(token) {
@@ -228,14 +245,23 @@ fn check_calls(calls: &impl CallSource, cx: &mut App) {
 
 fn check_jobs(calls: &impl CallSource, cx: &mut App) {
     let now = cx.background_executor().now();
-    let pending = std::mem::take(&mut cx.global_mut::<Deferred>().jobs);
-    let mut kept = Vec::new();
+    let tag = calls.tag();
+    let (pending, mut kept): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut cx.global_mut::<Deferred>().jobs)
+            .into_iter()
+            .partition(|j| j.tag == tag);
     for j in pending {
         if !calls.is_waiting(j.token) {
             continue;
         }
         let expired = now >= j.deadline;
-        match job_step(&j, expired, cx) {
+        let step = job_step(&j, expired, cx);
+        if step.is_some() {
+            // An outward job Co-Producer ran: the files it wrote go in
+            // the request's entry (Swift calls it for every job).
+            co_producer::job_ended(j.doc, j.job, cx);
+        }
+        match step {
             Some(r) => {
                 calls.reply(j.token, r);
             }
@@ -293,6 +319,13 @@ fn job_step(j: &PendingJob, expired: bool, cx: &mut App) -> Option<Result<Value,
                 s.store.with_document(doc, |d, _| d.refresh_after_job());
                 cx.notify();
             });
+            // A Co-Producer job's new alert is its failure, and is taken,
+            // so no sheet opens for it (Ruling P8).
+            if j.tag == SourceTag::CoProducer
+                && let Some(a) = j.alerts_before.take_new(doc, cx)
+            {
+                return Some(Err(co_producer::alert_failure(&a)));
+            }
             if !interchange(row.kind) {
                 let window = window_number(doc, cx);
                 let undo = undo_label(doc, cx);
@@ -325,6 +358,11 @@ fn job_step(j: &PendingJob, expired: bool, cx: &mut App) -> Option<Result<Value,
         JobAnswer::Failed(message) => {
             // A failed import may still have changed nothing; a refresh
             // is harmless.
+            // A Co-Producer job's alert is taken too: its failure is the
+            // job's own message (Ruling P8).
+            if j.tag == SourceTag::CoProducer {
+                let _ = j.alerts_before.take_new(doc, cx);
+            }
             let mut gone = None;
             app.update(cx, |s, cx| {
                 s.store.with_document(doc, |d, _| d.refresh_after_job());
@@ -579,6 +617,7 @@ fn later(work: Box<dyn FnOnce() -> ReadOut + Send>, then: Then, cx: &mut App) ->
     };
     cx.global_mut::<Deferred>().calls.push(PendingCall {
         generation,
+        tag: SourceTag::Developer,
         token: None,
         deadline: None,
         then,
