@@ -712,6 +712,16 @@ fn command(id: &'static str, front: Option<&DocumentModel>, keymap: &Keymap) -> 
     }
 }
 
+/// Close Detail Editor: enabled as Swift enabled it (a detail open), and
+/// with an editor window in front, whose window it closes.
+fn close_detail(front: Option<&DocumentModel>, keymap: &Keymap, torn_front: bool) -> ItemSpec {
+    let mut item = command("editors.close_detail", front, keymap);
+    if let ItemSpec::Command { enabled, .. } = &mut item {
+        *enabled |= torn_front && front.is_some();
+    }
+    item
+}
+
 /// The Region menu's items (`S/AppCommands.swift:276-310`): each of
 /// `REGION_COMMANDS` in order, a separator before Open in External
 /// Editor.
@@ -736,6 +746,17 @@ fn menu(title: &str, items: Vec<ItemSpec>) -> MenuSpec {
 /// The menus for the front document (`None`: no document window), in the
 /// Swift app's order. Menus not built yet are left out.
 pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
+    menu_model_in(front, keymap, false)
+}
+
+/// [`menu_model`] with an editor window in front (`torn_front`): Close
+/// Detail Editor is then enabled too, as it closes that window (owner
+/// ruling 2026-12-01); Swift enabled it only with a detail open.
+pub fn menu_model_in(
+    front: Option<&DocumentModel>,
+    keymap: &Keymap,
+    torn_front: bool,
+) -> MenuModel {
     // Quit's key and title as the registry keeps them for macOS.
     let (quit_key, quit_title) = bindings::RESERVED
         .iter()
@@ -804,7 +825,7 @@ pub fn menu_model(front: Option<&DocumentModel>, keymap: &Keymap) -> MenuModel {
                     cmd("editors.strip_chart_window"),
                     cmd("editors.drum_grid_window"),
                     ItemSpec::Separator,
-                    cmd("editors.close_detail"),
+                    close_detail(front, keymap, torn_front),
                     cmd("editors.insert_event"),
                     ItemSpec::Separator,
                     cmd("editors.nudge_earlier"),
@@ -1449,7 +1470,12 @@ pub fn rebind(cx: &mut App) {
         let s = app.read(cx);
         let keymap = s.keys.keymap().clone();
         let front = s.store.front().and_then(|d| s.store.document(d));
-        let model = menu_model(front, &keymap);
+        let torn_front = s
+            .store
+            .key_window()
+            .and_then(|(_, token)| s.windows().iter().find(|w| w.token == token))
+            .is_some_and(|w| w.kind.torn().is_some());
+        let model = menu_model_in(front, &keymap, torn_front);
         (keymap, model)
     };
     cx.clear_key_bindings();

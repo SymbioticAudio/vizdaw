@@ -835,6 +835,12 @@ impl DocumentWindow {
             crate::sheets::customize_transport::show(self, window, cx);
             return;
         }
+        // Close Detail Editor in an editor window closes that window, as
+        // Close Window does (owner ruling 2026-12-01).
+        if action.id.as_ref() == "editors.close_detail" && self.kind.torn().is_some() {
+            self.close_by_hand(window, cx);
+            return;
+        }
         // A Region command asks as its menu item does.
         if commands::REGION_COMMANDS.contains(&action.id.as_ref()) {
             self.region_command(&RegionCommand::menu(action.id.clone()), window, cx);
@@ -2532,7 +2538,7 @@ impl DocumentWindow {
             });
             (
                 shown,
-                menus::menu_model(d, s.keys.keymap()),
+                menus::menu_model_in(d, s.keys.keymap(), true),
                 s.store.front().is_none_or(|f| f == doc),
                 d.and_then(|d| d.status().map(String::from)),
                 d.map(|d| self.list_editor.prepare(d, fallback)),

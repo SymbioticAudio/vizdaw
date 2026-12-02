@@ -1103,9 +1103,9 @@ fn run_editor(
             }
         }
         _ => {
-            // Close Detail Editor is the pane's: from an editor window it
-            // does nothing (Task 4 carry; Swift closed the pane's detail
-            // from there, `S/AppCommands.swift:215`).
+            // Close Detail Editor is the pane's: aimed at an editor window
+            // the UI closes that window before this is reached (owner
+            // ruling 2026-12-01), so a window here has nothing to do.
             if window.is_some() || doc.layout().detail.is_none() {
                 return Err(unavailable(NO_DETAIL));
             }
