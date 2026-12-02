@@ -9730,3 +9730,104 @@ fn count_role(nodes: &Value, role: &str) -> usize {
         n + usize::from(node["role"] == role) + count_role(&node["children"], role)
     })
 }
+
+// ---- Slice 10o: the Piano Roll's audio region strip. The channel has no
+// `ui.drag` and the roll's bar may be clipped at the Linux CI width, so
+// the drag and the Audio toggle are left to the GPUI tests and M40/L46.
+
+/// The nodes of the strip's group whose label starts with `prefix`.
+fn strip_nodes(nodes: &Value, prefix: &str) -> Option<Vec<Value>> {
+    let kids = children_of(nodes, "Audio Regions")?;
+    Some(
+        kids.as_array()?
+            .iter()
+            .filter(|n| n["label"].as_str().is_some_and(|l| l.starts_with(prefix)))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// Clicks the middle of node `n` by point (the strip's nodes have no
+/// press actions).
+fn click_middle(app: &mut App, w: &Value, n: &Value) {
+    let f = &n["frame"];
+    let num = |k: &str| f[k].as_f64().unwrap();
+    let (x, y) = (
+        num("x") + num("width") / 2.0,
+        num("y") + num("height") / 2.0,
+    );
+    app.call("ui.click", json!({"window": w, "point": {"x": x, "y": y}}));
+}
+
+/// README 44: the roll on the audio demo shows the strip "Audio 1-2" with
+/// Loop's regions on screen (the roll's view holds the region at bar 1;
+/// the one at bar 5 is out of view); M and S set that mixer strip's mute and solo (Undo
+/// reverts the mute); a region click selects it with its track.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_region_strip_mutes_solos_and_selects() {
+    let home = temp_home();
+    let mut app = App::start(home.path(), false);
+    let opened = app.call("app.new_demo", json!({"audio": true}));
+    let w = opened["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    app.call(
+        "command.run",
+        json!({"id": "editors.piano_roll", "window": w}),
+    );
+    app.wait(
+        &w,
+        json!({"condition": "detail_kind", "kind": "piano_roll"}),
+    );
+    let regions = wait_in_tree(&mut app, &w, "a strip region", |n| {
+        strip_nodes(n, "Region ").filter(|r| !r.is_empty())
+    });
+    assert!(
+        regions
+            .iter()
+            .all(|r| r["label"].as_str().unwrap().contains(" on Loop, "))
+    );
+
+    let mute = wait_in_tree(&mut app, &w, "Mute Audio 1-2", |n| {
+        strip_nodes(n, "Mute Audio 1-2")?.pop()
+    });
+    click_middle(&mut app, &w, &mute);
+    wait_for_state(&mut app, &w, "mixer", |m| {
+        strip_named(m, "Audio 1-2")["mute"] == true
+    });
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "mixer", |m| {
+        strip_named(m, "Audio 1-2")["mute"] == false
+    });
+
+    let solo = wait_in_tree(&mut app, &w, "Solo Audio 1-2", |n| {
+        strip_nodes(n, "Solo Audio 1-2")?.pop()
+    });
+    click_middle(&mut app, &w, &solo);
+    wait_for_state(&mut app, &w, "mixer", |m| {
+        strip_named(m, "Audio 1-2")["solo"] == true
+    });
+    let solo = wait_in_tree(&mut app, &w, "Solo lit", |n| {
+        strip_nodes(n, "Solo Audio 1-2")?
+            .pop()
+            .filter(|s| s["value"] == "on")
+    });
+    click_middle(&mut app, &w, &solo);
+    wait_for_state(&mut app, &w, "mixer", |m| {
+        strip_named(m, "Audio 1-2")["solo"] == false
+    });
+
+    click_middle(&mut app, &w, &regions[0]);
+    let s = selection(&mut app, &w);
+    assert_eq!(s["events"].as_array().unwrap().len(), 1, "{s}");
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let loop_id = doc["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "Loop")
+        .map(|l| l["id"].clone())
+        .expect("Loop");
+    assert_eq!(s["lanes"][0]["lane"], loop_id, "{s}");
+    app.quit();
+}

@@ -15,8 +15,10 @@ use gpui::{
     App, BorderStyle, ContentMask, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels,
     Window, fill, point, px, quad,
 };
-use vizdaw_app::arrangement::{Point, Rect};
+use vizdaw_app::arrangement::{Point, Rect, TimeAxis};
+use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_ffi::events::EventRow;
+use vizdaw_ffi::selection::TickRange;
 use vizdaw_ffi::{OverviewRows, OverviewStateRow};
 
 use crate::arrangement::{canvas_rect, colors, paint_text, with_alpha};
@@ -259,10 +261,64 @@ fn stroke(lines: &[(Point, Point)], o: gpui::Point<Pixels>, colour: Hsla, window
     }
 }
 
-/// Paints region `d` (canvas points from origin `o`).
+/// The read region `e` needs when `rect` (its rectangle, in the axis's
+/// x) shows between `from_x` and `to_x` and its rows for the slice in
+/// view are not held; none for offline media. The arrangement's
+/// `region_want` arithmetic on a rectangle clipped to the view: the
+/// visible ticks are asked for, so a scroll that keeps the whole region in
+/// view asks nothing new.
+pub(crate) fn visible_want(
+    e: &EventRow,
+    look: &WaveLook,
+    rect: Rect,
+    from_x: f32,
+    to_x: f32,
+    axis: &TimeAxis,
+) -> Option<RegionWant> {
+    let view = Rect {
+        x: from_x,
+        y: rect.y,
+        width: to_x - from_x,
+        height: rect.height,
+    };
+    rect.intersection(&view)?;
+    if look.state == WaveState::Offline {
+        return None;
+    }
+    let end = e.tick.saturating_add(e.duration.max(0));
+    let from = e.tick.max(axis.tick_at(from_x));
+    let to = end.min(axis.tick_at(to_x)).max(from + 1);
+    let width = ((to - from) as f64 / axis.ticks_per_point()) as f32;
+    let visible = TickRange {
+        start: from,
+        end: to,
+    };
+    Slice::of(visible, width)
+        .is_some_and(|s| look.needs(s))
+        .then(|| RegionWant {
+            region: e.clone(),
+            visible,
+            width,
+        })
+}
+
+/// Paints region `d` (canvas points from origin `o`), with the `Offline`
+/// pill.
 pub(crate) fn paint_region(
     d: &RegionDraw,
     o: gpui::Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    paint_region_with(d, o, true, window, cx);
+}
+
+/// [`paint_region`], the `Offline` pill only when `pill` (the region
+/// strip labels its regions itself).
+pub(crate) fn paint_region_with(
+    d: &RegionDraw,
+    o: gpui::Point<Pixels>,
+    pill: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -323,7 +379,7 @@ pub(crate) fn paint_region(
             BorderStyle::Solid
         },
     ));
-    if d.offline {
+    if d.offline && pill {
         paint_pill(d, o, window, cx);
     }
 }
