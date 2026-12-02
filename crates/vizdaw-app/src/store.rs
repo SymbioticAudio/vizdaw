@@ -399,6 +399,13 @@ impl DocumentStore {
         self.key_window
     }
 
+    /// The open documents' ids, in the order they were opened.
+    pub fn document_ids(&self) -> Vec<DocId> {
+        let mut ids: Vec<DocId> = self.documents.keys().copied().collect();
+        ids.sort();
+        ids
+    }
+
     /// Every open document's session, in the order they were opened
     /// (Settings › Audio reads the input from them).
     pub fn sessions(&self) -> Vec<Arc<dyn DocSession>> {

@@ -12,9 +12,12 @@ pub mod facts_linux;
 #[cfg(target_os = "macos")]
 pub mod facts_macos;
 pub mod live;
+#[cfg(target_os = "macos")]
+pub mod menu_probe_macos;
 #[cfg(target_os = "linux")]
 pub mod peer_linux;
 pub mod press;
+pub mod probe;
 pub mod secret;
 #[cfg(target_os = "linux")]
 pub mod store_linux;

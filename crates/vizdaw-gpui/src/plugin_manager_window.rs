@@ -465,7 +465,7 @@ impl Render for PluginManagerWindow {
             .border_color(rgb(t.surface_separator))
             .child(FOOTER)
             .child(scope.control("text", FOOTER, true));
-        div()
+        crate::co_producer::probe::watch_input(div())
             .id("plugin-manager")
             .track_focus(&self.focus)
             .key_context(PLUGIN_MANAGER_CONTEXT)

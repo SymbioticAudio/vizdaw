@@ -567,7 +567,7 @@ impl Render for MediaPoolWindow {
         // A field of the sheet has the keyboard (on a change only).
         let editing = self.sheet.field_focused(window, cx);
         self.set_editing(editing, cx);
-        let root = div()
+        let root = crate::co_producer::probe::watch_input(div())
             .id("media-pool")
             .track_focus(&self.focus)
             .key_context(MEDIA_POOL_CONTEXT)

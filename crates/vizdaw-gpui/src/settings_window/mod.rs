@@ -1353,7 +1353,7 @@ impl Render for SettingsWindow {
             cx,
             |v, i, window, cx| v.press_sheet_button(i, window, cx),
         );
-        div()
+        crate::co_producer::probe::watch_input(div())
             .id("settings-window")
             .track_focus(&self.focus)
             .key_context(SETTINGS_WINDOW_CONTEXT)

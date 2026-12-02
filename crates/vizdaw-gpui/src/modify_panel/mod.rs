@@ -1100,7 +1100,7 @@ impl Render for ModifyPanel {
         #[cfg(test)]
         self.picker_ids.clear();
         let shown = self.app.read(cx).store.document(self.doc).map(Shown::of);
-        let root = div()
+        let root = crate::co_producer::probe::watch_input(div())
             .id("modify-panel")
             .track_focus(&self.focus)
             .key_context(MODIFY_PANEL_CONTEXT)

@@ -61,6 +61,8 @@ pub fn install(cx: &mut App) {
             Box::new(now_ms),
         ));
     });
+    // Time counting follows its switch from here on.
+    super::probe::follow(cx);
 }
 
 fn now_ms() -> u64 {

@@ -6865,7 +6865,20 @@ pub struct FakeRecorder {
     pub problem_answer: Arc<Mutex<Option<String>>>,
     /// What `clear_and_delete_all` fails with.
     pub delete_error: Arc<Mutex<Option<VizError>>>,
+    /// Each sample's category and song name.
+    pub samples: Arc<Mutex<Vec<SampleSeen>>>,
+    /// Each note_menu: its length and chosen item.
+    pub menus: Arc<Mutex<Vec<MenuSeen>>>,
 }
+
+/// A menu session as the fake recorder saw it: its length and chosen item.
+pub type MenuSeen = (u64, Option<String>);
+
+/// A sample as the fake recorder saw it: the category and the song's name.
+pub type SampleSeen = (
+    Option<vizdaw_ffi::metrics::MetricsCategoryRow>,
+    Option<String>,
+);
 
 impl FakeRecorder {
     pub fn new() -> Self {
@@ -6894,9 +6907,13 @@ impl crate::co_producer::metrics::MetricsRecording for FakeRecorder {
     fn sample(
         &self,
         _clock: vizdaw_ffi::metrics::MetricsClockRow,
-        _category: Option<vizdaw_ffi::metrics::MetricsCategoryRow>,
-        _song: Option<vizdaw_ffi::metrics::MetricsSongRow>,
+        category: Option<vizdaw_ffi::metrics::MetricsCategoryRow>,
+        song: Option<vizdaw_ffi::metrics::MetricsSongRow>,
     ) {
+        self.samples
+            .lock()
+            .unwrap()
+            .push((category, song.map(|s| s.name)));
         self.push("sample");
     }
     fn note_undo(
@@ -6917,9 +6934,10 @@ impl crate::co_producer::metrics::MetricsRecording for FakeRecorder {
     fn note_menu(
         &self,
         _clock: vizdaw_ffi::metrics::MetricsClockRow,
-        _duration_ms: u64,
-        _chosen: Option<String>,
+        duration_ms: u64,
+        chosen: Option<String>,
     ) {
+        self.menus.lock().unwrap().push((duration_ms, chosen));
         self.push("menu");
     }
     fn flush(&self) -> Result<(), VizError> {

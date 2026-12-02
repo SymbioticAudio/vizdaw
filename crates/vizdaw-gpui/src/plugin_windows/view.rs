@@ -338,7 +338,7 @@ impl Render for PluginWindowView {
         let mut scope = RegistryScope::root(&self.registry);
         let token = self.token;
         let weak = cx.entity().downgrade();
-        let root = div()
+        let root = crate::co_producer::probe::watch_input(div())
             .id("plugin-window")
             .track_focus(&self.focus)
             .key_context(PLUGIN_WINDOW_CONTEXT)
