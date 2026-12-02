@@ -67,7 +67,9 @@ device. Control surfaces need H3's MIDI ports. Importing WAV and AIFF files on L
 
 - **macOS:** 14 or newer, on Arm-based Macs.
 - **Linux:** an X11 or Wayland desktop. On Wayland, plug-in editors use
-  XWayland. CI builds and tests on Ubuntu.
+  XWayland. CI builds and tests on Ubuntu. Some editors use an Alt-press drag; if your
+  window manager moves windows on Alt-drag, set its drag key to Super in the
+  desktop's window settings.
 
 Windows may come later.
 

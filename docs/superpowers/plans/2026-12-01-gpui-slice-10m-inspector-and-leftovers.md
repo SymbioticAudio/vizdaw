@@ -696,4 +696,13 @@ These are audit Leftovers or parts of this slice's features that would not fit. 
 
 ## Outcome
 
-(Filled at the slice's end, Task 10 Step 5.)
+Nine tasks plus this docs task (fb457aa2 plan commit; implementation 45e4e319..766650e0, then this docs commit), each task reviewed; every review clean, Task 2 after one fix round. Controller rulings, with their cost if wrong:
+
+1. Planning rulings 1-8 stand as written. The Reference sheet's channel string and the deferral of the MIDI FX per-effect controls and slot reorder were confirmed by the controller. Cost if wrong: one string, and a later slice for the controls.
+2. Task 2: the Region name also commits on Save, Close and Quit, and the field is dropped when the pane stops showing the Inspector (Swift's `onDisappear`); a cleared name was lost when the selection moved, fixed in one round (the draft starts on the first keystroke). Cost if wrong: a name typed and not committed.
+3. Task 4: Back titles from the nearest live parent, and `perform_from_menu_in` gained its Sequence branch. Cost if wrong: a wrong Back title.
+4. Task 5: a leftover Reference draft is inert except one narrow hole: if `edit_reference` finds no row, `show()` opens on a stale draft whose Apply would overwrite the old block. Ruled MUST FIX in the final-review fix wave (clear the draft before `edit_reference` in `show()`). Cost if wrong: a wrong overwrite.
+5. Task 6: `midi_fx_remove` and `midi_fx_set_bypass` act on `input_fx.lane`, so Task 7 focuses the clicked strip's lane first and uses one chain length for pixels and hit testing. The review confirmed no click edits another strip. Cost if wrong: an edit on the wrong strip.
+6. Task 8: Close Detail Editor is enabled as Swift's was (a detail) plus a torn editor window in front; the native menu's enabled state may lag a focus change until the next rebind. Cost if wrong: a menu item that looks wrong for a moment.
+7. Task 9: five e2e tests; the Keys test selects through a block, because a header click mutes on the channel. Cost if wrong: none.
+8. Task 10: backlog rows for the MIDI FX per-effect settings, Alt-drag on Linux and the slice's review leftovers; M38 and L44 hold the by-hand checks. The checklist's Linux cells wait for CI. Cost if wrong: none.

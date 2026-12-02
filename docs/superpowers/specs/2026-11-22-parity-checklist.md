@@ -78,7 +78,7 @@ item (false: keys, the Keys settings and the control channel only).
 | editors.list_window | Editors | Open List in Window | ⌥⌘2 | true | S10e (on screen: M30) | S10e (CI run 46299979374; on screen: L36) |
 | editors.strip_chart_window | Editors | Open Strip Chart in Window | ⌥⌘3 | true | S10e (on screen: M30) | S10e (CI run 46299979374; on screen: L36) |
 | editors.drum_grid_window | Editors | Open Drum Grid in Window | ⌥⌘4 | true | S10e (`gpui_drum_grid_paints_in_a_torn_window`) | S10e (CI run 46299979374) |
-| editors.close_detail | Editors | Close Detail Editor |  | true | S4 | S4 |
+| editors.close_detail | Editors | Close Detail Editor |  | true | S4; from an editor window it closes that window: S10m (`gpui_close_detail_closes_an_editor_window`) | S4 |
 | editors.insert_event | Editors | Insert Event | ⌘I | true | S4 | S4 |
 | editors.nudge_earlier | Editors | Nudge Earlier | ⌥← | true | S10b | S10b (CI run 46095836737) |
 | editors.nudge_later | Editors | Nudge Later | ⌥→ | true | S10b (`gpui_nudge_moves_the_selection_and_says_why_not`) | S10b (CI run 46095836737) |
@@ -106,8 +106,8 @@ item (false: keys, the Keys settings and the control channel only).
 
 | ID | Menu | Title | Shortcut | Menu item | Mac | Linux |
 |---|---|---|---|---|---|---|
-| sequence.make_reference | Sequence | Make Reference from Selection | ⌥⌘R | true | | |
-| sequence.back | Sequence | Back to Parent Sequence | ⌘[ | true | | |
+| sequence.make_reference | Sequence | Make Reference from Selection | ⌥⌘R | true | S10m (`references` tests, `gpui_references_open_back_make_and_flatten`) | |
+| sequence.back | Sequence | Back to Parent Sequence | ⌘[ | true | S10m (`references` tests, `gpui_references_open_back_make_and_flatten`) | |
 
 ### Region
 
@@ -413,7 +413,7 @@ Maps is opened from two places.
 
 | Sheet | Where | Mac | Linux |
 |---|---|---|---|
-| Reference (`ReferenceSheet`) | document | | |
+| Reference (`ReferenceSheet`) | document | S10m (`sheets` tests; on screen: M38) | |
 | Some audio files of this project are missing or changed (`RelinkSheet`) | document | S7 (sheet), S10j (Relink… from the pool; `gpui_relinks_imported_media`) | S10j (CI run 46766261639) |
 | Bounce | document | | |
 | Export for Another DAW | document | S7c (`tests/for_daw.rs`; on screen: M36) | |
@@ -499,7 +499,7 @@ a group of by-eye steps the GPUI app must pass.
 | Heading | Mac | Linux |
 |---|---|---|
 | Plugins (plan 3c) | S10a (browser, inserts, EQ, Manager, launch scan, control verbs) | S10a (CI run 46060100604) |
-| Editors (plan 4a) | S10k (26's Light menu and 27's Blocks menu: `gpui_arrangement_blocks_and_light_menus`; on screen: M36; the rest: open) | |
+| Editors (plan 4a) | S10k (26's Light menu and 27's Blocks menu: `gpui_arrangement_blocks_and_light_menus`; on screen: M36; the rest: open); S10m (29–31: `gpui_references_open_back_make_and_flatten`; on screen: M38; 28 and the sidebar halves of 29–30: later, Sequences pane) | |
 | Piano roll (plan 4b) | | |
 | List editor and Select and Modify (plan 4c) | S4 (List editor), S10b (Select and Modify), S10c (Strip Chart Line and Automation Target: `gpui_modify_strip_chart_line_sets_velocities`) | S4, S10b (CI run 46095836737), S10c (CI run 46121632090) |
 | Strip Chart and automation (plan 4d) | S10c (Strip Chart, Controllers pane, automation rows in the list, the panel's Strip Chart Line and Automation Target; torn-off windows: S10e; on screen: M28) | S10c (CI run 46121632090; on screen: L34) |
@@ -517,15 +517,15 @@ a group of by-eye steps the GPUI app must pass.
 | Bounce and export (plan 5f-2) | | |
 | External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | S10g (CI run 46621383497; on screen: L38; the save is refused on Linux until H4, and the e2e asserts the refusal) |
 | Host-integration keyboards (plan 5f-4) | S9d (the keyboard over the channel; on screen: M24) | S9d (the keyboard over the channel) |
-| Window, main views and panes (plan 7a) | S10j (step 204's Media Pool view only; the rest: open) | S10j (CI run 46766261639) |
+| Window, main views and panes (plan 7a) | S10j (step 204's Media Pool view only; the rest: open); S10m (203's Inspector and 204's Inspector view: `gpui_the_midi_fx_section_and_the_inspector_name_the_destination`; Sequences: later) | S10j (CI run 46766261639) |
 | Themes and the channel strip (plan 7b) | | |
 | Audio editor (plan 7c) | S10f (bar, canvas, handles, typed boxes, Normalize, zoom, ⌘5, `state.get audio_editor`; on screen: M31) | S10f (CI run 46571354712; on screen: L37) |
-| Clean-up (plan 7d) | | |
+| Clean-up (plan 7d) | S10m (226's Write hold: `gpui_a_held_fast_forward_key_lands_one_write_pass`; 232's inspector fade: `inspector` tests; the rest by hand: M38) | |
 | Tracks (plan tracks) | S10h (step 234's routing row; the rest: owner's check M33) | S10h (CI run 46699195908) |
-| MIDI input effects (plan 5g-1) | S10h (`lane.set_input_fx` on the channel only; the strip's MIDI FX section: later slice) | S10h (CI run 46699195908) |
-| MIDI strips (plan 5g-1b) | | |
+| MIDI input effects (plan 5g-1) | S10h (`lane.set_input_fx` on the channel only; the section: S10m (`midi_fx_section` tests; its per-effect settings: later)) | S10h (CI run 46699195908) |
+| MIDI strips (plan 5g-1b) | S10m (245's MIDI FX section: `gpui_the_midi_fx_section_and_the_inspector_name_the_destination`; the rest S6b) | |
 | MPE input and output (plan 5g-2) | S10h (251, and 252's menu half; by ear: M33; `records_mpe_as_per_note_expression`: later) | S10h (CI run 46699195908) |
-| MIDI files (plan 6a) | S7c (sheets), S10k (`gpui_midi_files_round_trip_over_the_channel`; 260: the drop, `file_drop` tests; by hand: M36; 261's file-manager open: later; 266: later, Inspector) | |
+| MIDI files (plan 6a) | S7c (sheets), S10k (`gpui_midi_files_round_trip_over_the_channel`; 260: the drop, `file_drop` tests; by hand: M36; 261's file-manager open: later; 266: S10m (`gpui_the_inspector_renames_a_region`)) | |
 | Export for another DAW (plan 6b) | S7c (sheets), S10k (`gpui_exports_for_another_daw_over_the_channel`; 273's drop then export: `drop_import` tests; by hand: M36, M18) | |
 | Crossfades (plan 6c) | S10f (the Audio Editor's Crossfade box, shape and X handle; the Region menu's Crossfade and Remove Crossfade: later Region slice); S10g (Region › Crossfade and Remove Crossfade, `region.crossfade`, `region.remove_crossfade`, `gpui_crossfades_over_the_channel`; the arrangement's X handle: later) | S10f (CI run 46571354712); S10g (CI run 46621383497) |
 | DAWproject (plan 6d) | S7c (sheets), S10k (`gpui_dawproject_round_trip_over_the_channel`; by hand: M36, M18; 287's file-manager and Dock opens: later) | |
