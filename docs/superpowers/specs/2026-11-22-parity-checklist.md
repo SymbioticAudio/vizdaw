@@ -120,8 +120,8 @@ item (false: keys, the Keys settings and the control channel only).
 | region.crossfade | Region | Crossfade |  | true | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
 | region.set_fade_shape | Region | Set Fade Shape |  | false | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`) | S10g (CI run 46621383497) |
 | region.remove_crossfade | Region | Remove Crossfade |  | true | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
-| region.open_external | Region | Open in External Editor |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38; a save at another sample rate is refused until H4) |
-| region.reload_external | Region | Reload External Edit |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38; a save at another sample rate is refused until H4) |
+| region.open_external | Region | Open in External Editor |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46977203173; on screen: L38; a save at another sample rate is refused until H4) |
+| region.reload_external | Region | Reload External Edit |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46977203173; on screen: L38; a save at another sample rate is refused until H4) |
 
 ### Drum
 
@@ -515,7 +515,7 @@ a group of by-eye steps the GPUI app must pass.
 | Automation recording, the UI (plan 5e-2) | | |
 | Control surfaces and MIDI learn (plan 5f-1) | complete (S9d) | S9d (offline transport; live ports: gap H3) |
 | Bounce and export (plan 5f-2) | | |
-| External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | S10g (CI run 46621383497; on screen: L38; a save at another sample rate is refused until H4) |
+| External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | S10g (CI run 46977203173; on screen: L38; a save at another sample rate is refused until H4) |
 | Host-integration keyboards (plan 5f-4) | S9d (the keyboard over the channel; on screen: M24) | S9d (the keyboard over the channel) |
 | Window, main views and panes (plan 7a) | S10j (step 204's Media Pool view only; the rest: open); S10m (203's Inspector and 204's Inspector view: `gpui_the_midi_fx_section_and_the_inspector_name_the_destination`; 204's Sequences view: S10n (`gpui_the_sequences_pane_makes_renames_and_deletes`)) | S10j (CI run 46766261639), S10m (CI run 46862644538), S10n (CI run 46920014944) |
 | Themes and the channel strip (plan 7b) | | |
@@ -555,7 +555,7 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | midi_learn_over_the_channel | S9d (`gpui_midi_learn_over_the_channel`) | S9d (CI run 45941286835) |
 | a_damaged_surfaces_file_is_kept_aside | S9d (`gpui_a_damaged_surfaces_file_is_kept_aside`) | S9d (CI run 45941286835) |
 | bounces_the_demo_and_checks_the_file | | |
-| edits_a_region_through_the_stub_editor | S10g (`gpui_edits_a_region_through_the_stub_editor`) | S10g (CI run 46621383497; a save at another sample rate is refused until H4) |
+| edits_a_region_through_the_stub_editor | S10g (`gpui_edits_a_region_through_the_stub_editor`) | S10g (CI run 46977203173; a save at another sample rate is refused until H4) |
 | window_views_and_panes_over_the_channel | S6a (views and panes; mixer-window step later), S8c (markers step) | S6a (views via ui.view_*; ⌃2 is ⌘2 on Linux), S8c (markers step) |
 | themes_and_the_strip_over_the_channel | S9b (`gpui_themes_and_the_strip_over_the_channel`; all steps ported) | S9b (CI run 45762262336) |
 | edits_a_region_in_the_audio_editor | S10f (`gpui_edits_a_region_in_the_audio_editor`; the gain drag step needs `ui.drag`: GPUI test and M31) | S10f (CI run 46571354712) |
@@ -566,7 +566,7 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | midi_mix_reaches_state_get | S6b | S6b |
 | records_mpe_as_per_note_expression | | |
 | midi_files_round_trip_over_the_channel | S10k (`gpui_midi_files_round_trip_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
-| exports_for_another_daw_over_the_channel | S10k (`gpui_exports_for_another_daw_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
+| exports_for_another_daw_over_the_channel | S10k (`gpui_exports_for_another_daw_over_the_channel`, every Swift step) | S10k (CI run 46977203173) |
 | crossfades_over_the_channel | S10g (`gpui_crossfades_over_the_channel`) | S10g (CI run 46621383497) |
 | dawproject_round_trip_over_the_channel | S10k (`gpui_dawproject_round_trip_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
 | aaf_round_trip_over_the_channel | S10k (`gpui_aaf_round_trip_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
