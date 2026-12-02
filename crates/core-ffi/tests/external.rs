@@ -638,7 +638,7 @@ fn copies_are_kept_until_close_then_trashed() {
 }
 
 /// Ruling 3 (pre-flight I1, M14): a titled Save As neither moves nor
-/// copies the copy; it stays watched at the old package (and on macOS
+/// copies the copy; it stays watched at the old package (and
 /// still applies), and closing the new package leaves it.
 #[test]
 fn save_as_leaves_the_copies_where_they_are() {
