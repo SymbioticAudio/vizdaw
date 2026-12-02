@@ -267,6 +267,7 @@ fn prepare(
                     rect: r,
                     offline: look.offline,
                     selected,
+                    handles: false,
                     wave: wave_of(look, r, axis),
                 },
                 label: look.label.clone(),

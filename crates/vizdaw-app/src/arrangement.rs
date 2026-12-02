@@ -367,6 +367,20 @@ impl Geometry {
         }
     }
 
+    /// Audio region `r` of row `row` (Swift `regionRect`): inside its
+    /// block.
+    pub fn region_rect(&self, r: &EventRow, row: usize, axis: &TimeAxis) -> Rect {
+        let x0 = axis.x(r.tick);
+        let end = r.tick.saturating_add(r.duration.max(0));
+        let inset = Self::BLOCK_INSET + 1.;
+        Rect {
+            x: x0,
+            y: self.row_top(row) + inset,
+            width: (axis.x(end) - x0).max(Self::MIN_BLOCK_WIDTH),
+            height: (self.lane_height - 2. * inset).max(1.),
+        }
+    }
+
     /// The tracks plus one spare row (the headers' "Add Track" row).
     pub fn content_height(&self, rows: usize) -> f32 {
         (rows + 1) as f32 * self.lane_height
