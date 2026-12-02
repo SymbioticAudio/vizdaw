@@ -1,6 +1,7 @@
 //! `core-media`: VizDAW's audio files (sub-project 5 spec §5). The CAF
-//! reader and writer every media file goes through, the import pipeline
-//! over a platform `MediaImporter`, the disk streamer the real-time
+//! reader and writer every media file goes through, the WAV reader for
+//! files from elsewhere, the import pipeline over a platform
+//! `MediaImporter`, the disk streamer the real-time
 //! thread reads regions from, the recording ring and writer (5c), and the
 //! WAV, AIFF and CAF export writers (5f-2).
 //! Platform-neutral: no OS audio APIs here.
@@ -22,5 +23,6 @@ pub mod import;
 pub mod overview;
 pub mod record;
 pub mod stream;
+pub mod wav;
 
 pub use error::MediaError;

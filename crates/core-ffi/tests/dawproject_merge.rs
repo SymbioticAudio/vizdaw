@@ -318,8 +318,7 @@ fn add_marker(p: &mut DpProject) {
 }
 
 /// A mono 16-bit WAV of `frames` at 48 kHz, unlike the fixture's audio
-/// (macOS: converting it needs the system importer).
-#[cfg(target_os = "macos")]
+/// (it imports through the WAV reader).
 fn new_wav(frames: u32) -> Vec<u8> {
     let data = frames * 2;
     let mut b = Vec::new();
@@ -343,11 +342,9 @@ fn new_wav(frames: u32) -> Vec<u8> {
 }
 
 /// The new audio entry [`add_region`] plays.
-#[cfg(target_os = "macos")]
 const NEW_AUDIO: &str = "audio/new.wav";
 
 /// Theirs adds a region on "Mono" at beat 4 playing [`NEW_AUDIO`].
-#[cfg(target_os = "macos")]
 fn add_region(p: &mut DpProject, _: &mut DpMetaData) {
     let mono = track_id(p, "Mono");
     let cs = clips(p, &mono);
@@ -363,7 +360,6 @@ fn add_region(p: &mut DpProject, _: &mut DpMetaData) {
 }
 
 /// The returned file with [`add_region`] and its audio.
-#[cfg(target_os = "macos")]
 fn with_new_audio(src: &Path) -> PathBuf {
     returned(
         src,
@@ -526,7 +522,6 @@ fn hold_then_confirm() {
 }
 
 /// Review Focus 3: the held media goes on Cancel.
-#[cfg(target_os = "macos")]
 #[test]
 fn hold_then_cancel_removes_its_media() {
     let _g = serial();
@@ -664,7 +659,6 @@ fn confirm_while_busy_keeps_the_hold() {
 }
 
 /// Review Focus 3: closing the session drops the hold and its media.
-#[cfg(target_os = "macos")]
 #[test]
 fn closing_drops_a_held_merge() {
     let _g = serial();
@@ -1248,7 +1242,6 @@ fn merge_state_reaches_the_plugin() {
 
 /// Review I1: a Save while a merge is held keeps its media, so the merge
 /// confirmed after it has no offline audio; Save As waits for the hold.
-#[cfg(target_os = "macos")]
 #[test]
 fn saving_keeps_a_held_merge_whole() {
     let _g = serial();

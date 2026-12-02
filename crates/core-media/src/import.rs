@@ -10,6 +10,7 @@
 use crate::MediaError;
 use crate::caf::{CafReader, CafWriter, WriteMode, Written};
 use crate::overview::{Overview, Stamp};
+use crate::wav::WavReader;
 use core_model::format::AudioFormat;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -106,19 +107,138 @@ impl MediaImporter for CafImporter {
                 "{src} Hz to {rate} Hz: resampling needs the system importer"
             )));
         }
-        let mut buf = vec![0.0f32; CHUNK_FRAMES * ch];
-        let mut scratch = Vec::new();
-        let mut at = 0u64;
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(MediaError::Cancelled);
+        deliver(
+            ch,
+            |at, buf, scratch| r.read(at, buf, scratch),
+            sink,
+            cancel,
+        )
+    }
+}
+
+/// Hands the frames `read` gives (from a frame, into a buffer, with a
+/// scratch) to `sink` in chunks of at most [`CHUNK_FRAMES`], checking
+/// `cancel` before each; returns the frames delivered.
+fn deliver(
+    ch: usize,
+    mut read: impl FnMut(u64, &mut [f32], &mut Vec<u8>) -> Result<usize, MediaError>,
+    sink: &mut dyn FnMut(&[f32]) -> Result<(), MediaError>,
+    cancel: &AtomicBool,
+) -> Result<u64, MediaError> {
+    let mut buf = vec![0.0f32; CHUNK_FRAMES * ch];
+    let mut scratch = Vec::new();
+    let mut at = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(MediaError::Cancelled);
+        }
+        let n = read(at, &mut buf, &mut scratch)?;
+        if n == 0 {
+            return Ok(at);
+        }
+        sink(buf.get(..n * ch).unwrap_or(&[]))?;
+        at += n as u64;
+    }
+}
+
+/// Reads WAV and VizDAW CAF files at the project rate, by content, not by
+/// name: platforms without a system importer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FileImporter;
+
+/// What a file is, from its first 4 bytes.
+enum Kind {
+    Wav,
+    Caf,
+}
+
+/// Refuses anything but a regular file (before reading it, and a FIFO never
+/// blocks), then tells WAV from CAF by content.
+fn sniff(path: &Path) -> Result<Kind, MediaError> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let refuse = |why: &str| MediaError::Unsupported(format!("{}: {why}", path.display()));
+    let not_regular = || refuse("not a regular file");
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    let mut head = Vec::with_capacity(4);
+    (&file).take(4).read_to_end(&mut head)?;
+    match head.as_slice() {
+        b"RIFF" | b"RF64" | b"BW64" => Ok(Kind::Wav),
+        b"caff" => Ok(Kind::Caf),
+        _ => Err(refuse(
+            "only WAV and VizDAW CAF files can be read on this platform yet",
+        )),
+    }
+}
+
+/// The refusal of a file at another rate than the project's.
+fn rate_refusal(src: u32, rate: u32) -> MediaError {
+    MediaError::Unsupported(format!(
+        "the file is {src} Hz and the project is {rate} Hz; this platform can't convert sample rates yet"
+    ))
+}
+
+impl MediaImporter for FileImporter {
+    fn probe(&self, path: &Path) -> Result<SourceInfo, MediaError> {
+        match sniff(path)? {
+            Kind::Caf => CafImporter.probe(path),
+            Kind::Wav => {
+                let r = WavReader::open(path)?;
+                let i = r.info();
+                Ok(SourceInfo {
+                    format_name: "WAVE".into(),
+                    sample_rate: f64::from(i.sample_rate),
+                    bits: i.encoding.bytes() as u32 * 8,
+                    channels: i.channels,
+                    frames: i.frames,
+                })
             }
-            let n = r.read(at, &mut buf, &mut scratch)?;
-            if n == 0 {
-                return Ok(at);
+        }
+    }
+
+    fn decode(
+        &self,
+        path: &Path,
+        rate: u32,
+        sink: &mut dyn FnMut(&[f32]) -> Result<(), MediaError>,
+        cancel: &AtomicBool,
+    ) -> Result<u64, MediaError> {
+        match sniff(path)? {
+            Kind::Caf => {
+                let r = CafReader::open(path)?;
+                if r.info().sample_rate != rate {
+                    return Err(rate_refusal(r.info().sample_rate, rate));
+                }
+                let ch = usize::from(r.info().channels);
+                deliver(
+                    ch,
+                    |at, buf, scratch| r.read(at, buf, scratch),
+                    sink,
+                    cancel,
+                )
             }
-            sink(buf.get(..n * ch).unwrap_or(&[]))?;
-            at += n as u64;
+            Kind::Wav => {
+                let r = WavReader::open(path)?;
+                if r.info().sample_rate != rate {
+                    return Err(rate_refusal(r.info().sample_rate, rate));
+                }
+                let ch = usize::from(r.info().channels);
+                deliver(
+                    ch,
+                    |at, buf, scratch| r.read(at, buf, scratch),
+                    sink,
+                    cancel,
+                )
+            }
         }
     }
 }

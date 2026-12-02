@@ -120,8 +120,8 @@ item (false: keys, the Keys settings and the control channel only).
 | region.crossfade | Region | Crossfade |  | true | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
 | region.set_fade_shape | Region | Set Fade Shape |  | false | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`) | S10g (CI run 46621383497) |
 | region.remove_crossfade | Region | Remove Crossfade |  | true | S10g (`region_commands` tests, `gpui_crossfades_over_the_channel`; on screen: M32) | S10g (CI run 46621383497; on screen: L38) |
-| region.open_external | Region | Open in External Editor |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38; the save is refused on Linux until H4, and the e2e asserts the refusal) |
-| region.reload_external | Region | Reload External Edit |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38; the save is refused on Linux until H4, and the e2e asserts the refusal) |
+| region.open_external | Region | Open in External Editor |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38; a save at another sample rate is refused until H4) |
+| region.reload_external | Region | Reload External Edit |  | true | S10g (`region_commands` tests, `gpui_edits_a_region_through_the_stub_editor`; on screen: M32) | S10g (CI run 46621383497; on screen: L38; a save at another sample rate is refused until H4) |
 
 ### Drum
 
@@ -500,7 +500,7 @@ a group of by-eye steps the GPUI app must pass.
 |---|---|---|
 | Plugins (plan 3c) | S10a (browser, inserts, EQ, Manager, launch scan, control verbs) | S10a (CI run 46060100604) |
 | Editors (plan 4a) | S10k (26's Light menu and 27's Blocks menu: `gpui_arrangement_blocks_and_light_menus`; on screen: M36; the rest: open); S10m (29–31: `gpui_references_open_back_make_and_flatten`; on screen: M38; 28 and 30's sidebar half: S10n (`gpui_the_sequences_pane_makes_renames_and_deletes`; on screen: M39)) | S10k (CI run 46800483293; on screen: L42), S10m (CI run 46862644538; on screen: L44), S10n (CI run 46920014944; on screen: L45) |
-| Piano roll (plan 4b) | S10o (44: `gpui_the_region_strip_mutes_solos_and_selects`; the drag and the Audio toggle: `piano_roll` tests; on screen: M40; 45, the Expression pane: S10p (45 and 48's pane: `gpui_the_expression_pane_draws_and_changes_kind`; strokes, the eraser, Escape and the Expression toggle: `piano_roll` tests; on screen: M41)) | S10o (CI run 46906970654; on screen: L46) |
+| Piano roll (plan 4b) | S10o (44: `gpui_the_region_strip_mutes_solos_and_selects`; the drag and the Audio toggle: `piano_roll` tests; on screen: M40; 45, the Expression pane: S10p (45 and 48's pane: `gpui_the_expression_pane_draws_and_changes_kind`; strokes, the eraser, Escape and the Expression toggle: `piano_roll` tests; on screen: M41)) | S10o (CI run 46906970654; on screen: L46); S10p (CI run 46955401009; on screen: L47) |
 | List editor and Select and Modify (plan 4c) | S4 (List editor), S10b (Select and Modify), S10c (Strip Chart Line and Automation Target: `gpui_modify_strip_chart_line_sets_velocities`) | S4, S10b (CI run 46095836737), S10c (CI run 46121632090) |
 | Strip Chart and automation (plan 4d) | S10c (Strip Chart, Controllers pane, automation rows in the list, the panel's Strip Chart Line and Automation Target; torn-off windows: S10e; on screen: M28) | S10c (CI run 46121632090; on screen: L34) |
 | Control channel (plan CC) | | |
@@ -515,7 +515,7 @@ a group of by-eye steps the GPUI app must pass.
 | Automation recording, the UI (plan 5e-2) | | |
 | Control surfaces and MIDI learn (plan 5f-1) | complete (S9d) | S9d (offline transport; live ports: gap H3) |
 | Bounce and export (plan 5f-2) | | |
-| External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | S10g (CI run 46621383497; on screen: L38; the save is refused on Linux until H4, and the e2e asserts the refusal) |
+| External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | S10g (CI run 46621383497; on screen: L38; a save at another sample rate is refused until H4) |
 | Host-integration keyboards (plan 5f-4) | S9d (the keyboard over the channel; on screen: M24) | S9d (the keyboard over the channel) |
 | Window, main views and panes (plan 7a) | S10j (step 204's Media Pool view only; the rest: open); S10m (203's Inspector and 204's Inspector view: `gpui_the_midi_fx_section_and_the_inspector_name_the_destination`; 204's Sequences view: S10n (`gpui_the_sequences_pane_makes_renames_and_deletes`)) | S10j (CI run 46766261639), S10m (CI run 46862644538), S10n (CI run 46920014944) |
 | Themes and the channel strip (plan 7b) | | |
@@ -555,7 +555,7 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | midi_learn_over_the_channel | S9d (`gpui_midi_learn_over_the_channel`) | S9d (CI run 45941286835) |
 | a_damaged_surfaces_file_is_kept_aside | S9d (`gpui_a_damaged_surfaces_file_is_kept_aside`) | S9d (CI run 45941286835) |
 | bounces_the_demo_and_checks_the_file | | |
-| edits_a_region_through_the_stub_editor | S10g (`gpui_edits_a_region_through_the_stub_editor`) | S10g (CI run 46621383497; the save is refused on Linux until H4, and the e2e asserts the refusal) |
+| edits_a_region_through_the_stub_editor | S10g (`gpui_edits_a_region_through_the_stub_editor`) | S10g (CI run 46621383497; a save at another sample rate is refused until H4) |
 | window_views_and_panes_over_the_channel | S6a (views and panes; mixer-window step later), S8c (markers step) | S6a (views via ui.view_*; ⌃2 is ⌘2 on Linux), S8c (markers step) |
 | themes_and_the_strip_over_the_channel | S9b (`gpui_themes_and_the_strip_over_the_channel`; all steps ported) | S9b (CI run 45762262336) |
 | edits_a_region_in_the_audio_editor | S10f (`gpui_edits_a_region_in_the_audio_editor`; the gain drag step needs `ui.drag`: GPUI test and M31) | S10f (CI run 46571354712) |
@@ -566,7 +566,7 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | midi_mix_reaches_state_get | S6b | S6b |
 | records_mpe_as_per_note_expression | | |
 | midi_files_round_trip_over_the_channel | S10k (`gpui_midi_files_round_trip_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
-| exports_for_another_daw_over_the_channel | S10k (`gpui_exports_for_another_daw_over_the_channel`, every Swift step; Linux: the WAV stems' re-import refused until H4) | S10k (CI run 46800483293) |
+| exports_for_another_daw_over_the_channel | S10k (`gpui_exports_for_another_daw_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
 | crossfades_over_the_channel | S10g (`gpui_crossfades_over_the_channel`) | S10g (CI run 46621383497) |
 | dawproject_round_trip_over_the_channel | S10k (`gpui_dawproject_round_trip_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
 | aaf_round_trip_over_the_channel | S10k (`gpui_aaf_round_trip_over_the_channel`, every Swift step) | S10k (CI run 46800483293) |
@@ -599,7 +599,7 @@ unknown.
 | AU inserts in Mac projects | Shown as placeholders that keep their settings (design section 10); no automatic swap; the GPUI app keeps this: AU inserts stay placeholders (the core's behaviour) | |
 | `ui.screenshot` of a native Wayland window (the GPUI pin has no offscreen render off macOS) | X11 `GetImage` of the window (XWayland, Xvfb); a native Wayland window answers `unavailable` "Screenshots need an X11 window on Linux." until GPUI or the compositor gives a capture | |
 | Keypad − and + as Rewind and Fast Forward keys, and step entry's keypad twins (Keypad1–6 note values, Keypad. Dotted, Keypad/ Triplet, Keypad+ Tie, Keypad0 Rest) (GPUI at the pin does not tell keypad keys from main keys; Mac too) | The ⇧, and ⇧. keys and the buttons; the number row and `.`, `/`, `=` for step entry (with "reserve number row" on, the note values and Rest have no key: the Step menu and the channel); the control channel's `keypad_minus`/`keypad_plus` work. Closes when GPUI reports the keypad | |
-| Media import on Linux (only VizDAW CAF files import, with no resampler: `media.import` answers `failed` "… not a VizDAW CAF file" for WAV/AIFF and "… resampling needs the system importer" across rates; the e2e import steps assert those refusals on Linux) | Host track H4: Linux audio import reads WAV/AIFF and other formats (Symphonia) and adds a resampler | |
+| Media import on Linux reads WAV (16, 24, 32-bit and float) and VizDAW CAF at the project's sample rate only: another rate answers `failed` with "… this platform can't convert sample rates yet", another format "… only WAV and VizDAW CAF files can be read on this platform yet" | Host track H4: a resampler, and the other formats (Symphonia) | |
 | Live audio/MIDI input on Linux (input device list and channel names, duplex PipeWire input, ALSA MIDI input, step entry from a played keyboard) | Host track H3; until then recording on Linux uses the offline device (`VIZDAW_AUDIO=offline`, fake input `VIZDAW_AUDIO_INPUT=fake`) and MIDI by `midi.inject`; the picker offers two unnamed channels until H3 | |
 | Move to Trash for recovered recordings (`record.recover action: trash`, and Recovered Recordings' Move to Trash) | Host track H4: Linux Trash support. Until then the file stays where it is (kept for the next open) and the call answers `failed` with the problem line `<path>: not moved to the Trash (this platform has no Trash support yet)`; `gpui_record_recover_trash_over_the_channel` asserts it on Linux | |
 | Control-surface MIDI ports on Linux (Settings › Surfaces lists no ports; a unit added stays Disconnected) | Host track H3 (ALSA sequencer ports); until then `surface.inject` and the offline fake transport work, and the e2e run on them | |

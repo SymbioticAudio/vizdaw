@@ -27,7 +27,7 @@ Every new take is played against the imported song, so the grid has to be right.
 
 ## Comes first: WAV import on Linux
 **(owner: required for 27.1)** Today Linux reads only VizDAW CAF files (`crates/core-ffi/src/media.rs`, `importer()`), so no WAV can be imported there at any rate. A WAV reader is its own slice, built before this one. It serves ordinary audio import, file drops and the external editor too.
-- **(call)** It reads PCM 16/24/32-bit and 32-bit float WAV, mono and stereo, at the project's sample rate. It refuses malformed or hostile files without a crash, and the Mac importer is unchanged.
+- **(call)** It reads PCM 16/24/32-bit and 32-bit float WAV, 1 to 64 channels (wide files are split as on the Mac), at the project's sample rate. It refuses malformed or hostile files without a crash, and the Mac importer is unchanged.
 - **(call)** Sample-rate conversion stays with host track H4. A stems import avoids it, because the new project takes the stems' own rate.
 
 ## Anti-goals
