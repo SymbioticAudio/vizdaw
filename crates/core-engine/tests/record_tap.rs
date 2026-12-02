@@ -12,6 +12,7 @@ use core_engine::fixtures::{Builder, Q};
 use core_engine::input_fx::LiveMsg;
 use core_engine::offline::{FakeInput, OfflineBackend, OfflineSinks, fake_signal};
 use core_engine::record::{Mark, RecordHandles, RecordRequest};
+use core_engine::transport::{PlayEnd, PlayState};
 use core_model::document::Document;
 use core_model::ids::SeqId;
 
@@ -515,4 +516,43 @@ fn the_renderer_publishes_the_roll_blocks_run() {
     engine.play().unwrap();
     b.run_frames(256 * 3);
     assert_eq!(h.status.run(), 100, "rolled and ended in one block");
+}
+
+/// An open-ended pass over a one-bar song (96 000 frames) from its middle:
+/// one run without a stop, marked at the roll and where a reload re-marked
+/// it, the loop ignored; after it a plain Play ends the run at the end
+/// again.
+#[test]
+fn an_open_pass_is_one_run_past_the_sequence_end() {
+    let (mut engine, mut b) = setup(FakeInput::Signals, 256, OfflineSinks::new(10_000));
+    let (doc, seq) = one_bar();
+    engine.set_loop(true).unwrap();
+    engine.locate_frame(90_000).unwrap();
+    let mut h = engine.start_recording(&request(vec![0], 480_000)).unwrap();
+    let p = engine.begin_play(PlayEnd::Open);
+    p.wait();
+    engine.finish_play(p).unwrap();
+    b.run_frames(256 * 100);
+    engine.load(&doc, seq).unwrap();
+    b.run_frames(256 * 100);
+    assert_eq!(engine.state(), PlayState::Playing);
+    assert_eq!(h.status.run(), 256 * 200);
+    assert_eq!(
+        marks(&mut h),
+        vec![(0, 90_000), (256 * 100, 90_000 + 256 * 100)]
+    );
+    let captured: u64 = drain(&mut h).iter().map(|b| u64::from(b.1)).sum();
+    assert_eq!(captured, 256 * 200);
+    assert!(!engine.take_ended());
+    engine.stop().unwrap();
+    engine.set_loop(false).unwrap();
+    b.run_frames(256);
+    engine.locate_frame(95_000).unwrap();
+    engine.play().unwrap();
+    b.run_frames(256 * 10);
+    assert_eq!(
+        marks(&mut h).last().copied(),
+        Some((256 * 200 + 1000, 96_000)),
+        "the run ends at the sequence's end"
+    );
 }

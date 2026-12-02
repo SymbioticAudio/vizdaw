@@ -23,6 +23,10 @@ const SEARCH_TICKS: i64 = 64;
 /// bars before tick 0.
 const BEFORE_ALL: i64 = i64::MIN / 4;
 
+/// After every tick that plays: the last segment goes on past the
+/// sequence's end, where an open-ended record pass still clicks.
+const AFTER_ALL: i64 = i64::MAX / 4;
+
 /// One meter segment: beats of `beat` ticks from `anchor` (a barline),
 /// `per_bar` to a bar, for ticks `from..to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,13 +46,14 @@ pub struct BeatGrid {
 }
 
 impl BeatGrid {
-    /// The beats of `meter` up to tick `end`. Not RT.
-    pub fn build(meter: &MeterMap, end: Tick) -> BeatGrid {
+    /// The beats of `meter`, on past the sequence's end (a run never
+    /// reaches past it but in an open-ended pass). Not RT.
+    pub fn build(meter: &MeterMap) -> BeatGrid {
         let entries: Vec<_> = meter.entries().iter().copied().collect();
         let mut segments = Vec::with_capacity(entries.len());
         for (i, e) in entries.iter().enumerate() {
             let from = if i == 0 { BEFORE_ALL } else { e.tick.0 };
-            let to = entries.get(i + 1).map_or(end.0, |n| n.tick.0);
+            let to = entries.get(i + 1).map_or(AFTER_ALL, |n| n.tick.0);
             if to <= from {
                 continue;
             }

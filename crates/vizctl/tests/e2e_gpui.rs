@@ -3890,6 +3890,82 @@ fn gpui_arms_meters_counts_in_and_draws_the_take() {
     app.quit();
 }
 
+/// Owner report 2026-12-02: a new song, a new instrument track, armed,
+/// Record with one bar of count-in: the pass goes on past the bar an empty
+/// song is long, and MIDI played in after it lands where it was played.
+/// Everything as the app makes it: the track's own input (any port) and a
+/// derived length.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_records_midi_into_a_new_song_past_its_first_bar() {
+    use core_model::event::EventBody;
+    const Q: i64 = 15_360;
+    let home = temp_home();
+    let mut app = App::start(home.path(), false);
+    let w = app.command("file.new", json!({}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    let run = |app: &mut App, id: &str, params: Value| {
+        app.call(
+            "command.run",
+            json!({"id": id, "params": params, "window": w}),
+        )
+    };
+    run(&mut app, "track.new_instrument", json!({}));
+    run(&mut app, "transport.arm_previous", json!({}));
+    let lane = lane_named(&mut app, &w, "Inst 1");
+    assert_eq!(lane["arm"], true, "{lane}");
+    assert_eq!(
+        (lane["input"]["kind"].clone(), lane["input"]["port"].clone()),
+        (json!("midi"), Value::Null),
+        "it hears every port: {lane}"
+    );
+    run(&mut app, "record.set", json!({"count_in": 1}));
+    run(&mut app, "transport.record", json!({}));
+    wait_for_state(&mut app, &w, "transport", |t| t["counting_in"] == true);
+    // Two bars and a half past the roll (120 BPM, 24 000 frames a beat).
+    let r = wait_for_record(&mut app, &w, |r| {
+        r["recording"] == false || r["frames"].as_u64() >= Some(10 * 24_000)
+    });
+    assert_eq!(r["recording"], true, "the pass ended by itself: {r}");
+    let inject = |app: &mut App, bytes: &str| {
+        app.call(
+            "command.run",
+            json!({"id": "midi.inject", "params": {"port": "Keys", "bytes": bytes}, "window": w}),
+        )
+    };
+    inject(&mut app, "90 3c 64");
+    let at = r["frames"].as_u64().unwrap();
+    wait_for_record(&mut app, &w, |r| r["frames"].as_u64() >= Some(at + 24_000));
+    inject(&mut app, "80 3c 00");
+    let r = wait_for_record(&mut app, &w, |r| {
+        r["frames"].as_u64() >= Some(at + 2 * 24_000)
+    });
+    assert_eq!(r["recording"], true, "{r}");
+    run(&mut app, "transport.record", json!({}));
+    wait_for_record(&mut app, &w, |r| r["recording"] == false);
+    wait_for_undo(&mut app, &w, "Record");
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(d["lanes"][0]["events"], 1, "{d}");
+    assert!(d["sequences"][0]["length"].as_i64() >= Some(12 * Q), "{d}");
+    let path = home.path().join("New.vizdaw");
+    run(&mut app, "file.save_as", json!({"path": path}));
+    let doc = core_model::file::load(&path).unwrap();
+    let notes: Vec<(i64, u8)> = doc
+        .sequences()
+        .values()
+        .flat_map(|s| s.lanes.iter())
+        .filter_map(|l| l.active())
+        .flat_map(|t| t.events.values())
+        .filter_map(|e| match &e.body {
+            EventBody::Note { pitch, .. } => Some((e.tick.0, *pitch)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].0 >= 10 * Q && notes[0].1 == 60, "{notes:?}");
+    app.quit();
+}
+
 /// Ported from `arpeggiates_an_injected_chord_while_recording` (spec
 /// §12.3; README 239): a C major chord held for a bar into "Keys" with an
 /// Up arpeggiator at 1/16 records as C, E, G repeating, each on a

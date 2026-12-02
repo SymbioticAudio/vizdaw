@@ -17,6 +17,7 @@ use core_engine::midi1::Midi1Msg;
 use core_engine::offline::{FAKE_SYNTH_PORT, FakeInput, FakeSynth, OfflineBackend, OfflineSinks};
 use core_engine::record::RecordRequest;
 use core_engine::rt_check::{self, CountingAlloc};
+use core_engine::transport::{PlayEnd, PlayState};
 use core_media::caf::{CafWriter, WriteMode};
 use core_media::stream::{DiskMode, MediaFile};
 use core_model::command::{Command, LaneCmd, RoutingCmd};
@@ -242,6 +243,54 @@ fn recording_never_allocates() {
         0,
         "allocations on xrun and stop"
     );
+    // An open-ended pass (the loop still set, and ignored) from the middle
+    // over the song's end, reloaded on the way; then one that starts past
+    // the end and one near the last frame there is: nothing overflows.
+    engine.set_click(core_engine::metronome::ClickSpec {
+        on: true,
+        gain: 1.0,
+        record_only: false,
+    });
+    for from in [90_000, 1_000_000, u64::MAX - 20_000] {
+        let before = rt_check::count();
+        engine.stop().unwrap();
+        armed_block(&mut b, 512);
+        engine.locate_frame(from).unwrap();
+        let h = engine
+            .start_recording(&RecordRequest {
+                channels: vec![0],
+                range: Some((from, u64::MAX)),
+                ring_frames: 96_000,
+            })
+            .unwrap();
+        let p = engine.begin_play(PlayEnd::Open);
+        p.wait();
+        engine.finish_play(p).unwrap();
+        for i in 0..100u32 {
+            engine.streamer().service();
+            armed_block(&mut b, 1 + (i * 37) % 1024);
+            if i == 50 && from < u64::MAX / 2 {
+                assert!(h.status.run() > 10_000);
+                engine.load(&doc, seq).unwrap();
+            }
+        }
+        if from < u64::MAX / 2 {
+            assert_eq!(engine.state(), PlayState::Playing);
+            // The reload rounds the position to a tick's frame (±1).
+            let at = engine.transport_frames();
+            assert!(at.abs_diff(from + h.status.run()) <= 1, "{at}");
+        }
+        engine.stop_recording().unwrap();
+        armed_block(&mut b, 512);
+        assert_eq!(
+            rt_check::count() - before,
+            0,
+            "allocations in an open-ended pass from {from}"
+        );
+    }
+    engine.set_click(core_engine::metronome::ClickSpec::OFF);
+    log.drain();
+    let before = rt_check::count();
     // A return-latency measurement (plan 5c-2 Task 5) with the transport
     // stopped: installed, its five notes sent and watched for, then
     // removed mid-note on a second run (its note-off sent, the tap

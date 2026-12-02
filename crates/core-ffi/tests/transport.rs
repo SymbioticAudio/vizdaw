@@ -617,9 +617,10 @@ fn loop_wraps_with_an_audio_track() {
     assert!(st.tick < len - PPQ, "did not wrap: {}", st.tick);
 }
 
-/// Sequence "S", 8 bars at 120 BPM: track "Keys" on the built-in synth,
+/// Sequence "S", empty at 120 BPM, locked to `bars` bars (`None`: the one
+/// bar its derived length gives it): track "Keys" on the built-in synth,
 /// MIDI input from "Keys", armed.
-fn armed_keys() -> (std::sync::Arc<Session>, u64) {
+fn armed_keys(bars: Option<i64>) -> (std::sync::Arc<Session>, u64) {
     use core_engine::fixtures::{Builder, Q};
     use core_model::command::{Command, LaneCmd, SequenceCmd};
     use core_model::lane::LaneInput;
@@ -647,7 +648,7 @@ fn armed_keys() -> (std::sync::Arc<Session>, u64) {
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetLength {
         seq,
-        length: SeqLength::Locked(Tick(8 * 4 * Q)),
+        length: bars.map_or(SeqLength::Derived, |n| SeqLength::Locked(Tick(n * 4 * Q))),
     }))
     .unwrap();
     let s = Session::from_document(b.finish()).unwrap();
@@ -660,7 +661,7 @@ fn armed_keys() -> (std::sync::Arc<Session>, u64) {
 /// left.
 fn a_rebuild_during_the_count_in(event: BackendEvent) {
     use core_engine::fixtures::Q;
-    let (s, seq) = armed_keys();
+    let (s, seq) = armed_keys(Some(8));
     s.locate(4 * Q).unwrap();
     s.record(
         seq,
@@ -717,4 +718,55 @@ fn a_rebuild_during_the_count_in_keeps_counting() {
 fn a_rebuild_during_the_count_in_keeps_counting_after_a_rate_change() {
     let _g = serial();
     a_rebuild_during_the_count_in(BackendEvent::SampleRateChanged(48_000.0));
+}
+
+/// A record pass over a derived length has no end: a device rebuild plays
+/// it on past the song's end, from the roll and from the count-in, rather
+/// than from bar 1. (The rebuild still ends the recording pass at the next
+/// `idle`; the open end goes with it.)
+#[test]
+fn a_rebuild_keeps_an_open_pass_open() {
+    use core_engine::fixtures::Q;
+    let _g = serial();
+    for count_in_bars in [0, 1] {
+        let (s, seq) = armed_keys(None);
+        s.locate(8 * Q).unwrap();
+        s.record(
+            seq,
+            vizdaw_ffi::RecordSpecRow {
+                replace: true,
+                punch: None,
+                looped: false,
+                count_in_bars,
+                pre_roll_bars: 0,
+                passes_as_takes: true,
+            },
+        )
+        .unwrap();
+        if count_in_bars > 0 {
+            assert!(wait_for(&s, |st| st.counting_in), "no count-in");
+        } else {
+            assert!(wait_for(&s, |st| st.playing && st.tick > 8 * Q));
+        }
+        let created = hosts_created();
+        simulate_event(BackendEvent::DefaultDeviceChanged);
+        t(&s);
+        assert_eq!(hosts_created(), created + 1, "no rebuild");
+        assert!(
+            wait_for(&s, |st| st.playing && st.tick > 9 * Q),
+            "it did not play on: {:?}",
+            t(&s)
+        );
+        // The pass ends with its tap, and the open end with the pass.
+        s.idle().unwrap();
+        assert!(!s.record_state().unwrap().recording);
+        assert!(wait_for(&s, |st| !st.playing));
+        s.play(seq).unwrap();
+        assert!(
+            wait_for(&s, |st| st.playing && st.tick < 4 * Q),
+            "a plain Play from past the end starts at bar 1"
+        );
+        assert!(wait_for(&s, |st| !st.playing), "and stops at the end");
+        s.close().unwrap();
+    }
 }

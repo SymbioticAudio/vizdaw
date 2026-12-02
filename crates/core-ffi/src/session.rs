@@ -24,6 +24,7 @@ use crate::surfaces::{
 };
 use core_engine::gesture::{GestureMsg, GesturePhase};
 use core_engine::schedule::AutoDest;
+use core_engine::transport::PlayEnd;
 use core_host::PluginHost;
 use core_model::automation::{AutomationMode, AutomationTarget};
 use core_model::command::Command;
@@ -1898,9 +1899,10 @@ impl Session {
             _ => None,
         });
         let looped = inner.looped;
+        let end = until.map_or(PlayEnd::Sequence, PlayEnd::At);
         inner.mark(self.id, true);
         let played = plugins::with(self.id, |p| {
-            host::play(self.id, inner.doc(), id, start, until, looped, p)
+            host::play(self.id, inner.doc(), id, start, end, looped, p)
         })
         .and_then(|r| r);
         let pending = match played {
@@ -8084,11 +8086,19 @@ impl Session {
         if !midi_lanes.is_empty() {
             host::listen_to_midi_sources();
         }
+        // Without a loop a derived length is no end: the song grows with
+        // the take, so the pass rolls until Stop, from past the end too
+        // (controller ruling 2026-12-02). A locked length still ends it.
+        let end = if !spec.looped && s.length == core_model::sequence::SeqLength::Derived {
+            PlayEnd::Open
+        } else {
+            PlayEnd::Sequence
+        };
         // The engine plays (this loads the sequence and locates); the tap
         // goes in before the Play, so the roll is the first block captured.
         inner.mark(self.id, true);
         let played = plugins::with(self.id, |p| {
-            host::play(self.id, &doc, id, Some(play_from), None, spec.looped, p)
+            host::play(self.id, &doc, id, Some(play_from), end, spec.looped, p)
         })
         .and_then(|r| r);
         let mut pending = match played {

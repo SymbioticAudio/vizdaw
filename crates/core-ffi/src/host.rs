@@ -16,7 +16,7 @@ use core_engine::offline::{EventLog, FakeInput, FakeSynth, OfflineBackend, Offli
 use core_engine::record::{RecordHandles, RecordRequest};
 use core_engine::render::Renderer;
 use core_engine::schedule::CompileReport;
-use core_engine::transport::PlayState;
+use core_engine::transport::{PlayEnd, PlayState};
 use core_host::{IdleReport, PluginHost};
 use core_model::document::Document;
 use core_model::ids::{DestId, SeqId};
@@ -1778,9 +1778,9 @@ struct Host {
     /// its next audio block, so `engine.state()` can still say Stopped
     /// right after `play`; a rebuild must resume from this too.
     want_play: bool,
-    /// Where the asked Play stops (Play Selection, plan 4f): a rebuild
-    /// resumes with it.
-    until: Option<Tick>,
+    /// Where the asked Play ends (Play Selection, plan 4f; an open-ended
+    /// record pass): a rebuild resumes with it.
+    end: PlayEnd<Tick>,
     /// The count-in the asked Play sent (set by [`finish_play`], cleared
     /// by [`stop`]): a rebuild before the renderer applied it counts in
     /// from the start (plan release-fixes Task 1).
@@ -1968,7 +1968,7 @@ impl Host {
             seq: SeqId(0),
             looped: false,
             want_play: false,
-            until: None,
+            end: PlayEnd::Sequence,
             count_in: None,
             resumed_at: None,
             epoch: next_epoch(),
@@ -2656,7 +2656,7 @@ fn rebuild(
         count_in,
         drain,
     } = r;
-    let (owner, seq, looped, until) = (old.owner, old.seq, old.looped, old.until);
+    let (owner, seq, looped, end) = (old.owner, old.seq, old.looped, old.end);
     if drain && !park {
         std::thread::sleep(DRAIN);
     }
@@ -2691,14 +2691,14 @@ fn rebuild(
     new.engine.locate_tick(at)?;
     new.resumed_at = Some(at);
     if playing {
-        let mut p = new.engine.begin_play(until);
+        let mut p = new.engine.begin_play(end);
         if let Some((c, done)) = count_in {
             p.resume_count_in(c, done);
         }
         p.wait();
         new.engine.finish_play(p)?;
         new.want_play = true;
-        new.until = until;
+        new.end = end;
         new.count_in = count_in.map(|(c, _)| c);
     }
     new.owner = owner;
@@ -2909,14 +2909,14 @@ fn claim_host(
 /// §5.5): the caller drops every lock and calls [`finish_play`]. A
 /// different owner, sequence or an explicit `start` reloads (stopping
 /// whoever played); otherwise the engine resumes where it stopped.
-/// `until` stops it there (the loop ignored; plan 4f Ruling 9). `Busy`
+/// `end` says where it ends (the loop obeyed only by a plain Play). `Busy`
 /// while a measurement runs (plan 5c-2 Ruling 9).
 pub fn play(
     owner: u64,
     doc: &Document,
     seq: SeqId,
     start: Option<Tick>,
-    until: Option<Tick>,
+    end: PlayEnd<Tick>,
     looped: bool,
     plugins: Option<&mut PluginHost>,
 ) -> Result<HostPlay, VizError> {
@@ -2956,9 +2956,9 @@ pub fn play(
     }
     // The intent is Play from here on: a rebuild during the wait resumes
     // playing, and a Stop during it cancels this Play.
-    let pending = host.engine.begin_play(until);
+    let pending = host.engine.begin_play(end);
     host.want_play = true;
-    host.until = until;
+    host.end = end;
     // Until `finish_play` sends this Play's count-in, none is asked.
     host.count_in = None;
     host.epoch = next_epoch();
@@ -3012,7 +3012,7 @@ pub fn stop(owner: u64) -> Result<(), VizError> {
     match slot.as_mut() {
         Some(h) if h.owner == owner => {
             h.want_play = false;
-            h.until = None;
+            h.end = PlayEnd::Sequence;
             h.count_in = None;
             h.epoch = next_epoch();
             Ok(h.engine.stop()?)
@@ -3268,7 +3268,7 @@ pub fn claim_idle(
     host.owner = owner;
     host.seq = seq;
     host.want_play = false;
-    host.until = None;
+    host.end = PlayEnd::Sequence;
     host.epoch = next_epoch();
     host.ensure_input(wants_audio_input(doc, seq));
     Ok(true)
@@ -3587,7 +3587,7 @@ pub fn stop_recording(owner: u64) -> Result<(), VizError> {
     match slot.as_mut() {
         Some(h) if h.owner == owner => {
             h.want_play = false;
-            h.until = None;
+            h.end = PlayEnd::Sequence;
             h.epoch = next_epoch();
             // Every step runs whatever an earlier one says (Task 11
             // re-review m1): the pass is over for the session either way,
@@ -3737,7 +3737,7 @@ fn install_measure(
     host.owner = owner;
     host.seq = seq;
     host.want_play = false;
-    host.until = None;
+    host.end = PlayEnd::Sequence;
     host.epoch = next_epoch();
     let first = channels.first();
     let mut inputs = vec![first];

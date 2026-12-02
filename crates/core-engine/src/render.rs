@@ -16,7 +16,7 @@ use crate::pool::PoolShared;
 use crate::record::RecordTap;
 use crate::schedule::automation::StripParam;
 use crate::schedule::{AutoDest, MAX_AUTO_LANES, MAX_TARGETS, MIN_RUN, Schedule, TargetIdx};
-use crate::transport::{PlayState, Step, Transport};
+use crate::transport::{PlayEnd, PlayState, Step, Transport};
 use core_model::ids::{PluginInstanceId, StripId};
 use core_model::mixer::ParamId;
 use rtrb::{Consumer, Producer};
@@ -521,13 +521,12 @@ pub enum EngineCmd {
     /// Replace the render graph; it adopts the running graph's inserts and,
     /// with the same shape, its node state.
     SetGraph(Box<Graph>),
-    /// Start playing; `until` (a schedule frame) stops it there instead
-    /// of at the end, ignoring the loop (Play Selection, plan 4f). With
+    /// Start playing, up to `end` (a schedule frame). With
     /// `count_in`, a count-in plays first and the transport rolls when it
     /// ends (plan 5d-1 Ruling 7).
     Play {
-        /// The frame playing stops at.
-        until: Option<u64>,
+        /// Where playing ends.
+        end: PlayEnd<u64>,
         /// The count-in to play before rolling.
         count_in: Option<CountIn>,
         /// Its clicks played before a device rebuild: they are skipped
@@ -1243,9 +1242,9 @@ impl Renderer {
         let roll = self
             .counting
             .as_mut()
-            .and_then(|c| c.rolls(frames).then(|| c.until()));
-        if let Some(until) = roll {
-            self.roll(until);
+            .and_then(|c| c.rolls(frames).then(|| c.end()));
+        if let Some(end) = roll {
+            self.roll(end);
         }
         let length = self.schedule.as_ref().map_or(0, |s| s.length_frames);
         if let Some(t) = self.tap.as_deref_mut() {
@@ -1923,6 +1922,7 @@ impl Renderer {
                             new.tempo.tick_to_frame(old.tempo.frame_to_tick(e)),
                         )
                     });
+                    // An open end stays open over a reload.
                     self.transport.end = self
                         .transport
                         .end
@@ -1981,7 +1981,7 @@ impl Renderer {
                 self.auto_last.fill(f64::NAN);
             }
             EngineCmd::Play {
-                until,
+                end,
                 count_in,
                 count_in_done,
             } => {
@@ -1990,7 +1990,7 @@ impl Renderer {
                     Some(c) if self.transport.state != PlayState::Playing => {
                         self.counting = Some(Counting::new(
                             c,
-                            until,
+                            end,
                             self.cfg.sample_rate,
                             self.latency,
                             count_in_done,
@@ -1999,7 +1999,7 @@ impl Renderer {
                     // A plain Play during a count-in takes over: the clicks stop.
                     _ => {
                         self.counting = None;
-                        self.roll(until);
+                        self.roll(end);
                     }
                 }
             }
@@ -2542,9 +2542,9 @@ impl Renderer {
     }
 
     /// Starts playing (a Play, or the end of its count-in). // RT
-    fn roll(&mut self, until: Option<u64>) {
+    fn roll(&mut self, end: PlayEnd<u64>) {
         let length = self.schedule.as_ref().map_or(0, |s| s.length_frames);
-        self.transport.end = until;
+        self.transport.end = end;
         let rolls = self.transport.state != PlayState::Playing;
         if rolls {
             self.since_start = 0;

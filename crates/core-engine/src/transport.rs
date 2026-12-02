@@ -24,6 +24,37 @@ impl PlayState {
     }
 }
 
+/// Where playing ends without a loop. Every Play says it anew, so none
+/// carries over to a later Play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayEnd<T> {
+    /// At the sequence's length (a plain Play).
+    #[default]
+    Sequence,
+    /// There, or at the sequence's length when that comes first, the loop
+    /// ignored (Play Selection, plan 4f Ruling 9).
+    At(T),
+    /// Nowhere: it plays until Stop, the loop ignored (a record pass over
+    /// a derived length, which grows with what is recorded).
+    Open,
+}
+
+impl<T> PlayEnd<T> {
+    /// The same end, its position through `f`. // RT
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> PlayEnd<U> {
+        match self {
+            PlayEnd::Sequence => PlayEnd::Sequence,
+            PlayEnd::At(t) => PlayEnd::At(f(t)),
+            PlayEnd::Open => PlayEnd::Open,
+        }
+    }
+
+    /// The sequence's length ends playing, and the loop is obeyed. // RT
+    pub fn is_sequence(&self) -> bool {
+        matches!(self, PlayEnd::Sequence)
+    }
+}
+
 /// One piece of a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -78,10 +109,9 @@ pub struct Transport {
     pub pos: u64,
     /// Loop range `[start, end)`; ignored unless `end > start`.
     pub loop_range: Option<(u64, u64)>,
-    /// Where playing stops before the sequence end (Play Selection, plan
-    /// 4f Ruling 9); while it is set the loop is ignored. Every Play sets
-    /// or clears it.
-    pub end: Option<u64>,
+    /// Where playing ends; the loop is ignored unless it is the sequence
+    /// end. Every Play sets it.
+    pub end: PlayEnd<u64>,
     /// Tail length in frames.
     pub tail_frames: u64,
     /// Graph latency `L`: added to the tail, so `ended` fires only after
@@ -98,7 +128,7 @@ impl Transport {
             state: PlayState::Stopped,
             pos: 0,
             loop_range: None,
-            end: None,
+            end: PlayEnd::Sequence,
             tail_frames,
             latency: 0,
             tail_left: 0,
@@ -106,28 +136,32 @@ impl Transport {
         }
     }
 
-    /// The loop playing obeys: the loop range when it is not empty and no
-    /// Play Selection end is set. // RT
+    /// The loop playing obeys: the loop range when it is not empty and
+    /// playing ends with the sequence. // RT
     pub fn active_loop(&self) -> Option<(u64, u64)> {
-        if self.end.is_some() {
+        if !self.end.is_sequence() {
             return None;
         }
         self.loop_range.filter(|(s, e)| e > s)
     }
 
-    /// Where playing ends without a loop: `end` when set (within the
-    /// sequence), else the sequence end. // RT
+    /// The frame playing ends at without a loop (`u64::MAX`: never). // RT
     fn last(&self, length: u64) -> u64 {
-        self.end.map_or(length, |e| e.min(length))
+        match self.end {
+            PlayEnd::Sequence => length,
+            PlayEnd::At(e) => e.min(length),
+            PlayEnd::Open => u64::MAX,
+        }
     }
 
-    /// Starts playing from `pos` (from 0 when at or past `length`, unless
-    /// an `end` is set: a range past the sequence end then ends at once).
+    /// Starts playing from `pos`, or from 0 when at or past `length` and
+    /// playing ends there (a Play Selection past the sequence end ends at
+    /// once; an open end plays on from `pos`).
     pub fn play(&mut self, length: u64) {
         if self.state == PlayState::Playing {
             return;
         }
-        if self.pos >= length && self.end.is_none() {
+        if self.pos >= length && self.end.is_sequence() {
             self.pos = 0;
         }
         self.state = PlayState::Playing;
@@ -165,7 +199,7 @@ impl Transport {
     }
 
     /// Where playing from [`Transport::play_pos`] stops or wraps: the loop
-    /// end or the sequence end. // RT
+    /// end or where playing ends. // RT
     pub fn boundary(&self, length: u64) -> Option<u64> {
         let pos = self.play_pos(length)?;
         Some(match self.active_loop() {

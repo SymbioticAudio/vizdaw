@@ -10,7 +10,7 @@ use core_engine::engine::{Engine, EngineConfig};
 use core_engine::fixtures::{Builder, clicks};
 use core_engine::graph::TestInserts;
 use core_engine::offline::{OfflineBackend, OfflineSinks};
-use core_engine::transport::PlayState;
+use core_engine::transport::{PlayEnd, PlayState};
 
 const BLOCK: u32 = 512;
 
@@ -42,7 +42,7 @@ const BAR: CountIn = CountIn {
 };
 
 fn count_in(engine: &mut Engine, c: CountIn) {
-    let mut p = engine.begin_play(None);
+    let mut p = engine.begin_play(PlayEnd::Sequence);
     p.set_count_in(Some(c));
     p.wait();
     engine.finish_play(p).unwrap();
@@ -136,7 +136,7 @@ fn a_plain_play_during_a_count_in_takes_over() {
     count_in(&mut engine, BAR);
     let (_, states) = render(&engine, &mut out, 10);
     assert!(states.iter().all(|(p, c)| !p && *c));
-    let p = engine.begin_play(None);
+    let p = engine.begin_play(PlayEnd::Sequence);
     engine.finish_play(p).unwrap();
     let (left, states) = render(&engine, &mut out, 185);
     assert!(states[0].0 && !states[0].1, "rolls now, no longer counting");
@@ -202,10 +202,20 @@ fn a_latency_change_mid_count_in_neither_repeats_nor_skips_a_click() {
         beat_frames: 4800.0,
     };
     // Rises by 1000 frames while click 2 sounds (it starts at 4800).
-    let up = counted(Counting::new(c, None, 48_000.0, 0, 0), 30_000, 4900, 1000);
+    let up = counted(
+        Counting::new(c, PlayEnd::Sequence, 48_000.0, 0, 0),
+        30_000,
+        4900,
+        1000,
+    );
     assert_eq!(bursts(&up), 4, "a rise repeats no click");
     // Falls by 2000 frames just before click 3 (due at 2000 + 9600).
-    let down = counted(Counting::new(c, None, 48_000.0, 2000, 0), 30_000, 11_100, 0);
+    let down = counted(
+        Counting::new(c, PlayEnd::Sequence, 48_000.0, 2000, 0),
+        30_000,
+        11_100,
+        0,
+    );
     assert_eq!(bursts(&down), 4, "a fall skips no click");
 }
 
@@ -241,7 +251,7 @@ fn a_latency_drop_of_two_beats_plays_one_click_per_beat() {
     // The first click starts at 256 + 12 000; the latency falls to 0 in
     // the next block, when clicks 1 and 2 are already due.
     let left = counted(
-        Counting::new(c, None, 48_000.0, 12_000, 0),
+        Counting::new(c, PlayEnd::Sequence, 48_000.0, 12_000, 0),
         40_000,
         12_800,
         0,
@@ -269,7 +279,12 @@ fn a_resumed_count_in_plays_only_the_beats_left() {
         per_bar: 4,
         beat_frames: 5120.0,
     };
-    let left = counted(Counting::new(c, None, 48_000.0, 0, 1), 30_000, 0, 0);
+    let left = counted(
+        Counting::new(c, PlayEnd::Sequence, 48_000.0, 0, 1),
+        30_000,
+        0,
+        0,
+    );
     assert_eq!(bursts(&left), 3);
     let at = onsets(&left);
     assert!(at[0] <= 2, "the first click starts the count-in: {at:?}");
@@ -280,7 +295,7 @@ fn a_resumed_count_in_plays_only_the_beats_left() {
         peak(&left, at[0])
     );
     // All four played already: it rolls at once and clicks no more.
-    let mut all = Counting::new(c, None, 48_000.0, 0, 4);
+    let mut all = Counting::new(c, PlayEnd::Sequence, 48_000.0, 0, 4);
     assert!(all.rolls(512), "rolls at the first block");
     let mut l = vec![0.0f32; 512];
     let mut r = vec![0.0f32; 512];

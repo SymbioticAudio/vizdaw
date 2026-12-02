@@ -245,7 +245,7 @@ pub struct AudioLane {
 /// Why a recording must end now (spec §6.2, §12.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ending {
-    /// The transport stopped by itself (the end without a loop).
+    /// The transport stopped by itself (at a locked length, without a loop).
     Ended,
     /// Something went wrong; the message says what.
     Because(String),
