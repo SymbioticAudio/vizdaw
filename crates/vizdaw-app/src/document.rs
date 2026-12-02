@@ -111,9 +111,9 @@ pub struct DocumentModel {
     shows_faults: bool,
     /// The project format and mismatches, as last read.
     pub(crate) project_info: Option<vizdaw_ffi::ProjectInfoRow>,
-    /// The Region name field's draft (the inspector).
     /// The strip's MIDI FX section's editor state.
     pub(crate) input_fx: crate::input_fx::InputFx,
+    /// The Region name field's draft (the inspector).
     pub(crate) region_name_draft: Option<crate::inspector::RegionNameDraft>,
     pub(crate) media_version: u64,
     /// Disk too slow was dismissed; a transport read without an underrun

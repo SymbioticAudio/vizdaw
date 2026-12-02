@@ -139,6 +139,8 @@ impl DocumentModel {
 
     /// Opens the parameters draft for a reference block of track `lane`.
     pub fn edit_reference(&mut self, lane: u64, block: &BlockRow) {
+        // A draft left by an earlier sheet must never be reused for this block.
+        self.reference_draft = None;
         let (Some(seq), Some(id)) = (self.selected_seq(), block.events.first()) else {
             return;
         };

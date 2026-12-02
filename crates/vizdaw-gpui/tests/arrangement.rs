@@ -698,6 +698,15 @@ impl Setup {
             .read_with(&self.cx, |a, _| f(a.store.document(doc).unwrap()))
     }
 
+    fn model_mut(&mut self, f: impl FnOnce(&mut vizdaw_app::DocumentModel)) {
+        let doc = self.doc();
+        self.app.update(&mut self.cx, |a, cx| {
+            a.store.with_document(doc, |d, _| f(d));
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
     fn selection(&mut self) -> SelectionRow {
         self.model(|d| d.selection().clone())
     }
@@ -2236,6 +2245,35 @@ fn the_steppers_follow_their_toggles(cx: &mut TestAppContext) {
     assert!(s.element("button", "Increase Repeats").enabled);
     s.click("checkbox", "Fill the length with repeats");
     assert!(!s.element("button", "Increase Repeats").enabled);
+}
+
+#[gpui::test]
+fn parameters_on_a_missing_row_does_not_reuse_a_stale_draft(cx: &mut TestAppContext) {
+    // The block lists event 7, but the lane read holds only an older
+    // reference (event 8): Parameters... finds no row for the block.
+    let f = reference_fake(2);
+    f.set_events(
+        3,
+        30,
+        vec![EventRow {
+            kind: EventKindRow::Reference,
+            ref_seq: Some(2),
+            duration: 4 * BAR,
+            ref_loops: 2,
+            ..EventRow::blank(8, 0, EventKindRow::Reference)
+        }],
+    );
+    let mut s = setup(cx, f);
+    // A draft left behind for reference 8 (its sheet was taken down by hand).
+    let mut old = reference_block(0, 4 * BAR, "Old");
+    old.events = vec![8];
+    s.model_mut(|d| d.edit_reference(30, &old));
+    assert_eq!(s.model(|d| d.reference_draft().map(|r| r.event)), Some(8));
+    s.fake.clear_calls();
+    open_parameters(&mut s);
+    assert_eq!(sheet_label(&mut s), None);
+    assert!(s.model(|d| d.reference_draft().is_none()));
+    assert!(reference_edits(&s).is_empty());
 }
 
 struct NoCalls;

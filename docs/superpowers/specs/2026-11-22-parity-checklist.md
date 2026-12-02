@@ -413,7 +413,7 @@ Maps is opened from two places.
 
 | Sheet | Where | Mac | Linux |
 |---|---|---|---|
-| Reference (`ReferenceSheet`) | document | S10m (`sheets` tests; on screen: M38) | |
+| Reference (`ReferenceSheet`) | document | S10m (tests in `crates/vizdaw-gpui/tests/arrangement.rs`; on screen: M38) | |
 | Some audio files of this project are missing or changed (`RelinkSheet`) | document | S7 (sheet), S10j (Relink… from the pool; `gpui_relinks_imported_media`) | S10j (CI run 46766261639) |
 | Bounce | document | | |
 | Export for Another DAW | document | S7c (`tests/for_daw.rs`; on screen: M36) | |
