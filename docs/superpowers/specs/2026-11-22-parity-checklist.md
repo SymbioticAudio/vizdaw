@@ -391,7 +391,7 @@ editors). The record popover is a popover, not a window.
 | Media Pool | `media-pool` | S10j (window and right pane; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
 | Plugin Manager | `plugins` | S10a (`gpui_plugin_manager_lists_toggles_and_rescans`; on screen: M26) | S10a (CI run 46060100604; on screen: L32) |
 | Song Notes | `window.song_notes` (opens the notes file in the system's editor, not a window of its own) | S10j (`song_notes` tests; the channel answers the path; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
-| Licences | `licences` | | |
+| Licences | `licences` | S10k (`licences` and `licences_window` tests; on screen: M36) | |
 | Settings: Appearance | Settings tab | S9b (user themes: later) | S9b (CI; on screen: L27) |
 | Settings: Editing | Settings tab | S9c (no consumers yet: backlog) | S9c (CI; on screen: owner check) |
 | Settings: Keys | Settings tab | S9c, S9d (Learn MIDI) | S9c, S9d (CI 45941286835; Learn MIDI; on screen: L28) |
@@ -416,19 +416,19 @@ Maps is opened from two places.
 | Reference (`ReferenceSheet`) | document | | |
 | Some audio files of this project are missing or changed (`RelinkSheet`) | document | S7 (sheet), S10j (Relink… from the pool; `gpui_relinks_imported_media`) | S10j (CI run 46766261639) |
 | Bounce | document | | |
-| Export for Another DAW | document | | |
-| Export DAWproject | document | | |
-| Export AAF | document | | |
-| Import AAF | document | | |
+| Export for Another DAW | document | S7c (`tests/for_daw.rs`; on screen: M36) | |
+| Export DAWproject | document | S7c (`tests/dawproject.rs`; on screen: M36) | |
+| Export AAF | document | S7c (`tests/aaf.rs`; on screen: M36) | |
+| Import AAF | document | S7c (`tests/aaf.rs`; on screen: M36) | |
 | Track synth (`TrackSynthSheet`, titled "Track" and the synth name) | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
 | New MIDI Destination | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
 | Destination editor (`DestinationEditorSheet`) | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
 | Co-Producer approval (`CoProducerApprovalSheet`) | document | | |
-| Import MIDI File | document | | |
-| Export MIDI (`MidiExportSheet`) | document | | |
-| Report: Export Report, Merge Report, Import Report (`ReportSheet`) | document | | |
-| Project Settings | document | | |
-| Merge DAWproject | document | | |
+| Import MIDI File | document | S7c (`tests/import_midi.rs`; on screen: M36) | |
+| Export MIDI (`MidiExportSheet`) | document | S7c (`tests/export_midi.rs`; on screen: M36) | |
+| Report: Export Report, Merge Report, Import Report (`ReportSheet`) | document | S7c (`tests/report.rs`; on screen: M36) | |
+| Project Settings | document | S7c (`tests/project_settings.rs`; on screen: M36) | |
+| Merge DAWproject | document | S7c (`tests/merge.rs`; on screen: M36) | |
 | Customize Transport Bar | document and mixer windows | S9c (on screen: pending) | S9c (CI; on screen: L29) |
 | MIDI Learn Maps | mixer and panes (two `.sheet(` sites, one sheet) | S9d (on screen: M25) | S9d (CI; on screen: L31) |
 | Comment (`CommentSheet`) | sequence sidebar | | |
@@ -442,7 +442,7 @@ Maps is opened from two places.
 |---|---|---|---|
 | Recovered Recordings | document | S7b, S8a (`record.recover`; never shown under the channel) | S7b, S8a (Move to Trash: gap H4) |
 | Document alert (its title is set per error) | document | | |
-| Replace question (MIDI import and export) | MidiSheets | | |
+| Replace question (MIDI import and export) | MidiSheets | S7c (`tests/import_midi.rs`, `tests/export_midi.rs`; on screen: M36) | |
 | MIDI Learn alert (title set per error) | MIDI Learn Maps | S9d (a red line in the sheet when it is open) | S9d (CI; on screen: L31) |
 | Surfaces alert (title set per error) | Settings > Surfaces | S9d | S9d (CI; offline fake transport: no MIDI ports until H3) |
 | Delete notes and copies? | Settings > Co-Producer | | |
@@ -499,7 +499,7 @@ a group of by-eye steps the GPUI app must pass.
 | Heading | Mac | Linux |
 |---|---|---|
 | Plugins (plan 3c) | S10a (browser, inserts, EQ, Manager, launch scan, control verbs) | S10a (CI run 46060100604) |
-| Editors (plan 4a) | | |
+| Editors (plan 4a) | S10k (26's Light menu and 27's Blocks menu: `gpui_arrangement_blocks_and_light_menus`; on screen: M36; the rest: open) | |
 | Piano roll (plan 4b) | | |
 | List editor and Select and Modify (plan 4c) | S4 (List editor), S10b (Select and Modify), S10c (Strip Chart Line and Automation Target: `gpui_modify_strip_chart_line_sets_velocities`) | S4, S10b (CI run 46095836737), S10c (CI run 46121632090) |
 | Strip Chart and automation (plan 4d) | S10c (Strip Chart, Controllers pane, automation rows in the list, the panel's Strip Chart Line and Automation Target; torn-off windows: S10e; on screen: M28) | S10c (CI run 46121632090; on screen: L34) |
@@ -507,7 +507,7 @@ a group of by-eye steps the GPUI app must pass.
 | Drum grid (plan 4e) | S10d (Drum Grid, bar, row headers, Drum menu; torn-off windows: S10e; on screen: M29) | S10d (CI run 46143767072; on screen: L35) |
 | Keys and step entry (plan 4f) | | |
 | Audio playback (plan 5a) | S7 (import, formats, convert), S10j (`gpui_audio_import_plays_and_reports_media` complete; by hand: M35) | S10j (CI run 46766261639) |
-| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later); S10j (123–125, 127–128: the Media Pool, relink and retention; by hand: M35; drag-in 122 and the region handles 119–120: later) | S10g (CI run 46621383497), S10j (CI run 46766261639) |
+| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later); S10j (123–125, 127–128: the Media Pool, relink and retention; by hand: M35; drag-in 122: S10k (the arrangement; the region strip: later); the region handles 119–120: later) | S10g (CI run 46621383497), S10j (CI run 46766261639) |
 | Recording (plan 5c) | | |
 | Synth tracking (plan 5c-2) | S10h, S10i (140–142 by e2e; the sheets: `destination_sheets`; 143 by hand: M34) | S10h (CI run 46699195908) |
 | Record UI and monitoring (plans 5d-1 and 5d-2) | S10i (155–157 only; the rest: later) | S10i (CI run 46748417401) |
@@ -525,11 +525,11 @@ a group of by-eye steps the GPUI app must pass.
 | MIDI input effects (plan 5g-1) | S10h (`lane.set_input_fx` on the channel only; the strip's MIDI FX section: later slice) | S10h (CI run 46699195908) |
 | MIDI strips (plan 5g-1b) | | |
 | MPE input and output (plan 5g-2) | S10h (251, and 252's menu half; by ear: M33; `records_mpe_as_per_note_expression`: later) | S10h (CI run 46699195908) |
-| MIDI files (plan 6a) | | |
-| Export for another DAW (plan 6b) | | |
+| MIDI files (plan 6a) | S7c (sheets), S10k (`gpui_midi_files_round_trip_over_the_channel`; 260: the drop, `file_drop` tests; by hand: M36; 261's file-manager open: later; 266: later, Inspector) | |
+| Export for another DAW (plan 6b) | S7c (sheets), S10k (`gpui_exports_for_another_daw_over_the_channel`; 273's drop then export: `drop_import` tests; by hand: M36, M18) | |
 | Crossfades (plan 6c) | S10f (the Audio Editor's Crossfade box, shape and X handle; the Region menu's Crossfade and Remove Crossfade: later Region slice); S10g (Region › Crossfade and Remove Crossfade, `region.crossfade`, `region.remove_crossfade`, `gpui_crossfades_over_the_channel`; the arrangement's X handle: later) | S10f (CI run 46571354712); S10g (CI run 46621383497) |
-| DAWproject (plan 6d) | | |
-| DAWproject merge (plan 6e) | | |
+| DAWproject (plan 6d) | S7c (sheets), S10k (`gpui_dawproject_round_trip_over_the_channel`; by hand: M36, M18; 287's file-manager and Dock opens: later) | |
+| DAWproject merge (plan 6e) | S7c (sheets), S10k (`gpui_dawproject_merge_over_the_channel`, and AAF 300–309: `gpui_aaf_round_trip_over_the_channel`; by hand: M36; 297 and 308's Dock opens: later) | |
 | Fader groups, VCAs and the transport bar (plan groups-vcas-transport) | | |
 | Small fixes on `next` (after the beta) | S10i (460 only: `the_destination_editor_edits_the_name_port_and_channel`; the rest: later) | S10i (CI run 46748417401) |
 
@@ -565,12 +565,12 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | arpeggiates_an_injected_chord_while_recording | S8a | S8a |
 | midi_mix_reaches_state_get | S6b | S6b |
 | records_mpe_as_per_note_expression | | |
-| midi_files_round_trip_over_the_channel | | |
-| exports_for_another_daw_over_the_channel | | |
+| midi_files_round_trip_over_the_channel | S10k (`gpui_midi_files_round_trip_over_the_channel`, every Swift step) | |
+| exports_for_another_daw_over_the_channel | S10k (`gpui_exports_for_another_daw_over_the_channel`, every Swift step; Linux: the WAV stems' re-import refused until H4) | |
 | crossfades_over_the_channel | S10g (`gpui_crossfades_over_the_channel`) | S10g (CI run 46621383497) |
-| dawproject_round_trip_over_the_channel | | |
-| aaf_round_trip_over_the_channel | | |
-| dawproject_merge_over_the_channel | | |
+| dawproject_round_trip_over_the_channel | S10k (`gpui_dawproject_round_trip_over_the_channel`, every Swift step) | |
+| aaf_round_trip_over_the_channel | S10k (`gpui_aaf_round_trip_over_the_channel`, every Swift step) | |
+| dawproject_merge_over_the_channel | S10k (`gpui_dawproject_merge_over_the_channel`, every Swift step) | |
 | multiq_install_and_switch_over_the_channel | S9c (`gpui_multiq_install_and_switch_over_the_channel`) | S9c (unavailable branch, CI run 45876230282) |
 | default_eq_and_new_bus_over_the_channel | S6b, S9c (default-EQ steps in `gpui_new_bus_and_sends_over_the_channel`) | S6b, S9c (CI run 45876230282) |
 | takes_and_layered_midi_loop_over_the_channel | S10h (`gpui_takes_and_layered_midi_loop_over_the_channel`; the header menu's Takes by UI) | S10h (CI run 46699195908) |

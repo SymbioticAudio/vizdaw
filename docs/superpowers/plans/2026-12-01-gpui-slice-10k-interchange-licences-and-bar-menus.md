@@ -493,3 +493,12 @@
 - Ruling 3: no e2e for the drop and Licences. Confirm, or ask for a channel verb.
 - Ruling 6: the Linux licence folder and its note. Confirm the path and the wording.
 - Ruling 9: the GPUI `THIRD-PARTY.txt` waits for packaging. Confirm, since the design wants GPUI's notice in the window by release.
+
+## Outcome (2026-12-01)
+
+Six tasks, in the commits 9eb93042..HEAD (Task 1 to 2e391766, Task 2 to e43a2d90, Task 3 to ffa94a32, Task 4 to aa66da12, Task 5 to 02359e91, then this docs commit), each task reviewed; every review clean. The Linux checklist cells stay empty for the controller's post-CI tick. Controller rulings, with their cost if wrong:
+
+1. Task 3: fade and gain handle hits cannot be ignored in Light mode yet, since GPUI has no arrangement region handles; the rule went onto the backlog's "The Region menu" row (`ArrangementView.swift:162`). Cost if wrong: none.
+2. Task 4: the Licences text cannot be selected or copied, and the list has no arrow keys (Ruling 5); this has its own backlog row. The GPUI `THIRD-PARTY.txt` row was already added by Task 4 (Ruling 9), so Task 6 did not add it twice. Cost if wrong: a user copies a licence from the bundle's files.
+3. Task 5: the e2e counts (1, 12, 1) were read from the demo as it is. Cost if wrong: none.
+4. Task 6: the tick-only rows (the five interchange e2e tests) are ticked from the existing GPUI tests; the file-manager and Dock opens (261, 287, 297, 308) and 266's Region name went to the backlog and the checklist's "later". The minors went to "GPUI slice 10k: review leftovers". Cost if wrong: none.
