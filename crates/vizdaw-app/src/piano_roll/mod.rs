@@ -8,6 +8,7 @@
 mod drag;
 mod geometry;
 mod model;
+mod region_strip;
 mod settings;
 
 pub use drag::{
@@ -18,4 +19,9 @@ pub use geometry::{
     is_black, key_label,
 };
 pub use model::{LaneNotes, PianoRollModel, PianoRollReveal};
+pub use region_strip::{
+    AUDIO, GROUP, MOVE_REGION, NO_STRIP_MESSAGE, ROW_HEIGHT, RegionHit, RegionItem, RegionLane,
+    RegionLine, SIDE, height, hit, lines, move_command, mute_rect, rect, solo_rect, strip_label,
+    title_covered,
+};
 pub use settings::PianoRollSettings;
