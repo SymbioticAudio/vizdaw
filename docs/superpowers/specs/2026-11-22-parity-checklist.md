@@ -233,7 +233,7 @@ item (false: keys, the Keys settings and the control channel only).
 | automation.set_mode | Mixer | Set Automation Mode |  | false | S6a | S6a |
 | automation.gesture | Mixer | Automation Gesture |  | false | S6a | S6a |
 | automation.release_all | Mixer | Release Channel Touches |  | false | S6a | S6a |
-| automation.write | Mixer | Write Automation |  | false | S10l (`automation_write_on_the_developer_channel`; on the Co-Producer socket only through `co_producer.apply`) | |
+| automation.write | Mixer | Write Automation |  | false | S10l (`automation_write_on_the_developer_channel`; on the Co-Producer socket only through `co_producer.apply`) | S10l (CI run 46851446070) |
 | mixer.new_bus | Mixer | New Bus |  | false | S6a | S6a |
 | mixer.make_mine | Mixer | Make Mine |  | false | S10h (`mixer_commands` and GPUI strip tests; a marked strip is not reachable over the channel; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
 | mixer.set_colour | Mixer | Colour |  | false | S6b | S6b |
@@ -356,10 +356,10 @@ item (false: keys, the Keys settings and the control channel only).
 | plugins.new_channel_eq | Settings | Put an EQ on New Channels |  | false | S9c | S9c |
 | plugins.install_multiq | Settings | Install Multi-Q for Other Apps |  | false | S9c | S9c (unavailable: no bundled EQ on Linux) |
 | plugins.default_eq | Settings | EQ for New Channels |  | false | S9c | S9c |
-| settings.co_producer | Settings | Co-Producer |  | false | S10l (`co_producer_channel`, `settings_co_producer`; `gpui_co_producer_over_mcp`) | |
-| settings.co_producer_answer | Settings | Answer Co-Producer Approval |  | false | S10l (`co_producer_sheet`; `gpui_co_producer_approval_over_mcp`) | |
-| settings.co_producer_metrics | Settings | Count Where My Time Goes |  | false | S10l (`co_producer_channel`, `co_producer_probe`; `gpui_co_producer_time_over_mcp`) | |
-| settings.delete_time_records | Settings | Delete All Time Records |  | false | S10l (`settings_co_producer`; `gpui_co_producer_time_over_mcp`) | |
+| settings.co_producer | Settings | Co-Producer |  | false | S10l (`co_producer_channel`, `settings_co_producer`; `gpui_co_producer_over_mcp`) | S10l (CI run 46851446070) |
+| settings.co_producer_answer | Settings | Answer Co-Producer Approval |  | false | S10l (`co_producer_sheet`; `gpui_co_producer_approval_over_mcp`) | S10l (CI run 46851446070) |
+| settings.co_producer_metrics | Settings | Count Where My Time Goes |  | false | S10l (`co_producer_channel`, `co_producer_probe`; `gpui_co_producer_time_over_mcp`) | S10l (CI run 46851446070) |
+| settings.delete_time_records | Settings | Delete All Time Records |  | false | S10l (`settings_co_producer`; `gpui_co_producer_time_over_mcp`) | S10l (CI run 46851446070) |
 
 ### Key Bindings
 
@@ -400,7 +400,7 @@ editors). The record popover is a popover, not a window.
 | Settings: Automation | Settings tab | S9a | S9a (CI; on screen: L26) |
 | Settings: Surfaces | Settings tab | S9d (on screen: M23, M24) | S9d (CI; no MIDI ports until H3; on screen: L30) |
 | Settings: Plug-ins | Settings tab | S9c | S9c (CI; no bundled EQ) |
-| Settings: Co-Producer | Settings tab | S10l (`settings_co_producer`; on screen: M37) | |
+| Settings: Co-Producer | Settings tab | S10l (`settings_co_producer`; on screen: M37) | S10l (CI run 46851446070; on screen: L43) |
 
 ## Sheets and dialogs
 
@@ -423,7 +423,7 @@ Maps is opened from two places.
 | Track synth (`TrackSynthSheet`, titled "Track" and the synth name) | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
 | New MIDI Destination | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
 | Destination editor (`DestinationEditorSheet`) | document | S10i (`destination_sheets`; on screen: M34) | S10i (CI run 46748417401; on screen: L40) |
-| Co-Producer approval (`CoProducerApprovalSheet`) | document | S10l (`co_producer_sheet`; never under the channel: `settings.co_producer_answer`; on screen: M37) | |
+| Co-Producer approval (`CoProducerApprovalSheet`) | document | S10l (`co_producer_sheet`; never under the channel: `settings.co_producer_answer`; on screen: M37) | S10l (CI run 46851446070; on screen: L43) |
 | Import MIDI File | document | S7c (`tests/import_midi.rs`; on screen: M36) | |
 | Export MIDI (`MidiExportSheet`) | document | S7c (`tests/export_midi.rs`; on screen: M36) | |
 | Report: Export Report, Merge Report, Import Report (`ReportSheet`) | document | S7c (`tests/report.rs`; on screen: M36) | |
@@ -445,8 +445,8 @@ Maps is opened from two places.
 | Replace question (MIDI import and export) | MidiSheets | S7c (`tests/import_midi.rs`, `tests/export_midi.rs`; on screen: M36) | |
 | MIDI Learn alert (title set per error) | MIDI Learn Maps | S9d (a red line in the sheet when it is open) | S9d (CI; on screen: L31) |
 | Surfaces alert (title set per error) | Settings > Surfaces | S9d | S9d (CI; offline fake transport: no MIDI ports until H3) |
-| Delete notes and copies? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | |
-| Delete all time records? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | |
+| Delete notes and copies? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | S10l (CI run 46851446070; on screen: L43) |
+| Delete all time records? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | S10l (CI run 46851446070; on screen: L43) |
 | Delete this sequence and every reference to it? | sequence sidebar | | |
 | Replace the (EQ name) in your Components folder? | Settings > Plug-ins | S9c | Linux gap (no bundled EQ) |
 
@@ -488,7 +488,7 @@ a group of by-eye steps the GPUI app must pass.
 
 | Heading | Mac | Linux |
 |---|---|---|
-| Co-Producer, time coaching and close prompts (README 395-438) | S10l (395–432 by hand: M37; 433–438: S2's close and quit questions) | |
+| Co-Producer, time coaching and close prompts (README 395-438) | S10l (395–432 by hand: M37; 433–438: S2's close and quit questions) | S10l (CI run 46851446070; on screen: L43) |
 | Fader groups, VCAs and the transport bar (README 439-456) | | |
 | Hand checks from the plan's reviews | | |
 | Small fixes (README 457-464) | | |
@@ -574,14 +574,14 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | multiq_install_and_switch_over_the_channel | S9c (`gpui_multiq_install_and_switch_over_the_channel`) | S9c (unavailable branch, CI run 45876230282) |
 | default_eq_and_new_bus_over_the_channel | S6b, S9c (default-EQ steps in `gpui_new_bus_and_sends_over_the_channel`) | S6b, S9c (CI run 45876230282) |
 | takes_and_layered_midi_loop_over_the_channel | S10h (`gpui_takes_and_layered_midi_loop_over_the_channel`; the header menu's Takes by UI) | S10h (CI run 46699195908) |
-| co_producer_over_mcp | S10l (`gpui_co_producer_over_mcp`) | |
+| co_producer_over_mcp | S10l (`gpui_co_producer_over_mcp`) | S10l (CI run 46851446070) |
 | co_producer_librarian_over_mcp | | |
-| co_producer_approval_over_mcp | S10l (`gpui_co_producer_approval_over_mcp`) | |
+| co_producer_approval_over_mcp | S10l (`gpui_co_producer_approval_over_mcp`) | S10l (CI run 46851446070) |
 | co_producer_chores_over_mcp | | |
 | co_producer_mixer_over_mcp | | |
 | co_producer_creative_over_mcp | | |
 | release_fixes_over_the_channel | | |
-| co_producer_time_over_mcp | S10l (`gpui_co_producer_time_over_mcp`) | |
+| co_producer_time_over_mcp | S10l (`gpui_co_producer_time_over_mcp`) | S10l (CI run 46851446070) |
 | co_producer_import_midi_is_refused | | |
 | control_close_of_a_dirty_song_does_not_prompt | S2 | S2 |
 | app_quit_refuses_while_a_song_is_unsaved | S2 | S2 |
