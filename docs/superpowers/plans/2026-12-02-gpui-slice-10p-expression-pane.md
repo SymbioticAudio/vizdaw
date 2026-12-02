@@ -1178,7 +1178,7 @@ Each gets or keeps a backlog row (Task 8) where it is a gap.
 4. **The stroke model lives in the app crate** (`ExpressionStroke`), as 10o's `StripPointer` does, so Swift's view tests port as model tests. A cancel or an end acts only on the gesture its own stroke opened (its serial).
 5. **The kind menu** is the roll bar's in-window menu (`bar_menu`), opened by a press in the side column.
    - Its items are toggles: on/off stands for Swift's checkmark.
-   - The side column is recorded as a `button` labelled with the short title ("Bend"), so the channel and VoiceOver users can reach the menu. Swift drew the title only.
+   - The side column is recorded as a `button` labelled with the short title ("Bend"), so the channel and screen-reader users can reach the menu. Swift drew the title only.
 6. **No help text on the "Expression" toggle.** Swift's `Toggle` had none (`S/PianoRollPane.swift:71`). 10o's "Audio" help is left as it is.
 7. **No new control-channel command.** Swift had none for the pane. The e2e taps by point and clicks the menu by point. Strokes and the toggle are covered by the GPUI tests and by hand.
 8. **The pane shows without an edit track**, with its title and centre line and no notes (`E/ExpressionPaneView.swift:90-93`). A stroke then writes nothing.
@@ -1190,4 +1190,10 @@ Each gets or keeps a backlog row (Task 8) where it is a gap.
 
 ## Outcome
 
-(Filled in by Task 8.)
+Seven implementation tasks plus this docs task (d258ef53 plan commit; implementation 6a414569..ff4ce97e, then this docs commit), each task reviewed and approved, with no fix round. Controller rulings, with their cost if wrong:
+
+1. Planning rulings 1-8 stand as written (per-note expression only; the kind stays raw JSON with a typed accessor; the stroke model is `ExpressionStroke` in the app crate). Cost if wrong: a rework of the pane's model.
+2. Ruling 3: a roll under 176 pt clips the pane's bottom instead of shrinking it as Swift does. Cost if wrong: a cut-off pane in a very short roll.
+3. Ruling 7: the e2e taps the pane and menu by point and draws no stroke (no `ui.drag`); strokes and the toggle are covered by GPUI tests and by hand (M41/L47). Cost if wrong: no channel coverage of a stroke.
+4. Task 7 added no exact-mode test; `tests/expression.rs` and the older gesture-origin test in `exact_mode.rs` cover it, and Task 8 reworded that test's stale comment.
+5. Left out, with backlog rows: the short-roll shrink, typed values, the pane's accessibility, the e2e stroke and the roll bar at narrow widths. The review's minors are in the "GPUI slice 10p: review leftovers" row. A built-in cross-platform audio editor (owner, 2026-12-02) is logged for after 27.1.
