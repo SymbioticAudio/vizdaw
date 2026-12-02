@@ -136,6 +136,8 @@ impl RowHeights {
     /// The sends with none: the heading, a 2-point gap and the 24-point
     /// menu.
     pub const SENDS: f64 = Self::HEADING + 2. + 24.;
+    /// The most slots a MIDI FX chain holds.
+    pub const MIDI_FX_MAX: usize = 8;
     /// The output menu.
     pub const OUTPUT: f64 = 24.;
     /// The medium pan knob's hit size.
@@ -157,6 +159,19 @@ impl RowHeights {
         Self::HEADING + n as f64 * Self::SLOT + (n + 1) as f64 * Self::PART_GAP + Self::ADD
     }
 
+    /// The MIDI FX section with `n` slots: the heading, then the slots
+    /// and the "+" (while `n < 8`), each after a 2-point gap. With none it
+    /// is [`RowHeights::INSERTS`].
+    pub fn midi_fx(n: usize) -> f64 {
+        let n = n.min(Self::MIDI_FX_MAX);
+        let add = if n < Self::MIDI_FX_MAX {
+            Self::PART_GAP + Self::ADD
+        } else {
+            0.
+        };
+        Self::HEADING + n as f64 * (Self::PART_GAP + Self::SLOT) + add
+    }
+
     /// The sends with `n` sends: the heading, the sends and the menu, two
     /// points apart.
     pub fn sends(n: usize) -> f64 {
@@ -165,8 +180,8 @@ impl RowHeights {
 }
 
 /// One strip's rows and heights. `input`: the strip has an input track.
-/// The MIDI FX section is not drawn in this slice and takes no row.
-pub fn rows_of(s: &StripRow, input: bool) -> BTreeMap<StripRowKind, f64> {
+/// `midi_fx`: the strip has the MIDI FX section, with this many slots.
+pub fn rows_of(s: &StripRow, input: bool, midi_fx: Option<usize>) -> BTreeMap<StripRowKind, f64> {
     let mut rows = BTreeMap::from([
         (StripRowKind::Header, RowHeights::header(s.group.is_some())),
         (StripRowKind::Eq, RowHeights::EQ),
@@ -174,6 +189,9 @@ pub fn rows_of(s: &StripRow, input: bool) -> BTreeMap<StripRowKind, f64> {
     ]);
     if s.instrument.is_some() || s.kind == StripKindRow::BuiltinSynth {
         rows.insert(StripRowKind::Instrument, RowHeights::SLOT);
+    }
+    if let Some(n) = midi_fx {
+        rows.insert(StripRowKind::MidiFx, RowHeights::midi_fx(n));
     }
     if input {
         rows.insert(StripRowKind::Input, RowHeights::INPUT);
@@ -193,10 +211,11 @@ pub fn vca_rows() -> BTreeMap<StripRowKind, f64> {
 }
 
 /// An external MIDI destination's strip's rows (Swift `MidiStripCells`):
-/// the header and the pan (its MIDI FX section waits for its slice).
-pub fn midi_rows() -> BTreeMap<StripRowKind, f64> {
+/// the header, the MIDI FX section with `midi_fx` slots, and the pan.
+pub fn midi_rows(midi_fx: usize) -> BTreeMap<StripRowKind, f64> {
     BTreeMap::from([
         (StripRowKind::Header, RowHeights::HEADER),
+        (StripRowKind::MidiFx, RowHeights::midi_fx(midi_fx)),
         (StripRowKind::Pan, RowHeights::PAN),
     ])
 }

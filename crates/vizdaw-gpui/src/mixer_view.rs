@@ -1338,9 +1338,17 @@ fn gather(
     let rows: Vec<BTreeMap<StripRowKind, f64>> = all
         .iter()
         .map(|c| match c {
-            Column::Mixer(MixerColumn::Audio(s)) => rows_of(s, m.can_arm(d, s)),
+            Column::Mixer(MixerColumn::Audio(s)) => rows_of(
+                s,
+                m.can_arm(d, s),
+                m.shows_midi_fx(s)
+                    .then(|| m.midi_fx_lane(d, s, p).map_or(0, |l| l.input_fx.len())),
+            ),
             Column::Mixer(MixerColumn::Vca(_)) => vca_rows(),
-            Column::Mixer(MixerColumn::Midi(_)) | Column::Track { .. } => midi_rows(),
+            Column::Mixer(MixerColumn::Midi(x)) => {
+                midi_rows(m.midi_lane(d, x.id, p).map_or(0, |l| l.input_fx.len()))
+            }
+            Column::Track { lane, .. } => midi_rows(lane.input_fx.len()),
         })
         .collect();
     let has_vcas = !m.vcas().is_empty();

@@ -29,6 +29,7 @@ pub mod external;
 pub mod for_daw;
 pub mod formats;
 pub mod growing_take;
+pub mod input_fx;
 pub mod inspector;
 pub mod interchange;
 pub mod interchange_commands;

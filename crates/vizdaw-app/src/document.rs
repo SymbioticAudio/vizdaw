@@ -112,6 +112,8 @@ pub struct DocumentModel {
     /// The project format and mismatches, as last read.
     pub(crate) project_info: Option<vizdaw_ffi::ProjectInfoRow>,
     /// The Region name field's draft (the inspector).
+    /// The strip's MIDI FX section's editor state.
+    pub(crate) input_fx: crate::input_fx::InputFx,
     pub(crate) region_name_draft: Option<crate::inspector::RegionNameDraft>,
     pub(crate) media_version: u64,
     /// Disk too slow was dismissed; a transport read without an underrun
@@ -328,6 +330,7 @@ impl DocumentModel {
             shows_faults: false,
             project_info: None,
             region_name_draft: None,
+            input_fx: Default::default(),
             media_version: 0,
             disk_warning_dismissed: Arc::new(AtomicBool::new(false)),
             opened_file: false,
@@ -392,6 +395,8 @@ impl DocumentModel {
             .is_none_or(|id| !s.sequences.iter().any(|q| q.id == id));
         if gone {
             self.selected_seq = first_sequence(&s);
+            // The MIDI FX editor closes with the sequence it showed.
+            self.input_fx.close();
         }
         let slots = self.slot_states();
         self.editor.prune(&s);
@@ -588,6 +593,7 @@ impl DocumentModel {
             return;
         }
         self.selected_seq = seq;
+        self.input_fx.close();
         self.refresh_lanes();
         // Step entry ends the moment another sequence is shown.
         self.check_step_target();
