@@ -105,6 +105,15 @@ pub struct DocumentModel {
     /// The error showing, if any.
     pub alert: Option<AlertItem>,
     selected_seq: Option<u64>,
+    /// The sequence whose name is being typed in the Sequences pane.
+    pub(crate) renaming_seq: Option<u64>,
+    pub(crate) rename_draft: String,
+    /// The comment being typed in the Sequences pane.
+    pub(crate) comment_draft: Option<crate::sequences::CommentDraft>,
+    /// The keyboard slot being typed in the Sequences pane.
+    pub(crate) slot_draft: Option<crate::sequences::KeySlotDraft>,
+    /// A used sequence waiting for the delete to be confirmed.
+    pub(crate) pending_delete: Option<u64>,
     /// The sequences a reference was opened from, for Back.
     pub(crate) navigation: Vec<u64>,
     /// The reference parameters being edited.
@@ -354,6 +363,11 @@ impl DocumentModel {
             waves,
             session,
             selected_seq: first_sequence(&snapshot),
+            renaming_seq: None,
+            rename_draft: String::new(),
+            comment_draft: None,
+            slot_draft: None,
+            pending_delete: None,
             navigation: Vec::new(),
             reference_draft: None,
             snapshot,
@@ -462,6 +476,30 @@ impl DocumentModel {
             self.selected_seq = first_sequence(&s);
             // The MIDI FX editor closes with the sequence it showed.
             self.input_fx.close();
+        }
+        if self
+            .renaming_seq
+            .is_some_and(|id| !s.sequences.iter().any(|q| q.id == id))
+        {
+            self.renaming_seq = None;
+            self.end_text_editing(crate::sequences::RENAME_OWNER);
+        }
+        // A comment or slot being typed goes with its sequence.
+        if self
+            .comment_draft
+            .as_ref()
+            .is_some_and(|d| !s.sequences.iter().any(|q| q.id == d.seq))
+        {
+            self.comment_draft = None;
+            self.end_text_editing(crate::sequences::COMMENT_OWNER);
+        }
+        if self
+            .slot_draft
+            .as_ref()
+            .is_some_and(|d| !s.sequences.iter().any(|q| q.id == d.seq))
+        {
+            self.slot_draft = None;
+            self.end_text_editing(crate::sequences::SLOT_OWNER);
         }
         let slots = self.slot_states();
         self.editor.prune(&s);

@@ -89,6 +89,33 @@ pub(crate) fn cascade(
     on_close: Pick,
     scope: &mut RegistryScope,
 ) -> Vec<AnyElement> {
+    placed(id, entries, open, at, false, on_open, on_close, scope)
+}
+
+/// [`cascade`] for a face at the foot of a pane: the list opens above its
+/// face (so the pointer is not over a row when it opens).
+pub(crate) fn cascade_above(
+    id: &'static str,
+    entries: Vec<CascadeEntry>,
+    open: &[usize],
+    on_open: OnOpen,
+    on_close: Pick,
+    scope: &mut RegistryScope,
+) -> Vec<AnyElement> {
+    placed(id, entries, open, None, true, on_open, on_close, scope)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn placed(
+    id: &'static str,
+    entries: Vec<CascadeEntry>,
+    open: &[usize],
+    at: Option<Point<Pixels>>,
+    above: bool,
+    on_open: OnOpen,
+    on_close: Pick,
+    scope: &mut RegistryScope,
+) -> Vec<AnyElement> {
     let closing = on_close.clone();
     let backdrop = deferred(
         anchored().position(point(px(0.), px(0.))).child(
@@ -107,6 +134,20 @@ pub(crate) fn cascade(
     let list = match at {
         Some(at) => deferred(anchored().position(at).snap_to_window().child(list))
             .with_priority(2)
+            .into_any_element(),
+        None if above => div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .child(
+                deferred(
+                    anchored()
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .snap_to_window()
+                        .child(list),
+                )
+                .with_priority(2),
+            )
             .into_any_element(),
         None => div()
             .absolute()

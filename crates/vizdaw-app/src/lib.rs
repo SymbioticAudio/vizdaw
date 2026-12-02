@@ -64,6 +64,7 @@ pub mod region_waves;
 pub mod relink;
 pub mod report_text;
 pub mod select_modify;
+pub mod sequences;
 pub mod session;
 pub mod song_notes;
 pub mod step_entry;

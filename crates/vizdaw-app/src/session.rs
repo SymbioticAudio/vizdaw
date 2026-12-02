@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::automation::{
     AutomationModeRow, AutomationSettingsRow, AutomationStateRow, GestureHolderRow,
@@ -104,6 +105,12 @@ pub trait DocSession: Send + Sync {
         after: Option<u64>,
     ) -> Result<DocSnapshot, VizError>;
     fn duplicate_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError>;
+    /// A new sequence named `name` from `template`, as one undo step.
+    fn new_sequence_from_template(
+        &self,
+        name: String,
+        template: SequenceTemplate,
+    ) -> Result<DocSnapshot, VizError>;
     /// Make Mine (plan 8b Ruling 1): the composer takes over Co-Producer's
     /// track `lane`, its strip and that strip's sends and plug-ins (one
     /// undo step "Make Mine").
@@ -764,6 +771,13 @@ impl DocSession for Session {
     }
     fn duplicate_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {
         Session::duplicate_track(self, seq, lane)
+    }
+    fn new_sequence_from_template(
+        &self,
+        name: String,
+        template: SequenceTemplate,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::new_sequence_from_template(self, name, template)
     }
     fn make_mine_track(&self, seq: u64, lane: u64) -> Result<DocSnapshot, VizError> {
         Session::make_mine_track(self, seq, lane)

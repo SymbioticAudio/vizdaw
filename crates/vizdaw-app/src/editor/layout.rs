@@ -544,6 +544,9 @@ pub struct EditorLayout {
     /// The torn-off editor windows (`windows`), at most `MAX_WINDOWS`
     /// when decoded.
     pub windows: Vec<TornWindow>,
+    /// The Sequences pane's user order (`sequenceOrder`); IDs not listed
+    /// follow by ID.
+    pub sequence_order: Vec<u64>,
 }
 
 /// The `controllers` key of a track: `"seq:lane"`
@@ -581,6 +584,7 @@ impl Default for EditorLayout {
             drum_grid: DrumGridSettings::default(),
             controllers: BTreeMap::new(),
             windows: Vec::new(),
+            sequence_order: Vec::new(),
         }
     }
 }
@@ -670,6 +674,7 @@ impl EditorLayout {
                 .get("controllers")
                 .map_or_else(BTreeMap::new, decode_controllers),
             windows: obj.get("windows").map_or_else(Vec::new, decode_windows),
+            sequence_order: field(&obj, "sequenceOrder", d.sequence_order),
         }
     }
 
@@ -692,6 +697,7 @@ impl EditorLayout {
             ("drumGrid", Some(to_value(&self.drum_grid))),
             ("controllers", Some(to_value(&self.controllers))),
             ("windows", Some(to_value(&self.windows))),
+            ("sequenceOrder", Some(to_value(&self.sequence_order))),
         ]
     }
 

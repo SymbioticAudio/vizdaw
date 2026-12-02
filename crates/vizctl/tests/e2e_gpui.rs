@@ -9530,6 +9530,207 @@ fn gpui_close_detail_closes_an_editor_window() {
     app.quit();
 }
 
+/// The ID of the sequence named `name` in `state.get document`.
+fn seq_id_named(app: &mut App, w: &Value, name: &str) -> Value {
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    doc["sequences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == name)
+        .unwrap_or_else(|| panic!("no sequence {name} in {doc}"))["id"]
+        .clone()
+}
+
+/// Right-clicks the Sequences pane's row `row`, then its menu item `item`.
+fn row_menu(app: &mut App, w: &Value, row: &str, item: &str) {
+    let r = wait_in_tree(app, w, row, |n| find_role(n, "row", row));
+    app.call(
+        "ui.click",
+        json!({"window": w, "element": r["id"], "button": "right"}),
+    );
+    click_role(app, w, "menuitem", item);
+}
+
+/// The Sequences pane makes a sequence from a template, duplicates, renames
+/// and deletes it; Comment opens no sheet under the channel (README 28, 30,
+/// 204).
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_sequences_pane_makes_renames_and_deletes() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    run_in(
+        &mut app,
+        &w,
+        "ui.pane",
+        json!({"pane": "left", "view": "sequences", "shown": true}),
+    );
+
+    // 1. The two sections, Song selected, Groove used twice.
+    wait_for_node(&mut app, &w, "Top-level");
+    wait_for_node(&mut app, &w, "Used as reference");
+    let song = seq_id_named(&mut app, &w, "Song");
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(doc["selected_seq"], song, "{doc}");
+    let groove_row = wait_in_tree(&mut app, &w, "row Groove", |n| {
+        find_role(n, "row", "Groove")
+    });
+    assert_eq!(
+        groove_row["value"], "Used by 2 reference(s)",
+        "{groove_row}"
+    );
+
+    // 2. New from Template, Drum Kit.
+    click_role(&mut app, &w, "button", "New Sequence");
+    click_role(&mut app, &w, "menuitem", "New from Template");
+    click_role(&mut app, &w, "menuitem", "Drum Kit");
+    wait_for_undo(&mut app, &w, "New Sequence from Template");
+    let kit = seq_id_named(&mut app, &w, "Sequence 1");
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(doc["selected_seq"], kit, "{doc}");
+    assert!(
+        doc["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["name"] == "Drums"),
+        "the template's Drums track: {doc}"
+    );
+
+    // 3. Duplicate.
+    row_menu(&mut app, &w, "Sequence 1", "Duplicate");
+    wait_for_undo(&mut app, &w, "Duplicate Sequence");
+    wait_in_tree(&mut app, &w, "row Sequence 1 copy", |n| {
+        find_role(n, "row", "Sequence 1 copy")
+    });
+
+    // 4. Delete the unused copy: no prompt.
+    row_menu(&mut app, &w, "Sequence 1 copy", "Delete\u{2026}");
+    wait_for_undo(&mut app, &w, "Delete Sequence");
+    wait_in_tree(&mut app, &w, "no row Sequence 1 copy", |n| {
+        find_role(n, "row", "Sequence 1 copy")
+            .is_none()
+            .then_some(())
+    });
+
+    // 5. Rename Beat to Kit; undo brings Beat back.
+    let beat = wait_in_tree(&mut app, &w, "row Beat", |n| find_role(n, "row", "Beat"));
+    app.call(
+        "ui.click",
+        json!({"window": w, "element": beat["id"], "count": 2}),
+    );
+    app.call("ui.key", json!({"window": w, "text": "Kit\n"}));
+    wait_for_undo(&mut app, &w, "Rename Sequence");
+    wait_in_tree(&mut app, &w, "row Kit", |n| find_role(n, "row", "Kit"));
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    wait_in_tree(&mut app, &w, "row Beat", |n| find_role(n, "row", "Beat"));
+
+    // 6. A click on Groove shows it.
+    let groove = seq_id_named(&mut app, &w, "Groove");
+    click_role(&mut app, &w, "row", "Groove");
+    wait_for_state(&mut app, &w, "document", |d| d["selected_seq"] == groove);
+
+    // 7. Comment opens no sheet under the channel; the status says so.
+    // The bar's own fields (Position, Edit In, Edit Out) are textfields.
+    let fields = |app: &mut App| {
+        let tree = app.call("ui.tree", json!({"window": w}));
+        count_role(&tree["nodes"], "textfield")
+    };
+    let before = fields(&mut app);
+    row_menu(&mut app, &w, "Groove", "Comment\u{2026}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(fields(&mut app), before, "no sheet opened");
+    wait_for_editor(&mut app, &w, "the Comment status", |e| {
+        e["status"] == "Comment opens a sheet: use the sequence menu by hand."
+    });
+    app.quit();
+}
+
+/// A keyboard slot plays a sequence, and enters a reference while step
+/// entry is on (README 106).
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_keyboard_slots_play_and_enter_references() {
+    use core_engine::fixtures::Builder;
+    use core_model::command::{Command, SequenceCmd};
+    use core_model::sequence::KeySlot;
+    const Q: i64 = 15_360;
+    let home = temp_home();
+    let mut app = App::start(home.path(), false);
+    let mut b = Builder::new();
+    let synth = b.dest("Synth", "builtin:synth", 0).unwrap();
+    b.sequence("Tune", "Keys", Some(synth)).unwrap();
+    let (riff, lead) = b.sequence("Riff", "Lead", Some(synth)).unwrap();
+    b.notes(riff, lead, &[(0, 60, 0x8000, Q / 4)]).unwrap();
+    b.run(Command::Sequence(SequenceCmd::SetKeyboardSlot {
+        seq: riff,
+        slot: Some(KeySlot {
+            key: "g".into(),
+            modifiers: 4,
+        }),
+    }))
+    .unwrap();
+    b.run(Command::Sequence(SequenceCmd::SetComment {
+        seq: riff,
+        comment: "verse idea".into(),
+    }))
+    .unwrap();
+    let path = home.path().join("Slots.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    run_in(
+        &mut app,
+        &w,
+        "ui.pane",
+        json!({"pane": "left", "view": "sequences", "shown": true}),
+    );
+    let riff_row = wait_in_tree(&mut app, &w, "row Riff", |n| find_role(n, "row", "Riff"));
+    assert_eq!(riff_row["value"], "verse idea, \u{2325}G", "{riff_row}");
+    let riff_id = seq_id_named(&mut app, &w, "Riff");
+    let tune_id = seq_id_named(&mut app, &w, "Tune");
+
+    // 3. The slot shows Riff and plays it.
+    let key = |app: &mut App, k: &str, mods: Value| {
+        app.call("ui.key", json!({"window": w, "key": k, "modifiers": mods}));
+    };
+    key(&mut app, "g", json!(["option"]));
+    wait_for_state(&mut app, &w, "document", |d| d["selected_seq"] == riff_id);
+    wait_for_state(&mut app, &w, "transport", |t| t["playing"] == true);
+    run_in(&mut app, &w, "transport.play_stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+
+    // 4. Step entry on Tune.
+    click_role(&mut app, &w, "row", "Tune");
+    wait_for_state(&mut app, &w, "document", |d| d["selected_seq"] == tune_id);
+    key(&mut app, "t", json!([]));
+    wait_for_editor(&mut app, &w, "step entry on", |e| !e["step"].is_null());
+
+    // 5. The slot enters a reference to Riff and stays on Tune.
+    key(&mut app, "g", json!(["option"]));
+    wait_for_undo(&mut app, &w, "Step Entry");
+    let doc = wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"].as_array().is_some_and(|ls| {
+            ls.iter()
+                .any(|l| l["name"] == "Keys" && l["references"] == 1)
+        })
+    });
+    assert_eq!(doc["selected_seq"], tune_id, "{doc}");
+
+    // 6. T turns step entry off.
+    key(&mut app, "t", json!([]));
+    wait_for_editor(&mut app, &w, "step entry off", |e| e["step"].is_null());
+    app.quit();
+}
+
+/// How many nodes (at any depth) have this role.
+fn count_role(nodes: &Value, role: &str) -> usize {
+    nodes.as_array().into_iter().flatten().fold(0, |n, node| {
+        n + usize::from(node["role"] == role) + count_role(&node["children"], role)
+    })
+}
+
 // ---- Slice 10o: the Piano Roll's audio region strip. The channel has no
 // `ui.drag` and the roll's bar may be clipped at the Linux CI width, so
 // the drag and the Audio toggle are left to the GPUI tests and M40/L46.

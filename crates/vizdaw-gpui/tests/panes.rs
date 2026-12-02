@@ -493,10 +493,7 @@ fn pane_pickers_choose_views(cx: &mut TestAppContext) {
         s.picker(LEFT).and_then(|e| e.value).as_deref(),
         Some("Sequences")
     );
-    assert!(
-        s.find("text", "Sequences comes in a later version.")
-            .is_some()
-    );
+    assert!(s.find("header", "Top-level").is_some());
 
     s.run_menu("ui.toggle_right");
     s.click_picker(RIGHT);

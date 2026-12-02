@@ -431,8 +431,8 @@ Maps is opened from two places.
 | Merge DAWproject | document | S7c (`tests/merge.rs`; on screen: M36) | |
 | Customize Transport Bar | document and mixer windows | S9c (on screen: pending) | S9c (CI; on screen: L29) |
 | MIDI Learn Maps | mixer and panes (two `.sheet(` sites, one sheet) | S9d (on screen: M25) | S9d (CI; on screen: L31) |
-| Comment (`CommentSheet`) | sequence sidebar | | |
-| Key slot (`KeySlotSheet`) | sequence sidebar | | |
+| Comment (`CommentSheet`) | sequence sidebar | S10n (`sheets` tests; never under the channel; on screen: M39) | |
+| Key slot (`KeySlotSheet`) | sequence sidebar | S10n (`sheets` tests, `gpui_keyboard_slots_play_and_enter_references`; never under the channel; on screen: M39) | |
 | Remove Old Co-Producer Copies? | Media Pool | S10j (`the_copies_offer_after_compact`; never under the channel; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
 | Add Surface | Settings > Surfaces | S9d (on screen: M23, M24) | S9d (CI; no MIDI ports until H3; on screen: L30) |
 
@@ -447,7 +447,7 @@ Maps is opened from two places.
 | Surfaces alert (title set per error) | Settings > Surfaces | S9d | S9d (CI; offline fake transport: no MIDI ports until H3) |
 | Delete notes and copies? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | S10l (CI run 46851446070; on screen: L43) |
 | Delete all time records? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | S10l (CI run 46851446070; on screen: L43) |
-| Delete this sequence and every reference to it? | sequence sidebar | | |
+| Delete this sequence and every reference to it? | sequence sidebar | S10n (`sequences_pane` tests; on screen: M39) | |
 | Replace the (EQ name) in your Components folder? | Settings > Plug-ins | S9c | Linux gap (no bundled EQ) |
 
 ### File panels
@@ -499,15 +499,15 @@ a group of by-eye steps the GPUI app must pass.
 | Heading | Mac | Linux |
 |---|---|---|
 | Plugins (plan 3c) | S10a (browser, inserts, EQ, Manager, launch scan, control verbs) | S10a (CI run 46060100604) |
-| Editors (plan 4a) | S10k (26's Light menu and 27's Blocks menu: `gpui_arrangement_blocks_and_light_menus`; on screen: M36; the rest: open); S10m (29–31: `gpui_references_open_back_make_and_flatten`; on screen: M38; 28 and the sidebar halves of 29–30: later, Sequences pane) | S10k (CI run 46800483293; on screen: L42), S10m (CI run 46862644538; on screen: L44) |
-| Piano roll (plan 4b) | S10o (44: `gpui_the_region_strip_mutes_solos_and_selects`; the drag and the Audio toggle: `piano_roll` tests; on screen: M40; 45, the Expression pane: later) | |
+| Editors (plan 4a) | S10k (26's Light menu and 27's Blocks menu: `gpui_arrangement_blocks_and_light_menus`; on screen: M36; the rest: open); S10m (29–31: `gpui_references_open_back_make_and_flatten`; on screen: M38; 28 and 30's sidebar half: S10n (`gpui_the_sequences_pane_makes_renames_and_deletes`; on screen: M39)) | S10k (CI run 46800483293; on screen: L42), S10m (CI run 46862644538; on screen: L44) |
+| Piano roll (plan 4b) | S10o (44: `gpui_the_region_strip_mutes_solos_and_selects`; the drag and the Audio toggle: `piano_roll` tests; on screen: M40; 45, the Expression pane: later) | S10o (CI run 46906970654; on screen: L46) |
 | List editor and Select and Modify (plan 4c) | S4 (List editor), S10b (Select and Modify), S10c (Strip Chart Line and Automation Target: `gpui_modify_strip_chart_line_sets_velocities`) | S4, S10b (CI run 46095836737), S10c (CI run 46121632090) |
 | Strip Chart and automation (plan 4d) | S10c (Strip Chart, Controllers pane, automation rows in the list, the panel's Strip Chart Line and Automation Target; torn-off windows: S10e; on screen: M28) | S10c (CI run 46121632090; on screen: L34) |
 | Control channel (plan CC) | | |
 | Drum grid (plan 4e) | S10d (Drum Grid, bar, row headers, Drum menu; torn-off windows: S10e; on screen: M29) | S10d (CI run 46143767072; on screen: L35) |
-| Keys and step entry (plan 4f) | | |
+| Keys and step entry (plan 4f) | S10n (106: `gpui_keyboard_slots_play_and_enter_references`; on screen: M39; the rest: open) | |
 | Audio playback (plan 5a) | S7 (import, formats, convert), S10j (`gpui_audio_import_plays_and_reports_media` complete; by hand: M35) | S10j (CI run 46766261639) |
-| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later); S10j (123–125, 127–128: the Media Pool, relink and retention; by hand: M35; drag-in 122: S10k (the arrangement; the region strip: later); the region handles 119–120: later); S10o (118's region strip waveform: `the_strip_draws_ready_waveforms_without_more_reads`; on screen: M40; the strip's handles and drop: later) | S10g (CI run 46621383497), S10j (CI run 46766261639), S10k (CI run 46800483293) |
+| Regions in the editors (plan 5b) | S10g (step 121 only: the Region menu; the arrangement's region handles: later); S10j (123–125, 127–128: the Media Pool, relink and retention; by hand: M35; drag-in 122: S10k (the arrangement; the region strip: later); the region handles 119–120: later); S10o (118's region strip waveform: `the_strip_draws_ready_waveforms_without_more_reads`; on screen: M40; the strip's handles and drop: later) | S10g (CI run 46621383497), S10j (CI run 46766261639), S10k (CI run 46800483293), S10o (CI run 46906970654; on screen: L46) |
 | Recording (plan 5c) | | |
 | Synth tracking (plan 5c-2) | S10h, S10i (140–142 by e2e; the sheets: `destination_sheets`; 143 by hand: M34) | S10h (CI run 46699195908) |
 | Record UI and monitoring (plans 5d-1 and 5d-2) | S10i (155–157 only; the rest: later) | S10i (CI run 46748417401) |
@@ -517,7 +517,7 @@ a group of by-eye steps the GPUI app must pass.
 | Bounce and export (plan 5f-2) | | |
 | External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | S10g (CI run 46621383497; on screen: L38; the save is refused on Linux until H4, and the e2e asserts the refusal) |
 | Host-integration keyboards (plan 5f-4) | S9d (the keyboard over the channel; on screen: M24) | S9d (the keyboard over the channel) |
-| Window, main views and panes (plan 7a) | S10j (step 204's Media Pool view only; the rest: open); S10m (203's Inspector and 204's Inspector view: `gpui_the_midi_fx_section_and_the_inspector_name_the_destination`; Sequences: later) | S10j (CI run 46766261639), S10m (CI run 46862644538) |
+| Window, main views and panes (plan 7a) | S10j (step 204's Media Pool view only; the rest: open); S10m (203's Inspector and 204's Inspector view: `gpui_the_midi_fx_section_and_the_inspector_name_the_destination`; 204's Sequences view: S10n (`gpui_the_sequences_pane_makes_renames_and_deletes`)) | S10j (CI run 46766261639), S10m (CI run 46862644538) |
 | Themes and the channel strip (plan 7b) | | |
 | Audio editor (plan 7c) | S10f (bar, canvas, handles, typed boxes, Normalize, zoom, ⌘5, `state.get audio_editor`; on screen: M31) | S10f (CI run 46571354712; on screen: L37) |
 | Clean-up (plan 7d) | S10m (226's Write hold: `gpui_a_held_fast_forward_key_lands_one_write_pass`; 232's inspector fade: `inspector` tests; the rest by hand: M38) | S10m (CI run 46862644538; on screen: L44) |

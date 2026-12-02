@@ -189,3 +189,217 @@ fn keys_load_over_the_channel_dispatches(cx: &mut TestAppContext) {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Keyboard slots (slice 10n Task 8): a sequence's slot key chooses it.
+mod slots {
+    use super::*;
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext};
+    use vizdaw_app::editor::PaneView;
+    use vizdaw_app::testing::{FakeSession, lane_row, seq};
+    use vizdaw_ffi::VizError;
+    use vizdaw_ffi::snapshot::KeySlotRow;
+    use vizdaw_ffi::step::StepInputRow;
+
+    const COMMAND: u8 = 8;
+
+    /// Beat has ⌘G (Ctrl+G off macOS, `secondary-g` on both), Groove a
+    /// bare Q (a key a field types); Song, the shown one, has none.
+    fn fake() -> FakeSession {
+        let mut beat = seq(1, "Beat", false, 1);
+        beat.keyboard_slot = Some(KeySlotRow {
+            key: "g".into(),
+            modifiers: COMMAND,
+        });
+        let mut groove = seq(2, "Groove", false, 2);
+        groove.keyboard_slot = Some(KeySlotRow {
+            key: "q".into(),
+            modifiers: 0,
+        });
+        let f = FakeSession::new(vec![beat, groove, seq(3, "Song", true, 0)]);
+        f.set_lanes(3, vec![lane_row(30, "Chords", false)]);
+        f
+    }
+
+    struct S {
+        fake: Arc<FakeSession>,
+        app: gpui::Entity<AppState>,
+        window: gpui::WindowHandle<vizdaw_gpui::DocumentWindow>,
+        cx: VisualTestContext,
+    }
+
+    fn open(cx: &mut TestAppContext, f: FakeSession) -> S {
+        let fake = Arc::new(f);
+        let shared = fake.clone();
+        let store = DocumentStore::new(
+            Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+            Box::new(move || Ok(shared.clone())),
+            Box::new(|_| Ok(Arc::new(vizdaw_app::testing::demo_fake()))),
+        );
+        let (app, window) = cx.update(|cx| {
+            let app = vizdaw_gpui::install(store, cx);
+            (app, vizdaw_gpui::new_demo(cx).expect("a demo window"))
+        });
+        let vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        S {
+            fake,
+            app,
+            window,
+            cx: vcx,
+        }
+    }
+
+    impl S {
+        fn doc(&self) -> vizdaw_app::DocId {
+            self.window.read_with(&self.cx, |v, _| v.doc()).unwrap()
+        }
+
+        fn model<R>(&mut self, f: impl FnOnce(&vizdaw_app::DocumentModel) -> R) -> R {
+            let doc = self.doc();
+            self.app
+                .read_with(&self.cx, |a, _| f(a.store.document(doc).unwrap()))
+        }
+
+        fn update_model(&mut self, f: impl FnOnce(&mut vizdaw_app::DocumentModel)) {
+            let doc = self.doc();
+            self.app.update(&mut self.cx, |a, cx| {
+                a.store.with_document(doc, |d, _| f(d));
+                cx.notify();
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn press(&mut self, keys: &str) {
+            self.cx.simulate_keystrokes(keys);
+            self.cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_slot_key_shows_and_plays_its_sequence(cx: &mut TestAppContext) {
+        let mut s = open(cx, fake());
+        assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+        s.press("secondary-g");
+        assert_eq!(s.model(|d| d.selected_seq()), Some(1));
+        assert_eq!(s.fake.plays_from().last(), Some(&(1, 0, None)));
+    }
+
+    #[gpui::test]
+    fn during_step_entry_a_slot_enters_a_reference(cx: &mut TestAppContext) {
+        let mut s = open(cx, fake());
+        s.update_model(|d| d.start_step_entry().expect("step entry"));
+        s.press("secondary-g");
+        assert_eq!(
+            s.fake.step_inputs(),
+            [(3, 30, StepInputRow::Reference { seq: 1 })]
+        );
+        assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+        assert!(s.fake.plays_from().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_slot_key_types_while_a_field_has_the_keyboard(cx: &mut TestAppContext) {
+        let mut s = open(cx, fake());
+        s.update_model(|d| {
+            d.update_layout(|l| {
+                let left = &mut l.views.current_mut().left;
+                left.view = PaneView::Sequences;
+                left.shown = true;
+            })
+        });
+        let at = s
+            .window
+            .read_with(&s.cx, |v, _| v.registry().borrow().elements().to_vec())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.role == "row" && e.label == "Song")
+            .expect("the Song row")
+            .bounds
+            .center();
+        for count in [1, 2] {
+            s.cx.simulate_event(MouseDownEvent {
+                position: at,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: count,
+                first_mouse: false,
+            });
+            s.cx.simulate_event(MouseUpEvent {
+                position: at,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: count,
+            });
+        }
+        s.cx.run_until_parked();
+        assert_eq!(s.model(|d| d.renaming_seq()), Some(3));
+        s.cx.simulate_input("Q");
+        s.press("q");
+        assert!(s.fake.plays_from().is_empty());
+        assert_eq!(s.model(|d| d.rename_draft().to_owned()), "Qq");
+        assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+        // A ⌘ chord still plays from the field (Swift `:178`).
+        s.press("secondary-g");
+        assert_eq!(s.fake.plays_from().last(), Some(&(1, 0, None)));
+    }
+
+    #[gpui::test]
+    fn a_command_bound_to_the_key_wins_over_the_slot(cx: &mut TestAppContext) {
+        let mut s = open(cx, fake());
+        s.cx.update(|_, cx| {
+            AppState::global(cx).update(cx, |a, _| {
+                let mut prefs = std::mem::replace(&mut a.prefs, vizdaw_app::Prefs::in_memory());
+                a.keys.record("locator.go_2", "\u{2318}G", &mut prefs);
+                a.prefs = prefs;
+            });
+            menus::rebind(cx);
+        });
+        s.cx.run_until_parked();
+        s.press("secondary-g");
+        assert!(s.fake.plays_from().is_empty());
+        assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+        // The command ran instead (Locator 2 has no position).
+        assert_eq!(
+            s.model(|d| d.status().map(str::to_owned)).as_deref(),
+            Some("Locator 2 is not set.")
+        );
+    }
+
+    #[gpui::test]
+    fn a_refused_slot_press_says_why(cx: &mut TestAppContext) {
+        let mut s = open(cx, fake());
+        s.fake.set_play_error(Some(VizError::Model {
+            message: "The core is busy.".into(),
+        }));
+        s.press("secondary-g");
+        assert_eq!(
+            s.model(|d| d.status().map(str::to_owned)),
+            Some("The core is busy.".to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn a_slot_key_acts_on_its_own_window(cx: &mut TestAppContext) {
+        let (a, b) = (Arc::new(fake()), Arc::new(fake()));
+        let next = std::sync::Mutex::new(vec![b.clone(), a.clone()]);
+        let store = DocumentStore::new(
+            Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+            Box::new(move || Ok(next.lock().unwrap().pop().expect("two windows"))),
+            Box::new(|_| Ok(Arc::new(vizdaw_app::testing::demo_fake()))),
+        );
+        let (w1, w2) = cx.update(|cx| {
+            vizdaw_gpui::install(store, cx);
+            (
+                vizdaw_gpui::new_demo(cx).expect("window one"),
+                vizdaw_gpui::new_demo(cx).expect("window two"),
+            )
+        });
+        let _first = VisualTestContext::from_window(w1.into(), cx);
+        let mut second = VisualTestContext::from_window(w2.into(), cx);
+        second.run_until_parked();
+        second.simulate_keystrokes("secondary-g");
+        second.run_until_parked();
+        assert!(a.plays_from().is_empty());
+        assert_eq!(b.plays_from().last(), Some(&(1, 0, None)));
+    }
+}
