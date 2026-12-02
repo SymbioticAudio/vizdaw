@@ -229,6 +229,7 @@ pub fn run_keys(
         job: None,
         open_media_pool: false,
         open_notes: None,
+        did_turn_off: false,
     };
     let path = || {
         args.iter().find_map(|(n, v)| match (n.as_str(), v) {

@@ -1132,6 +1132,8 @@ struct StripParts {
     index: usize,
     id: u64,
     name: String,
+    /// Co-Producer added it: its name row shows the badge.
+    co_producer: bool,
     kind_label: String,
     instrument: Option<InstrumentPart>,
     eq: Option<SlotPart>,
@@ -1480,6 +1482,7 @@ fn audio_parts(
         index,
         id: s.id,
         name: s.name.clone(),
+        co_producer: s.co_producer,
         kind_label: s.kind_label.clone(),
         instrument: MixerModel::instrument_row(s).map(|r| match r {
             InstrumentRow::Plugin(x) => InstrumentPart::Plugin(slot(x, SlotPlace::Instrument)),
@@ -2455,7 +2458,12 @@ fn header(
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(t.text_primary))
+                .gap(px(2.))
                 .child(s.name.clone())
+                .children(
+                    s.co_producer
+                        .then(|| crate::co_producer_badge::badge(scope)),
+                )
                 .child(scope.control("text", &s.name, true))
                 .on_mouse_down(MouseButton::Right, {
                     let weak = weak.clone();

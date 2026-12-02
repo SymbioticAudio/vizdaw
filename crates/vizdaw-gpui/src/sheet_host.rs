@@ -900,7 +900,7 @@ impl Render for AskDialog {
         let row = buttons_row(&self.ask.buttons, &mut scope.container(), |i, b| {
             b.on_click(cx.listener(move |this, _, window, _| this.press(i, window)))
         });
-        div()
+        crate::co_producer::probe::watch_input(div())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .size_full()
@@ -1038,7 +1038,7 @@ impl Render for SheetDialog {
         let row = buttons_row(&buttons, &mut card.container(), |i, b| {
             b.on_click(cx.listener(move |this, _, window, cx| this.press(i, window, cx)))
         });
-        div()
+        crate::co_producer::probe::watch_input(div())
             .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))

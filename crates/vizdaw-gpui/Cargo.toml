@@ -33,15 +33,29 @@ x11rb = "0.13"
 # one copy; `raw_handle` makes the window identifier from GPUI's handles.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "raw_handle"] }
 url = "2"
+# Co-Producer (co_producer/): the approvals in the Secret Service over the
+# session bus, with the zbus GPUI's portal crate already builds (its
+# blocking API adds no crate), and the socket peer's SO_PEERCRED.
+zbus = { version = "5.13.2", default-features = false, features = ["async-io", "blocking-api"] }
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The file panels (file_panels/macos.rs): the versions GPUI's macOS
 # platform already uses.
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "objc2-uniform-type-identifiers"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDate", "NSDictionary", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSString", "NSURL", "NSValue"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "objc2-uniform-type-identifiers", "objc2-core-graphics"] }
+# The approval sheet's press check reads the click's source process.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType"] }
+# Co-Producer (co_producer/): the approvals in the Keychain and the code
+# signatures of the processes that ask, through Security; process facts
+# through libc; an app's Info.plist through platform-macos.
+platform-macos = { path = "../platform-macos" }
+objc2-security = { version = "0.3.2", default-features = false, features = ["std", "CSCommon", "SecBase", "SecCode", "SecItem", "SecStaticCode"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+libc = "0.2"
 
 [features]
 # ui.screenshot on macOS: GPUI's `Window::render_to_image` exists at this

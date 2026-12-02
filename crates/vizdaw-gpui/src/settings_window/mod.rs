@@ -5,6 +5,7 @@
 //! Space in it does not play. A tab whose slice has not come shows
 //! "`<Tab>` comes in a later version.".
 
+mod co_producer;
 mod editing;
 mod keys;
 mod plugins;
@@ -56,6 +57,7 @@ pub const AUTOMATION_HEIGHT: f32 = 300.;
 /// caption.
 pub const APPEARANCE_HEIGHT: f32 = 300.;
 /// The Keys tab's content width and height (Swift's frame, 720×520).
+pub use co_producer::CO_PRODUCER_HEIGHT;
 pub use editing::EDITOR_PANEL;
 pub use keys::{KEYS_HEIGHT, KEYS_WIDTH};
 /// Settings › Keys' Learn MIDI button and its help (`S/KeysSettingsView.swift:88-98`).
@@ -137,6 +139,7 @@ impl SettingsTab {
             SettingsTab::Keys => KEYS_HEIGHT,
             SettingsTab::Editing => EDITING_HEIGHT,
             SettingsTab::Surfaces => SURFACES_HEIGHT,
+            SettingsTab::CoProducer => CO_PRODUCER_HEIGHT,
             _ => DEFAULT_HEIGHT,
         }
     }
@@ -333,6 +336,9 @@ impl SettingsWindow {
         self.surfaces_gen += 1;
         if self.tab == SettingsTab::Plugins {
             self.read_eqs(cx);
+        }
+        if self.tab == SettingsTab::CoProducer {
+            self.read_co_producer(cx);
         }
         if self.tab == SettingsTab::Surfaces {
             self.poll_surfaces(cx);
@@ -1148,10 +1154,6 @@ impl SettingsWindow {
         body.into_any_element()
     }
 
-    fn co_producer_tab(&mut self, scope: &mut RegistryScope) -> AnyElement {
-        placeholder_body(SettingsTab::CoProducer, scope)
-    }
-
     fn body(
         &mut self,
         scope: &mut RegistryScope,
@@ -1167,7 +1169,7 @@ impl SettingsWindow {
             SettingsTab::Automation => self.automation_tab(scope, window, cx),
             SettingsTab::Surfaces => self.surfaces_tab(scope, window, cx),
             SettingsTab::Plugins => self.plugins_tab(scope, window, cx),
-            SettingsTab::CoProducer => self.co_producer_tab(scope),
+            SettingsTab::CoProducer => self.co_producer_tab(scope, window, cx),
         }
     }
 }
@@ -1302,18 +1304,6 @@ fn form_row(label: &str, control: AnyElement, scope: &mut RegistryScope) -> AnyE
         .into_any_element()
 }
 
-fn placeholder_body(tab: SettingsTab, scope: &mut RegistryScope) -> AnyElement {
-    let t = tokens();
-    let line = placeholder(tab);
-    div()
-        .relative()
-        .p_4()
-        .text_color(rgb(t.text_secondary))
-        .child(line.clone())
-        .child(scope.control("text", &line, true))
-        .into_any_element()
-}
-
 /// The Settings window's background: `surface.window`, as Swift's
 /// themed windows (`Theming.swift:26`).
 pub fn background() -> u32 {
@@ -1363,7 +1353,7 @@ impl Render for SettingsWindow {
             cx,
             |v, i, window, cx| v.press_sheet_button(i, window, cx),
         );
-        div()
+        crate::co_producer::probe::watch_input(div())
             .id("settings-window")
             .track_focus(&self.focus)
             .key_context(SETTINGS_WINDOW_CONTEXT)

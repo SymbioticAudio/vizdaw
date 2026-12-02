@@ -90,6 +90,7 @@ use crate::registry::SharedRegistry;
 use crate::shell::DocumentWindow;
 use crate::transport_fields::NO_FIELDS;
 
+pub mod co_producer;
 pub(crate) mod files;
 mod measure;
 
@@ -148,6 +149,27 @@ pub trait CallSource {
     fn extend(&self, _token: u64, _by: Duration) -> bool {
         true
     }
+    /// Which channel the calls come on: each numbers its calls from 1, so
+    /// a pending answer is checked only by its own channel's pump.
+    fn tag(&self) -> SourceTag {
+        SourceTag::Developer
+    }
+    /// Which server of its channel the calls come from: a restarted
+    /// server numbers its calls from 1 again, so an answer kept for an
+    /// earlier one is dropped, never given to a new call (Swift
+    /// `Deferred.server`, `S/ControlChannel.swift:88-92`).
+    fn epoch(&self) -> u64 {
+        0
+    }
+}
+
+/// The channel a call came on (Swift `Deferred.server`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceTag {
+    /// The developer control channel (`--control`).
+    Developer,
+    /// Co-Producer's socket ([`co_producer`]).
+    CoProducer,
 }
 
 impl CallSource for Server {
@@ -316,8 +338,12 @@ pub(crate) fn note(item: vizdaw_app::AlertItem, cx: &mut App) {
 }
 
 /// A `wait` not answered yet.
-struct PendingWait {
+pub(crate) struct PendingWait {
     token: u64,
+    /// The channel it came on: only that channel's pump answers it.
+    tag: SourceTag,
+    /// The server of that channel it came from ([`CallSource::epoch`]).
+    epoch: u64,
     condition: WaitCondition,
     window: Option<WindowRef>,
     started: Instant,
@@ -333,7 +359,7 @@ impl Global for Waits {}
 /// Takes a `wait`: a stale window number is `no_window` at once (for a
 /// condition that reads a document); a condition that holds is answered
 /// at once; else it waits in the list.
-fn start_wait(
+pub(crate) fn start_wait(
     calls: &impl CallSource,
     token: u64,
     condition: &WaitCondition,
@@ -356,6 +382,8 @@ fn start_wait(
     }
     let pending = PendingWait {
         token,
+        tag: calls.tag(),
+        epoch: calls.epoch(),
         condition: condition.clone(),
         window,
         started: cx.background_executor().now(),
@@ -369,20 +397,25 @@ fn start_wait(
     cx.default_global::<Waits>().0.push(pending);
 }
 
-/// Answers every pending wait that holds now or whose time is up. The
-/// facts are read once per window the waits name.
-fn check_waits(calls: &impl CallSource, cx: &mut App) {
+/// Answers every pending wait of `calls`' channel that holds now or whose
+/// time is up; the other channel's are kept for its own pump. The facts
+/// are read once per window the waits name.
+pub(crate) fn check_waits(calls: &impl CallSource, cx: &mut App) {
     let Some(waits) = cx.try_global::<Waits>() else {
         return;
     };
     if waits.0.is_empty() {
         return;
     }
-    let pending = std::mem::take(&mut cx.global_mut::<Waits>().0);
+    let (tag, epoch) = (calls.tag(), calls.epoch());
+    let (pending, mut kept): (Vec<_>, Vec<_>) = std::mem::take(&mut cx.global_mut::<Waits>().0)
+        .into_iter()
+        .partition(|w| w.tag == tag);
+    // An earlier server's waits are dropped unanswered.
+    let pending = pending.into_iter().filter(|w| w.epoch == epoch);
     let now = cx.background_executor().now();
     let mut seen: Vec<(Option<WindowRef>, Facts)> = Vec::new();
-    let mut kept = Vec::new();
-    for w in pending.into_iter().filter(|w| calls.is_waiting(w.token)) {
+    for w in pending.filter(|w| calls.is_waiting(w.token)) {
         let f = match seen.iter().find(|(r, _)| *r == w.window) {
             Some((_, f)) => f.clone(),
             None => {
@@ -411,6 +444,15 @@ fn check_waits(calls: &impl CallSource, cx: &mut App) {
     cx.global_mut::<Waits>().0.extend(kept);
 }
 
+/// Drops every pending wait of channel `tag` (its server stopped).
+pub(crate) fn forget_waits(tag: SourceTag, cx: &mut App) {
+    if let Some(w) = cx.try_global::<Waits>()
+        && w.0.iter().any(|w| w.tag == tag)
+    {
+        cx.global_mut::<Waits>().0.retain(|w| w.tag != tag);
+    }
+}
+
 /// A met wait's answer: `{condition, elapsed_ms}`.
 fn waited(w: &PendingWait, now: Instant) -> Value {
     let ms = now.saturating_duration_since(w.started).as_millis();
@@ -419,7 +461,7 @@ fn waited(w: &PendingWait, now: Instant) -> Value {
 
 /// What a wait reads now: the target document's transport (polled fresh)
 /// and detail kind, the open documents and the windows' titles.
-fn facts(window: Option<&WindowRef>, cx: &mut App) -> Facts {
+pub(crate) fn facts(window: Option<&WindowRef>, cx: &mut App) -> Facts {
     let app = AppState::global(cx);
     let doc = target(window, cx).ok().map(|e| e.doc);
     let document = doc.and_then(|doc| {
@@ -454,6 +496,13 @@ fn facts(window: Option<&WindowRef>, cx: &mut App) -> Facts {
 pub fn handle(command: &Command, cx: &mut App) -> Handled {
     match command {
         Command::AppQuit { discard } => quit(*discard, cx),
+        // The approval sheet's test hook and the creative command
+        // (slice 10l).
+        Command::CommandRun { id, args, window }
+            if co_producer::DEVELOPER_IDS.contains(&id.as_str()) =>
+        {
+            co_producer::developer(id, args, window.as_ref(), cx)
+        }
         Command::CommandRun { id, args, window } if files::DOC_IDS.contains(&id.as_str()) => {
             match target(window.as_ref(), cx) {
                 Ok(entry) => files::run(id, args, &entry, cx),
@@ -991,6 +1040,9 @@ fn app_wide(
             "command": id, "doc": Value::Null, "window": Value::Null,
             "undo": Value::Null, "status": Value::Null,
         })));
+    }
+    if let Some(r) = co_producer::run_app_wide(id, args, cx) {
+        return Some(r);
     }
     if !APP_COMMANDS.contains(&id)
         && !keys_prefs::KEYS_COMMANDS.contains(&id)
@@ -1739,7 +1791,7 @@ fn is_private_use(c: char) -> bool {
 /// `ui.screenshot`: the window's PNG at `path` (or the channel's next
 /// screenshot path), written atomically. `live` (a capture of what the
 /// window server shows) is the Swift app's.
-fn screenshot(
+pub(crate) fn screenshot(
     window: Option<&WindowRef>,
     path: Option<PathBuf>,
     scale: Option<f64>,
@@ -1779,7 +1831,7 @@ fn temp_screenshot_path() -> PathBuf {
 /// The window `window` names (a number names a document or a Mixer
 /// window; `key` and `main` the window with the keyboard); absent: the
 /// front document's own window.
-fn target(window: Option<&WindowRef>, cx: &App) -> Result<WindowEntry, ControlError> {
+pub(crate) fn target(window: Option<&WindowRef>, cx: &App) -> Result<WindowEntry, ControlError> {
     let app = AppState::global(cx);
     let s = app.read(cx);
     match window {
@@ -1907,7 +1959,9 @@ fn not_yet(what: &str) -> ControlError {
              mixer.set_output / mixer.add_send / mixer.set_send / mixer.remove_send / \
              mixer.remove_bus / mixer.add_insert / mixer.remove_insert / mixer.move_insert / \
              mixer.set_bypass / mixer.set_eq / mixer.set_param / mixer.set_colour / \
-             mixer.*group* / mixer.*vca* / window.mixer / window.plugin_manager, \
+             mixer.*group* / mixer.*vca* / window.mixer / window.plugin_manager / \
+             settings.co_producer / settings.co_producer_metrics / \
+             settings.delete_time_records / settings.co_producer_answer / automation.write, \
              state.get transport / windows / document / editor / selection / \
              mixer / layout / automation / media / project / record / input / audio_editor, ui.tree, ui.click, ui.key, ui.screenshot and wait)"
         ),

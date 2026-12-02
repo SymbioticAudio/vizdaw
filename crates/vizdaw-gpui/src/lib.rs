@@ -8,6 +8,8 @@ pub mod audio_editor;
 pub mod banners;
 mod cascade_menu;
 mod channel_strip_pane;
+pub mod co_producer;
+pub mod co_producer_badge;
 pub mod control;
 pub mod controls;
 pub mod detail_pane;
@@ -309,6 +311,8 @@ pub fn commit_renames(cx: &mut App) {
 /// Closes every plug-in editor, then every document (stopping its
 /// transport, dropping it so no poll reads a closed session), and quits.
 pub fn quit_now(cx: &mut App) {
+    // Co-Producer's requests end first (Swift `applicationWillTerminate`).
+    control::co_producer::quit(cx);
     let app = AppState::global(cx);
     app.update(cx, |s, cx| {
         // Before any session drops: no plug-in outlives its parent view.
@@ -412,6 +416,9 @@ pub fn run() {
         // keeps its own).
         let prefs = vizdaw_app::Prefs::open();
         launch(&state, prefs, options.demo, cx, |cx| {
+            // Co-Producer over the preferences just opened (its switch is
+            // one of them), before any document opens.
+            co_producer::live::install(cx);
             // Before any document opens, so their plug-ins load; the
             // scan runs in the background.
             start_plugins(

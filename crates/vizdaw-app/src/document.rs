@@ -53,6 +53,52 @@ pub enum SaveChoice {
     Refused(String),
 }
 
+/// What a document's new snapshot did to its history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepEvent {
+    /// A new step, with its undo label ("" when it has none).
+    NewStep(String),
+    Undo,
+    Redo,
+}
+
+/// Tells steps, undos and redos apart from snapshots' `step` serials: a
+/// step above the highest seen is new, one below the last is an undo, and
+/// one back up to at most the highest is a redo. Two steps between
+/// snapshots count as one.
+#[derive(Debug, Clone, Default)]
+pub struct StepWatch {
+    last: Option<u64>,
+    highest: u64,
+}
+
+impl StepWatch {
+    /// The event `step` (with `undo_label`) makes; None for the first
+    /// snapshot and for one at the same step.
+    pub fn observe(&mut self, step: u64, undo_label: Option<&str>) -> Option<StepEvent> {
+        let Some(last) = self.last else {
+            self.last = Some(step);
+            self.highest = step;
+            return None;
+        };
+        if step == last {
+            return None;
+        }
+        self.last = Some(step);
+        if step > self.highest {
+            self.highest = step;
+            return Some(StepEvent::NewStep(
+                undo_label.unwrap_or_default().to_owned(),
+            ));
+        }
+        Some(if step < last {
+            StepEvent::Undo
+        } else {
+            StepEvent::Redo
+        })
+    }
+}
+
 pub struct DocumentModel {
     pub(crate) session: Arc<dyn DocSession>,
     snapshot: DocSnapshot,
@@ -168,6 +214,11 @@ pub struct DocumentModel {
     pub(crate) surface_relay: crate::surface_relay::SurfaceRelay,
     /// What the surfaces asked for, for the window to apply in order.
     pub(crate) surface_steps: Vec<crate::surface_relay::RelayStep>,
+    step_watch: StepWatch,
+    steps_seen: Vec<StepEvent>,
+    /// Keep steps for `take_steps` (time counting is on); off, nothing is
+    /// kept.
+    pub watch_steps: bool,
     /// The count-in the core last took (`None`: not yet told).
     pub(crate) sent_count_in: Option<bool>,
     /// A surface's button is running (ruling T9-1): the keys a text field
@@ -211,6 +262,8 @@ pub struct DocumentModel {
     /// The external sample editor's copies, watches and imports (slice
     /// 10g Task 3): this document's only.
     pub(crate) external: crate::external::model::ExternalEdits,
+    /// VizDAW's Co-Producer approval sheet, while it asks (slice 10l).
+    pub co_producer_approval: Option<crate::co_producer::approval::ApprovalSheetModel>,
 }
 
 /// What the arrangement reads of one track, read when first asked for.
@@ -345,6 +398,9 @@ impl DocumentModel {
             copies_read: Mutex::new(None),
             surface_relay: crate::surface_relay::SurfaceRelay::default(),
             surface_steps: vec![],
+            step_watch: StepWatch::default(),
+            steps_seen: vec![],
+            watch_steps: false,
             sent_count_in: None,
             surface_acting: false,
             learn,
@@ -360,7 +416,11 @@ impl DocumentModel {
             audio_waves,
             normalize: Default::default(),
             external: Default::default(),
+            co_producer_approval: None,
         };
+        model
+            .step_watch
+            .observe(model.snapshot.step, model.snapshot.undo_label.as_deref());
         model.refresh_project_info();
         // The time left reads the core's free space from the start.
         model.refresh_record(true);
@@ -374,6 +434,11 @@ impl DocumentModel {
     /// Takes a new snapshot: keeps the shown sequence if it still exists
     /// (else the first top-level one) and refetches lanes if needed.
     pub fn apply(&mut self, s: DocSnapshot) {
+        if let Some(e) = self.step_watch.observe(s.step, s.undo_label.as_deref())
+            && self.watch_steps
+        {
+            self.steps_seen.push(e);
+        }
         let moved = s.version != self.snapshot.version;
         if !s.edit_notes.is_empty() {
             self.status = Some(s.edit_notes.join(" "));
@@ -762,6 +827,12 @@ impl DocumentModel {
         self.apply(snapshot);
         self.refresh_selection();
         Ok(())
+    }
+
+    /// The steps, undos and redos seen since the last call (only while
+    /// `watch_steps`).
+    pub fn take_steps(&mut self) -> Vec<StepEvent> {
+        std::mem::take(&mut self.steps_seen)
     }
 
     pub fn looping(&self) -> bool {

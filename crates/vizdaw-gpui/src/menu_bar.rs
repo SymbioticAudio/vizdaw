@@ -12,6 +12,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, rgb,
 };
 
+use crate::co_producer::probe;
 use crate::menus::{self, ItemSpec, MenuModel, MenuSpec};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
@@ -98,8 +99,10 @@ impl MenuBar {
                             .h(size.height)
                             .occlude()
                             .on_any_mouse_down(cx.listener(|this, _, _, cx| {
-                                if let Some(bar) = this.menu_bar_mut() {
-                                    bar.close();
+                                if let Some(bar) = this.menu_bar_mut()
+                                    && bar.close()
+                                {
+                                    probe::menu_ended(cx);
                                 }
                                 cx.notify();
                             })),
@@ -131,8 +134,15 @@ impl MenuBar {
             .child(scope.control("menu", &spec.title, true))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(bar) = this.menu_bar_mut() {
+                    let was = bar.open;
                     let next = (bar.open != Some(index)).then_some(index);
                     bar.set_open(next);
+                    // Time counting times the menu's sessions.
+                    match (was, bar.open) {
+                        (_, Some(_)) => probe::menu_began(cx),
+                        (Some(_), None) => probe::menu_ended(cx),
+                        (None, None) => {}
+                    }
                 }
                 cx.notify();
             }))
@@ -190,12 +200,15 @@ impl MenuBar {
                     checked,
                 } => {
                     let id = *id;
+                    let chosen = title.clone();
                     Self::row(row, title, keys.clone(), *enabled, *checked, scope)
                         .when(*enabled, |d| {
                             d.on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(bar) = this.menu_bar_mut() {
                                     bar.close();
                                 }
+                                probe::menu_chose(&chosen, cx);
+                                probe::menu_ended(cx);
                                 window.dispatch_action(menus::action_for(id), cx);
                                 cx.notify();
                             }))
@@ -203,6 +216,7 @@ impl MenuBar {
                         .into_any_element()
                 }
                 ItemSpec::Template { name, enabled } => {
+                    let chosen = name.clone();
                     let action = menus::RunModifyTemplate {
                         name: name.clone().into(),
                     };
@@ -212,6 +226,8 @@ impl MenuBar {
                                 if let Some(bar) = this.menu_bar_mut() {
                                     bar.close();
                                 }
+                                probe::menu_chose(&chosen, cx);
+                                probe::menu_ended(cx);
                                 window.dispatch_action(Box::new(action.clone()), cx);
                                 cx.notify();
                             }))
@@ -220,12 +236,15 @@ impl MenuBar {
                 }
                 ItemSpec::Mixer { op, title, enabled } => {
                     let op = *op;
+                    let chosen = title.clone();
                     Self::row(row, title, None, *enabled, None, scope)
                         .when(*enabled, |d| {
                             d.on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(bar) = this.menu_bar_mut() {
                                     bar.close();
                                 }
+                                probe::menu_chose(&chosen, cx);
+                                probe::menu_ended(cx);
                                 window.dispatch_action(Box::new(menus::MixerMenuItem { op }), cx);
                                 cx.notify();
                             }))

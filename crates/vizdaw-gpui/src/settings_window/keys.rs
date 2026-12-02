@@ -140,6 +140,18 @@ pub(super) fn button(
     scope: &mut RegistryScope,
     press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    button_as(label, label, enabled, scope, press)
+}
+
+/// A push button that says `shown` and is `label` in the tree (Swift's
+/// `.accessibilityLabel`).
+pub(super) fn button_as(
+    shown: &str,
+    label: &str,
+    enabled: bool,
+    scope: &mut RegistryScope,
+    press: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
     let t = tokens();
     let mut face = div()
         .id(format!("keys-button:{label}"))
@@ -151,7 +163,7 @@ pub(super) fn button(
         .bg(rgb(t.surface_inset))
         .text_color(rgb(t.text_primary))
         .opacity(if enabled { 1. } else { 0.45 })
-        .child(label.to_owned());
+        .child(shown.to_owned());
     if enabled {
         face = face
             .cursor_pointer()

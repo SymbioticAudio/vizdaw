@@ -148,7 +148,7 @@ fn the_tabs_are_swifts_nine_in_order(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_unbuilt_tab_says_it_comes_later(cx: &mut TestAppContext) {
+fn the_co_producer_tab_has_come(cx: &mut TestAppContext) {
     let mut s = setup(cx, true);
     // Surfaces has come (slice 9d): no placeholder.
     s.open(Some(SettingsTab::Surfaces));
@@ -160,8 +160,13 @@ fn an_unbuilt_tab_says_it_comes_later(cx: &mut TestAppContext) {
     s.click("tab", "Co-Producer");
     let all = s.elements();
     assert!(
-        all.iter()
+        !all.iter()
             .any(|e| e.role == "text" && e.label == "Co-Producer comes in a later version."),
+        "{all:#?}"
+    );
+    assert!(
+        all.iter()
+            .any(|e| e.role == "checkbox" && e.label == "Co-Producer"),
         "{all:#?}"
     );
 }
