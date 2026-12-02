@@ -1690,3 +1690,117 @@ fn the_pane_hides_with_show_expression_off(cx: &mut TestAppContext) {
         "the notes get the room"
     );
 }
+
+use vizdaw_ffi::events::PerNoteKindRow;
+
+impl Setup {
+    /// Window point `(x, y)` in pane points (x includes the side column).
+    fn in_pane(&mut self, x: f32, y: f32) -> gpui::Point<Pixels> {
+        let p = self.pane_bounds();
+        point(p.origin.x + px(x), p.origin.y + px(y))
+    }
+}
+
+#[gpui::test]
+fn a_pane_stroke_draws_one_step(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.fake.clear_calls();
+    let (a, b) = (s.in_pane(74., 3.), s.in_pane(84., 48.));
+    s.down(a, Modifiers::none());
+    s.move_to(b, Modifiers::none());
+    s.up(b, Modifiers::none());
+    let axis = s.axis();
+    let (from, to) = (axis.tick_at(10.), axis.tick_at(20.));
+    assert!(to < 15_360, "over note 1");
+    let Some(EditCommand::Event {
+        edit:
+            EventEdit::SetPerNote {
+                events,
+                kind,
+                from: f,
+                to: t,
+                points,
+            },
+    }) = s.fake.gesture_edits().last().cloned()
+    else {
+        panic!("no per-note edit: {:?}", s.fake.gesture_edits());
+    };
+    assert_eq!(
+        (events, kind, f, t),
+        (vec![1], PerNoteKindRow::PitchBend, from, to)
+    );
+    assert_eq!(points.first().map(|p| p.value), Some(u32::MAX));
+    assert_eq!(s.begins(), ["begin_edit(Draw Expression)"]);
+    assert_eq!(s.fake.calls().last().map(String::as_str), Some("end_edit"));
+}
+
+#[gpui::test]
+fn an_eraser_tap_in_the_pane_erases(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.update_model(|d| d.set_tool(Tool::Eraser));
+    s.fake.clear_calls();
+    let at = s.in_pane(74., 40.);
+    s.click_with(at, Modifiers::none());
+    assert_eq!(s.begins(), ["begin_edit(Erase Expression)"]);
+    let tick = s.axis().tick_at(10.);
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&EditCommand::Event {
+            edit: EventEdit::SetPerNote {
+                events: vec![1],
+                kind: PerNoteKindRow::PitchBend,
+                from: tick,
+                to: tick,
+                points: vec![],
+            }
+        })
+    );
+}
+
+#[gpui::test]
+fn escape_cancels_a_pane_stroke(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.fake.clear_calls();
+    let (a, b) = (s.in_pane(74., 3.), s.in_pane(94., 48.));
+    s.down(a, Modifiers::none());
+    s.move_to(b, Modifiers::none());
+    assert!(s.model(|d| d.gesture_open()));
+    s.keys("escape");
+    assert!(!s.model(|d| d.gesture_open()));
+    assert_eq!(
+        s.fake.calls().last().map(String::as_str),
+        Some("abort_edit")
+    );
+    s.up(b, Modifiers::none());
+    assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[gpui::test]
+fn leaving_the_roll_cancels_a_stroke(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.fake.clear_calls();
+    let (a, b) = (s.in_pane(74., 3.), s.in_pane(94., 48.));
+    s.down(a, Modifiers::none());
+    s.move_to(b, Modifiers::none());
+    s.update_model(|d| {
+        let target = d.layout().detail.as_ref().unwrap().target;
+        d.open_detail(target, Some(DetailEditorKind::List));
+    });
+    assert!(!s.model(|d| d.gesture_open()));
+    assert_eq!(
+        s.fake.calls().last().map(String::as_str),
+        Some("abort_edit")
+    );
+    s.up(b, Modifiers::none());
+    assert!(!s.fake.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[gpui::test]
+fn a_side_column_press_writes_nothing(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    s.fake.clear_calls();
+    let (a, b) = (s.in_pane(10., 30.), s.in_pane(40., 30.));
+    s.drag(a, b, Modifiers::none());
+    assert!(s.begins().is_empty());
+    assert!(s.fake.gesture_edits().is_empty());
+}

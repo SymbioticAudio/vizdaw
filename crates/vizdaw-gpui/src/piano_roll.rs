@@ -48,8 +48,8 @@ use vizdaw_app::arrangement::{
 };
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Tool};
 use vizdaw_app::piano_roll::{
-    CursorKind, LaneNotes, PianoRollSettings, PitchAxis, RollFrame, RollGeometry, RollOutcome,
-    RollPointer, StripPointer, a11y_label, is_black, key_label,
+    CursorKind, ExpressionStroke, LaneNotes, PianoRollSettings, PitchAxis, RollFrame, RollGeometry,
+    RollOutcome, RollPointer, StripPointer, a11y_label, is_black, key_label,
 };
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::edit::LaneRef;
@@ -196,6 +196,8 @@ pub struct PianoRoll {
     /// The expression pane's bounds at the last draw (zero while it is
     /// hidden).
     pub(crate) expression_layout: Rc<Cell<Bounds<Pixels>>>,
+    /// The expression pane's stroke in progress.
+    pub(crate) expression_stroke: ExpressionStroke,
 }
 
 impl PianoRoll {
@@ -227,6 +229,7 @@ impl PianoRoll {
             strip_pointer: StripPointer::default(),
             mixer_asked: Rc::default(),
             expression_layout: Rc::default(),
+            expression_stroke: ExpressionStroke::default(),
         }
     }
 
@@ -351,6 +354,7 @@ impl PianoRoll {
         self.strip_layout.set(Bounds::default());
         self.expression_layout.set(Bounds::default());
         self.strip_pointer = StripPointer::default();
+        self.expression_stroke = ExpressionStroke::default();
         self.mixer_asked.set(false);
     }
 
@@ -600,6 +604,7 @@ pub(crate) fn render(
             e,
             roll.axis,
             &mut scope.container(),
+            cx,
         )),
         None => {
             roll.expression_layout.set(Bounds::default());
@@ -1536,7 +1541,7 @@ impl DocumentWindow {
             cx.notify();
             return true;
         }
-        if self.cancel_strip(cx) {
+        if self.cancel_strip(cx) || self.cancel_expression(cx) {
             return true;
         }
         let open = self
@@ -1588,6 +1593,7 @@ impl DocumentWindow {
             self.with_roll_pointer(cx, |d, p, f| d.roll_detached_in(slot, p, f));
         }
         self.cancel_strip(cx);
+        self.cancel_expression(cx);
     }
 
     /// While drawing a hidden pane: the roll keeps no press and no
@@ -1596,6 +1602,7 @@ impl DocumentWindow {
         let r = &self.piano_roll;
         if r.pressing()
             || r.strip_pointer.pressing()
+            || r.expression_stroke.pressing()
             || r.ruler.is_some()
             || r.key.is_some()
             || r.released.is_some()
@@ -1705,6 +1712,7 @@ impl DocumentWindow {
             d.roll_audition_in(slot, &out.audition);
         }
         d.strip_cancel_in(slot, &mut roll.strip_pointer);
+        d.expression_cancel_in(slot, &mut roll.expression_stroke);
     }
 
     /// After a draw without the roll: a canvas that kept the keyboard

@@ -14,13 +14,17 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, ContentMask, InteractiveElement, IntoElement, ParentElement, PathBuilder,
-    Pixels, Styled, Window, canvas, div, fill, point, px, rgb,
+    AnyElement, Bounds, ContentMask, Context, DispatchPhase, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels,
+    Point, Styled, Window, canvas, div, fill, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
-use vizdaw_app::arrangement::TimeAxis;
+use vizdaw_app::arrangement::{self, TimeAxis};
 use vizdaw_app::editor::DetailSlot;
-use vizdaw_app::piano_roll::{ExpressionKind, PANE_HEIGHT, SIDE, ValueAxis, group_label, steps};
+use vizdaw_app::piano_roll::{
+    ExpressionFrame, ExpressionKind, ExpressionStroke, PANE_HEIGHT, SIDE, ValueAxis, group_label,
+    steps,
+};
 use vizdaw_ffi::events::EventRow;
 
 pub use vizdaw_app::piano_roll::EXPRESSION;
@@ -28,6 +32,7 @@ pub use vizdaw_app::piano_roll::EXPRESSION;
 use crate::arrangement::{canvas_rect, colors, paint_text, with_alpha};
 use crate::piano_roll::PianoRoll;
 use crate::registry::RegistryScope;
+use crate::shell::DocumentWindow;
 
 /// A note's shade over the pane (`E/ExpressionPaneView.swift:98`).
 const SHADE_ALPHA: f32 = 0.08;
@@ -177,7 +182,9 @@ pub(crate) fn render(
     state: ExpressionState,
     axis: TimeAxis,
     scope: &mut RegistryScope,
+    cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
+    let weak = cx.entity().downgrade();
     let mut recorder = scope.children();
     let layout_cell = roll.expression_layout.clone();
     let kind = state.kind;
@@ -198,7 +205,26 @@ pub(crate) fn render(
                 f32::from(bounds.size.height),
             )
         },
-        move |bounds, prepared, window, cx| prepared.paint(bounds, window, cx),
+        move |bounds, prepared, window, cx| {
+            prepared.paint(bounds, window, cx);
+            // A press follows the pointer anywhere in the window.
+            let moved = weak.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && e.pressed_button == Some(MouseButton::Left) {
+                    moved
+                        .update(cx, |this, cx| this.expression_drag_to(e.position, cx))
+                        .ok();
+                }
+            });
+            let released = weak.clone();
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                    released
+                        .update(cx, |this, cx| this.expression_release(cx))
+                        .ok();
+                }
+            });
+        },
     )
     .size_full();
     div()
@@ -208,7 +234,90 @@ pub(crate) fn render(
         .w_full()
         .h(px(PANE_HEIGHT))
         .overflow_hidden()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                this.expression_press(e, window, cx)
+            }),
+        )
         .child(painter)
         .child(scope.this("group", &group_label(kind), true))
         .into_any_element()
+}
+
+impl DocumentWindow {
+    /// Runs `f` on the document with the pane's stroke and its frame now
+    /// (the roll's axis, the pane's height as drawn).
+    fn with_expression_stroke(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut DocumentModel, &mut ExpressionStroke, &ExpressionFrame),
+    ) {
+        let frame = ExpressionFrame {
+            axis: *self.piano_roll.axis(),
+            height: f32::from(self.piano_roll.expression_layout.get().size.height),
+        };
+        let mut stroke = std::mem::take(&mut self.piano_roll.expression_stroke);
+        self.with_model(cx, |d| f(d, &mut stroke, &frame));
+        self.piano_roll.expression_stroke = stroke;
+        cx.notify();
+    }
+
+    /// Window point `at` in pane points.
+    fn expression_point(&self, at: Point<Pixels>) -> arrangement::Point {
+        let o = self.piano_roll.expression_layout.get().origin;
+        arrangement::Point {
+            x: f32::from(at.x - o.x),
+            y: f32::from(at.y - o.y),
+        }
+    }
+
+    /// A press on the pane: the roll's canvas takes the keyboard (so
+    /// Escape reaches it), then the stroke begins.
+    pub(crate) fn expression_press(
+        &mut self,
+        e: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.piano_roll.focus, cx);
+        let slot = self.piano_roll.slot;
+        let at = self.expression_point(e.position);
+        self.with_expression_stroke(cx, |d, s, _| d.expression_began_in(slot, s, at));
+        cx.stop_propagation();
+    }
+
+    /// The pointer moved with the button down.
+    pub(crate) fn expression_drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.piano_roll.expression_stroke.pressing() {
+            return;
+        }
+        let slot = self.piano_roll.slot;
+        let at = self.expression_point(at);
+        self.with_expression_stroke(cx, |d, s, f| d.expression_moved_in(slot, s, f, at));
+    }
+
+    /// The button is up: the stroke ends, or a tap.
+    pub(crate) fn expression_release(&mut self, cx: &mut Context<Self>) {
+        if !self.piano_roll.expression_stroke.pressing() {
+            return;
+        }
+        let slot = self.piano_roll.slot;
+        self.with_expression_stroke(cx, |d, s, f| d.expression_ended_in(slot, s, f));
+    }
+
+    /// Escape or the roll leaving: the stroke is dropped and its gesture
+    /// aborted. Whether anything was held.
+    pub(crate) fn cancel_expression(&mut self, cx: &mut Context<Self>) -> bool {
+        let slot = self.piano_roll.slot;
+        let mut stroke = std::mem::take(&mut self.piano_roll.expression_stroke);
+        let cancelled = self
+            .with_model(cx, |d| d.expression_cancel_in(slot, &mut stroke))
+            .unwrap_or(false);
+        self.piano_roll.expression_stroke = stroke;
+        if cancelled {
+            cx.notify();
+        }
+        cancelled
+    }
 }
