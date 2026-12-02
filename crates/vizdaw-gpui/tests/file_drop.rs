@@ -230,10 +230,34 @@ fn a_drop_on_a_scrolled_view_keeps_the_ruler_a_ruler(cx: &mut TestAppContext) {
             target: target(Some(100), 30_720),
         }]
     );
-    // The ruler is no row, though the offset would put row 1 under it.
+    // The ruler counts as below the tracks (new tracks), though the offset
+    // would put row 1 under it.
     let ruler = w.at(81., 5.);
     w.drop_files(&f, ruler);
-    assert_eq!(w.jobs().len(), 1, "a drop on the ruler imports nothing");
+    let jobs = w.jobs();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(
+        jobs[1],
+        JobRequest::Import {
+            paths: vec![s(&f[0])],
+            target: target(None, 30_720),
+        }
+    );
+}
+
+#[gpui::test]
+fn a_drop_on_the_ruler_makes_new_tracks(cx: &mut TestAppContext) {
+    let mut w = setup(cx, with_blocks());
+    let (_dir, f) = files(&["a.wav"]);
+    let at = w.at(81., 5.);
+    w.drop_files(&f, at);
+    assert_eq!(
+        w.jobs(),
+        vec![JobRequest::Import {
+            paths: vec![s(&f[0])],
+            target: target(None, 30_720),
+        }]
+    );
 }
 
 #[gpui::test]

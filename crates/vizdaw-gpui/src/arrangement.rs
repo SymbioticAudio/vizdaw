@@ -1966,7 +1966,7 @@ pub(crate) fn paint_text(
 impl DocumentWindow {
     /// Files let go at window point `at`: the track under it imports them
     /// (MIDI files as MIDI, the rest as audio), at the snapped time; below
-    /// the tracks they get new tracks. The ruler takes no drop. Whether
+    /// the tracks, or on the ruler, they get new tracks. Whether
     /// anything started.
     pub fn arrangement_drop(
         &mut self,
@@ -1980,15 +1980,18 @@ impl DocumentWindow {
         }
         let a = &self.arrangement;
         // The ruler is read from the raw point: `row_at` adds the scroll.
+        // It counts as below the tracks (new tracks), as in Swift.
         let body = a.body_point(at);
-        if body.y < 0. {
-            return false;
-        }
+        let on_ruler = body.y < 0.;
         let tick = a.axis().tick_at(body.x);
         let geometry = a.geometry();
         self.with_model(cx, move |d| {
             let rows = d.lanes().len();
-            let row = geometry.row_at(body.y, rows);
+            let row = if on_ruler {
+                None
+            } else {
+                geometry.row_at(body.y, rows)
+            };
             d.drop_on_arrangement(files, row, tick)
         })
         .unwrap_or(false)
