@@ -11,7 +11,7 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{MachineEvent, Modifiers, Point, Rect, ToolMachine};
 use vizdaw_app::audio_editor::RegionHandle;
 use vizdaw_app::audio_editor::handles;
-use vizdaw_app::region_handles::{HandleDrag, RegionHandleHit};
+use vizdaw_app::region_handles::{self, FadePick, HandleDrag, RegionHandleHit};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand, LaneRef};
 use vizdaw_ffi::events::{EventKindRow, EventRow, FadeRow, FadeShapeRow};
@@ -536,5 +536,152 @@ fn a_handle_click_selects_the_region_alone_or_adds_it() {
             lanes: vec![LOOP],
             events: vec![8],
         }
+    );
+}
+
+// MARK: The fade-shape menu's pick
+
+/// Bumps the snapshot through `idle`, so the lane is read again.
+fn next_snapshot_on_idle(f: &FakeSession, m: &mut DocumentModel) {
+    let mut s = f.snap();
+    s.version += 1;
+    for r in &mut s.lane_revs {
+        if (r.seq, r.lane) == (3, 33) {
+            r.rev = s.version;
+        }
+    }
+    f.set_idle(Some(s));
+    m.idle();
+}
+
+/// Region 8 with a linear fade in of `length` frames (a crossfade when
+/// `crossfade`).
+fn faded_row(length: i64, crossfade: bool) -> EventRow {
+    let mut r = EventRow::blank(8, 0, EventKindRow::AudioRegion);
+    r.duration = 61_440;
+    r.media = Some(5);
+    r.frames = 96_000;
+    r.fade_in = fade(length, FadeShapeRow::Linear);
+    r.crossfade = crossfade;
+    r
+}
+
+/// `region_out_fake` with region 8 carrying a linear fade in of `length`.
+fn with_fade(length: i64) -> (Arc<FakeSession>, DocumentModel, LaneRef) {
+    let f = Arc::new(region_out_fake());
+    f.set_events(3, 33, vec![faded_row(length, false)]);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    f.clear_calls();
+    (f, m, LOOP)
+}
+
+/// Review Focus 2: the menu was opened on a 480-frame fade in; it is 960
+/// when the shape is picked.
+#[test]
+fn a_shape_pick_uses_the_row_as_it_is_now() {
+    let (f, mut m, lane) = with_fade(480);
+    f.set_events(3, 33, vec![faded_row(960, false)]);
+    next_snapshot_on_idle(&f, &mut m);
+    assert!(m.pick_fade(
+        lane,
+        8,
+        RegionHandle::FadeIn,
+        FadePick::Shape(FadeShapeRow::SCurve)
+    ));
+    let Some(EditCommand::Audio {
+        edit: AudioEdit::SetFades { fade_in, .. },
+    }) = f.edits().last().cloned()
+    else {
+        panic!("no SetFades")
+    };
+    assert_eq!((fade_in.length, fade_in.shape), (960, FadeShapeRow::SCurve));
+    let n = f.edits().len();
+    f.set_events(3, 33, vec![]);
+    next_snapshot_on_idle(&f, &mut m);
+    assert!(!m.pick_fade(
+        lane,
+        8,
+        RegionHandle::FadeIn,
+        FadePick::Shape(FadeShapeRow::Linear)
+    ));
+    assert_eq!(f.edits().len(), n, "a region gone: nothing");
+}
+
+/// A fade in that became a crossfade (or stopped being one) is not what
+/// the menu was opened on: nothing is edited.
+#[test]
+fn a_pick_on_a_changed_kind_of_fade_in_edits_nothing() {
+    let (f, mut m, lane) = with_fade(480);
+    let shape = FadePick::Shape(FadeShapeRow::SCurve);
+    f.set_events(3, 33, vec![faded_row(480, true)]);
+    next_snapshot_on_idle(&f, &mut m);
+    assert!(!m.pick_fade(lane, 8, RegionHandle::FadeIn, shape));
+    assert!(!m.pick_fade(lane, 8, RegionHandle::FadeIn, FadePick::RemoveCrossfade));
+    assert!(f.edits().is_empty(), "became a crossfade: nothing");
+    // The crossfade's own menu still works, and keeps its length.
+    assert!(m.pick_fade(lane, 8, RegionHandle::Crossfade, shape));
+    assert_eq!(
+        f.edits().last(),
+        Some(&EditCommand::Audio {
+            edit: AudioEdit::Crossfade {
+                event: 8,
+                length: CrossfadeLengthRow::Frames { frames: 480 },
+                shape: FadeShapeRow::SCurve,
+            }
+        })
+    );
+    assert!(m.pick_fade(lane, 8, RegionHandle::Crossfade, FadePick::RemoveCrossfade));
+    assert_eq!(
+        f.edits().last(),
+        Some(&EditCommand::Audio {
+            edit: AudioEdit::RemoveCrossfade { event: 8 }
+        })
+    );
+    let n = f.edits().len();
+    f.set_events(3, 33, vec![faded_row(480, false)]);
+    next_snapshot_on_idle(&f, &mut m);
+    assert!(!m.pick_fade(lane, 8, RegionHandle::Crossfade, shape));
+    assert!(!m.pick_fade(lane, 8, RegionHandle::Crossfade, FadePick::RemoveCrossfade));
+    assert_eq!(f.edits().len(), n, "stopped being one: nothing");
+}
+
+/// The same shape, a gain handle and a plain fade's Remove Crossfade
+/// change nothing.
+#[test]
+fn a_pick_that_changes_nothing_is_not_an_edit() {
+    let (f, mut m, lane) = with_fade(480);
+    let linear = FadePick::Shape(FadeShapeRow::Linear);
+    assert!(!m.pick_fade(lane, 8, RegionHandle::FadeIn, linear));
+    assert!(!m.pick_fade(lane, 8, RegionHandle::Gain, linear));
+    assert!(!m.pick_fade(lane, 9, RegionHandle::FadeIn, linear), "no 9");
+    assert!(f.edits().is_empty());
+}
+
+/// The menu's items are `shape_items`', each with its pick.
+#[test]
+fn the_menus_items_are_the_shape_items_with_their_picks() {
+    let row = faded_row(480, true);
+    let items = region_handles::fade_menu_items(&row, RegionHandle::Crossfade);
+    let titles: Vec<_> = handles::shape_items(&row, RegionHandle::Crossfade)
+        .into_iter()
+        .map(|(t, on, _)| (t, on))
+        .collect();
+    assert_eq!(
+        items
+            .iter()
+            .map(|(t, on, _)| (t.clone(), *on))
+            .collect::<Vec<_>>(),
+        titles
+    );
+    let picks: Vec<_> = items.iter().map(|i| i.2).collect();
+    assert_eq!(
+        picks,
+        [
+            FadePick::Shape(FadeShapeRow::Linear),
+            FadePick::Shape(FadeShapeRow::EqualPower),
+            FadePick::Shape(FadeShapeRow::Exponential),
+            FadePick::Shape(FadeShapeRow::SCurve),
+            FadePick::RemoveCrossfade,
+        ]
     );
 }

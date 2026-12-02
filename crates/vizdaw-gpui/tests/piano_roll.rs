@@ -21,7 +21,7 @@ use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, note_row, roll_f
 use vizdaw_ffi::OverviewStateRow;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::edit::{AudioEdit, EditCommand, EventEdit, LaneRef};
-use vizdaw_ffi::events::{EventRow, MeterEntryRow};
+use vizdaw_ffi::events::{EventRow, FadeShapeRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
 use vizdaw_gpui::menus::{self, ItemSpec};
 use vizdaw_gpui::registry::Element;
@@ -2098,4 +2098,154 @@ fn a_double_press_on_a_strip_handle_still_drags_it(cx: &mut TestAppContext) {
     s.move_to(point(from.x, from.y - px(20.)), Modifiers::none());
     assert_eq!(s.begins(), ["begin_edit(Region Gain)"]);
     s.up(point(from.x, from.y - px(20.)), Modifiers::none());
+}
+
+// ---------------------------------------------------------------------
+// The strip's fade-shape menu (Swift `RegionStripView.menu(for:)`; plan
+// 10q Task 7)
+
+/// Song's roll with region 8 carrying a 12 000-frame fade in (an eighth of
+/// the 96 000-frame region), a crossfade when `crossfade`.
+fn faded_song(cx: &mut TestAppContext, crossfade: bool) -> Setup {
+    let f = region_out_fake();
+    let mut r = EventRow::blank(8, 0, vizdaw_ffi::events::EventKindRow::AudioRegion);
+    r.duration = 61_440;
+    r.media = Some(5);
+    r.frames = 96_000;
+    r.fade_in.length = 12_000;
+    r.crossfade = crossfade;
+    f.set_events(3, 33, vec![r]);
+    let s = roll_on(cx, f, EditorTarget::Sequence { seq: 3 });
+    s.cx.simulate_resize(gpui::size(px(1152.), px(720.)));
+    s.cx.run_until_parked();
+    s
+}
+
+impl Setup {
+    fn right_click(&mut self, at: gpui::Point<Pixels>) {
+        self.cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        self.cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    /// The strip's "tone" region (its label says its fades).
+    fn tone(&mut self) -> Bounds<Pixels> {
+        let all = self.elements();
+        all.iter()
+            .find(|e| e.role == "button" && e.label.starts_with("Region tone on Loop"))
+            .unwrap_or_else(|| panic!("no tone region in {all:#?}"))
+            .bounds
+    }
+
+    /// A point in the fade in of the strip's "tone" region.
+    fn in_strip_fade(&mut self) -> gpui::Point<Pixels> {
+        let r = self.tone();
+        point(r.origin.x + px(2.), r.center().y)
+    }
+}
+
+fn menu_titles(items: &[Element]) -> Vec<(String, bool)> {
+    items
+        .iter()
+        .map(|e| (e.label.clone(), e.selected))
+        .collect()
+}
+
+fn shape_titles(fade: &str, on: usize) -> Vec<(String, bool)> {
+    ["Linear", "Equal Power", "Exponential", "S-Curve"]
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (format!("{fade}: {s}"), i == on))
+        .collect()
+}
+
+#[gpui::test]
+fn the_strips_fade_menu_opens_at_its_fade(cx: &mut TestAppContext) {
+    let mut s = faded_song(cx, false);
+    let at = s.in_strip_fade();
+    s.right_click(at);
+    let items = s.menu_items();
+    assert_eq!(menu_titles(&items), shape_titles("Fade In", 0));
+    for e in &items {
+        let b = e.bounds;
+        assert!(
+            b.origin.x >= px(0.)
+                && b.origin.y >= px(0.)
+                && b.origin.x + b.size.width <= px(1152.)
+                && b.origin.y + b.size.height <= px(720.),
+            "{} outside the window: {b:?}",
+            e.label
+        );
+    }
+    s.fake.clear_calls();
+    s.click_at(items[3].bounds.center());
+    assert!(s.menu_items().is_empty(), "it closes");
+    let Some(EditCommand::Audio {
+        edit: AudioEdit::SetFades { event, fade_in, .. },
+    }) = s.fake.edits().last().cloned()
+    else {
+        panic!("no SetFades")
+    };
+    assert_eq!(
+        (event, fade_in.length, fade_in.shape),
+        (8, 12_000, FadeShapeRow::SCurve)
+    );
+}
+
+#[gpui::test]
+fn the_strips_menu_ignores_the_tool_and_the_side_column(cx: &mut TestAppContext) {
+    let mut s = faded_song(cx, false);
+    // The side column (Mute and Solo are there): nothing opens.
+    let strip = s.element("group", STRIP).bounds;
+    s.right_click(point(strip.origin.x + px(10.), strip.origin.y + px(10.)));
+    assert!(s.menu_items().is_empty());
+    // Outside the fade: nothing.
+    let r = s.tone();
+    s.right_click(point(r.center().x, r.center().y));
+    assert!(s.menu_items().is_empty());
+    // The Pencil has no handles, but the menu is still there.
+    s.update_model(|d| d.set_tool(Tool::Pencil));
+    let at = s.in_strip_fade();
+    s.right_click(at);
+    assert_eq!(menu_titles(&s.menu_items()), shape_titles("Fade In", 0));
+    // Another right click elsewhere closes it.
+    s.right_click(point(r.center().x, r.center().y));
+    assert!(s.menu_items().is_empty());
+}
+
+#[gpui::test]
+fn the_strips_crossfade_menu_has_remove_crossfade(cx: &mut TestAppContext) {
+    let mut s = faded_song(cx, true);
+    let at = s.in_strip_fade();
+    s.right_click(at);
+    let mut expected = shape_titles("Crossfade", 0);
+    expected.push(("Remove Crossfade".into(), false));
+    assert_eq!(menu_titles(&s.menu_items()), expected);
+    let last = s.menu_items().pop().unwrap();
+    s.click_at(last.bounds.center());
+    assert_eq!(
+        s.fake.edits().last(),
+        Some(&EditCommand::Audio {
+            edit: AudioEdit::RemoveCrossfade { event: 8 }
+        })
+    );
+}
+
+#[gpui::test]
+fn the_strips_menu_closes_with_the_roll(cx: &mut TestAppContext) {
+    let mut s = faded_song(cx, false);
+    let at = s.in_strip_fade();
+    s.right_click(at);
+    assert!(!s.menu_items().is_empty());
+    s.update_model(|d| d.show_detail(DetailEditorKind::List));
+    assert!(s.menu_items().is_empty(), "the roll left the pane");
+    s.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::PianoRoll),
+        )
+    });
+    assert!(s.menu_items().is_empty(), "and it does not come back");
 }

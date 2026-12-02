@@ -62,6 +62,7 @@ use crate::arrangement::{
 };
 use crate::detail_pane;
 use crate::expression_pane::{self, ExpressionState};
+use crate::fade_menu::FadeMenu;
 use crate::list_editor::{Entry, bar_menu};
 use crate::region_strip::{self, StripState};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -193,6 +194,8 @@ pub struct PianoRoll {
     pub(crate) strip_layout: Rc<Cell<Bounds<Pixels>>>,
     /// The strip's tool machine and region move.
     pub(crate) strip_pointer: StripPointer,
+    /// The strip's fade-shape menu (a right click in a fade).
+    pub(crate) strip_menu: Option<FadeMenu>,
     /// The strip has asked for the mixer (once per mounting).
     pub(crate) mixer_asked: Rc<Cell<bool>>,
     /// The expression pane's bounds at the last draw (zero while it is
@@ -229,6 +232,7 @@ impl PianoRoll {
             cursor: CursorKind::Arrow,
             strip_layout: Rc::default(),
             strip_pointer: StripPointer::default(),
+            strip_menu: None,
             mixer_asked: Rc::default(),
             expression_layout: Rc::default(),
             expression_stroke: ExpressionStroke::default(),
@@ -311,7 +315,8 @@ impl PianoRoll {
 
     /// Closes the bar's menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
-        self.menu.take().is_some()
+        let strip = self.strip_menu.take().is_some();
+        self.menu.take().is_some() || strip
     }
 
     /// The notes' area height (under the ruler) at the last draw.
@@ -350,6 +355,7 @@ impl PianoRoll {
         self.centred_on = None;
         self.revealed = None;
         self.menu = None;
+        self.strip_menu = None;
         self.mounted = false;
         self.notes_drawn.set(0);
         self.playhead.set(None);

@@ -25,6 +25,7 @@
 //! feeds them pointer events.
 
 use crate::appearance::ThemedCorners as _;
+use crate::fade_menu::{self, FadeMenu};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -256,6 +257,8 @@ pub struct Arrangement {
     pointer: Option<(model::Point, model::Modifiers)>,
     /// The block menu, while open.
     block_menu: Option<BlockMenu>,
+    /// The fade-shape menu of a right click in a fade.
+    fade_menu: Option<FadeMenu>,
     /// The tool bar's division menu is open.
     division_open: bool,
     /// The tool bar's Blocks menu is open.
@@ -324,6 +327,7 @@ impl Arrangement {
             own_gesture: None,
             pointer: None,
             block_menu: None,
+            fade_menu: None,
             division_open: false,
             blocks_open: false,
             light_open: false,
@@ -418,9 +422,13 @@ impl Arrangement {
     /// Closes the block menu and the division menu; false when none was
     /// open.
     pub(crate) fn close_menus(&mut self) -> bool {
-        let open =
-            self.block_menu.is_some() || self.division_open || self.blocks_open || self.light_open;
+        let open = self.block_menu.is_some()
+            || self.fade_menu.is_some()
+            || self.division_open
+            || self.blocks_open
+            || self.light_open;
         self.block_menu = None;
+        self.fade_menu = None;
         self.division_open = false;
         self.blocks_open = false;
         self.light_open = false;
@@ -674,6 +682,15 @@ impl Arrangement {
             .child(group.clip())
             .when_some(self.block_menu.as_ref(), |d, menu| {
                 d.children(block_menu(menu, takes, &mut scope.container(), cx))
+            })
+            .when_some(self.fade_menu.as_ref(), |d, menu| {
+                d.children(fade_menu::render(
+                    "fade-menu",
+                    menu,
+                    |v| v.arrangement.fade_menu = None,
+                    &mut scope.container(),
+                    cx,
+                ))
             })
             .into_any_element()
     }
@@ -2281,6 +2298,35 @@ impl DocumentWindow {
             })
     }
 
+    /// The fade area under body point `at`, unless the last frame drew
+    /// light (`E/ArrangementView.swift:332-342`); the tool does not
+    /// matter.
+    fn fade_area(
+        &self,
+        at: model::Point,
+        cx: &App,
+    ) -> Option<(LaneRef, EventRow, handles::RegionHandle)> {
+        if self.arrangement.drew_light.get() {
+            return None;
+        }
+        let d = self.app().read(cx).store.document(self.doc())?;
+        let frame = self.arrangement.frame();
+        let row = frame.geometry.row_at(at.y, d.lanes().len())?;
+        let lane = LaneRef {
+            seq: d.selected_seq()?,
+            lane: d.lanes()[row].id,
+        };
+        d.shown_lane_events(lane.lane)
+            .iter()
+            .rev()
+            .filter(|r| r.kind == EventKindRow::AudioRegion)
+            .find_map(|r| {
+                let rect = frame.geometry.region_rect(r, row, &frame.axis);
+                let handle = handles::fade_area(at, r, rect)?;
+                Some((lane, r.clone(), handle))
+            })
+    }
+
     /// The machine's events: the drag part goes to the document's handle
     /// and block drags, clicks to [`Self::arrangement_click`].
     fn machine_events(
@@ -2471,12 +2517,19 @@ impl DocumentWindow {
         true
     }
 
-    /// A right press below the ruler: on a block, the block is selected
-    /// (unless it already is) and its menu opens there.
+    /// A right press below the ruler: in a region's fade area, the fade's
+    /// shape menu; on a block, the block is selected (unless it already
+    /// is) and its menu opens there (`E/ArrangementView.swift:553-561`).
     fn block_menu_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let at = self.arrangement.body_point(e.position);
         self.arrangement.block_menu = None;
+        self.arrangement.fade_menu = None;
         if at.y < 0. {
+            return;
+        }
+        if let Some((lane, row, handle)) = self.fade_area(at, cx) {
+            self.arrangement.fade_menu = Some(FadeMenu::of(lane, &row, handle, e.position));
+            cx.notify();
             return;
         }
         let Some(ArrangementHit::Block { lane, index }) = self.hit(at, cx) else {

@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, InteractiveElement,
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -32,6 +33,7 @@ pub use vizdaw_app::piano_roll::{AUDIO, GROUP};
 
 use crate::appearance;
 use crate::arrangement::{canvas_rect, colors, machine_modifiers, paint_readout, paint_text};
+use crate::fade_menu::{self, FadeMenu};
 use crate::piano_roll::PianoRoll;
 use crate::region_drawing::{BAND, RegionDraw, paint_region_with, visible_want, wave_rect};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -439,6 +441,7 @@ pub(crate) fn render(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let height = layout::height(state.lines.len());
+    let menu = roll.strip_menu.as_ref();
     let mut recorder = scope.children();
     let slot = roll.slot;
     let readout = roll.strip_pointer.readout();
@@ -516,8 +519,21 @@ pub(crate) fn render(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, window, cx| this.strip_press(e, window, cx)),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, e: &MouseDownEvent, _, cx| this.strip_menu_press(e, cx)),
+        )
         .child(painter)
         .child(scope.this("group", GROUP, true))
+        .when_some(menu, |d, menu| {
+            d.children(fade_menu::render(
+                "strip-fade-menu",
+                menu,
+                |v| v.piano_roll.strip_menu = None,
+                &mut scope.container(),
+                cx,
+            ))
+        })
         .into_any_element()
 }
 
@@ -570,6 +586,24 @@ impl DocumentWindow {
             d.strip_mouse_down_in(slot, p, f, at, clicks, m)
         });
         cx.stop_propagation();
+    }
+
+    /// A right press on the strip: in a region's fade area (not the side
+    /// column), the fade's shape menu opens at the pointer; elsewhere
+    /// nothing (`E/RegionStripView.swift:308-322`).
+    pub(crate) fn strip_menu_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.piano_roll.strip_menu = None;
+        let slot = self.piano_roll.slot;
+        let axis = *self.piano_roll.axis();
+        let at = self.strip_point(e.position);
+        let hit = self.with_model(cx, |d| {
+            layout::fade_area_hit(at, &d.roll_region_lines_in(slot), &axis)
+        });
+        if let Some(Some((lane, row, handle))) = hit {
+            self.piano_roll.strip_menu = Some(FadeMenu::of(lane, &row, handle, e.position));
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// The pointer moved with the button down.

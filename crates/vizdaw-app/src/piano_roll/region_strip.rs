@@ -208,6 +208,24 @@ pub fn handle_hit(p: Point, lines: &[RegionLine], axis: &TimeAxis) -> Option<Reg
     })
 }
 
+/// The fade area under `p` (a region's lane, row and which fade), for its
+/// shape menu: the tool does not matter (`E/RegionStripView.swift:
+/// 308-322`).
+pub fn fade_area_hit(
+    p: Point,
+    lines: &[RegionLine],
+    axis: &TimeAxis,
+) -> Option<(LaneRef, EventRow, RegionHandle)> {
+    if p.x < SIDE || !p.y.is_finite() || p.y < 0. {
+        return None;
+    }
+    let i = (p.y / ROW_HEIGHT).floor() as usize;
+    lines.get(i)?.items.iter().rev().find_map(|item| {
+        let handle = handles::fade_area(p, &item.row, rect(&item.row, i, axis))?;
+        Some((item.lane, item.row.clone(), handle))
+    })
+}
+
 /// A region drag's full target: its start snapped (`None`: no change)
 /// (`:120-125`).
 pub fn move_command(

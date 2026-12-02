@@ -5,11 +5,11 @@
 //! events; the drag keeps the region's row and rectangle as pressed, and
 //! touches only the gesture it opened.
 
-use vizdaw_ffi::edit::{EditCommand, LaneRef};
-use vizdaw_ffi::events::EventRow;
+use vizdaw_ffi::edit::{AudioEdit, EditCommand, LaneRef};
+use vizdaw_ffi::events::{EventRow, FadeShapeRow};
 
 use crate::arrangement::{MachineEvent, Modifiers, Point, Rect, region_gain_label};
-use crate::audio_editor::handles::{self, RegionHandle};
+use crate::audio_editor::handles::{self, FADE_SHAPES, REMOVE_CROSSFADE, RegionHandle};
 use crate::document::{DocumentModel, empty_selection};
 use crate::region_commands::sample_rate;
 use crate::select_modify::GestureOrigin;
@@ -35,6 +35,32 @@ pub struct HandleDrag {
     to: Point,
     /// ⇧ at the last move.
     fine: bool,
+}
+
+/// What a fade-shape menu item does (`E/RegionDrawing.swift:290-309`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FadePick {
+    Shape(FadeShapeRow),
+    RemoveCrossfade,
+}
+
+/// The shape menu of fade `h` of `row`: [`handles::shape_items`]' titles
+/// and checks, each with the pick it makes.
+pub fn fade_menu_items(row: &EventRow, h: RegionHandle) -> Vec<(String, bool, FadePick)> {
+    handles::shape_items(row, h)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (title, checked, _))| {
+            let pick = match FADE_SHAPES.get(i) {
+                Some(&(shape, _)) => FadePick::Shape(shape),
+                None => {
+                    debug_assert_eq!(title, REMOVE_CROSSFADE);
+                    FadePick::RemoveCrossfade
+                }
+            };
+            (title, checked, pick)
+        })
+        .collect()
 }
 
 impl HandleDrag {
@@ -196,5 +222,42 @@ impl DocumentModel {
             s.lanes.push(lane);
         }
         self.set_selection(s);
+    }
+
+    /// Acts on region `event` as `lane` holds it now. False, with no edit,
+    /// when it is gone, its fade in became or stopped being a crossfade
+    /// (the menu was opened on the other kind), or nothing would change.
+    pub fn pick_fade(
+        &mut self,
+        lane: LaneRef,
+        event: u64,
+        h: RegionHandle,
+        pick: FadePick,
+    ) -> bool {
+        let events = self.lane_events(lane.seq, lane.lane);
+        let Some(row) = events.iter().find(|r| r.id == event) else {
+            return false;
+        };
+        let kind_holds = match h {
+            RegionHandle::FadeIn => !row.crossfade,
+            RegionHandle::Crossfade => row.crossfade,
+            RegionHandle::FadeOut => true,
+            RegionHandle::Gain => false,
+        };
+        if !kind_holds {
+            return false;
+        }
+        let command = match pick {
+            FadePick::Shape(shape) => handles::shape_command(row, h, shape),
+            FadePick::RemoveCrossfade if h == RegionHandle::Crossfade => Some(EditCommand::Audio {
+                edit: AudioEdit::RemoveCrossfade { event: row.id },
+            }),
+            FadePick::RemoveCrossfade => None,
+        };
+        let Some(command) = command else {
+            return false;
+        };
+        self.edit(command);
+        true
     }
 }

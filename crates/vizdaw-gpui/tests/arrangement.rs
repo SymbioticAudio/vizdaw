@@ -2833,3 +2833,120 @@ fn the_gain_line_sits_below_the_outline() {
     assert_eq!(gain_line_rect(r(30., 2., 120., 40.)), r(31., 4., 118., 1.5));
     assert_eq!(gain_line_rect(r(0., 0., 1., 40.)).width, 0.);
 }
+
+// ---------------------------------------------------------------------
+// The fade-shape menu (Swift `ArrangementView.menu(for:)`; plan 10q Task 7)
+
+/// Region 7 with a 12 000-frame linear fade in: x 0-20 of its row.
+fn faded() -> FakeSession {
+    let f = with_region(None);
+    let mut r = audio_region(KICK, 0, BAR, 5);
+    r.fade_in.length = 12_000;
+    f.set_events(3, VOX, vec![r]);
+    f
+}
+
+impl Setup {
+    /// The open menu's items: title and whether checked.
+    fn menu_items(&mut self) -> Vec<(String, bool)> {
+        self.elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .map(|e| (e.label, e.selected))
+            .collect()
+    }
+}
+
+fn shapes(fade: &str, on: usize) -> Vec<(String, bool)> {
+    ["Linear", "Equal Power", "Exponential", "S-Curve"]
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (format!("{fade}: {s}"), i == on))
+        .collect()
+}
+
+#[gpui::test]
+fn a_right_click_in_a_fade_opens_its_shapes(cx: &mut TestAppContext) {
+    let mut s = setup(cx, faded());
+    s.right_click((10., TOP + 20.));
+    assert_eq!(s.menu_items(), shapes("Fade In", 0));
+    s.fake.clear_calls();
+    s.click("menuitem", "Fade In: S-Curve");
+    assert!(s.menu_items().is_empty(), "it closes");
+    let sets: Vec<_> = s
+        .fake
+        .edits()
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                EditCommand::Audio {
+                    edit: AudioEdit::SetFades { .. }
+                }
+            )
+        })
+        .collect();
+    assert_eq!(sets.len(), 1);
+    let EditCommand::Audio {
+        edit: AudioEdit::SetFades { event, fade_in, .. },
+    } = &sets[0]
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (*event, fade_in.length, fade_in.shape),
+        (KICK, 12_000, FadeShapeRow::SCurve)
+    );
+    // Outside the fade, the block's menu.
+    s.right_click((80., TOP + 20.));
+    let titles: Vec<_> = s.menu_items().into_iter().map(|(t, _)| t).collect();
+    assert!(titles.contains(&"Delete".to_string()), "{titles:?}");
+    assert!(!titles.iter().any(|t| t.starts_with("Fade In")));
+}
+
+#[gpui::test]
+fn light_mode_opens_the_block_menu_in_a_fade(cx: &mut TestAppContext) {
+    let mut s = setup(cx, faded());
+    s.model_mut(|d| d.update_layout(|l| l.light_mode = LightMode::On));
+    s.right_click((10., TOP + 20.));
+    let titles: Vec<_> = s.menu_items().into_iter().map(|(t, _)| t).collect();
+    assert!(titles.contains(&"Delete".to_string()), "{titles:?}");
+    assert!(!titles.iter().any(|t| t.starts_with("Fade In")));
+}
+
+#[gpui::test]
+fn the_xs_menu_adds_remove_crossfade(cx: &mut TestAppContext) {
+    let mut s = setup(cx, crossfaded());
+    s.right_click((10., TOP + 20.));
+    let mut expected = shapes("Crossfade", 0);
+    expected.push(("Remove Crossfade".into(), false));
+    assert_eq!(s.menu_items(), expected);
+    s.click("menuitem", "Remove Crossfade");
+    assert_eq!(
+        s.fake.edits().last(),
+        Some(&EditCommand::Audio {
+            edit: AudioEdit::RemoveCrossfade { event: KICK }
+        })
+    );
+    assert!(s.menu_items().is_empty());
+}
+
+/// A pick uses the region as it is when picked: a menu opened on a fade in
+/// that is a crossfade by then edits nothing.
+#[gpui::test]
+fn a_pick_after_the_fade_changed_kind_edits_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, faded());
+    s.right_click((10., TOP + 20.));
+    let before = s.fake.edits().len();
+    let mut r = audio_region(KICK, 0, BAR, 5);
+    r.fade_in.length = 12_000;
+    r.crossfade = true;
+    s.fake.set_events(3, VOX, vec![r]);
+    let mut snap = s.fake.snap();
+    snap.version += 1;
+    s.fake.set_idle(Some(snap));
+    s.tick();
+    s.click("menuitem", "Fade In: S-Curve");
+    assert_eq!(s.fake.edits().len(), before);
+    assert!(s.menu_items().is_empty(), "it closes anyway");
+}

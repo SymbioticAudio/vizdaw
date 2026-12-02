@@ -16,6 +16,7 @@ pub mod detail_pane;
 pub mod drum_grid;
 pub mod editor_windows;
 pub mod expression_pane;
+mod fade_menu;
 pub mod file_menu;
 pub mod file_panels;
 mod fit;
