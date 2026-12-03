@@ -555,6 +555,8 @@ enum Change {
     Edit(u32, u32, bool),
     /// An edit list with a roll group, and the tag kept.
     EditAndTag(u32, u32),
+    /// The tag's length (its field 4) made this, past what the file holds.
+    TagLength(u64),
 }
 
 fn change(f: &mut Vec<u8>, c: Change) {
@@ -591,6 +593,13 @@ fn change(f: &mut Vec<u8>, c: Change) {
             edit(f, start, length, roll);
         }
         Change::EditAndTag(start, length) => edit(f, start, length, true),
+        Change::TagLength(n) => {
+            let at = f
+                .windows(16)
+                .position(|w| w == b"000000000000BB80")
+                .expect("the system encoder's tag says 48 000 frames");
+            f[at..at + 16].copy_from_slice(format!("{n:016X}").as_bytes());
+        }
     }
 }
 
@@ -617,6 +626,8 @@ fn m4a_lands_where_the_system_puts_it() {
         (Kind::Aac, Change::Edit(1_024, 30_000, true)),
         (Kind::Aac, Change::Edit(1_000, 30_000, false)),
         (Kind::Aac, Change::EditAndTag(1_000, 30_000)),
+        (Kind::Aac, Change::TagLength(60_000)),
+        (Kind::Alac, Change::TagLength(60_000)),
         (Kind::Alac, Change::None),
         (Kind::Alac, Change::NoTag),
         (Kind::Alac, Change::Edit(1_000, 30_000, true)),
@@ -632,8 +643,9 @@ fn m4a_lands_where_the_system_puts_it() {
         let ours = decode_at(&FileImporter, &src, 48_000);
         let (ps, po) = (peak(&system), peak(&ours));
         println!(
-            "{kind:?} {c:?}: the system {} frames, peak at {ps}; ours {} frames, peak at {po}",
+            "{kind:?} {c:?}: the system {} frames (its probe {}), peak at {ps}; ours {} frames, peak at {po}",
             system.len(),
+            ExtAudioImporter.probe(&src).unwrap().frames,
             ours.len()
         );
         assert!(
@@ -649,6 +661,22 @@ fn m4a_lands_where_the_system_puts_it() {
         if matches!(kind, Kind::Alac) {
             assert!(system == ours, "{c:?}: ALAC isn't bit-exact");
         }
+    }
+    // An M4A behind an ID3v2 tag: the system refuses it, and so does this
+    // importer, saying why (Task 4 fix round 2).
+    for kind in [Kind::Aac, Kind::Alac] {
+        let src = dir.path().join("tagged.m4a");
+        write(&src, kind, 48_000.0, 1, impulse.clone());
+        let mut bytes = b"ID3\x04\x00\x00\x00\x00\x00\x0A".to_vec();
+        bytes.extend_from_slice(&[0; 10]);
+        bytes.extend(std::fs::read(&src).unwrap());
+        std::fs::write(&src, &bytes).unwrap();
+        assert!(ExtAudioImporter.probe(&src).is_err(), "{kind:?}");
+        let want = format!(
+            "unsupported audio: {}: an M4A with an ID3 tag in front isn't read",
+            src.display()
+        );
+        assert_eq!(FileImporter.probe(&src).unwrap_err().to_string(), want);
     }
     // HE-AAC: refused here, never read as its lower half (F4).
     let src = dir.path().join("he.m4a");

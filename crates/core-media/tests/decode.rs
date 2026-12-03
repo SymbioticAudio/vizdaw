@@ -882,3 +882,63 @@ fn a_nested_id3_tag_is_skipped() {
     let e = FileImporter.probe(&src).unwrap_err();
     assert_eq!(e.to_string(), refusal(&src, "damaged 0.0 s in"));
 }
+
+/// Task 4 fix round 2: an M4A behind ID3v2 tags is refused. Its sample
+/// offsets may count the tags or not (a tagger that puts them in front may
+/// leave the offsets as they were), and the system importer refuses such a
+/// file too. Without the tags the same file reads, with `moov` first or
+/// last (the layout of a writer that doesn't move it to the front).
+#[test]
+fn an_m4a_behind_an_id3_tag_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("pkg");
+    let samples = pattern(9_192);
+    let small = b"ID3\x04\x00\x00\x00\x00\x00\x0A\0\0\0\0\0\0\0\0\0\0".to_vec();
+    let packets: Vec<(Vec<u8>, u32)> = (0..10).map(|_| (SILENT_AAC.to_vec(), 1024)).collect();
+    for moov_last in [false, true] {
+        let said = Said {
+            edits: edits(0, &[(5_000, 1_000)]),
+            roll: Some(vec![-1]),
+            moov_last,
+            ..Said::default()
+        };
+        let alac = alac_m4a(&samples, 48_000, &said);
+        let src = file(dir.path(), "plain.m4a", &alac);
+        let exact: Vec<f32> = samples[1_000..6_000]
+            .iter()
+            .map(|s| f32::from(*s) / 32_768.0)
+            .collect();
+        assert!(
+            decoded(&src, 48_000).unwrap() == exact,
+            "moov last: {moov_last}"
+        );
+        let aac = mp4(Codec::Aac(&LC), 1, 48_000, &packets, &said);
+        for (k, tags) in [
+            small.clone(),
+            [small.clone(), nested_chaps(2_400)].concat(),
+            [small.clone(), b"junk".to_vec()].concat(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (name, m4a) in [("alac", &alac), ("aac", &aac)] {
+                let src = file(
+                    dir.path(),
+                    &format!("{name}{k}{moov_last}.m4a"),
+                    &[tags.clone(), m4a.clone()].concat(),
+                );
+                let want = refusal(&src, "an M4A with an ID3 tag in front isn't read");
+                let e = FileImporter.probe(&src).unwrap_err().to_string();
+                // Junk between the tag and the movie: not found as an M4A
+                // at all, or found and refused.
+                if k == 2 && e != want {
+                    assert_eq!(e, refusal(&src, "damaged 0.0 s in"), "{name} {k}");
+                    continue;
+                }
+                assert_eq!(e, want, "{name} {k} {moov_last}");
+                assert_eq!(go(&src, &pkg).unwrap_err().to_string(), want);
+                media_is_empty(&pkg);
+            }
+        }
+    }
+}

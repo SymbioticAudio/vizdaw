@@ -34,6 +34,8 @@ use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptio
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
 
+/// What is said of an M4A behind an ID3v2 tag.
+const TAGGED_M4A: &str = "an M4A with an ID3 tag in front isn't read";
 /// The most channels read, as for WAV.
 const MAX_CHANNELS: usize = 64;
 /// The most frames one packet may stand for (2²⁰).
@@ -320,7 +322,10 @@ fn track_frames(track: &Track, rate: u32) -> Option<u64> {
 
 /// Opens `path`, finds its first audio track and makes its decoder. What
 /// isn't FLAC, MP3 or M4A with AAC or ALAC is another kind of file; what
-/// can't be opened is damaged at its start.
+/// can't be opened is damaged at its start. An M4A behind ID3v2 tags is
+/// refused: its sample offsets may count the tags or not (a tagger that
+/// prepends them may leave the offsets as they were), and the system
+/// importer refuses such a file (Task 4 fix round 2).
 fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaError> {
     let file = open_regular(path)?;
     let len = file.metadata()?.len();
@@ -357,6 +362,9 @@ fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaErro
         (FORMAT_ID_ISOMP4, CODEC_ID_ALAC) => Kind::Alac,
         _ => return Err(other_kind()),
     };
+    if kind.is_m4a() && base > 0 {
+        return Err(refused(path, TAGGED_M4A));
+    }
     // Before a decoder allocates for them (F14).
     if let Some(channels) = &params.channels {
         check_channels(path, kind, channels.count())?;
