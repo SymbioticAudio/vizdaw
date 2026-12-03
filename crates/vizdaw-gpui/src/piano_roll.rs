@@ -63,11 +63,13 @@ use crate::arrangement::{
 use crate::detail_pane;
 use crate::expression_pane::{self, ExpressionState};
 use crate::fade_menu::FadeMenu;
+use crate::icons::Face;
 use crate::list_editor::{Entry, bar_menu};
 use crate::region_strip::{self, StripState};
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::shell::DocumentWindow;
 use crate::transport_bar::{self, colors as bar_colors};
+use vizdaw_app::app_icon::AppIcon;
 
 /// The note canvas's tree label (Swift `PianoRollView.accessibilityName`).
 pub const GROUP: &str = "Piano Roll";
@@ -807,16 +809,24 @@ fn bar(
             d.update_layout(|l| l.piano_roll.show_expression = !l.piano_roll.show_expression)
         });
     }));
-    let button = |id: &'static str, glyph: &str, label: &str, scope: &mut RegistryScope| {
-        transport_bar::cluster_button(id, glyph, label, true, bar_colors::button(), scope)
+    let button = |id: &'static str, icon: AppIcon, label: &str, scope: &mut RegistryScope| {
+        transport_bar::cluster_button(
+            id,
+            Face::Icon(icon),
+            label,
+            Some(label),
+            true,
+            bar_colors::button(),
+            scope,
+        )
     };
-    let shorter = button("roll-shorter", "\u{25be}", SHORTER_ROWS, scope)
+    let shorter = button("roll-shorter", AppIcon::Collapse, SHORTER_ROWS, scope)
         .on_click(cx.listener(|this, _, _, cx| this.set_roll_rows(-ROW_STEP, cx)));
-    let taller = button("roll-taller", "\u{25b4}", TALLER_ROWS, scope)
+    let taller = button("roll-taller", AppIcon::Expand, TALLER_ROWS, scope)
         .on_click(cx.listener(|this, _, _, cx| this.set_roll_rows(ROW_STEP, cx)));
-    let zoom_out = button("roll-zoom-out", "\u{2212}", ZOOM_OUT, scope)
+    let zoom_out = button("roll-zoom-out", AppIcon::ZoomOut, ZOOM_OUT, scope)
         .on_click(cx.listener(|this, _, _, cx| this.zoom_roll_by(ZOOM_STEP, cx)));
-    let zoom_in = button("roll-zoom-in", "+", ZOOM_IN, scope)
+    let zoom_in = button("roll-zoom-in", AppIcon::ZoomIn, ZOOM_IN, scope)
         .on_click(cx.listener(|this, _, _, cx| this.zoom_roll_by(1. / ZOOM_STEP, cx)));
     div()
         .flex()

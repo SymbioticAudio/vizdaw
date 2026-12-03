@@ -7,6 +7,7 @@ use core_control::registry::{self, ArgValue};
 use vizdaw_ffi::session::click::ClickModeRow;
 use vizdaw_ffi::snapshot::TransportState;
 
+use crate::app_icon::AppIcon;
 use crate::commands;
 use crate::document::DocumentModel;
 
@@ -239,13 +240,29 @@ pub fn cannot_run(title: &str) -> String {
     format!("{title} can't run from a button right now.")
 }
 
+/// The icon a command button shows before its label (Swift
+/// `CommandGlyphs`); most commands have none.
+pub fn command_icon(id: &str) -> Option<AppIcon> {
+    Some(match id {
+        "window.mixer" => AppIcon::Mixer,
+        "editors.piano_roll" => AppIcon::PianoRoll,
+        "editors.list" => AppIcon::List,
+        "editors.drum_grid" => AppIcon::DrumGrid,
+        "transport.loop" => AppIcon::Loop,
+        "transport.record" => AppIcon::Record,
+        _ => return None,
+    })
+}
+
 /// What a command button shows (Swift `CommandButtonFace`): its label
-/// (the registry's title unless given), its tooltip and accessibility
-/// label (the title) and whether it can run. A stale id (no registry
-/// row) is greyed with [`STALE_TOOLTIP`], never dropped.
+/// (the registry's title unless given), its icon, its tooltip and
+/// accessibility label (the title) and whether it can run. A stale id (no
+/// registry row) is greyed with [`STALE_TOOLTIP`], never dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandButtonFace {
     pub label: String,
+    /// None for most commands, and for a stale id.
+    pub icon: Option<AppIcon>,
     pub tooltip: String,
     pub accessibility_label: String,
     pub enabled: bool,
@@ -259,6 +276,7 @@ impl CommandButtonFace {
             return CommandButtonFace {
                 accessibility_label: label.clone(),
                 label,
+                icon: None,
                 tooltip: STALE_TOOLTIP.into(),
                 enabled: false,
                 stale: true,
@@ -266,6 +284,7 @@ impl CommandButtonFace {
         };
         CommandButtonFace {
             label: label.unwrap_or(row.title).to_owned(),
+            icon: command_icon(id),
             tooltip: row.title.into(),
             accessibility_label: row.title.into(),
             enabled: command_enabled(id, doc),

@@ -25,14 +25,16 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, px, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::record::{MAX_COUNT_IN, MAX_PRE_ROLL, MIDI_TAKES_HELP, PopoverHost, RecordModel};
 use vizdaw_app::transport_fields::TransportField;
 
 use crate::app_state::WindowKind;
+use crate::icons;
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
 use crate::text_input::{TextInput, TextInputEvent};
-use crate::transport_bar::{Piece, Plan, colors, face};
+use crate::transport_bar::{Piece, Plan, colors, face, face_frame};
 
 /// The chevron's label and the popover's name in `ui.tree`.
 pub const RECORD_OPTIONS: &str = "Record Options";
@@ -375,8 +377,9 @@ pub(crate) fn chevron(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let bounds = popover.chevron.clone();
-    let button = face("record-options", "\u{2304}", true, colors::button())
+    let button = face_frame("record-options", true, colors::button())
         .w(px(crate::transport_bar::CHEVRON))
+        .child(icons::icon(scope, AppIcon::MenuDown, icons::SIZE))
         .when(state.is_some(), |b| b.bg(rgb(colors::on())))
         .child(scope.control_with(
             "button",

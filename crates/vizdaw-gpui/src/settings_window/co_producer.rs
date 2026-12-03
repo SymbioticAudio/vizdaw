@@ -31,7 +31,7 @@ use crate::song_notes::NotesOpenerGlobal;
 use crate::strip_palette::tokens;
 
 /// The tab's content height: three sections, the rows and four captions.
-pub const CO_PRODUCER_HEIGHT: f32 = 760.;
+pub const CO_PRODUCER_HEIGHT: f32 = 724.;
 
 /// What the switch means (`:28`, naming no assistant product).
 const MEANING: &str = "Lets your assistant work on your songs through VizDAW's Co-Producer connection. Each request is one undo step, a copy of the song is saved first, and nothing that changes or deletes your own work happens without your yes.";

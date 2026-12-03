@@ -29,6 +29,7 @@ use gpui::{
     ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{MeterBars, TimeAxis};
 use vizdaw_app::drum_grid::{
     CHOOSE_TEXT, CHOOSE_TITLE, DrumGridSettings, DrumRowKey, DrumView, NO_TRACKS_TEXT,
@@ -42,8 +43,9 @@ use vizdaw_ffi::events::MeterEntryRow;
 use vizdaw_ffi::selection::TickRange;
 
 use crate::appearance::ThemedCorners as _;
-use crate::arrangement::{bar_button, colors};
+use crate::arrangement::{TOOL_SEGMENT, bar_icon_button, colors};
 use crate::detail_pane;
+use crate::icons::{self, Face};
 use crate::list_editor::{Entry, bar_menu};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
@@ -89,7 +91,6 @@ pub const NUDGE_LATER: &str = "Nudge Later";
 /// The row headers' width (`E/DrumRowHeaderView.swift:21`).
 pub const HEADER_WIDTH: f32 = 150.;
 /// The widths in the bar (`S/DrumGridPane.swift:99-157`).
-const TOOL_WIDTH: f32 = 100.;
 const VIEW_WIDTH: f32 = 100.;
 const LENGTH_WIDTH: f32 = 70.;
 const TRACK_WIDTH: f32 = 160.;
@@ -404,6 +405,11 @@ fn unavailable(title: &str, text: &str, scope: &mut RegistryScope) -> gpui::Div 
         .flex_col()
         .items_center()
         .gap_1()
+        .child(icons::placeholder(
+            scope,
+            AppIcon::DrumGrid,
+            bar_colors::dim(),
+        ))
         .child(
             div()
                 .relative()
@@ -588,21 +594,22 @@ fn bar(
         .py(px(4.))
         .bg(rgb(bar_colors::bar()));
 
-    // The tool: two segments, 100 in all (Ruling 6).
+    // The tool: two icon segments, as the arrangement's.
     let mut tool = div().flex().flex_row().flex_none().gap(px(1.));
-    let segment = (TOOL_WIDTH - 1.) / 2.;
-    for (n, (title, erase)) in [(TOOL_PAINT, false), (TOOL_ERASE, true)]
-        .into_iter()
-        .enumerate()
+    for (n, (title, icon, erase)) in [
+        (TOOL_PAINT, AppIcon::Pencil, false),
+        (TOOL_ERASE, AppIcon::Eraser, true),
+    ]
+    .into_iter()
+    .enumerate()
     {
         tool = tool.child(
-            bar_button(
+            bar_icon_button(
                 ("drum-tool", n),
+                icon,
                 title,
-                title,
-                segment,
+                TOOL_SEGMENT,
                 state.erasing == erase,
-                None,
                 scope,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -683,7 +690,15 @@ fn bar(
     let vel = format!("Vel {}", s.velocity);
     let step = |id: &'static str, glyph: &str, label: &str, up: bool, scope: &mut _| {
         crate::sheet_host::with_help(
-            transport_bar::cluster_button(id, glyph, label, true, bar_colors::button(), scope),
+            transport_bar::cluster_button(
+                id,
+                Face::Text(glyph),
+                label,
+                None,
+                true,
+                bar_colors::button(),
+                scope,
+            ),
             VELOCITY_HELP,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -719,8 +734,9 @@ fn bar(
     let add_row = crate::sheet_host::with_help(
         transport_bar::cluster_button(
             "drum-add-row",
-            "+",
+            Face::Icon(AppIcon::Add),
             ADD_ROW,
+            None,
             true,
             bar_colors::button(),
             scope,

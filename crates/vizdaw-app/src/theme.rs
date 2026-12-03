@@ -152,6 +152,30 @@ pub struct Radius {
     pub l: f32,
 }
 
+/// The icon stroke in points at 16, 24 and 32 pt (`iconStroke`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct IconStroke {
+    pub s16: f32,
+    pub s24: f32,
+    pub s32: f32,
+}
+
+impl IconStroke {
+    /// The stroke in points for an icon `size` points wide: proportional
+    /// up to 16 and from 32, linear between the three anchors.
+    pub fn width(&self, size: f32) -> f32 {
+        if size <= 16.0 {
+            self.s16 * size / 16.0
+        } else if size <= 24.0 {
+            self.s16 + (self.s24 - self.s16) * (size - 16.0) / 8.0
+        } else if size <= 32.0 {
+            self.s24 + (self.s32 - self.s24) * (size - 24.0) / 8.0
+        } else {
+            self.s32 * size / 32.0
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
@@ -252,6 +276,8 @@ struct Values {
     strip: Strip,
     brand: Brand,
     radius: Radius,
+    #[serde(rename = "iconStroke")]
+    icon_stroke: IconStroke,
     knob: Knob,
     fader: Fader,
     relief: Relief,
@@ -295,6 +321,7 @@ pub struct Theme {
     pub strip: Strip,
     pub brand: Brand,
     pub radius: Radius,
+    pub icon_stroke: IconStroke,
     pub knob: Knob,
     pub fader: Fader,
     pub relief: Relief,
@@ -323,6 +350,7 @@ impl From<RawTheme> for Theme {
             strip: v.strip,
             brand: v.brand,
             radius: v.radius,
+            icon_stroke: v.icon_stroke,
             knob: v.knob,
             fader: v.fader,
             relief: v.relief,

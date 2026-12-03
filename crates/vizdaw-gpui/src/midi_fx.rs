@@ -23,6 +23,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::input_fx::{InputFxName, MAX_EFFECTS, default_kind, is_lit, summary, title};
 use vizdaw_app::mixer::MixerPlacement;
 use vizdaw_app::mixer::layout::{RowHeights, StripLayout};
@@ -30,7 +31,8 @@ use vizdaw_ffi::input_fx::InputFxRow;
 use vizdaw_ffi::snapshot::LaneRow;
 
 use crate::control::channel_on;
-use crate::controls::MixerRef;
+use crate::controls::{self, MixerRef};
+use crate::icons::{SIZE, icon};
 use crate::mixer_view::{MenuEntry, MixerView, StripMenu, at, heading_lit, popup};
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
@@ -383,11 +385,13 @@ fn popover(
             .id(("midi-fx-remove", i))
             .relative()
             .flex_none()
-            .px(px(4.))
+            .size(px(controls::toggle::SIDE as f32))
+            .flex()
+            .items_center()
+            .justify_center()
             .cursor_pointer()
-            .text_size(px(12.))
             .text_color(rgb(t.text_secondary))
-            .child("\u{2212}")
+            .child(icon(scope, AppIcon::Remove, SIZE))
             .child(scope.control("button", &remove_label, true))
             .on_click(move |_, _, cx| {
                 removing.with(cx, |_, d| {

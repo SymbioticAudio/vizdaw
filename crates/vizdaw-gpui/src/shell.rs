@@ -33,6 +33,7 @@ use gpui::{
     size,
 };
 use vizdaw_app::alerts::{AlertItem, error_message};
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::commands;
 use vizdaw_app::editor::{DetailSlot, MainView, PaneSide, PaneView, ViewLayouts};
 use vizdaw_app::marker_list::{MarkerList, MarkerListRow};
@@ -55,6 +56,7 @@ use crate::controls::MixerRef;
 use crate::detail_pane::{self, DetailPaneState};
 use crate::drum_grid::{DrumGridState, DrumGridView};
 use crate::frame_stats::{self, FrameStats};
+use crate::icons;
 use crate::list_editor::{ListEditor, ListState};
 use crate::menu_bar::MenuBar;
 use crate::menus::{
@@ -1476,6 +1478,12 @@ impl DocumentWindow {
             .text_color(rgb(colors::dim()))
             .child(
                 div()
+                    .flex_none()
+                    .text_color(rgb(colors::warning()))
+                    .child(icons::icon(scope, AppIcon::Warning, icons::SIZE)),
+            )
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
@@ -2253,6 +2261,7 @@ impl DocumentWindow {
                     parts.rolled.map(|r| (&self.piano_roll, r)),
                     parts.charted.map(|c| (&self.strip_chart, c)),
                     parts.drummed.map(|g| (&self.drum_grid, g)),
+                    frames.bottom.map_or(0., |r| r.h),
                     &mut scope,
                     window,
                     cx,

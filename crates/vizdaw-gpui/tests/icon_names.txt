@@ -1,0 +1,1347 @@
+# Arrangement
+5.0 | button | Return to Start | - | enabled | -
+5.1 | button | Rewind | - | enabled | -
+5.2 | button | Fast Forward | - | enabled | -
+5.3 | button | Play | - | enabled | -
+5.4 | button | Record | - | enabled | -
+5.5 | button | Loop | off | enabled | -
+5.6 | button | Click | off | disabled | -
+5.7 | button | Click Options | - | disabled | -
+5.8 | button | Record mode: Overdub | on | enabled | -
+5.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+5.10 | text | Bar Readout | 1.1.0 | enabled | -
+5.11 | text | Time Readout | 0:00.000 | enabled | -
+5.12 | textfield | Tempo Readout | 120.00 | enabled | -
+5.13 | textfield | Signature Readout | 4/4 | enabled | -
+5.14 | textfield | Position | 1.1.0 | enabled | -
+5.15 | textfield | Edit In |  | enabled | -
+5.16 | textfield | Edit Out |  | enabled | -
+5.17 | group | Main View | - | enabled | -
+5.17.0 | button | Arrange | - | enabled | selected
+5.17.1 | button | Mix | - | enabled | -
+5.18 | button | Left Pane | on | enabled | -
+5.19 | button | Bottom Pane | off | enabled | -
+5.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | Audio track, Vocals, output none | - | enabled | -
+1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.2.2 | menu | Output of Vocals | → No Output | enabled | -
+1.2.1 | menu | Input of Vocals | No Input | enabled | -
+1.3 | button | Instrument track, Pad, no destination | - | enabled | -
+1.3.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.3.2 | menu | Destination of Pad | ▾ No Destination | enabled | -
+1.3.1 | menu | Input of Pad | No Input | enabled | -
+1.4 | button | Add Track | - | enabled | -
+2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+4.0 | slider | Left Pane Size | 220 points | enabled | -
+
+# No sequence, and the status line
+5.0 | button | Return to Start | - | disabled | -
+5.1 | button | Rewind | - | disabled | -
+5.2 | button | Fast Forward | - | disabled | -
+5.3 | button | Play | - | disabled | -
+5.4 | button | Record | - | disabled | -
+5.5 | button | Loop | off | enabled | -
+5.6 | button | Click | off | disabled | -
+5.7 | button | Click Options | - | disabled | -
+5.8 | button | Record mode: Overdub | on | enabled | -
+5.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+5.10 | text | Bar Readout | 1.1.0 | enabled | -
+5.11 | text | Time Readout | 0:00.000 | enabled | -
+5.12 | textfield | Tempo Readout | 120.00 | enabled | -
+5.13 | textfield | Signature Readout | – | enabled | -
+5.14 | textfield | Position | 1.1.0 | enabled | -
+5.15 | textfield | Edit In |  | enabled | -
+5.16 | textfield | Edit Out |  | enabled | -
+5.17 | group | Main View | - | enabled | -
+5.17.0 | button | Arrange | - | enabled | selected
+5.17.1 | button | Mix | - | enabled | -
+5.18 | button | Left Pane | on | enabled | -
+5.19 | button | Bottom Pane | on | enabled | -
+5.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1.1 | text | No Sequence | - | enabled | -
+1.2 | text | Add a sequence to arrange tracks in. | - | enabled | -
+1.0 | button | New Sequence | - | enabled | -
+3.1 | button | Bottom Pane | Piano Roll | enabled | -
+3.0.0 | text | No Editor Open | - | enabled | -
+3.0.1 | text | Double-click a block, or press ⌘1 to ⌘4. | - | enabled | -
+3 | group | Bottom Pane | - | enabled | -
+2.1 | button | Left Pane | Channel Strip | enabled | -
+2.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+2 | group | Left Pane | - | enabled | -
+4.0 | slider | Left Pane Size | 220 points | enabled | -
+4.1 | slider | Bottom Pane Size | 260 points | enabled | -
+6.0 | button | Dismiss | - | enabled | -
+
+# Detail: Piano Roll
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Loop | off | enabled | -
+6.6 | button | Click | off | disabled | -
+6.7 | button | Click Options | - | disabled | -
+6.8 | button | Record mode: Overdub | on | enabled | -
+6.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+6.10 | text | Bar Readout | 1.1.0 | enabled | -
+6.11 | text | Time Readout | 0:00.000 | enabled | -
+6.12 | textfield | Tempo Readout | 120.00 | enabled | -
+6.13 | textfield | Signature Readout | 4/4 | enabled | -
+6.14 | textfield | Position | 1.1.0 | enabled | -
+6.15 | textfield | Edit In |  | enabled | -
+6.16 | textfield | Edit Out |  | enabled | -
+6.17 | group | Main View | - | enabled | -
+6.17.0 | button | Arrange | - | enabled | selected
+6.17.1 | button | Mix | - | enabled | -
+6.18 | button | Left Pane | on | enabled | -
+6.19 | button | Bottom Pane | on | enabled | -
+6.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | MIDI track, Bass, no destination | - | enabled | -
+1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.2.2 | menu | Destination of Bass | ▾ No Destination | enabled | -
+1.2.1 | menu | Input of Bass | No Input | enabled | -
+1.3 | button | Add Track | - | enabled | -
+2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Piano Roll | enabled | -
+4.0.0 | text | Song › Chords | - | enabled | -
+4.0.1 | button | Open in Window | - | enabled | -
+4.0.2 | button | Close Detail Editor | - | enabled | -
+4.0.3.0.0 | button | Arrow | - | enabled | selected
+4.0.3.0.1 | button | Pencil | - | enabled | -
+4.0.3.0.2 | button | Eraser | - | enabled | -
+4.0.3.0.3 | button | Keyboard | on | enabled | -
+4.0.3.0.4 | button | Tracks | - | enabled | -
+4.0.3.0.5 | button | Insert Into: Chords | - | enabled | -
+4.0.3.0.6 | button | Exact | off | enabled | -
+4.0.3.0.7 | button | Audio | on | enabled | -
+4.0.3.0.8 | button | Expression | on | enabled | -
+4.0.3.0.9 | button | Shorter Rows | - | enabled | -
+4.0.3.0.10 | button | Taller Rows | - | enabled | -
+4.0.3.0.11 | button | Zoom Out | - | enabled | -
+4.0.3.0.12 | button | Zoom In | - | enabled | -
+4.0.3.1 | group | Keyboard | - | enabled | -
+4.0.3.2.0 | button | Note C4, bar 1 beat 1, velocity 64 | - | enabled | -
+4.0.3.2.1 | button | Note E4, bar 1 beat 2, velocity 64 | - | enabled | -
+4.0.3.2 | group | Piano Roll | - | enabled | -
+4.0.3.3.0 | button | Bend | - | enabled | -
+4.0.3.3 | group | Expression: Per-Note Pitch Bend | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 456 points | enabled | -
+
+# Detail: List
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Loop | off | enabled | -
+6.6 | button | Click | off | disabled | -
+6.7 | button | Click Options | - | disabled | -
+6.8 | button | Record mode: Overdub | on | enabled | -
+6.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+6.10 | text | Bar Readout | 1.1.0 | enabled | -
+6.11 | text | Time Readout | 0:00.000 | enabled | -
+6.12 | textfield | Tempo Readout | 120.00 | enabled | -
+6.13 | textfield | Signature Readout | 4/4 | enabled | -
+6.14 | textfield | Position | 1.1.0 | enabled | -
+6.15 | textfield | Edit In |  | enabled | -
+6.16 | textfield | Edit Out |  | enabled | -
+6.17 | group | Main View | - | enabled | -
+6.17.0 | button | Arrange | - | enabled | selected
+6.17.1 | button | Mix | - | enabled | -
+6.18 | button | Left Pane | on | enabled | -
+6.19 | button | Bottom Pane | on | enabled | -
+6.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | MIDI track, Bass, no destination | - | enabled | -
+1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.2.2 | menu | Destination of Bass | ▾ No Destination | enabled | -
+1.2.1 | menu | Input of Bass | No Input | enabled | -
+1.3 | button | Add Track | - | enabled | -
+2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | List | enabled | -
+4.0.0 | text | Song › Chords | - | enabled | -
+4.0.1 | button | Open in Window | - | enabled | -
+4.0.2 | button | Close Detail Editor | - | enabled | -
+4.0.3.0 | button | Insert Note | - | enabled | -
+4.0.3.1 | button | Insert Kind | - | enabled | -
+4.0.3.2 | button | Columns | - | enabled | -
+4.0.3.3 | button | Show | - | enabled | -
+4.0.3.4 | button | Modify… | - | enabled | -
+4.0.3.5 | text | 2 rows | - | enabled | -
+4.0.3.6.0 | text | Position | - | enabled | -
+4.0.3.6.1 | text | Length | - | enabled | -
+4.0.3.6.2 | text | Kind | - | enabled | -
+4.0.3.6.3 | text | Destination | - | enabled | -
+4.0.3.6.4 | text | Data 1 | - | enabled | -
+4.0.3.6.5 | text | Data 2 | - | enabled | -
+4.0.3.6.6 | text | Mute | - | enabled | -
+4.0.3.6.7.0.0 | textfield | Position | 1.1.0 | enabled | -
+4.0.3.6.7.0.1 | textfield | Length | 1.0 | enabled | -
+4.0.3.6.7.0.2 | text | Kind | Note | enabled | -
+4.0.3.6.7.0.3 | textfield | Destination | Track | enabled | -
+4.0.3.6.7.0.4 | textfield | Data 1 | C4 | enabled | -
+4.0.3.6.7.0.5 | textfield | Data 2 | 64 | enabled | -
+4.0.3.6.7.0.6 | textfield | Mute |  | enabled | -
+4.0.3.6.7.0 | row | Note C4, bar 1 beat 1, velocity 64 | - | enabled | -
+4.0.3.6.7.1.0 | textfield | Position | 1.2.0 | enabled | -
+4.0.3.6.7.1.1 | textfield | Length | 1.0 | enabled | -
+4.0.3.6.7.1.2 | text | Kind | Note | enabled | -
+4.0.3.6.7.1.3 | textfield | Destination | Track | enabled | -
+4.0.3.6.7.1.4 | textfield | Data 1 | E4 | enabled | -
+4.0.3.6.7.1.5 | textfield | Data 2 | 64 | enabled | -
+4.0.3.6.7.1.6 | textfield | Mute |  | enabled | -
+4.0.3.6.7.1 | row | Note E4, bar 1 beat 2, velocity 64 | - | enabled | -
+4.0.3.6 | table | Event List | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 456 points | enabled | -
+
+# Detail: Strip Chart
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Loop | off | enabled | -
+6.6 | button | Click | off | disabled | -
+6.7 | button | Click Options | - | disabled | -
+6.8 | button | Record mode: Overdub | on | enabled | -
+6.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+6.10 | text | Bar Readout | 1.1.0 | enabled | -
+6.11 | text | Time Readout | 0:00.000 | enabled | -
+6.12 | textfield | Tempo Readout | 120.00 | enabled | -
+6.13 | textfield | Signature Readout | 4/4 | enabled | -
+6.14 | textfield | Position | 1.1.0 | enabled | -
+6.15 | textfield | Edit In |  | enabled | -
+6.16 | textfield | Edit Out |  | enabled | -
+6.17 | group | Main View | - | enabled | -
+6.17.0 | button | Arrange | - | enabled | selected
+6.17.1 | button | Mix | - | enabled | -
+6.18 | button | Left Pane | on | enabled | -
+6.19 | button | Bottom Pane | on | enabled | -
+6.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | MIDI track, Bass, no destination | - | enabled | -
+1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.2.2 | menu | Destination of Bass | ▾ No Destination | enabled | -
+1.2.1 | menu | Input of Bass | No Input | enabled | -
+1.3 | button | Add Track | - | enabled | -
+2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Strip Chart | enabled | -
+4.0.0 | text | Song › Chords | - | enabled | -
+4.0.1 | button | Open in Window | - | enabled | -
+4.0.2 | button | Close Detail Editor | - | enabled | -
+4.0.3.0.0 | button | Draw | - | enabled | selected
+4.0.3.0.1 | button | Modify | - | enabled | -
+4.0.3.0.2 | button | Erase | - | enabled | -
+4.0.3.0.3 | menu | Shape | Straight | enabled | -
+4.0.3.0.4 | menu | Step | 1/32 | enabled | -
+4.0.3.0.7 | text | Rows: 1 | - | enabled | -
+4.0.3.0.5 | button | Decrease Rows | - | disabled | -
+4.0.3.0.6 | button | Increase Rows | - | enabled | -
+4.0.3.1.1 | menu | Row 1 | Velocity | enabled | -
+4.0.3.1.2 | button | Velocity 64, bar 1 beat 1 | - | enabled | -
+4.0.3.1.3 | button | Velocity 64, bar 1 beat 2 | - | enabled | -
+4.0.3.1 | group | Strip Chart | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 456 points | enabled | -
+
+# Detail: Drum Grid
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Loop | off | enabled | -
+6.6 | button | Click | off | disabled | -
+6.7 | button | Click Options | - | disabled | -
+6.8 | button | Record mode: Overdub | on | enabled | -
+6.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+6.10 | text | Bar Readout | 1.1.0 | enabled | -
+6.11 | text | Time Readout | 0:00.000 | enabled | -
+6.12 | textfield | Tempo Readout | 120.00 | enabled | -
+6.13 | textfield | Signature Readout | 4/4 | enabled | -
+6.14 | textfield | Position | 1.1.0 | enabled | -
+6.15 | textfield | Edit In |  | enabled | -
+6.16 | textfield | Edit Out |  | enabled | -
+6.17 | group | Main View | - | enabled | -
+6.17.0 | button | Arrange | - | enabled | selected
+6.17.1 | button | Mix | - | enabled | -
+6.18 | button | Left Pane | on | enabled | -
+6.19 | button | Bottom Pane | on | enabled | -
+6.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Drums, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Drums | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Drums | No Input | enabled | -
+1.2 | button | MIDI track, Perc, no destination | - | enabled | -
+1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.2.2 | menu | Destination of Perc | ▾ No Destination | enabled | -
+1.2.1 | menu | Input of Perc | No Input | enabled | -
+1.3 | button | Audio track, Vocals, output none | - | enabled | -
+1.3.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.3.2 | menu | Output of Vocals | → No Output | enabled | -
+1.3.1 | menu | Input of Vocals | No Input | enabled | -
+1.4 | button | Add Track | - | enabled | -
+2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Drum Grid | enabled | -
+4.0.0 | text | Song › Drums | - | enabled | -
+4.0.1 | button | Open in Window | - | enabled | -
+4.0.2 | button | Close Detail Editor | - | enabled | -
+4.0.3.0.0 | button | Paint | - | enabled | selected
+4.0.3.0.1 | button | Erase | - | enabled | -
+4.0.3.0.2 | menu | View | Step Matrix | enabled | -
+4.0.3.0.3 | menu | Step | 1/16 | enabled | -
+4.0.3.0.4 | menu | Spacing | 1/16 | enabled | -
+4.0.3.0.5 | menu | Length | 1/32 | enabled | -
+4.0.3.0.8 | text | Vel 100 | - | enabled | -
+4.0.3.0.6 | button | Decrease Velocity | - | enabled | -
+4.0.3.0.7 | button | Increase Velocity | - | enabled | -
+4.0.3.0.9 | button | Add Row | - | enabled | -
+4.0.3.0.10 | menu | Track | Drums: Off | enabled | -
+4.0.3.1.0.0 | button | Kick, C2, Drums, Kit | - | enabled | -
+4.0.3.1.0.1 | button | Snare, D2, Drums, Kit | - | enabled | -
+4.0.3.1.0.2 | button | Clap, D#2, Perc, Kit | - | enabled | -
+4.0.3.1.0 | group | Drum Rows | - | enabled | -
+4.0.3.1.1.0 | button | Kick, bar 1 beat 1, on, velocity 100 | - | enabled | -
+4.0.3.1.1.1 | button | Kick, bar 1 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.2 | button | Kick, bar 1 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.3 | button | Kick, bar 1 beat 1 tick 11520, off | - | enabled | -
+4.0.3.1.1.4 | button | Kick, bar 1 beat 2, on, velocity 100 | - | enabled | -
+4.0.3.1.1.5 | button | Kick, bar 1 beat 2 tick 3840, off | - | enabled | -
+4.0.3.1.1.6 | button | Kick, bar 1 beat 2 tick 7680, off | - | enabled | -
+4.0.3.1.1.7 | button | Kick, bar 1 beat 2 tick 11520, off | - | enabled | -
+4.0.3.1.1.8 | button | Kick, bar 1 beat 3, off | - | enabled | -
+4.0.3.1.1.9 | button | Kick, bar 1 beat 3 tick 3840, off | - | enabled | -
+4.0.3.1.1.10 | button | Kick, bar 1 beat 3 tick 7680, off | - | enabled | -
+4.0.3.1.1.11 | button | Kick, bar 1 beat 3 tick 11520, off | - | enabled | -
+4.0.3.1.1.12 | button | Kick, bar 1 beat 4, off | - | enabled | -
+4.0.3.1.1.13 | button | Kick, bar 1 beat 4 tick 3840, off | - | enabled | -
+4.0.3.1.1.14 | button | Kick, bar 1 beat 4 tick 7680, off | - | enabled | -
+4.0.3.1.1.15 | button | Kick, bar 1 beat 4 tick 11520, off | - | enabled | -
+4.0.3.1.1.16 | button | Kick, bar 2 beat 1, off | - | enabled | -
+4.0.3.1.1.17 | button | Kick, bar 2 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.18 | button | Kick, bar 2 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.19 | button | Kick, bar 2 beat 1 tick 11520, off | - | enabled | -
+4.0.3.1.1.20 | button | Kick, bar 2 beat 2, off | - | enabled | -
+4.0.3.1.1.21 | button | Kick, bar 2 beat 2 tick 3840, off | - | enabled | -
+4.0.3.1.1.22 | button | Kick, bar 2 beat 2 tick 7680, off | - | enabled | -
+4.0.3.1.1.23 | button | Kick, bar 2 beat 2 tick 11520, off | - | enabled | -
+4.0.3.1.1.24 | button | Kick, bar 2 beat 3, off | - | enabled | -
+4.0.3.1.1.25 | button | Kick, bar 2 beat 3 tick 3840, off | - | enabled | -
+4.0.3.1.1.26 | button | Kick, bar 2 beat 3 tick 7680, off | - | enabled | -
+4.0.3.1.1.27 | button | Kick, bar 2 beat 3 tick 11520, off | - | enabled | -
+4.0.3.1.1.28 | button | Kick, bar 2 beat 4, off | - | enabled | -
+4.0.3.1.1.29 | button | Kick, bar 2 beat 4 tick 3840, off | - | enabled | -
+4.0.3.1.1.30 | button | Kick, bar 2 beat 4 tick 7680, off | - | enabled | -
+4.0.3.1.1.31 | button | Kick, bar 2 beat 4 tick 11520, off | - | enabled | -
+4.0.3.1.1.32 | button | Kick, bar 3 beat 1, off | - | enabled | -
+4.0.3.1.1.33 | button | Kick, bar 3 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.34 | button | Kick, bar 3 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.35 | button | Kick, bar 3 beat 1 tick 11520, off | - | enabled | -
+4.0.3.1.1.36 | button | Kick, bar 3 beat 2, off | - | enabled | -
+4.0.3.1.1.37 | button | Kick, bar 3 beat 2 tick 3840, off | - | enabled | -
+4.0.3.1.1.38 | button | Kick, bar 3 beat 2 tick 7680, off | - | enabled | -
+4.0.3.1.1.39 | button | Kick, bar 3 beat 2 tick 11520, off | - | enabled | -
+4.0.3.1.1.40 | button | Kick, bar 3 beat 3, off | - | enabled | -
+4.0.3.1.1.41 | button | Kick, bar 3 beat 3 tick 3840, off | - | enabled | -
+4.0.3.1.1.42 | button | Kick, bar 3 beat 3 tick 7680, off | - | enabled | -
+4.0.3.1.1.43 | button | Kick, bar 3 beat 3 tick 11520, off | - | enabled | -
+4.0.3.1.1.44 | button | Kick, bar 3 beat 4, off | - | enabled | -
+4.0.3.1.1.45 | button | Kick, bar 3 beat 4 tick 3840, off | - | enabled | -
+4.0.3.1.1.46 | button | Kick, bar 3 beat 4 tick 7680, off | - | enabled | -
+4.0.3.1.1.47 | button | Kick, bar 3 beat 4 tick 11520, off | - | enabled | -
+4.0.3.1.1.48 | button | Kick, bar 4 beat 1, off | - | enabled | -
+4.0.3.1.1.49 | button | Kick, bar 4 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.50 | button | Kick, bar 4 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.51 | button | Snare, bar 1 beat 1, off | - | enabled | -
+4.0.3.1.1.52 | button | Snare, bar 1 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.53 | button | Snare, bar 1 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.54 | button | Snare, bar 1 beat 1 tick 11520, off | - | enabled | -
+4.0.3.1.1.55 | button | Snare, bar 1 beat 2, on, velocity 100 | - | enabled | -
+4.0.3.1.1.56 | button | Snare, bar 1 beat 2 tick 3840, off | - | enabled | -
+4.0.3.1.1.57 | button | Snare, bar 1 beat 2 tick 7680, off | - | enabled | -
+4.0.3.1.1.58 | button | Snare, bar 1 beat 2 tick 11520, off | - | enabled | -
+4.0.3.1.1.59 | button | Snare, bar 1 beat 3, off | - | enabled | -
+4.0.3.1.1.60 | button | Snare, bar 1 beat 3 tick 3840, off | - | enabled | -
+4.0.3.1.1.61 | button | Snare, bar 1 beat 3 tick 7680, off | - | enabled | -
+4.0.3.1.1.62 | button | Snare, bar 1 beat 3 tick 11520, off | - | enabled | -
+4.0.3.1.1.63 | button | Snare, bar 1 beat 4, off | - | enabled | -
+4.0.3.1.1.64 | button | Snare, bar 1 beat 4 tick 3840, off | - | enabled | -
+4.0.3.1.1.65 | button | Snare, bar 1 beat 4 tick 7680, off | - | enabled | -
+4.0.3.1.1.66 | button | Snare, bar 1 beat 4 tick 11520, off | - | enabled | -
+4.0.3.1.1.67 | button | Snare, bar 2 beat 1, off | - | enabled | -
+4.0.3.1.1.68 | button | Snare, bar 2 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.69 | button | Snare, bar 2 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.70 | button | Snare, bar 2 beat 1 tick 11520, off | - | enabled | -
+4.0.3.1.1.71 | button | Snare, bar 2 beat 2, off | - | enabled | -
+4.0.3.1.1.72 | button | Snare, bar 2 beat 2 tick 3840, off | - | enabled | -
+4.0.3.1.1.73 | button | Snare, bar 2 beat 2 tick 7680, off | - | enabled | -
+4.0.3.1.1.74 | button | Snare, bar 2 beat 2 tick 11520, off | - | enabled | -
+4.0.3.1.1.75 | button | Snare, bar 2 beat 3, off | - | enabled | -
+4.0.3.1.1.76 | button | Snare, bar 2 beat 3 tick 3840, off | - | enabled | -
+4.0.3.1.1.77 | button | Snare, bar 2 beat 3 tick 7680, off | - | enabled | -
+4.0.3.1.1.78 | button | Snare, bar 2 beat 3 tick 11520, off | - | enabled | -
+4.0.3.1.1.79 | button | Snare, bar 2 beat 4, off | - | enabled | -
+4.0.3.1.1.80 | button | Snare, bar 2 beat 4 tick 3840, off | - | enabled | -
+4.0.3.1.1.81 | button | Snare, bar 2 beat 4 tick 7680, off | - | enabled | -
+4.0.3.1.1.82 | button | Snare, bar 2 beat 4 tick 11520, off | - | enabled | -
+4.0.3.1.1.83 | button | Snare, bar 3 beat 1, off | - | enabled | -
+4.0.3.1.1.84 | button | Snare, bar 3 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.85 | button | Snare, bar 3 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.86 | button | Snare, bar 3 beat 1 tick 11520, off | - | enabled | -
+4.0.3.1.1.87 | button | Snare, bar 3 beat 2, off | - | enabled | -
+4.0.3.1.1.88 | button | Snare, bar 3 beat 2 tick 3840, off | - | enabled | -
+4.0.3.1.1.89 | button | Snare, bar 3 beat 2 tick 7680, off | - | enabled | -
+4.0.3.1.1.90 | button | Snare, bar 3 beat 2 tick 11520, off | - | enabled | -
+4.0.3.1.1.91 | button | Snare, bar 3 beat 3, off | - | enabled | -
+4.0.3.1.1.92 | button | Snare, bar 3 beat 3 tick 3840, off | - | enabled | -
+4.0.3.1.1.93 | button | Snare, bar 3 beat 3 tick 7680, off | - | enabled | -
+4.0.3.1.1.94 | button | Snare, bar 3 beat 3 tick 11520, off | - | enabled | -
+4.0.3.1.1.95 | button | Snare, bar 3 beat 4, off | - | enabled | -
+4.0.3.1.1.96 | button | Snare, bar 3 beat 4 tick 3840, off | - | enabled | -
+4.0.3.1.1.97 | button | Snare, bar 3 beat 4 tick 7680, off | - | enabled | -
+4.0.3.1.1.98 | button | Snare, bar 3 beat 4 tick 11520, off | - | enabled | -
+4.0.3.1.1.99 | button | Snare, bar 4 beat 1, off | - | enabled | -
+4.0.3.1.1.100 | button | Snare, bar 4 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.101 | button | Snare, bar 4 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.102 | button | Clap, bar 1 beat 1, off | - | enabled | -
+4.0.3.1.1.103 | button | Clap, bar 1 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.104 | button | Clap, bar 1 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.105 | button | Clap, bar 1 beat 1 tick 11520, off | - | enabled | -
+4.0.3.1.1.106 | button | Clap, bar 1 beat 2, off | - | enabled | -
+4.0.3.1.1.107 | button | Clap, bar 1 beat 2 tick 3840, off | - | enabled | -
+4.0.3.1.1.108 | button | Clap, bar 1 beat 2 tick 7680, off | - | enabled | -
+4.0.3.1.1.109 | button | Clap, bar 1 beat 2 tick 11520, off | - | enabled | -
+4.0.3.1.1.110 | button | Clap, bar 1 beat 3, off | - | enabled | -
+4.0.3.1.1.111 | button | Clap, bar 1 beat 3 tick 3840, off | - | enabled | -
+4.0.3.1.1.112 | button | Clap, bar 1 beat 3 tick 7680, off | - | enabled | -
+4.0.3.1.1.113 | button | Clap, bar 1 beat 3 tick 11520, off | - | enabled | -
+4.0.3.1.1.114 | button | Clap, bar 1 beat 4, off | - | enabled | -
+4.0.3.1.1.115 | button | Clap, bar 1 beat 4 tick 3840, off | - | enabled | -
+4.0.3.1.1.116 | button | Clap, bar 1 beat 4 tick 7680, off | - | enabled | -
+4.0.3.1.1.117 | button | Clap, bar 1 beat 4 tick 11520, off | - | enabled | -
+4.0.3.1.1.118 | button | Clap, bar 2 beat 1, off | - | enabled | -
+4.0.3.1.1.119 | button | Clap, bar 2 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.120 | button | Clap, bar 2 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.121 | button | Clap, bar 2 beat 1 tick 11520, off | - | enabled | -
+4.0.3.1.1.122 | button | Clap, bar 2 beat 2, off | - | enabled | -
+4.0.3.1.1.123 | button | Clap, bar 2 beat 2 tick 3840, off | - | enabled | -
+4.0.3.1.1.124 | button | Clap, bar 2 beat 2 tick 7680, off | - | enabled | -
+4.0.3.1.1.125 | button | Clap, bar 2 beat 2 tick 11520, off | - | enabled | -
+4.0.3.1.1.126 | button | Clap, bar 2 beat 3, off | - | enabled | -
+4.0.3.1.1.127 | button | Clap, bar 2 beat 3 tick 3840, off | - | enabled | -
+4.0.3.1.1.128 | button | Clap, bar 2 beat 3 tick 7680, off | - | enabled | -
+4.0.3.1.1.129 | button | Clap, bar 2 beat 3 tick 11520, off | - | enabled | -
+4.0.3.1.1.130 | button | Clap, bar 2 beat 4, off | - | enabled | -
+4.0.3.1.1.131 | button | Clap, bar 2 beat 4 tick 3840, off | - | enabled | -
+4.0.3.1.1.132 | button | Clap, bar 2 beat 4 tick 7680, off | - | enabled | -
+4.0.3.1.1.133 | button | Clap, bar 2 beat 4 tick 11520, off | - | enabled | -
+4.0.3.1.1.134 | button | Clap, bar 3 beat 1, off | - | enabled | -
+4.0.3.1.1.135 | button | Clap, bar 3 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.136 | button | Clap, bar 3 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1.137 | button | Clap, bar 3 beat 1 tick 11520, off | - | enabled | -
+4.0.3.1.1.138 | button | Clap, bar 3 beat 2, off | - | enabled | -
+4.0.3.1.1.139 | button | Clap, bar 3 beat 2 tick 3840, off | - | enabled | -
+4.0.3.1.1.140 | button | Clap, bar 3 beat 2 tick 7680, off | - | enabled | -
+4.0.3.1.1.141 | button | Clap, bar 3 beat 2 tick 11520, off | - | enabled | -
+4.0.3.1.1.142 | button | Clap, bar 3 beat 3, off | - | enabled | -
+4.0.3.1.1.143 | button | Clap, bar 3 beat 3 tick 3840, off | - | enabled | -
+4.0.3.1.1.144 | button | Clap, bar 3 beat 3 tick 7680, off | - | enabled | -
+4.0.3.1.1.145 | button | Clap, bar 3 beat 3 tick 11520, off | - | enabled | -
+4.0.3.1.1.146 | button | Clap, bar 3 beat 4, off | - | enabled | -
+4.0.3.1.1.147 | button | Clap, bar 3 beat 4 tick 3840, off | - | enabled | -
+4.0.3.1.1.148 | button | Clap, bar 3 beat 4 tick 7680, off | - | enabled | -
+4.0.3.1.1.149 | button | Clap, bar 3 beat 4 tick 11520, off | - | enabled | -
+4.0.3.1.1.150 | button | Clap, bar 4 beat 1, off | - | enabled | -
+4.0.3.1.1.151 | button | Clap, bar 4 beat 1 tick 3840, off | - | enabled | -
+4.0.3.1.1.152 | button | Clap, bar 4 beat 1 tick 7680, off | - | enabled | -
+4.0.3.1.1 | group | Drum Grid | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 456 points | enabled | -
+
+# Detail: nothing open
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Loop | off | enabled | -
+6.6 | button | Click | off | disabled | -
+6.7 | button | Click Options | - | disabled | -
+6.8 | button | Record mode: Overdub | on | enabled | -
+6.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+6.10 | text | Bar Readout | 1.1.0 | enabled | -
+6.11 | text | Time Readout | 0:00.000 | enabled | -
+6.12 | textfield | Tempo Readout | 120.00 | enabled | -
+6.13 | textfield | Signature Readout | 4/4 | enabled | -
+6.14 | textfield | Position | 1.1.0 | enabled | -
+6.15 | textfield | Edit In |  | enabled | -
+6.16 | textfield | Edit Out |  | enabled | -
+6.17 | group | Main View | - | enabled | -
+6.17.0 | button | Arrange | - | enabled | selected
+6.17.1 | button | Mix | - | enabled | -
+6.18 | button | Left Pane | on | enabled | -
+6.19 | button | Bottom Pane | on | enabled | -
+6.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | Add Track | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Piano Roll | enabled | -
+4.0.0 | text | No Editor Open | - | enabled | -
+4.0.1 | text | Double-click a block, or press ⌘1 to ⌘4. | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 260 points | enabled | -
+
+# Audio Editor on a region
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Loop | off | enabled | -
+6.6 | button | Click | off | disabled | -
+6.7 | button | Click Options | - | disabled | -
+6.8 | button | Record mode: Overdub | on | enabled | -
+6.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+6.10 | text | Bar Readout | 1.1.0 | enabled | -
+6.11 | text | Time Readout | 0:00.000 | enabled | -
+6.12 | textfield | Tempo Readout | 120.00 | enabled | -
+6.13 | textfield | Signature Readout | 4/4 | enabled | -
+6.14 | textfield | Position | 1.1.0 | enabled | -
+6.15 | textfield | Edit In |  | enabled | -
+6.16 | textfield | Edit Out |  | enabled | -
+6.17 | group | Main View | - | enabled | -
+6.17.0 | button | Arrange | - | enabled | selected
+6.17.1 | button | Mix | - | enabled | -
+6.18 | button | Left Pane | on | enabled | -
+6.19 | button | Bottom Pane | on | enabled | -
+6.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | Add Track | - | enabled | -
+2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Audio Editor | enabled | -
+4.0.0.0 | textfield | Region Gain | 0.0 dB | enabled | -
+4.0.0.1 | textfield | Fade In Length | 0 ms | enabled | -
+4.0.0.2 | button | Fade In Shape | Linear | enabled | -
+4.0.0.3 | textfield | Fade Out Length | 0 ms | enabled | -
+4.0.0.4 | button | Fade Out Shape | Linear | enabled | -
+4.0.0.5 | textfield | Region Start | 0:00.500 | enabled | -
+4.0.0.6 | textfield | Region Length | 0:01.000 | enabled | -
+4.0.0.7 | textfield | Normalize Peak | −0.3 dB | enabled | -
+4.0.0.8 | button | Normalize | Normalize the region's gain to the peak | enabled | -
+4.0.0.9 | button | Zoom Out | - | enabled | -
+4.0.0.10 | button | Zoom In | - | enabled | -
+4.0.0.11 | button | Fit Region | Fit the region to the pane | enabled | -
+4.0.0.12 | button | Shorter Waveform | - | enabled | -
+4.0.0.13 | button | Taller Waveform | - | enabled | -
+4.0.1.0 | button | Fade In Handle | - | enabled | -
+4.0.1.1 | button | Fade Out Handle | - | enabled | -
+4.0.1.2 | button | Start Handle | - | enabled | -
+4.0.1.3 | button | End Handle | - | enabled | -
+4.0.1.4 | button | Gain Handle | - | enabled | -
+4.0.1 | group | Audio Editor | - | enabled | -
+4.0 | group | Audio Editor Pane | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 360 points | enabled | -
+
+# Audio Editor with nothing to edit
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Loop | off | enabled | -
+6.6 | button | Click | off | disabled | -
+6.7 | button | Click Options | - | disabled | -
+6.8 | button | Record mode: Overdub | on | enabled | -
+6.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+6.10 | text | Bar Readout | 1.1.0 | enabled | -
+6.11 | text | Time Readout | 0:00.000 | enabled | -
+6.12 | textfield | Tempo Readout | 120.00 | enabled | -
+6.13 | textfield | Signature Readout | 4/4 | enabled | -
+6.14 | textfield | Position | 1.1.0 | enabled | -
+6.15 | textfield | Edit In |  | enabled | -
+6.16 | textfield | Edit Out |  | enabled | -
+6.17 | group | Main View | - | enabled | -
+6.17.0 | button | Arrange | - | enabled | selected
+6.17.1 | button | Mix | - | enabled | -
+6.18 | button | Left Pane | on | enabled | -
+6.19 | button | Bottom Pane | on | enabled | -
+6.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | Add Track | - | enabled | -
+2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Audio Editor | enabled | -
+4.0.0.0 | text | Audio Editor | - | enabled | -
+4.0.0.1 | text | Select one audio region to edit it. | - | enabled | -
+4.0 | group | Audio Editor Pane | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 360 points | enabled | -
+
+# Mix view with EQs and a VCA
+2.0 | button | Return to Start | - | enabled | -
+2.1 | button | Rewind | - | enabled | -
+2.2 | button | Fast Forward | - | enabled | -
+2.3 | button | Play | - | enabled | -
+2.4 | button | Record | - | enabled | -
+2.5 | button | Loop | off | enabled | -
+2.6 | button | Click | off | disabled | -
+2.7 | button | Click Options | - | disabled | -
+2.8 | button | Record mode: Overdub | on | enabled | -
+2.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+2.10 | text | Bar Readout | 1.1.0 | enabled | -
+2.11 | text | Time Readout | 0:00.000 | enabled | -
+2.12 | textfield | Tempo Readout | 120.00 | enabled | -
+2.13 | textfield | Signature Readout | 4/4 | enabled | -
+2.14 | textfield | Position | 1.1.0 | enabled | -
+2.15 | textfield | Edit In |  | enabled | -
+2.16 | textfield | Edit Out |  | enabled | -
+2.17 | group | Main View | - | enabled | -
+2.17.0 | button | Arrange | - | enabled | -
+2.17.1 | button | Mix | - | enabled | selected
+2.18 | button | Left Pane | off | enabled | -
+2.19 | button | Bottom Pane | off | enabled | -
+2.20 | button | Right Pane | off | enabled | -
+0.0.3 | text | DSP 0% · peak 0% | - | enabled | -
+0.0.0 | button | Add Bus | - | enabled | -
+0.0.1 | button | Add Track | - | enabled | -
+0.0.2 | button | Instruments | - | enabled | -
+0.2.0.0 | text | Kick | - | enabled | -
+0.2.0.1 | text | AudioPath { path: 1 } | - | enabled | -
+0.2.0.2.0 | button | Bypass EQ of Kick | - | enabled | -
+0.2.0.3 | group | EQ of Kick | Q | enabled | -
+0.2.0.4 | button | Add an effect to Kick | - | enabled | -
+0.2.0.5 | text | Bus 1 | - | enabled | -
+0.2.0.6 | slider | Send knob 1 of Kick | −6.0 dB | enabled | -
+0.2.0.7 | textfield | Send 1 of Kick | −6.0 dB | enabled | -
+0.2.0.8 | menu | Add a send to Kick | Send | enabled | -
+0.2.0.9 | menu | Output of Kick | → Master | enabled | -
+0.2.0.10 | slider | Pan knob of Kick | C | enabled | -
+0.2.0.11 | textfield | Pan of Kick | C | enabled | -
+0.2.0.12 | slider | Fader of Kick | 0.0 dB | enabled | -
+0.2.0.13 | textfield | Level of Kick | 0.0 dB | enabled | -
+0.2.0.14 | text | VCA offset VCA −3.0 | - | enabled | -
+0.2.0.15 | text | VCA mute or solo on Kick | off | enabled | -
+0.2.0.16 | button | Mute Kick | off | enabled | -
+0.2.0.17 | button | Solo Kick | off | enabled | -
+0.2.0.18 | button | Record arm Kick | off | disabled | -
+0.2.0.19 | button | Input monitor Kick | off | disabled | -
+0.2.0.20 | menu | Automation of Kick | Read | enabled | -
+0.2.1.0 | text | Snare | - | enabled | -
+0.2.1.1 | text | AudioPath { path: 2 } | - | enabled | -
+0.2.1.2.0 | button | Turn On EQ of Snare | - | enabled | -
+0.2.1.3 | group | EQ of Snare | Q | enabled | -
+0.2.1.4 | button | Add an effect to Snare | - | enabled | -
+0.2.1.5 | menu | Add a send to Snare | Send | enabled | -
+0.2.1.6 | button | New bus fed by Snare | - | enabled | -
+0.2.1.7 | menu | Output of Snare | → Master | enabled | -
+0.2.1.8 | slider | Pan knob of Snare | C | enabled | -
+0.2.1.9 | textfield | Pan of Snare | C | enabled | -
+0.2.1.10 | slider | Fader of Snare | 0.0 dB | enabled | -
+0.2.1.11 | textfield | Level of Snare | 0.0 dB | enabled | -
+0.2.1.12 | text | VCA offset VCA −3.0 | - | enabled | -
+0.2.1.13 | text | VCA mute or solo on Snare | off | enabled | -
+0.2.1.14 | button | Mute Snare | off | enabled | -
+0.2.1.15 | button | Solo Snare | off | enabled | -
+0.2.1.16 | button | Record arm Snare | off | disabled | -
+0.2.1.17 | button | Input monitor Snare | off | disabled | -
+0.2.1.18 | menu | Automation of Snare | Read | enabled | -
+0.2.2.0 | text | Bass | - | enabled | -
+0.2.2.1 | text | AudioPath { path: 3 } | - | enabled | -
+0.2.2.2 | button | EQ of Bass | empty | enabled | -
+0.2.2.3 | button | Add an effect to Bass | - | enabled | -
+0.2.2.4 | menu | Add a send to Bass | Send | enabled | -
+0.2.2.5 | button | New bus fed by Bass | - | enabled | -
+0.2.2.6 | menu | Output of Bass | → Master | enabled | -
+0.2.2.7 | slider | Pan knob of Bass | C | enabled | -
+0.2.2.8 | textfield | Pan of Bass | C | enabled | -
+0.2.2.9 | slider | Fader of Bass | 0.0 dB | enabled | -
+0.2.2.10 | textfield | Level of Bass | 0.0 dB | enabled | -
+0.2.2.11 | button | Mute Bass | off | enabled | -
+0.2.2.12 | button | Solo Bass | off | enabled | -
+0.2.2.13 | button | Record arm Bass | off | disabled | -
+0.2.2.14 | button | Input monitor Bass | off | disabled | -
+0.2.2.15 | menu | Automation of Bass | Read | enabled | -
+0.2.3.0 | text | Bus 1 | - | enabled | -
+0.2.3.1 | text | Bus | - | enabled | -
+0.2.3.2 | button | EQ of Bus 1 | empty | enabled | -
+0.2.3.3 | button | Add an effect to Bus 1 | - | enabled | -
+0.2.3.4 | menu | Add a send to Bus 1 | Send | enabled | -
+0.2.3.5 | button | New bus fed by Bus 1 | - | enabled | -
+0.2.3.6 | menu | Output of Bus 1 | → Master | enabled | -
+0.2.3.7 | slider | Pan knob of Bus 1 | C | enabled | -
+0.2.3.8 | textfield | Pan of Bus 1 | C | enabled | -
+0.2.3.9 | slider | Fader of Bus 1 | 0.0 dB | enabled | -
+0.2.3.10 | textfield | Level of Bus 1 | 0.0 dB | enabled | -
+0.2.3.11 | button | Mute Bus 1 | off | enabled | -
+0.2.3.12 | button | Solo Bus 1 | off | enabled | -
+0.2.3.13 | button | Record arm Bus 1 | off | disabled | -
+0.2.3.14 | button | Input monitor Bus 1 | off | disabled | -
+0.2.3.15 | menu | Automation of Bus 1 | Read | enabled | -
+0.2.4.0 | text | VCA Drums | - | enabled | -
+0.2.4.1 | text | VCA · 2 members | - | enabled | -
+0.2.4.2 | slider | Fader of VCA Drums | −3.0 dB | enabled | -
+0.2.4.3 | textfield | Level of VCA Drums | −3.0 dB | enabled | -
+0.2.4.4 | button | Mute VCA Drums | off | enabled | -
+0.2.4.5 | button | Solo VCA Drums | off | enabled | -
+0.2.4.6 | menu | VCA automation mode | Read | enabled | -
+0.2.5.0 | text | Master | - | enabled | -
+0.2.5.1 | text | Master | - | enabled | -
+0.2.5.2 | button | EQ of Master | empty | enabled | -
+0.2.5.3 | button | Add an effect to Master | - | enabled | -
+0.2.5.4 | slider | Fader of Master | 0.0 dB | enabled | -
+0.2.5.5 | textfield | Level of Master | 0.0 dB | enabled | -
+0.2.5.6 | button | Mute Master | off | enabled | -
+0.2.5.7 | button | Record arm Master | off | disabled | -
+0.2.5.8 | button | Input monitor Master | off | disabled | -
+0.2.5.9 | menu | Automation of Master | Read | enabled | -
+0 | group | Mixer | - | enabled | -
+
+# Mix view with a MIDI strip
+2.0 | button | Return to Start | - | enabled | -
+2.1 | button | Rewind | - | enabled | -
+2.2 | button | Fast Forward | - | enabled | -
+2.3 | button | Play | - | enabled | -
+2.4 | button | Record | - | enabled | -
+2.5 | button | Loop | off | enabled | -
+2.6 | button | Click | off | disabled | -
+2.7 | button | Click Options | - | disabled | -
+2.8 | button | Record mode: Overdub | on | enabled | -
+2.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+2.10 | text | Bar Readout | 1.1.0 | enabled | -
+2.11 | text | Time Readout | 0:00.000 | enabled | -
+2.12 | textfield | Tempo Readout | 120.00 | enabled | -
+2.13 | textfield | Signature Readout | 4/4 | enabled | -
+2.14 | textfield | Position | 1.1.0 | enabled | -
+2.15 | textfield | Edit In |  | enabled | -
+2.16 | textfield | Edit Out |  | enabled | -
+2.17 | group | Main View | - | enabled | -
+2.17.0 | button | Arrange | - | enabled | -
+2.17.1 | button | Mix | - | enabled | selected
+2.18 | button | Left Pane | off | enabled | -
+2.19 | button | Bottom Pane | off | enabled | -
+2.20 | button | Right Pane | off | enabled | -
+0.0.3 | text | DSP 0% · peak 0% | - | enabled | -
+0.0.0 | button | Add Bus | - | enabled | -
+0.0.1 | button | Add Track | - | enabled | -
+0.0.2 | button | Instruments | - | enabled | -
+0.2.0.0 | text | Synth | - | enabled | -
+0.2.0.1 | text | BuiltinSynth | - | enabled | -
+0.2.0.2 | button | Built-in Synth, instrument | - | enabled | -
+0.2.0.3 | button | EQ of Synth | empty | enabled | -
+0.2.0.4 | button | Add an effect to Synth | - | enabled | -
+0.2.0.5 | group | MIDI FX of Synth | off | enabled | -
+0.2.0.6 | button | Add a MIDI effect | - | disabled | -
+0.2.0.7 | menu | Add a send to Synth | Send | enabled | -
+0.2.0.8 | button | New bus fed by Synth | - | enabled | -
+0.2.0.9 | menu | Output of Synth | → Master | enabled | -
+0.2.0.10 | slider | Pan knob of Synth | C | enabled | -
+0.2.0.11 | textfield | Pan of Synth | C | enabled | -
+0.2.0.12 | slider | Fader of Synth | 0.0 dB | enabled | -
+0.2.0.13 | textfield | Level of Synth | 0.0 dB | enabled | -
+0.2.0.14 | button | Mute Synth | off | enabled | -
+0.2.0.15 | button | Solo Synth | off | enabled | -
+0.2.0.16 | button | Record arm Synth | off | disabled | -
+0.2.0.17 | button | Input monitor Synth | off | disabled | -
+0.2.0.18 | menu | Automation of Synth | Read | enabled | -
+0.2.1.0 | text | Sound Module | - | enabled | -
+0.2.1.1 | text | MIDI | - | enabled | -
+0.2.1.2 | group | MIDI FX of Sound Module | off | enabled | -
+0.2.1.3 | button | Add a MIDI effect | - | disabled | -
+0.2.1.4 | slider | Pan knob of Sound Module | C | enabled | -
+0.2.1.5 | textfield | Pan of Sound Module | C | enabled | -
+0.2.1.6 | slider | Fader of Sound Module | 100 | enabled | -
+0.2.1.7 | textfield | Volume of Sound Module | 100 | enabled | -
+0.2.1.8 | button | Mute Sound Module | off | enabled | -
+0.2.1.9 | button | Record arm Sound Module | off | disabled | -
+0.2.2.0 | text | Bus 1 | - | enabled | -
+0.2.2.1 | text | Bus | - | enabled | -
+0.2.2.2 | button | EQ of Bus 1 | empty | enabled | -
+0.2.2.3 | button | Add an effect to Bus 1 | - | enabled | -
+0.2.2.4 | menu | Add a send to Bus 1 | Send | enabled | -
+0.2.2.5 | button | New bus fed by Bus 1 | - | enabled | -
+0.2.2.6 | menu | Output of Bus 1 | → Master | enabled | -
+0.2.2.7 | slider | Pan knob of Bus 1 | C | enabled | -
+0.2.2.8 | textfield | Pan of Bus 1 | C | enabled | -
+0.2.2.9 | slider | Fader of Bus 1 | 0.0 dB | enabled | -
+0.2.2.10 | textfield | Level of Bus 1 | 0.0 dB | enabled | -
+0.2.2.11 | button | Mute Bus 1 | off | enabled | -
+0.2.2.12 | button | Solo Bus 1 | off | enabled | -
+0.2.2.13 | button | Record arm Bus 1 | off | disabled | -
+0.2.2.14 | button | Input monitor Bus 1 | off | disabled | -
+0.2.2.15 | menu | Automation of Bus 1 | Read | enabled | -
+0.2.3.0 | text | Master | - | enabled | -
+0.2.3.1 | text | Master | - | enabled | -
+0.2.3.2 | button | EQ of Master | empty | enabled | -
+0.2.3.3 | button | Add an effect to Master | - | enabled | -
+0.2.3.4 | slider | Fader of Master | 0.0 dB | enabled | -
+0.2.3.5 | textfield | Level of Master | 0.0 dB | enabled | -
+0.2.3.6 | button | Mute Master | off | enabled | -
+0.2.3.7 | button | Record arm Master | off | disabled | -
+0.2.3.8 | button | Input monitor Master | off | disabled | -
+0.2.3.9 | menu | Automation of Master | Read | enabled | -
+0 | group | Mixer | - | enabled | -
+
+# Mix view while a MIDI learn waits
+2.0 | button | Return to Start | - | enabled | -
+2.1 | button | Rewind | - | enabled | -
+2.2 | button | Fast Forward | - | enabled | -
+2.3 | button | Play | - | enabled | -
+2.4 | button | Record | - | enabled | -
+2.5 | button | Loop | off | enabled | -
+2.6 | button | Click | off | disabled | -
+2.7 | button | Click Options | - | disabled | -
+2.8 | button | Record mode: Overdub | on | enabled | -
+2.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+2.10 | text | Bar Readout | 1.1.0 | enabled | -
+2.11 | text | Time Readout | 0:00.000 | enabled | -
+2.12 | textfield | Tempo Readout | 120.00 | enabled | -
+2.13 | textfield | Signature Readout | 4/4 | enabled | -
+2.14 | textfield | Position | 1.1.0 | enabled | -
+2.15 | textfield | Edit In |  | enabled | -
+2.16 | textfield | Edit Out |  | enabled | -
+2.17 | group | Main View | - | enabled | -
+2.17.0 | button | Arrange | - | enabled | -
+2.17.1 | button | Mix | - | enabled | selected
+2.18 | button | Left Pane | off | enabled | -
+2.19 | button | Bottom Pane | off | enabled | -
+2.20 | button | Right Pane | off | enabled | -
+0.0.3 | text | DSP 0% · peak 0% | - | enabled | -
+0.0.0 | button | Add Bus | - | enabled | -
+0.0.1 | button | Add Track | - | enabled | -
+0.0.2 | button | Instruments | - | enabled | -
+0.1.0 | text | Waiting for MIDI… move a control (Esc cancels) | - | enabled | -
+0.1.1 | button | Cancel | - | enabled | -
+0.2.0.0 | text | Synth | - | enabled | -
+0.2.0.1 | text | BuiltinSynth | - | enabled | -
+0.2.0.2 | button | Built-in Synth, instrument | - | enabled | -
+0.2.0.3 | button | EQ of Synth | empty | enabled | -
+0.2.0.4 | button | Add an effect to Synth | - | enabled | -
+0.2.0.5 | group | MIDI FX of Synth | off | enabled | -
+0.2.0.6 | button | Add a MIDI effect | - | disabled | -
+0.2.0.7 | menu | Add a send to Synth | Send | enabled | -
+0.2.0.8 | button | New bus fed by Synth | - | enabled | -
+0.2.0.9 | menu | Output of Synth | → Master | enabled | -
+0.2.0.10 | slider | Pan knob of Synth | C | enabled | -
+0.2.0.11 | textfield | Pan of Synth | C | enabled | -
+0.2.0.12 | slider | Fader of Synth | 0.0 dB | enabled | -
+0.2.0.13 | textfield | Level of Synth | 0.0 dB | enabled | -
+0.2.0.14 | button | Mute Synth | off | enabled | -
+0.2.0.15 | button | Solo Synth | off | enabled | -
+0.2.0.16 | button | Record arm Synth | off | disabled | -
+0.2.0.17 | button | Input monitor Synth | off | disabled | -
+0.2.0.18 | menu | Automation of Synth | Read | enabled | -
+0.2.1.0 | text | Bus 1 | - | enabled | -
+0.2.1.1 | text | Bus | - | enabled | -
+0.2.1.2 | button | EQ of Bus 1 | empty | enabled | -
+0.2.1.3 | button | Add an effect to Bus 1 | - | enabled | -
+0.2.1.4 | menu | Add a send to Bus 1 | Send | enabled | -
+0.2.1.5 | button | New bus fed by Bus 1 | - | enabled | -
+0.2.1.6 | menu | Output of Bus 1 | → Master | enabled | -
+0.2.1.7 | slider | Pan knob of Bus 1 | C | enabled | -
+0.2.1.8 | textfield | Pan of Bus 1 | C | enabled | -
+0.2.1.9 | slider | Fader of Bus 1 | 0.0 dB | enabled | -
+0.2.1.10 | textfield | Level of Bus 1 | 0.0 dB | enabled | -
+0.2.1.11 | button | Mute Bus 1 | off | enabled | -
+0.2.1.12 | button | Solo Bus 1 | off | enabled | -
+0.2.1.13 | button | Record arm Bus 1 | off | disabled | -
+0.2.1.14 | button | Input monitor Bus 1 | off | disabled | -
+0.2.1.15 | menu | Automation of Bus 1 | Read | enabled | -
+0.2.2.0 | text | Master | - | enabled | -
+0.2.2.1 | text | Master | - | enabled | -
+0.2.2.2 | button | EQ of Master | empty | enabled | -
+0.2.2.3 | button | Add an effect to Master | - | enabled | -
+0.2.2.4 | slider | Fader of Master | 0.0 dB | enabled | -
+0.2.2.5 | textfield | Level of Master | 0.0 dB | enabled | -
+0.2.2.6 | button | Mute Master | off | enabled | -
+0.2.2.7 | button | Record arm Master | off | disabled | -
+0.2.2.8 | button | Input monitor Master | off | disabled | -
+0.2.2.9 | menu | Automation of Master | Read | enabled | -
+0 | group | Mixer | - | enabled | -
+
+# Sequences in the left pane
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Loop | off | enabled | -
+6.6 | button | Click | off | disabled | -
+6.7 | button | Click Options | - | disabled | -
+6.8 | button | Record mode: Overdub | on | enabled | -
+6.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+6.10 | text | Bar Readout | 1.1.0 | enabled | -
+6.11 | text | Time Readout | 0:00.000 | enabled | -
+6.12 | textfield | Tempo Readout | 120.00 | enabled | -
+6.13 | textfield | Signature Readout | 4/4 | enabled | -
+6.14 | textfield | Position | 1.1.0 | enabled | -
+6.15 | textfield | Edit In |  | enabled | -
+6.16 | textfield | Edit Out |  | enabled | -
+6.17 | group | Main View | - | enabled | -
+6.17.0 | button | Arrange | - | enabled | selected
+6.17.1 | button | Mix | - | enabled | -
+6.18 | button | Left Pane | on | enabled | -
+6.19 | button | Bottom Pane | on | enabled | -
+6.20 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | Add Track | - | enabled | -
+2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
+2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Piano Roll | enabled | -
+4.0.0 | text | No Editor Open | - | enabled | -
+4.0.1 | text | Double-click a block, or press ⌘1 to ⌘4. | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Sequences | enabled | -
+3.0.0 | header | Top-level | - | enabled | -
+3.0.1 | row | Song |  | enabled | selected
+3.0.2 | header | Used as reference | - | enabled | -
+3.0.3 | text | 1 | Used by 1 reference(s) | enabled | -
+3.0.4 | row | Beat | Used by 1 reference(s) | enabled | -
+3.0.5 | text | 2 | Used by 2 reference(s) | enabled | -
+3.0.6 | row | Groove | Used by 2 reference(s) | enabled | -
+3.0.7 | button | New Sequence | New Sequence | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 260 points | enabled | -
+
+# Project banners
+7.0 | button | Return to Start | - | enabled | -
+7.1 | button | Rewind | - | enabled | -
+7.2 | button | Fast Forward | - | enabled | -
+7.3 | button | Play | - | enabled | -
+7.4 | button | Record | - | enabled | -
+7.5 | button | Loop | off | enabled | -
+7.6 | button | Click | off | disabled | -
+7.7 | button | Click Options | - | disabled | -
+7.8 | button | Record mode: Overdub | on | enabled | -
+7.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+7.10 | text | Bar Readout | 1.1.0 | enabled | -
+7.11 | text | Time Readout | 0:00.000 | enabled | -
+7.12 | textfield | Tempo Readout | 120.00 | enabled | -
+7.13 | textfield | Signature Readout | 4/4 | enabled | -
+7.14 | textfield | Position | 1.1.0 | enabled | -
+7.15 | textfield | Edit In |  | enabled | -
+7.16 | textfield | Edit Out |  | enabled | -
+7.17 | button | Faults | error | enabled | -
+7.18 | group | Main View | - | enabled | -
+7.18.0 | button | Arrange | - | enabled | selected
+7.18.1 | button | Mix | - | enabled | -
+7.19 | button | Left Pane | on | enabled | -
+7.20 | button | Bottom Pane | on | enabled | -
+7.21 | button | Right Pane | off | enabled | -
+6.0.0 | text | The audio device runs at 44.1 kHz; this project is 48 kHz. Audio regions are muted. | - | enabled | -
+6.0.1 | button | Change Project Rate to 44.1 kHz | - | enabled | -
+6.1.0 | text | 2 media files are not in the project format (48 kHz, 24-bit) and stay silent. | - | enabled | -
+6.1.1 | button | Convert 2 Files | - | enabled | -
+6.2.0 | text | Disk too slow: some audio played as silence. | - | enabled | -
+6.2.1 | button | Dismiss | - | enabled | -
+6.3.0 | text | a.wav: unreadable | - | enabled | -
+6.3.1 | button | Dismiss | - | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | Add Track | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Piano Roll | enabled | -
+4.0.0 | text | No Editor Open | - | enabled | -
+4.0.1 | text | Double-click a block, or press ⌘1 to ⌘4. | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 260 points | enabled | -
+
+# Command buttons on the bar
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Mixer | Mixer | enabled | -
+6.6 | button | Piano Roll | Piano Roll | enabled | -
+6.7 | button | List | List | enabled | -
+6.8 | button | Drum Grid | Drum Grid | enabled | -
+6.9 | button | Loop | Loop | enabled | -
+6.10 | button | Record | Record | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Snap | on | enabled | -
+0.4 | button | 1/4 | - | enabled | -
+0.5 | menu | Blocks | Silence of 4 Beats | enabled | -
+0.6 | menu | Light | Automatic | enabled | -
+0.7 | button | Follow | on | enabled | -
+0.8 | button | Zoom Out | - | enabled | -
+0.9 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.2 | button | Add Track | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Piano Roll | enabled | -
+4.0.0 | text | No Editor Open | - | enabled | -
+4.0.1 | text | Double-click a block, or press ⌘1 to ⌘4. | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 260 points | enabled | -
+
+# Select and Modify panel
+0.0 | menu | Task | Select by Rule | enabled | -
+0.1 | menu | Templates | Templates | enabled | -
+1.0 | checkbox | Select | - | enabled | selected
+1.1.0 | menu | Result | Replace the Selection | enabled | -
+1.1.1 | menu | Match | All Conditions | enabled | -
+1.1.2 | text | Kind | - | enabled | -
+1.1.3 | menu | Comparison | is | enabled | -
+1.1.4 | menu | Kinds | Note | enabled | -
+1.1.5 | button | Remove Condition | - | enabled | -
+1.1.6 | menu | Add Condition | Add Condition | enabled | -
+1.2 | checkbox | Modify | - | enabled | -
+2 | text | The vertical part of the drag was left out. | - | enabled | -
+3.0 | textfield | Template name |  | enabled | -
+3.1 | button | Save as Template | - | enabled | -
+3.2 | text | Apply acts on the dragged events. | - | enabled | -
+3.3 | button | Modify Again | - | disabled | -
+3.4 | button | Apply | - | enabled | -
+
+# Settings: Appearance
+tab | Appearance
+tab | Editing
+tab | Keys
+tab | Audio
+tab | Recording
+tab | Automation
+tab | Surfaces
+tab | Plug-ins
+tab | Co-Producer
+
+# Settings: Editing
+tab | Appearance
+tab | Editing
+tab | Keys
+tab | Audio
+tab | Recording
+tab | Automation
+tab | Surfaces
+tab | Plug-ins
+tab | Co-Producer
+
+# Settings: Keys
+tab | Appearance
+tab | Editing
+tab | Keys
+tab | Audio
+tab | Recording
+tab | Automation
+tab | Surfaces
+tab | Plug-ins
+tab | Co-Producer
+
+# Settings: Audio
+tab | Appearance
+tab | Editing
+tab | Keys
+tab | Audio
+tab | Recording
+tab | Automation
+tab | Surfaces
+tab | Plug-ins
+tab | Co-Producer
+
+# Settings: Recording
+tab | Appearance
+tab | Editing
+tab | Keys
+tab | Audio
+tab | Recording
+tab | Automation
+tab | Surfaces
+tab | Plug-ins
+tab | Co-Producer
+
+# Settings: Automation
+tab | Appearance
+tab | Editing
+tab | Keys
+tab | Audio
+tab | Recording
+tab | Automation
+tab | Surfaces
+tab | Plug-ins
+tab | Co-Producer
+
+# Settings: Surfaces
+tab | Appearance
+tab | Editing
+tab | Keys
+tab | Audio
+tab | Recording
+tab | Automation
+tab | Surfaces
+tab | Plug-ins
+tab | Co-Producer
+
+# Settings: Plug-ins
+tab | Appearance
+tab | Editing
+tab | Keys
+tab | Audio
+tab | Recording
+tab | Automation
+tab | Surfaces
+tab | Plug-ins
+tab | Co-Producer
+
+# Settings: Co-Producer
+tab | Appearance
+tab | Editing
+tab | Keys
+tab | Audio
+tab | Recording
+tab | Automation
+tab | Surfaces
+tab | Plug-ins
+tab | Co-Producer

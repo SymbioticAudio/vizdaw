@@ -42,6 +42,7 @@ use gpui::{
     TextRun, Window, anchored, canvas, deferred, div, fill, point, px, quad, rgb, size,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
     self as model, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState, Geometry,
     GridKind, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RulerSelection,
@@ -64,6 +65,7 @@ use vizdaw_ffi::selection::TickRange;
 use vizdaw_ffi::{OverviewRows, OverviewStateRow};
 
 use crate::cascade_menu::{CascadeEntry, cascade};
+use crate::icons::{self, Face};
 use crate::region_drawing::{RegionDraw, paint_region, paint_waveform, wave_rect};
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::shell::DocumentWindow;
@@ -709,7 +711,7 @@ pub(crate) fn no_sequence(
 ) -> AnyElement {
     let button = crate::media_pool::button(
         ("no-sequence-new", 0),
-        vizdaw_app::sequences::NEW_SEQUENCE,
+        Face::Text(vizdaw_app::sequences::NEW_SEQUENCE),
         vizdaw_app::sequences::NEW_SEQUENCE,
         true,
         None,
@@ -729,6 +731,7 @@ pub(crate) fn no_sequence(
         .justify_center()
         .gap_2()
         .text_color(rgb(bar_colors::text()))
+        .child(icons::placeholder(scope, AppIcon::List, bar_colors::dim()))
         .child(div().text_lg().child(NO_SEQUENCE))
         .child(scope.control("text", NO_SEQUENCE, true))
         .child(
@@ -887,13 +890,9 @@ pub(crate) fn bar_button(
     value: Option<&str>,
     scope: &mut RegistryScope,
 ) -> gpui::Stateful<gpui::Div> {
-    bar_button_frame(id, text, width, on).child(scope.control_selected(
-        "button",
-        label,
-        true,
-        value,
-        on && value.is_none(),
-    ))
+    bar_button_frame(id, width, on)
+        .child(text.to_owned())
+        .child(scope.control_selected("button", label, true, value, on && value.is_none()))
 }
 
 /// A tool bar menu button (Swift `Menu`): `text` on a `width` points wide
@@ -906,18 +905,15 @@ fn menu_button(
     value: &str,
     scope: &mut RegistryScope,
 ) -> gpui::Stateful<gpui::Div> {
-    bar_button_frame(id, text, width, false).child(scope.control_with(
-        "menu",
-        label,
-        true,
-        Some(value),
-        false,
-    ))
+    bar_button_frame(id, width, false)
+        .child(text.to_owned())
+        .child(scope.control_with("menu", label, true, Some(value), false))
 }
 
+/// The tool bar's button without its content: the caller adds that and
+/// the control record.
 fn bar_button_frame(
     id: impl Into<gpui::ElementId>,
-    text: &str,
     width: f32,
     on: bool,
 ) -> gpui::Stateful<gpui::Div> {
@@ -939,11 +935,29 @@ fn bar_button_frame(
             bar_colors::button()
         }))
         .text_color(rgb(bar_colors::text()))
-        .child(text.to_owned())
 }
 
-/// The segmented tool picker (Swift `Picker("Tool")`, labels hidden, 210
-/// points wide): one button per tool, the current one selected. The
+/// A tool segment's width: the icon with its padding.
+pub(crate) const TOOL_SEGMENT: f32 = 34.;
+
+/// As [`bar_button`], showing `icon` alone; `label` is its name and its
+/// hover title.
+pub(crate) fn bar_icon_button(
+    id: impl Into<gpui::ElementId>,
+    icon: AppIcon,
+    label: &str,
+    width: f32,
+    on: bool,
+    scope: &mut RegistryScope,
+) -> gpui::Stateful<gpui::Div> {
+    let face = icons::icon(scope, icon, icons::SIZE);
+    crate::sheet_host::with_help(bar_button_frame(id, width, on), label.to_owned())
+        .child(face)
+        .child(scope.control_selected("button", label, true, None, on))
+}
+
+/// The segmented tool picker (Swift `Picker("Tool")`, labels hidden, 104
+/// points wide): one icon button per tool, the current one selected. The
 /// arrangement's tool bar and the piano roll's bar share the tool.
 pub(crate) fn tool_picker(
     id: &'static str,
@@ -954,13 +968,12 @@ pub(crate) fn tool_picker(
     let mut picker = div().flex().flex_row().flex_none().gap(px(1.));
     for tool in Tool::ALL {
         picker = picker.child(
-            bar_button(
+            bar_icon_button(
                 (id, tool as usize),
+                AppIcon::of_tool(tool),
                 tool.title(),
-                tool.title(),
-                70.,
+                TOOL_SEGMENT,
                 current == tool,
-                None,
                 scope,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1082,16 +1095,24 @@ pub(crate) fn toolbar(
     }));
     let zoom_out = transport_bar::cluster_button(
         "zoom-out",
-        "\u{2212}",
+        Face::Icon(AppIcon::ZoomOut),
         ZOOM_OUT,
+        Some(ZOOM_OUT),
         true,
         bar_colors::button(),
         scope,
     )
     .on_click(cx.listener(|this, _, _, cx| this.zoom_by(ZOOM_STEP, cx)));
-    let zoom_in =
-        transport_bar::cluster_button("zoom-in", "+", ZOOM_IN, true, bar_colors::button(), scope)
-            .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1. / ZOOM_STEP, cx)));
+    let zoom_in = transport_bar::cluster_button(
+        "zoom-in",
+        Face::Icon(AppIcon::ZoomIn),
+        ZOOM_IN,
+        Some(ZOOM_IN),
+        true,
+        bar_colors::button(),
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1. / ZOOM_STEP, cx)));
     div()
         .flex()
         .flex_row()

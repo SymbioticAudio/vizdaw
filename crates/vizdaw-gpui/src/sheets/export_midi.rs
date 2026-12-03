@@ -39,6 +39,7 @@ use vizdaw_app::interchange::{
 use vizdaw_app::{panels, report_text};
 use vizdaw_ffi::ReportRow;
 
+use super::for_daw::error_row;
 use crate::app_state::AppState;
 use crate::file_menu::choose_at;
 use crate::file_panels::PanelPlace;
@@ -608,15 +609,7 @@ impl Sheet for ExportMidiSheet {
             body = body.child(w);
         }
         if let Some(e) = &v.error {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .text_color(rgb(colors::error()))
-                    .child(div().flex_none().child("\u{2716}"))
-                    .child(text(e, scope).flex_1()),
-            );
+            body = body.child(error_row(e, scope));
         }
         body.into_any_element()
     }

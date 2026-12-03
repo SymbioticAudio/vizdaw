@@ -17,6 +17,7 @@ use gpui::{
     Styled, Window, div, px, rgb,
 };
 use vizdaw_app::DocId;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::panels;
 use vizdaw_app::relink::{
     HELD_HELP, LEAVE_OFFLINE, LOCATE, MESSAGE, SEARCH_FOLDER, TITLE, detail, locate_label,
@@ -26,6 +27,7 @@ use vizdaw_ffi::MediaRow;
 use crate::app_state::AppState;
 use crate::file_menu::choose_at;
 use crate::file_panels::PanelPlace;
+use crate::icons::{SIZE, icon};
 use crate::registry::RegistryScope;
 use crate::sheet_host::{ButtonRole, Sheet, SheetButton, button_face, sheet_is};
 use crate::shell::DocumentWindow;
@@ -148,7 +150,7 @@ fn item_row(
             div()
                 .flex_none()
                 .text_color(rgb(colors::warning()))
-                .child("\u{26A0}"),
+                .child(icon(scope, AppIcon::Warning, SIZE)),
         )
         .child(
             div()

@@ -4,9 +4,37 @@
 # inside an .app can. Not signed (but for the bundled Multi-Q, ad hoc),
 # not for release. `vizctl launch --app target/VizDAW-GPUI.app` finds the
 # binary through CFBundleExecutable.
+#
+# With a checkout of the owner's symbiotic-design beside this repo (or at
+# VIZDAW_BRAND_SOURCE), the app has the owner's brand glyphs and icon; they
+# are all rights reserved and never in this repo (scripts/brand-icons.sh).
+# Without one it has the standard icons. VIZDAW_NO_BRAND=1: the standard
+# icons always. VIZDAW_REQUIRE_BRAND=1 (a release): no checkout, no build.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+
+# Before the first cargo build, which reads VIZDAW_BRAND_ICONS.
+brand=""
+unset VIZDAW_BRAND_ICONS
+if [[ "${VIZDAW_NO_BRAND:-}" == "1" ]]; then
+    if [[ "${VIZDAW_REQUIRE_BRAND:-}" == "1" ]]; then
+        echo "make-gpui-app: VIZDAW_NO_BRAND and VIZDAW_REQUIRE_BRAND are both set" >&2
+        exit 2
+    fi
+else
+    status=0
+    scripts/brand-icons.sh target/brand-icons || status=$?
+    if [[ "$status" == 0 ]]; then
+        brand="$(pwd -P)/target/brand-icons"
+        export VIZDAW_BRAND_ICONS="$brand"
+    elif [[ "$status" == 3 && "${VIZDAW_REQUIRE_BRAND:-}" != "1" ]]; then
+        echo "standard icons only: no symbiotic-design checkout" >&2
+    else
+        echo "make-gpui-app: no brand icons (VIZDAW_NO_BRAND=1 builds without them)" >&2
+        exit 1
+    fi
+fi
 
 profile="${1:-debug}"
 # `screenshot`: ui.screenshot draws the window offscreen (GPUI's
@@ -128,6 +156,17 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+# The app's icon, as scripts/make-app.sh made it: glyph-39, drawn by
+# scripts/make-icon.swift. Without the brand, macOS shows its default icon.
+if [[ -n "$brand" ]]; then
+    mkdir -p target/icon "$app/Contents/Resources"
+    swiftc -O scripts/make-icon.swift -o target/icon/make-icon
+    rm -rf target/icon/AppIcon.iconset
+    target/icon/make-icon "$brand/glyph-39.svg" target/icon/AppIcon.iconset
+    iconutil -c icns target/icon/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
+    plutil -insert CFBundleIconFile -string AppIcon "$app/Contents/Info.plist"
+fi
 
 # The bundled Multi-Q EQ, as scripts/make-app.sh bundles it: both builds in
 # PlugIns, its licence texts and SOURCE.txt in Resources/Licences/Multi-Q,

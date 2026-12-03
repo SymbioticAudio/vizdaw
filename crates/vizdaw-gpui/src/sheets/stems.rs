@@ -28,7 +28,7 @@ use vizdaw_ffi::{StemTrackRow, StemsInfoRow};
 
 use super::aaf::body_button;
 use super::audio_format::{row, text, toggle};
-use super::for_daw::error_row;
+use super::for_daw::{error_row, warning_row};
 use crate::app_state::AppState;
 use crate::file_panels::PanelPlace;
 use crate::registry::RegistryScope;
@@ -113,21 +113,6 @@ fn track_row(i: usize, t: &StemTrackRow, on: bool, scope: &mut RegistryScope) ->
         row = row.child(files.text_color(rgb(colors::dim())));
     }
     row.into_any_element()
-}
-
-fn warning_row(w: &str, scope: &mut RegistryScope) -> AnyElement {
-    div()
-        .flex()
-        .flex_row()
-        .gap_2()
-        .child(
-            div()
-                .flex_none()
-                .text_color(rgb(colors::warning()))
-                .child("\u{26A0}"),
-        )
-        .child(text(w, scope).flex_1().min_w_0())
-        .into_any_element()
 }
 
 fn problems(info: &StemsInfoRow) -> impl Iterator<Item = &String> {

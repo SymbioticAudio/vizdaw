@@ -73,6 +73,13 @@ fn every_theme_defines_every_token() {
         eq(t.band.dark, "band", "dark");
         assert_eq!(t.radius.m, v["radius"]["m"].as_f64().unwrap() as f32);
         assert_eq!(t.radius.l, v["radius"]["l"].as_f64().unwrap() as f32);
+        for (got, key) in [
+            (t.icon_stroke.s16, "s16"),
+            (t.icon_stroke.s24, "s24"),
+            (t.icon_stroke.s32, "s32"),
+        ] {
+            assert_eq!(got, v["iconStroke"][key].as_f64().unwrap() as f32, "{key}");
+        }
     }
     // Spot checks against known values.
     let c = theme("classic-light").unwrap();

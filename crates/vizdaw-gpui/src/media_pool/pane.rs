@@ -25,6 +25,7 @@ use super::{
 };
 use crate::app_state::AppState;
 use crate::cascade_menu::{CascadeEntry, cascade};
+use crate::icons::Face;
 use crate::registry::RegistryScope;
 use crate::sheet_host::Sheet;
 use crate::shell::DocumentWindow;
@@ -122,7 +123,7 @@ impl MediaPoolPane {
         let me = cx.entity().downgrade();
         let face = button(
             ("pool-actions", 0),
-            PoolLabels::ACTIONS,
+            Face::Text(PoolLabels::ACTIONS),
             PoolLabels::ACTIONS,
             true,
             None,

@@ -11,8 +11,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use core_control::{ControlError, ErrorCode};
-use gpui::{Bounds, IntoElement, Pixels, ScrollHandle, Styled, canvas, point};
+use gpui::{Bounds, Hsla, IntoElement, Pixels, ScrollHandle, Styled, canvas, point};
 use serde_json::{Value, json};
+use vizdaw_app::app_icon::AppIcon;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Element {
@@ -30,10 +31,20 @@ pub struct Element {
     pub selected: bool,
 }
 
+/// An icon as drawn (`icons::icon`). It is no element: it has no path and
+/// no ID.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawnIcon {
+    pub icon: AppIcon,
+    pub bounds: Bounds<Pixels>,
+    pub color: Hsla,
+}
+
 /// What one window drew last frame.
 #[derive(Debug, Default, Clone)]
 pub struct Registry {
     elements: Vec<Element>,
+    icons: Vec<DrawnIcon>,
     /// Scrolling containers: a container's path and the bounds it clips
     /// its children to.
     clips: Vec<(Vec<u32>, Bounds<Pixels>)>,
@@ -56,6 +67,7 @@ pub type SharedRegistry = Rc<RefCell<Registry>>;
 impl Registry {
     pub fn clear(&mut self) {
         self.elements.clear();
+        self.icons.clear();
         self.clips.clear();
         self.popups.clear();
     }
@@ -191,7 +203,17 @@ impl Registry {
         &self.elements
     }
 
-    /// The `ui.tree` reply body (flat: every node is a child of the window).
+    pub(crate) fn record_icon(&mut self, icon: DrawnIcon) {
+        self.icons.push(icon);
+    }
+
+    /// The icons, in the order they were painted.
+    pub fn icons(&self) -> &[DrawnIcon] {
+        &self.icons
+    }
+
+    /// The `ui.tree` reply body (flat: every node is a child of the
+    /// window), and beside the nodes the icons drawn, by role.
     pub fn tree(&self) -> Value {
         let nodes: Vec<Value> = self
             .elements
@@ -201,12 +223,7 @@ impl Registry {
                     "id": e.id,
                     "role": e.role,
                     "label": e.label,
-                    "frame": {
-                        "x": f32::from(e.bounds.origin.x),
-                        "y": f32::from(e.bounds.origin.y),
-                        "width": f32::from(e.bounds.size.width),
-                        "height": f32::from(e.bounds.size.height),
-                    },
+                    "frame": frame(e.bounds),
                     "enabled": e.enabled,
                 });
                 if e.role == "button" {
@@ -224,7 +241,12 @@ impl Registry {
                 n
             })
             .collect();
-        json!({ "truncated": false, "nodes": nodes })
+        let icons: Vec<Value> = self
+            .icons
+            .iter()
+            .map(|i| json!({ "icon": i.icon.role(), "frame": frame(i.bounds) }))
+            .collect();
+        json!({ "truncated": false, "nodes": nodes, "icons": icons })
     }
 
     /// The element `id` names, if one with the same path, role and label
@@ -239,6 +261,16 @@ impl Registry {
             })
             .ok_or_else(|| ControlError::new(ErrorCode::NoElement, format!("no element {id}")))
     }
+}
+
+/// `bounds` as the tree writes it.
+fn frame(bounds: Bounds<Pixels>) -> Value {
+    json!({
+        "x": f32::from(bounds.origin.x),
+        "y": f32::from(bounds.origin.y),
+        "width": f32::from(bounds.size.width),
+        "height": f32::from(bounds.size.height),
+    })
 }
 
 /// One container's place in the view tree while it renders. Children take
@@ -262,7 +294,7 @@ impl RegistryScope {
     }
 
     /// The window's registry.
-    pub(crate) fn registry(&self) -> SharedRegistry {
+    pub fn registry(&self) -> SharedRegistry {
         self.registry.clone()
     }
 

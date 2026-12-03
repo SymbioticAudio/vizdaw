@@ -63,7 +63,7 @@ These worked in the retired Swift app and are still to be ported:
 
 - User themes.
 - The settings of each MIDI input effect.
-- Most of the icons, and the themes' drawing styles.
+- The themes' drawing styles.
 
 On Linux, live audio and MIDI input and output wait for the PipeWire and
 ALSA work (host track H3); until then the Linux app runs on an offline
@@ -102,6 +102,20 @@ VIZDAW_AUDIO=offline cargo run -p vizdaw-gpui --release
 
 `VIZDAW_AUDIO=offline` is needed until host track H3 adds live audio.
 
+**Icons:** a plain `cargo build` has the standard icons, which are in this
+repo under the MIT licence. Official builds draw three of them, and the
+app's icon on macOS, from SymbioticAudio's branded glyphs. Those are all
+rights reserved and not in this repo. Forks need do nothing.
+
+- `VIZDAW_BRAND_ICONS`, an absolute path, names a folder with the glyph
+  files for `cargo` to build in. Nothing is looked for when it is not set.
+  `scripts/brand-icons.sh target/brand-icons` writes the files from a
+  symbiotic-design checkout.
+- `scripts/make-gpui-app.sh` does both when that checkout is beside this
+  folder. `VIZDAW_NO_BRAND=1` makes it build with the standard icons anyway;
+  `VIZDAW_REQUIRE_BRAND=1`, for a release, makes it stop without the
+  checkout.
+
 **Tests**, on either platform:
 
 ```bash
@@ -124,6 +138,9 @@ which includes parts under the GNU AGPLv3 (JUCE).
 VizDAW's own build links SymbioticAudio's branded icons under a GPL section
 7 additional permission (see LICENSE). The artwork stays all rights reserved
 and is not covered by the GPL.
+
+The standard and angular icons in `crates/vizdaw-app/assets/icons/` are
+symbiotic-design's, under the MIT licence.
 
 Release builds will carry Dusk Audio Multi-Q (GPL-3.0-only), built with JUCE
 (AGPLv3) and clap-juce-extensions (MIT), with their licence texts and the
