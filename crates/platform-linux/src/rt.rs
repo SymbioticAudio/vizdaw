@@ -10,14 +10,21 @@
 //!
 //! rtkit is asked once for the whole process ([`RTKIT_WAIT`] at most): its
 //! refusal or absence is kept, so only the first engine's workers wait and
-//! later ones are refused at once. The pool promotes a worker outside a
+//! later ones are refused at once (no answer in time is asked again). The pool promotes a worker outside a
 //! job, so that wait delays only the worker's first job, never a cycle. A
 //! refusal raises `THREAD_POLICY_FAILED` in the pool; playback goes on.
 //!
-//! Accepted (F18): after rtkit, a worker that runs `RTTimeUSecMax` (200 ms
-//! by default) without blocking gets `SIGXCPU`, which ends the process. A
-//! recording is recovered at the next start. The lower limit stays for the
-//! process even when rtkit then refuses (it counts real-time threads only).
+//! Accepted (F18): after rtkit, `RLIMIT_RTTIME`'s soft and hard limits are
+//! both `RTTimeUSecMax` (200 ms by default), so a real-time thread that
+//! runs that long without sleeping gets `SIGKILL` and VizDAW ends; a
+//! recording is recovered at the next start. Measured on the box
+//! (`rt_live`): a sustained overload does not do it, as every worker
+//! sleeps between blocks; a worker held 200 ms within one block (a plug-in
+//! that hangs) does. The lower limit stays for the process even when rtkit
+//! then refuses (it counts real-time threads only).
+//!
+//! Workers: one per performance core the process may use (its affinity and
+//! cgroup), less the callback's own, at most 7 ([`default_workers`]).
 //!
 //! The scheduling calls and rtkit exist on Linux only; elsewhere the crate
 //! still builds and promotion answers "no rtkit here".
@@ -89,6 +96,15 @@ fn limits_priority(cap: u64) -> i32 {
     priority_under(cap).unwrap_or(PRIORITY)
 }
 
+/// Why the first ask failed.
+#[derive(Debug, PartialEq)]
+enum Fail {
+    /// rtkit refused, or there is none: kept for the process.
+    Refused(String),
+    /// No answer in time: the next caller asks again.
+    Late(String),
+}
+
 /// rtkit's one answer for the process.
 enum Answer<B> {
     Unasked,
@@ -110,11 +126,12 @@ impl<B> Memo<B> {
 
     /// The first caller runs `first` while later callers wait for its
     /// answer. A refusal or absence is kept and given at once from then
-    /// on. Once rtkit works each caller runs `again` (its own thread); a
-    /// failure there is not kept, as rtkit also refuses a burst of calls.
+    /// on; no answer in time is not, so the next caller asks again. Once
+    /// rtkit works each caller runs `again` (its own thread); a failure
+    /// there is not kept, as rtkit also refuses a burst of calls.
     fn ask(
         &self,
-        first: impl FnOnce() -> Result<B, String>,
+        first: impl FnOnce() -> Result<B, Fail>,
         again: impl FnOnce(&B) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -128,45 +145,45 @@ impl<B> Memo<B> {
                 *answer = Answer::Works(rtkit);
                 Ok(())
             }
-            Err(why) => {
+            Err(Fail::Refused(why)) => {
                 *answer = Answer::Refused(why.clone());
                 Err(why)
             }
+            Err(Fail::Late(why)) => Err(why),
         }
     }
 }
 
 static RTKIT: Memo<sys::Rtkit> = Memo::new();
 
-/// `f` on a helper thread, at most `limit`: past it, "did not answer"
-/// (the helper ends when its own calls time out).
+/// `f` on a helper thread, at most `limit`: its error is a refusal; past
+/// the limit, or with no thread, it is late (the helper ends when its own
+/// calls time out).
 fn within<T: Send + 'static>(
     limit: Duration,
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
+) -> Result<T, Fail> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("vizdaw-rtkit".to_owned())
         .spawn(move || {
             let _ = tx.send(f());
         })
-        .map_err(|e| format!("no thread to ask rtkit: {e}"))?;
-    rx.recv_timeout(limit)
-        .unwrap_or_else(|_| Err(format!("rtkit did not answer in {limit:?}")))
+        .map_err(|e| Fail::Late(format!("no thread to ask rtkit: {e}")))?;
+    match rx.recv_timeout(limit) {
+        Ok(answer) => answer.map_err(Fail::Refused),
+        Err(_) => Err(Fail::Late(format!("rtkit did not answer in {limit:?}"))),
+    }
 }
 
-/// Performance cores under `sys` (`/sys`): the distinct
-/// `(physical_package_id, core_id)` of `devices/system/cpu/cpu*/topology`,
-/// of the CPUs in `devices/cpu_core/cpus` only when that file exists (a
-/// hybrid CPU's fast cores). At least 1.
-pub fn performance_cores_at(sys: &Path) -> usize {
-    let fast = std::fs::read_to_string(sys.join("devices/cpu_core/cpus"))
-        .ok()
-        .map(|list| cpu_list(&list));
-    let Ok(cpus) = std::fs::read_dir(sys.join("devices/system/cpu")) else {
-        return 1;
-    };
-    let mut cores = BTreeSet::new();
+/// Performance cores under `sys` (`/sys`) among the CPUs in `allowed`
+/// (all when empty): the distinct `(physical_package_id, core_id)` of
+/// `devices/system/cpu/cpu*/topology`. When `devices/cpu_core/cpus` lists
+/// some of those CPUs (a hybrid CPU's fast cores), only those. None when
+/// no topology could be read.
+pub fn performance_cores_at(sys: &Path, allowed: &BTreeSet<u32>) -> Option<usize> {
+    let cpus = std::fs::read_dir(sys.join("devices/system/cpu")).ok()?;
+    let mut topology = Vec::new();
     for entry in cpus.flatten() {
         let name = entry.file_name();
         let Some(n) = name
@@ -176,22 +193,34 @@ pub fn performance_cores_at(sys: &Path) -> usize {
         else {
             continue;
         };
-        if fast.as_ref().is_some_and(|f| !f.contains(&n)) {
+        if !allowed.is_empty() && !allowed.contains(&n) {
             continue;
         }
-        let topology = entry.path().join("topology");
+        let dir = entry.path().join("topology");
         let number = |file: &str| -> Option<i64> {
-            std::fs::read_to_string(topology.join(file))
+            std::fs::read_to_string(dir.join(file))
                 .ok()?
                 .trim()
                 .parse()
                 .ok()
         };
         if let (Some(package), Some(core)) = (number("physical_package_id"), number("core_id")) {
-            cores.insert((package, core));
+            topology.push((n, (package, core)));
         }
     }
-    cores.len().max(1)
+    if topology.is_empty() {
+        return None;
+    }
+    let fast = std::fs::read_to_string(sys.join("devices/cpu_core/cpus"))
+        .map(|list| cpu_list(&list))
+        .unwrap_or_default();
+    let all: BTreeSet<_> = topology.iter().map(|(_, core)| *core).collect();
+    let fast: BTreeSet<_> = topology
+        .iter()
+        .filter(|(n, _)| fast.contains(n))
+        .map(|(_, core)| *core)
+        .collect();
+    Some(if fast.is_empty() { all } else { fast }.len())
 }
 
 /// The CPUs of a kernel CPU list ("0-3,8"); unreadable parts are skipped.
@@ -210,11 +239,24 @@ fn cpu_list(list: &str) -> BTreeSet<u32> {
     cpus
 }
 
-/// The spec's default worker count: `min(performance cores − 1, 7)`.
-pub fn default_workers() -> usize {
-    performance_cores_at(Path::new("/sys"))
+/// The spec's worker count, `min(performance cores − 1, 7)`, for `cores`
+/// performance cores (None: unknown) on `parallelism` CPUs the process may
+/// use (`available_parallelism`: its affinity and cgroup): never more
+/// cores than those CPUs, and those CPUs when the cores are unknown.
+pub fn workers_for(cores: Option<usize>, parallelism: usize) -> usize {
+    cores
+        .map_or(parallelism, |c| c.min(parallelism))
         .saturating_sub(1)
         .min(7)
+}
+
+/// [`workers_for`] this machine and process.
+pub fn default_workers() -> usize {
+    let parallelism = std::thread::available_parallelism().map_or(1, |n| n.get());
+    workers_for(
+        performance_cores_at(Path::new("/sys"), &sys::allowed_cpus()),
+        parallelism,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -222,6 +264,7 @@ mod sys {
     //! The scheduling calls and rtkit.
 
     use super::priority_under;
+    use std::collections::BTreeSet;
     use std::time::Duration;
     use zbus::blocking::{Connection, connection};
     use zbus::zvariant::OwnedValue;
@@ -237,6 +280,24 @@ mod sys {
     pub(super) struct Rtkit {
         bus: Connection,
         priority: u32,
+    }
+
+    /// The CPUs this process may run on (`sched_getaffinity`); empty when
+    /// unknown.
+    pub(super) fn allowed_cpus() -> BTreeSet<u32> {
+        // SAFETY: a zeroed cpu_set_t is a valid empty set.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::cpu_set_t>();
+        // SAFETY: `set` is a writable cpu_set_t of `size` bytes; 0 is this
+        // thread, whose affinity the process's threads inherit.
+        if unsafe { libc::sched_getaffinity(0, size, &mut set) } != 0 {
+            return BTreeSet::new();
+        }
+        let max = u32::try_from(libc::CPU_SETSIZE).unwrap_or(0);
+        // SAFETY: `set` is initialised and `n` is below CPU_SETSIZE.
+        (0..max)
+            .filter(|&n| unsafe { libc::CPU_ISSET(n as usize, &set) })
+            .collect()
     }
 
     /// Whether the calling thread is `SCHED_FIFO` or `SCHED_RR`.
@@ -384,6 +445,11 @@ mod sys {
     /// Never made: there is no rtkit here.
     pub(super) enum Rtkit {}
 
+    /// Unknown here: no filter.
+    pub(super) fn allowed_cpus() -> std::collections::BTreeSet<u32> {
+        std::collections::BTreeSet::new()
+    }
+
     pub(super) fn is_real_time() -> bool {
         false
     }
@@ -440,13 +506,18 @@ mod tests {
         let asked = Cell::new(0);
         let first = || {
             asked.set(asked.get() + 1);
-            Err::<u32, _>("rtkit refused: denied".to_owned())
+            Err::<u32, _>(Fail::Refused("rtkit refused: denied".to_owned()))
         };
         assert_eq!(
             memo.ask(first, |_| Ok(())),
             Err("rtkit refused: denied".to_owned())
         );
-        let again = memo.ask(|| panic!("asked a second time"), |_| panic!("asked again"));
+        // Another thread is refused at once, without asking.
+        let again = std::thread::scope(|s| {
+            s.spawn(|| memo.ask(|| panic!("asked a second time"), |_| panic!("asked again")))
+                .join()
+                .unwrap()
+        });
         assert_eq!(again, Err("rtkit refused: denied".to_owned()));
         assert_eq!(asked.get(), 1);
     }
@@ -469,30 +540,40 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_caller_waits() {
-        let memo: std::sync::Arc<Memo<u32>> = std::sync::Arc::new(Memo::new());
+    fn the_first_ask_waits_at_most_its_limit() {
         let start = Instant::now();
-        let slow = || {
-            within(Duration::from_millis(100), || {
-                std::thread::sleep(Duration::from_millis(400));
-                Ok(7)
-            })
-        };
-        let r = memo.ask(slow, |_| Ok(()));
+        let r = within(Duration::from_millis(100), || {
+            std::thread::sleep(Duration::from_millis(1000));
+            Ok(7)
+        });
         let waited = start.elapsed();
-        assert_eq!(r, Err("rtkit did not answer in 100ms".to_owned()));
-        assert!(waited < Duration::from_millis(300), "{waited:?}");
-        // Another thread is refused at once, without asking.
-        let m = std::sync::Arc::clone(&memo);
-        let (r, took) = std::thread::spawn(move || {
-            let start = Instant::now();
-            let r = m.ask(|| panic!("asked again"), |_| panic!("asked again"));
-            (r, start.elapsed())
-        })
-        .join()
-        .unwrap();
-        assert!(r.is_err());
-        assert!(took < Duration::from_millis(50), "{took:?}");
+        assert_eq!(
+            r,
+            Err(Fail::Late("rtkit did not answer in 100ms".to_owned()))
+        );
+        assert!(waited < Duration::from_millis(900), "{waited:?}");
+        let r = within(Duration::from_secs(5), || {
+            Err::<u32, _>("denied".to_owned())
+        });
+        assert_eq!(r, Err(Fail::Refused("denied".to_owned())));
+    }
+
+    #[test]
+    fn a_late_first_answer_is_asked_again() {
+        let memo: Memo<u32> = Memo::new();
+        let late = || Err(Fail::Late("rtkit did not answer in 2s".to_owned()));
+        assert_eq!(
+            memo.ask(late, |_| panic!("not yet")),
+            Err("rtkit did not answer in 2s".to_owned())
+        );
+        let asked = Cell::new(false);
+        let first = || {
+            asked.set(true);
+            Ok(19)
+        };
+        assert_eq!(memo.ask(first, |_| panic!("not yet")), Ok(()));
+        assert!(asked.get(), "the next caller asks rtkit again");
+        assert_eq!(memo.ask(|| panic!("first"), |_| Ok(())), Ok(()));
     }
 
     #[test]
