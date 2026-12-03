@@ -256,11 +256,11 @@ fn closing_a_session_releases_its_plugins() {
     assert_eq!(closing_hosts_waiting(), 0);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn the_live_engine_uses_the_default_worker_count() {
     let cfg = vizdaw_ffi::host::live_config(48_000.0);
-    assert_eq!(cfg.workers, platform_macos::rt::default_workers());
+    assert_eq!(cfg.workers, vizdaw_ffi::platform::rt::default_workers());
     assert_eq!(cfg.deadline, Some(vizdaw_ffi::host::DEADLINE));
     // Offline keeps rendering on the callback thread.
     let _g = serial();

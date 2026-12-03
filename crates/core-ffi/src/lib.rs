@@ -56,6 +56,7 @@ pub mod mpe;
 pub mod notes;
 pub mod overviews;
 pub mod passes;
+pub mod platform;
 pub mod plugins;
 pub mod project_id;
 pub mod record;

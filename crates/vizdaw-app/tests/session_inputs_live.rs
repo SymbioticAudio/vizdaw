@@ -4,9 +4,9 @@
 
 use vizdaw_app::{CoreCalls, LiveCore};
 
-/// On the Mac the real core lists the device's channels and the system's
-/// MIDI sources (possibly none) without panicking; elsewhere it answers
-/// no channels and no sources (live input off macOS is H3). Offline (a
+/// On the Mac and on Linux the real core lists the device's channels and
+/// the system's MIDI sources (possibly none) without panicking; elsewhere it
+/// answers no channels and no sources (no live audio there). Offline (a
 /// CI job may set `VIZDAW_AUDIO=offline` for every test) the seam answers
 /// what the core's free functions do.
 #[test]
@@ -19,7 +19,7 @@ fn the_real_core_answers_the_picker_sources() {
         assert!(sources.is_empty());
         return;
     }
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
         if let Some(row) = channels {
             assert_eq!(row.names.len(), row.channels as usize, "a name each");
         }

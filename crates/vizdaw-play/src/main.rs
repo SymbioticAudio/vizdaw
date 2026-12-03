@@ -1,12 +1,14 @@
 //! `vizdaw-play`: play a VizDAW project sequence through the built-in synth.
 
 mod args;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod live;
 mod offline;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod platform;
 mod plugins;
 mod project;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod signal;
 
 use args::Args;
@@ -87,7 +89,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn play(
     args: &Args,
     doc: &core_model::document::Document,
@@ -103,14 +105,14 @@ fn play(
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn play(
     _: &Args,
     _: &core_model::document::Document,
     _: core_model::ids::SeqId,
     _: &mut core_host::catalog::Catalog,
 ) -> Result<(), String> {
-    Err("live playback needs macOS; use --offline".into())
+    Err("live playback is not available on this platform; use --offline".into())
 }
 
 fn list(doc: &core_model::document::Document) {
@@ -118,14 +120,14 @@ fn list(doc: &core_model::document::Document) {
     for s in project::describe_sequences(doc) {
         println!("  {s}");
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         println!("audio outputs:");
-        for d in platform_macos::hal::output_devices() {
+        for d in platform::hal::output_devices() {
             println!("  {d}");
         }
         println!("MIDI destinations:");
-        for p in platform_macos::midi::list_destinations() {
+        for p in platform::midi::list_destinations() {
             println!("  {}", p.name);
         }
     }

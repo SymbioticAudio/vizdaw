@@ -1,8 +1,11 @@
-//! Live playback through CoreAudio, the mixer (with the project's AU and
-//! CLAP plugins) and CoreMIDI (macOS), rendered in parallel on worker
-//! threads joined to the device's workgroup.
+//! Live playback through the system's audio (CoreAudio on macOS, PipeWire
+//! on Linux), the mixer (with the project's plug-ins) and MIDI (CoreMIDI,
+//! the ALSA sequencer), rendered in parallel on worker threads (joined to
+//! the device's workgroup on macOS).
 
 use crate::args::Args;
+use crate::platform::rt::default_workers;
+use crate::platform::{LiveBackend, LivePlatform, LiveSinks};
 use crate::{plugins, project, signal};
 use core_engine::backend::{AudioBackend, AudioConfig, BackendEvent, StreamInfo};
 use core_engine::engine::{Engine, EngineConfig};
@@ -14,9 +17,6 @@ use core_host::catalog::Catalog;
 use core_model::document::Document;
 use core_model::ids::SeqId;
 use core_model::time::Tick;
-use platform_macos::hal::CoreAudioBackend;
-use platform_macos::rt::{MacRtPlatform, default_workers};
-use platform_macos::sinks::MacSinks;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +25,7 @@ use std::time::Duration;
 const DEADLINE: f64 = 0.8;
 
 struct Session {
-    backend: CoreAudioBackend,
+    backend: LiveBackend,
     engine: Engine,
     /// Dropped after the engine: processors come back through it.
     host: PluginHost,
@@ -44,7 +44,7 @@ fn engine_config(args: &Args, rate: f64) -> EngineConfig {
 /// The device's block period and workgroup, for the workers. The workgroup
 /// is fetched from the backend as it is now, so a reopened device hands the
 /// workers its own.
-fn rt_env(backend: &CoreAudioBackend, info: &StreamInfo) -> RtEnv {
+fn rt_env(backend: &LiveBackend, info: &StreamInfo) -> RtEnv {
     RtEnv {
         period_ns: (f64::from(info.buffer_frames) * 1e9 / info.sample_rate.max(1.0)).round() as u64,
         workgroup: backend.workgroup(),
@@ -60,7 +60,7 @@ fn open(
     at: Tick,
     playing: bool,
 ) -> Result<Session, String> {
-    let mut backend = CoreAudioBackend::new();
+    let mut backend = LiveBackend::new();
     let cfg = AudioConfig {
         device: args.device.clone(),
         buffer_frames: args.buffer,
@@ -72,7 +72,7 @@ fn open(
         .map_err(|e| format!("audio device: {e}"))?;
     let ecfg = engine_config(args, info.sample_rate);
     let (mut engine, renderer) =
-        Engine::with_platform(ecfg, Box::new(MacSinks::new()), Arc::new(MacRtPlatform))
+        Engine::with_platform(ecfg, Box::new(LiveSinks::new()), Arc::new(LivePlatform))
             .map_err(|e| e.to_string())?;
     let env = rt_env(&backend, &info);
     let joined = env.workgroup.is_some();
