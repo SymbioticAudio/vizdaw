@@ -9,6 +9,7 @@ rust-version.workspace = true
 blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 core-model = { path = "../core-model" }
 rubato = { version = "=5.1.0", default-features = false }
+symphonia = { version = "=0.6.1", default-features = false, features = ["aiff", "flac", "mp3", "isomp4", "aac", "alac", "pcm", "id3v1", "id3v2", "opt-simd"] }
 thiserror = "2"
 
 [target.'cfg(unix)'.dependencies]

@@ -584,7 +584,7 @@ fn the_projects_own_wavs_read_back() {
 // Task 2: the importer that picks the reader.
 
 mod importer {
-    use super::common::{is_tone, plain, sine, wav};
+    use super::common::{aiff16, flac, is_tone, plain, sine, wav};
     use core_media::MediaError;
     use core_media::caf::{CafReader, CafWriter, WriteMode};
     use core_media::import::{
@@ -594,7 +594,8 @@ mod importer {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    const KIND_MESSAGE: &str = "only WAV and VizDAW CAF files can be read on this platform yet";
+    const KIND_MESSAGE: &str = "this kind of audio file isn't read on this system; WAV, AIFF, \
+                                FLAC, MP3 and M4A (AAC or ALAC) are";
 
     fn import(src: &Path, pkg: &Path, cancel: &AtomicBool) -> Result<Vec<Imported>, MediaError> {
         let format = AudioFormat {
@@ -853,30 +854,40 @@ mod importer {
         }
     }
 
+    /// Review Focus 3.
     #[test]
     fn the_content_decides_not_the_name() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("pkg");
-        // A CAF named a.wav, a WAV named b.caf.
+        // A CAF named a.wav, a WAV named b.caf, an AIFF named c.mp3, a FLAC
+        // named d.wav.
         let a = dir.path().join("a.wav");
         let mut cw = CafWriter::create(&a, 48_000, 1, BitDepth::Int24, WriteMode::Normal).unwrap();
         cw.write(&[0.5; 100]).unwrap();
         cw.finish().unwrap();
         let b = dir.path().join("b.caf");
         wav24(&b, 48_000, 1, 100);
-        assert_eq!(FileImporter.probe(&a).unwrap().format_name, "CAF");
-        assert_eq!(FileImporter.probe(&b).unwrap().format_name, "WAVE");
-        for src in [&a, &b] {
-            assert_eq!(go(src, &pkg).unwrap()[0].length_frames, 100);
+        let c = dir.path().join("c.mp3");
+        std::fs::write(&c, aiff16(1, 100, &[0x10; 200])).unwrap();
+        let d = dir.path().join("d.wav");
+        std::fs::write(&d, flac(&[0x1000; 100], 100)).unwrap();
+        for (src, kind) in [(&a, "CAF"), (&b, "WAVE"), (&c, "AIFF"), (&d, "FLAC")] {
+            assert_eq!(FileImporter.probe(src).unwrap().format_name, kind);
+            assert_eq!(go(src, &pkg).unwrap()[0].length_frames, 100, "{kind}");
         }
-        for (name, bytes) in [
-            ("c.wav", b"ID3\x04 and then some".to_vec()),
-            ("d.wav", b"abc".to_vec()),
-            ("e.wav", Vec::new()),
+        for (name, bytes, why) in [
+            // It starts like an MP3's tag, and can't be opened.
+            (
+                "e.wav",
+                b"ID3\x04 and then some".to_vec(),
+                "damaged 0.0 s in",
+            ),
+            ("f.wav", b"abc".to_vec(), KIND_MESSAGE),
+            ("g.wav", Vec::new(), KIND_MESSAGE),
         ] {
             let p = dir.path().join(name);
             std::fs::write(&p, bytes).unwrap();
-            let want = format!("unsupported audio: {}: {KIND_MESSAGE}", p.display());
+            let want = format!("unsupported audio: {}: {why}", p.display());
             assert_eq!(go(&p, &pkg).unwrap_err().to_string(), want);
             assert_eq!(FileImporter.probe(&p).unwrap_err().to_string(), want);
         }

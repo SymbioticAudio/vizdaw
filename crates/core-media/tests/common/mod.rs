@@ -1,6 +1,7 @@
-//! Helpers shared by the WAV tests: WAV files built by hand, so a test can
-//! lie about any field, sines and what is left of them after a conversion, a
-//! per-thread counting allocator and the fuzz case count.
+//! Helpers shared by the media tests: WAV, AIFF, FLAC, MP3 and M4A files
+//! built by hand, so a test can lie about any field, sines and what is left of
+//! them after a conversion, a per-thread counting allocator and the fuzz case
+//! count. `core-ffi`'s DAWproject tests take this file in too (`flac`).
 
 #![allow(dead_code)]
 
@@ -51,6 +52,237 @@ pub fn extensible(code: u16, channels: u16, rate: u32, bits: u16, valid: u16) ->
     f.extend_from_slice(&[0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
     f
 }
+
+fn crc8(b: &[u8]) -> u8 {
+    b.iter().fold(0u8, |mut c, x| {
+        c ^= x;
+        for _ in 0..8 {
+            c = if c & 0x80 != 0 {
+                (c << 1) ^ 0x07
+            } else {
+                c << 1
+            };
+        }
+        c
+    })
+}
+
+fn crc16(b: &[u8]) -> u16 {
+    b.iter().fold(0u16, |mut c, x| {
+        c ^= u16::from(*x) << 8;
+        for _ in 0..8 {
+            c = if c & 0x8000 != 0 {
+                (c << 1) ^ 0x8005
+            } else {
+                c << 1
+            };
+        }
+        c
+    })
+}
+
+/// A FLAC frame number, UTF-8 coded.
+fn utf8(n: usize) -> Vec<u8> {
+    match n {
+        0..0x80 => vec![n as u8],
+        0x80..0x800 => vec![0xC0 | (n >> 6) as u8, 0x80 | (n & 0x3F) as u8],
+        _ => {
+            assert!(n < 0x10000, "{n} FLAC frames");
+            vec![
+                0xE0 | (n >> 12) as u8,
+                0x80 | ((n >> 6) & 0x3F) as u8,
+                0x80 | (n & 0x3F) as u8,
+            ]
+        }
+    }
+}
+
+/// A mono 16-bit FLAC at `rate` of `samples`, in blocks of 4096 frames (the
+/// last one shorter) with verbatim subframes, whose header says `total`
+/// samples (0: the length isn't given), with no MD5.
+pub fn flac_at(rate: u32, samples: &[i16], total: u64) -> Vec<u8> {
+    let mut out = b"fLaC".to_vec();
+    // STREAMINFO, the last metadata block: blocks of 4096, frame sizes
+    // unknown, then the rate (20 bits), mono (3), 16 bits (5) and the total
+    // (36), and no MD5.
+    out.extend_from_slice(&[0x80, 0, 0, 34]);
+    out.extend_from_slice(&[0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
+    let packed: u64 = (u64::from(rate) << 44) | (15u64 << 36) | total;
+    out.extend_from_slice(&packed.to_be_bytes());
+    out.extend_from_slice(&[0; 16]);
+    for (k, block) in samples.chunks(4096).enumerate() {
+        // Sync and fixed blocks; 4096 frames, or the count at the end of the
+        // header; 48 or 44.1 kHz, else the rate of STREAMINFO; mono, 16 bits;
+        // the frame number.
+        let short = block.len() < 4096;
+        let rate_code = match rate {
+            48_000 => 0xA,
+            44_100 => 0x9,
+            _ => 0,
+        };
+        let size_code = if short { 0x70 } else { 0xC0 };
+        let mut frame = vec![0xFF, 0xF8, size_code | rate_code, 0x08];
+        frame.extend(utf8(k));
+        if short {
+            frame.extend_from_slice(&(block.len() as u16 - 1).to_be_bytes());
+        }
+        frame.push(crc8(&frame));
+        frame.push(0x02); // a verbatim subframe
+        for s in block {
+            frame.extend_from_slice(&s.to_be_bytes());
+        }
+        let c = crc16(&frame);
+        frame.extend_from_slice(&c.to_be_bytes());
+        out.extend_from_slice(&frame);
+    }
+    out
+}
+
+/// [`flac_at`] 48 kHz.
+pub fn flac(samples: &[i16], total: u64) -> Vec<u8> {
+    flac_at(48_000, samples, total)
+}
+
+/// An AIFF by hand: `channels` of 16-bit samples at 48 kHz, `frames` of
+/// them stated, `data` as it is.
+pub fn aiff16(channels: u16, frames: u32, data: &[u8]) -> Vec<u8> {
+    let mut comm = Vec::new();
+    comm.extend_from_slice(&channels.to_be_bytes());
+    comm.extend_from_slice(&frames.to_be_bytes());
+    comm.extend_from_slice(&16u16.to_be_bytes());
+    // 48 000 as an 80-bit extended.
+    comm.extend_from_slice(&[0x40, 0x0E, 0xBB, 0x80, 0, 0, 0, 0, 0, 0]);
+    let mut body = b"AIFF".to_vec();
+    body.extend_from_slice(b"COMM");
+    body.extend_from_slice(&(comm.len() as u32).to_be_bytes());
+    body.extend(comm);
+    body.extend_from_slice(b"SSND");
+    body.extend_from_slice(&(data.len() as u32 + 8).to_be_bytes());
+    body.extend_from_slice(&[0; 8]);
+    body.extend_from_slice(data);
+    let mut out = b"FORM".to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend(body);
+    out
+}
+
+/// One silent MPEG-1 Layer III frame, 44.1 kHz stereo, no CRC, of the
+/// bit rate with this index (1: 32 kbit/s, 9: 128, 14: 320): a header,
+/// then zeros (side info and body).
+pub fn mp3_frame(bit_rate_index: u8) -> Vec<u8> {
+    let kbps = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
+    let size = 144_000 * kbps[usize::from(bit_rate_index)] / 44_100;
+    let mut f = vec![0u8; size];
+    f[..4].copy_from_slice(&[0xFF, 0xFB, bit_rate_index << 4, 0x00]);
+    f
+}
+
+/// An ISO box.
+pub fn iso_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = (body.len() as u32 + 8).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(body);
+    out
+}
+
+/// A full box: version 0, no flags but `flags`.
+fn full_box(kind: &[u8; 4], flags: u32, body: &[u8]) -> Vec<u8> {
+    let mut b = flags.to_be_bytes().to_vec();
+    b.extend_from_slice(body);
+    iso_box(kind, &b)
+}
+
+/// An MPEG-4 descriptor (a length under 128).
+fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag, body.len() as u8];
+    out.extend_from_slice(body);
+    out
+}
+
+/// A small M4A: one AAC track of `channels` at `rate` (also its time scale;
+/// its sample entry says half a rate over 65 535 Hz) whose decoder
+/// configuration is `config`, holding `packets` of 1024 frames
+/// each, with no edit list and no tag.
+pub fn m4a(config: &[u8], channels: u16, rate: u32, packets: &[Vec<u8>]) -> Vec<u8> {
+    let n = packets.len() as u32;
+    let duration = n * 1024;
+    let u32s = |v: &[u32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_be_bytes()).collect() };
+    let matrix = u32s(&[0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000]);
+    let moov = |offset: u32| {
+        let mut mvhd = u32s(&[0, 0, rate, duration, 0x10000]);
+        mvhd.extend_from_slice(&[1, 0]);
+        mvhd.extend_from_slice(&[0; 10]);
+        mvhd.extend_from_slice(&matrix);
+        mvhd.extend_from_slice(&[0; 24]);
+        mvhd.extend_from_slice(&2u32.to_be_bytes());
+        let mut tkhd = u32s(&[0, 0, 1, 0, duration, 0, 0]);
+        tkhd.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
+        tkhd.extend_from_slice(&matrix);
+        tkhd.extend_from_slice(&[0; 8]);
+        let mut mdhd = u32s(&[0, 0, rate, duration]);
+        mdhd.extend_from_slice(&[0x55, 0xC4, 0, 0]);
+        let mut hdlr = vec![0; 4];
+        hdlr.extend_from_slice(b"soun");
+        hdlr.extend_from_slice(&[0; 13]);
+        let dref = full_box(
+            b"dref",
+            0,
+            &[&1u32.to_be_bytes()[..], &full_box(b"url ", 1, &[])].concat(),
+        );
+        let mut dcd = vec![0x40, 0x15, 0, 0, 0];
+        dcd.extend_from_slice(&[0; 8]);
+        dcd.extend(descriptor(0x05, config));
+        let mut es = vec![0, 0, 0];
+        es.extend(descriptor(0x04, &dcd));
+        es.extend(descriptor(0x06, &[0x02]));
+        let esds = full_box(b"esds", 0, &descriptor(0x03, &es));
+        let mut mp4a = vec![0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        mp4a.extend_from_slice(&channels.to_be_bytes());
+        mp4a.extend_from_slice(&[0, 16, 0, 0, 0, 0]);
+        // A rate over 65 535 Hz doesn't fit: half of it, as one encoder writes.
+        let entry = if rate > 65_535 { rate / 2 } else { rate };
+        mp4a.extend_from_slice(&(entry << 16).to_be_bytes());
+        mp4a.extend(esds);
+        let stsd = full_box(
+            b"stsd",
+            0,
+            &[&1u32.to_be_bytes()[..], &iso_box(b"mp4a", &mp4a)].concat(),
+        );
+        let stts = full_box(b"stts", 0, &u32s(&[1, n, 1024]));
+        let stsc = full_box(b"stsc", 0, &u32s(&[1, 1, n, 1]));
+        let sizes: Vec<u32> = packets.iter().map(|p| p.len() as u32).collect();
+        let stsz = full_box(b"stsz", 0, &[u32s(&[0, n]), u32s(&sizes)].concat());
+        let stco = full_box(b"stco", 0, &u32s(&[1, offset]));
+        let stbl = iso_box(b"stbl", &[stsd, stts, stsc, stsz, stco].concat());
+        let minf = iso_box(
+            b"minf",
+            &[full_box(b"smhd", 0, &[0; 4]), iso_box(b"dinf", &dref), stbl].concat(),
+        );
+        let mdia = iso_box(
+            b"mdia",
+            &[
+                full_box(b"mdhd", 0, &mdhd),
+                full_box(b"hdlr", 0, &hdlr),
+                minf,
+            ]
+            .concat(),
+        );
+        let trak = iso_box(b"trak", &[full_box(b"tkhd", 7, &tkhd), mdia].concat());
+        iso_box(b"moov", &[full_box(b"mvhd", 0, &mvhd), trak].concat())
+    };
+    let ftyp = iso_box(b"ftyp", b"M4A \0\0\0\0M4A isom");
+    let offset = (ftyp.len() + moov(0).len() + 8) as u32;
+    let mut out = ftyp;
+    out.extend(moov(offset));
+    out.extend(iso_box(b"mdat", &packets.concat()));
+    out
+}
+
+/// One silent AAC-LC packet, mono: a single channel element with no bands,
+/// then the end.
+pub const SILENT_AAC: [u8; 4] = [0x00, 0x00, 0x00, 0x07];
 
 /// `n` frames at `from` Hz in frames at `to` Hz, rounded to the nearest.
 pub fn scaled(n: u64, from: u32, to: u32) -> u64 {

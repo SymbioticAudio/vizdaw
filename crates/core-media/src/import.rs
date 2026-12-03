@@ -142,24 +142,33 @@ fn deliver(
     }
 }
 
-/// Reads WAV and VizDAW CAF files, by content, not by name, and converts
-/// them to the project rate: platforms without a system importer.
+/// Reads WAV, VizDAW CAF, AIFF, FLAC, MP3 and M4A (AAC-LC or ALAC) files, by
+/// content, not by name, and converts them to the project rate: platforms
+/// without a system importer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FileImporter;
 
-/// What a file is, from its first 4 bytes.
+/// What [`FileImporter`] says of a file it doesn't read.
+pub(crate) const KIND_MESSAGE: &str = "this kind of audio file isn't read on this system; WAV, \
+                                       AIFF, FLAC, MP3 and M4A (AAC or ALAC) are";
+/// What it says of a CAF file VizDAW didn't write.
+const CAF_MESSAGE: &str = "only VizDAW's own CAF files are read on this system";
+
+/// What a file is, from its first 12 bytes.
 enum Kind {
     Wav,
     Caf,
+    /// AIFF, FLAC, MP3 or M4A: Symphonia's (`decode`).
+    Decoded,
 }
 
-/// Refuses anything but a regular file (before reading it, and a FIFO never
-/// blocks), then tells WAV from CAF by content.
-fn sniff(path: &Path) -> Result<Kind, MediaError> {
-    use std::io::Read;
+/// Opens `path` for reading if it is a regular file: checked before opening
+/// it, as opening a device can act on it, and again on the open file, which
+/// may have been swapped in between (hence `O_NONBLOCK`: a FIFO never
+/// blocks, and a regular file doesn't mind).
+pub(crate) fn open_regular(path: &Path) -> Result<std::fs::File, MediaError> {
     use std::os::unix::fs::OpenOptionsExt;
-    let refuse = |why: &str| MediaError::Unsupported(format!("{}: {why}", path.display()));
-    let not_regular = || refuse("not a regular file");
+    let not_regular = || MediaError::Unsupported(format!("{}: not a regular file", path.display()));
     if !std::fs::metadata(path)?.is_file() {
         return Err(not_regular());
     }
@@ -170,14 +179,39 @@ fn sniff(path: &Path) -> Result<Kind, MediaError> {
     if !file.metadata()?.is_file() {
         return Err(not_regular());
     }
-    let mut head = Vec::with_capacity(4);
-    (&file).take(4).read_to_end(&mut head)?;
-    match head.as_slice() {
+    Ok(file)
+}
+
+/// Refuses anything but a regular file, then tells the kinds apart by
+/// content. An MPEG sync with layer bits 00 is raw AAC (ADTS), which never
+/// says whether it is HE-AAC: another kind (F4).
+fn sniff(path: &Path) -> Result<Kind, MediaError> {
+    use std::io::Read;
+    let file = open_regular(path)?;
+    let mut head = Vec::with_capacity(12);
+    (&file).take(12).read_to_end(&mut head)?;
+    let at = |range: std::ops::Range<usize>| head.get(range).unwrap_or_default();
+    let mpeg = matches!(head.as_slice(), [0xFF, b, ..] if b & 0xE0 == 0xE0 && b & 0x06 != 0);
+    match at(0..4) {
         b"RIFF" | b"RF64" | b"BW64" => Ok(Kind::Wav),
         b"caff" => Ok(Kind::Caf),
-        _ => Err(refuse(
-            "only WAV and VizDAW CAF files can be read on this platform yet",
-        )),
+        b"FORM" if matches!(at(8..12), b"AIFF" | b"AIFC") => Ok(Kind::Decoded),
+        b"fLaC" => Ok(Kind::Decoded),
+        _ if at(0..3) == b"ID3" || mpeg || at(4..8) == b"ftyp" => Ok(Kind::Decoded),
+        _ => Err(MediaError::Unsupported(format!(
+            "{}: {KIND_MESSAGE}",
+            path.display()
+        ))),
+    }
+}
+
+/// A CAF file VizDAW didn't write is refused with [`CAF_MESSAGE`].
+fn foreign_caf(path: &Path) -> impl Fn(MediaError) -> MediaError + '_ {
+    move |e| match e {
+        MediaError::NotCaf(_) | MediaError::Unsupported(_) => {
+            MediaError::Unsupported(format!("{}: {CAF_MESSAGE}", path.display()))
+        }
+        e => e,
     }
 }
 
@@ -213,7 +247,8 @@ fn converted(
 impl MediaImporter for FileImporter {
     fn probe(&self, path: &Path) -> Result<SourceInfo, MediaError> {
         match sniff(path)? {
-            Kind::Caf => CafImporter.probe(path),
+            Kind::Caf => CafImporter.probe(path).map_err(foreign_caf(path)),
+            Kind::Decoded => crate::decode::probe(path),
             Kind::Wav => {
                 let r = WavReader::open(path)?;
                 let i = r.info();
@@ -237,7 +272,7 @@ impl MediaImporter for FileImporter {
     ) -> Result<u64, MediaError> {
         match sniff(path)? {
             Kind::Caf => {
-                let r = CafReader::open(path)?;
+                let r = CafReader::open(path).map_err(foreign_caf(path))?;
                 let (from, channels) = (r.info().sample_rate, r.info().channels);
                 let read = |at, buf: &mut [f32], scratch: &mut Vec<u8>| r.read(at, buf, scratch);
                 let decode =
@@ -250,6 +285,11 @@ impl MediaImporter for FileImporter {
                 let read = |at, buf: &mut [f32], scratch: &mut Vec<u8>| r.read(at, buf, scratch);
                 let decode =
                     |sink: &mut Sink<'_>| deliver(usize::from(channels), read, sink, cancel);
+                converted(path, from, rate, channels, decode, sink)
+            }
+            Kind::Decoded => {
+                let (from, channels) = crate::decode::rate_and_channels(path)?;
+                let decode = |sink: &mut Sink<'_>| crate::decode::decode(path, sink, cancel);
                 converted(path, from, rate, channels, decode, sink)
             }
         }

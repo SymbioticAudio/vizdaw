@@ -4,7 +4,7 @@
 //! `MediaImporter`, the disk streamer the real-time
 //! thread reads regions from, the recording ring and writer (5c), the
 //! WAV, AIFF and CAF export writers (5f-2), and the sample-rate converter
-//! (host track H4).
+//! and the AIFF, FLAC, MP3 and M4A decoders (host track H4).
 //! Platform-neutral: no OS audio APIs here.
 #![deny(missing_docs)]
 #![cfg_attr(
@@ -18,6 +18,7 @@
 )]
 
 pub mod caf;
+mod decode;
 mod error;
 pub mod export;
 pub mod import;
