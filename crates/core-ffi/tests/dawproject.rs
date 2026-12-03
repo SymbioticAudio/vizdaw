@@ -1511,7 +1511,6 @@ fn import_not_enough_space_refuses() {
 }
 
 /// An 8-bit mono WAV at 8 kHz holding `frames` frames of silence.
-#[cfg(target_os = "macos")] // 8-bit WAV: needs a format only the system importer reads
 fn wav8(frames: u32) -> Vec<u8> {
     let mut w = b"RIFF".to_vec();
     w.extend_from_slice(&(36 + frames).to_le_bytes());
@@ -1533,7 +1532,6 @@ fn wav8(frames: u32) -> Vec<u8> {
 /// probed, so a file whose stated duration understates it (here an 8 kHz
 /// 8-bit WAV said to last half a second, which converts to 18 times its
 /// size) cannot fill the disk; nothing is left.
-#[cfg(target_os = "macos")] // 8-bit WAV at 8 kHz: needs a rate change and a format only the system importer reads
 #[test]
 fn import_rechecks_the_space_from_the_probe() {
     let _g = serial();
@@ -1572,7 +1570,6 @@ fn import_rechecks_the_space_from_the_probe() {
 /// probe says 0 frames) imports in full when the disk has room, and is
 /// stopped, leaving nothing, when it has not (the recorder's stop reserve
 /// stays free).
-#[cfg(target_os = "macos")] // FLAC: needs a format only the system importer reads
 #[test]
 fn a_file_with_no_length_is_bounded_by_the_disk() {
     let _g = serial();

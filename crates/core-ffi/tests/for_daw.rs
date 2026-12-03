@@ -1024,8 +1024,6 @@ fn import_req(seq: u64) -> vizdaw_ffi::MidiImportRequestRow {
 
 /// F7: at another rate the lead is scaled with the audio, and the check's
 /// and the About file's frames are the written files' frames.
-// Rate conversion needs the system importer.
-#[cfg(target_os = "macos")]
 #[test]
 fn stems_align_at_another_rate() {
     let _g = serial();

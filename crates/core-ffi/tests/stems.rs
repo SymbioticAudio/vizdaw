@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use vizdaw_ffi::media::{IMPORTER_RESAMPLES, set_scratch_dir};
+use vizdaw_ffi::media::set_scratch_dir;
 use vizdaw_ffi::record::LOW_DISK_STOP;
 use vizdaw_ffi::stems::{DOWNBEAT_RANGE, NO_TRACKS, NOT_NEW_STEMS, TEMPO_GIVEN, TEMPO_NEEDED};
 use vizdaw_ffi::{
@@ -454,7 +454,7 @@ fn a_difference_in_length_over_a_tenth_of_a_second_warns() {
 }
 
 #[test]
-fn another_rate_warns_or_is_refused() {
+fn another_rate_warns_that_it_converts() {
     let d = tempfile::tempdir().unwrap();
     let spec = StemsSpec {
         frames: Some(48_000 * 28),
@@ -465,23 +465,12 @@ fn another_rate_warns_or_is_refused() {
     let i = info(d.path());
     assert_eq!(i.sample_rate, 48_000);
     let bass = track(&i, "Bass");
-    if IMPORTER_RESAMPLES {
-        // As long as the others, at one rate: no warning of that.
-        assert_eq!(
-            i.warnings,
-            ["Test Song (Bass).wav is at 44.1 kHz and will be converted to 48 kHz."]
-        );
-        assert_eq!(bass.problem, None);
-    } else {
-        assert!(i.warnings.is_empty(), "{:?}", i.warnings);
-        assert_eq!(
-            bass.problem.as_deref(),
-            Some(
-                "Test Song (Bass).wav is at 44.1 kHz and the project will be at 48 kHz. \
-                 VizDAW can't convert sample rates on this system yet."
-            )
-        );
-    }
+    // As long as the others, at one rate: no warning of that.
+    assert_eq!(
+        i.warnings,
+        ["Test Song (Bass).wav is at 44.1 kHz and will be converted to 48 kHz."]
+    );
+    assert_eq!(bass.problem, None);
     let others = i.tracks.iter().filter(|t| t.name != "Bass");
     assert!(others.map(|t| &t.problem).all(Option::is_none));
 }

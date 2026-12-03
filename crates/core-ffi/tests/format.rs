@@ -137,7 +137,6 @@ fn a_depth_change_converts_every_file_and_undo_restores() {
     s.close().unwrap();
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn set_format_rescales_regions_and_undo_restores() {
     let dir = tempfile::tempdir().unwrap();
@@ -185,8 +184,6 @@ fn the_same_format_and_missing_files_are_refused() {
     s2.close().unwrap();
 }
 
-// Rate conversion needs the system importer (Ruling 8).
-#[cfg(target_os = "macos")]
 #[test]
 fn old_media_in_another_format_converts_on_request() {
     let dir = tempfile::tempdir().unwrap();
@@ -315,7 +312,6 @@ fn save_as_is_refused_during_a_conversion() {
 /// A rate round trip 48k → 44.1k → 48k keeps a trimmed, faded region's
 /// offset, length and fades within ±1 frame (Convert and SetFormat share
 /// one rescale; positions are ticks and do not move).
-#[cfg(target_os = "macos")]
 #[test]
 fn a_rate_round_trip_keeps_regions_within_a_frame() {
     use vizdaw_ffi::{AudioEdit, EditCommand, FadeRow, FadeShapeRow};
