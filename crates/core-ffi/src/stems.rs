@@ -3,8 +3,7 @@
 //! what the sheet showed.
 //!
 //! Nothing here writes, and no file is trusted: the MIDI files of a folder
-//! share the limits of one, and the audio's headers are all that is read of
-//! it.
+//! share one limit, and the audio's headers are all that is read of it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use core_io::IoError;
 use core_io::dawproject::package::majority_rate;
-use core_io::limits::{Limits, MAX_EVENTS, MAX_MIDI_FILE_BYTES};
+use core_io::limits::{Limits, MAX_MIDI_FILE_BYTES};
 use core_io::midi_in::{ImportOptions, MidiImport, parse};
 use core_io::read::read_regular;
 use core_io::stems::{
@@ -153,6 +152,14 @@ fn midi_not_read(path: &Path, why: &str) -> String {
 }
 
 // ---- the read ----
+
+/// How far apart the audio files' lengths may be before the sheet warns, in
+/// milliseconds.
+const LENGTH_SLACK_MS: u64 = 100;
+
+/// The most events read of a folder's MIDI files together: far more than an
+/// export has, and about half a gigabyte held.
+const MAX_STEMS_EVENTS: usize = 1_000_000;
 
 /// A folder of stems, read: what the sheet shows and the import needs.
 pub(crate) struct ReadStems {
@@ -303,12 +310,13 @@ fn read_with(
     }
     let longest = lengths.iter().copied().max().unwrap_or(0);
     let shortest = lengths.iter().copied().min().unwrap_or(0);
-    if shortest != longest {
+    if (longest - shortest).saturating_mul(1000) > u64::from(rate) * LENGTH_SLACK_MS {
         let secs = |frames: u64| frames / u64::from(rate.max(1));
         warnings.push(lengths_differ(secs(shortest), secs(longest)));
     }
 
-    let Midi { files: midi, bad } = read_midi(groups, MAX_MIDI_FILE_BYTES, MAX_EVENTS, cancel)?;
+    let Midi { files: midi, bad } =
+        read_midi(groups, MAX_MIDI_FILE_BYTES, MAX_STEMS_EVENTS, cancel)?;
     let name_of = |i: usize| groups.get(i).map(|g| g.name.as_str()).unwrap_or_default();
     let map = chosen_map(groups, &midi).map(|(map, others)| {
         warnings.extend(others.into_iter().map(|i| other_map(name_of(i))));

@@ -400,16 +400,20 @@ fn mismatched_lengths_and_maps_warn() {
     assert!(133.0 < low && high < 134.5, "{low} to {high}");
 }
 
+/// Exports pad their files unevenly: up to a tenth of a second is no news.
 #[test]
-fn any_difference_in_length_warns() {
+fn a_difference_in_length_over_a_tenth_of_a_second_warns() {
     let d = tempfile::tempdir().unwrap();
     let spec = StemsSpec {
         frames: Some(48_000 * 28),
         ..test_spec()
     };
     stems_folder(d.path(), &spec);
-    let one_more = 48_000 * 28 + 1;
-    write_wav(&wav_path(d.path(), "Bass"), 48_000, 2, one_more, &[]);
+    let bass = wav_path(d.path(), "Bass");
+    write_wav(&bass, 48_000, 2, 48_000 * 28 + 4_800, &[]);
+    let none: [&str; 0] = [];
+    assert_eq!(info(d.path()).warnings, none);
+    write_wav(&bass, 48_000, 2, 48_000 * 28 + 4_801, &[]);
     assert_eq!(
         info(d.path()).warnings,
         ["The audio files differ in length by less than a second, at 0:28."]
@@ -662,16 +666,16 @@ fn raw_mid(path: &Path, head: &[u8], event: &[u8], count: usize) {
 }
 
 #[test]
-fn midi_of_millions_of_events() {
+fn midi_of_hundreds_of_thousands_of_events() {
     let d = tempfile::tempdir().unwrap();
     test_song(d.path());
     // Running status: a drum hit on every tick, none of them ever ended.
     let drums = mid_path(d.path(), "Drums");
-    raw_mid(&drums, &[0, 0x99, 36, 100], &[1, 36, 100], 1_500_000);
+    raw_mid(&drums, &[0, 0x99, 36, 100], &[1, 36, 100], 500_000);
     // A tempo change on every tick.
     let bass = mid_path(d.path(), "Bass");
     let tempo = [1, 0xFF, 0x51, 3, 7, 0xA1, 0x20];
-    raw_mid(&bass, &[], &tempo, 500_000);
+    raw_mid(&bass, &[], &tempo, 300_000);
     // The last event is further on than any song: 134 000 beats at a time.
     let far = mid_path(d.path(), "Guitar");
     let late = [0xFF, 0xFF, 0xFF, 0x7F, 0x90, 60, 100];
@@ -690,4 +694,25 @@ fn midi_of_millions_of_events() {
     assert!(i.tempo_low.is_some());
     assert!(i.beat_seconds.len() <= 100_001);
     assert!((i.downbeat as usize) < i.beat_seconds.len());
+}
+
+/// The files of a folder share a million events, as they are held at once.
+#[test]
+fn a_folder_of_more_than_a_million_events() {
+    let d = tempfile::tempdir().unwrap();
+    test_song(d.path());
+    let hits = |name: &str, count: usize| {
+        let path = mid_path(d.path(), name);
+        raw_mid(&path, &[0, 0x99, 36, 100], &[1, 36, 100], count);
+    };
+    // More than a million in one file: it goes, and the others are read.
+    hits("Drums", 1_000_000);
+    let i = info(d.path());
+    assert!(!track(&i, "Drums").midi && track(&i, "Bass").midi);
+    assert!(i.warnings[0].contains("more than"), "{:?}", i.warnings);
+    // More than a million in two, of which the first is read.
+    hits("Drums", 600_000);
+    hits("Bass", 600_000);
+    let i = info(d.path());
+    assert!(track(&i, "Drums").midi && !track(&i, "Bass").midi);
 }
