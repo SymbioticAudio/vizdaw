@@ -902,3 +902,22 @@ fn command_down_on_a_note_opens_nothing(cx: &mut TestAppContext) {
     assert_eq!(s.model(|d| d.selected_seq()), Some(3));
     assert!(s.model(|d| d.navigation().is_empty()));
 }
+
+#[gpui::test]
+fn command_down_in_an_open_cell_leaves_the_edit_alone(cx: &mut TestAppContext) {
+    let mut s = reference_list(cx);
+    s.begin("e1", ListColumn::Position);
+    s.type_text("2");
+    let edits = s.fake.edits().len();
+    s.keys(&secondary("down"));
+    assert_eq!(s.fake.edits().len(), edits, "nothing was sent");
+    assert_eq!(s.editing(), Some(("e1".into(), ListColumn::Position)));
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+    assert!(s.model(|d| d.navigation().is_empty()));
+    s.keys("enter");
+    assert_eq!(
+        s.fake.edits().last(),
+        Some(&moved(1, BAR)),
+        "the typed text"
+    );
+}

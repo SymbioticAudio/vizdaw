@@ -1197,6 +1197,11 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A cell being typed in keeps its edit untouched: the key is
+        // swallowed (off macOS it is not Hide Bottom Pane's either).
+        if self.list_editor.editing.is_some() {
+            return true;
+        }
         let slot = self.list_editor.slot;
         self.list_follow(cx);
         let cursor = {
@@ -1225,6 +1230,17 @@ impl DocumentWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let slot = self.list_editor.slot;
+        // Only a reference row ends an open cell edit.
+        let is_reference = self
+            .read_model(cx, |d| {
+                d.list_row_in(slot, id)
+                    .and_then(|r| r.event().map(|e| e.kind))
+                    == Some(vizdaw_ffi::events::EventKindRow::Reference)
+            })
+            .unwrap_or(false);
+        if !is_reference {
+            return false;
+        }
         self.end_list_cell(true, Movement::Other, window, cx);
         self.with_model(cx, |d| d.list_open_reference_in(slot, id))
             .unwrap_or(false)
