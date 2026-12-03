@@ -37,6 +37,7 @@ mod midi_strip;
 pub mod mixer_bar_menus;
 pub mod mixer_view;
 pub mod modify_panel;
+pub mod open_files;
 pub mod panes;
 pub mod piano_roll;
 pub mod plugin_browser;
@@ -63,9 +64,9 @@ pub mod transport_bar;
 pub mod transport_fields;
 mod vca_strip;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use gpui::{App, PromptLevel, WindowHandle};
+use gpui::{App, AppContext as _, PromptLevel, WindowHandle};
 use vizdaw_app::alerts::AlertItem;
 use vizdaw_app::store::Opened;
 use vizdaw_app::{DocId, DocumentStore};
@@ -153,6 +154,13 @@ pub fn new_demo(cx: &mut App) -> Option<WindowHandle<DocumentWindow>> {
 /// failure is an alert, and `None`; a project that asks a recovery
 /// question first opens once it is answered ([`alerts`]).
 pub fn open_path(path: &Path, cx: &mut App) -> Option<WindowHandle<DocumentWindow>> {
+    let handle = open_unpresented(path, cx);
+    alerts::present(cx);
+    handle
+}
+
+/// [`open_path`] without showing its alert or question yet.
+fn open_unpresented(path: &Path, cx: &mut App) -> Option<WindowHandle<DocumentWindow>> {
     let app = AppState::global(cx);
     // Shift held while opening asks the crash question (Swift).
     let shift = cx
@@ -172,9 +180,7 @@ pub fn open_path(path: &Path, cx: &mut App) -> Option<WindowHandle<DocumentWindo
             Ok(Opened::Asking) | Ok(Opened::Reading) | Err(_) => None,
         }
     });
-    let handle = opened.and_then(|doc| show_or_front(doc, cx));
-    alerts::present(cx);
-    handle
+    opened.and_then(|doc| show_or_front(doc, cx))
 }
 
 /// `doc`'s window brought to the front, or opened.
@@ -403,13 +409,16 @@ fn platform_application() -> gpui::Application {
     gpui_platform::application()
 }
 
-/// Starts the app with one new document window (the demo with
-/// `--demo`), and the control channel with `--control PATH` (or
+/// Starts the app with the demo (`--demo`) and the files it was asked to
+/// open (its arguments, the file manager's or the Dock's), else with one
+/// new document window, and the control channel with `--control PATH` (or
 /// `VIZDAW_CONTROL`). A control socket that cannot be made exits with
 /// status 2, so a launching agent learns at once.
 pub fn run() {
     let options = control::LaunchOptions::from_env();
-    platform_application().run(move |cx: &mut App| {
+    let app = platform_application();
+    let mut requests = open_files::listen(&app);
+    app.run(move |cx: &mut App| {
         let state = install(DocumentStore::live(), cx);
         pump_plugin_run_loop(cx);
         file_panels::use_native(cx);
@@ -421,7 +430,9 @@ pub fn run() {
         // The preferences under the launch home (a throwaway e2e home
         // keeps its own).
         let prefs = vizdaw_app::Prefs::open();
-        launch(&state, prefs, options.demo, cx, |cx| {
+        let mut files = options.files;
+        files.extend(requests.waiting());
+        launch(&state, prefs, options.demo, &files, cx, |cx| {
             // Co-Producer over the preferences just opened (its switch is
             // one of them), before any document opens.
             co_producer::live::install(cx);
@@ -441,6 +452,7 @@ pub fn run() {
             }
             cx.activate(true);
         });
+        requests.follow(cx);
     });
 }
 
@@ -450,11 +462,16 @@ pub fn run() {
 /// `S/VizDAWApp.swift:515-522`; the pickers then mark the surfaces'
 /// ports); the saved key bindings; `before_documents` (the plug-in
 /// catalog and the control channel); the pickers' sources, off the UI
-/// thread; then the first window, the demo when `demo`.
+/// thread; then the demo when `demo`, and each of `files` as File › Open
+/// opens it. When none of those opened a document at once (a failure, a
+/// question, a file being read first), an empty one (Swift
+/// `takePending() ?? newEmpty()`, `M/DocumentStore.swift:647`). Answers
+/// the first document window.
 pub fn launch(
     state: &gpui::Entity<AppState>,
     prefs: vizdaw_app::Prefs,
     demo: bool,
+    files: &[PathBuf],
     cx: &mut App,
     before_documents: impl FnOnce(&mut App),
 ) -> Option<WindowHandle<DocumentWindow>> {
@@ -465,5 +482,14 @@ pub fn launch(
     before_documents(cx);
     // The picker's sources, off the UI thread, for every document.
     state.update(cx, |s, _| s.warm_sources());
-    if demo { new_demo(cx) } else { new_document(cx) }
+    // One update, so an alert or question (the app state's notify shows
+    // it when an update ends) finds the window it belongs on.
+    cx.new(|_| ()).update(cx, |_, cx| {
+        let demo = demo.then(|| new_demo(cx)).flatten();
+        let files = open_files::open_each(files, cx);
+        let first = demo.or_else(|| files.first().copied());
+        let first = first.or_else(|| new_document(cx));
+        alerts::present(cx);
+        first
+    })
 }

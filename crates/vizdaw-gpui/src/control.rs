@@ -2133,14 +2133,18 @@ pub struct LaunchOptions {
     /// `--no-scan` or `--smoke`: no plug-in scan at launch (Swift
     /// `LaunchArguments`, `S/VizDAWApp.swift:308,625-640`).
     pub no_scan: bool,
+    /// The files to open, in order (a file manager's, or typed): see
+    /// [`vizdaw_app::open_files::argument_file`].
+    pub files: Vec<PathBuf>,
 }
 
 impl LaunchOptions {
     /// Reads `args` (without the program name); `env_control` is
-    /// `VIZDAW_CONTROL`.
+    /// `VIZDAW_CONTROL`, and a relative file is in `cwd`.
     pub fn parse(
         args: impl IntoIterator<Item = impl Into<OsString>>,
         env_control: Option<OsString>,
+        cwd: &Path,
     ) -> LaunchOptions {
         let mut o = LaunchOptions::default();
         let mut args = args.into_iter().map(Into::into);
@@ -2152,7 +2156,9 @@ impl LaunchOptions {
                 Some("-ApplePersistenceIgnoreState") => {
                     args.next();
                 }
-                _ => {}
+                _ => o
+                    .files
+                    .extend(vizdaw_app::open_files::argument_file(&a, cwd)),
             }
         }
         if o.control.is_none() {
@@ -2166,6 +2172,7 @@ impl LaunchOptions {
         LaunchOptions::parse(
             std::env::args_os().skip(1),
             std::env::var_os("VIZDAW_CONTROL"),
+            &std::env::current_dir().unwrap_or_default(),
         )
     }
 }

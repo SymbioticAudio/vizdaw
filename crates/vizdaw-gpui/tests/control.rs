@@ -802,6 +802,7 @@ fn a_real_socket_is_answered_by_the_pump(cx: &mut TestAppContext) {
 
 #[test]
 fn launch_arguments_take_the_socket_and_ignore_the_rest() {
+    let cwd = std::path::Path::new("/home/me");
     let args = [
         "-ApplePersistenceIgnoreState",
         "YES",
@@ -811,15 +812,17 @@ fn launch_arguments_take_the_socket_and_ignore_the_rest() {
         "--demo",
     ]
     .map(String::from);
-    let o = control::LaunchOptions::parse(args, None);
+    let o = control::LaunchOptions::parse(args, None, cwd);
     assert!(o.no_scan);
     assert_eq!(
         o.control.as_deref(),
         Some(std::path::Path::new("/tmp/x/s.sock"))
     );
     assert!(o.demo);
+    assert!(o.files.is_empty());
     // The environment names the socket when `--control` does not.
-    let o = control::LaunchOptions::parse(["--no-scan".to_owned()], Some("/tmp/y.sock".into()));
+    let o =
+        control::LaunchOptions::parse(["--no-scan".to_owned()], Some("/tmp/y.sock".into()), cwd);
     assert_eq!(
         o.control.as_deref(),
         Some(std::path::Path::new("/tmp/y.sock"))
@@ -827,12 +830,41 @@ fn launch_arguments_take_the_socket_and_ignore_the_rest() {
     let o = control::LaunchOptions::parse(
         ["--control".to_owned(), "/tmp/a.sock".to_owned()],
         Some("/tmp/b.sock".into()),
+        cwd,
     );
     assert_eq!(
         o.control.as_deref(),
         Some(std::path::Path::new("/tmp/a.sock"))
     );
     assert!(!o.demo);
+}
+
+#[test]
+fn launch_arguments_take_the_files() {
+    let parse = |args: &[&str]| {
+        control::LaunchOptions::parse(
+            args.iter().map(|a| a.to_string()),
+            None,
+            std::path::Path::new("/home/me"),
+        )
+    };
+    let files = |names: &[&str]| -> Vec<std::path::PathBuf> {
+        names.iter().map(std::path::PathBuf::from).collect()
+    };
+    let o = parse(&["--demo", "/x/a.mid"]);
+    assert!(o.demo);
+    assert_eq!(o.files, files(&["/x/a.mid"]));
+    // An option's own argument is never a file.
+    let o = parse(&["--control", "/x/b.mid", "Song.vizdaw"]);
+    assert_eq!(o.control.as_deref(), Some(std::path::Path::new("/x/b.mid")));
+    assert_eq!(o.files, files(&["/home/me/Song.vizdaw"]));
+    let o = parse(&[
+        "-ApplePersistenceIgnoreState",
+        "/x/c.mid",
+        "-d.mid",
+        "e.txt",
+    ]);
+    assert_eq!(o.files, files(&[]));
 }
 
 #[gpui::test]
