@@ -609,7 +609,7 @@ impl Drop for PartialGuard {
 }
 
 /// `n` frames at `from` Hz in frames at `to` Hz, rounded.
-fn scale_frames(n: u64, from: u32, to: u32) -> u64 {
+pub(crate) fn scale_frames(n: u64, from: u32, to: u32) -> u64 {
     if from == to || from == 0 {
         return n;
     }

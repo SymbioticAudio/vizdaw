@@ -18,3 +18,8 @@ panic = "unwind"
 # Audio Unit tests then stall for minutes. "packed" keeps one .dSYM per binary.
 [profile.dev]
 split-debuginfo = "packed"
+
+# The resampler's filter sums (plan H4, Task 2): without this, converting
+# audio in a debug build is about 20 times slower.
+[profile.dev.package.rubato]
+opt-level = 3
