@@ -7620,11 +7620,12 @@ impl Session {
     /// under `Media/Recorded/`, armed MIDI lanes record what they hear, and
     /// at Stop everything recorded becomes one undo step "Record". `Model`
     /// when no armed lane has an input, an audio lane names a channel the
-    /// input does not have, the spec is out of range, a locked length
-    /// would drop the whole pass (from its end, or a punch that is never
-    /// reached), or no armed track could record because several connected
-    /// ports have its input's short name (one of several such tracks is a
-    /// problem line); `Busy` while recording or finishing a pass,
+    /// input does not have, the spec is out of range, the pass would start
+    /// behind its punch, a locked length would drop all of it (from its
+    /// end, or a punch that is never reached), or no armed track could
+    /// record because several connected ports have its input's short name
+    /// (while another one can, that is a problem line); `Busy` while
+    /// recording or finishing a pass,
     /// while an edit is open, while a project format change has not been
     /// applied (review I-1), or when the disk is almost full. While it
     /// records (plan 5c Ruling 17) Play, Locate, Set Loop, another Record,
@@ -7985,12 +7986,12 @@ impl Session {
         }
     }
 
-    /// Why a pass without a loop would record nothing in a sequence whose
-    /// length is locked, if so: it ends by itself at the length, so a take
-    /// from there (the Play starts at bar 1), a punch from there, or one
-    /// the Play starts behind is never recorded and would be dropped
-    /// without a word. `None` also for what `start_recording` refuses.
-    fn lost_at_locked_end(
+    /// Why a pass without a loop would record nothing, if so, without a
+    /// word: the Play starts (after the pre-roll) at or past its punch-out;
+    /// or the sequence's length is locked, where it ends by itself, and the
+    /// take (the Play then starts at bar 1) or the punch would start there.
+    /// `None` also for what `start_recording` refuses.
+    fn lost_pass(
         &self,
         inner: &Inner,
         seq: u64,
@@ -7999,9 +8000,6 @@ impl Session {
         let doc = inner.doc();
         let id = seq_id(doc, seq).ok()?;
         let s = doc.sequence(id).ok()?;
-        let core_model::sequence::SeqLength::Locked(len) = s.length else {
-            return None;
-        };
         if spec.looped {
             return None;
         }
@@ -8009,10 +8007,14 @@ impl Session {
         let tempo =
             core_engine::schedule::TempoTable::build(&s.tempo, Tick(-s.start_offset.0), rate);
         let frame = |t: Tick| tempo.tick_to_frame(t);
-        let end = frame(len);
+        // A derived length is no end (`PlayEnd::Open`).
+        let end = match s.length {
+            core_model::sequence::SeqLength::Locked(len) => Some(frame(len)),
+            core_model::sequence::SeqLength::Derived => None,
+        };
         let at = self.record_position(inner, id);
         let Some(punch) = &spec.punch else {
-            return match frame(at).cmp(&end) {
+            return match frame(at).cmp(&end?) {
                 std::cmp::Ordering::Less => None,
                 std::cmp::Ordering::Equal => Some(
                     "The playhead is at the end of this sequence, whose length is locked. \
@@ -8024,17 +8026,20 @@ impl Session {
                 ),
             };
         };
-        if frame(Tick(punch.start)) >= end {
+        let (punch_in, punch_out) = (frame(Tick(punch.start)), frame(Tick(punch.end)));
+        if punch_in >= punch_out {
+            return None;
+        }
+        if end.is_some_and(|e| punch_in >= e) {
             return Some(
                 "The punch range is past the end of this sequence, whose length is locked. \
                  Move it back, or unlock the length, to record.",
             );
         }
-        // From the end or later the Play starts at bar 1.
+        // From a locked end or later the Play starts at bar 1.
         let from = frame(pre_rolled(s, at, spec.pre_roll_bars));
-        (from < end && from >= frame(Tick(punch.end))).then_some(
-            "The playhead is past the punch range, and this sequence's length is locked. \
-             Move the playhead back to record.",
+        (end.is_none_or(|e| from < e) && from >= punch_out).then_some(
+            "The playhead is at or past the end of the punch range. Move it back to record.",
         )
     }
 
@@ -8060,7 +8065,7 @@ impl Session {
             });
         }
         // Before anything lands or rolls.
-        if let Some(why) = self.lost_at_locked_end(&inner, seq, &spec) {
+        if let Some(why) = self.lost_pass(&inner, seq, &spec) {
             return Err(crate::events::bad(why));
         }
         let unheard = unheard_tracks(inner.doc(), seq);

@@ -1945,8 +1945,7 @@ fn a_pass_that_a_locked_length_would_drop_is_refused() {
                     Move it back, or unlock the length, to record.";
     let punch_out = "The punch range is past the end of this sequence, whose length is locked. \
                      Move it back, or unlock the length, to record.";
-    let punch_behind = "The playhead is past the punch range, and this sequence's length is \
-                        locked. Move the playhead back to record.";
+    let punch_behind = PUNCH_BEHIND;
     let punch = |start: i64, end: i64| {
         Some(TickRange {
             start: start * Q,
@@ -2009,6 +2008,79 @@ fn a_pass_that_a_locked_length_would_drop_is_refused() {
     assert!(s.media().unwrap().is_empty());
     assert!(s.snapshot().unwrap().undo_label.is_none());
     s.close().unwrap();
+}
+
+/// The refusal of a punch that the Play starts at or past the end of.
+const PUNCH_BEHIND: &str = "The playhead is at or past the end of the punch range. \
+                            Move it back to record.";
+
+/// A derived length never ends the pass, so one that starts at or past the
+/// punch-out would roll on for nothing: refused, before anything starts.
+#[test]
+fn a_pass_behind_its_punch_is_refused_on_a_derived_length_too() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = derived(false, true, true);
+    let s = untitled(&g, d.doc.clone());
+    let version = s.snapshot().unwrap().version;
+    // The last: a pre-roll that only reaches the punch-out itself.
+    for (at, pre_roll_bars, a, b) in [(2, 0, 1, 2), (3, 0, 1, 2), (40, 0, 1, 2), (6, 1, 1, 2)] {
+        s.locate(at * Q).unwrap();
+        wait_until("the position", || s.transport().unwrap().tick == at * Q);
+        let spec = RecordSpecRow {
+            pre_roll_bars,
+            count_in_bars: 1,
+            punch: Some(TickRange {
+                start: a * Q,
+                end: b * Q,
+            }),
+            ..spec()
+        };
+        match s.record(d.seq.0, spec) {
+            Err(VizError::Model { message }) => assert_eq!(message, PUNCH_BEHIND, "{at}"),
+            r => panic!("{at}: {r:?}"),
+        }
+        let t = s.transport().unwrap();
+        assert!(!t.playing && !t.counting_in && t.tick == at * Q, "{at}");
+        assert!(!s.record_state().unwrap().recording);
+    }
+    assert_eq!(s.snapshot().unwrap().version, version);
+    assert!(s.media().unwrap().is_empty());
+    s.close().unwrap();
+}
+
+/// What still records on a derived length: a pre-roll that reaches into the
+/// punch, and a loop, which comes round to it.
+#[test]
+fn a_punch_the_pass_still_reaches_records_on_a_derived_length() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = derived(false, false, true);
+    for (at, pre_roll_bars, looped, (a, b), landed) in [
+        (5, 1, false, (0, 3), 1),
+        (3, 1, false, (1, 2), 1),
+        (3, 0, true, (1, 2), 1),
+    ] {
+        let s = untitled(&g, d.doc.clone());
+        s.locate(at * Q).unwrap();
+        let spec = RecordSpecRow {
+            pre_roll_bars,
+            looped,
+            punch: Some(TickRange {
+                start: a * Q,
+                end: b * Q,
+            }),
+            ..spec()
+        };
+        s.record(d.seq.0, spec).unwrap();
+        wait_until("the punch to be over", || {
+            s.idle().unwrap();
+            !regions(&s, d.seq.0, d.mic.0).is_empty() || frames(&s) >= 10 * BEAT as u64
+        });
+        s.stop().unwrap();
+        let r = regions(&s, d.seq.0, d.mic.0);
+        assert!(!r.is_empty(), "{at} {a} {b}");
+        assert_eq!(r[0].tick, landed * Q, "{at} {a} {b}");
+        s.close().unwrap();
+    }
 }
 
 /// A refusal leaves a transport that plays playing (Record pressed behind
