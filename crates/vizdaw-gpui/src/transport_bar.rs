@@ -214,8 +214,8 @@ pub mod colors {
     }
     /// The Step Entry pill's fill (Swift `TransportItemViews.swift:204`),
     /// which an on control in a popover, sheet or plug-in window takes
-    /// too, and an on bar button that is disabled: the accent at 0.18
-    /// over the bar. A chosen tool or an on bar button is [`chosen`].
+    /// too: the accent at 0.18 over the bar. A chosen tool or an on bar
+    /// button is [`chosen`].
     pub fn on() -> u32 {
         on_of(current())
     }
@@ -228,6 +228,20 @@ pub mod colors {
     /// [`chosen`] for `t`.
     pub fn chosen_of(t: &Theme) -> (u32, u32) {
         (t.accent.accent.rgb, t.accent.on_accent.rgb)
+    }
+    /// The opacity a disabled control is drawn at, as the app's other
+    /// disabled controls (toggles, knobs, faders, steppers, menu faces).
+    pub const DISABLED_OPACITY: f32 = 0.45;
+    /// A chosen bar button that is disabled: [`chosen`]'s fill and ink at
+    /// [`DISABLED_OPACITY`], so it reads as chosen and as unavailable.
+    pub fn chosen_disabled() -> (Hsla, Hsla) {
+        chosen_disabled_of(current())
+    }
+    /// [`chosen_disabled`] for `t`.
+    pub fn chosen_disabled_of(t: &Theme) -> (Hsla, Hsla) {
+        let (fill, ink) = chosen_of(t);
+        let dim = |c: u32| Hsla::from(gpui::rgb(c)).opacity(DISABLED_OPACITY);
+        (dim(fill), dim(ink))
     }
     /// [`on`] for `t`.
     pub fn on_of(t: &Theme) -> u32 {
@@ -894,14 +908,15 @@ pub(crate) fn chosen<E: Styled>(e: E) -> E {
     e.bg(rgb(fill)).text_color(rgb(ink))
 }
 
-/// `e`, on, drawn [`chosen`] while it can be pressed. A disabled one
-/// keeps its disabled text on the accent's tint ([`colors::on`]): it
-/// still shows it is on, not that it can be pressed.
+/// `e`, on, drawn [`chosen`] while it can be pressed; a disabled one
+/// [`colors::chosen_disabled`]: still chosen, dimmed as a disabled
+/// control is.
 fn on_face<E: Styled>(e: E, enabled: bool) -> E {
     if enabled {
         chosen(e)
     } else {
-        e.bg(rgb(colors::on()))
+        let (fill, ink) = colors::chosen_disabled();
+        e.bg(fill).text_color(ink)
     }
 }
 

@@ -972,13 +972,16 @@ fn replace_overdub_and_count_in_switch_the_record_modes(cx: &mut TestAppContext)
 }
 
 /// A chosen button that can't be pressed (Overdub or Count-in while
-/// recording) shows the disabled look: the accent's tint, as the Step
-/// Entry pill, under disabled text; never the full accent of one that
-/// can.
+/// recording) keeps the chosen look, dimmed as the app's other disabled
+/// controls are: the accent and its ink at the disabled opacity. In every
+/// theme its fill as drawn stands apart from an unchosen face (1.5:1), so
+/// on and off still differ, and its ink is dimmed as disabled text.
 #[gpui::test]
-fn a_disabled_chosen_button_shows_the_disabled_look(cx: &mut TestAppContext) {
-    use vizdaw_gpui::transport_bar::colors::{chosen_of, on_of};
-    let fill = |c: u32| gpui::Background::from(gpui::Hsla::from(gpui::rgb(c)));
+fn a_disabled_chosen_button_still_shows_it_is_chosen(cx: &mut TestAppContext) {
+    use gpui::{Background, Hsla, rgb};
+    use vizdaw_gpui::appearance::{composite, contrast};
+    use vizdaw_gpui::transport_bar::colors::{DISABLED_OPACITY, chosen_disabled_of, chosen_of};
+    let solid = |c: u32| Background::from(Hsla::from(rgb(c)));
     let mut s = setup(cx, armed_fake());
     s.resize(WIDE);
     s.set_bar(RECORD_BAR);
@@ -988,6 +991,7 @@ fn a_disabled_chosen_button_shows_the_disabled_look(cx: &mut TestAppContext) {
         .iter()
         .map(|t| t.id.clone())
         .collect();
+    let mut least = f32::MAX;
     for recording in [false, true] {
         if recording {
             s.click("button", "Record");
@@ -995,17 +999,36 @@ fn a_disabled_chosen_button_shows_the_disabled_look(cx: &mut TestAppContext) {
         }
         for id in &ids {
             let t = s.use_theme(id);
-            let (accent, tint) = (fill(chosen_of(t).0), fill(on_of(t)));
+            let (accent, on_accent) = chosen_of(t);
+            let (fill, ink) = chosen_disabled_of(t);
+            assert_eq!(DISABLED_OPACITY, 0.45, "the app's disabled opacity");
+            assert_eq!(fill, Hsla::from(rgb(accent)).opacity(0.45), "{id}");
+            // The ink is dimmed as the other disabled controls' text.
+            assert_eq!(ink, Hsla::from(rgb(on_accent)).opacity(0.45), "{id}");
             for label in labels {
                 assert_eq!(s.value("button", label), "on", "{id} {label}");
                 assert_eq!(s.enabled("button", label), !recording, "{id} {label}");
                 let quads = s.quads_in("button", label, 0.);
-                let has = |f: &gpui::Background| quads.iter().any(|q| q.background == *f);
-                assert_eq!(has(&accent), !recording, "{id} {label}: the accent");
-                assert_eq!(has(&tint), recording, "{id} {label}: the tint");
+                let has = |f: &Background| quads.iter().any(|q| q.background == *f);
+                assert_eq!(has(&solid(accent)), !recording, "{id} {label}: the accent");
+                assert_eq!(
+                    has(&Background::from(fill)),
+                    recording,
+                    "{id} {label}: dimmed"
+                );
+            }
+            // Drawn on the bar (or, the plan's measure, on a raised face),
+            // the dimmed accent stands apart from an unchosen face.
+            let off = t.surface.raised.rgb;
+            for under in [t.surface.panel.rgb, off] {
+                let drawn = composite(accent, DISABLED_OPACITY, under);
+                let c = contrast(drawn, off);
+                least = least.min(c);
+                assert!(c >= 1.5, "{id}: {drawn:06x} against {off:06x}: {c:.2}");
             }
         }
     }
+    eprintln!("the least disabled-chosen contrast: {least:.2}");
 }
 
 /// The Step Entry summary follows step entry's value, dot and triplet.
