@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use std::time::Instant;
 
+use vizdaw_ffi::ImportTargetRow;
 use vizdaw_ffi::StripKindRow;
 use vizdaw_ffi::StripRow;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
@@ -15,6 +16,7 @@ use super::NoteDrag;
 use crate::arrangement::{MachineEvent, Modifiers, Point, Rect, TimeAxis, ToolMachine};
 use crate::audio_editor::handles::{self, RegionHandle};
 use crate::document::DocumentModel;
+use crate::drop_import::drop_tick;
 use crate::editor::{DetailSlot, GESTURE_OPEN, Snap, Tool};
 use crate::region_handles::{HandleDrag, RegionHandleHit};
 use crate::select_modify::GestureOrigin;
@@ -189,6 +191,15 @@ pub fn hit(p: Point, lines: &[RegionLine], axis: &TimeAxis) -> RegionHit {
     }
 }
 
+/// The lane of the region under `p`: where a drop there goes
+/// (`E/RegionStrip.swift:102-105`).
+pub fn drop_lane(p: Point, lines: &[RegionLine], axis: &TimeAxis) -> Option<LaneRef> {
+    match hit(p, lines, axis) {
+        RegionHit::Region(item) => Some(item.lane),
+        _ => None,
+    }
+}
+
 /// A region handle under `p`, if any; checked before [`hit`], with the
 /// Arrow (`E/RegionStrip.swift:108-117`).
 pub fn handle_hit(p: Point, lines: &[RegionLine], axis: &TimeAxis) -> Option<RegionHandleHit> {
@@ -311,6 +322,41 @@ impl StripPointer {
 }
 
 impl DocumentModel {
+    /// Files dropped on `slot`'s strip at `at` (strip points): into the
+    /// track of the region under it, else the roll's edit track when it is
+    /// the slot's sequence's (else new tracks), at the snapped time; MIDI
+    /// files import as MIDI (`E/RegionStripView.swift:63`, `drop`). False
+    /// when there are no paths or `slot` shows no roll.
+    pub fn drop_on_strip_in(
+        &mut self,
+        slot: DetailSlot,
+        paths: Vec<String>,
+        at: Point,
+        f: &StripFrame,
+    ) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        let Some(seq) = self
+            .piano_roll_in(slot)
+            .and(self.detail_in(slot))
+            .map(|d| d.target.seq())
+        else {
+            return false;
+        };
+        let lane = drop_lane(at, &f.lines, &f.axis)
+            .or_else(|| self.roll_edit_lane_in(slot))
+            .filter(|l| l.seq == seq)
+            .map(|l| l.lane);
+        let tick = drop_tick(
+            f.axis.tick_at(at.x - SIDE),
+            &self.layout().snap,
+            &self.roll_meter(slot),
+        );
+        self.import_dropped(paths, ImportTargetRow { seq, lane, tick });
+        true
+    }
+
     /// The shown tracks with their output path and audio regions
     /// (`M/PianoRollModel.swift:136-138`); events are the cached reads.
     pub fn roll_region_lanes_in(&self, slot: DetailSlot) -> Vec<RegionLane> {

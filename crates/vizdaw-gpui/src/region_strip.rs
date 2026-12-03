@@ -13,17 +13,20 @@
 //! those not held are asked for after the frame, off the UI thread.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, InteractiveElement,
-    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Styled, TextRun, Window, canvas, div, fill, px, quad, rgb,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, ExternalPaths,
+    InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Styled, TextRun, Window, canvas, div, fill, px,
+    quad, rgb,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     self as model, MeterBars, Rect, TimeAxis, region_a11y_label, region_name,
 };
+use vizdaw_app::drop_import::dropped_files;
 use vizdaw_app::editor::{DetailSlot, Tool};
 use vizdaw_app::piano_roll::{self as layout, RegionLine, StripFrame, StripPointer};
 use vizdaw_app::region_waves::{RegionWant, WaveLook, WaveState};
@@ -523,6 +526,12 @@ pub(crate) fn render(
             MouseButton::Right,
             cx.listener(|this, e: &MouseDownEvent, _, cx| this.strip_menu_press(e, cx)),
         )
+        // GPUI's drop listener carries no position: the mouse is where
+        // the files were let go. It fires only for the topmost element
+        // under the pointer, so a sheet or a menu over the strip gets it.
+        .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            this.strip_drop(paths.paths(), window.mouse_position(), cx);
+        }))
         .child(painter)
         .child(scope.this("group", GROUP, true))
         .when_some(menu, |d, menu| {
@@ -567,6 +576,33 @@ impl DocumentWindow {
             x: f32::from(at.x - o.x),
             y: f32::from(at.y - o.y),
         }
+    }
+
+    /// Files dropped at window point `at` on this window's strip: into the
+    /// track of the region under it, else the roll's edit track, at the
+    /// snapped time; MIDI files as MIDI. The drop is this window's own
+    /// slot's and document's. Whether anything started.
+    pub fn strip_drop(
+        &mut self,
+        paths: &[PathBuf],
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let files = dropped_files(paths);
+        if files.is_empty() {
+            return false;
+        }
+        let slot = self.piano_roll.slot;
+        let axis = *self.piano_roll.axis();
+        let at = self.strip_point(at);
+        self.with_model(cx, move |d| {
+            let frame = StripFrame {
+                axis,
+                lines: d.roll_region_lines_in(slot),
+            };
+            d.drop_on_strip_in(slot, files, at, &frame)
+        })
+        .unwrap_or(false)
     }
 
     /// A press on the strip: the roll's canvas takes the keyboard (so

@@ -6,10 +6,12 @@ mod support;
 
 use std::sync::Arc;
 
-use support::{FakeSession, demo_fake, editor_fake, mixer_fake};
+use support::{FakeSession, demo_fake, editor_fake, mixer_fake, region_out_fake};
 use vizdaw_app::DocumentModel;
+use vizdaw_app::arrangement::{Point, TimeAxis};
 use vizdaw_app::drop_import::{drop_request, drop_target, drop_tick, dropped_files, is_midi};
-use vizdaw_app::editor::Snap;
+use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget, Snap, TornId};
+use vizdaw_app::piano_roll::{RegionHit, SIDE, StripFrame, drop_lane, hit};
 use vizdaw_app::testing::{JobRequest, JobScript};
 use vizdaw_ffi::events::MeterEntryRow;
 use vizdaw_ffi::{
@@ -371,4 +373,118 @@ fn drop_on_arrangement_needs_a_sequence_and_paths() {
     assert!(!m.drop_on_arrangement(vec!["/tmp/c.mid".into()], None, 0));
     assert!(none.jobs_started().is_empty());
     let _ = demo_fake;
+}
+
+// MARK: Files dropped on the piano roll's region strip (`T/AudioDropViewTests.swift:47-64`)
+
+/// Song's roll on `region_out_fake` (Loop's region 8 runs 0..640 points
+/// at 96 ticks a point) and the strip's frame.
+fn strip_on_song() -> (Arc<FakeSession>, DocumentModel, StripFrame) {
+    let f = Arc::new(region_out_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(
+        EditorTarget::Sequence { seq: 3 },
+        Some(DetailEditorKind::PianoRoll),
+    );
+    let frame = StripFrame {
+        axis: TimeAxis::new(96., 0),
+        lines: m.roll_region_lines_in(DetailSlot::Pane),
+    };
+    (f, m, frame)
+}
+
+fn last_target(f: &FakeSession) -> ImportTargetRow {
+    audio_imports(f)
+        .pop()
+        .and_then(|(_, t)| t)
+        .expect("an audio import")
+}
+
+#[test]
+fn a_drop_on_the_strip_goes_to_the_regions_track_or_the_edit_track() {
+    let (f, mut m, frame) = strip_on_song();
+    let at = |x: f32| Point {
+        x: SIDE + x,
+        y: 11.,
+    };
+    assert!(m.drop_on_strip_in(DetailSlot::Pane, vec!["/a.wav".into()], at(160.), &frame));
+    assert_eq!(
+        last_target(&f),
+        ImportTargetRow {
+            seq: 3,
+            lane: Some(33),
+            tick: 15_360
+        }
+    );
+    // Past the region (it ends at 640): the roll's edit track.
+    assert!(m.drop_on_strip_in(DetailSlot::Pane, vec!["/a.wav".into()], at(700.), &frame));
+    let edit = m
+        .roll_edit_lane_in(DetailSlot::Pane)
+        .expect("an edit track");
+    assert_eq!(last_target(&f).lane, Some(edit.lane));
+    assert!(!m.drop_on_strip_in(DetailSlot::Pane, vec![], at(160.), &frame));
+    assert_eq!(audio_imports(&f).len(), 2, "an empty drop starts nothing");
+}
+
+#[test]
+fn drop_lane_is_the_lane_of_the_region_under_the_point() {
+    let (_, _, frame) = strip_on_song();
+    let over = Point {
+        x: SIDE + 160.,
+        y: 11.,
+    };
+    assert!(matches!(
+        hit(over, &frame.lines, &frame.axis),
+        RegionHit::Region(_)
+    ));
+    assert_eq!(
+        drop_lane(over, &frame.lines, &frame.axis).map(|l| (l.seq, l.lane)),
+        Some((3, 33))
+    );
+    // Past the region, in the side column, and below the lines: none.
+    for p in [
+        Point {
+            x: SIDE + 700.,
+            y: 11.,
+        },
+        Point { x: 10., y: 11. },
+        Point {
+            x: SIDE + 160.,
+            y: 40.,
+        },
+    ] {
+        assert_eq!(drop_lane(p, &frame.lines, &frame.axis), None, "{p:?}");
+    }
+}
+
+#[test]
+fn a_midi_file_dropped_on_the_strip_imports_as_midi() {
+    let (f, mut m, frame) = strip_on_song();
+    let at = Point {
+        x: SIDE + 160.,
+        y: 11.,
+    };
+    assert!(m.drop_on_strip_in(DetailSlot::Pane, vec!["/c.midi2".into()], at, &frame));
+    let r = imports(&f).pop().expect("a MIDI import");
+    assert_eq!(
+        (r.path.as_str(), r.seq, r.lane, r.tick),
+        ("/c.midi2", 3, Some(33), 15_360)
+    );
+    assert!(audio_imports(&f).is_empty(), "no audio job");
+}
+
+#[test]
+fn a_drop_with_no_roll_in_the_slot_does_nothing() {
+    let (f, mut m, frame) = strip_on_song();
+    let at = Point {
+        x: SIDE + 160.,
+        y: 11.,
+    };
+    assert!(!m.drop_on_strip_in(
+        DetailSlot::Window(TornId(99)),
+        vec!["/a.wav".into()],
+        at,
+        &frame
+    ));
+    assert!(f.jobs_started().is_empty());
 }
