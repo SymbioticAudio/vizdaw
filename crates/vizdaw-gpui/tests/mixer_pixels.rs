@@ -232,3 +232,64 @@ fn consoles_pan_cap_is_yellow() {
     let (light, dark) = (ring(0), ring(1));
     assert!(light > dark + 60, "light teeth {light}, dark ones {dark}");
 }
+
+/// Console's bands, the strip's full width: beside the pan knob, in the
+/// strip's side padding, the dark band; beside the sends' menu the light
+/// one; master, with no sends, has the panel there. The bands are solid,
+/// so their colours are exact; the panel is a gradient.
+#[test]
+fn consoles_strip_has_bands() {
+    let (mut cx, window) = app();
+    let (shot, all) = cx.update(|cx| switch_and_draw("console", window, cx));
+    let find = |role: &str, label: &str| {
+        all.iter()
+            .find(|e| e.role == role && e.label == label)
+            .unwrap_or_else(|| panic!("no {role} {label:?}"))
+            .bounds
+    };
+    let pan = find("slider", "Pan knob of Bus 1");
+    let sends = find("menu", &vizdaw_app::mixer::SendLabels::add_menu("Bus 1"));
+    let master = find("slider", "Fader of Master");
+    let Some(image) = shot else {
+        return;
+    };
+    let t = vizdaw_app::theme::theme("console").unwrap();
+    let scale = image.width() as f32 / 1440.;
+    let px = |x: f32, y: f32| image.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+    let rgb = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
+    let (dark, light) = (rgb(t.band.dark.rgb), rgb(t.band.light.rgb));
+    // 3 points in from the strip's edge, in its 6-point side padding.
+    let side = vizdaw_app::mixer::layout::StripLayout::SIDE_PADDING as f32;
+    let pad = |b: gpui::Bounds<gpui::Pixels>| f32::from(b.origin.x) - side + 3.;
+    assert_eq!(
+        px(pad(pan), f32::from(pan.center().y)),
+        dark,
+        "beside the pan"
+    );
+    assert_eq!(
+        px(pad(sends), f32::from(sends.center().y)),
+        light,
+        "beside the sends"
+    );
+    // Master's column at the sends' height: no band.
+    let master_x = f32::from(master.origin.x) + 3.;
+    let there = px(master_x, f32::from(sends.center().y));
+    assert!(
+        there != light && there != dark,
+        "master's panel at the sends: {there:?}"
+    );
+    // The panel's gradient runs from its lighter top to its darker
+    // bottom: beside master's name and under its mode menu, in the side
+    // padding (dithered, so compared with a margin).
+    let light_of = |p: [u8; 4]| -> i32 { p[..3].iter().map(|c| i32::from(*c)).sum() };
+    let (name, mode) = (find("text", "Master"), find("menu", "Automation of Master"));
+    let x = pad(mode);
+    let (top, bottom) = (
+        light_of(px(x, f32::from(name.center().y))),
+        light_of(px(x, f32::from(mode.bottom()) + 5.)),
+    );
+    assert!(
+        top > bottom + 20,
+        "the panel's top {top}, its bottom {bottom}"
+    );
+}

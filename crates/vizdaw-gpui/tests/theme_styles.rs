@@ -13,7 +13,7 @@ use gpui::{Background, Bounds, Hsla, TestAppContext, point, px, rgb, size};
 use serde_json::json;
 use vizdaw_app::DocumentStore;
 use vizdaw_app::testing::FakeCore;
-use vizdaw_app::theme::{CapStyle, KnobFinish, KnobSkirt, Theme, theme};
+use vizdaw_app::theme::{CapStyle, KnobFinish, KnobSkirt, PanelBands, Theme, theme};
 use vizdaw_gpui::AppState;
 use vizdaw_gpui::appearance::contrast;
 use vizdaw_gpui::arrangement::colors;
@@ -24,6 +24,7 @@ use vizdaw_gpui::controls::number_box::edge;
 use vizdaw_gpui::controls::relief::{Layer, down, shade};
 use vizdaw_gpui::drum_grid::empty_cell_fill;
 use vizdaw_gpui::legend::family;
+use vizdaw_gpui::mixer_view::panel_fill;
 use vizdaw_gpui::plugin_windows::window_colours;
 use vizdaw_gpui::sheet_host::card_colours;
 use vizdaw_gpui::strip_chart::centre_line;
@@ -713,4 +714,157 @@ fn readout_text_reads_on_its_box() {
         let got = contrast(r.text.rgb, r.background.rgb);
         assert!(got >= 4.5, "{id}: {got}");
     }
+}
+
+/// The quads as wide as a strip inside the mixer, by their left edge in
+/// device pixels: each strip's panel, its edge and its bands (GPUI keeps
+/// a split quad's whole bounds in each part).
+fn panel_quads(s: &mut mixer_support::Setup) -> Vec<(i32, Vec<gpui::Quad>)> {
+    let area = s.area();
+    let width = vizdaw_app::mixer::layout::StripLayout::WIDTH as f32;
+    s.cx.update(|w, _| {
+        let scale = w.scale_factor();
+        let area = area.scale(scale);
+        let mut by_left: std::collections::BTreeMap<i32, Vec<gpui::Quad>> = Default::default();
+        for q in w.painted_quads() {
+            if (q.bounds.size.width.0 - width * scale).abs() < 0.01
+                && area.intersect(&q.bounds) == q.bounds
+            {
+                by_left
+                    .entry(q.bounds.origin.x.0.round() as i32)
+                    .or_default()
+                    .push(q);
+            }
+        }
+        by_left.into_iter().collect()
+    })
+}
+
+/// Before the bands: 9 quads a strip (the panel split in five, its edge in
+/// four), 5 in the square themes. The limit is that plus a band for each
+/// of Synth's banded rows (EQ, inserts, MIDI FX, sends, pan): 5 more.
+#[gpui::test]
+fn a_panel_keeps_to_its_budget(cx: &mut TestAppContext) {
+    let mut s = mixer_support::setup(cx, vizdaw_app::testing::mixer_fake());
+    for id in IDS {
+        let t = drawn_in(&mut s, id);
+        let before = if t.radius.m > 0. { 9 } else { 5 };
+        let banded = t.styles.panel_bands == PanelBands::Banded;
+        let strips = panel_quads(&mut s);
+        assert_eq!(strips.len(), 3, "{id}: {strips:?}");
+        let bands = |q: &[gpui::Quad], c: vizdaw_app::theme::Color| {
+            q.iter()
+                .filter(|q| q.background == Background::from(colors::paint(c)))
+                .count()
+        };
+        // Synth (a MIDI track plays through it: MIDI FX), Bus 1, Master
+        // (no sends, no pan).
+        for ((_, q), (name, dark, light)) in
+            strips
+                .iter()
+                .zip([("Synth", 4, 1), ("Bus 1", 3, 1), ("Master", 2, 0)])
+        {
+            let (dark, light) = if banded { (dark, light) } else { (0, 0) };
+            let most = before + if banded { 5 } else { 0 };
+            assert!(
+                q.len() <= most,
+                "{id}, {name}: {} quads, at most {most}",
+                q.len()
+            );
+            assert_eq!(q.len(), before + dark + light, "{id}, {name}");
+            // The bands' own colours (clear in a plain theme, so only the
+            // count above speaks for those).
+            if banded {
+                assert_eq!(bands(q, t.band.dark), dark, "{id}, {name}: dark bands");
+                assert_eq!(bands(q, t.band.light), light, "{id}, {name}: light bands");
+            }
+            // The panel is painted in its fill.
+            assert!(
+                q.iter().any(|q| q.background == panel_fill(t, false)),
+                "{id}, {name}: no panel in {:?}",
+                panel_fill(t, false)
+            );
+        }
+    }
+}
+
+/// A MIDI strip has the dark bands behind its MIDI FX and pan (Swift
+/// `MidiStripCells`); a VCA column has none.
+#[gpui::test]
+fn midi_strips_have_their_bands_and_vcas_none(cx: &mut TestAppContext) {
+    use vizdaw_app::testing::{ext_dest, groups_fake, vca_row};
+    let f = groups_fake(vec![vca_row(9, "Drums", &[2, 3], -3.0)], vec![]);
+    f.set_destinations(vec![ext_dest(
+        7,
+        "Juno",
+        vizdaw_ffi::mixer::MidiMixRow::default(),
+    )]);
+    let mut s = mixer_support::setup(cx, f);
+    let t = drawn_in(&mut s, "console");
+    let strips = panel_quads(&mut s);
+    let scale = s.cx.update(|w, _| w.scale_factor());
+    for (fader, dark) in [("Fader of Juno", 2), ("Fader of VCA Drums", 0)] {
+        let x = f32::from(s.element("slider", fader).bounds.center().x) * scale;
+        let (left, q) = strips
+            .iter()
+            .rev()
+            .find(|(left, _)| *left as f32 <= x)
+            .unwrap_or_else(|| panic!("no column under {fader}"));
+        let paint = |c| Background::from(colors::paint(c));
+        let count = |c| q.iter().filter(|q| q.background == paint(c)).count();
+        assert_eq!(count(t.band.dark), dark, "{fader} at {left}");
+        assert_eq!(count(t.band.light), 0, "{fader} at {left}");
+        assert_eq!(q.len(), 9 + dark, "{fader} at {left}");
+    }
+}
+
+#[test]
+fn consoles_panel_is_a_gradient() {
+    let t = theme("console").unwrap();
+    let g = down(t.relief.panel_top, t.relief.panel_bottom);
+    assert_eq!(panel_fill(t, false), g);
+    assert_eq!(panel_fill(t, true), g.opacity(0.5));
+    for id in IDS.iter().filter(|i| **i != "console") {
+        let t = theme(id).unwrap();
+        let raised = colors::paint(t.surface.raised);
+        assert_eq!(panel_fill(t, false), Background::from(raised), "{id}");
+        assert_eq!(
+            panel_fill(t, true),
+            Background::from(raised.opacity(0.5)),
+            "{id}"
+        );
+    }
+}
+
+/// The strip's text and the fader's scale on the panel's two ends and on
+/// both bands in a banded theme, on the raised panel elsewhere.
+#[test]
+fn strip_text_reads_on_every_surface_under_it() {
+    let mut least = f32::MAX;
+    for id in IDS {
+        let t = theme(id).unwrap();
+        let under = if t.styles.panel_bands == PanelBands::Banded {
+            vec![
+                ("panelTop", t.relief.panel_top),
+                ("panelBottom", t.relief.panel_bottom),
+                ("band.light", t.band.light),
+                ("band.dark", t.band.dark),
+            ]
+        } else {
+            vec![("surface.raised", t.surface.raised)]
+        };
+        for (where_, bg) in under {
+            assert_eq!(bg.alpha, 255, "{id}: {where_} is opaque");
+            for (what, ink) in [
+                ("text.primary", t.text.primary),
+                ("text.secondary", t.text.secondary),
+                ("fader.scale", t.fader.scale),
+            ] {
+                let got = contrast(ink.rgb, bg.rgb);
+                least = least.min(got);
+                assert!(got >= 4.5, "{id}: {what} on {where_}: {got}");
+            }
+        }
+    }
+    assert!(least >= 5.2, "{least}");
 }

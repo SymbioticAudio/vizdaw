@@ -1676,3 +1676,104 @@ fn the_strip_picker_help_names_the_return(cx: &mut TestAppContext) {
     assert_eq!(help, "Input of Groove, recording \u{21E0} Moog");
     assert_eq!(plain, "Input of Groove");
 }
+
+impl Setup {
+    /// `ui.theme` with `id`, then one frame.
+    fn theme(&mut self, id: &str) {
+        self.app.update(&mut self.cx, |a, cx| {
+            let args = [(
+                "theme".to_owned(),
+                core_control::registry::ArgValue::Text(id.into()),
+            )];
+            a.run_ui_theme(&args, cx).unwrap();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn room(&mut self) -> (f64, f64) {
+        let view = self.view(MixerPlacement::View).unwrap();
+        view.read_with(&self.cx, |v, _| v.room())
+    }
+
+    fn faders_line_up(&mut self) {
+        let ys: Vec<Pixels> = self.faders().iter().map(|e| e.bounds.origin.y).collect();
+        assert!(ys.len() > 1 && ys.iter().all(|y| *y == ys[0]), "{ys:?}");
+    }
+}
+
+/// Console's bands make each banded row 8 taller (4 above, 4 below): the
+/// pan's and the sends' content move down by every band above them and
+/// their own 4, in the frame after the switch, and back after the switch
+/// back.
+#[gpui::test]
+fn switching_to_a_banded_theme_moves_the_rows_at_once(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    let pan = |s: &mut Setup| s.element("slider", "Pan knob of Synth").bounds.origin.y;
+    // The sends' content is drawn from its row's top (the pan is centred
+    // in its row): it shows the band's padding above it.
+    let sends = |s: &mut Setup| {
+        let label = vizdaw_app::mixer::SendLabels::add_menu("Synth");
+        s.element("menu", &label).bounds.origin.y
+    };
+    let plain = pan(&mut s);
+    let plain_sends = sends(&mut s);
+    // EQ, inserts and sends above the pan, and MIDI FX where a strip shows
+    // it.
+    let midi_fx = s.model(|d| {
+        let m = d.mixer().unwrap();
+        m.strips().any(|x| m.shows_midi_fx(x))
+    });
+    let above = if midi_fx { 4. } else { 3. };
+    s.theme("console");
+    let banded = pan(&mut s);
+    assert_eq!(
+        banded - plain,
+        px(8. * above + 4.),
+        "{plain:?} -> {banded:?}"
+    );
+    assert_eq!(
+        sends(&mut s) - plain_sends,
+        px(8. * (above - 1.) + 4.),
+        "the sends"
+    );
+    s.faders_line_up();
+    s.theme("classic-light");
+    assert_eq!(pan(&mut s), plain);
+    assert_eq!(sends(&mut s), plain_sends);
+    s.faders_line_up();
+}
+
+/// At the height where Classic Light's strips just fit with the shortest
+/// throw, Console's bands make them scroll, and the mode menus can be
+/// scrolled into view.
+#[gpui::test]
+fn a_short_mixer_scrolls_in_a_banded_theme(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    s.cx.simulate_resize(gpui::size(px(1440.), px(500.)));
+    s.cx.run_until_parked();
+    let over = s.room().1;
+    assert!(over > 0., "the strips are taller than the area at 500");
+    s.cx.simulate_resize(gpui::size(px(1440.), px(500. + over as f32)));
+    s.cx.run_until_parked();
+    assert_eq!(s.room().1, 0., "they just fit");
+    s.theme("console");
+    let room = s.room().1;
+    assert!(room > 0., "Console's bands make them scroll: {room}");
+    let area = s.element("group", "Mixer").bounds;
+    let mode = s.element("menu", "Automation of Synth").bounds;
+    assert!(mode.bottom() > area.bottom(), "{mode:?} below {area:?}");
+    s.scroll(area.center(), 0., -(room as f32) - 10.);
+    let mode = s.element("menu", "Automation of Synth").bounds;
+    assert!(
+        mode.bottom() <= area.bottom() && mode.top() >= area.top(),
+        "{mode:?} in {area:?}"
+    );
+    s.click("menu", "Automation of Synth");
+    assert!(
+        s.titles().contains(&"Touch".to_string()),
+        "{:?}",
+        s.titles()
+    );
+    s.close_menus();
+    s.faders_line_up();
+}

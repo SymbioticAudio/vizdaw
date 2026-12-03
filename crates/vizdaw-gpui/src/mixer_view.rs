@@ -70,7 +70,8 @@ use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::builtin_synth_window::builtin_synth_destination;
 use vizdaw_app::lane_inputs::LaneInputs;
 use vizdaw_app::mixer::layout::{
-    RowHeights, StripGrid, StripLayout, StripRowKind, midi_rows, rows_of, vca_rows,
+    BAND_PADDING, BandShade, RowHeights, StripGrid, StripLayout, StripRowKind, band_of, banded,
+    midi_rows, rows_of, vca_rows,
 };
 use vizdaw_app::mixer::meters::{METER_PERIOD, POLL_INTERVAL};
 use vizdaw_app::mixer::{
@@ -80,6 +81,7 @@ use vizdaw_app::mixer::{
     SlotMenuItem, SlotPlace, SlotState, StripPalette, VcaStripLabels, midi_fx_key,
 };
 use vizdaw_app::plugin_browser::SEARCH;
+use vizdaw_app::theme::{PanelBands, Theme};
 use vizdaw_app::view::StripFocus;
 use vizdaw_ffi::PluginKindTag;
 use vizdaw_ffi::automation::AutomationModeRow;
@@ -88,6 +90,7 @@ use vizdaw_ffi::events::AutomationTargetRow as Target;
 use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow, SwatchRow};
 use vizdaw_ffi::snapshot::{LaneRow, PluginRefRow, SlotRow};
 
+use crate::arrangement::colors;
 use crate::controls::{
     self, ControlBinding, Entry, Grip, KnobSize, MixerRef, NumberBinding, NumberBox, Toggle, fader,
 };
@@ -120,8 +123,6 @@ const NAME_TOP: f64 = StripLayout::COLOUR_BAR + 2.;
 const NAME_HEIGHT: f64 = 16.;
 const KIND_TOP: f64 = NAME_TOP + NAME_HEIGHT + 2.;
 const KIND_HEIGHT: f64 = 14.;
-/// The panel's corner (`radius.m`).
-const PANEL_RADIUS: f32 = 5.;
 /// A wheel line in points.
 const LINE: f32 = 20.;
 /// How often a shown placement polls (Swift sleeps 33 ms between ticks;
@@ -1281,6 +1282,8 @@ impl ColumnParts {
 /// What the placement draws this frame.
 struct Gathered {
     grid: StripGrid,
+    /// The theme draws bands behind the rows (its grid has them).
+    banded: bool,
     columns: usize,
     divider_before: Option<usize>,
     scroll: (f64, f64),
@@ -1374,6 +1377,13 @@ fn gather(
             Column::Track { lane, .. } => midi_rows(lane.input_fx.len()),
         })
         .collect();
+    // In a banded theme each banded row is taller by its band's padding.
+    let banded_rows = crate::appearance::current().styles.panel_bands == PanelBands::Banded;
+    let rows: Vec<BTreeMap<StripRowKind, f64>> = if banded_rows {
+        rows.into_iter().map(banded).collect()
+    } else {
+        rows
+    };
     let has_vcas = !m.vcas().is_empty();
     let grid = StripGrid::with_offset(&rows, (view.1 - 2. * PADDING).max(0.), has_vcas);
     let content = (
@@ -1442,6 +1452,7 @@ fn gather(
     }
     Gathered {
         grid,
+        banded: banded_rows,
         columns: all.len(),
         divider_before,
         scroll,
@@ -2028,6 +2039,7 @@ fn strips_in(
         };
         let place = Place {
             grid: &g.grid,
+            banded: g.banded,
             divider_before: g.divider_before,
             scroll: (g.scroll.0 - g.shift, g.scroll.1),
         };
@@ -2111,40 +2123,79 @@ pub(crate) fn at(x: f64, y: f64, w: f64, h: f64) -> gpui::Div {
 /// Where the columns go: the shared rows, the divider, the scroll.
 pub(crate) struct Place<'a> {
     pub(crate) grid: &'a StripGrid,
+    /// The grid's banded rows are taller by their bands' padding.
+    pub(crate) banded: bool,
     pub(crate) divider_before: Option<usize>,
     pub(crate) scroll: (f64, f64),
 }
 
 impl Place<'_> {
-    /// Row `k`'s top and height, when a column has it.
+    /// Row `k`'s content: its top and height, when a column has it. In a
+    /// banded theme a banded row's content is inside its band's padding.
     pub(crate) fn row(&self, k: StripRowKind) -> (Option<f64>, Option<f64>) {
+        let pad = if self.banded && band_of(k).is_some() {
+            BAND_PADDING
+        } else {
+            0.
+        };
         (
-            self.grid.tops.get(&k).copied(),
-            self.grid.rows.get(&k).copied(),
+            self.grid.tops.get(&k).map(|y| y + pad),
+            self.grid.rows.get(&k).map(|h| h - 2. * pad),
         )
+    }
+
+    /// Row `k`'s band, behind it the strip's full width and the row's
+    /// whole height, when the theme is banded, the row has a band and the
+    /// column `has` the row (Swift `StripBand`; a strip without sends has
+    /// no sends band). Solo dimming leaves it at full strength, as Swift.
+    pub(crate) fn band(&self, k: StripRowKind, has: bool) -> Option<gpui::Div> {
+        let shade = band_of(k).filter(|_| self.banded && has)?;
+        let (y, h) = (*self.grid.tops.get(&k)?, *self.grid.rows.get(&k)?);
+        let t = crate::appearance::current();
+        let colour = match shade {
+            BandShade::Dark => t.band.dark,
+            BandShade::Light => t.band.light,
+        };
+        Some(at(0., y, StripLayout::WIDTH, h).bg(colors::paint(colour)))
     }
 
     /// Column `index`'s panel, in the scrolled area (half dimmed when
     /// `dimmed`).
     pub(crate) fn panel(&self, index: usize, dimmed: bool) -> gpui::Div {
-        let t = tokens();
+        let t = crate::appearance::current();
         let left = PADDING + StripGrid::x(index, self.divider_before) - self.scroll.0;
         let top = PADDING - self.scroll.1;
-        let mut fill = rgb(t.surface_raised);
-        if dimmed {
-            fill.a = 0.5;
-        }
         div()
             .absolute()
             .left(px(left as f32))
             .top(px(top as f32))
             .w(px(StripLayout::WIDTH as f32))
             .h(px(self.grid.total as f32))
-            .child(div().absolute().size_full().round_px(PANEL_RADIUS).bg(fill))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .round_px(t.radius.m)
+                    .bg(panel_fill(t, dimmed)),
+            )
     }
 }
 
-/// A panel's edge, over every row: the accent when `selected`.
+/// A panel's fill (Swift `StripPanel`): the theme's relief gradient from
+/// `panelTop` to `panelBottom` where those aren't clear (Console), else
+/// `surface.raised`; half dimmed while other strips solo, the gradient
+/// too (Swift painted it opaque over the dimmed fill).
+pub fn panel_fill(t: &Theme, dimmed: bool) -> gpui::Background {
+    let (top, bottom) = (t.relief.panel_top, t.relief.panel_bottom);
+    let fill = if top.alpha > 0 || bottom.alpha > 0 {
+        controls::relief::down(top, bottom)
+    } else {
+        colors::paint(t.surface.raised).into()
+    };
+    if dimmed { fill.opacity(0.5) } else { fill }
+}
+
+/// A panel's edge, over every row and band: the accent when `selected`.
 pub(crate) fn edge(selected: bool) -> gpui::Div {
     let t = tokens();
     let (edge, width) = if selected {
@@ -2155,7 +2206,7 @@ pub(crate) fn edge(selected: bool) -> gpui::Div {
     div()
         .absolute()
         .size_full()
-        .round_px(PANEL_RADIUS)
+        .round_px(crate::appearance::current().radius.m)
         .border(px(width))
         .border_color(edge)
 }
@@ -2176,6 +2227,16 @@ fn strip(
     let inner = StripLayout::inner();
     let row = |k: StripRowKind| place.row(k);
     let mut out = place.panel(s.index, s.dimmed);
+    // The bands, behind the rows this strip has.
+    for (k, has) in [
+        (StripRowKind::Eq, true),
+        (StripRowKind::Inserts, true),
+        (StripRowKind::MidiFx, s.midi_fx.is_some()),
+        (StripRowKind::Sends, s.sends.is_some()),
+        (StripRowKind::Pan, s.pan.is_some()),
+    ] {
+        out = out.children(place.band(k, has));
+    }
     // The header.
     if let (Some(y), Some(h)) = row(StripRowKind::Header) {
         out = out.child(header(view, &s, (side, y, inner, h), scope, window, cx));

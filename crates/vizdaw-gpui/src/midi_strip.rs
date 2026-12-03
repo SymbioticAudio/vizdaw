@@ -46,6 +46,10 @@ pub(crate) fn midi_strip(
     let mut out = place
         .panel(x.index, false)
         .id(gpui::ElementId::Name(format!("mixer-midi:{key:?}").into()));
+    // The bands behind MIDI FX and the pan (Swift `MidiStripCells`).
+    for k in [StripRowKind::MidiFx, StripRowKind::Pan] {
+        out = out.children(place.band(k, true));
+    }
     if let (Some(y), Some(_)) = place.row(StripRowKind::Header) {
         out = out.child(at(side, y, inner, RowHeights::HEADER).child(header(&x, inner, scope)));
     }
