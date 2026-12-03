@@ -118,6 +118,8 @@ functions! {
     fn snd_seq_event_output_direct(handle: *mut snd_seq_t, ev: *mut snd_seq_event_t) -> c_int;
     fn snd_seq_drain_output(handle: *mut snd_seq_t) -> c_int;
     fn snd_seq_drop_output(handle: *mut snd_seq_t) -> c_int;
+    fn snd_seq_drop_input(handle: *mut snd_seq_t) -> c_int;
+    fn snd_seq_set_input_buffer_size(handle: *mut snd_seq_t, size: usize) -> c_int;
     fn snd_seq_event_input(handle: *mut snd_seq_t, ev: *mut *mut snd_seq_event_t) -> c_int;
     fn snd_seq_event_input_pending(seq: *mut snd_seq_t, fetch_sequencer: c_int) -> c_int;
 }

@@ -431,6 +431,84 @@ fn what_arrives_is_stamped_and_what_is_dropped_never_arrives() {
     assert_eq!(next_note(&mut inp).unwrap().2, 62);
 }
 
+/// Our sending client with a virtual source, sending one event per call
+/// (no 256-byte pieces), and a listener that hears it.
+fn raw_pair() -> (AlsaSeq, i32, SourceListener, Heard) {
+    let mut out = AlsaSeq::open(OUT_CLIENT).unwrap();
+    let source = out.make_port(SOURCE, PortKind::VirtualSource).unwrap();
+    let (heard, sink) = collector();
+    let listener = SourceListener::connect_own_only(IN_CLIENT, sink).unwrap();
+    assert_eq!(listener.sources().len(), 1);
+    (out, source, listener, heard)
+}
+
+/// A SysEx of `len` bytes, F0 to F7.
+fn sysex(len: usize) -> Vec<u8> {
+    let mut b = vec![0xF0];
+    b.extend((0..len - 2).map(|i| (i % 128) as u8));
+    b.push(0xF7);
+    b
+}
+
+#[test]
+fn a_twenty_kilobyte_sysex_in_one_event_and_the_note_after_it_arrive() {
+    let Some(_one) = live() else { return };
+    let (mut out, source, listener, heard) = raw_pair();
+    // One event, more than alsa-lib's default read buffer (500 events,
+    // 14 000 bytes) and less than the input pool (2000 cells).
+    let big = sysex(20 * 1024);
+    let note = SeqEvent::Short {
+        kind: kind::NOTEON,
+        channel: 0,
+        param: 60,
+        value: 100,
+    };
+    let at = out.queue_ns();
+    let sent = now_ns();
+    out.send(source, at, &SeqEvent::Sysex(big.clone())).unwrap();
+    out.send(source, at, &note).unwrap();
+    assert!(
+        until(Duration::from_secs(1), || count(&heard) == 2),
+        "{} heard, {} dropped",
+        count(&heard),
+        listener.dropped()
+    );
+    let got = lock(&heard).clone();
+    assert_eq!(got[0].2, big);
+    assert_eq!(got[1].2, [0x90, 60, 100]);
+    let off = got[1].1.abs_diff(sent);
+    assert!(off <= 3 * MS, "the note is {off} ns from its stamp");
+    assert_eq!(listener.dropped(), 0);
+}
+
+#[test]
+fn input_that_cannot_be_read_never_deafens_the_listener() {
+    let Some(_one) = live() else { return };
+    let (mut out, source, listener, heard) = raw_pair();
+    // Larger than any read buffer: the input pool refuses it whole, or the
+    // listener reads it, or it drops what it cannot read.
+    let at = out.queue_ns();
+    out.send(source, at, &SeqEvent::Sysex(sysex(20 * 1024)))
+        .unwrap();
+    sleep(Duration::from_millis(100));
+    let later = [0x90, 61, 90];
+    let note = SeqEvent::Short {
+        kind: kind::NOTEON,
+        channel: 0,
+        param: 61,
+        value: 90,
+    };
+    let at = out.queue_ns();
+    out.send(source, at, &note).unwrap();
+    let heard_it = || bytes(&heard).iter().any(|b| *b == later);
+    assert!(
+        until(Duration::from_secs(1), heard_it),
+        "{} heard, {} dropped",
+        count(&heard),
+        listener.dropped()
+    );
+}
+
 #[test]
 fn the_sinks_play_through_the_virtual_source() {
     let Some(_one) = live() else { return };

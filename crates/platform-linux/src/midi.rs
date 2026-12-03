@@ -8,9 +8,10 @@
 //! one.
 
 use crate::seq::api::{
-    AlsaSeq, PortKind, SeqApi, SeqPort, Waited, Waiter, Wake, own_clients, ports_now,
+    AlsaSeq, PortKind, ReadError, SeqApi, SeqInput, SeqPort, Waited, Waiter, Wake, own_clients,
+    ports_now,
 };
-use crate::seq::event::{destinations, sources};
+use crate::seq::event::{RawEvent, destinations, sources};
 use crate::seq::listener::{Connections, Receiver};
 use crate::seq::out::Lanes;
 use core_engine::BackendError;
@@ -275,10 +276,43 @@ impl SourceListener {
     }
 }
 
+/// Wake-ups in a row with input waiting and nothing read before the
+/// listener throws the input away (about 10 ms, a millisecond apart).
+const STALLED_WAKES: u32 = 10;
+
+/// The client as the receiver reads it: counts what a wake-up read, and
+/// with `lost` first says once that events were lost.
+struct Reading<'a> {
+    seq: &'a mut AlsaSeq,
+    read: usize,
+    lost: bool,
+}
+
+impl SeqInput for Reading<'_> {
+    fn read(&mut self) -> Result<RawEvent<'_>, ReadError> {
+        if std::mem::take(&mut self.lost) {
+            return Err(ReadError::Overflow);
+        }
+        let r = self.seq.read();
+        if r.is_ok() || r == Err(ReadError::Overflow) {
+            self.read += 1;
+        }
+        r
+    }
+}
+
 /// The listener's thread: at each wake-up reads both clocks once and
 /// hands on every event that waits. A wake ends it; so does a sequencer
 /// that went, with one line.
+///
+/// Input that waits but cannot be read (every read answers `-EAGAIN`: an
+/// event longer than alsa-lib's buffer, which `INPUT_BUFFER_BYTES` should
+/// make impossible) is not spun on: the thread sleeps a millisecond
+/// between such wake-ups, and after [`STALLED_WAKES`] of them throws away
+/// what waits (`snd_seq_drop_input`, all of it: alsa-lib can drop no
+/// single event), counts it as one overflow and goes on listening.
 fn listen(seq: &Mutex<AlsaSeq>, receiver: &Receiver, mut waiter: Waiter) {
+    let mut stalled = 0;
     loop {
         let gone = match waiter.wait() {
             Waited::Woken => return,
@@ -291,13 +325,33 @@ fn listen(seq: &Mutex<AlsaSeq>, receiver: &Receiver, mut waiter: Waiter) {
         let mut seq = lock(seq);
         let queue_now = seq.queue_ns();
         let now = now_ns();
-        if let Err(e) = receiver.receive(&mut *seq, now, queue_now) {
+        let mut input = Reading {
+            seq: &mut seq,
+            read: 0,
+            lost: false,
+        };
+        if let Err(e) = receiver.receive(&mut input, now, queue_now) {
             eprintln!("VizDAW: MIDI input stopped: {}", seq.error_text(e));
             return;
         }
         if gone {
             eprintln!("VizDAW: MIDI input stopped: the sequencer closed");
             return;
+        }
+        stalled = if input.read > 0 { 0 } else { stalled + 1 };
+        if stalled >= STALLED_WAKES {
+            seq.drop_input();
+            let mut lost = Reading {
+                seq: &mut seq,
+                read: 0,
+                lost: true,
+            };
+            let _ = receiver.receive(&mut lost, now, queue_now);
+            eprintln!("VizDAW: MIDI input that could not be read was thrown away");
+            stalled = 0;
+        } else if stalled > 0 {
+            drop(seq);
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }

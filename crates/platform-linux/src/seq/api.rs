@@ -201,6 +201,10 @@ pub const DEVICE: &str = "default";
 /// pool's default of 200 overflows in a burst (preflight F6).
 pub const POOL_EVENTS: usize = 2000;
 
+/// alsa-lib's input buffer, in bytes: one event more than the input
+/// pool holds, so that the longest event the kernel accepts can be read.
+pub const INPUT_BUFFER_BYTES: usize = (POOL_EVENTS + 1) * size_of::<snd_seq_event_t>();
+
 /// A failed call's error.
 fn os(call: &'static str, status: c_int) -> BackendError {
     BackendError::Os { call, status }
@@ -437,6 +441,14 @@ impl AlsaSeq {
                 "snd_seq_set_client_pool_input",
                 (lib.snd_seq_set_client_pool_input)(seq, POOL_EVENTS),
             )?;
+            // alsa-lib reads into a buffer of 500 events (14 000 bytes); a
+            // variable event longer than that stays at the head of the
+            // input pool, and every read answers `-EAGAIN`. Room for the
+            // longest event the input pool can hold.
+            check(
+                "snd_seq_set_input_buffer_size",
+                (lib.snd_seq_set_input_buffer_size)(seq, INPUT_BUFFER_BYTES),
+            )?;
             let client = check("snd_seq_client_id", (lib.snd_seq_client_id)(seq))?;
             let queue = check(
                 "snd_seq_alloc_named_queue",
@@ -484,6 +496,14 @@ impl AlsaSeq {
             fds.truncate(usize::try_from(got).unwrap_or(0));
             fds
         }
+    }
+
+    /// Throws away every event that waits for us: in the kernel's input
+    /// pool and in alsa-lib's buffer (`snd_seq_drop_input`).
+    pub fn drop_input(&mut self) {
+        let (lib, seq) = (self.handle.lib, self.handle.seq);
+        // SAFETY: the handle is open.
+        unsafe { (lib.snd_seq_drop_input)(seq) };
     }
 
     /// alsa-lib's text of a negative errno.
