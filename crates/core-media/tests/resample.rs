@@ -191,11 +191,49 @@ fn the_length_is_exact() {
     }
 }
 
+/// At the widest factors the content is right too, not only the length: two
+/// seconds of a low sine in each channel, of its own level, come out as the
+/// same sines, sample by sample, away from the ends. The library's table reads
+/// 1/256 of an input frame early, which is 0.19 output frame at 48 times
+/// (−58 dB here); silence would be −6 dB, one frame late at 3 kHz −20 dB.
+#[test]
+fn the_widest_factors_keep_the_sound() {
+    for (from, to) in [(3_000, 768_000), (768_000, 3_000), (1_000, 48_000)] {
+        let frames = 2 * from as usize;
+        let at = |amplitude: f64, hz: f64, rate: u32, i: usize| {
+            amplitude * (TAU * hz * i as f64 / f64::from(rate)).sin()
+        };
+        let both: Vec<f32> = (0..frames)
+            .flat_map(|i| [at(0.5, 97.0, from, i), at(0.25, 41.0, from, i)])
+            .map(|v| v as f32)
+            .collect();
+        let out = convert(&both, from, to, 2);
+        let n = out.len() / 2;
+        assert_eq!(n, 2 * to as usize);
+        let mut worst = 0.0f64;
+        for k in n / 4..3 * n / 4 {
+            for (c, (amplitude, hz)) in [(0.5, 97.0), (0.25, 41.0)].into_iter().enumerate() {
+                let want = at(amplitude, hz, to, k);
+                worst = worst.max((f64::from(out[2 * k + c]) - want).abs());
+            }
+        }
+        println!("{from} to {to}: worst error {:.1} dB", db(worst));
+        assert!(db(worst) < -50.0, "{from} to {to}: worst error {worst}");
+    }
+}
+
+/// Also where a block is smaller than 1024 frames (F14): 512 at 1 kHz to
+/// 96 kHz, 256 at 3 kHz to 768 kHz.
 #[test]
 fn chunk_sizes_do_not_change_a_bit() {
-    for (from, to) in [(44_100, 48_000), (96_000, 44_100)] {
-        let left = sine(997.0, from, 20_011);
-        let right = sine(3_011.0, from, 20_011);
+    for (from, to, frames, low, high) in [
+        (44_100, 48_000, 20_011, 997.0, 3_011.0),
+        (96_000, 44_100, 20_011, 997.0, 3_011.0),
+        (1_000, 96_000, 1_011, 97.0, 301.0),
+        (3_000, 768_000, 611, 97.0, 301.0),
+    ] {
+        let left = sine(low, from, frames);
+        let right = sine(high, from, frames);
         let both: Vec<f32> = left
             .iter()
             .zip(&right)
@@ -252,17 +290,35 @@ fn an_impulse_at_either_end_survives() {
     }
 }
 
+/// Each channel keeps its own sound in its own place: the middle one is
+/// silent, the outer two have a tone and a level each, so a mix fills the
+/// middle and a swap of the outer two moves the tones.
 #[test]
 fn channels_do_not_mix() {
-    let tone = sine(997.0, 44_100, 44_100);
-    let three: Vec<f32> = tone.iter().flat_map(|v| [0.0, *v, 0.0]).collect();
+    let (first, third) = (sine(997.0, 44_100, 44_100), sine(3_011.0, 44_100, 44_100));
+    let three: Vec<f32> = first
+        .iter()
+        .zip(&third)
+        .flat_map(|(a, c)| [*a, 0.0, *c * 0.5])
+        .collect();
     let out = convert(&three, 44_100, 48_000, 3);
     assert_eq!(out.len(), 3 * 48_000);
-    assert!(out.chunks(3).all(|f| f[0] == 0.0 && f[2] == 0.0));
-    let second: Vec<f32> = out.chunks(3).map(|f| f[1]).collect();
-    let f = fit(&second, 997.0, 48_000);
-    assert!(db(f.amplitude / 0.5).abs() < 0.01, "level {}", f.amplitude);
-    assert!(f.phase_in_frames.abs() <= 0.05, "{}", f.phase_in_frames);
+    assert!(out.chunks(3).all(|f| f[1] == 0.0));
+    for (k, hz, amplitude) in [(0, 997.0, 0.5), (2, 3_011.0, 0.25)] {
+        let one: Vec<f32> = out.chunks(3).map(|f| f[k]).collect();
+        let f = fit(&one, hz, 48_000);
+        let level = db(f.amplitude / amplitude);
+        assert!(level.abs() < 0.01, "channel {k}: level {level} dB");
+        assert!(
+            f.phase_in_frames.abs() <= 0.05,
+            "channel {k}: {}",
+            f.phase_in_frames
+        );
+        assert!(
+            db(f.rest_rms / amplitude) < -85.0,
+            "channel {k}: another sound"
+        );
+    }
 }
 
 /// Review Focus 1: one bad sample isn't smeared over the filter's length.
