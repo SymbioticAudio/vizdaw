@@ -532,7 +532,7 @@ fn edit_import(doc: DocId, window: &mut Window, cx: &mut App, f: impl FnOnce(&mu
 }
 
 /// A button in the sheet's body, recorded as `button` labelled `a11y`.
-fn body_button(
+pub(super) fn body_button(
     id: usize,
     title: &str,
     a11y: &str,
