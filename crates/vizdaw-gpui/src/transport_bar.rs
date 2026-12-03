@@ -29,6 +29,7 @@ use vizdaw_app::transport_fields::TransportField;
 
 use crate::control;
 use crate::icons::{self, Face};
+use crate::legend::Typed as _;
 use crate::menus::{self, PlayStop, RunCommand};
 use crate::panes;
 use crate::record_popover::{self, PopoverState, RecordPopover};
@@ -1011,7 +1012,7 @@ fn record_readouts(r: &RecordBar, mut row: Div, scope: &mut RegistryScope) -> Di
                 .flex_none()
                 .whitespace_nowrap()
                 .text_xs()
-                .font_family("Menlo")
+                .digits()
                 .text_color(rgb(colors::text()))
                 .child(p.clone())
                 .child(scope.control("text", p, true)),

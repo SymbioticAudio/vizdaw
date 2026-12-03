@@ -12,6 +12,7 @@ use vizdaw_app::theme::{Theme, theme};
 use vizdaw_gpui::AppState;
 use vizdaw_gpui::arrangement::colors;
 use vizdaw_gpui::drum_grid::empty_cell_fill;
+use vizdaw_gpui::legend::family;
 use vizdaw_gpui::plugin_windows::window_colours;
 use vizdaw_gpui::sheet_host::card_colours;
 use vizdaw_gpui::strip_chart::centre_line;
@@ -126,4 +127,95 @@ fn no_file_drops_the_separators_alpha() {
         }
     }
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+fn a_missing_family_is_never_set() {
+    let t = |id| theme(id).unwrap();
+    let mac = |f: &str| ["DIN Alternate", "Avenir Next Condensed"].contains(&f);
+    assert_eq!(family(t("console"), &mac), Some("DIN Alternate"));
+    assert_eq!(family(t("eg13"), &mac), Some("Avenir Next Condensed"));
+    assert_eq!(family(t("symbiotic"), &mac), Some("Avenir Next Condensed"));
+    assert_eq!(family(t("console"), &|f| f == "Barlow"), Some("Barlow"));
+    assert_eq!(
+        family(t("eg13"), &|f| f == "Nimbus Sans Narrow"),
+        Some("Nimbus Sans Narrow")
+    );
+    for id in IDS {
+        assert_eq!(family(t(id), &|_| false), None, "{id}");
+    }
+    for id in ["classic-light", "studio-dark", "flat"] {
+        assert_eq!(family(t(id), &|_| true), None, "{id}");
+    }
+}
+
+#[gpui::test]
+fn the_font_follows_the_theme_data(cx: &mut TestAppContext) {
+    use gpui::Styled as _;
+    use vizdaw_gpui::legend::{Typed, current_family, set_installed};
+    app(cx);
+    set_installed(&["DIN Alternate"]);
+    for (id, want) in [
+        ("classic-light", None),
+        ("console", Some("DIN Alternate")),
+        ("symbiotic", None),
+    ] {
+        use_theme(cx, id);
+        assert_eq!(current_family(), want, "{id}");
+        let mut style = gpui::div().legend_type(theme(id).unwrap().type_scale.label, None);
+        let got = style.style().text.font_family.as_ref().map(|f| f.as_ref());
+        assert_eq!(got, want, "{id}: the family set on the element");
+    }
+    // A new installed set drops the kept answers.
+    set_installed(&["Avenir Next Condensed"]);
+    use_theme(cx, "symbiotic");
+    assert_eq!(current_family(), Some("Avenir Next Condensed"));
+    set_installed(&[]);
+    assert_eq!(
+        current_family(),
+        None,
+        "set_installed clears the kept answer"
+    );
+    use_theme(cx, "console");
+    assert_eq!(current_family(), None);
+}
+
+#[test]
+fn a_type_is_its_size_and_weight() {
+    use gpui::{FontWeight, Styled, px};
+    use vizdaw_app::theme::{TypeStyle, TypeWeight};
+    use vizdaw_gpui::legend::{Typed, digits_features};
+    let all = [
+        (TypeWeight::UltraLight, FontWeight::EXTRA_LIGHT),
+        (TypeWeight::Thin, FontWeight::THIN),
+        (TypeWeight::Light, FontWeight::LIGHT),
+        (TypeWeight::Regular, FontWeight::NORMAL),
+        (TypeWeight::Medium, FontWeight::MEDIUM),
+        (TypeWeight::Semibold, FontWeight::SEMIBOLD),
+        (TypeWeight::Bold, FontWeight::BOLD),
+        (TypeWeight::Heavy, FontWeight::EXTRA_BOLD),
+        (TypeWeight::Black, FontWeight::BLACK),
+    ];
+    for (w, want) in all {
+        let mut d = gpui::div().type_size(TypeStyle {
+            size: 13.,
+            weight: w,
+        });
+        assert_eq!(d.style().text.font_weight, Some(want), "{w:?}");
+        assert_eq!(d.style().text.font_size, Some(px(13.).into()));
+    }
+    let mut d = gpui::div().legend_type(
+        TypeStyle {
+            size: 11.,
+            weight: TypeWeight::Medium,
+        },
+        Some(FontWeight::BOLD),
+    );
+    assert_eq!(d.style().text.font_weight, Some(FontWeight::BOLD));
+    let mut d = gpui::div().digits();
+    assert_eq!(d.style().text.font_features, Some(digits_features()));
+    assert_eq!(
+        digits_features().tag_value_list(),
+        [("tnum".to_string(), 1)]
+    );
 }
