@@ -33,6 +33,7 @@ use vizdaw_ffi::mixer::{
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow, SettingsEdit};
 use vizdaw_ffi::record::{RecordLaneRow, RecordSpecRow, RecordStateRow, RecoveredFileRow};
+use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::revs::LaneRev;
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::session::CopiesSizeRow;
@@ -5752,6 +5753,8 @@ struct CoreState {
     aaf: HashMap<String, AafInfoRow>,
     stems: HashMap<String, StemsInfoRow>,
     recovery: HashMap<String, RecoveryInfo>,
+    /// What `recover_untitled_recordings` answers (default: nothing).
+    rescued: Option<RescuedRecordingsRow>,
     /// The plug-ins `disable_plugins` turned off, in order.
     disabled: Vec<(vizdaw_ffi::snapshot::PluginFormatTag, String)>,
     /// What `audio_input_channels` answers (default `None`, as off macOS).
@@ -6084,6 +6087,11 @@ impl FakeCore {
         self.st().recovery.insert(path.to_owned(), row);
     }
 
+    /// What `recover_untitled_recordings` answers from now on.
+    pub fn set_rescued(&self, row: Option<RescuedRecordingsRow>) {
+        self.st().rescued = row;
+    }
+
     fn scripted(s: &mut CoreState, call: &str) -> Result<(), VizError> {
         if let Some(e) = s.next_errors.get_mut(call).and_then(VecDeque::pop_front) {
             return Err(e);
@@ -6301,6 +6309,13 @@ impl CoreCalls for FakeCore {
                 loading: vec![],
                 autosave: None,
             }))
+    }
+    /// Logged even when refused, so a test sees it was asked.
+    fn recover_untitled_recordings(&self) -> Result<Option<RescuedRecordingsRow>, VizError> {
+        let mut s = self.st();
+        s.calls.push("recover_untitled_recordings".into());
+        Self::scripted(&mut s, "recover_untitled_recordings")?;
+        Ok(s.rescued.clone())
     }
     fn project_rates(&self) -> Vec<u32> {
         vizdaw_ffi::project_rates()

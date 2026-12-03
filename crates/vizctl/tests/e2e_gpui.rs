@@ -10898,3 +10898,124 @@ fn gpui_draws_the_icons_over_the_channel() {
     }
     app.quit();
 }
+
+/// Slice 10r Task 2: the app is killed while an untitled song records. The
+/// next launch moves the take to `Recovered Recordings` in its own support
+/// folder, tells it once (an alert, under the channel) and trashes nothing;
+/// the file can be imported. The launch after that has nothing to tell.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_rescues_an_untitled_recording_after_a_crash() {
+    let home = temp_home();
+    let trash = home.path().join("Trash");
+    let trash_env = trash.to_string_lossy().into_owned();
+    let env = [
+        ("VIZDAW_AUDIO_INPUT", "fake"),
+        ("VIZDAW_TRASH_DIR", trash_env.as_str()),
+    ];
+    let recovered = home
+        .path()
+        .join(if cfg!(target_os = "macos") {
+            "Library/Application Support/VizDAW"
+        } else {
+            ".local/share/vizdaw"
+        })
+        .join("Recovered Recordings");
+    let files_in = |dir: &std::path::Path| -> Vec<PathBuf> {
+        let mut v = vec![];
+        if dir.is_dir() {
+            walk(dir, &mut v);
+        }
+        v.retain(|p| p.is_file());
+        v
+    };
+
+    // A second of a recording in a song never saved, and the app dies.
+    let mut app = App::start_with(home.path(), false, &env);
+    let w = app.command("file.new", json!({}))["window"].clone();
+    run_in(&mut app, &w, "track.new_audio", json!({}));
+    run_in(&mut app, &w, "transport.arm_previous", json!({}));
+    run_in(
+        &mut app,
+        &w,
+        "record.set",
+        json!({"replace": true, "loop": false, "pre_roll": 0, "count_in": 0}),
+    );
+    run_in(&mut app, &w, "transport.record", json!({}));
+    let r = wait_for_record(&mut app, &w, |r| r["frames"].as_u64() >= Some(48_000));
+    assert_eq!(r["recording"], true, "{r}");
+    assert!(!recovered.exists());
+    // This test's own child.
+    app.launched.child.kill().unwrap();
+    app.launched.child.wait().unwrap();
+    // Before the next app has its socket: the drop asks it to quit.
+    drop(app);
+
+    let mut app = App::start_with(home.path(), false, &env);
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    let told = loop {
+        let s = app.call("state.get", json!({"target": "windows"}));
+        if s["alerts"][0]["title"] == "Recovered Recordings" {
+            break s;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nothing told within {WAIT_MS} ms: {s}\nlog:\n{}",
+            log_tail(&app.launched.log, 40)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let files = files_in(&recovered);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let take = files[0].clone();
+    assert_eq!(take.parent(), Some(recovered.join("Untitled").as_path()));
+    assert_eq!(take.extension(), Some("caf".as_ref()));
+    // What was moved and where, in full, and the same on stderr.
+    let line = format!(
+        "1 recording from an untitled project that was not closed was moved to \
+         \u{201C}{}\u{201D}: Untitled/{}.",
+        recovered.display(),
+        take.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        told["alerts"],
+        json!([{"title": "Recovered Recordings", "message": line}])
+    );
+    let log = std::fs::read_to_string(&app.launched.log).unwrap();
+    assert!(log.contains(&format!("VizDAW: {line}\n")), "{log}");
+    // Nowhere else: not in the scratch folder, not in the trash.
+    let left = files_in(&home.path().join("scratch"));
+    assert!(
+        left.iter().all(|p| p.extension() != Some("caf".as_ref())),
+        "{left:?}"
+    );
+    assert_eq!(files_in(&trash), Vec::<PathBuf>::new());
+    let frames = core_media::caf::CafReader::open(&take)
+        .unwrap()
+        .info()
+        .frames;
+    assert!(frames >= 24_000, "{frames} frames");
+
+    // The file is usable.
+    let w = told["windows"][0]["number"].clone();
+    let r = run_in(&mut app, &w, "media.import", json!({"path": take}));
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    let m = app.call("state.get", json!({"target": "media", "window": w}));
+    assert_eq!(m["items"].as_array().unwrap().len(), 1, "{m}");
+    assert_eq!(m["items"][0]["offline"], false, "{m}");
+    assert_eq!(m["items"][0]["frames"], frames, "{m}");
+    app.quit();
+
+    // The third launch finds nothing. The rescue runs beside the launch,
+    // so this may look too soon: core-ffi's `orphaned_untitled` tests have
+    // the claim, this is a plain check.
+    let mut app = App::start_with(home.path(), false, &env);
+    app.call(
+        "wait",
+        json!({"condition": "documents_at_least", "count": 1, "timeout_ms": WAIT_MS}),
+    );
+    let s = app.call("state.get", json!({"target": "windows"}));
+    assert_eq!(s["alerts"], json!([]), "{s}");
+    assert_eq!(files_in(&recovered), [take]);
+    app.quit();
+}

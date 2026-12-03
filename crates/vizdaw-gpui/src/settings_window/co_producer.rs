@@ -38,7 +38,8 @@ const MEANING: &str = "Lets your assistant work on your songs through VizDAW's C
 const SWITCH: &str = "Co-Producer";
 const COPY_PATH: &str = "Copy Path";
 const COPY_PATH_LABEL: &str = "Copy the Co-Producer server's path";
-const SHOW: &str = if cfg!(target_os = "macos") {
+/// Also the launch's Recovered Recordings ([`crate::launch_recovery`]).
+pub(crate) const SHOW: &str = if cfg!(target_os = "macos") {
     "Show in Finder"
 } else {
     "Show in Files"

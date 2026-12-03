@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use vizdaw_ffi::VizError;
+use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::surfaces::{
     CommandMapRow, LearnStateRow, SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
 };
@@ -91,6 +92,9 @@ impl CoreCalls for Makers {
     }
     fn recovery_check(&self, _path: &str) -> Result<RecoveryInfo, VizError> {
         Err(not_scripted("recovery_check"))
+    }
+    fn recover_untitled_recordings(&self) -> Result<Option<RescuedRecordingsRow>, VizError> {
+        Ok(None)
     }
     fn project_rates(&self) -> Vec<u32> {
         LiveCore.project_rates()

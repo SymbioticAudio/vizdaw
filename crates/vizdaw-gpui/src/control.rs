@@ -2037,22 +2037,30 @@ fn opened(h: WindowHandle<DocumentWindow>, cx: &App) -> Result<Value, ControlErr
     Ok(json!({ "doc": doc_id(doc), "window": number(h) }))
 }
 
+/// The newest store alert, to see whether a call raises another. Not the
+/// first: one may wait there for ever under the channel (the launch's
+/// Recovered Recordings), and a failure is posted behind it.
 fn alert_id(cx: &App) -> Option<u64> {
-    AppState::global(cx).read(cx).store.alert().map(|a| a.id)
+    let s = AppState::global(cx).read(cx);
+    s.store.alerts().last().map(|(_, a)| a.id)
+}
+
+/// The first store alert posted after `before` ([`alert_id`] then), taken
+/// so it is not shown.
+fn take_new_alert(before: Option<u64>, cx: &mut App) -> Option<vizdaw_app::AlertItem> {
+    AppState::global(cx).update(cx, |s, cx| {
+        let ids: Vec<u64> = s.store.alerts().map(|(_, a)| a.id).collect();
+        let old = ids.iter().position(|id| Some(*id) == before);
+        let new = *ids.get(old.map_or(0, |i| i + 1))?;
+        cx.notify();
+        s.store.take_alert_id(new)
+    })
 }
 
 /// The call's `failed` error: the alert it raised, taken so it is not
 /// shown, or `fallback`.
 fn failure(before: Option<u64>, fallback: &str, cx: &mut App) -> ControlError {
-    let app = AppState::global(cx);
-    let raised = app.update(cx, |s, cx| {
-        if s.store.alert().map(|a| a.id) == before {
-            return None;
-        }
-        cx.notify();
-        s.store.take_alert()
-    });
-    let message = match raised {
+    let message = match take_new_alert(before, cx) {
         Some(a) if !a.message.is_empty() => a.message,
         Some(a) => a.title,
         None => fallback.to_owned(),

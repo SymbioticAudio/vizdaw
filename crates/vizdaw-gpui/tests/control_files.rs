@@ -17,6 +17,7 @@ use gpui::TestAppContext;
 use serde_json::{Map, Value, json};
 use vizdaw_app::testing::{FakeCore, FakeSession, JobRequest, JobScript, demo_fake, seq};
 use vizdaw_app::{CoreCalls, DocSession, DocumentStore};
+use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::surfaces::{
     CommandMapRow, LearnStateRow, SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
 };
@@ -1227,6 +1228,9 @@ impl CoreCalls for PanickyCore {
     }
     fn recovery_check(&self, path: &str) -> Result<RecoveryInfo, VizError> {
         self.0.recovery_check(path)
+    }
+    fn recover_untitled_recordings(&self) -> Result<Option<RescuedRecordingsRow>, VizError> {
+        self.0.recover_untitled_recordings()
     }
     fn project_rates(&self) -> Vec<u32> {
         self.0.project_rates()

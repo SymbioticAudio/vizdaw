@@ -23,7 +23,6 @@ use core_control::request::{CrashAnswer, RecoveryAnswers};
 use core_control::{ControlError, ErrorCode};
 use gpui::{App, Global};
 use serde_json::Value;
-use vizdaw_app::alerts::AlertItem;
 use vizdaw_app::interchange_commands::{
     self as ic, DawprojectNext, DawprojectRead, FileCheck, InterchangeRequest, MidiIntoNewProject,
 };
@@ -911,7 +910,7 @@ pub(super) fn run_app(
             match opened {
                 Ok(doc) => shown(id, doc, cx),
                 Err(m) => {
-                    let raised = take_new_alert(before, cx);
+                    let raised = super::take_new_alert(before, cx);
                     Err(ControlError::new(
                         ErrorCode::Failed,
                         raised.map_or(m, |a| a.message),
@@ -985,9 +984,12 @@ fn made(id: &str, doc: Option<DocId>, cx: &mut App) -> Result<Value, ControlErro
 }
 
 fn made_nothing(id: &str, cx: &mut App) -> ControlError {
-    let a = AppState::global(cx).update(cx, |s, cx| {
-        cx.notify();
-        s.store.take_alert()
+    // The newest: an older one may wait in front (`super::alert_id`).
+    let a = super::alert_id(cx).and_then(|id| {
+        AppState::global(cx).update(cx, |s, cx| {
+            cx.notify();
+            s.store.take_alert_id(id)
+        })
     });
     match a {
         Some(a) => ControlError::new(ErrorCode::Failed, format!("{}: {}", a.title, a.message)),
@@ -1020,18 +1022,8 @@ fn show(doc: DocId, cx: &mut App) -> Result<gpui::WindowHandle<DocumentWindow>, 
     }
     let before = super::alert_id(cx);
     DocumentWindow::open(&app, doc, cx).map_err(|m| {
-        let a = take_new_alert(before, cx);
+        let a = super::take_new_alert(before, cx);
         ControlError::new(ErrorCode::Failed, a.map_or(m, |a| a.message))
-    })
-}
-
-fn take_new_alert(before: Option<u64>, cx: &mut App) -> Option<AlertItem> {
-    AppState::global(cx).update(cx, |s, cx| {
-        if s.store.alert().map(|a| a.id) == before {
-            return None;
-        }
-        cx.notify();
-        s.store.take_alert()
     })
 }
 
