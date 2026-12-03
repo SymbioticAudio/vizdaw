@@ -79,7 +79,7 @@ fn measuring_busy() -> VizError {
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 
 /// The session holding the engine (0: none), copied from the host slot
-/// each time its lock is let go, so CoreMIDI's thread reads it without a
+/// each time its lock is let go, so the MIDI thread reads it without a
 /// lock (plan 5f-1 ruling F-1: the claims take the holder's learned
 /// messages out of its lanes).
 static HOLDER: AtomicU64 = AtomicU64::new(0);
@@ -113,7 +113,7 @@ fn lock_host() -> HostGuard {
 }
 
 /// The session holding the engine now, without a lock (0: none): for
-/// CoreMIDI's thread (ruling F-1).
+/// the system's MIDI thread (ruling F-1).
 pub(crate) fn holder_now() -> u64 {
     HOLDER.load(Ordering::Relaxed)
 }
@@ -236,7 +236,7 @@ fn offline_input(
     }
 }
 
-/// Where the CoreMIDI sources' messages go: the installed host's engine
+/// Where the MIDI sources' messages go: the installed host's engine
 /// (spec §6.6; set by `install`, Task 12 review M1).
 static MIDI_TO: Mutex<Option<MidiSender>> = Mutex::new(None);
 
@@ -248,26 +248,26 @@ static HELD: HeldKeys = HeldKeys::new();
 static REMATCH: AtomicBool = AtomicBool::new(false);
 
 /// Source messages dropped because `MIDI_TO` was busy (pre-flight M8:
-/// CoreMIDI's thread never waits for it).
+/// the system's MIDI thread never waits for it).
 static MIDI_SOURCE_DROPS: AtomicU64 = AtomicU64::new(0);
 
-/// The record listener on the CoreMIDI sources (plan 5c Task 12): one
+/// The record listener on the MIDI sources (plan 5c Task 12): one
 /// client and port per process, reconnected, never recreated (pre-flight
 /// M7). Live builds only.
-#[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
-static SOURCES: Mutex<Option<platform_macos::midi::SourceListener>> = Mutex::new(None);
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    not(feature = "test-hooks")
+))]
+static SOURCES: Mutex<Option<crate::platform::midi::SourceListener>> = Mutex::new(None);
 
-/// A message from CoreMIDI source `port` at `host_ns` for the engine. It
-/// runs on CoreMIDI's high-priority thread, so it never blocks or
-/// allocates: a busy `MIDI_TO` drops the message and counts it
-/// (pre-flight M8), and the sender itself only tries its lock.
-#[cfg_attr(
-    all(not(target_os = "macos"), not(feature = "test-hooks")),
-    allow(dead_code)
-)]
+/// A message from MIDI source `port` at `host_ns` for the engine. It runs
+/// on the system's high-priority MIDI thread (CoreMIDI's; the sequencer
+/// listener's on Linux), so it never blocks or allocates: a busy
+/// `MIDI_TO` drops the message and counts it (pre-flight M8), and the
+/// sender itself only tries its lock.
 fn midi_from_source(port: SourceKey, host_ns: u64, bytes: &[u8]) {
-    // A panic must not unwind into CoreMIDI (final review T8 m4: this now
-    // runs the surfaces' claims).
+    // A panic must not unwind into the system's MIDI thread (final review
+    // T8 m4: this now runs the surfaces' claims).
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Surface ports and learned messages stay out of the lanes (plan
         // 5f-1 Ruling 17).
@@ -304,20 +304,26 @@ pub fn midi_source_drops() -> u64 {
 
 /// SysEx the record listener dropped for being over its bound (Task 12
 /// review M4).
-#[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    not(feature = "test-hooks")
+))]
 fn listener_drops() -> u64 {
     lock(&SOURCES)
         .as_ref()
-        .map_or(0, platform_macos::midi::SourceListener::dropped)
+        .map_or(0, crate::platform::midi::SourceListener::dropped)
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "test-hooks"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "linux")),
+    feature = "test-hooks"
+))]
 fn listener_drops() -> u64 {
     0
 }
 
-/// Hands `bytes` to the engine as if CoreMIDI source `name` sent them at
-/// `host_ns` (test hook: tests connect no CoreMIDI listener). A connected
+/// Hands `bytes` to the engine as if MIDI source `name` sent them at
+/// `host_ns` (test hook: tests connect no system listener). A connected
 /// fake source's message carries its key.
 #[cfg(feature = "test-hooks")]
 pub fn debug_midi_from_source(name: &str, host_ns: u64, bytes: &[u8]) {
@@ -329,7 +335,7 @@ pub fn debug_midi_from_source(name: &str, host_ns: u64, bytes: &[u8]) {
 }
 
 /// The sources [`set_fake_midi_sources`] makes, and those connected with
-/// their keys, as CoreMIDI's listener has them.
+/// their keys, as the system's listener has them.
 #[cfg(feature = "test-hooks")]
 struct FakeSources {
     present: Vec<MidiPortInfo>,
@@ -434,13 +440,16 @@ fn try_connect_midi_sources() -> Result<(), String> {
     if let Some(f) = lock(&FAKE_SOURCES).as_mut() {
         connect_sources(|keep| f.reconnect(keep));
     }
-    #[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        not(feature = "test-hooks")
+    ))]
     {
         let mut slot = lock(&SOURCES);
         match slot.as_mut() {
             Some(l) => connect_sources(|keep| l.reconnect_keeping(keep)),
             None => {
-                let l = platform_macos::midi::SourceListener::connect_all(
+                let l = crate::platform::midi::SourceListener::connect_all(
                     "VizDAW Record Input",
                     Box::new(midi_from_source),
                 )
@@ -456,10 +465,6 @@ fn try_connect_midi_sources() -> Result<(), String> {
 /// already their keys while a pass runs or a key is held (it takes whether
 /// to): a port that appears then must not cut a track off or hang a note
 /// played thru.
-#[cfg_attr(
-    all(not(target_os = "macos"), not(feature = "test-hooks")),
-    allow(dead_code)
-)]
 fn connect_sources(mut reconnect: impl FnMut(bool) -> Rematch) {
     let pass = lock_host().as_ref().is_some_and(|h| h.record_hold);
     let mut found = reconnect(pass || HELD.any());
@@ -1222,10 +1227,10 @@ fn offline_choice() -> (Option<FakeInput>, Option<f64>) {
 
 /// The MIDI destinations a new destination may play (plan 5d-1 Ruling
 /// 25; "New MIDI Destination…"): the running host's (what its loads
-/// resolve ports against) when there is one; else the system's CoreMIDI
+/// resolve ports against) when there is one; else the system's MIDI
 /// destinations, or offline the fake synth's port when an offline host
 /// would have it (Task 11 review m3). Infallible: the whole body runs
-/// inside `catch_unwind`, so a panic in either CoreMIDI listing (a live
+/// inside `catch_unwind`, so a panic in either system listing (a live
 /// host's ports are one too) answers no ports rather than crossing the
 /// FFI (pre-flight M5; Task 12 review I1). [`lock`] recovers a poisoned
 /// `HOST`, so later callers are unaffected.
@@ -1254,11 +1259,11 @@ fn destination_ports() -> Vec<MidiPortInfo> {
             _ => Vec::new(),
         };
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        platform_macos::midi::list_destinations()
+        crate::platform::midi::list_destinations()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
     }
@@ -1394,7 +1399,7 @@ fn audio_input_channels_body() -> Option<crate::live::InputChannelsRow> {
 /// The MIDI sources a MIDI lane's input picker offers (plan 5d-2 Task 1):
 /// the system's sources but VizDAW's own on a live host; none offline.
 /// Infallible: the body runs inside `catch_unwind`, so a panic in the
-/// CoreMIDI listing answers no sources rather than crossing the FFI (5d-2
+/// system's listing answers no sources rather than crossing the FFI (5d-2
 /// pre-flight M1).
 #[uniffi::export]
 pub fn midi_source_ports() -> Vec<String> {
@@ -1418,11 +1423,11 @@ pub(crate) fn source_ports() -> Vec<MidiPortInfo> {
     if offline_mode() {
         return Vec::new();
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        platform_macos::midi::list_sources()
+        crate::platform::midi::list_sources()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
     }
@@ -1448,7 +1453,7 @@ pub fn engine_active() -> bool {
         .is_some_and(|h| h.engine.state() != PlayState::Stopped)
 }
 
-/// Puts `h` in the host slot and points the CoreMIDI sources at its
+/// Puts `h` in the host slot and points the MIDI sources at its
 /// engine. Only an installed host gets them: a rebuild's host that lost
 /// the slot to a Play is dropped without ever taking them (Task 12
 /// review M1).
@@ -4220,7 +4225,7 @@ mod tests {
         assert_eq!((r, tries), (Err(()), 1));
     }
 
-    /// Pre-flight M8: CoreMIDI's thread never waits for the engine's MIDI
+    /// Pre-flight M8: the MIDI thread never waits for the engine's MIDI
     /// input. With its lock held elsewhere a source's message is dropped
     /// and counted, and the call returns at once.
     #[test]

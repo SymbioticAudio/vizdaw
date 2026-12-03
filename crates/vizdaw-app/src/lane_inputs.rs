@@ -122,7 +122,7 @@ impl SourceRead {
         }
     }
 
-    /// Reads (slow: a CoreMIDI listing and a HAL read; call it off the UI
+    /// Reads (slow: a system MIDI listing and an audio device read; call it off the UI
     /// thread).
     pub fn run(self) -> SourcesRead {
         let midi = self.core.midi_source_ports();

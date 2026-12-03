@@ -66,7 +66,7 @@ pub struct SurfaceRead {
 }
 
 impl SurfaceRead {
-    /// Reads the core (the port list is a CoreMIDI listing on a live Mac).
+    /// Reads the core (the port list is a system MIDI listing on a live host).
     pub fn read(core: &dyn CoreCalls) -> SurfaceRead {
         SurfaceRead {
             rows: core.surface_list(),

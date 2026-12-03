@@ -1544,7 +1544,7 @@ pub trait CoreCalls: Send + Sync {
         vizdaw_ffi::host::audio_input_channels()
     }
     /// The MIDI sources a MIDI track's input picker offers (core
-    /// `midi_source_ports`): none offline or off macOS. Slow (a CoreMIDI
+    /// `midi_source_ports`): none offline. Slow (a system MIDI
     /// listing): call it off the UI thread.
     fn midi_source_ports(&self) -> Vec<String> {
         vizdaw_ffi::host::midi_source_ports()
@@ -1640,8 +1640,8 @@ pub trait CoreCalls: Send + Sync {
     fn surface_list(&self) -> Vec<SurfaceRow> {
         vizdaw_ffi::surfaces::surface_list()
     }
-    /// The MIDI ports the surfaces' transport sees (a CoreMIDI listing on
-    /// a live Mac: call it off the UI thread).
+    /// The MIDI ports the surfaces' transport sees (a system MIDI listing on
+    /// a live host: call it off the UI thread).
     fn surface_ports(&self) -> SurfacePortsRow {
         vizdaw_ffi::surfaces::surface_ports()
     }
@@ -1700,7 +1700,7 @@ pub trait CoreCalls: Send + Sync {
         })
     }
     /// The MIDI destination ports New MIDI Destination and the destination
-    /// editor offer (core `midi_destination_ports`). Slow (a CoreMIDI
+    /// editor offer (core `midi_destination_ports`). Slow (a system MIDI
     /// listing): call it off the UI thread.
     fn midi_destination_ports(&self) -> Vec<String> {
         vizdaw_ffi::host::midi_destination_ports()

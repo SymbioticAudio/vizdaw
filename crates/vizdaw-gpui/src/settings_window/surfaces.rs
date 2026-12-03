@@ -95,8 +95,8 @@ impl SettingsWindow {
         }));
     }
 
-    /// Reads the core off the UI thread (the port list is a CoreMIDI
-    /// listing on a live Mac); a read still out holds off the next. An
+    /// Reads the core off the UI thread (the port list is a system MIDI
+    /// listing on a live host); a read still out holds off the next. An
     /// unchanged read redraws nothing.
     fn read_surfaces(&mut self, cx: &mut Context<Self>) {
         if self.surfaces_reading {

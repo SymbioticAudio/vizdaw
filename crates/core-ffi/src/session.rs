@@ -3588,7 +3588,7 @@ impl Session {
     }
 
     /// "New MIDI Destination…" (plan 5d-1 Ruling 25): a destination named
-    /// `name` playing CoreMIDI destination `port` on `channel` (0–15), one
+    /// `name` playing MIDI destination `port` on `channel` (0–15), one
     /// undo step "Add Destination". `Model` for an empty or over-long name
     /// or port (1–255 characters, no control characters), a port
     /// [`crate::host::midi_destination_ports`] does not list (matched as

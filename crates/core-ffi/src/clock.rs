@@ -4,15 +4,17 @@ use core_model::document::Document;
 use core_model::ids::SeqId;
 use core_model::time::{PPQ, Tick};
 
-/// Now on the host clock in nanoseconds. On macOS this is CoreAudio host
-/// time, the clock of `CACurrentMediaTime` and `CADisplayLink.timestamp`;
-/// elsewhere nanoseconds since the first call.
+/// Now on the host clock in nanoseconds: the audio and MIDI clock. On
+/// macOS this is CoreAudio host time, the clock of `CACurrentMediaTime` and
+/// `CADisplayLink.timestamp`; on Linux `CLOCK_MONOTONIC`, the clock of
+/// PipeWire's cycles and the sequencer's stamps; elsewhere nanoseconds
+/// since the first call.
 pub fn now_ns() -> u64 {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        platform_macos::midi::now_ns()
+        crate::platform::midi::now_ns()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         use std::sync::OnceLock;
         use std::time::Instant;
@@ -34,5 +36,32 @@ pub fn ticks_per_second(doc: &Document, seq: Option<SeqId>, tick: Tick) -> f64 {
         PPQ as f64 / d
     } else {
         default
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The playhead, gesture stamps and MIDI share PipeWire's and the
+    /// sequencer's clock: `CLOCK_MONOTONIC`, read beside it, also when this
+    /// is the first call (host track H3).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_clock_is_the_audio_clock() {
+        let monotonic = || {
+            let mut t = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: `t` is a valid timespec to write; the clock exists.
+            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+            t.tv_sec as i128 * 1_000_000_000 + t.tv_nsec as i128
+        };
+        for _ in 0..2 {
+            let (before, now, after) = (monotonic(), super::now_ns() as i128, monotonic());
+            assert!(
+                now >= before - 50_000_000 && now <= after + 50_000_000,
+                "now_ns {now} is not CLOCK_MONOTONIC ({before}..{after})"
+            );
+        }
     }
 }
