@@ -359,7 +359,7 @@ fn io(e: std::io::Error) -> VizError {
     }
 }
 
-/// The platform importer: ExtAudioFile on macOS, CAF only elsewhere.
+/// The platform importer: ExtAudioFile on macOS; WAV and VizDAW CAF at the project rate elsewhere.
 pub fn importer() -> Box<dyn MediaImporter> {
     #[cfg(target_os = "macos")]
     {
@@ -367,7 +367,7 @@ pub fn importer() -> Box<dyn MediaImporter> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Box::new(CafImporter)
+        Box::new(core_media::import::FileImporter)
     }
 }
 

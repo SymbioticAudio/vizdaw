@@ -1316,26 +1316,21 @@ fn import_as_new_project() {
             .iter()
             .all(|n| n.expression.len() == 2)
     );
-    // The regions, online, with the source's audio; B's crossfade. macOS
-    // only: converting the audio needs the system importer, which Linux
-    // CI lacks (as 6c's crossfade convert test).
-    #[cfg(target_os = "macos")]
-    {
-        let hash = core_media::caf::hash_file(&p.pkg.join("Media/stereo.caf")).unwrap();
-        let (ra, ri) = (&a.tracks[1].regions, &i.tracks[1].regions);
-        assert_eq!(ri.len(), 2);
-        for (x, y) in ra.iter().zip(ri) {
-            assert_eq!(
-                (x.tick, x.offset, x.length, x.fade_in, x.crossfade),
-                (y.tick, y.offset, y.length, y.fade_in, y.crossfade)
-            );
-            assert_eq!(y.media_hash.as_deref(), Some(hash.as_str()));
-        }
-        assert!(!ri[0].crossfade && ri[1].crossfade);
-        let media = t.s.media().unwrap();
-        assert_eq!(media.len(), 1);
-        assert!(media.iter().all(|m| m.offline.is_none()), "{media:?}");
+    // The regions, online, with the source's audio; B's crossfade.
+    let hash = core_media::caf::hash_file(&p.pkg.join("Media/stereo.caf")).unwrap();
+    let (ra, ri) = (&a.tracks[1].regions, &i.tracks[1].regions);
+    assert_eq!(ri.len(), 2);
+    for (x, y) in ra.iter().zip(ri) {
+        assert_eq!(
+            (x.tick, x.offset, x.length, x.fade_in, x.crossfade),
+            (y.tick, y.offset, y.length, y.fade_in, y.crossfade)
+        );
+        assert_eq!(y.media_hash.as_deref(), Some(hash.as_str()));
     }
+    assert!(!ri[0].crossfade && ri[1].crossfade);
+    let media = t.s.media().unwrap();
+    assert_eq!(media.len(), 1);
+    assert!(media.iter().all(|m| m.offline.is_none()), "{media:?}");
     // The maps, markers and song info.
     assert_eq!(i.tempo, a.tempo);
     assert!(i.tempo.iter().any(|p| p.2), "the ramp");
@@ -1513,7 +1508,7 @@ fn import_not_enough_space_refuses() {
 }
 
 /// An 8-bit mono WAV at 8 kHz holding `frames` frames of silence.
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")] // 8-bit WAV: needs a format only the system importer reads
 fn wav8(frames: u32) -> Vec<u8> {
     let mut w = b"RIFF".to_vec();
     w.extend_from_slice(&(36 + frames).to_le_bytes());
@@ -1533,7 +1528,7 @@ fn wav8(frames: u32) -> Vec<u8> {
 
 /// A mono 16-bit 48 kHz FLAC of `blocks` silent blocks of 4096 frames
 /// (verbatim subframes) whose header gives no length (total samples 0).
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")] // FLAC: needs a format only the system importer reads
 fn flac_of_unknown_length(blocks: u8) -> Vec<u8> {
     fn crc8(b: &[u8]) -> u8 {
         b.iter().fold(0u8, |mut c, x| {
@@ -1589,7 +1584,7 @@ fn flac_of_unknown_length(blocks: u8) -> Vec<u8> {
 /// probed, so a file whose stated duration understates it (here an 8 kHz
 /// 8-bit WAV said to last half a second, which converts to 18 times its
 /// size) cannot fill the disk; nothing is left.
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")] // 8-bit WAV at 8 kHz: needs a rate change and a format only the system importer reads
 #[test]
 fn import_rechecks_the_space_from_the_probe() {
     let _g = serial();
@@ -1628,7 +1623,7 @@ fn import_rechecks_the_space_from_the_probe() {
 /// probe says 0 frames) imports in full when the disk has room, and is
 /// stopped, leaving nothing, when it has not (the recorder's stop reserve
 /// stays free).
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")] // FLAC: needs a format only the system importer reads
 #[test]
 fn a_file_with_no_length_is_bounded_by_the_disk() {
     let _g = serial();
@@ -1737,7 +1732,7 @@ fn import_refused_files() {
 /// few hundred bytes whose shared arrays would write out terabytes) is
 /// refused before it is converted: the import ends at once with the
 /// plug-in in place, no settings, and a Left out line saying why.
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")] // AU state: a macOS plug-in format
 #[test]
 fn binary_au_state_is_refused_unconverted() {
     let _g = serial();

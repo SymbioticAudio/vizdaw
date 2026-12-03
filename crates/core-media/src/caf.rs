@@ -378,7 +378,7 @@ fn be_u32(b: &[u8], at: usize) -> Option<u32> {
 
 /// Reads exactly `buf.len()` bytes at `at`, or fewer at the end of the
 /// file; returns how many.
-fn read_full(file: &File, buf: &mut [u8], at: u64) -> Result<usize, MediaError> {
+pub(crate) fn read_full(file: &File, buf: &mut [u8], at: u64) -> Result<usize, MediaError> {
     let mut got = 0usize;
     while got < buf.len() {
         let rest = buf.get_mut(got..).unwrap_or(&mut []);

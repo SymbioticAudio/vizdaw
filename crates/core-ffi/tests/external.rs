@@ -8,7 +8,9 @@
 //! at 1 s, so two regions use the tone. One test at a time: the engine
 //! host is process-wide.
 //!
-//! Applying an edit imports a WAV: those tests are macOS only.
+//! Applying an edit imports a WAV at the project's rate, which every
+//! platform reads. The one test that applies an edit at another rate is
+//! macOS only: Linux has no resampler yet (host track H4).
 
 mod common;
 
@@ -23,6 +25,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
+use vizdaw_ffi::MediaRow;
 use vizdaw_ffi::bounce::{BounceRangeRow, BounceRequestRow, BounceSourceRow, ContainerRow};
 use vizdaw_ffi::external::copy_name;
 use vizdaw_ffi::host::{force_offline, reset_host};
@@ -31,8 +34,9 @@ use vizdaw_ffi::{
     ExternalEditStateRow, FadeRow, FadeShapeRow, ImportTargetRow, JobRow, JobStateRow,
     ProjectFormatRow, SequenceEdit, Session, VizError,
 };
+// Only the 44.1 kHz test, which needs a rate change, reads the origin.
 #[cfg(target_os = "macos")]
-use vizdaw_ffi::{MediaOriginRow, MediaRow};
+use vizdaw_ffi::MediaOriginRow;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -293,7 +297,6 @@ fn media_samples(
 
 /// A 16-bit WAV of silence (`media_pool.rs`'s, any channel count;
 /// pre-flight M7: `PcmWriter` refuses three channels).
-#[cfg(target_os = "macos")]
 fn wav_at(path: &Path, rate: u32, channels: u16, frames: u32) {
     let data = frames * u32::from(channels) * 2;
     let mut b = Vec::new();
@@ -314,13 +317,11 @@ fn wav_at(path: &Path, rate: u32, channels: u16, frames: u32) {
 }
 
 /// The editor's save: the copy removed and written again (`wav_at`).
-#[cfg(target_os = "macos")]
 fn replace_with_wav(copy: &Path, channels: u16, rate: u32, frames: u32) {
     let _ = std::fs::remove_file(copy);
     wav_at(copy, rate, channels, frames);
 }
 
-#[cfg(target_os = "macos")]
 fn media_row(s: &Session, id: u64) -> MediaRow {
     s.media().unwrap().into_iter().find(|m| m.id == id).unwrap()
 }
@@ -637,7 +638,7 @@ fn copies_are_kept_until_close_then_trashed() {
 }
 
 /// Ruling 3 (pre-flight I1, M14): a titled Save As neither moves nor
-/// copies the copy; it stays watched at the old package (and on macOS
+/// copies the copy; it stays watched at the old package (and
 /// still applies), and closing the new package leaves it.
 #[test]
 fn save_as_leaves_the_copies_where_they_are() {
@@ -665,16 +666,11 @@ fn save_as_leaves_the_copies_where_they_are() {
         copy.is_file(),
         "the new package's tidy leaves the old one's files"
     );
-    #[cfg(target_os = "macos")]
-    {
-        // macOS only: importing a WAV goes through ExtAudioFile (the CAF
-        // importer reads CAF only).
-        replace_with_wav(&copy, 2, 48_000, 24_000);
-        let job = p.s.apply_external_edit(p.second, row.path.clone()).unwrap();
-        assert_eq!(wait_job(&p.s, job).state, JobStateRow::Done);
-        let m = media_row(&p.s, p.region(p.second).media.unwrap());
-        assert!(new.join(&m.path).is_file(), "imported into the new package");
-    }
+    replace_with_wav(&copy, 2, 48_000, 24_000);
+    let job = p.s.apply_external_edit(p.second, row.path.clone()).unwrap();
+    assert_eq!(wait_job(&p.s, job).state, JobStateRow::Done);
+    let m = media_row(&p.s, p.region(p.second).media.unwrap());
+    assert!(new.join(&m.path).is_file(), "imported into the new package");
     p.s.close().unwrap();
     assert!(
         copy.is_file(),
@@ -751,11 +747,7 @@ fn the_apps_spelling_of_the_copy_applies_after_save_as_spelled_otherwise() {
             p.s.apply_external_edit(p.second, held.clone())
                 .unwrap_or_else(|e| panic!("{spelling}: {e}"));
         let j = wait_job(&p.s, job);
-        // macOS only: importing a WAV goes through ExtAudioFile (the CAF
-        // importer reads CAF only); elsewhere the job ends Failed.
-        #[cfg(target_os = "macos")]
         assert_eq!(j.state, JobStateRow::Done, "{spelling}: {j:?}");
-        let _ = j;
     }
     let other = Path::new(&held).with_file_name("other.wav");
     std::fs::copy(&held, &other).unwrap();
@@ -911,7 +903,7 @@ fn reload_finds_the_copy_or_says_it_is_gone() {
 
 /// Review Focus 2: a mono, shorter edit at another rate relinks that
 /// region alone as one step "External Edit"; its fades are clamped.
-#[cfg(target_os = "macos")] // macOS only: importing a WAV goes through ExtAudioFile (the CAF importer reads CAF only)
+#[cfg(target_os = "macos")] // needs a rate change: the edit is 44.1 kHz in a 48 kHz project (host track H4)
 #[test]
 fn a_shorter_mono_edit_relinks_the_region() {
     let _g = serial();
@@ -965,7 +957,6 @@ fn a_shorter_mono_edit_relinks_the_region() {
     p.s.close().unwrap();
 }
 
-#[cfg(target_os = "macos")] // macOS only: importing a WAV goes through ExtAudioFile (the CAF importer reads CAF only)
 #[test]
 fn undo_restores_the_original_span() {
     let _g = serial();
@@ -993,12 +984,10 @@ fn undo_restores_the_original_span() {
 }
 
 /// One bad edit: what it is, how the editor writes it, the message.
-#[cfg(target_os = "macos")]
 type Case<'a> = (&'a str, &'a dyn Fn(&Path), Option<&'a str>);
 
 /// Review Focus 2 (pre-flight I3): an empty, garbage or 3-channel edit is
 /// a Failed job, the document unchanged, what it imported removed.
-#[cfg(target_os = "macos")] // macOS only: importing a WAV goes through ExtAudioFile (the CAF importer reads CAF only)
 #[test]
 fn an_unreadable_or_wide_edit_changes_nothing() {
     let _g = serial();
@@ -1040,9 +1029,39 @@ fn an_unreadable_or_wide_edit_changes_nothing() {
     p.s.close().unwrap();
 }
 
+/// Review Focus 5: an edit saved at another sample rate is a Failed job
+/// that names the file's rate, and changes nothing. Linux has no
+/// resampler yet (host track H4); the system importer converts.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn an_edit_saved_at_another_rate_changes_nothing() {
+    let _g = serial();
+    let p = build(BitDepthRow::Int24, true);
+    let pkg = p.pkg();
+    let copy = PathBuf::from(p.s.open_external(p.second).unwrap().path);
+    let region = p.region(p.second);
+    let undo = p.s.snapshot().unwrap().undo_label;
+    let before = cafs(&pkg);
+    replace_with_wav(&copy, 2, 44_100, 4_410);
+    let job =
+        p.s.apply_external_edit(p.second, copy.display().to_string())
+            .unwrap();
+    let j = wait_job(&p.s, job);
+    assert_eq!(j.state, JobStateRow::Failed, "{j:?}");
+    assert!(
+        j.message
+            .as_deref()
+            .is_some_and(|m| m.contains("the file is 44100 Hz")),
+        "{j:?}"
+    );
+    assert_eq!(p.region(p.second), region, "unchanged");
+    assert_eq!(p.s.snapshot().unwrap().undo_label, undo);
+    assert_eq!(cafs(&pkg), before, "what it imported is removed");
+    p.s.close().unwrap();
+}
+
 /// Review Focus 3 (pre-flight M10): an edit of a region deleted meanwhile
 /// is dropped, what it imported removed, and the copy forgotten.
-#[cfg(target_os = "macos")] // macOS only: importing a WAV goes through ExtAudioFile (the CAF importer reads CAF only)
 #[test]
 fn an_edit_of_a_deleted_region_is_dropped() {
     let _g = serial();
@@ -1087,7 +1106,6 @@ fn an_edit_of_a_deleted_region_is_dropped() {
 /// is relinked where it is now; after a split the part keeping the ID
 /// takes the whole edit (offset 0, its length) and the other keeps the
 /// original.
-#[cfg(target_os = "macos")] // macOS only: importing a WAV goes through ExtAudioFile (the CAF importer reads CAF only)
 #[test]
 fn a_split_or_moved_region_is_relinked_where_it_is() {
     let _g = serial();
@@ -1141,7 +1159,6 @@ fn a_split_or_moved_region_is_relinked_where_it_is() {
 /// Final review M10: a second Open on an edited region names its copy after
 /// the media the edits started from, so names do not grow on every round
 /// trip ("tone edit 2", not "tone edit 1 edit 1").
-#[cfg(target_os = "macos")] // macOS only: importing a WAV goes through ExtAudioFile (the CAF importer reads CAF only)
 #[test]
 fn a_round_trip_does_not_grow_the_name() {
     let _g = serial();
@@ -1176,7 +1193,6 @@ fn a_round_trip_does_not_grow_the_name() {
 /// Final review M12: a region sharing edited media with a region whose
 /// copy is live in this session (a split part with a new ID) has no edit
 /// of its own: Reload says so, not that a copy is gone.
-#[cfg(target_os = "macos")] // macOS only: importing a WAV goes through ExtAudioFile (the CAF importer reads CAF only)
 #[test]
 fn a_part_of_an_edited_region_has_no_edit_of_its_own() {
     let _g = serial();

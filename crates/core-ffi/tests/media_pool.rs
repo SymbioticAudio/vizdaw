@@ -30,13 +30,11 @@ fn caf(path: &Path, rate: u32, ch: u16, frames: usize, depth: BitDepth, value: f
 }
 
 /// A 16-bit PCM WAV of silence at 48 kHz.
-#[cfg(target_os = "macos")]
 fn wav(path: &Path, channels: u16, frames: u32) {
     wav_at(path, 48_000, channels, frames);
 }
 
 /// A 16-bit PCM WAV of silence at `rate`.
-#[cfg(target_os = "macos")]
 fn wav_at(path: &Path, rate: u32, channels: u16, frames: u32) {
     let data = frames * u32::from(channels) * 2;
     let mut b = Vec::new();
@@ -294,9 +292,39 @@ fn relink_uses_a_file_already_in_the_package() {
     s.close().unwrap();
 }
 
+/// A WAV at the project's rate relinks on every platform; a wide one is refused.
+#[test]
+fn a_wav_at_the_project_rate_relinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = caf(
+        &dir.path().join("z.caf"),
+        48_000,
+        2,
+        4800,
+        BitDepth::Float32,
+        0.25,
+    );
+    let (s, pkg, id) = saved_demo_with(dir.path(), &src);
+    let good = dir.path().join("good.wav");
+    wav(&good, 2, 9600);
+    let j = wait(&s, s.relink_media(id, good.display().to_string()).unwrap());
+    assert_eq!(j.created, vec![id], "{j:?}");
+    let r = row(&s, id);
+    assert_eq!((r.sample_rate, r.frames, r.offline), (48_000, 9600, None));
+    let before = media_files(&pkg);
+    let wide = dir.path().join("wide.wav");
+    wav(&wide, 4, 9600);
+    let j = wait(&s, s.relink_media(id, wide.display().to_string()).unwrap());
+    assert!(
+        j.created.is_empty() && j.problems.iter().any(|p| p.contains("two channels")),
+        "{j:?}"
+    );
+    assert_eq!(media_files(&pkg), before);
+}
+
 /// Review Focus 4.
-// Resampling and WAV decoding need the system importer (ExtAudioFile);
-// elsewhere the CAF importer converts depth only (core-media Ruling 8).
+// Resampling needs the system importer (ExtAudioFile); elsewhere only the
+// depth converts, until host track H4.
 #[cfg(target_os = "macos")]
 #[test]
 fn relink_refuses_short_and_wide_files_and_converts_rates() {
@@ -488,8 +516,8 @@ fn an_import_never_takes_a_name_the_history_references() {
 
 /// 5a Task 11 review Minor 6: converting an item never claims the name of
 /// a missing one.
-// Resampling and WAV decoding need the system importer (ExtAudioFile);
-// elsewhere the CAF importer converts depth only (core-media Ruling 8).
+// Resampling needs the system importer (ExtAudioFile); elsewhere only the
+// depth converts, until host track H4.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_conversion_never_claims_a_missing_items_name() {
@@ -611,8 +639,8 @@ fn names_compare_without_case() {
 /// Preflight M2: a relink to a file at another rate rescales the item's
 /// regions by the rate ratio, and the engine's media table names the new
 /// file.
-// Resampling and WAV decoding need the system importer (ExtAudioFile);
-// elsewhere the CAF importer converts depth only (core-media Ruling 8).
+// Resampling needs the system importer (ExtAudioFile); elsewhere only the
+// depth converts, until host track H4.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_relink_at_another_rate_rescales_regions_and_reaches_the_engine() {
