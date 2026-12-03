@@ -7619,8 +7619,9 @@ impl Session {
     /// under `Media/Recorded/`, armed MIDI lanes record what they hear, and
     /// at Stop everything recorded becomes one undo step "Record". `Model`
     /// when no armed lane has an input, an audio lane names a channel the
-    /// input does not have, or the spec is out of range; `Busy` while
-    /// recording or finishing a pass,
+    /// input does not have, the spec is out of range, or a locked length
+    /// would drop the whole pass (from its end, or a punch that is never
+    /// reached); `Busy` while recording or finishing a pass,
     /// while an edit is open, while a project format change has not been
     /// applied (review I-1), or when the disk is almost full. While it
     /// records (plan 5c Ruling 17) Play, Locate, Set Loop, another Record,
@@ -7924,6 +7925,16 @@ fn recover_into_lanes(
     }
 }
 
+/// Where the Play of a pass at `at` starts: `bars` bars earlier, at the
+/// sequence's start at the earliest.
+fn pre_rolled(s: &core_model::sequence::Sequence, at: Tick, bars: u8) -> Tick {
+    let bar = s.meter.entry_at(at).meter.bar_ticks();
+    Tick(
+        at.0.saturating_sub(bar.saturating_mul(i64::from(bars)))
+            .max(-s.start_offset.0),
+    )
+}
+
 impl Session {
     fn press_pass(&self, keep: bool) -> Result<(), VizError> {
         let mut inner = self.lock_inner();
@@ -7931,6 +7942,71 @@ impl Session {
             Some(r) => r.press(keep),
             None => Err(crate::events::bad("nothing is recording")),
         }
+    }
+
+    /// Where Record starts in sequence `id`: the position as heard.
+    fn record_position(&self, inner: &Inner, id: SeqId) -> Tick {
+        match host::position(self.id) {
+            Some((sq, t)) if sq == id => t,
+            _ => match (inner.cursor, inner.cursor_seq) {
+                (Some(t), None) => t,
+                (Some(t), Some(sq)) if sq == id => t,
+                _ => Tick::ZERO,
+            },
+        }
+    }
+
+    /// Why a pass without a loop would record nothing in a sequence whose
+    /// length is locked, if so: it ends by itself at the length, so a take
+    /// from there (the Play starts at bar 1), a punch from there, or one
+    /// the Play starts behind is never recorded and would be dropped
+    /// without a word. `None` also for what `start_recording` refuses.
+    fn lost_at_locked_end(
+        &self,
+        inner: &Inner,
+        seq: u64,
+        spec: &crate::record::RecordSpecRow,
+    ) -> Option<&'static str> {
+        let doc = inner.doc();
+        let id = seq_id(doc, seq).ok()?;
+        let s = doc.sequence(id).ok()?;
+        let core_model::sequence::SeqLength::Locked(len) = s.length else {
+            return None;
+        };
+        if spec.looped {
+            return None;
+        }
+        let rate = f64::from(doc.settings().format.sample_rate);
+        let tempo =
+            core_engine::schedule::TempoTable::build(&s.tempo, Tick(-s.start_offset.0), rate);
+        let frame = |t: Tick| tempo.tick_to_frame(t);
+        let end = frame(len);
+        let at = self.record_position(inner, id);
+        let Some(punch) = &spec.punch else {
+            return match frame(at).cmp(&end) {
+                std::cmp::Ordering::Less => None,
+                std::cmp::Ordering::Equal => Some(
+                    "The playhead is at the end of this sequence, whose length is locked. \
+                     Move it back, or unlock the length, to record.",
+                ),
+                std::cmp::Ordering::Greater => Some(
+                    "The playhead is past the end of this sequence, whose length is locked. \
+                     Move it back, or unlock the length, to record.",
+                ),
+            };
+        };
+        if frame(Tick(punch.start)) >= end {
+            return Some(
+                "The punch range is past the end of this sequence, whose length is locked. \
+                 Move it back, or unlock the length, to record.",
+            );
+        }
+        // From the end or later the Play starts at bar 1.
+        let from = frame(pre_rolled(s, at, spec.pre_roll_bars));
+        (from < end && from >= frame(Tick(punch.end))).then_some(
+            "The playhead is past the punch range, and this sequence's length is locked. \
+             Move the playhead back to record.",
+        )
     }
 
     /// [`Session::record`].
@@ -7953,6 +8029,10 @@ impl Session {
             return Err(VizError::Busy {
                 message: "Finish the open edit first.".into(),
             });
+        }
+        // Before anything lands or rolls.
+        if let Some(why) = self.lost_at_locked_end(&inner, seq, &spec) {
+            return Err(crate::events::bad(why));
         }
         // A Record while a pass writes lands it first (plan 5e-1 Ruling
         // 23), before the recording is planned on the document.
@@ -8026,19 +8106,8 @@ impl Session {
         let rate = f64::from(format.sample_rate);
         let origin = Tick(-s.start_offset.0);
         let tempo = core_engine::schedule::TempoTable::build(&s.tempo, origin, rate);
-        let at = match host::position(self.id) {
-            Some((sq, t)) if sq == id => t,
-            _ => match (inner.cursor, inner.cursor_seq) {
-                (Some(t), None) => t,
-                (Some(t), Some(sq)) if sq == id => t,
-                _ => Tick::ZERO,
-            },
-        };
-        let bar = s.meter.entry_at(at).meter.bar_ticks();
-        let play_from = Tick(
-            at.0.saturating_sub(bar.saturating_mul(i64::from(spec.pre_roll_bars)))
-                .max(origin.0),
-        );
+        let at = self.record_position(&inner, id);
+        let play_from = pre_rolled(s, at, spec.pre_roll_bars);
         let frame = |t: i64| tempo.tick_to_frame(Tick(t));
         // Count-in (plan 5d-1 Ruling 7): one click per beat of the meter at
         // the roll point, at its tempo, before the transport rolls.
