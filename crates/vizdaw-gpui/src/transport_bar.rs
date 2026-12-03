@@ -214,8 +214,8 @@ pub mod colors {
     }
     /// The Step Entry pill's fill (Swift `TransportItemViews.swift:204`),
     /// which an on control in a popover, sheet or plug-in window takes
-    /// too: the accent at 0.18 over the bar. A chosen tool or an on bar
-    /// button is [`chosen`].
+    /// too, and an on bar button that is disabled: the accent at 0.18
+    /// over the bar. A chosen tool or an on bar button is [`chosen`].
     pub fn on() -> u32 {
         on_of(current())
     }
@@ -894,6 +894,17 @@ pub(crate) fn chosen<E: Styled>(e: E) -> E {
     e.bg(rgb(fill)).text_color(rgb(ink))
 }
 
+/// `e`, on, drawn [`chosen`] while it can be pressed. A disabled one
+/// keeps its disabled text on the accent's tint ([`colors::on`]): it
+/// still shows it is on, not that it can be pressed.
+fn on_face<E: Styled>(e: E, enabled: bool) -> E {
+    if enabled {
+        chosen(e)
+    } else {
+        e.bg(rgb(colors::on()))
+    }
+}
+
 fn color(enabled: bool) -> Rgba {
     rgb(if enabled {
         colors::text()
@@ -1194,7 +1205,7 @@ fn replace_overdub(
 ) -> AnyElement {
     let enabled = !r.recording;
     let button = face("replace-overdub", r.mode_title, enabled, colors::button())
-        .when(r.overdub, chosen)
+        .when(r.overdub, |b| on_face(b, enabled))
         .w(px(MODE))
         .child(scope.control_with(
             "button",
@@ -1219,7 +1230,7 @@ fn count_in(
 ) -> AnyElement {
     let enabled = !r.recording;
     let button = face("count-in", "Count-in", enabled, colors::button())
-        .when(r.count_in, chosen)
+        .when(r.count_in, |b| on_face(b, enabled))
         .w(px(COUNT_IN))
         .child(scope.control_with(
             "button",
@@ -1271,7 +1282,7 @@ fn click_item(
 ) -> AnyElement {
     let enabled = c.known;
     let toggle = face("click-toggle", bar_items::CLICK, enabled, colors::button())
-        .when(c.on, chosen)
+        .when(c.on, |b| on_face(b, enabled))
         .w(px(CLICK_TOGGLE))
         .child(scope.control_with(
             "button",

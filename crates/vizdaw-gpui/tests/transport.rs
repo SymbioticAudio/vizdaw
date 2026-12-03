@@ -971,6 +971,43 @@ fn replace_overdub_and_count_in_switch_the_record_modes(cx: &mut TestAppContext)
     assert_eq!(s.with_doc(|d| d.record().count_in_bars()), 0);
 }
 
+/// A chosen button that can't be pressed (Overdub or Count-in while
+/// recording) shows the disabled look: the accent's tint, as the Step
+/// Entry pill, under disabled text; never the full accent of one that
+/// can.
+#[gpui::test]
+fn a_disabled_chosen_button_shows_the_disabled_look(cx: &mut TestAppContext) {
+    use vizdaw_gpui::transport_bar::colors::{chosen_of, on_of};
+    let fill = |c: u32| gpui::Background::from(gpui::Hsla::from(gpui::rgb(c)));
+    let mut s = setup(cx, armed_fake());
+    s.resize(WIDE);
+    s.set_bar(RECORD_BAR);
+    s.update_model(|d| d.record_mut().set_count_in(2));
+    let labels = ["Record mode: Overdub", "Count-in"];
+    let ids: Vec<String> = vizdaw_app::theme::themes()
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    for recording in [false, true] {
+        if recording {
+            s.click("button", "Record");
+            assert!(s.recording());
+        }
+        for id in &ids {
+            let t = s.use_theme(id);
+            let (accent, tint) = (fill(chosen_of(t).0), fill(on_of(t)));
+            for label in labels {
+                assert_eq!(s.value("button", label), "on", "{id} {label}");
+                assert_eq!(s.enabled("button", label), !recording, "{id} {label}");
+                let quads = s.quads_in("button", label, 0.);
+                let has = |f: &gpui::Background| quads.iter().any(|q| q.background == *f);
+                assert_eq!(has(&accent), !recording, "{id} {label}: the accent");
+                assert_eq!(has(&tint), recording, "{id} {label}: the tint");
+            }
+        }
+    }
+}
+
 /// The Step Entry summary follows step entry's value, dot and triplet.
 #[gpui::test]
 fn the_step_summary_follows_the_value(cx: &mut TestAppContext) {
@@ -1955,10 +1992,10 @@ fn the_tempo_edit_works_in_every_size_theme_and_folded(cx: &mut TestAppContext) 
                 a.prefs
                     .set_transport_bar(&TransportLayout { items })
                     .unwrap();
-                a.appearance.set_theme(theme, &mut a.prefs).unwrap();
                 cx.notify();
             });
-            s.cx.run_until_parked();
+            // Switched as the app does, so the bar is drawn in it.
+            s.use_theme(theme);
             s.double_click("textfield", "Tempo Readout");
             assert!(s.focused("Tempo Readout"), "{theme} {size:?}");
             let bpm = format!("{}", 60 + 2 * i + j);
