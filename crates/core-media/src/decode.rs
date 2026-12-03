@@ -40,6 +40,12 @@ use symphonia::core::packet::Packet;
 const MAX_CHANNELS: usize = 64;
 /// The most frames one packet may stand for (2²⁰).
 const MAX_PACKET_FRAMES: u64 = 1 << 20;
+/// The longest run of failed packets left out at the end of a file (a tag
+/// that looks like frames, F7): at most this many packets, or fewer bytes
+/// than [`TAIL_BYTES`]. A longer run is damage (Task 4 review I1: a second
+/// file joined on, at another rate, would be cut without a word).
+const TAIL_PACKETS: u32 = 2;
+const TAIL_BYTES: u64 = 4096;
 /// Frames of silence handed on at a time.
 const SILENCE_FRAMES: usize = 8192;
 /// What the system importer leaves out at the start of an MP3 that has no
@@ -689,7 +695,8 @@ impl Out {
 /// Decodes the packets of `o`'s track (Ruling 8, F2, F7). A packet that fails
 /// before the first good one is silence of its length; one that fails after
 /// it refuses the file once a good packet follows, and is left out at the
-/// end. A FLAC frame must start where the last one ended.
+/// end if the run is short (a tag, F7), else refuses the file. A FLAC frame
+/// must start where the last one ended.
 fn run(
     path: &Path,
     mut o: Opened<'_>,
@@ -711,6 +718,8 @@ fn run(
     let mut good = false;
     // The frames given when a packet after a good one failed.
     let mut bad: Option<u64> = None;
+    // The run of failed packets since then: packets and bytes.
+    let (mut bad_packets, mut bad_bytes) = (0u32, 0u64);
     let mut samples: Vec<f32> = Vec::new();
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -758,7 +767,14 @@ fn run(
                 out.silence(length, sink)?;
             }
             Err(_) => {
-                bad.get_or_insert(out.given);
+                let given = *bad.get_or_insert(out.given);
+                bad_packets = bad_packets.saturating_add(1);
+                bad_bytes = bad_bytes.saturating_add(packet.data.len() as u64);
+                // Too long for a tag: damage, whether a good packet follows
+                // or the file ends.
+                if bad_packets > TAIL_PACKETS && bad_bytes >= TAIL_BYTES {
+                    return Err(damaged_at(given));
+                }
             }
         }
         reached.set(out.given as f64 / rate);

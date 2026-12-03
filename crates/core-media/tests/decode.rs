@@ -6,7 +6,7 @@ mod common;
 
 use common::{
     Codec, CountingAlloc, SILENT_AAC, Said, aiff16, alac_m4a, flac, flac_at, is_tone, m4a, measure,
-    mp3_frame, mp4, nested_chaps, scaled, sine, smpb,
+    mp3_frame, mp3_frame_at, mp4, nested_chaps, scaled, sine, smpb,
 };
 use core_media::MediaError;
 use core_media::caf::CafReader;
@@ -231,6 +231,40 @@ fn a_bad_mp3_frame_is_silence_damage_or_left_out() {
     );
     let src = file(dir.path(), "c.mp3", &[good.repeat(39), bad].concat());
     assert_eq!(decoded(&src, 44_100).unwrap().len(), 2 * 39 * 1152);
+}
+
+/// Task 4 review I1: two MP3s joined, the second at another rate. Its
+/// frames all fail to decode, a run far longer than a tag at the end, so the
+/// file is refused, not cut after the first. Two failed frames or under
+/// 4 KiB at the end are still left out (F7).
+#[test]
+fn an_mp3_that_changes_rate_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("pkg");
+    let first = mp3_frame(9).repeat(20);
+    for (name, rest) in [
+        ("a.mp3", mp3_frame_at(48_000, 9).repeat(20)),
+        ("b.mp3", mp3_frame_at(48_000, 14).repeat(5)),
+    ] {
+        let src = file(dir.path(), name, &[first.clone(), rest].concat());
+        // 20 frames, less the decoder's delay: 22 511 at 44.1 kHz, 0.51 s.
+        let want = refusal(&src, "damaged 0.5 s in");
+        assert_eq!(decoded(&src, 44_100).unwrap_err().to_string(), want);
+        assert_eq!(go(&src, &pkg).unwrap_err().to_string(), want);
+        media_is_empty(&pkg);
+    }
+    // Two of them, or a short tail of 3 under 4 KiB: left out.
+    for (name, rest) in [
+        ("c.mp3", mp3_frame_at(48_000, 14).repeat(2)),
+        ("d.mp3", mp3_frame_at(48_000, 1).repeat(3)),
+    ] {
+        let src = file(dir.path(), name, &[first.clone(), rest].concat());
+        assert_eq!(
+            decoded(&src, 44_100).unwrap().len(),
+            2 * 20 * 1152,
+            "{name}"
+        );
+    }
 }
 
 /// Whether `lame` runs here; without it the test is skipped, unless

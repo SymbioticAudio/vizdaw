@@ -185,12 +185,22 @@ pub fn nested_chaps(levels: usize) -> Vec<u8> {
 /// bit rate with this index (1: 32 kbit/s, 9: 128, 14: 320): a header,
 /// then zeros (side info and body).
 pub fn mp3_frame(bit_rate_index: u8) -> Vec<u8> {
+    mp3_frame_at(44_100, bit_rate_index)
+}
+
+/// [`mp3_frame`] at 44 100, 48 000 or 32 000 Hz.
+pub fn mp3_frame_at(rate: usize, bit_rate_index: u8) -> Vec<u8> {
     let kbps = [
         0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
     ];
-    let size = 144_000 * kbps[usize::from(bit_rate_index)] / 44_100;
+    let code = match rate {
+        44_100 => 0,
+        48_000 => 1,
+        _ => 2,
+    };
+    let size = 144_000 * kbps[usize::from(bit_rate_index)] / rate;
     let mut f = vec![0u8; size];
-    f[..4].copy_from_slice(&[0xFF, 0xFB, bit_rate_index << 4, 0x00]);
+    f[..4].copy_from_slice(&[0xFF, 0xFB, bit_rate_index << 4 | code << 2, 0x00]);
     f
 }
 
