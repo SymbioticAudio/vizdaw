@@ -497,3 +497,51 @@ Inventory 45–55.
 - Icons where Swift showed text (the list under the inventory), the tools aside.
 - Hover opening of the bar's submenus, and the MIDI FX settings' controls (their own rows).
 - Rewriting git history for the badge (OWNER 2).
+
+## Outcome
+
+Eleven tasks (5073232e plan commit; implementation 292a1cd2..9dbdd9fd, then 3f87054e and this docs commit). The order was 1 to 9, 11, 10. `next` was merged in at 9802557c, 8df58246, 5619f0ac and 66ed7d47, the last before the docs and with docs changes only. A preflight found F1-F20 before Task 1. Tasks 1, 2, 4 and 11 had a review by a subagent, with nothing Critical or Important and no fix round. The controller read the diffs of Tasks 3 and 5-9.
+
+Every place of the inventory has its icon but **row 40**: the GPUI app has no "Destination of ‹track›" menu on the left pane's MIDI strip (backlog; slice 10r, Task 11). Beyond the inventory, the notes of the Import Stems Folder sheet, which came in by a merge, use the shared icon rows.
+
+**The owner's decisions (2026-12-02), as built:**
+
+- **OWNER 1: (a).** The owner's glyphs are used in official builds, built in from a folder outside the repo. `LICENSE`'s section 7 is taken to cover shipping them (ruling 2 below has the gap in its words).
+- **OWNER 2: (a),** the recommendation; the owner was told that the controller goes with it. The badge is glyph-10 in brand builds and the standard link elsewhere. Its coordinates are out of the tree (F7).
+- **OWNER 3 and 4:** the tools and Loop are icons only.
+
+**The controller's rulings, with their cost if wrong:**
+
+1. The preflight's recommended rulings of F1-F5 and F9-F20 override the plan's text. Cost: rework in the named task. The ones that changed what was built:
+   - F1 and F4: one names baseline for both platforms. A line has the element's path, in tree order; the Settings scenes have the tab strip only. Cost: a renamed control in a Settings tab's body is left to the `settings_*` tests.
+   - F2: Task 2 waited for slice-fixes in `next`, and the registry has one `registry()`. Cost: the wait.
+   - F3: the glyph check is in `crates/vizdaw-app/build/brand.rs`, with `Option<&str>` constants. Cost: none, a file layout.
+   - F5: `plain_source()`, and an atlas key by case, not by role. Cost: none.
+   - F10: the tests ask for an icon by name and hold the whole table. Cost: a few lines of tests.
+   - F11: the bypassed EQ takes the transport bar's disabled colour. Cost: one line.
+   - F13: one hover title an element. Cost: none.
+   - F14: one `tests/icon_support`. Cost: none.
+   - F16: Merge's error is all in the warning colour, as Swift's was. Cost: one colour.
+   - F17: the shared menu face and menu rows take the icon wherever they draw; a "✓" in a title stays. Cost: a mixed look in some menus (backlog).
+   - F18: Settings › Co-Producer is 724 high, so that its window stays as high as it was. Cost: the last rows on a full tab (backlog).
+   - F19: the Linux and release packaging are not in this slice. Cost: a release with the standard icons, if the backlog row is forgotten.
+2. F6: `LICENSE` is not touched. The owner is told that its words name only the SymbioticBrand library. Cost: an owner edit to `LICENSE`.
+3. F7: the badge's coordinates leave the tree, also from slice 10l's plan, and the git history stays. The owner was told on 2026-12-02 and has not objected. Cost: a later rewrite is no harder than now.
+4. F8: Settings › Co-Producer keeps the standard link icon in every build. Cost: one line in `source()`.
+5. Order: Task 1 before slice-fixes was in `next`, Task 11 before Task 10. No cost was stated.
+6. Task 9's scan: the stems sheet's "◀ beat" and "beat ▶" stay text, as "◀ Song" does. They are accessible names. Cost: a listed exception by file and text.
+7. After Task 11's review: `brand-icons.sh` also sets `GIT_ALLOW_PROTOCOL=none` (3f87054e), which keeps an older git from fetching. Cost: one line. The other script minors are in the backlog.
+
+**Found on the way and fixed:** the badge's coordinates were also in slice 10l's plan (Task 11). Settings › Co-Producer had no test that its fullest state fits; it has one (Task 8).
+
+**Not run or not verified:**
+
+- **Linux:** nothing of this slice has run there yet. `icon_names.txt` was made on the Mac and read for platform differences; only the CI run can confirm it. The checklist's Linux cells wait for that run.
+- **By eye:** nobody has looked at the icons, on any platform: M44 and L51 are open. The tests check the frames, the colours and that every icon has ink. No test sees a hover title shown.
+- **`make-gpui-app.sh` as a whole** has not run with the brand step: its steps were run one by one, on a stand-in bundle. Not checked: the signing after the app's icon goes in, and the app itself.
+- **`brand-icons.sh`** ran on the Mac only (bash 3.2, git 2.54). That an older git refuses the fetch was not tried.
+- **The brand build** (in Task 11, on the Mac): `app_icon`, `brand_build`, `co_producer_badge`, `icons` and `icon_names` passed with the real glyphs, and clippy was clean. The full suites were not run in it.
+- **The plain build:** the suites of `vizdaw-app` and `vizdaw-gpui` passed at 9dbdd9fd (3485 tests, macOS). On the last merge (66ed7d47) fmt and workspace clippy are clean, and `icon_names`, `icons`, `stems` and `app_icon` passed. The other crates' suites were not run in this slice's tasks.
+- **The e2e:** `gpui_draws_the_icons_over_the_channel` and `gpui_themes_and_the_strip_over_the_channel` passed on macOS before 0cea8c5b was committed. The full e2e suite was not run in this slice's tasks.
+
+**Left out, with backlog rows:** "Icon design gaps", "Icon licence in packaging" (**needed before 27.1.0 ships**: the GPUI app carries no `THIRD-PARTY.txt` yet), "Brand glyphs in release and Linux packaging", "The left strip's Destination menu", "Escape doesn't close the mixer strips' own menus", and the reviews' minors in "GPUI slice 10s: review leftovers".

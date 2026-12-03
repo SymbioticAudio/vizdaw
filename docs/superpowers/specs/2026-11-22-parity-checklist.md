@@ -482,6 +482,27 @@ is one site used by four callers.
 | Keys settings: save keys file | (save panel) | S7 (on screen: pending) | S7 (owner's manual check) |
 | Keys settings: open keys file | (open panel) | S7 (on screen: pending) | S7 (owner's manual check) |
 
+## Icons (missed by the parity audits; slice 10s)
+
+The audits looked at commands, windows and sheets, so they missed that the
+GPUI app drew characters or nothing where the Swift app drew icons. The rows
+are the groups of slice 10s's inventory
+(`docs/superpowers/plans/2026-12-02-gpui-slice-10s-icons.md`). The tests are
+in vizdaw-gpui's `icons.rs` where no file is named. Nobody has looked at the
+icons on a screen yet: M44 and L51.
+
+| Icons | Mac | Linux |
+|---|---|---|
+| Tool pickers: arrangement, Piano Roll, Drum Grid (1–3; icons only, by the owner's decision) | S10s (`the_tools_are_icons`, `the_drum_tools_are_icons`, `gpui_draws_the_icons_over_the_channel`; on screen: M44) | |
+| Transport bar (4–14; Loop is an icon only, by the owner's decision) | S10s (`the_transport_bar_draws_its_icons`, `a_disabled_transport_button_draws_a_disabled_icon`, `a_command_button_fits_its_icon`, `a_folded_loop_stays_text`, `the_transport_hover_titles_are_swifts`; `command_icons_are_swifts` (vizdaw-app `bar_items.rs`); `gpui_draws_the_icons_over_the_channel`; the hover titles and the rest on screen: M44) | |
+| Editor bars, and the Sequences pane's + (15–22) | S10s (`the_editor_bars_draw_their_icons`; on screen: M44) | |
+| Banners, the status line and the empty states (23–33) | S10s (`the_banners_lead_with_their_icon`, `the_status_line_and_the_learn_banner_lead_with_an_icon`, `the_empty_states_show_their_icon`, `a_small_pane_still_shows_the_empty_text`; on screen: M44) | |
+| Track headers, strips, menus, MIDI FX and Select and Modify (34–39, 41–44) | S10s (`a_track_header_shows_its_kind`, `the_strip_draws_its_icons`, `a_chosen_menu_item_has_a_check`, `remove_and_notice_icons`; on screen: M44) | |
+| The check in the left MIDI strip's destination menu (40) | open: the GPUI app has no such menu (slice 10r, Task 11) | |
+| Sheets, the Media Pool and Settings (45–55), and the notes of the Import Stems Folder sheet, which is new in 27.1 | S10s (`a_sheets_warning_and_error_lead_with_an_icon`, `a_merge_warns_with_an_icon`, `the_stems_notes_lead_with_an_icon`, `the_report_and_the_pool_warn_with_an_icon`, `the_chosen_command_has_a_check`, `every_settings_tab_has_its_icon`; `the_fullest_tab_fits_its_window` (`settings_co_producer.rs`); on screen: M44) | |
+| Brand glyphs: the Co-Producer badge, Loop and Settings › Automation in official builds, and the app's icon on macOS (56–58; used by the owner's decision of 2026-12-02) | S10s (`a_brand_build_has_the_glyphs_in_three_places`, which checks them only in a brand build, and `a_plain_build_has_the_mit_icons` (vizdaw-app `app_icon.rs`); `brand_build.rs`; `the_badge_draws_the_icon` (`co_producer_badge.rs`). The app's icon has no test. By eye, still open: M44) | |
+| Every icon is drawn, in every theme, and no name moved | S10s (`every_icon_draws_ink_at_every_size_in_every_theme`, `every_icon_is_drawn_somewhere`, `no_source_file_draws_a_stand_in_glyph`; `the_names_are_the_ones_before_the_icons` (`icon_names.rs`)) | |
+
 ## Manual checks
 
 Sources: `docs/testing/manual-checks.md` (the open list) and the README
@@ -522,12 +543,12 @@ a group of by-eye steps the GPUI app must pass.
 | External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | S10g (CI run 46977203173; on screen: L38; a save at another sample rate is refused until H4) |
 | Host-integration keyboards (plan 5f-4) | S9d (the keyboard over the channel; on screen: M24) | S9d (the keyboard over the channel) |
 | Window, main views and panes (plan 7a) | 199–206: S6a–S10n (`gpui_window_views_and_panes_over_the_channel`; `panes` tests; 203's Inspector and 204's Inspector view: S10m (`gpui_the_midi_fx_section_and_the_inspector_name_the_destination`); 204's Sequences view: S10n (`gpui_the_sequences_pane_makes_renames_and_deletes`); 204's Media Pool view: S10j; 205's Plug-ins view: `the_plugins_pane_browses_and_a_pick_goes_on_the_target_strip`) | S10j (CI run 46766261639), S10m (CI run 46862644538), S10n (CI run 46920014944) |
-| Themes and the channel strip (plan 7b) | open: 210–211's region colours and 215's Console look (plan 10t, branch slice-icons); 216's user themes (deferred by the owner, 2026-12-01) and its no-brand check (plan 10s, branch slice-icons). 207–209 and 212–214: S9b, S10a (`gpui_themes_and_the_strip_over_the_channel`; `theme_tokens`, `theme_chrome`, `channel_strip` and `mixer_slots` tests; 214's older build: Swift only) | |
+| Themes and the channel strip (plan 7b) | open: 210–211's region colours and 215's Console look (plan 10t, branch slice-icons); 216's user themes (deferred by the owner, 2026-12-01). 216's no-brand check: S10s (`a_plain_build_has_the_mit_icons`, and the icon tests, which run in plain builds; by eye, still open: M44). 207–209 and 212–214: S9b, S10a (`gpui_themes_and_the_strip_over_the_channel`; `theme_tokens`, `theme_chrome`, `channel_strip` and `mixer_slots` tests; 214's older build: Swift only) | |
 | Audio editor (plan 7c) | S10f (bar, canvas, handles, typed boxes, Normalize, zoom, ⌘5, `state.get audio_editor`; on screen: M31) | S10f (CI run 46571354712; on screen: L37) |
 | Clean-up (plan 7d) | S10m (226's Write hold: `gpui_a_held_fast_forward_key_lands_one_write_pass`; 232's inspector fade: `inspector` tests; the rest by hand: M38) | S10m (CI run 46862644538; on screen: L44) |
 | Tracks (plan tracks) | S10h (step 234's routing row; the rest: owner's check M33) | S10h (CI run 46699195908) |
 | MIDI input effects (plan 5g-1) | S10h (`lane.set_input_fx` on the channel only; the section: S10m (`midi_fx_section` tests; its per-effect settings: later)) | S10h (CI run 46699195908), S10m (CI run 46862644538) |
-| MIDI strips (plan 5g-1b) | S10m (245's MIDI FX section: `gpui_the_midi_fx_section_and_the_inspector_name_the_destination`; the rest S6b) | S10m (CI run 46862644538) |
+| MIDI strips (plan 5g-1b) | S10m (245's MIDI FX section: `gpui_the_midi_fx_section_and_the_inspector_name_the_destination`; the rest S6b). Open: Swift's left pane had the strip's name as a "Destination of ‹track›" menu; here it is text (slice 10r, Task 11; the track header's picker and the Inspector set it) | S10m (CI run 46862644538) |
 | MPE input and output (plan 5g-2) | S10h (251, and 252's menu half; by ear: M33), S10q (`gpui_records_mpe_as_per_note_expression`) | S10h (CI run 46699195908); S10q (CI run 47016753646) |
 | MIDI files (plan 6a) | S7c (sheets), S10k (`gpui_midi_files_round_trip_over_the_channel`; 260: the drop, `file_drop` tests; by hand: M36; 261: S10q (`open_files` tests; by hand: M42); 266: S10m (`gpui_the_inspector_renames_a_region`)) | S10k (CI run 46800483293; on screen: L42), S10m (CI run 46862644538); S10q (CI run 47016753646; on screen: L48) |
 | Export for another DAW (plan 6b) | S7c (sheets), S10k (`gpui_exports_for_another_daw_over_the_channel`; 273's drop then export: `drop_import` tests; by hand: M36, M18) | S10k (CI run 46800483293; on screen: L42) |
@@ -596,8 +617,9 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 These contradict rows that tests or earlier looks had passed. The recording,
 menu, scan, MIDI port, plug-in and bar findings are fixed and merged (PR #36,
 CI run 47071821533 on macOS and Linux). Nobody has looked at the fixes by
-hand yet: M46 and L53 stay open. The icon and theme rows stay open (plans 10s
-and 10t).
+hand yet: M46 and L53 stay open. The icons are fixed in slice 10s (branch
+slice-icons; by eye, still open: M44 and L51). The theme row stays open (plan
+10t).
 
 | Finding | Rows it touches | Where |
 |---|---|---|
@@ -608,10 +630,11 @@ and 10t).
 | MIDI ports with short names (for example "MIDI" or "DAW") were missing from Add Surface and the pickers | Surfaces; track inputs; MIDI destinations; learned controls | Fixed in PR #36: 64e6f241 (ports go by their full names; a saved short name still connects when one port has it), 00724c31 (Record says when a saved short name is shared, and refuses when no armed track could record), 76050169 and e75c3c30 (a port that appears or becomes unique during or after a pass keeps its track). Tests: `core-engine/tests/ports.rs`, `core-ffi/tests/shared_ports.rs`, `the_destination_editor_knows_a_short_named_port`. macOS only: Linux has no MIDI port names until host track H3 |
 | Plug-ins with one name in AU, CLAP and VST3 could not be told apart | Plug-ins (instrument menu, plug-in browser, Plugins pane, Settings › Plug-ins); Plugin Manager | Fixed in PR #36: 5ee46488 (a folder per format in the instrument menu, the effect browser and the Settings EQ picker; the slot's hover help names the format), d27ba83c (Settings › Plug-ins switches a format off: hidden, not scanned, songs keep loading), 6b707053 and ee5f68d6 (a switch during a scan loses no entry and cancels no other format's scan). Tests: `one_name_in_two_formats_is_told_apart_in_the_instrument_menu`, `the_instrument_menu_has_a_folder_per_format`, `a_format_that_is_off_is_hidden_and_not_scanned_but_still_loads`, `a_format_switched_off_during_a_scan_loses_no_entry`, and the e2e `gpui_plugins_are_picked_from_their_formats_folders` and `gpui_a_format_switched_off_is_not_offered_or_scanned_but_still_loads` |
 | A double-click on Tempo or Sig did nothing | The transport bar's fields | Fixed in PR #36: fac0aaef (the field opens in place and changes the entry in effect at the playhead, one undo step; refused while recording), 6d1a7aa1 (a field left open changes only the entry it was opened on). Tests: `a_double_click_on_tempo_and_sig_edits_them_in_place`, `the_tempo_field_changes_the_point_in_effect_at_the_playhead`, `each_readout_edit_is_one_undo_step_of_the_lists_name`, `a_readout_changes_only_the_entry_it_was_opened_on`, and the e2e `gpui_edits_the_tempo_and_signature_on_the_bar` |
-| The app draws almost none of the icons the Swift app drew | every row ticked here that shows an icon (buttons, banners, sheets, Settings tabs) | Open: plan 10s, branch slice-icons |
+| The app draws almost none of the icons the Swift app drew | every row ticked here that shows an icon (buttons, banners, sheets, Settings tabs) | Fixed in slice 10s, on this branch (slice-icons, 292a1cd2..9dbdd9fd): the rows of "Icons (missed by the parity audits; slice 10s)", with their tests, among them `no_source_file_draws_a_stand_in_glyph` and the e2e `gpui_draws_the_icons_over_the_channel`. macOS only so far: Linux waits for the CI run |
 | Console and the other themes lost their drawing style | Themes and the channel strip (plan 7b); Settings: Appearance; the six-theme looks in `manual-checks.md` | Open: plan 10t, branch slice-icons |
 
-By eye and by hand: M46 (Mac) and L53 (Linux) in `manual-checks.md`.
+By eye and by hand: M46 (Mac) and L53 (Linux) in `manual-checks.md`; the
+icons: M44 and L51.
 
 ## Linux gaps
 

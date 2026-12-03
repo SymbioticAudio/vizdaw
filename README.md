@@ -63,7 +63,7 @@ These worked in the retired Swift app and are still to be ported:
 
 - User themes.
 - The settings of each MIDI input effect.
-- Most of the icons, and the themes' drawing styles.
+- The themes' drawing styles.
 
 On Linux, live audio and MIDI input and output wait for the PipeWire and
 ALSA work (host track H3); until then the Linux app runs on an offline
@@ -138,6 +138,9 @@ which includes parts under the GNU AGPLv3 (JUCE).
 VizDAW's own build links SymbioticAudio's branded icons under a GPL section
 7 additional permission (see LICENSE). The artwork stays all rights reserved
 and is not covered by the GPL.
+
+The standard and angular icons in `crates/vizdaw-app/assets/icons/` are
+symbiotic-design's, under the MIT licence.
 
 Release builds will carry Dusk Audio Multi-Q (GPL-3.0-only), built with JUCE
 (AGPLv3) and clap-juce-extensions (MIT), with their licence texts and the
