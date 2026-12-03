@@ -471,3 +471,60 @@ fn the_transport_hover_titles_are_swifts() {
     );
     assert_eq!(pane_help(PaneSide::Right, None), "Right Pane");
 }
+
+/// Every button `label` in the scene holds exactly `icon`, and there are
+/// `count` of them.
+fn all_draw(s: &mut scenes::Setup, label: &str, icon: AppIcon, count: usize) {
+    let buttons = top_down(s, label);
+    assert_eq!(buttons.len(), count, "{label}: {buttons:?}");
+    let icons = s.icons();
+    for b in &buttons {
+        assert_eq!(holds(&icons, b), vec![icon], "{label}");
+    }
+}
+
+#[gpui::test]
+fn the_editor_bars_draw_their_icons(cx: &mut TestAppContext) {
+    use vizdaw_app::sequences::NEW_SEQUENCE;
+    use vizdaw_gpui::audio_editor::{
+        SHORTER_WAVEFORM, TALLER_WAVEFORM, ZOOM_IN as AUDIO_ZOOM_IN, ZOOM_OUT as AUDIO_ZOOM_OUT,
+    };
+    use vizdaw_gpui::detail_pane::CLOSE;
+    use vizdaw_gpui::drum_grid::ADD_ROW;
+    use vizdaw_gpui::piano_roll::{SHORTER_ROWS, TALLER_ROWS, ZOOM_IN, ZOOM_OUT};
+
+    // The arrangement's own, alone.
+    let mut s = scenes::arrangement(cx);
+    all_draw(
+        &mut s,
+        vizdaw_gpui::arrangement::ZOOM_OUT,
+        AppIcon::ZoomOut,
+        1,
+    );
+    all_draw(
+        &mut s,
+        vizdaw_gpui::arrangement::ZOOM_IN,
+        AppIcon::ZoomIn,
+        1,
+    );
+
+    // The Piano Roll's bar, under the arrangement's.
+    let mut s = scenes::editor(cx, DetailEditorKind::PianoRoll);
+    all_draw(&mut s, ZOOM_OUT, AppIcon::ZoomOut, 2);
+    all_draw(&mut s, ZOOM_IN, AppIcon::ZoomIn, 2);
+    all_draw(&mut s, SHORTER_ROWS, AppIcon::Collapse, 1);
+    all_draw(&mut s, TALLER_ROWS, AppIcon::Expand, 1);
+    all_draw(&mut s, CLOSE, AppIcon::Close, 1);
+
+    let mut s = scenes::audio_editor(cx, true);
+    all_draw(&mut s, AUDIO_ZOOM_OUT, AppIcon::ZoomOut, 2);
+    all_draw(&mut s, AUDIO_ZOOM_IN, AppIcon::ZoomIn, 2);
+    all_draw(&mut s, SHORTER_WAVEFORM, AppIcon::Collapse, 1);
+    all_draw(&mut s, TALLER_WAVEFORM, AppIcon::Expand, 1);
+
+    let mut s = scenes::editor(cx, DetailEditorKind::DrumGrid);
+    all_draw(&mut s, ADD_ROW, AppIcon::Add, 1);
+
+    let mut s = scenes::sequences(cx);
+    all_draw(&mut s, NEW_SEQUENCE, AppIcon::Add, 1);
+}

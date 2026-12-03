@@ -729,7 +729,7 @@ fn bar(
     let add_row = crate::sheet_host::with_help(
         transport_bar::cluster_button(
             "drum-add-row",
-            Face::Text("+"),
+            Face::Icon(AppIcon::Add),
             ADD_ROW,
             None,
             true,

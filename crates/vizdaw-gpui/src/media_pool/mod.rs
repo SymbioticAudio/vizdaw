@@ -23,6 +23,7 @@ use vizdaw_app::{DocId, DocumentModel, panels};
 use crate::app_state::AppState;
 use crate::file_menu::choose_at;
 use crate::file_panels::PanelPlace;
+use crate::icons::Face;
 use crate::registry::RegistryScope;
 use crate::sheet_host::{Ask, AskSheet, ButtonRole, Sheet, SheetButton};
 use crate::sheets::copies_offer::CopiesOfferSheet;
@@ -648,7 +649,7 @@ pub fn draw_report<V: PoolView>(
     });
     let dismiss = button(
         ("pool-dismiss", 0),
-        PoolLabels::DISMISS,
+        Face::Text(PoolLabels::DISMISS),
         PoolLabels::DISMISS_LABEL,
         true,
         None,
@@ -687,7 +688,7 @@ pub fn draw_report<V: PoolView>(
 /// error colour.
 pub fn button(
     id: (&'static str, usize),
-    title: &'static str,
+    title: Face<'static>,
     label: &'static str,
     enabled: bool,
     help: Option<&str>,
@@ -695,6 +696,7 @@ pub fn button(
     scope: &mut RegistryScope,
 ) -> gpui::Stateful<gpui::Div> {
     let t = tokens();
+    let title = title.element(scope);
     let face = div()
         .id(id)
         .relative()

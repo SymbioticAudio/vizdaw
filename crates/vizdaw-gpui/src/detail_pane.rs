@@ -20,6 +20,7 @@ use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
 use crate::strip_chart::{self, StripChart, StripChartState};
 use crate::transport_bar::{self, colors};
+use vizdaw_app::app_icon::AppIcon;
 
 /// The pane's group in the tree, and its picker's label (Swift
 /// `PaneSide.bottom.title`).
@@ -112,9 +113,9 @@ fn detail(
         .child(
             transport_bar::cluster_button(
                 "close-detail",
-                Face::Text("\u{2715}"),
+                Face::Icon(AppIcon::Close),
                 CLOSE,
-                None,
+                Some(CLOSE),
                 true,
                 colors::bar(),
                 scope,

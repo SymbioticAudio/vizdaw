@@ -711,7 +711,7 @@ pub(crate) fn no_sequence(
 ) -> AnyElement {
     let button = crate::media_pool::button(
         ("no-sequence-new", 0),
-        vizdaw_app::sequences::NEW_SEQUENCE,
+        Face::Text(vizdaw_app::sequences::NEW_SEQUENCE),
         vizdaw_app::sequences::NEW_SEQUENCE,
         true,
         None,
@@ -1094,9 +1094,9 @@ pub(crate) fn toolbar(
     }));
     let zoom_out = transport_bar::cluster_button(
         "zoom-out",
-        Face::Text("\u{2212}"),
+        Face::Icon(AppIcon::ZoomOut),
         ZOOM_OUT,
-        None,
+        Some(ZOOM_OUT),
         true,
         bar_colors::button(),
         scope,
@@ -1104,9 +1104,9 @@ pub(crate) fn toolbar(
     .on_click(cx.listener(|this, _, _, cx| this.zoom_by(ZOOM_STEP, cx)));
     let zoom_in = transport_bar::cluster_button(
         "zoom-in",
-        Face::Text("+"),
+        Face::Icon(AppIcon::ZoomIn),
         ZOOM_IN,
-        None,
+        Some(ZOOM_IN),
         true,
         bar_colors::button(),
         scope,

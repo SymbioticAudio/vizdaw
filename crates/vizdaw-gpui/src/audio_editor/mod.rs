@@ -42,6 +42,7 @@ use crate::list_editor::{Entry, bar_menu};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
 use crate::transport_bar::{self, colors as bar_colors};
+use vizdaw_app::app_icon::AppIcon;
 
 /// The pane in the tree (`S/AudioEditorPane.swift:28-30`).
 pub const PANE_GROUP: &str = "Audio Editor Pane";
@@ -488,17 +489,17 @@ fn text_button(
     )
 }
 
-/// A glyph button whose label is its help.
+/// An icon button whose label is its help.
 fn icon_button(
     id: &'static str,
-    glyph: &str,
+    icon: AppIcon,
     label: &'static str,
     scope: &mut RegistryScope,
 ) -> gpui::Stateful<gpui::Div> {
     crate::sheet_host::with_help(
         transport_bar::cluster_button(
             id,
-            Face::Text(glyph),
+            Face::Icon(icon),
             label,
             None,
             true,
@@ -582,22 +583,22 @@ fn bar(
     // The zoom and the waveform height (`:137-151`).
     type Act = fn(&mut DocumentModel);
     let mut zoom = group();
-    let buttons: [(&'static str, &str, &'static str, Act); 2] = [
+    let buttons: [(&'static str, AppIcon, &'static str, Act); 2] = [
         (
             "audio-editor-zoom-out",
-            "\u{2212}",
+            AppIcon::ZoomOut,
             ZOOM_OUT,
             DocumentModel::audio_zoom_out,
         ),
         (
             "audio-editor-zoom-in",
-            "+",
+            AppIcon::ZoomIn,
             ZOOM_IN,
             DocumentModel::audio_zoom_in,
         ),
     ];
-    for (id, glyph, label, act) in buttons {
-        zoom = zoom.child(icon_button(id, glyph, label, scope).on_click(cx.listener(
+    for (id, icon, label, act) in buttons {
+        zoom = zoom.child(icon_button(id, icon, label, scope).on_click(cx.listener(
             move |this, _, _, cx| {
                 this.audio_editor.close_menu();
                 this.with_model(cx, act);
@@ -613,22 +614,22 @@ fn bar(
         )),
     );
     let mut height = group();
-    let buttons: [(&'static str, &str, &'static str, Act); 2] = [
+    let buttons: [(&'static str, AppIcon, &'static str, Act); 2] = [
         (
             "audio-editor-shorter",
-            "\u{25bf}",
+            AppIcon::Collapse,
             SHORTER_WAVEFORM,
             DocumentModel::audio_shorter,
         ),
         (
             "audio-editor-taller",
-            "\u{25b5}",
+            AppIcon::Expand,
             TALLER_WAVEFORM,
             DocumentModel::audio_taller,
         ),
     ];
-    for (id, glyph, label, act) in buttons {
-        height = height.child(icon_button(id, glyph, label, scope).on_click(cx.listener(
+    for (id, icon, label, act) in buttons {
+        height = height.child(icon_button(id, icon, label, scope).on_click(cx.listener(
             move |this, _, _, cx| {
                 this.audio_editor.close_menu();
                 this.with_model(cx, act);
