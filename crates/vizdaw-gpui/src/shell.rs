@@ -3136,7 +3136,7 @@ fn bar_state(
         can_play: s.can_play(doc),
         has_sequence: d.selected_seq().is_some(),
         looping: d.looping(),
-        field_texts: TransportField::ALL
+        field_texts: TransportField::EVERY
             .into_iter()
             .map(|f| (f, fields_model::field_text(d, f)))
             .collect(),

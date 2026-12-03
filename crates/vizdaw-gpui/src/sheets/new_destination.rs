@@ -6,12 +6,13 @@
 //! control channel nothing shows and nothing is read (Ruling 3). Add runs
 //! on the sheet's own document and is off until the draft can be added.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px, rgb,
+    ParentElement, StatefulInteractiveElement, Styled, Window, deferred, div, px, rgb,
 };
 use vizdaw_app::DocId;
 use vizdaw_app::destination_sheets::{
@@ -23,6 +24,7 @@ use vizdaw_app::take_commands::take_track;
 use super::audio_format::row;
 use crate::app_state::AppState;
 use crate::controls::stepper::{Range, stepper_buttons};
+use crate::popup_list::{popup_anchor, popup_list};
 use crate::registry::RegistryScope;
 use crate::sheet_host::{ButtonRole, Sheet, SheetButton};
 use crate::strip_palette::tokens;
@@ -59,6 +61,14 @@ pub(crate) fn message_line(t: &str, error: bool, scope: &mut RegistryScope) -> g
     line(t, scope).text_color(rgb(c))
 }
 
+/// The system's MIDI destinations, as a sheet reads them.
+pub(crate) struct DestinationPorts {
+    /// Their full names.
+    pub names: Vec<String>,
+    /// The short names that mean one of them, each with its full name.
+    pub short: HashMap<String, String>,
+}
+
 /// Reads the MIDI destination ports on the background executor, then
 /// runs `then` on `view` with them, in the window that asked. A window
 /// that closed meanwhile, or one already showing a sheet, drops the read
@@ -68,7 +78,7 @@ pub(crate) fn read_ports_then(
     cx: &mut gpui::Context<crate::shell::DocumentWindow>,
     then: impl FnOnce(
         &mut crate::shell::DocumentWindow,
-        Vec<String>,
+        DestinationPorts,
         &mut Window,
         &mut gpui::Context<crate::shell::DocumentWindow>,
     ) + 'static,
@@ -77,7 +87,12 @@ pub(crate) fn read_ports_then(
     cx.spawn_in(window, async move |this, cx| {
         let ports = cx
             .background_executor()
-            .spawn(async move { core.midi_destination_ports() })
+            .spawn(async move {
+                DestinationPorts {
+                    names: core.midi_destination_ports(),
+                    short: core.midi_destination_short_names(),
+                }
+            })
             .await;
         this.update_in(cx, |view, window, cx| {
             if view.sheet_label().is_none() {
@@ -143,9 +158,19 @@ pub(crate) fn picker(
             window.refresh();
         });
     face.when(is_open, |d| {
-        let rows = titles.iter().enumerate().map(|(i, title)| {
+        let frame = div()
+            .id("destination-list")
+            .flex()
+            .flex_col()
+            .min_w(px(120.))
+            .py_1()
+            .bg(rgb(colors::list()))
+            .border_1()
+            .border_color(rgb(colors::border()));
+        let mut list = popup_list(frame, scope).key(("destination-list", which));
+        for (i, title) in titles.iter().enumerate() {
             let (open, on_pick) = (open.clone(), on_pick.clone());
-            div()
+            let item = div()
                 .id(("destination-item", i))
                 .relative()
                 .px_3()
@@ -159,27 +184,15 @@ pub(crate) fn picker(
                     on_pick(i, window, cx);
                     window.refresh();
                     cx.stop_propagation();
-                })
-        });
+                });
+            list = list.row(item, title == chosen);
+        }
         d.child(
-            div().absolute().top_full().left_0().child(
-                deferred(
-                    anchored().snap_to_window().child(
-                        div()
-                            .id("destination-list")
-                            .occlude()
-                            .flex()
-                            .flex_col()
-                            .min_w(px(120.))
-                            .py_1()
-                            .bg(rgb(colors::list()))
-                            .border_1()
-                            .border_color(rgb(colors::border()))
-                            .children(rows),
-                    ),
-                )
-                .with_priority(3),
-            ),
+            div()
+                .absolute()
+                .top_full()
+                .left_0()
+                .child(deferred(popup_anchor().child(list)).with_priority(3)),
         )
     })
     .into_any_element()
@@ -367,7 +380,7 @@ pub fn show(
         let draft = view
             .with_model(cx, |d| {
                 let row = take_track(d, seq, lane)?;
-                begin_new_destination(d, seq, &row, ports, false)
+                begin_new_destination(d, seq, &row, ports.names, false)
             })
             .flatten();
         let Some(draft) = draft else { return };

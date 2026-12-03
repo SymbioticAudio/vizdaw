@@ -51,6 +51,7 @@
 
 use crate::appearance::ThemedCorners as _;
 use crate::midi_fx::FxLane;
+use crate::popup_list::{PopupList, popup_anchor};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -72,10 +73,10 @@ use vizdaw_app::mixer::layout::{
 };
 use vizdaw_app::mixer::meters::{METER_PERIOD, POLL_INTERVAL};
 use vizdaw_app::mixer::{
-    AutomationModes, BrowserTarget, GroupLabels, InstrumentMenu, InstrumentMenuItem, InstrumentRow,
-    MeterLevel, MidiControl, MidiStripLabels, MidiStripMath, MixerColumn, MixerModel,
-    MixerPlacement, NO_TRACK_THROUGH_STRIP, SendLabels, SlotLabels, SlotMenuItem, SlotPlace,
-    SlotState, StripPalette, VcaStripLabels, midi_fx_key,
+    AutomationModes, BrowserTarget, GroupLabels, InstrumentChoice, InstrumentMenu,
+    InstrumentMenuItem, InstrumentRow, MeterLevel, MidiControl, MidiStripLabels, MidiStripMath,
+    MixerColumn, MixerModel, MixerPlacement, NO_TRACK_THROUGH_STRIP, SendLabels, SlotLabels,
+    SlotMenuItem, SlotPlace, SlotState, StripPalette, VcaStripLabels, midi_fx_key,
 };
 use vizdaw_app::plugin_browser::SEARCH;
 use vizdaw_app::view::StripFocus;
@@ -328,8 +329,8 @@ pub struct MixerView {
     area: Rc<Cell<Bounds<Pixels>>>,
     boxes: HashMap<(ColumnKey, BoxKind), Entity<NumberBox>>,
     pub(crate) menu: Option<(u64, StripMenu)>,
-    /// The row of the open menu whose submenu is open.
-    submenu: Option<usize>,
+    /// The open submenus of the open menu: each depth's row.
+    submenu: Vec<usize>,
     insert_drag: Option<InsertDrag>,
     pub(crate) rename: Option<RenameField>,
     /// The instrument menu's state while it is the open menu.
@@ -418,7 +419,7 @@ impl MixerView {
             area: Rc::default(),
             boxes: HashMap::new(),
             menu: None,
-            submenu: None,
+            submenu: vec![],
             insert_drag: None,
             rename: None,
             pointer_menu: None,
@@ -686,9 +687,9 @@ impl MixerView {
         cx.notify();
     }
 
-    /// The open menu's open submenu: its row.
-    pub fn submenu(&self) -> Option<usize> {
-        self.submenu
+    /// The open menu's open submenus: each depth's row.
+    pub fn submenu(&self) -> &[usize] {
+        &self.submenu
     }
 
     pub(crate) fn toggle_menu(&mut self, strip: u64, which: StripMenu, cx: &mut Context<Self>) {
@@ -697,7 +698,7 @@ impl MixerView {
         } else {
             Some((strip, which))
         };
-        self.submenu = None;
+        self.submenu.clear();
         self.pointer_menu = None;
         self.bar_menu = None;
         cx.notify();
@@ -706,7 +707,7 @@ impl MixerView {
     /// Opens a context menu (a right-click).
     pub(crate) fn open_menu(&mut self, strip: u64, which: StripMenu, cx: &mut Context<Self>) {
         self.menu = Some((strip, which));
-        self.submenu = None;
+        self.submenu.clear();
         self.pointer_menu = None;
         self.bar_menu = None;
         cx.notify();
@@ -729,7 +730,7 @@ impl MixerView {
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
-        self.submenu = None;
+        self.submenu.clear();
         self.pointer_menu = None;
         self.bar_menu = None;
         cx.notify();
@@ -776,10 +777,11 @@ impl MixerView {
     /// Synth's, at `at`: the instrument menu there (Swift
     /// `InstrumentMenu.popUp`, `S/MixerView.swift:356-391`). "Open
     /// Editor" opens the slot's window (disabled for the Built-in Synth
-    /// and a plug-in with no editor); each maker's submenu lists the
-    /// usable plug-in instruments, the loaded one checked. For the
-    /// Built-in Synth strip the destination is the focused track's when it
-    /// plays a Built-in Synth (Swift's `synthFocus`), else the first.
+    /// and a plug-in with no editor); each format's submenu has its
+    /// makers', which list the usable plug-in instruments, the loaded one
+    /// checked. For the Built-in Synth strip the destination is the focused
+    /// track's when it plays a Built-in Synth (Swift's `synthFocus`), else
+    /// the first.
     fn open_instrument_menu(
         &mut self,
         strip: u64,
@@ -818,7 +820,7 @@ impl MixerView {
         };
         self.menu = Some((strip, StripMenu::Instrument));
         self.bar_menu = None;
-        self.submenu = None;
+        self.submenu.clear();
         self.pointer_menu = Some(PointerMenu {
             at,
             menu,
@@ -985,7 +987,7 @@ impl MixerView {
             .mixer
             .read(cx, |m, _| {
                 m.browser()
-                    .and_then(|x| plugin_browser::only_match(x, &text))
+                    .and_then(|x| plugin_browser::only_match(x, &text, cx))
             })
             .flatten();
         if let Some(plugin) = only {
@@ -993,9 +995,9 @@ impl MixerView {
         }
     }
 
-    fn open_submenu(&mut self, row: usize, cx: &mut Context<Self>) {
-        if self.submenu != Some(row) {
-            self.submenu = Some(row);
+    fn open_submenu(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
+        if self.submenu != path {
+            self.submenu = path;
             cx.notify();
         }
     }
@@ -1115,6 +1117,8 @@ struct SlotPart {
     name: String,
     /// Its record's label ("Comp", "Pad, instrument").
     label: String,
+    /// Its hover help ("Comp (CLAP)").
+    help: String,
     dot: Rgba,
     bypass: bool,
     /// It passes audio through (a placeholder, faulted): the name dims.
@@ -1767,6 +1771,7 @@ fn slot_part(m: &MixerModel, x: &SlotRow, place: SlotPlace) -> SlotPart {
         id: x.id,
         name: x.plugin.name.clone(),
         label: SlotLabels::slot(x, place),
+        help: m.slot_help(x),
         dot: dot(m.slot_state(x)),
         bypass: x.bypass,
         dim: m.slot_reason(x).is_some(),
@@ -1980,7 +1985,7 @@ fn strips_in(
             .is_some_and(|(id, which)| !g.keys.contains(&which.column(id)))
         {
             v.menu = None;
-            v.submenu = None;
+            v.submenu.clear();
         }
         // The column a press holds went (the left pane's focus moved): its
         // drag ends, released once, not left touching.
@@ -2772,7 +2777,7 @@ fn slot_holder(
         .relative()
         .size_full()
         .child(slot_face(x.dot, &x.name, x.bypass, x.dim))
-        .child(scope.control("button", &x.label, true))
+        .child(scope.control_with("button", &x.label, true, Some(&x.help), false))
         .on_mouse_down(MouseButton::Right, move |_, _, cx| {
             menu.update(cx, |v, cx| v.open_menu(strip, StripMenu::Slot(slot), cx))
                 .ok();
@@ -2800,6 +2805,7 @@ fn slot_holder(
             cx.stop_propagation();
         }
     });
+    let el = crate::sheet_host::with_help(el, x.help.clone());
     let mut holder = div().relative().size_full().child(el);
     let weak = view.downgrade();
     if let Some(items) = open_entries(view, strip, StripMenu::Slot(slot), cx, |mx, m, _| {
@@ -2829,7 +2835,11 @@ fn instrument_menu(
     let Some(pm) = v.pointer_menu.as_ref() else {
         return vec![];
     };
-    let items = instrument_entries(&v.mixer, strip, pm);
+    // A format switched off while the menu is open goes from it.
+    let plugins = &v.mixer.app.read(cx).plugins;
+    let mut menu = pm.menu.clone();
+    menu.folders.retain(|f| plugins.format_on(f.format));
+    let items = instrument_entries(&v.mixer, strip, &menu, pm.slot);
     let at = pm.at;
     popup_at(
         view,
@@ -2843,17 +2853,21 @@ fn instrument_menu(
 }
 
 /// The instrument menu's entries: Open Editor, a separator, then a
-/// submenu per maker (the loaded plug-in checked) or the disabled "No
-/// Plugin Instruments". A pick replaces the strip's instrument and opens
-/// the new slot's plug-in window (`S/MixerView.swift:379`).
-fn instrument_entries(mixer: &MixerRef, strip: u64, pm: &PointerMenu) -> Vec<MenuEntry> {
+/// submenu per format, with one per maker in it (the loaded plug-in
+/// checked), or the disabled "No Plugin Instruments". A pick replaces the
+/// strip's instrument and opens the new slot's plug-in window
+/// (`S/MixerView.swift:379`).
+fn instrument_entries(
+    mixer: &MixerRef,
+    strip: u64,
+    menu: &InstrumentMenu,
+    slot: Option<u64>,
+) -> Vec<MenuEntry> {
     let doc = mixer.doc;
-    pm.menu
-        .items()
+    menu.items()
         .into_iter()
         .map(|item| match item {
             InstrumentMenuItem::OpenEditor { enabled } => {
-                let slot = pm.slot;
                 MenuEntry::item(item.title(), move |_, cx| {
                     if let Some(slot) = slot {
                         plugin_windows::show_later(doc, Subject::Plugin(slot), cx);
@@ -2865,30 +2879,38 @@ fn instrument_entries(mixer: &MixerRef, strip: u64, pm: &PointerMenu) -> Vec<Men
             InstrumentMenuItem::NoInstruments => {
                 MenuEntry::item(item.title(), |_, _| {}).enabled(false)
             }
-            InstrumentMenuItem::Maker(ref maker) => {
-                let choices = maker
-                    .choices
+            InstrumentMenuItem::Folder(ref folder) => {
+                let makers = folder
+                    .makers
                     .iter()
-                    .map(|c| {
-                        let (mx, plugin) = (mixer.clone(), c.plugin.clone());
-                        MenuEntry::item(c.plugin.name.clone(), move |_, cx| {
-                            let slot = mx
-                                .with(cx, |m, d| {
-                                    let s = m.strip(strip)?.clone();
-                                    m.pick_instrument(d, &plugin, &s)
-                                })
-                                .flatten();
-                            if let Some(slot) = slot {
-                                plugin_windows::show_later(doc, Subject::Plugin(slot), cx);
-                            }
-                        })
-                        .checked(c.checked)
+                    .map(|maker| {
+                        let choices = maker.choices.iter();
+                        let choices = choices.map(|c| instrument_choice(mixer, strip, c));
+                        MenuEntry::submenu(maker.vendor.clone(), true, choices.collect())
                     })
                     .collect();
-                MenuEntry::submenu(item.title(), true, choices)
+                MenuEntry::submenu(item.title(), true, makers)
             }
         })
         .collect()
+}
+
+/// One plug-in of `strip`'s instrument menu.
+fn instrument_choice(mixer: &MixerRef, strip: u64, c: &InstrumentChoice) -> MenuEntry {
+    let (mx, plugin) = (mixer.clone(), c.plugin.clone());
+    let doc = mixer.doc;
+    MenuEntry::item(c.plugin.name.clone(), move |_, cx| {
+        let slot = mx
+            .with(cx, |m, d| {
+                let s = m.strip(strip)?.clone();
+                m.pick_instrument(d, &plugin, &s)
+            })
+            .flatten();
+        if let Some(slot) = slot {
+            plugin_windows::show_later(doc, Subject::Plugin(slot), cx);
+        }
+    })
+    .checked(c.checked)
 }
 
 /// The Built-in Synth's slot (Swift `BuiltinSynthSlotView`): a click
@@ -3121,7 +3143,7 @@ fn eq_slot(
         .items_center()
         .rounded(px(t.radius))
         .bg(rgb(t.surface_inset))
-        .child(
+        .child(crate::sheet_host::with_help(
             div()
                 .id(gpui::ElementId::Name(
                     format!("mixer-eq-face:{slot}").into(),
@@ -3133,7 +3155,8 @@ fn eq_slot(
                 .on_click(move |_, _, cx| {
                     plugin_windows::show_later(doc, Subject::Plugin(slot), cx);
                 }),
-        )
+            eq.help.clone(),
+        ))
         .child(bypass)
         .child(scope.control_with("group", &label, true, Some(&eq.name), false))
         .id(gpui::ElementId::Name(format!("mixer-eq:{strip}").into()))
@@ -3864,8 +3887,8 @@ fn popup_at(
     )
     .with_priority(1)
     .into_any_element();
-    let submenu = view.read(cx).submenu;
-    let list = menu_rows(view, id, items, Some(submenu), scope);
+    let open = view.read(cx).submenu.clone();
+    let list = menu_rows(view, id, items, &open, &[], scope);
     let list = match at {
         // The list's corner is under the pointer: a double-click's second
         // press lands on it (and ends there, as on the backdrop).
@@ -3894,7 +3917,7 @@ fn popup_at(
             .left_0()
             .size_full();
             let list = div().relative().child(list).child(watch);
-            deferred(anchored().position(at).snap_to_window().child(list))
+            deferred(popup_anchor().position(at).child(list))
                 .with_priority(2)
                 .into_any_element()
         }
@@ -3902,23 +3925,24 @@ fn popup_at(
             .absolute()
             .top_full()
             .left_0()
-            .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+            .child(deferred(popup_anchor().child(list)).with_priority(2))
             .into_any_element(),
     };
     vec![backdrop, list]
 }
 
-/// A menu's list. `submenu`: the row whose submenu is open (`None`: this
-/// is a submenu's list, whose rows open none).
+/// A menu's list, the submenu `open[0]` open (and its own along the
+/// rest). `prefix` is this list's path.
 fn menu_rows(
     view: &Entity<MixerView>,
     id: &'static str,
     items: Vec<MenuEntry>,
-    submenu: Option<Option<usize>>,
+    open: &[usize],
+    prefix: &[usize],
     scope: &mut RegistryScope,
-) -> gpui::Stateful<gpui::Div> {
+) -> PopupList {
     let t = tokens();
-    let mut list = crate::arrangement::menu_list(id);
+    let mut list = crate::arrangement::menu_list(id, scope);
     let row_div = |row: usize, enabled: bool| {
         div()
             .id(("mixer-menu-item", row))
@@ -3954,37 +3978,45 @@ fn menu_rows(
                         pick(window, cx);
                     });
                 }
-                list = list.child(el);
+                list = list.row(el, checked);
             }
             MenuEntry::Submenu {
                 title,
                 enabled,
                 items,
             } => {
-                let opens = enabled && submenu.is_some();
-                let open = opens && submenu == Some(Some(row));
+                let is_open = enabled && open.first() == Some(&row);
                 let mut el = row_div(row, enabled)
                     .child(title.clone())
                     .child(div().flex_1())
                     .child(div().text_color(rgb(t.text_secondary)).child("\u{25B8}"))
                     .child(scope.control("menuitem", &title, enabled));
-                if opens {
+                if enabled {
+                    let path: Vec<usize> = prefix.iter().copied().chain([row]).collect();
+                    let (a, b) = (path.clone(), path);
                     let (clicked, hovered) = (view.downgrade(), view.downgrade());
                     el = el
                         .on_click(move |_, _, cx| {
-                            clicked.update(cx, |v, cx| v.open_submenu(row, cx)).ok();
+                            let path = a.clone();
+                            clicked.update(cx, |v, cx| v.open_submenu(path, cx)).ok();
                         })
                         .on_hover(move |over, _, cx| {
                             if *over {
-                                hovered.update(cx, |v, cx| v.open_submenu(row, cx)).ok();
+                                let path = b.clone();
+                                hovered.update(cx, |v, cx| v.open_submenu(path, cx)).ok();
                             }
                         });
                 }
-                if open {
-                    let nested = menu_rows(view, "mixer-submenu", items, None, scope);
-                    el = el.child(div().absolute().top_0().left_full().child(
-                        deferred(anchored().snap_to_window().child(nested)).with_priority(3),
-                    ));
+                if is_open {
+                    let path = [prefix, &[row]].concat();
+                    let nested = menu_rows(view, "mixer-submenu", items, &open[1..], &path, scope);
+                    el = el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_full()
+                            .child(deferred(popup_anchor().child(nested)).with_priority(3)),
+                    );
                 }
                 list = list.child(el);
             }

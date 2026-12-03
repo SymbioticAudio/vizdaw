@@ -450,6 +450,43 @@ fn a_surfaces_port_is_marked_in_the_picker() {
     );
 }
 
+/// An input an older build saved by its port's short name is its port's
+/// choice, which shows the full name and keeps the saved one; a surface
+/// saved so marks its port too.
+#[test]
+fn a_short_named_input_is_its_ports_choice() {
+    let input = |port: &str| {
+        Some(LaneInputRow::Midi {
+            port: Some(port.into()),
+            channel: None,
+        })
+    };
+    let mut d = Doc::new(vec![keys(input("Main"))]);
+    d.core
+        .set_midi_sources(strings(&["Keys88 Main", "Keys88 DAW", "Pads Main 2"]));
+    d.core
+        .set_midi_short_names(&[("Main", "Keys88 Main"), ("DAW", "Keys88 DAW")]);
+    d.refresh();
+    d.m().inputs_mut().set_claimed_ports(strings(&["DAW"]));
+    let lane = keys(input("Main"));
+    let groups = d.m().inputs().groups(&lane);
+    let ports = groups.iter().find(|g| g.title == "MIDI Input").unwrap();
+    let got: Vec<_> = ports
+        .choices
+        .iter()
+        .skip(1)
+        .map(|c| (c.title.as_str(), c.input.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Keys88 Main", input("Main")),
+            ("Keys88 DAW (used by a surface)", input("Keys88 DAW")),
+            ("Pads Main 2", input("Pads Main 2")),
+        ]
+    );
+}
+
 #[test]
 fn a_shared_paths_picker_names_its_lane() {
     let mut vox = audio_lane(30, mono(0), false, MonitorModeRow::Auto);

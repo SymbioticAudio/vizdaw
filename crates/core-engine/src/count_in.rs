@@ -6,6 +6,8 @@
 //! are delayed by the graph latency, so the downbeat is heard one beat
 //! after the last click. // RT
 
+use crate::transport::PlayEnd;
+
 /// What Record asks the renderer to count in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CountIn {
@@ -58,8 +60,8 @@ pub fn click_sample(k_in_bar: u32, offset: u64, rate: f64, gain: f32) -> f32 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Counting {
     c: CountIn,
-    /// Where playing stops (the Play's `until`).
-    until: Option<u64>,
+    /// Where playing ends (the Play's).
+    end: PlayEnd<u64>,
     rate: f64,
     /// Frames between rendering a click and hearing it (the graph latency
     /// when the count-in started).
@@ -83,11 +85,11 @@ pub struct Counting {
 
 impl Counting {
     /// A count-in for `c` at `rate` Hz with graph latency `latency`, for a
-    /// Play that stops at `until`. `done`: clicks already played before a
+    /// Play that ends at `end`. `done`: clicks already played before a
     /// rebuild; clicks 0..done are skipped and click `done` sounds first,
     /// at the start. Accents still follow the click's index k
     /// (k % per_bar == 0).
-    pub fn new(c: CountIn, until: Option<u64>, rate: f64, latency: u64, done: u32) -> Counting {
+    pub fn new(c: CountIn, end: PlayEnd<u64>, rate: f64, latency: u64, done: u32) -> Counting {
         let beats = c.beats.max(1);
         let first = done.min(beats);
         Counting {
@@ -100,7 +102,7 @@ impl Counting {
                     1.0
                 },
             },
-            until,
+            end,
             rate: rate.max(1.0),
             delay: latency,
             pad: None,
@@ -119,9 +121,9 @@ impl Counting {
         self.delay = latency;
     }
 
-    /// The Play's `until`.
-    pub fn until(&self) -> Option<u64> {
-        self.until
+    /// Where the Play ends.
+    pub fn end(&self) -> PlayEnd<u64> {
+        self.end
     }
 
     /// Whether the transport has rolled.

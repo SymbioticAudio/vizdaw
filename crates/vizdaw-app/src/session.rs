@@ -1,5 +1,6 @@
 //! The slice of the core session the document model uses.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use vizdaw_ffi::SequenceTemplate;
@@ -30,7 +31,7 @@ use vizdaw_ffi::session::NotesRow;
 use vizdaw_ffi::session::Session;
 use vizdaw_ffi::session::co_producer_mixer::CoProducerParamsRow;
 use vizdaw_ffi::snapshot::ParamRow;
-use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, PluginRefRow, TransportState};
+use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, PluginFormatTag, PluginRefRow, TransportState};
 use vizdaw_ffi::starter::CoProducerStarterRow;
 use vizdaw_ffi::step::{StepInputRow, StepResultRow, StepStateRow};
 use vizdaw_ffi::surfaces::{
@@ -48,7 +49,7 @@ use vizdaw_ffi::{
     OpenOptions, ProjectFormatRow, ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow,
     SnapshotRow, SongInfoRow, StemsImportRequestRow, StemsInfoRow,
 };
-use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
+use vizdaw_ffi::{BuiltinSound, CatalogRowFfi, EditorResize, EditorSize};
 use vizdaw_ffi::{ClickRow, InputInfoRow, OverviewRows};
 
 /// What a plugin timer tick brought (the core's `IdleUpdate`, the parts
@@ -1548,6 +1549,11 @@ pub trait CoreCalls: Send + Sync {
     fn midi_source_ports(&self) -> Vec<String> {
         vizdaw_ffi::host::midi_source_ports()
     }
+    /// The short names (as older builds saved them) that mean one of those
+    /// sources, each with its full name. Slow, as the listing.
+    fn midi_source_short_names(&self) -> HashMap<String, String> {
+        vizdaw_ffi::host::midi_source_short_names()
+    }
     /// Software Monitoring on or off (core `set_software_monitoring`).
     fn set_software_monitoring(&self, on: bool) {
         vizdaw_ffi::audio::set_software_monitoring(on)
@@ -1589,6 +1595,11 @@ pub trait CoreCalls: Send + Sync {
     fn set_new_channel_eq(&self, on: bool) {
         vizdaw_ffi::bundled::set_new_channel_eq(on)
     }
+    /// Switches plug-in formats off, all others on (core
+    /// `set_plugin_formats_off`).
+    fn set_plugin_formats_off(&self, formats: Vec<PluginFormatTag>) {
+        vizdaw_ffi::catalog::set_plugin_formats_off(formats)
+    }
     /// The EQ new channels get; `None`: Multi-Q.
     fn set_default_eq(&self, choice: Option<DefaultEqRow>) {
         vizdaw_ffi::bundled::set_default_eq(choice)
@@ -1614,7 +1625,7 @@ pub trait CoreCalls: Send + Sync {
     /// The installed effects the EQ picker offers (the plug-in catalog's
     /// usable, enabled effects, Multi-Q's own CLAP left out). Reads the
     /// catalog: call it off the UI thread when it may be slow.
-    fn eq_choices(&self) -> Vec<DefaultEqRow> {
+    fn eq_choices(&self) -> Vec<CatalogRowFfi> {
         live_catalog()
             .and_then(|c| c.rows())
             .map(|rows| crate::plugin_prefs::eq_choices_from(&rows))
@@ -1693,6 +1704,10 @@ pub trait CoreCalls: Send + Sync {
     /// listing): call it off the UI thread.
     fn midi_destination_ports(&self) -> Vec<String> {
         vizdaw_ffi::host::midi_destination_ports()
+    }
+    /// The same for the destinations.
+    fn midi_destination_short_names(&self) -> HashMap<String, String> {
+        vizdaw_ffi::host::midi_destination_short_names()
     }
 }
 

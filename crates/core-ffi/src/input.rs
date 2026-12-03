@@ -91,7 +91,7 @@ fn listen(input: &NoteInput) -> Result<u32, VizError> {
     // entry (plan 5f-1 Ruling 17).
     let l = platform_macos::midi::SourceListener::connect_all(
         "VizDAW Note Input",
-        Box::new(move |port: u32, _: u64, b: &[u8]| {
+        Box::new(move |port, _: u64, b: &[u8]| {
             // A panic must not unwind into CoreMIDI.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if !crate::surfaces::takes(port, b) {

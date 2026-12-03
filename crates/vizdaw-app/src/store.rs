@@ -18,6 +18,7 @@ use vizdaw_ffi::{
 
 use crate::alerts::{AlertItem, error_message};
 use crate::document::DocumentModel;
+use crate::plugins::AppPlugins;
 use crate::session::{CoreCalls, DocSession, LiveCore};
 use crate::stems::StemsSheet;
 
@@ -439,6 +440,16 @@ impl DocumentStore {
             }
         }
         arrived
+    }
+
+    /// Every document's open plug-in browser lists `plugins` again
+    /// ([`MixerModel::reread_browser`](crate::mixer::MixerModel::reread_browser)).
+    pub fn reread_browsers(&mut self, plugins: &AppPlugins) {
+        for d in self.documents.values_mut() {
+            if d.mixer().is_some() {
+                d.with_mixer(|m, _| m.reread_browser(plugins));
+            }
+        }
     }
 
     /// Every document reads Software Monitoring again (Swift

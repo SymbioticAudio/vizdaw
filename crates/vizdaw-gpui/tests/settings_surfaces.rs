@@ -7,9 +7,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{
+    Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    WindowHandle, point, px, size,
+};
 use vizdaw_app::surface_settings::{
-    KONTROL_HELP, NO_COMMAND_MAPS, NO_DESTINATIONS, NO_KONTROL, NO_SOURCES, NO_SURFACES, XT_HELP,
+    CHOOSE_PORT, KONTROL_HELP, NO_COMMAND_MAPS, NO_DESTINATIONS, NO_KONTROL, NO_SOURCES,
+    NO_SURFACES, XT_HELP,
 };
 use vizdaw_app::testing::{FakeCore, FakeSession, ReadHold, demo_fake};
 use vizdaw_app::{DocumentStore, Prefs};
@@ -408,6 +412,10 @@ fn the_kontrol_type_fills_its_daw_ports_and_shows_the_help(cx: &mut TestAppConte
     let note = s.find("text", NO_KONTROL).expect("the note");
     let help = s.find("text", KONTROL_HELP).expect("the help");
     assert!(help.bounds.origin.y > note.bounds.origin.y);
+    // Nothing is filled in for it (owner report 2026-12-02): by hand.
+    assert_eq!(s.menu_value("Input").as_deref(), Some(CHOOSE_PORT));
+    s.pick("Input", "Keys DAW");
+    s.pick("Output", "Keys DAW");
     s.click_last("button", "Add");
     assert_eq!(
         s.core.surfaces_added(),
@@ -648,5 +656,137 @@ fn escape_closes_the_add_sheet_not_a_waiting_learn(cx: &mut TestAppContext) {
     assert_eq!(
         s.app.read_with(&s.cx, |a, _| a.store.learning_document()),
         Some(doc)
+    );
+}
+
+/// Forty made-up ports, short and long names mixed.
+fn forty() -> Vec<String> {
+    (1..=40)
+        .map(|n| match n % 3 {
+            0 => format!("Keys {n}"),
+            1 => format!("Rack Interface 8x8 Port {n}"),
+            _ => format!("Stage Interface With A Long Name Bank {n} MIDI IN"),
+        })
+        .collect()
+}
+
+impl Setup {
+    /// The part of `e` that shows.
+    fn shown(&mut self, e: &Element) -> Option<Bounds<Pixels>> {
+        let h = self.handle();
+        h.read_with(&self.cx, |v, _| v.registry().borrow().visible_part(e))
+            .unwrap()
+    }
+
+    fn menuitems(&mut self) -> Vec<Element> {
+        self.elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .collect()
+    }
+}
+
+/// Owner report 2026-12-02: with many ports the Input menu ran off the
+/// window and could not be scrolled. It fits in the window, scrolls with
+/// the wheel (which leaves the sheet where it is), lists every port
+/// whether it is in view or not, and opens at the port chosen.
+#[gpui::test]
+fn a_long_port_menu_fits_the_window_and_scrolls(cx: &mut TestAppContext) {
+    let all = forty();
+    let listed = all.clone();
+    let mut s = setup(cx, move |c, _| {
+        c.set_surface_ports(SurfacePortsRow {
+            sources: listed.clone(),
+            destinations: listed,
+        });
+    });
+    s.click("button", ADD);
+    let natural = s.settings_cx().update(|w, _| w.viewport_size());
+    for window in [natural, size(px(1152.), px(720.)), size(px(460.), px(360.))] {
+        s.settings_cx().simulate_resize(window);
+        s.click("menu", "Input");
+        let items = s.menuitems();
+        let labels: Vec<String> = items.iter().map(|e| e.label.clone()).collect();
+        assert_eq!(labels, all);
+        let inside = Bounds::new(point(px(0.), px(0.)), window);
+        let mut parts = vec![];
+        for e in &items {
+            parts.extend(s.shown(e));
+        }
+        assert!(parts.len() >= 8, "{} rows show", parts.len());
+        for b in &parts {
+            assert!(b.is_contained_within(&inside), "{b:?} in {window:?}");
+        }
+        let chosen = items.iter().find(|e| e.selected).expect("a chosen port");
+        assert_eq!(s.shown(chosen), Some(chosen.bounds), "opens at {chosen:?}");
+        // To the last one, the sheet standing still.
+        let cancel = s.all("button", "Cancel").pop().unwrap().bounds;
+        let over = parts[parts.len() / 2].center();
+        let mut turns = 0;
+        loop {
+            let last = s.menuitems().pop().unwrap();
+            if s.shown(&last) == Some(last.bounds) {
+                break;
+            }
+            turns += 1;
+            assert!(turns < 200, "the last port never came into view");
+            s.settings_cx().simulate_event(ScrollEvent {
+                position: over,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-25.))),
+                ..Default::default()
+            });
+        }
+        assert_eq!(s.all("button", "Cancel").pop().unwrap().bounds, cancel);
+        s.click("menuitem", &all[39]);
+        assert_eq!(s.menu_value("Input"), Some(all[39].clone()));
+        assert!(s.menuitems().is_empty(), "a pick closes the menu");
+    }
+    // The Output menu opening in the Input menu's place starts at its own
+    // port, not where the other was scrolled.
+    s.click("menu", "Input");
+    s.click("menu", "Input");
+    s.click("menu", "Output");
+    let first = s.menuitems().remove(0);
+    assert!(first.selected);
+    assert_eq!(s.shown(&first), Some(first.bounds));
+}
+
+/// No host-integration keyboard found: no port is filled in for it (the
+/// first port is some other device), the faces ask for one, and Add waits
+/// for both. A port chosen by hand stays; the other types have the first
+/// ports again.
+#[gpui::test]
+fn a_keyboard_that_is_not_found_gets_no_other_devices_ports(cx: &mut TestAppContext) {
+    let mut s = setup(cx, |c, _| {
+        c.set_surface_ports(ports(&["In A", "In B"], &["Out A", "Out B"]));
+    });
+    let keyboard = "Host-integration keyboard (DAW mode)";
+    let add = |s: &mut Setup| s.all("button", "Add").pop().unwrap().enabled;
+    s.click("button", ADD);
+    assert!(add(&mut s));
+    s.pick("Type", keyboard);
+    assert!(s.has_text(NO_KONTROL));
+    assert_eq!(s.menu_value("Input").as_deref(), Some(CHOOSE_PORT));
+    assert_eq!(s.menu_value("Output").as_deref(), Some(CHOOSE_PORT));
+    assert!(!add(&mut s), "neither port is chosen");
+    s.pick("Input", "In B");
+    assert!(!add(&mut s), "the output is not chosen");
+    s.pick("Type", "HUI-compatible");
+    assert_eq!(s.menu_value("Input").as_deref(), Some("In B"));
+    assert_eq!(s.menu_value("Output").as_deref(), Some("Out A"));
+    s.pick("Type", keyboard);
+    assert_eq!(s.menu_value("Input").as_deref(), Some("In B"));
+    assert_eq!(s.menu_value("Output").as_deref(), Some(CHOOSE_PORT));
+    s.pick("Output", "Out B");
+    assert!(add(&mut s));
+    s.click_last("button", "Add");
+    assert_eq!(
+        s.core.surfaces_added(),
+        vec![(
+            SurfaceKindRow::KontrolMk3,
+            "In B".into(),
+            "Out B".into(),
+            None
+        )]
     );
 }

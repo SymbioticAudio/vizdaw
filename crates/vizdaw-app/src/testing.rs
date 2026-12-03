@@ -5760,6 +5760,8 @@ struct CoreState {
     midi_sources: Vec<String>,
     /// What `midi_destination_ports` answers.
     midi_destinations: Vec<String>,
+    /// What `midi_source_short_names` and the destinations' answer.
+    midi_short_names: HashMap<String, String>,
     /// What `audio_settings` answers (`None`: the core's).
     audio_settings: Option<AudioSettingsRow>,
     /// What `audio_input_device_list` answers (default none, as off macOS).
@@ -5767,7 +5769,7 @@ struct CoreState {
     /// What `default_eq_note` answers.
     eq_note: Option<String>,
     /// What `eq_choices` answers.
-    eq_choices: Vec<vizdaw_ffi::bundled::DefaultEqRow>,
+    eq_choices: Vec<CatalogRowFfi>,
     /// The build has no bundled EQ / no bundled AU.
     no_bundled_eq: bool,
     no_bundled_au: bool,
@@ -5903,9 +5905,20 @@ impl FakeCore {
         self.st().eq_note = note.map(str::to_owned);
     }
 
-    /// What `eq_choices` answers from now on.
+    /// What `eq_choices` answers from now on: `rows`, all by Acme.
     pub fn set_eq_choices(&self, rows: Vec<vizdaw_ffi::bundled::DefaultEqRow>) {
-        self.st().eq_choices = rows;
+        let row = |r: vizdaw_ffi::bundled::DefaultEqRow| {
+            let mut c = catalog_row(
+                &r.name,
+                "Acme",
+                r.format,
+                PluginKindTag::Effect,
+                PluginStatusRow::Ok,
+            );
+            c.plugin.id = r.id;
+            c
+        };
+        self.st().eq_choices = rows.into_iter().map(row).collect();
     }
 
     /// The bundled EQ's name (`None`: the build has none) and whether the
@@ -5983,6 +5996,15 @@ impl FakeCore {
     /// What `midi_destination_ports` answers from now on.
     pub fn set_midi_destinations(&self, ports: Vec<String>) {
         self.st().midi_destinations = ports;
+    }
+
+    /// The short names that mean a port, with its full name, from now on
+    /// (sources and destinations alike).
+    pub fn set_midi_short_names(&self, names: &[(&str, &str)]) {
+        self.st().midi_short_names = names
+            .iter()
+            .map(|(short, full)| (short.to_string(), full.to_string()))
+            .collect();
     }
 
     /// `midi_destination_ports` calls.
@@ -6299,8 +6321,14 @@ impl CoreCalls for FakeCore {
     fn midi_source_ports(&self) -> Vec<String> {
         self.source("midi_source_ports", |s| s.midi_sources.clone())
     }
+    fn midi_source_short_names(&self) -> HashMap<String, String> {
+        self.st().midi_short_names.clone()
+    }
     fn midi_destination_ports(&self) -> Vec<String> {
         self.source("midi_destination_ports", |s| s.midi_destinations.clone())
+    }
+    fn midi_destination_short_names(&self) -> HashMap<String, String> {
+        self.st().midi_short_names.clone()
     }
     fn set_software_monitoring(&self, on: bool) {
         self.st()
@@ -6351,6 +6379,14 @@ impl CoreCalls for FakeCore {
     fn set_new_channel_eq(&self, on: bool) {
         self.st().calls.push(format!("set_new_channel_eq({on})"));
     }
+    fn set_plugin_formats_off(&self, formats: Vec<PluginFormatTag>) {
+        let names: Vec<&str> = formats
+            .iter()
+            .map(|f| crate::plugin_prefs::format_name(*f))
+            .collect();
+        let call = format!("set_plugin_formats_off({})", names.join(","));
+        self.st().calls.push(call);
+    }
     fn set_default_eq(&self, choice: Option<vizdaw_ffi::bundled::DefaultEqRow>) {
         let what = match choice {
             None => "multi-q".to_owned(),
@@ -6391,7 +6427,7 @@ impl CoreCalls for FakeCore {
             dest.unwrap_or_else(|| "/Library/Audio/Plug-Ins/Components".into())
         ))
     }
-    fn eq_choices(&self) -> Vec<vizdaw_ffi::bundled::DefaultEqRow> {
+    fn eq_choices(&self) -> Vec<CatalogRowFfi> {
         self.source("eq_choices", |s| s.eq_choices.clone())
     }
     fn surfaces_load(&self) -> Result<(), VizError> {
@@ -6581,7 +6617,7 @@ impl crate::plugins::PluginCatalogCalls for FakeCatalog {
         refuse(&s.fail_browser)?;
         Ok(s.rows
             .iter()
-            .filter(|r| r.kind == Some(kind) && r.status == PluginStatusRow::Ok)
+            .filter(|r| r.kind == Some(kind) && r.status == PluginStatusRow::Ok && !r.format_off)
             .cloned()
             .collect())
     }
@@ -6691,6 +6727,7 @@ pub fn catalog_row(
         kind: Some(kind),
         enabled: status != PluginStatusRow::Disabled,
         status,
+        format_off: false,
     }
 }
 

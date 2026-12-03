@@ -16,10 +16,11 @@
 //! channel.
 
 use crate::appearance::ThemedCorners as _;
+use crate::popup_list::{popup_anchor, popup_list};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px, rgb,
+    StatefulInteractiveElement, Styled, Window, deferred, div, px, rgb,
 };
 use vizdaw_app::DocId;
 use vizdaw_app::interchange::{
@@ -243,10 +244,21 @@ fn picker(
             })
         });
     face.when(open, |d| {
-        let rows = all.iter().enumerate().map(|(i, (dest, title))| {
+        let frame = div()
+            .id("midi-import-list")
+            .flex()
+            .flex_col()
+            .min_w(px(PICKER_WIDTH))
+            .py_1()
+            .bg(rgb(colors::list()))
+            .border_1()
+            .border_color(rgb(colors::border()))
+            .round_md();
+        let mut list = popup_list(frame, scope).key(("midi-import-list", row));
+        for (i, (dest, title)) in all.iter().enumerate() {
             let ui = ui.clone();
             let dest = *dest;
-            div()
+            let item = div()
                 .id(("midi-import-item", i))
                 .relative()
                 .px_3()
@@ -263,28 +275,15 @@ fn picker(
                         }
                     });
                     cx.stop_propagation();
-                })
-        });
+                });
+            list = list.row(item, dest == c.dest);
+        }
         d.child(
-            div().absolute().top_full().left_0().child(
-                deferred(
-                    anchored().snap_to_window().child(
-                        div()
-                            .id("midi-import-list")
-                            .occlude()
-                            .flex()
-                            .flex_col()
-                            .min_w(px(PICKER_WIDTH))
-                            .py_1()
-                            .bg(rgb(colors::list()))
-                            .border_1()
-                            .border_color(rgb(colors::border()))
-                            .round_md()
-                            .children(rows),
-                    ),
-                )
-                .with_priority(3),
-            ),
+            div()
+                .absolute()
+                .top_full()
+                .left_0()
+                .child(deferred(popup_anchor().child(list)).with_priority(3)),
         )
     })
     .into_any_element()

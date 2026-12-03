@@ -444,3 +444,53 @@ fn clicks_select_one_toggle_with_the_command_key_and_extend_with_shift() {
         [ids[0].clone(), ids[1].clone(), ids[2].clone()].into()
     );
 }
+
+/// A format switched off: its rows say so, and neither Rescan Selected nor
+/// Clear Blocklist touches them; the On toggles stay.
+#[test]
+fn a_format_that_is_off_says_so_and_is_not_rescanned() {
+    use vizdaw_app::plugin_manager::{FORMAT_OFF, formats_off_line};
+    let mut rows = table();
+    for r in rows.iter_mut() {
+        r.format_off = true;
+    }
+    let bad = rows
+        .iter()
+        .position(|r| matches!(r.status, PluginStatusRow::Blocklisted { .. }))
+        .expect("a blocklisted row");
+    let ok = rows
+        .iter()
+        .position(|r| r.status == PluginStatusRow::Ok)
+        .expect("an OK row");
+    let cat = Arc::new(FakeCatalog::with_rows(rows));
+    let mut plugins = AppPlugins::new(cat.clone());
+    plugins.start(false);
+    let mut m = PluginManagerModel::new();
+    let shown = m.rows(&plugins);
+    assert_eq!(shown[ok].status_text(), FORMAT_OFF);
+    assert!(!shown[ok].is_ok());
+    assert!(shown[bad].status_text().starts_with("Blocklisted: "));
+    m.selection = shown.iter().map(|r| r.id()).collect();
+    assert!(!m.can_rescan_selected(&plugins));
+    assert!(!m.can_clear_blocklist(&plugins));
+    m.rescan_selected(&mut plugins);
+    m.clear_blocklist(&mut plugins);
+    assert!(cat.state().rescans.is_empty() && cat.state().cleared.is_empty());
+    assert!(PluginManagerModel::can_rescan_all(&plugins), "the others");
+    assert!(
+        shown[ok].is_enabled(),
+        "the plug-in's own switch is as it was"
+    );
+
+    use PluginFormatTag::{Au, Clap, Vst3};
+    let line = |off: &[PluginFormatTag]| {
+        formats_off_line(off).map(|l| l.split(" plug-ins are").next().unwrap().to_owned())
+    };
+    assert_eq!(line(&[]), None);
+    assert_eq!(line(&[Au]).as_deref(), Some("AU"));
+    assert_eq!(line(&[Clap, Vst3]).as_deref(), Some("CLAP and VST3"));
+    assert_eq!(
+        line(&[Au, Clap, Vst3]).as_deref(),
+        Some("AU, CLAP and VST3")
+    );
+}

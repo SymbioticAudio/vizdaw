@@ -656,6 +656,7 @@ fn external_midi_is_silent_in_a_bounce() {
     let port = || {
         OfflineSinks::new(256).with_ports(vec![MidiPortInfo {
             name: "Ext Port".into(),
+            short: String::new(),
             unique_id: None,
         }])
     };

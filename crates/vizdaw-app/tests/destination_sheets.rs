@@ -301,6 +301,22 @@ fn the_destination_editor_edits_the_name_port_and_channel() {
     assert_eq!(d.port_title("Second Port"), "Second Port (offline)");
 }
 
+/// A destination an older build saved by its port's short name: the port
+/// is connected, so it shows by its full name, not as offline, and Done
+/// changes nothing.
+#[test]
+fn the_destination_editor_knows_a_short_named_port() {
+    let (f, mut m) = demo();
+    let mut d = editor(&mut m, &["Box A Fake Synth", "Second Port"]);
+    d.current_full = Some("Box A Fake Synth".into());
+    assert_eq!(d.port, "Fake Synth");
+    let titles: Vec<String> = d.port_choices().iter().map(|p| d.port_title(p)).collect();
+    assert_eq!(titles, ["Box A Fake Synth", "Second Port"]);
+    assert_eq!(d.port_choices(), ["Fake Synth", "Second Port"]);
+    assert_eq!(commit_edit(&mut m, &d), Ok(()));
+    assert!(f.edited_destinations().is_empty(), "no step for opening it");
+}
+
 /// Review Focus 3: Done commits against the destination as it is now.
 #[test]
 fn the_editor_commits_against_the_destination_now() {

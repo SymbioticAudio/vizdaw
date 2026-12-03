@@ -113,7 +113,7 @@ fn mpe_never_allocates() {
     engine.play().unwrap();
     let send = |m: Midi1Msg| {
         midi.send(MidiIn {
-            port: port_key("MPE Keys"),
+            port: port_key("MPE Keys").into(),
             host_ns: 0,
             msg: m,
         });

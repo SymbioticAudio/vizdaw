@@ -234,11 +234,14 @@ pub trait MidiOut: Send {
     fn send(&mut self, host_time_ns: u64, msg: &[u8]) -> bool;
 }
 
-/// A MIDI destination visible to the system.
+/// A MIDI port (a source or a destination) visible to the system.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MidiPortInfo {
-    /// Display name.
+    /// Full name: the one shown and saved.
     pub name: String,
+    /// The port's own name, which other devices' ports may share (empty:
+    /// none). Older projects and settings saved it (`crate::ports`).
+    pub short: String,
     /// CoreMIDI unique ID, when known.
     pub unique_id: Option<i32>,
 }

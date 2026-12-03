@@ -12,7 +12,7 @@ use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_engine::render::{Faults, RETIRE_CAPACITY};
 use core_engine::rt_check::{self, CountingAlloc};
 use core_engine::schedule::BuiltinRoute;
-use core_engine::transport::PlayState;
+use core_engine::transport::{PlayEnd, PlayState};
 use core_model::automation::AutomationTarget;
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec};
@@ -471,7 +471,7 @@ fn render_path_never_allocates() {
     // in blocks of every size.
     engine.stop().unwrap();
     let counted = rt_check::count();
-    let mut p = engine.begin_play(None);
+    let mut p = engine.begin_play(PlayEnd::Sequence);
     p.set_count_in(Some(core_engine::count_in::CountIn {
         beats: 2,
         per_bar: 2,

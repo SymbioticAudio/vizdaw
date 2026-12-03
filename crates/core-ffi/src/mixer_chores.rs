@@ -124,6 +124,11 @@ fn from_catalog(
         return refuse(format!("No installed plug-in is {}.", shown_name(text)));
     };
     let name = shown_name(&e.plugin.name);
+    if c.format_off(e) {
+        return refuse(format!(
+            "{name} cannot be used: its format is switched off in Settings \u{203a} Plug-ins."
+        ));
+    }
     match c.status_of(e) {
         PluginStatus::Ok | PluginStatus::NotValidated => {}
         PluginStatus::Disabled => {
@@ -267,12 +272,13 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
 }
 
 /// Whether `e` is a plug-in [`resolve_plugin`] gives: the preferred entry
-/// of its ID, not Multi-Q (listed once, as a built-in), OK or not yet
-/// validated, of a known kind.
+/// of its ID, of a format that is on, not Multi-Q (listed once, as a
+/// built-in), OK or not yet validated, of a known kind.
 fn usable(c: &Catalog, e: &CatalogEntry) -> bool {
     let p = &e.plugin;
     !p.id.is_empty()
         && e.kind.is_some()
+        && !c.format_off(e)
         && !is_multiq(p.format, &p.id)
         && !(p.format == PluginFormat::Clap && p.id == MULTIQ_AU_ID)
         && !(p.format == PluginFormat::Au && p.id == MULTIQ_CLAP_ID)

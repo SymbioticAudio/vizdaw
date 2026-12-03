@@ -841,12 +841,12 @@ fn only_the_newest_midi_read_lands() {
 
 // ---- recovery questions (RecoveryTests) ----
 
-fn diva() -> PluginRefRow {
+fn glide() -> PluginRefRow {
     PluginRefRow {
         format: PluginFormatTag::Au,
-        id: "aumu/Diva/UHfX".into(),
-        name: "Diva".into(),
-        vendor: "u-he".into(),
+        id: "aumu/Glid/Makr".into(),
+        name: "Glide".into(),
+        vendor: "Maker".into(),
         version: "1".into(),
     }
 }
@@ -882,20 +882,20 @@ fn a_clean_project_opens_without_questions() {
 #[test]
 fn after_a_crash_plugins_off_or_cancel() {
     let (mut s, core) = store();
-    core.set_recovery(SONG, recovery(true, vec![diva()], None));
+    core.set_recovery(SONG, recovery(true, vec![glide()], None));
     assert_eq!(s.open(Path::new(SONG)), Ok(Opened::Asking));
     let q = s.open_question().unwrap().clone();
     assert_eq!(
         q,
         OpenQuestion::AfterCrash {
             project: "Song".into(),
-            loading: vec![diva()],
+            loading: vec![glide()],
             crashed: true
         }
     );
     assert_eq!(
         q.message(),
-        "VizDAW quit unexpectedly while this project was open, while loading Diva."
+        "VizDAW quit unexpectedly while this project was open, while loading Glide."
     );
     assert_eq!(
         q.informative(),
@@ -907,7 +907,7 @@ fn after_a_crash_plugins_off_or_cancel() {
             "Open with Plugins Off",
             "Open Normally",
             "Cancel",
-            "Disable Diva"
+            "Disable Glide"
         ]
     );
     assert!(opens(&core).is_empty(), "nothing opens before the answer");
@@ -937,7 +937,7 @@ fn after_a_crash_plugins_off_or_cancel() {
 #[test]
 fn disabling_the_crashing_plugin_then_opening() {
     let (mut s, core) = store();
-    core.set_recovery(SONG, recovery(true, vec![diva()], None));
+    core.set_recovery(SONG, recovery(true, vec![glide()], None));
     let disabled = Arc::new(std::sync::Mutex::new(vec![]));
     let d = disabled.clone();
     s.set_disable_plugins(Box::new(move |p| {
@@ -946,7 +946,7 @@ fn disabling_the_crashing_plugin_then_opening() {
     }));
     s.open(Path::new(SONG)).unwrap();
     assert!(s.answer_crash(CrashChoice::Disable).is_some());
-    assert_eq!(*disabled.lock().unwrap(), [vec![diva()]]);
+    assert_eq!(*disabled.lock().unwrap(), [vec![glide()]]);
     assert_eq!(opens(&core), ["open(/p/Song.vizdaw)"], "opened normally");
 }
 
@@ -960,11 +960,11 @@ fn disable_turns_off_only_the_named_plugins_in_the_catalog_and_opens_normally() 
         vendor: "Example".into(),
         version: "2".into(),
     };
-    core.set_recovery(SONG, recovery(true, vec![diva(), verb.clone()], None));
+    core.set_recovery(SONG, recovery(true, vec![glide(), verb.clone()], None));
     s.open(Path::new(SONG)).unwrap();
     assert_eq!(
         s.open_question().unwrap().buttons()[3],
-        "Disable Diva, Verb"
+        "Disable Glide, Verb"
     );
     assert!(core.disabled_plugins().is_empty());
     let id = s.answer_crash(CrashChoice::Disable).unwrap();
@@ -973,7 +973,7 @@ fn disable_turns_off_only_the_named_plugins_in_the_catalog_and_opens_normally() 
     assert_eq!(
         core.disabled_plugins(),
         [
-            (PluginFormatTag::Au, "aumu/Diva/UHfX".to_owned()),
+            (PluginFormatTag::Au, "aumu/Glid/Makr".to_owned()),
             (PluginFormatTag::Clap, "com.example.verb".to_owned())
         ]
     );
@@ -984,7 +984,7 @@ fn disable_turns_off_only_the_named_plugins_in_the_catalog_and_opens_normally() 
 #[test]
 fn disabling_without_a_catalog_opens_with_plugins_off() {
     let (mut s, core) = store();
-    core.set_recovery(SONG, recovery(true, vec![diva()], None));
+    core.set_recovery(SONG, recovery(true, vec![glide()], None));
     core.fail_next(
         "disable_plugins",
         VizError::Io {

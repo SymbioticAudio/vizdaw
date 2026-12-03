@@ -9,6 +9,8 @@
 use block2::RcBlock;
 use core_engine::BackendError;
 use core_engine::backend::{MidiBackend, MidiOut, MidiPortInfo};
+use core_engine::input::{Rematch, SourceKey, source_keys};
+use core_engine::ports::PortProperties;
 use core_engine::schedule::targets::find_port;
 use objc2_core_audio::{AudioConvertHostTimeToNanos, AudioConvertNanosToHostTime};
 use objc2_core_foundation::{CFRetained, CFString};
@@ -18,8 +20,8 @@ use objc2_core_midi::{
     MIDIGetNumberOfSources, MIDIGetSource, MIDIInputPortCreateWithProtocol,
     MIDIObjectGetIntegerProperty, MIDIObjectGetStringProperty, MIDIObjectRef, MIDIOutputPortCreate,
     MIDIPortConnectSource, MIDIPortDisconnectSource, MIDIPortDispose, MIDIPortRef, MIDIProtocolID,
-    MIDIReceivedEventList, MIDISendEventList, MIDISourceCreateWithProtocol, kMIDIPropertyName,
-    kMIDIPropertyUniqueID,
+    MIDIReceivedEventList, MIDISendEventList, MIDISourceCreateWithProtocol,
+    kMIDIPropertyDisplayName, kMIDIPropertyName, kMIDIPropertyOffline, kMIDIPropertyUniqueID,
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::ffi::c_void;
@@ -300,6 +302,35 @@ fn int_property(obj: MIDIObjectRef, key: &CFString) -> Option<i32> {
     (status == 0).then_some(v)
 }
 
+/// What CoreMIDI says of endpoint `e`.
+fn properties(e: MIDIEndpointRef) -> PortProperties {
+    // SAFETY: the property keys are static CFStrings.
+    let (name, display, id, offline) = unsafe {
+        (
+            kMIDIPropertyName,
+            kMIDIPropertyDisplayName,
+            kMIDIPropertyUniqueID,
+            kMIDIPropertyOffline,
+        )
+    };
+    PortProperties {
+        name: cfstring_property(e, name),
+        display: cfstring_property(e, display),
+        unique_id: int_property(e, id),
+        offline: int_property(e, offline).is_some_and(|v| v != 0),
+    }
+}
+
+/// Endpoint `e` as the app lists it; `None` for one marked offline. The
+/// header says the system's sources and destinations leave out the ports of
+/// offline devices (only a walk through the devices returns them), but an
+/// endpoint marked by its own driver or program is still among them.
+fn port_info(e: MIDIEndpointRef) -> Option<MidiPortInfo> {
+    (e != 0)
+        .then(|| properties(e))
+        .and_then(PortProperties::info)
+}
+
 fn destination_endpoints() -> Vec<(MIDIEndpointRef, MidiPortInfo)> {
     // SAFETY: plain queries of the MIDI server.
     let n = unsafe { MIDIGetNumberOfDestinations() };
@@ -307,19 +338,26 @@ fn destination_endpoints() -> Vec<(MIDIEndpointRef, MidiPortInfo)> {
         .filter_map(|i| {
             // SAFETY: `i` is below the count just read.
             let e = unsafe { MIDIGetDestination(i) };
-            if e == 0 {
-                return None;
-            }
-            // SAFETY: the property keys are static CFStrings.
-            let (name_key, id_key) = unsafe { (kMIDIPropertyName, kMIDIPropertyUniqueID) };
-            let name = cfstring_property(e, name_key)?;
-            Some((
-                e,
-                MidiPortInfo {
-                    name,
-                    unique_id: int_property(e, id_key),
-                },
-            ))
+            let info = port_info(e)?;
+            (!info.name.is_empty()).then_some((e, info))
+        })
+        .collect()
+}
+
+/// The system's sources (a nameless one too), each with whether it is one
+/// of this process's own virtual sources.
+fn source_endpoints() -> Vec<(MIDIEndpointRef, MidiPortInfo, bool)> {
+    // SAFETY: a pure query.
+    let n = unsafe { MIDIGetNumberOfSources() };
+    let own = OWN_SOURCES.lock().map(|o| o.clone()).unwrap_or_default();
+    (0..n)
+        .filter_map(|i| {
+            // SAFETY: `i` is below the count just read.
+            let e = unsafe { MIDIGetSource(i) };
+            let info = port_info(e)?;
+            // The name it was made with is its own, not its display name.
+            let mine = is_own_source(e, info.unique_id, Some(info.short.as_str()), &own);
+            Some((e, info, mine))
         })
         .collect()
 }
@@ -343,23 +381,11 @@ pub fn list_destinations() -> Vec<MidiPortInfo> {
 /// Sources visible to the system, except this process's own virtual
 /// sources (no client needed): what a MIDI lane's input picker offers
 /// (plan 5d-2 Task 1).
-pub fn list_sources() -> Vec<String> {
-    // SAFETY: a pure query.
-    let n = unsafe { MIDIGetNumberOfSources() };
-    let own = OWN_SOURCES.lock().map(|o| o.clone()).unwrap_or_default();
-    (0..n)
-        .filter_map(|i| {
-            // SAFETY: `i` is below the count just read.
-            let src = unsafe { MIDIGetSource(i) };
-            if src == 0 {
-                return None;
-            }
-            // SAFETY: the property keys are static CFStrings.
-            let (name_key, id_key) = unsafe { (kMIDIPropertyName, kMIDIPropertyUniqueID) };
-            let name = cfstring_property(src, name_key)?;
-            let mine = is_own_source(src, int_property(src, id_key), Some(name.as_str()), &own);
-            (!mine && !name.is_empty()).then_some(name)
-        })
+pub fn list_sources() -> Vec<MidiPortInfo> {
+    source_endpoints()
+        .into_iter()
+        .filter(|(_, info, mine)| !mine && !info.name.is_empty())
+        .map(|(_, info, _)| info)
         .collect()
 }
 
@@ -845,29 +871,11 @@ impl NoteListener {
             }
             return Err(e);
         }
-        // SAFETY: a pure query.
-        let n = unsafe { MIDIGetNumberOfSources() };
         let mut sources = 0u32;
         let mut source_ids = Vec::new();
-        let own = OWN_SOURCES.lock().map(|o| o.clone()).unwrap_or_default();
-        for i in 0..n {
-            // SAFETY: `i` is below the count just read.
-            let src = unsafe { MIDIGetSource(i) };
-            if src == 0 {
+        for (src, info, mine) in source_endpoints() {
+            if mine && !include_own {
                 continue;
-            }
-            // SAFETY: the property keys are static CFStrings.
-            let (name_key, id_key) = unsafe { (kMIDIPropertyName, kMIDIPropertyUniqueID) };
-            let id = int_property(src, id_key);
-            if !include_own {
-                let sname = if id.is_none() {
-                    cfstring_property(src, name_key)
-                } else {
-                    None
-                };
-                if is_own_source(src, id, sname.as_deref(), &own) {
-                    continue;
-                }
             }
             // SAFETY: both objects are live; the port belongs to our client.
             let ok = os("MIDIPortConnectSource", unsafe {
@@ -875,7 +883,7 @@ impl NoteListener {
             });
             if ok.is_ok() {
                 sources = sources.saturating_add(1);
-                source_ids.push(id);
+                source_ids.push(info.unique_id);
             }
         }
         Ok(NoteListener {
@@ -911,13 +919,14 @@ impl Drop for NoteListener {
 }
 
 /// What a [`SourceListener`] hands each received MIDI 1.0 message to (on
-/// CoreMIDI's thread): the source's key (`core_engine::input::port_key`
-/// of its name), its host time in nanoseconds and its bytes. It must not
-/// block.
-pub type SourceSink = Box<dyn Fn(u32, u64, &[u8]) + Send + Sync>;
+/// CoreMIDI's thread): the source's key, its host time in nanoseconds and
+/// its bytes. It must not block.
+pub type SourceSink = Box<dyn Fn(SourceKey, u64, &[u8]) + Send + Sync>;
 
-/// A source as a reconnect sees it: its endpoint and its name.
-type SourceEntry = (MIDIEndpointRef, String);
+/// A source as a reconnect sees it: its endpoint, and the key its messages
+/// carry. The key changes with the port's names, and when another port
+/// comes or goes whose short name is the same.
+type SourceEntry = (MIDIEndpointRef, SourceKey);
 
 /// What a reconnect changes, given the sources connected and the ones
 /// present now: the indices into `connected` to disconnect (gone, or
@@ -954,7 +963,8 @@ pub struct SourceListener {
     /// a real device.
     own_only: bool,
     connected: Vec<SourceEntry>,
-    names: Vec<String>,
+    /// The connected sources' names, in the same order.
+    ports: Vec<MidiPortInfo>,
     /// Messages the callback dropped: SysEx over [`MAX_SOURCE_SYSEX`].
     dropped: Arc<AtomicU64>,
     _block: RcBlock<dyn Fn(NonNull<MIDIEventList>, *mut c_void)>,
@@ -1001,7 +1011,7 @@ impl SourceListener {
         let counted = Arc::clone(&dropped);
         let block = RcBlock::new(move |list: NonNull<MIDIEventList>, src: *mut c_void| {
             // The connection's refCon is the source's key.
-            let key = src as usize as u32;
+            let key = SourceKey::from_bits(src as usize as u64);
             if let Ok(mut sx) = scratch.try_lock() {
                 decode_each(list, &mut sx, &mut |_, host_ns, bytes| {
                     sink(key, host_ns, bytes)
@@ -1038,7 +1048,7 @@ impl SourceListener {
             port,
             own_only,
             connected: Vec::new(),
-            names: Vec::new(),
+            ports: Vec::new(),
             dropped,
             _block: block,
         };
@@ -1048,34 +1058,29 @@ impl SourceListener {
 
     /// The sources this listener should hear now: every present source but
     /// this process's own (or, `own_only`, only those).
-    fn present(&self) -> Vec<SourceEntry> {
-        // SAFETY: a pure query.
-        let n = unsafe { MIDIGetNumberOfSources() };
-        let own = OWN_SOURCES.lock().map(|o| o.clone()).unwrap_or_default();
-        let mut present = Vec::new();
-        for i in 0..n {
-            // SAFETY: `i` is below the count just read.
-            let src = unsafe { MIDIGetSource(i) };
-            if src == 0 {
-                continue;
-            }
-            // SAFETY: the property keys are static CFStrings.
-            let (name_key, id_key) = unsafe { (kMIDIPropertyName, kMIDIPropertyUniqueID) };
-            let id = int_property(src, id_key);
-            let sname = cfstring_property(src, name_key).unwrap_or_default();
-            if is_own_source(src, id, Some(sname.as_str()), &own) != self.own_only {
-                continue;
-            }
-            present.push((src, sname));
-        }
-        present
+    fn present(&self) -> Vec<(MIDIEndpointRef, MidiPortInfo)> {
+        source_endpoints()
+            .into_iter()
+            .filter(|(_, _, mine)| *mine == self.own_only)
+            .map(|(e, info, _)| (e, info))
+            .collect()
     }
 
     /// Connects the sources that appeared since the last connect (and
     /// forgets the ones gone) on the same client and port; the ones still
-    /// present stay connected untouched. Returns how many it connected.
+    /// present under the same key stay connected untouched. Returns how
+    /// many it connected.
     pub fn reconnect(&mut self) -> usize {
-        let present = self.present();
+        self.reconnect_keeping(false).added
+    }
+
+    /// [`SourceListener::reconnect`]; with `keep` the sources connected
+    /// already stay under their keys ([`source_keys`]).
+    pub fn reconnect_keeping(&mut self, keep: bool) -> Rematch {
+        let (ends, infos): (Vec<MIDIEndpointRef>, Vec<MidiPortInfo>) =
+            self.present().into_iter().unzip();
+        let (keys, mut found) = source_keys(&ends, &infos, &self.connected, keep);
+        let present: Vec<SourceEntry> = ends.into_iter().zip(keys).collect();
         let (gone, new) = plan_reconnect(&self.connected, &present);
         for &i in gone.iter().rev() {
             let (src, _) = self.connected.remove(i);
@@ -1085,29 +1090,37 @@ impl SourceListener {
                 MIDIPortDisconnectSource(self.port, src);
             }
         }
-        let mut added = 0;
         for i in new {
-            let Some((src, sname)) = present.get(i).cloned() else {
+            let Some(&(src, key)) = present.get(i) else {
                 continue;
             };
-            let key = core_engine::input::port_key(&sname);
             // SAFETY: both objects are live; the port belongs to our client;
             // the refCon is a plain integer CoreMIDI hands back unread.
             let ok = os("MIDIPortConnectSource", unsafe {
-                MIDIPortConnectSource(self.port, src, key as usize as *mut c_void)
+                MIDIPortConnectSource(self.port, src, key.to_bits() as usize as *mut c_void)
             });
             if ok.is_ok() {
-                self.connected.push((src, sname));
-                added += 1;
+                self.connected.push((src, key));
+                found.added += 1;
             }
         }
-        self.names = self.connected.iter().map(|(_, n)| n.clone()).collect();
-        added
+        self.ports = self
+            .connected
+            .iter()
+            .filter_map(|c| present.iter().position(|p| p == c))
+            .filter_map(|i| infos.get(i).cloned())
+            .collect();
+        found
     }
 
-    /// The names of the sources it listens to.
-    pub fn sources(&self) -> &[String] {
-        &self.names
+    /// The sources it listens to.
+    pub fn sources(&self) -> &[MidiPortInfo] {
+        &self.ports
+    }
+
+    /// Their keys, in the same order.
+    pub fn keys(&self) -> Vec<SourceKey> {
+        self.connected.iter().map(|(_, k)| *k).collect()
     }
 
     /// How many received messages it dropped (SysEx longer than
@@ -1259,6 +1272,47 @@ mod tests {
         assert!(!is_own_source(9, Some(42), None, &[]));
     }
 
+    /// The ports of the devices this Mac knows, offline ones too (a virtual
+    /// source has one name only): each goes by the display name CoreMIDI has
+    /// for it, whatever form its driver gave that. Only reads; with no
+    /// device there is nothing to check.
+    #[test]
+    fn a_devices_ports_go_by_their_display_names() {
+        use objc2_core_midi::{
+            MIDIDeviceGetEntity, MIDIDeviceGetNumberOfEntities, MIDIEntityGetNumberOfSources,
+            MIDIEntityGetSource, MIDIGetDevice, MIDIGetNumberOfDevices,
+        };
+        let mut seen = 0;
+        // SAFETY: queries of the MIDI server, each index below its count.
+        unsafe {
+            for d in (0..MIDIGetNumberOfDevices()).map(|d| MIDIGetDevice(d)) {
+                for e in (0..MIDIDeviceGetNumberOfEntities(d)).map(|e| MIDIDeviceGetEntity(d, e)) {
+                    for s in (0..MIDIEntityGetNumberOfSources(e)).map(|s| MIDIEntityGetSource(e, s))
+                    {
+                        let p = properties(s);
+                        if p.offline {
+                            assert_eq!(port_info(s), None, "{p:?}");
+                        }
+                        let online = PortProperties {
+                            offline: false,
+                            ..p
+                        };
+                        let info = online.info().unwrap();
+                        let own = cfstring_property(s, kMIDIPropertyName).unwrap_or_default();
+                        let shown = cfstring_property(s, kMIDIPropertyDisplayName)
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| own.clone());
+                        assert_eq!((&info.name, &info.short), (&shown, &own));
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        if seen == 0 {
+            eprintln!("skipped: this Mac knows no MIDI device with a port");
+        }
+    }
+
     /// An event list as CoreMIDI lays it out: protocol, packet count,
     /// then each packet's timestamp (0), word count and words.
     fn event_list(packets: &[Vec<u32>]) -> Vec<u32> {
@@ -1348,7 +1402,7 @@ mod tests {
     /// under the same name is left alone, never connected twice.
     #[test]
     fn a_reconnect_touches_only_new_gone_or_renamed_sources() {
-        let e = |r: MIDIEndpointRef, n: &str| (r, n.to_string());
+        let e = |r: MIDIEndpointRef, n: &str| (r, core_engine::input::port_key(n).into());
         let connected = [e(1, "A"), e(2, "B"), e(3, "C")];
         let present = [e(1, "A"), e(3, "C renamed"), e(4, "D")];
         let (gone, new) = plan_reconnect(&connected, &present);

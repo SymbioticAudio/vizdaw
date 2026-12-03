@@ -44,6 +44,7 @@ pub mod plugin_browser;
 pub mod plugin_manager_window;
 pub mod plugin_windows;
 pub mod plugins_pane;
+pub(crate) mod popup_list;
 pub mod record_popover;
 pub mod region_drawing;
 pub mod region_strip;

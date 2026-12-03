@@ -21,7 +21,8 @@ being ported from it in stages ("slices").
 - **The arrangement:** tracks, regions and region waveforms, the track
   list, and undo and redo.
 - **The transport:** play, loop, locate, markers and locators, the
-  transport bar and its fields, and the click.
+  transport bar and its fields (a double-click on Tempo or Sig edits it),
+  and the click.
 - **Editors:** the List editor, the piano roll, the Strip Chart, the drum
   grid and the audio editor, in the bottom pane or (all but the audio
   editor) in windows of their own, with block editing and step entry.
@@ -35,7 +36,8 @@ being ported from it in stages ("slices").
 - **Plug-ins:** CLAP and VST3 on both platforms, and AU on macOS. Inserts
   are added, moved and bypassed on the strips, plug-ins open their editor
   windows (on Linux under X11 or XWayland), and the Plugin Manager lists
-  them.
+  them. The pickers have a folder per format, and Settings can switch a
+  format off.
 - **The Media Pool.**
 - **Co-Producer,** VizDAW's assistant for agents.
 - **Bounce and interchange:**

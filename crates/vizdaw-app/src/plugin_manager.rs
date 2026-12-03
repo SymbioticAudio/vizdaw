@@ -18,6 +18,23 @@ pub const TITLE: &str = "Plugin Manager";
 /// The footer (`S/PluginManagerView.swift:35`).
 pub const FOOTER: &str =
     "Turning a plugin off unloads it from all open projects; its settings are kept.";
+/// The status of a usable plug-in whose format is switched off.
+pub const FORMAT_OFF: &str = "Off in Settings";
+
+/// Why the table has no news of the formats `off` (none off: no line).
+pub fn formats_off_line(off: &[PluginFormatTag]) -> Option<String> {
+    let names: Vec<&str> = off.iter().map(|f| format_label(*f)).collect();
+    let names = match &names[..] {
+        [] => return None,
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    Some(format!(
+        "{names} plug-ins are switched off in Settings \u{203a} Plug-ins: they are not scanned \
+         or offered. Projects that use them still load them."
+    ))
+}
+
 /// The column titles (`S/PluginManagerView.swift:15-28`).
 pub const COLUMNS: [&str; 7] = [
     "On", "Name", "Vendor", "Format", "Version", "Type", "Status",
@@ -126,9 +143,13 @@ impl ManagerRow {
     }
 
     /// "OK", "Disabled", "Blocklisted: ‹reason›", "Not validated",
-    /// "Missing" (`:45-53`).
+    /// "Missing" (`:45-53`); a usable one of a format that is off is
+    /// [`FORMAT_OFF`].
     pub fn status_text(&self) -> String {
         match &self.row.status {
+            PluginStatusRow::Ok | PluginStatusRow::NotValidated if self.row.format_off => {
+                FORMAT_OFF.into()
+            }
             PluginStatusRow::Ok => "OK".into(),
             PluginStatusRow::Disabled => "Disabled".into(),
             PluginStatusRow::Blocklisted { reason } => format!("Blocklisted: {reason}"),
@@ -139,7 +160,7 @@ impl ManagerRow {
 
     /// The status is OK (the status shows in the primary text colour).
     pub fn is_ok(&self) -> bool {
-        self.row.status == PluginStatusRow::Ok
+        self.row.status == PluginStatusRow::Ok && !self.row.format_off
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -154,6 +175,12 @@ impl ManagerRow {
     /// (`:58-59`).
     pub fn has_plugin(&self) -> bool {
         !self.row.plugin.id.is_empty()
+    }
+
+    /// Its blocklist entry can be cleared (it is then scanned again, which
+    /// a format that is off never is).
+    fn can_clear(&self) -> bool {
+        self.is_blocklisted() && self.has_plugin() && !self.row.format_off
     }
 
     pub fn key(&self) -> PluginKey {
@@ -294,9 +321,10 @@ impl PluginManagerModel {
         }
     }
 
-    /// Rescan Selected: something selected and no scan running.
+    /// Rescan Selected: something selected of a format that is on and no
+    /// scan running.
     pub fn can_rescan_selected(&self, plugins: &AppPlugins) -> bool {
-        !plugins.progress().running && !self.selected(plugins).is_empty()
+        !plugins.progress().running && self.selected(plugins).iter().any(|r| !r.row.format_off)
     }
 
     /// Rescan All: no scan running.
@@ -304,14 +332,10 @@ impl PluginManagerModel {
         !plugins.progress().running
     }
 
-    /// Clear Blocklist: a selected row with a plug-in is blocklisted and
-    /// no scan runs.
+    /// Clear Blocklist: a selected row with a plug-in, of a format that is
+    /// on, is blocklisted and no scan runs.
     pub fn can_clear_blocklist(&self, plugins: &AppPlugins) -> bool {
-        !plugins.progress().running
-            && self
-                .selected(plugins)
-                .iter()
-                .any(|r| r.is_blocklisted() && r.has_plugin())
+        !plugins.progress().running && self.selected(plugins).iter().any(ManagerRow::can_clear)
     }
 
     /// The first selected row's bundle (CLAP and VST3 only).
@@ -356,7 +380,7 @@ impl PluginManagerModel {
         let keys: Vec<PluginKey> = self
             .selected(plugins)
             .iter()
-            .filter(|r| r.has_plugin())
+            .filter(|r| r.has_plugin() && !r.row.format_off)
             .map(ManagerRow::key)
             .collect();
         if !keys.is_empty() {
@@ -381,7 +405,7 @@ impl PluginManagerModel {
         let keys: Vec<PluginKey> = self
             .selected(plugins)
             .iter()
-            .filter(|r| r.is_blocklisted() && r.has_plugin())
+            .filter(|r| r.can_clear())
             .map(ManagerRow::key)
             .collect();
         plugins.clear_blocklist(keys);

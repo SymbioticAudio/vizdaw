@@ -15,8 +15,10 @@
 //! plug-in that crashes in its setup, activation or first block is
 //! blocklisted, not marked usable). The reply is one JSON line
 //! on stdout ([`core_host::scan::ScanReply`]); failures print a message on
-//! stderr and exit with status 2. A crash or a hang is the caller's to
-//! detect.
+//! stderr and exit with status 2. A crash (a fatal signal) prints one line
+//! on stderr and exits with [`core_host::scan::CRASH_STATUS`] plus the
+//! signal, so the system makes no crash report (`crash`). A hang is the
+//! caller's to detect.
 
 use core_engine::backend::BlockInfo;
 use core_host::clap::{ClapFormat, list_bundle};
@@ -24,6 +26,9 @@ use core_host::scan::ScanReply;
 use core_host::{LoadRequest, ParamOut, PluginFormat, PluginInstance, ProcessCtx};
 use core_model::mixer::{PluginFormat as Format, PluginRef};
 use std::path::PathBuf;
+
+#[cfg(unix)]
+mod crash;
 
 /// Sample rate and block size of the check.
 const RATE: f64 = 48_000.0;
@@ -182,6 +187,8 @@ mod au {
 }
 
 fn main() {
+    #[cfg(unix)]
+    crash::install();
     let result = parse(std::env::args().skip(1)).and_then(|a| scan(&a));
     match result.and_then(|r| serde_json::to_string(&r).map_err(|e| e.to_string())) {
         Ok(line) => println!("{line}"),
