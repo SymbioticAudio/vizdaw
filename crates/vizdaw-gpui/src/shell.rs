@@ -1408,9 +1408,9 @@ impl DocumentWindow {
         self.with_model(cx, |d| d.set_status(Some(text.to_owned())));
     }
 
-    /// Escape: closes a mixer strip's open input picker, instrument menu
-    /// or plug-in browser in this window.
-    fn close_strip_input_pickers(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Escape: each mixer in this window closes one thing: a menu, the
+    /// plug-in browser or the MIDI FX popover.
+    fn escape_strips(&mut self, cx: &mut Context<Self>) -> bool {
         let views: Vec<_> = [
             &self.mix_view,
             &self.pane_mixer,
@@ -1760,7 +1760,7 @@ impl DocumentWindow {
             | self.track_headers.input_picker.take().is_some()
             | self.track_headers.routing_picker.take().is_some()
             | self.track_headers.menu.take().is_some()
-            | self.close_strip_input_pickers(cx);
+            | self.escape_strips(cx);
         let more = std::mem::take(&mut self.more_open);
         self.more_click = None;
         let click_menu = self.click_menu.take().is_some();

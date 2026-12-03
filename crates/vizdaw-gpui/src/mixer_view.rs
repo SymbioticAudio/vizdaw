@@ -754,17 +754,12 @@ impl MixerView {
         }
     }
 
-    /// Escape: closes an open input picker, the instrument menu, a bar
-    /// menu or the plug-in browser. True when one was open.
+    /// Escape: each press closes one thing of this placement and answers
+    /// true. First an open menu (a strip's or the bar's, with its
+    /// submenus), then the plug-in browser, then the MIDI FX settings
+    /// popover shown here (another placement's stays).
     pub(crate) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self
-            .menu
-            .is_some_and(|(_, m)| matches!(m, StripMenu::Input | StripMenu::Instrument))
-        {
-            self.close_menu(cx);
-            return true;
-        }
-        if self.bar_menu.is_some() {
+        if self.menu.is_some() || self.bar_menu.is_some() {
             self.close_menu(cx);
             return true;
         }
@@ -772,7 +767,19 @@ impl MixerView {
             self.close_browser(cx);
             return true;
         }
-        false
+        let p = self.mixer.placement;
+        let shown = self.mixer.with(cx, |_, d| {
+            let shown = d.input_fx().settings().is_some_and(|s| s.placement == p);
+            if shown {
+                d.midi_fx_close_settings();
+            }
+            shown
+        });
+        let shown = shown.unwrap_or(false);
+        if shown {
+            cx.notify();
+        }
+        shown
     }
 
     /// A click on `strip`'s own instrument slot, or on the Built-in

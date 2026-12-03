@@ -446,3 +446,45 @@ impl vizdaw_gpui::control::CallSource for NoCalls {
         true
     }
 }
+
+#[gpui::test]
+fn escape_closes_the_midi_fx_plus_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    s.click("button", "Add a MIDI effect to Keys");
+    assert!(!s.titles().is_empty());
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(s.titles().is_empty(), "the menu closed");
+    assert!(s.fake.edits().is_empty());
+}
+
+#[gpui::test]
+fn escape_closes_the_midi_fx_popover(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    s.click("button", "Transpose, +12");
+    assert!(s.model(|d| d.input_fx().settings().is_some()));
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(s.model(|d| d.input_fx().settings().is_none()));
+    assert!(s.find("button", "Remove Transpose").is_none(), "closed");
+    assert!(s.fake.edits().is_empty());
+    // A popover of a placement with no view here is left alone.
+    let p = vizdaw_app::mixer::MixerPlacement::Pane;
+    let key = s.model(|d| d.input_fx().lane()).unwrap();
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, _| {
+        a.store.with_document(doc, |d, _| {
+            d.midi_fx_click_slot(0, key, key, p, false);
+        });
+    });
+    assert_eq!(
+        s.model(|d| d.input_fx().settings().map(|x| x.placement)),
+        Some(p)
+    );
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert_eq!(
+        s.model(|d| d.input_fx().settings().map(|x| x.placement)),
+        Some(p)
+    );
+}
