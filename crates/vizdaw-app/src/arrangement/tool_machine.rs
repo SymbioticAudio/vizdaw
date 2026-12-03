@@ -73,10 +73,12 @@ pub enum MachineEvent<Hit> {
         from: Point,
         modifiers: Modifiers,
     },
+    /// The pointer moved, with the modifiers of that move.
     Move {
         hit: Hit,
         from: Point,
         to: Point,
+        modifiers: Modifiers,
     },
     /// Released after a drag, with the modifiers at release.
     End {
@@ -148,13 +150,19 @@ impl<Hit: Clone> ToolMachine<Hit> {
                         from,
                         modifiers,
                     },
-                    MachineEvent::Move { hit, from, to },
+                    MachineEvent::Move {
+                        hit,
+                        from,
+                        to,
+                        modifiers,
+                    },
                 ]
             }
             Phase::Dragging { hit, from } => vec![MachineEvent::Move {
                 hit: hit.clone(),
                 from: *from,
                 to,
+                modifiers,
             }],
         }
     }

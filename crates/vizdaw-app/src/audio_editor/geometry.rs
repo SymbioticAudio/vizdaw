@@ -126,20 +126,9 @@ pub fn drawn(r: &EventRow, axis: &FrameAxis, wave: Rect) -> Vec<(AudioHandle, Re
         } else {
             AudioHandle::FadeIn
         };
-        for (h, cx) in [
-            (first, handles::fade_in_x(r, rect)),
-            (AudioHandle::FadeOut, handles::fade_out_x(r, rect)),
-        ] {
-            out.push((
-                h,
-                Rect {
-                    x: cx - CORNER_SIZE / 2.,
-                    y: rect.y,
-                    width: CORNER_SIZE,
-                    height: CORNER_SIZE,
-                },
-            ));
-        }
+        let [fade_in, fade_out] = handles::corner_rects(r, rect, CORNER_SIZE);
+        out.push((first, fade_in));
+        out.push((AudioHandle::FadeOut, fade_out));
     }
     let edge = EDGE_WIDTH.min(rect.width / 2.);
     out.push((
@@ -186,12 +175,9 @@ pub fn handles(r: &EventRow, axis: &FrameAxis, wave: Rect) -> Vec<(AudioHandle, 
         .into_iter()
         .filter_map(|(h, d)| {
             let area = match h {
-                AudioHandle::FadeIn | AudioHandle::FadeOut | AudioHandle::Crossfade => Rect {
-                    x: d.x - SLACK,
-                    y: d.y - SLACK,
-                    width: d.width + 2. * SLACK,
-                    height: d.height + 2. * SLACK,
-                },
+                AudioHandle::FadeIn | AudioHandle::FadeOut | AudioHandle::Crossfade => {
+                    d.outset(SLACK)
+                }
                 AudioHandle::Start => Rect {
                     x: d.x - SLACK,
                     width: d.width + SLACK,

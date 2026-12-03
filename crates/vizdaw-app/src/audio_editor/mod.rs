@@ -12,9 +12,9 @@ pub mod waves;
 pub use axis::FrameAxis;
 pub use entry::{AudioBox, AudioEditorEntry, Unit};
 pub use geometry::AudioHandle;
-pub use handles::RegionHandle;
+pub use handles::{RegionHandle, ShapeItem};
 pub use model::{
     DEFAULT_PEAK_DB, EMPTY_MESSAGE, EditedRegion, NO_SELECTION, PEAK_RANGE, RADIUS_SECONDS,
     REGION_BUSY,
 };
-pub use press::{AudioPress, ShapeItem};
+pub use press::AudioPress;

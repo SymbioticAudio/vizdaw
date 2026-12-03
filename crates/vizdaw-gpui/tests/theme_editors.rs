@@ -98,6 +98,9 @@ fn the_audio_editor_takes_the_theme(cx: &mut TestAppContext) {
         assert_eq!(colours::wave(), colors::paint(t.graph.line), "{id}");
         assert_eq!(colours::scale_line(), colors::paint(t.graph.grid), "{id}");
         assert_eq!(colours::handle(), colors::paint(t.graph.handle), "{id}");
+        // The arrangement's handles are the same colour.
+        assert_eq!(colors::handle(), colours::handle(), "{id}");
+        assert_eq!(colors::gain_line(), colors::paint(t.control.gain), "{id}");
         assert_eq!(
             colours::handle_selected(),
             colors::paint(t.graph.handle_selected),

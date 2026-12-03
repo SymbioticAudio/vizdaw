@@ -242,7 +242,7 @@ fn launch_loads_the_surfaces_before_the_first_document(cx: &mut TestAppContext) 
     let store = DocumentStore::with_core(core.clone());
     cx.update(|cx| {
         let state = vizdaw_gpui::install(store, cx);
-        vizdaw_gpui::launch(&state, Prefs::in_memory(), false, cx, |_| {})
+        vizdaw_gpui::launch(&state, Prefs::in_memory(), false, &[], cx, |_| {})
             .expect("the first window");
     });
     cx.run_until_parked();

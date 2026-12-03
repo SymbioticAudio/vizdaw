@@ -15,11 +15,13 @@ use serde_json::{Map, json};
 use vizdaw_app::DocSession;
 use vizdaw_app::DocumentStore;
 use vizdaw_app::arrangement::{Rect, ZOOM_STEP};
-use vizdaw_app::editor::{DetailEditorKind, EditorTarget, Tool};
+use vizdaw_app::editor::{DetailEditorKind, EditorTarget, LightMode, Tool};
 use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, editor_fake, lane_row};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, ReferenceEdit};
-use vizdaw_ffi::events::{EventKindRow, EventRow};
+use vizdaw_ffi::edit::{
+    AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, ReferenceEdit,
+};
+use vizdaw_ffi::events::{EventKindRow, EventRow, FadeShapeRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::{MediaOriginRow, MediaRow, OfflineReasonRow, OverviewRows, OverviewStateRow};
 use vizdaw_gpui::arrangement::{
@@ -2319,4 +2321,632 @@ fn no_sequence_offers_new_sequence(cx: &mut TestAppContext) {
         s.fake.templates(),
         [("Sequence 1".to_owned(), vizdaw_ffi::SequenceTemplate::Empty)]
     );
+}
+
+/// A block dragged through the channel lands as a mouse drag does; the
+/// reply counts a press, the moves and a release.
+#[gpui::test]
+fn a_channel_drag_moves_a_block(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.fake.clear_calls();
+    let (from, to) = (s.pt(ON_CHORDS), s.pt((ON_CHORDS.0 + 160., ON_CHORDS.1)));
+    let xy = |p: Point<Pixels>| json!({"x": f32::from(p.x), "y": f32::from(p.y)});
+    let r = s.channel_ok(
+        "ui.drag",
+        json!({"from": xy(from), "to": xy(to), "steps": 4}),
+    );
+    assert_eq!(r["events"], 6);
+    assert_eq!(r["x"].as_f64(), Some(f64::from(f32::from(to.x))));
+    assert_eq!(r["y"].as_f64(), Some(f64::from(f32::from(to.y))));
+    assert_eq!(
+        s.drag_calls().first().map(String::as_str),
+        Some("begin_edit(Move Block)")
+    );
+    assert_eq!(s.drag_calls().last().map(String::as_str), Some("end_edit"));
+    assert_eq!(s.fake.gesture_edits().last(), Some(&mv(&[1, 2], BAR, None)));
+    assert!(!s.model(|d| d.gesture_open()), "released");
+}
+
+#[gpui::test]
+fn the_ruler_snaps_its_range_and_its_click(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(45., 10.), s.at(195., 10.));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(
+        s.time_range(),
+        Some(TickRange {
+            start: BAR / 4,
+            end: 5 * BAR / 4
+        })
+    );
+    let at = s.at(165., 10.);
+    s.click_at(at);
+    assert_eq!(s.locates().last(), Some(&format!("locate({BAR})")));
+    s.model_mut(|d| d.update_layout(|l| l.snap.enabled = false));
+    s.click_at(at);
+    assert_eq!(s.locates().last(), Some(&format!("locate({})", 165 * 384)));
+}
+
+#[gpui::test]
+fn follow_off_leaves_the_view(cx: &mut TestAppContext) {
+    let fake = with_blocks();
+    fake.set_transport(|t| {
+        t.seq = Some(3);
+        t.playing = false;
+        t.tick = 400 * BAR;
+        t.ticks_per_second = 0.;
+    });
+    let mut s = setup(cx, fake);
+    assert_eq!(s.value("button", "Follow").as_deref(), Some("on"));
+    s.click("button", "Follow");
+    assert_eq!(s.value("button", "Follow").as_deref(), Some("off"));
+    assert!(!s.model(|d| d.layout().follow));
+    s.fake.set_transport(|t| t.playing = true);
+    s.cx.executor().advance_clock(Duration::from_millis(300));
+    s.cx.run_until_parked();
+    let origin = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.arrangement().axis().origin())
+            .unwrap()
+    };
+    let doc = s.doc();
+    let playing = s.app.read_with(&s.cx, |a, _| {
+        a.transport(doc).is_some_and(|t| t.state().playing)
+    });
+    assert!(playing, "the transport is playing and read");
+    assert_eq!(origin(&mut s), 0, "the view stays put");
+    s.click("button", "Follow");
+    assert_eq!(s.value("button", "Follow").as_deref(), Some("on"));
+    s.cx.executor().advance_clock(Duration::from_millis(300));
+    s.cx.run_until_parked();
+    assert_eq!(origin(&mut s), 400 * BAR - 16 * 384);
+}
+
+// ---------------------------------------------------------------------
+// Region handles (Swift `RegionHandleViewTests`; plan 10q Task 5)
+
+/// The top of region 7 (Vox, row 2) in canvas points: x 0-160, y 121-163,
+/// 600 frames a point.
+const TOP: f32 = 121.;
+/// On its gain band, clear of the corners.
+const BAND_AT: (f32, f32) = (80., TOP + 1.);
+
+fn crossfaded() -> FakeSession {
+    let f = with_region(None);
+    let mut r = audio_region(KICK, 0, BAR, 5);
+    r.fade_in.length = 12_000;
+    r.crossfade = true;
+    r.overlap_with = Some(9);
+    r.overlap_frames = 30_000;
+    f.set_events(3, VOX, vec![r]);
+    f
+}
+
+fn set_gain(event: u64, gain_db: f32) -> EditCommand {
+    EditCommand::Audio {
+        edit: AudioEdit::SetGain { event, gain_db },
+    }
+}
+
+impl Setup {
+    fn readout(&mut self) -> Option<(String, vizdaw_app::arrangement::Point)> {
+        self.window
+            .read_with(&self.cx, |v, _| v.arrangement().readout())
+            .unwrap()
+    }
+
+    /// A gain drag in progress, 20 points up.
+    fn drag_gain(&mut self) {
+        self.press_and_move(BAND_AT, (80., TOP - 19.), Modifiers::none());
+        assert_eq!(
+            self.model(|d| d.gesture().map(|g| g.label.clone()))
+                .as_deref(),
+            Some("Region Gain")
+        );
+    }
+
+    /// The open gesture goes and another view opens its own.
+    fn replace_gesture(&mut self) {
+        self.model_mut(|d| {
+            assert!(d.cancel_gesture());
+            assert!(d.begin_gesture("Other", vec![(3, 31)]));
+        });
+    }
+
+    fn other_is_open(&mut self) -> bool {
+        self.model(|d| {
+            d.gesture()
+                .is_some_and(|g| g.label == "Other" && !g.finishing && g.applied.is_none())
+        })
+    }
+}
+
+#[gpui::test]
+fn a_corner_drag_is_one_fade_in_step(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    s.fake.clear_calls();
+    s.press_and_move((1., TOP + 2.), (41., TOP + 2.), Modifiers::none());
+    assert_eq!(s.readout(), None, "a fade has none");
+    s.release_with((41., TOP + 2.), Modifiers::none());
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Fade In)");
+    assert_eq!(s.drag_calls().last().unwrap(), "end_edit");
+    let Some(EditCommand::Audio {
+        edit:
+            AudioEdit::SetFades {
+                event,
+                fade_in,
+                fade_out,
+            },
+    }) = s.fake.gesture_edits().last().cloned()
+    else {
+        panic!("{:?}", s.fake.gesture_edits())
+    };
+    assert_eq!((event, fade_in.length, fade_out.length), (KICK, 24_000, 0));
+    assert!(!s.model(|d| d.gesture_open()));
+}
+
+#[gpui::test]
+fn a_top_edge_drag_changes_the_gain(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    s.fake.clear_calls();
+    s.press_and_move(BAND_AT, (80., TOP - 19.), Modifiers::none());
+    let (text, at) = s.readout().expect("a readout");
+    assert_eq!(text, "+5.0 dB");
+    // By the pointer, in body points.
+    assert_eq!((at.x, at.y), (92., TOP - 19. - RULER - 20.));
+    s.release_with((80., TOP - 19.), Modifiers::none());
+    assert_eq!(s.readout(), None);
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Region Gain)");
+    assert_eq!(s.drag_calls().last().unwrap(), "end_edit");
+    assert_eq!(s.fake.gesture_edits().last(), Some(&set_gain(KICK, 5.)));
+}
+
+#[gpui::test]
+fn light_mode_ignores_the_handles(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    s.model_mut(|d| d.update_layout(|l| l.light_mode = LightMode::On));
+    s.fake.clear_calls();
+    s.press_and_move(BAND_AT, (240., TOP + 1.), Modifiers::none());
+    s.release_with((240., TOP + 1.), Modifiers::none());
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Block)");
+}
+
+#[gpui::test]
+fn the_body_still_moves_the_block(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    s.fake.clear_calls();
+    s.press_and_move((80., TOP + 24.), (300., TOP + 24.), Modifiers::none());
+    s.release_with((300., TOP + 24.), Modifiers::none());
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Move Block)");
+    assert_eq!(s.drag_calls().last().unwrap(), "end_edit");
+    assert!(!s.model(|d| d.gesture_open()));
+}
+
+#[gpui::test]
+fn an_option_click_on_the_top_edge_resets_the_gain(cx: &mut TestAppContext) {
+    let fake = with_region(None);
+    let mut row = audio_region(KICK, 0, BAR, 5);
+    row.gain_db = 3.;
+    fake.set_events(3, VOX, vec![row]);
+    let mut s = setup(cx, fake);
+    s.click_with(BAND_AT, alt());
+    assert_eq!(s.fake.edits().last(), Some(&set_gain(KICK, 0.)));
+    assert!(s.selection().events.is_empty(), "the click only resets");
+}
+
+#[gpui::test]
+fn a_double_click_on_a_handle_opens_the_block(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    s.fake.clear_calls();
+    s.double_click((1., TOP + 2.));
+    assert_eq!(
+        s.model(|d| d.layout().detail.as_ref().map(|d| d.target)),
+        Some(EditorTarget::Block {
+            seq: 3,
+            lane: VOX,
+            start: 0,
+            end: BAR
+        })
+    );
+    assert!(
+        !s.drag_calls().iter().any(|c| c.starts_with("begin_edit")),
+        "no fade gesture"
+    );
+}
+
+#[gpui::test]
+fn a_handle_click_selects_the_region_and_shift_adds(cx: &mut TestAppContext) {
+    // The block holds another event: a click on it would select both.
+    let fake = with_region(None);
+    fake.set_blocks(3, VOX, vec![events_block(0, BAR, &[KICK, 8])]);
+    let mut s = setup(cx, fake);
+    s.model_mut(|d| {
+        d.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![GROOVE_LANE],
+            events: vec![99],
+        })
+    });
+    assert_eq!(s.selection().events, [99]);
+    s.click_with(BAND_AT, Modifiers::shift());
+    assert_eq!(s.selection().events, [99, KICK]);
+    assert_eq!(s.selected_lanes(), [30, VOX]);
+    s.click_with(BAND_AT, Modifiers::none());
+    assert_eq!(s.selection().events, [KICK], "a plain click replaces it");
+    assert_eq!(s.selected_lanes(), [VOX]);
+}
+
+#[gpui::test]
+fn the_x_drag_is_one_crossfade_step(cx: &mut TestAppContext) {
+    let mut s = setup(cx, crossfaded());
+    s.fake.clear_calls();
+    s.press_and_move((20., TOP + 2.), (30., TOP + 2.), Modifiers::none());
+    let to = s.pt((40., TOP + 2.));
+    s.cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    s.cx.run_until_parked();
+    assert_eq!(s.readout().expect("a readout").0, "500 ms");
+    s.release_with((40., TOP + 2.), Modifiers::none());
+    assert_eq!(s.readout(), None);
+    let calls = s.drag_calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert_eq!(calls[0], "begin_edit(Crossfade)");
+    assert_eq!(calls[3], "end_edit");
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&EditCommand::Audio {
+            edit: AudioEdit::Crossfade {
+                event: KICK,
+                length: CrossfadeLengthRow::Frames { frames: 24_000 },
+                shape: FadeShapeRow::Linear,
+            }
+        })
+    );
+    assert!(s.fake.edits().is_empty(), "no edit outside the gesture");
+    assert!(!s.model(|d| d.gesture_open()));
+}
+
+#[gpui::test]
+fn escape_during_the_x_drag_edits_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, crossfaded());
+    s.fake.clear_calls();
+    s.press_and_move((20., TOP + 2.), (40., TOP + 2.), Modifiers::none());
+    s.keys("escape");
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Crossfade)");
+    assert_eq!(s.drag_calls().last().unwrap(), "abort_edit");
+    assert!(!s.model(|d| d.gesture_open()));
+    assert_eq!(s.readout(), None);
+    assert!(s.fake.edits().is_empty());
+    // The release after Escape sends nothing.
+    let before = s.drag_calls();
+    s.release_with((40., TOP + 2.), Modifiers::none());
+    assert_eq!(s.drag_calls(), before);
+    assert!(!before.iter().any(|c| c == "end_edit"));
+    assert!(s.selection().events.is_empty(), "nor is it a click");
+}
+
+#[gpui::test]
+fn a_refused_x_drag_end_says_why(cx: &mut TestAppContext) {
+    let why = "The crossfade cannot be longer than the overlap.";
+    let mut s = setup(cx, crossfaded());
+    s.fake.clear_calls();
+    s.press_and_move((20., TOP + 2.), (40., TOP + 2.), Modifiers::none());
+    s.fake.fail_next(
+        "edit_gesture",
+        vizdaw_ffi::VizError::Model {
+            message: why.into(),
+        },
+    );
+    s.release_with((60., TOP + 2.), Modifiers::none());
+    assert_eq!(s.status().as_deref(), Some(why));
+    assert_eq!(s.drag_calls().last().unwrap(), "abort_edit");
+    assert!(!s.drag_calls().iter().any(|c| c == "end_edit"));
+    assert!(!s.model(|d| d.gesture_open()));
+}
+
+#[gpui::test]
+fn focus_loss_cancels_a_handle_drag(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    s.fake.clear_calls();
+    s.drag_gain();
+    s.cx.deactivate_window();
+    s.cx.run_until_parked();
+    assert!(!s.model(|d| d.gesture_open()));
+    assert_eq!(s.drag_calls().last().unwrap(), "abort_edit");
+    assert_eq!(s.readout(), None);
+    let before = s.drag_calls();
+    s.release_with((80., TOP - 19.), Modifiers::none());
+    assert_eq!(s.drag_calls(), before, "its release does nothing");
+    // The next press starts afresh.
+    s.fake.clear_calls();
+    s.drag_gain();
+    s.release_with((80., TOP - 19.), Modifiers::none());
+    assert_eq!(s.drag_calls().first().unwrap(), "begin_edit(Region Gain)");
+    assert_eq!(s.drag_calls().last().unwrap(), "end_edit");
+}
+
+#[gpui::test]
+fn the_pencil_has_no_handles(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    s.click("button", "Pencil");
+    s.fake.clear_calls();
+    s.press_and_move(BAND_AT, (80., TOP - 19.), Modifiers::none());
+    s.release_with((80., TOP - 19.), Modifiers::none());
+    assert!(s.drag_calls().is_empty(), "{:?}", s.drag_calls());
+    s.click("button", "Arrow");
+    s.drag_gain();
+}
+
+/// Escape, focus loss, the Mix view and a press after a lost release each
+/// end a handle drag whose own gesture is gone, and leave the gesture
+/// another view has open since.
+#[gpui::test]
+fn cancelling_a_handle_drag_leaves_another_views_gesture(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    for way in ["escape", "focus", "mix", "press"] {
+        s.drag_gain();
+        s.replace_gesture();
+        s.fake.clear_calls();
+        match way {
+            "escape" => s.keys("escape"),
+            "focus" => {
+                s.cx.deactivate_window();
+                s.cx.run_until_parked();
+                s.window
+                    .update(&mut s.cx, |_, window, _| window.activate_window())
+                    .unwrap();
+                s.cx.run_until_parked();
+            }
+            "mix" => {
+                s.channel_ok("command.run", json!({"id": "ui.view_mix"}));
+            }
+            _ => {
+                let at = s.pt(BAND_AT);
+                s.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+                s.cx.run_until_parked();
+            }
+        }
+        assert!(s.other_is_open(), "{way}");
+        assert_eq!(s.readout(), None, "{way}");
+        assert!(s.drag_calls().is_empty(), "{way}: {:?}", s.drag_calls());
+        if way == "mix" {
+            s.channel_ok("command.run", json!({"id": "ui.view_arrange"}));
+        }
+        s.release_with((80., TOP - 19.), Modifiers::none());
+        assert!(s.other_is_open(), "{way}, released");
+        s.model_mut(|d| {
+            d.cancel_gesture();
+        });
+    }
+}
+
+/// A handle press that could open no gesture (another view's is open)
+/// has none to cancel.
+#[gpui::test]
+fn escape_after_a_refused_handle_begin_leaves_the_open_gesture(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    for dragged in [false, true] {
+        s.model_mut(|d| assert!(d.begin_gesture("Other", vec![(3, 31)])));
+        s.fake.clear_calls();
+        let to = if dragged { (80., TOP - 19.) } else { BAND_AT };
+        s.press_and_move(BAND_AT, to, Modifiers::none());
+        s.keys("escape");
+        assert!(s.other_is_open(), "dragged: {dragged}");
+        s.release_with(to, Modifiers::none());
+        assert!(s.other_is_open(), "dragged: {dragged}");
+        assert!(s.drag_calls().is_empty(), "{:?}", s.drag_calls());
+        s.model_mut(|d| {
+            d.cancel_gesture();
+        });
+    }
+}
+
+/// Escape on a block drag still cancels whatever gesture is open.
+#[gpui::test]
+fn escape_on_a_block_drag_cancels_any_gesture(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    s.press_and_move((80., TOP + 24.), (300., TOP + 24.), Modifiers::none());
+    s.replace_gesture();
+    s.keys("escape");
+    assert!(!s.model(|d| d.gesture_open()));
+}
+
+/// A gain drag released with its `end_edit` meeting Busy.
+fn release_gain_on_busy(s: &mut Setup) {
+    s.drag_gain();
+    s.fake.fail_next("end_edit", busy());
+    s.release_with((80., TOP - 19.), Modifiers::none());
+    assert!(s.model(|d| d.gesture().is_some_and(|g| g.finishing)));
+    assert_eq!(s.readout(), None);
+}
+
+/// As a block drag's: the tick closes it as one undo step, and focus loss
+/// leaves it to the tick.
+#[gpui::test]
+fn a_handle_end_pending_on_busy_is_retried(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    s.fake.clear_calls();
+    release_gain_on_busy(&mut s);
+    s.cx.deactivate_window();
+    s.cx.run_until_parked();
+    assert!(!s.drag_calls().iter().any(|c| c == "abort_edit"));
+    s.model_mut(|d| d.tick());
+    assert!(!s.model(|d| d.gesture_open()));
+    assert_eq!(s.drag_calls().last().unwrap(), "end_edit");
+    assert_eq!(s.undo_label().as_deref(), Some("Region Gain"));
+}
+
+/// Escape aborts a pending handle end, also once the handle is pressed
+/// again; an abort that meets Busy itself is retried.
+#[gpui::test]
+fn escape_aborts_a_handle_end_pending_on_busy(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    for pressed in [false, true] {
+        s.fake.clear_calls();
+        release_gain_on_busy(&mut s);
+        if pressed {
+            s.press_and_move(BAND_AT, (80., TOP - 9.), Modifiers::none());
+        }
+        s.keys("escape");
+        assert!(!s.model(|d| d.gesture_open()), "pressed: {pressed}");
+        assert!(!s.fake.edit_is_open());
+        assert_eq!(s.drag_calls().last().unwrap(), "abort_edit");
+        assert!(!s.drag_calls().iter().any(|c| c == "end_edit"));
+        if pressed {
+            s.release_with((80., TOP - 9.), Modifiers::none());
+        }
+    }
+    s.fake.clear_calls();
+    release_gain_on_busy(&mut s);
+    s.fake.fail_next("abort_edit", busy());
+    s.keys("escape");
+    s.model_mut(|d| d.tick());
+    assert!(!s.model(|d| d.gesture_open()));
+    assert!(!s.fake.edit_is_open());
+    assert_eq!(s.undo_label(), None);
+}
+
+/// Auto-scroll runs for a handle drag too.
+#[gpui::test]
+fn a_handle_drag_near_the_edge_scrolls(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_region(None));
+    let edge = (f32::from(s.canvas().bounds.size.width) - 4., TOP + 2.);
+    s.press_and_move((1., TOP + 2.), edge, Modifiers::none());
+    let first = s.fake.gesture_edits().last().cloned();
+    s.cx.executor().advance_clock(Duration::from_millis(200));
+    s.cx.run_until_parked();
+    let origin = s
+        .window
+        .read_with(&s.cx, |v, _| v.arrangement().axis().origin())
+        .unwrap();
+    assert!(origin > 0, "the view scrolled");
+    assert_eq!(s.fake.gesture_edits().last().cloned(), first);
+    s.release_with(edge, Modifiers::none());
+    assert!(!s.model(|d| d.gesture_open()));
+}
+
+/// Inside the gain band, under the outline's stroke
+/// (`E/RegionDrawing.swift:44-47`).
+#[test]
+fn the_gain_line_sits_below_the_outline() {
+    use vizdaw_gpui::region_drawing::gain_line_rect;
+    assert_eq!(gain_line_rect(r(30., 2., 120., 40.)), r(31., 4., 118., 1.5));
+    assert_eq!(gain_line_rect(r(0., 0., 1., 40.)).width, 0.);
+}
+
+// ---------------------------------------------------------------------
+// The fade-shape menu (Swift `ArrangementView.menu(for:)`; plan 10q Task 7)
+
+/// Region 7 with a 12 000-frame linear fade in: x 0-20 of its row.
+fn faded() -> FakeSession {
+    let f = with_region(None);
+    let mut r = audio_region(KICK, 0, BAR, 5);
+    r.fade_in.length = 12_000;
+    f.set_events(3, VOX, vec![r]);
+    f
+}
+
+impl Setup {
+    /// The open menu's items: title and whether checked.
+    fn menu_items(&mut self) -> Vec<(String, bool)> {
+        self.elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .map(|e| (e.label, e.selected))
+            .collect()
+    }
+}
+
+fn shapes(fade: &str, on: usize) -> Vec<(String, bool)> {
+    ["Linear", "Equal Power", "Exponential", "S-Curve"]
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (format!("{fade}: {s}"), i == on))
+        .collect()
+}
+
+#[gpui::test]
+fn a_right_click_in_a_fade_opens_its_shapes(cx: &mut TestAppContext) {
+    let mut s = setup(cx, faded());
+    s.right_click((10., TOP + 20.));
+    assert_eq!(s.menu_items(), shapes("Fade In", 0));
+    s.fake.clear_calls();
+    s.click("menuitem", "Fade In: S-Curve");
+    assert!(s.menu_items().is_empty(), "it closes");
+    let sets: Vec<_> = s
+        .fake
+        .edits()
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                EditCommand::Audio {
+                    edit: AudioEdit::SetFades { .. }
+                }
+            )
+        })
+        .collect();
+    assert_eq!(sets.len(), 1);
+    let EditCommand::Audio {
+        edit: AudioEdit::SetFades { event, fade_in, .. },
+    } = &sets[0]
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (*event, fade_in.length, fade_in.shape),
+        (KICK, 12_000, FadeShapeRow::SCurve)
+    );
+    // Outside the fade, the block's menu.
+    s.right_click((80., TOP + 20.));
+    let titles: Vec<_> = s.menu_items().into_iter().map(|(t, _)| t).collect();
+    assert!(titles.contains(&"Delete".to_string()), "{titles:?}");
+    assert!(!titles.iter().any(|t| t.starts_with("Fade In")));
+}
+
+#[gpui::test]
+fn light_mode_opens_the_block_menu_in_a_fade(cx: &mut TestAppContext) {
+    let mut s = setup(cx, faded());
+    s.model_mut(|d| d.update_layout(|l| l.light_mode = LightMode::On));
+    s.right_click((10., TOP + 20.));
+    let titles: Vec<_> = s.menu_items().into_iter().map(|(t, _)| t).collect();
+    assert!(titles.contains(&"Delete".to_string()), "{titles:?}");
+    assert!(!titles.iter().any(|t| t.starts_with("Fade In")));
+}
+
+#[gpui::test]
+fn the_xs_menu_adds_remove_crossfade(cx: &mut TestAppContext) {
+    let mut s = setup(cx, crossfaded());
+    s.right_click((10., TOP + 20.));
+    let mut expected = shapes("Crossfade", 0);
+    expected.push(("Remove Crossfade".into(), false));
+    assert_eq!(s.menu_items(), expected);
+    s.click("menuitem", "Remove Crossfade");
+    assert_eq!(
+        s.fake.edits().last(),
+        Some(&EditCommand::Audio {
+            edit: AudioEdit::RemoveCrossfade { event: KICK }
+        })
+    );
+    assert!(s.menu_items().is_empty());
+}
+
+/// A pick uses the region as it is when picked: a menu opened on a fade in
+/// that is a crossfade by then edits nothing.
+#[gpui::test]
+fn a_pick_after_the_fade_changed_kind_edits_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, faded());
+    s.right_click((10., TOP + 20.));
+    let before = s.fake.edits().len();
+    let mut r = audio_region(KICK, 0, BAR, 5);
+    r.fade_in.length = 12_000;
+    r.crossfade = true;
+    s.fake.set_events(3, VOX, vec![r]);
+    let mut snap = s.fake.snap();
+    snap.version += 1;
+    s.fake.set_idle(Some(snap));
+    s.tick();
+    s.click("menuitem", "Fade In: S-Curve");
+    assert_eq!(s.fake.edits().len(), before);
+    assert!(s.menu_items().is_empty(), "it closes anyway");
 }

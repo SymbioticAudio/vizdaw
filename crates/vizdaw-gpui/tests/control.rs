@@ -311,20 +311,89 @@ fn ui_tree_and_click_press_play(cx: &mut TestAppContext) {
     );
 }
 
+/// A press at `from`, the moves and a release at `to`: 16 moves unless
+/// `steps` says so. Both ends are found before anything is pressed.
 #[gpui::test]
-fn commands_outside_the_slice_are_unavailable(cx: &mut TestAppContext) {
+fn a_drag_moves_in_steps(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());
-    ok(call(&s, cx, "app.new_demo", json!({})));
-    // `mixer.make_mine` left this test in slice 10h (Task 1 routes it).
-    let e = call(
+    let opened = ok(call(&s, cx, "app.new_demo", json!({})));
+    let r = ok(call(
         &s,
         cx,
         "ui.drag",
-        json!({"from": {"x": 1, "y": 1}, "to": {"x": 2, "y": 2}}),
-    )
-    .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Unavailable);
-    assert!(e.message.contains("slice 8a"), "{}", e.message);
+        json!({"from": {"x": 1, "y": 1}, "to": {"x": 3, "y": 2}}),
+    ));
+    assert_eq!(
+        r,
+        json!({"window": opened["window"], "events": 18, "x": 3.0, "y": 2.0})
+    );
+
+    // Pressed on Play, released off it: no click.
+    let play = node_id(&s, cx, "button", "Play");
+    let r = ok(call(
+        &s,
+        cx,
+        "ui.drag",
+        json!({"from": play, "to": {"x": 1, "y": 1}}),
+    ));
+    assert_eq!(r["events"], 18);
+    assert_eq!((r["x"].as_f64(), r["y"].as_f64()), (Some(1.), Some(1.)));
+    assert_eq!(s.fake.count("play(3)"), 0);
+
+    // An end that names nothing, either one: nothing is pressed. The other
+    // end is Play, which a press and a release there would click.
+    let gone = format!("{}:00000000", play.split(':').next().unwrap());
+    assert_ne!(gone, play);
+    let calls = s.fake.calls().len();
+    for (from, to) in [(&gone, &play), (&play, &gone)] {
+        let e = call(&s, cx, "ui.drag", json!({"from": from, "to": to})).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NoElement);
+    }
+    assert_eq!(s.fake.calls().len(), calls, "nothing was pressed");
+    // A press left behind by the second would make this release a click.
+    let tree = ok(call(&s, cx, "ui.tree", json!({})));
+    let f = &node(&tree, "button", "Play")["frame"];
+    let mid = |at: &str, size: &str| f[at].as_f64().unwrap() + f[size].as_f64().unwrap() / 2.;
+    let at = gpui::point(
+        gpui::px(mid("x", "width") as f32),
+        gpui::px(mid("y", "height") as f32),
+    );
+    let window = cx.update(|cx| cx.windows()[0]);
+    let mut vcx = gpui::VisualTestContext::from_window(window, cx);
+    vcx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(s.fake.count("play(3)"), 0);
+
+    // On Play all the way, it is a click.
+    ok(call(&s, cx, "ui.drag", json!({"from": play, "to": play})));
+    assert_eq!(s.fake.count("play(3)"), 1);
+
+    for steps in [0, 201] {
+        let e = call(
+            &s,
+            cx,
+            "ui.drag",
+            json!({"from": {"x": 1, "y": 1}, "to": {"x": 2, "y": 2}, "steps": steps}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{steps} steps");
+    }
+}
+
+/// A drag on a control that answers a channel click its own way (Add
+/// Track's menu would track modally) answers the same.
+#[gpui::test]
+fn a_channel_drag_is_a_channel_click(cx: &mut TestAppContext) {
+    let s = setup(cx, demo_fake());
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let add = node_id(&s, cx, "button", "Add Track");
+    ok(call(&s, cx, "ui.drag", json!({"from": add, "to": add})));
+    let e = ok(call(&s, cx, "state.get", json!({"target": "editor"})));
+    assert_eq!(
+        e["status"],
+        vizdaw_gpui::track_headers::ADD_TRACK_ON_CHANNEL
+    );
+    assert!(!control::is_channel_click(), "over with the drag");
 }
 
 /// The track names of `state.get document`, in order.
@@ -733,6 +802,7 @@ fn a_real_socket_is_answered_by_the_pump(cx: &mut TestAppContext) {
 
 #[test]
 fn launch_arguments_take_the_socket_and_ignore_the_rest() {
+    let cwd = std::path::Path::new("/home/me");
     let args = [
         "-ApplePersistenceIgnoreState",
         "YES",
@@ -742,15 +812,17 @@ fn launch_arguments_take_the_socket_and_ignore_the_rest() {
         "--demo",
     ]
     .map(String::from);
-    let o = control::LaunchOptions::parse(args, None);
+    let o = control::LaunchOptions::parse(args, None, cwd);
     assert!(o.no_scan);
     assert_eq!(
         o.control.as_deref(),
         Some(std::path::Path::new("/tmp/x/s.sock"))
     );
     assert!(o.demo);
+    assert!(o.files.is_empty());
     // The environment names the socket when `--control` does not.
-    let o = control::LaunchOptions::parse(["--no-scan".to_owned()], Some("/tmp/y.sock".into()));
+    let o =
+        control::LaunchOptions::parse(["--no-scan".to_owned()], Some("/tmp/y.sock".into()), cwd);
     assert_eq!(
         o.control.as_deref(),
         Some(std::path::Path::new("/tmp/y.sock"))
@@ -758,12 +830,41 @@ fn launch_arguments_take_the_socket_and_ignore_the_rest() {
     let o = control::LaunchOptions::parse(
         ["--control".to_owned(), "/tmp/a.sock".to_owned()],
         Some("/tmp/b.sock".into()),
+        cwd,
     );
     assert_eq!(
         o.control.as_deref(),
         Some(std::path::Path::new("/tmp/a.sock"))
     );
     assert!(!o.demo);
+}
+
+#[test]
+fn launch_arguments_take_the_files() {
+    let parse = |args: &[&str]| {
+        control::LaunchOptions::parse(
+            args.iter().map(|a| a.to_string()),
+            None,
+            std::path::Path::new("/home/me"),
+        )
+    };
+    let files = |names: &[&str]| -> Vec<std::path::PathBuf> {
+        names.iter().map(std::path::PathBuf::from).collect()
+    };
+    let o = parse(&["--demo", "/x/a.mid"]);
+    assert!(o.demo);
+    assert_eq!(o.files, files(&["/x/a.mid"]));
+    // An option's own argument is never a file.
+    let o = parse(&["--control", "/x/b.mid", "Song.vizdaw"]);
+    assert_eq!(o.control.as_deref(), Some(std::path::Path::new("/x/b.mid")));
+    assert_eq!(o.files, files(&["/home/me/Song.vizdaw"]));
+    let o = parse(&[
+        "-ApplePersistenceIgnoreState",
+        "/x/c.mid",
+        "-d.mid",
+        "e.txt",
+    ]);
+    assert_eq!(o.files, files(&[]));
 }
 
 #[gpui::test]
