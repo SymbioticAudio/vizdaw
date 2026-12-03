@@ -1,0 +1,1 @@
+Copies of icons from symbiotic-design 0.2.3 (commit fe1e8fe): `icons/standard/` and `icons/angular/`, the owner's own work, MIT licence (LICENSE). The branded glyphs are not here and must not be. Do not edit; update from the source repo.

@@ -16,7 +16,8 @@
 #     the binaries the bundle ships: core-ffi (the library the app links),
 #     vizdaw-scan and vizdaw-mcp (vizctl is not bundled). Proc-macro crates
 #     run in the compiler only, and are left out with their own dependencies;
-#   - the vendored DAWproject XSDs and the AAF MetaDictionary tables;
+#   - the vendored DAWproject XSDs, the AAF MetaDictionary tables and the
+#     MIT interface icons (crates/vizdaw-app/assets/icons/LICENSE);
 #   - the VST 3 SDK, whose interface headers the vst3 crate's bindings are
 #     generated from (MIT; the text is kept in scripts/licence-texts/vst3sdk,
 #     copied from the SDK tag v3.8.0_build_66, the version those bindings
@@ -253,6 +254,16 @@ rule()
 lines.append("DAWproject XML schemas (used by the DAWproject reader and writer)")
 rule()
 texts("the DAWproject schemas", [("LICENSE", xsd)])
+
+icons = os.path.join(root, "crates/vizdaw-app/assets/icons/LICENSE")
+if not os.path.isfile(icons):
+    sys.exit(f"third-party-notices: missing {icons}")
+rule()
+lines.append("Interface icons (crates/vizdaw-app/assets/icons: symbiotic-design 0.2.3, icons/standard and icons/angular)")
+lines.append("Licence: MIT")
+lines.append("The branded glyph artwork of that repository is not included.")
+rule()
+texts("the interface icons", [("LICENSE", icons)])
 
 aaf = os.path.join(root, "crates/core-io/src/aaf/metadict.rs")
 header = []
