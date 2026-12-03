@@ -2,11 +2,13 @@
 //! part reads the folder, groups its files into tracks, and works out the
 //! project's tempo and meter maps from the MIDI files' own.
 
+mod downbeat;
 mod folder;
 mod grid;
 
 use std::path::PathBuf;
 
+pub use downbeat::{Onset, guess};
 pub use folder::{group, list, read, role_of};
 pub use grid::{
     FIT_LIMIT, GRID_LIMIT, Grid, MAX_BEATS, MapOf, beat_times, choose, max_error, shift_for,
