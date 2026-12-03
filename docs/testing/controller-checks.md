@@ -80,6 +80,7 @@ theme, nothing unreadable seen. Still open, on an unlocked screen:
 - [ ] The Settings window's Appearance tab: the six rows and their swatches, the switch, the caption; height 300 fits (and with the red problem line).
 - [ ] A plug-in window header and the Mixer window in each theme.
 - [ ] Every look row above in each of the six themes (monitor tints, waveform colour, region fill, Markers colours, group tag and VCA strip).
+- [ ] The themes' drawing styles (slice 10t, M45): the mixer's panel, bands, knobs, caps and legends, the readouts and the regions' colours, in each of the six themes. Task 9's screenshots are not taken yet (they wait for an unlocked Mac screen), so no look row is ticked by them; the tests are in the parity checklist's rows for plan 10t.
 - [ ] Menus, popovers (record options, input picker, » overflow) and a sheet card in a dark and a light theme.
 
 ## Keys, Editing, Plug-ins, Customize sheet (9c)
