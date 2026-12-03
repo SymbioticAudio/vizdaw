@@ -1310,7 +1310,8 @@ fn automation_parts(
 /// "VCA" items follow the strips (groups-vcas-transport Task 7).
 ///
 /// A track's item also lists its regions' fade shapes ("fade in linear →
-/// s-curve") and its output ("output Audio 1 → none"); a Built-in Synth
+/// s-curve"), its output ("output Audio 1 → none"), its instrument
+/// ("instrument none → Built-in Synth") and its mute; a Built-in Synth
 /// whose sound changed is one "Built-in Synth" / "sound Piano → Pad" item
 /// after the strips (plan 8e Task 6b).
 pub fn describe(before: &Document, after: &Document) -> Vec<ChangeItem> {

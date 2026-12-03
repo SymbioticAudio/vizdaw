@@ -2290,6 +2290,59 @@ mod task4 {
         s.close().unwrap();
     }
 
+    /// Two tracks given `built-in-synth` in one plan, in a song with no
+    /// synth: the preview and the apply agree, one Built-in Synth is made
+    /// and both tracks play it.
+    #[test]
+    fn two_built_in_synths_in_one_plan_share_one_synth() {
+        if !in_temp_home("task4::two_built_in_synths_in_one_plan_share_one_synth") {
+            return;
+        }
+        let _g = serial();
+        let t = stems();
+        let s = &t.s;
+        assert!(doc(s).instruments().is_empty());
+        s.co_producer_begin("choose synths".into()).unwrap();
+        let plan = vec![
+            planned(SET_INSTRUMENT, play(t.seq, t.keys, "built-in-synth")),
+            planned(SET_INSTRUMENT, play(t.seq, t.bass, "built-in-synth")),
+        ];
+        let p = s.co_producer_preview(plan.clone()).unwrap();
+        assert_eq!(
+            items(&p),
+            [
+                (
+                    "Track 1, Keys".to_string(),
+                    "instrument none \u{2192} Built-in Synth, muted".to_string(),
+                    true
+                ),
+                (
+                    "Strip Built-in Synth (Co-Producer)".to_string(),
+                    "added".to_string(),
+                    false
+                ),
+                (
+                    "Track 2, Bass".to_string(),
+                    "instrument none \u{2192} Built-in Synth, muted".to_string(),
+                    true
+                ),
+            ]
+        );
+        take_with(s, p.token, &plan, CoProducerApproval::Sheet).unwrap();
+        let d = doc(s);
+        assert_eq!(d.instruments().len(), 1, "one synth is made");
+        let (dest, made) = d.instruments().iter().next().unwrap();
+        assert!(made.kind.is_builtin_synth());
+        for lane in [t.keys, t.bass] {
+            let l = d.lane(t.seq, lane).unwrap();
+            assert_eq!(l.midi_dest, Some(*dest));
+            assert!(l.mute);
+        }
+        assert_eq!(d.lane(t.seq, t.vocals), doc(s).lane(t.seq, t.vocals));
+        s.co_producer_end().unwrap();
+        s.close().unwrap();
+    }
+
     /// Refused from the document, before a plug-in is looked for; nothing
     /// changes.
     #[test]
