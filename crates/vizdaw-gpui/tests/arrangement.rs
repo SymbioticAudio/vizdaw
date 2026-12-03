@@ -2741,14 +2741,49 @@ fn escape_after_a_refused_handle_begin_leaves_the_open_gesture(cx: &mut TestAppC
     }
 }
 
-/// Escape on a block drag still cancels whatever gesture is open.
+/// Escape on a block drag cancels only the drag's own gesture: another
+/// view's stays open, and the release changes nothing.
 #[gpui::test]
-fn escape_on_a_block_drag_cancels_any_gesture(cx: &mut TestAppContext) {
+fn escape_on_a_block_drag_leaves_another_gesture(cx: &mut TestAppContext) {
     let mut s = setup(cx, with_region(None));
     s.press_and_move((80., TOP + 24.), (300., TOP + 24.), Modifiers::none());
     s.replace_gesture();
+    s.fake.clear_calls();
     s.keys("escape");
+    assert!(s.other_is_open());
+    s.release_with((300., TOP + 24.), Modifiers::none());
+    assert!(s.other_is_open(), "released");
+    assert!(s.drag_calls().is_empty(), "{:?}", s.drag_calls());
+    assert_eq!(s.undo_label(), None);
+}
+
+/// A gesture the canvas did not open, its End waiting on Busy, survives
+/// Escape on the focused canvas, also after a drag of the canvas's own.
+#[gpui::test]
+fn escape_in_the_arrangement_leaves_another_views_pending_end(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.press_and_move(ON_CHORDS, (300., ON_CHORDS.1), Modifiers::none());
+    s.release_with((300., ON_CHORDS.1), Modifiers::none());
     assert!(!s.model(|d| d.gesture_open()));
+    assert!(s.canvas_focused());
+    s.fake.fail_next("end_edit", busy());
+    s.model_mut(|d| {
+        assert!(d.begin_gesture("Other", vec![(3, 31)]));
+        d.end_gesture(None);
+    });
+    assert!(s.model(|d| d.gesture().is_some_and(|g| g.finishing)));
+    s.fake.clear_calls();
+    s.keys("escape");
+    assert!(
+        s.model(|d| d
+            .gesture()
+            .is_some_and(|g| g.label == "Other" && g.finishing)),
+        "the other view's End still waits"
+    );
+    assert!(s.drag_calls().is_empty(), "{:?}", s.drag_calls());
+    s.model_mut(|d| d.tick());
+    assert!(!s.model(|d| d.gesture_open()));
+    assert_eq!(s.drag_calls().last().unwrap(), "end_edit");
 }
 
 /// A gain drag released with its `end_edit` meeting Busy.

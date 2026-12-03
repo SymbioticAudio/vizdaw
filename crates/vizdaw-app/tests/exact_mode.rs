@@ -571,6 +571,8 @@ struct Canvas {
     machine: ToolMachine<ArrangementHit>,
     drag: Option<BlockDragState>,
     frame: ArrangementFrame,
+    /// The serial of the last gesture this canvas opened.
+    own: Option<u64>,
 }
 
 impl Canvas {
@@ -582,11 +584,16 @@ impl Canvas {
                 geometry: Geometry::default(),
                 axis: TimeAxis::new(384., 0),
             },
+            own: None,
         }
     }
 
     fn handle(&mut self, m: &mut DocumentModel, events: Vec<MachineEvent<ArrangementHit>>) {
+        let idle = self.drag.is_none();
         m.block_drag_events(&mut self.drag, &events, &self.frame);
+        if idle && self.drag.is_some() {
+            self.own = m.gesture_serial().or(self.own);
+        }
     }
 
     fn down(&mut self, m: &mut DocumentModel, at: Point) {
@@ -608,7 +615,7 @@ impl Canvas {
     }
 
     fn cancel(&mut self, m: &mut DocumentModel) {
-        m.cancel_block_drag(&mut self.machine, &mut self.drag, &self.frame);
+        m.cancel_block_drag(&mut self.machine, &mut self.drag, self.own, &self.frame);
     }
 }
 

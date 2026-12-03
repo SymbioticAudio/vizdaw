@@ -2486,19 +2486,21 @@ impl DocumentWindow {
         cx.notify();
     }
 
-    /// Escape below the ruler: the drag is cancelled, and so is a drag
-    /// whose final edit still waits on Busy; the mouse-up is then
-    /// swallowed. Whether there was anything to cancel. A press on a
-    /// region's handle cancels only as [`Self::cancel_handle_drag`] says.
+    /// Escape below the ruler: the drag is cancelled, and so is a drag of
+    /// this canvas whose final edit still waits on Busy; the mouse-up is
+    /// then swallowed. Another view's gesture is left alone. Whether there
+    /// was anything to cancel. A press on a region's handle cancels only
+    /// as [`Self::cancel_handle_drag`] says.
     pub(crate) fn cancel_block_drag(&mut self, cx: &mut Context<Self>) -> bool {
         if self.cancel_handle_drag(cx) {
             return true;
         }
+        let own = self.arrangement.own_gesture;
         let open = {
             let s = self.app().read(cx);
             s.store
                 .document(self.doc())
-                .is_some_and(DocumentModel::gesture_open)
+                .is_some_and(|d| own.is_some() && d.gesture_serial() == own)
         };
         if !self.arrangement.pressing() && !open {
             return false;
@@ -2506,7 +2508,9 @@ impl DocumentWindow {
         let frame = self.arrangement.frame();
         let mut machine = std::mem::take(&mut self.arrangement.machine);
         let mut drag = self.arrangement.block_drag.take();
-        self.with_model(cx, |d| d.cancel_block_drag(&mut machine, &mut drag, &frame));
+        self.with_model(cx, |d| {
+            d.cancel_block_drag(&mut machine, &mut drag, own, &frame)
+        });
         self.arrangement.machine = machine;
         self.arrangement.block_drag = drag;
         self.arrangement.pointer = None;

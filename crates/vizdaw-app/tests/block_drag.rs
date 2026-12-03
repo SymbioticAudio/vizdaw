@@ -192,6 +192,8 @@ struct Canvas {
     machine: ToolMachine<ArrangementHit>,
     drag: Option<BlockDragState>,
     frame: ArrangementFrame,
+    /// The serial of the last gesture this canvas opened.
+    own: Option<u64>,
 }
 
 impl Canvas {
@@ -203,11 +205,16 @@ impl Canvas {
                 geometry: Geometry::default(),
                 axis: axis(),
             },
+            own: None,
         }
     }
 
     fn handle(&mut self, m: &mut DocumentModel, events: Vec<MachineEvent<ArrangementHit>>) {
+        let idle = self.drag.is_none();
         m.block_drag_events(&mut self.drag, &events, &self.frame);
+        if idle && self.drag.is_some() {
+            self.own = m.gesture_serial().or(self.own);
+        }
     }
 
     fn down(&mut self, m: &mut DocumentModel, at: Point, modifiers: Modifiers) {
@@ -230,7 +237,7 @@ impl Canvas {
 
     /// Escape: also aborts a drag whose final edit waits on Busy.
     fn cancel(&mut self, m: &mut DocumentModel) {
-        m.cancel_block_drag(&mut self.machine, &mut self.drag, &self.frame);
+        m.cancel_block_drag(&mut self.machine, &mut self.drag, self.own, &self.frame);
     }
 }
 
@@ -417,4 +424,91 @@ fn a_drag_from_empty_space_opens_nothing() {
     v.drag(&mut m, p(500., 70.), NONE);
     v.up(&mut m, p(500., 70.), NONE);
     assert!(f.calls().is_empty());
+}
+
+/// Puts another view's gesture in place of the drag's.
+fn replaced(m: &mut DocumentModel) {
+    assert!(m.cancel_gesture());
+    assert!(m.begin_gesture("Other", vec![(3, 31)]));
+}
+
+#[test]
+fn a_late_release_never_ends_another_gesture() {
+    let (f, mut m, mut v) = arrangement();
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(300., 70.), NONE);
+    replaced(&mut m);
+    f.clear_calls();
+    v.drag(&mut m, p(400., 20.), NONE);
+    v.up(&mut m, p(400., 20.), NONE);
+    assert!(f.calls().is_empty(), "{:?}", f.calls());
+    let g = m.gesture().unwrap();
+    assert_eq!((g.label.as_str(), g.finishing), ("Other", false));
+    assert_eq!(g.lanes, BTreeSet::from([(3, 31)]), "its tracks are its own");
+}
+
+#[test]
+fn a_block_drag_ends_when_another_sequence_is_shown() {
+    let (f, mut m, mut v) = arrangement();
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(300., 70.), NONE);
+    m.select(Some(2));
+    let sent = f.gesture_edits().len();
+    v.up(&mut m, p(300., 20.), NONE);
+    assert_eq!(f.gesture_edits().len(), sent);
+    assert!(!m.gesture_open());
+    assert_eq!(f.calls().last().unwrap(), "abort_edit");
+}
+
+/// A move with another sequence shown cancels the drag's own gesture and
+/// drops the drag: its tracks are not rewritten, and the release sends
+/// nothing more.
+#[test]
+fn a_move_on_another_sequence_drops_the_drag() {
+    let (f, mut m, mut v) = arrangement();
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(300., 70.), NONE);
+    m.select(Some(2));
+    let sent = f.gesture_edits().len();
+    v.drag(&mut m, p(300., 20.), NONE);
+    assert!(!m.gesture_open());
+    assert_eq!(f.gesture_edits().len(), sent);
+    assert_eq!(f.calls().last().unwrap(), "abort_edit");
+    assert!(v.drag.is_none());
+    f.clear_calls();
+    v.up(&mut m, p(300., 20.), NONE);
+    assert!(f.calls().is_empty(), "{:?}", f.calls());
+}
+
+/// Escape on the canvas leaves another view's gesture open, and a pending
+/// End that is not the canvas's own.
+#[test]
+fn escape_leaves_another_views_gesture() {
+    let (f, mut m, mut v) = arrangement();
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(300., 70.), NONE);
+    replaced(&mut m);
+    f.clear_calls();
+    v.cancel(&mut m);
+    v.up(&mut m, p(300., 70.), NONE);
+    assert!(f.calls().is_empty(), "{:?}", f.calls());
+    assert_eq!(m.gesture().unwrap().label, "Other");
+    f.fail_next(
+        "end_edit",
+        VizError::Busy {
+            message: "busy".into(),
+        },
+    );
+    m.end_gesture(None);
+    assert!(m.gesture().unwrap().finishing);
+    v.cancel(&mut m);
+    assert!(
+        m.gesture()
+            .is_some_and(|g| g.label == "Other" && g.finishing)
+    );
+    assert!(
+        !f.calls().iter().any(|c| c == "abort_edit"),
+        "{:?}",
+        f.calls()
+    );
 }
