@@ -183,6 +183,11 @@ fn other_map(track: &str) -> String {
     format!("{track}: its MIDI has another tempo map, so its notes may not line up.")
 }
 
+/// A warning: `track`'s MIDI states another meter than the project's.
+fn other_meter(track: &str) -> String {
+    format!("{track}: its MIDI has another time signature, which is not used.")
+}
+
 /// A warning: `track`'s MIDI gives the meter, and changes it after a pickup.
 fn later_meters_gone(track: &str) -> String {
     format!(
@@ -403,10 +408,10 @@ fn read_with(
     let Midi { files: midi, bad } =
         read_midi(groups, MAX_MIDI_FILE_BYTES, MAX_STEMS_EVENTS, cancel)?;
     let name_of = |i: usize| groups.get(i).map(|g| g.name.as_str()).unwrap_or_default();
-    let map = chosen_map(groups, &midi).map(|(map, others)| {
-        warnings.extend(others.into_iter().map(|i| other_map(name_of(i))));
-        map
-    });
+    let chosen = chosen_map(groups, &midi);
+    let map = chosen.as_ref().map(|(map, _)| *map);
+    let other_maps = chosen.map(|(_, others)| others).unwrap_or_default();
+    warnings.extend(other_maps.iter().map(|i| other_map(name_of(*i))));
     for (i, why) in bad {
         // Without audio nothing is left of the track.
         if groups.get(i).is_some_and(|g| g.audio.is_some()) {
@@ -416,9 +421,8 @@ fn read_with(
         }
     }
 
-    // Without a tempo, the first file that states another meter gives it.
-    let states_one = |m: &MidiImport| m.meter.entries().iter().any(|e| e.meter != FOUR_FOUR);
-    let metered = map.or_else(|| Some(*midi.iter().find(|(_, m)| states_one(m))?.0));
+    let (metered, other_meters) = chosen_meter(&midi, map, &other_maps);
+    warnings.extend(other_meters.into_iter().map(|i| other_meter(name_of(i))));
     let (mut meter, mut pickup) = (MeterMap::default(), Tick::ZERO);
     if let Some((i, m)) = metered.and_then(|i| Some((i, midi.get(&i)?))) {
         let gone;
@@ -601,6 +605,39 @@ fn chosen_map(
     let (used, others) = choose(&maps)?;
     let group = |k: usize| at.get(k).copied();
     Some((group(used)?, others.into_iter().filter_map(group).collect()))
+}
+
+/// The group whose MIDI gives the project's meter, and the groups whose MIDI
+/// states another. The file whose tempo map is used (`map`) wins; if it states
+/// none, the first that states another than 4/4 does. Files with another tempo
+/// map (`other_maps`) have no say.
+fn chosen_meter(
+    midi: &BTreeMap<usize, MidiImport>,
+    map: Option<usize>,
+    other_maps: &[usize],
+) -> (Option<usize>, Vec<usize>) {
+    let states: BTreeMap<usize, Vec<(Tick, Meter)>> = midi
+        .iter()
+        .filter(|(i, m)| m.has_meter && !other_maps.contains(i))
+        .map(|(i, m)| (*i, meters(&m.meter)))
+        .collect();
+    let used = map.filter(|i| states.contains_key(i)).or_else(|| {
+        let odd = |m: &[(Tick, Meter)]| m.iter().any(|(_, meter)| *meter != FOUR_FOUR);
+        Some(*states.iter().find(|(_, m)| odd(m))?.0)
+    });
+    let Some(ours) = used.and_then(|i| states.get(&i)) else {
+        // None states one, or all that do state 4/4.
+        return (map, Vec::new());
+    };
+    let others = states.iter().filter(|(_, m)| *m != ours);
+    (used, others.map(|(i, _)| *i).collect())
+}
+
+/// The meters of `map`, without its key signatures.
+fn meters(map: &MeterMap) -> Vec<(Tick, Meter)> {
+    let mut all: Vec<_> = map.entries().iter().map(|e| (e.tick, e.meter)).collect();
+    all.dedup_by_key(|(_, meter)| *meter);
+    all
 }
 
 const FOUR_FOUR: Meter = Meter { num: 4, den: 4 };

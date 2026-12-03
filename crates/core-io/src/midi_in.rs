@@ -101,6 +101,8 @@ pub struct MidiImport {
     pub meter: MeterMap,
     /// Whether the file gave a tempo.
     pub has_tempo: bool,
+    /// Whether the file gave a time signature.
+    pub has_meter: bool,
     /// The pickup: the first bar when it is shorter than the second
     /// (Ruling 8); file position 0 is its start.
     pub start_offset: Tick,
@@ -869,6 +871,7 @@ struct Ctx<'a> {
     title: Option<String>,
     copyright: Option<String>,
     has_tempo: bool,
+    has_meter: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -885,6 +888,7 @@ impl<'a> Ctx<'a> {
             title: None,
             copyright: None,
             has_tempo: false,
+            has_meter: false,
         }
     }
 
@@ -966,7 +970,10 @@ impl<'a> Ctx<'a> {
             den: 1u8 << pow,
         });
         match meter.filter(|m| m.is_valid()) {
-            Some(m) => self.meter.push((tick, MeterChange::Time(m))),
+            Some(m) => {
+                self.meter.push((tick, MeterChange::Time(m)));
+                self.has_meter = true;
+            }
             None => self.add(ItemKind::LeftOut, BAD_METER),
         }
     }
@@ -1314,6 +1321,7 @@ impl<'a> Ctx<'a> {
             tempo,
             meter,
             has_tempo: self.has_tempo,
+            has_meter: self.has_meter,
             start_offset,
             markers,
             tracks,

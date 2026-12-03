@@ -624,6 +624,82 @@ fn another_meter_has_its_own_beats() {
     assert_eq!(i.beat_seconds[1], 0.25);
 }
 
+/// Rewrites `name`'s MIDI of the folder of `spec` with a time signature of
+/// `quarters` quarter notes.
+fn restate(dir: &Path, spec: &StemsSpec, name: &str, quarters: u8) {
+    let mut events = tempo_events(&spec.tempo);
+    events.push((0, meta(0x58, &[quarters, 2, 24, 8])));
+    events.extend(notes(name, 64, spec.downbeat));
+    write_mid(&mid_path(dir, name), events);
+}
+
+/// The meter at the start of the project that the folder `dir` makes.
+fn first_meter(r: StemsImportRequestRow) -> (u8, u8) {
+    let (t, _) = imported(r);
+    let meter = song(&doc_of(&t.s)).meter.entry_at(Tick(0)).meter;
+    (meter.num, meter.den)
+}
+
+/// The tempo maps are equal, so the first file's is used; only the drums say
+/// what the meter is.
+#[test]
+fn any_file_with_the_same_tempo_map_gives_the_meter() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let spec = short_song(d.path());
+    restate(d.path(), &spec, "Drums", 3);
+    let i = info(d.path());
+    assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+    assert_eq!(first_meter(request(d.path())), (3, 4));
+}
+
+#[test]
+fn files_that_state_different_meters_warn() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let spec = short_song(d.path());
+    let not_used = "its MIDI has another time signature, which is not used.";
+    // The first file, whose tempo map is used, states 4/4 and wins.
+    restate(d.path(), &spec, "Vocals", 4);
+    restate(d.path(), &spec, "Drums", 3);
+    restate(d.path(), &spec, "Guitar", 4);
+    assert_eq!(info(d.path()).warnings, [format!("Drums: {not_used}")]);
+    assert_eq!(first_meter(request(d.path())), (4, 4));
+
+    // When it states none, the first that isn't 4/4 does.
+    let mut events = tempo_events(&spec.tempo);
+    events.extend(notes("Vocals", 64, 1));
+    write_mid(&mid_path(d.path(), "Vocals"), events);
+    restate(d.path(), &spec, "Bass", 4);
+    restate(d.path(), &spec, "Guitar", 3);
+    assert_eq!(info(d.path()).warnings, [format!("Bass: {not_used}")]);
+    assert_eq!(first_meter(request(d.path())), (3, 4));
+}
+
+/// With a typed tempo no file's map is used, and the rule is the same.
+#[test]
+fn without_a_tempo_different_meters_warn_too() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let spec = StemsSpec {
+        tempo: Vec::new(),
+        frames: Some(48_000),
+        ..test_spec()
+    };
+    stems_folder(d.path(), &spec);
+    restate(d.path(), &spec, "Drums", 4);
+    restate(d.path(), &spec, "Bass", 3);
+    assert_eq!(
+        info(d.path()).warnings,
+        ["Drums: its MIDI has another time signature, which is not used."]
+    );
+    let r = StemsImportRequestRow {
+        tempo: Some(120.0),
+        ..request(d.path())
+    };
+    assert_eq!(first_meter(r), (3, 4));
+}
+
 #[test]
 fn hostile_paths() {
     let d = tempfile::tempdir().unwrap();

@@ -504,6 +504,16 @@ fn values_scale_by_midi2_rules() {
     assert_eq!(imp.tracks[0].events, expected);
 }
 
+/// A key signature, or a time signature that can't be one, is no meter.
+#[test]
+fn only_a_time_signature_is_a_meter() {
+    let without = vec![(0, meta(0x59, &[2, 0])), (0, meta(0x58, &[4, 100, 24, 8]))];
+    let imp = import(&type1(960, vec![without]));
+    assert!(!imp.has_meter && !imp.has_tempo);
+    let with = vec![(0, meta(0x58, &[4, 2, 24, 8]))];
+    assert!(import(&type1(960, vec![with])).has_meter);
+}
+
 #[test]
 fn meta_events_map() {
     let conductor = vec![
@@ -536,7 +546,7 @@ fn meta_events_map() {
     assert_eq!(imp.kind, MidiFileKind::Smf1);
     assert_eq!(imp.title.as_deref(), Some("Song"));
     assert_eq!(imp.copyright.as_deref(), Some("(c) Someone"));
-    assert!(imp.has_tempo);
+    assert!(imp.has_tempo && imp.has_meter);
     let points: Vec<(i64, u32)> = imp
         .tempo
         .points()
@@ -929,7 +939,7 @@ fn clip_texts_and_maps() {
     let imp = import(&clip_of(15_360, header, events, 100));
     assert_eq!(imp.title.as_deref(), Some("Song"));
     assert_eq!(imp.copyright.as_deref(), Some("(c) Me"));
-    assert!(imp.has_tempo);
+    assert!(imp.has_tempo && imp.has_meter);
     assert_eq!(imp.tempo.points()[0].bpm, Bpm(100_000));
     let e = imp.meter.entries()[0];
     assert_eq!(e.meter, Meter { num: 3, den: 4 });
