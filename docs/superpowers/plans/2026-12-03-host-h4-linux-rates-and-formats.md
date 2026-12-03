@@ -117,7 +117,7 @@ The whole slice can be built on the box. Only two checks run on the Mac, against
 
 **Rules**
 - 8-bit PCM is unsigned: `(v − 128) / 128`. 64-bit float narrows to `f32`.
-- `RF64` or `BW64` with `WAVE`: the first chunk must be `ds64` (28 bytes or more; the rest is skipped). Its `u64` at body offset 8 is the data size **only when** the `data` chunk says `0xFFFFFFFF`. The frames are still cut to what the file holds. A `data` size of `0xFFFFFFFF` in a plain `RIFF` keeps today's meaning: to the end of the file.
+- `RF64` or `BW64` with `WAVE`: the first chunk must be `ds64` (28 bytes or more; the rest is skipped). Its `u64` at body offset 8 is the data size **only when** the `data` chunk says `0xFFFFFFFF`. The frames are still cut to what the file holds. A `data` size of `0xFFFFFFFF` in a plain `RIFF` keeps today's meaning: read as far as the file goes, and no further than 4 GB (the Mac does the same).
 - Chunk positions stay in checked `u64` arithmetic.
 
 - [ ] **Step 1: Write the failing tests** in `wav.rs`:

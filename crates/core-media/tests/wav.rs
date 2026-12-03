@@ -212,11 +212,21 @@ fn what_the_reader_does_not_read_says_so() {
     let file = |fmt: Vec<u8>| wav(&fmt, &[], &data);
     let good = plain(1, 1, 48_000, 16);
 
+    // Depths that exist, but not with that tag.
+    let left = "isn't read; use 8, 16, 24 or 32-bit PCM or 32 or 64-bit float";
     refused(
-        &file(plain(1, 1, 48_000, 8)),
-        "8-bit WAV isn't read; use 16, 24 or 32-bit PCM or 32-bit float",
+        &file(plain(1, 1, 48_000, 64)),
+        &format!("64-bit WAV {left}"),
     );
-    refused(&file(plain(3, 1, 48_000, 64)), "64-bit WAV isn't read");
+    refused(
+        &file(plain(3, 1, 48_000, 16)),
+        &format!("16-bit WAV {left}"),
+    );
+    refused(&file(plain(3, 1, 48_000, 8)), &format!("8-bit WAV {left}"));
+    refused(
+        &file(plain(1, 1, 48_000, 12)),
+        &format!("12-bit WAV {left}"),
+    );
     refused(
         &file(plain(0x0055, 1, 48_000, 16)),
         "a compressed WAV (format 85) isn't read",
@@ -238,11 +248,6 @@ fn what_the_reader_does_not_read_says_so() {
         refused(&file(extensible(1, 1, 48_000, 24, valid)), "valid bits");
     }
 
-    for id in [b"RF64", b"BW64"] {
-        let mut b = file(good.clone());
-        b[..4].copy_from_slice(id);
-        refused(&b, "WAV files over 4 GB (RF64) aren't read yet");
-    }
     refused(b"", "not a WAV file");
     refused(b"RIFF\0\0\0\0WAV", "not a WAV file");
     refused(b"RIFF\0\0\0\0AVI LIST", "not a WAV file");
@@ -277,6 +282,198 @@ fn what_the_reader_does_not_read_says_so() {
 
     let empty: (&[u8; 4], &[u8]) = (b"junk", b"");
     refused(&wav(&good, &vec![empty; 1025], &data), "too many chunks");
+}
+
+#[test]
+fn eight_bit_and_sixty_four_bit_read() {
+    // 8-bit PCM is unsigned: 0 is full negative, 128 silence.
+    let u8s = wav(&plain(1, 1, 48_000, 8), &[], &[0u8, 128, 192]);
+    assert_eq!(all(&open(&u8s).unwrap()), [-1.0, 0.0, 0.5]);
+    assert_eq!(open(&u8s).unwrap().info().encoding, WavEncoding::UInt8);
+    // The top of the range, and two channels staying in order.
+    let two = wav(&plain(1, 2, 48_000, 8), &[], &[255, 1, 64, 128]);
+    assert_eq!(
+        all(&open(&two).unwrap()),
+        [127.0 / 128.0, -127.0 / 128.0, -0.5, 0.0]
+    );
+    let f64s: Vec<u8> = [-1.0f64, 0.0, 0.5]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let r = open(&wav(&plain(3, 1, 48_000, 64), &[], &f64s)).unwrap();
+    assert_eq!(r.info().encoding, WavEncoding::Float64);
+    assert_eq!(all(&r), [-1.0, 0.0, 0.5]);
+    // Through 0xFFFE too, and a double that doesn't fit an f32 exactly.
+    let f64s: Vec<u8> = [0.1f64, -0.3]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let r = open(&wav(&extensible(3, 1, 48_000, 64, 64), &[], &f64s)).unwrap();
+    assert_eq!(all(&r), [0.1f64 as f32, -0.3f64 as f32]);
+    let r = open(&wav(&extensible(1, 1, 48_000, 8, 8), &[], &[0, 128, 192])).unwrap();
+    assert_eq!(all(&r), [-1.0, 0.0, 0.5]);
+}
+
+/// An RF64 or BW64 file: `ds64` first with `data_size` in it, then `fmt `,
+/// then `data` saying `field` and holding `data`, then `after`.
+fn rf64(
+    id: &[u8; 4],
+    ds64_data: u64,
+    field: u32,
+    fmt: &[u8],
+    data: &[u8],
+    after: &[u8],
+) -> Vec<u8> {
+    let mut ds = Vec::new();
+    ds.extend_from_slice(&0u64.to_le_bytes());
+    ds.extend_from_slice(&ds64_data.to_le_bytes());
+    ds.extend_from_slice(&0u64.to_le_bytes());
+    ds.extend_from_slice(&0u32.to_le_bytes());
+    rf64_with(id, &ds, field, fmt, data, after)
+}
+
+/// As [`rf64`], with the whole `ds64` body given.
+fn rf64_with(
+    id: &[u8; 4],
+    ds: &[u8],
+    field: u32,
+    fmt: &[u8],
+    data: &[u8],
+    after: &[u8],
+) -> Vec<u8> {
+    let mut out = id.to_vec();
+    out.extend_from_slice(&u32::MAX.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    for (id, body) in [(b"ds64", ds), (b"fmt ", fmt)] {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            out.push(0);
+        }
+    }
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&field.to_le_bytes());
+    out.extend_from_slice(data);
+    out.extend_from_slice(after);
+    out
+}
+
+#[test]
+fn rf64_takes_its_size_from_ds64() {
+    let data = le16(&[8192, -8192, 16384, -16384, 4096, -4096]);
+    let fmt = plain(1, 2, 48_000, 16);
+    for id in [b"RF64", b"BW64"] {
+        // `data` says "see ds64"; a LIST chunk follows the audio.
+        let b = rf64(
+            id,
+            data.len() as u64,
+            u32::MAX,
+            &fmt,
+            &data,
+            b"LIST\x08\0\0\0abcdefgh",
+        );
+        let r = open(&b).unwrap();
+        assert_eq!(
+            (r.info().sample_rate, r.info().channels, r.info().frames),
+            (48_000, 2, 3)
+        );
+        assert_eq!(all(&r), [0.25, -0.25, 0.5, -0.5, 0.125, -0.125]);
+        // The size in ds64 is used only when `data` asks for it: a size
+        // written there wins (a short one stops early).
+        let b = rf64(id, 1 << 40, 8, &fmt, &data, b"");
+        assert_eq!(all(&open(&b).unwrap()), [0.25, -0.25, 0.5, -0.5]);
+        let b = rf64(id, 4, u32::MAX, &fmt, &data, b"");
+        assert_eq!(all(&open(&b).unwrap()), [0.25, -0.25]);
+    }
+    // More than the 28 bytes: the rest is skipped, as is an odd length.
+    for extra in [8usize, 9] {
+        let mut ds = Vec::new();
+        ds.extend_from_slice(&0u64.to_le_bytes());
+        ds.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        ds.extend_from_slice(&[0; 12]);
+        ds.extend_from_slice(&vec![0xEE; extra]);
+        let b = rf64_with(b"RF64", &ds, u32::MAX, &fmt, &data, b"LIST\0\0\0\0");
+        assert_eq!(open(&b).unwrap().info().frames, 3, "{extra} extra bytes");
+        assert_eq!(all(&open(&b).unwrap())[5], -0.125);
+    }
+}
+
+#[test]
+fn rf64_reads_past_four_gigabytes() {
+    // A sparse file: a JUNK chunk of 4 GiB (its size is 0xFFFFFFFF, and a
+    // pad byte follows) comes before `data`, which sits past 32 bits.
+    use std::io::{Seek, SeekFrom, Write};
+    let fmt = plain(1, 1, 48_000, 16);
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("x.wav");
+    let b = rf64(b"RF64", 6, u32::MAX, &fmt, &le16(&[-32768, 0, 16384]), b"");
+    let at = b.len() - 8 - 6;
+    let mut f = std::fs::File::create(&p).unwrap();
+    f.write_all(&b[..at]).unwrap();
+    f.write_all(b"JUNK").unwrap();
+    f.write_all(&u32::MAX.to_le_bytes()).unwrap();
+    let data_at = at as u64 + 8 + (1u64 << 32);
+    f.seek(SeekFrom::Start(data_at)).unwrap();
+    f.write_all(&b[at..]).unwrap();
+    drop(f);
+    let r = WavReader::open(&p).unwrap();
+    assert_eq!(r.info().frames, 3);
+    assert_eq!(r.info().data_offset, data_at + 8);
+    let mut out = [9.0; 3];
+    assert_eq!(r.read(0, &mut out, &mut Vec::new()).unwrap(), 3);
+    assert_eq!(out, [-1.0, 0.0, 0.5]);
+}
+
+#[test]
+fn a_ds64_size_past_the_end_is_cut() {
+    let data = le16(&[8192, -8192, 16384, -16384]);
+    let fmt = plain(1, 2, 48_000, 16);
+    for claim in [1u64 << 33, 5 << 30, u64::MAX, u64::from(u32::MAX) + 1] {
+        let b = rf64(b"RF64", claim, u32::MAX, &fmt, &data, b"");
+        assert_eq!(all(&open(&b).unwrap()), [0.25, -0.25, 0.5, -0.5], "{claim}");
+    }
+    // Cut inside a frame: whole frames only.
+    let mut b = rf64(b"RF64", 1 << 40, u32::MAX, &fmt, &data, b"");
+    b.pop();
+    assert_eq!(all(&open(&b).unwrap()), [0.25, -0.25, 0.5, -0.5][..2]);
+    // A plain RIFF saying 0xFFFFFFFF is read to the end of the file,
+    // or to 4 GB.
+    let mut b = wav(&fmt, &[], &data);
+    b[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(open(&b).unwrap().info().frames, 2);
+}
+
+#[test]
+fn rf64_without_ds64_is_refused() {
+    let data = [0u8; 8];
+    let fmt = plain(1, 2, 48_000, 16);
+    let good = rf64(b"RF64", 8, u32::MAX, &fmt, &data, b"");
+    assert_eq!(open(&good).unwrap().info().frames, 2);
+    let part = "damaged RF64 header";
+    for id in [b"RF64", b"BW64"] {
+        // `fmt ` first.
+        let mut b = good.clone();
+        b[12..16].copy_from_slice(b"fmt ");
+        refused(&b, part);
+        // A plain RIFF's layout under the RF64 name.
+        let mut b = wav(&fmt, &[], &data);
+        b[..4].copy_from_slice(id);
+        refused(&b, part);
+        // ds64 too small (27), or cut off by the end of the file.
+        let b = rf64_with(id, &[0; 27], u32::MAX, &fmt, &data, b"");
+        refused(&b, part);
+        let b = rf64_with(id, &[0; 28], u32::MAX, &fmt, &data, b"");
+        assert_eq!(open(&b).unwrap().info().frames, 0);
+        refused(&good[..12 + 8 + 27], part);
+        refused(&good[..12], part);
+        refused(&good[..16], part);
+    }
+    // Not WAVE.
+    let mut b = good.clone();
+    b[8..12].copy_from_slice(b"AVI ");
+    refused(&b, "not a WAV file");
+    refused(b"RF64", "not a WAV file");
 }
 
 #[test]

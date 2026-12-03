@@ -52,8 +52,9 @@ fn check_file(path: &std::path::Path, len: usize) -> Result<Allocated, TestCaseE
             let ch = u64::from(info.channels);
             prop_assert_eq!(*n, info.frames);
             prop_assert_eq!(samples.len() as u64, n * ch);
-            // No audio is made up: 2 bytes a sample at the least.
-            prop_assert!(n * ch * 2 <= len as u64, "{n} frames from {len} bytes");
+            // No audio is made up: the encoding's bytes a sample at least.
+            let bytes = u64::from(info.bits / 8);
+            prop_assert!(n * ch * bytes <= len as u64, "{n} frames from {len} bytes");
         }
         Err(e) => prop_assert!(refusal(e), "decode: {e:?}"),
     }
@@ -101,17 +102,38 @@ fn apply(bytes: &mut Vec<u8>, d: &Damage) {
     }
 }
 
-/// A valid WAV: 100 frames at 48 kHz of one encoding (16, 24, 32-bit
-/// integer or float), plain or `0xFFFE`, with or without an odd `LIST`.
+/// `bytes` (from [`wav`], its data chunk the last `data_len` bytes) as an
+/// `RF64` or `BW64` file: a `ds64` first, and `data` saying "see ds64".
+fn as_rf64(bytes: &[u8], bw64: bool, data_len: usize) -> Vec<u8> {
+    let mut ds64 = b"ds64".to_vec();
+    ds64.extend_from_slice(&28u32.to_le_bytes());
+    ds64.extend_from_slice(&0u64.to_le_bytes());
+    ds64.extend_from_slice(&(data_len as u64).to_le_bytes());
+    ds64.extend_from_slice(&[0; 12]);
+    let mut out = if bw64 { b"BW64" } else { b"RF64" }.to_vec();
+    out.extend_from_slice(&u32::MAX.to_le_bytes());
+    out.extend_from_slice(bytes.get(8..12).unwrap_or(&[]));
+    out.extend(ds64);
+    let size_at = bytes.len() - data_len - 4;
+    out.extend_from_slice(bytes.get(12..size_at).unwrap_or(&[]));
+    out.extend_from_slice(&u32::MAX.to_le_bytes());
+    out.extend_from_slice(bytes.get(size_at + 4..).unwrap_or(&[]));
+    out
+}
+
+/// A valid WAV: 100 frames at 48 kHz of one encoding (8, 16, 24, 32-bit
+/// integer or 32, 64-bit float), plain or `0xFFFE`, with or without an odd
+/// `LIST`, as `RIFF`, `RF64` or `BW64`.
 fn valid_wav() -> impl Strategy<Value = Vec<u8>> {
     (
-        0usize..4,
+        0usize..6,
         any::<bool>(),
         prop::sample::select(vec![1u16, 2, 64]),
         any::<bool>(),
+        0u8..3,
     )
-        .prop_map(|(enc, ext, channels, list)| {
-            let (code, bits) = [(1u16, 16u16), (1, 24), (1, 32), (3, 32)][enc];
+        .prop_map(|(enc, ext, channels, list, kind)| {
+            let (code, bits) = [(1u16, 8u16), (1, 16), (1, 24), (1, 32), (3, 32), (3, 64)][enc];
             let fmt = if ext {
                 extensible(code, channels, 48_000, bits, bits)
             } else {
@@ -119,7 +141,12 @@ fn valid_wav() -> impl Strategy<Value = Vec<u8>> {
             };
             let data = vec![0x40u8; 100 * usize::from(channels) * usize::from(bits / 8)];
             let odd: &[(&[u8; 4], &[u8])] = &[(b"LIST", b"odd")];
-            wav(&fmt, if list { odd } else { &[] }, &data)
+            let bytes = wav(&fmt, if list { odd } else { &[] }, &data);
+            // The `LIST` goes before the audio, so `data` is the last chunk.
+            match kind {
+                0 => bytes,
+                k => as_rf64(&bytes, k == 2, data.len()),
+            }
         })
 }
 
@@ -128,6 +155,7 @@ fn chunk() -> impl Strategy<Value = Vec<u8>> {
     let kind = prop_oneof![
         Just(*b"fmt "),
         Just(*b"data"),
+        Just(*b"ds64"),
         Just(*b"LIST"),
         any::<[u8; 4]>()
     ];
@@ -168,6 +196,12 @@ proptest! {
         let mut bytes = b"RIFF\0\0\0\0WAVE".to_vec();
         bytes.extend(chunks.concat());
         check(&bytes)?;
+        // The same chunks under the other magics (`ds64`, when the walk
+        // meets it, is a chunk like the rest of them).
+        for id in [b"RF64", b"BW64"] {
+            bytes[..4].copy_from_slice(id);
+            check(&bytes)?;
+        }
     }
 }
 
@@ -210,4 +244,20 @@ fn a_header_promising_4_gb_allocates_nothing_for_it() {
     let seen = check_file(&p, bytes.len()).unwrap();
     assert!(seen.peak < 16 * MIB, "peak {} bytes", seen.peak);
     assert_eq!(FileImporter.probe(&p).unwrap().frames, 25);
+}
+
+/// The generator's `RF64` files are really read (else the damage tests
+/// would only ever test refusals).
+#[test]
+fn the_generated_rf64_files_read_in_full() {
+    let data = vec![0x40u8; 100 * 2 * 3];
+    let odd: &[(&[u8; 4], &[u8])] = &[(b"LIST", b"odd")];
+    for bw64 in [false, true] {
+        let bytes = wav(&plain(1, 2, 48_000, 24), odd, &data);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.wav");
+        std::fs::write(&p, as_rf64(&bytes, bw64, data.len())).unwrap();
+        let info = FileImporter.probe(&p).unwrap();
+        assert_eq!((info.channels, info.frames, info.bits), (2, 100, 24));
+    }
 }
