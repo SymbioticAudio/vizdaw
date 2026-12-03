@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use core_control::protocol::{RawRequest, RequestId};
 use gpui::{
-    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px,
+    Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px,
 };
 use serde_json::{Map, json};
 use vizdaw_app::DocSession;
@@ -165,6 +165,17 @@ impl Setup {
 
     fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    /// A key-down the platform reports as a key repeat.
+    fn held(&mut self, k: &'static str) {
+        let keystroke = Keystroke::parse(k).unwrap();
+        self.cx.simulate_event(KeyDownEvent {
+            keystroke,
+            is_held: true,
+            prefer_character_input: false,
+        });
         self.cx.run_until_parked();
     }
 
@@ -1453,6 +1464,23 @@ fn escape_aborts_a_released_drag_pending_on_busy(cx: &mut TestAppContext) {
     assert_eq!(s.drag_calls().last().unwrap(), "abort_edit");
     assert!(!s.drag_calls().iter().any(|c| c == "end_edit"));
     assert_eq!(s.undo_label(), None);
+}
+
+#[gpui::test]
+fn a_held_escape_does_nothing_more(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    release_on_busy(&mut s);
+    s.held("escape");
+    assert!(s.model(|d| d.gesture().is_some_and(|g| g.finishing)));
+    s.keys("escape");
+    assert!(!s.model(|d| d.gesture_open()));
+    // The same for a menu.
+    s.right_click(ON_CHORDS);
+    assert!(s.find("menuitem", "Delete").is_some());
+    s.held("escape");
+    assert!(s.find("menuitem", "Delete").is_some(), "a repeat keeps it");
+    s.keys("escape");
+    assert!(s.find("menuitem", "Delete").is_none());
 }
 
 #[gpui::test]

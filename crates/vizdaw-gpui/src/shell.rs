@@ -2363,6 +2363,20 @@ impl DocumentWindow {
         crate::co_producer::probe::watch_input(div())
             .key_context(self.key_context(cx).as_str())
             .track_focus(&self.focus)
+            // A held Escape acts once: the repeats stop here, before any
+            // canvas, header or menu handler below sees them. macOS and
+            // Wayland report repeats; X11 (and XWayland) reports none at
+            // this GPUI pin, where the block drag's own rules (an abort
+            // that finds nothing to abort does nothing) make the extra
+            // presses harmless. GPUI runs keystroke interceptors and bound
+            // actions before the capture phase, so a waiting MIDI learn,
+            // the sheets and a text field's bound keys still see a repeat;
+            // those are not in this slice.
+            .capture_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && e.is_held {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             // A held Rewind or Fast Forward released anywhere else (the
