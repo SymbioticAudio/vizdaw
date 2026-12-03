@@ -1170,3 +1170,55 @@ fn track_headers_take_the_type_scale() {
         );
     }
 }
+
+/// Every `.rs` file under `dir`.
+fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            rs_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// Each style a theme names is read by code that draws it: outside
+/// `theme.rs`, which only declares them, the code of the app and GPUI
+/// crates holds one of the reads listed here. A style nothing reads is a
+/// choice in the theme data that changes nothing on screen.
+#[test]
+fn every_style_is_drawn() {
+    // (style, the texts by which drawing code reads it).
+    let reads: [(&str, &[&str]); 8] = [
+        ("labels", &["styles.labels", ".legend(", ".heading("]),
+        ("panel_bands", &["styles.panel_bands"]),
+        ("knob_skirt", &["styles.knob_skirt"]),
+        ("cap_style", &["styles.cap_style"]),
+        ("tile", &["styles.tile"]),
+        ("legend_family", &["styles.legend_family"]),
+        ("has_relief", &[".has_relief()"]),
+        ("knob_finish", &[".knob_finish =="]),
+    ];
+    // Listed, not read: no built-in theme chooses `number_family`'s other
+    // value, so the number box draws every theme's readout the one way.
+    let unread = ["number_family"];
+    assert_eq!(unread.len(), 1);
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = vec![];
+    for krate in ["vizdaw-app", "vizdaw-gpui"] {
+        rs_files(&root.join(krate).join("src"), &mut files);
+    }
+    let code: Vec<String> = files
+        .iter()
+        .filter(|f| !f.ends_with("vizdaw-app/src/theme.rs"))
+        .map(|f| code_of(&std::fs::read_to_string(f).unwrap()))
+        .collect();
+    let never: Vec<&str> = reads
+        .iter()
+        .filter(|(_, texts)| !code.iter().any(|c| texts.iter().any(|t| c.contains(t))))
+        .map(|(style, _)| *style)
+        .collect();
+    assert!(never.is_empty(), "read nowhere outside theme.rs: {never:?}");
+}
