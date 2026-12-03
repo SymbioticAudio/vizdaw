@@ -1642,8 +1642,12 @@ fn the_report_lists_what_is_left_out() {
     std::fs::create_dir(d.path().join("output")).unwrap();
     std::fs::write(d.path().join("Mix.mp3"), b"x").unwrap();
     let i = info(d.path());
-    assert_eq!(i.downbeat, 1);
-    let (t, report) = imported(request(d.path()));
+    // The meter changes keep the beat at 0; the user moves it.
+    assert_eq!(i.downbeat, 0);
+    let (t, report) = imported(StemsImportRequestRow {
+        downbeat: Some(1),
+        ..request(d.path())
+    });
     assert_eq!(
         items(&report, ReportKindRow::LeftOut),
         [
@@ -1664,6 +1668,84 @@ fn the_report_lists_what_is_left_out() {
     assert_eq!(notes, i.warnings);
     assert_eq!(song(&doc_of(&t.s)).meter.entries().len(), 1);
     assert!(song(&doc_of(&t.s)).markers.is_empty());
+}
+
+/// A time signature change in the MIDI says where the bars are, so the notes,
+/// most of which are after a short bar here, don't move them.
+#[test]
+fn a_stated_meter_change_keeps_its_bar_lines() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    // 4/4, 2/4 for bar 9, and 4/4 again.
+    let bars: Vec<u64> = (1..=40).map(|bar| if bar == 9 { 2 } else { 4 }).collect();
+    let spec = StemsSpec {
+        names: vec!["Drums", "Bass"],
+        frames: Some(48_000),
+        tempo: vec![120.0; usize::try_from(bars.iter().sum::<u64>()).unwrap()],
+        ..test_spec()
+    };
+    stems_folder(d.path(), &spec);
+    let mut stated = tempo_events(&spec.tempo);
+    let (mut drums, mut bass) = (Vec::new(), Vec::new());
+    let mut at = 0;
+    for (i, beats) in (0u8..).zip(&bars) {
+        if i == 0 || i == 8 || i == 9 {
+            let quarters = u8::try_from(*beats).unwrap();
+            stated.push((at, meta(0x58, &[quarters, 2, 24, 8])));
+        }
+        for b in 0..*beats {
+            let pitch = if b % 2 == 0 { 36 } else { 38 };
+            drums.extend(note(9, pitch, at + b * TPQ, at + b * TPQ + 60));
+        }
+        bass.extend(note(0, 33 + i % 5, at, at + beats * TPQ - 20));
+        at += beats * TPQ;
+    }
+    for (name, notes) in [("Drums", drums), ("Bass", bass)] {
+        write_mid(&mid_path(d.path(), name), [stated.clone(), notes].concat());
+    }
+
+    let i = info(d.path());
+    assert_eq!(i.downbeat, 0);
+    assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+    let (t, report) = imported(request(d.path()));
+    let doc = doc_of(&t.s);
+    let meter = &song(&doc).meter;
+    let changes: Vec<_> = meter
+        .entries()
+        .iter()
+        .map(|e| {
+            let bar = meter.tick_to_bbu(e.tick, 480).bar;
+            (e.tick.0 / PPQ, bar, (e.meter.num, e.meter.den))
+        })
+        .collect();
+    assert_eq!(changes, [(0, 1, (4, 4)), (32, 9, (2, 4)), (34, 10, (4, 4))]);
+    for kind in [
+        ReportKindRow::Changed,
+        ReportKindRow::LeftOut,
+        ReportKindRow::Note,
+    ] {
+        assert_eq!(items(&report, kind), []);
+    }
+    for (tick, _) in events(lane(&doc, "Bass MIDI")) {
+        let bbu = meter.tick_to_bbu(Tick(tick), 480);
+        assert_eq!((bbu.beat, bbu.unit), (1, 0), "{bbu:?}");
+    }
+}
+
+/// One meter for the whole song, even stated twice, leaves the first downbeat
+/// to the notes.
+#[test]
+fn one_meter_does_not_stop_the_guess() {
+    for stated in [&[0][..], &[0, 8 * TPQ]] {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["Drums", "Bass"] {
+            let mut events = tempo_events(&[120.0]);
+            events.extend(stated.iter().map(|at| (*at, meta(0x58, &[4, 2, 24, 8]))));
+            events.extend(notes(name, 64, 3));
+            write_mid(&mid_path(d.path(), name), events);
+        }
+        assert_eq!(info(d.path()).downbeat, 3, "{stated:?}");
+    }
 }
 
 /// Notes past any song are left out, and the last one that is in is inside

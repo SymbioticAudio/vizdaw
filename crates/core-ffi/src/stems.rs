@@ -264,7 +264,8 @@ pub(crate) struct ReadStems {
     /// gives a tempo.
     pub map: Option<usize>,
     /// The guess at the first downbeat, in beats of `meter`'s first meter;
-    /// always a beat of the song, and 0 without a tempo.
+    /// always a beat of the song, and 0 without a tempo or when `meter`
+    /// changes to another meter.
     pub downbeat: u32,
     /// The meter map, from the start of the audio. A pickup is not in it: the
     /// meter after it starts at tick 0.
@@ -442,6 +443,10 @@ fn read_with(
         let first = first_meter(&meter);
         downbeat = if pickup > Tick::ZERO {
             (pickup.0 as f64 / first.beat_ticks().max(1) as f64).round() as u32
+        } else if meters(&meter).len() > 1 {
+            // A change of meter says where the bars are. The guess, which
+            // counts in the first meter only, could move it off them.
+            0
         } else {
             guess(
                 &onsets(groups, &midi, &[Role::Drums, Role::Percussion], first),
