@@ -28,6 +28,7 @@ use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_ffi::{BitDepthRow, ProjectFormatRow, ProjectInfoRow};
 use vizdaw_gpui::modify_panel::{ModifyPanel, open_modify_panel};
+use vizdaw_gpui::registry::DrawnIcon;
 use vizdaw_gpui::settings_window::{SettingsTab, SettingsWindow, open_settings};
 use vizdaw_gpui::{AppState, RunCommand};
 
@@ -43,6 +44,14 @@ pub const HEIGHT: f32 = 1000.;
 pub const COMMANDS_BAR: &str = "cluster,command:window.mixer,command:editors.piano_roll,\
      command:editors.list,command:editors.drum_grid,command:transport.loop,\
      command:transport.record";
+
+/// The app with no window, over the scripted core.
+pub fn app(cx: &mut TestAppContext) {
+    let store = DocumentStore::with_core(Arc::new(FakeCore::new()));
+    cx.update(|cx| {
+        vizdaw_gpui::install(store, cx);
+    });
+}
 
 /// Draws in theme `id` (with every other setting as new).
 pub fn use_theme(cx: &mut TestAppContext, id: &str) {
@@ -89,6 +98,13 @@ impl Setup {
             cx.notify();
         });
         self.cx.run_until_parked();
+    }
+
+    /// The icons drawn last frame.
+    pub fn icons(&mut self) -> Vec<DrawnIcon> {
+        self.window
+            .read_with(&self.cx, |v, _| v.registry().borrow().icons().to_vec())
+            .unwrap()
     }
 
     pub fn run_menu(&mut self, id: &'static str) {

@@ -1,0 +1,79 @@
+//! The icons the windows draw (Swift `AppIcon.image`): the table's SVG
+//! with the theme's stroke, tinted by GPUI in the text colour where it
+//! stands. An icon is never a control and takes no place in the tree; the
+//! registry notes which were drawn, where and in what colour, so a test
+//! or `ui.tree` can tell without a screenshot.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::{IntoElement, SharedString, Styled, TransformationMatrix, canvas, px};
+use vizdaw_app::app_icon::AppIcon;
+
+use crate::appearance;
+use crate::registry::{DrawnIcon, RegistryScope};
+
+/// An icon's side beside text or on a button.
+pub const SIZE: f32 = 16.;
+/// A menu's chevron and check mark.
+pub const SMALL: f32 = 12.;
+/// Above an empty pane's text.
+pub const PLACEHOLDER: f32 = 40.;
+
+/// An SVG and its key in the window's atlas.
+type Svg = (SharedString, Arc<[u8]>);
+
+thread_local! {
+    /// What [`svg_for`] answered, by icon, size (its bits) and theme.
+    static SVGS: RefCell<HashMap<(AppIcon, u32, usize), Svg>> = RefCell::default();
+}
+
+/// The SVG drawn at `size` in the current theme, with its atlas key.
+/// Cached. The atlas keeps one tile a key, so the key names all that
+/// changes the bytes: the icon itself (two icons may share a role), the
+/// size and the theme's stroke.
+pub fn svg_for(icon: AppIcon, size: f32) -> Svg {
+    let at = (icon, size.to_bits(), appearance::current_index());
+    SVGS.with_borrow_mut(|svgs| {
+        svgs.entry(at)
+            .or_insert_with(|| {
+                let stroke = appearance::current().icon_stroke.width(size);
+                (
+                    format!("icon:{icon:?}:{size}:{stroke}").into(),
+                    icon.svg(size, stroke).into_bytes().into(),
+                )
+            })
+            .clone()
+    })
+}
+
+/// `icon` as a `size` square that doesn't shrink, in the text colour where
+/// it is drawn.
+pub fn icon(scope: &RegistryScope, icon: AppIcon, size: f32) -> impl IntoElement + use<> {
+    let registry = scope.registry();
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, cx| {
+            let color = window.text_style().color;
+            registry.borrow_mut().record_icon(DrawnIcon {
+                icon,
+                bounds,
+                color,
+            });
+            let (key, svg) = svg_for(icon, size);
+            // One that can't be drawn leaves its square blank; the
+            // control keeps its name.
+            let _ = window.paint_svg(
+                bounds,
+                key,
+                Some(&svg),
+                TransformationMatrix::unit(),
+                color,
+                cx,
+            );
+        },
+    )
+    .flex_none()
+    .size(px(size))
+}
