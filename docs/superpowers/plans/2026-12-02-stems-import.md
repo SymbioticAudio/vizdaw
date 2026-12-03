@@ -670,7 +670,7 @@ Eleven implementation tasks plus this docs task (0b1d3a46 plan commit; implement
 
 **Not run or not verified:**
 
-- **Linux:** nothing of this slice has run there. Clippy was run for the Linux target for the core crates and `vizdaw-app` up to Task 5, never for `vizdaw-gpui`. The checklist's Linux cells wait for the CI run.
+- **Linux:** the suites and the e2e passed there in CI (run 47108797705, PR #37). By hand nothing has been tried on Linux (L50).
 - **By hand:** nobody has used the sheet, or the import, on a screen; its layout was checked by frames in tests. Nobody has tried it with the owner's export. So the downbeat guess and the grid on a real song are unproven: M43 and L50 are open.
 - **The merged tree (e9985524):** fmt and workspace clippy are clean, and the suites of `core-control`, `vizdaw-app` and `vizdaw-mcp` (2358 passed), `vizdaw-gpui` (1381) and `core-ffi` and `core-io` (2209, 8 ignored) have no failure, on macOS, with the one code change of this task (the `leave_out` help text). The other crates' suites were not run on it. The two new e2e tests passed on macOS before the merge (023f04ba). The full e2e suite was not run in this task. The controller ran it on the Mac afterwards: 82 of 82 passed at 8783ef87, before the final review's fix. After the fix, the two stems e2e tests and the suites of `core-io`, `core-ffi` and `vizdaw-app` passed on macOS, and so did the `stems` and `control_files` tests of `vizdaw-gpui`. The controller then ran the full e2e suite again at 7b89800e: 82 of 82 passed.
 - **The Co-Producer path with a real agent** (the `stems_synths` recipe read and followed): not tried. The command is covered by the core, app and GPUI tests and the e2e, where it runs straight from the channel, with no approval sheet.
