@@ -28,6 +28,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use vizdaw_app::DocId;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::audio_format::AudioFormatChoices;
 use vizdaw_app::for_daw::{
     ADD_STEMS, CANCEL, CANCEL_EXPORT_LABEL, CANCEL_WAITING_LABEL, EXPORT_LABEL, ForDawChoices,
@@ -42,6 +43,7 @@ use super::export_midi::wont_transfer;
 use crate::app_state::AppState;
 use crate::file_menu::choose_at;
 use crate::file_panels::PanelPlace;
+use crate::icons::{SIZE, icon};
 use crate::registry::RegistryScope;
 use crate::sheet_host::{ButtonRole, Sheet, SheetButton, sheet_is};
 use crate::shell::DocumentWindow;
@@ -171,15 +173,44 @@ pub(crate) fn waiting_row(t: &str, scope: &mut RegistryScope) -> AnyElement {
         .into_any_element()
 }
 
-/// The error line; a long one wraps.
-pub(crate) fn error_row(e: &str, scope: &mut RegistryScope) -> AnyElement {
+/// The line `t` after `lead`, its icon; a long one wraps beside it.
+fn led_row(lead: impl IntoElement, t: &str, scope: &mut RegistryScope) -> gpui::Div {
+    // The empty text is a line high: it keeps the icon at the middle of
+    // the first line.
+    let lead = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .child(lead)
+        .child("");
     div()
         .flex()
         .flex_row()
+        .items_start()
         .gap_2()
+        .child(lead)
+        .child(text(t, scope).flex_1().min_w_0())
+}
+
+/// The error line: its icon and text in the error colour.
+pub(crate) fn error_row(e: &str, scope: &mut RegistryScope) -> AnyElement {
+    led_row(icon(scope, AppIcon::Fault, SIZE), e, scope)
         .text_color(rgb(colors::error()))
-        .child(div().flex_none().child("\u{2716}"))
-        .child(text(e, scope).flex_1().min_w_0())
+        .into_any_element()
+}
+
+/// A warning line: its icon in the warning colour, the text in the sheet's.
+pub(crate) fn warning_row(w: &str, scope: &mut RegistryScope) -> AnyElement {
+    let warning = icon(scope, AppIcon::Warning, SIZE);
+    let warning = div().text_color(rgb(colors::warning())).child(warning);
+    led_row(warning, w, scope).into_any_element()
+}
+
+/// Merge's error line, which Swift warns with (`S/MergeSheet.swift:47-50`):
+/// the warning's icon, and all in its colour.
+pub(crate) fn warning_error_row(e: &str, scope: &mut RegistryScope) -> AnyElement {
+    led_row(icon(scope, AppIcon::Warning, SIZE), e, scope)
+        .text_color(rgb(colors::warning()))
         .into_any_element()
 }
 
@@ -305,19 +336,7 @@ impl Sheet for ForDawSheet {
                         .text_color(rgb(colors::dim())),
                 );
             if let Some(w) = &check.warning {
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(rgb(colors::warning()))
-                                .child("\u{26A0}"),
-                        )
-                        .child(text(w, scope).flex_1()),
-                );
+                body = body.child(warning_row(w, scope));
             }
         }
         body = body.child(text(WHAT_WONT_TRANSFER, scope));

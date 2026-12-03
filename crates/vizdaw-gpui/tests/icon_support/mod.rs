@@ -77,7 +77,11 @@ pub fn use_theme(cx: &mut TestAppContext, id: &str) {
 
 /// The demo window on `fake`, [`WIDTH`] × [`HEIGHT`], with no menu bar.
 pub fn document(cx: &mut TestAppContext, fake: FakeSession) -> Setup {
-    let core = Arc::new(FakeCore::new());
+    document_over(cx, Arc::new(FakeCore::new()), fake)
+}
+
+/// [`document`] over a `core` the test scripted.
+pub fn document_over(cx: &mut TestAppContext, core: Arc<FakeCore>, fake: FakeSession) -> Setup {
     let fake = Arc::new(fake);
     core.hand_out("new_demo", fake.clone());
     let store = DocumentStore::with_core(core);

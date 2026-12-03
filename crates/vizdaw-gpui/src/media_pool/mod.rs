@@ -14,6 +14,7 @@ use gpui::{
     MouseDownEvent, ParentElement, Pixels, Point, PromptLevel, StatefulInteractiveElement, Styled,
     Window, div, px, rgb,
 };
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::media_pool::{
     self as pool, CompactOutcome, CopiesOffer, DeletePlan, DeleteQuestion,
 };
@@ -23,7 +24,7 @@ use vizdaw_app::{DocId, DocumentModel, panels};
 use crate::app_state::AppState;
 use crate::file_menu::choose_at;
 use crate::file_panels::PanelPlace;
-use crate::icons::Face;
+use crate::icons::{Face, SIZE, icon};
 use crate::registry::RegistryScope;
 use crate::sheet_host::{Ask, AskSheet, ButtonRole, Sheet, SheetButton};
 use crate::sheets::copies_offer::CopiesOfferSheet;
@@ -359,9 +360,10 @@ fn row<V: 'static>(
             .relative()
             .flex()
             .flex_row()
+            .items_center()
             .gap_1()
             .text_color(rgb(t.state_warning))
-            .child("\u{26A0}")
+            .child(icon(&scope, AppIcon::Warning, SIZE))
             .child(r.offline.clone())
             .child(scope.control("text", &label, true))
             .into_any_element()

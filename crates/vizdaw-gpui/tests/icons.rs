@@ -6,27 +6,35 @@
 mod icon_support;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use gpui::{
     Bounds, Context, DevicePixels, Hsla, IntoElement, ParentElement, Pixels, Render, Styled,
-    SvgSize, TestAppContext, Window, blue, div, point, px, red, rgb, size,
+    SvgSize, TestAppContext, VisualTestContext, Window, blue, div, point, px, red, rgb, size,
 };
 use icon_support as scenes;
 use serde_json::json;
 use vizdaw_app::app_icon::AppIcon;
-use vizdaw_app::editor::{DetailEditorKind, PaneSide, Tool};
+use vizdaw_app::editor::{DetailEditorKind, PaneSide, PaneView, Tool};
 use vizdaw_app::mixer::VcaStripLabels;
 use vizdaw_app::select_modify::model::DroppedAxis;
 use vizdaw_app::testing::{
-    FakeSession, demo_fake, ext_dest, lane_row, mixer_fake, strip_row, synth_fake,
+    FakeCore, FakeSession, JobScript, demo_fake, ext_dest, lane_row, media_fake, mixer_fake,
+    strip_row, synth_fake,
 };
 use vizdaw_app::theme::themes;
 use vizdaw_ffi::edit::LaneInputRow;
 use vizdaw_ffi::input_fx::{InputFxKindRow, InputFxRow};
 use vizdaw_ffi::mixer::{MidiMixRow, MixerSnapshot, StripKindRow};
+use vizdaw_ffi::{
+    BounceCheckRow, DawprojectInfoRow, ForDawCheckRow, MergePreviewRow, ReportItemRow,
+    ReportKindRow, ReportRow, StemTrackRow, StemsInfoRow, VizError,
+};
+use vizdaw_gpui::FileCommand;
 use vizdaw_gpui::appearance::current;
 use vizdaw_gpui::icons::{PLACEHOLDER, SIZE, SMALL, icon, svg_for};
 use vizdaw_gpui::registry::{DrawnIcon, RegistryScope, SharedRegistry};
+use vizdaw_gpui::settings_window::SettingsTab;
 use vizdaw_gpui::transport_bar::{
     MORE, PADDING, PLAY_HELP, STOP_HELP, colors, hold_help, pane_help,
 };
@@ -845,4 +853,334 @@ fn remove_and_notice_icons(cx: &mut TestAppContext) {
     // The line's padding; the text follows the icon in the same element.
     assert_eq!(infos[0].bounds.left() - notice.bounds.left(), px(8.));
     assert!(notice.bounds.contains(&infos[0].bounds.center()));
+}
+
+/// The sheet's line that starts with `start`.
+fn line(s: &mut scenes::Setup, start: &str) -> Bounds<Pixels> {
+    let all = s.elements();
+    all.iter()
+        .find(|e| e.role == "text" && e.label.starts_with(start))
+        .unwrap_or_else(|| panic!("no line {start:?} in {all:#?}"))
+        .bounds
+}
+
+/// The sheet's line that starts with `start` is led by `icon` alone, in
+/// `colour`, beside the text's first line.
+fn led_by(s: &mut scenes::Setup, start: &str, icon: AppIcon, colour: u32) {
+    let text = line(s, start);
+    let sheet = s
+        .elements()
+        .into_iter()
+        .rfind(|e| e.role == "sheet")
+        .expect("a sheet")
+        .bounds;
+    let led = scenes::icons_in(&leading(&s.icons(), text), sheet);
+    assert_eq!(led.len(), 1, "{start:?}: {led:?}");
+    let i = &led[0];
+    assert_eq!(i.icon, icon, "{start:?}");
+    assert_eq!(i.bounds.size, size(px(SIZE), px(SIZE)), "{start:?}");
+    assert_eq!(i.color, Hsla::from(rgb(colour)), "{start:?}");
+    assert_eq!(text.left() - i.bounds.right(), px(8.), "{start:?}: {i:?}");
+    // The sheet's text line is 22 points high and the notes' 19.
+    let middle = i.bounds.center().y - text.top();
+    assert!(
+        middle > px(8.) && middle < px(13.),
+        "{start:?}: {middle:?} below the top of {text:?}"
+    );
+}
+
+/// Runs a File menu item that shows a sheet.
+fn file(s: &mut scenes::Setup, id: &str) {
+    s.cx.dispatch_action(FileCommand { id: id.into() });
+    s.cx.run_until_parked();
+}
+
+/// Esc in the sheet shown.
+fn escape(s: &mut scenes::Setup) {
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(s.elements().iter().all(|e| e.role != "sheet"));
+}
+
+/// A refusal long enough for two lines in every sheet.
+fn refused() -> VizError {
+    VizError::Model {
+        message: "Refused, ".repeat(16),
+    }
+}
+
+#[gpui::test]
+fn a_sheets_warning_and_error_lead_with_an_icon(cx: &mut TestAppContext) {
+    let f = demo_fake();
+    f.set_bounce_check(BounceCheckRow {
+        external_lanes: 1,
+        frames: 48_000,
+        files: vec![],
+        warning: Some("1 lane plays external MIDI".into()),
+    });
+    f.set_call_error("bounce", Some(refused()));
+    let mut s = scenes::document(cx, f);
+    file(&mut s, "file.bounce");
+    s.update_model(|d| d.start_bounce(None, false));
+    led_by(&mut s, "1 lane plays", AppIcon::Warning, colors::warning());
+    led_by(&mut s, "Refused", AppIcon::Fault, colors::error());
+    assert!(line(&mut s, "Refused").size.height > px(40.), "it wraps");
+
+    let f = mixer_fake();
+    let nothing = ReportRow {
+        summary: String::new(),
+        items: vec![],
+    };
+    f.set_for_daw_check(ForDawCheckRow {
+        report: nothing.clone(),
+        folder: "Song".into(),
+        files: vec![],
+        strips: vec![2],
+        start: "Every file starts at bar 1.".into(),
+        frames: 44_100,
+        warning: Some("One track plays external MIDI.".into()),
+    });
+    for check in [
+        "export_dawproject_check",
+        "export_aaf_check",
+        "export_midi_check",
+    ] {
+        f.set_check_report(check, nothing.clone());
+    }
+    for call in [
+        "export_for_daw",
+        "export_dawproject",
+        "export_aaf",
+        "export_midi",
+    ] {
+        f.set_call_error(call, Some(refused()));
+    }
+    let mut s = scenes::document(cx, f);
+    file(&mut s, "file.export_for_daw");
+    s.update_model(|d| d.start_for_daw("/tmp"));
+    led_by(&mut s, "One track", AppIcon::Warning, colors::warning());
+    led_by(&mut s, "Refused", AppIcon::Fault, colors::error());
+    escape(&mut s);
+    file(&mut s, "file.export_dawproject");
+    s.update_model(|d| d.start_dawproject("/tmp/Song.dawproject", false));
+    led_by(&mut s, "Refused", AppIcon::Fault, colors::error());
+    escape(&mut s);
+    file(&mut s, "file.export_aaf");
+    s.update_model(|d| d.start_aaf_export("/tmp"));
+    led_by(&mut s, "Refused", AppIcon::Fault, colors::error());
+    escape(&mut s);
+    file(&mut s, "file.export_midi");
+    s.update_model(|d| d.start_midi_export("/tmp/Song.mid", true));
+    led_by(&mut s, "Refused", AppIcon::Fault, colors::error());
+}
+
+#[gpui::test]
+fn a_merge_warns_with_an_icon(cx: &mut TestAppContext) {
+    let f = demo_fake();
+    let lines = vec!["Drums: level changed in both".to_owned()];
+    f.script_job(JobScript::done().merge(MergePreviewRow {
+        applied: 1,
+        kept: 0,
+        added: 0,
+        removed: 0,
+        conflicts: 1,
+        conflict_lines: lines,
+        summary: "Merged".into(),
+        export_id: "1".into(),
+        exported_at: 1_800_000_000,
+    }));
+    f.set_call_error("confirm_merge", Some(refused()));
+    let mut s = scenes::document(cx, f);
+    let info = DawprojectInfoRow {
+        sample_rate: 48_000,
+        tracks: 2,
+        audio_files: 0,
+        from_vizdaw: true,
+        export_id: Some("1".into()),
+        project_id: None,
+    };
+    s.update_model(|d| d.begin_merge("/tmp/Back.dawproject", info));
+    s.update_model(|d| d.poll_jobs());
+    s.update_model(|d| d.confirm_merge());
+    led_by(&mut s, "Drums", AppIcon::Warning, colors::warning());
+    // Swift's: not the other sheets' Fault. The text takes the row's
+    // colour, as the icon does.
+    led_by(&mut s, "Refused", AppIcon::Warning, colors::warning());
+}
+
+#[gpui::test]
+fn the_stems_notes_lead_with_an_icon(cx: &mut TestAppContext) {
+    let core = Arc::new(FakeCore::new());
+    let stems = StemsInfoRow {
+        song: "Test Song".into(),
+        sample_rate: 44_100,
+        tracks: vec![StemTrackRow {
+            name: "Vocals".into(),
+            audio: true,
+            midi: true,
+            problem: Some("Vocals: unreadable".into()),
+        }],
+        tempo_low: Some(120.),
+        tempo_high: Some(120.),
+        downbeat: 0,
+        beat_seconds: vec![0., 0.5],
+        warnings: vec!["No chords were found. ".repeat(8)],
+    };
+    core.set_stems_info("/tmp/Stems", stems);
+    let mut s = scenes::document_over(cx, core, demo_fake());
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.begin_stems_import("/tmp/Stems");
+        cx.notify();
+    });
+    s.cx.run_until_parked();
+    led_by(
+        &mut s,
+        "Vocals: unreadable",
+        AppIcon::Fault,
+        colors::error(),
+    );
+    led_by(&mut s, "No chords", AppIcon::Warning, colors::warning());
+}
+
+#[gpui::test]
+fn the_report_and_the_pool_warn_with_an_icon(cx: &mut TestAppContext) {
+    // The demo with an offline item opens with the Relink sheet.
+    let mut s = scenes::document(cx, media_fake());
+    let name = line(&mut s, "pad");
+    let sheet = s.element("sheet", vizdaw_app::relink::TITLE).bounds;
+    let led = scenes::icons_in(&s.icons(), sheet);
+    let led: Vec<_> = led
+        .iter()
+        .filter(|i| i.icon == AppIcon::Warning && i.bounds.right() <= name.left())
+        .collect();
+    assert_eq!(led.len(), 1, "{led:?}");
+    assert_eq!(led[0].bounds.size, size(px(SIZE), px(SIZE)));
+    assert_eq!(led[0].color, Hsla::from(rgb(colors::warning())));
+    // Centred on the row's two lines.
+    let locate = s.element("button", "Locate pad").bounds;
+    assert!((led[0].bounds.center().y - locate.center().y).abs() <= px(0.5));
+    escape(&mut s);
+
+    s.update_model(|d| {
+        d.update_layout(|l| {
+            let right = &mut l.views.current_mut().right;
+            right.view = PaneView::MediaPool;
+            right.shown = true;
+        })
+    });
+    let warnings = sized(&s.icons(), AppIcon::Warning, SIZE);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let offline = line(&mut s, "Offline: ");
+    assert_eq!(warnings[0].bounds.left(), offline.left());
+    assert!(offline.contains(&warnings[0].bounds.center()));
+    let k = vizdaw_gpui::strip_palette::tokens();
+    assert_eq!(warnings[0].color, Hsla::from(rgb(k.state_warning)));
+
+    let item = |kind, what: &str| ReportItemRow {
+        kind,
+        what: what.into(),
+        count: 1,
+        details: vec![],
+    };
+    s.update_model(|d| {
+        d.show_report(ReportRow {
+            summary: "Merged".into(),
+            items: vec![
+                item(ReportKindRow::Changed, "Tempo"),
+                item(ReportKindRow::Conflict, "Drums: level changed in both"),
+            ],
+        })
+    });
+    let icons = s.icons();
+    let heading = s.element("disclosure", "Conflicts, 1");
+    assert_eq!(holds(&icons, &heading), vec![AppIcon::Warning]);
+    let i = &scenes::icons_in(&icons, heading.bounds)[0];
+    assert_eq!(i.bounds.size, size(px(SIZE), px(SIZE)));
+    assert_eq!(i.color, Hsla::from(rgb(colors::warning())));
+    assert!((i.bounds.center().y - heading.bounds.center().y).abs() <= px(0.5));
+    let other = s.element("disclosure", "Changed, 1");
+    assert_eq!(holds(&icons, &other), vec![]);
+}
+
+#[gpui::test]
+fn the_chosen_command_has_a_check(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, demo_fake());
+    s.set_bar("cluster,command:window.mixer");
+    s.run_menu("ui.customize_transport");
+    s.click("chip", "Command Button: Mixer");
+    s.click("textfield", "Search Commands");
+    s.cx.simulate_input("window");
+    s.cx.run_until_parked();
+    let rows: Vec<_> = s
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "button" && e.label.ends_with(", Window"))
+        .collect();
+    assert!(rows.len() > 1, "{rows:?}");
+    let icons = s.icons();
+    let check = only(&mut s, "button", "Mixer, Window", AppIcon::Confirm, SIZE);
+    assert_eq!(check.color, Hsla::from(rgb(colors::accent())));
+    for row in &rows {
+        let count = usize::from(row.selected);
+        assert_eq!(holds(&icons, row).len(), count, "{}", row.label);
+    }
+}
+
+/// The tab strip's padding and border under its last row.
+const UNDER_THE_TABS: f32 = 5.;
+
+#[gpui::test]
+fn every_settings_tab_has_its_icon(cx: &mut TestAppContext) {
+    use AppIcon::*;
+    // Each tab's icon, and the height its content had before the icons
+    // (measured at 5619f0ac, where the tabs took two rows everywhere).
+    // Co-Producer's gave up the strip's 36 points, so its window is no
+    // higher than it was; `tests/settings_co_producer.rs` has that its
+    // content fits.
+    let before = [
+        (SettingsTab::Appearance, SettingsAppearance, 301.),
+        (SettingsTab::Editing, SettingsEditing, 601.),
+        (SettingsTab::Keys, SettingsKeys, 521.),
+        (SettingsTab::Audio, SettingsAudio, 661.),
+        (SettingsTab::Recording, SettingsRecording, 471.),
+        (SettingsTab::Automation, SettingsAutomation, 301.),
+        (SettingsTab::Surfaces, SettingsSurfaces, 421.),
+        (SettingsTab::Plugins, SettingsPlugins, 471.),
+        (SettingsTab::CoProducer, SettingsCoProducer, 761. - 36.),
+    ];
+    assert_eq!(before.map(|b| b.0), SettingsTab::ALL);
+    for (shown, _, content) in before {
+        let (s, window) = scenes::settings(cx, shown);
+        let (elements, icons) = window
+            .read_with(&s.cx, |v, _| {
+                let r = v.registry().borrow();
+                (r.elements().to_vec(), r.icons().to_vec())
+            })
+            .unwrap();
+        let tabs: Vec<_> = elements.iter().filter(|e| e.role == "tab").collect();
+        assert_eq!(tabs.len(), before.len(), "{shown:?}");
+        for (i, (tab, (of, icon, _))) in tabs.iter().zip(before).enumerate() {
+            let at = format!("{of:?} on {shown:?}");
+            assert_eq!(tab.label, of.label(), "{at}");
+            assert_eq!(tab.path, vec![0, i as u32], "{at}");
+            assert_eq!(tab.selected, of == shown, "{at}");
+            assert_eq!(holds(&icons, tab), vec![icon], "{at}");
+            let drawn = &scenes::icons_in(&icons, tab.bounds)[0];
+            assert_eq!(drawn.bounds.size, size(px(SIZE), px(SIZE)), "{at}");
+            assert_eq!(drawn.bounds.center().x, tab.bounds.center().x, "{at}");
+            // The tab's padding; the label's line is under it.
+            assert_eq!(drawn.bounds.top() - tab.bounds.top(), px(4.), "{at}");
+            assert!(
+                tab.bounds.bottom() - drawn.bounds.bottom() > px(20.),
+                "{at}"
+            );
+        }
+        let mut rows: Vec<_> = tabs.iter().map(|e| e.bounds.top()).collect();
+        rows.dedup();
+        assert_eq!(rows.len(), 2, "{shown:?}");
+        let mut window = VisualTestContext::from_window(window.into(), &s.cx);
+        let height = window.update(|w, _| w.viewport_size().height);
+        let left = f32::from(height - tabs[tabs.len() - 1].bounds.bottom()) - UNDER_THE_TABS;
+        assert!(left >= content, "{shown:?}: {left} of {content}");
+    }
 }

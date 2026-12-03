@@ -37,6 +37,7 @@ use vizdaw_app::panels;
 use vizdaw_ffi::StripRow;
 
 use super::audio_format::{EditFormat, FormatRows, progress_bar, row, text};
+use super::for_daw::{error_row, warning_row};
 use crate::app_state::AppState;
 use crate::file_menu::choose_at;
 use crate::file_panels::PanelPlace;
@@ -375,19 +376,7 @@ impl Sheet for BounceSheet {
             ));
         }
         if let Some(w) = &v.warning {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(rgb(colors::warning()))
-                            .child("\u{26A0}"),
-                    )
-                    .child(text(w, scope).flex_1()),
-            );
+            body = body.child(warning_row(w, scope));
         }
         if !v.length.is_empty() {
             let length = format!("Length {}", v.length);
@@ -398,15 +387,7 @@ impl Sheet for BounceSheet {
             );
         }
         if let Some(e) = &v.error {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .text_color(rgb(colors::error()))
-                    .child(div().flex_none().child("\u{2716}"))
-                    .child(text(e, scope).flex_1()),
-            );
+            body = body.child(error_row(e, scope));
         }
         if let Some(p) = v.progress {
             body = body.child(progress_bar(p, PROGRESS_LABEL, scope));

@@ -21,6 +21,7 @@ use gpui::{
     ParentElement, Render, StatefulInteractiveElement, Styled, Task, TitlebarOptions, Window,
     WindowBounds, WindowOptions, anchored, deferred, div, point, px, rgb, size,
 };
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::audio_prefs::{
     self, AudioPrefs, BUFFER_SIZES, cache_choices, cache_text, count_text, device_choices,
     device_tag, round_trip_text, trim_text,
@@ -38,6 +39,7 @@ use vizdaw_ffi::host::InputDeviceRow;
 use crate::app_state::AppState;
 use crate::controls;
 use crate::controls::stepper::{Range, stepper_buttons};
+use crate::icons::{SIZE, icon};
 use crate::menus::{CloseWindow, SETTINGS_WINDOW_CONTEXT};
 use crate::popup_list::popup_anchor;
 use crate::registry::{RegistryScope, SharedRegistry};
@@ -66,9 +68,9 @@ pub use keys::{LEARN_MIDI, LEARN_NO_DOCUMENT, LEARN_NOT_LEARNABLE};
 pub use surfaces::{SURFACES_HEIGHT, SURFACES_WIDTH};
 /// The Editing tab's content height: three sections, eleven rows.
 pub const EDITING_HEIGHT: f32 = 600.;
-/// The tab strip's room: two rows, for where the labels wrap (the body
-/// takes what one row leaves over).
-const STRIP_HEIGHT: f32 = 72.;
+/// The tab strip's room: two rows of an icon over its label, for where
+/// the tabs wrap (the body takes what one row leaves over).
+const STRIP_HEIGHT: f32 = 108.;
 /// The round-trip readout's pace while the Audio tab shows (Swift
 /// `AudioSettingsView.swift:110-115`).
 const POLL_EVERY: Duration = Duration::from_secs(1);
@@ -114,6 +116,21 @@ impl SettingsTab {
             SettingsTab::Surfaces => "Surfaces",
             SettingsTab::Plugins => "Plug-ins",
             SettingsTab::CoProducer => "Co-Producer",
+        }
+    }
+
+    /// The icon over the label (`VizDAWApp.swift:270-287`).
+    pub fn icon(self) -> AppIcon {
+        match self {
+            SettingsTab::Appearance => AppIcon::SettingsAppearance,
+            SettingsTab::Editing => AppIcon::SettingsEditing,
+            SettingsTab::Keys => AppIcon::SettingsKeys,
+            SettingsTab::Audio => AppIcon::SettingsAudio,
+            SettingsTab::Recording => AppIcon::SettingsRecording,
+            SettingsTab::Automation => AppIcon::SettingsAutomation,
+            SettingsTab::Surfaces => AppIcon::SettingsSurfaces,
+            SettingsTab::Plugins => AppIcon::SettingsPlugins,
+            SettingsTab::CoProducer => AppIcon::SettingsCoProducer,
         }
     }
 
@@ -1337,6 +1354,10 @@ impl Render for SettingsWindow {
                 div()
                     .id(tab.label())
                     .relative()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.))
                     .px_2()
                     .py_1()
                     .rounded(px(t.radius))
@@ -1344,6 +1365,7 @@ impl Render for SettingsWindow {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select(tab, window, cx);
                     }))
+                    .child(icon(&strip, tab.icon(), SIZE))
                     .child(tab.label())
                     .child(strip.control_selected("tab", tab.label(), true, None, on)),
             );

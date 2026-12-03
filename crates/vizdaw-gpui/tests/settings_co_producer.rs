@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use core_control::protocol::{RawRequest, RequestId};
-use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle, px};
 use serde_json::{Map, json};
 use vizdaw_app::co_producer::ApprovalStore;
 use vizdaw_app::co_producer::metrics::MetricsRecording;
@@ -448,4 +448,36 @@ fn the_tab_reads_once_per_show(cx: &mut TestAppContext) {
     }
     assert_eq!(s.list_calls.load(Ordering::SeqCst), lists);
     assert_eq!(s.fake.reads("co_producer_copies_size"), sizes);
+}
+
+#[gpui::test]
+fn the_fullest_tab_fits_its_window(cx: &mut TestAppContext) {
+    let mut s = setup(
+        cx,
+        Seed {
+            stand_ins: vec![stand_in("gone-1", 3_000_000)],
+            approvals: vec![
+                approval("unverified:/apps/one", "one"),
+                approval("unverified:/apps/two", "two"),
+            ],
+        },
+    );
+    s.click("checkbox", SWITCH);
+    s.click("checkbox", TIME_SWITCH);
+    s.with_co(|co| co.metrics.set_overview(Some(overview())));
+    s.settle();
+    for label in [
+        PATH_BUTTON,
+        NOTES_DELETE,
+        "Revoke all approvals",
+        DELETE_TIME,
+    ] {
+        assert!(s.enabled("button", label), "{label}");
+    }
+    // The body doesn't scroll, so what doesn't fit is lost.
+    let height = s.window().update(|w, _| w.viewport_size().height);
+    for e in s.elements() {
+        // The tab's padding.
+        assert!(e.bounds.bottom() + px(16.) <= height, "{height:?}: {e:?}");
+    }
 }

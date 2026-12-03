@@ -23,6 +23,7 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, ClipboardItem, Global, InteractiveElement, IntoElement,
     ParentElement, PromptLevel, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::report_text::{
     self, COPY, COPY_LABEL, DONE, EVERYTHING_TRANSFERRED, REPORT, SAVE_AS_TEXT, SAVE_LABEL,
     SHOW_FILES, SHOW_FILES_LABEL, TITLES,
@@ -32,6 +33,7 @@ use vizdaw_ffi::{ReportItemRow, ReportRow};
 
 use crate::app_state::AppState;
 use crate::file_panels::PanelPlace;
+use crate::icons::{SIZE, icon};
 use crate::registry::RegistryScope;
 use crate::sheet_host::{Ask, ButtonRole, Sheet, SheetButton};
 use crate::shell::DocumentWindow;
@@ -173,11 +175,12 @@ fn groups_list(r: &ReportRow, state: &Rc<RefCell<Open>>, scope: &mut RegistrySco
         let face = div()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .when(conflicts, |d| d.text_color(rgb(colors::warning())))
-            .child(if conflicts {
-                format!("\u{26A0} {heading}")
-            } else {
-                heading
-            });
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .children(conflicts.then(|| icon(&list, AppIcon::Warning, SIZE)))
+            .child(heading);
         let mut group = div().flex().flex_col().gap_1().child(disclosure(
             ("report-group", col_index(title)),
             face,
