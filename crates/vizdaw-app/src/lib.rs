@@ -69,6 +69,7 @@ pub mod select_modify;
 pub mod sequences;
 pub mod session;
 pub mod song_notes;
+pub mod stems;
 pub mod step_entry;
 pub mod store;
 pub mod strip_chart;

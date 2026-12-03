@@ -12,7 +12,7 @@ use vizdaw_ffi::{
     ClipExportRequestRow, DawprojectExportRequestRow, DawprojectImportRequestRow,
     DawprojectMergeRequestRow, ForDawRequestRow, ImportTargetRow, JobKindRow, JobRow, JobStateRow,
     MediaRow, MidiImportRequestRow, OfflineReasonRow, ProjectFormatRow, ReportRow,
-    SmfExportRequestRow, VizError,
+    SmfExportRequestRow, StemsImportRequestRow, VizError,
 };
 
 use crate::alerts::AlertItem;
@@ -254,6 +254,8 @@ pub enum FileJob {
     MergeDawproject(DawprojectMergeRequestRow),
     /// `file.import_aaf`.
     ImportAaf(AafImportRequestRow),
+    /// `file.import_stems` into a new project.
+    ImportStems(StemsImportRequestRow),
     /// `file.export_aaf`.
     ExportAaf(AafExportRequestRow),
 }
@@ -275,6 +277,7 @@ impl FileJob {
             FileJob::ImportDawproject(_) => K::ImportProject,
             FileJob::MergeDawproject(_) => K::MergeDawproject,
             FileJob::ImportAaf(_) => K::ImportAaf,
+            FileJob::ImportStems(_) => K::ImportStems,
             FileJob::ExportAaf(_) => K::ExportAaf,
         }
     }
@@ -287,7 +290,8 @@ impl FileJob {
             FileJob::Import { .. }
             | FileJob::ImportMidi(_)
             | FileJob::ImportDawproject(_)
-            | FileJob::ImportAaf(_) => "Import Failed",
+            | FileJob::ImportAaf(_)
+            | FileJob::ImportStems(_) => "Import Failed",
             FileJob::Convert => "Convert Failed",
             FileJob::Format(_) => "Project Settings Failed",
             FileJob::Relink { .. } => "Relink Failed",
@@ -317,6 +321,7 @@ impl FileJob {
             FileJob::ImportDawproject(r) => s.import_dawproject(r),
             FileJob::MergeDawproject(r) => s.merge_dawproject(r),
             FileJob::ImportAaf(r) => s.import_aaf(r),
+            FileJob::ImportStems(r) => s.import_stems(r),
             FileJob::ExportAaf(r) => s.export_aaf(r),
         }
     }

@@ -15,7 +15,7 @@ use vizdaw_ffi::{
     DawprojectMergeRequestRow, ForDawRequestRow, ImportTargetRow, JobKindRow, JobStateRow,
     MergePreviewRow, MergeStepRow, MidiFileInfoRow, MidiFileKindRow, MidiImportRequestRow,
     OpenOptions, ProjectFormatRow, RegionGainRow, ReportRow, SmfExportRequestRow, SongInfoRow,
-    VizError,
+    StemsImportRequestRow, VizError,
 };
 
 fn report(summary: &str) -> ReportRow {
@@ -244,6 +244,13 @@ fn every_job_call_starts_a_job_of_its_kind_with_its_request() {
         media_folder: None,
         join_pairs: true,
     };
+    let stems_in = StemsImportRequestRow {
+        path: "/in/stems".into(),
+        downbeat: Some(1),
+        tempo: None,
+        leave_out: vec![],
+        expected: None,
+    };
     let dp_in = DawprojectImportRequestRow {
         path: "/in/a.dawproject".into(),
     };
@@ -264,8 +271,9 @@ fn every_job_call_starts_a_job_of_its_kind_with_its_request() {
         f.merge_dawproject(merge_req(MergeStepRow::Apply)).unwrap(),
         f.export_aaf(aaf_export("/o")).unwrap(),
         f.import_aaf(aaf_in.clone()).unwrap(),
+        f.import_stems(stems_in.clone()).unwrap(),
     ];
-    assert_eq!(ids.to_vec(), (1..=15).collect::<Vec<u64>>());
+    assert_eq!(ids.to_vec(), (1..=16).collect::<Vec<u64>>());
     let started = f.jobs_started();
     let kinds: Vec<JobKindRow> = started.iter().map(|j| j.kind).collect();
     use JobKindRow::*;
@@ -286,7 +294,8 @@ fn every_job_call_starts_a_job_of_its_kind_with_its_request() {
             ImportProject,
             MergeDawproject,
             ExportAaf,
-            ImportAaf
+            ImportAaf,
+            ImportStems
         ]
     );
     let requests: Vec<JobRequest> = started.into_iter().map(|j| j.request).collect();
@@ -314,6 +323,7 @@ fn every_job_call_starts_a_job_of_its_kind_with_its_request() {
             JobRequest::MergeDawproject(merge_req(MergeStepRow::Apply)),
             JobRequest::ExportAaf(aaf_export("/o")),
             JobRequest::ImportAaf(aaf_in),
+            JobRequest::ImportStems(stems_in),
         ]
     );
     for id in ids {

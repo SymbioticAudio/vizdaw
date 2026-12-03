@@ -23,7 +23,7 @@ use vizdaw_ffi::surfaces::{
 use vizdaw_ffi::{
     AafInfoRow, BitDepthRow, BounceSettingsRow, DawprojectInfoRow, MediaOriginRow, MediaRow,
     MidiFileInfoRow, MidiFileKindRow, OpenOptions, ProjectFormatRow, RecoveryInfo, ReportRow,
-    VizError,
+    StemsInfoRow, VizError,
 };
 use vizdaw_gpui::AppState;
 use vizdaw_gpui::control::{self, CallSource};
@@ -1036,6 +1036,9 @@ impl CoreCalls for PanickyCore {
     }
     fn aaf_info(&self, path: &str) -> Result<AafInfoRow, VizError> {
         self.0.aaf_info(path)
+    }
+    fn stems_info(&self, path: &str) -> Result<StemsInfoRow, VizError> {
+        self.0.stems_info(path)
     }
     fn recovery_check(&self, path: &str) -> Result<RecoveryInfo, VizError> {
         self.0.recovery_check(path)

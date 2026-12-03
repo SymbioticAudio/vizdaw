@@ -414,6 +414,9 @@ pub const REPORT_TEXT: PanelSpec = save(
     "MIDI Report.txt",
     SaveExtension::Fixed("txt", &["txt"]),
 );
+/// Row 21: File › Import Stems Folder…. Not in [`ALL`]: the retired app had
+/// no such panel.
+pub const STEMS_FOLDER: PanelSpec = folder("21", "Import", "Choose a folder of stems.", false);
 
 /// Every panel of inventory §2.1 rows 1-17, in row order.
 pub const ALL: &[PanelSpec] = &[

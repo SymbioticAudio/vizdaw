@@ -56,6 +56,7 @@ use vizdaw_ffi::{
     ForDawRequestRow, ImportTargetRow, JobKindRow, JobRow, JobStateRow, MediaOriginRow, MediaRow,
     MergePreviewRow, MidiFileInfoRow, MidiImportRequestRow, OpenOptions, ProjectFormatRow,
     ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow, SnapshotRow, SongInfoRow,
+    StemsImportRequestRow, StemsInfoRow,
 };
 use vizdaw_ffi::{AudioSettingsRow, ClickRow, InputInfoRow, OverviewRows, OverviewStateRow};
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
@@ -529,6 +530,7 @@ pub enum JobRequest {
     MergeDawproject(DawprojectMergeRequestRow),
     ExportAaf(AafExportRequestRow),
     ImportAaf(AafImportRequestRow),
+    ImportStems(StemsImportRequestRow),
 }
 
 /// A job the fake started.
@@ -3994,6 +3996,14 @@ impl DocSession for FakeSession {
             JobRequest::ImportAaf(req),
         )
     }
+    fn import_stems(&self, req: StemsImportRequestRow) -> Result<u64, VizError> {
+        self.start_job(
+            "import_stems",
+            format!("import_stems({})", req.path),
+            JobKindRow::ImportStems,
+            JobRequest::ImportStems(req),
+        )
+    }
     fn aaf_folder_name(&self, seq: u64) -> Result<String, VizError> {
         let mut s = self.st();
         Self::read(&mut s, "aaf_folder_name")?;
@@ -5740,6 +5750,7 @@ struct CoreState {
     made: Vec<(String, Arc<FakeSession>)>,
     dawproject: HashMap<String, DawprojectInfoRow>,
     aaf: HashMap<String, AafInfoRow>,
+    stems: HashMap<String, StemsInfoRow>,
     recovery: HashMap<String, RecoveryInfo>,
     /// The plug-ins `disable_plugins` turned off, in order.
     disabled: Vec<(vizdaw_ffi::snapshot::PluginFormatTag, String)>,
@@ -5948,6 +5959,10 @@ impl FakeCore {
 
     pub fn set_aaf_info(&self, path: &str, row: AafInfoRow) {
         self.st().aaf.insert(path.to_owned(), row);
+    }
+
+    pub fn set_stems_info(&self, path: &str, row: StemsInfoRow) {
+        self.st().stems.insert(path.to_owned(), row);
     }
 
     /// The plug-ins `disable_plugins` turned off, by format and ID.
@@ -6250,6 +6265,10 @@ impl CoreCalls for FakeCore {
     }
     fn aaf_info(&self, path: &str) -> Result<AafInfoRow, VizError> {
         self.info("aaf_info", path, |s| s.aaf.get(path).cloned())?
+            .ok_or_else(|| unreadable(path))
+    }
+    fn stems_info(&self, path: &str) -> Result<StemsInfoRow, VizError> {
+        self.info("stems_info", path, |s| s.stems.get(path).cloned())?
             .ok_or_else(|| unreadable(path))
     }
     fn recovery_check(&self, path: &str) -> Result<RecoveryInfo, VizError> {

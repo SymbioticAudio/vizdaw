@@ -13,11 +13,13 @@ use vizdaw_ffi::surfaces::{
 };
 use vizdaw_ffi::{
     AafInfoRow, BounceSettingsRow, DawprojectInfoRow, OpenOptions, ProjectFormatRow, RecoveryInfo,
+    StemsInfoRow,
 };
 
 use crate::alerts::{AlertItem, error_message};
 use crate::document::DocumentModel;
 use crate::session::{CoreCalls, DocSession, LiveCore};
+use crate::stems::StemsSheet;
 
 pub use opening::{
     CrashChoice, DisablePlugins, Landed, MergeFile, MidiRead, OPEN_FAILED, OpenQuestion, Opened,
@@ -82,6 +84,9 @@ impl CoreCalls for Makers {
     }
     fn aaf_info(&self, _path: &str) -> Result<AafInfoRow, VizError> {
         Err(not_scripted("aaf_info"))
+    }
+    fn stems_info(&self, _path: &str) -> Result<StemsInfoRow, VizError> {
+        Err(not_scripted("stems_info"))
     }
     fn recovery_check(&self, _path: &str) -> Result<RecoveryInfo, VizError> {
         Err(not_scripted("recovery_check"))
@@ -160,6 +165,9 @@ pub struct DocumentStore {
     closed: Vec<DocId>,
     /// Projects a channel import made, whose job has not ended.
     made: HashSet<DocId>,
+    /// The Import Stems Folder sheet, once a read landed (shown or not).
+    /// No document's: the import only ever makes a new project.
+    stems: Option<StemsSheet>,
     return_prompt: Option<ReturnPrompt>,
     queued_prompts: VecDeque<ReturnPrompt>,
     /// Merges whose project opens once its recovery question is answered.
@@ -219,6 +227,7 @@ impl DocumentStore {
             pending: VecDeque::new(),
             closed: vec![],
             made: HashSet::new(),
+            stems: None,
             return_prompt: None,
             queued_prompts: VecDeque::new(),
             merges_waiting: vec![],

@@ -36,6 +36,7 @@ pub const EXPORT_FOR_DAW: &str = "file.export_for_daw";
 pub const IMPORT_DAWPROJECT: &str = "file.import_dawproject";
 pub const EXPORT_DAWPROJECT: &str = "file.export_dawproject";
 pub const IMPORT_AAF: &str = "file.import_aaf";
+pub const IMPORT_STEMS: &str = "file.import_stems";
 pub const EXPORT_AAF: &str = "file.export_aaf";
 pub const REPORT: &str = "file.interchange_report";
 
