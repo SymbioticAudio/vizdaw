@@ -4,6 +4,7 @@
 //! the bottom pane's picker and keeps it mounted while the pane is hidden
 //! or shows another view.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
     div, px, rgb,
@@ -12,7 +13,7 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::editor::DetailEditorKind;
 
 use crate::drum_grid::{self, DrumGridState, DrumGridView};
-use crate::icons::Face;
+use crate::icons::{self, Face};
 use crate::list_editor::{self, ListEditor, ListState};
 use crate::menus;
 use crate::piano_roll::{self, PianoRoll, RollState};
@@ -52,8 +53,8 @@ impl DetailPaneState {
 
 /// The editor area: the open detail, or the empty state. `list` is the
 /// List editor's, when one is open, `roll` the Piano Roll's, `chart`
-/// the Strip Chart's and `drum` the Drum Grid's. `scope` is the area's
-/// own container.
+/// the Strip Chart's and `drum` the Drum Grid's. `pane_height` is the
+/// bottom pane's. `scope` is the area's own container.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render(
     state: &DetailPaneState,
@@ -61,13 +62,17 @@ pub(crate) fn render(
     roll: Option<(&PianoRoll, RollState)>,
     chart: Option<(&StripChart, StripChartState)>,
     drum: Option<(&DrumGridView, DrumGridState)>,
+    pane_height: f64,
     scope: &mut RegistryScope,
     window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     match &state.detail {
         Some((kind, title)) => detail(*kind, title, list, roll, chart, drum, scope, window, cx),
-        None => empty_state(scope),
+        None => empty_state(
+            pane_height - crate::panes::PICKER_HEIGHT - crate::panes::DIVIDER,
+            scope,
+        ),
     }
 }
 
@@ -237,8 +242,14 @@ pub(crate) fn editor_area(
     editor.into_any_element()
 }
 
-/// Nothing open (Swift's `ContentUnavailableView`).
-fn empty_state(scope: &mut RegistryScope) -> AnyElement {
+/// The least height (points) at which the empty state keeps its icon: the
+/// icon, the title, the help and their gaps.
+const ICON_FITS: f64 = 96.;
+
+/// Nothing open (Swift's `ContentUnavailableView`) in an area `height`
+/// high; the icon is left out of one too low for it, as the text is
+/// worth more.
+fn empty_state(height: f64, scope: &mut RegistryScope) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -247,6 +258,9 @@ fn empty_state(scope: &mut RegistryScope) -> AnyElement {
         .items_center()
         .justify_center()
         .gap_1()
+        .when(height >= ICON_FITS, |d| {
+            d.child(icons::placeholder(scope, AppIcon::Split, colors::dim()))
+        })
         .child(
             div()
                 .relative()

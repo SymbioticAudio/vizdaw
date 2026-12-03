@@ -66,6 +66,7 @@ use gpui::{
     deferred, div, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::builtin_synth_window::builtin_synth_destination;
 use vizdaw_app::lane_inputs::LaneInputs;
 use vizdaw_app::mixer::layout::{
@@ -91,6 +92,7 @@ use crate::controls::{
     self, ControlBinding, Entry, Grip, KnobSize, MixerRef, NumberBinding, NumberBox, Toggle, fader,
 };
 use crate::frame_stats;
+use crate::icons;
 use crate::input_picker;
 use crate::mixer_bar_menus::BarMenu;
 use crate::plugin_browser;
@@ -2074,6 +2076,7 @@ fn unavailable(refused: bool, scope: &mut RegistryScope) -> AnyElement {
         .bg(rgb(t.surface_panel));
     if refused {
         note = note
+            .child(icons::placeholder(scope, AppIcon::Mixer, t.text_secondary))
             .child(
                 div()
                     .relative()

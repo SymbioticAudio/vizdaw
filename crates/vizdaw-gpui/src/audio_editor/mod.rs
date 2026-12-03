@@ -37,7 +37,7 @@ use crate::appearance::ThemedCorners as _;
 use crate::arrangement::colors;
 use crate::controls::{self, MixerRef, NumberBinding, NumberBox};
 use crate::detail_pane;
-use crate::icons::Face;
+use crate::icons::{self, Face};
 use crate::list_editor::{Entry, bar_menu};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
@@ -355,6 +355,7 @@ fn empty_state(scope: &mut RegistryScope) -> AnyElement {
         .items_center()
         .justify_center()
         .gap_1()
+        .child(icons::placeholder(scope, AppIcon::Audio, bar_colors::dim()))
         .child(
             div()
                 .relative()

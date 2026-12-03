@@ -528,3 +528,125 @@ fn the_editor_bars_draw_their_icons(cx: &mut TestAppContext) {
     let mut s = scenes::sequences(cx);
     all_draw(&mut s, NEW_SEQUENCE, AppIcon::Add, 1);
 }
+
+/// The icons of `icon` that are `side` points square, in paint order.
+fn sized(icons: &[DrawnIcon], icon: AppIcon, side: f32) -> Vec<DrawnIcon> {
+    icons
+        .iter()
+        .filter(|i| i.icon == icon && i.bounds.size == size(px(side), px(side)))
+        .cloned()
+        .collect()
+}
+
+#[gpui::test]
+fn the_status_line_and_the_learn_banner_lead_with_an_icon(cx: &mut TestAppContext) {
+    // The status line's text isn't recorded, only its Dismiss button: the
+    // icon is the one Warning, on the button's line and left of it, at
+    // the line's padding.
+    let mut s = scenes::no_sequence(cx);
+    let dismiss = s.element("button", "Dismiss").bounds;
+    let icons = s.icons();
+    let warning: Vec<_> = icons
+        .iter()
+        .filter(|i| i.icon == AppIcon::Warning)
+        .collect();
+    assert_eq!(warning.len(), 1, "{warning:?}");
+    let w = warning[0];
+    assert_eq!(w.bounds.size, size(px(SIZE), px(SIZE)));
+    assert!(w.bounds.right() < dismiss.left(), "{w:?} {dismiss:?}");
+    assert!((w.bounds.center().y - dismiss.center().y).abs() < px(1.));
+    assert_eq!(w.bounds.left(), px(12.), "the line's padding");
+    assert_eq!(w.color, Hsla::from(rgb(colors::warning())));
+
+    let mut s = scenes::waiting_learn(cx);
+    let text = s
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "text" && e.label.starts_with("Waiting for MIDI"))
+        .expect("the banner's text");
+    let icons = s.icons();
+    let led = leading(&icons, text.bounds);
+    assert_eq!(led.len(), 1, "{led:?}");
+    assert_eq!(led[0].icon, AppIcon::MidiLearn);
+    assert_eq!(led[0].bounds.size, size(px(SIZE), px(SIZE)));
+    assert_eq!(
+        led[0].color,
+        Hsla::from(rgb(vizdaw_gpui::strip_palette::tokens().text_primary))
+    );
+}
+
+/// Each empty state's icon is `PLACEHOLDER` square, in `text.secondary`,
+/// centred over `title` and above it.
+fn centred_over(s: &mut scenes::Setup, title: &str, icon: AppIcon) {
+    let text = s.element("text", title).bounds;
+    let icons = s.icons();
+    let found = sized(&icons, icon, PLACEHOLDER);
+    assert_eq!(found.len(), 1, "{title}: {found:?}");
+    let i = &found[0];
+    assert!(
+        (i.bounds.center().x - text.center().x).abs() < px(0.5),
+        "{title}: {i:?} over {text:?}"
+    );
+    assert!(i.bounds.bottom() <= text.top(), "{title}: {i:?} {text:?}");
+    assert_eq!(i.color, Hsla::from(rgb(colors::dim())), "{title}");
+}
+
+#[gpui::test]
+fn the_empty_states_show_their_icon(cx: &mut TestAppContext) {
+    // "No Sequence" is recorded over the whole pane: the icon is inside
+    // it and centred across it.
+    let mut s = scenes::no_sequence(cx);
+    let pane = s.element("text", "No Sequence").bounds;
+    let icons = s.icons();
+    let found = sized(&icons, AppIcon::List, PLACEHOLDER);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let i = &found[0];
+    assert!(pane.contains(&i.bounds.origin) && pane.contains(&i.bounds.bottom_right()));
+    assert!((i.bounds.center().x - pane.center().x).abs() < px(0.5));
+    assert_eq!(i.color, Hsla::from(rgb(colors::dim())));
+
+    let mut s = scenes::empty_detail(cx);
+    centred_over(&mut s, "No Editor Open", AppIcon::Split);
+    let mut s = scenes::drum_empty(cx, false);
+    centred_over(&mut s, "No MIDI or Instrument Tracks", AppIcon::DrumGrid);
+    let mut s = scenes::drum_empty(cx, true);
+    centred_over(&mut s, "Choose a Track", AppIcon::DrumGrid);
+    let mut s = scenes::audio_editor(cx, false);
+    centred_over(&mut s, "Audio Editor", AppIcon::Audio);
+    let mut s = scenes::mixer_unavailable(cx);
+    centred_over(&mut s, "Mixer Unavailable", AppIcon::Mixer);
+}
+
+#[gpui::test]
+fn a_small_pane_still_shows_the_empty_text(cx: &mut TestAppContext) {
+    let mut s = scenes::empty_detail(cx);
+    let lowest = *vizdaw_app::editor::PaneSide::Bottom.size_range().start();
+    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = lowest));
+    s.cx.run_until_parked();
+    // Too low for the icon: the text stays.
+    let icons = s.icons();
+    assert!(sized(&icons, AppIcon::Split, PLACEHOLDER).is_empty());
+    let title = s.element("text", "No Editor Open").bounds;
+    let help = s
+        .element("text", vizdaw_gpui::detail_pane::EMPTY_HELP)
+        .bounds;
+    // The pane is the lowest it can be; every line of the state is inside
+    // the part of it that is left under the window's other rows.
+    let pane = s.element("group", "Bottom Pane").bounds;
+    assert_eq!(pane.size.height, px(lowest as f32));
+    for (what, b) in [("title", title), ("help", help)] {
+        assert!(
+            b.top() >= pane.top() && b.bottom() <= pane.bottom(),
+            "{what} {b:?} in {pane:?}"
+        );
+    }
+
+    // Tall enough again: the icon is back, inside the pane.
+    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 456.));
+    s.cx.run_until_parked();
+    let pane = s.element("group", "Bottom Pane").bounds;
+    let icons = s.icons();
+    let found = sized(&icons, AppIcon::Split, PLACEHOLDER);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(pane.contains(&found[0].bounds.origin));
+}

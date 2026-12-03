@@ -731,6 +731,7 @@ pub(crate) fn no_sequence(
         .justify_center()
         .gap_2()
         .text_color(rgb(bar_colors::text()))
+        .child(icons::placeholder(scope, AppIcon::List, bar_colors::dim()))
         .child(div().text_lg().child(NO_SEQUENCE))
         .child(scope.control("text", NO_SEQUENCE, true))
         .child(

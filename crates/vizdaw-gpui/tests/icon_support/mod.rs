@@ -216,6 +216,45 @@ pub fn audio_editor(cx: &mut TestAppContext, region: bool) -> Setup {
     s
 }
 
+/// The Drum Grid on the sequence, which offers its MIDI and Instrument
+/// tracks, or with `tracks` false has none to offer.
+pub fn drum_empty(cx: &mut TestAppContext, tracks: bool) -> Setup {
+    let fake = drum_fake();
+    fake.set_drum_lanes(3, vec![]);
+    if !tracks {
+        let audio = |id, name| {
+            let mut lane = lane_row(id, name, false);
+            lane.kind = TrackKindRow::Audio;
+            lane
+        };
+        fake.set_lanes(3, vec![audio(30, "Groove"), audio(42, "Vocals")]);
+    }
+    let mut s = document(cx, fake);
+    s.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 456.));
+    s.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::DrumGrid),
+        )
+    });
+    s.cx.run_until_parked();
+    s
+}
+
+/// The Mix view when the core can't give the mixer.
+pub fn mixer_unavailable(cx: &mut TestAppContext) -> Setup {
+    let f = mixer_fake();
+    f.set_call_error(
+        "mixer",
+        Some(vizdaw_ffi::VizError::Model {
+            message: "broken".into(),
+        }),
+    );
+    let mut s = document(cx, f);
+    s.run_menu("ui.view_mix");
+    s
+}
+
 /// The Mix view: Kick with an EQ and a send, Snare with a bypassed EQ,
 /// Bass, Bus 1, the VCA Drums (Kick and Snare) and Master.
 pub fn mix(cx: &mut TestAppContext) -> Setup {

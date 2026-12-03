@@ -8,7 +8,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{AnyElement, IntoElement, SharedString, Styled, TransformationMatrix, canvas, px};
+use gpui::{
+    AnyElement, IntoElement, ParentElement, SharedString, Styled, TransformationMatrix, canvas,
+    div, px, rgb,
+};
 use vizdaw_app::app_icon::AppIcon;
 
 use crate::appearance;
@@ -63,6 +66,15 @@ pub fn svg_for(icon: AppIcon, size: f32) -> Svg {
             })
             .clone()
     })
+}
+
+/// The big icon over an empty state's title (Swift
+/// `ContentUnavailableView`'s image): `PLACEHOLDER` square, in `colour`.
+pub fn placeholder(scope: &RegistryScope, icon_case: AppIcon, colour: u32) -> impl IntoElement {
+    div()
+        .flex_none()
+        .text_color(rgb(colour))
+        .child(icon(scope, icon_case, PLACEHOLDER))
 }
 
 /// `icon` as a `size` square that doesn't shrink, in the text colour where

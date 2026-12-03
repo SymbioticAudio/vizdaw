@@ -45,7 +45,7 @@ use vizdaw_ffi::selection::TickRange;
 use crate::appearance::ThemedCorners as _;
 use crate::arrangement::{TOOL_SEGMENT, bar_icon_button, colors};
 use crate::detail_pane;
-use crate::icons::Face;
+use crate::icons::{self, Face};
 use crate::list_editor::{Entry, bar_menu};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
@@ -405,6 +405,11 @@ fn unavailable(title: &str, text: &str, scope: &mut RegistryScope) -> gpui::Div 
         .flex_col()
         .items_center()
         .gap_1()
+        .child(icons::placeholder(
+            scope,
+            AppIcon::DrumGrid,
+            bar_colors::dim(),
+        ))
         .child(
             div()
                 .relative()
