@@ -82,6 +82,7 @@
 | 10 MIDI FX reorder | 6, 9, and **the 10t merge** | `midi_fx.rs` `slot`, `mixer_view.rs` (10t Tasks 5–6) |
 | 11 Destination menu | 8 and **the 10t merge** | `midi_strip.rs` `header`, `mixer_view.rs` (10t Tasks 5–6) |
 | 13 Linux Trash (owner, 2026-12-03) | 2; before 12 | none |
+| 14 Played keyboard into Step Entry | 3; before 12 | `vizdaw-gpui`: the timer and the Step Entry pane only |
 | 12 Docs | all | the checklist, backlog and manual checks (10s and 10t write there too) |
 
 Tasks 1–6 can be built now, in order. If 10t slips and 10r must land, Tasks 10 and 11 go first and 10t rebases: the controller decides.
@@ -539,6 +540,25 @@ pub fn move_to_trash(places: &TrashPlaces, path: &Path) -> Result<(), String>;
 **By hand (L54):** Discard an untitled take, Move to Trash in Recovered Recordings, and Compact then Save: each file is in the file manager's Trash and Restore puts it back.
 
 **Docs (Task 12):** the backlog row done, the checklist's "gap H4" Trash notes and rows, README, L41's expected text.
+
+### Task 14: A played keyboard reaches Step Entry
+
+Found by host track H3's preflight (F7, 2026-12-03). The checklist row "Keys and step entry (plan 4f)" is ticked without it. Waits for Task 3 (both touch when MIDI inputs are opened). Runs before Task 12. Not live on Linux until H3.
+
+**The gap:** Swift's `NoteInputHub` (`app/Sources/VizDAWAppModel/NoteInputHub.swift`, with its tests; made in `VizDAWApp.swift:134`) polled the played notes about 60 times a second and gave them to the focused document that listens. Core has `NoteInput` (`core-ffi/src/input.rs`); `DocumentModel::receive_step_notes` (`vizdaw-app/src/step_entry.rs`) is called from tests only.
+
+**Files:** Create `crates/vizdaw-app/src/note_input_hub.rs` (a port, with Swift's tests); `CoreCalls::note_input_{start,stop,take}` in `vizdaw-app/src/session.rs`, with `LiveCore` and `FakeCore`; the poll on the app's existing timer in `vizdaw-gpui`, while the focused document's Step Entry is on.
+
+**Rules**
+- Nothing is opened until a document listens. Opening runs off the UI thread. No device, or a refused one, is an error the Step Entry pane says in words, never a crash. `NoteInput` is stopped when the last listener goes, at quit too.
+- Only the focused document gets the notes. Playing and recording don't change: this is a second listener of the same ports, as in Swift.
+- A held note at the moment listening stops leaves nothing stuck.
+- The offline build and the tests never open a port.
+- Then look at the List editor's "MIDI In" (Swift). If it is the same poll with a few lines more, build it in a second commit; else it is a backlog row.
+
+**Tests:** Swift's tests of the hub, ported; `step_entry_hears_the_played_keyboard` (vizdaw-gpui, `FakeCore`): with Step Entry on, a fake note inserts one event at the insertion point and off inserts none; a note for a document without focus inserts none. e2e: over the channel if `midi.inject` can reach it, else M47.
+
+**By hand (M47):** Step Entry on, play notes and a chord on the keyboard: each appears once, at the chosen length, and the cursor moves on. Off: nothing is entered.
 
 ### Task 12: The docs
 
