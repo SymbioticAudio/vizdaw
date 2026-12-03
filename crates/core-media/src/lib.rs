@@ -22,6 +22,7 @@ mod decode;
 mod error;
 pub mod export;
 pub mod import;
+mod mp4_trim;
 pub mod overview;
 pub mod record;
 pub mod resample;

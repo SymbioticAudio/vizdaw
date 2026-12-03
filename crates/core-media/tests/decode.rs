@@ -5,8 +5,8 @@
 mod common;
 
 use common::{
-    CountingAlloc, SILENT_AAC, aiff16, flac, flac_at, is_tone, m4a, measure, mp3_frame, scaled,
-    sine,
+    Codec, CountingAlloc, SILENT_AAC, Said, aiff16, alac_m4a, flac, flac_at, is_tone, m4a, measure,
+    mp3_frame, mp4, scaled, sine, smpb,
 };
 use core_media::MediaError;
 use core_media::caf::CafReader;
@@ -576,4 +576,247 @@ fn a_panic_is_a_refusal() {
     );
     let want = format!("{}: damaged 0.3 s in", src.display());
     assert_eq!(e, Err(MediaError::Unsupported(want)));
+}
+
+/// Task 5: what the file says of its start and length, as ALAC frames of
+/// [`pattern`] (sample-exact) at `rate`: (skip, frames) for each `said`.
+#[track_caller]
+fn alac_reads_as(dir: &Path, rate: u32, said: &Said, skip: usize, frames: usize) {
+    let all = pattern(9_192);
+    let src = file(dir, "x.m4a", &alac_m4a(&all, rate, said));
+    let exact: Vec<f32> = all[skip..skip + frames]
+        .iter()
+        .map(|s| f32::from(*s) / 32_768.0)
+        .collect();
+    let info = FileImporter.probe(&src).unwrap();
+    assert_eq!(info.format_name, "ALAC");
+    assert_eq!(info.frames, frames as u64, "{said:?}");
+    let got = decoded(&src, rate).unwrap();
+    assert_eq!(got.len(), frames, "{said:?}");
+    assert!(got == exact, "{said:?}: not the frames from {skip}");
+}
+
+/// An AAC M4A of ten silent packets saying `said`: the frames read.
+fn aac_frames(dir: &Path, said: &Said) -> (u64, usize) {
+    let packets: Vec<(Vec<u8>, u32)> = (0..10).map(|_| (SILENT_AAC.to_vec(), 1024)).collect();
+    let src = file(
+        dir,
+        "x.m4a",
+        &mp4(Codec::Aac(&LC), 1, 48_000, &packets, said),
+    );
+    let probed = FileImporter.probe(&src).unwrap().frames;
+    (probed, decoded(&src, 48_000).unwrap().len())
+}
+
+fn edits(version: u8, entries: &[(u64, i64)]) -> Option<(u8, Vec<(u64, i64)>)> {
+    Some((version, entries.to_vec()))
+}
+
+/// What the system importer measured (F6 and Task 5): one real edit gives the
+/// start and length, rounded down, when a roll group says the track rolls
+/// back; empty edits don't count, a duration of 0 runs to the end, and an
+/// edit list wins over the tag. Without that roll group the edit list is
+/// nothing.
+#[test]
+fn the_edit_list_gives_skip_and_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let roll = Some(vec![-1]);
+    let said = |e, roll: &Option<Vec<i16>>| Said {
+        edits: e,
+        roll: roll.clone(),
+        ..Said::default()
+    };
+    alac_reads_as(
+        d,
+        48_000,
+        &said(edits(0, &[(5_000, 1_000)]), &roll),
+        1_000,
+        5_000,
+    );
+    alac_reads_as(
+        d,
+        48_000,
+        &said(edits(1, &[(100, -1), (0, 700)]), &roll),
+        700,
+        8_492,
+    );
+    // An encoder that primes 1024 frames: the edit list is the only trim, so
+    // the audio lands in place, not 1088 frames early (Task 4 review).
+    alac_reads_as(
+        d,
+        48_000,
+        &said(edits(0, &[(5_000, 1_024)]), &roll),
+        1_024,
+        5_000,
+    );
+    alac_reads_as(
+        d,
+        48_000,
+        &said(edits(0, &[(9_000, 1_000)]), &roll),
+        1_000,
+        8_192,
+    );
+    alac_reads_as(
+        d,
+        48_000,
+        &said(edits(0, &[(5_000, 1_000)]), &Some(vec![])),
+        1_000,
+        5_000,
+    );
+    // 105 ms at 44.1 kHz are 4630.5 frames.
+    let ms = Said {
+        movie_scale: Some(1_000),
+        ..said(edits(0, &[(105, 300)]), &roll)
+    };
+    alac_reads_as(d, 44_100, &ms, 300, 4_630);
+    // The edit list wins over the tag.
+    let both = Said {
+        tag: Some(smpb(10, 0, 100)),
+        ..said(edits(0, &[(5_000, 1_000)]), &roll)
+    };
+    alac_reads_as(d, 48_000, &both, 1_000, 5_000);
+    // No roll group, or one that doesn't roll back: the edit list is nothing.
+    for roll in [None, Some(vec![0]), Some(vec![1])] {
+        alac_reads_as(
+            d,
+            48_000,
+            &said(edits(0, &[(5_000, 1_000)]), &roll),
+            0,
+            9_192,
+        );
+    }
+    // AAC: the same, and without the roll group its usual 2112 frames.
+    let (probed, got) = aac_frames(d, &said(edits(0, &[(6_000, 1_024)]), &roll));
+    assert_eq!((probed, got), (6_000, 6_000));
+    let (probed, got) = aac_frames(d, &said(edits(0, &[(6_000, 1_024)]), &None));
+    assert_eq!((probed, got), (10 * 1024 - 2112, 10 * 1024 - 2112));
+}
+
+/// Without an edit list that counts, the `iTunSMPB` tag gives the start
+/// (field 2) and the length (field 4); a length of 0, or a tag that isn't
+/// hex, says nothing.
+#[test]
+fn the_tag_stands_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let tag = |t: String| Said {
+        tag: Some(t),
+        ..Said::default()
+    };
+    alac_reads_as(d, 48_000, &tag(smpb(1_000, 0, 5_000)), 1_000, 5_000);
+    alac_reads_as(d, 48_000, &tag(smpb(1_000, 3_000, 5_000)), 1_000, 5_000);
+    alac_reads_as(d, 48_000, &tag(smpb(1_000, 0, 0)), 0, 9_192);
+    alac_reads_as(d, 48_000, &tag(" 0 zz 0 10".into()), 0, 9_192);
+    // An edit list without a roll group doesn't hide the tag.
+    let no_roll = Said {
+        edits: edits(0, &[(5_000, 1_000)]),
+        ..tag(smpb(700, 0, 2_000))
+    };
+    alac_reads_as(d, 48_000, &no_roll, 700, 2_000);
+    // A length past the end: what is there.
+    alac_reads_as(d, 48_000, &tag(smpb(1_000, 0, 50_000)), 1_000, 8_192);
+    // AAC: the system encoder's own numbers, and others.
+    assert_eq!(aac_frames(d, &tag(smpb(2_112, 64, 8_000))), (8_000, 8_000));
+    assert_eq!(aac_frames(d, &tag(smpb(1_024, 0, 9_000))), (9_000, 9_000));
+    assert_eq!(
+        aac_frames(d, &tag(smpb(2_112, 0, 0))),
+        (10 * 1024 - 2112, 10 * 1024 - 2112)
+    );
+}
+
+/// The system importer plays only the first of two real edits; here such a
+/// file is refused rather than cut. Without a roll group the edits are
+/// nothing, there as here.
+#[test]
+fn two_edits_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("pkg");
+    let two = edits(0, &[(500, 1_000), (100, -1), (500, 3_000)]);
+    let said = Said {
+        edits: two.clone(),
+        roll: Some(vec![-1]),
+        ..Said::default()
+    };
+    let src = file(
+        dir.path(),
+        "x.m4a",
+        &alac_m4a(&pattern(9_192), 48_000, &said),
+    );
+    let want = refusal(&src, "an edited M4A isn't read");
+    assert_eq!(FileImporter.probe(&src).unwrap_err().to_string(), want);
+    assert_eq!(go(&src, &pkg).unwrap_err().to_string(), want);
+    media_is_empty(&pkg);
+    let said = Said {
+        edits: two,
+        ..Said::default()
+    };
+    alac_reads_as(dir.path(), 48_000, &said, 0, 9_192);
+}
+
+/// Box sizes that point nowhere, or at themselves: each file is read or
+/// refused within a second, and never gives more than its probe says.
+#[test]
+fn odd_boxes_never_hang() {
+    let dir = tempfile::tempdir().unwrap();
+    let size = |n: u32, kind: &[u8; 4], rest: &[u8]| -> Vec<u8> {
+        [&n.to_be_bytes()[..], kind, rest].concat()
+    };
+    let odd = [
+        size(0, b"free", &[]),
+        size(1, b"free", &8u64.to_be_bytes()),
+        size(1, b"udta", &(u64::MAX / 2).to_be_bytes()),
+        size(7, b"meta", &[]),
+    ];
+    let edited = Said {
+        edits: edits(0, &[(5_000, 1_000)]),
+        roll: Some(vec![-1]),
+        tag: Some(smpb(10, 0, 100)),
+        ..Said::default()
+    };
+    let samples = pattern(9_192);
+    let mut files: Vec<Vec<u8>> = Vec::new();
+    // A `moov` in itself, a thousand deep, after a type that says M4A.
+    let mut nested = common::iso_box(b"moov", &[]);
+    for _ in 0..1_000 {
+        nested = common::iso_box(b"moov", &nested);
+    }
+    files.push([common::iso_box(b"ftyp", b"M4A \0\0\0\0M4A isom"), nested].concat());
+    for o in &odd {
+        for (in_moov, in_stbl) in [(o.clone(), vec![]), (vec![], o.clone())] {
+            let said = Said {
+                in_moov,
+                in_stbl,
+                ..edited.clone()
+            };
+            files.push(alac_m4a(&samples, 48_000, &said));
+        }
+        // After the audio, and between the type and the movie.
+        let whole = alac_m4a(&samples, 48_000, &edited);
+        files.push([whole.clone(), o.clone()].concat());
+        files.push([&whole[..24], o, &whole[24..]].concat());
+    }
+    for (k, bytes) in files.iter().enumerate() {
+        let src = file(dir.path(), &format!("{k}.m4a"), bytes);
+        let t = Instant::now();
+        let probed = FileImporter.probe(&src);
+        let got = decoded(&src, 48_000);
+        let took = t.elapsed();
+        println!(
+            "{k}: {:?}, {:?} in {took:?}",
+            probed.as_ref().map(|i| i.frames),
+            got.as_ref().map(|g| g.len())
+        );
+        assert!(took < Duration::from_secs(1), "{k}: {took:?}");
+        for e in [probed.as_ref().err(), got.as_ref().err()]
+            .into_iter()
+            .flatten()
+        {
+            assert!(matches!(e, MediaError::Unsupported(_)), "{k}: {e:?}");
+        }
+        // A file whose samples moved may decode to less than it states.
+        if let (Ok(info), Ok(got)) = (&probed, &got) {
+            assert!(got.len() as u64 <= info.frames, "{k}");
+        }
+    }
 }

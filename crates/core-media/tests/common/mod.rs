@@ -201,23 +201,62 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A small M4A: one AAC track of `channels` at `rate` (also its time scale;
-/// its sample entry says half a rate over 65 535 Hz) whose decoder
-/// configuration is `config`, holding `packets` of 1024 frames
-/// each, with no edit list and no tag.
-pub fn m4a(config: &[u8], channels: u16, rate: u32, packets: &[Vec<u8>]) -> Vec<u8> {
+/// The audio of an M4A built by [`mp4`].
+#[derive(Debug, Clone, Copy)]
+pub enum Codec<'a> {
+    /// AAC with this decoder configuration.
+    Aac(&'a [u8]),
+    /// 16-bit ALAC with frames of 4096 (packets from [`alac_packet`]).
+    Alac,
+}
+
+/// What an M4A built by [`mp4`] says besides its audio.
+#[derive(Debug, Clone, Default)]
+pub struct Said {
+    /// An edit list in the track: its version and its (segment duration in
+    /// the movie's time scale, media time) entries.
+    pub edits: Option<(u8, Vec<(u64, i64)>)>,
+    /// The roll distances of a `roll` sample group in the sample table
+    /// (`sgpd` version 1, two bytes each).
+    pub roll: Option<Vec<i16>>,
+    /// An `iTunSMPB` tag's text, in `moov/udta/meta/ilst`.
+    pub tag: Option<String>,
+    /// The movie's time scale; the rate if `None`.
+    pub movie_scale: Option<u32>,
+    /// Bytes put as they are at the end of `moov`, and of `stbl`.
+    pub in_moov: Vec<u8>,
+    pub in_stbl: Vec<u8>,
+}
+
+/// An `iTunSMPB` text of these numbers, as the system encoder writes it.
+pub fn smpb(skip: u32, padding: u32, frames: u64) -> String {
+    format!(" 00000000 {skip:08X} {padding:08X} {frames:016X} 00000000 00000000 00000000")
+}
+
+/// A small M4A: one track of `codec` with `channels` at `rate` (also its
+/// media time scale; its sample entry says half a rate over 65 535 Hz),
+/// holding `packets` of the frames given with each, saying `said`.
+pub fn mp4(
+    codec: Codec<'_>,
+    channels: u16,
+    rate: u32,
+    packets: &[(Vec<u8>, u32)],
+    said: &Said,
+) -> Vec<u8> {
     let n = packets.len() as u32;
-    let duration = n * 1024;
+    let duration: u32 = packets.iter().map(|p| p.1).sum();
+    let movie_scale = said.movie_scale.unwrap_or(rate);
+    let movie_duration = (u64::from(duration) * u64::from(movie_scale) / u64::from(rate)) as u32;
     let u32s = |v: &[u32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_be_bytes()).collect() };
     let matrix = u32s(&[0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000]);
     let moov = |offset: u32| {
-        let mut mvhd = u32s(&[0, 0, rate, duration, 0x10000]);
+        let mut mvhd = u32s(&[0, 0, movie_scale, movie_duration, 0x10000]);
         mvhd.extend_from_slice(&[1, 0]);
         mvhd.extend_from_slice(&[0; 10]);
         mvhd.extend_from_slice(&matrix);
         mvhd.extend_from_slice(&[0; 24]);
         mvhd.extend_from_slice(&2u32.to_be_bytes());
-        let mut tkhd = u32s(&[0, 0, 1, 0, duration, 0, 0]);
+        let mut tkhd = u32s(&[0, 0, 1, 0, movie_duration, 0, 0]);
         tkhd.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
         tkhd.extend_from_slice(&matrix);
         tkhd.extend_from_slice(&[0; 8]);
@@ -231,31 +270,63 @@ pub fn m4a(config: &[u8], channels: u16, rate: u32, packets: &[Vec<u8>]) -> Vec<
             0,
             &[&1u32.to_be_bytes()[..], &full_box(b"url ", 1, &[])].concat(),
         );
-        let mut dcd = vec![0x40, 0x15, 0, 0, 0];
-        dcd.extend_from_slice(&[0; 8]);
-        dcd.extend(descriptor(0x05, config));
-        let mut es = vec![0, 0, 0];
-        es.extend(descriptor(0x04, &dcd));
-        es.extend(descriptor(0x06, &[0x02]));
-        let esds = full_box(b"esds", 0, &descriptor(0x03, &es));
-        let mut mp4a = vec![0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
-        mp4a.extend_from_slice(&channels.to_be_bytes());
-        mp4a.extend_from_slice(&[0, 16, 0, 0, 0, 0]);
+        let mut entry = vec![0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        entry.extend_from_slice(&channels.to_be_bytes());
+        entry.extend_from_slice(&[0, 16, 0, 0, 0, 0]);
         // A rate over 65 535 Hz doesn't fit: half of it, as one encoder writes.
-        let entry = if rate > 65_535 { rate / 2 } else { rate };
-        mp4a.extend_from_slice(&(entry << 16).to_be_bytes());
-        mp4a.extend(esds);
-        let stsd = full_box(
-            b"stsd",
-            0,
-            &[&1u32.to_be_bytes()[..], &iso_box(b"mp4a", &mp4a)].concat(),
-        );
-        let stts = full_box(b"stts", 0, &u32s(&[1, n, 1024]));
+        let in_entry = if rate > 65_535 { rate / 2 } else { rate };
+        entry.extend_from_slice(&(in_entry << 16).to_be_bytes());
+        let entry = match codec {
+            Codec::Aac(config) => {
+                let mut dcd = vec![0x40, 0x15, 0, 0, 0];
+                dcd.extend_from_slice(&[0; 8]);
+                dcd.extend(descriptor(0x05, config));
+                let mut es = vec![0, 0, 0];
+                es.extend(descriptor(0x04, &dcd));
+                es.extend(descriptor(0x06, &[0x02]));
+                entry.extend(full_box(b"esds", 0, &descriptor(0x03, &es)));
+                iso_box(b"mp4a", &entry)
+            }
+            Codec::Alac => {
+                let mut cookie = u32s(&[4096]);
+                cookie.extend_from_slice(&[0, 16, 40, 10, 14]);
+                cookie.push(channels as u8);
+                cookie.extend_from_slice(&[0, 255]);
+                cookie.extend(u32s(&[0, 0, rate]));
+                entry.extend(full_box(b"alac", 0, &cookie));
+                iso_box(b"alac", &entry)
+            }
+        };
+        let stsd = full_box(b"stsd", 0, &[&1u32.to_be_bytes()[..], &entry].concat());
+        // Runs of equal durations.
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for p in packets {
+            match runs.last_mut() {
+                Some((count, d)) if *d == p.1 => *count += 1,
+                _ => runs.push((1, p.1)),
+            }
+        }
+        let mut stts = u32s(&[runs.len() as u32]);
+        for (count, d) in &runs {
+            stts.extend(u32s(&[*count, *d]));
+        }
+        let stts = full_box(b"stts", 0, &stts);
         let stsc = full_box(b"stsc", 0, &u32s(&[1, 1, n, 1]));
-        let sizes: Vec<u32> = packets.iter().map(|p| p.len() as u32).collect();
+        let sizes: Vec<u32> = packets.iter().map(|p| p.0.len() as u32).collect();
         let stsz = full_box(b"stsz", 0, &[u32s(&[0, n]), u32s(&sizes)].concat());
         let stco = full_box(b"stco", 0, &u32s(&[1, offset]));
-        let stbl = iso_box(b"stbl", &[stsd, stts, stsc, stsz, stco].concat());
+        let mut stbl = [stsd, stts, stsc, stsz, stco].concat();
+        if let Some(roll) = &said.roll {
+            let mut sgpd = vec![1, 0, 0, 0];
+            sgpd.extend_from_slice(b"roll");
+            sgpd.extend(u32s(&[2, roll.len() as u32]));
+            for r in roll {
+                sgpd.extend_from_slice(&r.to_be_bytes());
+            }
+            stbl.extend(iso_box(b"sgpd", &sgpd));
+        }
+        stbl.extend_from_slice(&said.in_stbl);
+        let stbl = iso_box(b"stbl", &stbl);
         let minf = iso_box(
             b"minf",
             &[full_box(b"smhd", 0, &[0; 4]), iso_box(b"dinf", &dref), stbl].concat(),
@@ -269,15 +340,103 @@ pub fn m4a(config: &[u8], channels: u16, rate: u32, packets: &[Vec<u8>]) -> Vec<
             ]
             .concat(),
         );
-        let trak = iso_box(b"trak", &[full_box(b"tkhd", 7, &tkhd), mdia].concat());
-        iso_box(b"moov", &[full_box(b"mvhd", 0, &mvhd), trak].concat())
+        let mut trak = full_box(b"tkhd", 7, &tkhd);
+        if let Some((version, entries)) = &said.edits {
+            let mut elst = vec![*version, 0, 0, 0];
+            elst.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+            for (d, t) in entries {
+                if *version == 0 {
+                    elst.extend_from_slice(&(*d as u32).to_be_bytes());
+                    elst.extend_from_slice(&(*t as i32).to_be_bytes());
+                } else {
+                    elst.extend_from_slice(&d.to_be_bytes());
+                    elst.extend_from_slice(&t.to_be_bytes());
+                }
+                elst.extend_from_slice(&[0, 1, 0, 0]);
+            }
+            trak.extend(iso_box(b"edts", &iso_box(b"elst", &elst)));
+        }
+        trak.extend(mdia);
+        let mut moov = [full_box(b"mvhd", 0, &mvhd), iso_box(b"trak", &trak)].concat();
+        if let Some(tag) = &said.tag {
+            let mut data = vec![0, 0, 0, 1, 0, 0, 0, 0];
+            data.extend_from_slice(tag.as_bytes());
+            let item = [
+                full_box(b"mean", 0, b"com.apple.iTunes"),
+                full_box(b"name", 0, b"iTunSMPB"),
+                iso_box(b"data", &data),
+            ]
+            .concat();
+            let mut hdlr = vec![0; 4];
+            hdlr.extend_from_slice(b"mdirappl");
+            hdlr.extend_from_slice(&[0; 9]);
+            let ilst = iso_box(b"ilst", &iso_box(b"----", &item));
+            let meta = full_box(b"meta", 0, &[full_box(b"hdlr", 0, &hdlr), ilst].concat());
+            moov.extend(iso_box(b"udta", &meta));
+        }
+        moov.extend_from_slice(&said.in_moov);
+        iso_box(b"moov", &moov)
     };
     let ftyp = iso_box(b"ftyp", b"M4A \0\0\0\0M4A isom");
     let offset = (ftyp.len() + moov(0).len() + 8) as u32;
     let mut out = ftyp;
     out.extend(moov(offset));
-    out.extend(iso_box(b"mdat", &packets.concat()));
+    let data: Vec<u8> = packets.iter().flat_map(|p| p.0.iter().copied()).collect();
+    out.extend(iso_box(b"mdat", &data));
     out
+}
+
+/// A small AAC M4A: `packets` of 1024 frames each, with no edit list and no
+/// tag (see [`mp4`]).
+pub fn m4a(config: &[u8], channels: u16, rate: u32, packets: &[Vec<u8>]) -> Vec<u8> {
+    let packets: Vec<(Vec<u8>, u32)> = packets.iter().map(|p| (p.clone(), 1024)).collect();
+    mp4(
+        Codec::Aac(config),
+        channels,
+        rate,
+        &packets,
+        &Said::default(),
+    )
+}
+
+/// One mono ALAC packet that holds `samples` as they are (the format's
+/// escape: no compression), 4096 of them or, for a last packet, fewer.
+pub fn alac_packet(samples: &[i16]) -> Vec<u8> {
+    let mut bits: Vec<bool> = Vec::new();
+    let mut put = |v: u64, n: u32| {
+        for i in (0..n).rev() {
+            bits.push((v >> i) & 1 == 1);
+        }
+    };
+    let partial = samples.len() != 4096;
+    // A single channel element, tag 0, 12 unused bits, then "partial",
+    // no shift, and "not compressed".
+    put(0, 3 + 4 + 12);
+    put(u64::from(partial), 1);
+    put(0, 2);
+    put(1, 1);
+    if partial {
+        put(samples.len() as u64, 32);
+    }
+    for s in samples {
+        put(u64::from(*s as u16), 16);
+    }
+    bits.chunks(8)
+        .map(|b| {
+            b.iter()
+                .enumerate()
+                .fold(0u8, |a, (i, x)| a | (u8::from(*x) << (7 - i)))
+        })
+        .collect()
+}
+
+/// A mono 16-bit ALAC M4A of `samples` at `rate`, saying `said`.
+pub fn alac_m4a(samples: &[i16], rate: u32, said: &Said) -> Vec<u8> {
+    let packets: Vec<(Vec<u8>, u32)> = samples
+        .chunks(4096)
+        .map(|c| (alac_packet(c), c.len() as u32))
+        .collect();
+    mp4(Codec::Alac, 1, rate, &packets, said)
 }
 
 /// One silent AAC-LC packet, mono: a single channel element with no bands,

@@ -6,7 +6,7 @@
 //! decoder's panic as a refusal of the file; the channels are checked before a
 //! decoder is made; a packet that fails, or a FLAC frame that is missing, is
 //! damage (Ruling 8); and an MP3 or M4A starts and ends where the system
-//! importer puts it (preflight F1, F6).
+//! importer puts it (preflight F1, F6; an M4A's own numbers: `mp4_trim`).
 
 use crate::MediaError;
 use crate::import::{KIND_MESSAGE, SourceInfo, open_regular};
@@ -43,7 +43,7 @@ const SILENCE_FRAMES: usize = 8192;
 /// encoder's delay in it: the decoder's own delay (F6, measured).
 const MP3_DECODER_DELAY: u64 = 529;
 /// What it leaves out at the start of an AAC M4A that says nothing of its
-/// delay (F6, measured).
+/// delay (F6, measured); an ALAC that says nothing loses nothing.
 const AAC_PRIMING: u64 = 2112;
 /// The most bytes of a tag, and of a picture, held while a file is read
 /// (F14). Symphonia 0.6.1's readers take the option but don't use it yet.
@@ -124,6 +124,8 @@ struct Opened<'a> {
     trimmed: bool,
     /// Frames left out at the start.
     skip: u64,
+    /// The most frames given after them (an M4A's stated length).
+    end: Option<u64>,
     /// The end is filled with zeros up to the packets' length (an MP3 with
     /// no delay in it, as the system importer does).
     fill: bool,
@@ -283,6 +285,8 @@ fn track_frames(track: &Track, rate: u32) -> Option<u64> {
 fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaError> {
     let file = open_regular(path)?;
     let len = file.metadata()?.len();
+    // The same open file, for the M4A boxes Symphonia doesn't act on.
+    let boxes = file.try_clone()?;
     let source = Source { file, len, cancel };
     let stream = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
     let meta = MetadataOptions::default()
@@ -355,16 +359,35 @@ fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaErro
         Kind::Alac => params.extra_data.as_deref().map_or(0, alac_bits),
         Kind::Mp3 | Kind::Aac => 0,
     };
-    let (skip, fill) = match kind {
-        Kind::Mp3 if !trimmed => (MP3_DECODER_DELAY, true),
-        Kind::Aac => (AAC_PRIMING, false),
+    // An M4A's edit list or tag (Task 5), at the decoder's rate.
+    let trim = if kind.is_m4a() {
+        crate::mp4_trim::read(&boxes, rate).map_err(|e| match e {
+            MediaError::Unsupported(why) => refused(path, &why),
+            e => e,
+        })?
+    } else {
+        None
+    };
+    drop(boxes);
+    let (skip, fill) = match (kind, trim) {
+        (Kind::Mp3, _) if !trimmed => (MP3_DECODER_DELAY, true),
+        (Kind::Aac | Kind::Alac, Some(t)) => (t.skip, false),
+        (Kind::Aac, None) => (AAC_PRIMING, false),
         _ => (0, false),
+    };
+    // The track's length, then the trim's, if shorter: the system importer
+    // gives no more than either (the file may hold less).
+    let length = match (track_frames(&track, rate), trim.and_then(|t| t.frames)) {
+        (Some(n), Some(f)) => Some(n.saturating_sub(skip).min(f)),
+        (Some(n), None) => Some(n.saturating_sub(skip)),
+        (None, f) => f,
     };
     let stated = if kind == Kind::Mp3 && !trimmed {
         None
     } else {
-        Some(track_frames(&track, rate).unwrap_or(0).saturating_sub(skip))
+        Some(length.unwrap_or(0))
     };
+    let end = if kind.is_m4a() { length } else { None };
     Ok(Opened {
         reader,
         decoder,
@@ -375,6 +398,7 @@ fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaErro
         bits,
         trimmed,
         skip,
+        end,
         fill,
         stated,
     })
@@ -454,10 +478,11 @@ pub(crate) fn decode(
     })
 }
 
-/// Hands frames on, leaving out the first `skip`.
+/// Hands frames on, leaving out the first `skip` and stopping after `end`.
 struct Out {
     channels: usize,
     skip: u64,
+    end: Option<u64>,
     given: u64,
     zeros: Vec<f32>,
 }
@@ -471,8 +496,11 @@ impl Out {
         let frames = (samples.len() / self.channels) as u64;
         let drop = self.skip.min(frames);
         self.skip -= drop;
+        let left = self.end.map_or(frames, |e| e.saturating_sub(self.given));
+        let keep = (frames - drop).min(left) as usize;
         let rest = samples
             .get(drop as usize * self.channels..)
+            .and_then(|r| r.get(..keep * self.channels))
             .unwrap_or_default();
         if !rest.is_empty() {
             sink(rest)?;
@@ -481,13 +509,18 @@ impl Out {
         Ok(())
     }
 
+    /// Whether every frame wanted has been given.
+    fn done(&self) -> bool {
+        self.end.is_some_and(|e| self.given >= e)
+    }
+
     fn silence(
         &mut self,
         mut frames: u64,
         sink: &mut dyn FnMut(&[f32]) -> Result<(), MediaError>,
     ) -> Result<(), MediaError> {
         let mut zeros = std::mem::take(&mut self.zeros);
-        while frames > 0 {
+        while frames > 0 && !self.done() {
             let n = frames.min(SILENCE_FRAMES as u64) as usize;
             zeros.resize(n * self.channels, 0.0);
             let result = self.give(&zeros, sink);
@@ -517,6 +550,7 @@ fn run(
     let mut out = Out {
         channels: o.channels,
         skip: o.skip,
+        end: o.end,
         given: 0,
         zeros: Vec::new(),
     };
@@ -577,6 +611,9 @@ fn run(
             }
         }
         reached.set(out.given as f64 / rate);
+        if out.done() {
+            break;
+        }
     }
     if o.fill {
         out.silence(at.saturating_sub(out.given), sink)?;

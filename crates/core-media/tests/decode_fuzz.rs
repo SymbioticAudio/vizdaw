@@ -7,7 +7,10 @@
 
 mod common;
 
-use common::{Allocated, CountingAlloc, SILENT_AAC, aiff16, cases, flac, m4a, measure, mp3_frame};
+use common::{
+    Allocated, Codec, CountingAlloc, SILENT_AAC, Said, aiff16, alac_m4a, cases, flac, m4a, measure,
+    mp3_frame, mp4, smpb,
+};
 use core_media::MediaError;
 use core_media::export::{Container, ExportFormat, PcmWriter};
 use core_media::import::{FileImporter, MediaImporter};
@@ -178,8 +181,20 @@ fn aifc() -> Vec<u8> {
     std::fs::read(&p).unwrap()
 }
 
+/// What an M4A says of its trim (Task 5): an edit list with a roll group,
+/// and a tag.
+fn trimmed() -> Said {
+    Said {
+        edits: Some((0, vec![(100, -1), (3_000, 1_024)])),
+        roll: Some(vec![-1]),
+        tag: Some(smpb(2_112, 0, 2_000)),
+        ..Said::default()
+    }
+}
+
 /// The valid files the damage starts from: AIFF, AIFF-C, FLAC (two blocks),
-/// MP3 bare and after an ID3 tag, and an AAC M4A.
+/// MP3 bare and after an ID3 tag, an AAC M4A plain and with an edit list and
+/// a tag, and an ALAC M4A with them.
 fn fixtures() -> Vec<Vec<u8>> {
     let samples: Vec<i16> = (0..5_000).map(|i| ((i * 7_919) % 65_536) as i16).collect();
     let mut id3 = b"ID3\x04\x00\x00\x00\x00\x00\x0A".to_vec();
@@ -197,6 +212,14 @@ fn fixtures() -> Vec<Vec<u8>> {
             48_000,
             &vec![SILENT_AAC.to_vec(); 4],
         ),
+        mp4(
+            Codec::Aac(&[0x11, 0x88]),
+            1,
+            48_000,
+            &vec![(SILENT_AAC.to_vec(), 1024); 4],
+            &trimmed(),
+        ),
+        alac_m4a(&samples[..4_500], 48_000, &trimmed()),
     ]
 }
 
@@ -273,4 +296,100 @@ fn random_bytes_after_a_magic_read_or_are_refused() {
         .unwrap();
     println!("{:?}", t.elapsed());
     print_caught("random bytes");
+}
+
+/// A box of `kind` around `body`, whose size field is right, 0, 1 (with a
+/// 64-bit size that may be anything), or anything.
+#[derive(Debug, Clone)]
+enum Size {
+    Right,
+    Zero,
+    Large(u64),
+    Any(u32),
+}
+
+fn sized(kind: &[u8; 4], size: &Size, body: &[u8]) -> Vec<u8> {
+    let right = body.len() as u64 + 8;
+    let mut out = match size {
+        Size::Right => (right as u32).to_be_bytes().to_vec(),
+        Size::Zero => vec![0; 4],
+        Size::Large(_) => 1u32.to_be_bytes().to_vec(),
+        Size::Any(n) => n.to_be_bytes().to_vec(),
+    };
+    out.extend_from_slice(kind);
+    if let Size::Large(n) = size {
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+/// The kinds the trim walk looks into or at.
+const KINDS: [&[u8; 4]; 14] = [
+    b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts", b"elst", b"sgpd", b"udta", b"meta",
+    b"ilst", b"----", b"name", b"data",
+];
+
+/// A tree of boxes of [`KINDS`], with any sizes, up to `depth` deep.
+fn tree(depth: u32) -> impl Strategy<Value = Vec<u8>> {
+    let size = prop_oneof![
+        4 => Just(Size::Right),
+        1 => Just(Size::Zero),
+        1 => any::<u64>().prop_map(Size::Large),
+        1 => (0u32..64).prop_map(Size::Any),
+        1 => any::<u32>().prop_map(Size::Any),
+    ];
+    let leaf = (
+        0..KINDS.len(),
+        size.clone(),
+        prop::collection::vec(any::<u8>(), 0..48),
+    )
+        .prop_map(|(k, s, body)| sized(KINDS[k], &s, &body));
+    leaf.prop_recursive(depth, 64, 4, move |inner| {
+        (
+            0..KINDS.len(),
+            size.clone(),
+            prop::collection::vec(inner, 1..4),
+        )
+            .prop_map(|(k, s, children)| sized(KINDS[k], &s, &children.concat()))
+    })
+}
+
+/// Hostile box trees where the trim walk reads them (Task 5): in the movie,
+/// in the sample table, and after the audio, of an M4A that is otherwise
+/// whole. Each reads or is refused, quickly and in bounded memory.
+#[test]
+fn odd_box_trees_read_or_are_refused() {
+    count_decoder_panics();
+    let strategy = (0..3usize, tree(6), any::<bool>());
+    let mut runner = TestRunner::new(config());
+    let t = Instant::now();
+    runner
+        .run(&strategy, |(place, odd, alac)| {
+            let mut said = trimmed();
+            match place {
+                0 => said.in_moov = odd.clone(),
+                1 => said.in_stbl = odd.clone(),
+                _ => {}
+            }
+            let mut bytes = if alac {
+                let samples: Vec<i16> = (0..5_000).map(|i| (i * 13) as i16).collect();
+                alac_m4a(&samples, 48_000, &said)
+            } else {
+                mp4(
+                    Codec::Aac(&[0x11, 0x88]),
+                    1,
+                    48_000,
+                    &vec![(SILENT_AAC.to_vec(), 1024); 4],
+                    &said,
+                )
+            };
+            if place == 2 {
+                bytes.extend(odd);
+            }
+            check(&bytes)
+        })
+        .unwrap();
+    println!("{:?}", t.elapsed());
+    print_caught("odd box trees");
 }
