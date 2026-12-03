@@ -455,8 +455,8 @@ pub const MAX_EXACT_ID: i64 = (1 << 53) - 1;
 /// The longest plug-in reference, in characters (plan 8d Ruling 3).
 pub const PLUGIN_REF_MAX: usize = 512;
 
-/// Plan 8d Ruling 1's thirteen commands: the twelve mixer edits, then
-/// `track.new_plugin_instrument`.
+/// Plan 8d Ruling 1's commands: the twelve mixer edits, then
+/// `track.set_instrument` (stems import) and `track.new_plugin_instrument`.
 pub const MIXER_IDS: &[&str] = &[
     "mixer.set_strip",
     "mixer.set_output",
@@ -470,6 +470,7 @@ pub const MIXER_IDS: &[&str] = &[
     "mixer.set_eq",
     "mixer.set_param",
     "mixer.remove_bus",
+    "track.set_instrument",
     "track.new_plugin_instrument",
 ];
 
@@ -903,6 +904,25 @@ const SET_VCA_PARAMS: &[ParamSpec] = &[
 /// `mixer.delete_vca`.
 const VCA_ONLY_PARAMS: &[ParamSpec] = &[VCA];
 
+/// The instrument of `track.set_instrument` and
+/// `track.new_plugin_instrument`.
+const INSTRUMENT_PLUGIN: ParamSpec = ParamSpec {
+    name: "plugin",
+    kind: ParamKind::Text,
+    required: true,
+    help: "built-in-synth, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed instrument (see co_producer.plugins).",
+};
+
+/// `track.set_instrument` (stems import): a plan always names its target.
+const SET_INSTRUMENT_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param(
+        "lane",
+        "The MIDI track, with no instrument or MIDI destination yet; it is muted.",
+    ),
+    INSTRUMENT_PLUGIN,
+];
+
 /// `track.new_plugin_instrument` (plan 8d Ruling 1).
 const NEW_PLUGIN_INSTRUMENT_PARAMS: &[ParamSpec] = &[
     opt_id_param("seq", "The sequence (default: the selected one)."),
@@ -910,12 +930,7 @@ const NEW_PLUGIN_INSTRUMENT_PARAMS: &[ParamSpec] = &[
         "after",
         "The track to put the new one below (default: the selection's first track, else the end).",
     ),
-    ParamSpec {
-        name: "plugin",
-        kind: ParamKind::Text,
-        required: true,
-        help: "built-in-synth, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed instrument (see co_producer.plugins).",
-    },
+    INSTRUMENT_PLUGIN,
 ];
 
 /// Plan 8e Ruling 1's creative commands. No command writes notes (owner,
@@ -1525,6 +1540,50 @@ const IMPORT_AAF_PARAMS: &[ParamSpec] = &[
         kind: ParamKind::Flag,
         required: false,
         help: "Join tracks named as left and right into stereo tracks (default true).",
+    },
+];
+
+/// `file.import_stems`'s tempo range, in BPM: a tempo map's own.
+const STEMS_TEMPO_BPM: (f64, f64) = (5.0, 999.0);
+
+/// `file.import_stems`'s `tempo`, as [`decimal`] spells it; a refusal
+/// follows the parameter's name.
+pub fn stems_tempo(text: &str) -> Result<f64, String> {
+    let (min, max) = STEMS_TEMPO_BPM;
+    // `decimal`'s own example is negative.
+    decimal(text, min, max)
+        .map_err(|_| format!("must be a plain decimal from {min} to {max}, such as \"133.5\""))
+}
+
+/// `file.import_stems` (stems import, Task 10): a folder of stems as a new
+/// project.
+const IMPORT_STEMS_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "path",
+        kind: ParamKind::File,
+        required: false,
+        help: "The folder of stems (answers the Open dialog).",
+    },
+    ParamSpec {
+        name: "downbeat",
+        kind: ParamKind::Int {
+            min: 0,
+            max: 100_000,
+        },
+        required: false,
+        help: "The beat, from 0 at the start of the audio, to put on a bar line (default: the guess).",
+    },
+    ParamSpec {
+        name: "tempo",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The tempo in BPM, when the MIDI files give none.",
+    },
+    ParamSpec {
+        name: "leave_out",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Tracks to leave out, by name, comma-separated. A name may hold commas: the longest track name between commas is taken, so \"Guitar, Lead\" can be one track. For two tracks, name them in the other order.",
     },
 ];
 
@@ -2686,6 +2745,22 @@ pub const COMMANDS: &[CommandSpec] = &[
             answered_by: &["path"],
         }],
         ..cmd("file.import_aaf", "File", "AAF…", None, true)
+    },
+    CommandSpec {
+        params: IMPORT_STEMS_PARAMS,
+        dialogs: &[DialogSpec {
+            name: "Open",
+            when: "always",
+            always: true,
+            answered_by: &["path"],
+        }],
+        ..cmd(
+            "file.import_stems",
+            "File",
+            "Import Stems Folder…",
+            None,
+            true,
+        )
     },
     CommandSpec {
         class: Class::Outward,
@@ -4090,6 +4165,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..key_only(cmd("mixer.delete_vca", "Mixer", "Delete VCA", None, true))
     },
     CommandSpec {
+        class: Class::Change,
+        params: SET_INSTRUMENT_PARAMS,
+        ..key_only(cmd(
+            "track.set_instrument",
+            "Track",
+            "Set Track Instrument",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
         class: Class::Add,
         params: NEW_PLUGIN_INSTRUMENT_PARAMS,
         ..key_only(cmd(
@@ -4245,6 +4331,11 @@ pub fn validate_args(
         let (min, max) = CLICK_LEVEL_DB;
         decimal(t, min, max).map_err(|m| p.error(format!("`level_db` {m}")))?;
     }
+    if spec.id == "file.import_stems"
+        && let Some(t) = text_arg(&out, "tempo")
+    {
+        stems_tempo(t).map_err(|m| p.error(format!("`tempo` {m}")))?;
+    }
     chore_rules(&p, spec.id, &mut out)?;
     creative_rules(&p, spec.id, &out)?;
     for d in spec.dialogs.iter().filter(|d| d.always) {
@@ -4379,8 +4470,8 @@ fn mixer_rules(p: &Params<'_>, id: &str, out: &[(String, ArgValue)]) -> Result<(
         }
     }
     if let Some(t) = text_arg(out, "plugin") {
-        plugin_ref(t, id == "track.new_plugin_instrument")
-            .map_err(|m| p.error(format!("`plugin` {m}")))?;
+        let instrument = matches!(id, "track.set_instrument" | "track.new_plugin_instrument");
+        plugin_ref(t, instrument).map_err(|m| p.error(format!("`plugin` {m}")))?;
     }
     Ok(())
 }

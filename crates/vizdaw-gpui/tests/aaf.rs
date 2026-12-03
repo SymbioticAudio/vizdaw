@@ -546,6 +546,21 @@ fn typing_the_midi_path_turns_the_keys_off_and_is_sent(cx: &mut TestAppContext) 
     assert_eq!(windows, 2, "the new project's window opens");
 }
 
+/// The sheet's own buttons have the body's buttons' look, not their IDs: a
+/// click on one is never taken by the other.
+#[gpui::test]
+fn the_import_sheets_cancel_and_import_take_clicks(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake(), false);
+    s.import("/m/Song.aaf");
+    s.click("button", "Cancel");
+    assert_eq!(s.sheet(), None);
+    s.import("/m/Song.aaf");
+    s.click("radio", "Add to this project");
+    s.click("button", "Import");
+    assert_eq!(s.sheet(), None);
+    assert_eq!(imports(&s.fake).len(), 1);
+}
+
 #[gpui::test]
 fn a_file_that_cannot_be_read_is_the_alert_and_no_sheet(cx: &mut TestAppContext) {
     let mut s = setup(cx, fake(), false);

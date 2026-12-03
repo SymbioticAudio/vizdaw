@@ -132,6 +132,7 @@ const CHANGE: &[&str] = &[
     "mixer.set_bypass",
     "mixer.set_eq",
     "mixer.set_param",
+    "track.set_instrument",
     "automation.write",
     "mixer.rename_group",
     "mixer.set_group_colour",
@@ -215,8 +216,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        238,
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi"
+        240,
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -316,6 +317,33 @@ fn import_midi_is_refused_in_every_form() {
     }
     // The developer channel's class is unchanged.
     assert_eq!(spec.class, Class::Add);
+}
+
+/// A stems import writes notes, and Co-Producer writes none.
+#[test]
+fn co_producer_cannot_import_stems() {
+    let id = "file.import_stems";
+    let spec = registry::find(id).expect("registered");
+    assert_eq!(spec.class, Class::Refused);
+    assert_eq!(effective_class(spec, &[]), Class::Refused);
+    let list = co_producer::list_json();
+    let commands = list["commands"].as_array().unwrap();
+    assert!(commands.iter().all(|c| c["id"] != id), "it is listed");
+    assert!(!PREVIEWABLE.contains(&id));
+    let dir = tempfile::tempdir().unwrap();
+    for params in [
+        json!({"path": dir.path()}),
+        json!({"path": dir.path(), "tempo": "120", "leave_out": "Bass"}),
+    ] {
+        let m = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::NotAllowed,
+        );
+        assert!(m.contains("cannot run file.import_stems"), "{params}: {m}");
+        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
+        assert!(e.message.contains("cannot run file.import_stems"), "{e:?}");
+    }
 }
 
 #[test]
@@ -1664,6 +1692,7 @@ fn chore_commands_have_their_class() {
             "mixer.set_eq",
             "mixer.set_param",
             "mixer.remove_bus",
+            "track.set_instrument",
             "automation.write",
             "region.set_fade_shape",
             "destination.set_sound",
@@ -2269,12 +2298,12 @@ fn mixer_edits() -> Vec<(&'static str, Value)> {
 
 #[test]
 fn mixer_commands_have_their_class() {
-    assert_eq!(registry::MIXER_IDS.len(), 13);
+    assert_eq!(registry::MIXER_IDS.len(), 14);
     assert_eq!(registry::PLUGIN_REF_MAX, 512);
     let edits = mixer_edits();
     let ids: Vec<&str> = edits.iter().map(|(id, _)| *id).collect();
     let mut all = ids.clone();
-    all.push("track.new_plugin_instrument");
+    all.extend(["track.set_instrument", "track.new_plugin_instrument"]);
     assert_eq!(registry::MIXER_IDS, &all[..]);
     for id in registry::MIXER_IDS {
         let c = registry::find(id).unwrap_or_else(|| panic!("{id} is not registered"));
@@ -2287,7 +2316,7 @@ fn mixer_commands_have_their_class() {
         assert!(!c.menu_item, "{id} is key-only");
         assert!(c.document, "{id} acts on a document");
         assert_eq!(c.shortcut, None, "{id}");
-        let menu = if *id == "track.new_plugin_instrument" {
+        let menu = if id.starts_with("track.") {
             "Track"
         } else {
             "Mixer"
@@ -2307,6 +2336,7 @@ fn mixer_commands_have_their_class() {
         ("mixer.set_eq", "Set EQ"),
         ("mixer.set_param", "Set Plug-in Parameter"),
         ("mixer.remove_bus", "Remove Bus"),
+        ("track.set_instrument", "Set Track Instrument"),
         (
             "track.new_plugin_instrument",
             "New Plug-in Instrument Track",
@@ -2338,6 +2368,63 @@ fn mixer_commands_have_their_class() {
         effective_class(spec, &[("strip".into(), ArgValue::Int(2))]),
         Class::Change
     );
+}
+
+/// `track.set_instrument` (stems import): a change the composer says yes
+/// to, whose plan always names its track and its instrument.
+#[test]
+fn set_instrument_is_a_previewable_change() {
+    const ID: &str = "track.set_instrument";
+    let c = registry::find(ID).unwrap();
+    assert_eq!(c.class, Class::Change);
+    assert_eq!((c.menu, c.title), ("Track", "Set Track Instrument"));
+    assert!(!c.menu_item && c.document);
+    assert_eq!(c.shortcut, None);
+    assert!(PREVIEWABLE.contains(&ID));
+    let names: Vec<(&str, bool)> = c.params.iter().map(|p| (p.name, p.required)).collect();
+    assert_eq!(names, [("seq", true), ("lane", true), ("plugin", true)]);
+    let help = |id: &str| {
+        let params = registry::find(id).unwrap().params;
+        params.iter().find(|p| p.name == "plugin").unwrap().help
+    };
+    assert_eq!(help(ID), help("track.new_plugin_instrument"));
+    // A song's first sequence and track are 0.
+    for plugin in [
+        "built-in-synth",
+        "clap:vizdaw.test.synth4",
+        "au:aumu/Test/Viz",
+    ] {
+        let params = json!({"seq": 0, "lane": 0, "plugin": plugin});
+        let m = assert_code(
+            "command.run",
+            run(ID, params.clone()),
+            ErrorCode::NotAllowed,
+        );
+        assert_eq!(
+            m,
+            "track.set_instrument changes your work: preview it with co_producer.preview and apply it with the composer's yes."
+        );
+        assert_eq!(
+            preview(json!([{"id": ID, "params": params}])),
+            Ok(()),
+            "{plugin}"
+        );
+    }
+    let base = json!({"seq": 1, "lane": 2, "plugin": "built-in-synth"});
+    let mut cases = Vec::new();
+    for name in ["seq", "lane", "plugin"] {
+        cases.push(with(&base, name, Value::Null));
+    }
+    for name in ["seq", "lane"] {
+        for bad in [json!(-1), json!("2"), json!(2.5), json!(u64::MAX)] {
+            cases.push(with(&base, name, bad));
+        }
+    }
+    for bad in ["", "clap:", "Built-in Synth", "clap:a\u{202E}b"] {
+        cases.push(with(&base, "plugin", json!(bad)));
+    }
+    cases.push(with(&base, "mute", json!(false)));
+    all_invalid(ID, &cases);
 }
 
 #[test]
@@ -2646,7 +2733,7 @@ fn mixer_commands_refuse_hostile_input() {
     ))
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidParams, "{}", e.message);
-    // An unknown param on any of the thirteen.
+    // An unknown param on any of them.
     for id in registry::MIXER_IDS {
         let e = validate(&req("command.run", run(id, json!({"colour": "red"})))).unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidParams, "{id}: {}", e.message);
@@ -2769,8 +2856,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        42,
-        "8e adds automation.write; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands"
+        43,
+        "8e adds automation.write; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]

@@ -28,7 +28,7 @@ use std::path::{Component, Path, PathBuf};
 /// 8e Task 6b adds the release-fixes fade shape, Built-in Synth sound and
 /// track output; groups-vcas-transport Task 7 adds the fourteen group and
 /// VCA commands, `registry::GROUP_IDS`, whose new group and new VCA preview
-/// only with `strips`).
+/// only with `strips`; stems-import adds `track.set_instrument`).
 pub const PREVIEWABLE: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -54,6 +54,7 @@ pub const PREVIEWABLE: &[&str] = &[
     "mixer.set_eq",
     "mixer.set_param",
     "mixer.remove_bus",
+    "track.set_instrument",
     "automation.write",
     "region.set_fade_shape",
     "destination.set_sound",

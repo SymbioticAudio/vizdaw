@@ -24,6 +24,7 @@ pub mod names;
 pub mod read;
 pub mod report;
 pub mod smf;
+pub mod stems;
 pub mod text;
 pub mod ump;
 pub mod write;

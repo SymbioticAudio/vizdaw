@@ -41,7 +41,7 @@ mod maps;
 mod timeline;
 
 pub(crate) use apply::{add_buses_with_mix, apply_tracks, arrange_tracks, bus_of_strip};
-pub use apply::{apply, apply_tagged};
+pub use apply::{apply, apply_tagged, cover_last_event};
 pub(crate) use maps::clean_name;
 pub use timeline::*;
 

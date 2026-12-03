@@ -12,7 +12,7 @@ use vizdaw_ffi::{
     ClipExportRequestRow, DawprojectExportRequestRow, DawprojectImportRequestRow,
     DawprojectMergeRequestRow, ForDawRequestRow, ImportTargetRow, JobKindRow, JobRow, JobStateRow,
     MediaRow, MidiImportRequestRow, OfflineReasonRow, ProjectFormatRow, ReportRow,
-    SmfExportRequestRow, VizError,
+    SmfExportRequestRow, StemsImportRequestRow, VizError,
 };
 
 use crate::alerts::AlertItem;
@@ -21,9 +21,9 @@ use crate::formats::{int, text};
 use crate::session::DocSession;
 
 /// The jobs whose report the UI keeps when they end well (Swift
-/// `ProjectMedia.pollJobs`: the MIDI, DAWproject, AAF and For Another DAW
-/// imports and exports).
-const REPORTING: [JobKindRow; 7] = [
+/// `ProjectMedia.pollJobs`: the MIDI, DAWproject, AAF, stems and For Another
+/// DAW imports and exports).
+const REPORTING: [JobKindRow; 8] = [
     JobKindRow::ImportMidi,
     JobKindRow::ExportMidi,
     JobKindRow::ExportProject,
@@ -31,6 +31,7 @@ const REPORTING: [JobKindRow; 7] = [
     JobKindRow::ImportProject,
     JobKindRow::ExportAaf,
     JobKindRow::ImportAaf,
+    JobKindRow::ImportStems,
 ];
 
 /// How often [`DocumentModel::has_copies`] counts the copies again.
@@ -81,6 +82,7 @@ pub fn answer(j: &JobRow, bounce: Option<&BounceResultRow>) -> JobAnswer {
                     | K::MergeDawproject
                     | K::ExportAaf
                     | K::ImportAaf
+                    | K::ImportStems
             ) {
                 return JobAnswer::Ok(j.report.as_ref().map(|r| r.summary.clone()));
             }
@@ -193,6 +195,7 @@ pub fn failure_title(kind: JobKindRow) -> &'static str {
         K::MergeDawproject => "DAWproject Merge Failed",
         K::ExportAaf => "AAF Export Failed",
         K::ImportAaf => "AAF Import Failed",
+        K::ImportStems => "Stems Import Failed",
     }
 }
 
@@ -213,6 +216,7 @@ pub fn job_text(kind: JobKindRow) -> &'static str {
         K::MergeDawproject => "Merging DAWproject…",
         K::ExportAaf => "Exporting AAF…",
         K::ImportAaf => "Importing AAF…",
+        K::ImportStems => "Importing Stems…",
     }
 }
 
@@ -250,6 +254,8 @@ pub enum FileJob {
     MergeDawproject(DawprojectMergeRequestRow),
     /// `file.import_aaf`.
     ImportAaf(AafImportRequestRow),
+    /// `file.import_stems` into a new project.
+    ImportStems(StemsImportRequestRow),
     /// `file.export_aaf`.
     ExportAaf(AafExportRequestRow),
 }
@@ -271,6 +277,7 @@ impl FileJob {
             FileJob::ImportDawproject(_) => K::ImportProject,
             FileJob::MergeDawproject(_) => K::MergeDawproject,
             FileJob::ImportAaf(_) => K::ImportAaf,
+            FileJob::ImportStems(_) => K::ImportStems,
             FileJob::ExportAaf(_) => K::ExportAaf,
         }
     }
@@ -283,7 +290,8 @@ impl FileJob {
             FileJob::Import { .. }
             | FileJob::ImportMidi(_)
             | FileJob::ImportDawproject(_)
-            | FileJob::ImportAaf(_) => "Import Failed",
+            | FileJob::ImportAaf(_)
+            | FileJob::ImportStems(_) => "Import Failed",
             FileJob::Convert => "Convert Failed",
             FileJob::Format(_) => "Project Settings Failed",
             FileJob::Relink { .. } => "Relink Failed",
@@ -313,6 +321,7 @@ impl FileJob {
             FileJob::ImportDawproject(r) => s.import_dawproject(r),
             FileJob::MergeDawproject(r) => s.merge_dawproject(r),
             FileJob::ImportAaf(r) => s.import_aaf(r),
+            FileJob::ImportStems(r) => s.import_stems(r),
             FileJob::ExportAaf(r) => s.export_aaf(r),
         }
     }
@@ -496,7 +505,10 @@ impl DocumentModel {
             }
             let opens = matches!(
                 r.kind,
-                JobKindRow::ImportMidi | JobKindRow::ImportProject | JobKindRow::ImportAaf
+                JobKindRow::ImportMidi
+                    | JobKindRow::ImportProject
+                    | JobKindRow::ImportAaf
+                    | JobKindRow::ImportStems
             );
             match answer {
                 JobAnswer::Wait => still.push(r),

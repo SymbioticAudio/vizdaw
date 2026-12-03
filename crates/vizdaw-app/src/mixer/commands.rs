@@ -9,8 +9,9 @@
 //! (`mixer.add_insert`, `remove_insert`, `move_insert`, `set_bypass`,
 //! `set_eq`, `set_param`) are each one `run_mixer` call
 //! with the arguments as given (the core checks them, and counts sends
-//! from 1 as the channel does), and so is every group and VCA edit
-//! (registry `GROUP_IDS`); `track.new_plugin_instrument` is one too,
+//! from 1 as the channel does), and so are `track.set_instrument` and
+//! every group and VCA edit (registry `GROUP_IDS`);
+//! `track.new_plugin_instrument` is one too,
 //! with the selection's sequence and track filled in; `mixer.set_colour`
 //! sets a strip's colour; `mixer.make_mine` takes a Co-Producer strip
 //! over; `automation.mode.*` set the selected strips'
@@ -70,8 +71,8 @@ const MIDI_MIX_USAGE: &str = "destination.set_midi_mix: `dest` names an external
                               true or false; give at least one";
 
 /// The strip edits and the plug-in edits (Swift
-/// `MixerCommands.coProducerEdits`): one `run_mixer` call each, answered
-/// with the registry's title.
+/// `MixerCommands.coProducerEdits`), and a MIDI track's instrument: one
+/// `run_mixer` call each, answered with the registry's title.
 pub const STRIP_EDITS: &[&str] = &[
     "mixer.set_strip",
     "mixer.set_output",
@@ -85,6 +86,7 @@ pub const STRIP_EDITS: &[&str] = &[
     "mixer.set_eq",
     "mixer.set_param",
     "mixer.remove_bus",
+    "track.set_instrument",
 ];
 
 /// A new instrument track with a plug-in (or the built-in synth) on its

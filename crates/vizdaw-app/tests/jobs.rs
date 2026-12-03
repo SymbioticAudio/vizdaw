@@ -510,6 +510,7 @@ fn job_texts_and_failure_titles_are_swifts() {
         ),
         (K::ExportAaf, "Exporting AAF…", "AAF Export Failed"),
         (K::ImportAaf, "Importing AAF…", "AAF Import Failed"),
+        (K::ImportStems, "Importing Stems…", "Stems Import Failed"),
     ];
     for (k, text, title) in all {
         assert_eq!(job_text(k), text);

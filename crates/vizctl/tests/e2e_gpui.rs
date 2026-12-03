@@ -10507,3 +10507,272 @@ fn gpui_drags_over_the_channel() {
     undo_one_step(&mut app, &w, "Region Gain", &json!("Import Audio"));
     app.quit();
 }
+
+// ---- Stems import: a folder of stems over the channel.
+
+/// Makes the folder "Test Song" in `parent`: Vocals, Drums and Bass, each a
+/// 16-bit 48 kHz WAV of 32 beats and a MIDI file of the same beats, and
+/// `mix.mp3`, which is no audio. The drums' groove and the bass say that beat
+/// 1 (from 0) is the first downbeat. With `tempo`, each MIDI file gives every
+/// beat a tempo of its own, the first far from the rest; else none has any.
+fn stems_folder(parent: &std::path::Path, tempo: bool) -> PathBuf {
+    use core_engine::midi1::Midi1Msg;
+    use core_io::smf::{Division, SmfEvent, SmfFile, SmfTrack, write};
+    const BEATS: u32 = 32;
+    const TPQ: u64 = 480;
+    let dir = parent.join("Test Song");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Microseconds a beat: 151.3 BPM, then 133.0 to 134.3.
+    let micros: Vec<u32> = (0..BEATS)
+        .map(|b| match b {
+            0 => 151.3,
+            _ => 133.0 + f64::from(b) / 32.0 + f64::from(b % 2) * 0.4,
+        })
+        .map(|bpm| (60_000_000.0 / bpm).round() as u32)
+        .collect();
+    let length: u64 = micros.iter().map(|m| u64::from(*m)).sum();
+    let frames = usize::try_from(length * 48 / 1000).unwrap();
+    let meta = |kind: u8, data: &[u8]| SmfEvent::Meta {
+        kind,
+        data: data.to_vec(),
+    };
+    for name in ["Vocals", "Drums", "Bass"] {
+        wav(&dir.join(format!("Test Song ({name}).wav")), frames, 0.1);
+        let mut events = Vec::new();
+        for (b, us) in (0..BEATS).zip(&micros) {
+            let at = u64::from(b) * TPQ;
+            if tempo {
+                events.push((at, meta(0x51, &us.to_be_bytes()[1..])));
+            }
+            let Some(beat) = b.checked_sub(1) else {
+                continue;
+            };
+            // Kick and snare on the beats; else a new note on each downbeat.
+            let pitch = match (name, beat % 4) {
+                ("Drums", 0 | 2) => 36,
+                ("Drums", _) => 38,
+                (_, 0) => 33 + u8::try_from(beat / 4).unwrap(),
+                _ => continue,
+            };
+            let channel = if name == "Drums" { 9 } else { 0 };
+            let on = Midi1Msg::three(0x90 | channel, pitch, 100);
+            let off = Midi1Msg::three(0x80 | channel, pitch, 0);
+            events.push((at, SmfEvent::Channel(on)));
+            events.push((at + TPQ - 20, SmfEvent::Channel(off)));
+        }
+        events.push((u64::from(BEATS) * TPQ, meta(0x2F, &[])));
+        let file = SmfFile {
+            format: 1,
+            division: Division::Ppq(u16::try_from(TPQ).unwrap()),
+            tracks: vec![SmfTrack { events }],
+        };
+        let path = dir.join(format!("Test Song ({name}).mid"));
+        std::fs::write(path, write(&file).unwrap()).unwrap();
+    }
+    std::fs::write(dir.join("mix.mp3"), b"not audio").unwrap();
+    dir
+}
+
+/// Every path under `dir` with its file's content (`None`: a folder).
+fn folder_contents(dir: &std::path::Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut paths = Vec::new();
+    walk(dir, &mut paths);
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|p| {
+            let content = (!p.is_dir()).then(|| std::fs::read(&p).unwrap());
+            (p, content)
+        })
+        .collect()
+}
+
+/// `dir` holds what it held at `before`: the same names, sizes and bytes.
+fn assert_same_folder(dir: &std::path::Path, before: &[(PathBuf, Option<Vec<u8>>)]) {
+    let after = folder_contents(dir);
+    let sizes = |c: &[(PathBuf, Option<Vec<u8>>)]| -> Vec<(PathBuf, Option<usize>)> {
+        c.iter()
+            .map(|(p, b)| (p.clone(), b.as_ref().map(Vec::len)))
+            .collect()
+    };
+    assert_eq!(sizes(&after), sizes(before), "the folder's files changed");
+    for ((path, now), (_, then)) in after.iter().zip(before) {
+        assert!(now == then, "{} has other bytes", path.display());
+    }
+}
+
+/// File > Import Stems Folder… over the channel, on the real core. No `path`
+/// needs the Open dialog. With one, the folder is a new project: each stem
+/// with its MIDI track below it, the stems on and the MIDI muted with no
+/// destination, the first downbeat on a bar line and nothing to undo.
+/// `track.set_instrument` gives the bass's MIDI track a synth, changes no
+/// mute, and is one undo step. The song plays and stops with no alert, and
+/// the user's folder is as it was.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_imports_a_stems_folder() {
+    use core_control::ErrorCode;
+    let home = temp_home();
+    let dir = stems_folder(home.path(), true);
+    let before = folder_contents(&dir);
+    assert_eq!(before.len(), 7, "three pairs and mix.mp3");
+    let (mut app, w) = start_demo(home.path());
+    let windows = window_numbers(&mut app);
+
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "file.import_stems", "params": {}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::DialogRequired, "{e:?}");
+    assert!(e.message.contains("Open"), "{e:?}");
+    assert_eq!(window_numbers(&mut app), windows, "the refusal opened one");
+
+    // The import: a new project in a window of its own.
+    let demo = app.call("state.get", json!({"target": "document", "window": w}));
+    let r = run_in(&mut app, &w, "file.import_stems", json!({"path": dir}));
+    assert!(r["doc"].is_string() && r["doc"] != demo["doc"], "{r}");
+    let song = r["window"].clone();
+    assert!(song.is_i64() && song != w, "{r}");
+    let now = window_numbers(&mut app);
+    assert_eq!(now.len(), windows.len() + 1, "{now:?}");
+    assert!(now.iter().any(|(number, _)| *number == song), "{now:?}");
+    let report = r["report"].to_string();
+    assert!(report.contains("mix.mp3"), "{report}");
+    assert!(
+        report.contains("Moved later by 3 beats so the first downbeat is on a bar line"),
+        "{report}"
+    );
+
+    // Its tracks.
+    let doc = app.call("state.get", json!({"target": "document", "window": song}));
+    assert_eq!(doc["doc"], r["doc"], "{doc}");
+    assert_eq!(doc["undo"], Value::Null, "{doc}");
+    let lanes = doc["lanes"].as_array().unwrap().clone();
+    let names: Vec<&str> = lanes.iter().filter_map(|l| l["name"].as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Vocals",
+            "Vocals MIDI",
+            "Drums",
+            "Drums MIDI",
+            "Bass",
+            "Bass MIDI"
+        ]
+    );
+    for pair in lanes.chunks(2) {
+        let (audio, midi) = (&pair[0], &pair[1]);
+        assert_eq!(audio["kind"], "audio", "{audio}");
+        assert_eq!(audio["mute"], false, "{audio}");
+        assert_eq!(audio["regions"], 1, "{audio}");
+        assert_eq!(midi["kind"], "midi", "{midi}");
+        assert_eq!(midi["mute"], true, "{midi}");
+        assert_eq!(midi["destination"], Value::Null, "{midi}");
+        assert!(midi["events"].as_u64().unwrap() > 0, "{midi}");
+    }
+
+    // A synth on Bass MIDI: one step, and no mute changes.
+    let mutes = |d: &Value| -> Vec<Value> {
+        let lanes = d["lanes"].as_array().unwrap();
+        lanes.iter().map(|l| l["mute"].clone()).collect()
+    };
+    let r = run_in(
+        &mut app,
+        &song,
+        "track.set_instrument",
+        json!({"seq": doc["selected_seq"], "lane": lanes[5]["id"], "plugin": "built-in-synth"}),
+    );
+    assert_eq!(r["undo"], "Set Track Instrument", "{r}");
+    let with = app.call("state.get", json!({"target": "document", "window": song}));
+    assert_eq!(with["undo"], "Set Track Instrument", "{with}");
+    assert_eq!(with["lanes"][5]["destination"], "Built-in Synth", "{with}");
+    assert_eq!(mutes(&with), mutes(&doc), "{with}");
+    run_in(&mut app, &song, "edit.undo", json!({}));
+    let undone = wait_for_state(&mut app, &song, "document", |d| d["undo"].is_null());
+    assert_eq!(undone["lanes"][5]["destination"], Value::Null, "{undone}");
+    assert_eq!(mutes(&undone), mutes(&doc), "{undone}");
+
+    // Played into the stems, which start at beat 4 of bar 1, and stopped there.
+    run_in(&mut app, &song, "transport.play_stop", json!({}));
+    app.wait(
+        &song,
+        json!({"condition": "tick_at_least", "tick": 4 * 15_360}),
+    );
+    run_in(&mut app, &song, "transport.play_stop", json!({}));
+    app.wait(&song, json!({"condition": "stopped"}));
+    let t = app.call("state.get", json!({"target": "transport", "window": song}));
+    assert!(
+        t["tick"].as_i64().unwrap() < 32 * 15_360,
+        "it stopped by itself, at the end: {t}"
+    );
+    let ws = app.call("state.get", json!({"target": "windows"}));
+    assert_eq!(ws["alerts"], json!([]), "{ws}");
+    let doc = app.call("state.get", json!({"target": "document", "window": song}));
+    assert_eq!(doc["alert"], Value::Null, "{doc}");
+
+    app.quit();
+    assert_same_folder(&dir, &before);
+}
+
+/// What a stems folder itself rules out is refused before a project is made:
+/// MIDI with no tempo and none given, a name that is no track, and a stem with
+/// no audio. The first imports with a `tempo`, the last with that track left
+/// out.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_refuses_a_stems_folder_it_cannot_import() {
+    use core_control::ErrorCode;
+    let home = temp_home();
+    let dir = stems_folder(home.path(), true);
+    let no_tempo = stems_folder(&home.path().join("no tempo"), false);
+    let (mut app, w) = start_demo(home.path());
+    let windows = window_numbers(&mut app);
+    let refused = |app: &mut App, params: Value, code: ErrorCode, message: &str| {
+        let e = app.call_err(
+            "command.run",
+            json!({"id": "file.import_stems", "params": params, "window": w}),
+        );
+        assert_eq!((e.code, e.message.as_str()), (code, message), "{params}");
+        assert_eq!(window_numbers(app), windows, "{message}: a window opened");
+    };
+
+    refused(
+        &mut app,
+        json!({"path": no_tempo}),
+        ErrorCode::InvalidParams,
+        "file.import_stems: the MIDI gives no tempo: give `tempo`, from 5 to 999 BPM",
+    );
+    refused(
+        &mut app,
+        json!({"path": dir, "leave_out": "Flute"}),
+        ErrorCode::InvalidParams,
+        "file.import_stems: `leave_out`: there is no track named Flute in this folder",
+    );
+    // The drums' WAV is a header alone.
+    let drums = dir.join("Test Song (Drums).wav");
+    std::fs::remove_file(&drums).unwrap();
+    wav(&drums, 0, 0.0);
+    refused(
+        &mut app,
+        json!({"path": dir}),
+        ErrorCode::Failed,
+        "Import Failed: Test Song (Drums).wav holds no audio.",
+    );
+
+    // The same folders, with what was wrong put right.
+    let mut imported = |params: Value| -> Vec<String> {
+        let r = run_in(&mut app, &w, "file.import_stems", params);
+        let tracks = track_list(&mut app, &r["window"]);
+        tracks.into_iter().map(|(_, name)| name).collect()
+    };
+    assert_eq!(
+        imported(json!({"path": dir, "leave_out": "Drums"})),
+        ["Vocals", "Vocals MIDI", "Bass", "Bass MIDI"]
+    );
+    assert_eq!(
+        imported(json!({"path": no_tempo, "tempo": "120"})).len(),
+        6,
+        "every track"
+    );
+    app.quit();
+}
