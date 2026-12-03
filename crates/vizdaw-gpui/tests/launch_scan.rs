@@ -62,7 +62,11 @@ fn no_scan_is_honoured_at_launch(cx: &mut TestAppContext) {
         (vec!["--smoke"], vec![]),
         (vec![], vec![false]),
     ] {
-        let options = LaunchOptions::parse(args.iter().map(|a| a.to_string()), None);
+        let options = LaunchOptions::parse(
+            args.iter().map(|a| a.to_string()),
+            None,
+            std::path::Path::new("/"),
+        );
         let cat = Arc::new(FakeCatalog::new());
         cx.update(|cx| start_plugins(cat.clone(), !options.no_scan, cx));
         assert_eq!(cat.state().scans, scans, "{args:?}");

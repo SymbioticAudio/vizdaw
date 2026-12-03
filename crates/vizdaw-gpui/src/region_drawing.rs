@@ -2,7 +2,8 @@
 //! `WaveformGeometry.bars`, `RegionHandles.fadeInX`/`fadeOutX`): its
 //! body, then, clipped to it, the hatching and `Offline` pill of offline
 //! media or the waveform bars (`Ready` or `Coarse` rows only) under the
-//! gain band, then the fade lines and the outline.
+//! gain band, then the fade lines and the outline, the gain line when the
+//! gain is not 0 dB and the corner handles when asked for.
 //!
 //! The geometry is pure ([`waveform_bars`], [`hatch_lines`],
 //! [`fade_lines`], [`offline_pill_rect`]); [`paint_waveform`] paints rows
@@ -16,6 +17,8 @@ use gpui::{
     Window, fill, point, px, quad,
 };
 use vizdaw_app::arrangement::{Point, Rect, TimeAxis};
+use vizdaw_app::audio_editor::RegionHandle;
+use vizdaw_app::audio_editor::handles;
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_ffi::events::EventRow;
 use vizdaw_ffi::selection::TickRange;
@@ -23,11 +26,9 @@ use vizdaw_ffi::{OverviewRows, OverviewStateRow};
 
 use crate::arrangement::{canvas_rect, colors, paint_text, with_alpha};
 
-/// The gain band's height along a region's top edge (Swift
-/// `RegionHandles.band`): the waveform starts under it.
-pub const BAND: f32 = 4.;
-/// A corner handle's side (Swift `RegionHandles.size`).
-pub const HANDLE: f32 = 7.;
+/// The waveform starts under the gain band; a corner handle's side.
+pub use vizdaw_app::audio_editor::handles::{BAND, SIZE as HANDLE, fade_in_x, fade_out_x};
+
 /// The offline pill's text (Swift `RegionDrawing.draw`).
 pub const OFFLINE: &str = "Offline";
 /// The hatching's spacing.
@@ -104,20 +105,6 @@ pub fn hatch_lines(rect: Rect) -> Vec<(Point, Point)> {
     out
 }
 
-fn share(frames: i64, r: &EventRow) -> f32 {
-    (frames.max(0) as f64 / r.frames.max(1) as f64) as f32
-}
-
-/// Where the fade in ends (Swift `RegionHandles.fadeInX`).
-pub fn fade_in_x(r: &EventRow, rect: Rect) -> f32 {
-    rect.x + share(r.fade_in.length, r).min(1.) * rect.width
-}
-
-/// Where the fade out starts (Swift `RegionHandles.fadeOutX`).
-pub fn fade_out_x(r: &EventRow, rect: Rect) -> f32 {
-    rect.max_x() - share(r.fade_out.length, r).min(1.) * rect.width
-}
-
 /// The fade lines (Swift `RegionDrawing.draw`): a crossfade's X over the
 /// fade-in area, else the fade in's rising line; the fade out's falling
 /// line.
@@ -156,6 +143,17 @@ pub fn offline_pill_rect(r: &EventRow, rect: Rect, width: f32, height: f32) -> O
         height: h,
     };
     (pill.max_x() <= rect.max_x() - 2. && pill.max_y() <= rect.max_y() - 2.).then_some(pill)
+}
+
+/// The gain line: inside the gain band, just below the outline's stroke,
+/// so the selected outline never hides it (`E/RegionDrawing.swift:44-47`).
+pub fn gain_line_rect(rect: Rect) -> Rect {
+    Rect {
+        x: rect.x + 1.,
+        y: rect.y + 2.,
+        width: (rect.width - 2.).max(0.),
+        height: 1.5,
+    }
 }
 
 /// The waveform's rect for rows covering `from_x..to_x` of a region in
@@ -242,6 +240,8 @@ pub(crate) struct RegionDraw {
     pub(crate) rect: Rect,
     pub(crate) offline: bool,
     pub(crate) selected: bool,
+    /// Draw its corner handles.
+    pub(crate) handles: bool,
     /// The rows held and the rects they cover (one, or the pieces of the
     /// take Stop placed here until the region's own rows are held).
     pub(crate) wave: Vec<(Rect, Arc<OverviewRows>)>,
@@ -379,6 +379,25 @@ pub(crate) fn paint_region_with(
             BorderStyle::Solid
         },
     ));
+    // After the outline, below its stroke.
+    if d.row.gain_db != 0. {
+        let g = gain_line_rect(r);
+        window.paint_quad(fill(
+            canvas_rect(o, g.x, g.y, g.width, g.height),
+            colors::gain_line(),
+        ));
+    }
+    if d.handles {
+        for (_, b) in handles::rects(&d.row, r)
+            .iter()
+            .filter(|(h, _)| *h != RegionHandle::Gain)
+        {
+            window.paint_quad(fill(
+                canvas_rect(o, b.x, b.y, b.width, b.height),
+                colors::handle(),
+            ));
+        }
+    }
     if d.offline && pill {
         paint_pill(d, o, window, cx);
     }

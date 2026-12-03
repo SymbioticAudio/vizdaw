@@ -48,16 +48,18 @@ fn moving_past_three_points_begins_a_drag() {
             E::Move {
                 hit: "a",
                 from: p(0., 0.),
-                to: p(4., 0.)
+                to: p(4., 0.),
+                modifiers: Modifiers::OPTION
             },
         ]
     );
     assert_eq!(
-        m.drag(p(9., 2.), NONE),
+        m.drag(p(9., 2.), Modifiers::SHIFT),
         vec![E::Move {
             hit: "a",
             from: p(0., 0.),
-            to: p(9., 2.)
+            to: p(9., 2.),
+            modifiers: Modifiers::SHIFT
         }]
     );
     assert_eq!(

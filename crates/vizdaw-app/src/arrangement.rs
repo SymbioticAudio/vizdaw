@@ -6,6 +6,7 @@
 
 use std::ops::RangeInclusive;
 
+use crate::editor::Snap;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
@@ -297,6 +298,16 @@ impl Rect {
         self.x < o.max_x() && o.x < self.max_x() && self.y < o.max_y() && o.y < self.max_y()
     }
 
+    /// Grown by `by` points a side (`CGRect.insetBy(-by, -by)`).
+    pub fn outset(&self, by: f32) -> Rect {
+        Rect {
+            x: self.x - by,
+            y: self.y - by,
+            width: self.width + 2. * by,
+            height: self.height + 2. * by,
+        }
+    }
+
     /// The part inside `o`, if any.
     pub fn intersection(&self, o: &Rect) -> Option<Rect> {
         let x = self.x.max(o.x);
@@ -353,6 +364,20 @@ impl Geometry {
             y: self.row_top(row) + Self::BLOCK_INSET,
             width: (x1 - x0).max(Self::MIN_BLOCK_WIDTH),
             height: self.lane_height - 2. * Self::BLOCK_INSET,
+        }
+    }
+
+    /// Audio region `r` of row `row` (Swift `regionRect`): inside its
+    /// block.
+    pub fn region_rect(&self, r: &EventRow, row: usize, axis: &TimeAxis) -> Rect {
+        let x0 = axis.x(r.tick);
+        let end = r.tick.saturating_add(r.duration.max(0));
+        let inset = Self::BLOCK_INSET + 1.;
+        Rect {
+            x: x0,
+            y: self.row_top(row) + inset,
+            width: (axis.x(end) - x0).max(Self::MIN_BLOCK_WIDTH),
+            height: (self.lane_height - 2. * inset).max(1.),
         }
     }
 
@@ -535,11 +560,18 @@ pub struct RulerSelection;
 
 impl RulerSelection {
     /// The range between the press (`anchor`, a tick, so it survives
-    /// auto-scroll) and the pointer at `x`; `None` when empty. Slice 3 has
-    /// no Snap setting: the ticks are raw.
-    pub fn range(anchor: i64, x: f32, axis: &TimeAxis) -> Option<TickRange> {
+    /// auto-scroll) and the pointer at `x`, both ends snapped by `snap`
+    /// over `meter`; `None` when empty (Swift `RulerSelection.range`).
+    pub fn range(
+        anchor: i64,
+        x: f32,
+        axis: &TimeAxis,
+        snap: &Snap,
+        meter: &[MeterEntryRow],
+    ) -> Option<TickRange> {
         let other = axis.tick_at(x);
-        let (a, b) = (anchor.min(other), anchor.max(other));
+        let a = snap.apply(anchor.min(other), meter);
+        let b = snap.apply(anchor.max(other), meter);
         (b > a).then_some(TickRange { start: a, end: b })
     }
 }
