@@ -18,6 +18,10 @@ fn exe() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_vizdaw-scan"))
 }
 
+/// The limit of a scan that has to succeed: wide, as the machine may be
+/// busy. The hanger takes all of it, and is still found out.
+const SCAN_LIMIT: Duration = Duration::from_secs(15);
+
 fn req(id: Option<&str>, timeout: Duration) -> ScanRequest {
     ScanRequest {
         format: PluginFormat::Vst3,
@@ -127,17 +131,14 @@ fn a_full_scan_records_each_class() {
     let copy = d.path().join("Copy.vst3");
     test_plugins::copy_vst3_bundle(&copy);
     let src = Source::vst3_bundle(&copy);
-    let entries = scan_source(exe(), &src, Duration::from_millis(3000));
+    let entries = scan_source(exe(), &src, SCAN_LIMIT);
     assert_eq!(entries.len(), 8);
     let mut cat = Catalog::new();
     assert_eq!(
         cat.mark_found(std::slice::from_ref(&src)),
         vec![src.clone()]
     );
-    assert_eq!(
-        scan_all(&mut cat, exe(), &[src], |_| Duration::from_millis(3000)),
-        1
-    );
+    assert_eq!(scan_all(&mut cat, exe(), &[src], |_| SCAN_LIMIT), 1);
     let status = |id: &str| cat.status(PluginFormat::Vst3, id).unwrap();
     assert_eq!(status(VST3_GAIN_ID), PluginStatus::Ok);
     assert_eq!(status(VST3_SYNTH_ID), PluginStatus::Ok);

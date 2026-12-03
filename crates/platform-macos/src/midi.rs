@@ -1273,9 +1273,9 @@ mod tests {
     }
 
     /// The ports of the devices this Mac knows, offline ones too (a virtual
-    /// source has one name only): each goes by its display name, which
-    /// starts with its device's name. Only reads; with no device there is
-    /// nothing to check.
+    /// source has one name only): each goes by the display name CoreMIDI has
+    /// for it, whatever form its driver gave that. Only reads; with no
+    /// device there is nothing to check.
     #[test]
     fn a_devices_ports_go_by_their_display_names() {
         use objc2_core_midi::{
@@ -1286,7 +1286,6 @@ mod tests {
         // SAFETY: queries of the MIDI server, each index below its count.
         unsafe {
             for d in (0..MIDIGetNumberOfDevices()).map(|d| MIDIGetDevice(d)) {
-                let device = cfstring_property(d, kMIDIPropertyName).unwrap_or_default();
                 for e in (0..MIDIDeviceGetNumberOfEntities(d)).map(|e| MIDIDeviceGetEntity(d, e)) {
                     for s in (0..MIDIEntityGetNumberOfSources(e)).map(|s| MIDIEntityGetSource(e, s))
                     {
@@ -1299,8 +1298,11 @@ mod tests {
                             ..p
                         };
                         let info = online.info().unwrap();
-                        assert!(info.name.starts_with(&device), "{device:?}: {info:?}");
-                        assert!(info.name.ends_with(&info.short), "{device:?}: {info:?}");
+                        let own = cfstring_property(s, kMIDIPropertyName).unwrap_or_default();
+                        let shown = cfstring_property(s, kMIDIPropertyDisplayName)
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| own.clone());
+                        assert_eq!((&info.name, &info.short), (&shown, &own));
                         seen += 1;
                     }
                 }

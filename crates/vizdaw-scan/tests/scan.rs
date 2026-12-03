@@ -5,12 +5,19 @@ use core_host::catalog::{Catalog, PluginStatus, Source};
 use core_host::scan::{ScanOutcome, ScanReply, ScanRequest, run, scan_all};
 use core_model::mixer::PluginFormat;
 use std::path::Path;
-use std::time::Duration;
+#[cfg(unix)]
+use std::process::ExitStatus;
+use std::time::{Duration, SystemTime};
 use test_plugins::{Crash, set_crash};
 
 fn exe() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_vizdaw-scan"))
 }
+
+/// The limit of a scan that has to succeed: wide, as macOS checks each new
+/// library and the machine may be busy. The hanger takes all of it, and is
+/// still found out.
+const SCAN_LIMIT: Duration = Duration::from_secs(15);
 
 fn req(id: Option<&str>, timeout: Duration) -> ScanRequest {
     ScanRequest {
@@ -130,6 +137,7 @@ fn every_kind_of_crash_gives_its_signal() {
 #[test]
 fn a_crash_is_not_a_death_by_signal_for_the_system() {
     use std::os::unix::process::ExitStatusExt;
+    let began = SystemTime::now();
     let name = format!("vizdaw-scan-test-{}", std::process::id());
     let scanners = tempfile::tempdir().unwrap();
     let scanner = scanners.path().join(&name);
@@ -144,24 +152,81 @@ fn a_crash_is_not_a_death_by_signal_for_the_system() {
         Crash::Chained,
     ] {
         set_crash(&copy, how);
-        let status = std::process::Command::new(&scanner)
-            .args(["--format", "clap", "--id", "vizdaw.test.crasher", "--path"])
+        let mut cmd = std::process::Command::new(&scanner);
+        cmd.args(["--format", "clap", "--id", "vizdaw.test.crasher", "--path"])
             .arg(&copy)
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
+            .stderr(std::process::Stdio::null());
+        let status = status_within(&mut cmd, Duration::from_secs(30));
+        let status = status.unwrap_or_else(|| panic!("{how:?}: the scanner hangs"));
         if status.signal().is_some() {
             deaths.push((how, status));
         }
     }
     // Both at once, so a failure shows what the deaths cost.
-    assert_eq!((new_report(&name), deaths), (None, vec![]));
+    assert_eq!((new_report(&name, began), deaths), (None, vec![]));
 }
 
-/// The system's crash report of program `name` (macOS), if one appears
-/// within a few seconds.
+/// `cmd`'s exit status; `None` when it runs past `limit` (then killed).
+#[cfg(unix)]
+fn status_within(cmd: &mut std::process::Command, limit: Duration) -> Option<ExitStatus> {
+    let mut child = cmd.spawn().unwrap();
+    let until = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < until {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hanging_child_is_given_up_on() {
+    let began = std::time::Instant::now();
+    let mut cmd = std::process::Command::new("sleep");
+    let status = status_within(cmd.arg("8"), Duration::from_millis(200));
+    assert_eq!(status, None);
+    assert!(began.elapsed() < Duration::from_secs(8));
+}
+
+/// Whether `file`, last written at `written`, is a crash report of program
+/// `name` from `began` on: "<name>-2026-12-02-153340.ips".
 #[cfg(target_os = "macos")]
-fn new_report(name: &str) -> Option<String> {
+fn is_report(file: &str, written: SystemTime, name: &str, began: SystemTime) -> bool {
+    let date = file
+        .strip_prefix(name)
+        .and_then(|f| f.strip_prefix('-'))
+        .is_some_and(|f| f.starts_with(|c: char| c.is_ascii_digit()));
+    date && file.ends_with(".ips") && written >= began
+}
+
+/// Another process ID that begins with the same digits, and an old report
+/// of a process that had the same ID, are not this program's.
+#[cfg(target_os = "macos")]
+#[test]
+fn only_this_runs_own_report_counts() {
+    let began = SystemTime::now();
+    let old = began - Duration::from_secs(60);
+    let is = |file: &str, written| is_report(file, written, "vizdaw-scan-test-731", began);
+    assert!(is("vizdaw-scan-test-731-2026-12-02-153340.ips", began));
+    assert!(is("vizdaw-scan-test-731-2026-12-02-153340.000.ips", began));
+    for other in [
+        "vizdaw-scan-test-7310-2026-12-02-153340.ips",
+        "vizdaw-scan-2026-12-02-153340.ips",
+        "vizdaw-scan-test-731-2026-12-02-153340.txt",
+    ] {
+        assert!(!is(other, began), "{other}");
+    }
+    assert!(!is("vizdaw-scan-test-731-2026-12-02-153340.ips", old));
+}
+
+/// The system's crash report of program `name` (macOS) since `began`, if
+/// one appears within a few seconds.
+#[cfg(target_os = "macos")]
+fn new_report(name: &str, began: SystemTime) -> Option<String> {
     let home = std::env::var_os("HOME")?;
     let dir = Path::new(&home).join("Library/Logs/DiagnosticReports");
     let start = std::time::Instant::now();
@@ -175,7 +240,9 @@ fn new_report(name: &str) -> Option<String> {
         };
         for e in entries.flatten() {
             let file = e.file_name().to_string_lossy().into_owned();
-            if file.starts_with(name) && file.ends_with(".ips") {
+            // One whose time cannot be read is taken for a new one.
+            let written = e.metadata().and_then(|m| m.modified()).unwrap_or(began);
+            if is_report(&file, written, name, began) {
                 return Some(file);
             }
         }
@@ -185,7 +252,7 @@ fn new_report(name: &str) -> Option<String> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn new_report(_: &str) -> Option<String> {
+fn new_report(_: &str, _: SystemTime) -> Option<String> {
     None
 }
 
@@ -201,7 +268,7 @@ fn a_full_scan_fills_the_catalog_and_the_cache_follows_the_mtime() {
     let mut cat = Catalog::new();
     let todo = cat.mark_found(std::slice::from_ref(&src));
     assert_eq!(todo, vec![src.clone()]);
-    let n = scan_all(&mut cat, exe(), &todo, |_| Duration::from_millis(3000));
+    let n = scan_all(&mut cat, exe(), &todo, |_| SCAN_LIMIT);
     assert_eq!(n, 1);
     let status = |id: &str| cat.status(PluginFormat::Clap, id).unwrap();
     for id in ["gain", "ducker", "synth4", "nan"] {

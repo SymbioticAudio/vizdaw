@@ -403,7 +403,14 @@ mod tests {
             sh(&format!("{line}; exit 211")),
             ScanOutcome::Crashed(Some(11))
         );
-        assert_eq!(sh("kill -SEGV $$"), ScanOutcome::Crashed(Some(11)));
+        // SIGKILL, as the system makes no crash report (and shows no
+        // window) for it; which signal it was comes from the status.
+        assert_eq!(sh("kill -KILL $$"), ScanOutcome::Crashed(Some(9)));
+        use std::os::unix::process::ExitStatusExt;
+        for sig in [6, 11] {
+            let status = std::process::ExitStatus::from_raw(sig);
+            assert_eq!(signal_of(&status), Some(sig));
+        }
         // The line can be lost past the output cap, or behind a helper
         // that holds the pipe: the status alone has to do.
         assert_eq!(
