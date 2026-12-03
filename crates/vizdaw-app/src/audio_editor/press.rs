@@ -15,21 +15,14 @@
 //! `idle` and the next press can end it with no undo step when the view
 //! never sees its release.
 
-use vizdaw_ffi::edit::{AudioEdit, EditCommand};
+use vizdaw_ffi::edit::EditCommand;
 
 use super::geometry::{self, AudioHandle};
-use super::handles::{self, FADE_SHAPES, RegionHandle};
+use super::handles::{self, RegionHandle, ShapeItem};
 use super::{AudioEditorEntry, EditedRegion, FrameAxis};
 use crate::arrangement::{DEAD_ZONE, Point, Rect};
 use crate::document::DocumentModel;
 use crate::editor::{GESTURE_OPEN, PaneView};
-
-/// A shape menu item: its title, whether it is checked, and the edit it
-/// sends (`None`: the same shape, which still lists and sends nothing).
-pub type ShapeItem = (String, bool, Option<EditCommand>);
-
-/// "Remove Crossfade" (`E/RegionDrawing.swift:304`).
-pub const REMOVE_CROSSFADE: &str = "Remove Crossfade";
 
 /// A press on a handle (`E/AudioEditorCanvas.swift:35-47`). Opaque: the
 /// view holds it from the press to the release or the cancel.
@@ -316,31 +309,6 @@ impl DocumentModel {
         let r = self.edited_region()?.row;
         let rect = geometry::region_rect(&r, &self.audio_axis(), wave);
         let h = handles::fade_area(at, &r, rect)?;
-        let current = if h == RegionHandle::FadeOut {
-            r.fade_out.shape
-        } else {
-            r.fade_in.shape
-        };
-        let fade = handles::handle_label(h);
-        let mut items: Vec<ShapeItem> = FADE_SHAPES
-            .iter()
-            .map(|&(shape, title)| {
-                (
-                    format!("{fade}: {title}"),
-                    shape == current,
-                    handles::shape_command(&r, h, shape),
-                )
-            })
-            .collect();
-        if h == RegionHandle::Crossfade {
-            items.push((
-                REMOVE_CROSSFADE.into(),
-                false,
-                Some(EditCommand::Audio {
-                    edit: AudioEdit::RemoveCrossfade { event: r.id },
-                }),
-            ));
-        }
-        Some((h, items))
+        Some((h, handles::shape_items(&r, h)))
     }
 }

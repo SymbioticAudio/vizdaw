@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The file types org.vizdaw.VizDAW.desktop opens that the shared MIME
+     database may not have. A .vizdaw project is a folder, so it has none. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-vizdaw-midi-clip">
+    <comment>MIDI Clip File</comment>
+    <glob pattern="*.midi2"/>
+  </mime-type>
+  <mime-type type="application/x-dawproject">
+    <comment>DAWproject</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.dawproject"/>
+  </mime-type>
+  <mime-type type="application/x-aaf">
+    <comment>AAF</comment>
+    <glob pattern="*.aaf"/>
+  </mime-type>
+</mime-info>

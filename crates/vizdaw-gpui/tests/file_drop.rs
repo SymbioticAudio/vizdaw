@@ -5,16 +5,18 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use gpui::Entity;
 use gpui::{
-    ExternalPaths, FileDropEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, WindowHandle, point, px,
+    ExternalPaths, FileDropEvent, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, WindowHandle, point, px,
 };
 use vizdaw_app::DocumentStore;
-use vizdaw_app::testing::{FakeSession, JobRequest, demo_fake, lane_row};
+use vizdaw_app::editor::{DetailEditorKind, EditorTarget};
+use vizdaw_app::testing::{FakeSession, JobRequest, demo_fake, lane_row, region_out_fake};
 use vizdaw_ffi::ImportTargetRow;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
-use vizdaw_gpui::DocumentWindow;
 use vizdaw_gpui::registry::Element;
+use vizdaw_gpui::{AppState, DocumentWindow};
 
 /// One bar of 4/4, in ticks: 160 points at the default zoom.
 const BAR: i64 = 61_440;
@@ -61,6 +63,7 @@ fn with_blocks() -> FakeSession {
 }
 
 struct Setup {
+    app: Entity<AppState>,
     fake: Arc<FakeSession>,
     window: WindowHandle<DocumentWindow>,
     cx: VisualTestContext,
@@ -75,9 +78,7 @@ fn setup_all(cx: &mut TestAppContext, fakes: Vec<FakeSession>) -> Vec<Setup> {
         Box::new(move || Ok(queue.lock().unwrap().remove(0))),
         Box::new(|_| Ok(Arc::new(demo_fake()))),
     );
-    cx.update(|cx| {
-        vizdaw_gpui::install(store, cx);
-    });
+    let app = cx.update(|cx| vizdaw_gpui::install(store, cx));
     fakes
         .into_iter()
         .map(|fake| {
@@ -85,6 +86,7 @@ fn setup_all(cx: &mut TestAppContext, fakes: Vec<FakeSession>) -> Vec<Setup> {
             let vcx = VisualTestContext::from_window(window.into(), cx);
             vcx.run_until_parked();
             Setup {
+                app: app.clone(),
                 fake,
                 window,
                 cx: vcx,
@@ -281,4 +283,227 @@ fn a_drop_acts_on_its_own_window(cx: &mut TestAppContext) {
     a.drop_files(&f, at);
     assert_eq!(a.jobs().len(), 1);
     assert!(b.jobs().is_empty());
+}
+
+// ---------------------------------------------------------------------
+// The piano roll's region strip (slice 10q Task 8)
+
+const TONE: &str = "Region tone on Loop, bar 1, gain 0.0 dB";
+const LOOP: u64 = 33;
+
+/// Song's roll in the pane, on `region_out_fake`.
+fn song_roll(cx: &mut TestAppContext) -> Setup {
+    let mut w = setup(cx, region_out_fake());
+    w.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 360. + 96.));
+    w.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::PianoRoll),
+        )
+    });
+    w.cx.run_until_parked();
+    w
+}
+
+impl Setup {
+    fn doc(&self) -> vizdaw_app::DocId {
+        self.window.read_with(&self.cx, |v, _| v.doc()).unwrap()
+    }
+
+    fn update_model(&mut self, f: impl FnOnce(&mut vizdaw_app::DocumentModel)) {
+        let doc = self.doc();
+        self.app.update(&mut self.cx, |a, cx| {
+            a.store.with_document(doc, |d, _| f(d));
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn element(&mut self, role: &str, label: &str) -> Element {
+        let all = self
+            .window
+            .read_with(&self.cx, |v, _| v.registry().borrow().elements().to_vec())
+            .unwrap();
+        all.iter()
+            .find(|e| e.role == role && e.label == label)
+            .unwrap_or_else(|| panic!("no {role} {label:?} in {all:#?}"))
+            .clone()
+    }
+
+    /// The tone region's centre, on the strip.
+    fn tone(&mut self) -> Point<Pixels> {
+        self.element("button", TONE).bounds.center()
+    }
+
+    /// A point `dx` right of the strip's region end, on its line.
+    fn past_the_region(&mut self) -> Point<Pixels> {
+        let tone = self.element("button", TONE).bounds;
+        point(tone.origin.x + tone.size.width + px(40.), tone.center().y)
+    }
+}
+
+#[gpui::test]
+fn a_file_dropped_on_the_strip_lands_on_its_track(cx: &mut TestAppContext) {
+    let mut w = song_roll(cx);
+    let (_dir, f) = files(&["tone.wav"]);
+    let at = w.tone();
+    w.drop_files(&f, at);
+    let jobs = w.jobs();
+    assert_eq!(jobs.len(), 1, "{jobs:#?}");
+    let JobRequest::Import { paths, target } = &jobs[0] else {
+        panic!("an audio import: {jobs:#?}");
+    };
+    assert_eq!(paths, &[s(&f[0])]);
+    let t = target.expect("a target");
+    assert_eq!((t.seq, t.lane), (3, Some(LOOP)));
+    assert!(t.tick > 0, "the region's middle, not bar 1: {t:?}");
+}
+
+#[gpui::test]
+fn a_file_dropped_past_the_region_goes_to_the_edit_track(cx: &mut TestAppContext) {
+    let mut w = song_roll(cx);
+    let edit = {
+        let mut lane = None;
+        w.update_model(|d| lane = d.roll_edit_lane());
+        lane.expect("an edit track")
+    };
+    let (_dir, f) = files(&["tone.wav", "a.mid"]);
+    let at = w.past_the_region();
+    w.drop_files(&f, at);
+    let jobs = w.jobs();
+    assert_eq!(jobs.len(), 2, "{jobs:#?}");
+    let JobRequest::ImportMidi(req) = &jobs[0] else {
+        panic!("first the MIDI import: {jobs:#?}");
+    };
+    assert_eq!((req.seq, req.lane), (3, Some(edit.lane)));
+    let JobRequest::Import { target, .. } = &jobs[1] else {
+        panic!("then the audio: {jobs:#?}");
+    };
+    assert_eq!(target.map(|t| t.lane), Some(Some(edit.lane)));
+}
+
+#[gpui::test]
+fn a_midi_file_dropped_on_the_strip_imports_as_midi(cx: &mut TestAppContext) {
+    let mut w = song_roll(cx);
+    let (_dir, f) = files(&["c.midi2"]);
+    let at = w.tone();
+    w.drop_files(&f, at);
+    let jobs = w.jobs();
+    assert_eq!(jobs.len(), 1, "no audio job: {jobs:#?}");
+    let JobRequest::ImportMidi(req) = &jobs[0] else {
+        panic!("a MIDI import: {jobs:#?}");
+    };
+    assert_eq!((req.seq, req.lane), (3, Some(LOOP)));
+    assert_eq!(req.path, s(&f[0]));
+}
+
+#[gpui::test]
+fn a_drop_over_the_notes_imports_nothing(cx: &mut TestAppContext) {
+    let mut w = song_roll(cx);
+    let (_dir, f) = files(&["tone.wav"]);
+    let notes = w.element("group", "Piano Roll").bounds;
+    w.drop_files(&f, notes.center());
+    assert!(w.jobs().is_empty());
+}
+
+#[gpui::test]
+fn a_drop_over_a_sheet_imports_nothing(cx: &mut TestAppContext) {
+    let mut w = song_roll(cx);
+    let (_dir, f) = files(&["tone.wav"]);
+    let at = w.tone();
+    w.update_model(|d| d.show_for_daw());
+    let shown = w.window.read_with(&w.cx, |v, _| v.sheet_label()).unwrap();
+    assert!(shown.is_some(), "a sheet is up");
+    w.drop_files(&f, at);
+    assert!(w.jobs().is_empty());
+}
+
+#[gpui::test]
+fn a_drop_on_a_torn_off_roll_uses_its_own_slot(cx: &mut TestAppContext) {
+    let mut w = song_roll(cx);
+    w.cx.simulate_keystrokes("secondary-alt-1");
+    w.cx.run_until_parked();
+    let editors: Vec<WindowHandle<DocumentWindow>> = w.app.read_with(&w.cx, |a, _| {
+        a.windows()
+            .iter()
+            .filter_map(|x| match x.kind {
+                vizdaw_gpui::WindowKind::Editor(_) => x.document_window(),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(editors.len(), 1, "the roll is in a window");
+    let h = editors[0];
+    let tone = h
+        .read_with(&w.cx, |v, _| v.registry().borrow().elements().to_vec())
+        .unwrap()
+        .into_iter()
+        .find(|e| e.role == "button" && e.label == TONE)
+        .expect("the torn-off strip's region");
+    let (_dir, f) = files(&["tone.wav"]);
+    let mut wcx = VisualTestContext::from_window(h.into(), &w.cx);
+    let paths = ExternalPaths(f.iter().cloned().collect());
+    let at = tone.bounds.center();
+    wcx.simulate_event(FileDropEvent::Entered {
+        position: at,
+        paths,
+    });
+    wcx.simulate_event(FileDropEvent::Submit { position: at });
+    wcx.run_until_parked();
+    w.cx.run_until_parked();
+    let jobs = w.jobs();
+    assert_eq!(jobs.len(), 1, "{jobs:#?}");
+    let JobRequest::Import { target, .. } = &jobs[0] else {
+        panic!("an audio import: {jobs:#?}");
+    };
+    assert_eq!(target.map(|t| (t.seq, t.lane)), Some((3, Some(LOOP))));
+}
+
+#[gpui::test]
+fn a_drop_over_the_strips_menu_imports_nothing(cx: &mut TestAppContext) {
+    let mut w = setup(cx, {
+        let f = region_out_fake();
+        let mut r = vizdaw_ffi::events::EventRow::blank(
+            8,
+            0,
+            vizdaw_ffi::events::EventKindRow::AudioRegion,
+        );
+        r.duration = 61_440;
+        r.media = Some(5);
+        r.frames = 96_000;
+        r.fade_in.length = 12_000;
+        f.set_events(3, 33, vec![r]);
+        f
+    });
+    w.update_model(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 360. + 96.));
+    w.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::PianoRoll),
+        )
+    });
+    w.cx.simulate_resize(gpui::size(px(1152.), px(720.)));
+    w.cx.run_until_parked();
+    let tone = w
+        .window
+        .read_with(&w.cx, |v, _| v.registry().borrow().elements().to_vec())
+        .unwrap()
+        .into_iter()
+        .find(|e| e.role == "button" && e.label.starts_with("Region tone on Loop"))
+        .expect("the tone region")
+        .bounds;
+    let fade = point(tone.origin.x + px(2.), tone.center().y);
+    w.cx.simulate_mouse_down(fade, MouseButton::Right, gpui::Modifiers::none());
+    w.cx.simulate_mouse_up(fade, MouseButton::Right, gpui::Modifiers::none());
+    w.cx.run_until_parked();
+    let item = w
+        .window
+        .read_with(&w.cx, |v, _| v.registry().borrow().elements().to_vec())
+        .unwrap()
+        .into_iter()
+        .find(|e| e.role == "menuitem")
+        .expect("the fade menu is up");
+    let (_dir, f) = files(&["tone.wav"]);
+    w.drop_files(&f, item.bounds.center());
+    assert!(w.jobs().is_empty(), "{:#?}", w.jobs());
 }

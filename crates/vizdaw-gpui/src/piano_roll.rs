@@ -62,6 +62,7 @@ use crate::arrangement::{
 };
 use crate::detail_pane;
 use crate::expression_pane::{self, ExpressionState};
+use crate::fade_menu::FadeMenu;
 use crate::list_editor::{Entry, bar_menu};
 use crate::region_strip::{self, StripState};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -193,6 +194,8 @@ pub struct PianoRoll {
     pub(crate) strip_layout: Rc<Cell<Bounds<Pixels>>>,
     /// The strip's tool machine and region move.
     pub(crate) strip_pointer: StripPointer,
+    /// The strip's fade-shape menu (a right click in a fade).
+    pub(crate) strip_menu: Option<FadeMenu>,
     /// The strip has asked for the mixer (once per mounting).
     pub(crate) mixer_asked: Rc<Cell<bool>>,
     /// The expression pane's bounds at the last draw (zero while it is
@@ -229,6 +232,7 @@ impl PianoRoll {
             cursor: CursorKind::Arrow,
             strip_layout: Rc::default(),
             strip_pointer: StripPointer::default(),
+            strip_menu: None,
             mixer_asked: Rc::default(),
             expression_layout: Rc::default(),
             expression_stroke: ExpressionStroke::default(),
@@ -311,7 +315,8 @@ impl PianoRoll {
 
     /// Closes the bar's menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
-        self.menu.take().is_some()
+        let strip = self.strip_menu.take().is_some();
+        self.menu.take().is_some() || strip
     }
 
     /// The notes' area height (under the ruler) at the last draw.
@@ -350,6 +355,7 @@ impl PianoRoll {
         self.centred_on = None;
         self.revealed = None;
         self.menu = None;
+        self.strip_menu = None;
         self.mounted = false;
         self.notes_drawn.set(0);
         self.playhead.set(None);
@@ -1438,12 +1444,10 @@ impl DocumentWindow {
     /// `x` (Swift `RulerSelection.range`); `None` when empty.
     fn roll_ruler_range(&self, anchor: i64, x: f32, cx: &App) -> Option<TickRange> {
         let slot = self.piano_roll.slot;
-        let other = self.piano_roll.axis.tick_at(x);
+        let axis = self.piano_roll.axis;
         self.read_model(cx, |d| {
             let (snap, meter) = roll_snap(d, slot);
-            let a = snap.apply(anchor.min(other), &meter);
-            let b = snap.apply(anchor.max(other), &meter);
-            (b > a).then_some(TickRange { start: a, end: b })
+            vizdaw_app::arrangement::RulerSelection::range(anchor, x, &axis, &snap, &meter)
         })
         .flatten()
     }
@@ -1581,7 +1585,9 @@ impl DocumentWindow {
 
     /// The window lost the keyboard: a ruler press and a held key end,
     /// and a press still held is dropped (its release may go elsewhere);
-    /// a released drag waiting on Busy is left to the poll's tick.
+    /// a released drag waiting on Busy is left to the poll's tick. A
+    /// strip drag and an expression stroke are cancelled too, each on
+    /// its own gesture serial.
     pub(crate) fn roll_deactivated(&mut self, cx: &mut Context<Self>) {
         let slot = self.piano_roll.slot;
         self.piano_roll._auto_scroll = None;
@@ -1593,6 +1599,8 @@ impl DocumentWindow {
             self.piano_roll.drag_at = None;
             self.with_roll_pointer(cx, |d, p, f| d.roll_deactivated_in(slot, p, f));
         }
+        self.cancel_strip(cx);
+        self.cancel_expression(cx);
     }
 
     /// The roll goes out of sight: its ruler press, held key and drag

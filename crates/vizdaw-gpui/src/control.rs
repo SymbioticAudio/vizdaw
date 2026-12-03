@@ -37,7 +37,8 @@
 //! chores, `midi.inject` and the `step.*` commands; `state.get
 //! record|input`, step entry and the transport marks in `state.get
 //! editor`, the click in `state.get transport`; `ui.key` finds step
-//! entry's keys while it is on. Everything else answers `unavailable`.
+//! entry's keys while it is on. Slice 10q adds `ui.drag`, sent whole in
+//! one tick. Everything else answers `unavailable`.
 //!
 //! A `wait` is not answered in the tick it is taken unless it already
 //! holds: it joins a list the pump checks every tick against fresh facts,
@@ -69,7 +70,7 @@ use core_control::wait::{self, DocFacts, Facts, WaitCondition};
 use core_control::{Config, ControlError, ErrorCode, Server, StartError};
 use gpui::{
     AnyWindowHandle, App, Global, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, PlatformInput, WindowHandle,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, WindowHandle,
 };
 use serde_json::{Value, json};
 use vizdaw_app::audio_prefs;
@@ -93,20 +94,24 @@ use crate::transport_fields::NO_FIELDS;
 pub mod co_producer;
 pub(crate) mod files;
 mod measure;
+#[cfg(test)]
+mod tests;
 
 thread_local! {
     static CHANNEL_CLICK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// True while a `ui.click` from the control channel is being delivered.
-/// A control whose mouse click opens a menu (which would track modally in
-/// the app the channel drives) does something else for this one: the
-/// Add Track row sets the status, a track header's row toggles mute.
+/// True while a `ui.click` or `ui.drag` from the control channel is being
+/// delivered. A control whose mouse click opens a menu (which would track
+/// modally in the app the channel drives) does something else for this
+/// one: the Add Track row sets the status, a track header's row toggles
+/// mute.
 pub fn is_channel_click() -> bool {
     CHANNEL_CLICK.with(Cell::get)
 }
 
-/// Marks a channel click for its life; cleared even if a handler panics.
+/// Marks a channel click or drag for its life; cleared even if a handler
+/// panics.
 struct ChannelClick;
 
 impl ChannelClick {
@@ -674,6 +679,16 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
             fresh_frame(handle, cx)?;
             let at = gpui::point(gpui::px(*x as f32), gpui::px(*y as f32));
             click_at(handle, at, *button, *count, *modifiers, cx)
+        }
+        Command::UiDrag {
+            window,
+            from,
+            to,
+            steps,
+            modifiers,
+        } => {
+            let (handle, registry) = ui_window(window.as_ref(), cx)?;
+            drag(handle, &registry, from, to, *steps, *modifiers, cx)
         }
         Command::UiKey {
             window,
@@ -1470,20 +1485,121 @@ fn click(
     if moved {
         fresh_frame(handle, cx)?;
     }
-    let at = {
-        let registry = registry.borrow();
-        let e = registry.resolve(id)?;
-        // The centre of the part that shows: a block wider than the
-        // canvas is clicked where it is drawn.
-        let Some(shown) = registry.visible_part(e) else {
-            return Err(ControlError::new(
-                ErrorCode::Failed,
-                format!("{} is scrolled out of view.", e.label),
-            ));
-        };
-        shown.center()
-    };
+    let at = element_point(registry, id)?;
     click_at(handle, at, button, count, modifiers, cx)
+}
+
+/// Where a click or a drag's end on element `id` goes: the centre of the
+/// part that shows (a block wider than the canvas is pressed where it is
+/// drawn). Read it from a fresh frame.
+fn element_point(registry: &SharedRegistry, id: &str) -> Result<Point<Pixels>, ControlError> {
+    let registry = registry.borrow();
+    let e = registry.resolve(id)?;
+    let Some(shown) = registry.visible_part(e) else {
+        return Err(ControlError::new(
+            ErrorCode::Failed,
+            format!("{} is scrolled out of view.", e.label),
+        ));
+    };
+    Ok(shown.center())
+}
+
+/// `ui.drag`: the left button pressed at `from`, `steps` moves in a
+/// straight line to `to` and the release there, dispatched through the
+/// window's hit-testing as a user's drag is, the modifiers on every
+/// event. Both ends are found before anything is pressed. Handlers see
+/// [`is_channel_click`] for the whole drag. The window is drawn before
+/// each event: some listeners are painted only once a press began.
+///
+/// Nothing but the window closing stops a drag part-way: that answers
+/// [`gone`], and [`end_broken_drag`] ends what the press began.
+fn drag(
+    handle: AnyWindowHandle,
+    registry: &SharedRegistry,
+    from: &Pointer,
+    to: &Pointer,
+    steps: u32,
+    modifiers: keys::Modifiers,
+    cx: &mut App,
+) -> Result<Value, ControlError> {
+    fresh_frame(handle, cx)?;
+    let end = |p: &Pointer| match p {
+        Pointer::Element(r) => element_point(registry, &r.id),
+        Pointer::Point { x, y } => Ok(gpui::point(gpui::px(*x as f32), gpui::px(*y as f32))),
+    };
+    let (from, to) = (end(from)?, end(to)?);
+    let modifiers = gpui_modifiers(modifiers);
+    // The window's document, unless another stroke already holds its
+    // gesture (this drag's press then opens none).
+    let app = AppState::global(cx);
+    let doc = {
+        let s = app.read(cx);
+        let entry = s.windows().iter().find(|w| w.handle == handle);
+        entry
+            .map(|w| w.doc)
+            .filter(|doc| s.store.document(*doc).is_some_and(|d| !d.gesture_open()))
+    };
+    let _channel = ChannelClick::begin();
+    let press = PlatformInput::MouseDown(MouseDownEvent {
+        button: MouseButton::Left,
+        position: from,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    });
+    let moves = (1..=steps).map(|k| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: from + (to - from) * (k as f32 / steps as f32),
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        })
+    });
+    let release = PlatformInput::MouseUp(MouseUpEvent {
+        button: MouseButton::Left,
+        position: to,
+        modifiers,
+        click_count: 1,
+    });
+    let events = std::iter::once(press).chain(moves).chain([release]);
+    for event in events {
+        let sent = fresh_frame(handle, cx).and_then(|()| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })
+                .map_err(|_| gone())
+        });
+        if let Err(e) = sent {
+            end_broken_drag(doc, cx);
+            return Err(e);
+        }
+    }
+    Ok(json!({
+        "window": number(handle),
+        "events": steps + 2,
+        "x": f32::from(to.x),
+        "y": f32::from(to.y),
+    }))
+}
+
+/// A `ui.drag` lost its window after the press: the gesture it opened on
+/// `doc` is cancelled now (the window's views are released only once the
+/// tick's update ends), and what GPUI is dragging (a row) is let go, or
+/// the next mouse-up in another window would drop it there.
+fn end_broken_drag(doc: Option<DocId>, cx: &mut App) {
+    if let Some(doc) = doc {
+        AppState::global(cx).update(cx, |s, cx| {
+            s.store.with_document(doc, |d, _| d.cancel_gesture());
+            cx.notify();
+        });
+    }
+    for w in cx.windows() {
+        if w.update(cx, |_, window, cx| cx.stop_active_drag(window))
+            .is_ok()
+        {
+            break;
+        }
+    }
 }
 
 /// A mouse down and up at window point `at` (top-left origin, in points),
@@ -1543,8 +1659,8 @@ fn click_at(
 /// locked or the window is hidden. The draw marks the frame for the next
 /// real frame to present. The pump calls this from its own top-level
 /// update (a timer), never from inside a draw. Always drawn: the calls
-/// that need it (`ui.tree`, `ui.click`, `ui.screenshot`, and `ui.key`
-/// before every stroke, so the document's keyboard focus is this
+/// that need it (`ui.tree`, `ui.click`, `ui.drag`, `ui.screenshot`, and
+/// `ui.key` before every stroke, so the document's keyboard focus is this
 /// moment's when the stroke is routed) are rare next to frames.
 fn fresh_frame(any: AnyWindowHandle, cx: &mut App) -> Result<(), ControlError> {
     any.update(cx, |_, window, cx| {
@@ -1875,8 +1991,8 @@ pub(crate) fn target(window: Option<&WindowRef>, cx: &App) -> Result<WindowEntry
     }
 }
 
-/// The window `ui.tree` and `ui.click` act in, and its element registry:
-/// as [`target`], or the Plugin Manager, which is no document's window
+/// The window `ui.tree`, `ui.click` and `ui.drag` act in, and its element
+/// registry: as [`target`], or the Plugin Manager, which is no document's window
 /// (so is not in [`AppState::windows`]), when `window` is its number.
 fn ui_window(
     window: Option<&WindowRef>,
@@ -1975,7 +2091,7 @@ fn not_yet(what: &str) -> ControlError {
              settings.co_producer / settings.co_producer_metrics / \
              settings.delete_time_records / settings.co_producer_answer / automation.write, \
              state.get transport / windows / document / editor / selection / \
-             mixer / layout / automation / media / project / record / input / audio_editor, ui.tree, ui.click, ui.key, ui.screenshot and wait)"
+             mixer / layout / automation / media / project / record / input / audio_editor, ui.tree, ui.click, ui.drag, ui.key, ui.screenshot and wait)"
         ),
     )
 }
@@ -2021,14 +2137,18 @@ pub struct LaunchOptions {
     /// `--no-scan` or `--smoke`: no plug-in scan at launch (Swift
     /// `LaunchArguments`, `S/VizDAWApp.swift:308,625-640`).
     pub no_scan: bool,
+    /// The files to open, in order (a file manager's, or typed): see
+    /// [`vizdaw_app::open_files::argument_file`].
+    pub files: Vec<PathBuf>,
 }
 
 impl LaunchOptions {
     /// Reads `args` (without the program name); `env_control` is
-    /// `VIZDAW_CONTROL`.
+    /// `VIZDAW_CONTROL`, and a relative file is in `cwd`.
     pub fn parse(
         args: impl IntoIterator<Item = impl Into<OsString>>,
         env_control: Option<OsString>,
+        cwd: &Path,
     ) -> LaunchOptions {
         let mut o = LaunchOptions::default();
         let mut args = args.into_iter().map(Into::into);
@@ -2040,7 +2160,9 @@ impl LaunchOptions {
                 Some("-ApplePersistenceIgnoreState") => {
                     args.next();
                 }
-                _ => {}
+                _ => o
+                    .files
+                    .extend(vizdaw_app::open_files::argument_file(&a, cwd)),
             }
         }
         if o.control.is_none() {
@@ -2054,6 +2176,7 @@ impl LaunchOptions {
         LaunchOptions::parse(
             std::env::args_os().skip(1),
             std::env::var_os("VIZDAW_CONTROL"),
+            &std::env::current_dir().unwrap_or_default(),
         )
     }
 }

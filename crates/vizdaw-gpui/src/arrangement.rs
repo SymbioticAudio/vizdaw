@@ -15,12 +15,17 @@
 //! detail editor on the block, the Eraser deletes the clicked block's
 //! events; an Arrow drag moves the block (⌥ copies, onto another row it
 //! merges into that track) as one gesture, previewed live and scrolling
-//! near the edges; Escape cancels it. A right click opens the block's
-//! menu. The tool bar above holds the tool picker, Snap and its division
-//! menu, and the zoom buttons. The maths and the drag are
-//! `vizdaw_app`'s; this canvas only feeds them pointer events.
+//! near the edges; Escape cancels it. With the Arrow (and unless drawn
+//! light) an audio region's corners and top edge are its fade, crossfade
+//! and gain handles: a drag of one is one undo step, a click selects the
+//! region (⌥ on the top edge resets the gain), a double click still opens
+//! the block. A right click opens the block's menu. The tool bar above
+//! holds the tool picker, Snap and its division menu, and the zoom
+//! buttons. The maths and the drag are `vizdaw_app`'s; this canvas only
+//! feeds them pointer events.
 
 use crate::appearance::ThemedCorners as _;
+use crate::fade_menu::{self, FadeMenu};
 use crate::popup_list::{PopupList, popup_anchor, popup_list};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -33,8 +38,8 @@ use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, ExternalPaths,
     FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Task, TextAlign, TextRun,
-    Window, anchored, canvas, deferred, div, fill, point, px, quad, rgb, size,
+    ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled, Task, TextAlign,
+    TextRun, Window, anchored, canvas, deferred, div, fill, point, px, quad, rgb, size,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
@@ -43,15 +48,17 @@ use vizdaw_app::arrangement::{
     TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length, grid_lines_in,
     hit_test, is_light, label_every, region_a11y_label, region_name, sketch,
 };
+use vizdaw_app::audio_editor::handles;
 use vizdaw_app::drop_import::dropped_files;
 use vizdaw_app::editor::{
     BlockRuleSetting, DetailEditorKind, Division, EditorTarget, LightMode, Snap, Tool,
 };
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
+use vizdaw_app::region_handles::{HandleDrag, RegionHandleHit};
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
-use vizdaw_ffi::edit::{EditCommand, EventEdit};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{EventKindRow, EventRow};
 use vizdaw_ffi::selection::TickRange;
 use vizdaw_ffi::{OverviewRows, OverviewStateRow};
@@ -74,6 +81,8 @@ pub const DOTTED: &str = "Dotted";
 /// The Blocks rule menu's label and the Light menu's.
 pub const BLOCKS: &str = "Blocks";
 pub const LIGHT: &str = "Light";
+/// The tool bar's Follow toggle (`S/ArrangementPane.swift:107`).
+pub const FOLLOW: &str = "Follow";
 /// The block menu's items (Swift `ArrangementView.blockMenu`,
 /// `E/ArrangementView.swift:573-591`; the other detail editors come
 /// later).
@@ -149,6 +158,14 @@ pub mod colors {
     /// A selected region's or note's outline (`graph.handleSelected`).
     pub fn region_selected() -> u32 {
         current().graph.handle_selected.rgb
+    }
+    /// A region's corner handle (`graph.handle`).
+    pub fn handle() -> Hsla {
+        paint(current().graph.handle)
+    }
+    /// The line on a region whose gain is not 0 dB (`control.gain`).
+    pub fn gain_line() -> Hsla {
+        paint(current().control.gain)
     }
     /// A reference block (`swatch.purple`).
     pub fn reference() -> u32 {
@@ -231,11 +248,18 @@ pub struct Arrangement {
     machine: ToolMachine<ArrangementHit>,
     /// The block drag in progress.
     block_drag: Option<BlockDragState>,
+    /// The region handle drag in progress.
+    handle_drag: Option<HandleDrag>,
+    /// The serial of the last gesture this canvas opened: its final edit
+    /// may still wait on Busy once the drag is over.
+    own_gesture: Option<u64>,
     /// The pointer of a press below the ruler (body points) and its
     /// modifiers: auto-scroll moves a drag under a still pointer.
     pointer: Option<(model::Point, model::Modifiers)>,
     /// The block menu, while open.
     block_menu: Option<BlockMenu>,
+    /// The fade-shape menu of a right click in a fade.
+    fade_menu: Option<FadeMenu>,
     /// The tool bar's division menu is open.
     division_open: bool,
     /// The tool bar's Blocks menu is open.
@@ -300,13 +324,27 @@ impl Arrangement {
             _auto_scroll: None,
             machine: ToolMachine::new(),
             block_drag: None,
+            handle_drag: None,
+            own_gesture: None,
             pointer: None,
             block_menu: None,
+            fade_menu: None,
             division_open: false,
             blocks_open: false,
             light_open: false,
             drew_light: Rc::default(),
         }
+    }
+
+    /// A handle drag's readout and where it shows (body points).
+    pub fn readout(&self) -> Option<(String, model::Point)> {
+        let d = self.handle_drag.as_ref()?;
+        let at = d.at();
+        let at = model::Point {
+            x: at.x + 12.,
+            y: at.y - 20.,
+        };
+        Some((d.readout()?, at))
     }
 
     /// How the rows are drawn now, for hit testing and drags.
@@ -385,9 +423,13 @@ impl Arrangement {
     /// Closes the block menu and the division menu; false when none was
     /// open.
     pub(crate) fn close_menus(&mut self) -> bool {
-        let open =
-            self.block_menu.is_some() || self.division_open || self.blocks_open || self.light_open;
+        let open = self.block_menu.is_some()
+            || self.fade_menu.is_some()
+            || self.division_open
+            || self.blocks_open
+            || self.light_open;
         self.block_menu = None;
+        self.fade_menu = None;
         self.division_open = false;
         self.blocks_open = false;
         self.light_open = false;
@@ -498,6 +540,7 @@ impl Arrangement {
     pub(crate) fn follow(&mut self, state: &ArrangementState) {
         let width = self.width();
         if state.playing
+            && state.follow
             && width > 0.
             && let Some(tick) = state.playhead
             && let Some(origin) = PageFollow::origin(tick, &self.axis, width)
@@ -522,6 +565,7 @@ impl Arrangement {
             geometry: self.geometry(),
             range: self.preview().or(state.selection),
         };
+        let readout = self.readout();
         let layout = self.layout.clone();
         let playhead = self.playhead.clone();
         let drawn = self.drawn.clone();
@@ -573,7 +617,7 @@ impl Arrangement {
                 prepared
             },
             move |bounds, prepared, window, cx| {
-                prepared.paint(bounds, window, cx);
+                prepared.paint(bounds, readout, window, cx);
                 // A ruler drag follows the pointer anywhere in the window.
                 let moved = weak.clone();
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
@@ -640,6 +684,15 @@ impl Arrangement {
             .when_some(self.block_menu.as_ref(), |d, menu| {
                 d.children(block_menu(menu, takes, &mut scope.container(), cx))
             })
+            .when_some(self.fade_menu.as_ref(), |d, menu| {
+                d.children(fade_menu::render(
+                    "fade-menu",
+                    menu,
+                    |v| v.arrangement.fade_menu = None,
+                    &mut scope.container(),
+                    cx,
+                ))
+            })
             .into_any_element()
     }
 }
@@ -696,6 +749,7 @@ pub struct ToolbarState {
     pub snap: Snap,
     pub block_rule: BlockRuleSetting,
     pub light_mode: LightMode,
+    pub follow: bool,
     /// The Back button's title: "◀ " and the parent's name.
     pub back: Option<String>,
 }
@@ -707,6 +761,7 @@ impl ToolbarState {
             snap: doc.layout().snap,
             block_rule: doc.layout().block_rule,
             light_mode: doc.layout().light_mode,
+            follow: doc.layout().follow,
             back: doc.back_title(),
         }
     }
@@ -1013,6 +1068,18 @@ pub(crate) fn toolbar(
             cx,
         ));
     }
+    let follow = bar_button(
+        "follow",
+        FOLLOW,
+        FOLLOW,
+        62.,
+        state.follow,
+        Some(if state.follow { "on" } else { "off" }),
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.with_model(cx, |d| d.update_layout(|l| l.follow = !l.follow));
+    }));
     let zoom_out = transport_bar::cluster_button(
         "zoom-out",
         "\u{2212}",
@@ -1041,6 +1108,7 @@ pub(crate) fn toolbar(
         .child(division)
         .child(blocks)
         .child(light)
+        .child(follow)
         .child(div().flex_1())
         .child(zoom_out)
         .child(zoom_in)
@@ -1224,6 +1292,10 @@ pub struct ArrangementState {
     pub take_view: Option<TakeView>,
     /// How the blocks are drawn (light: outlines only).
     pub light_mode: LightMode,
+    /// The view follows the playhead (the layout's Follow).
+    pub follow: bool,
+    /// Regions show their handles with the Arrow only.
+    pub tool: Tool,
 }
 
 /// A take being recorded on row `index`, with its pieces' rows.
@@ -1276,6 +1348,8 @@ impl ArrangementState {
             takes: vec![],
             take_view: None,
             light_mode: LightMode::Auto,
+            follow: true,
+            tool: Tool::Arrow,
         }
     }
 
@@ -1376,6 +1450,8 @@ impl ArrangementState {
             takes,
             take_view: doc.take_view(),
             light_mode: doc.layout().light_mode,
+            follow: doc.layout().follow,
+            tool: doc.tool(),
         }
     }
 }
@@ -1752,18 +1828,12 @@ impl Scene {
         wants
     }
 
-    /// Region `e` of row `i`'s rect in canvas points (Swift
-    /// `ArrangementGeometry.regionRect`).
+    /// Region `e` of row `i`'s rect in canvas points.
     fn region_rect(&self, e: &EventRow, i: usize) -> Rect {
-        let (axis, g) = (&self.axis, &self.geometry);
-        let end = e.tick.saturating_add(e.duration.max(0));
-        let x0 = axis.x(e.tick);
-        let inset = Geometry::BLOCK_INSET + 1.;
+        let r = self.geometry.region_rect(e, i, &self.axis);
         Rect {
-            x: x0,
-            y: RULER_HEIGHT + g.row_top(i) + inset,
-            width: (axis.x(end) - x0).max(Geometry::MIN_BLOCK_WIDTH),
-            height: (g.lane_height - 2. * inset).max(1.),
+            y: r.y + RULER_HEIGHT,
+            ..r
         }
     }
 
@@ -1839,6 +1909,7 @@ impl Scene {
             rect,
             offline,
             selected: state.selected_events.contains(&e.id),
+            handles: state.tool == Tool::Arrow,
             wave,
         })
     }
@@ -1899,7 +1970,14 @@ impl Prepared {
         takes.chain(regions).collect()
     }
 
-    fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    /// `readout`: a handle drag's, over the rows (body points).
+    fn paint(
+        self,
+        bounds: Bounds<Pixels>,
+        readout: Option<(String, model::Point)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let o = bounds.origin;
         let rect = |x: f32, y: f32, w: f32, h: f32| canvas_rect(o, x, y, w, h);
         let w = self.time.width;
@@ -1923,6 +2001,10 @@ impl Prepared {
                 paint_take(t, o, window);
             }
             self.time.paint_overlay(o, window);
+            if let Some((text, at)) = &readout {
+                let body = point(o.x, o.y + px(RULER_HEIGHT));
+                paint_readout(text, *at, body, window, cx);
+            }
         });
         self.time.paint_ruler(o, window, cx);
     }
@@ -2032,6 +2114,57 @@ fn paint_block(
     }
 }
 
+/// `radius.s`.
+pub(crate) const RADIUS_S: f32 = 3.;
+/// The readout's text size and line height.
+const READOUT_SIZE: f32 = 11.;
+const READOUT_LINE: f32 = 12.;
+
+/// `text` in `colour`, laid out at `size`.
+pub(crate) fn shape(text: &str, colour: u32, size: f32, window: &Window) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color: rgb(colour).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(SharedString::from(text.to_owned()), px(size), &[run], None)
+}
+
+/// A handle drag's readout with its box's corner at `at`, points from `o`
+/// (Swift `RegionDrawing.readout`): the box is 8 wider and 4 taller than
+/// the text. The Audio Editor's too.
+pub(crate) fn paint_readout(
+    text: &str,
+    at: model::Point,
+    o: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let line = shape(text, bar_colors::readout_text(), READOUT_SIZE, window);
+    let width = f32::from(line.width) + 8.;
+    window.paint_quad(
+        fill(
+            canvas_rect(o, at.x, at.y, width, READOUT_LINE + 4.),
+            rgb(bar_colors::readout()),
+        )
+        .corner_radii(px(crate::appearance::corner(RADIUS_S))),
+    );
+    line.paint(
+        point(o.x + px(at.x + 4.), o.y + px(at.y + 2.)),
+        px(READOUT_LINE),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    )
+    .ok();
+}
+
 pub(crate) fn paint_text(
     text: &str,
     x: Pixels,
@@ -2040,19 +2173,7 @@ pub(crate) fn paint_text(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let font = window.text_style().font();
-    let run = TextRun {
-        len: text.len(),
-        font,
-        color: rgb(colour).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line =
-        window
-            .text_system()
-            .shape_line(SharedString::from(text.to_owned()), px(10.), &[run], None);
+    let line = shape(text, colour, 10., window);
     line.paint(point(x, y), px(14.), TextAlign::Left, None, window, cx)
         .ok();
 }
@@ -2120,8 +2241,20 @@ impl DocumentWindow {
         }
         let at = self.arrangement.body_point(e.position);
         let modifiers = machine_modifiers(e.modifiers);
-        let Some(hit) = self.hit(at, cx) else { return };
         let clicks = u32::try_from(e.click_count).unwrap_or(u32::MAX).max(1);
+        // A double click opens the block even on a region's handles.
+        let handle = if clicks < 2 {
+            self.handle_hit(at, cx)
+        } else {
+            None
+        };
+        let hit = match handle {
+            Some(h) => ArrangementHit::Handle(Box::new(h)),
+            None => match self.hit(at, cx) {
+                Some(hit) => hit,
+                None => return,
+            },
+        };
         let events = self.arrangement.machine.down(hit, at, clicks, modifiers);
         self.arrangement.pointer = Some((at, modifiers));
         self.machine_events(events, cx);
@@ -2139,8 +2272,67 @@ impl DocumentWindow {
         Some(hit_test(&frame.geometry, &frame.axis, &rows, at))
     }
 
-    /// The machine's events: the drag part goes to the document's block
-    /// drag, clicks to [`Self::arrangement_click`].
+    /// The region handle under body point `at`, with the Arrow and unless
+    /// the last frame drew light (`E/ArrangementView.swift:318-329`).
+    fn handle_hit(&self, at: model::Point, cx: &App) -> Option<RegionHandleHit> {
+        let s = self.app().read(cx);
+        let d = s.store.document(self.doc())?;
+        if d.tool() != Tool::Arrow || self.arrangement.drew_light.get() {
+            return None;
+        }
+        let frame = self.arrangement.frame();
+        let row = frame.geometry.row_at(at.y, d.lanes().len())?;
+        let lane = LaneRef {
+            seq: d.selected_seq()?,
+            lane: d.lanes()[row].id,
+        };
+        d.shown_lane_events(lane.lane)
+            .iter()
+            .rev()
+            .filter(|r| r.kind == EventKindRow::AudioRegion)
+            .find_map(|r| {
+                let rect = frame.geometry.region_rect(r, row, &frame.axis);
+                let handle = handles::hit(at, r, rect)?;
+                Some(RegionHandleHit {
+                    lane,
+                    row: r.clone(),
+                    handle,
+                    rect,
+                })
+            })
+    }
+
+    /// The fade area under body point `at`, unless the last frame drew
+    /// light (`E/ArrangementView.swift:332-342`); the tool does not
+    /// matter.
+    fn fade_area(
+        &self,
+        at: model::Point,
+        cx: &App,
+    ) -> Option<(LaneRef, EventRow, handles::RegionHandle)> {
+        if self.arrangement.drew_light.get() {
+            return None;
+        }
+        let d = self.app().read(cx).store.document(self.doc())?;
+        let frame = self.arrangement.frame();
+        let row = frame.geometry.row_at(at.y, d.lanes().len())?;
+        let lane = LaneRef {
+            seq: d.selected_seq()?,
+            lane: d.lanes()[row].id,
+        };
+        d.shown_lane_events(lane.lane)
+            .iter()
+            .rev()
+            .filter(|r| r.kind == EventKindRow::AudioRegion)
+            .find_map(|r| {
+                let rect = frame.geometry.region_rect(r, row, &frame.axis);
+                let handle = handles::fade_area(at, r, rect)?;
+                Some((lane, r.clone(), handle))
+            })
+    }
+
+    /// The machine's events: the drag part goes to the document's handle
+    /// and block drags, clicks to [`Self::arrangement_click`].
     fn machine_events(
         &mut self,
         events: Vec<MachineEvent<ArrangementHit>>,
@@ -2151,8 +2343,22 @@ impl DocumentWindow {
         }
         let frame = self.arrangement.frame();
         let mut drag = self.arrangement.block_drag.take();
-        self.with_model(cx, |d| d.block_drag_events(&mut drag, &events, &frame));
-        self.arrangement.block_drag = drag;
+        let mut handle = self.arrangement.handle_drag.take();
+        let idle = drag.is_none() && handle.is_none();
+        let opened = self.with_model(cx, |d| {
+            d.handle_drag_events(&mut handle, &events, |h| match h {
+                ArrangementHit::Handle(h) => Some(h),
+                _ => None,
+            });
+            d.block_drag_events(&mut drag, &events, &frame);
+            (idle && (drag.is_some() || handle.is_some()))
+                .then(|| d.gesture_serial())
+                .flatten()
+        });
+        let a = &mut self.arrangement;
+        a.block_drag = drag;
+        a.handle_drag = handle;
+        a.own_gesture = opened.flatten().or(a.own_gesture);
         for e in events {
             if let MachineEvent::Click {
                 hit,
@@ -2183,9 +2389,10 @@ impl DocumentWindow {
             let tool = d.tool();
             if tool == Tool::Pencil
                 && let Some(seq) = d.selected_seq()
-                && let Some(lane) = match hit {
-                    ArrangementHit::Block { lane, .. } => Some(lane),
-                    ArrangementHit::Empty { lane, .. } => lane,
+                && let Some(lane) = match &hit {
+                    ArrangementHit::Block { lane, .. } => Some(*lane),
+                    ArrangementHit::Empty { lane, .. } => *lane,
+                    ArrangementHit::Handle(_) => None,
                 }
                 && d.pencil_opens_piano_roll(seq, lane, tick)
             {
@@ -2206,6 +2413,11 @@ impl DocumentWindow {
                         }
                     } else {
                         d.select_block(lane, &block, modifiers.shift);
+                    }
+                }
+                ArrangementHit::Handle(h) => {
+                    if !d.reset_gain_click(&h, modifiers) {
+                        d.select_region(h.lane, h.row.id, modifiers.shift);
                     }
                 }
                 ArrangementHit::Empty { .. } => {
@@ -2255,8 +2467,12 @@ impl DocumentWindow {
 
     /// Escape below the ruler: the drag is cancelled, and so is a drag
     /// whose final edit still waits on Busy; the mouse-up is then
-    /// swallowed. Whether there was anything to cancel.
+    /// swallowed. Whether there was anything to cancel. A press on a
+    /// region's handle cancels only as [`Self::cancel_handle_drag`] says.
     pub(crate) fn cancel_block_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cancel_handle_drag(cx) {
+            return true;
+        }
         let open = {
             let s = self.app().read(cx);
             s.store
@@ -2278,12 +2494,46 @@ impl DocumentWindow {
         true
     }
 
-    /// A right press below the ruler: on a block, the block is selected
-    /// (unless it already is) and its menu opens there.
+    /// Drops a press or drag of a region's handle, with the gesture it
+    /// opened, or one of this canvas still waiting on Busy; never another
+    /// view's. False when no handle is pressed.
+    fn cancel_handle_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Phase::Pressed { hit, .. } | Phase::Dragging { hit, .. }) =
+            self.arrangement.machine.phase()
+        else {
+            return false;
+        };
+        if !matches!(hit, ArrangementHit::Handle(_)) {
+            return false;
+        }
+        let a = &mut self.arrangement;
+        a.machine.cancel();
+        a.pointer = None;
+        a._auto_scroll = None;
+        let mut drag = a.handle_drag.take();
+        let own = a.own_gesture;
+        self.with_model(cx, |d| {
+            if !d.cancel_handle_drag(&mut drag) && own.is_some() && d.gesture_serial() == own {
+                d.cancel_gesture();
+            }
+        });
+        cx.notify();
+        true
+    }
+
+    /// A right press below the ruler: in a region's fade area, the fade's
+    /// shape menu; on a block, the block is selected (unless it already
+    /// is) and its menu opens there (`E/ArrangementView.swift:553-561`).
     fn block_menu_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let at = self.arrangement.body_point(e.position);
         self.arrangement.block_menu = None;
+        self.arrangement.fade_menu = None;
         if at.y < 0. {
+            return;
+        }
+        if let Some((lane, row, handle)) = self.fade_area(at, cx) {
+            self.arrangement.fade_menu = Some(FadeMenu::of(lane, &row, handle, e.position));
+            cx.notify();
             return;
         }
         let Some(ArrangementHit::Block { lane, index }) = self.hit(at, cx) else {
@@ -2375,9 +2625,24 @@ impl DocumentWindow {
         }));
     }
 
+    /// The arrangement's own Snap and the shown sequence's meter, as its
+    /// block drags use them.
+    fn ruler_snap(&self, cx: &App) -> (Snap, Vec<vizdaw_ffi::events::MeterEntryRow>) {
+        self.read_model(cx, |d| {
+            let meter = d
+                .selected_seq()
+                .and_then(|s| d.sequence_info(s))
+                .map(|i| i.meter.clone())
+                .unwrap_or_default();
+            (d.layout().snap, meter)
+        })
+        .unwrap_or_default()
+    }
+
     /// The pointer moved to window x `at` during a ruler press.
     fn ruler_drag_to(&mut self, at: Pixels, cx: &mut Context<Self>) {
         let origin = self.arrangement.layout.get().origin.x;
+        let (snap, meter) = self.ruler_snap(cx);
         let a = &mut self.arrangement;
         let Some(d) = a.drag.as_mut() else { return };
         d.x = f32::from(at - origin);
@@ -2387,7 +2652,7 @@ impl DocumentWindow {
             }
             d.moved = true;
         }
-        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis);
+        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis, &snap, &meter);
         if AutoScroll::speed(d.x, a.width()) != 0. {
             self.start_auto_scroll(cx);
         }
@@ -2398,6 +2663,7 @@ impl DocumentWindow {
     /// left the edges. A block drag runs again with the pointer where it
     /// is, so the block follows the scrolled view.
     fn auto_scroll_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let (snap, meter) = self.ruler_snap(cx);
         let a = &mut self.arrangement;
         let width = a.width();
         if a.drag.is_none()
@@ -2425,7 +2691,7 @@ impl DocumentWindow {
             return false;
         }
         a.axis = a.axis.scrolled_by(v / 60.);
-        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis);
+        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis, &snap, &meter);
         cx.notify();
         true
     }
@@ -2442,7 +2708,9 @@ impl DocumentWindow {
                 self.with_model(cx, |m| m.select_range(range));
             }
         } else {
-            self.with_model(cx, |m| m.locate(d.anchor));
+            let (snap, meter) = self.ruler_snap(cx);
+            let at = snap.apply(d.anchor, &meter);
+            self.with_model(cx, |m| m.locate(at));
             let doc = self.doc();
             self.app().update(cx, |s, cx| {
                 s.poll(doc);

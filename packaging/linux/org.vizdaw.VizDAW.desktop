@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=VizDAW
+Exec=vizdaw-gpui %F
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+MimeType=audio/midi;application/x-vizdaw-midi-clip;application/x-dawproject;application/x-aaf;
