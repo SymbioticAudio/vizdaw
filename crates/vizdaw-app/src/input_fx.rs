@@ -1,8 +1,12 @@
 //! The strip's MIDI FX section's model (Swift `InputFxModel`, plan 5g-1
 //! Task 8 and Ruling 16): the chain of one MIDI or instrument track, shown
 //! in the channel strip. Every change is one undoable lane edit on the
-//! shown sequence. The per-effect settings and the drag-reorder of slots
-//! wait for a later slice, so there is no draft here.
+//! shown sequence; a slider drags a draft and edits once, at its end. A
+//! draft lands only on the effect it began from: one that an Undo or the
+//! Co-Producer changed while the slider was held is dropped (slice 10r
+//! Ruling 5; Swift wrote it over the new row).
+
+pub mod settings;
 
 use vizdaw_ffi::edit::{EditCommand, LaneEdit};
 use vizdaw_ffi::input_fx::{ArpModeRow, FeelRow, InputFxKindRow, InputFxRow};
@@ -204,26 +208,58 @@ pub struct SettingsSlot {
     pub index: usize,
 }
 
-/// The editor's state: the lane whose chain is open, the selected slot and
-/// the slot whose settings popover shows.
+/// A slider's draft: the slot it was grabbed on, the effect that slot held
+/// then, and the effect as the slider has it now.
+#[derive(Debug, Clone, PartialEq)]
+struct Draft {
+    lane: u64,
+    index: usize,
+    from: InputFxKindRow,
+    kind: InputFxKindRow,
+}
+
+/// The editor's state: the lane whose chain is open, the selected slot,
+/// the slot whose settings popover shows and a slider's draft.
 #[derive(Default)]
 pub struct InputFx {
     lane: Option<u64>,
     selected: Option<usize>,
     settings: Option<SettingsSlot>,
+    draft: Option<Draft>,
 }
 
 impl InputFx {
-    /// Shows `lane`'s chain with nothing selected (and no popover).
+    /// Shows `lane`'s chain with nothing selected (no popover, no draft).
     pub fn open(&mut self, lane: u64) {
         self.lane = Some(lane);
         self.selected = None;
         self.settings = None;
+        self.draft = None;
     }
 
-    /// Closes the editor and the popover.
+    /// Closes the editor and the popover, dropping any draft.
     pub fn close(&mut self) {
         *self = InputFx::default();
+    }
+
+    /// Selects row `i`. A draft belongs to the row it was grabbed on: a
+    /// change of row drops it.
+    fn select(&mut self, i: Option<usize>) {
+        if self.selected != i {
+            self.draft = None;
+        }
+        self.selected = i;
+    }
+
+    /// The selected effect as a held slider has it; `None` when no slider
+    /// is held.
+    pub fn draft(&self) -> Option<&InputFxKindRow> {
+        self.draft.as_ref().map(|d| &d.kind)
+    }
+
+    /// The track and slot the draft was grabbed on.
+    pub fn draft_slot(&self) -> Option<(u64, usize)> {
+        self.draft.as_ref().map(|d| (d.lane, d.index))
     }
 
     pub fn lane(&self) -> Option<u64> {
@@ -250,9 +286,41 @@ impl DocumentModel {
         self.input_fx.open(lane);
     }
 
-    /// `lane`'s chain as its slots show it.
+    /// `lane`'s chain as its slots show it: the draft in place of the
+    /// selected row when `lane` is the open one and that row still holds
+    /// the effect the draft began from.
     pub fn midi_fx_chain(&self, lane: &LaneRow) -> Vec<InputFxRow> {
-        lane.input_fx.clone()
+        let mut rows = lane.input_fx.clone();
+        if let Some(d) = self.input_fx.draft.as_ref()
+            && d.lane == lane.id
+            && self.midi_fx_draft_holds(d)
+            && let Some(r) = rows.get_mut(d.index)
+            && r.kind == d.from
+        {
+            r.kind = d.kind.clone();
+        }
+        rows
+    }
+
+    /// `d` is still on the open track's selected row, and the document's
+    /// row there is the effect it began from.
+    fn midi_fx_draft_holds(&self, d: &Draft) -> bool {
+        self.input_fx.lane == Some(d.lane)
+            && self.input_fx.selected == Some(d.index)
+            && self
+                .midi_fx_committed()
+                .get(d.index)
+                .is_some_and(|r| r.kind == d.from)
+    }
+
+    /// A new snapshot: a draft whose row an Undo or the Co-Producer
+    /// changed (or removed) is dropped, unsent (Ruling 5).
+    pub(crate) fn midi_fx_document_changed(&mut self) {
+        if let Some(d) = self.input_fx.draft.as_ref()
+            && !self.midi_fx_draft_holds(d)
+        {
+            self.input_fx.draft = None;
+        }
     }
 
     /// Opens the editor on `lane` unless it is already the open one, so a
@@ -319,7 +387,7 @@ impl DocumentModel {
         channel_on: bool,
     ) {
         self.midi_fx_focus(lane);
-        self.input_fx.selected = Some(i);
+        self.input_fx.select(Some(i));
         if channel_on {
             self.set_status(Some(SECTION_ON_CHANNEL.into()));
         } else {
@@ -340,8 +408,11 @@ impl DocumentModel {
             })
     }
 
-    /// The popover closed; the editor stays open.
+    /// The popover closed. A draft still held is committed first (one
+    /// edit, as [`DocumentModel::midi_fx_commit_draft`]); the editor stays
+    /// open.
     pub fn midi_fx_close_settings(&mut self) {
+        self.midi_fx_commit_draft();
         self.input_fx.settings = None;
     }
 
@@ -380,7 +451,7 @@ impl DocumentModel {
             bypass: false,
         });
         if self.midi_fx_send(rows) {
-            self.input_fx.selected = Some(at);
+            self.input_fx.select(Some(at));
         }
     }
 
@@ -394,6 +465,7 @@ impl DocumentModel {
         if !self.midi_fx_send(rows) {
             return;
         }
+        self.input_fx.draft = None;
         self.input_fx.selected = self.input_fx.selected.and_then(|s| {
             if s == i {
                 None
@@ -405,6 +477,38 @@ impl DocumentModel {
         });
     }
 
+    /// Slot `from` of `lane` lands at slot `to`: one edit; the selection
+    /// follows its row and a draft is dropped. False, with no edit, for a
+    /// track not shown, a place out of range or nothing moved.
+    pub fn midi_fx_reorder(&mut self, lane: u64, from: usize, to: usize) -> bool {
+        if !self.lanes().iter().any(|l| l.id == lane) {
+            return false;
+        }
+        self.midi_fx_focus(lane);
+        let mut rows = self.midi_fx_committed();
+        if from >= rows.len() || to >= rows.len() || from == to {
+            return false;
+        }
+        let row = rows.remove(from);
+        rows.insert(to, row);
+        if !self.midi_fx_send(rows) {
+            return false;
+        }
+        self.input_fx.draft = None;
+        self.input_fx.selected = self.input_fx.selected.map(|s| {
+            if s == from {
+                to
+            } else if from < s && s <= to {
+                s - 1
+            } else if to <= s && s < from {
+                s + 1
+            } else {
+                s
+            }
+        });
+        true
+    }
+
     /// Bypasses or restores row `i`.
     pub fn midi_fx_set_bypass(&mut self, i: usize, on: bool) {
         let mut rows = self.midi_fx_committed();
@@ -414,5 +518,66 @@ impl DocumentModel {
         }
         row.bypass = on;
         self.midi_fx_send(rows);
+    }
+
+    /// Replaces row `i`'s settings (a button, menu or stepper): one edit;
+    /// none when they are the same or there is no row `i`.
+    pub fn midi_fx_update(&mut self, i: usize, kind: InputFxKindRow) {
+        let mut rows = self.midi_fx_committed();
+        let Some(row) = rows.get_mut(i) else { return };
+        if row.kind == kind {
+            return;
+        }
+        row.kind = kind;
+        self.midi_fx_send(rows);
+    }
+
+    /// A slider grabbed: the selected row's settings become the draft,
+    /// which remembers its track, its slot and the effect it began from.
+    pub fn midi_fx_begin_draft(&mut self) {
+        let (Some(lane), Some(index)) = (self.input_fx.lane, self.input_fx.selected) else {
+            return;
+        };
+        let Some(row) = self.midi_fx_committed().get(index).cloned() else {
+            return;
+        };
+        self.input_fx.draft = Some(Draft {
+            lane,
+            index,
+            from: row.kind.clone(),
+            kind: row.kind,
+        });
+    }
+
+    /// While the slider moves: the draft changes, no edit. A draft whose
+    /// row changed meanwhile is dropped, unsent. With no draft at all (a
+    /// keyboard arrow, no drag) it is one edit of the selected row; the
+    /// view never takes that path (slice 10r pre-flight F2).
+    pub fn midi_fx_set_draft(&mut self, kind: InputFxKindRow) {
+        if let Some(d) = self.input_fx.draft.as_ref() {
+            if self.midi_fx_draft_holds(d) {
+                if let Some(d) = self.input_fx.draft.as_mut() {
+                    d.kind = kind;
+                }
+            } else {
+                self.input_fx.draft = None;
+            }
+            return;
+        }
+        if let Some(i) = self.input_fx.selected {
+            self.midi_fx_update(i, kind);
+        }
+    }
+
+    /// Released: one edit when the draft differs from its row, and only
+    /// while that row still holds the effect the draft began from
+    /// (Ruling 5). The draft is gone either way.
+    pub fn midi_fx_commit_draft(&mut self) {
+        let Some(d) = self.input_fx.draft.take() else {
+            return;
+        };
+        if self.midi_fx_draft_holds(&d) {
+            self.midi_fx_update(d.index, d.kind);
+        }
     }
 }

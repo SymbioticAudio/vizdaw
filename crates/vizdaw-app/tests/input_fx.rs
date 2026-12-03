@@ -1,7 +1,8 @@
-//! The MIDI FX section's model (Swift `InputFxModelTests`, minus the
-//! drag-reorder and the settings drafts, which wait for a later slice):
-//! add, remove and bypass are one lane edit each; the chain is bounded;
-//! the section lights; the editor follows the document.
+//! The MIDI FX section's model (Swift `InputFxModelTests`): add, remove,
+//! reorder, bypass and settings are one lane edit each; a slider drag is
+//! one edit at its end, and never on a row that changed while it was held
+//! (Ruling 5); the chain is bounded; the section lights; the editor
+//! follows the document. The settings' sliders and interval steps.
 
 mod support;
 
@@ -9,10 +10,12 @@ use std::sync::Arc;
 
 use support::{FakeSession, editor_fake};
 use vizdaw_app::DocumentModel;
+use vizdaw_app::input_fx::settings::{DIVISIONS, FEELS, FxSlider, added_interval, next_interval};
 use vizdaw_app::input_fx::{self, CHAIN_FULL, InputFxName as N, ONE_QUANTIZE};
+use vizdaw_app::mixer::MixerPlacement as P;
 use vizdaw_app::mixer::layout::RowHeights;
 use vizdaw_ffi::edit::{EditCommand, LaneEdit};
-use vizdaw_ffi::input_fx::{ArpModeRow, InputFxKindRow, InputFxRow};
+use vizdaw_ffi::input_fx::{ArpModeRow, FeelRow, InputFxKindRow, InputFxRow};
 use vizdaw_ffi::tracks::TrackKindRow;
 
 fn row(kind: InputFxKindRow, bypass: bool) -> InputFxRow {
@@ -40,6 +43,38 @@ fn model(chain: Vec<InputFxRow>) -> (Arc<FakeSession>, DocumentModel) {
     (f, m)
 }
 
+/// A new snapshot in which lane 31 holds `chain`, as an Undo brings.
+fn set_chain(f: &FakeSession, m: &mut DocumentModel, lane: u64, chain: Vec<InputFxRow>) {
+    let mut lanes = f.lanes_of(3);
+    let l = lanes.iter_mut().find(|l| l.id == lane).unwrap();
+    l.input_fx = chain;
+    f.set_lanes(3, lanes);
+    let mut s = f.snap();
+    s.version += 1;
+    m.apply(s);
+}
+
+fn velocity(scale: u16) -> InputFxKindRow {
+    InputFxKindRow::Velocity {
+        scale,
+        offset: 0,
+        min: 1,
+        max: 127,
+        fixed: None,
+    }
+}
+
+/// Selects slot `i` of lane 31, as a click on it does.
+fn select(m: &mut DocumentModel, i: usize) {
+    m.midi_fx_click_slot(i, 31, 1, P::Window, false);
+}
+
+/// Lane 31 as the document shows it now.
+fn shown(m: &DocumentModel) -> Vec<InputFxRow> {
+    let lane = m.lanes().iter().find(|l| l.id == 31).unwrap().clone();
+    m.midi_fx_chain(&lane)
+}
+
 fn last(f: &FakeSession) -> Option<Vec<InputFxRow>> {
     match f.edits().last() {
         Some(EditCommand::Lane {
@@ -55,7 +90,7 @@ fn last(f: &FakeSession) -> Option<Vec<InputFxRow>> {
 }
 
 #[test]
-fn add_remove_and_bypass_are_one_edit_each() {
+fn add_remove_reorder_and_bypass_are_one_edit_each() {
     let (f, mut m) = model(vec![]);
     m.midi_fx_add(N::Arpeggiator);
     assert_eq!(last(&f), Some(vec![arp()]));
@@ -63,6 +98,11 @@ fn add_remove_and_bypass_are_one_edit_each() {
     let (f, mut m) = model(vec![arp()]);
     m.midi_fx_add(N::Transpose);
     assert_eq!(last(&f), Some(vec![arp(), up12()]));
+    let (f, mut m) = model(vec![arp(), up12()]);
+    let before = f.edits().len();
+    assert!(m.midi_fx_reorder(31, 1, 0));
+    assert_eq!(f.edits().len(), before + 1);
+    assert_eq!(last(&f), Some(vec![up12(), arp()]));
     let (f, mut m) = model(vec![up12(), arp()]);
     let before = f.edits().len();
     m.midi_fx_set_bypass(0, true);
@@ -72,6 +112,257 @@ fn add_remove_and_bypass_are_one_edit_each() {
     let (f, mut m) = model(vec![up12(), arp()]);
     m.midi_fx_remove(0);
     assert_eq!(last(&f), Some(vec![arp()]));
+    let (f, mut m) = model(vec![up12()]);
+    m.midi_fx_update(0, InputFxKindRow::Transpose { semitones: -7 });
+    let down7 = row(InputFxKindRow::Transpose { semitones: -7 }, false);
+    assert_eq!(last(&f), Some(vec![down7]));
+    let before = f.edits().len();
+    m.midi_fx_update(0, InputFxKindRow::Transpose { semitones: -7 });
+    m.midi_fx_update(1, InputFxKindRow::Transpose { semitones: 1 });
+    assert_eq!(
+        f.edits().len(),
+        before,
+        "the same settings, or no row: no edit"
+    );
+}
+
+#[test]
+fn a_slider_drag_is_one_edit_at_its_end() {
+    let (f, mut m) = model(vec![row(input_fx::default_kind(N::Velocity), false)]);
+    select(&mut m, 0);
+    let before = f.edits().len();
+    m.midi_fx_begin_draft();
+    for scale in [110, 120, 130, 140] {
+        m.midi_fx_set_draft(velocity(scale));
+        assert_eq!(shown(&m)[0].kind, velocity(scale));
+    }
+    assert_eq!(f.edits().len(), before, "no edit while dragging");
+    m.midi_fx_commit_draft();
+    assert_eq!(f.edits().len(), before + 1);
+    assert_eq!(last(&f).unwrap()[0].kind, velocity(140));
+    m.midi_fx_begin_draft();
+    m.midi_fx_commit_draft();
+    assert_eq!(
+        f.edits().len(),
+        before + 1,
+        "an unchanged drag edits nothing"
+    );
+}
+
+/// Final review m1 (Task 9 m1): a keyboard arrow changes a slider without
+/// a drag; each such change is one edit. The view never takes this path
+/// (pre-flight F2): it is the model's rule for a change with no draft.
+#[test]
+fn a_slider_change_without_a_drag_is_one_edit_each() {
+    let (f, mut m) = model(vec![row(input_fx::default_kind(N::Velocity), false)]);
+    select(&mut m, 0);
+    let before = f.edits().len();
+    m.midi_fx_set_draft(velocity(110));
+    assert_eq!(
+        f.edits().len(),
+        before + 1,
+        "the change is kept, not snapped back"
+    );
+    assert_eq!(last(&f).unwrap()[0].kind, velocity(110));
+    assert!(m.input_fx().draft().is_none(), "no draft is left behind");
+    m.midi_fx_set_draft(velocity(120));
+    assert_eq!(f.edits().len(), before + 2, "one edit per change");
+    assert_eq!(last(&f).unwrap()[0].kind, velocity(120));
+    m.midi_fx_open(31);
+    m.midi_fx_set_draft(velocity(130));
+    assert_eq!(f.edits().len(), before + 2, "nothing selected: no edit");
+}
+
+#[test]
+fn a_draft_belongs_to_its_row() {
+    let (f, mut m) = model(vec![up12(), arp()]);
+    select(&mut m, 0);
+    m.midi_fx_begin_draft();
+    assert_eq!(
+        m.input_fx().draft_slot(),
+        Some((31, 0)),
+        "its track and slot"
+    );
+    m.midi_fx_set_draft(InputFxKindRow::Transpose { semitones: 5 });
+    let before = f.edits().len();
+    select(&mut m, 1);
+    assert!(m.input_fx().draft().is_none());
+    assert_eq!(m.input_fx().draft_slot(), None);
+    assert_eq!(shown(&m), vec![up12(), arp()]);
+    m.midi_fx_commit_draft();
+    assert_eq!(f.edits().len(), before);
+}
+
+/// Review Focus 3: the chain changed while the slider was held.
+#[test]
+fn a_draft_never_lands_on_a_changed_row() {
+    for now in [
+        vec![arp()],
+        vec![],
+        vec![row(InputFxKindRow::Transpose { semitones: 3 }, false)],
+    ] {
+        let (f, mut m) = model(vec![up12()]);
+        m.midi_fx_open(31);
+        m.midi_fx_click_slot(0, 31, 1, P::Window, false);
+        m.midi_fx_begin_draft();
+        m.midi_fx_set_draft(InputFxKindRow::Transpose { semitones: 5 });
+        assert_eq!(
+            shown(&m),
+            vec![row(InputFxKindRow::Transpose { semitones: 5 }, false)]
+        );
+        set_chain(&f, &mut m, 31, now.clone()); // a new snapshot, as an Undo brings
+        assert_eq!(shown(&m), now, "the new chain shows, not the draft");
+        assert!(
+            m.input_fx().draft().is_none(),
+            "the snapshot drops the draft, so a held slider sees none"
+        );
+        let before = f.edits().len();
+        m.midi_fx_commit_draft();
+        assert_eq!(f.edits().len(), before, "{now:?}");
+        assert!(m.input_fx().draft().is_none());
+    }
+}
+
+/// A snapshot that leaves the drafted row as it was keeps the draft: a
+/// bypass on another row, say.
+#[test]
+fn a_draft_outlives_a_snapshot_that_keeps_its_row() {
+    let (f, mut m) = model(vec![up12(), arp()]);
+    select(&mut m, 0);
+    m.midi_fx_begin_draft();
+    m.midi_fx_set_draft(InputFxKindRow::Transpose { semitones: 5 });
+    m.midi_fx_set_bypass(1, true);
+    let five = InputFxKindRow::Transpose { semitones: 5 };
+    assert_eq!(m.input_fx().draft(), Some(&five));
+    let before = f.edits().len();
+    m.midi_fx_commit_draft();
+    assert_eq!(f.edits().len(), before + 1);
+    assert_eq!(
+        last(&f),
+        Some(vec![row(five, false), row(arp().kind, true)])
+    );
+}
+
+#[test]
+fn reorder_is_one_edit_and_the_selection_follows() {
+    let t = |s| row(InputFxKindRow::Transpose { semitones: s }, false);
+    let (f, mut m) = model(vec![t(1), t(2), t(3)]);
+    select(&mut m, 0);
+    let before = f.edits().len();
+    assert!(m.midi_fx_reorder(31, 0, 2));
+    assert_eq!(f.edits().len(), before + 1);
+    assert_eq!(last(&f), Some(vec![t(2), t(3), t(1)]), "slot 0 lands at 2");
+    assert_eq!(m.input_fx().selected(), Some(2), "the moved row");
+    assert!(m.midi_fx_reorder(31, 0, 1));
+    assert_eq!(last(&f), Some(vec![t(3), t(2), t(1)]));
+    assert_eq!(m.input_fx().selected(), Some(2), "another row: kept");
+    assert!(m.midi_fx_reorder(31, 2, 0));
+    assert_eq!(last(&f), Some(vec![t(1), t(3), t(2)]));
+    assert_eq!(m.input_fx().selected(), Some(0), "the moved row, again");
+    assert!(m.midi_fx_reorder(31, 1, 2));
+    assert_eq!(m.input_fx().selected(), Some(0), "a row on neither side");
+    // A reorder drops a slider's draft.
+    m.midi_fx_begin_draft();
+    m.midi_fx_set_draft(InputFxKindRow::Transpose { semitones: 9 });
+    assert!(m.midi_fx_reorder(31, 2, 1));
+    assert!(m.input_fx().draft().is_none());
+}
+
+#[test]
+fn a_reorder_of_another_tracks_slot_is_refused() {
+    let (f, mut m) = model(vec![up12(), arp()]);
+    let before = f.edits().len();
+    assert!(!m.midi_fx_reorder(99, 1, 0), "a track not shown");
+    assert_eq!(m.input_fx().lane(), Some(31), "the editor stays");
+    assert!(!m.midi_fx_reorder(31, 2, 0), "no slot 2");
+    assert!(!m.midi_fx_reorder(31, 0, 2), "no place 2");
+    assert!(!m.midi_fx_reorder(31, 1, 1), "nothing moved");
+    assert_eq!(f.edits().len(), before);
+}
+
+#[test]
+fn sliders_keep_the_other_settings() {
+    let arp = |gate| InputFxKindRow::Arpeggiator {
+        mode: ArpModeRow::Up,
+        division: 16,
+        feel: FeelRow::Straight,
+        octaves: 1,
+        gate,
+        velocity: None,
+        latch: false,
+    };
+    let vel = |scale, offset| InputFxKindRow::Velocity {
+        scale,
+        offset,
+        min: 1,
+        max: 127,
+        fixed: None,
+    };
+    let q = |strength| InputFxKindRow::InputQuantize {
+        grid: 3840,
+        strength,
+    };
+    let cases = [
+        (FxSlider::Gate, N::Arpeggiator, 50, arp(5), arp(200)),
+        (FxSlider::Scale, N::Velocity, 100, vel(0, 0), vel(400, 0)),
+        (
+            FxSlider::Offset,
+            N::Velocity,
+            0,
+            vel(100, -127),
+            vel(100, 127),
+        ),
+        (FxSlider::Strength, N::InputQuantize, 100, q(0), q(100)),
+    ];
+    for (s, n, default, low, high) in cases {
+        let k = input_fx::default_kind(n);
+        let (lo, hi) = s.range();
+        assert_eq!(s.of(&k), Some(default), "{s:?}");
+        assert_eq!(s.with(&k, lo), low, "{s:?} at its low end");
+        assert_eq!(s.with(&k, lo - 1), low, "{s:?} one below");
+        assert_eq!(s.with(&k, hi), high, "{s:?} at its high end");
+        assert_eq!(s.with(&k, hi + 1), high, "{s:?} one above");
+        assert_eq!(s.of(&s.with(&k, hi)), Some(hi));
+        let other = input_fx::default_kind(N::Transpose);
+        assert_eq!(s.of(&other), None, "{s:?} on another effect");
+        assert_eq!(s.with(&other, lo), other, "{s:?}: another effect is kept");
+    }
+    assert_eq!(FxSlider::Gate.range(), (5, 200));
+    assert_eq!(FxSlider::Scale.range(), (0, 400));
+    assert_eq!(FxSlider::Offset.range(), (-127, 127));
+    assert_eq!(FxSlider::Strength.range(), (0, 100));
+    assert_eq!(FxSlider::Gate.text(50), "Gate 50%");
+    assert_eq!(FxSlider::Scale.text(100), "Scale 100%");
+    assert_eq!(FxSlider::Offset.text(0), "Offset +0");
+    assert_eq!(FxSlider::Offset.text(-5), "Offset \u{2212}5");
+    assert_eq!(FxSlider::Strength.text(100), "Strength 100%");
+    let labels = [
+        FxSlider::Gate,
+        FxSlider::Scale,
+        FxSlider::Offset,
+        FxSlider::Strength,
+    ]
+    .map(FxSlider::label);
+    assert_eq!(labels, ["Gate", "Scale", "Offset", "Strength"]);
+    assert_eq!(DIVISIONS, [1, 2, 4, 8, 16, 32, 64]);
+    assert_eq!(
+        FEELS,
+        [
+            (FeelRow::Straight, "Straight"),
+            (FeelRow::Dotted, "Dotted"),
+            (FeelRow::Triplet, "Triplet")
+        ]
+    );
+}
+
+#[test]
+fn intervals_step_over_zero_and_each_other() {
+    assert_eq!(next_interval(-1, 1, &[]), Some(1));
+    assert_eq!(next_interval(4, 1, &[5, 7]), Some(6));
+    assert_eq!(next_interval(48, 1, &[]), None);
+    assert_eq!(added_interval(&[4, 7]), Some(8));
+    assert_eq!(added_interval(&[48]), Some(-1));
+    assert_eq!(added_interval(&[1, 2, 3, 4, 5, 6]), None);
 }
 
 #[test]

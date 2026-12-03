@@ -526,6 +526,8 @@ impl DocumentModel {
         }
         self.reset_infos();
         self.refresh_lanes();
+        // A slider's draft ends the moment its effect changed.
+        self.midi_fx_document_changed();
         // Step entry ends the moment its track is gone.
         self.check_step_target();
         self.after_sync();
