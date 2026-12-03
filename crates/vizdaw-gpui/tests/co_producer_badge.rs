@@ -1,18 +1,22 @@
 //! The Co-Producer badge on track headers and mixer strips (slice 10l
-//! Task 10; README 348 and 350): three outlined circles after the name of
-//! a track or strip Co-Producer added, gone once the user makes it theirs.
+//! Task 10; README 348 and 350): an icon after the name of a track or
+//! strip Co-Producer added, gone once the user makes it theirs.
 
 mod mixer_support;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{
+    Bounds, Entity, Hsla, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowHandle, px,
+    rgb, size,
+};
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::testing::{FakeSession, mixer_fake, takes_fake};
 use vizdaw_app::{DocumentModel, DocumentStore};
 use vizdaw_gpui::co_producer_badge::{LABEL, SIDE};
-use vizdaw_gpui::registry::Element;
-use vizdaw_gpui::{AppState, DocumentWindow};
+use vizdaw_gpui::registry::{DrawnIcon, Element};
+use vizdaw_gpui::{AppState, DocumentWindow, strip_palette};
 
 struct Win {
     fake: Arc<FakeSession>,
@@ -183,4 +187,41 @@ fn the_badge_draws_in_every_theme(cx: &mut TestAppContext) {
         w.cx.run_until_parked();
         assert_eq!(w.badges().len(), 1, "{id}");
     }
+}
+
+/// `badge` holds its icon and nothing else: 12 × 12, in the accent.
+fn holds_its_icon(icons: &[DrawnIcon], badge: &Element) {
+    let held: Vec<&DrawnIcon> = icons
+        .iter()
+        .filter(|i| badge.bounds.contains(&i.bounds.center()))
+        .collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].icon, AppIcon::CoProducerBadge);
+    assert_eq!(held[0].bounds, badge.bounds);
+    assert_eq!(held[0].bounds.size, size(px(12.), px(12.)));
+    let accent = strip_palette::tokens().accent;
+    assert_eq!(held[0].color, Hsla::from(rgb(accent)));
+}
+
+#[gpui::test]
+fn the_badge_draws_the_icon(cx: &mut TestAppContext) {
+    // On a track's header.
+    let mut w = setup(cx, takes_fake());
+    w.fake.set_co_producer(3, 30, true);
+    w.relanes();
+    let icons = w
+        .window
+        .read_with(&w.cx, |v, _| v.registry().borrow().icons().to_vec())
+        .unwrap();
+    holds_its_icon(&icons, &w.badges()[0]);
+    // On a mixer strip.
+    let f = mixer_fake();
+    f.set_strip_co_producer(2, true);
+    let mut s = mixer_support::setup(cx, f);
+    let badge = s.element("image", LABEL);
+    let icons = s
+        .window
+        .read_with(&s.cx, |v, _| v.registry().borrow().icons().to_vec())
+        .unwrap();
+    holds_its_icon(&icons, &badge);
 }

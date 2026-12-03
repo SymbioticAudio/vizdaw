@@ -86,17 +86,18 @@ fn every_icon_draws_ink_at_every_size_in_every_theme(cx: &mut TestAppContext) {
     }
 }
 
+/// With an icon that is MIT in every build: a failure prints its bytes.
 #[gpui::test]
 fn a_theme_change_gives_another_svg(cx: &mut TestAppContext) {
     scenes::app(cx);
     scenes::use_theme(cx, "classic-light");
-    let light = svg_for(AppIcon::Loop, SIZE);
+    let light = svg_for(AppIcon::Record, SIZE);
     scenes::use_theme(cx, "flat");
-    let flat = svg_for(AppIcon::Loop, SIZE);
+    let flat = svg_for(AppIcon::Record, SIZE);
     assert_ne!(light.0, flat.0, "the atlas would keep the old tile");
     assert_ne!(light.1, flat.1);
     scenes::use_theme(cx, "classic-light");
-    assert_eq!(svg_for(AppIcon::Loop, SIZE), light);
+    assert_eq!(svg_for(AppIcon::Record, SIZE), light);
 }
 
 /// Loop in red text and, unless `alone`, Record in a blue child, between

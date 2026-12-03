@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use vizdaw_app::app_icon::{AppIcon, IconSet};
+use vizdaw_app::app_icon::{AppIcon, BRANDED, IconSet};
 use vizdaw_app::editor::Tool;
 use vizdaw_app::theme::theme_or_default;
 use vizdaw_ffi::tracks::TrackKindRow;
@@ -59,6 +59,7 @@ const TABLE: &[(AppIcon, &str, IconSet, &str)] = &[
     (SettingsAppearance, "settings.appearance", S, "appearance"),
     (SettingsPlugins, "mixer.eq", S, "eq"),
     (SettingsCoProducer, "control.link", S, "link"),
+    (CoProducerBadge, "control.link", S, "link"),
     (Eq, "mixer.eq", S, "eq"),
     (Play, "transport.play", A, "play"),
     (Stop, "transport.stop", A, "stop"),
@@ -110,8 +111,8 @@ fn widths(svg: &str) -> Vec<f32> {
 #[test]
 fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
     let rows = all_rows();
-    assert_eq!(rows.len(), 50, "the table has one row per case");
-    assert_eq!(AppIcon::ALL.len(), 50);
+    assert_eq!(rows.len(), 51, "the table has one row per case");
+    assert_eq!(AppIcon::ALL.len(), 51);
     let listed: Vec<AppIcon> = rows.iter().map(|r| r.0).collect();
     for &i in AppIcon::ALL {
         assert_eq!(
@@ -124,11 +125,47 @@ fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
         assert_eq!(icon.role(), role, "{icon:?} role");
         assert_eq!(icon.set(), set, "{icon:?} set");
         assert_eq!(icon.plain_source(), file(set, name), "{icon:?} file {name}");
-        assert_eq!(
-            icon.source(),
-            icon.plain_source(),
-            "{icon:?}: a plain build draws the MIT file"
-        );
+    }
+}
+
+/// The icons a brand build draws from the owner's glyphs, with their files.
+/// The Co-Producer tab of Settings keeps the standard link.
+const BRAND: [(AppIcon, &str); 3] = [
+    (Loop, "glyph-40.svg"),
+    (SettingsAutomation, "glyph-05.svg"),
+    (CoProducerBadge, "glyph-10.svg"),
+];
+
+#[test]
+fn a_plain_build_has_the_mit_icons() {
+    if BRANDED {
+        return;
+    }
+    for &i in AppIcon::ALL {
+        assert_eq!(i.source(), i.plain_source(), "{i:?}");
+    }
+    assert_eq!(Loop.source(), file(S, "loop"));
+    assert_eq!(CoProducerBadge.source(), file(S, "link"));
+}
+
+/// No assertion here prints an icon's text: the glyphs are all rights
+/// reserved and must not reach a log.
+#[test]
+fn a_brand_build_has_the_glyphs_in_three_places() {
+    if !BRANDED {
+        return;
+    }
+    let dir = option_env!("VIZDAW_BRAND_ICONS").map(PathBuf::from);
+    let dir = dir.expect("the folder this build read");
+    for &i in AppIcon::ALL {
+        match BRAND.iter().find(|(b, _)| *b == i) {
+            Some((_, name)) => {
+                let glyph = std::fs::read_to_string(dir.join(name)).unwrap();
+                assert!(i.source() == glyph, "{i:?} is not {name}");
+                assert!(i.source() != i.plain_source(), "{i:?} is the MIT icon");
+            }
+            None => assert!(i.source() == i.plain_source(), "{i:?} is not the MIT icon"),
+        }
     }
 }
 
@@ -228,7 +265,7 @@ fn the_stroke_follows_the_theme_and_the_size() {
 #[test]
 fn every_stroke_is_its_source_value_times_the_ratio() {
     for &i in AppIcon::ALL {
-        let (src, out) = (widths(i.plain_source()), widths(&i.svg(16., 1.)));
+        let (src, out) = (widths(i.source()), widths(&i.svg(16., 1.)));
         assert!(!src.is_empty(), "{i:?} has a stroke-width");
         assert_eq!(src.len(), out.len(), "{i:?}");
         for (a, b) in src.iter().zip(&out) {

@@ -102,6 +102,20 @@ VIZDAW_AUDIO=offline cargo run -p vizdaw-gpui --release
 
 `VIZDAW_AUDIO=offline` is needed until host track H3 adds live audio.
 
+**Icons:** a plain `cargo build` has the standard icons, which are in this
+repo under the MIT licence. Official builds draw three of them, and the
+app's icon on macOS, from SymbioticAudio's branded glyphs. Those are all
+rights reserved and not in this repo. Forks need do nothing.
+
+- `VIZDAW_BRAND_ICONS`, an absolute path, names a folder with the glyph
+  files for `cargo` to build in. Nothing is looked for when it is not set.
+  `scripts/brand-icons.sh target/brand-icons` writes the files from a
+  symbiotic-design checkout.
+- `scripts/make-gpui-app.sh` does both when that checkout is beside this
+  folder. `VIZDAW_NO_BRAND=1` makes it build with the standard icons anyway;
+  `VIZDAW_REQUIRE_BRAND=1`, for a release, makes it stop without the
+  checkout.
+
 **Tests**, on either platform:
 
 ```bash

@@ -484,7 +484,7 @@
 - Consumes: `strip_palette::tokens` (`t.accent`), `RegistryScope`.
 - Produces:
   - `pub const SIDE: f32 = 12.` (`M/AppIcon.swift:66`), `pub const LABEL: &str = "Added by Co-Producer"` (`:64`).
-  - `pub fn badge(scope: &mut RegistryScope) -> AnyElement` (Ruling 7): a 12×12 box holding three circles of the owner's glyph (`symbiotic-design/icons/svg/glyph-10.svg`), scaled from its 24-unit view box by 0.5: centres (5.99, 4.485), (4.405, 7.465) and (7.585, 7.465), radius 2.39. Each circle is an absolutely placed `div` with `rounded_full`, no fill and a 1 px border in `t.accent`. It records `scope.control("image", LABEL, true)`.
+  - `pub fn badge(scope: &mut RegistryScope) -> AnyElement` (Ruling 7): a 12×12 box holding three circles of the owner's glyph (`symbiotic-design/icons/svg/glyph-10.svg`), scaled from its 24-unit view box by 0.5 (the numbers were taken out in slice 10s: they are the glyph itself, which is all rights reserved). Each circle is an absolutely placed `div` with `rounded_full`, no fill and a 1 px border in `t.accent`. It records `scope.control("image", LABEL, true)`.
   - The track header's name cell ends with the badge when `lane.co_producer`; the name's room shrinks by `SIDE` and 4 px (`E/LaneHeaderView.swift:200-207`). The strip's name row shows it after the name, 2 px apart (`S/ChannelStrip.swift:367-371`). Sends and slots show none (8b Ruling 3).
 - [ ] **Step 1: Write the failing tests** in `co_producer_badge.rs`:
   - `a_co_producer_track_shows_the_badge` (README 348): with `set_co_producer(3, 30, true)`, the header records the image "Added by Co-Producer" inside track 30's row; track 31's has none.

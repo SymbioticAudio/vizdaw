@@ -1,11 +1,21 @@
 //! The icon table: every icon VizDAW draws, the role it has in
 //! symbiotic-design, and the MIT file (a copy, under `assets/icons/`) that
 //! draws it. Several cases may share a file (a Settings tab and the tool
-//! it shows, a track kind and a control).
+//! it shows, a track kind and a control). An official build draws three of
+//! them from the owner's brand glyphs instead, which are all rights
+//! reserved and never in this repo (`build.rs`).
 
 use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::editor::Tool;
+
+/// Written by `build.rs`.
+mod brand {
+    include!(concat!(env!("OUT_DIR"), "/brand.rs"));
+}
+
+/// Whether this build has the owner's brand glyphs.
+pub use brand::BRANDED;
 
 /// The two icon sets of symbiotic-design that are MIT-licensed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,6 +66,8 @@ pub enum AppIcon {
     SettingsAppearance,
     SettingsPlugins,
     SettingsCoProducer,
+    /// After the name of a track or strip Co-Producer added.
+    CoProducerBadge,
     Eq,
     Play,
     Stop,
@@ -120,6 +132,7 @@ impl AppIcon {
         AppIcon::SettingsAppearance,
         AppIcon::SettingsPlugins,
         AppIcon::SettingsCoProducer,
+        AppIcon::CoProducerBadge,
         AppIcon::Eq,
         AppIcon::Play,
         AppIcon::Stop,
@@ -243,6 +256,7 @@ impl AppIcon {
             ),
             AppIcon::SettingsPlugins => ("mixer.eq", Standard, icon_file!(Standard, "eq")),
             AppIcon::SettingsCoProducer => ("control.link", Standard, icon_file!(Standard, "link")),
+            AppIcon::CoProducerBadge => ("control.link", Standard, icon_file!(Standard, "link")),
             AppIcon::Eq => ("mixer.eq", Standard, icon_file!(Standard, "eq")),
             AppIcon::Play => ("transport.play", Angular, icon_file!(Angular, "play")),
             AppIcon::Stop => ("transport.stop", Angular, icon_file!(Angular, "stop")),
@@ -288,9 +302,16 @@ impl AppIcon {
         self.row().2
     }
 
-    /// The SVG text to draw: the MIT file.
+    /// The SVG text to draw: the owner's glyph where this build has one for
+    /// the case, else the MIT file.
     pub fn source(self) -> &'static str {
-        self.plain_source()
+        let glyph = match self {
+            AppIcon::Loop => brand::GLYPH_40,
+            AppIcon::SettingsAutomation => brand::GLYPH_05,
+            AppIcon::CoProducerBadge => brand::GLYPH_10,
+            _ => None,
+        };
+        glyph.unwrap_or_else(|| self.plain_source())
     }
 
     pub fn of_track(kind: TrackKindRow) -> AppIcon {
@@ -310,7 +331,8 @@ impl AppIcon {
     }
 
     /// `source` with every stroke-width w as w × (width × 24 / size) / 1.2;
-    /// `width` is the theme's stroke in points at `size`.
+    /// `width` is the theme's stroke in points at `size`. The build has
+    /// checked that a glyph's stroke-widths are numbers.
     pub fn svg(self, size: f32, width: f32) -> String {
         const KEY: &str = "stroke-width=\"";
         let ratio = f64::from(width) * 24.0 / f64::from(size) / 1.2;
