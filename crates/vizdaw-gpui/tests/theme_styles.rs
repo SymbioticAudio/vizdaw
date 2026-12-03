@@ -959,6 +959,10 @@ fn strip_legends_are_drawn_in_the_themes_case(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_tree_is_the_same_in_every_theme(cx: &mut TestAppContext) {
     let mut s = mixer_support::setup(cx, legends_fake());
+    // Wide enough that the transport bar folds nothing in any theme: its
+    // readouts take the theme's type (slice 10t Task 7).
+    s.cx.simulate_resize(size(px(2400.), px(900.)));
+    s.cx.run_until_parked();
     let tree = |s: &mut mixer_support::Setup| {
         s.elements()
             .into_iter()
@@ -1109,4 +1113,19 @@ fn no_strip_draws_a_typed_legend() {
         .and_then(|r| r.split("\nfn ").next())
         .expect("group_tag");
     assert!(tag.contains("legend_menu_face("), "the group tag");
+}
+
+/// The readouts' value and label read on their fill. EG13's label is
+/// Swift's own pair at 4.31:1: the token stays (a backlog row).
+#[test]
+fn the_readouts_read_in_every_theme() {
+    use vizdaw_app::transport::ReadoutLook;
+    for id in IDS {
+        let look = ReadoutLook::of(theme(id).unwrap());
+        let value = contrast(look.value, look.fill);
+        assert!(value >= 4.5, "{id}: value {value}");
+        let label = contrast(look.label, look.fill);
+        let floor = if id == "eg13" { 4.3 } else { 4.5 };
+        assert!(label >= floor, "{id}: label {label}");
+    }
 }

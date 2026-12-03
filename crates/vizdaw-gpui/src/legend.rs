@@ -93,7 +93,8 @@ pub fn set_installed(families: &[&str]) {
     KEPT.with(|k| *k.borrow_mut() = [None; 6]);
 }
 
-fn weight(w: TypeWeight) -> FontWeight {
+/// GPUI's weight for a type weight.
+pub fn weight(w: TypeWeight) -> FontWeight {
     match w {
         TypeWeight::UltraLight => FontWeight::EXTRA_LIGHT,
         TypeWeight::Thin => FontWeight::THIN,

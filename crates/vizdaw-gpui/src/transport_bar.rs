@@ -23,8 +23,9 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::bar_items::{self, CommandButtonFace, EntryKind, MenuEntry};
 use vizdaw_app::editor::{MainView, PaneSide};
-use vizdaw_app::transport::{ReadoutBox, TransportReadout};
-use vizdaw_app::transport_bar::{Fit, ItemKind, TransportItem, TransportLayout, fit};
+use vizdaw_app::theme::{Theme, TypeStyle};
+use vizdaw_app::transport::{ReadoutBox, ReadoutLook, TransportReadout, TransportReadouts};
+use vizdaw_app::transport_bar::{Fit, ItemKind, Size, TransportItem, TransportLayout, fit};
 use vizdaw_app::transport_fields::TransportField;
 
 use crate::control;
@@ -187,6 +188,7 @@ pub mod colors {
     use crate::appearance::current;
     use gpui::Hsla;
     use vizdaw_app::theme::Theme;
+    use vizdaw_app::transport::ReadoutLook;
 
     /// `base` with `over` laid on it at `alpha` (0.0 to 1.0).
     pub fn mix(base: u32, over: u32, alpha: f32) -> u32 {
@@ -219,17 +221,25 @@ pub mod colors {
     pub fn on_of(t: &Theme) -> u32 {
         mix(t.surface.panel.rgb, t.accent.accent.rgb, 0.18)
     }
-    /// The time and tempo readouts' background (`readout.background`).
+    /// The bar's readouts as the theme draws them (Swift
+    /// `TransportReadouts.look`): accent tiles in a tile theme, else lit
+    /// boxes edged in the separator.
+    pub fn readout_look() -> ReadoutLook {
+        ReadoutLook::of(current())
+    }
+    /// `readout.background`, as the open Tempo and Sig fields and the
+    /// region readouts (Swift `RegionDrawing.readout`) take it in every
+    /// theme.
     pub fn readout() -> u32 {
         current().readout.background.rgb
     }
-    /// The readouts' label: `readout.text` at 0.72 over `readout.background`
-    /// (Swift `TransportReadouts.swift:119-121`).
+    /// The bar readouts' label: [`readout_look`]'s, `readout.text` at
+    /// 0.72 over `readout.background` outside a tile theme (Swift
+    /// `TransportReadouts.swift:119-121`).
     pub fn readout_label() -> u32 {
-        let t = current();
-        mix(t.readout.background.rgb, t.readout.text.rgb, 0.72)
+        readout_look().label
     }
-    /// The readouts' text (`readout.text`).
+    /// `readout.text`, the region readouts' text.
     pub fn readout_text() -> u32 {
         current().readout.text.rgb
     }
@@ -297,7 +307,13 @@ const LOOP: f32 = 48.;
 /// A field's width (Swift `fieldWidth`).
 const FIELD: f32 = 86.;
 const LABEL_GAP: f32 = 4.;
-const HEIGHT: f32 = 36.;
+/// The bar's height inside its padding; a readout is as tall.
+pub const HEIGHT: f32 = 36.;
+/// A readout's padding each side (Swift: 12; kept at 8 so the bar folds
+/// no sooner than it must).
+const READOUT_PADDING: f32 = 8.;
+/// A readout label's line, at the caption size.
+pub const READOUT_LABEL_LINE: f32 = 12.;
 /// A Main View segment's width.
 const SEGMENT: f32 = 60.;
 /// Replace/Overdub's and Count-in's widths.
@@ -401,6 +417,65 @@ pub struct Shows {
     pub device: Option<f32>,
     /// Each command button's width, in bar order, when measured.
     pub commands: Vec<f32>,
+    /// The readouts' widths, when measured.
+    pub readouts: Option<ReadoutWidths>,
+}
+
+/// Each readout's width, by box and size, in the theme's type: the wider
+/// of its widest text and its label, the padding each side, and its edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReadoutWidths {
+    small: [f32; 4],
+    large: [f32; 4],
+}
+
+impl ReadoutWidths {
+    /// The widths for the current theme in `window`'s font.
+    pub fn measure(window: &Window) -> ReadoutWidths {
+        let t = crate::appearance::current();
+        let edge = if ReadoutLook::of(t).edge.is_some() {
+            2.
+        } else {
+            0.
+        };
+        let caption = t.type_scale.caption;
+        let of = |size| {
+            let value = readout_value_type(t, size);
+            ReadoutBox::ALL.map(|b| {
+                let digits = text_width(window, TransportReadouts::WIDEST.text(b), value, true);
+                let label = text_width(window, &t.heading(b.title()), caption, false);
+                (digits.max(label) + 2. * READOUT_PADDING).ceil() + edge
+            })
+        };
+        ReadoutWidths {
+            small: of(Size::Small),
+            large: of(Size::Large),
+        }
+    }
+
+    /// Box `b`'s width at `size`.
+    pub fn of(&self, b: ReadoutBox, size: Size) -> f32 {
+        let i = b as usize;
+        match size {
+            Size::Small => self.small[i],
+            Size::Large => self.large[i],
+        }
+    }
+}
+
+/// A readout's value type: the theme's title (large) or body (small)
+/// digits (Swift `TransportReadoutsView.valueFont`).
+fn readout_value_type(t: &Theme, size: Size) -> TypeStyle {
+    match size {
+        Size::Large => t.type_scale.title,
+        Size::Small => t.type_scale.body,
+    }
+}
+
+/// A readout value's line: its size × 1.2, rounded up, so label and value
+/// fit the bar's height (GPUI's own line is 1.618 × the size).
+pub fn readout_value_line(t: &Theme, size: Size) -> f32 {
+    (readout_value_type(t, size).size * 1.2).ceil()
 }
 
 impl Shows {
@@ -408,29 +483,53 @@ impl Shows {
     pub fn measured(bar: Option<&BarState>, window: &Window) -> Shows {
         let caption = window.rem_size() * 0.75;
         let body = window.rem_size() * 0.875;
+        let font = window.text_style().font();
         let mut shows = bar.map(BarState::shows).unwrap_or_default();
         shows.labels = LabelWidths::measure(window);
-        shows.dsp = Some(text_width(window, &bar_items::dsp_text(1.), caption));
+        shows.dsp = Some(shaped_width(
+            window,
+            &bar_items::dsp_text(1.),
+            caption,
+            font.clone(),
+        ));
+        shows.readouts = Some(ReadoutWidths::measure(window));
         if let Some(b) = bar {
-            shows.device = Some(text_width(window, &b.device, caption));
+            shows.device = Some(shaped_width(window, &b.device, caption, font.clone()));
             shows.commands = b
                 .commands
                 .iter()
                 .map(|(_, f)| {
                     let icon = f.icon.map_or(0., |_| icons::SIZE + COMMAND_ICON_GAP);
-                    icon + text_width(window, &f.label, body) + 2. * COMMAND_PADDING
+                    icon + shaped_width(window, &f.label, body, font.clone()) + 2. * COMMAND_PADDING
                 })
                 .collect();
         }
         shows
     }
+
+    /// Readout `b`'s width at `size`: measured, else planned.
+    fn readout(&self, b: ReadoutBox, size: Size) -> f32 {
+        self.readouts
+            .map_or_else(|| readout_width(b), |r| r.of(b, size))
+    }
 }
 
-/// `text`'s width at `size` in `window`'s font, rounded up.
-fn text_width(window: &Window, text: &str, size: gpui::Pixels) -> f32 {
+/// `text`'s width in the bar's font at type `s`, its weight, and in digits
+/// of one width when `digits`; rounded up.
+fn text_width(window: &Window, text: &str, s: TypeStyle, digits: bool) -> f32 {
+    let mut font = window.text_style().font();
+    font.weight = crate::legend::weight(s.weight);
+    if digits {
+        font.features = crate::legend::digits_features();
+    }
+    shaped_width(window, text, px(s.size), font)
+}
+
+/// `text`'s width at `size` in `font`, rounded up.
+fn shaped_width(window: &Window, text: &str, size: gpui::Pixels, font: gpui::Font) -> f32 {
     let run = TextRun {
         len: text.len(),
-        font: window.text_style().font(),
+        font,
         color: gpui::Hsla::default(),
         background_color: None,
         underline: None,
@@ -458,7 +557,10 @@ impl LabelWidths {
     /// The labels' widths in `window`'s font.
     pub fn measure(window: &Window) -> LabelWidths {
         let size = window.rem_size() * 0.75;
-        LabelWidths(TransportField::EVERY.map(|f| text_width(window, f.title(), size)))
+        let font = window.text_style().font();
+        LabelWidths(
+            TransportField::EVERY.map(|f| shaped_width(window, f.title(), size, font.clone())),
+        )
     }
 
     /// `f`'s label width.
@@ -639,11 +741,20 @@ impl Piece {
     }
 }
 
+/// A readout's width in a bar planned with no window.
 fn readout_width(b: ReadoutBox) -> f32 {
     match b {
         ReadoutBox::Bar | ReadoutBox::Time => 84.,
         ReadoutBox::Tempo => 56.,
         ReadoutBox::Signature => 60.,
+    }
+}
+
+/// A readout item's size; Sig is always large.
+fn readout_size(item: &TransportItem) -> Size {
+    match item {
+        TransportItem::Bar(s) | TransportItem::Time(s) | TransportItem::Tempo(s) => *s,
+        _ => Size::Large,
     }
 }
 
@@ -656,6 +767,8 @@ pub struct Plan {
     labels: LabelWidths,
     /// DSP Load's and Audio Device's widths.
     widths: (f32, f32),
+    /// Each readout's width and size, by box (a box shows at most once).
+    readouts: [(f32, Size); 4],
 }
 
 impl Plan {
@@ -691,15 +804,25 @@ impl Plan {
                 _ => true,
             })
             .unzip();
+        let mut readouts = ReadoutBox::ALL.map(|b| (readout_width(b), Size::Large));
         let widths: Vec<(f32, bool, ItemKind)> = pieces
             .iter()
-            .map(|p| {
+            .zip(&items)
+            .map(|(p, item)| {
                 let kind = match p {
                     Piece::Space => ItemKind::Space,
                     Piece::Separator => ItemKind::Separator,
                     _ => ItemKind::Content,
                 };
-                (p.width_in(&shows), *p == Piece::Cluster, kind)
+                let width = match p {
+                    Piece::Readout(b) => {
+                        let size = readout_size(item);
+                        readouts[*b as usize] = (shows.readout(*b, size), size);
+                        readouts[*b as usize].0
+                    }
+                    _ => p.width_in(&shows),
+                };
+                (width, *p == Piece::Cluster, kind)
             })
             .collect();
         let fit = fit(&widths, width - 2. * PADDING, GAP, CHEVRON);
@@ -712,7 +835,13 @@ impl Plan {
                 Piece::DspLoad.width_in(&shows),
                 Piece::Device.width_in(&shows),
             ),
+            readouts,
         }
+    }
+
+    /// Readout `b`'s width and size in this bar.
+    pub fn readout(&self, b: ReadoutBox) -> (f32, Size) {
+        self.readouts[b as usize]
     }
 
     /// The bar's items, shown and folded, in bar order.
@@ -1397,6 +1526,7 @@ pub const SIGNATURE_HELP: &str = "Double-click to change the time signature at t
 /// place (a single click does nothing, as on the others).
 fn readout(
     which: ReadoutBox,
+    (width, size): (f32, Size),
     state: &BarState,
     fields: &TransportFields,
     scope: &mut RegistryScope,
@@ -1405,7 +1535,7 @@ fn readout(
 ) -> AnyElement {
     let text = state.readout.texts.text(which);
     let Some(f) = Piece::Readout(which).fields().first().copied() else {
-        return readout_face(which, text)
+        return readout_face(which, text, width, size)
             .child(scope.control_with("text", which.accessibility_label(), true, Some(text), false))
             .into_any_element();
     };
@@ -1418,7 +1548,7 @@ fn readout(
             .id(("transport-readout", f as usize))
             .relative()
             .flex_none()
-            .w(px(readout_width(which)))
+            .w(px(width))
             .h(px(HEIGHT))
             .flex()
             .flex_col()
@@ -1438,7 +1568,7 @@ fn readout(
         ReadoutBox::Signature => SIGNATURE_HELP,
         _ => TEMPO_HELP,
     };
-    let face = readout_face(which, text)
+    let face = readout_face(which, text, width, size)
         .id(("transport-readout", f as usize))
         .child(scope.control_with("textfield", label, true, Some(text), false))
         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -1449,32 +1579,46 @@ fn readout(
     crate::sheet_host::with_help(face, help).into_any_element()
 }
 
-/// A readout's look: its title over `text`.
-fn readout_face(which: ReadoutBox, text: &str) -> Div {
-    div()
+/// A readout's look (Swift `TransportReadoutsView`): its label, in the
+/// theme's case and caption type, over `text` in the theme's title
+/// (`size` large) or body digits, `width` wide, a box of its own.
+fn readout_face(which: ReadoutBox, text: &str, width: f32, size: Size) -> Div {
+    let t = crate::appearance::current();
+    let look = ReadoutLook::of(t);
+    let face = div()
         .relative()
         .flex_none()
-        .w(px(readout_width(which)))
+        .w(px(width))
         .h(px(HEIGHT))
-        .px_2()
+        .px(px(READOUT_PADDING))
         .flex()
         .flex_col()
         .justify_center()
-        .round_md()
-        .bg(rgb(colors::readout()))
+        .rounded(px(look.radius))
+        .bg(rgb(look.fill))
         .overflow_hidden()
-        .whitespace_nowrap()
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(colors::readout_label()))
-                .child(which.title()),
-        )
-        .child(
-            div()
-                .text_color(rgb(colors::readout_text()))
-                .child(text.to_owned()),
-        )
+        .whitespace_nowrap();
+    let face = match look.edge {
+        Some(edge) => face
+            .border_1()
+            .border_color(crate::arrangement::colors::paint(edge)),
+        None => face,
+    };
+    face.child(
+        div()
+            .type_size(t.type_scale.caption)
+            .line_height(px(READOUT_LABEL_LINE))
+            .text_color(rgb(look.label))
+            .child(t.heading(which.title())),
+    )
+    .child(
+        div()
+            .type_size(readout_value_type(t, size))
+            .digits()
+            .line_height(px(readout_value_line(t, size)))
+            .text_color(rgb(look.value))
+            .child(text.to_owned()),
+    )
 }
 
 /// A field with its label: the model's text until a click (or its key)
@@ -2026,7 +2170,7 @@ pub fn render(
         let child = match piece {
             Piece::Cluster => cluster(state, fields, scope, cx),
             Piece::Loop => loop_button(state.looping, scope, cx),
-            Piece::Readout(b) => readout(b, state, fields, scope, window, cx),
+            Piece::Readout(b) => readout(b, plan.readout(b), state, fields, scope, window, cx),
             Piece::Position | Piece::EditFields | Piece::PunchFields => {
                 field_group(piece, state, fields, &plan.labels, scope, window, cx)
             }

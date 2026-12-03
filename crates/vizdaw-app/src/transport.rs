@@ -18,6 +18,7 @@ use crate::commands::{self, TEXT_FIELD_HAS_KEYBOARD, from_viz};
 use crate::document::DocumentModel;
 use crate::session::DocSession;
 use crate::store::{DocId, DocumentStore};
+use crate::theme::{Color, Theme, Tile};
 
 /// The poll's period while playing, recording or counting in.
 const FAST: Duration = Duration::from_millis(33);
@@ -385,6 +386,70 @@ pub struct WidestTexts {
     pub time: &'static str,
     pub tempo: &'static str,
     pub signature: &'static str,
+}
+
+impl WidestTexts {
+    /// Box `b`'s widest text.
+    pub fn text(&self, b: ReadoutBox) -> &'static str {
+        match b {
+            ReadoutBox::Bar => self.bar,
+            ReadoutBox::Time => self.time,
+            ReadoutBox::Tempo => self.tempo,
+            ReadoutBox::Signature => self.signature,
+        }
+    }
+}
+
+/// How the readouts are drawn in a theme (Swift `TransportReadouts.look`).
+/// Each bar item is a box of its own, as Swift's bar made it: no group.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReadoutLook {
+    /// The box's fill, its value's and its label's colours (0xRRGGBB).
+    pub fill: u32,
+    pub value: u32,
+    pub label: u32,
+    /// Its 1-point edge, at the token's alpha; none for a tile.
+    pub edge: Option<Color>,
+    /// Its corner.
+    pub radius: f32,
+}
+
+impl ReadoutLook {
+    /// The label's share of the value colour over the fill.
+    const LABEL_SHARE: f32 = 0.72;
+
+    /// In a tile theme each box is a tile in the accent; elsewhere a box
+    /// in the readout colours, edged in the separator.
+    pub fn of(t: &Theme) -> ReadoutLook {
+        if t.styles.tile == Tile::Tile {
+            return ReadoutLook {
+                fill: t.accent.accent.rgb,
+                value: t.accent.on_accent.rgb,
+                label: t.accent.on_accent.rgb,
+                edge: None,
+                radius: t.radius.m,
+            };
+        }
+        let (fill, value) = (t.readout.background.rgb, t.readout.text.rgb);
+        ReadoutLook {
+            fill,
+            value,
+            label: blend(value, fill, Self::LABEL_SHARE),
+            edge: Some(t.surface.separator),
+            radius: t.radius.m,
+        }
+    }
+}
+
+/// `top` at `share` over `bottom`, by channel (Swift
+/// `TransportReadouts.blend`).
+fn blend(top: u32, bottom: u32, share: f32) -> u32 {
+    let ch = |shift: u32| {
+        let t = ((top >> shift) & 0xff) as f32;
+        let b = ((bottom >> shift) & 0xff) as f32;
+        (t * share + b * (1. - share)).round() as u32
+    };
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
 /// `m:ss.fff`, with a leading `-` before zero (pickups). Non-finite input

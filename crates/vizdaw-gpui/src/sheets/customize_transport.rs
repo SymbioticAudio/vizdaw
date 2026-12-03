@@ -135,13 +135,16 @@ fn base_title(item: &TransportItem) -> &'static str {
 }
 
 /// A chip's fill and the text on it, in the bar's own faces: a readout
-/// on the readout fill, anything else a button.
+/// in the theme's readout look, anything else a button.
 fn fill(item: &TransportItem) -> (u32, u32) {
     match item {
         TransportItem::Bar(_)
         | TransportItem::Time(_)
         | TransportItem::Tempo(_)
-        | TransportItem::Signature => (colors::readout(), colors::readout_text()),
+        | TransportItem::Signature => {
+            let look = colors::readout_look();
+            (look.fill, look.value)
+        }
         _ => (colors::button(), colors::text()),
     }
 }

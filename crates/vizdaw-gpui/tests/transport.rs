@@ -488,7 +488,8 @@ fn shifted_and_option_space_type_into_a_field(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_narrow_window_folds_the_last_items_into_more(cx: &mut TestAppContext) {
     let mut s = setup(cx, demo_fake());
-    s.resize(600.);
+    // Wide enough for Bar in its widest text (slice 10t).
+    s.resize(640.);
     assert!(s.has("button", "More Transport Items"));
     for label in ["Position", "Edit In", "Edit Out"] {
         assert!(!s.has("textfield", label), "{label} folds");
@@ -1998,5 +1999,250 @@ fn the_tempo_edit_works_in_every_size_theme_and_folded(cx: &mut TestAppContext) 
         assert!(!s.has("textfield", field), "its popover closed");
         want.push(sent.into());
         assert_eq!(s.maps(), want);
+    }
+}
+
+// Slice 10t Task 7: the readouts in the theme's look, type and widths.
+
+impl Setup {
+    /// Theme `id`, applied as Settings applies it, with the window drawn.
+    fn use_theme(&mut self, id: &str) -> &'static vizdaw_app::theme::Theme {
+        self.app.update(&mut self.cx, |a, cx| a.set_theme(id, cx));
+        self.cx.run_until_parked();
+        let t = vizdaw_app::theme::theme(id).unwrap();
+        assert_eq!(vizdaw_gpui::appearance::current().id, t.id);
+        t
+    }
+
+    /// A node's frame: x, y, width, height.
+    fn frame(&mut self, role: &str, label: &str) -> [f32; 4] {
+        let n = self
+            .node(role, label)
+            .unwrap_or_else(|| panic!("no {role} {label:?}"));
+        ["x", "y", "width", "height"].map(|k| n["frame"][k].as_f64().unwrap() as f32)
+    }
+
+    /// The quads painted inside `role` `label`'s bounds and `around`
+    /// points more.
+    fn quads_in(&mut self, role: &str, label: &str, around: f32) -> Vec<gpui::Quad> {
+        let [x, y, w, h] = self.frame(role, label);
+        self.cx.update(|window, _| {
+            let b = gpui::Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h)))
+                .dilate(px(around + 0.5))
+                .scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| b.intersect(&q.bounds) == q.bounds)
+                .collect()
+        })
+    }
+
+    /// The labels of the » menu's items; none when nothing folds.
+    fn folded_entries(&mut self) -> Vec<String> {
+        if !self.has("button", "More Transport Items") {
+            return vec![];
+        }
+        self.click("button", "More Transport Items");
+        let entries = self
+            .tree()
+            .into_iter()
+            .filter(|n| n["role"] == "menuitem")
+            .filter_map(|n| n["label"].as_str().map(String::from))
+            .collect();
+        self.keys("escape");
+        entries
+    }
+
+    /// `text`'s width at `size` and `weight` in the window's font, with
+    /// digits of one width when `digits`.
+    fn text_width(&mut self, text: &str, size: f32, weight: gpui::FontWeight, digits: bool) -> f32 {
+        self.cx.update(|window, _| {
+            let mut font = window.text_style().font();
+            font.weight = weight;
+            if digits {
+                font.features = vizdaw_gpui::legend::digits_features();
+            }
+            let run = gpui::TextRun {
+                len: text.len(),
+                font,
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(text.to_owned().into(), px(size), &[run], None)
+                    .width,
+            )
+        })
+    }
+}
+
+/// The readouts' nodes: each box's role and label.
+const READOUTS: [(&str, &str); 4] = [
+    ("text", "Bar Readout"),
+    ("text", "Time Readout"),
+    ("textfield", "Tempo Readout"),
+    ("textfield", "Signature Readout"),
+];
+
+/// At 1152 points (the e2e window) the standard bar folds what it folded
+/// before the readouts took their widths, in every theme.
+#[gpui::test]
+fn the_standard_bar_at_1152_keeps_its_items(cx: &mut TestAppContext) {
+    let mut s = setup(cx, demo_fake());
+    for t in vizdaw_app::theme::themes() {
+        s.use_theme(&t.id);
+        s.resize(1152.);
+        assert_eq!(
+            s.folded_entries(),
+            [
+                "Edit In and Out",
+                "Main View",
+                "Left Pane",
+                "Bottom Pane",
+                "Right Pane"
+            ],
+            "{}",
+            t.id
+        );
+    }
+}
+
+/// Each box is as wide as its widest text or its label, whichever is
+/// wider, in the theme's type, with 8 each side and its edge; label and
+/// value lines and the edges fit the bar's height.
+#[gpui::test]
+fn the_widest_readout_fits_in_every_theme(cx: &mut TestAppContext) {
+    use vizdaw_app::transport::{ReadoutBox, ReadoutLook, TransportReadouts};
+    use vizdaw_app::transport_bar::Size;
+    use vizdaw_gpui::transport_bar::{HEIGHT, READOUT_LABEL_LINE, readout_value_line};
+    let weight = |w| match w {
+        vizdaw_app::theme::TypeWeight::Light => gpui::FontWeight::LIGHT,
+        vizdaw_app::theme::TypeWeight::Regular => gpui::FontWeight::NORMAL,
+        vizdaw_app::theme::TypeWeight::Semibold => gpui::FontWeight::SEMIBOLD,
+        other => panic!("no readout is {other:?}"),
+    };
+    let mut s = setup(cx, with_maps());
+    for t in vizdaw_app::theme::themes() {
+        s.use_theme(&t.id);
+        let edge = if ReadoutLook::of(t).edge.is_some() {
+            1.
+        } else {
+            0.
+        };
+        for (size, name) in [(Size::Small, "small"), (Size::Large, "large")] {
+            s.set_bar(&format!(
+                "cluster,bar:{name},time:{name},tempo:{name},signature"
+            ));
+            s.resize(WIDE);
+            for (b, (role, label)) in ReadoutBox::ALL.into_iter().zip(READOUTS) {
+                // Sig is always large.
+                let size = if b == ReadoutBox::Signature {
+                    Size::Large
+                } else {
+                    size
+                };
+                let value = match size {
+                    Size::Large => t.type_scale.title,
+                    Size::Small => t.type_scale.body,
+                };
+                let widest = TransportReadouts::WIDEST.text(b);
+                let digits = s.text_width(widest, value.size, weight(value.weight), true);
+                let caption = t.type_scale.caption;
+                let title = t.heading(b.title());
+                let heading = s.text_width(&title, caption.size, weight(caption.weight), false);
+                // The node fills the box inside its edge.
+                let [_, _, w, h] = s.frame(role, label);
+                let want = (digits.max(heading) + 16.).ceil();
+                assert_eq!(w, want, "{} {label} {size:?}", t.id);
+                assert_eq!(h + 2. * edge, HEIGHT, "{} {label}", t.id);
+                let lines = READOUT_LABEL_LINE + readout_value_line(t, size);
+                assert!(lines + 2. * edge <= HEIGHT, "{} {size:?}: {lines}", t.id);
+            }
+        }
+    }
+}
+
+/// `bar:small` draws the theme's body digits, `bar:large` its title
+/// digits: the small box is narrower.
+#[gpui::test]
+fn a_small_readout_is_smaller(cx: &mut TestAppContext) {
+    let mut s = setup(cx, demo_fake());
+    s.use_theme("classic-light");
+    s.resize(WIDE);
+    s.set_bar("cluster,bar:large");
+    let large = s.frame("text", "Bar Readout")[2];
+    s.set_bar("cluster,bar:small");
+    let small = s.frame("text", "Bar Readout")[2];
+    assert!(small < large, "{small} against {large}");
+}
+
+/// Swift drew each bar item as a box of its own: in a lit theme each has
+/// its own 1-point edge in the separator at its alpha and `radius.m`; in
+/// a tile theme none. Neighbours stand the bar's gap apart.
+#[gpui::test]
+fn each_readout_has_its_own_edge(cx: &mut TestAppContext) {
+    use vizdaw_app::transport::ReadoutLook;
+    use vizdaw_gpui::arrangement::colors::paint;
+    let mut s = setup(cx, demo_fake());
+    s.resize(WIDE);
+    s.set_bar("cluster,bar,time,space,tempo");
+    for id in ["console", "studio-dark", "eg13", "flat"] {
+        let t = s.use_theme(id);
+        let look = ReadoutLook::of(t);
+        let edge = if look.edge.is_some() { 1. } else { 0. };
+        let fill = gpui::Background::from(gpui::Hsla::from(gpui::rgb(look.fill)));
+        let scale = s.cx.update(|w, _| w.scale_factor());
+        let mut faces = vec![];
+        for (role, label) in [
+            ("text", "Bar Readout"),
+            ("text", "Time Readout"),
+            ("textfield", "Tempo Readout"),
+        ] {
+            // The node fills the box inside its edge; GPUI paints a
+            // rounded quad in parts, each with the whole bounds.
+            let [x, _, w, _] = s.frame(role, label);
+            let quads = s.quads_in(role, label, edge);
+            let face: Vec<_> = quads.iter().filter(|q| q.background == fill).collect();
+            assert!(!face.is_empty(), "{id} {label}: no face");
+            let bounds = face[0].bounds;
+            assert!(
+                face.iter().all(|q| q.bounds == bounds),
+                "{id} {label}: one face"
+            );
+            // The face is the box with its edge: no group spans two.
+            assert_eq!(bounds.origin.x.0, (x - edge) * scale, "{id} {label}");
+            let width = (w + 2. * edge) * scale;
+            assert_eq!(bounds.size.width.0, width, "{id} {label}");
+            let radius = face
+                .iter()
+                .map(|q| q.corner_radii.top_left.0)
+                .fold(0., f32::max);
+            assert_eq!(radius, t.radius.m * scale, "{id} {label}");
+            let edged: Vec<_> = quads
+                .iter()
+                .filter(|q| q.border_widths.top.0 > 0.)
+                .collect();
+            match look.edge {
+                Some(c) => {
+                    assert!(!edged.is_empty(), "{id} {label}: no edge");
+                    for q in edged {
+                        assert_eq!(q.bounds, bounds, "{id} {label}: the box's own");
+                        assert_eq!(q.border_color, paint(c), "{id} {label}");
+                        assert_eq!(q.border_widths.top.0, scale, "{id} {label}");
+                        assert_eq!(q.border_widths.left.0, scale, "{id} {label}");
+                    }
+                }
+                None => assert!(edged.is_empty(), "{id} {label}: a tile has no edge"),
+            }
+            faces.push(bounds);
+        }
+        let (bar, time) = (faces[0], faces[1]);
+        let gap = time.origin.x.0 - (bar.origin.x.0 + bar.size.width.0);
+        assert_eq!(gap, 8. * scale, "{id}: the bar's gap");
     }
 }
