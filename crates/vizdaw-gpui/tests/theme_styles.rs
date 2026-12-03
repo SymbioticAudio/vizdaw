@@ -1,7 +1,8 @@
 //! The themes' drawing styles (slice 10t): a hairline is drawn at the alpha
-//! its token carries, legends take the theme's type, and a fader's cap its
-//! style. Where the test platform renders nothing, the layers are read and
-//! the scene's quads counted.
+//! its token carries, legends take the theme's type, a fader's cap its
+//! style, a knob its skirt, and a number box is a readout. Where the test
+//! platform renders nothing, the layers are read and the scene's quads
+//! counted.
 
 mod mixer_support;
 
@@ -12,10 +13,14 @@ use gpui::{Background, Bounds, Hsla, TestAppContext, point, px, rgb, size};
 use serde_json::json;
 use vizdaw_app::DocumentStore;
 use vizdaw_app::testing::FakeCore;
-use vizdaw_app::theme::{CapStyle, Theme, theme};
+use vizdaw_app::theme::{CapStyle, KnobFinish, KnobSkirt, Theme, theme};
 use vizdaw_gpui::AppState;
+use vizdaw_gpui::appearance::contrast;
 use vizdaw_gpui::arrangement::colors;
+use vizdaw_gpui::controls::KnobSize;
 use vizdaw_gpui::controls::fader::{self, CapLook};
+use vizdaw_gpui::controls::knob::{face, indicator, knurls};
+use vizdaw_gpui::controls::number_box::edge;
 use vizdaw_gpui::controls::relief::{Layer, down, shade};
 use vizdaw_gpui::drum_grid::empty_cell_fill;
 use vizdaw_gpui::legend::family;
@@ -385,10 +390,10 @@ fn a_shade_runs_from_the_highlight_to_the_shadow() {
     }
 }
 
-/// The quads GPUI paints for the fader `label` (it splits a rounded or
+/// The quads GPUI paints for the control `label` (it splits a rounded or
 /// bordered layer into up to five).
-fn quads_of(s: &mut mixer_support::Setup, label: &str) -> Vec<gpui::Quad> {
-    let b = s.element("slider", label).bounds;
+fn quads_of(s: &mut mixer_support::Setup, role: &str, label: &str) -> Vec<gpui::Quad> {
+    let b = s.element(role, label).bounds;
     s.cx.update(|w, _| {
         // Two points around, for a shadow or ring that reaches over.
         let b = b.dilate(px(2.)).scale(w.scale_factor());
@@ -397,6 +402,14 @@ fn quads_of(s: &mut mixer_support::Setup, label: &str) -> Vec<gpui::Quad> {
             .filter(|q| b.intersect(&q.bounds) == q.bounds)
             .collect()
     })
+}
+
+/// Theme `id`, with the window drawn in it.
+fn drawn_in(s: &mut mixer_support::Setup, id: &str) -> &'static Theme {
+    let t = use_theme(&mut s.cx, id);
+    s.cx.update(|w, _| w.refresh());
+    s.cx.run_until_parked();
+    t
 }
 
 /// The limits are the numbers measured when the caps got their styles.
@@ -412,13 +425,11 @@ fn a_fader_keeps_to_its_budget(cx: &mut TestAppContext) {
         ("symbiotic", 25),
         ("eg13", 29),
     ] {
-        let t = use_theme(&mut s.cx, id);
-        s.cx.update(|w, _| w.refresh());
-        s.cx.run_until_parked();
+        let t = drawn_in(&mut s, id);
         let labels = s.fader_labels();
         assert_eq!(labels.len(), 3, "{labels:?}");
         for label in labels {
-            let painted = quads_of(&mut s, &label);
+            let painted = quads_of(&mut s, "slider", &label);
             assert!(
                 painted.len() <= most,
                 "{id}, {label}: {} quads, at most {most}",
@@ -436,5 +447,270 @@ fn a_fader_keeps_to_its_budget(cx: &mut TestAppContext) {
                 );
             }
         }
+    }
+}
+
+const SIZES: [KnobSize; 3] = [KnobSize::Small, KnobSize::Medium, KnobSize::Large];
+
+/// A disc `across` points wide about the knob's centre.
+fn is_disc(l: &Layer, across: f64) -> bool {
+    let r = px((across / 2.) as f32);
+    let half = |p: gpui::Pixels, want: gpui::Pixels| (p - want).abs() < px(1e-3);
+    half(l.bounds.left(), -r)
+        && half(l.bounds.top(), -r)
+        && half(l.bounds.right(), r)
+        && half(l.bounds.bottom(), r)
+        && px(l.radius) == r
+}
+
+#[test]
+fn console_knobs_are_knurled_with_a_coloured_cap() {
+    let t = theme("console").unwrap();
+    let yellow = rgb(t.control.pan.rgb);
+    for size in [KnobSize::Small, KnobSize::Medium] {
+        let f = face(size, yellow, t);
+        assert!(!f.arc && f.knurled, "{size:?}");
+        let d = size.diameter();
+        assert_eq!(f.skirt.len(), 3, "{size:?}");
+        assert!(f.skirt.iter().all(|l| is_disc(l, d)), "{size:?}");
+        assert_eq!(
+            f.skirt[0].fill,
+            Background::from(colors::paint(t.knob.skirt))
+        );
+        assert_eq!(
+            f.skirt[1..],
+            shade(f.skirt[0].bounds, f.skirt[0].radius, t)[..]
+        );
+        assert_eq!(f.cap.len(), 2, "{size:?}");
+        assert!(
+            f.cap.iter().all(|l| is_disc(l, d * size.cap_ratio())),
+            "{size:?}"
+        );
+        assert_eq!(f.cap[0].fill, Background::from(yellow));
+        assert_eq!(f.cap[0].border, None);
+        assert_eq!(f.cap[1].fill, down(t.relief.cap_top, t.relief.cap_bottom));
+        assert_eq!(
+            f.cap[1].border,
+            Some((0.75, colors::paint(t.relief.shadow)))
+        );
+    }
+}
+
+#[test]
+fn the_other_knobs_keep_their_arc() {
+    for id in IDS.into_iter().filter(|id| *id != "console") {
+        let t = theme(id).unwrap();
+        for size in SIZES {
+            let f = face(size, rgb(t.control.pan.rgb), t);
+            assert!(f.arc && !f.knurled, "{id}, {size:?}");
+            assert_eq!((f.skirt.len(), f.cap.len()), (1, 1), "{id}, {size:?}");
+            let fill = |c| Background::from(colors::paint(c));
+            assert_eq!(f.skirt[0].fill, fill(t.knob.skirt), "{id}");
+            assert_eq!(f.cap[0].fill, fill(t.knob.cap), "{id}");
+            assert_eq!((f.skirt[0].border, f.cap[0].border), (None, None), "{id}");
+        }
+    }
+}
+
+/// No built-in theme has these: a knurled skirt shows the value by its
+/// pointer on a coloured cap even where nothing is shaded, and the relief
+/// is for the shaded finish only (Swift).
+#[test]
+fn a_flat_knurled_knob_has_no_teeth_and_no_shade() {
+    let mut no_relief = theme("classic-light").unwrap().clone();
+    no_relief.styles.knob_skirt = KnobSkirt::Knurled;
+    no_relief.knob_finish = KnobFinish::Shaded;
+    let mut flat = theme("console").unwrap().clone();
+    flat.knob_finish = KnobFinish::Flat;
+    for t in [no_relief, flat] {
+        let pan = rgb(t.control.pan.rgb);
+        let f = face(KnobSize::Medium, pan, &t);
+        assert!(!f.arc && !f.knurled, "{}", t.id);
+        assert_eq!((f.skirt.len(), f.cap.len()), (1, 1), "{}", t.id);
+        assert_eq!(f.cap[0].fill, Background::from(pan), "{}", t.id);
+        assert_eq!(f.cap[0].border, None, "{}", t.id);
+    }
+}
+
+/// The mixer with a send on Synth, for a small knob.
+fn with_a_send() -> vizdaw_app::testing::FakeSession {
+    let f = vizdaw_app::testing::mixer_fake();
+    f.edit_mixer(|m| {
+        m.strips[0].sends = vec![vizdaw_ffi::mixer::SendRow {
+            target: 2,
+            level_db: -6.0,
+            pre_fader: false,
+            enabled: true,
+        }];
+    });
+    f
+}
+
+/// At most 5 layers and 25 quads, in Console alone. In every theme it was
+/// 10 quads before the skirts got their style, and is in the others.
+#[gpui::test]
+fn a_knob_keeps_to_its_budget(cx: &mut TestAppContext) {
+    let mut s = mixer_support::setup(cx, with_a_send());
+    for id in IDS {
+        let t = drawn_in(&mut s, id);
+        let most = if id == "console" { 25 } else { 10 };
+        for (label, size, function) in [
+            ("Send knob 1 of Synth", KnobSize::Small, t.control.send),
+            ("Pan knob of Synth", KnobSize::Medium, t.control.pan),
+        ] {
+            let f = face(size, rgb(function.rgb), t);
+            let layers = [f.skirt, f.cap].concat();
+            assert!(layers.len() <= 5, "{id}, {label}: {} layers", layers.len());
+            let painted = quads_of(&mut s, "slider", label);
+            assert!(
+                painted.len() <= most,
+                "{id}, {label}: {} quads, at most {most}",
+                painted.len()
+            );
+            // What is painted is the list, all about one centre.
+            for l in &layers {
+                assert!(
+                    painted.iter().any(|q| q.background == l.fill),
+                    "{id}, {label}: nothing is painted in {:?}",
+                    l.fill
+                );
+            }
+            let centre = painted[0].bounds.center();
+            assert!(
+                painted.iter().all(|q| q.bounds.center() == centre),
+                "{id}, {label}: the cap is off the skirt's centre"
+            );
+        }
+    }
+}
+
+/// The teeth, rasterised as the atlas does: 24 light and 24 dark in turn
+/// round the skirt's edge, nothing further in, and never one on the other.
+#[gpui::test]
+fn the_knurls_draw(cx: &mut TestAppContext) {
+    let renderer = cx.update(|cx| cx.svg_renderer());
+    let mut keys = std::collections::HashSet::new();
+    for size in SIZES {
+        let d = size.diameter();
+        let masks = knurls(size).each_ref().map(|(key, svg)| {
+            assert!(keys.insert(key.clone()), "{key} names two pictures");
+            let svg = renderer.parse_svg(svg).expect("an SVG");
+            renderer.render_parsed(&svg, 2.).expect("a picture")
+        });
+        let side = masks[0].size(0).width.0 as usize;
+        let scale = side as f64 / d;
+        assert!(scale >= 2., "{size:?}: {scale} pixels to a point");
+        let ink = |mask: usize, x: usize, y: usize| {
+            masks[mask].as_bytes(0).unwrap()[(y * side + x) * 4 + 3] > 0
+        };
+        for y in 0..side {
+            for x in 0..side {
+                let (light, dark) = (ink(0, x, y), ink(1, x, y));
+                assert!(!(light && dark), "{size:?}: both at {x}, {y}");
+                let off = |p: usize| (p as f64 + 0.5) / scale - d / 2.;
+                let r = off(x).hypot(off(y));
+                assert!(
+                    !(light || dark) || r >= 0.8 * d / 2.,
+                    "{size:?}: ink {r} from the centre"
+                );
+            }
+        }
+        // In the middle of each tooth's length there is ink of its own mask.
+        let band = (d - d * size.cap_ratio()) / 2.;
+        let r = d / 2. - (0.15 * band + 0.25) / 2.;
+        for i in 0..48 {
+            let a = (f64::from(i) * 7.5).to_radians();
+            let at = |v: f64| ((d / 2. + v) * scale) as usize;
+            let (x, y) = (at(r * a.cos()), at(-r * a.sin()));
+            let got = (ink(0, x, y), ink(1, x, y));
+            assert_eq!(got, (i % 2 == 0, i % 2 == 1), "{size:?}, tooth {i}");
+        }
+        assert!(std::ptr::eq(knurls(size), knurls(size)), "built once");
+    }
+}
+
+#[test]
+fn the_indicator_is_a_capsule() {
+    let cap = 38. * KnobSize::Medium.cap_ratio();
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a}, not {b}");
+    let (from, to, width) = indicator(KnobSize::Medium, 0.5);
+    close(width, 0.07 * 38.);
+    close(from.x, 0.);
+    close(to.x, 0.);
+    assert!(to.y < from.y && from.y < 0., "it points straight up");
+    close(from.y - to.y + width, 0.42 * cap);
+    close((from.y + to.y) / 2., -0.25 * cap);
+    // At the sweep's start it points down to the left; a small knob's is
+    // two points wide.
+    let (from, to, width) = indicator(KnobSize::Small, 0.);
+    assert!(to.x < from.x && to.y > from.y);
+    close(to.x, -to.y);
+    close(width, 2.);
+}
+
+/// The readout's edge, its lit fill and digits, closed and while typing.
+#[gpui::test]
+fn a_number_box_is_a_readout(cx: &mut TestAppContext) {
+    const BOX: (&str, &str) = ("textfield", "Pan of Synth");
+    let mut s = mixer_support::setup(cx, vizdaw_app::testing::mixer_fake());
+    for id in IDS {
+        let t = drawn_in(&mut s, id);
+        let text = colors::paint(t.readout.text);
+        let lit = Background::from(colors::paint(t.readout.background));
+        assert_eq!(edge(false, false), (text.opacity(0.35), 1.), "{id}");
+        let error = (colors::paint(t.state.error), 1.);
+        assert_eq!(edge(true, false), error, "{id}");
+        assert_eq!(edge(true, true), error, "{id}");
+        let focus = (colors::paint(t.surface.focus_ring), 2.);
+        assert_eq!(edge(false, true), focus, "{id}");
+        // A square box's edge is four plain strips of its colour.
+        let edged = |q: &gpui::Quad, c: Hsla| {
+            (q.border_color == c && q.border_widths.top.0 > 0.) || q.background == c.into()
+        };
+        let resting = |q: &gpui::Quad| edged(q, text.opacity(0.35));
+        let closed = quads_of(&mut s, BOX.0, BOX.1);
+        assert!(closed.iter().any(resting), "{id}: no edge is painted");
+        assert!(closed.iter().any(|q| q.background == lit), "{id}");
+
+        s.click(BOX.0, BOX.1);
+        assert!(s.element(BOX.0, BOX.1).focused, "{id}: not editing");
+        let typing = quads_of(&mut s, BOX.0, BOX.1);
+        assert!(typing.iter().any(resting), "{id}: no edge while typing");
+        let top = typing
+            .iter()
+            .rfind(|q| q.background.as_solid().is_some_and(|c| c.a == 1.));
+        assert_eq!(top.map(|q| q.background), Some(lit), "{id}: the field");
+        let accent = |a| Background::from(colors::paint(t.accent.accent).opacity(a));
+        assert!(
+            typing.iter().any(|q| q.background == accent(0.3)),
+            "{id}: the selection is gone"
+        );
+        // The caret takes the text's colour.
+        s.cx.simulate_keystrokes("right");
+        s.cx.run_until_parked();
+        let typing = quads_of(&mut s, BOX.0, BOX.1);
+        let caret = typing
+            .iter()
+            .any(|q| q.background == Background::from(text) && q.bounds.size.width.0 == 2. * 2.);
+        assert!(caret, "{id}: no caret in the digits' colour");
+        // Escape gives the box the keyboard: its focus ring.
+        s.cx.simulate_keystrokes("escape");
+        s.cx.run_until_parked();
+        let closed = quads_of(&mut s, BOX.0, BOX.1);
+        assert!(
+            closed.iter().any(|q| edged(q, focus.0)),
+            "{id}: no focus ring"
+        );
+        assert!(!closed.iter().any(resting), "{id}: the edge and the ring");
+        s.cx.update(|w, cx| w.blur(cx));
+    }
+}
+
+#[test]
+fn readout_text_reads_on_its_box() {
+    for id in IDS {
+        let r = theme(id).unwrap().readout;
+        let got = contrast(r.text.rgb, r.background.rgb);
+        assert!(got >= 4.5, "{id}: {got}");
     }
 }

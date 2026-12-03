@@ -3,7 +3,8 @@
 //! and captures it). Where the platform has an offscreen renderer (Metal
 //! on macOS) the frame is rendered and its pixels checked: the master's
 //! fader cap shows in its colour, its panel over the mixer's background,
-//! and Console's caps are shaded. Gradients are dithered, so those are
+//! Console's caps are shaded and its pan knob is knurled, with a yellow cap
+//! and a round-ended pointer. Gradients are dithered, so those are
 //! compared as lighter and darker, never exactly.
 
 use std::sync::Arc;
@@ -168,4 +169,66 @@ fn consoles_caps_are_shaded() {
         ridge < above - 60 && ridge < edge - 60,
         "above {above}, the ridge {ridge}, its edge {edge}"
     );
+}
+
+/// Master's neighbour, Bus 1, has the pan knob: centred, so it points up.
+#[test]
+fn consoles_pan_cap_is_yellow() {
+    let (mut cx, window) = app();
+    let (shot, all) = cx.update(|cx| switch_and_draw("console", window, cx));
+    let knob = all
+        .iter()
+        .find(|e| e.role == "slider" && e.label == "Pan knob of Bus 1")
+        .expect("the bus's pan knob")
+        .bounds;
+    let Some(image) = shot else {
+        return;
+    };
+    let scale = image.width() as f32 / 1440.;
+    let (mx, my) = (f32::from(knob.center().x), f32::from(knob.center().y));
+    // The colour `x` right of the knob's centre and `y` below it.
+    let at = |x: f32, y: f32| -> [i32; 3] {
+        let p = image.get_pixel(((mx + x) * scale) as u32, ((my + y) * scale) as u32);
+        [p.0[0], p.0[1], p.0[2]].map(i32::from)
+    };
+    let t = tokens();
+    // The cap, off the pointer: the pan colour's hue, whatever the light
+    // on it.
+    let hue = |c: u32| gpui::Hsla::from(gpui::rgb(c)).h;
+    for (x, y) in [(-7., 0.), (7., 0.), (0., 7.), (-5., -5.), (5., 5.)] {
+        let [r, g, b] = at(x, y);
+        let c = ((r << 16) | (g << 8) | b) as u32;
+        assert!(r - b > 60, "the cap at {x}, {y} is grey: {c:06x}");
+        assert!(
+            (hue(c) - hue(t.control_pan)).abs() < 0.03,
+            "the cap at {x}, {y} is {c:06x}, not {:06x}'s hue",
+            t.control_pan
+        );
+    }
+    // The pointer reaches 0.46 of the cap (10.80) with its round end: a
+    // butt end would stop 1.33 short of it.
+    let far = |c: [i32; 3]| -> i32 {
+        let want = [16, 8, 0].map(|s| ((t.knob_indicator >> s) & 0xff) as i32);
+        c.iter().zip(want).map(|(a, b)| (a - b).abs()).sum()
+    };
+    let (body, end, cap) = (at(0., -6.), at(0., -9.9), at(3.5, -9.9));
+    assert!(far(body) < 30, "the pointer's body is {body:?}");
+    assert!(
+        far(end) < far(cap) / 2,
+        "its end is {end:?}, the cap {cap:?}"
+    );
+    // The skirt's teeth: the light ones lighter than the dark ones, taken
+    // all round (a tooth is thinner than a pixel is wide at 1x).
+    let skirt: f32 = 19. - 0.65;
+    let ring = |odd: u32| -> i32 {
+        (0..24)
+            .map(|i| {
+                let a = ((2 * i + odd) as f32 * 7.5).to_radians();
+                at(skirt * a.cos(), -skirt * a.sin()).iter().sum::<i32>()
+            })
+            .sum::<i32>()
+            / 24
+    };
+    let (light, dark) = (ring(0), ring(1));
+    assert!(light > dark + 60, "light teeth {light}, dark ones {dark}");
 }
