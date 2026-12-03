@@ -78,6 +78,11 @@ jobs:
         run: cargo clippy -p core-ffi --lib -- -D warnings
       - name: Clippy (rt-check build)
         run: cargo clippy -p vizdaw-play --all-targets --features rt-check -- -D warnings
+      - name: Clippy (platform-linux with its private test daemon)
+        # The workspace clippy builds neither `testing.rs` nor the live tests
+        # and example that need the feature.
+        if: runner.os == 'Linux'
+        run: cargo clippy -p platform-linux --all-targets --features test-daemon -- -D warnings
       - name: Real-time allocation tests (rt-check)
         if: runner.os == 'macOS'
         run: cargo test -p core-engine --features rt-check --test rt_alloc --test rt_alloc_graph --test rt_alloc_record --test rt_alloc_gestures --test rt_alloc_bounce --test rt_alloc_input_fx --test rt_alloc_midi_strip --test rt_alloc_mpe --test rt_alloc_crossfade

@@ -3,7 +3,9 @@
 //! pick the devices and make the links ourselves, and the graph's cycle runs
 //! the renderer on PipeWire's real-time thread.
 
-use super::client::{Alarms, Connection, Locked, TIMED_OUT, blank_hook, error_of, properties};
+use super::client::{
+    Alarms, Connection, Forced, Locked, TIMED_OUT, blank_hook, error_of, properties,
+};
 use super::ffi::{
     Lib, PW_DIRECTION_INPUT, PW_DIRECTION_OUTPUT, PW_FILTER_FLAG_CUSTOM_LATENCY,
     PW_FILTER_FLAG_RT_PROCESS, PW_FILTER_PORT_FLAG_MAP_BUFFERS, PW_FILTER_STATE_ERROR,
@@ -107,17 +109,19 @@ pub fn pick(
     Ok((out, input))
 }
 
-/// What the graph runs at, from what the cycles say: what was asked for
-/// once they say so, else, after `SETTLE_LIMIT`, whatever they say. `None`:
-/// wait on.
+/// What the graph runs at, from what the cycles say: what was asked for, or
+/// what the system forces instead, once they say so; else, after
+/// `SETTLE_LIMIT`, whatever they say. `None`: wait on.
 pub fn settle(
     settled: Option<(u32, u32)>,
     asked: (Option<u32>, Option<u32>),
+    forced: Forced,
     waited: Duration,
 ) -> Option<(u32, u32)> {
     let (rate, block) = settled?;
-    let wanted = asked.0.is_none_or(|r| r == rate) && asked.1.is_none_or(|b| b == block);
-    (wanted || waited >= SETTLE_LIMIT).then_some((rate, block))
+    let rate_ok = asked.0.is_none_or(|r| r == rate) || forced.rate == Some(rate);
+    let block_ok = asked.1.is_none_or(|b| b == block) || forced.block == Some(block);
+    ((rate_ok && block_ok) || waited >= SETTLE_LIMIT).then_some((rate, block))
 }
 
 /// The events for a graph that has run at `settled` for a while, against
@@ -654,6 +658,8 @@ fn wait_for_cycles<R: Render>(
 ) -> Result<(u32, u32), BackendError> {
     let linked = Instant::now();
     let asked = (asked_rate(cfg), cfg.buffer_frames);
+    // As the connection read it: the system's own setting beats ours.
+    let forced = stream.conn.lock().with_state(|s| s.forced);
     let data = stream.data();
     loop {
         if data.alarms.lost.load(Ordering::Relaxed) {
@@ -662,7 +668,7 @@ fn wait_for_cycles<R: Render>(
             return Err(error.map_or(BackendError::NoDevice, |(id, res)| error_of(id, res)));
         }
         let settled = data.watch.settled(OPEN_CYCLES);
-        if let Some(found) = settle(settled, asked, linked.elapsed()) {
+        if let Some(found) = settle(settled, asked, forced, linked.elapsed()) {
             return Ok(found);
         }
         if Instant::now() >= deadline {
@@ -844,23 +850,64 @@ mod tests {
     fn open_takes_what_was_asked_or_after_a_second_what_runs() {
         let asked = (Some(48_000), Some(256));
         let early = Duration::from_millis(100);
-        assert_eq!(settle(None, asked, early), None);
-        assert_eq!(settle(None, asked, SETTLE_LIMIT), None, "no cycles");
+        let free = Forced::default();
+        assert_eq!(settle(None, asked, free, early), None);
+        assert_eq!(settle(None, asked, free, SETTLE_LIMIT), None, "no cycles");
         assert_eq!(
-            settle(Some((48_000, 256)), asked, early),
+            settle(Some((48_000, 256)), asked, free, early),
             Some((48_000, 256))
         );
-        assert_eq!(settle(Some((48_000, 1024)), asked, early), None, "wait on");
         assert_eq!(
-            settle(Some((48_000, 1024)), asked, SETTLE_LIMIT),
+            settle(Some((48_000, 1024)), asked, free, early),
+            None,
+            "wait on"
+        );
+        assert_eq!(
+            settle(Some((48_000, 1024)), asked, free, SETTLE_LIMIT),
             Some((48_000, 1024)),
             "then as it is"
         );
-        assert_eq!(settle(Some((44_100, 256)), asked, early), None);
+        assert_eq!(settle(Some((44_100, 256)), asked, free, early), None);
         assert_eq!(
-            settle(Some((44_100, 64)), (None, None), early),
+            settle(Some((44_100, 64)), (None, None), free, early),
             Some((44_100, 64))
         );
+    }
+
+    /// Task 4 review Minor 2: what the system forces is not waited for.
+    #[test]
+    fn a_forced_rate_or_block_is_taken_at_once() {
+        let asked = (Some(44_100), Some(128));
+        let early = Duration::from_millis(100);
+        let both = Forced {
+            rate: Some(48_000),
+            block: Some(1024),
+        };
+        assert_eq!(
+            settle(Some((48_000, 1024)), asked, both, early),
+            Some((48_000, 1024))
+        );
+        // Each one forced alone: the other is still waited for.
+        let rate = Forced {
+            rate: Some(48_000),
+            block: None,
+        };
+        assert_eq!(
+            settle(Some((48_000, 128)), asked, rate, early),
+            Some((48_000, 128))
+        );
+        assert_eq!(settle(Some((48_000, 1024)), asked, rate, early), None);
+        let block = Forced {
+            rate: None,
+            block: Some(1024),
+        };
+        assert_eq!(
+            settle(Some((44_100, 1024)), asked, block, early),
+            Some((44_100, 1024))
+        );
+        assert_eq!(settle(Some((48_000, 1024)), asked, block, early), None);
+        // The cycles not there yet: wait on.
+        assert_eq!(settle(Some((44_100, 128 * 2)), asked, both, early), None);
     }
 
     fn info() -> StreamInfo {

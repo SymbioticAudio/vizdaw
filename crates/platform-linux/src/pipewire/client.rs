@@ -1,6 +1,7 @@
 //! A connection to a PipeWire daemon, on a thread loop of its own: the
-//! registry's nodes and ports, the `default` metadata, the daemon's errors,
-//! and the links we make.
+//! registry's nodes and ports, the `default` metadata, the rate and block the
+//! `settings` metadata forces (read only), the daemon's errors, and the links
+//! we make.
 //!
 //! What the callbacks keep is touched only with the loop locked: they run on
 //! the loop's thread, which holds the lock, and everything else takes it
@@ -84,6 +85,35 @@ pub(crate) struct State {
     pub watched: Vec<u32>,
     /// The output's `uid` while the default is followed.
     pub follow: Option<String>,
+    /// What the system forces on every node.
+    pub forced: Forced,
+}
+
+/// The rate and the block the daemon's `settings` metadata forces on every
+/// node (`clock.force-rate`, `clock.force-quantum`), whatever a node asks
+/// for; `None`: not forced. Only read: VizDAW never sets them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Forced {
+    /// Frames per second.
+    pub rate: Option<u32>,
+    /// Frames per cycle.
+    pub block: Option<u32>,
+}
+
+impl Forced {
+    /// A property of the metadata's subject 0 is `value` (`None`: gone); no
+    /// key: every property is gone. 0 forces nothing.
+    pub fn apply(&mut self, key: Option<&str>, value: Option<&str>) {
+        let n = value
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|n| *n > 0);
+        match key {
+            None => *self = Forced::default(),
+            Some("clock.force-rate") => self.rate = n,
+            Some("clock.force-quantum") => self.block = n,
+            Some(_) => {}
+        }
+    }
 }
 
 /// A daemon's error as ours: the core's broken connection is a daemon that
@@ -261,6 +291,7 @@ struct Shared {
     core_hook: UnsafeCell<spa_hook>,
     registry: Proxy,
     metadata: Proxy,
+    settings: Proxy,
     state: RefCell<State>,
     alarms: Arc<Alarms>,
 }
@@ -292,6 +323,11 @@ static REGISTRY_EVENTS: pw_registry_events = pw_registry_events {
 
 static METADATA_EVENTS: pw_metadata_events = pw_metadata_events {
     property: Some(on_property),
+    ..pw_metadata_events::EMPTY
+};
+
+static SETTINGS_EVENTS: pw_metadata_events = pw_metadata_events {
+    property: Some(on_setting),
     ..pw_metadata_events::EMPTY
 };
 
@@ -359,12 +395,15 @@ unsafe extern "C" fn on_global(
         GraphEvent::Node { id, props }
     } else if kind == PW_TYPE_INTERFACE_Port {
         GraphEvent::Port { id, props }
-    } else if kind == PW_TYPE_INTERFACE_Metadata
-        && props.get("metadata.name").is_some_and(|n| n == "default")
-    {
+    } else if kind == PW_TYPE_INTERFACE_Metadata {
+        let (proxy, events) = match props.get("metadata.name").map(String::as_str) {
+            Some("default") => (&shared.metadata, &METADATA_EVENTS),
+            Some("settings") => (&shared.settings, &SETTINGS_EVENTS),
+            _ => return,
+        };
         // SAFETY: on the loop's thread, with its lock; the registry is live
         // while it calls us.
-        unsafe { bind_default(shared, id) };
+        unsafe { bind_metadata(shared, id, proxy, events) };
         return;
     } else {
         return;
@@ -372,17 +411,23 @@ unsafe extern "C" fn on_global(
     shared.update(|s| s.graph.apply(event));
 }
 
-/// Listens to the `default` metadata, the first one there is.
+/// Listens to metadata `id` through `proxy`, the first one of its name
+/// there is.
 ///
 /// # Safety
-/// The loop is locked and the registry live.
-unsafe fn bind_default(shared: &Shared, id: u32) {
+/// The loop is locked and the registry live; `proxy` is one of `shared`'s.
+unsafe fn bind_metadata(
+    shared: &Shared,
+    id: u32,
+    proxy: &Proxy,
+    events: &'static pw_metadata_events,
+) {
     let registry = shared.registry.ptr.get();
-    if !shared.metadata.ptr.get().is_null() || registry.is_null() {
+    if !proxy.ptr.get().is_null() || registry.is_null() {
         return;
     }
     // SAFETY: the caller's.
-    let proxy = unsafe {
+    let bound = unsafe {
         registry_bind(
             registry.cast(),
             id,
@@ -390,19 +435,15 @@ unsafe fn bind_default(shared: &Shared, id: u32) {
             PW_VERSION_METADATA,
         )
     };
-    if proxy.is_null() {
+    if bound.is_null() {
         return;
     }
     let data = ptr::from_ref(shared).cast_mut().cast::<c_void>();
-    // SAFETY: `Shared` stays in place until the proxy is released.
+    // SAFETY: `Shared`, and the proxy in it, stay in place until the proxy is
+    // released.
     unsafe {
-        shared.metadata.adopt(shared.lib, proxy);
-        metadata_add_listener(
-            proxy.cast(),
-            shared.metadata.events.get(),
-            &METADATA_EVENTS,
-            data,
-        );
+        proxy.adopt(shared.lib, bound);
+        metadata_add_listener(bound.cast(), proxy.events.get(), events, data);
     }
 }
 
@@ -441,6 +482,22 @@ unsafe extern "C" fn on_property(
             shared.alarms.default_changed.store(true, Ordering::Relaxed);
         }
     });
+    0
+}
+
+/// A property of the `settings` metadata: what the system forces.
+unsafe extern "C" fn on_setting(
+    data: *mut c_void,
+    subject: u32,
+    key: *const c_char,
+    _kind: *const c_char,
+    value: *const c_char,
+) -> c_int {
+    // SAFETY: the library passes what we gave it, and texts or null.
+    let (shared, key, value) = unsafe { (shared(data), text(key), text(value)) };
+    if subject == PW_ID_CORE {
+        shared.update(|s| s.forced.apply(key.as_deref(), value.as_deref()));
+    }
     0
 }
 
@@ -526,6 +583,7 @@ impl Connection {
                 core_hook: UnsafeCell::new(blank_hook()),
                 registry: Proxy::new(),
                 metadata: Proxy::new(),
+                settings: Proxy::new(),
                 state: RefCell::default(),
                 alarms: Arc::default(),
             });
@@ -605,6 +663,7 @@ impl Drop for Connection {
             }
             let shared = self.shared.as_ref();
             shared.metadata.release(lib);
+            shared.settings.release(lib);
             shared.registry.release(lib);
             let core = self.core.get();
             if !core.is_null() {
@@ -693,7 +752,7 @@ impl Locked<'_> {
         })
     }
 
-    /// The core, its name, then the registry and the metadata's properties.
+    /// The core, its name, then the registry and the metadatas' properties.
     fn greet(&self, deadline: Instant) -> Result<(), BackendError> {
         let conn = self.conn;
         let shared = conn.shared();
@@ -735,7 +794,7 @@ impl Locked<'_> {
             let hook = shared.registry.events.get();
             registry_add_listener(registry, hook, &REGISTRY_EVENTS, data);
         }
-        // The globals, then what the metadata bound among them holds.
+        // The globals, then what the metadatas bound among them hold.
         self.round_trip(deadline)?;
         self.round_trip(deadline)
     }
@@ -825,6 +884,29 @@ mod tests {
                 super::super::ffi::NO_LIBRARY.to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn what_the_settings_force_is_read() {
+        let mut f = Forced::default();
+        f.apply(Some("clock.force-rate"), Some("48000"));
+        f.apply(Some("clock.force-quantum"), Some(" 1024 "));
+        f.apply(Some("clock.min-quantum"), Some("32"));
+        let both = Forced {
+            rate: Some(48_000),
+            block: Some(1024),
+        };
+        assert_eq!(f, both);
+        f.apply(Some("clock.force-rate"), Some("0"));
+        assert_eq!(f.rate, None, "0 forces nothing");
+        f.apply(Some("clock.force-quantum"), None);
+        assert_eq!(f.block, None, "gone");
+        f = both;
+        f.apply(Some("clock.force-rate"), Some("fast"));
+        assert_eq!(f.rate, None, "not a number");
+        f = both;
+        f.apply(None, None);
+        assert_eq!(f, Forced::default(), "every property gone");
     }
 
     #[test]

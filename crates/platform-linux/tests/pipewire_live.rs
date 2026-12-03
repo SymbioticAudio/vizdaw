@@ -253,6 +253,32 @@ fn a_refused_rate_is_reported_not_assumed() {
     );
 }
 
+/// Task 4 review Minor 2: a rate and a block the system forces (some
+/// distributions set both at login) are taken at once, not after the second
+/// `open` waits for what was asked.
+#[test]
+fn a_forced_rate_and_block_are_taken_at_once() {
+    let Some(_one) = live() else { return };
+    let daemon = Daemon::start();
+    for (key, value) in [
+        ("clock.force-rate", "48000"),
+        ("clock.force-quantum", "1024"),
+    ] {
+        daemon.run("pw-metadata", &["-n", "settings", "0", key, value]);
+    }
+    for _ in 0..3 {
+        let mut backend = PipeWireBackend::new();
+        let started = Instant::now();
+        let info = backend
+            .open(&config(Some(SINK), Some(44_100.0), Some(128)))
+            .unwrap();
+        let took = started.elapsed();
+        println!("forced 48000/1024, asked 44100/128: open took {took:?}");
+        assert_eq!((info.sample_rate, info.buffer_frames), (48_000.0, 1024));
+        assert!(took < Duration::from_millis(800), "no wait: {took:?}");
+    }
+}
+
 #[test]
 fn the_loopback_delay_matches_what_is_reported() {
     let Some(_one) = live() else { return };
