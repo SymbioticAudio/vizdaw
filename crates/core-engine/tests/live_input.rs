@@ -175,7 +175,10 @@ fn a_track_saved_with_a_short_name_hears_its_source() {
     let full = port_key("Iface16 Keys");
     for (short, pitch) in [(Some(port_key("Keys")), 64), (None, 65)] {
         assert!(engine.midi_sender().send(MidiIn {
-            port: core_engine::input::SourceKey { port: full, short },
+            port: core_engine::input::SourceKey {
+                short,
+                ..full.into()
+            },
             host_ns: 0,
             msg: note(true, pitch),
         }));

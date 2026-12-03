@@ -22,15 +22,21 @@ pub const MIDI_IN_PER_BLOCK: usize = 1024;
 pub const MAX_MONITOR_ROUTES: usize = 64;
 
 /// How lanes name a MIDI source to the real-time side: FNV-1a of its
-/// name.
+/// name, in 31 bits (so that two keys and a flag fit a callback's value:
+/// [`SourceKey::to_bits`]).
 pub fn port_key(name: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for b in name.as_bytes() {
         h ^= u32::from(*b);
         h = h.wrapping_mul(0x0100_0193);
     }
-    h
+    h & KEY
 }
+
+/// The bits a [`port_key`] uses.
+const KEY: u32 = u32::MAX >> 1;
+/// [`SourceKey::to_bits`]'s flag: the second key is `shared`, not `short`.
+const SHARED: u64 = 1 << 63;
 
 /// The names a source's messages go by: lanes, surfaces and learned
 /// controls may have saved either (`crate::ports`).
@@ -41,6 +47,10 @@ pub struct SourceKey {
     /// [`port_key`] of its short name, when a saved short name means this
     /// source and no other.
     pub short: Option<u32>,
+    /// [`port_key`] of its short name, when other sources have it too: a
+    /// saved one then means none of them, but a surface or a learned
+    /// control saved so still keeps their messages out of the lanes.
+    pub shared: Option<u32>,
 }
 
 impl SourceKey {
@@ -49,6 +59,7 @@ impl SourceKey {
         SourceKey {
             port: port_key(ports.get(i).map_or("", |p| p.name.as_str())),
             short: crate::ports::short_name(i, ports).map(port_key),
+            shared: crate::ports::shared_name(i, ports).map(port_key),
         }
     }
 
@@ -57,16 +68,24 @@ impl SourceKey {
         self.port == saved || self.short == Some(saved)
     }
 
-    /// Both keys in one value, as a callback carries them (0: no short).
+    /// The keys in one value, as a callback carries them (0: no short
+    /// name's; it is never both `short` and `shared`).
     pub fn to_bits(self) -> u64 {
-        u64::from(self.short.unwrap_or(0)) << 32 | u64::from(self.port)
+        let (second, flag) = match (self.short, self.shared) {
+            (None, Some(s)) => (s, SHARED),
+            (s, _) => (s.unwrap_or(0), 0),
+        };
+        flag | u64::from(second & KEY) << 32 | u64::from(self.port)
     }
 
     /// The key [`SourceKey::to_bits`] made. // RT
     pub fn from_bits(bits: u64) -> SourceKey {
+        let second = Some((bits >> 32) as u32 & KEY).filter(|s| *s != 0);
+        let shared = bits & SHARED != 0;
         SourceKey {
             port: bits as u32,
-            short: Some((bits >> 32) as u32).filter(|s| *s != 0),
+            short: second.filter(|_| !shared),
+            shared: second.filter(|_| shared),
         }
     }
 }
@@ -74,7 +93,11 @@ impl SourceKey {
 impl From<u32> for SourceKey {
     /// A source known by one name only.
     fn from(port: u32) -> SourceKey {
-        SourceKey { port, short: None }
+        SourceKey {
+            port,
+            short: None,
+            shared: None,
+        }
     }
 }
 

@@ -7,6 +7,9 @@
 use crate::error::VizError;
 use crate::guard::lock;
 use crate::passes::{AudioTake, Captured, PassFate, RecordRange, decide, plan};
+use core_engine::backend::MidiPortInfo;
+use core_engine::input::{SourceKey, port_key};
+use core_engine::ports::{PortMatch, match_port};
 use core_engine::record::{
     Mark, MarkReader, MidiReader, RecordHandles, RecordStatus, RecordedMidi,
 };
@@ -15,7 +18,7 @@ use core_model::command::{RecordPass, RecordedMedia};
 use core_model::document::{Document, MediaItem, MediaOrigin};
 use core_model::format::AudioFormat;
 use core_model::ids::{LaneId, SeqId};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -53,6 +56,63 @@ pub fn set_record_latency_trim(frames: i32) {
 /// The latency trim in frames.
 pub fn latency_trim() -> i64 {
     TRIM.load(Ordering::Relaxed)
+}
+
+/// What short port names that several connected sources have keep the armed
+/// MIDI tracks from recording.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unheard {
+    /// What to tell the user.
+    pub lines: Vec<String>,
+    /// No armed MIDI track could record anything.
+    pub all: bool,
+}
+
+/// [`Unheard`] for `lanes` (each armed MIDI track's name and saved port,
+/// `None`: every source) with `sources` present. `surface` answers the
+/// disconnected surface that keeps a source's messages out of the tracks,
+/// with its input's name (`surfaces::shared_input`).
+pub(crate) fn unheard(
+    lanes: &[(String, Option<String>)],
+    sources: &[MidiPortInfo],
+    surface: impl Fn(SourceKey) -> Option<(u32, String)>,
+) -> Unheard {
+    let keys: Vec<SourceKey> = (0..sources.len())
+        .map(|i| SourceKey::of(i, sources))
+        .collect();
+    let (mut lines, mut surfaces) = (Vec::new(), BTreeMap::new());
+    let mut heard = false;
+    for (name, port) in lanes {
+        if let Some(port) = port
+            && match_port(port, sources) == PortMatch::Several
+        {
+            lines.push(format!(
+                "{name}: more than one connected port is called “{port}”. \
+                 Choose the port again in the track's input."
+            ));
+            continue;
+        }
+        // With no source at all there is no shared name to blame.
+        heard |= port.is_none() && keys.is_empty();
+        let saved = port.as_deref().map(port_key);
+        for k in keys.iter().filter(|k| saved.is_none_or(|s| k.is(s))) {
+            match surface(*k) {
+                Some((id, input)) => _ = surfaces.insert(id, input),
+                None => heard = true,
+            }
+        }
+    }
+    lines.extend(surfaces.into_iter().map(|(id, input)| {
+        format!(
+            "Recording: more than one connected port is called “{input}”, the name surface {id} \
+             has for its input, so nothing they send is recorded. \
+             Remove the surface and add it again."
+        )
+    }));
+    Unheard {
+        all: !heard && !lines.is_empty(),
+        lines,
+    }
 }
 
 /// Holds [`Recording::finish`] before the writer finishes (test hook,

@@ -87,3 +87,10 @@ pub fn short_name(i: usize, ports: &[MidiPortInfo]) -> Option<&str> {
     let short = ports.get(i)?.short.as_str();
     (match_port(short, ports) == PortMatch::Short(i)).then_some(short)
 }
+
+/// The short name of port `i` of `ports` when others have it too, so that a
+/// saved one means none of them ([`PortMatch::Several`]).
+pub fn shared_name(i: usize, ports: &[MidiPortInfo]) -> Option<&str> {
+    let short = ports.get(i)?.short.as_str();
+    (match_port(short, ports) == PortMatch::Several).then_some(short)
+}

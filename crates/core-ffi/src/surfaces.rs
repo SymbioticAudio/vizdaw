@@ -635,7 +635,13 @@ struct Claims {
 impl Claims {
     /// Whether `bytes` from the port with key `key` are taken.
     fn takes(&self, key: SourceKey, bytes: &[u8]) -> bool {
-        let keys = || std::iter::once(key.port).chain(key.short);
+        // Also by a short name several ports have: what is saved so drives
+        // nothing, but its messages stay out of the lanes, as they did when
+        // ports went by their short names.
+        let keys = || {
+            let short = key.short.into_iter().chain(key.shared);
+            std::iter::once(key.port).chain(short)
+        };
         if keys().any(|k| self.inputs.contains(&k)) {
             return true;
         }
@@ -1711,12 +1717,27 @@ impl Registry {
     }
 
     /// A line for each unit that is disconnected because the short name it
-    /// has saved could be several ports.
+    /// has saved could be several ports, and for each such name learned
+    /// controls (the focused project's) and commands have.
     fn shared_names(&self) -> Vec<String> {
         let Some(ports) = self.ports.as_ref() else {
             return Vec::new();
         };
         let (sources, dests) = (ports.sources(), ports.destinations());
+        let learned: BTreeSet<&str> = self
+            .maps
+            .iter()
+            .map(|m| &m.source)
+            .chain(self.commands.iter().map(|c| &c.source))
+            .map(|s| s.port.as_str())
+            .filter(|p| match_port(p, &sources) == PortMatch::Several)
+            .collect();
+        let learned = learned.into_iter().map(|p| {
+            format!(
+                "learned controls: more than one MIDI port is named “{p}”; \
+                 learn the controls of “{p}” again"
+            )
+        });
         self.units
             .iter()
             .filter(|u| !u.connected)
@@ -1732,6 +1753,7 @@ impl Registry {
                     u.id.get()
                 ))
             })
+            .chain(learned)
             .collect()
     }
 
@@ -2262,6 +2284,17 @@ fn enqueue(
         programmatic,
     });
     true
+}
+
+/// The surface whose saved input is the short name `key`'s source shares
+/// with others: it is not connected, and the source's messages reach no
+/// track ([`takes`]). Its ID and that name.
+pub(crate) fn shared_input(key: SourceKey) -> Option<(u32, String)> {
+    let shared = key.shared?;
+    let r = lock();
+    let is = |u: &&Unit| core_engine::input::port_key(&u.input) == shared;
+    let u = r.units.iter().find(is)?;
+    Some((u.id.get(), u.input.clone()))
 }
 
 /// Takes the whole queue.
@@ -3129,6 +3162,7 @@ mod tests {
         let daw = SourceKey {
             port: core_engine::input::port_key(FULL),
             short: Some(core_engine::input::port_key("DAW")),
+            shared: None,
         };
         assert!(takes(daw, &[0x90, 60, 100]), "kept out of the lanes");
         assert!(!takes(SourceKey { short: None, ..daw }, &[0x90, 60, 100]));
@@ -3164,6 +3198,27 @@ mod tests {
         assert!(input(FULL, Some("DAW"), &[0xB0, 7, 64], 0));
         let acts = r.route(0, &|_| Some(0.0));
         assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(problems(&r).is_empty());
+        // Shared: said once for the port, however many are learned on it,
+        // and their messages are still no track's.
+        r.commands.push(CommandEntry {
+            source: daw_maps().remove(0).source,
+            mode: LearnMode::Absolute,
+            command: "transport.play".into(),
+        });
+        fake(&mut r).add_named("Small Box DAW", "DAW");
+        assert_eq!(
+            problems(&r),
+            ["learned controls: more than one MIDI port is named “DAW”; \
+              learn the controls of “DAW” again"]
+        );
+        let shared = SourceKey {
+            short: None,
+            shared: daw.short,
+            ..daw
+        };
+        assert!(takes(shared, &[0xB0, 7, 1]));
+        assert!(!takes(shared, &[0xB0, 8, 1]));
         let mut r = with_daw_port();
         r.set_maps(daw_maps());
         let due = Due {

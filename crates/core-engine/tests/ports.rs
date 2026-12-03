@@ -163,6 +163,10 @@ fn a_sources_key_hears_its_full_and_its_own_short_name() {
     let key = SourceKey::of(0, &ports);
     assert!(key.is(port_key("Iface16 DIN 1")));
     assert!(!key.is(port_key("DIN 1")));
+    // What is saved so can still tell that its messages are not a track's.
+    assert_eq!(key.shared, Some(port_key("DIN 1")));
+    assert_eq!(SourceKey::of(16, &ports).shared, Some(port_key("DIN 1")));
+    assert_eq!(SourceKey::of(1, &ports).shared, None);
     // It survives the trip through a callback's pointer-sized value.
     for i in [0, 1, 16] {
         let k = SourceKey::of(i, &ports);

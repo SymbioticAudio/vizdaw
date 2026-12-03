@@ -7619,9 +7619,11 @@ impl Session {
     /// under `Media/Recorded/`, armed MIDI lanes record what they hear, and
     /// at Stop everything recorded becomes one undo step "Record". `Model`
     /// when no armed lane has an input, an audio lane names a channel the
-    /// input does not have, the spec is out of range, or a locked length
+    /// input does not have, the spec is out of range, a locked length
     /// would drop the whole pass (from its end, or a punch that is never
-    /// reached); `Busy` while recording or finishing a pass,
+    /// reached), or no armed track could record because several connected
+    /// ports have its input's short name (one of several such tracks is a
+    /// problem line); `Busy` while recording or finishing a pass,
     /// while an edit is open, while a project format change has not been
     /// applied (review I-1), or when the disk is almost full. While it
     /// records (plan 5c Ruling 17) Play, Locate, Set Loop, another Record,
@@ -7925,6 +7927,32 @@ fn recover_into_lanes(
     }
 }
 
+/// What Record says of the armed MIDI tracks of `seq` that a short port
+/// name several connected ports have keeps from recording; `all` when no
+/// armed track, audio ones too, could record.
+fn unheard_tracks(doc: &Document, seq: u64) -> crate::record::Unheard {
+    use core_model::lane::LaneInput;
+    let armed = || {
+        let s = seq_id(doc, seq).ok().and_then(|id| doc.sequence(id).ok());
+        let lanes = s.into_iter().flat_map(|s| s.lanes.iter());
+        lanes.filter(|l| l.arm)
+    };
+    let midi: Vec<(String, Option<String>)> = armed()
+        .filter_map(|l| match &l.input {
+            Some(LaneInput::Midi { port, .. }) => Some((l.name.clone(), port.clone())),
+            _ => None,
+        })
+        .collect();
+    if midi.is_empty() {
+        return crate::record::Unheard::default();
+    }
+    // A panic in the listing must not stop Record: no source is known then.
+    let sources = std::panic::catch_unwind(host::source_ports).unwrap_or_default();
+    let mut unheard = crate::record::unheard(&midi, &sources, crate::surfaces::shared_input);
+    unheard.all &= !armed().any(|l| matches!(l.input, Some(LaneInput::Audio { .. })));
+    unheard
+}
+
 /// Where the Play of a pass at `at` starts: `bars` bars earlier, at the
 /// sequence's start at the earliest.
 fn pre_rolled(s: &core_model::sequence::Sequence, at: Tick, bars: u8) -> Tick {
@@ -8033,6 +8061,10 @@ impl Session {
         // Before anything lands or rolls.
         if let Some(why) = self.lost_at_locked_end(&inner, seq, &spec) {
             return Err(crate::events::bad(why));
+        }
+        let unheard = unheard_tracks(inner.doc(), seq);
+        if unheard.all {
+            return Err(crate::events::bad(&unheard.lines.join(" ")));
         }
         // A Record while a pass writes lands it first (plan 5e-1 Ruling
         // 23), before the recording is planned on the document.
@@ -8150,6 +8182,7 @@ impl Session {
                 "the record range is empty (an empty loop, or a punch outside it)",
             ));
         }
+        inner.news.problems.extend(unheard.lines);
         // MIDI sources plugged in since the engine started are heard too
         // (a live host only: pre-flight M7).
         if !midi_lanes.is_empty() {

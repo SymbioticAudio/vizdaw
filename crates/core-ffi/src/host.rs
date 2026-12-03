@@ -308,10 +308,46 @@ fn listener_drops() -> u64 {
 }
 
 /// Hands `bytes` to the engine as if CoreMIDI source `name` sent them at
-/// `host_ns` (test hook: tests connect no CoreMIDI listener).
+/// `host_ns` (test hook: tests connect no CoreMIDI listener). A connected
+/// fake source's message carries its key.
 #[cfg(feature = "test-hooks")]
 pub fn debug_midi_from_source(name: &str, host_ns: u64, bytes: &[u8]) {
-    midi_from_source(port_key(name).into(), host_ns, bytes);
+    let key = lock(&FAKE_SOURCES).as_ref().and_then(|f| {
+        let known = f.connected.iter().find(|(n, _)| n == name);
+        known.map(|(_, k)| *k)
+    });
+    midi_from_source(key.unwrap_or_else(|| port_key(name).into()), host_ns, bytes);
+}
+
+/// The sources [`set_fake_midi_sources`] makes, and those connected with
+/// their keys, as CoreMIDI's listener has them.
+#[cfg(feature = "test-hooks")]
+struct FakeSources {
+    present: Vec<MidiPortInfo>,
+    connected: Vec<(String, SourceKey)>,
+}
+
+#[cfg(feature = "test-hooks")]
+static FAKE_SOURCES: Mutex<Option<FakeSources>> = Mutex::new(None);
+
+/// The MIDI sources present (full name, short name) in place of the
+/// system's (test hook; `None`: none of it). They carry their keys from the
+/// next connect on (`debug_pretend_live_midi`, `debug_connect_midi_sources`).
+#[cfg(feature = "test-hooks")]
+pub fn set_fake_midi_sources(ports: Option<&[(&str, &str)]>) {
+    let mut fake = lock(&FAKE_SOURCES);
+    let connected = fake.take().map(|f| f.connected).unwrap_or_default();
+    *fake = ports.map(|p| FakeSources {
+        present: p
+            .iter()
+            .map(|(name, short)| MidiPortInfo {
+                name: name.to_string(),
+                short: short.to_string(),
+                unique_id: None,
+            })
+            .collect(),
+        connected,
+    });
 }
 
 /// Connect attempts, counted in every build (Task 12 review M3: tests
@@ -372,6 +408,15 @@ fn try_connect_midi_sources() -> Result<(), String> {
     #[cfg(feature = "test-hooks")]
     if let Some(why) = lock(&MIDI_CONNECT_FAILURE).clone() {
         return Err(why);
+    }
+    #[cfg(feature = "test-hooks")]
+    if let Some(f) = lock(&FAKE_SOURCES).as_mut() {
+        f.connected = f
+            .present
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.name.clone(), SourceKey::of(i, &f.present)))
+            .collect();
     }
     #[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
     {
@@ -1298,7 +1343,11 @@ pub fn midi_source_short_names() -> HashMap<String, String> {
 }
 
 /// [`midi_source_ports`]' ports (may panic).
-fn source_ports() -> Vec<MidiPortInfo> {
+pub(crate) fn source_ports() -> Vec<MidiPortInfo> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(f) = lock(&FAKE_SOURCES).as_ref() {
+        return f.present.clone();
+    }
     if offline_mode() {
         return Vec::new();
     }
