@@ -10,6 +10,7 @@
 use crate::MediaError;
 use crate::caf::{CafReader, CafWriter, WriteMode, Written};
 use crate::overview::{Overview, Stamp};
+use crate::resample::Resampler;
 use crate::wav::WavReader;
 use core_model::format::AudioFormat;
 use std::collections::BTreeSet;
@@ -75,8 +76,8 @@ pub struct Imported {
     pub clipped: u64,
 }
 
-/// Reads VizDAW CAF files at the project rate only (Ruling 8): tests,
-/// depth-only conversions and platforms without a system importer.
+/// Reads VizDAW CAF files at the project rate only (Ruling 8): tests and
+/// depth-only conversions.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CafImporter;
 
@@ -141,8 +142,8 @@ fn deliver(
     }
 }
 
-/// Reads WAV and VizDAW CAF files at the project rate, by content, not by
-/// name: platforms without a system importer.
+/// Reads WAV and VizDAW CAF files, by content, not by name, and converts
+/// them to the project rate: platforms without a system importer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FileImporter;
 
@@ -180,11 +181,33 @@ fn sniff(path: &Path) -> Result<Kind, MediaError> {
     }
 }
 
-/// The refusal of a file at another rate than the project's.
-fn rate_refusal(src: u32, rate: u32) -> MediaError {
-    MediaError::Unsupported(format!(
-        "the file is {src} Hz and the project is {rate} Hz; this platform can't convert sample rates yet"
-    ))
+/// Where decoded frames go: chunks of whole interleaved frames.
+type Sink<'a> = dyn FnMut(&[f32]) -> Result<(), MediaError> + 'a;
+
+/// Runs `decode`, which gives the frames of `path` at `from` Hz, and hands
+/// them to `sink` at `to` Hz; returns the frames delivered. At the same rate
+/// they pass straight through. An error of `sink` comes back as it is (a
+/// caller may stop a decode that way and mean no failure), and so does one
+/// of `decode`.
+fn converted(
+    path: &Path,
+    from: u32,
+    to: u32,
+    channels: u16,
+    decode: impl FnOnce(&mut Sink<'_>) -> Result<u64, MediaError>,
+    sink: &mut Sink<'_>,
+) -> Result<u64, MediaError> {
+    if from == to {
+        return decode(sink);
+    }
+    let mut resampler = Resampler::new(from, to, channels).map_err(|e| match e {
+        MediaError::Unsupported(why) => {
+            MediaError::Unsupported(format!("{}: {why}", path.display()))
+        }
+        e => e,
+    })?;
+    decode(&mut |chunk| resampler.push(chunk, sink))?;
+    resampler.finish(sink)
 }
 
 impl MediaImporter for FileImporter {
@@ -215,29 +238,19 @@ impl MediaImporter for FileImporter {
         match sniff(path)? {
             Kind::Caf => {
                 let r = CafReader::open(path)?;
-                if r.info().sample_rate != rate {
-                    return Err(rate_refusal(r.info().sample_rate, rate));
-                }
-                let ch = usize::from(r.info().channels);
-                deliver(
-                    ch,
-                    |at, buf, scratch| r.read(at, buf, scratch),
-                    sink,
-                    cancel,
-                )
+                let (from, channels) = (r.info().sample_rate, r.info().channels);
+                let read = |at, buf: &mut [f32], scratch: &mut Vec<u8>| r.read(at, buf, scratch);
+                let decode =
+                    |sink: &mut Sink<'_>| deliver(usize::from(channels), read, sink, cancel);
+                converted(path, from, rate, channels, decode, sink)
             }
             Kind::Wav => {
                 let r = WavReader::open(path)?;
-                if r.info().sample_rate != rate {
-                    return Err(rate_refusal(r.info().sample_rate, rate));
-                }
-                let ch = usize::from(r.info().channels);
-                deliver(
-                    ch,
-                    |at, buf, scratch| r.read(at, buf, scratch),
-                    sink,
-                    cancel,
-                )
+                let (from, channels) = (r.info().sample_rate, r.info().channels);
+                let read = |at, buf: &mut [f32], scratch: &mut Vec<u8>| r.read(at, buf, scratch);
+                let decode =
+                    |sink: &mut Sink<'_>| deliver(usize::from(channels), read, sink, cancel);
+                converted(path, from, rate, channels, decode, sink)
             }
         }
     }

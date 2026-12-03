@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Allocated, CountingAlloc, cases, extensible, measure, plain, wav};
+use common::{Allocated, CountingAlloc, cases, extensible, measure, plain, scaled, wav};
 use core_media::MediaError;
 use core_media::import::{FileImporter, MediaImporter};
 use proptest::prelude::*;
@@ -16,28 +16,32 @@ use std::time::{Duration, Instant};
 static ALLOC: CountingAlloc = CountingAlloc;
 
 const MIB: usize = 1024 * 1024;
+/// The rate every file is decoded at.
+const RATE: u32 = 48_000;
 /// How long probing and decoding one file may take together.
 const LIMIT: Duration = Duration::from_secs(2);
 
-/// Probes and decodes the file at `path` (`len` bytes) at 48 000 Hz: both
+/// Probes and decodes the file at `path` (`len` bytes) at [`RATE`]: both
 /// end in time, with `Ok` or a refusal, and what decodes is what the file
-/// holds.
+/// holds, converted when it is at another rate. The most held at once is
+/// 16 MiB (64 channels of 8192 frames take about 4), or 32 MiB with the
+/// converter's filter.
 fn check_file(path: &std::path::Path, len: usize) -> Result<Allocated, TestCaseError> {
     let cancel = AtomicBool::new(false);
     let t = Instant::now();
-    let ((probe, got, samples), seen) = measure(|| {
+    let ((probe, got, given), seen) = measure(|| {
         let probe = FileImporter.probe(path);
-        let mut samples = Vec::new();
+        let mut given = 0u64;
         let got = FileImporter.decode(
             path,
-            48_000,
+            RATE,
             &mut |c| {
-                samples.extend_from_slice(c);
+                given += c.len() as u64;
                 Ok(())
             },
             &cancel,
         );
-        (probe, got, samples)
+        (probe, got, given)
     });
     prop_assert!(t.elapsed() < LIMIT, "took {:?}", t.elapsed());
     let refusal = |e: &MediaError| matches!(e, MediaError::Unsupported(_) | MediaError::NotCaf(_));
@@ -50,25 +54,33 @@ fn check_file(path: &std::path::Path, len: usize) -> Result<Allocated, TestCaseE
                 .as_ref()
                 .map_err(|e| TestCaseError::fail(format!("decoded but probe said {e:?}")))?;
             let ch = u64::from(info.channels);
-            prop_assert_eq!(*n, info.frames);
-            prop_assert_eq!(samples.len() as u64, n * ch);
+            let rate = info.sample_rate as u32;
+            prop_assert_eq!(*n, scaled(info.frames, rate, RATE));
+            prop_assert_eq!(given, n * ch);
             // No audio is made up: the encoding's bytes a sample at least.
-            let bytes = u64::from(info.bits / 8);
-            prop_assert!(n * ch * bytes <= len as u64, "{n} frames from {len} bytes");
+            let held = info.frames * ch * u64::from(info.bits / 8);
+            prop_assert!(held <= len as u64, "{held} bytes from {len}");
         }
-        Err(e) => prop_assert!(refusal(e), "decode: {e:?}"),
+        Err(e) => {
+            prop_assert!(refusal(e), "decode: {e:?}");
+            // What the probe reads decodes, unless the rate can't convert.
+            if let Ok(info) = &probe {
+                prop_assert!(info.sample_rate < 1_000.0, "{info:?}: {e:?}");
+            }
+        }
     }
+    let converted = matches!(&probe, Ok(i) if i.sample_rate != f64::from(RATE));
+    let most = if converted { 32 * MIB } else { 16 * MIB };
+    prop_assert!(seen.peak <= most, "peak {} bytes: {probe:?}", seen.peak);
     Ok(seen)
 }
 
-/// Writes `bytes` to a temporary file and checks it; the peak allocation
-/// stays within 16 MiB (64 channels of 8192 frames take about 4).
+/// Writes `bytes` to a temporary file and checks it.
 fn check(bytes: &[u8]) -> Result<(), TestCaseError> {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("x.wav");
     std::fs::write(&p, bytes).unwrap();
-    let seen = check_file(&p, bytes.len())?;
-    prop_assert!(seen.peak <= 16 * MIB, "peak {} bytes", seen.peak);
+    check_file(&p, bytes.len())?;
     Ok(())
 }
 
@@ -121,9 +133,10 @@ fn as_rf64(bytes: &[u8], bw64: bool, data_len: usize) -> Vec<u8> {
     out
 }
 
-/// A valid WAV: 100 frames at 48 kHz of one encoding (8, 16, 24, 32-bit
-/// integer or 32, 64-bit float), plain or `0xFFFE`, with or without an odd
-/// `LIST`, as `RIFF`, `RF64` or `BW64`.
+/// A valid WAV: 100 frames of one encoding (8, 16, 24, 32-bit integer or 32,
+/// 64-bit float), plain or `0xFFFE`, with or without an odd `LIST`, as `RIFF`,
+/// `RF64` or `BW64`. Half of the files are at 48 kHz, the rest at other rates:
+/// the widest steps that convert and one that doesn't are among them.
 fn valid_wav() -> impl Strategy<Value = Vec<u8>> {
     (
         0usize..6,
@@ -131,13 +144,17 @@ fn valid_wav() -> impl Strategy<Value = Vec<u8>> {
         prop::sample::select(vec![1u16, 2, 64]),
         any::<bool>(),
         0u8..3,
+        prop_oneof![
+            Just(RATE),
+            prop::sample::select(vec![999u32, 1_000, 44_100, 96_000, 768_000])
+        ],
     )
-        .prop_map(|(enc, ext, channels, list, kind)| {
+        .prop_map(|(enc, ext, channels, list, kind, rate)| {
             let (code, bits) = [(1u16, 8u16), (1, 16), (1, 24), (1, 32), (3, 32), (3, 64)][enc];
             let fmt = if ext {
-                extensible(code, channels, 48_000, bits, bits)
+                extensible(code, channels, rate, bits, bits)
             } else {
-                plain(code, channels, 48_000, bits)
+                plain(code, channels, rate, bits)
             };
             let data = vec![0x40u8; 100 * usize::from(channels) * usize::from(bits / 8)];
             let odd: &[(&[u8; 4], &[u8])] = &[(b"LIST", b"odd")];
@@ -173,6 +190,21 @@ fn chunk() -> impl Strategy<Value = Vec<u8>> {
         out.extend(body);
         out
     })
+}
+
+/// 64 channels through the longest filter and the widest step up: the most
+/// that a file's rate can ask for here.
+#[test]
+fn the_widest_conversions_stay_small_and_quick() {
+    for rate in [1_000, 768_000] {
+        let bytes = wav(&plain(1, 64, rate, 16), &[], &[0x40; 100 * 64 * 2]);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.wav");
+        std::fs::write(&p, &bytes).unwrap();
+        let t = Instant::now();
+        let seen = check_file(&p, bytes.len()).unwrap();
+        println!("{rate} Hz: peak {} bytes, {:?}", seen.peak, t.elapsed());
+    }
 }
 
 proptest! {

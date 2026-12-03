@@ -584,7 +584,7 @@ fn the_projects_own_wavs_read_back() {
 // Task 2: the importer that picks the reader.
 
 mod importer {
-    use super::common::{plain, wav};
+    use super::common::{is_tone, plain, sine, wav};
     use core_media::MediaError;
     use core_media::caf::{CafReader, CafWriter, WriteMode};
     use core_media::import::{
@@ -592,9 +592,8 @@ mod importer {
     };
     use core_model::format::{AudioFormat, BitDepth};
     use std::path::Path;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    const RATE_MESSAGE: &str = "unsupported audio: the file is 44100 Hz and the project is 48000 Hz; this platform can't convert sample rates yet";
     const KIND_MESSAGE: &str = "only WAV and VizDAW CAF files can be read on this platform yet";
 
     fn import(src: &Path, pkg: &Path, cancel: &AtomicBool) -> Result<Vec<Imported>, MediaError> {
@@ -685,25 +684,173 @@ mod importer {
         }
     }
 
+    /// A 24-bit WAV at `rate`, one second: a 441 Hz sine in each channel, of
+    /// the amplitudes given.
+    fn tone_wav(path: &Path, rate: u32, amplitudes: &[f64]) {
+        let mut data = Vec::new();
+        for v in tones(rate, rate as usize, amplitudes) {
+            data.extend_from_slice(&((v * 8_388_608.0) as i32).to_le_bytes()[..3]);
+        }
+        let fmt = plain(1, amplitudes.len() as u16, rate, 24);
+        std::fs::write(path, wav(&fmt, &[], &data)).unwrap();
+    }
+
+    /// The same as a VizDAW CAF.
+    fn tone_caf(path: &Path, rate: u32, amplitudes: &[f64]) {
+        let ch = amplitudes.len() as u16;
+        let mut w = CafWriter::create(path, rate, ch, BitDepth::Int24, WriteMode::Normal).unwrap();
+        w.write(&tones(rate, rate as usize, amplitudes)).unwrap();
+        w.finish().unwrap();
+    }
+
+    fn tones(rate: u32, frames: usize, amplitudes: &[f64]) -> Vec<f32> {
+        let all: Vec<_> = amplitudes
+            .iter()
+            .map(|a| sine(*a, 441.0, rate, frames))
+            .collect();
+        (0..frames)
+            .flat_map(|f| all.iter().map(move |c| c[f]))
+            .collect()
+    }
+
     #[test]
-    fn another_rate_is_refused_and_leaves_nothing() {
+    fn another_rate_is_converted() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("pkg");
-        let w = dir.path().join("x.wav");
-        wav24(&w, 44_100, 2, 1_000);
-        let c = dir.path().join("x.caf");
+        let (w, c) = (dir.path().join("w.wav"), dir.path().join("c.caf"));
+        tone_wav(&w, 44_100, &[0.5, 0.25]);
+        tone_caf(&c, 44_100, &[0.5, 0.25]);
+        for src in [&w, &c] {
+            let got = go(src, &pkg).unwrap();
+            assert_eq!(got.len(), 1);
+            let i = &got[0];
+            assert_eq!(
+                (i.length_frames, i.sample_rate, i.channels, i.clipped),
+                (48_000, 48_000, 2, 0)
+            );
+            let r = CafReader::open(&pkg.join(&i.path)).unwrap();
+            assert_eq!((r.info().sample_rate, r.info().frames), (48_000, 48_000));
+            let out = samples(&pkg, i);
+            is_tone(&out, 2, 0, 48_000, 0.5);
+            is_tone(&out, 2, 1, 48_000, 0.25);
+        }
+        // The probe still says what the file holds.
+        let info = FileImporter.probe(&w).unwrap();
+        assert_eq!((info.sample_rate, info.frames), (44_100.0, 44_100));
+        assert_eq!(info.format_name, "WAVE");
+    }
+
+    #[test]
+    fn a_wide_wav_at_another_rate_keeps_its_channels_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, pkg) = (dir.path().join("x.wav"), dir.path().join("pkg"));
+        let amplitudes = [0.5, 0.25, 0.125];
+        tone_wav(&src, 96_000, &amplitudes);
+        let got = go(&src, &pkg).unwrap();
+        assert_eq!(got.len(), 3);
+        for (i, a) in got.iter().zip(amplitudes) {
+            assert_eq!((i.length_frames, i.channels), (48_000, 1));
+            is_tone(&samples(&pkg, i), 1, 0, 48_000, a);
+        }
+    }
+
+    /// Review Focus 4.
+    #[test]
+    fn a_cancel_mid_conversion_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (w, c) = (dir.path().join("w.wav"), dir.path().join("c.caf"));
+        wav24(&w, 44_100, 2, 441_000);
         let mut cw = CafWriter::create(&c, 44_100, 2, BitDepth::Int24, WriteMode::Normal).unwrap();
-        cw.write(&[0.25; 2_000]).unwrap();
+        cw.write(&vec![0.25; 882_000]).unwrap();
+        cw.finish().unwrap();
+        let format = AudioFormat {
+            sample_rate: 48_000,
+            depth: BitDepth::Int24,
+        };
+        for src in [&w, &c] {
+            let pkg = dir.path().join("pkg");
+            let cancel = AtomicBool::new(false);
+            let mut seen = Vec::new();
+            let mut progress = |p: f32| {
+                seen.push(p);
+                if p > 0.3 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            };
+            let e = import_file(&FileImporter, src, &pkg, format, &mut progress, &cancel);
+            assert_eq!(e, Err(MediaError::Cancelled));
+            let last = seen.last().copied().unwrap();
+            assert!(last > 0.3 && last < 0.4, "stopped at {last}");
+            assert!(pkg.join(INCOMING_DIR).is_dir(), "it had begun to write");
+            media_is_empty(&pkg);
+
+            // The decoder sees the flag itself, within one chunk.
+            let cancel = AtomicBool::new(false);
+            let mut frames = 0;
+            let mut sink = |chunk: &[f32]| {
+                frames += chunk.len() / 2;
+                cancel.store(true, Ordering::Relaxed);
+                Ok(())
+            };
+            let e = FileImporter.decode(src, 48_000, &mut sink, &cancel);
+            assert_eq!(e, Err(MediaError::Cancelled));
+            assert!(frames <= 8_920, "{frames} frames after the cancel");
+        }
+    }
+
+    /// What the caller says stops a conversion comes back as it was said: in
+    /// the middle, and from the tail (a short file comes out all at the end).
+    #[test]
+    fn the_sinks_error_comes_back_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (long, short) = (dir.path().join("long.wav"), dir.path().join("short.wav"));
+        wav24(&long, 44_100, 2, 44_100);
+        wav24(&short, 44_100, 2, 50);
+        for src in [&long, &short] {
+            for said in [
+                MediaError::Refused("no room".into()),
+                MediaError::Io("the disk went away".into()),
+                MediaError::Cancelled,
+                MediaError::Unsupported("as it was".into()),
+            ] {
+                let mut calls = 0;
+                let mut sink = |_: &[f32]| {
+                    calls += 1;
+                    Err(said.clone())
+                };
+                let cancel = AtomicBool::new(false);
+                let e = FileImporter.decode(src, 48_000, &mut sink, &cancel);
+                assert_eq!((e, calls), (Err(said), 1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_rate_that_cannot_convert_says_so_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        let (w, c) = (dir.path().join("w.wav"), dir.path().join("c.caf"));
+        wav24(&w, 999, 2, 999);
+        let mut cw = CafWriter::create(&c, 999, 2, BitDepth::Int24, WriteMode::Normal).unwrap();
+        cw.write(&[0.25; 1_998]).unwrap();
         cw.finish().unwrap();
         for src in [&w, &c] {
             let e = go(src, &pkg).unwrap_err();
-            assert!(matches!(e, MediaError::Unsupported(_)), "{e:?}");
-            assert_eq!(e.to_string(), RATE_MESSAGE);
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "unsupported audio: {}: 999 Hz can't be converted to 48000 Hz",
+                    src.display()
+                )
+            );
             media_is_empty(&pkg);
+            // At its own rate nothing is converted, so nothing is refused.
+            let cancel = AtomicBool::new(false);
+            assert_eq!(
+                FileImporter.decode(src, 999, &mut |_| Ok(()), &cancel),
+                Ok(999)
+            );
         }
-        let info = FileImporter.probe(&w).unwrap();
-        assert_eq!(info.sample_rate, 44_100.0);
-        assert_eq!(info.format_name, "WAVE");
     }
 
     #[test]
@@ -761,6 +908,25 @@ mod importer {
         let e = go(&src, &pkg).unwrap_err();
         assert_eq!(e.to_string(), "unsupported audio: the file holds no audio");
         media_is_empty(&pkg);
+    }
+
+    /// So short at a higher rate that nothing of it is left at the project's:
+    /// the same answer, never an empty region.
+    #[test]
+    fn a_wav_too_short_for_the_projects_rate_holds_no_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, pkg) = (dir.path().join("x.wav"), dir.path().join("pkg"));
+        for ch in [2, 3] {
+            wav24(&src, 192_000, ch, 1);
+            let e = go(&src, &pkg).unwrap_err();
+            assert_eq!(e.to_string(), "unsupported audio: the file holds no audio");
+            media_is_empty(&pkg);
+        }
+        // The shortest that leaves a frame imports.
+        wav24(&src, 192_000, 2, 2);
+        let got = go(&src, &pkg).unwrap();
+        assert_eq!(got[0].length_frames, 1);
+        assert_eq!(samples(&pkg, &got[0]).len(), 2);
     }
 
     #[test]

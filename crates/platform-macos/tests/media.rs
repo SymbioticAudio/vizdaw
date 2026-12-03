@@ -5,7 +5,7 @@
 
 use core_media::MediaError;
 use core_media::caf::CafReader;
-use core_media::import::{MediaImporter, import_file};
+use core_media::import::{FileImporter, MediaImporter, import_file};
 use core_model::format::{AudioFormat, BitDepth};
 use objc2_audio_toolbox::{
     AudioFileFlags, ExtAudioFileCreateWithURL, ExtAudioFileDispose, ExtAudioFileRef,
@@ -201,6 +201,75 @@ fn importing_44k1_into_a_48k_project_converts() {
         .copied()
         .collect();
     assert!((rms(&left) - 0.3536).abs() < 0.005, "{}", rms(&left));
+}
+
+/// Every sample of `path` at `rate`, interleaved, by `importer`.
+fn decode_at(importer: &dyn MediaImporter, path: &Path, rate: u32) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut sink = |c: &[f32]| {
+        out.extend_from_slice(c);
+        Ok(())
+    };
+    importer
+        .decode(path, rate, &mut sink, &AtomicBool::new(false))
+        .unwrap();
+    out
+}
+
+/// How many frames later than `a` the same 441 Hz sine is in `b`: the peak of
+/// their cross-correlation (less than half a period either way), with a
+/// parabola through it. The 32 000 frames are whole periods at 44.1 and 48 kHz.
+fn later(a: &[f32], b: &[f32]) -> f64 {
+    const FROM: usize = 2_000;
+    const LAGS: usize = 40;
+    let sums: Vec<f64> = (0..=2 * LAGS)
+        .map(|lag| {
+            let b = &b[FROM + lag - LAGS..];
+            a[FROM..FROM + 32_000]
+                .iter()
+                .zip(b)
+                .map(|(x, y)| f64::from(*x) * f64::from(*y))
+                .sum()
+        })
+        .collect();
+    let top = (1..2 * LAGS)
+        .max_by(|&i, &j| sums[i].total_cmp(&sums[j]))
+        .unwrap();
+    let (l, m, r) = (sums[top - 1], sums[top], sums[top + 1]);
+    top as f64 - LAGS as f64 + 0.5 * (l - r) / (l - 2.0 * m + r)
+}
+
+/// Host track H4: what Linux imports at another rate is as long, as loud and
+/// in the same place as what the system importer makes here.
+#[test]
+fn file_importer_agrees_with_the_system() {
+    let dir = tempfile::tempdir().unwrap();
+    for (from, to) in [(44_100u32, 48_000u32), (48_000, 44_100)] {
+        let src = dir.path().join(format!("{from}.wav"));
+        fixture(&src, Kind::Wav, f64::from(from), 2, from as usize);
+        let system = decode_at(&ExtAudioImporter, &src, to);
+        let ours = decode_at(&FileImporter, &src, to);
+        assert_eq!(ours.len(), 2 * to as usize);
+        assert!(
+            (system.len() / 2).abs_diff(ours.len() / 2) <= 1,
+            "{from} to {to}: {} and {} frames",
+            system.len() / 2,
+            ours.len() / 2
+        );
+        for k in 0..2 {
+            let one = |v: &[f32]| -> Vec<f32> { v.iter().skip(k).step_by(2).copied().collect() };
+            let (s, o) = (one(&system), one(&ours));
+            let level = 20.0 * (rms(&o[2_000..34_000]) / rms(&s[2_000..34_000])).log10();
+            let place = later(&s, &o);
+            println!("{from} to {to}, channel {k}: {level} dB, {place} frames later");
+            assert!(level.abs() < 0.05, "{from} to {to}: {level} dB");
+            assert!(place.abs() < 0.5, "{from} to {to}: {place} frames later");
+            // A whole period late would look the same above: the starts agree.
+            let start = 20.0 * (rms(&o[..50]) / rms(&s[..50])).log10();
+            println!("{from} to {to}, channel {k}: the start {start} dB");
+            assert!(start.abs() < 1.0, "{from} to {to}: the start {start} dB");
+        }
+    }
 }
 
 #[test]

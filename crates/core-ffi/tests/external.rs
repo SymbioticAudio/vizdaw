@@ -1029,37 +1029,6 @@ fn an_unreadable_or_wide_edit_changes_nothing() {
     p.s.close().unwrap();
 }
 
-/// Review Focus 5: an edit saved at another sample rate is a Failed job
-/// that names the file's rate, and changes nothing. Linux has no
-/// resampler yet (host track H4); the system importer converts.
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn an_edit_saved_at_another_rate_changes_nothing() {
-    let _g = serial();
-    let p = build(BitDepthRow::Int24, true);
-    let pkg = p.pkg();
-    let copy = PathBuf::from(p.s.open_external(p.second).unwrap().path);
-    let region = p.region(p.second);
-    let undo = p.s.snapshot().unwrap().undo_label;
-    let before = cafs(&pkg);
-    replace_with_wav(&copy, 2, 44_100, 4_410);
-    let job =
-        p.s.apply_external_edit(p.second, copy.display().to_string())
-            .unwrap();
-    let j = wait_job(&p.s, job);
-    assert_eq!(j.state, JobStateRow::Failed, "{j:?}");
-    assert!(
-        j.message
-            .as_deref()
-            .is_some_and(|m| m.contains("the file is 44100 Hz")),
-        "{j:?}"
-    );
-    assert_eq!(p.region(p.second), region, "unchanged");
-    assert_eq!(p.s.snapshot().unwrap().undo_label, undo);
-    assert_eq!(cafs(&pkg), before, "what it imported is removed");
-    p.s.close().unwrap();
-}
-
 /// Review Focus 3 (pre-flight M10): an edit of a region deleted meanwhile
 /// is dropped, what it imported removed, and the copy forgotten.
 #[test]
