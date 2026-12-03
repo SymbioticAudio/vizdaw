@@ -44,7 +44,10 @@ being ported from it in stages ("slices").
   - Standard MIDI File import and export;
   - export for another DAW;
   - DAWproject import, export and merge;
-  - AAF.
+  - AAF;
+  - Import Stems Folder: a folder of WAV stems and their MIDI files as a new
+    project. Co-Producer can't run this import itself. Afterwards it can give
+    the MIDI tracks software instruments, with your yes.
 - **An agent control channel** (`vizctl`) that drives the app for tests and
   automation.
 - **Settings:** the Settings window, with its Appearance (six themes:

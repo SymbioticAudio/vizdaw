@@ -11,8 +11,10 @@ cannot pass on Linux at 27.1.0 is listed under "Linux gaps" with its answer.
 Row IDs are registry command IDs, window kinds, and sheet or dialog titles.
 
 Command rows are generated: `cargo run -p core-control --example dump_commands`
-(238 commands). The "Menu item" column says whether the command has a menu
-item (false: keys, the Keys settings and the control channel only).
+(240 commands). The "Menu item" column says whether the command has a menu
+item (false: keys, the Keys settings and the control channel only). The Swift
+app had neither `file.import_stems` nor `track.set_instrument`: they are new in
+27.1.
 
 ## Commands
 
@@ -37,6 +39,7 @@ item (false: keys, the Keys settings and the control channel only).
 | file.import_dawproject | File | DAWproject… |  | true | S7 | S7 |
 | file.export_dawproject | File | DAWproject… |  | true | S7 | S7 |
 | file.import_aaf | File | AAF… |  | true | S7 | S7 |
+| file.import_stems | File | Import Stems Folder… |  | true | Stems import (`stems` and `control_files` tests, `gpui_imports_a_stems_folder`, `gpui_refuses_a_stems_folder_it_cannot_import`; on screen: M43) | |
 | file.export_aaf | File | AAF… |  | true | S7 | S7 |
 | file.interchange_report | File | Last Import or Export Report… |  | true | S7 | S7 |
 | media.convert | File | Convert Media to Project Format |  | false | S7 | S7 |
@@ -224,6 +227,7 @@ item (false: keys, the Keys settings and the control channel only).
 | track.choose_take | Track | Choose Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
 | track.rename_take | Track | Rename Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
 | track.delete_take | Track | Delete Take |  | true | S10h (`take_commands` tests, `gpui_takes_and_layered_midi_loop_over_the_channel`; on screen: M33) | S10h (CI run 46699195908; on screen: L39) |
+| track.set_instrument | Track | Set Track Instrument |  | false | Stems import (`mixer_chores` and `co_producer_channel` tests, `gpui_imports_a_stems_folder`; by hand, with Co-Producer: M43) | |
 | track.new_plugin_instrument | Track | New Plug-in Instrument Track |  | false | S10a | S10a (CI run 46060100604) |
 
 ### Mixer

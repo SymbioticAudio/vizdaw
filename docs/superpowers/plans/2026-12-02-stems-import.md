@@ -636,4 +636,42 @@ The spec's non-goals (section markers, clean-up, tempo or beats from audio, note
 
 ## Outcome
 
-Not started.
+Eleven implementation tasks plus this docs task (0b1d3a46 plan commit; implementation e857aa12..023f04ba, then this docs commit). `next` was merged in at 290c6be4, 953daba9 and e9985524, the last before this task. Tasks 1, 2, 4-8 and 10 had a review by a subagent. Task 1 had one fix round (8fbb1afc). The other reviews found nothing Critical or Important, and the minors worth doing went into the next task's first commit: 1343320b, 8386d421, cee4276e, 68334901, d68c9573. The controller read the diffs of Tasks 3, 9 and 11.
+
+**The two controller decisions:**
+
+- **Ruling 1** (the folder names that count as output folders): accepted by the controller as the plan lists them. Finding F11 narrowed the other half: a folder is a project package only if its extension has two or more characters, starts with a letter and has no space. Cost if wrong: one constant and one predicate.
+- **Ruling 3** (MIDI tracks import muted, not only silent): accepted by the controller, and the owner was told. **It is still an open question to the owner**, who has not confirmed it. Until then a MIDI track given a synth by any route stays silent until the user unmutes it. Cost if wrong: one flag.
+
+**The other controller rulings, with their cost if wrong:**
+
+1. The preflight's findings F1-F15 and F18-F21 override the plan's text. Cost: rework in the named task. The ones that changed what was built:
+   - F1: the request carries the tracks as the sheet saw them, and the job fails if any of them changed. Cost: one field.
+   - F4: the AAF, DAWproject and stems imports share helpers in `session.rs` instead of copies. Cost: a small refactor of two working imports.
+   - F9: a WAV with no audio is a problem in the sheet. Cost: one condition.
+   - F10: `leave_out` takes the longest known track name between commas. Cost: one parse function.
+   - F12: `show_tracks` gives each track's destination. No cost was stated.
+   - F14: the parity checklist has a row for each of the two new commands. Cost: two rows.
+   - F21: the sheet's read can't be cancelled, and the folder's MIDI files share one size limit. Cost: one constant.
+2. F16: no action. `track.set_instrument` mutes a track the user had unmuted, and the preview says so. Cost: one command in the list.
+3. F17: the owner's song title stays where it already is (owner: "leave the title"), and nothing new names it. Cost: a one-line doc edit.
+4. A WAV that fails to convert fails the whole import (the plan's Ruling 7). Cost: one bad file blocks the rest until its track is unticked.
+5. Task 4: the length warning allows 0.1 s of difference, and a folder's MIDI files share 1,000,000 events. Cost: two constants and their tests.
+6. Task 5: any file with the same tempo map may give the meter. Files that disagree get a warning, and the file whose map is used wins if it states one. Cost: one rule.
+7. Task 6: a made project the user has already edited stays open when its import fails or is cancelled. Cost: one condition. A moved downbeat is kept on a new read only when the beats are the same. Cost: one condition and a test.
+8. Task 7: on Linux, OK on "Import Failed", or a cancel, quits the app when no other window is open. Cost: a backlog row.
+9. The review findings ruled worth fixing at once, though Minor: Task 1's pairing and numbered names (a few lines of naming rules) and Task 7's cut-off problem sentence (one call).
+
+**Found on the way and fixed:** Cancel and Import in the Import AAF sheet took no mouse clicks, only Esc and Return (2fa3a7f3). A long error line in five sheets did not wrap (68334901).
+
+**Also changed:** a change that was only a track's instrument or mute used to read "The song: other changes" in undo previews and the song's notes. It is now the track's own line. Redo of a Co-Producer step that also changed one of them now asks.
+
+**Not run or not verified:**
+
+- **Linux:** nothing of this slice has run there. Clippy was run for the Linux target for the core crates and `vizdaw-app` up to Task 5, never for `vizdaw-gpui`. The checklist's Linux cells wait for the CI run.
+- **By hand:** nobody has used the sheet, or the import, on a screen; its layout was checked by frames in tests. Nobody has tried it with the owner's export. So the downbeat guess and the grid on a real song are unproven: M43 and L50 are open.
+- **The merged tree (e9985524):** fmt and workspace clippy are clean, and the suites of `core-control`, `vizdaw-app` and `vizdaw-mcp` (2358 passed), `vizdaw-gpui` (1381) and `core-ffi` and `core-io` (2209, 8 ignored) have no failure, on macOS, with the one code change of this task (the `leave_out` help text). The other crates' suites were not run on it. The two new e2e tests passed on macOS before the merge (023f04ba). The full e2e suite was not run in this task.
+- **The Co-Producer path with a real agent** (the `stems_synths` recipe read and followed): not tried. The command is covered by the core, app and GPUI tests and the e2e, where it runs straight from the channel, with no approval sheet.
+- **The accuracy of the grid:** the 10 ms limit held in the reviewer's 20,000 random maps and 3,200 song-like ones (worst 9.995 ms). Meters in x/2 are the known exception (backlog).
+
+**Left out, with backlog rows:** section markers, MIDI markers, several MIDI tracks of one file, a better downbeat guess, meters and keys in the rarer cases, the tempo map of long songs, swapping an instrument's plug-in, a Built-in Synth per track, the Linux quit, the wrong `state.get document` warning and the `show_tracks` page. The other minors are in "Import Stems Folder: review leftovers".
