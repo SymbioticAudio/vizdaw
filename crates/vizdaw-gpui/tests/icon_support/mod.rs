@@ -12,7 +12,7 @@ mod mixer_support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{TestAppContext, VisualTestContext, WindowHandle, px, size};
+use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowHandle, px, size};
 use serde_json::json;
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, PaneView};
 use vizdaw_app::select_modify::model::{DroppedAxis, ModifyRequest};
@@ -44,6 +44,17 @@ pub const HEIGHT: f32 = 1000.;
 pub const COMMANDS_BAR: &str = "cluster,command:window.mixer,command:editors.piano_roll,\
      command:editors.list,command:editors.drum_grid,command:transport.loop,\
      command:transport.record";
+
+/// Every icon whose centre lies in `bounds`, in paint order. Behind an open
+/// menu, or over a whole row, there may be several: a test asks for the one
+/// it means by its `icon`.
+pub fn icons_in(icons: &[DrawnIcon], bounds: Bounds<Pixels>) -> Vec<DrawnIcon> {
+    icons
+        .iter()
+        .filter(|i| bounds.contains(&i.bounds.center()))
+        .cloned()
+        .collect()
+}
 
 /// The app with no window, over the scripted core.
 pub fn app(cx: &mut TestAppContext) {

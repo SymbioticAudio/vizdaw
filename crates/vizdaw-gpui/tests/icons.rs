@@ -14,6 +14,7 @@ use gpui::{
 use icon_support as scenes;
 use serde_json::json;
 use vizdaw_app::app_icon::AppIcon;
+use vizdaw_app::editor::{DetailEditorKind, Tool};
 use vizdaw_app::theme::themes;
 use vizdaw_gpui::icons::{PLACEHOLDER, SIZE, SMALL, icon, svg_for};
 use vizdaw_gpui::registry::{DrawnIcon, RegistryScope, SharedRegistry};
@@ -211,5 +212,75 @@ fn the_banners_lead_with_their_icon(cx: &mut TestAppContext) {
         assert_eq!(led[0].icon, icon, "{start:?}");
         assert_eq!(led[0].bounds.size, size(px(SIZE), px(SIZE)));
         assert_eq!(led[0].color, Hsla::from(rgb(colors::dim())));
+    }
+}
+
+/// A tool's button, in points.
+const TOOL_SEGMENT: f32 = 34.;
+
+/// The buttons `label` of the `role`, the highest on the screen first.
+fn top_down(s: &mut scenes::Setup, label: &str) -> Vec<vizdaw_gpui::registry::Element> {
+    let mut all = s.all("button", label);
+    all.sort_by(|a, b| a.bounds.origin.y.partial_cmp(&b.bounds.origin.y).unwrap());
+    all
+}
+
+/// The icons `button` holds, as a list of their cases.
+fn holds(icons: &[DrawnIcon], button: &vizdaw_gpui::registry::Element) -> Vec<AppIcon> {
+    scenes::icons_in(icons, button.bounds)
+        .into_iter()
+        .map(|i| i.icon)
+        .collect()
+}
+
+#[gpui::test]
+fn the_tools_are_icons(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::PianoRoll);
+    let icons = s.icons();
+    for (label, icon) in [
+        ("Arrow", AppIcon::Arrow),
+        ("Pencil", AppIcon::Pencil),
+        ("Eraser", AppIcon::Eraser),
+    ] {
+        let buttons = top_down(&mut s, label);
+        assert_eq!(
+            buttons.len(),
+            2,
+            "{label}: the arrangement's and the roll's"
+        );
+        for button in &buttons {
+            assert_eq!(holds(&icons, button), vec![icon], "{label}");
+            assert_eq!(button.bounds.size.width, px(TOOL_SEGMENT), "{label}");
+            assert_eq!(button.selected, label == "Arrow", "{label}");
+        }
+    }
+    // A click on the roll's "Pencil" is the arrangement's tool too.
+    let roll = top_down(&mut s, "Pencil")[1].bounds.center();
+    s.click_at(roll);
+    assert_eq!(s.model(|d| d.tool()), Tool::Pencil);
+    for button in top_down(&mut s, "Pencil") {
+        assert!(button.selected);
+    }
+    for button in top_down(&mut s, "Arrow") {
+        assert!(!button.selected);
+    }
+    // The arrangement alone has them too.
+    let mut s = scenes::arrangement(cx);
+    let icons = s.icons();
+    let pencil = s.element("button", "Pencil");
+    assert_eq!(holds(&icons, &pencil), vec![AppIcon::Pencil]);
+    s.click("button", "Eraser");
+    assert_eq!(s.model(|d| d.tool()), Tool::Eraser);
+    assert!(s.element("button", "Eraser").selected);
+}
+
+#[gpui::test]
+fn the_drum_tools_are_icons(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::DrumGrid);
+    let icons = s.icons();
+    for (label, icon) in [("Paint", AppIcon::Pencil), ("Erase", AppIcon::Eraser)] {
+        let button = s.element("button", label);
+        assert_eq!(holds(&icons, &button), vec![icon], "{label}");
+        assert_eq!(button.bounds.size.width, px(TOOL_SEGMENT), "{label}");
     }
 }
