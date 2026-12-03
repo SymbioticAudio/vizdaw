@@ -45,7 +45,7 @@ fn rows() -> Vec<CatalogRowFfi> {
     let mut delay = row("aufx/dely/appl", "AUDelay", "Apple", PluginKindTag::Effect);
     delay.plugin.format = PluginFormatTag::Au;
     vec![
-        row("u.diva", "Diva", "u-he", PluginKindTag::Instrument),
+        row("m.glide", "Glide", "the maker", PluginKindTag::Instrument),
         row("v.zeta", "zeta", "Vendor", PluginKindTag::Effect),
         row("v.alpha", "Alpha", "Vendor", PluginKindTag::Effect),
         row("x.loose", "Loose", "", PluginKindTag::Effect),
@@ -104,7 +104,7 @@ fn listed(m: &PluginBrowserModel, search: &str) -> Vec<(String, Vec<CatalogRowFf
 fn groups_by_vendor_with_other_last() {
     let g = PluginBrowserModel::group(&rows(), "");
     let vendors: Vec<&str> = g.iter().map(|(v, _)| v.as_str()).collect();
-    assert_eq!(vendors, ["Apple", "u-he", "Vendor", "Other"]);
+    assert_eq!(vendors, ["Apple", "the maker", "Vendor", "Other"]);
     assert_eq!(names(&g[2..3]), ["Alpha", "zeta"]);
 }
 
@@ -116,7 +116,7 @@ fn search_matches_name_vendor_or_id_in_any_case() {
             .map(|(v, _)| v)
             .collect()
     };
-    assert_eq!(vendors("DIVA"), ["u-he"]);
+    assert_eq!(vendors("GLIDE"), ["the maker"]);
     assert_eq!(
         names(&PluginBrowserModel::group(&rows(), " vendor ")).len(),
         2
@@ -140,7 +140,7 @@ fn the_model_lists_its_kind_only() {
         plugins.browser(PluginKindTag::Instrument),
     );
     assert_eq!(m.kind, PluginKindTag::Instrument);
-    assert_eq!(names(&listed(&m, "")), ["Diva"]);
+    assert_eq!(names(&listed(&m, "")), ["Glide"]);
     assert!(listed(&m, "zzz").is_empty());
     // Swift's strings (`PluginBrowserView.swift:16,19-22`).
     assert_eq!(SEARCH, "Search");
@@ -169,7 +169,7 @@ fn a_vst3_row_reads_vst3() {
 #[test]
 fn the_browser_pick_goes_where_it_was_opened() {
     let (f, mut d) = make_with(mixer_fake());
-    let p = pref("u.diva", "Diva", "u-he");
+    let p = pref("m.glide", "Glide", "the maker");
     mx(&mut d, |m, d| {
         m.open_browser(
             BrowserTarget::Insert { strip: 1 },
@@ -195,9 +195,9 @@ fn the_browser_pick_goes_where_it_was_opened() {
     assert_eq!(
         f.calls(),
         [
-            "add_insert(1,None,u.diva)",
-            "add_plugin_instrument(Diva,u.diva)",
-            "set_destination_plugin(7,u.diva)"
+            "add_insert(1,None,m.glide)",
+            "add_plugin_instrument(Glide,m.glide)",
+            "set_destination_plugin(7,m.glide)"
         ]
     );
     assert!(!BrowserTarget::Insert { strip: 1 }.wants_instrument());
@@ -440,9 +440,9 @@ fn picking_an_instrument_replaces_it_in_that_destination() {
     let (f, mut d) = make_with(mixer_fake());
     let mut strip = strip_row(5, "Keys", StripKindRow::Instrument { dest: 7 });
     strip.instrument = Some(slot_row(50, "Old"));
-    let new = pref("u.diva", "Diva", "u-he");
+    let new = pref("m.glide", "Glide", "the maker");
     mx(&mut d, |m, d| m.pick_instrument(d, &new, &strip));
-    assert_eq!(f.calls(), ["set_destination_plugin(7,u.diva)"]);
+    assert_eq!(f.calls(), ["set_destination_plugin(7,m.glide)"]);
     assert!(d.alert.is_none());
 }
 
@@ -544,7 +544,7 @@ fn a_destinations_instrument_is_replaced_unless_it_is_the_loaded_one() {
     seven.plugin = Some(old.clone());
     f.set_destinations(vec![seven, dest_row(4, "Built-in Synth")]);
     let (f, mut d) = make_with(f);
-    let new = pref("u.diva", "Diva", "u-he");
+    let new = pref("m.glide", "Glide", "the maker");
     mx(&mut d, |m, d| {
         m.pick_instrument_on_destination(d, &old, 7);
         assert!(f.calls().is_empty());
@@ -556,7 +556,7 @@ fn a_destinations_instrument_is_replaced_unless_it_is_the_loaded_one() {
     assert_eq!(
         f.calls(),
         [
-            "set_destination_plugin(7,u.diva)",
+            "set_destination_plugin(7,m.glide)",
             "set_destination_plugin(4,u.old)"
         ]
     );
@@ -586,7 +586,7 @@ fn browser_models_are_reused_while_open_and_reset_on_close() {
         assert!(m.browser().is_none());
         m.open_browser(BrowserTarget::Instrument, MixerPlacement::Window, &plugins);
         let a = m.browser().unwrap() as *const PluginBrowserModel;
-        assert_eq!(names(&listed(m.browser().unwrap(), "")), ["Diva"]);
+        assert_eq!(names(&listed(m.browser().unwrap(), "")), ["Glide"]);
         // A scan adds a plug-in while the browser shows: it keeps its rows.
         cat.state()
             .rows
@@ -598,12 +598,12 @@ fn browser_models_are_reused_while_open_and_reset_on_close() {
         );
         let b = m.browser().unwrap() as *const PluginBrowserModel;
         assert_eq!(a, b);
-        assert_eq!(names(&listed(m.browser().unwrap(), "")), ["Diva"]);
+        assert_eq!(names(&listed(m.browser().unwrap(), "")), ["Glide"]);
         m.close_browser();
         assert!(m.browser().is_none());
         assert_eq!(m.browser_target(), None);
         m.open_browser(BrowserTarget::Instrument, MixerPlacement::Window, &plugins);
-        assert_eq!(names(&listed(m.browser().unwrap(), "")), ["Newer", "Diva"]);
+        assert_eq!(names(&listed(m.browser().unwrap(), "")), ["Newer", "Glide"]);
         // Another kind is another model.
         m.open_browser(
             BrowserTarget::Insert { strip: 1 },
