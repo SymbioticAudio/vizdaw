@@ -2,7 +2,7 @@
 //! `session.rs`: that file gains only `mod co_producer_mixer;` and the
 //! one-line hooks these tasks name.
 
-use super::{Session, edit_open_busy, records_busy};
+use super::{Inner, Session, edit_open_busy, records_busy};
 use crate::control::ControlArg;
 use crate::error::VizError;
 use crate::guard::ffi_guard;
@@ -61,6 +61,15 @@ impl PluginLookup for LiveLookup {
     fn params(&self, slot: PluginInstanceId) -> Option<Vec<ParamRow>> {
         running_params(self.0, slot).ok().flatten()
     }
+}
+
+/// `track.set_instrument` is `Busy` while `inner` records: it changes where
+/// a track plays. The mixer's edits go on.
+fn waits_for_recording(id: &str, inner: &Inner) -> Result<(), VizError> {
+    if id == "track.set_instrument" {
+        records_busy(inner)?;
+    }
+    Ok(())
 }
 
 fn bad(message: impl Into<String>) -> VizError {
@@ -128,7 +137,8 @@ impl Session {
     /// the typed-value path does. `track.new_plugin_instrument` adds the
     /// destination and its track in the same step (`seq` absent: the
     /// selected sequence; `after` absent: the end). `Busy` while an edit
-    /// is open (and, for a new track, while recording).
+    /// is open (and, for a new track or `track.set_instrument`, while
+    /// recording).
     pub fn run_mixer(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
             if !MIXER_IDS.contains(&id.as_str()) && !GROUP_IDS.contains(&id.as_str()) {
@@ -164,6 +174,7 @@ impl Session {
             if inner.edit_label.is_some() || inner.history.in_transaction() {
                 return Err(edit_open_busy());
             }
+            waits_for_recording(id, &inner)?;
             let cmds = commands_for(inner.doc(), id, args, &host)?;
             (cmds, inner.doc().clone())
         };
@@ -206,6 +217,7 @@ impl Session {
             put_back();
             return Err(edit_open_busy());
         }
+        waits_for_recording(id, &inner)?;
         // Built again under the lock the step runs under.
         let cmds = match commands_for(inner.doc(), id, args, &host) {
             Ok(c) => c,

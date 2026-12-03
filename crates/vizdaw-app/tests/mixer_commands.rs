@@ -535,6 +535,35 @@ fn each_plugin_verb_replies_with_its_registry_title() {
     }
 }
 
+/// `track.set_instrument` (stems import): one `run_mixer` call with the
+/// arguments as given, whatever is selected.
+#[test]
+fn the_command_runs_over_run_mixer() {
+    const ID: &str = "track.set_instrument";
+    let args = vec![i("seq", 3), i("lane", 31), t("plugin", "built-in-synth")];
+    let (f, mut d) = doc();
+    assert!(MIXER_COMMANDS.contains(&ID));
+    assert!(commands::enabled(ID, &d));
+    let before = d.snapshot().version;
+    let ran = run(ID, &args, &mut d).expect("ran");
+    assert_eq!(ran.status.as_deref(), Some("Set Track Instrument"));
+    assert_eq!(f.run_mixers(), [(ID.to_owned(), control_args(&args))]);
+    assert!(d.snapshot().version > before, "the snapshot is applied");
+    assert!(d.alert.is_none());
+    // The core's refusal, in its words.
+    const AUDIO: &str = "Audio tracks play no instrument.";
+    f.set_call_error("run_mixer", Some(model_err(AUDIO)));
+    let e = err(run(ID, &args, &mut d));
+    assert_eq!((e.code, e.message.as_str()), (ErrorCode::Failed, AUDIO));
+    // An open gesture is `unavailable`, and nothing reaches the core.
+    let (f, mut d) = doc();
+    assert!(d.begin_gesture("Move", vec![]));
+    let e = err(run(ID, &args, &mut d));
+    assert_eq!(e.code, ErrorCode::Unavailable);
+    assert_eq!(e.message, "Finish the drag first.");
+    assert!(f.run_mixers().is_empty());
+}
+
 #[test]
 fn an_unknown_plugin_is_the_cores_refusal() {
     const NONE: &str = "No installed plug-in is clap:vizdaw.e2e.none.";

@@ -1615,6 +1615,90 @@ fn track_outputs_are_track_items() {
     );
 }
 
+/// A track's instrument (its MIDI destination, by name; none is "none") and
+/// its mute are its item, and neither takes Co-Producer's work away.
+#[test]
+fn a_tracks_instrument_and_mute_are_listed() {
+    let add = |d: &Document, name: &str| {
+        run(
+            d,
+            Command::Routing(RoutingCmd::AddDestination {
+                name: name.into(),
+                kind: DestKind::MidiEndpoint {
+                    endpoint_ref: format!("port:{name}"),
+                    group: 0,
+                    channel: 0,
+                },
+                default_patch: None,
+            }),
+        )
+    };
+    let d = add(&add(&song(), "Keys"), "Pad \u{202E}Synth");
+    let ids: Vec<_> = d.instruments().keys().copied().collect();
+    let (keys, pad) = (ids[ids.len() - 2], ids[ids.len() - 1]);
+    let set = |d: &Document, lane: LaneId, dest| {
+        run(
+            d,
+            Command::Lane(LaneCmd::SetDest {
+                seq: SeqId(0),
+                lane,
+                dest,
+            }),
+        )
+    };
+    let mute = |d: &Document, lane: LaneId, on: bool| {
+        run(
+            d,
+            Command::Lane(LaneCmd::SetFlags {
+                seq: SeqId(0),
+                lane,
+                mute: Some(on),
+                solo: None,
+                arm: None,
+            }),
+        )
+    };
+    let vox = lane_id(&d, "Lead Vox");
+    const VOX: &str = "Track 2, Lead Vox";
+    let played = mute(&set(&d, vox, Some(keys)), vox, true);
+    assert_eq!(
+        describe(&d, &played),
+        vec![item(VOX, "instrument none → Keys, muted")]
+    );
+    assert_eq!(
+        describe(&played, &d),
+        vec![item(VOX, "instrument Keys → none, unmuted")]
+    );
+    assert_eq!(
+        describe(&played, &set(&played, vox, Some(pad))),
+        vec![item(VOX, "instrument Keys → Pad  Synth")]
+    );
+    assert_eq!(
+        describe(&played, &set(&played, vox, None)),
+        vec![item(VOX, "instrument Keys → none")]
+    );
+    assert_eq!(
+        describe(&played, &mute(&played, vox, false)),
+        vec![item(VOX, "unmuted")]
+    );
+    let made = acting(
+        &d,
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Bass".into(),
+            index: None,
+        }),
+    );
+    let bass = lane_id(&made, "Bass (Co-Producer)");
+    assert_eq!(
+        describe(&made, &mute(&set(&made, bass, Some(keys)), bass, true)),
+        vec![ours(
+            "Track 3, Bass (Co-Producer)",
+            "instrument none → Keys, muted"
+        )]
+    );
+}
+
 /// Plan 8e Task 6b: the Built-in Synth's sound is one item, by its title.
 #[test]
 fn the_synth_sound_is_an_item() {

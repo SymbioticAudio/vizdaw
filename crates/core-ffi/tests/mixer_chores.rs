@@ -701,11 +701,15 @@ fn params_list_a_running_plugin() {
 
 mod task4 {
     use super::{GAIN_ID, catalog_ref, in_temp_home, serial};
+    use core_engine::fixtures::Builder;
     use core_host::PluginKind;
-    use core_model::command::{Command, MixerCmd};
+    use core_model::command::{Command, LaneCmd, MixerCmd, RoutingCmd, SequenceCmd};
     use core_model::document::{DestKind, Document};
-    use core_model::ids::{PluginInstanceId, StripId};
-    use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, StripKind};
+    use core_model::ids::{AnyId, DestId, LaneId, PluginInstanceId, SeqId, StripId};
+    use core_model::mixer::{
+        AuxSend, Output, ParamId, PluginFormat, PluginRef, PluginSlot, StripKind,
+    };
+    use core_model::sequence::SeqLength;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -2039,6 +2043,22 @@ mod task4 {
                     text("level_db", "-1e3"),
                 ],
             ),
+            (
+                "track.set_instrument",
+                vec![int("seq", 0), int("lane", 0), text("plugin", &long)],
+            ),
+            (
+                "track.set_instrument",
+                vec![int("seq", 0), text("plugin", "built-in-synth")],
+            ),
+            (
+                "track.set_instrument",
+                vec![
+                    int("seq", -1),
+                    int("lane", 0),
+                    text("plugin", "built-in-synth"),
+                ],
+            ),
             ("track.new_plugin_instrument", vec![text("plugin", &long)]),
             (
                 "track.new_plugin_instrument",
@@ -2057,6 +2077,455 @@ mod task4 {
         let shown = message(s.run_mixer(format!("mixer.{}", "x".repeat(70_000)), vec![]));
         assert!(shown.chars().count() < 200, "{shown}");
         t.s.close().unwrap();
+    }
+
+    // ---- track.set_instrument (stems import Task 8) ----
+
+    const SET_INSTRUMENT: &str = "track.set_instrument";
+    const SET_INSTRUMENT_TITLE: &str = "Set Track Instrument";
+
+    /// Sequence "Test Song": the MIDI tracks Keys (with notes) and Bass,
+    /// with no destination, and the audio track Vocals, all the composer's.
+    struct Stems {
+        s: Arc<Session>,
+        seq: SeqId,
+        keys: LaneId,
+        bass: LaneId,
+        vocals: LaneId,
+    }
+
+    fn stems_builder() -> (Builder, SeqId, [LaneId; 3]) {
+        let mut b = Builder::new();
+        let (seq, keys) = b.sequence("Test Song", "Keys", None).unwrap();
+        b.notes(seq, keys, &[(0, 60, 0x8000, 100), (480, 64, 0x8000, 100)])
+            .unwrap();
+        let bass = b.lane(seq, "Bass", None).unwrap();
+        let vocals = b.lane(seq, "Vocals", None).unwrap();
+        let added = b
+            .run(Command::Routing(RoutingCmd::AddOutput {
+                name: "Vocals".into(),
+                reference: "audio:1-2".into(),
+            }))
+            .unwrap();
+        let output = added.created.iter().find_map(|id| match id {
+            AnyId::Output(o) => Some(*o),
+            _ => None,
+        });
+        assert!(output.is_some());
+        b.run(Command::Lane(LaneCmd::SetOutput {
+            seq,
+            lane: vocals,
+            output,
+        }))
+        .unwrap();
+        (b, seq, [keys, bass, vocals])
+    }
+
+    fn stems() -> Stems {
+        let (b, seq, [keys, bass, vocals]) = stems_builder();
+        Stems {
+            s: Session::from_document(b.finish()).unwrap(),
+            seq,
+            keys,
+            bass,
+            vocals,
+        }
+    }
+
+    fn play(seq: SeqId, lane: LaneId, plugin: &str) -> Vec<ControlArg> {
+        vec![id("seq", seq.0), id("lane", lane.0), text("plugin", plugin)]
+    }
+
+    fn mute(s: &Session, seq: SeqId, lane: LaneId, on: bool) {
+        s.edit(
+            vizdaw_ffi::EditCommand::Lane {
+                edit: vizdaw_ffi::LaneEdit::SetFlags {
+                    seq: seq.0,
+                    lane: lane.0,
+                    mute: Some(on),
+                    solo: None,
+                    arm: None,
+                },
+            },
+            None,
+        )
+        .unwrap();
+    }
+
+    /// One undo step: the instrument, named after its plug-in, the track's
+    /// destination and its mute. No other track and no strip there was
+    /// changes, and Undo puts the track back.
+    #[test]
+    fn set_instrument_is_one_step_and_mutes() {
+        if !in_temp_home("task4::set_instrument_is_one_step_and_mutes") {
+            return;
+        }
+        let _g = serial();
+        let t = stems();
+        let s = &t.s;
+        let synth = catalog_ref(PluginFormat::Clap, SYNTH);
+        let before = doc(s);
+        let fake = Fake {
+            slot: 0,
+            running: false,
+        };
+        let lane_cmds = |lane, dest| {
+            [
+                Command::Lane(LaneCmd::SetDest {
+                    seq: t.seq,
+                    lane,
+                    dest: Some(dest),
+                }),
+                Command::Lane(LaneCmd::SetFlags {
+                    seq: t.seq,
+                    lane,
+                    mute: Some(true),
+                    solo: None,
+                    arm: None,
+                }),
+            ]
+        };
+        let next = DestId(before.counters().dest);
+        let mut want = vec![Command::Routing(RoutingCmd::AddDestination {
+            name: synth.name.clone(),
+            kind: DestKind::PluginInstrument {
+                slot: PluginSlot::new(PluginInstanceId(0), synth.clone()),
+            },
+            default_patch: None,
+        })];
+        want.extend(lane_cmds(t.keys, next));
+        let args = || play(t.seq, t.keys, "clap:vizdaw.test.synth4");
+        assert_eq!(built(&before, SET_INSTRUMENT, args(), &fake).unwrap(), want);
+
+        s.run_mixer(SET_INSTRUMENT.into(), args()).unwrap();
+        assert_eq!(
+            s.snapshot().unwrap().undo_label.as_deref(),
+            Some(SET_INSTRUMENT_TITLE)
+        );
+        let after = doc(s);
+        let mut expected = before.lane(t.seq, t.keys).unwrap().clone();
+        expected.midi_dest = Some(next);
+        expected.mute = true;
+        assert_eq!(after.lane(t.seq, t.keys).unwrap(), &expected);
+        assert_eq!(after.instruments()[&next].name, synth.name);
+        assert!(matches!(
+            &after.instruments()[&next].kind,
+            DestKind::PluginInstrument { slot } if slot.plugin == synth
+        ));
+        for lane in [t.bass, t.vocals] {
+            assert_eq!(after.lane(t.seq, lane), before.lane(t.seq, lane));
+        }
+        for (strip, was) in before.mixer().strips() {
+            assert_eq!(after.mixer().strip(*strip).unwrap(), was);
+        }
+        let made = after
+            .mixer()
+            .find_kind(StripKind::Instrument(next))
+            .unwrap();
+        assert!(!after.mixer().strip(made).unwrap().mute);
+        s.undo().unwrap();
+        let undone = doc(s);
+        assert_eq!(undone.lane(t.seq, t.keys), before.lane(t.seq, t.keys));
+        assert!(undone.instruments().is_empty());
+        assert_eq!(s.snapshot().unwrap().undo_label, None, "one step");
+
+        // The first Built-in Synth there is, else a new one.
+        let built_in = |lane| play(t.seq, lane, "built-in-synth");
+        s.run_mixer(SET_INSTRUMENT.into(), built_in(t.keys))
+            .unwrap();
+        let d = doc(s);
+        let dest = d.lane(t.seq, t.keys).unwrap().midi_dest.unwrap();
+        assert!(d.instruments()[&dest].kind.is_builtin_synth());
+        assert_eq!(d.instruments()[&dest].name, "Built-in Synth");
+        assert_eq!(
+            built(&d, SET_INSTRUMENT, built_in(t.bass), &fake).unwrap(),
+            lane_cmds(t.bass, dest)
+        );
+        s.run_mixer(SET_INSTRUMENT.into(), built_in(t.bass))
+            .unwrap();
+        let d = doc(s);
+        assert_eq!(d.lane(t.seq, t.bass).unwrap().midi_dest, Some(dest));
+        assert!(d.lane(t.seq, t.bass).unwrap().mute);
+        assert_eq!(d.instruments().len(), 1);
+
+        // Busy while an edit is open.
+        s.undo().unwrap();
+        s.begin_edit("Drag".into()).unwrap();
+        assert!(matches!(
+            s.run_mixer(SET_INSTRUMENT.into(), built_in(t.bass)),
+            Err(VizError::Busy { .. })
+        ));
+        s.end_edit().unwrap();
+        s.close().unwrap();
+    }
+
+    #[test]
+    fn an_already_muted_track_stays_muted() {
+        if !in_temp_home("task4::an_already_muted_track_stays_muted") {
+            return;
+        }
+        let _g = serial();
+        let t = stems();
+        let s = &t.s;
+        mute(s, t.seq, t.keys, true);
+        s.co_producer_begin("choose synths".into()).unwrap();
+        let args = play(t.seq, t.keys, "built-in-synth");
+        let p = s
+            .co_producer_preview(vec![planned(SET_INSTRUMENT, args.clone())])
+            .unwrap();
+        assert_eq!(
+            items(&p)[0],
+            (
+                "Track 1, Keys".into(),
+                "instrument none → Built-in Synth".into(),
+                true
+            )
+        );
+        s.co_producer_end().unwrap();
+        s.run_mixer(SET_INSTRUMENT.into(), args).unwrap();
+        let lane = |s: &Session| doc(s).lane(t.seq, t.keys).unwrap().clone();
+        assert!(lane(s).mute && lane(s).midi_dest.is_some());
+        s.undo().unwrap();
+        assert!(lane(s).mute && lane(s).midi_dest.is_none());
+        s.close().unwrap();
+    }
+
+    /// Refused from the document, before a plug-in is looked for; nothing
+    /// changes.
+    #[test]
+    fn it_refuses_audio_tracks_and_tracks_with_a_destination() {
+        struct NoHost;
+        impl PluginLookup for NoHost {
+            fn resolve(&self, text: &str, _: PluginKind) -> Result<PluginRef, VizError> {
+                panic!("{text} was looked for")
+            }
+            fn params(&self, _: PluginInstanceId) -> Option<Vec<ParamRow>> {
+                None
+            }
+        }
+        if !in_temp_home("task4::it_refuses_audio_tracks_and_tracks_with_a_destination") {
+            return;
+        }
+        let _g = serial();
+        let (mut b, seq, [keys, _, vocals]) = stems_builder();
+        let module = b.dest("Module", "port:Module", 0).unwrap();
+        let synth = b.dest("Built-in Synth", "builtin:synth", 0).unwrap();
+        let (plugin, _) = b
+            .plugin_dest("Lead", catalog_ref(PluginFormat::Clap, SYNTH))
+            .unwrap();
+        let strings = b.lane(seq, "Strings", Some(module)).unwrap();
+        let pads = b.lane(seq, "Pads", Some(synth)).unwrap();
+        let lead = b.lane(seq, "Lead", Some(plugin)).unwrap();
+        let s = Session::from_document(b.finish()).unwrap();
+        s.co_producer_begin("choose synths".into()).unwrap();
+        let before = s.debug_document_json();
+        let has = |name: &str| format!("{name} already has an instrument or a MIDI destination.");
+        for (seq, lane, want) in [
+            (seq, vocals, "Audio tracks play no instrument.".into()),
+            (seq, strings, has("Strings")),
+            (seq, pads, has("Pads")),
+            (seq, lead, has("Lead")),
+            (
+                seq,
+                LaneId(999),
+                format!("Sequence {} has no track 999.", seq.0),
+            ),
+            (
+                SeqId(999),
+                keys,
+                format!("Sequence 999 has no track {}.", keys.0),
+            ),
+        ] {
+            for plugin in ["clap:vizdaw.test.synth4", "built-in-synth"] {
+                let args = play(seq, lane, plugin);
+                assert_eq!(
+                    message(built(&doc(&s), SET_INSTRUMENT, args.clone(), &NoHost)),
+                    want
+                );
+                assert_eq!(
+                    message(s.co_producer_preview(vec![planned(SET_INSTRUMENT, args.clone())])),
+                    want
+                );
+                assert_eq!(message(s.run_mixer(SET_INSTRUMENT.into(), args)), want);
+                assert_eq!(s.debug_document_json(), before, "{want}");
+            }
+        }
+        // An effect is no instrument.
+        let args = play(seq, keys, "clap:vizdaw.test.gain");
+        assert_eq!(
+            message(s.run_mixer(SET_INSTRUMENT.into(), args)),
+            "Test Gain is an effect, not an instrument."
+        );
+        assert_eq!(s.debug_document_json(), before);
+        s.co_producer_end().unwrap();
+        s.close().unwrap();
+    }
+
+    /// The composer's own MIDI track asks; one Co-Producer made does not.
+    /// The preview changes nothing.
+    #[test]
+    fn the_preview_asks_about_the_composers_track() {
+        if !in_temp_home("task4::the_preview_asks_about_the_composers_track") {
+            return;
+        }
+        let _g = serial();
+        let t = stems();
+        let s = &t.s;
+        let synth = catalog_ref(PluginFormat::Clap, SYNTH).name;
+        s.co_producer_begin("choose synths".into()).unwrap();
+        s.co_producer_enter(STAMP.into()).unwrap();
+        s.new_track(t.seq.0, TrackKindRow::Midi, None).unwrap();
+        s.co_producer_leave();
+        let before = s.debug_document_json();
+        let preview = |lane| {
+            s.co_producer_preview(vec![planned(
+                SET_INSTRUMENT,
+                play(t.seq, lane, "clap:vizdaw.test.synth4"),
+            )])
+            .unwrap()
+        };
+        let change = format!("instrument none → {synth}, muted");
+        let strip = (
+            format!("Strip {synth} (Co-Producer)"),
+            "added".to_string(),
+            false,
+        );
+        let p = preview(t.keys);
+        assert!(p.needs_yes);
+        assert_eq!(
+            items(&p),
+            [
+                ("Track 1, Keys".to_string(), change.clone(), true),
+                strip.clone()
+            ]
+        );
+        assert_eq!(s.debug_document_json(), before);
+        let d = doc(s);
+        let ours = d.sequence(t.seq).unwrap().lanes.last().unwrap();
+        assert!(ours.co_producer);
+        let p = preview(ours.id);
+        assert!(!p.needs_yes, "{p:?}");
+        assert_eq!(
+            items(&p),
+            [(format!("Track 4, {}", ours.name), change, false), strip]
+        );
+        assert_eq!(s.debug_document_json(), before);
+        s.co_producer_end().unwrap();
+        s.close().unwrap();
+    }
+
+    /// Two commands in one plan: two tracks, each with an instrument of its
+    /// own, as the preview said, in the request's one step.
+    #[test]
+    fn the_apply_matches_the_preview() {
+        if !in_temp_home("task4::the_apply_matches_the_preview") {
+            return;
+        }
+        let _g = serial();
+        let t = stems();
+        let s = &t.s;
+        s.co_producer_begin("choose synths".into()).unwrap();
+        let plan: Vec<PlannedRow> = [t.keys, t.bass]
+            .map(|lane| planned(SET_INSTRUMENT, play(t.seq, lane, "clap:vizdaw.test.synth4")))
+            .to_vec();
+        let p = s.co_producer_preview(plan.clone()).unwrap();
+        assert!(p.needs_yes);
+        let start = doc(s);
+        take_and_run(s, p.token, &plan).unwrap();
+        let end = doc(s);
+        let mut said: Vec<(String, String)> =
+            p.items.into_iter().map(|i| (i.thing, i.change)).collect();
+        let mut done: Vec<(String, String)> = core_model::diff::describe(&start, &end)
+            .into_iter()
+            .map(|i| (i.thing, i.change))
+            .collect();
+        said.sort();
+        done.sort();
+        assert_eq!(said, done);
+        assert_eq!(said.len(), 4, "two tracks, two strips: {said:?}");
+        let dest = |lane| end.lane(t.seq, lane).unwrap().midi_dest.unwrap();
+        assert_ne!(dest(t.keys), dest(t.bass));
+        assert_eq!(end.instruments().len(), 2);
+        assert_eq!(end.lane(t.seq, t.vocals), start.lane(t.seq, t.vocals));
+        s.co_producer_end().unwrap();
+        s.undo().unwrap();
+        for lane in [t.keys, t.bass] {
+            assert_eq!(doc(s).lane(t.seq, lane), start.lane(t.seq, lane));
+        }
+        s.close().unwrap();
+    }
+
+    /// While recording it is Busy and changes nothing; the mixer's own
+    /// edits still run. It runs after Stop.
+    #[test]
+    fn recording_is_busy() {
+        if !in_temp_home("task4::recording_is_busy") {
+            return;
+        }
+        let _g = serial();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut b, seq, [keys, bass, _]) = stems_builder();
+        b.run(Command::Lane(LaneCmd::SetInput {
+            seq,
+            lane: bass,
+            input: Some(core_model::lane::LaneInput::Midi {
+                port: None,
+                channel: None,
+            }),
+        }))
+        .unwrap();
+        b.run(Command::Lane(LaneCmd::SetFlags {
+            seq,
+            lane: bass,
+            mute: None,
+            solo: None,
+            arm: Some(true),
+        }))
+        .unwrap();
+        b.run(Command::Sequence(SequenceCmd::SetLength {
+            seq,
+            length: SeqLength::Locked(core_model::time::Tick(64 * 960)),
+        }))
+        .unwrap();
+        let s = Session::from_document(b.finish()).unwrap();
+        s.debug_set_trash_dir(Some(dir.path().join("Trash").display().to_string()));
+        s.record(
+            seq.0,
+            vizdaw_ffi::RecordSpecRow {
+                replace: false,
+                punch: None,
+                looped: false,
+                count_in_bars: 0,
+                pre_roll_bars: 0,
+                passes_as_takes: false,
+            },
+        )
+        .unwrap();
+        let before = doc(&s);
+        let run = || s.run_mixer(SET_INSTRUMENT.into(), play(seq, keys, "built-in-synth"));
+        match run() {
+            Err(VizError::Busy { message }) => {
+                assert_eq!(message, vizdaw_ffi::session::RECORDING_LANES)
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(doc(&s), before);
+        let vocals = strip_id(&s, "Vocals");
+        s.run_mixer(
+            "mixer.set_strip".into(),
+            vec![id("strip", vocals), text("gain_db", "-3")],
+        )
+        .unwrap();
+        s.stop().unwrap();
+        let start = Instant::now();
+        while let Err(e) = run() {
+            assert!(matches!(e, VizError::Busy { .. }), "{e}");
+            assert!(start.elapsed() < Duration::from_secs(20), "still busy");
+            s.idle().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(doc(&s).lane(seq, keys).unwrap().mute);
+        s.close().unwrap();
     }
 }
 

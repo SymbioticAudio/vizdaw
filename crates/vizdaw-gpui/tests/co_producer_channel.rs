@@ -837,6 +837,49 @@ fn mixer_edits_run_only_after_a_take(cx: &mut TestAppContext) {
     );
 }
 
+/// `track.set_instrument` (stems import): refused on `command.run`; a plan
+/// of two waits for VizDAW's own sheet, and the composer's no runs nothing.
+#[gpui::test]
+fn a_plan_waits_for_the_approval_sheet(cx: &mut TestAppContext) {
+    const ID: &str = "track.set_instrument";
+    let params = |lane: i64| json!({ "seq": 3, "lane": lane, "plugin": "built-in-synth" });
+    let plan = json!([
+        { "id": ID, "params": params(30) },
+        { "id": ID, "params": params(31) },
+    ]);
+    let r = rig(cx);
+    let e = err(r.run(cx, ID, params(30)));
+    assert_eq!(e.code, ErrorCode::NotAllowed);
+    assert!(r.f.calls().is_empty(), "{:?}", r.f.calls());
+
+    r.needs_yes();
+    let t = r.send(cx, "co_producer.apply", apply(&token('c'), plan.clone()));
+    assert!(r.co.reply_to(t).is_none(), "the apply waits");
+    assert!(r.sheet_open(cx, r.doc));
+    assert!(r.f.run_mixers().is_empty());
+    ok(r.answer(cx, false));
+    r.pump(cx);
+    assert_eq!(err(r.co.reply_to(t).unwrap()).message, NOT_ALLOWED);
+    assert!(!r.sheet_open(cx, r.doc));
+    assert!(r.f.run_mixers().is_empty());
+
+    r.f.clear_calls();
+    let v = ok(r.apply_allowed(cx, plan));
+    let done = format!("{ID}: done");
+    assert_eq!(v["results"], json!([done, done]));
+    let ran = format!("run_mixer({ID})");
+    assert_eq!(
+        r.log(),
+        vec![
+            enter(),
+            take(2, "Sheet"),
+            ran.clone(),
+            ran,
+            LEAVE.to_owned()
+        ]
+    );
+}
+
 #[gpui::test]
 fn notes_note_and_folder_pass_through(cx: &mut TestAppContext) {
     let r = rig(cx);

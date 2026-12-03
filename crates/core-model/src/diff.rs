@@ -167,6 +167,17 @@ fn path_name(doc: &Document, o: Option<OutputPathId>) -> String {
     }
 }
 
+/// A MIDI destination's name as the list shows it; "none" for none.
+fn dest_name(doc: &Document, d: Option<DestId>) -> String {
+    match d {
+        None => "none".into(),
+        Some(id) => doc.instruments().get(&id).map_or_else(
+            || format!("destination {}", id.0),
+            |dest| shown_name(&dest.name),
+        ),
+    }
+}
+
 /// The track items of one sequence present before and after.
 fn tracks(
     docs: (&Document, &Document),
@@ -231,7 +242,8 @@ fn tracks(
         if !kept {
             parts.push(changed);
         }
-        // Neither a fade shape nor an output takes work away.
+        // Neither a fade shape, an output, an instrument nor a mute takes
+        // work away.
         parts.extend(changed_fades(old, l));
         if old.audio_out != l.audio_out {
             parts.push(format!(
@@ -239,6 +251,16 @@ fn tracks(
                 path_name(docs.0, old.audio_out),
                 path_name(docs.1, l.audio_out)
             ));
+        }
+        if old.midi_dest != l.midi_dest {
+            parts.push(format!(
+                "instrument {} → {}",
+                dest_name(docs.0, old.midi_dest),
+                dest_name(docs.1, l.midi_dest)
+            ));
+        }
+        if old.mute != l.mute {
+            parts.push(if l.mute { "muted" } else { "unmuted" }.into());
         }
         if !parts.is_empty() {
             // A falling count, or a changed note, takes the composer's work
