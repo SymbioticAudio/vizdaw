@@ -33,7 +33,7 @@ use vizdaw_app::{DocId, DocSession, JobAnswer, bounce_commands, formats};
 use vizdaw_ffi::control::{ControlResult, result_json};
 use vizdaw_ffi::{
     AafImportRequestRow, AafInfoRow, DawprojectInfoRow, JobKindRow, MidiFileInfoRow, ReportRow,
-    VizError,
+    StemsImportRequestRow, StemsInfoRow, VizError,
 };
 
 use super::co_producer::{self, AlertMark};
@@ -47,7 +47,7 @@ const EXTRA_MS: u64 = 5_000;
 
 /// The document File commands this module runs (`command.run` with a
 /// target document).
-pub const DOC_IDS: [&str; 14] = [
+pub const DOC_IDS: [&str; 15] = [
     "media.import",
     "media.convert",
     "media.relink",
@@ -60,6 +60,7 @@ pub const DOC_IDS: [&str; 14] = [
     ic::IMPORT_DAWPROJECT,
     ic::EXPORT_DAWPROJECT,
     ic::IMPORT_AAF,
+    ic::IMPORT_STEMS,
     ic::EXPORT_AAF,
     ic::REPORT,
 ];
@@ -98,6 +99,7 @@ enum ReadOut {
     Midi(Result<MidiFileInfoRow, VizError>),
     Dawproject(Result<DawprojectInfoRow, VizError>),
     Aaf(Result<AafInfoRow, VizError>),
+    Stems(Result<StemsInfoRow, VizError>),
     /// `plugins.default_eq`'s catalogue read.
     Eqs(vizdaw_app::plugin_prefs::EqRead),
     /// `plugins.install_multiq`'s copy.
@@ -114,6 +116,8 @@ enum Then {
     Dawproject(DawprojectRead),
     /// `file.import_aaf` with `new_project`.
     Aaf(AafImportRequestRow),
+    /// `file.import_stems`.
+    Stems(StemsImportRequestRow),
     /// A `plugins.*` command whose slow work ran.
     Plugins {
         id: String,
@@ -582,6 +586,13 @@ fn request(
                         Then::Aaf(req),
                     )
                 }
+                InterchangeRequest::StemsIntoNewProject(req) => {
+                    let path = req.path.clone();
+                    Ask::Later(
+                        Box::new(move || ReadOut::Stems(core.stems_info(&path))),
+                        Then::Stems(req),
+                    )
+                }
             },
         })
     })
@@ -740,6 +751,19 @@ fn finish(then: Then, out: ReadOut, cx: &mut App) -> Handled {
                     s.store.import_aaf_into_new_project(req, row.sample_rate)
                 }),
                 ic::IMPORT_AAF,
+            ),
+        },
+        (Then::Stems(req), ReadOut::Stems(r)) => match r {
+            Err(e) => Handled::Reply(Err(thrown(&e, ic::IMPORT_FAILED))),
+            Ok(info) => made(
+                // Everything the folder itself rules out is refused before
+                // a project is made.
+                ic::stems_after_read(req, &info).and_then(|req| {
+                    app.update(cx, |s, _| {
+                        s.store.import_stems_into_new_project(req, info.sample_rate)
+                    })
+                }),
+                ic::IMPORT_STEMS,
             ),
         },
         (Then::Plugins { id, args }, out) => {

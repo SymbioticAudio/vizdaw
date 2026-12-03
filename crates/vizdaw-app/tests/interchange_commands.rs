@@ -18,6 +18,7 @@ use vizdaw_app::editor::BlockRuleSetting;
 use vizdaw_app::interchange_commands::{
     self as ic, DawprojectMode, DawprojectNext, DawprojectRead, FileCheck, InterchangeRequest,
     MidiIntoNewProject, check_merge_project, is_export_id_shape, merge_date, request,
+    stems_after_read,
 };
 use vizdaw_app::jobs::FileJob;
 use vizdaw_app::mixer::commands::thrown;
@@ -28,7 +29,7 @@ use vizdaw_ffi::{
     ChannelMapRow, ClipExportRequestRow, ContainerRow, DawprojectExportRequestRow,
     DawprojectInfoRow, DawprojectMergeRequestRow, ForDawCheckRow, ForDawRequestRow, JobKindRow,
     JobStateRow, MergeStepRow, MidiImportRequestRow, RegionGainRow, ReportRow, SmfExportRequestRow,
-    VizError,
+    StemTrackRow, StemsImportRequestRow, StemsInfoRow, VizError,
 };
 
 type Pairs = Vec<(&'static str, ArgValue)>;
@@ -1455,6 +1456,200 @@ fn aaf_hostile_arguments() {
         assert_eq!(e.message, message);
     }
     assert!(f.jobs_started().is_empty());
+}
+
+// ---- stems ----
+
+fn stems_row(pairs: &[(&str, ArgValue)], m: &DocumentModel) -> StemsImportRequestRow {
+    let mut all = vec![("path", t("/x/Test Song"))];
+    all.extend(pairs.iter().cloned());
+    match run(ic::IMPORT_STEMS, &all, m) {
+        Ok(InterchangeRequest::StemsIntoNewProject(r)) => r,
+        other => panic!("not a stems import: {other:?}"),
+    }
+}
+
+/// Tracks `names` with audio and MIDI, and 20 beats.
+fn stems_info(names: &[&str]) -> StemsInfoRow {
+    let track = |name: &&str| StemTrackRow {
+        name: (*name).into(),
+        audio: true,
+        midi: true,
+        problem: None,
+    };
+    StemsInfoRow {
+        song: "Test Song".into(),
+        sample_rate: 44_100,
+        tracks: names.iter().map(track).collect(),
+        tempo_low: Some(132.8),
+        tempo_high: Some(134.9),
+        downbeat: 17,
+        beat_seconds: (0..20).map(|i| f64::from(i) * 0.45).collect(),
+        warnings: vec![],
+    }
+}
+
+#[test]
+fn import_stems_builds_the_request() {
+    let (f, m) = demo();
+    let plain = StemsImportRequestRow {
+        path: "/x/Test Song".into(),
+        downbeat: None,
+        tempo: None,
+        leave_out: vec![],
+        expected: None,
+    };
+    assert_eq!(stems_row(&[], &m), plain);
+    let all = [
+        ("downbeat", n(17)),
+        ("tempo", t("133.5")),
+        ("leave_out", t("Bass, Drums")),
+    ];
+    assert_eq!(
+        stems_row(&all, &m),
+        StemsImportRequestRow {
+            downbeat: Some(17),
+            tempo: Some(133.5),
+            // One text until the folder's names are known.
+            leave_out: vec!["Bass, Drums".into()],
+            ..plain
+        }
+    );
+    for a in [vec![], vec![("path", t(""))]] {
+        assert_dialog(&refused(ic::IMPORT_STEMS, &a, &m), "Open", "path");
+    }
+    let long = format!("/{}", "a".repeat(5_000));
+    for (name, value) in [
+        ("path", t("/x/a\0")),
+        ("path", t(&long)),
+        ("downbeat", n(-1)),
+        ("downbeat", n(i64::MAX)),
+        ("downbeat", t("1")),
+        ("tempo", t("1e3")),
+        ("tempo", t("4")),
+        ("tempo", n(120)),
+        ("leave_out", n(1)),
+    ] {
+        let mut a = vec![(name, value)];
+        if name != "path" {
+            a.push(("path", t("/x/Test Song")));
+        }
+        assert_invalid(
+            &refused(ic::IMPORT_STEMS, &a, &m),
+            "file.import_stems",
+            &format!("`{name}`"),
+        );
+    }
+    assert!(f.jobs_started().is_empty());
+    assert!(ic::IDS.contains(&ic::IMPORT_STEMS));
+}
+
+/// The names to leave out, found among the folder's tracks, and the tracks
+/// as they were seen.
+#[test]
+fn a_read_stems_folder_gives_the_names_to_leave_out() {
+    let (_, m) = demo();
+    let info = stems_info(&["Guitar, Lead", "Guitar", "Bass", "Lead", "Keys, 2, B", "Ör"]);
+    let left = |text: &str| -> Result<Vec<String>, ControlError> {
+        let req = stems_row(&[("leave_out", t(text))], &m);
+        let made = stems_after_read(req, &info)?;
+        assert_eq!(made.expected.as_ref(), Some(&info.tracks));
+        assert_eq!((made.downbeat, made.tempo), (None, None));
+        Ok(made.leave_out)
+    };
+    for (text, want) in [
+        ("", vec![]),
+        (" , ", vec![]),
+        ("Bass", vec!["Bass"]),
+        (" bass ,", vec!["Bass"]),
+        // The longest name wins.
+        ("Guitar, Lead", vec!["Guitar, Lead"]),
+        ("guitar, lead,Guitar", vec!["Guitar, Lead", "Guitar"]),
+        ("Lead, Guitar", vec!["Lead", "Guitar"]),
+        ("Bass,Keys, 2, B,ÖR", vec!["Bass", "Keys, 2, B", "Ör"]),
+        ("Bass,Bass", vec!["Bass"]),
+    ] {
+        assert_eq!(left(text).unwrap(), want, "{text:?}");
+    }
+    let none = stems_after_read(stems_row(&[], &m), &info).unwrap();
+    assert!(none.leave_out.is_empty());
+    assert_eq!(none.expected, Some(info.tracks.clone()));
+    for (text, named) in [
+        ("Flute", "Flute"),
+        ("Bass, Flute, Lead", "Flute"),
+        ("Keys, 2", "Keys"),
+        ("Bas", "Bas"),
+    ] {
+        let e = left(text).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{text}");
+        let want = format!(
+            "file.import_stems: `leave_out`: there is no track named {named} in this folder"
+        );
+        assert_eq!(e.message, want);
+    }
+    let e = left("Guitar, Lead, Guitar, Bass, Lead, Keys, 2, B, Ör").unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    assert_eq!(
+        e.message,
+        "file.import_stems: `leave_out` leaves out every track"
+    );
+}
+
+#[test]
+fn a_read_stems_folder_refuses_what_could_not_import() {
+    let (_, m) = demo();
+    let ask = |pairs: &[(&str, ArgValue)], info: &StemsInfoRow| {
+        stems_after_read(stems_row(pairs, &m), info)
+    };
+    let with = stems_info(&["Drums", "Bass"]);
+    let without = StemsInfoRow {
+        tempo_low: None,
+        tempo_high: None,
+        downbeat: 0,
+        beat_seconds: vec![],
+        ..with.clone()
+    };
+    let made = ask(&[("downbeat", n(19))], &with).unwrap();
+    assert_eq!((made.downbeat, made.tempo), (Some(19), None));
+    let made = ask(&[("tempo", t("120"))], &without).unwrap();
+    assert_eq!((made.downbeat, made.tempo), (None, Some(120.0)));
+    for (pairs, info, message) in [
+        (
+            vec![("downbeat", n(20))],
+            &with,
+            "`downbeat` must be a beat of this song, from 0 to 19",
+        ),
+        (
+            vec![("tempo", t("120"))],
+            &with,
+            "the MIDI gives the tempo: leave out `tempo`",
+        ),
+        (
+            vec![],
+            &without,
+            "the MIDI gives no tempo: give `tempo`, from 5 to 999 BPM",
+        ),
+        (
+            vec![("downbeat", n(0)), ("tempo", t("120"))],
+            &without,
+            "the MIDI gives no tempo, so bar 1 is the start of the audio: leave out `downbeat`",
+        ),
+    ] {
+        let e = ask(&pairs, info).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{pairs:?}");
+        assert_eq!(e.message, format!("file.import_stems: {message}"));
+    }
+    // A track with a problem, unless it is left out.
+    let mut bad = with;
+    bad.tracks[1].problem = Some("Test Song (Bass).wav holds no audio.".into());
+    let e = ask(&[], &bad).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Failed);
+    assert_eq!(
+        e.message,
+        "Import Failed: Test Song (Bass).wav holds no audio."
+    );
+    let made = ask(&[("leave_out", t("bass"))], &bad).unwrap();
+    assert_eq!(made.leave_out, ["Bass"]);
 }
 
 // ---- jobs through the session ----

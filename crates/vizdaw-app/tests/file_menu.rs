@@ -57,6 +57,7 @@ fn without_a_document_only_the_new_projects_the_opens_import_project_and_close_r
         "file.open",
         "file.import_dawproject",
         "file.import_aaf",
+        "file.import_stems",
         "file.create_demo",
         "file.create_demo_audio",
         "file.close",

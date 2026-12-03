@@ -216,8 +216,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        239,
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument"
+        240,
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -317,6 +317,33 @@ fn import_midi_is_refused_in_every_form() {
     }
     // The developer channel's class is unchanged.
     assert_eq!(spec.class, Class::Add);
+}
+
+/// A stems import writes notes, and Co-Producer writes none.
+#[test]
+fn co_producer_cannot_import_stems() {
+    let id = "file.import_stems";
+    let spec = registry::find(id).expect("registered");
+    assert_eq!(spec.class, Class::Refused);
+    assert_eq!(effective_class(spec, &[]), Class::Refused);
+    let list = co_producer::list_json();
+    let commands = list["commands"].as_array().unwrap();
+    assert!(commands.iter().all(|c| c["id"] != id), "it is listed");
+    assert!(!PREVIEWABLE.contains(&id));
+    let dir = tempfile::tempdir().unwrap();
+    for params in [
+        json!({"path": dir.path()}),
+        json!({"path": dir.path(), "tempo": "120", "leave_out": "Bass"}),
+    ] {
+        let m = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::NotAllowed,
+        );
+        assert!(m.contains("cannot run file.import_stems"), "{params}: {m}");
+        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
+        assert!(e.message.contains("cannot run file.import_stems"), "{e:?}");
+    }
 }
 
 #[test]

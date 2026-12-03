@@ -23,7 +23,7 @@ use vizdaw_ffi::surfaces::{
 use vizdaw_ffi::{
     AafInfoRow, BitDepthRow, BounceSettingsRow, DawprojectInfoRow, MediaOriginRow, MediaRow,
     MidiFileInfoRow, MidiFileKindRow, OpenOptions, ProjectFormatRow, RecoveryInfo, ReportRow,
-    StemsInfoRow, VizError,
+    StemTrackRow, StemsImportRequestRow, StemsInfoRow, VizError,
 };
 use vizdaw_gpui::AppState;
 use vizdaw_gpui::control::{self, CallSource};
@@ -484,6 +484,7 @@ fn file_commands_ask_for_their_dialogs(cx: &mut TestAppContext) {
         ("file.export_midi", "Save"),
         ("file.import_dawproject", "Open"),
         ("file.import_aaf", "Open"),
+        ("file.import_stems", "Open"),
         ("file.open", "Open"),
         ("file.open_copy", "Open"),
     ] {
@@ -778,6 +779,190 @@ fn an_aaf_import_makes_a_project_at_the_file_rate(cx: &mut TestAppContext) {
             .calls()
             .contains(&"new_project(96000,Int24)".to_string())
     );
+}
+
+const STEMS: &str = "/tmp/Test Song";
+
+/// Three tracks at 88.2 kHz and 20 beats.
+fn stems_info() -> StemsInfoRow {
+    let track = |name: &str| StemTrackRow {
+        name: name.into(),
+        audio: true,
+        midi: true,
+        problem: None,
+    };
+    StemsInfoRow {
+        song: "Test Song".into(),
+        sample_rate: 88_200,
+        tracks: vec![track("Drums"), track("Guitar, Lead"), track("Bass")],
+        tempo_low: Some(132.8),
+        tempo_high: Some(134.9),
+        downbeat: 17,
+        beat_seconds: (0..20).map(|i| f64::from(i) * 0.45).collect(),
+        warnings: vec!["A warning is no refusal.".into()],
+    }
+}
+
+/// `file.import_stems` on [`STEMS`] with the parameters `more`.
+fn run_stems(s: &Setup, cx: &mut TestAppContext, more: Value) -> Result<Value, ControlError> {
+    let mut params = json!({ "path": STEMS });
+    for (k, v) in more.as_object().unwrap() {
+        params[k] = v.clone();
+    }
+    run(s, cx, "file.import_stems", params)
+}
+
+fn front(cx: &mut TestAppContext) -> String {
+    cx.update(|cx| {
+        let doc = AppState::global(cx).read(cx).store.front();
+        control::doc_id(doc.expect("a document"))
+    })
+}
+
+/// No document window shows a sheet.
+fn assert_no_sheet(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let windows: Vec<_> = AppState::global(cx)
+            .read(cx)
+            .document_windows()
+            .filter_map(|w| w.document_window())
+            .collect();
+        for w in windows {
+            assert_eq!(w.read(cx).unwrap().sheet_label(), None);
+        }
+    });
+}
+
+#[gpui::test]
+fn the_channel_imports_into_a_new_project(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let info = stems_info();
+    s.core.set_stems_info(STEMS, info.clone());
+    let made = next_project(&s.core);
+    made.script_job(
+        JobScript::done()
+            .steps(&[0.5])
+            .report(report("Imported 2 tracks")),
+    );
+    let before = window_numbers(&s, cx);
+    let demo = front(cx);
+    let r = ok(run_stems(
+        &s,
+        cx,
+        json!({"downbeat": 3, "leave_out": "guitar, lead"}),
+    ));
+    assert_eq!(r["command"], "file.import_stems");
+    assert_eq!(r["report"]["summary"], "Imported 2 tracks");
+    let after = window_numbers(&s, cx);
+    assert_eq!(after.len(), before.len() + 1);
+    let window = r["window"].as_i64().expect("the made project's window");
+    assert!(after.contains(&window) && !before.contains(&window));
+    let doc = r["doc"].as_str().expect("a document");
+    assert_ne!(doc, demo);
+    assert_eq!(doc, front(cx));
+    assert!(
+        s.core
+            .calls()
+            .contains(&"new_project(88200,Int24)".to_string())
+    );
+    let started = made.jobs_started();
+    assert_eq!(started.len(), 1);
+    assert_eq!(
+        started[0].request,
+        JobRequest::ImportStems(StemsImportRequestRow {
+            path: STEMS.into(),
+            downbeat: Some(3),
+            tempo: None,
+            leave_out: vec!["Guitar, Lead".into()],
+            expected: Some(info.tracks),
+        })
+    );
+    assert!(
+        s.fake.jobs_started().is_empty(),
+        "the open project has none"
+    );
+    assert_no_sheet(cx);
+}
+
+#[gpui::test]
+fn a_refusal_makes_no_project(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let refused = |cx: &mut TestAppContext, params: Value, code: ErrorCode| {
+        let e = run_stems(&s, cx, params.clone()).unwrap_err();
+        assert_eq!(e.code, code, "{params}");
+        assert_eq!(documents(cx), 1, "{params}");
+        assert_eq!(cx.windows().len(), 1, "{params}");
+        let calls = s.core.calls();
+        let made = calls.iter().any(|c| c.starts_with("new_project"));
+        assert!(!made, "{params}: {calls:?}");
+        e.message
+    };
+    // A folder that can't be read.
+    assert_eq!(
+        refused(cx, json!({}), ErrorCode::Failed),
+        format!("Import Failed: {STEMS} could not be read")
+    );
+    // A track with a problem.
+    let mut bad = stems_info();
+    bad.tracks[2].problem = Some("Test Song (Bass).wav holds no audio.".into());
+    s.core.set_stems_info(STEMS, bad);
+    assert_eq!(
+        refused(cx, json!({}), ErrorCode::Failed),
+        "Import Failed: Test Song (Bass).wav holds no audio."
+    );
+    // A tempo or a beat that the song doesn't take, and unknown tracks.
+    s.core.set_stems_info(STEMS, stems_info());
+    for params in [
+        json!({"tempo": "120"}),
+        json!({"downbeat": 20}),
+        json!({"leave_out": "Flute"}),
+        json!({"leave_out": "Drums, Guitar, Lead, Bass"}),
+    ] {
+        refused(cx, params, ErrorCode::InvalidParams);
+    }
+    // No tempo in the MIDI.
+    let without = StemsInfoRow {
+        tempo_low: None,
+        tempo_high: None,
+        downbeat: 0,
+        beat_seconds: vec![],
+        ..stems_info()
+    };
+    s.core.set_stems_info(STEMS, without);
+    for params in [json!({}), json!({"tempo": "120", "downbeat": 0})] {
+        refused(cx, params, ErrorCode::InvalidParams);
+    }
+    assert!(s.fake.jobs_started().is_empty());
+    assert_no_sheet(cx);
+}
+
+#[gpui::test]
+fn a_cancelled_channel_import_leaves_no_project(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.core.set_stems_info(STEMS, stems_info());
+    let before = window_numbers(&s, cx);
+    for (script, message) in [
+        (JobScript::cancelled(), "the job was cancelled"),
+        (JobScript::failed("It is damaged."), "It is damaged."),
+    ] {
+        let made = next_project(&s.core);
+        made.script_job(script.steps(&[0.5]));
+        let e = run_stems(&s, cx, json!({})).unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), (ErrorCode::Failed, message));
+        assert_eq!(made.jobs_started().len(), 1);
+        assert_eq!(window_numbers(&s, cx), before);
+        assert_eq!(documents(cx), 1);
+    }
+    // One that can't start.
+    let made = next_project(&s.core);
+    let busy = VizError::Busy {
+        message: "Not now.".into(),
+    };
+    made.set_call_error("import_stems", Some(busy));
+    let e = run_stems(&s, cx, json!({})).unwrap_err();
+    assert_eq!((e.code, e.message.as_str()), (ErrorCode::Busy, "Not now."));
+    assert_eq!(window_numbers(&s, cx), before);
+    assert_eq!(documents(cx), 1);
 }
 
 // ---------------------------------------------------------------------

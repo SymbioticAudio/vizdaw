@@ -412,6 +412,7 @@ pub const FILE_COMMANDS: &[&str] = &[
     "file.import_midi",
     "file.import_dawproject",
     "file.import_aaf",
+    "file.import_stems",
     "file.create_demo",
     "file.create_demo_audio",
     "file.close",
@@ -429,17 +430,18 @@ pub const FILE_COMMANDS: &[&str] = &[
 ];
 
 /// Whether File menu item `id` is enabled with `doc` the front document
-/// (Swift `AppCommands`): the new projects, the opens, Import Project and
-/// Close always; Open Co-Producer Copy… when the project is saved and
-/// has copies; Last Import or Export Report… when the UI has a report;
-/// Relink Media… when an item is relinkable and no merge is held; the
-/// rest with a document.
+/// (Swift `AppCommands`): the new projects, the opens, Import Project,
+/// Import Stems Folder… and Close always; Open Co-Producer Copy… when the
+/// project is saved and has copies; Last Import or Export Report… when the
+/// UI has a report; Relink Media… when an item is relinkable and no merge is
+/// held; the rest with a document.
 pub fn file_enabled(id: &str, doc: Option<&DocumentModel>) -> bool {
     match id {
         "file.new"
         | "file.open"
         | "file.import_dawproject"
         | "file.import_aaf"
+        | "file.import_stems"
         | "file.create_demo"
         | "file.create_demo_audio"
         | "file.close" => true,

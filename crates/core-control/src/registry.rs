@@ -1543,6 +1543,50 @@ const IMPORT_AAF_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// `file.import_stems`'s tempo range, in BPM: a tempo map's own.
+const STEMS_TEMPO_BPM: (f64, f64) = (5.0, 999.0);
+
+/// `file.import_stems`'s `tempo`, as [`decimal`] spells it; a refusal
+/// follows the parameter's name.
+pub fn stems_tempo(text: &str) -> Result<f64, String> {
+    let (min, max) = STEMS_TEMPO_BPM;
+    // `decimal`'s own example is negative.
+    decimal(text, min, max)
+        .map_err(|_| format!("must be a plain decimal from {min} to {max}, such as \"133.5\""))
+}
+
+/// `file.import_stems` (stems import, Task 10): a folder of stems as a new
+/// project.
+const IMPORT_STEMS_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "path",
+        kind: ParamKind::File,
+        required: false,
+        help: "The folder of stems (answers the Open dialog).",
+    },
+    ParamSpec {
+        name: "downbeat",
+        kind: ParamKind::Int {
+            min: 0,
+            max: 100_000,
+        },
+        required: false,
+        help: "The beat, from 0 at the start of the audio, to put on a bar line (default: the guess).",
+    },
+    ParamSpec {
+        name: "tempo",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The tempo in BPM, when the MIDI files give none.",
+    },
+    ParamSpec {
+        name: "leave_out",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Tracks to leave out, by name, comma-separated.",
+    },
+];
+
 /// `file.export_aaf` (plan 6f Task 6): an AAF export folder.
 const EXPORT_AAF_PARAMS: &[ParamSpec] = &[
     ParamSpec {
@@ -2701,6 +2745,22 @@ pub const COMMANDS: &[CommandSpec] = &[
             answered_by: &["path"],
         }],
         ..cmd("file.import_aaf", "File", "AAF…", None, true)
+    },
+    CommandSpec {
+        params: IMPORT_STEMS_PARAMS,
+        dialogs: &[DialogSpec {
+            name: "Open",
+            when: "always",
+            always: true,
+            answered_by: &["path"],
+        }],
+        ..cmd(
+            "file.import_stems",
+            "File",
+            "Import Stems Folder…",
+            None,
+            true,
+        )
     },
     CommandSpec {
         class: Class::Outward,
@@ -4270,6 +4330,11 @@ pub fn validate_args(
     {
         let (min, max) = CLICK_LEVEL_DB;
         decimal(t, min, max).map_err(|m| p.error(format!("`level_db` {m}")))?;
+    }
+    if spec.id == "file.import_stems"
+        && let Some(t) = text_arg(&out, "tempo")
+    {
+        stems_tempo(t).map_err(|m| p.error(format!("`tempo` {m}")))?;
     }
     chore_rules(&p, spec.id, &mut out)?;
     creative_rules(&p, spec.id, &out)?;

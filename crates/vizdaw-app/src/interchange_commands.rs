@@ -2,9 +2,9 @@
 //! `InterchangeCommands`): `file.import_midi`, `file.export_midi`,
 //! `file.export_midi_clip`, `file.export_for_daw`,
 //! `file.import_dawproject`, `file.export_dawproject`, `file.import_aaf`,
-//! `file.export_aaf` and `file.interchange_report`. The Open and Save
-//! dialogs' answers come as parameters and are checked here, before the
-//! core sees them; the core checks the destinations.
+//! `file.import_stems`, `file.export_aaf` and `file.interchange_report`.
+//! The Open and Save dialogs' answers come as parameters and are checked
+//! here, before the core sees them; the core checks the destinations.
 //!
 //! [`request`] turns a call's arguments into an [`InterchangeRequest`] or
 //! the call's refusal, with Swift's strings. Nothing here opens a panel,
@@ -13,13 +13,14 @@
 //! runs off the main thread.
 
 use core_control::error::{ControlError, ErrorCode};
-use core_control::registry::ArgValue;
+use core_control::registry::{ArgValue, stems_tempo};
 use serde_json::Value;
 use vizdaw_ffi::{
     AafDepthRow, AafExportRequestRow, AafFpsRow, AafImportRequestRow, AafStereoRow, BitDepthRow,
     ChannelMapRow, ClipExportRequestRow, ContainerRow, DawprojectExportRequestRow,
     DawprojectImportRequestRow, DawprojectInfoRow, DawprojectMergeRequestRow, ForDawRequestRow,
-    MergeStepRow, MidiImportRequestRow, RegionGainRow, ReportRow, SmfExportRequestRow, VizError,
+    MergeStepRow, MidiImportRequestRow, RegionGainRow, ReportRow, SmfExportRequestRow,
+    StemsImportRequestRow, StemsInfoRow, VizError,
 };
 
 use crate::document::DocumentModel;
@@ -41,7 +42,7 @@ pub const EXPORT_AAF: &str = "file.export_aaf";
 pub const REPORT: &str = "file.interchange_report";
 
 /// Every command [`request`] parses.
-pub const IDS: [&str; 9] = [
+pub const IDS: [&str; 10] = [
     IMPORT_MIDI,
     EXPORT_MIDI,
     EXPORT_CLIP,
@@ -49,6 +50,7 @@ pub const IDS: [&str; 9] = [
     IMPORT_DAWPROJECT,
     EXPORT_DAWPROJECT,
     IMPORT_AAF,
+    IMPORT_STEMS,
     EXPORT_AAF,
     REPORT,
 ];
@@ -98,6 +100,12 @@ pub enum InterchangeRequest {
     /// (`aaf_info`) off the main thread, then make a project at its rate
     /// and import there; a refusal of either makes (keeps) no project.
     AafIntoNewProject(AafImportRequestRow),
+    /// `file.import_stems`: read the folder (`stems_info`) off the main
+    /// thread, then [`stems_after_read`] gives the request, and a project at
+    /// the stems' rate imports it; a refusal of any makes (keeps) no
+    /// project. Until then `leave_out` is the call's text as one entry: only
+    /// the folder says which commas are in a name.
+    StemsIntoNewProject(StemsImportRequestRow),
 }
 
 /// A dry run's request (the path is "" when none was given).
@@ -648,6 +656,130 @@ fn aaf_import_request(
     })
 }
 
+/// The stems import `args` ask for (`path` given), its `leave_out` not yet
+/// taken apart.
+fn stems_import_request(
+    args: &[(String, ArgValue)],
+    path: &str,
+) -> Result<StemsImportRequestRow, ControlError> {
+    let id = IMPORT_STEMS;
+    let bad = |why: String| ControlError::params(id, why);
+    if path_problem(path) {
+        return Err(bad(
+            "`path` is a path of at most 4096 bytes with no NUL".into()
+        ));
+    }
+    let downbeat = match int(id, args, "downbeat")? {
+        None => None,
+        Some(b) => {
+            let beat = u32::try_from(b).ok();
+            Some(beat.ok_or_else(|| bad("`downbeat` is a beat, from 0".into()))?)
+        }
+    };
+    let tempo = match text(id, args, "tempo")? {
+        None => None,
+        Some(t) => Some(stems_tempo(t).map_err(|m| bad(format!("`tempo` {m}")))?),
+    };
+    let leave_out = text(id, args, "leave_out")?;
+    Ok(StemsImportRequestRow {
+        path: path.to_owned(),
+        downbeat,
+        tempo,
+        leave_out: leave_out.map(str::to_owned).into_iter().collect(),
+        expected: None,
+    })
+}
+
+/// The request to import the folder read as `info`: `req`
+/// ([`InterchangeRequest::StemsIntoNewProject`]) with the names its
+/// `leave_out` text gives, and the tracks as they were seen. Refused, so that
+/// no project is made: a name that isn't there, a track with a problem that
+/// is not left out, no track at all, a tempo that is missing or not wanted,
+/// and a downbeat that is no beat of the song.
+pub fn stems_after_read(
+    mut req: StemsImportRequestRow,
+    info: &StemsInfoRow,
+) -> Result<StemsImportRequestRow, ControlError> {
+    let bad = |why: String| Err(ControlError::params(IMPORT_STEMS, why));
+    let names: Vec<&str> = info.tracks.iter().map(|t| t.name.as_str()).collect();
+    let mut out = vec![];
+    for text in &req.leave_out {
+        match names_in(text, &names) {
+            Ok(found) => out.extend(found),
+            Err(name) => {
+                return bad(format!(
+                    "`leave_out`: there is no track named {name} in this folder"
+                ));
+            }
+        }
+    }
+    let mut wanted = info.tracks.iter().filter(|t| !out.contains(&t.name));
+    if let Some(problem) = wanted.clone().find_map(|t| t.problem.as_ref()) {
+        let message = problem.clone();
+        return Err(thrown(&VizError::Model { message }, IMPORT_FAILED));
+    }
+    if wanted.next().is_none() {
+        return bad("`leave_out` leaves out every track".into());
+    }
+    match (info.tempo_low.is_some(), req.tempo, req.downbeat) {
+        (true, Some(_), _) => {
+            return bad("the MIDI gives the tempo: leave out `tempo`".into());
+        }
+        (false, None, _) => {
+            return bad("the MIDI gives no tempo: give `tempo`, from 5 to 999 BPM".into());
+        }
+        (false, _, Some(_)) => {
+            return bad(
+                "the MIDI gives no tempo, so bar 1 is the start of the audio: leave out `downbeat`"
+                    .into(),
+            );
+        }
+        (true, _, Some(beat)) if beat as usize >= info.beat_seconds.len() => {
+            let last = info.beat_seconds.len().saturating_sub(1);
+            return bad(format!(
+                "`downbeat` must be a beat of this song, from 0 to {last}"
+            ));
+        }
+        _ => {}
+    }
+    req.leave_out = out;
+    req.expected = Some(info.tracks.clone());
+    Ok(req)
+}
+
+/// Which of `names` the comma-separated `text` gives, each once, ignoring
+/// case. A name may hold commas itself, so the longest one that fits between
+/// two commas is taken. The first piece that gives none is the error.
+fn names_in(text: &str, names: &[&str]) -> Result<Vec<String>, String> {
+    let known: Vec<(String, &str)> = names.iter().map(|n| (n.to_lowercase(), *n)).collect();
+    let commas = |n: &str| n.matches(',').count();
+    let most = names.iter().map(|n| commas(n)).max().unwrap_or(0);
+    let pieces: Vec<&str> = text.split(',').collect();
+    let mut found: Vec<String> = vec![];
+    let mut at = 0;
+    while at < pieces.len() {
+        let piece = pieces[at].trim();
+        let longest = (most + 1).min(pieces.len() - at);
+        let hit = (1..=longest).rev().find_map(|n| {
+            let given = pieces[at..at + n].join(",").trim().to_lowercase();
+            let (_, name) = known.iter().find(|(key, _)| *key == given)?;
+            Some((n, *name))
+        });
+        match hit {
+            Some((n, name)) => {
+                if !found.iter().any(|f| f == name) {
+                    found.push(name.to_owned());
+                }
+                at += n;
+            }
+            // "a, " and "" name nothing.
+            None if piece.is_empty() => at += 1,
+            None => return Err(piece.to_owned()),
+        }
+    }
+    Ok(found)
+}
+
 /// A path that answers its dialog: given and not empty.
 fn given_path<'a>(
     id: &str,
@@ -793,6 +925,12 @@ pub fn request(
                 return Err(unavailable(GESTURE_OPEN));
             }
             Ok(R::Job(FileJob::ImportAaf(r)))
+        }
+        IMPORT_STEMS => {
+            let Some(path) = given_path(id, args)? else {
+                return Err(open_dialog());
+            };
+            Ok(R::StemsIntoNewProject(stems_import_request(args, path)?))
         }
         EXPORT_AAF => {
             let dry = dry_run()?;

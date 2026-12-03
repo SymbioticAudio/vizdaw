@@ -449,6 +449,7 @@ pub const APP_FILE_COMMANDS: &[&str] = &[
     "file.create_demo_audio",
     "file.import_dawproject",
     "file.import_aaf",
+    "file.import_stems",
 ];
 
 /// The File menu items that show their keys (Swift gives these a
@@ -608,8 +609,8 @@ fn file_item(id: &'static str, front: Option<&DocumentModel>, keymap: &Keymap) -
 }
 
 /// The File menu (Swift `AppCommands`): the new-item group, then Close,
-/// Save and Save As, then the project's own items. Import Project opens
-/// with no document; Export only with one.
+/// Save and Save As, then the project's own items. Import Project and
+/// Import Stems Folder… open with no document; Export only with one.
 fn file_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
     let item = |id| file_item(id, front, keymap);
     vec![
@@ -623,6 +624,7 @@ fn file_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
             enabled: true,
             items: vec![item("file.import_dawproject"), item("file.import_aaf")],
         },
+        item("file.import_stems"),
         item("file.create_demo"),
         item("file.create_demo_audio"),
         ItemSpec::Separator,

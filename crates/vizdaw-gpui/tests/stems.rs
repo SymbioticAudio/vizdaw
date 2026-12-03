@@ -27,7 +27,7 @@ use vizdaw_gpui::control::CallSource;
 use vizdaw_gpui::file_panels::{Chosen, PanelBackend, PanelPlace, set_backend};
 use vizdaw_gpui::sheet_host::{AskDialog, SheetDialog};
 use vizdaw_gpui::sheets::stems::choose_import;
-use vizdaw_gpui::{AppState, DocumentWindow, FileCommand, alerts};
+use vizdaw_gpui::{AppFileCommand, AppState, DocumentWindow, FileCommand, alerts};
 
 const TITLE: &str = "Import Stems Folder";
 const BACK: &str = "\u{25C0} beat";
@@ -757,6 +757,40 @@ fn nothing_shows_under_the_channel(cx: &mut TestAppContext) {
     assert_eq!(s.sheet(), None);
     assert!(s.dialogs().is_empty());
     assert_eq!(s.new_projects(), 0);
+}
+
+/// File › Import Stems Folder…, from a window.
+#[gpui::test]
+fn the_menu_item_opens_the_folder_panel(cx: &mut TestAppContext) {
+    let item = AppFileCommand {
+        id: "file.import_stems".into(),
+    };
+    let s = setup(cx, info());
+    let w = s.window.into();
+    s.visual(w).dispatch_action(item);
+    s.cx.run_until_parked();
+    assert_eq!(s.panels.rows(), ["21"]);
+    s.panels.answer(FOLDER);
+    s.cx.run_until_parked();
+    assert_eq!(s.sheet().as_deref(), Some(TITLE));
+}
+
+/// The same before any window opens (the test platform keeps a closed window
+/// as the active one, so `setup_with_no_window` can't send the item).
+#[gpui::test]
+fn the_menu_item_needs_no_window(cx: &mut TestAppContext) {
+    let panels = Rc::new(FakePanels::default());
+    let backend: Rc<dyn PanelBackend> = panels.clone();
+    cx.update(|cx| {
+        vizdaw_gpui::install(DocumentStore::with_core(Arc::new(FakeCore::new())), cx);
+        set_backend(backend, cx);
+        cx.dispatch_action(&AppFileCommand {
+            id: "file.import_stems".into(),
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+    assert_eq!(panels.rows(), ["21"]);
 }
 
 // ---- a failed import with no other window ----
