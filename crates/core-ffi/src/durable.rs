@@ -18,8 +18,10 @@ pub enum DiskFault {
     Short,
     /// A file cannot be synced.
     FileSync,
-    /// A folder cannot be synced.
+    /// A folder that was made, or is in the package, cannot be synced.
     FolderSync,
+    /// The folder those are in cannot be synced.
+    OuterSync,
 }
 
 static FAULTS: Mutex<Vec<DiskFault>> = Mutex::new(Vec::new());
@@ -65,10 +67,11 @@ pub(crate) fn write_copy(from: &Path, mut out: fs::File) -> io::Result<u64> {
 /// Makes `to`, which must be free, a synced second name or copy of `from`:
 /// a hard link when both are on one volume. The link's data is the
 /// original's own, so nothing is written twice; it is synced all the same,
-/// which costs nothing when its writer did. On an error nothing is at `to`.
+/// which costs nothing when its writer did, unless it may not be opened. On
+/// an error nothing is at `to`.
 pub(crate) fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
     let placed = match refuse(DiskFault::Link).and_then(|()| fs::hard_link(from, to)) {
-        Ok(()) => sync_file(to),
+        Ok(()) => refuse(DiskFault::FileSync).and_then(|()| sync_if_allowed(open_file(to))),
         Err(_) => {
             let out = fs::OpenOptions::new()
                 .write(true)
@@ -86,12 +89,36 @@ pub(crate) fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
 /// Syncs the file at `path`.
 pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
     refuse(DiskFault::FileSync)?;
+    open_file(path)?.sync_all()
+}
+
+fn open_file(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .read(true)
         // Windows syncs only what it may write.
         .write(cfg!(windows))
-        .open(path)?
-        .sync_all()
+        .open(path)
+}
+
+/// Syncs what was `opened`; what this user may not open is left unsynced.
+/// A sync that fails is an error all the same.
+fn sync_if_allowed(opened: io::Result<fs::File>) -> io::Result<()> {
+    match opened {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        f => f?.sync_all(),
+    }
+}
+
+/// Whether [`sync_dir`] may open the folder `dir`.
+#[cfg(unix)]
+pub(crate) fn check_dir(dir: &Path) -> io::Result<()> {
+    fs::File::open(dir).map(|_| ())
+}
+
+/// Folders are not synced here.
+#[cfg(not(unix))]
+pub(crate) fn check_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Syncs the folder `dir`: the names in it.
@@ -107,6 +134,20 @@ pub(crate) fn sync_dir(_dir: &Path) -> io::Result<()> {
     refuse(DiskFault::FolderSync)
 }
 
+/// [`sync_dir`] for a folder that was there before: it may take files and
+/// not be readable (a drop box), which is no reason to refuse a save.
+#[cfg(unix)]
+pub(crate) fn sync_outer_dir(dir: &Path) -> io::Result<()> {
+    refuse(DiskFault::OuterSync)?;
+    sync_if_allowed(fs::File::open(dir))
+}
+
+/// Folders cannot be opened to be synced here.
+#[cfg(not(unix))]
+pub(crate) fn sync_outer_dir(_dir: &Path) -> io::Result<()> {
+    refuse(DiskFault::OuterSync)
+}
+
 /// `create_dir_all`, with the entries of the folders it made on disk.
 pub(crate) fn make_dir(dir: &Path) -> io::Result<()> {
     let missing: Vec<&Path> = dir
@@ -114,9 +155,15 @@ pub(crate) fn make_dir(dir: &Path) -> io::Result<()> {
         .take_while(|p| !p.as_os_str().is_empty() && !p.exists())
         .collect();
     fs::create_dir_all(dir)?;
-    missing
-        .iter()
-        .filter_map(|p| p.parent())
-        .filter(|p| !p.as_os_str().is_empty())
-        .try_for_each(sync_dir)
+    for made in &missing {
+        let Some(parent) = made.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            continue;
+        };
+        if missing.contains(&parent) {
+            sync_dir(parent)?;
+        } else {
+            sync_outer_dir(parent)?;
+        }
+    }
+    Ok(())
 }

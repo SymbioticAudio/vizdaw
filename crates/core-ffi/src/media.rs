@@ -2,7 +2,7 @@
 //! 19, 22): where the files live, which are offline and why, the rows the
 //! app shows, and copying files into a package on save.
 
-use crate::durable::{link_or_copy, make_dir, sync_dir, sync_file};
+use crate::durable::{check_dir, link_or_copy, make_dir, sync_dir, sync_file, sync_outer_dir};
 use crate::error::VizError;
 use core_media::caf::{CafReader, hash_file};
 use core_media::import::{CafImporter, MediaImporter};
@@ -324,7 +324,8 @@ pub fn rows(doc: &Document, offline: &BTreeMap<MediaId, OfflineReasonRow>) -> Ve
 /// When this returns, every file it took care of is synced and as long as
 /// its source, and so are the folders that name them, up to the one `to`
 /// is in: the first Save As removes the originals (slice 10r). One sync a
-/// file and one a folder.
+/// file and one a folder. Not synced is what this user may not open: the
+/// folder `to` is in, and a hard link's data.
 pub fn copy_media(
     media: &BTreeMap<String, Option<String>>,
     from: &Path,
@@ -333,8 +334,28 @@ pub fn copy_media(
     if from == to {
         return Ok(());
     }
-    make_dir(to).map_err(io)?;
-    let mut folders = BTreeSet::new();
+    // The folders to sync: up to the package, as an earlier try may have
+    // made them, unsynced.
+    let mut folders = BTreeSet::from([to.to_path_buf()]);
+    for path in media.keys().filter(|p| from.join(p).is_file()) {
+        let above = to.join(path);
+        let above = above.ancestors().skip(1);
+        folders.extend(
+            above
+                .take_while(|d| d.starts_with(to))
+                .map(Path::to_path_buf),
+        );
+    }
+    // What can be known to fail does so before a file is replaced.
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty());
+    make_dir(to).map_err(failed("make and sync the folder", to))?;
+    // The package's own name, also when an earlier try made it.
+    if let Some(p) = parent {
+        sync_outer_dir(p).map_err(failed("sync the folder", p))?;
+    }
+    for f in folders.iter().filter(|f| f.exists()) {
+        check_dir(f).map_err(failed("sync the folder", f))?;
+    }
     for (path, hash) in media {
         let (src, dst) = (from.join(path), to.join(path));
         if !src.is_file() {
@@ -345,18 +366,12 @@ pub fn copy_media(
                 message: format!("no folder for {}", dst.display()),
             });
         };
-        // Up to the package: an earlier try may have made them, unsynced.
-        folders.extend(
-            dir.ancestors()
-                .take_while(|d| d.starts_with(to))
-                .map(Path::to_path_buf),
-        );
         if dst.exists() && same_audio(&src, &dst, hash.as_deref()) {
             // Perhaps from a Save As that failed after this file.
-            sync_file(&dst).map_err(io)?;
+            sync_file(&dst).map_err(failed("sync the file", &dst))?;
             continue;
         }
-        make_dir(dir).map_err(io)?;
+        make_dir(dir).map_err(failed("make and sync the folder", dir))?;
         let name = dst
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -365,15 +380,12 @@ pub fn copy_media(
         let _ = std::fs::remove_file(&tmp);
         if let Err(e) = link_or_copy(&src, &tmp).and_then(|()| std::fs::rename(&tmp, &dst)) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(io(e));
+            let what = format!("copy {} to", src.display());
+            return Err(failed(&what, &dst)(e));
         }
     }
-    folders.insert(to.to_path_buf());
-    // The package's own name, also when an earlier try made it.
-    let parent = to.parent().filter(|p| !p.as_os_str().is_empty());
-    folders.extend(parent.map(Path::to_path_buf));
     for f in &folders {
-        sync_dir(f).map_err(io)?;
+        sync_dir(f).map_err(failed("sync the folder", f))?;
     }
     // The folders above may be as new (made in the save panel), but not all
     // can be opened or synced, and most are old: best effort.
@@ -381,6 +393,13 @@ pub fn copy_media(
         let _ = sync_dir(above);
     }
     Ok(())
+}
+
+/// What [`copy_media`] tells: `Could not <what> <path> (<why>).`
+fn failed<'a>(what: &'a str, path: &'a Path) -> impl FnOnce(std::io::Error) -> VizError + 'a {
+    move |e| VizError::Io {
+        message: format!("Could not {what} {} ({e}).", path.display()),
+    }
 }
 
 /// The end of the temp files `copy_media` writes (`.<name>.<pid>` before
@@ -411,12 +430,6 @@ fn same_audio(src: &Path, dst: &Path, hash: Option<&str>) -> bool {
     match hash {
         Some(h) => have == h,
         None => hash_file(src).is_ok_and(|want| want == have),
-    }
-}
-
-fn io(e: std::io::Error) -> VizError {
-    VizError::Io {
-        message: e.to_string(),
     }
 }
 

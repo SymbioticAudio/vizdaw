@@ -1365,7 +1365,7 @@ fn a_take_save_as_could_not_read_keeps_the_scratch_package() {
 /// works once the disk does. Also where the takes are hard links.
 #[test]
 fn a_save_as_removes_nothing_before_the_takes_are_on_disk() {
-    use DiskFault::{Copy, FileSync, FolderSync, Link, Short};
+    use DiskFault::{Copy, FileSync, FolderSync, Link, OuterSync, Short};
     let g = serial(Some(FakeInput::Signals));
     let _scratch = Scratch::new(&g);
     for (n, (faults, then)) in [
@@ -1373,6 +1373,7 @@ fn a_save_as_removes_nothing_before_the_takes_are_on_disk() {
         (vec![Link, Short], vec![Link]),
         (vec![Link, FileSync], vec![Link]),
         (vec![Link, FolderSync], vec![Link]),
+        (vec![Link, OuterSync], vec![Link]),
         (vec![FileSync], vec![]),
         (vec![FolderSync], vec![]),
     ]
@@ -1415,6 +1416,163 @@ fn a_save_as_removes_nothing_before_the_takes_are_on_disk() {
     }
     set_disk_faults(&[]);
     assert!(trash_names(&g.dir.path().join("Trash")).is_empty());
+}
+
+/// A mode a test gave a file or folder, 0o755 again at the end.
+#[cfg(unix)]
+struct Mode(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Mode {
+    /// `None`, with a message, when modes do not bind this user.
+    fn set(path: &Path, mode: u32) -> Option<Mode> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let m = Mode(path.to_path_buf());
+        if std::fs::File::open(path).is_ok() {
+            eprintln!("skipped: file modes do not bind this user (root)");
+            return None;
+        }
+        Some(m)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Mode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// An older package at `pkg` whose `rel` holds other audio: its files.
+fn older_package(pkg: &Path, rel: &str) -> Vec<(std::path::PathBuf, &'static [u8])> {
+    let files: Vec<(_, &[u8])> = vec![
+        (pkg.join("project.json"), b"old project"),
+        (pkg.join(rel), b"old audio"),
+    ];
+    for (f, bytes) in &files {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, bytes).unwrap();
+    }
+    files
+}
+
+/// Fix round 2: a folder that takes files but cannot be read (a drop box)
+/// cannot be synced either, which is no reason to refuse a Save As: a new
+/// package, one in a folder made for it, and one over an older package.
+#[cfg(unix)]
+#[test]
+fn a_save_as_into_a_folder_it_cannot_read_works() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    for (name, older) in [
+        ("P.vizdaw", false),
+        ("made/P.vizdaw", false),
+        ("P.vizdaw", true),
+    ] {
+        let d = doc(8, false, true);
+        let s = untitled(&g, d.doc.clone());
+        let rel = one_take(&s, &d);
+        let bytes = std::fs::read(scratch_of(&rel).join(&rel)).unwrap();
+        let dir = g.dir.path().join("box");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let pkg = dir.join(name);
+        if older {
+            older_package(&pkg, &rel);
+        }
+        let Some(shut) = Mode::set(&dir, 0o333) else {
+            return;
+        };
+        let r = s.save_as(pkg.display().to_string());
+        drop(shut);
+        r.unwrap_or_else(|e| panic!("{name}, older {older}: {e:?}"));
+        assert_eq!(std::fs::read(pkg.join(&rel)).unwrap(), bytes);
+        assert!(std::fs::read(pkg.join("project.json")).unwrap().len() > 100);
+        s.close().unwrap();
+    }
+}
+
+/// A Save As over an older package that is going to fail, on the sync of
+/// the folder the package is in or on a folder of the package that cannot
+/// be read, fails before it replaces anything, and says where.
+#[test]
+fn a_save_as_that_cannot_sync_leaves_the_older_package_as_it_was() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let pkg = g.dir.path().join("P.vizdaw");
+    let old = older_package(&pkg, &rel);
+    let refused = |folder: &Path| {
+        let r = s.save_as(pkg.display().to_string());
+        let Err(VizError::Io { message }) = r else {
+            panic!("{folder:?}: {r:?}");
+        };
+        assert!(
+            message.contains(&format!("sync the folder {} (", folder.display())),
+            "{message}"
+        );
+    };
+    let whole = || {
+        for (f, bytes) in &old {
+            assert_eq!(&std::fs::read(f).unwrap(), bytes, "{f:?}");
+        }
+        assert_eq!(trash_names(&pkg).len(), 2);
+        assert_eq!(trash_names(&pkg.join("Media/Recorded")).len(), 1);
+        assert!(scratch_of(&rel).join(&rel).is_file());
+    };
+    set_disk_faults(&[DiskFault::OuterSync]);
+    refused(g.dir.path());
+    set_disk_faults(&[]);
+    whole();
+    #[cfg(unix)]
+    for folder in [pkg.clone(), pkg.join("Media"), pkg.join("Media/Recorded")] {
+        let Some(shut) = Mode::set(&folder, 0o333) else {
+            return;
+        };
+        refused(&folder);
+        drop(shut);
+        whole();
+    }
+    s.save_as(pkg.display().to_string()).unwrap();
+    s.close().unwrap();
+}
+
+/// A media file that cannot be read is linked as before: the link is the
+/// original's own data. A copy of it stays an error, which names it.
+#[cfg(unix)]
+#[test]
+fn a_take_that_cannot_be_read_is_linked_and_not_copied() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let take = scratch_of(&rel).join(&rel);
+    let bytes = std::fs::read(&take).unwrap();
+    let pkg = g.dir.path().join("P.vizdaw");
+    let Some(shut) = Mode::set(&take, 0o000) else {
+        return;
+    };
+    set_disk_faults(&[DiskFault::Link]);
+    match s.save_as(pkg.display().to_string()) {
+        Err(VizError::Io { message }) => {
+            assert!(message.contains(&take.display().to_string()), "{message}");
+        }
+        r => panic!("{r:?}"),
+    }
+    assert!(take.is_file());
+    assert!(!pkg.join("project.json").exists());
+    set_disk_faults(&[]);
+    s.save_as(pkg.display().to_string()).unwrap();
+    drop(shut);
+    // The scratch name is gone: the mode is given back by the new one.
+    drop(Mode(pkg.join(&rel)));
+    assert_eq!(std::fs::read(pkg.join(&rel)).unwrap(), bytes);
+    s.close().unwrap();
 }
 
 /// Preflight F1: a VizDAW that got a dead VizDAW's pid never uses its
