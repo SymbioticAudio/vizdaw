@@ -323,7 +323,8 @@ impl PluginCatalog {
                                         break;
                                     };
                                     // Its format may have been switched off
-                                    // since the scan started.
+                                    // since the scan started: the switch
+                                    // put its old entries back.
                                     if with(|c| c.scans(&src)) {
                                         let entries = scan::scan_source(&exe, &src, timeout);
                                         with(|c| c.record(&src, entries));

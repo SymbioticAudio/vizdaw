@@ -226,6 +226,95 @@ fn a_format_switched_off_is_neither_scanned_nor_offered_but_songs_keep_it() {
     s.close().unwrap();
 }
 
+/// A format switched off while a scan runs: the changed bundles still in
+/// its queue, and those whose blocklist entry was just cleared, are not
+/// scanned, and keep what was known of them.
+#[test]
+fn a_format_switched_off_during_a_scan_loses_no_entry() {
+    use core_host::catalog::{Catalog, CatalogEntry, ScanStatus, Source};
+    use vizdaw_ffi::catalog::set_plugin_formats_off;
+    struct On;
+    impl Drop for On {
+        fn drop(&mut self) {
+            set_plugin_formats_off(vec![]);
+        }
+    }
+    let _g = serial();
+    let _on = On;
+    // Two more bundles than are scanned at once. Each has the hanger, so
+    // the last two are still queued at the switch.
+    let d = tempfile::tempdir().unwrap();
+    let clap = d.path().join("CLAP");
+    std::fs::create_dir_all(&clap).unwrap();
+    let bundles: Vec<PathBuf> = (0..core_host::scan::PARALLEL + 2)
+        .map(|i| clap.join(format!("B{i}.clap")))
+        .collect();
+    for b in &bundles {
+        test_plugins::copy_bundle(b);
+    }
+    let paths = |c: Vec<PathBuf>| -> Vec<PathBuf> {
+        let mut c: Vec<PathBuf> = c.into_iter().filter(|p| bundles.contains(p)).collect();
+        c.sort();
+        c.dedup();
+        c
+    };
+    for cleared in [false, true] {
+        set_plugin_formats_off(vec![]);
+        let mut cfg = config(d.path(), &clap);
+        cfg.timeout_ms = Some(2_000);
+        let file = PathBuf::from(&cfg.path);
+        let mut cat = Catalog::new();
+        for (i, b) in bundles.iter().enumerate() {
+            let mut source = Source::clap_bundle(b);
+            let mut status = ScanStatus::Ok;
+            if cleared {
+                let reason = "timed out".into();
+                status = ScanStatus::Blocklisted { reason };
+            } else {
+                source.mtime = 1;
+            }
+            let plugin = core_model::mixer::PluginRef {
+                format: core_model::mixer::PluginFormat::Clap,
+                id: format!("old.{i}"),
+                name: "Old".into(),
+                vendor: String::new(),
+                version: "1".into(),
+            };
+            let entry = CatalogEntry {
+                source: source.clone(),
+                plugin,
+                kind: None,
+                info: None,
+                status,
+            };
+            cat.record(&source, vec![entry]);
+        }
+        cat.save(&file).unwrap();
+        let c = PluginCatalog::open(cfg).unwrap();
+        if cleared {
+            let keys = (0..bundles.len()).map(|i| key(&format!("old.{i}")));
+            c.clear_blocklist(keys.collect()).unwrap();
+        } else {
+            c.scan(false).unwrap();
+        }
+        // Time for the first ones to start (the hanger holds each for 2 s).
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(c.progress().unwrap().running);
+        set_plugin_formats_off(vec![PluginFormatTag::Clap]);
+        // A quit here: the file still has them all.
+        let saved = Catalog::load(&file).unwrap();
+        let saved = saved.entries().iter().map(|e| e.source.path.clone());
+        assert_eq!(paths(saved.collect()), bundles, "cleared: {cleared}");
+        wait_scan(&c);
+        let rows = c.rows().unwrap();
+        let known = rows.iter().map(|r| PathBuf::from(&r.path));
+        assert_eq!(paths(known.collect()), bundles, "cleared: {cleared}");
+        let old = rows.iter().filter(|r| r.plugin.id.starts_with("old."));
+        assert!(old.count() >= 2, "the queued ones were not scanned");
+        assert!(c.take_problem().unwrap().is_none());
+    }
+}
+
 #[test]
 fn disabling_a_plugin_makes_its_slots_placeholders_until_enabled() {
     let _g = serial();

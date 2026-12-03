@@ -17,6 +17,10 @@ use std::path::{Path, PathBuf};
 /// File format version of `plugins.json`.
 pub const CATALOG_VERSION: u32 = 1;
 
+/// The modification time of no build: an entry that has it is scanned again
+/// at the next [`Catalog::mark_found`].
+const RESCAN: u64 = u64::MAX;
+
 /// Where plugins come from: a CLAP or VST3 bundle or an AU component, with what
 /// identifies the build that was scanned (the cache key, spec §8).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -183,6 +187,11 @@ pub struct HostMarks(BTreeSet<(PluginFormat, String)>);
 pub struct Catalog {
     entries: Vec<CatalogEntry>,
     disabled: BTreeSet<(PluginFormat, String)>,
+    /// Old entries of the places that wait for a scan
+    /// ([`Catalog::mark_found`], [`Catalog::clear_blocklist`]). Nothing
+    /// uses them, but they are saved, and they come back when their format
+    /// is switched off before the scan gets to them.
+    waiting: Vec<CatalogEntry>,
     /// Sources found missing by the last [`Catalog::mark_found`].
     missing: BTreeSet<Source>,
     /// Plugins the last [`Catalog::apply`] marked unavailable on the host.
@@ -264,6 +273,7 @@ impl Catalog {
         }
         Ok(Catalog {
             entries: r.entries,
+            waiting: Vec::new(),
             disabled: r.disabled.into_iter().collect(),
             missing: BTreeSet::new(),
             marked: HostMarks::default(),
@@ -278,10 +288,13 @@ impl Catalog {
     /// [`CATALOG_VERSION`]): a newer, unreadable or corrupt file (one
     /// [`Catalog::load`] could not move aside) is left alone and `save`
     /// fails, so the user's disabled list and blocklist are never lost.
+    /// The old entries of what waits for a scan are written too: after a
+    /// quit in mid-scan the next launch finds them changed and scans them,
+    /// or keeps them while their format is off.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let r = Repr {
             version: CATALOG_VERSION,
-            entries: self.entries.clone(),
+            entries: self.entries.iter().chain(&self.waiting).cloned().collect(),
             disabled: self.disabled.iter().cloned().collect(),
         };
         let refuse = |why: &str| Err(format!("{}: {why}; not overwriting", path.display()));
@@ -344,9 +357,24 @@ impl Catalog {
 
     /// Switches formats off (all others on): their plug-ins are not scanned
     /// and no picker offers them, the app's own apart. Nothing known is
-    /// forgotten and no host is told, so a song that uses one loads it.
+    /// forgotten (what still waits for its scan has its old entries again)
+    /// and no host is told, so a song that uses one loads it.
     pub fn set_formats_off(&mut self, formats: impl IntoIterator<Item = PluginFormat>) {
         self.formats_off = formats.into_iter().collect();
+        let (wait, back) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|e| self.scans(&e.source));
+        self.waiting = wait;
+        self.entries.extend::<Vec<_>>(back);
+    }
+
+    /// Sets the entries of `source`'s place aside until it is scanned.
+    fn set_aside(&mut self, source: &Source) {
+        let (old, rest) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|e| e.source.same_place(source));
+        self.entries = rest;
+        self.waiting.extend::<Vec<_>>(old);
     }
 
     /// The formats switched off.
@@ -390,7 +418,7 @@ impl Catalog {
 
     /// Of `found` (every source discovery saw now), the ones that must be
     /// scanned: new, or changed since their scan (another version or
-    /// modification time). Entries of changed sources are dropped;
+    /// modification time). Entries of changed sources are set aside;
     /// entries whose source was not found are marked missing. A source of a
     /// format that is off waits, its old entries kept for the songs that
     /// use them.
@@ -399,7 +427,7 @@ impl Catalog {
         for s in found {
             let known = self.entries.iter().any(|e| &e.source == s);
             if !known && self.scans(s) {
-                self.entries.retain(|e| !e.source.same_place(s));
+                self.set_aside(s);
                 todo.push(s.clone());
             }
         }
@@ -416,6 +444,7 @@ impl Catalog {
     /// that place).
     pub fn record(&mut self, source: &Source, entries: Vec<CatalogEntry>) {
         self.entries.retain(|e| !e.source.same_place(source));
+        self.waiting.retain(|e| !e.source.same_place(source));
         self.missing.remove(source);
         self.entries.extend(entries);
     }
@@ -430,7 +459,8 @@ impl Catalog {
         }
     }
 
-    /// Forgets a blocklist entry; returns its source, to be scanned again.
+    /// Forgets a blocklist entry; returns its source, to be scanned again
+    /// (now, or at the first chance when that scan does not happen).
     pub fn clear_blocklist(&mut self, format: PluginFormat, id: &str) -> Option<Source> {
         let source = self
             .entries
@@ -442,7 +472,12 @@ impl Catalog {
             })?
             .source
             .clone();
-        self.entries.retain(|e| !e.source.same_place(&source));
+        self.set_aside(&source);
+        for e in &mut self.waiting {
+            if e.source.same_place(&source) {
+                e.source.mtime = RESCAN;
+            }
+        }
         Some(source)
     }
 

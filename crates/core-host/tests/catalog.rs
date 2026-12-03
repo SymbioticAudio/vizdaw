@@ -375,6 +375,57 @@ fn a_format_that_is_off_is_hidden_and_not_scanned_but_still_loads() {
     assert!(host.instance(gain).is_some(), "{:?}", host.failure(gain));
 }
 
+/// A format switched off while a scan has some of it still to check: the
+/// scan's old entries come back, and the file never lost them, so a quit
+/// or a crash in between costs a song nothing.
+#[test]
+fn a_format_switched_off_before_its_scan_keeps_what_was_known() {
+    let dir = temp("owed");
+    let path = dir.join("plugins.json");
+    let off = [PluginFormat::Clap];
+    let status = |c: &Catalog, id: &str| c.status(PluginFormat::Clap, id);
+    let crash = Some(PluginStatus::Blocklisted("crashed (signal 11)".into()));
+    let (mut c, a, b) = sample();
+    let touched = source("/p/A.clap", 11);
+    let found = [touched.clone(), b.clone()];
+    assert_eq!(c.mark_found(&found), std::slice::from_ref(&touched));
+    assert_eq!(c.clear_blocklist(PluginFormat::Clap, "b.crash"), Some(b));
+    assert!(c.entries().is_empty(), "both wait for their scan");
+    c.save(&path).unwrap();
+    // Quit here. The next launch scans both; with the format off it keeps
+    // both.
+    let mut next = Catalog::load(&path).unwrap();
+    assert_eq!(next.mark_found(&found), found);
+    let mut next = Catalog::load(&path).unwrap();
+    next.set_formats_off(off);
+    assert!(next.mark_found(&found).is_empty());
+    assert_eq!(status(&next, "a.synth"), Some(PluginStatus::Ok));
+    assert_eq!(status(&next, "b.crash"), crash);
+
+    // No quit: another format's switch changes nothing, its own brings
+    // them back, and on again both are scanned.
+    c.set_formats_off([PluginFormat::Vst3]);
+    assert!(c.entries().is_empty());
+    c.set_formats_off(off);
+    assert_eq!(c.entries().len(), 3);
+    assert_eq!(status(&c, "a.synth"), Some(PluginStatus::Ok));
+    assert_eq!(c.entries()[0].source, a, "as scanned before");
+    assert_eq!(status(&c, "b.crash"), crash);
+    c.set_formats_off([]);
+    assert_eq!(c.mark_found(&found), found);
+
+    // What was scanned after all replaces them for good.
+    c.record(&touched, vec![]);
+    c.save(&path).unwrap();
+    c.set_formats_off(off);
+    assert_eq!(status(&c, "a.synth"), None);
+    assert_eq!(
+        status(&Catalog::load(&path).unwrap(), "a.synth"),
+        None,
+        "nor from the file"
+    );
+}
+
 /// The app's own plug-ins are never hidden: those in its folder, and
 /// Multi-Q wherever it is.
 #[test]
