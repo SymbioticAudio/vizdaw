@@ -16,16 +16,17 @@
 
 use std::rc::Rc;
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, Window, anchored, deferred, div, point, px, rgb,
 };
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::lane_inputs::{InputChoice, InputGroup};
 use vizdaw_app::track_routing::mpe::{MpeChoice, MpeSection};
 use vizdaw_ffi::edit::LaneInputRow;
 
 use crate::arrangement::{menu_list, menu_separator};
+use crate::icons::{SMALL, icon};
 use crate::popup_list::popup_anchor;
 use crate::registry::RegistryScope;
 use crate::transport_bar::colors;
@@ -228,9 +229,9 @@ fn list(
                     .hover(|s| s.bg(rgb(colors::button())))
                     .child(
                         div()
-                            .w(px(10.))
+                            .w(px(SMALL))
                             .flex_none()
-                            .when(checked, |d| d.child("\u{2713}")),
+                            .children(checked.then(|| icon(scope, AppIcon::Confirm, SMALL))),
                     )
                     .child(title.clone())
                     .child(scope.control_selected("menuitem", &title, true, None, checked))

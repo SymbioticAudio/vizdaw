@@ -9,15 +9,21 @@ use std::collections::HashSet;
 
 use gpui::{
     Bounds, Context, DevicePixels, Hsla, IntoElement, ParentElement, Pixels, Render, Styled,
-    SvgSize, TestAppContext, Window, blue, div, px, red, rgb, size,
+    SvgSize, TestAppContext, Window, blue, div, point, px, red, rgb, size,
 };
 use icon_support as scenes;
 use serde_json::json;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::editor::{DetailEditorKind, PaneSide, Tool};
-use vizdaw_app::testing::{FakeSession, demo_fake, lane_row};
+use vizdaw_app::mixer::VcaStripLabels;
+use vizdaw_app::select_modify::model::DroppedAxis;
+use vizdaw_app::testing::{
+    FakeSession, demo_fake, ext_dest, lane_row, mixer_fake, strip_row, synth_fake,
+};
 use vizdaw_app::theme::themes;
 use vizdaw_ffi::edit::LaneInputRow;
+use vizdaw_ffi::input_fx::{InputFxKindRow, InputFxRow};
+use vizdaw_ffi::mixer::{MidiMixRow, MixerSnapshot, StripKindRow};
 use vizdaw_gpui::appearance::current;
 use vizdaw_gpui::icons::{PLACEHOLDER, SIZE, SMALL, icon, svg_for};
 use vizdaw_gpui::registry::{DrawnIcon, RegistryScope, SharedRegistry};
@@ -649,4 +655,194 @@ fn a_small_pane_still_shows_the_empty_text(cx: &mut TestAppContext) {
     let found = sized(&icons, AppIcon::Split, PLACEHOLDER);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(pane.contains(&found[0].bounds.origin));
+}
+
+#[gpui::test]
+fn a_track_header_shows_its_kind(cx: &mut TestAppContext) {
+    let mut s = scenes::arrangement(cx);
+    let icons = s.icons();
+    let rows = s.elements();
+    for (start, icon) in [
+        ("Audio track, Vocals", AppIcon::AudioTrack),
+        ("Instrument track, Pad", AppIcon::InstrumentTrack),
+        ("MIDI track, Chords", AppIcon::MidiTrack),
+    ] {
+        let row = rows
+            .iter()
+            .find(|e| e.role == "button" && e.label.starts_with(start))
+            .unwrap_or_else(|| panic!("no row {start:?}"));
+        assert_eq!(holds(&icons, row), vec![icon], "{start}");
+        let drawn = &scenes::icons_in(&icons, row.bounds)[0];
+        // `track_headers::place::KIND`, from the row's corner.
+        assert_eq!(
+            drawn.bounds - row.bounds.origin,
+            Bounds::new(point(px(8.), px(5.)), size(px(SIZE), px(SIZE))),
+            "{start}"
+        );
+        assert_eq!(drawn.color, Hsla::from(rgb(colors::text())), "{start}");
+    }
+}
+
+/// The one icon `button` holds, which is `icon`, `side` points square.
+fn only(s: &mut scenes::Setup, role: &str, label: &str, icon: AppIcon, side: f32) -> DrawnIcon {
+    let bounds = s.element(role, label).bounds;
+    let held = scenes::icons_in(&s.icons(), bounds);
+    assert_eq!(held.len(), 1, "{label}: {held:?}");
+    assert_eq!(held[0].icon, icon, "{label}");
+    assert_eq!(held[0].bounds.size, size(px(side), px(side)), "{label}");
+    held[0].clone()
+}
+
+#[gpui::test]
+fn the_strip_draws_its_icons(cx: &mut TestAppContext) {
+    let k = vizdaw_gpui::strip_palette::tokens;
+    let mut s = scenes::mix(cx);
+    for menu in [
+        "Add a send to Kick",
+        "Output of Kick",
+        "Automation of Kick",
+        VcaStripLabels::MODE,
+    ] {
+        let face = s.element("menu", menu).bounds;
+        let arrow = only(&mut s, "menu", menu, AppIcon::MenuDown, SMALL);
+        // The face's border and padding.
+        assert_eq!(face.right() - arrow.bounds.right(), px(5.), "{menu}");
+        assert_eq!(arrow.color, Hsla::from(rgb(k().text_secondary)), "{menu}");
+    }
+    let on = "Bypass EQ of Kick";
+    let eq = only(&mut s, "button", on, AppIcon::Eq, SIZE);
+    assert_eq!(eq.color, Hsla::from(rgb(k().state_play)));
+    let off = "Turn On EQ of Snare";
+    let eq = only(&mut s, "button", off, AppIcon::Eq, SIZE);
+    assert_eq!(eq.color, Hsla::from(rgb(colors::disabled())));
+    for button in [on, off] {
+        assert_eq!(s.element("button", button).bounds.size.width, px(24.));
+    }
+    // Only a strip without sends has the plus.
+    assert!(s.find("button", "New bus fed by Kick").is_none());
+    let plus = only(&mut s, "button", "New bus fed by Snare", AppIcon::Add, SIZE);
+    assert_eq!(plus.color, Hsla::from(rgb(k().text_secondary)));
+}
+
+/// The titles of the open menu's items that hold a check mark, which are
+/// the items the tree says are chosen: each has one, `SMALL`, at the
+/// item's left, and no other is drawn.
+fn checked(s: &mut scenes::Setup) -> Vec<String> {
+    let icons = s.icons();
+    let checks = sized(&icons, AppIcon::Confirm, SMALL);
+    let items: Vec<_> = s
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "menuitem")
+        .collect();
+    assert!(items.len() > 1, "{items:?}");
+    let mut held = vec![];
+    for item in &items {
+        let marks = scenes::icons_in(&checks, item.bounds);
+        assert_eq!(marks.len(), usize::from(item.selected), "{}", item.label);
+        if let [mark] = &marks[..] {
+            // Within the item's padding, where its title starts.
+            let left = mark.bounds.left() - item.bounds.left();
+            assert_eq!(left, px(12.), "{}", item.label);
+            assert_eq!(mark.color, Hsla::from(rgb(colors::text())));
+            held.push(item.label.clone());
+        }
+    }
+    let all = icons.iter().filter(|i| i.icon == AppIcon::Confirm).count();
+    assert_eq!(all, held.len(), "{icons:?}");
+    held
+}
+
+#[gpui::test]
+fn a_chosen_menu_item_has_a_check(cx: &mut TestAppContext) {
+    let mut s = scenes::mix(cx);
+    s.click("menu", "Automation of Kick");
+    assert_eq!(checked(&mut s), ["Read"]);
+    s.click("menuitem", "Latch");
+    s.click("menu", "Automation of Kick");
+    assert_eq!(checked(&mut s), ["Latch"], "it goes with the choice");
+    s.click("menuitem", "Latch");
+    s.click("menu", VcaStripLabels::MODE);
+    assert_eq!(checked(&mut s), ["Read"]);
+
+    // A strip's input picker, and the track header's destination picker
+    // on the same list.
+    let f = synth_fake();
+    let mut groove = lane_row(30, "Groove", false);
+    groove.audio_out = Some(1);
+    groove.input = Some(LaneInputRow::Audio {
+        first: 1,
+        stereo: false,
+        return_of: None,
+    });
+    let mut chords = lane_row(31, "Chords", false);
+    chords.midi_dest = Some(7);
+    f.set_lanes(3, vec![groove, chords]);
+    f.set_mixer(MixerSnapshot {
+        version: 0,
+        strips: vec![
+            strip_row(2, "Audio 1", StripKindRow::AudioPath { path: 1 }),
+            strip_row(0, "Master", StripKindRow::Master),
+        ],
+        buses: vec![],
+        groups: vec![],
+        vcas: vec![],
+    });
+    let mut s = scenes::document(cx, f);
+    s.click("menu", "Destination of Chords");
+    // The destination, and its MPE zone under their own title.
+    assert_eq!(checked(&mut s), ["Fake Synth", "Off"]);
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    s.run_menu("ui.view_mix");
+    s.click("menu", "Input of Groove");
+    assert_eq!(checked(&mut s), ["In 2"]);
+}
+
+#[gpui::test]
+fn remove_and_notice_icons(cx: &mut TestAppContext) {
+    let secondary = || Hsla::from(rgb(vizdaw_gpui::strip_palette::tokens().text_secondary));
+    let f = mixer_fake();
+    f.set_destinations(vec![ext_dest(7, "Rack", MidiMixRow::default())]);
+    let mut keys = lane_row(31, "Keys", false);
+    keys.midi_dest = Some(7);
+    keys.input_fx = vec![InputFxRow {
+        kind: InputFxKindRow::Transpose { semitones: 12 },
+        bypass: false,
+    }];
+    f.set_lanes(3, vec![keys]);
+    let mut s = scenes::document(cx, f);
+    s.run_menu("ui.view_mix");
+    s.click("button", "Transpose, +12");
+    // The popover may lie over the strips' own icons.
+    let remove = s.element("button", "Remove Transpose").bounds;
+    let found = sized(&scenes::icons_in(&s.icons(), remove), AppIcon::Remove, SIZE);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].bounds.center(), remove.center());
+    assert_eq!(found[0].color, secondary());
+
+    let (s, panel) = scenes::modify_panel(cx);
+    let (elements, icons) = panel
+        .read_with(&s.cx, |v, _| {
+            let r = v.registry().borrow();
+            (r.elements().to_vec(), r.icons().to_vec())
+        })
+        .unwrap();
+    let find = |role: &str, label: &str| {
+        elements
+            .iter()
+            .find(|e| e.role == role && e.label == label)
+            .unwrap_or_else(|| panic!("no {role} {label:?} in {elements:#?}"))
+    };
+    let remove = find("button", "Remove Condition");
+    assert_eq!(holds(&icons, remove), vec![AppIcon::Remove]);
+    let removes = sized(&icons, AppIcon::Remove, SIZE);
+    assert_eq!(removes[0].color, secondary());
+    let notice = find("text", DroppedAxis::Vertical.message());
+    let infos = sized(&icons, AppIcon::Info, SIZE);
+    assert_eq!(infos.len(), 1, "{infos:?}");
+    assert_eq!(infos[0].color, secondary());
+    // The line's padding; the text follows the icon in the same element.
+    assert_eq!(infos[0].bounds.left() - notice.bounds.left(), px(8.));
+    assert!(notice.bounds.contains(&infos[0].bounds.center()));
 }

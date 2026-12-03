@@ -3118,19 +3118,15 @@ fn eq_slot(
         .w(px(controls::toggle::SIDE as f32))
         .h_full()
         .flex()
-        .flex_row()
-        .items_end()
+        .items_center()
         .justify_center()
-        .gap(px(1.))
-        .pb(px(7.))
         .cursor_pointer()
-        .children([5., 9., 6.].map(|h: f32| {
-            div().w(px(2.)).h(px(h)).bg(rgb(if eq.bypass {
-                t.text_secondary
-            } else {
-                t.state_play
-            }))
+        .text_color(rgb(if eq.bypass {
+            crate::transport_bar::colors::disabled()
+        } else {
+            t.state_play
         }))
+        .child(icons::icon(&group, AppIcon::Eq, icons::SIZE))
         .child(group.control("button", &bypass_label, true))
         .on_click(move |_, _, cx| {
             bypassing.with(cx, |m, d| m.toggle_bypass(d, slot));
@@ -3377,9 +3373,8 @@ fn sends_row(
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_size(px(12.))
             .text_color(rgb(t.text_secondary))
-            .child("+")
+            .child(icons::icon(scope, AppIcon::Add, icons::SIZE))
             .child(scope.control("button", &SendLabels::new_bus_plus(&s.name), true))
             .on_click(move |_, _, cx| {
                 mx.with(cx, |m, d| m.new_bus(d, strip));
@@ -3971,7 +3966,10 @@ fn menu_rows(
             } => {
                 let closing = view.downgrade();
                 let mut el = row_div(row, enabled)
-                    .child(if checked { "\u{2713}" } else { "" }.to_owned())
+                    // Empty when not checked: the gap after it stays.
+                    .child(div().flex_none().children(
+                        checked.then(|| icons::icon(scope, AppIcon::Confirm, icons::SMALL)),
+                    ))
                     .children(swatch.map(|c| div().flex_none().size(px(8.)).rounded_full().bg(c)))
                     .child(title.clone())
                     .child(scope.control_selected("menuitem", &title, enabled, None, checked));

@@ -38,6 +38,7 @@ use gpui::{
     WeakEntity, Window, anchored, deferred, div, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::commands;
 use vizdaw_app::destination_sheets::synth_of;
 use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
@@ -54,6 +55,7 @@ use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::control;
+use crate::icons::{SIZE, icon};
 use crate::input_picker::{self, Picked, PickerRow};
 use crate::menus::RunCommand;
 use crate::registry::RegistryScope;
@@ -680,14 +682,6 @@ pub fn input_text(input: &HeaderInput) -> String {
     format!("\u{25BE} {}", input.text)
 }
 
-fn kind_glyph(kind: TrackKindRow) -> &'static str {
-    match kind {
-        TrackKindRow::Audio => "\u{223f}",
-        TrackKindRow::Instrument => "\u{266b}",
-        TrackKindRow::Midi => "\u{266a}",
-    }
-}
-
 /// What the column draws.
 pub struct HeadersState<'a> {
     pub lanes: &'a [LaneRow],
@@ -995,8 +989,8 @@ impl TrackHeaders {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(rgb(colors::dim()))
-                    .child(kind_glyph(lane.kind)),
+                    .text_color(rgb(colors::text()))
+                    .child(icon(&rs, AppIcon::of_track(lane.kind), SIZE)),
             )
             .child(name)
             .child(monitor)
