@@ -101,6 +101,30 @@ impl From<u32> for SourceKey {
     }
 }
 
+/// What a reconnect changes, given the sources connected and the ones
+/// present now: the indices into `connected` to disconnect (gone, or
+/// renamed so their key changed) and into `present` to connect (new, or
+/// renamed). A source present under the same name stays connected as it
+/// is, so it is never connected twice (pre-flight M7).
+pub fn plan_reconnect<I: PartialEq>(
+    connected: &[(I, SourceKey)],
+    present: &[(I, SourceKey)],
+) -> (Vec<usize>, Vec<usize>) {
+    let gone = connected
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !present.contains(c))
+        .map(|(i, _)| i)
+        .collect();
+    let new = present
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !connected.contains(p))
+        .map(|(i, _)| i)
+        .collect();
+    (gone, new)
+}
+
 /// What a look at the sources found, next to their keys ([`source_keys`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rematch {
@@ -506,5 +530,20 @@ mod tests {
         assert!(!tx.send(ev(60)));
         assert!(!tx.clone().send(ev(60)));
         assert_eq!(tx.dropped(), 2);
+    }
+
+    /// Pre-flight M7: a reconnect connects only what is new (or renamed:
+    /// its key changed) and drops only what is gone; a source present
+    /// under the same name is left alone, never connected twice.
+    #[test]
+    fn a_reconnect_touches_only_new_gone_or_renamed_sources() {
+        let e = |r: u32, n: &str| (r, port_key(n).into());
+        let connected = [e(1, "A"), e(2, "B"), e(3, "C")];
+        let present = [e(1, "A"), e(3, "C renamed"), e(4, "D")];
+        let (gone, new) = plan_reconnect(&connected, &present);
+        assert_eq!(gone, [1, 2]);
+        assert_eq!(new, [1, 2]);
+        assert_eq!(plan_reconnect(&present, &present), (vec![], vec![]));
+        assert_eq!(plan_reconnect(&[], &present).1, [0, 1, 2]);
     }
 }

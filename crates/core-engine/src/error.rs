@@ -30,6 +30,10 @@ pub enum BackendError {
     /// come from the plugin factory).
     #[error("{0} is not made by this sink factory")]
     NotSupported(String),
+    /// The platform's audio or MIDI service cannot be used right now; the
+    /// text says why, in the words the user is shown.
+    #[error("{0}")]
+    Unavailable(String),
 }
 
 /// Failures of the non-real-time engine API.

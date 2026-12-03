@@ -33,6 +33,12 @@ fn engine_errors_map_to_engine_except_no_device() {
 }
 
 #[test]
+fn an_unavailable_backend_is_no_device_with_its_own_words() {
+    let e: VizError = BackendError::Unavailable("PipeWire is not running.".into()).into();
+    assert!(matches!(e, VizError::NoDevice { message } if message == "PipeWire is not running."));
+}
+
+#[test]
 fn guard_passes_values_and_errors_through() {
     assert_eq!(ffi_guard(|| Ok(7)), Ok(7));
     let e = ffi_guard(|| -> Result<(), VizError> {

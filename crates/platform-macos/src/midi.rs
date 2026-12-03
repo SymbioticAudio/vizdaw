@@ -928,27 +928,6 @@ pub type SourceSink = Box<dyn Fn(SourceKey, u64, &[u8]) + Send + Sync>;
 /// comes or goes whose short name is the same.
 type SourceEntry = (MIDIEndpointRef, SourceKey);
 
-/// What a reconnect changes, given the sources connected and the ones
-/// present now: the indices into `connected` to disconnect (gone, or
-/// renamed so their key changed) and into `present` to connect (new, or
-/// renamed). A source present under the same name stays connected as it
-/// is, so it is never connected twice (pre-flight M7).
-fn plan_reconnect(connected: &[SourceEntry], present: &[SourceEntry]) -> (Vec<usize>, Vec<usize>) {
-    let gone = connected
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| !present.contains(c))
-        .map(|(i, _)| i)
-        .collect();
-    let new = present
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| !connected.contains(p))
-        .map(|(i, _)| i)
-        .collect();
-    (gone, new)
-}
-
 /// Listens to the MIDI sources for recording, telling them apart and
 /// keeping each message's timestamp (plan 5c Task 12: lane inputs name a
 /// source; spec §6.3: MIDI lands where it was heard). Like
@@ -1081,7 +1060,7 @@ impl SourceListener {
             self.present().into_iter().unzip();
         let (keys, mut found) = source_keys(&ends, &infos, &self.connected, keep);
         let present: Vec<SourceEntry> = ends.into_iter().zip(keys).collect();
-        let (gone, new) = plan_reconnect(&self.connected, &present);
+        let (gone, new) = core_engine::input::plan_reconnect(&self.connected, &present);
         for &i in gone.iter().rev() {
             let (src, _) = self.connected.remove(i);
             // SAFETY: the port is ours; a source that went away fails
@@ -1395,21 +1374,6 @@ mod tests {
         assert_eq!(got[0].len(), MAX_SOURCE_SYSEX);
         assert_eq!(sx.dropped, 2);
         assert_eq!(sx.buf.capacity(), cap);
-    }
-
-    /// Pre-flight M7: a reconnect connects only what is new (or renamed:
-    /// its key changed) and drops only what is gone; a source present
-    /// under the same name is left alone, never connected twice.
-    #[test]
-    fn a_reconnect_touches_only_new_gone_or_renamed_sources() {
-        let e = |r: MIDIEndpointRef, n: &str| (r, core_engine::input::port_key(n).into());
-        let connected = [e(1, "A"), e(2, "B"), e(3, "C")];
-        let present = [e(1, "A"), e(3, "C renamed"), e(4, "D")];
-        let (gone, new) = plan_reconnect(&connected, &present);
-        assert_eq!(gone, [1, 2]);
-        assert_eq!(new, [1, 2]);
-        assert_eq!(plan_reconnect(&present, &present), (vec![], vec![]));
-        assert_eq!(plan_reconnect(&[], &present).1, [0, 1, 2]);
     }
 
     #[test]

@@ -73,7 +73,7 @@ impl From<ModelError> for VizError {
 impl From<BackendError> for VizError {
     fn from(e: BackendError) -> Self {
         match e {
-            BackendError::NoDevice => VizError::NoDevice {
+            BackendError::NoDevice | BackendError::Unavailable(_) => VizError::NoDevice {
                 message: e.to_string(),
             },
             other => VizError::Engine {

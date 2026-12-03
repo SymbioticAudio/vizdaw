@@ -20,6 +20,7 @@
 pub mod backend;
 pub mod bounce;
 pub mod count_in;
+pub mod devices;
 pub mod engine;
 pub mod error;
 #[cfg(feature = "fixtures")]
