@@ -2531,6 +2531,7 @@ impl Session {
                         "{left} recordings or edit copies were left in {}.",
                         scratch.display()
                     ));
+                    crate::media::mark_closed(&scratch);
                 }
                 inner.reload_host(self.id);
                 self.mark(&mut inner);
@@ -4321,6 +4322,12 @@ impl Session {
                         "VizDAW: {left} recording(s) or edit copies were left in {}",
                         scratch.display()
                     );
+                    // A take the user was told is kept is not a discarded
+                    // one: the next launch moves it to safety (slice 10r
+                    // preflight F7).
+                    if inner.keep_recordings.is_empty() {
+                        crate::media::mark_closed(&scratch);
+                    }
                 }
             }
             if let Some(k) = inner.key.clone() {
@@ -8282,6 +8289,15 @@ impl Session {
             depth: format.depth,
             lanes: writer_lanes,
         });
+        // A closed session may record again: a crash must not hide that.
+        if writer.is_some()
+            && inner.path.is_none()
+            && let Err(e) = crate::media::unmark_closed(&root)
+        {
+            return fail(VizError::Io {
+                message: format!("the recording could not start: {e}"),
+            });
+        }
         let plan = Plan {
             owner: self.id,
             seq: id,

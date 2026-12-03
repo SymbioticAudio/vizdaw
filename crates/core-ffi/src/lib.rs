@@ -61,6 +61,7 @@ pub mod project_id;
 pub mod record;
 pub mod recovery;
 pub mod relink;
+pub mod rescue;
 pub mod retention;
 pub mod revs;
 pub mod selection;

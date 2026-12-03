@@ -136,8 +136,30 @@ fn used_percent(spans: Option<&Vec<(u64, u64)>>, len: u64) -> f32 {
 }
 
 /// The folder under [`scratch_parent`] holding untitled sessions'
-/// packages, `<pid>-<session>.vizdaw` each.
+/// packages, `<pid>-<start>-<session>.vizdaw` each ([`own_package`]).
 pub const UNTITLED_DIR: &str = "VizDAW-untitled";
+
+/// The file that says a session closed this package itself: what it left was discarded.
+pub const CLOSED: &str = "closed";
+
+/// Marks the untitled package `package` as [`CLOSED`]: the next launch
+/// does not bring back what its session left
+/// ([`crate::rescue::rescue_untitled`]).
+pub(crate) fn mark_closed(package: &Path) {
+    let mark = package.join(CLOSED);
+    if let Err(e) = std::fs::File::create(&mark) {
+        eprintln!("VizDAW: {}: not written ({e})", mark.display());
+    }
+}
+
+/// Takes the mark of [`mark_closed`] away: a new recording goes into
+/// `package`, and a crash must not hide it.
+pub(crate) fn unmark_closed(package: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(package.join(CLOSED)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
 
 /// The scratch folder's test override ([`set_scratch_dir`]).
 static SCRATCH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
@@ -171,11 +193,25 @@ pub fn set_scratch_dir(dir: Option<PathBuf>) {
     *crate::guard::lock(&SCRATCH) = dir;
 }
 
+/// The name of a package of this process: `<pid>-<start>-<what>.vizdaw`.
+/// `<start>` is the clock at the first use (hex, nanoseconds): pids are
+/// reused, and a VizDAW that gets a dead one's must not use its packages
+/// (slice 10r preflight F1).
+pub(crate) fn own_package(what: &str) -> String {
+    static START: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    let start = START.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    });
+    format!("{}-{start:x}-{what}.vizdaw", std::process::id())
+}
+
 /// Where an untitled session keeps its media (Ruling 14).
 pub fn scratch_root(session: u64) -> PathBuf {
     scratch_parent()
         .join(UNTITLED_DIR)
-        .join(format!("{}-{session}.vizdaw", std::process::id()))
+        .join(own_package(&session.to_string()))
 }
 
 /// The offline items of `doc` under `root`, with why (Ruling 22; the

@@ -27,7 +27,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input, set_fake_microphone_denied};
+use vizdaw_ffi::media::CLOSED;
 use vizdaw_ffi::record::{set_free_bytes, set_hold_finish, set_ring_frames};
+use vizdaw_ffi::rescue::rescue_untitled;
 use vizdaw_ffi::{
     EventKindRow, EventRow, MediaOriginRow, RecordSpecRow, Session, TickRange, VizError,
 };
@@ -63,6 +65,24 @@ fn untitled(g: &Serial, doc: Document) -> Arc<Session> {
     let s = Session::from_document(doc).unwrap();
     s.debug_set_trash_dir(Some(g.dir.path().join("Trash").display().to_string()));
     s
+}
+
+/// A scratch folder of the test's own until it ends: the override is
+/// process-wide, and [`Serial`] lets one test at a time run.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(g: &Serial) -> Scratch {
+        let p = g.dir.path().join("scratch");
+        vizdaw_ffi::media::set_scratch_dir(Some(p.clone()));
+        Scratch(p)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        vizdaw_ffi::media::set_scratch_dir(None);
+    }
 }
 
 /// 120 BPM at 48 kHz: one beat (Q ticks) is 24 000 frames.
@@ -1156,8 +1176,138 @@ fn an_untitled_close_that_cannot_trash_keeps_the_recordings() {
         package.extension().is_some_and(|e| e == "vizdaw"),
         "{package:?}"
     );
+    // What the session left was discarded: no launch offers it again.
+    let marked = package.join(CLOSED).is_file();
+    // A closed session that records after all has takes to lose again.
+    s.record(d.seq.0, spec()).unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    let open = !package.join(CLOSED).exists();
+    s.stop().unwrap();
+    s.close().unwrap();
+    let again = package.join(CLOSED).is_file();
     let _ = std::fs::remove_dir_all(&package);
     assert!(kept, "never unlinked");
+    assert!(marked, "marked closed");
+    assert!(open, "not closed while it records");
+    assert!(again, "marked closed again");
+}
+
+/// A take the session kept and told the user so (its track was removed
+/// while it recorded) is no discarded one: a close that cannot trash it
+/// leaves the package unmarked, and the next launch moves it to safety
+/// (preflight F7). The same package marked is left alone.
+#[test]
+fn an_untitled_close_that_kept_a_take_leaves_it_to_the_next_launch() {
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = Session::from_document(d.doc.clone()).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    let rel = s.record_state().unwrap().lanes[0].path.clone().unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    s.edit(
+        EditCommand::Lane {
+            edit: LaneEdit::Remove {
+                seq: d.seq.0,
+                lane: d.mic.0,
+            },
+        },
+        None,
+    )
+    .unwrap();
+    s.stop().unwrap();
+    let package = scratch_of(&rel);
+    s.close().unwrap();
+    assert!(package.join(&rel).is_file(), "never unlinked");
+    assert!(!package.join(CLOSED).exists(), "kept, so not closed");
+    // The next launch, with this VizDAW dead.
+    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    c.wait().unwrap();
+    let dead = package.with_file_name(format!("{}-1.vizdaw", c.id()));
+    std::fs::rename(&package, &dead).unwrap();
+    let into = g.dir.path().join("into");
+    std::fs::write(dead.join(CLOSED), b"").unwrap();
+    assert_eq!(rescue_untitled(&scratch.0, &into), None);
+    std::fs::remove_file(dead.join(CLOSED)).unwrap();
+    assert!(rescue_untitled(&scratch.0, &into).is_some());
+    let name = Path::new(&rel).file_name().unwrap();
+    assert!(into.join("Untitled").join(name).is_file());
+}
+
+/// An untitled project's Save As that cannot trash what the project did
+/// not carry says so and marks the scratch package: the next launch does
+/// not offer it again.
+#[test]
+fn a_save_as_the_trash_refused_marks_the_scratch_package() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = Session::from_document(d.doc.clone()).unwrap();
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    let unused = package.join("Media/Recorded/Mic 1971-01-01 000000.caf");
+    std::fs::copy(package.join(&rel), &unused).unwrap();
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    let problems = s.idle().unwrap().problems;
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains(&package.display().to_string())),
+        "{problems:?}"
+    );
+    assert!(pkg.join(&rel).is_file());
+    assert!(unused.is_file(), "never unlinked");
+    assert!(package.join(CLOSED).is_file());
+    assert!(!pkg.join(CLOSED).exists(), "not the project's own package");
+    s.close().unwrap();
+}
+
+/// Preflight F1: a VizDAW that got a dead VizDAW's pid never uses its
+/// packages, nor the marks in them, whatever its session numbers are.
+#[test]
+fn a_reused_pid_never_meets_an_old_package() {
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let packages = scratch.0.join(vizdaw_ffi::media::UNTITLED_DIR);
+    let pid = std::process::id();
+    // More than the sessions this binary makes; another process's start
+    // value too.
+    let old: Vec<_> = (1..=2000u32)
+        .flat_map(|n| [format!("{pid}-{n}"), format!("{pid}-18c0ffee-{n}")])
+        .map(|n| packages.join(format!("{n}.vizdaw")))
+        .collect();
+    for p in &old {
+        std::fs::create_dir_all(p.join("Media/Recorded")).unwrap();
+        std::fs::write(p.join("Media/Recorded/lost.caf"), b"lost").unwrap();
+        std::fs::write(p.join(CLOSED), b"").unwrap();
+    }
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    assert!(!old.contains(&package), "{package:?}");
+    assert_eq!(
+        package
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split('-')
+            .next(),
+        Some(pid.to_string().as_str()),
+        "the rescue reads the pid"
+    );
+    assert!(!package.join(CLOSED).exists());
+    s.close().unwrap();
+    assert!(!package.exists(), "its own package goes");
+    for p in &old {
+        assert!(p.join("Media/Recorded/lost.caf").is_file(), "{p:?}");
+        assert!(p.join(CLOSED).is_file());
+    }
+    let trash = trash_names(&g.dir.path().join("Trash"));
+    assert!(!trash.iter().any(|n| n.contains("lost")), "{trash:?}");
 }
 
 /// Pre-flight I3: a take whose lane was removed while recording is kept
