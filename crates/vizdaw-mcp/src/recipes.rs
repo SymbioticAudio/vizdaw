@@ -22,7 +22,8 @@ const END: &str =
     "End the request with end_request, and tell the composer what was added and what changed.";
 const NO_FITTING: &str = "If list_plugins has no fitting effect, say so, set up the bus with multi-q only, and suggest the kind of plug-in to install.";
 
-/// Ruling 6's six recipes, in its order, then plan 8f's `coaching`.
+/// Ruling 6's six recipes, in its order, then the stems import's
+/// `stems_synths`, then plan 8f's `coaching`.
 pub const RECIPES: &[Recipe] = &[
     Recipe {
         name: "starter_project",
@@ -96,6 +97,20 @@ pub const RECIPES: &[Recipe] = &[
             "A fade is fader points from the level to \u{2212}144 dB; a ride is a few fader points across a phrase, a dB or two up or down; a sweep is points on a filter's cutoff parameter from plugin_params.",
             "Use the target's own units.",
             "For a region's own fade, set its shape with region.set_fade_shape through change.",
+            END,
+        ],
+    },
+    Recipe {
+        name: "stems_synths",
+        title: "Choose software synths for imported stems",
+        steps: &[
+            BEGIN,
+            "Read show_tracks and find the MIDI tracks with no destination; their names say the instrument. Leave out any track that already plays something: track.set_instrument refuses it.",
+            "Read list_plugins for instruments and choose one per track by name; search the web with your own tools if unsure which fit. Use built-in-synth only when no plug-in fits and one sound will do: every track given built-in-synth plays the song's one Built-in Synth, with one shared sound, and the song's first Built-in Synth may already have a sound set (drums, for example). Never promise a sound per track.",
+            "Tell the composer the list, such as \"Bass MIDI to this synth\", and drop any track they want to leave as it is.",
+            "Plan one track.set_instrument per track in one change: the composer sees the list and says yes.",
+            "Each of those MIDI tracks stays muted and its audio stem is left as it was. Tell the composer to unmute the MIDI track and mute the stem to hear the synth; do not change a mute yourself.",
+            "Never write or change notes.",
             END,
         ],
     },
@@ -242,7 +257,7 @@ mod tests {
 
     #[test]
     fn every_recipe_begins_and_ends_a_request() {
-        assert_eq!(RECIPES.len(), 7);
+        assert_eq!(RECIPES.len(), 8);
         for r in RECIPES {
             // Coaching reads the time records and starts no request.
             if r.name == "coaching" {
@@ -252,6 +267,38 @@ mod tests {
             assert_eq!(r.steps.first(), Some(&BEGIN), "{}", r.name);
             assert_eq!(r.steps.last(), Some(&END), "{}", r.name);
         }
+    }
+
+    /// Stems import Task 9: the recipe for synths on imported stems.
+    #[test]
+    fn stems_synths_is_a_recipe_with_the_whole_story() {
+        let r = find("stems_synths").unwrap();
+        assert_eq!(r.title, "Choose software synths for imported stems");
+        assert_eq!(r.steps.first(), Some(&BEGIN));
+        assert_eq!(r.steps.last(), Some(&END));
+        let all = r.steps.join("\n");
+        assert!(all.contains("track.set_instrument"), "{all}");
+        assert!(all.contains("unmute"), "{all}");
+        assert!(all.contains("Never write or change notes."), "{all}");
+        // Built-in Synth: one shared sound, maybe already set.
+        assert!(all.contains("one shared sound"), "{all}");
+        assert!(all.contains("may already have a sound set"), "{all}");
+        // It sits just before coaching, which is last.
+        let at = RECIPES.iter().position(|x| x.name == "stems_synths");
+        assert_eq!(at, Some(RECIPES.len() - 2));
+        assert_eq!(RECIPES.last().unwrap().name, "coaching");
+        // It takes no argument.
+        let listed = prompts_list();
+        let p = listed["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "stems_synths")
+            .unwrap();
+        assert!(
+            p.get("arguments")
+                .is_none_or(|a| a.as_array().is_some_and(Vec::is_empty))
+        );
     }
 
     /// Plan 8e Task 6b: the release-fixes changes in their recipes, each

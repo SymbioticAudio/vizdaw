@@ -284,7 +284,7 @@ fn export_names() -> Vec<&'static str> {
 fn show_tracks_tool() -> Value {
     json!({
         "name": SHOW_TRACKS,
-        "description": "List the song's tracks and mixer strips, with their kinds and colours and which ones Co-Producer added. Changes nothing.",
+        "description": "List the song's tracks and mixer strips, with their kinds, what each track plays, their colours and which ones Co-Producer added. Changes nothing.",
         "inputSchema": object_schema(Map::new(), Vec::new()),
         "annotations": {"readOnlyHint": true},
     })
@@ -309,7 +309,7 @@ fn list_plugins_tool() -> Value {
     );
     json!({
         "name": LIST_PLUGINS,
-        "description": "List the installed plug-ins Co-Producer may use: instruments and effects the composer has not turned off in the Plugin Manager, and VizDAW's built-ins (multi-q, the EQ; built-in-synth). Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq or track_new_plugin_instrument. Changes nothing.",
+        "description": "List the installed plug-ins Co-Producer may use: instruments and effects the composer has not turned off in the Plugin Manager, and VizDAW's built-ins (multi-q, the EQ; built-in-synth). Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq, track_new_plugin_instrument or track.set_instrument. Changes nothing.",
         "inputSchema": object_schema(props, Vec::new()),
         "annotations": {"readOnlyHint": true},
     })
@@ -614,7 +614,7 @@ fn recipes_tool() -> Value {
     );
     json!({
         "name": RECIPES,
-        "description": "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.",
+        "description": "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves, synths for imported stems and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.",
         "inputSchema": object_schema(props, Vec::new()),
         "annotations": {"readOnlyHint": true},
     })
@@ -1124,10 +1124,23 @@ pub fn tracks_answer(document: &Value, mixer: &Value) -> (String, Value) {
     for (i, l) in lanes.iter().enumerate().take(MAX_SHOWN) {
         let (name, kind) = (shown(l.get("name"), "?"), shown(l.get("kind"), "?"));
         let mark = if flag(l) { ADDED } else { "" };
-        text.push_str(&format!("\n- Track {}, {name}: {kind}{mark}", i + 1));
+        // The destination's name, or none (a track nothing plays).
+        let destination = l
+            .get("destination")
+            .and_then(Value::as_str)
+            .map(|d| safe(d, MAX_ITEM_PART, true));
+        let plays = match &destination {
+            Some(d) => format!("plays {d}"),
+            None => "no destination".into(),
+        };
+        text.push_str(&format!(
+            "\n- Track {}, {name}: {kind}, {plays}{mark}",
+            i + 1
+        ));
         tracks.push(json!({
             "seq": seq, "lane": l.get("id").cloned().unwrap_or(Value::Null), "n": i + 1,
-            "name": name, "kind": kind, "co_producer": flag(l),
+            "name": name, "kind": kind, "destination": destination,
+            "co_producer": flag(l),
         }));
     }
     if lanes.len() > MAX_SHOWN {
