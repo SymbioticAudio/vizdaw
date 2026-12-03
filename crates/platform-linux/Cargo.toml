@@ -5,14 +5,20 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
-# Nothing here is for Linux only: the crate builds, is linted and has its
-# logic tested on the Mac too. The two system libraries are opened at run time.
+# The crate builds, is linted and has its logic tested on the Mac too; only
+# rtkit's zbus (below) is for Linux alone. The two system libraries are
+# opened at run time.
 [dependencies]
 core-engine = { path = "../core-engine" }
 libc = "0.2"
 libloading = "0.8"
 rtrb = "0.4"
 serde_json = "1"
+
+# Real-time workers through rtkit (`rt.rs`): the version and features
+# `vizdaw-gpui` already builds, so no new crate.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5.13.2", default-features = false, features = ["async-io", "blocking-api"] }
 
 [features]
 # The private PipeWire daemon of the live tests (`testing`).
