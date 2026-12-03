@@ -297,6 +297,10 @@ mod tests {
     /// A trim drag snaps again and again on one file: it opens once.
     #[test]
     fn repeated_snaps_open_the_file_once() {
+        // The session publishes the process's surface claims.
+        let _g = crate::surfaces::CLAIMS_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::host::force_offline();
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("a.caf");
