@@ -659,8 +659,8 @@ pub unsafe fn link_add_listener(
 /// already is left alone.
 ///
 /// # Safety
-/// The loop is locked, and the object the hook listens to is still live or
-/// the hook is zeroed or removed.
+/// The loop is locked or stopped, and the object the hook listens to is
+/// still live, or the hook is zeroed or was removed by this function.
 pub unsafe fn hook_remove(hook: *mut spa_hook) {
     // SAFETY: a linked hook's neighbours are live; the library set `removed`.
     // Both are cleared first: a second call must not reach neighbours that

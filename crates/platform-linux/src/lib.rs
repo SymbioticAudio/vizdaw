@@ -7,9 +7,10 @@
 //! `tests/ffi_headers.rs` compares the declarations with the installed
 //! headers (`docs/testing/linux-audio-build.md`).
 //!
-//! All `unsafe` lives in `pipewire/ffi.rs`, `seq/ffi.rs` (there also through
-//! `cabi.rs`'s `functions!`), `cycle.rs` and `clock.rs`, with a `// SAFETY:`
-//! comment per block.
+//! All `unsafe` lives in `pipewire/ffi.rs`, `pipewire/client.rs`,
+//! `pipewire/backend.rs`, `seq/ffi.rs` (there also through `cabi.rs`'s
+//! `functions!`), `cycle.rs` and `clock.rs`, with a `// SAFETY:` comment per
+//! block.
 #![cfg(unix)]
 #![deny(missing_docs)]
 #![cfg_attr(
@@ -25,5 +26,9 @@
 pub mod cabi;
 pub mod clock;
 pub mod cycle;
+pub mod hal;
+pub mod permission;
 pub mod pipewire;
 pub mod seq;
+#[cfg(feature = "test-daemon")]
+pub mod testing;

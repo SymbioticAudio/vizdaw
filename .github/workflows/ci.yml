@@ -109,6 +109,17 @@ jobs:
           # The same for the PipeWire and ALSA headers that platform-linux's
           # declarations are compared with (ignored off Linux).
           VIZDAW_REQUIRE_LINUX_HEADERS: "1"
+      - name: PipeWire backend (Linux, private daemon)
+        # A daemon of its own with null devices (platform_linux::testing).
+        # Nothing here asserts that there are no xruns: the runner may have
+        # no real-time rights.
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: timeout -k 10 1500 cargo test -p platform-linux --features test-daemon --test pipewire_live -- --test-threads 1 --nocapture
+        env:
+          # A missing daemon or library fails these tests instead of
+          # skipping them.
+          VIZDAW_LIVE_PIPEWIRE: "1"
       - name: CLAP and VST3 X11 editors and plug-in containers (Linux, virtual X server)
         if: runner.os == 'Linux'
         timeout-minutes: 10
