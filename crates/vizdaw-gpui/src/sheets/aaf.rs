@@ -541,13 +541,19 @@ fn body_button(
     click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let b = SheetButton::new(title, ButtonRole::Plain);
-    button_face(id, &b)
+    let face = button_face(id, &b)
         .child(scope.control("button", a11y, true))
         .when_some(help, with_help)
         .on_click(move |_, window, cx| {
             click(window, cx);
             cx.stop_propagation();
-        })
+        });
+    // An ID of its own around it: the sheet's own buttons have the same
+    // faces, and two with one ID lose clicks to each other.
+    div()
+        .id(("sheet-body-button", id))
+        .flex_none()
+        .child(face)
         .into_any_element()
 }
 
