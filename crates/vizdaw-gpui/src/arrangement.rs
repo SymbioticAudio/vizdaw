@@ -132,8 +132,8 @@ pub mod colors {
     pub fn beat_line() -> Hsla {
         bar_line().opacity(0.35)
     }
-    pub fn separator() -> u32 {
-        current().surface.separator.rgb
+    pub fn separator() -> Hsla {
+        paint(current().surface.separator)
     }
     /// A ruler tick and the fade lines (`text.secondary`).
     pub fn tick() -> u32 {
@@ -864,7 +864,7 @@ pub(crate) fn menu_list(id: &'static str, scope: &RegistryScope) -> PopupList {
         .py_1()
         .bg(rgb(bar_colors::list()))
         .border_1()
-        .border_color(rgb(bar_colors::border()))
+        .border_color(bar_colors::border())
         .round_md()
         .shadow_md()
         .text_color(rgb(bar_colors::text()));
@@ -875,7 +875,7 @@ pub(crate) fn menu_separator() -> AnyElement {
     div()
         .h(px(1.))
         .my_1()
-        .bg(rgb(bar_colors::border()))
+        .bg(bar_colors::border())
         .into_any_element()
 }
 
@@ -1647,7 +1647,7 @@ impl TimeLayer {
             }
             window.paint_quad(fill(
                 canvas_rect(o, 0., RULER_HEIGHT - 1., w, 1.),
-                rgb(colors::separator()),
+                colors::separator(),
             ));
         });
     }
@@ -2008,7 +2008,7 @@ impl Prepared {
         window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
             self.time.paint_grid(o, window);
             for y in &self.separators {
-                window.paint_quad(fill(rect(0., *y, w, 1.), rgb(colors::separator())));
+                window.paint_quad(fill(rect(0., *y, w, 1.), colors::separator()));
             }
             for b in &self.blocks {
                 paint_block(b, &rect, window, cx);

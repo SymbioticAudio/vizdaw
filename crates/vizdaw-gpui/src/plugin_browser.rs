@@ -232,7 +232,7 @@ pub fn view(
             .w(px(WIDTH))
             .bg(rgb(colors::list()))
             .border_1()
-            .border_color(rgb(colors::border()))
+            .border_color(colors::border())
             .round_md()
             .shadow_md()
             .on_mouse_down_out(move |e: &MouseDownEvent, window, cx| on_outside(e, window, cx)),

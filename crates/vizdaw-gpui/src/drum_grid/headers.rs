@@ -174,7 +174,7 @@ pub(super) fn row_headers(
             .bottom_0()
             .w(px(w))
             .h(px(1.))
-            .bg(rgb(colors::separator()));
+            .bg(colors::separator());
         match b.kind {
             DrumBandKindRow::Header { lane } => {
                 let Some(l) = state.lanes.get(lane as usize) else {
@@ -323,7 +323,7 @@ pub(super) fn row_headers(
         .overflow_hidden()
         .bg(rgb(colors::ruler()))
         .border_r_1()
-        .border_color(rgb(colors::separator()))
+        .border_color(colors::separator())
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, window, cx| {

@@ -668,7 +668,7 @@ impl Prepared {
         window.paint_quad(fill(bounds, rgb(colors::canvas())));
         window.paint_quad(fill(r(self.ruler), rgb(colors::ruler())));
         window.paint_quad(fill(r(self.gutter), rgb(colors::ruler())));
-        let sep = rgb(colors::separator());
+        let sep = colors::separator();
         window.paint_quad(fill(
             r(Rect {
                 x: 0.,

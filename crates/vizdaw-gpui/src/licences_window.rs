@@ -139,7 +139,7 @@ impl LicencesWindow {
             .flex_col()
             .bg(rgb(t.surface_panel))
             .border_r_1()
-            .border_color(rgb(t.surface_separator))
+            .border_color(gpui::rgba(t.separator))
             .child(group.this("group", FILES_LABEL, true))
             .child(rows.clip());
         for (n, e) in self.model.entries.iter().enumerate() {

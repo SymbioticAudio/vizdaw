@@ -391,7 +391,7 @@ fn picker(
         .gap_2()
         .round_md()
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .bg(rgb(colors::button()))
         .cursor_pointer()
         .child(chosen.clone())
@@ -434,7 +434,7 @@ fn picker(
                             .py_1()
                             .bg(rgb(colors::list()))
                             .border_1()
-                            .border_color(rgb(colors::border()))
+                            .border_color(colors::border())
                             .round_md()
                             .children(rows),
                     ),
@@ -569,7 +569,7 @@ impl Sheet for ExportMidiSheet {
                 .h(px(TRACKS_HEIGHT))
                 .overflow_y_scroll()
                 .border_1()
-                .border_color(rgb(colors::border()))
+                .border_color(colors::border())
                 .round_md()
                 .px_2()
                 .py_1()

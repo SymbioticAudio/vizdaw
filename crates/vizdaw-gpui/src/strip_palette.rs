@@ -55,7 +55,9 @@ pub struct StripTokens {
     pub surface_panel: u32,
     pub surface_raised: u32,
     pub surface_inset: u32,
-    pub surface_separator: u32,
+    /// 0xRRGGBBAA: the hairline keeps the alpha its token carries
+    /// (draw it with `gpui::rgba`).
+    pub separator: u32,
     pub focus_ring: u32,
     pub accent: u32,
     pub on_accent: u32,
@@ -110,7 +112,7 @@ pub const CLASSIC_LIGHT: StripTokens = StripTokens {
     surface_panel: 0xDDDDDD,
     surface_raised: 0xEEEEEE,
     surface_inset: 0xFFFFFF,
-    surface_separator: 0x7A7A7A,
+    separator: 0x7A7A7AFF,
     focus_ring: 0x1F4FBF,
     accent: 0x1F4FBF,
     on_accent: 0xFFFFFF,
@@ -184,7 +186,7 @@ impl StripTokens {
             surface_panel: t.surface.panel.rgb,
             surface_raised: t.surface.raised.rgb,
             surface_inset: t.surface.inset.rgb,
-            surface_separator: t.surface.separator.rgb,
+            separator: t.surface.separator.rgba(),
             focus_ring: t.surface.focus_ring.rgb,
             accent: t.accent.accent.rgb,
             on_accent: t.accent.on_accent.rgb,

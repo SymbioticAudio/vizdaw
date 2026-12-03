@@ -122,7 +122,7 @@ pub(crate) fn popup(
         .gap_2()
         .round_md()
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .bg(rgb(colors::button()))
         .cursor_pointer()
         .child(chosen.clone())
@@ -172,7 +172,7 @@ pub(crate) fn popup(
                             .py_1()
                             .bg(rgb(colors::list()))
                             .border_1()
-                            .border_color(rgb(colors::border()))
+                            .border_color(colors::border())
                             .round_md()
                             .children(rows),
                     ),

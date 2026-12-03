@@ -960,7 +960,7 @@ impl ModifyPanel {
             .rounded(px(t.radius))
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(t.surface_separator))
+            .border_color(gpui::rgba(t.separator))
             .child(group.this("group", label, true));
         for (n, &title) in titles.iter().enumerate() {
             let on = n == chosen;
@@ -1013,7 +1013,7 @@ fn button(
         .items_center()
         .rounded(px(t.radius))
         .border_1()
-        .border_color(rgb(t.surface_separator))
+        .border_color(gpui::rgba(t.separator))
         .whitespace_nowrap()
         .map(|d| {
             if default {
@@ -1193,14 +1193,14 @@ impl Render for ModifyPanel {
             )
         });
         self.drop_undrawn_fields(window, cx);
-        let divider = || div().flex_none().h(px(1.)).bg(rgb(t.surface_separator));
+        let divider = || div().flex_none().h(px(1.)).bg(gpui::rgba(t.separator));
         let body = div()
             .id("modify-body")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .border_t_1()
-            .border_color(rgb(t.surface_separator))
+            .border_color(gpui::rgba(t.separator))
             .flex()
             .flex_col()
             .gap_2()
@@ -1287,7 +1287,7 @@ impl Render for ModifyPanel {
             .gap_2()
             .p_2()
             .border_t_1()
-            .border_color(rgb(t.surface_separator))
+            .border_color(gpui::rgba(t.separator))
             .child(field)
             .child(save)
             .child(div().flex_1())

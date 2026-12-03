@@ -83,7 +83,7 @@ impl MenuBar {
             .px_1()
             .bg(rgb(colors::bar()))
             .border_b_1()
-            .border_color(rgb(colors::border()));
+            .border_color(colors::border());
         for (index, spec) in self.model.menus.iter().enumerate() {
             bar = bar.child(self.title(index, spec, scope, cx));
         }
@@ -179,7 +179,7 @@ impl MenuBar {
             .py_1()
             .bg(rgb(colors::list()))
             .border_1()
-            .border_color(rgb(colors::border()))
+            .border_color(colors::border())
             .round_md()
             .shadow_md();
         let mut list = popup_list(frame, scope);
@@ -188,7 +188,7 @@ impl MenuBar {
                 ItemSpec::Separator => div()
                     .h(px(1.))
                     .my_1()
-                    .bg(rgb(colors::border()))
+                    .bg(colors::border())
                     .into_any_element(),
                 ItemSpec::Heading(title) => {
                     Self::row(row, title, None, false, None, scope).into_any_element()

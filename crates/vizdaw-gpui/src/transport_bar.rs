@@ -184,6 +184,7 @@ impl BarState {
 /// own control, the nearest semantic token stands in.
 pub mod colors {
     use crate::appearance::current;
+    use gpui::Hsla;
     use vizdaw_app::theme::Theme;
 
     /// `base` with `over` laid on it at `alpha` (0.0 to 1.0).
@@ -256,8 +257,8 @@ pub mod colors {
         current().surface.inset.rgb
     }
     /// A hairline (`surface.separator`).
-    pub fn border() -> u32 {
-        current().surface.separator.rgb
+    pub fn border() -> Hsla {
+        crate::arrangement::colors::paint(current().surface.separator)
     }
     /// A document window's background (`surface.window`).
     pub fn window() -> u32 {
@@ -1245,7 +1246,7 @@ fn bar_menu_list(
         .py_1()
         .bg(rgb(colors::list()))
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()));
@@ -1367,7 +1368,7 @@ fn separator() -> AnyElement {
         .flex_none()
         .w(px(1.))
         .h(px(18.))
-        .bg(rgb(tokens.surface_separator))
+        .bg(gpui::rgba(tokens.separator))
         .into_any_element()
 }
 
@@ -1590,7 +1591,7 @@ fn field_popover(
         .p_3()
         .bg(rgb(colors::list()))
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()))
@@ -1773,7 +1774,7 @@ fn more_menu(
         .py_1()
         .bg(rgb(colors::list()))
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()));
@@ -2160,7 +2161,7 @@ fn faults_popover(
         .max_w(px(3. * FAULTS_MIN_WIDTH))
         .bg(rgb(colors::list()))
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()));

@@ -179,7 +179,7 @@ impl PluginManagerWindow {
             .flex_none()
             .rounded(px(t.radius))
             .border_1()
-            .border_color(rgb(t.surface_separator))
+            .border_color(gpui::rgba(t.separator))
             .overflow_hidden();
         for &f in FormatFilter::available() {
             let on = self.model.format == f;
@@ -217,7 +217,7 @@ impl PluginManagerWindow {
             .text_size(px(12.))
             .bg(rgb(t.surface_panel))
             .border_b_1()
-            .border_color(rgb(t.surface_separator))
+            .border_color(gpui::rgba(t.separator))
             .child(picker);
         // The progress, in the tree only while a scan runs.
         let mut line = div()
@@ -268,7 +268,7 @@ impl PluginManagerWindow {
             .text_size(px(11.))
             .text_color(rgb(t.text_secondary))
             .border_b_1()
-            .border_color(rgb(t.surface_separator));
+            .border_color(gpui::rgba(t.separator));
         for (i, title) in COLUMNS.iter().enumerate() {
             header = header.child(
                 column(i, div().relative())
@@ -329,7 +329,7 @@ impl PluginManagerWindow {
             .size(px(14.))
             .rounded(px(3.))
             .border_1()
-            .border_color(rgb(t.surface_separator))
+            .border_color(gpui::rgba(t.separator))
             .bg(rgb(if on { t.accent } else { t.surface_inset }))
             .opacity(if can_toggle { 1. } else { 0.45 })
             .flex()
@@ -429,7 +429,7 @@ fn button(
         .py(px(2.))
         .rounded(px(t.radius))
         .border_1()
-        .border_color(rgb(t.surface_separator))
+        .border_color(gpui::rgba(t.separator))
         .bg(rgb(t.surface_inset))
         .text_color(rgb(t.text_primary))
         .opacity(if enabled { 1. } else { 0.45 })
@@ -470,7 +470,7 @@ impl Render for PluginManagerWindow {
             .text_size(px(11.))
             .text_color(rgb(t.text_secondary))
             .border_t_1()
-            .border_color(rgb(t.surface_separator))
+            .border_color(gpui::rgba(t.separator))
             .children(off)
             .child(
                 div()

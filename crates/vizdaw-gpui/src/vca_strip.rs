@@ -240,7 +240,7 @@ fn rename_popover(
         .p(px(8.))
         .rounded(px(t.radius))
         .border_1()
-        .border_color(rgb(t.surface_separator))
+        .border_color(gpui::rgba(t.separator))
         .bg(rgb(t.surface_raised))
         .child(
             div()

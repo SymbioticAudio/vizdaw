@@ -46,7 +46,7 @@ fn the_arrangement_takes_the_theme(cx: &mut TestAppContext) {
     let light = use_theme(cx, "classic-light");
     assert_eq!(colors::canvas(), light.surface.inset.rgb);
     assert_eq!(colors::ruler(), light.surface.panel.rgb);
-    assert_eq!(colors::separator(), light.surface.separator.rgb);
+    assert_eq!(colors::separator(), colors::paint(light.surface.separator));
     assert_eq!(colors::label(), light.text.primary.rgb);
     assert_eq!(colors::tick(), light.text.secondary.rgb);
     assert_eq!(colors::playhead(), light.state.record.rgb);
@@ -227,7 +227,7 @@ fn a_plugin_window_header_takes_the_theme(cx: &mut TestAppContext) {
     let c = window_colours();
     assert_eq!(c.background, light.surface.window.rgb);
     assert_eq!(c.header, light.surface.panel.rgb);
-    assert_eq!(c.divider, light.surface.separator.rgb);
+    assert_eq!(c.divider, colors::paint(light.surface.separator));
     assert_eq!(c.text, light.text.primary.rgb);
     assert_eq!(c.dim, light.text.secondary.rgb);
     assert_eq!(c.button, light.surface.raised.rgb);

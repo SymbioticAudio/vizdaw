@@ -178,11 +178,11 @@ fn chip(
         .text_color(rgb(colours.1))
         .whitespace_nowrap()
         .border_2()
-        .border_color(rgb(if selected {
-            colors::accent()
+        .border_color(if selected {
+            gpui::Hsla::from(rgb(colors::accent()))
         } else {
             colors::border()
-        }))
+        })
 }
 
 impl State {

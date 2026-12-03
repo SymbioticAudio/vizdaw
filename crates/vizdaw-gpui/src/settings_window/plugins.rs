@@ -331,7 +331,7 @@ impl SettingsWindow {
                 .h(px(1.))
                 .my(px(6.))
                 .flex_none()
-                .bg(rgb(t.surface_separator)),
+                .bg(gpui::rgba(t.separator)),
         );
         body = body.child(toggle).child(form_row(PICKER, picker, scope));
         if let Some(n) = note {

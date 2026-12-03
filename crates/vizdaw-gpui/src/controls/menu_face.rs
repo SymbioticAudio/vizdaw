@@ -37,7 +37,7 @@ pub fn menu_face(
         .px(px(4.))
         .rounded(px(k.radius))
         .border_1()
-        .border_color(rgb(k.surface_separator))
+        .border_color(gpui::rgba(k.separator))
         .bg(rgb(k.surface_inset))
         .text_size(px(10.))
         .opacity(if enabled { 1. } else { 0.45 })

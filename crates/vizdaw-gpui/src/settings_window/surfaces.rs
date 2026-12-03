@@ -53,7 +53,7 @@ fn button(
                 .py(px(2.))
                 .rounded(px(t.radius))
                 .border_1()
-                .border_color(rgb(t.surface_separator))
+                .border_color(gpui::rgba(t.separator))
                 .bg(rgb(t.surface_inset))
                 .text_color(rgb(t.text_primary))
                 .cursor_pointer()

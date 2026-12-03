@@ -794,7 +794,7 @@ impl TrackHeaders {
                     .h(px(RULER_HEIGHT))
                     .flex_none()
                     .border_b_1()
-                    .border_color(rgb(colors::border())),
+                    .border_color(colors::border()),
             )
             .child(
                 div()
@@ -814,7 +814,7 @@ impl TrackHeaders {
             .h_full()
             .flex_none()
             .child(column)
-            .child(div().w(px(1.)).h_full().bg(rgb(colors::border())))
+            .child(div().w(px(1.)).h_full().bg(colors::border()))
             .into_any_element()
     }
 
@@ -972,7 +972,7 @@ impl TrackHeaders {
             .h(px(ROW_HEIGHT))
             .flex_none()
             .border_b_1()
-            .border_color(rgb(colors::border()))
+            .border_color(colors::border())
             .when(selected, |d| {
                 d.bg(crate::arrangement::with_alpha(
                     crate::arrangement::colors::selection(),
@@ -1247,7 +1247,7 @@ fn add_menu(scope: &mut RegistryScope, cx: &mut Context<DocumentWindow>) -> AnyE
         .py_1()
         .bg(rgb(colors::list()))
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()));

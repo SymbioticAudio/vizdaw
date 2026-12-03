@@ -169,7 +169,7 @@ impl AddSurfaceSheet {
                 .py_1()
                 .bg(rgb(t.surface_raised))
                 .border_1()
-                .border_color(rgb(t.surface_separator))
+                .border_color(gpui::rgba(t.separator))
                 .rounded(px(t.radius))
                 .text_color(rgb(t.text_primary));
             // The other pickers' lists open in this one's place.
