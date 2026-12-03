@@ -32,6 +32,7 @@ pub mod control;
 pub mod creative;
 pub mod dawproject;
 pub mod drum;
+pub mod durable;
 pub mod edit;
 pub mod editor;
 pub mod error;

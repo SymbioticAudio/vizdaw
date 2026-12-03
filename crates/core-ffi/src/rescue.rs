@@ -8,6 +8,7 @@
 //! process is the claim: only one rename can win. A VizDAW that dies after
 //! its claim leaves a dead pid's package again, for the next launch.
 
+use crate::durable::{make_dir, sync_dir, write_copy};
 use crate::error::VizError;
 use crate::media::{CLOSED, UNTITLED_DIR};
 use crate::record::RECORDED_DIR;
@@ -254,11 +255,7 @@ fn claim(package: &Path) -> io::Result<Option<PathBuf>> {
 /// exclusive, so nothing in it can be replaced. Its entry, and those of the
 /// folders made on the way, are on disk when this returns.
 fn new_folder(into: &Path) -> io::Result<PathBuf> {
-    let missing: Vec<&Path> = into
-        .ancestors()
-        .take_while(|p| !p.as_os_str().is_empty() && !p.exists())
-        .collect();
-    fs::create_dir_all(into)?;
+    make_dir(into)?;
     for n in 1..=MAX_NAMES {
         let folder = into.join(if n == 1 {
             "Untitled".into()
@@ -270,12 +267,7 @@ fn new_folder(into: &Path) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
             Ok(()) => {}
         }
-        let synced = missing
-            .iter()
-            .filter_map(|p| p.parent())
-            .chain([into])
-            .try_for_each(sync_dir);
-        if let Err(e) = synced {
+        if let Err(e) = sync_dir(into) {
             let _ = fs::remove_dir(&folder);
             return Err(e);
         }
@@ -384,31 +376,6 @@ fn place_by_copy(from: &Path, to: &Path) -> io::Result<()> {
             return Err(e);
         }
     }
-    Ok(())
-}
-
-/// Writes `from`'s bytes and modified time to `out`, synced; the length.
-fn write_copy(from: &Path, mut out: fs::File) -> io::Result<u64> {
-    let mut source = fs::File::open(from)?;
-    let modified = source.metadata()?.modified()?;
-    io::copy(&mut source, &mut out)?;
-    out.set_modified(modified)?;
-    out.sync_all()?;
-    let length = source.metadata()?.len();
-    if out.metadata()?.len() != length {
-        return Err(io::Error::other("the copy has another length"));
-    }
-    Ok(length)
-}
-
-#[cfg(unix)]
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    fs::File::open(dir)?.sync_all()
-}
-
-/// Folders cannot be opened to be synced here.
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 

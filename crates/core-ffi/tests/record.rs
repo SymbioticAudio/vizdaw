@@ -26,6 +26,7 @@ use core_model::time::Tick;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use vizdaw_ffi::durable::{DiskFault, set_disk_faults};
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input, set_fake_microphone_denied};
 use vizdaw_ffi::media::CLOSED;
 use vizdaw_ffi::record::{set_free_bytes, set_hold_finish, set_ring_frames};
@@ -49,6 +50,7 @@ fn serial(input: Option<FakeInput>) -> Serial {
     set_free_bytes(None);
     set_ring_frames(None);
     set_hold_finish(false);
+    set_disk_faults(&[]);
     set_fake_microphone_denied(false);
     vizdaw_ffi::host::inject_stop_recording_fault(false);
     reset_host();
@@ -1192,6 +1194,16 @@ fn an_untitled_close_that_cannot_trash_keeps_the_recordings() {
     assert!(again, "marked closed again");
 }
 
+/// Runs the rescue on `package` as the next launch would, with this VizDAW
+/// dead.
+fn rescue_as_dead(package: &Path, parent: &Path, into: &Path) {
+    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    c.wait().unwrap();
+    let dead = package.with_file_name(format!("{}-1.vizdaw", c.id()));
+    std::fs::rename(package, &dead).unwrap();
+    assert!(rescue_untitled(parent, into).is_some());
+}
+
 /// A take the session kept and told the user so (its track was removed
 /// while it recorded) is no discarded one: a close that cannot trash it
 /// leaves the package unmarked, and the next launch moves it to safety
@@ -1235,18 +1247,19 @@ fn an_untitled_close_that_kept_a_take_leaves_it_to_the_next_launch() {
     assert!(into.join("Untitled").join(name).is_file());
 }
 
-/// An untitled project's Save As that cannot trash what the project did
-/// not carry says so and marks the scratch package: the next launch does
-/// not offer it again.
+/// An untitled project's Save As that cannot trash a take the project did
+/// not carry says so and leaves the scratch package unmarked: the take is
+/// nowhere else, so the next launch moves it to safety.
 #[test]
-fn a_save_as_the_trash_refused_marks_the_scratch_package() {
+fn a_take_save_as_left_behind_is_not_hidden() {
     let g = serial(Some(FakeInput::Signals));
-    let _scratch = Scratch::new(&g);
+    let scratch = Scratch::new(&g);
     let d = doc(8, false, true);
     let s = Session::from_document(d.doc.clone()).unwrap();
     let rel = one_take(&s, &d);
     let package = scratch_of(&rel);
-    let unused = package.join("Media/Recorded/Mic 1971-01-01 000000.caf");
+    let name = "Mic 1971-01-01 000000.caf";
+    let unused = package.join("Media/Recorded").join(name);
     std::fs::copy(package.join(&rel), &unused).unwrap();
     let pkg = g.dir.path().join("P.vizdaw");
     s.save_as(pkg.display().to_string()).unwrap();
@@ -1259,9 +1272,149 @@ fn a_save_as_the_trash_refused_marks_the_scratch_package() {
     );
     assert!(pkg.join(&rel).is_file());
     assert!(unused.is_file(), "never unlinked");
+    assert!(!package.join(CLOSED).exists(), "not hidden");
+    s.close().unwrap();
+    let into = g.dir.path().join("into");
+    rescue_as_dead(&package, &scratch.0, &into);
+    assert!(into.join("Untitled").join(name).is_file());
+}
+
+/// Only an edit copy was left: every take is in the saved project, so the
+/// next launch must not offer their scratch originals as lost.
+#[test]
+fn a_save_as_that_left_only_an_edit_copy_marks_the_package() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = Session::from_document(d.doc.clone()).unwrap();
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    let edit = package.join("Media/Edits/x.caf");
+    std::fs::create_dir_all(edit.parent().unwrap()).unwrap();
+    std::fs::write(&edit, b"edit").unwrap();
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    assert!(edit.is_file());
+    assert!(pkg.join(&rel).is_file());
     assert!(package.join(CLOSED).is_file());
     assert!(!pkg.join(CLOSED).exists(), "not the project's own package");
     s.close().unwrap();
+}
+
+/// Task 1 review, Minor 3: everything was saved, but the scratch package
+/// could not be removed.
+#[cfg(unix)]
+#[test]
+fn a_scratch_package_that_stays_after_a_clean_save_as_is_marked() {
+    use std::os::unix::fs::PermissionsExt;
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    let shut = package.join("Other");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::write(shut.join("x"), b"x").unwrap();
+    let mode = |m| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    if std::fs::write(shut.join("probe"), b"").is_ok() {
+        eprintln!("skipped: permissions do not bind this user");
+        return;
+    }
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    mode(0o755);
+    assert!(pkg.join(&rel).is_file());
+    assert!(shut.join("x").is_file(), "the removal was refused");
+    assert!(package.join(CLOSED).is_file());
+    s.close().unwrap();
+}
+
+/// A take the project names that Save As could not carry (here its name is
+/// a broken link) keeps the scratch package, unmarked, and is told.
+#[cfg(unix)]
+#[test]
+fn a_take_save_as_could_not_read_keeps_the_scratch_package() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    let away = package.join("away.caf");
+    std::fs::rename(package.join(&rel), &away).unwrap();
+    std::os::unix::fs::symlink("nowhere", package.join(&rel)).unwrap();
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    assert!(!pkg.join(&rel).exists());
+    assert!(away.is_file(), "the scratch package stays");
+    assert!(!package.join(CLOSED).exists());
+    let problems = s.idle().unwrap().problems;
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains(&package.display().to_string())),
+        "{problems:?}"
+    );
+    s.close().unwrap();
+}
+
+/// Save As to another disk: while the copy, its length or a sync reports an
+/// error the save fails and the scratch package is whole; the same Save As
+/// works once the disk does. Also where the takes are hard links.
+#[test]
+fn a_save_as_removes_nothing_before_the_takes_are_on_disk() {
+    use DiskFault::{Copy, FileSync, FolderSync, Link, Short};
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    for (n, (faults, then)) in [
+        (vec![Link, Copy], vec![Link]),
+        (vec![Link, Short], vec![Link]),
+        (vec![Link, FileSync], vec![Link]),
+        (vec![Link, FolderSync], vec![Link]),
+        (vec![FileSync], vec![]),
+        (vec![FolderSync], vec![]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        set_disk_faults(&[]);
+        let d = doc(8, false, true);
+        let s = untitled(&g, d.doc.clone());
+        let rel = one_take(&s, &d);
+        let package = scratch_of(&rel);
+        let bytes = std::fs::read(package.join(&rel)).unwrap();
+        // In a folder Save As makes.
+        let pkg = g.dir.path().join(format!("new {n}/P.vizdaw"));
+        set_disk_faults(&faults);
+        // Again: what a try left must not pass for saved. With no folder
+        // synced, each try gets one step further: the package, its media
+        // folder, the take, and the take found there.
+        for _ in 0..4 {
+            let r = s.save_as(pkg.display().to_string());
+            assert!(matches!(r, Err(VizError::Io { .. })), "{faults:?}: {r:?}");
+            assert_eq!(std::fs::read(package.join(&rel)).unwrap(), bytes);
+            assert!(!package.join(CLOSED).exists());
+            assert!(!pkg.join("project.json").exists(), "{faults:?}");
+            assert_eq!(s.path().unwrap(), None);
+        }
+        if faults.contains(&FolderSync) {
+            // The take is there by now: it is synced all the same.
+            assert!(pkg.join(&rel).is_file());
+            set_disk_faults(&[FileSync]);
+            assert!(s.save_as(pkg.display().to_string()).is_err());
+            assert!(package.join(&rel).is_file());
+        }
+        set_disk_faults(&then);
+        s.save_as(pkg.display().to_string()).unwrap();
+        assert_eq!(std::fs::read(pkg.join(&rel)).unwrap(), bytes);
+        assert_eq!(trash_names(&pkg.join("Media/Recorded")).len(), 1);
+        assert!(!package.exists());
+        s.close().unwrap();
+    }
+    set_disk_faults(&[]);
+    assert!(trash_names(&g.dir.path().join("Trash")).is_empty());
 }
 
 /// Preflight F1: a VizDAW that got a dead VizDAW's pid never uses its

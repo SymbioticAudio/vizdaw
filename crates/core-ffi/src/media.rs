@@ -2,6 +2,7 @@
 //! 19, 22): where the files live, which are offline and why, the rows the
 //! app shows, and copying files into a package on save.
 
+use crate::durable::{link_or_copy, make_dir, sync_dir, sync_file};
 use crate::error::VizError;
 use core_media::caf::{CafReader, hash_file};
 use core_media::import::{CafImporter, MediaImporter};
@@ -9,7 +10,7 @@ use core_media::stream::MediaFile;
 use core_model::document::{Document, MediaOrigin};
 use core_model::event::EventBody;
 use core_model::ids::MediaId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Why a media item cannot play.
@@ -139,7 +140,8 @@ fn used_percent(spans: Option<&Vec<(u64, u64)>>, len: u64) -> f32 {
 /// packages, `<pid>-<start>-<session>.vizdaw` each ([`own_package`]).
 pub const UNTITLED_DIR: &str = "VizDAW-untitled";
 
-/// The file that says a session closed this package itself: what it left was discarded.
+/// The file that says a session is done with this package: what it left was
+/// discarded, or is in the project it was saved as.
 pub const CLOSED: &str = "closed";
 
 /// Marks the untitled package `package` as [`CLOSED`]: the next launch
@@ -318,6 +320,11 @@ pub fn rows(doc: &Document, offline: &BTreeMap<MediaId, OfflineReasonRow>) -> Ve
 /// replaced atomically: copied to a temp file beside it, then renamed over
 /// it. Files of `to` not named are left alone. Missing sources are skipped
 /// (they stay offline).
+///
+/// When this returns, every file it took care of is synced and as long as
+/// its source, and so are the folders that name them, up to the one `to`
+/// is in: the first Save As removes the originals (slice 10r). One sync a
+/// file and one a folder.
 pub fn copy_media(
     media: &BTreeMap<String, Option<String>>,
     from: &Path,
@@ -326,12 +333,11 @@ pub fn copy_media(
     if from == to {
         return Ok(());
     }
+    make_dir(to).map_err(io)?;
+    let mut folders = BTreeSet::new();
     for (path, hash) in media {
         let (src, dst) = (from.join(path), to.join(path));
         if !src.is_file() {
-            continue;
-        }
-        if dst.exists() && same_audio(&src, &dst, hash.as_deref()) {
             continue;
         }
         let Some(dir) = dst.parent() else {
@@ -339,21 +345,40 @@ pub fn copy_media(
                 message: format!("no folder for {}", dst.display()),
             });
         };
-        std::fs::create_dir_all(dir).map_err(io)?;
+        // Up to the package: an earlier try may have made them, unsynced.
+        folders.extend(
+            dir.ancestors()
+                .take_while(|d| d.starts_with(to))
+                .map(Path::to_path_buf),
+        );
+        if dst.exists() && same_audio(&src, &dst, hash.as_deref()) {
+            // Perhaps from a Save As that failed after this file.
+            sync_file(&dst).map_err(io)?;
+            continue;
+        }
+        make_dir(dir).map_err(io)?;
         let name = dst
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let tmp = dir.join(format!(".{name}.{}{TMP_SUFFIX}", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
-        // A hard link when both are on one volume; else a copy.
-        let placed = std::fs::hard_link(&src, &tmp)
-            .or_else(|_| std::fs::copy(&src, &tmp).map(|_| ()))
-            .and_then(|()| std::fs::rename(&tmp, &dst));
-        if let Err(e) = placed {
+        if let Err(e) = link_or_copy(&src, &tmp).and_then(|()| std::fs::rename(&tmp, &dst)) {
             let _ = std::fs::remove_file(&tmp);
             return Err(io(e));
         }
+    }
+    folders.insert(to.to_path_buf());
+    // The package's own name, also when an earlier try made it.
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty());
+    folders.extend(parent.map(Path::to_path_buf));
+    for f in &folders {
+        sync_dir(f).map_err(io)?;
+    }
+    // The folders above may be as new (made in the save panel), but not all
+    // can be opened or synced, and most are old: best effort.
+    for above in parent.into_iter().flat_map(|p| p.ancestors().skip(1)) {
+        let _ = sync_dir(above);
     }
     Ok(())
 }

@@ -2507,6 +2507,7 @@ impl Session {
                 // into the new package. A titled session has no scratch
                 // package.
                 let scratch = crate::media::scratch_root(self.id);
+                let root = inner.root(self.id);
                 let trash = crate::retention::trash_dir(inner.trash_dir.as_deref());
                 let mut carried: std::collections::BTreeSet<String> = inner
                     .history
@@ -2515,22 +2516,37 @@ impl Session {
                     .collect();
                 carried.extend(inner.recorded_keep());
                 let recorded = crate::record::RECORDED_DIR;
-                let left = crate::external::trash_files_in(
+                let edits = crate::external::trash_files_in(
                     &scratch.join(crate::external::EDITS_DIR),
                     trash.as_deref(),
                     &crate::external::partial,
-                ) + crate::external::trash_files_in(
+                );
+                // Media only the scratch package holds: recordings the Trash
+                // refused, and files the project names that the save could
+                // not read (slice 10r).
+                let only_here = crate::external::trash_files_in(
                     &scratch.join(recorded),
                     trash.as_deref(),
                     &|name| carried.contains(&format!("{recorded}/{name}")),
-                );
-                if left == 0 {
-                    let _ = std::fs::remove_dir_all(&scratch);
-                } else {
+                ) + carried
+                    .iter()
+                    .filter(|rel| !root.join(rel).is_file() && !gone(&scratch.join(rel)))
+                    .count();
+                let left = edits + only_here;
+                if left > 0 {
                     inner.news.problems.push(format!(
                         "{left} recordings or edit copies were left in {}.",
                         scratch.display()
                     ));
+                } else if let Err(e) = std::fs::remove_dir_all(&scratch)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("VizDAW: {}: not removed ({e})", scratch.display());
+                }
+                // The takes still in it are copies of the saved project's:
+                // no later launch offers them as lost. Not when one is only
+                // here: nothing else would move it to safety.
+                if only_here == 0 && scratch.is_dir() {
                     crate::media::mark_closed(&scratch);
                 }
                 inner.reload_host(self.id);
@@ -6087,6 +6103,11 @@ fn remove_unkept(root: &Path, rel: &str, keep: &std::collections::BTreeSet<Strin
     if !keep.contains(&rel.to_lowercase()) {
         let _ = std::fs::remove_file(root.join(rel));
     }
+}
+
+/// Nothing is named `path`, and the system says so.
+fn gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Removes the files of a job that was never applied (`root` is the
