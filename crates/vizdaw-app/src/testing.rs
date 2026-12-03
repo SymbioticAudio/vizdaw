@@ -5758,7 +5758,7 @@ struct CoreState {
     /// What `default_eq_note` answers.
     eq_note: Option<String>,
     /// What `eq_choices` answers.
-    eq_choices: Vec<vizdaw_ffi::bundled::DefaultEqRow>,
+    eq_choices: Vec<CatalogRowFfi>,
     /// The build has no bundled EQ / no bundled AU.
     no_bundled_eq: bool,
     no_bundled_au: bool,
@@ -5894,9 +5894,20 @@ impl FakeCore {
         self.st().eq_note = note.map(str::to_owned);
     }
 
-    /// What `eq_choices` answers from now on.
+    /// What `eq_choices` answers from now on: `rows`, all by Acme.
     pub fn set_eq_choices(&self, rows: Vec<vizdaw_ffi::bundled::DefaultEqRow>) {
-        self.st().eq_choices = rows;
+        let row = |r: vizdaw_ffi::bundled::DefaultEqRow| {
+            let mut c = catalog_row(
+                &r.name,
+                "Acme",
+                r.format,
+                PluginKindTag::Effect,
+                PluginStatusRow::Ok,
+            );
+            c.plugin.id = r.id;
+            c
+        };
+        self.st().eq_choices = rows.into_iter().map(row).collect();
     }
 
     /// The bundled EQ's name (`None`: the build has none) and whether the
@@ -6389,7 +6400,7 @@ impl CoreCalls for FakeCore {
             dest.unwrap_or_else(|| "/Library/Audio/Plug-Ins/Components".into())
         ))
     }
-    fn eq_choices(&self) -> Vec<vizdaw_ffi::bundled::DefaultEqRow> {
+    fn eq_choices(&self) -> Vec<CatalogRowFfi> {
         self.source("eq_choices", |s| s.eq_choices.clone())
     }
     fn surfaces_load(&self) -> Result<(), VizError> {

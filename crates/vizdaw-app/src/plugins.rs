@@ -98,6 +98,23 @@ pub fn format_label(format: PluginFormatTag) -> &'static str {
     }
 }
 
+/// The formats, in the order every picker lists their folders. (A Linux
+/// catalog has no AU, so its pickers have no such folder.)
+pub const FORMATS: [PluginFormatTag; 3] = [
+    PluginFormatTag::Au,
+    PluginFormatTag::Clap,
+    PluginFormatTag::Vst3,
+];
+
+/// A format's folder in the plug-in pickers.
+pub fn format_folder(format: PluginFormatTag) -> &'static str {
+    match format {
+        PluginFormatTag::Au => "AU Plug-ins",
+        PluginFormatTag::Clap => "CLAP Plug-ins",
+        PluginFormatTag::Vst3 => "VST3 Plug-ins",
+    }
+}
+
 /// The catalog's key for `plugin`.
 pub fn plugin_key(plugin: &PluginRefRow) -> PluginKey {
     PluginKey {

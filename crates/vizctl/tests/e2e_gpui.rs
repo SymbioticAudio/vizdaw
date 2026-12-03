@@ -4972,6 +4972,96 @@ fn gpui_plugin_inserts_and_eq_over_the_channel() {
     app.quit();
 }
 
+/// Clicks the open menu's item `title` in `window`.
+fn click_item(app: &mut App, window: &Value, title: &str) {
+    let item = wait_in_tree(app, window, title, |n| find_role(n, "menuitem", title));
+    app.call("ui.click", json!({"window": window, "element": item["id"]}));
+}
+
+/// The instrument menu and the effect browser keep the formats apart: the
+/// test bundles as CLAP and VST3 (both have a "Test Gain"), each in its
+/// format's folder; the picked instrument is checked there.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_plugins_are_picked_from_their_formats_folders() {
+    let home = temp_home();
+    seed_catalog(
+        home.path(),
+        &[test_plugins::bundle()],
+        &[test_plugins::vst3_bundle()],
+    );
+    let (mut app, w) = start_demo(home.path());
+    app.call("command.run", json!({"id": "window.mixer", "window": w}));
+    let mixer = wait_for_mixer_window(&mut app);
+    let slot = "Built-in Synth, instrument";
+    let synth = wait_in_tree(&mut app, &mixer, slot, |n| find_role(n, "button", slot));
+    app.call("ui.click", json!({"window": mixer, "element": synth["id"]}));
+    let open = wait_in_tree(&mut app, &mixer, "the instrument menu", |n| {
+        find_role(n, "menuitem", "Open Editor").map(|_| n.clone())
+    });
+    for folder in ["CLAP Plug-ins", "VST3 Plug-ins"] {
+        assert!(find_role(&open, "menuitem", folder).is_some(), "{open}");
+    }
+    assert!(find_role(&open, "menuitem", "AU Plug-ins").is_none());
+    for item in ["VST3 Plug-ins", "VizDAW"] {
+        click_item(&mut app, &mixer, item);
+    }
+    wait_in_tree(&mut app, &mixer, "Test Synth", |n| {
+        find_role(n, "menuitem", "Test Synth")
+    });
+    for item in ["CLAP Plug-ins", "VizDAW", "Test Synth 4-Out"] {
+        click_item(&mut app, &mixer, item);
+    }
+    let slot = "Test Synth 4-Out, instrument";
+    let loaded = wait_in_tree(&mut app, &mixer, slot, |n| find_role(n, "button", slot));
+    assert_eq!(loaded["value"], "Test Synth 4-Out (CLAP)", "{loaded}");
+    app.call(
+        "ui.click",
+        json!({"window": mixer, "element": loaded["id"]}),
+    );
+    for item in ["CLAP Plug-ins", "VizDAW"] {
+        click_item(&mut app, &mixer, item);
+    }
+    wait_in_tree(&mut app, &mixer, "the loaded plug-in checked", |n| {
+        find_role(n, "menuitem", "Test Synth 4-Out").filter(|i| i["selected"] == true)
+    });
+    app.call("ui.key", json!({"window": mixer, "key": "escape"}));
+
+    // The effect browser: "Test Gain" once in each format's folder; a
+    // closed folder is closed the next time too.
+    let gains = |n: &Value| -> Option<Vec<String>> {
+        let rows = children_of(n, "Plugin Browser")?;
+        let gains = rows.as_array()?.iter();
+        let gains = gains.filter(|r| r["label"] == "Test Gain");
+        Some(
+            gains
+                .filter_map(|r| Some(r["value"].as_str()?.into()))
+                .collect(),
+        )
+    };
+    let add = |app: &mut App, label: &str| {
+        let plus = wait_in_tree(app, &mixer, label, |n| find_role(n, "button", label));
+        app.call("ui.click", json!({"window": mixer, "element": plus["id"]}));
+    };
+    let label = "Add an effect to Master";
+    add(&mut app, label);
+    let shown = wait_in_tree(&mut app, &mixer, "the browser", gains);
+    assert_eq!(shown, ["CLAP", "VST3"]);
+    let clap = wait_in_tree(&mut app, &mixer, "the CLAP folder", |n| {
+        find_role(n, "disclosure", "CLAP Plug-ins")
+    });
+    app.call("ui.click", json!({"window": mixer, "element": clap["id"]}));
+    let only_vst3 = |n: &Value| gains(n).filter(|g| *g == ["VST3"]);
+    wait_in_tree(&mut app, &mixer, "the closed folder", only_vst3);
+    app.call("ui.key", json!({"window": mixer, "key": "escape"}));
+    wait_in_tree(&mut app, &mixer, "no browser", |n| {
+        find_group(n, "Plugin Browser").is_none().then_some(())
+    });
+    add(&mut app, label);
+    wait_in_tree(&mut app, &mixer, "the closed folder again", only_vst3);
+    app.quit();
+}
+
 /// The status text of the Plugin Manager row named `name`, if listed.
 fn manager_status(nodes: &Value, name: &str) -> Option<String> {
     let row = find_role(nodes, "row", name)?;

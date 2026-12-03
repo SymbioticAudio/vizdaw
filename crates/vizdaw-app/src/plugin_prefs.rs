@@ -15,10 +15,11 @@ use serde_json::{Value, json};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::bundled::DefaultEqRow;
 use vizdaw_ffi::catalog::{CatalogRowFfi, PluginKindTag, PluginStatusRow};
-use vizdaw_ffi::snapshot::PluginFormatTag;
+use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
 
 use crate::alerts::error_message;
 use crate::commands::Ran;
+use crate::plugins::FORMATS;
 use crate::prefs::Prefs;
 use crate::session::CoreCalls;
 
@@ -27,6 +28,9 @@ pub const NEW_CHANNEL_EQ_KEY: &str = "newChannelEq";
 /// The preferences key of the chosen EQ: `{"format","id","name"}`; absent
 /// is Multi-Q.
 pub const EQ_KEY: &str = "newChannelEqPlugin";
+/// The preferences key of the plug-in pickers' closed folders: the
+/// formats' names (`["au"]`); absent, every folder is open.
+pub const CLOSED_FOLDERS_KEY: &str = "closedPluginFolders";
 /// Multi-Q's own CLAP ID, never offered as a second item.
 pub const MULTIQ_CLAP_ID: &str = "com.dusk-audio.multi-q";
 /// The line shown, and the install's answer, when the build has no EQ.
@@ -44,7 +48,7 @@ pub const PLUGIN_COMMANDS: &[&str] = &[
 /// core's note.
 #[derive(Debug, Clone, Default)]
 pub struct EqRead {
-    pub choices: Vec<DefaultEqRow>,
+    pub choices: Vec<CatalogRowFfi>,
     pub note: Option<String>,
 }
 
@@ -64,13 +68,14 @@ pub enum InstallOutcome {
 pub struct PluginPrefs {
     new_channel_eq: bool,
     default_eq: Option<DefaultEqRow>,
-    eq_choices: Vec<DefaultEqRow>,
+    eq_choices: Vec<CatalogRowFfi>,
     note: Option<String>,
     status: Option<String>,
     bundled_eq_name: Option<String>,
     bundled_au_present: bool,
     install_destination: Option<String>,
     problem: Option<String>,
+    closed_folders: Vec<PluginFormatTag>,
 }
 
 /// The format's name in the stored choice and the command's prefix.
@@ -105,9 +110,44 @@ fn read_eq(v: &Value) -> Option<DefaultEqRow> {
     })
 }
 
+/// The formats stored under `key`; a damaged value is none, an unknown
+/// name is left out.
+fn read_formats(prefs: &Prefs, key: &str) -> Vec<PluginFormatTag> {
+    let names = prefs.raw(key).and_then(Value::as_array);
+    let stored = |f: &PluginFormatTag| {
+        names.is_some_and(|n| n.iter().any(|v| v.as_str() == Some(format_name(*f))))
+    };
+    FORMATS.into_iter().filter(stored).collect()
+}
+
+/// Stores `formats` under `key` (none: nothing is stored).
+fn write_formats(prefs: &mut Prefs, key: &str, formats: &[PluginFormatTag]) -> Result<(), String> {
+    if formats.is_empty() {
+        return prefs.remove_raw(key);
+    }
+    let names: Vec<&str> = formats.iter().map(|f| format_name(*f)).collect();
+    prefs.set_raw(key, json!(names))
+}
+
+/// `formats` with `format` in it or not.
+fn with_format(
+    formats: &[PluginFormatTag],
+    format: PluginFormatTag,
+    held: bool,
+) -> Vec<PluginFormatTag> {
+    let holds = |f: &PluginFormatTag| {
+        if *f == format {
+            held
+        } else {
+            formats.contains(f)
+        }
+    };
+    FORMATS.into_iter().filter(holds).collect()
+}
+
 /// The picker's items from the catalog's rows: usable (ok or not yet
 /// validated), enabled effects with an ID, Multi-Q's CLAP left out.
-pub fn eq_choices_from(rows: &[CatalogRowFfi]) -> Vec<DefaultEqRow> {
+pub fn eq_choices_from(rows: &[CatalogRowFfi]) -> Vec<CatalogRowFfi> {
     rows.iter()
         .filter(|r| {
             r.kind == Some(PluginKindTag::Effect)
@@ -119,12 +159,17 @@ pub fn eq_choices_from(rows: &[CatalogRowFfi]) -> Vec<DefaultEqRow> {
                 )
                 && !(r.plugin.format == PluginFormatTag::Clap && r.plugin.id == MULTIQ_CLAP_ID)
         })
-        .map(|r| DefaultEqRow {
-            format: r.plugin.format,
-            id: r.plugin.id.clone(),
-            name: r.plugin.name.clone(),
-        })
+        .cloned()
         .collect()
+}
+
+/// The choice `plugin` is.
+pub fn eq_of(plugin: &PluginRefRow) -> DefaultEqRow {
+    DefaultEqRow {
+        format: plugin.format,
+        id: plugin.id.clone(),
+        name: plugin.name.clone(),
+    }
 }
 
 impl Default for PluginPrefs {
@@ -141,6 +186,7 @@ impl Default for PluginPrefs {
             bundled_au_present: false,
             install_destination: None,
             problem: None,
+            closed_folders: Vec::new(),
         }
     }
 }
@@ -176,7 +222,25 @@ impl PluginPrefs {
             bundled_au_present: core.bundled_au_present(),
             install_destination: None,
             problem: None,
+            closed_folders: read_formats(prefs, CLOSED_FOLDERS_KEY),
         }
+    }
+
+    /// The formats whose folders the plug-in pickers show closed.
+    pub fn closed_folders(&self) -> &[PluginFormatTag] {
+        &self.closed_folders
+    }
+
+    /// Opens or closes `format`'s folder in every plug-in picker, for this
+    /// run even when the write fails.
+    pub fn set_folder_open(
+        &mut self,
+        format: PluginFormatTag,
+        open: bool,
+        prefs: &mut Prefs,
+    ) -> Result<(), String> {
+        self.closed_folders = with_format(&self.closed_folders, format, !open);
+        write_formats(prefs, CLOSED_FOLDERS_KEY, &self.closed_folders)
     }
 
     /// Where installs go (`None`, the app's: the user's Components
@@ -204,7 +268,7 @@ impl PluginPrefs {
     }
 
     /// The installed effects the picker offers, as last read by `refresh`.
-    pub fn eq_choices(&self) -> &[DefaultEqRow] {
+    pub fn eq_choices(&self) -> &[CatalogRowFfi] {
         &self.eq_choices
     }
 
@@ -213,7 +277,7 @@ impl PluginPrefs {
         self.default_eq.as_ref().is_none_or(|c| {
             self.eq_choices
                 .iter()
-                .any(|r| r.format == c.format && r.id == c.id)
+                .any(|r| r.plugin.format == c.format && r.plugin.id == c.id)
         })
     }
 
@@ -475,8 +539,8 @@ pub fn run_plugins_with(
             let row = model
                 .eq_choices()
                 .iter()
-                .find(|r| r.format == format && r.id == plugin_id)
-                .cloned()
+                .find(|r| r.plugin.format == format && r.plugin.id == plugin_id)
+                .map(|r| eq_of(&r.plugin))
                 .ok_or_else(|| {
                     ControlError::new(
                         ErrorCode::UnknownId,

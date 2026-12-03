@@ -6,8 +6,8 @@ use core_control::registry::ArgValue;
 use serde_json::json;
 use vizdaw_app::Prefs;
 use vizdaw_app::plugin_prefs::{
-    EQ_KEY, InstallOutcome, MULTIQ_CLAP_ID, NEW_CHANNEL_EQ_KEY, NO_BUNDLED_EQ, NOT_IN_THIS_BUILD,
-    PluginPrefs, eq_choices_from, run_plugins,
+    CLOSED_FOLDERS_KEY, EQ_KEY, InstallOutcome, MULTIQ_CLAP_ID, NEW_CHANNEL_EQ_KEY, NO_BUNDLED_EQ,
+    NOT_IN_THIS_BUILD, PluginPrefs, eq_choices_from, eq_of, run_plugins,
 };
 use vizdaw_app::testing::FakeCore;
 use vizdaw_ffi::VizError;
@@ -91,6 +91,38 @@ fn persists() {
         pushed(&core2, "set_new_channel_eq"),
         ["set_new_channel_eq(false)"]
     );
+}
+
+/// The pickers' closed folders live in the preferences: all open at first,
+/// kept across launches; a damaged value is all open.
+#[test]
+fn closed_folders_persist() {
+    use PluginFormatTag::{Au, Clap, Vst3};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("prefs.json");
+    let mut prefs = Prefs::at(&file);
+    let core = FakeCore::new();
+    let mut p = model(&mut prefs, &core);
+    assert!(p.closed_folders().is_empty());
+    p.set_folder_open(Vst3, false, &mut prefs).unwrap();
+    p.set_folder_open(Au, false, &mut prefs).unwrap();
+    p.set_folder_open(Au, false, &mut prefs).unwrap();
+    assert_eq!(p.closed_folders(), [Au, Vst3]);
+    let mut prefs = Prefs::at(&file);
+    assert_eq!(prefs.raw(CLOSED_FOLDERS_KEY), Some(&json!(["au", "vst3"])));
+    let mut p = model(&mut prefs, &core);
+    assert_eq!(p.closed_folders(), [Au, Vst3]);
+    p.set_folder_open(Au, true, &mut prefs).unwrap();
+    p.set_folder_open(Vst3, true, &mut prefs).unwrap();
+    assert_eq!(Prefs::at(&file).raw(CLOSED_FOLDERS_KEY), None);
+    for damaged in [json!("au"), json!({"au": true}), json!(7)] {
+        prefs.set_raw(CLOSED_FOLDERS_KEY, damaged).unwrap();
+        assert!(model(&mut prefs, &core).closed_folders().is_empty());
+    }
+    prefs
+        .set_raw(CLOSED_FOLDERS_KEY, json!(["clap", 3, "other"]))
+        .unwrap();
+    assert_eq!(model(&mut prefs, &core).closed_folders(), [Clap]);
 }
 
 #[test]
@@ -478,8 +510,12 @@ fn eq_choices_are_usable_effects_minus_the_multiq_clap() {
         ),
         row("vizdaw.test.unknown", "Unknown", Clap, None, Ok, true),
     ];
+    let choices: Vec<DefaultEqRow> = eq_choices_from(&rows)
+        .iter()
+        .map(|r| eq_of(&r.plugin))
+        .collect();
     assert_eq!(
-        eq_choices_from(&rows),
+        choices,
         vec![
             gain(),
             DefaultEqRow {

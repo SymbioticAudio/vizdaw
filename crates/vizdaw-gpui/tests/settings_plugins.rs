@@ -110,6 +110,13 @@ impl Setup {
         vcx.run_until_parked();
     }
 
+    /// Picks [`gain`] in the open EQ picker.
+    fn pick_gain(&mut self) {
+        for item in ["CLAP Plug-ins", "Acme", "Test Gain (CLAP)"] {
+            self.click("menuitem", item);
+        }
+    }
+
     fn enabled(&mut self, role: &str, label: &str) -> bool {
         self.find(role, label)
             .unwrap_or_else(|| panic!("no {role} {label}"))
@@ -213,7 +220,7 @@ fn a_failed_write_shows_the_problem_line(cx: &mut TestAppContext) {
     );
     s.click("checkbox", SWITCH);
     s.click("menu", PICKER);
-    s.click("menuitem", "Test Gain (CLAP)");
+    s.pick_gain();
     assert!(
         problem(&mut s)
             .expect("the problem after the pick")
@@ -227,7 +234,10 @@ fn the_picker_offers_the_installed_effects_and_sets_the_choice(cx: &mut TestAppC
     let mut s = setup(cx, |c| c.set_eq_choices(vec![gain()]));
     s.click("menu", PICKER);
     assert!(s.find("menuitem", "Multi-Q (built in)").is_some());
-    s.click("menuitem", "Test Gain (CLAP)");
+    // The effects are in their formats' folders, by maker in them.
+    assert!(s.find("menuitem", "Test Gain (CLAP)").is_none());
+    s.pick_gain();
+    assert!(s.find("menuitem", "CLAP Plug-ins").is_none(), "it closed");
     assert_eq!(
         s.find("menu", PICKER).unwrap().value.as_deref(),
         Some("Test Gain (CLAP)")
@@ -278,6 +288,8 @@ fn the_choices_are_read_off_the_ui_thread_when_the_tab_shows(cx: &mut TestAppCon
     // Before the read lands nothing claims the choice is missing; after,
     // the item is there.
     s.click("menu", PICKER);
+    s.click("menuitem", "CLAP Plug-ins");
+    s.click("menuitem", "Acme");
     assert!(s.find("menuitem", "Test Gain (CLAP)").is_some());
     let threads = s.core.read_threads("eq_choices");
     assert_eq!(threads.len(), 1, "read once when the tab showed");

@@ -49,7 +49,7 @@ use vizdaw_ffi::{
     OpenOptions, ProjectFormatRow, ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow,
     SnapshotRow, SongInfoRow,
 };
-use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
+use vizdaw_ffi::{BuiltinSound, CatalogRowFfi, EditorResize, EditorSize};
 use vizdaw_ffi::{ClickRow, InputInfoRow, OverviewRows};
 
 /// What a plugin timer tick brought (the core's `IdleUpdate`, the parts
@@ -1612,7 +1612,7 @@ pub trait CoreCalls: Send + Sync {
     /// The installed effects the EQ picker offers (the plug-in catalog's
     /// usable, enabled effects, Multi-Q's own CLAP left out). Reads the
     /// catalog: call it off the UI thread when it may be slow.
-    fn eq_choices(&self) -> Vec<DefaultEqRow> {
+    fn eq_choices(&self) -> Vec<CatalogRowFfi> {
         live_catalog()
             .and_then(|c| c.rows())
             .map(|rows| crate::plugin_prefs::eq_choices_from(&rows))

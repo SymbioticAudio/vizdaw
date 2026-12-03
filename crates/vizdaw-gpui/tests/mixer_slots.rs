@@ -1050,10 +1050,12 @@ fn clicking_the_instrument_slot_opens_the_instrument_menu(cx: &mut TestAppContex
         s.items(),
         [
             ("Open Editor".into(), true, false),
-            ("Acme".into(), true, false),
-            ("V".into(), true, false),
+            ("CLAP Plug-ins".into(), true, false),
         ]
     );
+    // The makers are in their format's folder.
+    s.click("menuitem", "CLAP Plug-ins");
+    assert_eq!(s.titles()[2..], ["Acme", "V"]);
     assert!(!s.is_open(Subject::Plugin(53)), "a click opens no window");
     // The loaded plug-in is checked; picking it sends nothing.
     s.click("menuitem", "V");
@@ -1063,6 +1065,7 @@ fn clicking_the_instrument_slot_opens_the_instrument_menu(cx: &mut TestAppContex
     assert!(s.fake.destination_plugins().is_empty());
     // Another maker's instrument replaces it and opens its window.
     s.click("button", "Pad, instrument");
+    s.click("menuitem", "CLAP Plug-ins");
     s.click("menuitem", "Acme");
     s.click("menuitem", "Keys");
     let picked = s.fake.destination_plugins();
@@ -1085,12 +1088,145 @@ fn clicking_the_instrument_slot_opens_the_instrument_menu(cx: &mut TestAppContex
     // Built-in Synth (none focused) and opens the new slot's window.
     s.click("button", "Built-in Synth, instrument");
     assert_eq!(s.items()[0], ("Open Editor".into(), false, false));
+    s.click("menuitem", "CLAP Plug-ins");
     s.click("menuitem", "Acme");
     s.click("menuitem", "Keys");
     let picked = s.fake.destination_plugins();
     assert_eq!(picked.len(), 2);
     assert_eq!(picked[1].0, 8);
     assert!(s.is_open(Subject::Plugin(908)));
+}
+
+/// "Synth One" by Acme, an instrument as AU and CLAP and an effect as AU,
+/// CLAP and VST3, and the VST3 effect Delay.
+fn one_name_in_several_formats() -> Vec<vizdaw_ffi::CatalogRowFfi> {
+    use vizdaw_ffi::snapshot::PluginFormatTag as F;
+    use vizdaw_ffi::{PluginKindTag as K, PluginStatusRow as St};
+    let mut rows: Vec<_> = [
+        (F::Vst3, K::Effect),
+        (F::Clap, K::Instrument),
+        (F::Clap, K::Effect),
+        (F::Au, K::Instrument),
+        (F::Au, K::Effect),
+    ]
+    .into_iter()
+    .map(|(f, k)| catalog_row("Synth One", "Acme", f, k, St::Ok))
+    .collect();
+    rows.push(catalog_row("Delay", "Beta", F::Vst3, K::Effect, St::Ok));
+    rows
+}
+
+/// Owner 2026-12-02: the instrument menu has a folder per format; the
+/// same-named plug-in of another format replaces the loaded one, and the
+/// slot's hover help names its format, its name in the tree as before.
+#[gpui::test]
+fn one_name_in_two_formats_is_told_apart_in_the_instrument_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    with_catalog(&mut s, one_name_in_several_formats());
+    s.click("button", "Built-in Synth, instrument");
+    assert_eq!(s.titles(), ["Open Editor", "AU Plug-ins", "CLAP Plug-ins"]);
+    s.click("menuitem", "AU Plug-ins");
+    s.click("menuitem", "Acme");
+    // Another folder closes the open one and its maker's submenu.
+    s.click("menuitem", "CLAP Plug-ins");
+    assert_eq!(s.titles()[3..], ["Acme"]);
+    s.click("menuitem", "Acme");
+    assert!(s.items().contains(&("Synth One".into(), true, false)));
+    s.click("menuitem", "Synth One");
+    assert!(s.titles().is_empty(), "the menu closed");
+    let picked = s.fake.destination_plugins();
+    assert_eq!(picked.len(), 1);
+    use vizdaw_ffi::snapshot::PluginFormatTag as F;
+    assert_eq!(picked[0].1.format, F::Clap);
+    // The slot's help, and the loaded one checked in its own folder only.
+    assert_eq!(
+        s.value("button", "Synth One, instrument").as_deref(),
+        Some("Synth One (CLAP)")
+    );
+    for (folder, checked) in [("AU Plug-ins", false), ("CLAP Plug-ins", true)] {
+        s.click("button", "Synth One, instrument");
+        s.click("menuitem", folder);
+        s.click("menuitem", "Acme");
+        assert!(
+            s.items().contains(&("Synth One".into(), true, checked)),
+            "{folder}: {:?}",
+            s.items()
+        );
+        s.cx.simulate_keystrokes("escape");
+        s.cx.run_until_parked();
+    }
+}
+
+/// The effect browser's folders: each opens and closes, all open at first;
+/// what is closed stays so in every browser and over a launch; a search
+/// shows every format's matches.
+#[gpui::test]
+fn the_browsers_format_folders_open_close_and_stay_so(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    with_catalog(&mut s, one_name_in_several_formats());
+    let rows = |s: &mut Setup| -> Vec<(String, String)> {
+        s.elements()
+            .into_iter()
+            .filter(|e| ["Synth One", "Delay"].contains(&&*e.label))
+            .filter_map(|e| Some((e.label, e.value?)))
+            .filter(|(_, v)| ["AU", "CLAP", "VST3"].contains(&&**v))
+            .collect()
+    };
+    let row = |n: &str, f: &str| (n.to_owned(), f.to_owned());
+    let folders = |s: &mut Setup| -> Vec<(String, bool)> {
+        s.elements()
+            .into_iter()
+            .filter(|e| e.role == "disclosure")
+            .map(|e| (e.label, e.selected))
+            .collect()
+    };
+    let state = |au, clap, vst3| {
+        vec![
+            ("AU Plug-ins".to_owned(), au),
+            ("CLAP Plug-ins".to_owned(), clap),
+            ("VST3 Plug-ins".to_owned(), vst3),
+        ]
+    };
+    s.click("button", "Add an effect to Audio 2");
+    assert_eq!(folders(&mut s), state(true, true, true));
+    let all = [
+        row("Synth One", "AU"),
+        row("Synth One", "CLAP"),
+        row("Synth One", "VST3"),
+        row("Delay", "VST3"),
+    ];
+    assert_eq!(rows(&mut s), all);
+    s.click("disclosure", "AU Plug-ins");
+    s.click("disclosure", "VST3 Plug-ins");
+    assert_eq!(folders(&mut s), state(false, true, false));
+    assert_eq!(rows(&mut s), [row("Synth One", "CLAP")]);
+    assert!(s.find("text", "Beta").is_none(), "its makers go too");
+    assert!(s.element("textfield", "Search").focused, "still typed into");
+    // A search shows every match, under its format's heading.
+    s.cx.simulate_input("one");
+    s.cx.run_until_parked();
+    assert_eq!(folders(&mut s), state(true, true, true));
+    assert_eq!(rows(&mut s), all[..3]);
+    s.cx.simulate_keystrokes("enter");
+    s.cx.run_until_parked();
+    assert!(s.fake.add_inserts().is_empty(), "three matches");
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    // Another strip's browser, and the next launch's preferences.
+    s.click("button", "EQ of Audio 2");
+    assert_eq!(folders(&mut s), state(false, true, false));
+    let kept = s
+        .app
+        .read_with(&s.cx, |a, _| a.prefs.raw("closedPluginFolders").cloned());
+    assert_eq!(kept, Some(serde_json::json!(["au", "vst3"])));
+    // Return picks the only match, in a closed folder too.
+    s.cx.simulate_input("delay");
+    s.cx.simulate_keystrokes("enter");
+    s.cx.run_until_parked();
+    assert_eq!(s.calls_like("set_eq"), ["set_eq(6,Some(\"x.Delay\"))"]);
+    s.click("button", "Add an effect to Audio 2");
+    s.click("disclosure", "AU Plug-ins");
+    assert_eq!(folders(&mut s), state(true, true, false));
 }
 
 #[gpui::test]
@@ -1317,6 +1453,11 @@ fn the_plugins_pane_browses_and_a_pick_goes_on_the_target_strip(cx: &mut TestApp
     let w = f64::from(f32::from(panel.bounds.size.width));
     assert_eq!(w, pane, "the pane's width, not the popover's {WIDTH}");
     assert!(!s.element("textfield", "Search").focused);
+    // The formats' folders, here too.
+    s.click("disclosure", "VST3 Plug-ins");
+    assert!(s.find("button", "Delay").is_none());
+    assert!(s.find("button", "Chorus").is_some());
+    s.click("disclosure", "VST3 Plug-ins");
     assert_eq!(s.value("button", "Delay").as_deref(), Some("VST3"));
     assert!(s.find("button", "Keys").is_none(), "effects only");
     // No strip to put it on: the status says so.

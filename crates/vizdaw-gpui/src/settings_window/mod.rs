@@ -243,6 +243,8 @@ pub struct SettingsWindow {
     /// The 1 Hz poll, alive only while the Audio tab shows.
     poll: Option<Task<()>>,
     menu: Option<AudioMenu>,
+    /// The EQ picker's open submenus: each depth's row.
+    eq_open: Vec<usize>,
     /// The command whose key the Keys tab awaits.
     recording: Option<&'static str>,
     /// What gives the recorder its keys, and what ends it when the
@@ -293,6 +295,7 @@ impl SettingsWindow {
             reading: false,
             poll: None,
             menu: None,
+            eq_open: vec![],
             recording: None,
             capture: None,
             activation: None,
@@ -869,6 +872,7 @@ impl SettingsWindow {
             self.menu = None;
         } else {
             self.menu = Some(which);
+            self.eq_open.clear();
             // The picker opens: the device list is read again.
             if which == AudioMenu::Device {
                 self.read_devices(cx);
