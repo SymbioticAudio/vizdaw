@@ -11,6 +11,7 @@ rust-version.workspace = true
 core-engine = { path = "../core-engine" }
 libc = "0.2"
 libloading = "0.8"
+rtrb = "0.4"
 serde_json = "1"
 
 [dev-dependencies]

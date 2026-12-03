@@ -4453,6 +4453,7 @@ dependencies = [
  "core-engine",
  "libc",
  "libloading",
+ "rtrb",
  "serde_json",
  "tempfile",
 ]
