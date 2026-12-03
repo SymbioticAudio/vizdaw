@@ -27,8 +27,9 @@ esac
 
 source="${VIZDAW_BRAND_SOURCE:-$root/../symbiotic-design}"
 [[ -e "$source/.git" ]] || die "no symbiotic-design checkout at $source" 3
-# Objects a partial clone lacks are not fetched.
-export GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0
+# Objects a partial clone lacks are not fetched. Git before 2.44 doesn't know
+# GIT_NO_LAZY_FETCH; with no protocol allowed its fetch is refused.
+export GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none GIT_OPTIONAL_LOCKS=0
 found="$(git -C "$source" rev-parse --verify "$tag^{commit}")" || die "$source has no tag $tag"
 [[ "$found" == "$commit" ]] || die "tag $tag in $source is $found, not $commit"
 
