@@ -154,7 +154,7 @@ impl AudioPackage for DpPackage {
 /// most have among the project rates; a tie goes to 48 kHz when it is one
 /// of the tied, else to the higher rate; with none at a project rate,
 /// 48 kHz.
-pub(crate) fn majority_rate(rates: impl Iterator<Item = u32>) -> u32 {
+pub fn majority_rate(rates: impl Iterator<Item = u32>) -> u32 {
     let mut counts: BTreeMap<u32, u32> = BTreeMap::new();
     for r in rates.filter(|r| AudioFormat::RATES.contains(r)) {
         let n = counts.entry(r).or_insert(0);

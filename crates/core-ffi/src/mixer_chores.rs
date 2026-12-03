@@ -19,17 +19,18 @@ use crate::catalog::PluginKindTag;
 use crate::error::VizError;
 use crate::guard::ffi_guard;
 use crate::snapshot::ParamRow;
+use crate::tracks;
 use core_control::registry::{
     self, ArgValue, GROUP_COLOURS, GROUP_IDS, MIXER_IDS, NULL_TEXT, VCA_MODE_NAMES,
 };
 use core_host::PluginKind;
 use core_host::bundled::{MULTIQ_AU_ID, MULTIQ_CLAP_ID};
 use core_host::catalog::{Catalog, CatalogEntry, PluginStatus};
-use core_model::command::{Command, GroupCmd, MixerCmd};
+use core_model::command::{Command, GroupCmd, LaneCmd, MixerCmd};
 use core_model::diff::shown_name;
 use core_model::document::{Document, SlotOwner};
 use core_model::groups::{Link, VCA_MODES, group_gains, group_of, linked};
-use core_model::ids::{GroupId, PluginInstanceId, StripId, VcaId};
+use core_model::ids::{DestId, GroupId, LaneId, PluginInstanceId, SeqId, StripId, VcaId};
 use core_model::mixer::{
     AuxSend, GAIN_FLOOR_DB, GAIN_MAX_DB, Output, ParamId, PluginFormat, PluginRef, Strip,
     StripKind, Swatch, vst3_class_id,
@@ -44,7 +45,8 @@ pub const MAX_PARAMS: usize = 1000;
 /// The bundled Multi-Q's reference text.
 const MULTI_Q: &str = "multi-q";
 
-/// The Built-in Synth's reference text (`track.new_plugin_instrument`).
+/// The Built-in Synth's reference text (`track.set_instrument` and
+/// `track.new_plugin_instrument`).
 pub const BUILT_IN_SYNTH: &str = "built-in-synth";
 
 fn refuse<T>(message: String) -> Result<T, VizError> {
@@ -627,6 +629,62 @@ fn level(id: &str, args: &[(String, ArgValue)], name: &str) -> Result<Option<f64
         .transpose()
 }
 
+/// `track.set_instrument`'s commands: the new destination (none for a
+/// Built-in Synth the song has), the track's destination, its mute. Only a
+/// MIDI track with no destination takes one: changing an instrument is the
+/// composer's.
+fn instrument_commands(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    // Not `need_id`: a song's first sequence and track are 0.
+    let target = |name: &str| {
+        let v = opt_int(id, args, name)?.ok_or_else(|| bad(format!("{id}: give `{name}`")))?;
+        u64::try_from(v).map_err(|_| bad(format!("{id}: `{name}` is out of range")))
+    };
+    let (seq, lane) = (SeqId(target("seq")?), LaneId(target("lane")?));
+    let l = doc
+        .lane(seq, lane)
+        .map_err(|_| bad(format!("Sequence {} has no track {}.", seq.0, lane.0)))?;
+    if tracks::track_kind(doc, seq, lane)? == tracks::TrackKindRow::Audio {
+        return Err(bad("Audio tracks play no instrument."));
+    }
+    if l.midi_dest.is_some() {
+        return Err(bad(format!(
+            "{} already has an instrument or a MIDI destination.",
+            shown_name(&l.name)
+        )));
+    }
+    // The ID a new destination gets: the document's next.
+    let next = DestId(doc.counters().dest);
+    let (add, dest) = match need_text(id, args, "plugin")? {
+        BUILT_IN_SYNTH => match tracks::first_synth(doc) {
+            Some(d) => (None, d),
+            None => (Some(tracks::add_synth()), next),
+        },
+        plugin => {
+            let plugin = host.resolve(plugin, PluginKind::Instrument)?;
+            (Some(tracks::add_plugin_instrument(plugin)), next)
+        }
+    };
+    let dest = Some(dest);
+    Ok(add
+        .into_iter()
+        .chain([
+            Command::Lane(LaneCmd::SetDest { seq, lane, dest }),
+            Command::Lane(LaneCmd::SetFlags {
+                seq,
+                lane,
+                mute: Some(true),
+                solo: None,
+                arm: None,
+            }),
+        ])
+        .collect())
+}
+
 fn strip_of(doc: &Document, strip: StripId) -> Result<&Strip, VizError> {
     doc.mixer()
         .strip(strip)
@@ -783,6 +841,7 @@ pub fn commands_for(
     let master = doc.mixer().master();
     let mix = |c: MixerCmd| Command::Mixer(c);
     let cmds = match id {
+        "track.set_instrument" => instrument_commands(doc, id, args, host)?,
         "mixer.set_strip" => {
             let strip = strip_of(doc, need_strip(id, args)?)?.id;
             let gain = level(id, args, "gain_db")?;

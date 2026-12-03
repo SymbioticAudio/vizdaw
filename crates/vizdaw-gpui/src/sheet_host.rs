@@ -182,6 +182,11 @@ pub trait Sheet: 'static {
     fn min_height(&self) -> f32 {
         0.
     }
+    /// The size of its window when it shows in one of its own
+    /// ([`SheetDialog`]).
+    fn dialog_size(&self, _cx: &App) -> (f32, f32) {
+        DIALOG_SIZE
+    }
 }
 
 /// A window's sheet, if one is up.
@@ -922,20 +927,21 @@ impl Render for AskDialog {
 
 /// A [`Sheet`] in a small window of its own, for when no document window
 /// is open (the New Project format panel, shown before its window
-/// exists): the sheet's body and buttons, Return its default button and
-/// Esc its cancel one. A press that closes the sheet closes the window;
+/// exists): the sheet's body and buttons, its keys as over a window
+/// ([`SheetHost::key`]). A press that closes the sheet closes the window;
 /// closing the window presses the cancel button.
 pub struct SheetDialog {
-    sheet: Option<Box<dyn Sheet>>,
-    focus: FocusHandle,
+    host: SheetHost,
     registry: crate::registry::SharedRegistry,
+    /// It draws again when the app's state changes.
+    _state: Option<gpui::Subscription>,
 }
 
 impl SheetDialog {
     /// Opens the dialog window showing `sheet`.
     pub fn open(sheet: Box<dyn Sheet>, cx: &mut App) -> Option<gpui::WindowHandle<SheetDialog>> {
-        let bounds =
-            gpui::Bounds::centered(None, gpui::size(px(DIALOG_SIZE.0), px(DIALOG_SIZE.1)), cx);
+        let (width, height) = sheet.dialog_size(cx);
+        let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(height)), cx);
         let title = sheet.label();
         let handle = cx
             .open_window(
@@ -949,17 +955,18 @@ impl SheetDialog {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let focus = cx.focus_handle();
-                    window.focus(&focus, cx);
-                    let dialog = cx.new(|_| SheetDialog {
-                        sheet: Some(sheet),
-                        focus,
+                    let mut host = SheetHost::new(cx);
+                    host.put_up(sheet, window, cx);
+                    let dialog = cx.new(|cx| SheetDialog {
+                        host,
                         registry: Default::default(),
+                        _state: crate::app_state::AppState::try_global(cx)
+                            .map(|s| cx.observe(&s, |_, _, cx| cx.notify())),
                     });
                     let weak = dialog.downgrade();
                     window.on_window_should_close(cx, move |window, cx| {
                         weak.update(cx, |d, cx| {
-                            if let Some(mut sheet) = d.sheet.take()
+                            if let Some(mut sheet) = d.host.sheet.take()
                                 && let Some(i) = cancel_index(&sheet.buttons(cx))
                             {
                                 sheet.press(i, window, cx);
@@ -980,7 +987,7 @@ impl SheetDialog {
 
     /// The label of the sheet it shows.
     pub fn label(&self) -> Option<String> {
-        self.sheet.as_ref().map(|s| s.label())
+        self.host.label()
     }
 
     /// What it drew last frame.
@@ -991,34 +998,23 @@ impl SheetDialog {
     /// Presses the sheet's button `index` (an enabled one); the window
     /// closes when the sheet does.
     pub fn press(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut sheet) = self.sheet.take() else {
-            return;
-        };
-        let enabled = sheet.buttons(cx).get(index).is_some_and(|b| b.enabled);
-        if enabled && sheet.press(index, window, cx) {
+        if self.host.press(index, window, cx) {
             window.remove_window();
-        } else {
-            self.sheet = Some(sheet);
         }
         cx.notify();
     }
 
-    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sheet) = &self.sheet else { return };
-        let m = &e.keystroke.modifiers;
-        if m.control || m.alt || m.platform || m.function || m.shift {
-            return;
+    /// A key, before any binding or field sees it ([`install`]). True: it
+    /// stops here.
+    fn sheet_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.host.key(key, window, cx) {
+            SheetKey::Press(i) => {
+                self.press(i, window, cx);
+                true
+            }
+            SheetKey::Stop => true,
+            SheetKey::Pass => false,
         }
-        let buttons = sheet.buttons(cx);
-        let i = match e.keystroke.key.as_str() {
-            "enter" => default_index(&buttons),
-            "escape" => cancel_index(&buttons),
-            _ => return,
-        };
-        if let Some(i) = i {
-            self.press(i, window, cx);
-        }
-        cx.stop_propagation();
     }
 }
 
@@ -1029,19 +1025,18 @@ impl Render for SheetDialog {
         let mut body = None;
         let mut buttons = vec![];
         let mut label = String::new();
-        if let Some(mut sheet) = self.sheet.take() {
+        if let Some(mut sheet) = self.host.sheet.take() {
             label = sheet.label();
             buttons = sheet.buttons(cx);
             body = Some(sheet.render(&mut card.container(), window, cx));
-            self.sheet = Some(sheet);
+            self.host.sheet = Some(sheet);
         }
         let row = buttons_row(&buttons, &mut card.container(), |i, b| {
             b.on_click(cx.listener(move |this, _, window, cx| this.press(i, window, cx)))
         });
         crate::co_producer::probe::watch_input(div())
             .relative()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
+            .track_focus(&self.host.focus)
             .size_full()
             .flex()
             .flex_col()
@@ -1147,8 +1142,8 @@ pub(crate) fn sheet_is(window: AnyWindowHandle, label: &str, cx: &App) -> bool {
 }
 
 /// Keeps every key of a window with a sheet up inside the sheet
-/// ([`DocumentWindow::sheet_key`], and the Settings and Media Pool windows'). Interceptors run before any binding
-/// matches.
+/// ([`DocumentWindow::sheet_key`], and the Settings and Media Pool windows'
+/// and [`SheetDialog`]'s). Interceptors run before any binding matches.
 pub fn install(cx: &mut App) {
     cx.intercept_keystrokes(|e, window, cx| {
         // The Settings window's sheet (Add Surface) keeps its keys the
@@ -1175,6 +1170,15 @@ pub fn install(cx: &mut App) {
                 return;
             }
             if root.update(cx, |v, cx| v.sheet_key(&e.keystroke, window, cx)) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        // A sheet in a dialog window of its own.
+        if let Some(Some(root)) = window.root::<SheetDialog>() {
+            if crate::file_panels::is_up(cx)
+                || root.update(cx, |v, cx| v.sheet_key(&e.keystroke, window, cx))
+            {
                 cx.stop_propagation();
             }
             return;

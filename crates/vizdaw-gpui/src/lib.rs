@@ -331,6 +331,8 @@ pub fn quit_now(cx: &mut App) {
     app.update(cx, |s, cx| {
         // Before any session drops: no plug-in outlives its parent view.
         s.close_plugin_windows();
+        // It is no document's: it would show again as their windows go.
+        s.store.hide_stems();
         s.close_all();
         cx.notify();
     });

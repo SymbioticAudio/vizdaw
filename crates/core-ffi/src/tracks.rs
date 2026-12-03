@@ -103,7 +103,11 @@ fn next_name(doc: &Document, seq: SeqId, kind: TrackKindRow) -> Result<String, V
 }
 
 /// Runs `cmd`; its report's warning lines are added to `notes`.
-fn step(history: &mut History, notes: &mut Vec<String>, cmd: Command) -> Result<Report, VizError> {
+pub(crate) fn step(
+    history: &mut History,
+    notes: &mut Vec<String>,
+    cmd: Command,
+) -> Result<Report, VizError> {
     let r = history
         .execute(&cmd, &ViewFilter::default())
         .map_err(VizError::from)?;
@@ -111,7 +115,8 @@ fn step(history: &mut History, notes: &mut Vec<String>, cmd: Command) -> Result<
     Ok(r)
 }
 
-fn created_lane(r: &Report) -> Result<LaneId, VizError> {
+/// The track `r` says was made.
+pub(crate) fn created_lane(r: &Report) -> Result<LaneId, VizError> {
     r.created
         .iter()
         .find_map(|id| match id {
@@ -124,7 +129,7 @@ fn created_lane(r: &Report) -> Result<LaneId, VizError> {
 /// A new output path named `name` (`audio:1-2`, the values Track Synth
 /// uses), with its own strip routed to master: each new audio track gets
 /// its own mixer channel (owner, 2026-11-17; plan 8e Task 6c).
-fn new_output_path(
+pub(crate) fn new_output_path(
     history: &mut History,
     notes: &mut Vec<String>,
     name: &str,
@@ -146,31 +151,40 @@ fn new_output_path(
         .ok_or_else(|| bad("no output path was added"))
 }
 
-/// The first built-in synth destination in id order, else a new "Built-in
-/// Synth".
-fn synth_dest(history: &mut History, notes: &mut Vec<String>) -> Result<DestId, VizError> {
-    let found = history
-        .doc()
-        .instruments()
+/// The first built-in synth destination in id order.
+pub(crate) fn first_synth(doc: &Document) -> Option<DestId> {
+    doc.instruments()
         .values()
         .find(|d| d.kind.is_builtin_synth())
-        .map(|d| d.id);
-    if let Some(d) = found {
-        return Ok(d);
-    }
-    let r = step(
-        history,
-        notes,
-        Command::Routing(RoutingCmd::AddDestination {
-            name: "Built-in Synth".into(),
-            kind: DestKind::MidiEndpoint {
-                endpoint_ref: BUILTIN_SYNTH_REF.into(),
-                group: 0,
-                channel: 0,
-            },
-            default_patch: None,
-        }),
-    )?;
+        .map(|d| d.id)
+}
+
+/// Adds a "Built-in Synth" destination.
+pub(crate) fn add_synth() -> Command {
+    Command::Routing(RoutingCmd::AddDestination {
+        name: "Built-in Synth".into(),
+        kind: DestKind::MidiEndpoint {
+            endpoint_ref: BUILTIN_SYNTH_REF.into(),
+            group: 0,
+            channel: 0,
+        },
+        default_patch: None,
+    })
+}
+
+/// Adds an instrument destination playing `plugin`, named after it.
+pub(crate) fn add_plugin_instrument(plugin: PluginRef) -> Command {
+    Command::Routing(RoutingCmd::AddDestination {
+        name: dest_name(&plugin.name),
+        kind: DestKind::PluginInstrument {
+            slot: PluginSlot::new(PluginInstanceId(0), plugin),
+        },
+        default_patch: None,
+    })
+}
+
+/// The destination `r` says was added.
+fn created_dest(r: &Report) -> Result<DestId, VizError> {
     r.created
         .iter()
         .find_map(|id| match id {
@@ -178,6 +192,14 @@ fn synth_dest(history: &mut History, notes: &mut Vec<String>) -> Result<DestId, 
             _ => None,
         })
         .ok_or_else(|| bad("no destination was added"))
+}
+
+/// The first built-in synth destination, else a new one.
+fn synth_dest(history: &mut History, notes: &mut Vec<String>) -> Result<DestId, VizError> {
+    match first_synth(history.doc()) {
+        Some(d) => Ok(d),
+        None => created_dest(&step(history, notes, add_synth())?),
+    }
 }
 
 /// Makes a track of `kind` in `seq` (at `index`, else last) from the
@@ -238,26 +260,7 @@ pub(crate) fn build_plugin_instrument_track(
     monitor: MonitorMode,
     notes: &mut Vec<String>,
 ) -> Result<LaneId, VizError> {
-    let name = dest_name(&plugin.name);
-    let r = step(
-        history,
-        notes,
-        Command::Routing(RoutingCmd::AddDestination {
-            name,
-            kind: DestKind::PluginInstrument {
-                slot: PluginSlot::new(PluginInstanceId(0), plugin),
-            },
-            default_patch: None,
-        }),
-    )?;
-    let dest = r
-        .created
-        .iter()
-        .find_map(|id| match id {
-            AnyId::Dest(d) => Some(*d),
-            _ => None,
-        })
-        .ok_or_else(|| bad("no destination was added"))?;
+    let dest = created_dest(&step(history, notes, add_plugin_instrument(plugin))?)?;
     build(
         history,
         seq,

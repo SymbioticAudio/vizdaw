@@ -1,7 +1,8 @@
 //! The document sheets of the File menu (slices 7b Tasks 4–6 and 7c),
 //! Region › Normalize… (slice 10g), Takes › Rename… (slice 10h), the
-//! Media Pool's Rename Media and copies offer (slice 10j) and Co-Producer's
-//! approval sheet (slice 10l), each a [`crate::sheet_host::Sheet`].
+//! Media Pool's Rename Media and copies offer (slice 10j), Co-Producer's
+//! approval sheet (slice 10l) and Import Stems Folder, each a
+//! [`crate::sheet_host::Sheet`].
 
 pub mod aaf;
 pub mod add_surface;
@@ -27,4 +28,5 @@ pub mod rename_media;
 pub mod rename_take;
 pub mod report;
 pub mod sequence_comment;
+pub mod stems;
 pub mod track_synth;

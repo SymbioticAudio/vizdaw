@@ -44,6 +44,8 @@ pub enum JobKindRow {
     /// Import an AAF file, as a new project or into this one (plan 6f
     /// Task 5).
     ImportAaf,
+    /// Import a folder of stems as a new project (stems import, Task 5).
+    ImportStems,
 }
 
 /// Where a job is.
@@ -215,6 +217,16 @@ pub enum Work {
         /// The mapped import (boxed: it is large), or why there is none
         /// (`"Cancelled"`: it was cancelled).
         result: Result<Box<crate::aaf::AafImported>, String>,
+    },
+    /// A stems import (stems import, Task 5): the media it made (removed
+    /// unless applied) and what is to be made of it.
+    ImportStems {
+        /// `(audio file name, the items it became)` per file converted,
+        /// in order.
+        files: Vec<(String, Result<Vec<Imported>, String>)>,
+        /// The tracks and maps (boxed: they are large), or why there are
+        /// none (`"Cancelled"`: it was cancelled).
+        result: Result<Box<crate::stems::StemsImported>, String>,
     },
     /// Cancelled before it finished (whatever it wrote is removed).
     Cancelled,

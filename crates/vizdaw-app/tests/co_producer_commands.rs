@@ -302,6 +302,7 @@ fn fixes_changes_are_refused_on_command_run() {
         &[int("seq", 1), int("lane", 2), int("output", 0)]
     ));
     assert!(changes_work("automation.write", &[]));
+    assert!(changes_work("track.set_instrument", &[]));
     // Chores that change or remove work.
     for id in ["track.delete", "track.rename", "edit.undo", "marker.remove"] {
         assert!(changes_work(id, &[]), "{id}");

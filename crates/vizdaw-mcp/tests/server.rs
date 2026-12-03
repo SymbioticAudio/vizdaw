@@ -1719,7 +1719,7 @@ fn chore_tools_are_listed() {
     let show = find("show_tracks").unwrap();
     assert_eq!(
         show["description"],
-        "List the song's tracks and mixer strips, with their kinds and colours and which ones Co-Producer added. Changes nothing."
+        "List the song's tracks and mixer strips, with their kinds, what each track plays, their colours and which ones Co-Producer added. Changes nothing."
     );
     assert_eq!(show["annotations"]["readOnlyHint"], true);
     assert!(find("marker_add").is_some());
@@ -1822,8 +1822,9 @@ fn show_tracks_lists_tracks_and_strips() {
     let app = FakeApp::start(d.path());
     let mut m = Mcp::spawn(d.path());
     app.script(doc_state(json!([
-        {"id": 7, "name": "Keys", "kind": "instrument", "co_producer": false},
-        {"id": 9, "name": "Pad", "kind": "audio", "co_producer": true},
+        {"id": 7, "name": "Keys", "kind": "instrument", "destination": "Lead Synth", "co_producer": false},
+        {"id": 9, "name": "Pad", "kind": "audio", "destination": null, "co_producer": true},
+        {"id": 11, "name": "Bass MIDI", "kind": "midi", "co_producer": false},
     ])));
     app.script(mixer_state(json!([
         {"id": 1, "name": "Keys", "kind_label": "Instrument", "colour": "blue", "co_producer": false},
@@ -1833,7 +1834,7 @@ fn show_tracks_lists_tracks_and_strips() {
     assert!(!is_error(&r), "{r}");
     assert_eq!(
         text(&r),
-        "Song: Song\nTracks:\n- Track 1, Keys: instrument\n- Track 2, Pad: audio \u{2014} added by Co-Producer\nStrips:\n- Keys: Instrument, colour blue\n- Bus: Bus, colour none \u{2014} added by Co-Producer"
+        "Song: Song\nTracks:\n- Track 1, Keys: instrument, plays Lead Synth\n- Track 2, Pad: audio, no destination \u{2014} added by Co-Producer\n- Track 3, Bass MIDI: midi, no destination\nStrips:\n- Keys: Instrument, colour blue\n- Bus: Bus, colour none \u{2014} added by Co-Producer"
     );
     let seen = app.seen();
     assert!(
@@ -1842,6 +1843,44 @@ fn show_tracks_lists_tracks_and_strips() {
             [Command::StateGet { .. }, Command::StateGet { .. }]
         ),
         "{seen:?}"
+    );
+}
+
+/// F12: each track's destination is in `structuredContent` too, a name
+/// or null, and in the text.
+#[test]
+fn show_tracks_structure_has_each_destination() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    m.result(
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": ui_caps(MIME)}),
+    );
+    app.script(doc_state(json!([
+        {"id": 7, "name": "Keys", "kind": "instrument", "destination": "Lead Synth", "co_producer": false},
+        {"id": 9, "name": "Pad", "kind": "audio", "destination": null, "co_producer": false},
+        {"id": 11, "name": "Bass MIDI", "kind": "midi", "co_producer": false},
+        {"id": 12, "name": "Pads", "kind": "midi", "destination": "d\u{202E}e", "co_producer": false},
+    ])));
+    app.script(mixer_state(json!([])));
+    let r = m.call("show_tracks", json!({}));
+    assert!(!is_error(&r), "{r}");
+    let tracks = &r["structuredContent"]["tracks"];
+    assert_eq!(tracks[0]["destination"], "Lead Synth");
+    for i in [1, 2] {
+        let track = tracks[i].as_object().unwrap();
+        assert!(track["destination"].is_null(), "{track:?}");
+    }
+    assert_eq!(tracks[3]["destination"], "d\u{FFFD}e");
+    let t = text(&r);
+    assert!(
+        t.contains("Track 1, Keys: instrument, plays Lead Synth"),
+        "{t}"
+    );
+    assert!(
+        t.contains("Track 3, Bass MIDI: midi, no destination"),
+        "{t}"
     );
 }
 
@@ -1910,6 +1949,7 @@ fn names_are_shown_safely() {
     app.script(doc_state(json!([
         {"id": 1, "name": "a\u{202E}b", "kind": "audio", "co_producer": false},
         {"id": 2, "name": "x\n- Track 9, forged: audio", "kind": "audio", "co_producer": false},
+        {"id": 3, "name": "Pads", "kind": "midi", "destination": "d\u{202E}e\n- Track 8, forged", "co_producer": false},
     ])));
     app.script(mixer_state(json!([
         {"id": 1, "name": "s\u{2028}t", "kind_label": "Bus", "colour": null, "co_producer": false},
@@ -1919,6 +1959,8 @@ fn names_are_shown_safely() {
     assert!(t.contains("Track 1, a\u{FFFD}b: audio"), "{t}");
     assert!(t.contains("s\u{FFFD}t: Bus"), "{t}");
     assert!(!t.contains("\n- Track 9"), "{t}");
+    assert!(!t.contains("\n- Track 8"), "{t}");
+    assert!(t.contains("plays d\u{FFFD}e"), "{t}");
 }
 
 #[test]
@@ -2191,6 +2233,9 @@ fn views_draw_names_as_text() {
     assert_eq!(sc["tracks"][2]["name"], hostile[2]);
     assert_eq!(sc["tracks"][3]["name"], "a\u{FFFD}b\u{FFFD}c");
     assert_eq!(sc["strips"][0]["name"], "<b>bold</b>");
+    for track in sc["tracks"].as_array().unwrap() {
+        assert!(track.as_object().unwrap().contains_key("destination"));
+    }
     // The page served is the same whatever the song holds.
     for (uri, _) in VIEWS {
         let html = m.result("resources/read", json!({"uri": uri}))["contents"][0]["text"].clone();
@@ -2340,7 +2385,7 @@ fn plugin_tools_are_listed() {
     let list = tool_named(&mut m, "list_plugins");
     assert_eq!(
         list["description"],
-        "List the installed plug-ins Co-Producer may use: instruments and effects the composer has not turned off in the Plugin Manager, and VizDAW's built-ins (multi-q, the EQ; built-in-synth). Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq or track_new_plugin_instrument. Changes nothing."
+        "List the installed plug-ins Co-Producer may use: instruments and effects the composer has not turned off in the Plugin Manager, and VizDAW's built-ins (multi-q, the EQ; built-in-synth). Pass a line's first part as plugin to mixer.add_insert, mixer.set_eq, track_new_plugin_instrument or track.set_instrument. Changes nothing."
     );
     assert_eq!(list["annotations"]["readOnlyHint"], true);
     assert_eq!(
@@ -2719,16 +2764,17 @@ fn mixer_view_draws_names_as_text() {
 const STARTER_DESCRIPTION: &str = "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Multi-Q, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.";
 const NOTES_DESCRIPTION: &str = "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, to advise on the composer's part in chat. Co-Producer writes no notes. Changes nothing.";
 const AUTOMATION_DESCRIPTION: &str = "Show the automation curve you plan to write over the one that is there now, before writing it with automation.write through change. Values are in the target's own units: dB for fader and send, percent for pan (negative is left), 0 or 1 for mute and solo, and the plug-in's own range for a param. Changes nothing.";
-const RECIPES_DESCRIPTION: &str = "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.";
+const RECIPES_DESCRIPTION: &str = "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves, synths for imported stems and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.";
 const CHANGE_ADDED: &str = "creative writes: automation points with automation.write. On Co-Producer's own tracks and buses these apply without asking.";
 const CREATIVE_INSTRUCTIONS: &str = "For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer writes no notes: for an arpeggio, a reharmonisation or a variation, read the notes with read_midi_notes and describe the idea in chat.";
-const RECIPE_NAMES: [&str; 7] = [
+const RECIPE_NAMES: [&str; 8] = [
     "starter_project",
     "mix_drums",
     "shared_reverb",
     "parallel_compression",
     "delay_into_reverb",
     "automation_moves",
+    "stems_synths",
     "coaching",
 ];
 const NO_FITTING: &str = "If list_plugins has no fitting effect, say so, set up the bus with multi-q only, and suggest the kind of plug-in to install.";
@@ -3084,6 +3130,17 @@ fn recipes_are_a_tool_and_prompts() {
         let t = text(&m.call("recipes", json!({"name": name})));
         assert!(t.contains(&format!("- {NO_FITTING}")), "{name}: {t}");
     }
+    let stems = text(&m.call("recipes", json!({"name": "stems_synths"})));
+    assert!(
+        stems.starts_with(
+            "Choose software synths for imported stems:\n- Start a request with begin_request."
+        ),
+        "{stems}"
+    );
+    assert!(stems.contains("track.set_instrument"), "{stems}");
+    assert!(stems.contains("unmute"), "{stems}");
+    assert!(stems.contains("one shared sound"), "{stems}");
+    assert!(stems.contains("may already have a sound set"), "{stems}");
     let starter = text(&m.call("recipes", json!({"name": "starter_project"})));
     assert!(starter.contains("Never write notes or beats."), "{starter}");
     let init = m.result(
@@ -3131,6 +3188,15 @@ fn recipes_are_a_tool_and_prompts() {
         "{t}"
     );
     assert!(t.ends_with("The style: 80s synthwave."), "{t}");
+    let got = m.result("prompts/get", json!({"name": "stems_synths"}));
+    let t = got["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(
+        t.starts_with(
+            "Choose software synths for imported stems.\n- Start a request with begin_request."
+        ),
+        "{t}"
+    );
+    assert!(t.contains("track.set_instrument"), "{t}");
     let got = m.result("prompts/get", json!({"name": "mix_drums"}));
     let t = got["messages"][0]["content"]["text"].as_str().unwrap();
     assert!(t.starts_with("Help me mix my drums.\n"), "{t}");
@@ -3664,7 +3730,7 @@ fn coaching_is_a_recipe_and_a_prompt() {
     let mut m = Mcp::spawn(d.path());
     let list = text(&m.call("recipes", json!({})));
     let lines: Vec<&str> = list.lines().collect();
-    assert_eq!(lines.len(), 8, "{list}");
+    assert_eq!(lines.len(), 9, "{list}");
     assert_eq!(
         *lines.last().unwrap(),
         "- coaching: Where does my time go, and what could you help with?"
@@ -3682,7 +3748,7 @@ fn coaching_is_a_recipe_and_a_prompt() {
     );
     let prompts = m.result("prompts/list", json!({}));
     let prompts = prompts["prompts"].as_array().unwrap();
-    assert_eq!(prompts.len(), 7);
+    assert_eq!(prompts.len(), 8);
     let p = prompts.iter().find(|p| p["name"] == "coaching").unwrap();
     assert!(
         p.get("arguments")

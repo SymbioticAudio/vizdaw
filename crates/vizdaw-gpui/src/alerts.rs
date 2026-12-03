@@ -114,7 +114,7 @@ enum Target {
 /// recovery question, then the return prompt, then each project's
 /// Recovered Recordings, then the sheets that show by themselves (Import
 /// MIDI File once its read landed, an export MIDI sheet its failure
-/// brought back, Relink). Call it outside any update.
+/// brought back, Import Stems Folder, Relink). Call it outside any update.
 pub fn present(cx: &mut App) {
     // The app's own questions (asked by a key or menu) show under the
     // channel too.
@@ -130,6 +130,7 @@ pub fn present(cx: &mut App) {
         crate::sheets::dawproject::present(cx, |_, _| false);
         crate::sheets::aaf::present_export(cx, |_, _| false);
         crate::sheets::aaf::present_import(cx, |_, _| false);
+        crate::sheets::stems::present(cx, |_, _| false);
         crate::sheets::report::present(cx, |_, _| false);
         crate::sheets::merge::present(cx, |_, _| false);
         return;
@@ -187,6 +188,7 @@ pub fn present(cx: &mut App) {
     crate::sheets::dawproject::present(cx, |w, cx| !busy(Target::Window(w), cx));
     crate::sheets::aaf::present_export(cx, |w, cx| !busy(Target::Window(w), cx));
     crate::sheets::aaf::present_import(cx, |w, cx| !busy(Target::Window(w), cx));
+    crate::sheets::stems::present(cx, |w, cx| !busy(Target::Window(w), cx));
     crate::sheets::report::present(cx, |w, cx| !busy(Target::Window(w), cx));
     // After the report: a merge queued behind a confirmed one waits for
     // the confirmed one's report.

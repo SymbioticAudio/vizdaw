@@ -14,6 +14,8 @@
 //!   the file is read off the UI thread and the Import AAF sheet asks
 //!   where it goes ([`crate::sheets::aaf`]), else the store's open (a new
 //!   project, Swift's defaults).
+//! - Import Stems Folder…: its panel, then the Import Stems Folder sheet
+//!   ([`crate::sheets::stems`]); no document need be open.
 //! - Import Audio…: its panel (several files), then the import job on the
 //!   document at Swift's import target (one file: the selected track of
 //!   the shown sequence, else new tracks; at the transport's tick).
@@ -88,6 +90,7 @@ fn run_app(id: &str, cx: &mut App) {
                 None => crate::choose_and_open(&panels::IMPORT_AAF, cx),
             }
         }
+        "file.import_stems" => crate::sheets::stems::choose_import(cx),
         _ => {}
     }
 }

@@ -16,17 +16,18 @@ use core_control::request::{CrashAnswer, RecoveryAnswers};
 use vizdaw_ffi::snapshot::PluginRefRow;
 use vizdaw_ffi::{
     AafImportRequestRow, AafInfoRow, DawprojectInfoRow, MidiFileInfoRow, MidiImportRequestRow,
-    OpenOptions, ProjectFormatRow, RecoveryInfo, VizError,
+    OpenOptions, ProjectFormatRow, RecoveryInfo, StemsImportRequestRow, StemsInfoRow, VizError,
 };
 
 use super::{DocId, DocumentStore};
 use crate::alerts::{AlertItem, error_message};
 use crate::interchange_commands::{
     self as ic, DawprojectRead, IMPORT_AAF, IMPORT_DAWPROJECT, IMPORT_FAILED, IMPORT_MIDI,
-    MIDI_PROJECT_RATE, MidiIntoNewProject,
+    IMPORT_STEMS, MIDI_PROJECT_RATE, MidiIntoNewProject,
 };
 use crate::jobs::FileJob;
 use crate::mixer::commands::thrown;
+use crate::stems::StemsSheet;
 
 /// The title of a refused open.
 pub const OPEN_FAILED: &str = "Open Failed";
@@ -355,6 +356,7 @@ enum ReadAnswer {
     Normalize(crate::normalize::NormalizeReply),
     Dawproject(Result<DawprojectInfoRow, VizError>),
     Aaf(Result<AafInfoRow, VizError>),
+    Stems(Result<StemsInfoRow, VizError>),
     Midi(Result<MidiFileInfoRow, VizError>),
 }
 
@@ -380,6 +382,11 @@ pub(super) enum ReadFor {
     /// The Import AAF sheet's read of document `doc`, the `generation`th.
     AafImport {
         doc: DocId,
+        generation: u64,
+        path: String,
+    },
+    /// The Import Stems Folder sheet's read, the `generation`th.
+    StemsImport {
         generation: u64,
         path: String,
     },
@@ -416,6 +423,8 @@ pub(super) struct Reads {
     pub(super) midi_generation: HashMap<DocId, u64>,
     /// The newest Import AAF read per document.
     pub(super) aaf_generation: HashMap<DocId, u64>,
+    /// The newest Import Stems Folder read.
+    stems_generation: u64,
 }
 
 /// A store alert as a control failure ("<title>: <message>").
@@ -974,6 +983,63 @@ impl DocumentStore {
             .ok()
     }
 
+    // -----------------------------------------------------------------
+    // Import Stems Folder
+
+    /// The Import Stems Folder sheet, once a read landed (shown or not).
+    pub fn stems(&self) -> Option<&StemsSheet> {
+        self.stems.as_ref()
+    }
+
+    /// Edits the sheet's choices.
+    pub fn edit_stems(&mut self, f: impl FnOnce(&mut StemsSheet)) {
+        if let Some(a) = self.stems.as_mut() {
+            f(a);
+        }
+    }
+
+    /// The sheet goes (Cancel, or Import). A read that has not landed is
+    /// dropped, so it doesn't bring the sheet back.
+    pub fn hide_stems(&mut self) {
+        self.reads.stems_generation += 1;
+        if let Some(a) = self.stems.as_mut() {
+            a.hide();
+        }
+    }
+
+    /// The sheet's read of the folder at `path`, off the UI thread; no
+    /// document need be open. A newer read replaces it; a refusal is the
+    /// alert "Import Failed".
+    pub fn begin_stems_import(&mut self, path: &str) {
+        self.reads.stems_generation += 1;
+        let generation = self.reads.stems_generation;
+        let core = self.core.clone();
+        let p = path.to_owned();
+        self.read(
+            ReadFor::StemsImport {
+                generation,
+                path: path.to_owned(),
+            },
+            move || ReadAnswer::Stems(core.stems_info(&p)),
+        );
+    }
+
+    /// The sheet's Import, when it can: the sheet goes and a new project at
+    /// the stems' rate imports the folder, as an open's: a refusal leaves
+    /// nothing and alerts "Import Failed", and a job that then fails or is
+    /// cancelled takes the untouched project with it. The new project's ID,
+    /// for its window.
+    pub fn start_stems_import(&mut self) -> Option<DocId> {
+        let sheet = self.stems.as_ref()?;
+        if !sheet.shown() || !sheet.can_import() {
+            return None;
+        }
+        let (rate, req) = (sheet.info().sample_rate, sheet.request());
+        self.hide_stems();
+        self.import_for_open(rate, |_| FileJob::ImportStems(req))
+            .ok()
+    }
+
     fn read(&mut self, purpose: ReadFor, work: impl FnOnce() -> ReadAnswer + Send + 'static) {
         let ticket = self.reads.next;
         self.reads.next += 1;
@@ -1307,6 +1373,17 @@ impl DocumentStore {
                     Ok(info) => d.aaf_read_landed(crate::aaf::AafRead { path, info }),
                 }
             }
+            (ReadFor::StemsImport { generation, path }, ReadAnswer::Stems(r)) => {
+                if self.reads.stems_generation != generation {
+                    return;
+                }
+                match r {
+                    Err(e) => self.post_alert(AlertItem::from_error(&e, IMPORT_FAILED)),
+                    Ok(info) => {
+                        self.stems = Some(StemsSheet::new(path, info, self.stems.take()));
+                    }
+                }
+            }
             (
                 ReadFor::MidiImport {
                     doc,
@@ -1591,6 +1668,15 @@ impl DocumentStore {
         rate: u32,
     ) -> Result<(DocId, u64), ControlError> {
         self.import_into_made(IMPORT_AAF, rate, |_| FileJob::ImportAaf(req))
+    }
+
+    /// `file.import_stems` into a new project at the stems' `rate`.
+    pub fn import_stems_into_new_project(
+        &mut self,
+        req: StemsImportRequestRow,
+        rate: u32,
+    ) -> Result<(DocId, u64), ControlError> {
+        self.import_into_made(IMPORT_STEMS, rate, |_| FileJob::ImportStems(req))
     }
 
     /// `file.import_dawproject` with `mode` merge, once the file is read

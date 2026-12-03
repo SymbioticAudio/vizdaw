@@ -47,7 +47,7 @@ use vizdaw_ffi::{
     DawprojectMergeRequestRow, ExternalEditRow, ExternalEditStateRow, ForDawCheckRow,
     ForDawRequestRow, ImportTargetRow, JobRow, MediaRow, MidiFileInfoRow, MidiImportRequestRow,
     OpenOptions, ProjectFormatRow, ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow,
-    SnapshotRow, SongInfoRow,
+    SnapshotRow, SongInfoRow, StemsImportRequestRow, StemsInfoRow,
 };
 use vizdaw_ffi::{BuiltinSound, CatalogRowFfi, EditorResize, EditorSize};
 use vizdaw_ffi::{ClickRow, InputInfoRow, OverviewRows};
@@ -382,6 +382,9 @@ pub trait DocSession: Send + Sync {
     fn export_aaf_check(&self, req: AafExportRequestRow) -> Result<ReportRow, VizError>;
     /// Starts an AAF import (an `ImportAaf` job).
     fn import_aaf(&self, req: AafImportRequestRow) -> Result<u64, VizError>;
+    /// Starts importing a folder of stems into this new project (an
+    /// `ImportStems` job).
+    fn import_stems(&self, req: StemsImportRequestRow) -> Result<u64, VizError>;
     /// The folder name an AAF export of `seq` suggests.
     fn aaf_folder_name(&self, seq: u64) -> Result<String, VizError>;
     /// The report of the last import or export job, if any.
@@ -1132,6 +1135,9 @@ impl DocSession for Session {
     fn import_aaf(&self, req: AafImportRequestRow) -> Result<u64, VizError> {
         Session::import_aaf(self, req)
     }
+    fn import_stems(&self, req: StemsImportRequestRow) -> Result<u64, VizError> {
+        Session::import_stems(self, req)
+    }
     fn aaf_folder_name(&self, seq: u64) -> Result<String, VizError> {
         Session::aaf_folder_name(self, seq)
     }
@@ -1506,6 +1512,8 @@ pub trait CoreCalls: Send + Sync {
     fn dawproject_info(&self, path: &str) -> Result<DawprojectInfoRow, VizError>;
     /// What an AAF file holds before an import (slow).
     fn aaf_info(&self, path: &str) -> Result<AafInfoRow, VizError>;
+    /// What a folder of stems holds before an import (slow).
+    fn stems_info(&self, path: &str) -> Result<StemsInfoRow, VizError>;
     /// What to ask before opening `path` (a crash, a newer autosave).
     fn recovery_check(&self, path: &str) -> Result<RecoveryInfo, VizError>;
     /// The allowed project rates.
@@ -1737,6 +1745,9 @@ impl CoreCalls for LiveCore {
     }
     fn aaf_info(&self, path: &str) -> Result<AafInfoRow, VizError> {
         vizdaw_ffi::aaf_info(path.to_owned())
+    }
+    fn stems_info(&self, path: &str) -> Result<StemsInfoRow, VizError> {
+        vizdaw_ffi::stems_info(path.to_owned())
     }
     fn recovery_check(&self, path: &str) -> Result<RecoveryInfo, VizError> {
         vizdaw_ffi::recovery::recovery_check(path.to_owned())

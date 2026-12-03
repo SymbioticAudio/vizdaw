@@ -1038,6 +1038,7 @@ fn swift_file_menu(on: impl Fn(&str) -> bool, export: bool) -> Vec<Row> {
                 item("file.import_aaf", "AAF\u{2026}", false),
             ],
         ),
+        item("file.import_stems", "Import Stems Folder\u{2026}", false),
         item("file.create_demo", "Create Demo Project", false),
         item(
             "file.create_demo_audio",
@@ -1071,12 +1072,33 @@ fn swift_file_menu(on: impl Fn(&str) -> bool, export: bool) -> Vec<Row> {
     ]
 }
 
+#[test]
+fn the_file_menu_has_import_stems() {
+    let title = "Import Stems Folder\u{2026}".to_owned();
+    let stems = Row::Item("file.import_stems", title, None, true);
+    let doc = doc_of(&Arc::new(vizdaw_app::testing::demo_fake()));
+    for front in [None, Some(&doc)] {
+        let rows = file_rows(front);
+        let at = rows.iter().position(|r| *r == stems).expect("the item");
+        let before = &rows[at - 1];
+        assert!(
+            matches!(before, Row::Sub(title, ..) if title == "Import Project"),
+            "{before:?}"
+        );
+    }
+    let action = vizdaw_gpui::AppFileCommand {
+        id: "file.import_stems".into(),
+    };
+    assert!(menus::action_for("file.import_stems").partial_eq(&action));
+}
+
 /// Always on, with or without a document.
-const ALWAYS: [&str; 7] = [
+const ALWAYS: [&str; 8] = [
     "file.new",
     "file.open",
     "file.import_dawproject",
     "file.import_aaf",
+    "file.import_stems",
     "file.create_demo",
     "file.create_demo_audio",
     "file.close",
