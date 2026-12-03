@@ -17,6 +17,8 @@ pub const NO_COMMAND_MAPS: &str = "None. Learn MIDI for a command in Settings â€
 pub const NO_SOURCES: &str = "No MIDI sources";
 /// The Output picker with no ports (`S/SurfacesSettingsView.swift:120`).
 pub const NO_DESTINATIONS: &str = "No MIDI destinations";
+/// The face of a port picker with none chosen.
+pub const CHOOSE_PORT: &str = "Choose a port";
 /// Under an XT's position (`S/SurfacesSettingsView.swift:136`).
 pub const XT_HELP: &str =
     "Units are banked left to right by position; the MCU-compatible main unit takes a free one.";
@@ -90,6 +92,8 @@ pub struct SurfaceSettings {
     draft_problem: Option<String>,
     /// What the open sheet says about its type.
     draft_note: Option<String>,
+    /// The open sheet's input and output were chosen by hand.
+    draft_chosen: (bool, bool),
 }
 
 /// Replaces `old` with `new` only when they differ; true if it did.
@@ -189,6 +193,7 @@ impl SurfaceSettings {
         self.refresh(core);
         self.draft_problem = None;
         self.draft_note = None;
+        self.draft_chosen = (false, false);
         self.draft = Some(SurfaceDraft {
             input: self.ports.sources.first().cloned().unwrap_or_default(),
             output: self.ports.destinations.first().cloned().unwrap_or_default(),
@@ -197,9 +202,12 @@ impl SurfaceSettings {
     }
 
     /// Sets the sheet's type (`:82-97`); the keyboard takes its DAW port
-    /// where one is found, each side on its own. The ports are read again
-    /// first, so one that appeared since the sheet opened is in the
-    /// pickers. Without an open sheet, nothing.
+    /// where one is found, each side on its own; a side with none found
+    /// keeps a port chosen by hand and is else empty, never another
+    /// device's first port (owner report 2026-12-02). The other types have
+    /// the first ports. The ports are read again first, so one that
+    /// appeared since the sheet opened is in the pickers. Without an open
+    /// sheet, nothing.
     pub fn set_draft_kind(&mut self, kind: SurfaceKindRow, core: &dyn CoreCalls) {
         if self.draft.is_none() {
             return;
@@ -212,27 +220,38 @@ impl SurfaceSettings {
         self.draft_note = None;
         if kind == SurfaceKindRow::KontrolMk3 {
             let found = core.kontrol_ports();
-            if let Some(i) = found.sources.first() {
-                d.input = i.clone();
-            }
-            if let Some(o) = found.destinations.first() {
-                d.output = o.clone();
-            }
+            let side = |port: &mut String, found: &[String], chosen: bool| match found.first() {
+                Some(p) => *port = p.clone(),
+                None if !chosen => port.clear(),
+                None => {}
+            };
+            side(&mut d.input, &found.sources, self.draft_chosen.0);
+            side(&mut d.output, &found.destinations, self.draft_chosen.1);
             if found.sources.is_empty() && found.destinations.is_empty() {
                 self.draft_note = Some(NO_KONTROL.to_owned());
             }
+            return;
         }
+        let first = |port: &mut String, ports: &[String]| {
+            if port.is_empty() {
+                *port = ports.first().cloned().unwrap_or_default();
+            }
+        };
+        first(&mut d.input, &self.ports.sources);
+        first(&mut d.output, &self.ports.destinations);
     }
 
     pub fn set_draft_input(&mut self, input: String) {
         if let Some(d) = self.draft.as_mut() {
             d.input = input;
+            self.draft_chosen.0 = true;
         }
     }
 
     pub fn set_draft_output(&mut self, output: String) {
         if let Some(d) = self.draft.as_mut() {
             d.output = output;
+            self.draft_chosen.1 = true;
         }
     }
 

@@ -12,6 +12,7 @@
 //! fields.
 
 use crate::appearance::ThemedCorners as _;
+use crate::popup_list::{PopupList, popup_anchor, popup_list};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Div, ElementId, Focusable, InteractiveElement, IntoElement, MouseButton,
@@ -1136,7 +1137,7 @@ fn click_item(
                     .absolute()
                     .top_full()
                     .left_0()
-                    .child(deferred(anchored().snap_to_window().child(list)).with_priority(2)),
+                    .child(deferred(popup_anchor().child(list)).with_priority(2)),
             );
     }
     item.into_any_element()
@@ -1159,10 +1160,9 @@ fn bar_menu_list(
     owner: MenuOwner,
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
-) -> Stateful<Div> {
-    let mut list = div()
+) -> PopupList {
+    let frame = div()
         .id(("bar-menu", depth))
-        .occlude()
         .flex()
         .flex_col()
         .min_w(px(160.))
@@ -1173,6 +1173,7 @@ fn bar_menu_list(
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()));
+    let mut list = popup_list(frame, scope);
     for (row, e) in entries.iter().enumerate() {
         let mut el = div()
             .id(("bar-menu-item", depth * 1000 + row))
@@ -1218,20 +1219,20 @@ fn bar_menu_list(
                 }
             }
         }
-        list = list.child(el);
+        list = list.row(el, e.checked);
     }
     list
 }
 
 /// A submenu's list beside its row: to the right of Click's own menu, to
 /// the left in » (it hangs from the window's right edge).
-fn side_list(owner: MenuOwner, list: Stateful<Div>, depth: usize) -> AnyElement {
+fn side_list(owner: MenuOwner, list: PopupList, depth: usize) -> AnyElement {
     let at = div().absolute().top_0();
     let at = match owner {
         MenuOwner::Click => at.left_full(),
         MenuOwner::More => at.right_full(),
     };
-    at.child(deferred(anchored().snap_to_window().child(list)).with_priority(3 + depth))
+    at.child(deferred(popup_anchor().child(list)).with_priority(3 + depth))
         .into_any_element()
 }
 
@@ -1602,7 +1603,7 @@ fn more_button(
             )
             .child(
                 div().absolute().top_full().right_0().child(
-                    deferred(anchored().snap_to_window().child(more_menu(
+                    deferred(popup_anchor().child(more_menu(
                         folded,
                         state,
                         more_click,
@@ -1624,9 +1625,8 @@ fn more_menu(
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
-    let mut list = div()
+    let frame = div()
         .id("more-menu")
-        .occlude()
         .flex()
         .flex_col()
         .min_w(px(220.))
@@ -1637,6 +1637,7 @@ fn more_menu(
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()));
+    let mut list = popup_list(frame, scope);
     let mut row: usize = 0;
     for piece in folded.iter().copied() {
         if piece == Piece::Panes {
@@ -2006,9 +2007,8 @@ fn faults_popover(
 ) -> AnyElement {
     let size = window.viewport_size();
     let mut scope = scope.container();
-    let mut list = div()
+    let frame = div()
         .id("faults-popover")
-        .occlude()
         .flex()
         .flex_col()
         .gap_1()
@@ -2020,8 +2020,8 @@ fn faults_popover(
         .border_color(rgb(colors::border()))
         .round_md()
         .shadow_md()
-        .text_color(rgb(colors::text()))
-        .child(scope.this("group", FAULTS, true));
+        .text_color(rgb(colors::text()));
+    let mut list = popup_list(frame, &scope);
     for line in &state.lines {
         list = list.child(
             div()
@@ -2030,6 +2030,8 @@ fn faults_popover(
                 .child(scope.control("text", line, true)),
         );
     }
+    let group = scope.this("group", FAULTS, true);
+    let list = div().relative().child(group).child(list);
     // Over its opener, so the list hangs from the opener's bottom edge.
     div()
         .absolute()
@@ -2054,7 +2056,7 @@ fn faults_popover(
                 .absolute()
                 .top_full()
                 .right_0()
-                .child(deferred(anchored().snap_to_window().child(list)).with_priority(2)),
+                .child(deferred(popup_anchor().child(list)).with_priority(2)),
         )
         .into_any_element()
 }

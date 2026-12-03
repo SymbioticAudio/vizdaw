@@ -15,6 +15,7 @@
 //! still plays), and Delete or Forward Delete deletes the selected rows.
 
 use crate::appearance::ThemedCorners as _;
+use crate::popup_list::popup_anchor;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -725,7 +726,7 @@ pub(crate) fn bar_menu(
     )
     .with_priority(1)
     .into_any_element();
-    let mut list = crate::arrangement::menu_list(id);
+    let mut list = crate::arrangement::menu_list(id, scope);
     for (n, e) in entries.into_iter().enumerate() {
         list = match e {
             Entry::Separator => list.child(div().h(px(1.)).my_1().bg(rgb(colors::border()))),
@@ -751,7 +752,7 @@ pub(crate) fn bar_menu(
                 } else {
                     "    "
                 };
-                list.child(
+                list.row(
                     div()
                         .id(("list-menu-item", n))
                         .relative()
@@ -769,6 +770,7 @@ pub(crate) fn bar_menu(
                                     cx.notify();
                                 }))
                         }),
+                    selected,
                 )
             }
         };
@@ -777,7 +779,7 @@ pub(crate) fn bar_menu(
         .absolute()
         .top_full()
         .left_0()
-        .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+        .child(deferred(popup_anchor().child(list)).with_priority(2))
         .into_any_element();
     vec![backdrop, list]
 }

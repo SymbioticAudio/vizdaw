@@ -51,6 +51,7 @@
 
 use crate::appearance::ThemedCorners as _;
 use crate::midi_fx::FxLane;
+use crate::popup_list::{PopupList, popup_anchor};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -3894,7 +3895,7 @@ fn popup_at(
             .left_0()
             .size_full();
             let list = div().relative().child(list).child(watch);
-            deferred(anchored().position(at).snap_to_window().child(list))
+            deferred(popup_anchor().position(at).child(list))
                 .with_priority(2)
                 .into_any_element()
         }
@@ -3902,7 +3903,7 @@ fn popup_at(
             .absolute()
             .top_full()
             .left_0()
-            .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+            .child(deferred(popup_anchor().child(list)).with_priority(2))
             .into_any_element(),
     };
     vec![backdrop, list]
@@ -3916,9 +3917,9 @@ fn menu_rows(
     items: Vec<MenuEntry>,
     submenu: Option<Option<usize>>,
     scope: &mut RegistryScope,
-) -> gpui::Stateful<gpui::Div> {
+) -> PopupList {
     let t = tokens();
-    let mut list = crate::arrangement::menu_list(id);
+    let mut list = crate::arrangement::menu_list(id, scope);
     let row_div = |row: usize, enabled: bool| {
         div()
             .id(("mixer-menu-item", row))
@@ -3954,7 +3955,7 @@ fn menu_rows(
                         pick(window, cx);
                     });
                 }
-                list = list.child(el);
+                list = list.row(el, checked);
             }
             MenuEntry::Submenu {
                 title,
@@ -3982,9 +3983,13 @@ fn menu_rows(
                 }
                 if open {
                     let nested = menu_rows(view, "mixer-submenu", items, None, scope);
-                    el = el.child(div().absolute().top_0().left_full().child(
-                        deferred(anchored().snap_to_window().child(nested)).with_priority(3),
-                    ));
+                    el = el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_full()
+                            .child(deferred(popup_anchor().child(nested)).with_priority(3)),
+                    );
                 }
                 list = list.child(el);
             }

@@ -9,16 +9,17 @@
 
 use gpui::{
     AnyElement, App, AppContext, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px, rgb,
+    StatefulInteractiveElement, Styled, Window, deferred, div, px, rgb,
 };
 use vizdaw_app::surface_settings::{
-    KONTROL_HELP, NO_DESTINATIONS, NO_SOURCES, SurfaceDraft, XT_HELP, kind_title,
+    CHOOSE_PORT, KONTROL_HELP, NO_DESTINATIONS, NO_SOURCES, SurfaceDraft, XT_HELP, kind_title,
 };
 use vizdaw_ffi::surfaces::SurfaceKindRow;
 
 use crate::app_state::AppState;
 use crate::controls::menu_face;
 use crate::controls::stepper::{Range, stepper_buttons};
+use crate::popup_list::{popup_anchor, popup_list};
 use crate::registry::RegistryScope;
 use crate::sheet_host::{ButtonRole, Sheet, SheetButton};
 use crate::strip_palette::tokens;
@@ -160,14 +161,27 @@ impl AddSurfaceSheet {
             .child(face_el);
         if open {
             let t = tokens();
-            let rows = items.into_iter().enumerate().map(|(i, item)| {
+            let frame = div()
+                .id("add-surface-menu")
+                .flex()
+                .flex_col()
+                .min_w(px(PICKER_WIDTH))
+                .py_1()
+                .bg(rgb(t.surface_raised))
+                .border_1()
+                .border_color(rgb(t.surface_separator))
+                .rounded(px(t.radius))
+                .text_color(rgb(t.text_primary));
+            // The other pickers' lists open in this one's place.
+            let mut list = popup_list(frame, scope).key(label);
+            for (i, item) in items.into_iter().enumerate() {
                 let closing = self.open.clone();
                 let Item {
                     title,
                     checked,
                     pick,
                 } = item;
-                div()
+                let row = div()
                     .id(("add-surface-item", i))
                     .relative()
                     .flex()
@@ -192,29 +206,15 @@ impl AddSurfaceSheet {
                         closing.update(cx, |o, _| *o = None);
                         pick(cx);
                         window.refresh();
-                    })
-            });
+                    });
+                list = list.row(row, checked);
+            }
             holder = holder.child(
-                div().absolute().top_full().left_0().child(
-                    deferred(
-                        anchored().snap_to_window().child(
-                            div()
-                                .id("add-surface-menu")
-                                .occlude()
-                                .flex()
-                                .flex_col()
-                                .min_w(px(PICKER_WIDTH))
-                                .py_1()
-                                .bg(rgb(t.surface_raised))
-                                .border_1()
-                                .border_color(rgb(t.surface_separator))
-                                .rounded(px(t.radius))
-                                .text_color(rgb(t.text_primary))
-                                .children(rows),
-                        ),
-                    )
-                    .with_priority(3),
-                ),
+                div()
+                    .absolute()
+                    .top_full()
+                    .left_0()
+                    .child(deferred(popup_anchor().child(list)).with_priority(3)),
             );
         }
         div()
@@ -264,16 +264,13 @@ impl Sheet for AddSurfaceSheet {
                 pick: Box::new(move |cx| edit(cx, move |s, core| s.set_draft_kind(k, core))),
             })
             .collect();
-        let input_face = if input.is_empty() && sources.is_empty() {
-            NO_SOURCES.to_owned()
-        } else {
-            input.clone()
+        let face = |chosen: &str, ports: &[String], none: &str| match (chosen, ports) {
+            ("", []) => none.to_owned(),
+            ("", _) => CHOOSE_PORT.to_owned(),
+            (p, _) => p.to_owned(),
         };
-        let output_face = if output.is_empty() && destinations.is_empty() {
-            NO_DESTINATIONS.to_owned()
-        } else {
-            output.clone()
-        };
+        let input_face = face(&input, &sources, NO_SOURCES);
+        let output_face = face(&output, &destinations, NO_DESTINATIONS);
         let mut form = scope.container();
         let mut body = div()
             .flex()

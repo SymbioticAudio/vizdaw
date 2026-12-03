@@ -12,13 +12,13 @@
 //! ([`Fit::Pane`], `S/PluginBrowserView.swift:48-49`).
 
 use crate::appearance::ThemedCorners as _;
+use crate::popup_list::{popup_anchor, popup_list};
 use std::rc::Rc;
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, px, rgb,
+    MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, deferred, div, px,
+    rgb,
 };
 use vizdaw_app::plugin_browser::{PluginBrowserModel, SEARCH};
 use vizdaw_ffi::snapshot::PluginRefRow;
@@ -37,6 +37,9 @@ pub const LIST_MIN_HEIGHT: f32 = 240.;
 pub const EMPTY_MIN_HEIGHT: f32 = 80.;
 /// Past this the list scrolls.
 const LIST_MAX_HEIGHT: f32 = 400.;
+/// What the popover has over and around its list (the search field, the
+/// padding): the list leaves it room in a low window.
+const FIELD_ROOM: f32 = 64.;
 
 /// A row was picked.
 pub type OnPick = Rc<dyn Fn(&PluginRefRow, &mut Window, &mut App)>;
@@ -95,20 +98,16 @@ pub fn view(
             .child(scope.control("text", empty, true))
             .into_any_element()
     } else {
-        let mut list = div()
+        let list = div()
             .id("plugin-browser-list")
             .relative()
             .min_h(px(LIST_MIN_HEIGHT))
-            .map(|d| match fit {
-                Fit::Popover => d.max_h(px(LIST_MAX_HEIGHT)),
-                Fit::Pane => d.flex_1(),
-            })
-            .overflow_y_scroll()
             .flex()
             .flex_col();
+        let mut lines: Vec<AnyElement> = vec![];
         let mut n = 0usize;
         for (vendor, rows) in groups {
-            list = list.child(
+            lines.push(
                 div()
                     .relative()
                     .flex_none()
@@ -118,13 +117,14 @@ pub fn view(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(colors::dim()))
                     .child(vendor.clone())
-                    .child(scope.control("text", &vendor, true)),
+                    .child(scope.control("text", &vendor, true))
+                    .into_any_element(),
             );
             for r in rows {
                 let format = PluginBrowserModel::format(&r);
                 let pick = on_pick.clone();
                 let plugin = r.plugin;
-                list = list.child(
+                lines.push(
                     div()
                         .id(("plugin-browser-row", n))
                         .relative()
@@ -147,12 +147,23 @@ pub fn view(
                             Some(format),
                             false,
                         ))
-                        .on_click(move |_, window, cx| pick(&plugin, window, cx)),
+                        .on_click(move |_, window, cx| pick(&plugin, window, cx))
+                        .into_any_element(),
                 );
                 n += 1;
             }
         }
-        list.into_any_element()
+        match fit {
+            Fit::Popover => popup_list(list.max_h(px(LIST_MAX_HEIGHT)), &scope)
+                .beside(FIELD_ROOM)
+                .children(lines)
+                .into_any_element(),
+            Fit::Pane => list
+                .flex_1()
+                .overflow_y_scroll()
+                .children(lines)
+                .into_any_element(),
+        }
     };
     let panel = div()
         .id("plugin-browser")
@@ -191,7 +202,7 @@ pub fn hang_below(panel: AnyElement) -> AnyElement {
                 .absolute()
                 .top_full()
                 .left_0()
-                .child(deferred(anchored().snap_to_window().child(panel)).with_priority(2)),
+                .child(deferred(popup_anchor().child(panel)).with_priority(2)),
         )
         .into_any_element()
 }

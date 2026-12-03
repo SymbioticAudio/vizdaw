@@ -39,6 +39,7 @@ use crate::menus::{
     CloseWindow, FileCommand, MODIFY_PANEL_CONTEXT, MixerMenuItem, PlayStop, RegionCommand,
     RunCommand, RunModifyTemplate, Save, SaveAs, StepKey, StopAndReturn,
 };
+use crate::popup_list::popup_anchor;
 use crate::registry::{RegistryScope, SharedRegistry};
 use crate::shell::DocumentWindow;
 use crate::strip_palette::tokens;
@@ -514,7 +515,7 @@ impl ModifyPanel {
         )
         .with_priority(1)
         .into_any_element();
-        let mut list = crate::arrangement::menu_list(id);
+        let mut list = crate::arrangement::menu_list(id, scope);
         for (n, row) in rows.into_iter().enumerate() {
             match row {
                 MenuRow::Separator => list = list.child(crate::arrangement::menu_separator()),
@@ -553,7 +554,7 @@ impl ModifyPanel {
                     } else {
                         el = el.text_color(rgb(t.text_secondary));
                     }
-                    list = list.child(el);
+                    list = list.row(el, checked);
                 }
             }
         }
@@ -561,7 +562,7 @@ impl ModifyPanel {
             .absolute()
             .top_full()
             .left_0()
-            .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+            .child(deferred(popup_anchor().child(list)).with_priority(2))
             .into_any_element();
         vec![backdrop, list]
     }

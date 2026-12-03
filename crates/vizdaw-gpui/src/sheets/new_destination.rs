@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px, rgb,
+    ParentElement, StatefulInteractiveElement, Styled, Window, deferred, div, px, rgb,
 };
 use vizdaw_app::DocId;
 use vizdaw_app::destination_sheets::{
@@ -24,6 +24,7 @@ use vizdaw_app::take_commands::take_track;
 use super::audio_format::row;
 use crate::app_state::AppState;
 use crate::controls::stepper::{Range, stepper_buttons};
+use crate::popup_list::{popup_anchor, popup_list};
 use crate::registry::RegistryScope;
 use crate::sheet_host::{ButtonRole, Sheet, SheetButton};
 use crate::strip_palette::tokens;
@@ -157,9 +158,19 @@ pub(crate) fn picker(
             window.refresh();
         });
     face.when(is_open, |d| {
-        let rows = titles.iter().enumerate().map(|(i, title)| {
+        let frame = div()
+            .id("destination-list")
+            .flex()
+            .flex_col()
+            .min_w(px(120.))
+            .py_1()
+            .bg(rgb(colors::list()))
+            .border_1()
+            .border_color(rgb(colors::border()));
+        let mut list = popup_list(frame, scope).key(("destination-list", which));
+        for (i, title) in titles.iter().enumerate() {
             let (open, on_pick) = (open.clone(), on_pick.clone());
-            div()
+            let item = div()
                 .id(("destination-item", i))
                 .relative()
                 .px_3()
@@ -173,27 +184,15 @@ pub(crate) fn picker(
                     on_pick(i, window, cx);
                     window.refresh();
                     cx.stop_propagation();
-                })
-        });
+                });
+            list = list.row(item, title == chosen);
+        }
         d.child(
-            div().absolute().top_full().left_0().child(
-                deferred(
-                    anchored().snap_to_window().child(
-                        div()
-                            .id("destination-list")
-                            .occlude()
-                            .flex()
-                            .flex_col()
-                            .min_w(px(120.))
-                            .py_1()
-                            .bg(rgb(colors::list()))
-                            .border_1()
-                            .border_color(rgb(colors::border()))
-                            .children(rows),
-                    ),
-                )
-                .with_priority(3),
-            ),
+            div()
+                .absolute()
+                .top_full()
+                .left_0()
+                .child(deferred(popup_anchor().child(list)).with_priority(3)),
         )
     })
     .into_any_element()

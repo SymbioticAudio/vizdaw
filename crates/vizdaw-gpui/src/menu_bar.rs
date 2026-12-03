@@ -6,6 +6,7 @@
 //! list closes it. Titles record as `menu`, items as `menuitem`.
 
 use crate::appearance::ThemedCorners as _;
+use crate::popup_list::{PopupList, popup_anchor, popup_list};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
@@ -149,7 +150,7 @@ impl MenuBar {
             .when(open, |d| {
                 d.child(
                     div().absolute().top_full().left_0().child(
-                        deferred(anchored().snap_to_window().child(Self::list(
+                        deferred(popup_anchor().child(Self::list(
                             &spec.items,
                             Some(self.sub),
                             &mut scope.container(),
@@ -169,10 +170,9 @@ impl MenuBar {
         sub: Option<Option<usize>>,
         scope: &mut RegistryScope,
         cx: &mut Context<DocumentWindow>,
-    ) -> AnyElement {
-        let mut list = div()
+    ) -> PopupList {
+        let frame = div()
             .id("menu-list")
-            .occlude()
             .flex()
             .flex_col()
             .min_w(px(220.))
@@ -182,6 +182,7 @@ impl MenuBar {
             .border_color(rgb(colors::border()))
             .round_md()
             .shadow_md();
+        let mut list = popup_list(frame, scope);
         for (row, item) in items.iter().enumerate() {
             list = list.child(match item {
                 ItemSpec::Separator => div()
@@ -275,18 +276,17 @@ impl MenuBar {
                         }))
                     })
                     .when(open, |d| {
-                        d.child(div().absolute().top_0().left_full().child(Self::list(
-                            items,
-                            None,
-                            &mut scope.container(),
-                            cx,
-                        )))
+                        // Deferred: the list scrolls, and would cut it.
+                        let nested = Self::list(items, None, &mut scope.container(), cx);
+                        d.child(div().absolute().top_0().left_full().child(
+                            deferred(popup_anchor().child(nested.in_order())).with_priority(3),
+                        ))
                     })
                     .into_any_element()
                 }
             });
         }
-        list.into_any_element()
+        list
     }
 
     /// One row: its title (a check mark for a toggle), its keys, recorded

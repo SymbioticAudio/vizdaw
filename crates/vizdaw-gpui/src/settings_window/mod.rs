@@ -39,6 +39,7 @@ use crate::app_state::AppState;
 use crate::controls;
 use crate::controls::stepper::{Range, stepper_buttons};
 use crate::menus::{CloseWindow, SETTINGS_WINDOW_CONTEXT};
+use crate::popup_list::popup_anchor;
 use crate::registry::{RegistryScope, SharedRegistry};
 use crate::sheet_host::{Sheet, SheetHost, SheetKey, render_card};
 use crate::strip_palette::tokens;
@@ -818,11 +819,11 @@ impl SettingsWindow {
                 ),
             )
             .with_priority(1);
-            let mut list = crate::arrangement::menu_list("settings-menu");
             let mut inner = scope.container();
+            let mut list = crate::arrangement::menu_list("settings-menu", &inner);
             for (n, c) in items.into_iter().enumerate() {
                 let (closing, pick) = (me.clone(), c.pick.clone());
-                list = list.child(
+                list = list.row(
                     div()
                         .id(("settings-menu-item", n))
                         .relative()
@@ -849,6 +850,7 @@ impl SettingsWindow {
                             closing.update(cx, |t, cx| t.close_menu(cx)).ok();
                             pick(window, cx);
                         }),
+                    c.checked,
                 );
             }
             holder = holder.child(backdrop).child(
@@ -856,7 +858,7 @@ impl SettingsWindow {
                     .absolute()
                     .top_full()
                     .left_0()
-                    .child(deferred(anchored().snap_to_window().child(list)).with_priority(2)),
+                    .child(deferred(popup_anchor().child(list)).with_priority(2)),
             );
         }
         holder.into_any_element()
