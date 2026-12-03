@@ -31,6 +31,9 @@ pub const EQ_KEY: &str = "newChannelEqPlugin";
 /// The preferences key of the plug-in pickers' closed folders: the
 /// formats' names (`["au"]`); absent, every folder is open.
 pub const CLOSED_FOLDERS_KEY: &str = "closedPluginFolders";
+/// The preferences key of the formats switched off, as names
+/// (`["vst3"]`); absent, every format is on.
+pub const FORMATS_OFF_KEY: &str = "pluginFormatsOff";
 /// Multi-Q's own CLAP ID, never offered as a second item.
 pub const MULTIQ_CLAP_ID: &str = "com.dusk-audio.multi-q";
 /// The line shown, and the install's answer, when the build has no EQ.
@@ -76,6 +79,7 @@ pub struct PluginPrefs {
     install_destination: Option<String>,
     problem: Option<String>,
     closed_folders: Vec<PluginFormatTag>,
+    formats_off: Vec<PluginFormatTag>,
 }
 
 /// The format's name in the stored choice and the command's prefix.
@@ -146,12 +150,13 @@ fn with_format(
 }
 
 /// The picker's items from the catalog's rows: usable (ok or not yet
-/// validated), enabled effects with an ID, Multi-Q's CLAP left out.
+/// validated), enabled effects with an ID, of a format that is on, Multi-Q's CLAP left out.
 pub fn eq_choices_from(rows: &[CatalogRowFfi]) -> Vec<CatalogRowFfi> {
     rows.iter()
         .filter(|r| {
             r.kind == Some(PluginKindTag::Effect)
                 && r.enabled
+                && !r.format_off
                 && !r.plugin.id.is_empty()
                 && matches!(
                     r.status,
@@ -187,6 +192,7 @@ impl Default for PluginPrefs {
             install_destination: None,
             problem: None,
             closed_folders: Vec::new(),
+            formats_off: Vec::new(),
         }
     }
 }
@@ -210,6 +216,8 @@ impl PluginPrefs {
                 row
             }
         };
+        let formats_off = read_formats(prefs, FORMATS_OFF_KEY);
+        core.set_plugin_formats_off(formats_off.clone());
         core.set_new_channel_eq(new_channel_eq);
         core.set_default_eq(default_eq.clone());
         PluginPrefs {
@@ -223,7 +231,36 @@ impl PluginPrefs {
             install_destination: None,
             problem: None,
             closed_folders: read_formats(prefs, CLOSED_FOLDERS_KEY),
+            formats_off,
         }
+    }
+
+    /// The formats switched off (Settings › Plug-ins).
+    pub fn formats_off(&self) -> &[PluginFormatTag] {
+        &self.formats_off
+    }
+
+    pub fn format_on(&self, format: PluginFormatTag) -> bool {
+        !self.formats_off.contains(&format)
+    }
+
+    /// Switches `format` on or off: the core takes it, then it is saved
+    /// (a failed write is the error, and the core keeps it for this run).
+    /// The caller tells the catalog's readers
+    /// ([`AppPlugins::format_switched`](crate::plugins::AppPlugins::format_switched)).
+    pub fn set_format_on(
+        &mut self,
+        format: PluginFormatTag,
+        on: bool,
+        prefs: &mut Prefs,
+        core: &dyn CoreCalls,
+    ) -> Result<(), String> {
+        self.formats_off = with_format(&self.formats_off, format, !on);
+        core.set_plugin_formats_off(self.formats_off.clone());
+        self.note = core.default_eq_note();
+        let saved = write_formats(prefs, FORMATS_OFF_KEY, &self.formats_off);
+        self.problem = saved.clone().err();
+        saved
     }
 
     /// The formats whose folders the plug-in pickers show closed.

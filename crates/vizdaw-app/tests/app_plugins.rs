@@ -291,3 +291,33 @@ fn the_poll_refreshes_only_on_change() {
     assert!(!p.poll());
     assert_eq!(reads(), before + 2);
 }
+
+/// A format switched on is looked for at once, after the scan that runs
+/// when there is one; switched off, nothing is scanned.
+#[test]
+fn switching_a_format_on_scans_what_is_not_known() {
+    let cat = Arc::new(FakeCatalog::new());
+    let mut p = AppPlugins::new(cat.clone());
+    p.start(false);
+    p.format_switched(false);
+    assert!(cat.state().scans.is_empty());
+    let version = p.version();
+    p.format_switched(true);
+    assert_eq!(cat.state().scans, [false]);
+    assert!(p.version() > version, "the rows are read again");
+    // While a scan runs the catalog would refuse: it waits for the end.
+    cat.state().progress = [true, true, false]
+        .map(|running| ScanProgress {
+            running,
+            done: 0,
+            total: 2,
+        })
+        .into();
+    p.format_switched(true);
+    assert_eq!(cat.state().scans.len(), 1);
+    p.poll();
+    p.poll();
+    assert_eq!(cat.state().scans, [false, false]);
+    p.poll();
+    assert_eq!(cat.state().scans.len(), 2, "once");
+}

@@ -104,6 +104,23 @@ pub struct CatalogRowFfi {
     pub enabled: bool,
     /// Where it lives: a bundle path, or `au:<id>`.
     pub path: String,
+    /// Its format is switched off ([`set_plugin_formats_off`]): no picker
+    /// offers it and it is not scanned.
+    #[uniffi(default = false)]
+    pub format_off: bool,
+}
+
+/// Switches plug-in formats off, all others on (a machine preference the
+/// app pushes at launch, before the catalog opens, and on every change):
+/// none of their plug-ins is scanned, offered in a picker or given to
+/// Co-Producer, the app's own (Multi-Q) apart. Songs that use one go on
+/// loading it. Never fails.
+#[uniffi::export]
+pub fn set_plugin_formats_off(formats: Vec<PluginFormatTag>) {
+    let _ = ffi_guard(|| {
+        with(|c| c.set_formats_off(formats.into_iter().map(Into::into)));
+        Ok(())
+    });
 }
 
 fn row(r: CatalogRow) -> CatalogRowFfi {
@@ -119,6 +136,7 @@ fn row(r: CatalogRow) -> CatalogRowFfi {
         },
         enabled: r.enabled,
         path: r.source.path.to_string_lossy().into_owned(),
+        format_off: r.format_off,
     }
 }
 
@@ -304,8 +322,12 @@ impl PluginCatalog {
                                     let Some((src, timeout)) = job else {
                                         break;
                                     };
-                                    let entries = scan::scan_source(&exe, &src, timeout);
-                                    with(|c| c.record(&src, entries));
+                                    // Its format may have been switched off
+                                    // since the scan started.
+                                    if with(|c| c.scans(&src)) {
+                                        let entries = scan::scan_source(&exe, &src, timeout);
+                                        with(|c| c.record(&src, entries));
+                                    }
                                     lock(&state).done += 1;
                                     recorded.fetch_add(1, Ordering::Release);
                                 }
@@ -340,6 +362,7 @@ impl PluginCatalog {
             let mut v: Vec<Source> = keys
                 .iter()
                 .filter_map(|k| c.get(k.format.into(), &k.id).map(|e| e.source.clone()))
+                .filter(|s| c.scans(s))
                 .collect();
             v.sort();
             v.dedup();
@@ -375,7 +398,12 @@ impl PluginCatalog {
             };
             // The app's bundled copy of a plug-in wins (plan 6g Ruling 4).
             cat.set_preferred_dir(core_host::bundled::dir());
-            *lock(&CATALOG) = Some(cat);
+            let mut slot = lock(&CATALOG);
+            if let Some(before) = slot.as_ref() {
+                cat.set_formats_off(before.formats_off().iter().copied());
+            }
+            *slot = Some(cat);
+            drop(slot);
             crate::plugins::apply_catalog();
             Ok(Arc::new(PluginCatalog {
                 config,
@@ -424,8 +452,9 @@ impl PluginCatalog {
     }
 
     /// Forgets the blocklist entries of `plugins` and scans their bundles
-    /// again (one scan, one save). Fails up front, changing nothing, when
-    /// the scanner is missing or a scan is running.
+    /// again (one scan, one save); those of a format that is off are left
+    /// alone, as they would not be scanned. Fails up front, changing
+    /// nothing, when the scanner is missing or a scan is running.
     pub fn clear_blocklist(&self, plugins: Vec<PluginKey>) -> Result<(), VizError> {
         ffi_guard(|| {
             if !PathBuf::from(&self.config.scanner).is_file() {
@@ -441,7 +470,11 @@ impl PluginCatalog {
             let mut sources: Vec<Source> = with(|c| {
                 plugins
                     .iter()
-                    .filter_map(|k| c.clear_blocklist(k.format.into(), &k.id))
+                    .filter_map(|k| {
+                        let format = k.format.into();
+                        c.get(format, &k.id).filter(|e| c.scans(&e.source))?;
+                        c.clear_blocklist(format, &k.id)
+                    })
                     .collect()
             });
             sources.sort();
@@ -461,13 +494,15 @@ impl PluginCatalog {
     }
 
     /// Finds plugins and scans the new or changed ones (at launch), or
-    /// every one (`all`, "Rescan All"). Gone ones become Missing.
+    /// every one (`all`, "Rescan All"). Gone ones become Missing. Formats
+    /// that are off are not scanned.
     pub fn scan(&self, all: bool) -> Result<(), VizError> {
         ffi_guard(|| {
-            let found = self.discover();
+            let mut found = self.discover();
             let todo = with(|c| c.mark_found(&found));
             self.changed();
             if all {
+                found.retain(|s| with(|c| c.scans(s)));
                 self.start(found)
             } else if todo.is_empty() {
                 Ok(())

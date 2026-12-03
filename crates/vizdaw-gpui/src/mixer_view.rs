@@ -2835,7 +2835,11 @@ fn instrument_menu(
     let Some(pm) = v.pointer_menu.as_ref() else {
         return vec![];
     };
-    let items = instrument_entries(&v.mixer, strip, pm);
+    // A format switched off while the menu is open goes from it.
+    let plugins = &v.mixer.app.read(cx).plugins;
+    let mut menu = pm.menu.clone();
+    menu.folders.retain(|f| plugins.format_on(f.format));
+    let items = instrument_entries(&v.mixer, strip, &menu, pm.slot);
     let at = pm.at;
     popup_at(
         view,
@@ -2853,14 +2857,17 @@ fn instrument_menu(
 /// checked), or the disabled "No Plugin Instruments". A pick replaces the
 /// strip's instrument and opens the new slot's plug-in window
 /// (`S/MixerView.swift:379`).
-fn instrument_entries(mixer: &MixerRef, strip: u64, pm: &PointerMenu) -> Vec<MenuEntry> {
+fn instrument_entries(
+    mixer: &MixerRef,
+    strip: u64,
+    menu: &InstrumentMenu,
+    slot: Option<u64>,
+) -> Vec<MenuEntry> {
     let doc = mixer.doc;
-    pm.menu
-        .items()
+    menu.items()
         .into_iter()
         .map(|item| match item {
             InstrumentMenuItem::OpenEditor { enabled } => {
-                let slot = pm.slot;
                 MenuEntry::item(item.title(), move |_, cx| {
                     if let Some(slot) = slot {
                         plugin_windows::show_later(doc, Subject::Plugin(slot), cx);

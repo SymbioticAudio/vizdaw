@@ -1229,6 +1229,57 @@ fn the_browsers_format_folders_open_close_and_stay_so(cx: &mut TestAppContext) {
     assert_eq!(folders(&mut s), state(true, true, false));
 }
 
+/// A format switched off goes from every picker at once, the open ones
+/// too, and a loaded slot of it stays as it is.
+#[gpui::test]
+fn a_format_switched_off_goes_from_the_open_pickers(cx: &mut TestAppContext) {
+    use vizdaw_ffi::snapshot::PluginFormatTag as F;
+    let mut s = setup(cx, fake());
+    let cat = Arc::new(FakeCatalog::with_rows(one_name_in_several_formats()));
+    let catalog = cat.clone();
+    s.app.update(&mut s.cx, |a, _| {
+        a.app_plugins = vizdaw_app::plugins::AppPlugins::new(catalog);
+        a.app_plugins.start(false);
+    });
+    // As the core's catalog does once it is told.
+    let switch = |s: &mut Setup, on: bool| {
+        for r in cat.state().rows.iter_mut() {
+            r.format_off = r.plugin.format == F::Clap && !on;
+        }
+        s.app.update(&mut s.cx, |a, cx| {
+            a.set_plugin_format_on(F::Clap, on);
+            cx.notify();
+        });
+        s.cx.run_until_parked();
+    };
+    let folders = |s: &mut Setup| -> Vec<String> {
+        s.elements()
+            .into_iter()
+            .filter(|e| e.role == "disclosure" || e.label.ends_with(" Plug-ins"))
+            .map(|e| e.label)
+            .collect()
+    };
+    s.click("button", "Add an effect to Audio 2");
+    assert_eq!(folders(&mut s).len(), 3);
+    switch(&mut s, false);
+    assert_eq!(folders(&mut s), ["AU Plug-ins", "VST3 Plug-ins"]);
+    assert!(cat.state().scans.is_empty(), "nothing is scanned");
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    switch(&mut s, true);
+    assert_eq!(cat.state().scans, [false], "on: what is not known is");
+    s.click("button", "Pad, instrument");
+    assert_eq!(folders(&mut s), ["AU Plug-ins", "CLAP Plug-ins"]);
+    switch(&mut s, false);
+    assert_eq!(folders(&mut s), ["AU Plug-ins"]);
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    // The loaded CLAP, and the insert: still there, nothing was sent.
+    assert!(s.find("button", "Pad, instrument").is_some());
+    assert!(s.find("button", "Comp").is_some());
+    assert!(s.fake.calls().is_empty(), "{:?}", s.fake.calls());
+}
+
 #[gpui::test]
 fn the_instrument_menu_says_when_there_are_no_instruments(cx: &mut TestAppContext) {
     let mut s = setup(cx, fake());

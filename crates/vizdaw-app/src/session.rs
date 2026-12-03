@@ -31,7 +31,7 @@ use vizdaw_ffi::session::NotesRow;
 use vizdaw_ffi::session::Session;
 use vizdaw_ffi::session::co_producer_mixer::CoProducerParamsRow;
 use vizdaw_ffi::snapshot::ParamRow;
-use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, PluginRefRow, TransportState};
+use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, PluginFormatTag, PluginRefRow, TransportState};
 use vizdaw_ffi::starter::CoProducerStarterRow;
 use vizdaw_ffi::step::{StepInputRow, StepResultRow, StepStateRow};
 use vizdaw_ffi::surfaces::{
@@ -1586,6 +1586,11 @@ pub trait CoreCalls: Send + Sync {
     /// "Put an EQ on new channels" on or off (core `set_new_channel_eq`).
     fn set_new_channel_eq(&self, on: bool) {
         vizdaw_ffi::bundled::set_new_channel_eq(on)
+    }
+    /// Switches plug-in formats off, all others on (core
+    /// `set_plugin_formats_off`).
+    fn set_plugin_formats_off(&self, formats: Vec<PluginFormatTag>) {
+        vizdaw_ffi::catalog::set_plugin_formats_off(formats)
     }
     /// The EQ new channels get; `None`: Multi-Q.
     fn set_default_eq(&self, choice: Option<DefaultEqRow>) {

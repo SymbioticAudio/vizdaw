@@ -6,6 +6,7 @@
 //! [`Catalog::apply`] tells a [`crate::PluginHost`] where plugins live and
 //! which are unavailable.
 
+use crate::bundled::{MULTIQ_CLAP_BUNDLE, MULTIQ_CLAP_ID};
 use crate::host::PluginHost;
 use crate::info::{PluginInfo, PluginKind};
 use core_model::mixer::{PluginFormat, PluginRef};
@@ -155,6 +156,9 @@ pub struct CatalogRow {
     /// The user's preference: false when turned off in the Plugin Manager,
     /// whatever the status says (a blocklisted plugin can be off too).
     pub enabled: bool,
+    /// Its format is switched off ([`Catalog::set_formats_off`]): no picker
+    /// offers it and it is not scanned. A song that uses it loads it.
+    pub format_off: bool,
     /// Where it lives.
     pub source: Source,
 }
@@ -186,6 +190,9 @@ pub struct Catalog {
     /// The app's bundled plug-in folder, whose copy of an ID wins (plan
     /// 6g Ruling 4); not saved.
     preferred_dir: Option<PathBuf>,
+    /// The formats the user does not use: an app preference the app keeps
+    /// elsewhere, so not saved.
+    formats_off: BTreeSet<PluginFormat>,
 }
 
 impl Catalog {
@@ -261,6 +268,7 @@ impl Catalog {
             missing: BTreeSet::new(),
             marked: HostMarks::default(),
             preferred_dir: None,
+            formats_off: BTreeSet::new(),
         })
     }
 
@@ -334,6 +342,37 @@ impl Catalog {
         self.preferred_dir = dir;
     }
 
+    /// Switches formats off (all others on): their plug-ins are not scanned
+    /// and no picker offers them, the app's own apart. Nothing known is
+    /// forgotten and no host is told, so a song that uses one loads it.
+    pub fn set_formats_off(&mut self, formats: impl IntoIterator<Item = PluginFormat>) {
+        self.formats_off = formats.into_iter().collect();
+    }
+
+    /// The formats switched off.
+    pub fn formats_off(&self) -> &BTreeSet<PluginFormat> {
+        &self.formats_off
+    }
+
+    /// Whether `source` may be scanned: its format is on, or it is the
+    /// app's own (in the preferred dir, or Multi-Q anywhere).
+    pub fn scans(&self, source: &Source) -> bool {
+        let own = self
+            .preferred_dir
+            .as_ref()
+            .is_some_and(|d| source.path.starts_with(d));
+        let multiq = source.format == PluginFormat::Clap
+            && source.path.file_name() == Some(MULTIQ_CLAP_BUNDLE.as_ref());
+        own || multiq || !self.formats_off.contains(&source.format)
+    }
+
+    /// Entry `e` is hidden: its format is switched off and it is not the
+    /// app's own.
+    pub fn format_off(&self, e: &CatalogEntry) -> bool {
+        let multiq = e.plugin.format == PluginFormat::Clap && e.plugin.id == MULTIQ_CLAP_ID;
+        !multiq && !self.scans(&e.source)
+    }
+
     /// The entry of plugin `id` of `format` the host uses: the one whose
     /// source path is under the preferred dir when there is one, else the
     /// first.
@@ -352,12 +391,14 @@ impl Catalog {
     /// Of `found` (every source discovery saw now), the ones that must be
     /// scanned: new, or changed since their scan (another version or
     /// modification time). Entries of changed sources are dropped;
-    /// entries whose source was not found are marked missing.
+    /// entries whose source was not found are marked missing. A source of a
+    /// format that is off waits, its old entries kept for the songs that
+    /// use them.
     pub fn mark_found(&mut self, found: &[Source]) -> Vec<Source> {
         let mut todo = Vec::new();
         for s in found {
             let known = self.entries.iter().any(|e| &e.source == s);
-            if !known {
+            if !known && self.scans(s) {
                 self.entries.retain(|e| !e.source.same_place(s));
                 todo.push(s.clone());
             }
@@ -443,6 +484,7 @@ impl Catalog {
                 enabled: !self
                     .disabled
                     .contains(&(e.plugin.format, e.plugin.id.clone())),
+                format_off: self.format_off(e),
                 source: e.source.clone(),
             })
             .collect();
@@ -457,11 +499,12 @@ impl Catalog {
     }
 
     /// What the plugin browser lists for `kind`: usable plugins (OK or not
-    /// validated), hidden when disabled, blocklisted or missing (spec §9).
+    /// validated), hidden when disabled, blocklisted or missing (spec §9),
+    /// or when their format is off.
     pub fn browser(&self, kind: PluginKind) -> Vec<CatalogRow> {
         self.rows()
             .into_iter()
-            .filter(|r| r.kind == Some(kind) && !r.plugin.id.is_empty())
+            .filter(|r| r.kind == Some(kind) && !r.plugin.id.is_empty() && !r.format_off)
             .filter(|r| matches!(r.status, PluginStatus::Ok | PluginStatus::NotValidated))
             .collect()
     }

@@ -1,4 +1,5 @@
-//! Settings › Plug-ins (Swift `PluginSettingsView.swift`, 500 wide): "Put
+//! Settings › Plug-ins (Swift `PluginSettingsView.swift`, 500 wide): a
+//! switch per plug-in format (owner 2026-12-02), then "Put
 //! an EQ on new channels", the picker of which EQ that is, and "Install
 //! Multi-Q for other apps". Everything lives in the app's
 //! [`PluginPrefs`]; this view only reads it. The installed effects are
@@ -16,10 +17,11 @@ use gpui::{
 };
 use vizdaw_app::plugin_browser::PluginBrowserModel;
 use vizdaw_app::plugin_prefs::{InstallOutcome, NO_BUNDLED_EQ, PluginPrefs, eq_of};
-use vizdaw_app::plugins::{format_folder, format_label};
+use vizdaw_app::plugins::{format_folder, format_label, platform_formats};
 use vizdaw_app::session::CoreCalls;
 use vizdaw_ffi::bundled::DefaultEqRow;
 use vizdaw_ffi::catalog::CatalogRowFfi;
+use vizdaw_ffi::snapshot::PluginFormatTag;
 
 use super::keys::button;
 use super::{AudioMenu, Pick, SettingsWindow, caption, form_row, read_off_thread, switch, text};
@@ -29,6 +31,20 @@ use crate::controls;
 use crate::registry::RegistryScope;
 use crate::sheet_host::Ask;
 use crate::strip_palette::tokens;
+
+/// The tab's content height: the formats' switches, then the EQ.
+pub const PLUGINS_HEIGHT: f32 = 470.;
+/// What the formats' switches do.
+pub const FORMATS_CAPTION: &str = "Plug-ins of a format that is off are not scanned or offered. Projects that use them still load them.";
+
+/// A format's switch ("Use AU plug-ins").
+fn format_switch(format: PluginFormatTag) -> (&'static str, &'static str) {
+    match format {
+        PluginFormatTag::Au => ("settings-use-au", "Use AU plug-ins"),
+        PluginFormatTag::Clap => ("settings-use-clap", "Use CLAP plug-ins"),
+        PluginFormatTag::Vst3 => ("settings-use-vst3", "Use VST3 plug-ins"),
+    }
+}
 
 /// The switch's label (and its accessibility label).
 const SWITCH: &str = "Put an EQ on new channels";
@@ -297,6 +313,26 @@ impl SettingsWindow {
         );
 
         let mut body = div().flex().flex_col().gap(px(6.)).p_4();
+        for &format in platform_formats() {
+            let on = AppState::global(cx).read(cx).plugins.format_on(format);
+            let (id, label) = format_switch(format);
+            let me = cx.entity().downgrade();
+            body = body.child(switch(id, label, on, true, scope, move |_, cx| {
+                AppState::global(cx).update(cx, |s, cx| {
+                    s.set_plugin_format_on(format, !on);
+                    cx.notify();
+                });
+                // The EQ picker's effects too.
+                me.update(cx, |t, cx| t.read_eqs(cx)).ok();
+            }));
+        }
+        body = body.child(caption(FORMATS_CAPTION, scope)).child(
+            div()
+                .h(px(1.))
+                .my(px(6.))
+                .flex_none()
+                .bg(rgb(t.surface_separator)),
+        );
         body = body.child(toggle).child(form_row(PICKER, picker, scope));
         if let Some(n) = note {
             body = body.child(

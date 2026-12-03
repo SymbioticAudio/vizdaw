@@ -5062,6 +5062,101 @@ fn gpui_plugins_are_picked_from_their_formats_folders() {
     app.quit();
 }
 
+/// The preferences under `home` (a new one's), as the app reads them.
+fn write_prefs(home: &std::path::Path, prefs: &Value) {
+    let dir = home.join(if cfg!(target_os = "macos") {
+        "Library/Preferences/VizDAW"
+    } else {
+        ".config/vizdaw"
+    });
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("preferences.json"), prefs.to_string()).unwrap();
+}
+
+/// Settings › Plug-ins with every format off (the preference, as a relaunch
+/// finds it): a song that uses a CLAP loads it and it runs; nothing of a
+/// format is offered or scanned, and the Plugin Manager says why.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_a_format_switched_off_is_not_offered_or_scanned_but_still_loads() {
+    let home = temp_home();
+    // A known bundle and, beside it, a new one, in the home's CLAP folder.
+    let clap = if cfg!(target_os = "macos") {
+        home.path().join("Library/Audio/Plug-Ins/CLAP")
+    } else {
+        home.path().join(".clap")
+    };
+    std::fs::create_dir_all(&clap).unwrap();
+    let known = clap.join("Known.clap");
+    test_plugins::copy_bundle(&known);
+    let refs = seed_catalog(home.path(), &[known], &[]);
+    test_plugins::copy_bundle(&clap.join("New.clap"));
+    write_prefs(
+        home.path(),
+        &json!({"pluginFormatsOff": ["au", "clap", "vst3"]}),
+    );
+    let (mut app, w) = start_demo(home.path());
+    let gain = plugin_ref(&refs, "vizdaw.test.gain");
+    let (w, slot, _) = open_with_insert(&mut app, home.path(), &w, &gain, "Gain");
+    wait_for_insert(&mut app, &w, slot, |i| i["status"] == "live");
+
+    // Not offered: the browser, and by name over the channel.
+    app.call("command.run", json!({"id": "window.mixer", "window": w}));
+    let mixer = wait_for_mixer_window(&mut app);
+    let label = "Add an effect to Master";
+    let plus = wait_in_tree(&mut app, &mixer, label, |n| find_role(n, "button", label));
+    app.call("ui.click", json!({"window": mixer, "element": plus["id"]}));
+    let empty = "No plugins found. Scan in Window > Plugin Manager.";
+    wait_in_tree(&mut app, &mixer, empty, |n| find_role(n, "text", empty));
+    app.call("ui.key", json!({"window": mixer, "key": "escape"}));
+    let strip = strip_named(&mixer_state(&mut app, &w), "Built-in Synth")["id"].clone();
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "mixer.add_insert", "window": w,
+            "params": {"strip": strip, "plugin": "clap:vizdaw.test.gain"}}),
+    );
+    assert_eq!(
+        e.message,
+        "Test Gain cannot be used: its format is switched off in Settings \u{203a} Plug-ins."
+    );
+
+    // Not scanned: "Rescan All" skips the new bundle, and the Plugin
+    // Manager says why.
+    app.command("window.plugin_manager", json!({}));
+    let pm = wait_for_manager_window(&mut app);
+    let gains = |n: &Value| -> usize {
+        let rows = n.as_array().into_iter().flatten();
+        rows.filter(|r| r["role"] == "row" && r["label"] == "Test Gain")
+            .count()
+    };
+    let nodes = wait_in_tree(&mut app, &pm, "Test Gain's status", |n| {
+        (manager_status(n, "Test Gain")? == "Off in Settings").then(|| n.clone())
+    });
+    assert_eq!(gains(&nodes), 1);
+    assert!(
+        nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["label"].as_str())
+            .any(|l| l.contains("plug-ins are switched off in Settings")),
+        "{nodes}"
+    );
+    let rescan = find_role(&nodes, "button", "Rescan All").unwrap();
+    app.call("ui.click", json!({"window": pm, "element": rescan["id"]}));
+    let nodes = wait_in_tree(&mut app, &pm, "the end of the scan", |n| {
+        find_role(n, "button", "Rescan All").filter(|b| b["enabled"] == true)?;
+        Some(n.clone())
+    });
+    assert_eq!(gains(&nodes), 1, "the new bundle was not scanned: {nodes}");
+    assert_eq!(
+        manager_status(&nodes, "Test Gain").as_deref(),
+        Some("Off in Settings")
+    );
+    wait_for_insert(&mut app, &w, slot, |i| i["status"] == "live");
+    app.quit();
+}
+
 /// The status text of the Plugin Manager row named `name`, if listed.
 fn manager_status(nodes: &Value, name: &str) -> Option<String> {
     let row = find_role(nodes, "row", name)?;

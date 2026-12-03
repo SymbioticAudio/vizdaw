@@ -179,6 +179,15 @@ impl MixerModel {
         });
     }
 
+    /// The open browser's list is read again: a format was switched on or
+    /// off, and no picker may offer one that is off.
+    pub fn reread_browser(&mut self, plugins: &AppPlugins) {
+        if let Some(open) = &mut self.browser {
+            let kind = open.model.kind;
+            open.model = PluginBrowserModel::new(kind, plugins.browser(kind));
+        }
+    }
+
     /// The open browser's list.
     pub fn browser(&self) -> Option<&PluginBrowserModel> {
         self.browser.as_ref().map(|b| &b.model)
@@ -282,6 +291,7 @@ impl MixerModel {
             .filter(|r| {
                 r.kind == Some(PluginKindTag::Instrument)
                     && r.enabled
+                    && !r.format_off
                     && r.status == PluginStatusRow::Ok
             })
             .cloned()

@@ -316,3 +316,83 @@ fn a_catalog_applied_to_two_hosts_clears_each_ones_marks() {
         assert!(h.instance(gain).is_some(), "{:?}", h.failure(gain));
     }
 }
+
+/// Owner 2026-12-02: a format switched off is hidden and not scanned; what
+/// a song uses of it stays known, so it goes on loading.
+#[test]
+fn a_format_that_is_off_is_hidden_and_not_scanned_but_still_loads() {
+    let (mut c, a, _) = sample();
+    let vst3 = Source {
+        format: PluginFormat::Vst3,
+        ..source("/p/V.vst3", 3)
+    };
+    c.set_formats_off([PluginFormat::Clap]);
+    assert!(!c.scans(&a));
+    assert!(c.scans(&vst3));
+    assert!(c.browser(PluginKind::Effect).is_empty());
+    assert!(c.browser(PluginKind::Instrument).is_empty());
+    let rows = c.rows();
+    assert!(rows.iter().all(|r| r.format_off && r.enabled), "{rows:?}");
+    // Changed and new CLAP bundles wait; a gone one is missing all the
+    // same; the old scan of the changed one stays, for its songs.
+    let touched = source("/p/A.clap", 11);
+    let new = source("/p/C.clap", 5);
+    let found = [touched.clone(), new.clone(), vst3.clone()];
+    assert_eq!(c.mark_found(&found), std::slice::from_ref(&vst3));
+    assert_eq!(
+        c.status(PluginFormat::Clap, "a.synth"),
+        Some(PluginStatus::Ok)
+    );
+    assert_eq!(
+        c.status(PluginFormat::Clap, "b.crash"),
+        Some(PluginStatus::Missing)
+    );
+    // On again: they are scanned, and what is known shows.
+    c.record(&vst3, vec![]);
+    c.set_formats_off([]);
+    assert_eq!(c.browser(PluginKind::Effect).len(), 1);
+    assert_eq!(c.mark_found(&found), [touched, new, vst3]);
+
+    // The host is told nothing of it: the plug-in loads.
+    let src = Source::clap_bundle(&test_plugins::bundle());
+    let mut c = Catalog::new();
+    c.record(
+        &src,
+        vec![entry(
+            &src,
+            "vizdaw.test.gain",
+            PluginKind::Effect,
+            ScanStatus::Ok,
+        )],
+    );
+    c.set_formats_off([PluginFormat::Clap]);
+    let mut host = PluginHost::new(48_000.0, 512).unwrap();
+    c.apply(&mut host);
+    let mut b = core_engine::fixtures::Builder::new();
+    let (_, gain) = b.plugin_dest("G", plugin("vizdaw.test.gain")).unwrap();
+    host.sync(b.doc());
+    host.wait_ready(std::time::Duration::from_secs(10));
+    assert!(host.instance(gain).is_some(), "{:?}", host.failure(gain));
+}
+
+/// The app's own plug-ins are never hidden: those in its folder, and
+/// Multi-Q wherever it is.
+#[test]
+fn bundled_plugins_stay_when_their_format_is_off() {
+    let (mut c, ..) = sample();
+    let own = source("/App/PlugIns/Own.clap", 1);
+    let multiq = source("/p/Multi-Q.clap", 1);
+    let ok = |s: &Source, id: &str| vec![entry(s, id, PluginKind::Effect, ScanStatus::Ok)];
+    c.record(&own, ok(&own, "own.fx"));
+    c.record(&multiq, ok(&multiq, core_host::bundled::MULTIQ_CLAP_ID));
+    c.set_preferred_dir(Some("/App/PlugIns".into()));
+    c.set_formats_off([PluginFormat::Clap]);
+    assert!(c.scans(&own) && c.scans(&multiq));
+    let mut ids: Vec<String> = c
+        .browser(PluginKind::Effect)
+        .into_iter()
+        .map(|r| r.plugin.id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, [core_host::bundled::MULTIQ_CLAP_ID, "own.fx"]);
+}

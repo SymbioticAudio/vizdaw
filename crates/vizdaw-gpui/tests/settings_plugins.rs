@@ -373,3 +373,45 @@ fn install_runs_off_the_ui_thread_and_reports_its_status(cx: &mut TestAppContext
             .any(|e| e.role == "text" && e.label.contains("disk full"))
     );
 }
+
+/// Owner 2026-12-02: a switch per format the platform has, all on at
+/// first; each goes to the core and the preferences.
+#[gpui::test]
+fn the_formats_have_switches(cx: &mut TestAppContext) {
+    let mut s = setup(cx, |_| {});
+    let labels: &[&str] = if cfg!(target_os = "macos") {
+        &["Use AU plug-ins", "Use CLAP plug-ins", "Use VST3 plug-ins"]
+    } else {
+        &["Use CLAP plug-ins", "Use VST3 plug-ins"]
+    };
+    let switches = |s: &mut Setup| -> Vec<(String, String)> {
+        s.elements()
+            .into_iter()
+            .filter(|e| e.role == "checkbox" && e.label.starts_with("Use "))
+            .map(|e| (e.label, e.value.unwrap_or_default()))
+            .collect()
+    };
+    let on = |l: &&str| ((*l).to_owned(), "on".to_owned());
+    assert_eq!(switches(&mut s), labels.iter().map(on).collect::<Vec<_>>());
+    s.click("checkbox", "Use VST3 plug-ins");
+    assert_eq!(
+        s.find("checkbox", "Use VST3 plug-ins")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("off")
+    );
+    assert_eq!(
+        s.calls("set_plugin_formats_off").last().unwrap(),
+        "set_plugin_formats_off(vst3)"
+    );
+    let kept = s
+        .app
+        .read_with(&s.cx, |a, _| a.prefs.raw("pluginFormatsOff").cloned());
+    assert_eq!(kept, Some(serde_json::json!(["vst3"])));
+    s.click("checkbox", "Use VST3 plug-ins");
+    assert_eq!(
+        s.calls("set_plugin_formats_off").last().unwrap(),
+        "set_plugin_formats_off()"
+    );
+}

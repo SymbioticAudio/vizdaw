@@ -46,8 +46,6 @@ use crate::strip_palette::tokens;
 
 /// The window's width (Swift's Form width).
 pub const WIDTH: f32 = 500.;
-/// Its content height when a tab has no height of its own.
-pub const DEFAULT_HEIGHT: f32 = 340.;
 /// The Audio tab's content height: four sections, nine rows, six captions.
 pub const AUDIO_HEIGHT: f32 = 660.;
 /// The Recording tab's content height: three sections, nine rows.
@@ -140,8 +138,8 @@ impl SettingsTab {
             SettingsTab::Keys => KEYS_HEIGHT,
             SettingsTab::Editing => EDITING_HEIGHT,
             SettingsTab::Surfaces => SURFACES_HEIGHT,
+            SettingsTab::Plugins => plugins::PLUGINS_HEIGHT,
             SettingsTab::CoProducer => CO_PRODUCER_HEIGHT,
-            _ => DEFAULT_HEIGHT,
         }
     }
 }

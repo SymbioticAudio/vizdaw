@@ -130,6 +130,102 @@ fn a_scan_fills_the_manager_and_blocklists_crashers() {
     );
 }
 
+/// Owner 2026-12-02: CLAP switched off. Nothing of it is scanned ("Rescan
+/// All", Rescan Selected and Clear Blocklist too), offered or given to
+/// Co-Producer; a song that uses one loads it, and undo, duplicate and
+/// paste of its slot work.
+#[test]
+fn a_format_switched_off_is_neither_scanned_nor_offered_but_songs_keep_it() {
+    use vizdaw_ffi::catalog::set_plugin_formats_off;
+    struct On;
+    impl Drop for On {
+        fn drop(&mut self) {
+            set_plugin_formats_off(vec![]);
+        }
+    }
+    let _g = serial();
+    let _on = On;
+    // Off before the catalog opens (the launch's order): it stays off.
+    set_plugin_formats_off(vec![PluginFormatTag::Clap]);
+    let (d, clap) = plugins_dir();
+    let c = PluginCatalog::open(config(d.path(), &clap)).unwrap();
+    for all in [false, true] {
+        c.scan(all).unwrap();
+        wait_scan(&c);
+        assert!(c.rows().unwrap().is_empty(), "scanned (all: {all})");
+    }
+    // On: what is not known is scanned.
+    set_plugin_formats_off(vec![]);
+    c.scan(false).unwrap();
+    wait_scan(&c);
+    assert_eq!(status(&c, "vizdaw.test.gain"), PluginStatusRow::Ok);
+
+    set_plugin_formats_off(vec![PluginFormatTag::Clap]);
+    assert!(c.browser(PluginKindTag::Effect).unwrap().is_empty());
+    assert!(c.browser(PluginKindTag::Instrument).unwrap().is_empty());
+    assert!(c.rows().unwrap().iter().all(|r| r.format_off));
+    let known = c.rows().unwrap();
+    c.rescan(vec![key("vizdaw.test.gain")]).unwrap();
+    wait_scan(&c);
+    assert_eq!(c.progress().unwrap().total, 0, "Rescan Selected skips it");
+    c.clear_blocklist(vec![key("vizdaw.test.crasher")]).unwrap();
+    c.scan(true).unwrap();
+    wait_scan(&c);
+    assert_eq!(c.rows().unwrap(), known, "nothing is forgotten");
+    let listed = vizdaw_ffi::mixer_chores::co_producer_plugins(None).plugins;
+    assert!(listed.iter().all(|p| p.format == "built_in"), "{listed:?}");
+
+    // A song with one: it loads and lives through undo and a duplicate.
+    let gain = PluginRefRow {
+        format: PluginFormatTag::Clap,
+        id: "vizdaw.test.gain".into(),
+        name: "Test Gain".into(),
+        vendor: "VizDAW".into(),
+        version: "1.0.0".into(),
+    };
+    let s = Session::new_demo().unwrap();
+    let strip = s.mixer().unwrap().strips[0].id;
+    s.add_insert(strip, None, gain.clone()).unwrap();
+    let live = |s: &Session, n: usize| {
+        let t = Instant::now();
+        loop {
+            s.idle().unwrap();
+            let slots = s.plugin_slots().unwrap();
+            if slots.len() >= n && slots.iter().all(|x| x.status == SlotStatus::Live) {
+                return;
+            }
+            assert!(t.elapsed() < Duration::from_secs(60), "{slots:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    live(&s, 1);
+    let slot = s.plugin_slots().unwrap()[0].id;
+    s.remove_insert(slot).unwrap();
+    s.undo().unwrap();
+    live(&s, 1);
+    // A track that plays one, duplicated.
+    let synth = PluginRefRow {
+        id: "vizdaw.test.synth4".into(),
+        name: "Synth".into(),
+        ..gain
+    };
+    let dest = s.mixer().unwrap().strips.len();
+    s.add_plugin_instrument("Synth".into(), synth).unwrap();
+    assert!(s.mixer().unwrap().strips.len() > dest);
+    live(&s, 2);
+    let seq = s.snapshot().unwrap().sequences;
+    let seq = seq.iter().find(|q| q.top_level).unwrap().id;
+    let lane = s.lanes(seq).unwrap().last().unwrap().id;
+    s.duplicate_track(seq, lane).unwrap();
+    live(&s, 2);
+    let song = d.path().join("Song.vizdaw");
+    s.save_as(song.to_string_lossy().into_owned()).unwrap();
+    s.close().unwrap();
+    let s = Session::open(song.to_string_lossy().into_owned()).unwrap();
+    live(&s, 2);
+    s.close().unwrap();
+}
+
 #[test]
 fn disabling_a_plugin_makes_its_slots_placeholders_until_enabled() {
     let _g = serial();

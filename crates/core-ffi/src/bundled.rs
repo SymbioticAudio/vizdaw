@@ -180,6 +180,7 @@ fn resolve() -> Resolved {
     let usable = crate::catalog::with(|c| {
         let e = c.preferred(format, &choice.id)?;
         let ok = e.kind == Some(PluginKind::Effect)
+            && !c.format_off(e)
             && matches!(
                 c.status_of(e),
                 PluginStatus::Ok | PluginStatus::NotValidated

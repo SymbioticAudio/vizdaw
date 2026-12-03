@@ -6360,6 +6360,14 @@ impl CoreCalls for FakeCore {
     fn set_new_channel_eq(&self, on: bool) {
         self.st().calls.push(format!("set_new_channel_eq({on})"));
     }
+    fn set_plugin_formats_off(&self, formats: Vec<PluginFormatTag>) {
+        let names: Vec<&str> = formats
+            .iter()
+            .map(|f| crate::plugin_prefs::format_name(*f))
+            .collect();
+        let call = format!("set_plugin_formats_off({})", names.join(","));
+        self.st().calls.push(call);
+    }
     fn set_default_eq(&self, choice: Option<vizdaw_ffi::bundled::DefaultEqRow>) {
         let what = match choice {
             None => "multi-q".to_owned(),
@@ -6590,7 +6598,7 @@ impl crate::plugins::PluginCatalogCalls for FakeCatalog {
         refuse(&s.fail_browser)?;
         Ok(s.rows
             .iter()
-            .filter(|r| r.kind == Some(kind) && r.status == PluginStatusRow::Ok)
+            .filter(|r| r.kind == Some(kind) && r.status == PluginStatusRow::Ok && !r.format_off)
             .cloned()
             .collect())
     }
@@ -6700,6 +6708,7 @@ pub fn catalog_row(
         kind: Some(kind),
         enabled: status != PluginStatusRow::Disabled,
         status,
+        format_off: false,
     }
 }
 
