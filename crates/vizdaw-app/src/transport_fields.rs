@@ -6,7 +6,7 @@
 //! the meter entry in effect at the playhead of the shown sequence, one
 //! undo step each, by the List editor's rules.
 
-use vizdaw_ffi::events::MeterEntryRow;
+use vizdaw_ffi::events::{MeterEntryRow, SequenceInfo};
 use vizdaw_ffi::selection::TickRange;
 
 use crate::alerts::error_message;
@@ -29,6 +29,9 @@ pub const PUNCH_LIMIT: &str = "The punch range must end by the last position.";
 pub const READOUT_RECORDING: &str = "Stop recording to change the tempo or the time signature.";
 pub const READOUT_ELSEWHERE: &str =
     "Another sequence plays. Stop, or show it, to change its tempo or time signature.";
+/// Why a readout's edit did nothing and closed.
+pub const READOUT_GONE: &str =
+    "Nothing was changed: what the field was opened on is not shown any more.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportField {
@@ -201,36 +204,67 @@ pub fn readout_value(doc: &DocumentModel, f: TransportField, at: i64) -> String 
     })
 }
 
-/// Commits `text` typed into the Tempo or Sig field opened with the
-/// playhead at `at`: the entry in effect there changes, in one undo step
-/// ("Set Tempo", "Set Meter"). A song's only entry is the whole song's.
-/// False, with the status line saying why, when refused.
-pub fn commit_readout(doc: &mut DocumentModel, f: TransportField, text: &str, at: i64) -> bool {
+/// The tempo point or meter entry that a Tempo or Sig field edits, fixed as
+/// it opens: the sequence shown then, and the entry's own tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadoutEntry {
+    seq: u64,
+    tick: i64,
+}
+
+/// The ticks of the entries `f` can edit, in order.
+fn entry_ticks(info: &SequenceInfo, f: TransportField) -> Vec<i64> {
+    if f == TransportField::Signature {
+        info.meter.iter().map(|m| m.tick).collect()
+    } else {
+        info.tempo.iter().map(|p| p.tick).collect()
+    }
+}
+
+/// What the Tempo or Sig field edits when it opens with the playhead at
+/// `at` ([`readout_value`] is its value).
+pub fn readout_entry(doc: &DocumentModel, f: TransportField, at: i64) -> Option<ReadoutEntry> {
+    let seq = doc.selected_seq()?;
+    let ticks = entry_ticks(doc.sequence_info(seq)?, f);
+    let tick = *ticks.get(in_effect(ticks.iter().copied(), at))?;
+    Some(ReadoutEntry { seq, tick })
+}
+
+/// Commits `text` typed into the Tempo or Sig field opened on `entry`: it
+/// changes, in one undo step ("Set Tempo", "Set Meter"). A song's only
+/// entry is the whole song's. With another sequence shown by now, or the
+/// entry gone, nothing changes. True when the field is done (the status
+/// line says so if its entry was gone); false, with the status line saying
+/// why, when refused.
+pub fn commit_readout(
+    doc: &mut DocumentModel,
+    f: TransportField,
+    text: &str,
+    entry: ReadoutEntry,
+) -> bool {
+    let seq = entry.seq;
+    let found = doc
+        .sequence_info(seq)
+        .filter(|_| doc.selected_seq() == Some(seq))
+        .and_then(|info| {
+            let i = entry_ticks(info, f).iter().position(|t| *t == entry.tick)?;
+            Some((info.clone(), i))
+        });
+    let Some((info, i)) = found else {
+        doc.set_status(Some(READOUT_GONE.into()));
+        return true;
+    };
     if let Some(why) = readout_refusal(doc) {
         doc.set_status(Some(why.into()));
         return false;
     }
-    let Some(seq) = doc.selected_seq() else {
-        return false;
-    };
-    let Some(info) = doc.sequence_info(seq).cloned() else {
-        return false;
-    };
     let mut c = ListContext::new(seq);
     c.info = Some(info.clone());
     let change = if f == TransportField::Signature {
-        let i = in_effect(info.meter.iter().map(|m| m.tick), at);
-        let Some(m) = info.meter.get(i) else {
-            return false;
-        };
-        ListEdit::meter(text.trim(), ListColumn::Data1, i, m, &c)
+        ListEdit::meter(text.trim(), ListColumn::Data1, i, &info.meter[i], &c)
     } else {
-        let i = in_effect(info.tempo.iter().map(|p| p.tick), at);
-        let Some(p) = info.tempo.get(i) else {
-            return false;
-        };
         let point = text.trim().replace(',', ".");
-        ListEdit::tempo(&point, ListColumn::Data1, i, p, &c)
+        ListEdit::tempo(&point, ListColumn::Data1, i, &info.tempo[i], &c)
     };
     match change {
         Ok(ListChange::Unchanged) => true,
@@ -291,8 +325,11 @@ pub fn field_input(doc: &DocumentModel, f: TransportField, text: &str) -> Option
 /// for unreadable text or an impossible range.
 pub fn commit_field(doc: &mut DocumentModel, f: TransportField, text: &str) -> bool {
     if f.is_readout() {
-        let at = doc.last_transport().tick;
-        return commit_readout(doc, f, text, at);
+        let Some(entry) = readout_entry(doc, f, doc.last_transport().tick) else {
+            doc.set_status(Some(NO_SEQUENCE.into()));
+            return false;
+        };
+        return commit_readout(doc, f, text, entry);
     }
     let Some(t) = field_input(doc, f, text).filter(|t| t.abs() <= TICK_LIMIT) else {
         doc.set_status(Some(format!(

@@ -17,7 +17,8 @@
 //! The Tempo and Sig readouts are such fields too (owner 2026-12-02): a
 //! double-click starts the edit, of what the playhead is on then; Return
 //! (and Tab, which goes nowhere else) applies it, a refused value staying
-//! open with the reason in the status line.
+//! open with the reason in the status line. If that is not shown any more
+//! (another sequence, an undo), Return changes nothing and closes it.
 //!
 //! Folded into », a field item is a popover of its live fields (Swift's
 //! `.popover` entry); the field keys (P, E, U) open it at their field.
@@ -28,7 +29,9 @@ use std::rc::Rc;
 use gpui::{AppContext, Bounds, Context, Entity, Focusable, Pixels, Point, Subscription, Window};
 use vizdaw_app::record::RecordModel;
 use vizdaw_app::transport_bar::TransportItem;
-use vizdaw_app::transport_fields::{self, FieldKeyTarget, TEXT_OWNER, TransportField};
+use vizdaw_app::transport_fields::{
+    self, FieldKeyTarget, ReadoutEntry, TEXT_OWNER, TransportField,
+};
 
 use crate::shell::DocumentWindow;
 use crate::text_input::{TextInput, TextInputEvent};
@@ -58,8 +61,8 @@ pub struct TransportFields {
 
 struct Editing {
     field: TransportField,
-    /// Where the playhead was as it began: what a readout's edit changes.
-    at: i64,
+    /// What a readout's edit changes.
+    entry: Option<ReadoutEntry>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -151,7 +154,12 @@ impl DocumentWindow {
             self.set_status(why, cx);
             return;
         }
-        let at = self.read_model(cx, |d| d.last_transport().tick);
+        let entry = self
+            .read_model(cx, |d| {
+                transport_fields::readout_entry(d, f, d.last_transport().tick)
+            })
+            .flatten()
+            .filter(|_| f.is_readout());
         let text = self.field_text(f, cx);
         let input = self.transport_fields.input(f).clone();
         input.update(cx, |i, cx| i.set_text(&text, cx));
@@ -185,7 +193,7 @@ impl DocumentWindow {
         self.with_model(cx, |d| d.begin_text_editing(TEXT_OWNER));
         self.transport_fields.editing = Some(Editing {
             field: f,
-            at: at.unwrap_or_default(),
+            entry,
             _subscriptions: subscriptions,
         });
         cx.notify();
@@ -235,13 +243,14 @@ impl DocumentWindow {
 
     /// Applies readout `f`'s typed text: refused, the edit goes on.
     fn commit_readout(&mut self, f: TransportField, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.transport_fields.editing.as_ref().map(|e| e.at) else {
-            return;
+        let editing = self.transport_fields.editing.as_ref();
+        let Some(entry) = editing.and_then(|e| e.entry) else {
+            return self.end_field(f, false, window, cx);
         };
         let text = self.transport_fields.input(f).read(cx).text().to_owned();
         let mut took = false;
         self.with_model(cx, |d| {
-            took = transport_fields::commit_readout(d, f, &text, at);
+            took = transport_fields::commit_readout(d, f, &text, entry);
         });
         if !took {
             return;

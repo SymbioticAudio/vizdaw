@@ -1879,6 +1879,60 @@ fn the_readouts_say_why_they_take_no_edit(cx: &mut TestAppContext) {
     assert!(s.maps().is_empty());
 }
 
+/// A field left open changes only what it was opened on. With another
+/// sequence shown by then (Back to Parent Sequence, the control channel, an
+/// undo), or its entry gone, Return closes it and nothing changes.
+#[gpui::test]
+fn a_readout_left_open_changes_nothing_else(cx: &mut TestAppContext) {
+    use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+    use vizdaw_ffi::events::TempoPointRow;
+    const GONE: &str = "Nothing was changed: what the field was opened on is not shown any more.";
+    let f = with_maps();
+    f.set_info(1, vizdaw_app::testing::four_four(1));
+    let mut s = setup(cx, f);
+    s.resize(WIDE);
+    for (label, typed) in [("Tempo Readout", "9 0"), ("Signature Readout", "3 / 4")] {
+        s.update_model(|d| d.select(Some(3)));
+        s.double_click("textfield", label);
+        s.keys(typed);
+        s.update_model(|d| {
+            d.set_status(None);
+            d.select(Some(1));
+        });
+        assert!(s.focused(label), "a command doesn't close it");
+        s.keys("enter");
+        assert!(s.maps().is_empty(), "{label} {:?}", s.maps());
+        assert!(!s.focused(label));
+        assert!(s.keys_enabled());
+        assert_eq!(s.status().as_deref(), Some(GONE));
+    }
+    // The second point is in effect; it goes while its field is open.
+    let one = TempoPointRow {
+        tick: 0,
+        bpm: 120.,
+        ramp: false,
+    };
+    let two = TempoPointRow { tick: BAR, ..one };
+    let set = |s: &mut Setup, tempo: Vec<TempoPointRow>| {
+        let mut info = vizdaw_app::testing::four_four(3);
+        info.tempo = tempo.clone();
+        s.fake.set_info(3, info);
+        let edit = SequenceEdit::SetTempo { seq: 3, tempo };
+        s.update_model(|d| assert!(d.edit(EditCommand::Sequence { edit })));
+    };
+    s.update_model(|d| d.select(Some(3)));
+    set(&mut s, vec![one, two]);
+    s.fake.set_transport(|t| t.tick = 2 * BAR);
+    s.update_model(|d| assert_eq!(d.poll_transport().unwrap().tick, 2 * BAR));
+    s.double_click("textfield", "Tempo Readout");
+    s.keys("9 0");
+    set(&mut s, vec![one]);
+    s.keys("enter");
+    assert_eq!(s.maps(), ["120", "120"], "the first point stays");
+    assert!(!s.focused("Tempo Readout"));
+    assert_eq!(s.status().as_deref(), Some(GONE));
+}
+
 /// Every size of the item, in every theme, and folded into ».
 #[gpui::test]
 fn the_tempo_edit_works_in_every_size_theme_and_folded(cx: &mut TestAppContext) {
