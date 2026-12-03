@@ -101,6 +101,122 @@ impl From<u32> for SourceKey {
     }
 }
 
+/// What a look at the sources found, next to their keys ([`source_keys`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rematch {
+    /// How many sources were connected.
+    pub added: usize,
+    /// How many connected ones are no longer there.
+    pub gone: usize,
+    /// A source was left its old key: the match is to be made again.
+    pub kept: bool,
+}
+
+/// The keys of the sources `ports` (present, with their `ids`). With `keep`
+/// (a pass runs, or a note played thru is held) a source `connected`
+/// already stays under its key, whatever ports came since: else a track
+/// saved with its short name would stop hearing it, its note-offs too. One
+/// renamed, or another under a reused ID, gets its own. `added` is left to
+/// the caller.
+pub fn source_keys<I: PartialEq>(
+    ids: &[I],
+    ports: &[MidiPortInfo],
+    connected: &[(I, SourceKey)],
+    keep: bool,
+) -> (Vec<SourceKey>, Rematch) {
+    let mut found = Rematch {
+        gone: connected.iter().filter(|(c, _)| !ids.contains(c)).count(),
+        ..Rematch::default()
+    };
+    let keys = ids.iter().enumerate().map(|(i, id)| {
+        let new = SourceKey::of(i, ports);
+        let old = connected.iter().find(|(c, _)| c == id).map(|(_, k)| *k);
+        match old.filter(|k| keep && k.port == new.port) {
+            Some(k) => {
+                found.kept |= k != new;
+                k
+            }
+            None => new,
+        }
+    });
+    (keys.collect(), found)
+}
+
+/// The keys and sustain pedals held down on the sources, from the messages
+/// that went to the engine. One bit per channel and note, whichever source
+/// it came from. Its methods neither wait nor allocate.
+#[derive(Debug)]
+pub struct HeldKeys {
+    /// Two words per channel: its notes 0–63 and 64–127.
+    notes: [AtomicU64; 32],
+    /// One bit per channel.
+    pedals: AtomicU64,
+}
+
+impl HeldKeys {
+    /// Nothing held.
+    pub const fn new() -> HeldKeys {
+        HeldKeys {
+            notes: [const { AtomicU64::new(0) }; 32],
+            pedals: AtomicU64::new(0),
+        }
+    }
+
+    /// Notes what `msg` presses or lets go. // RT
+    pub fn observe(&self, msg: &Midi1Msg) {
+        let &[status, a, b] = msg.as_slice() else {
+            return;
+        };
+        let ch = usize::from(status & 0x0F);
+        let set = |word: &AtomicU64, bit: u8, on: bool| {
+            let bit = 1u64 << (bit & 63);
+            if on {
+                word.fetch_or(bit, Ordering::Relaxed);
+            } else {
+                word.fetch_and(!bit, Ordering::Relaxed);
+            }
+        };
+        match status & 0xF0 {
+            0x80 | 0x90 => {
+                if let Some(w) = self.notes.get(2 * ch + usize::from(a >> 6 & 1)) {
+                    set(w, a, status & 0xF0 == 0x90 && b > 0);
+                }
+            }
+            0xB0 => match a {
+                64 => set(&self.pedals, ch as u8, b >= 64),
+                121 => set(&self.pedals, ch as u8, false),
+                // All sound off, all notes off and the mode changes.
+                120 | 123..=127 => {
+                    for w in self.notes.iter().skip(2 * ch).take(2) {
+                        w.store(0, Ordering::Relaxed);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Whether a key or a pedal is down.
+    pub fn any(&self) -> bool {
+        let mut words = self.notes.iter().chain(std::iter::once(&self.pedals));
+        words.any(|w| w.load(Ordering::Relaxed) != 0)
+    }
+
+    /// Forgets them (a source went away with its keys down).
+    pub fn clear(&self) {
+        for w in self.notes.iter().chain(std::iter::once(&self.pedals)) {
+            w.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Default for HeldKeys {
+    fn default() -> HeldKeys {
+        HeldKeys::new()
+    }
+}
+
 /// A MIDI channel message from a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MidiIn {

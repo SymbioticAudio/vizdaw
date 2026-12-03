@@ -9,7 +9,7 @@
 use block2::RcBlock;
 use core_engine::BackendError;
 use core_engine::backend::{MidiBackend, MidiOut, MidiPortInfo};
-use core_engine::input::SourceKey;
+use core_engine::input::{Rematch, SourceKey, source_keys};
 use core_engine::ports::PortProperties;
 use core_engine::schedule::targets::find_port;
 use objc2_core_audio::{AudioConvertHostTimeToNanos, AudioConvertNanosToHostTime};
@@ -1071,13 +1071,16 @@ impl SourceListener {
     /// present under the same key stay connected untouched. Returns how
     /// many it connected.
     pub fn reconnect(&mut self) -> usize {
+        self.reconnect_keeping(false).added
+    }
+
+    /// [`SourceListener::reconnect`]; with `keep` the sources connected
+    /// already stay under their keys ([`source_keys`]).
+    pub fn reconnect_keeping(&mut self, keep: bool) -> Rematch {
         let (ends, infos): (Vec<MIDIEndpointRef>, Vec<MidiPortInfo>) =
             self.present().into_iter().unzip();
-        let present: Vec<SourceEntry> = ends
-            .into_iter()
-            .enumerate()
-            .map(|(i, e)| (e, SourceKey::of(i, &infos)))
-            .collect();
+        let (keys, mut found) = source_keys(&ends, &infos, &self.connected, keep);
+        let present: Vec<SourceEntry> = ends.into_iter().zip(keys).collect();
         let (gone, new) = plan_reconnect(&self.connected, &present);
         for &i in gone.iter().rev() {
             let (src, _) = self.connected.remove(i);
@@ -1087,7 +1090,6 @@ impl SourceListener {
                 MIDIPortDisconnectSource(self.port, src);
             }
         }
-        let mut added = 0;
         for i in new {
             let Some(&(src, key)) = present.get(i) else {
                 continue;
@@ -1099,7 +1101,7 @@ impl SourceListener {
             });
             if ok.is_ok() {
                 self.connected.push((src, key));
-                added += 1;
+                found.added += 1;
             }
         }
         self.ports = self
@@ -1108,7 +1110,7 @@ impl SourceListener {
             .filter_map(|c| present.iter().position(|p| p == c))
             .filter_map(|i| infos.get(i).cloned())
             .collect();
-        added
+        found
     }
 
     /// The sources it listens to.

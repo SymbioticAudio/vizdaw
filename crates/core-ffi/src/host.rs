@@ -11,7 +11,8 @@ use core_engine::count_in::CountIn;
 use core_engine::engine::{Engine, EngineConfig, PendingPlay};
 use core_engine::graph::NoInserts;
 use core_engine::input::{
-    InputSpec, MidiIn, MidiInputSpec, MidiSender, MonitorRoute, SourceKey, port_key,
+    HeldKeys, InputSpec, MidiIn, MidiInputSpec, MidiSender, MonitorRoute, Rematch, SourceKey,
+    port_key,
 };
 use core_engine::measure::MeasureStatus;
 use core_engine::offline::{EventLog, FakeInput, FakeSynth, OfflineBackend, OfflineSinks};
@@ -239,6 +240,13 @@ fn offline_input(
 /// (spec §6.6; set by `install`, Task 12 review M1).
 static MIDI_TO: Mutex<Option<MidiSender>> = Mutex::new(None);
 
+/// The keys held down on the sources ([`connect_sources`]).
+static HELD: HeldKeys = HeldKeys::new();
+
+/// A connect left a source the key it had: [`rematch_midi_sources`] makes
+/// the match again.
+static REMATCH: AtomicBool = AtomicBool::new(false);
+
 /// Source messages dropped because `MIDI_TO` was busy (pre-flight M8:
 /// CoreMIDI's thread never waits for it).
 static MIDI_SOURCE_DROPS: AtomicU64 = AtomicU64::new(0);
@@ -278,6 +286,7 @@ fn midi_from_source(port: SourceKey, host_ns: u64, bytes: &[u8]) {
             }
         };
         if let Some(tx) = to.as_ref() {
+            HELD.observe(&msg);
             let _ = tx.send(MidiIn { port, host_ns, msg });
         }
     }));
@@ -325,6 +334,18 @@ pub fn debug_midi_from_source(name: &str, host_ns: u64, bytes: &[u8]) {
 struct FakeSources {
     present: Vec<MidiPortInfo>,
     connected: Vec<(String, SourceKey)>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl FakeSources {
+    /// As `SourceListener::reconnect_keeping`.
+    fn reconnect(&mut self, keep: bool) -> Rematch {
+        let ids: Vec<String> = self.present.iter().map(|p| p.name.clone()).collect();
+        let (keys, found) =
+            core_engine::input::source_keys(&ids, &self.present, &self.connected, keep);
+        self.connected = ids.into_iter().zip(keys).collect();
+        found
+    }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -411,20 +432,13 @@ fn try_connect_midi_sources() -> Result<(), String> {
     }
     #[cfg(feature = "test-hooks")]
     if let Some(f) = lock(&FAKE_SOURCES).as_mut() {
-        f.connected = f
-            .present
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p.name.clone(), SourceKey::of(i, &f.present)))
-            .collect();
+        connect_sources(|keep| f.reconnect(keep));
     }
     #[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
     {
         let mut slot = lock(&SOURCES);
         match slot.as_mut() {
-            Some(l) => {
-                l.reconnect();
-            }
+            Some(l) => connect_sources(|keep| l.reconnect_keeping(keep)),
             None => {
                 let l = platform_macos::midi::SourceListener::connect_all(
                     "VizDAW Record Input",
@@ -436,6 +450,41 @@ fn try_connect_midi_sources() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Connects the sources with `reconnect`, which leaves the ones connected
+/// already their keys while a pass runs or a key is held (it takes whether
+/// to): a port that appears then must not cut a track off or hang a note
+/// played thru.
+#[cfg_attr(
+    all(not(target_os = "macos"), not(feature = "test-hooks")),
+    allow(dead_code)
+)]
+fn connect_sources(mut reconnect: impl FnMut(bool) -> Rematch) {
+    let pass = lock_host().as_ref().is_some_and(|h| h.record_hold);
+    let mut found = reconnect(pass || HELD.any());
+    if found.gone > 0 {
+        // Its held keys went with it: they hold nothing up.
+        HELD.clear();
+        if found.kept && !pass {
+            found = reconnect(false);
+        }
+    }
+    REMATCH.store(found.kept, Ordering::Relaxed);
+}
+
+/// Makes the match a pass or a held key put off ([`connect_sources`]), once
+/// neither is there any more (every session's `idle`).
+pub(crate) fn rematch_midi_sources() {
+    if !REMATCH.load(Ordering::Relaxed)
+        || HELD.any()
+        || lock_host().as_ref().is_some_and(|h| h.record_hold)
+    {
+        return;
+    }
+    if REMATCH.swap(false, Ordering::Relaxed) {
+        listen_to_midi_sources_soon();
+    }
 }
 
 /// Reports `fault` (a MIDI input that could not open) on `h` once.
@@ -465,6 +514,17 @@ pub fn listen_to_midi_sources() {
     let live = live || PRETEND_LIVE_MIDI.load(Ordering::Relaxed);
     if live {
         connect_and_report();
+    }
+}
+
+/// [`listen_to_midi_sources`] for a Record about to start: also before its
+/// Play makes the live host, so that the pass does not keep keys from a
+/// listener that last looked for an earlier one.
+pub fn listen_for_record() {
+    if lock_host().is_none() && !offline_mode() {
+        connect_and_report();
+    } else {
+        listen_to_midi_sources();
     }
 }
 

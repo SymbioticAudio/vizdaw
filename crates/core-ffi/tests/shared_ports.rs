@@ -322,3 +322,105 @@ fn a_control_learned_on_a_shared_name_stays_out_of_the_tracks() {
     s.stop().unwrap();
     s.close().unwrap();
 }
+
+/// Sends `bytes` from `port`: whether they came out through the synth (a
+/// note-on of velocity 0 as the note-off it is).
+fn sounds(port: &str, bytes: [u8; 3]) -> bool {
+    let off = |b: &[u8]| matches!(*b, [0x80, _, _] | [0x90, _, 0]).then(|| b.get(1).copied());
+    debug_midi_from_source(port, 0, &bytes);
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        if drain_offline_log()
+            .iter()
+            .any(|(_, b)| *b == bytes || off(b).is_some() && off(b) == off(&bytes))
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// Whether a short note from `port` sounds.
+fn heard(port: &str) -> bool {
+    let on = sounds(port, [0x90, 70, 100]);
+    debug_midi_from_source(port, 0, &[0x80, 70, 0]);
+    on
+}
+
+/// A second port with the track's short name appears during a pass, and the
+/// sources are connected again: the track goes on hearing its own port. It
+/// is told apart once the pass is over.
+#[test]
+fn a_port_that_appears_during_a_pass_does_not_cut_the_track_off() {
+    let g = serial(&TWO[..1]);
+    let (s, seq, lanes) = song(&g, &[("Keys", Some("MIDI"))], false);
+    s.record(seq.0, spec()).unwrap();
+    wait_until("the roll", || s.transport().unwrap().playing);
+    note(&s, "Big Keys MIDI", 60);
+    set_fake_midi_sources(Some(&TWO));
+    debug_connect_midi_sources();
+    note(&s, "Big Keys MIDI", 62);
+    note(&s, "Small Keys MIDI", 64);
+    s.stop().unwrap();
+    assert_eq!(pitches(&s, seq, lanes[0]), [60, 62]);
+    // The pass is over: neither port is "MIDI" now.
+    wait_until("the match to run again", || {
+        s.idle().unwrap();
+        !heard("Big Keys MIDI")
+    });
+    assert_eq!(refused(&s, seq), line("Keys", "MIDI"));
+    s.close().unwrap();
+}
+
+/// The same while a key or the pedal is held and no pass runs: the note
+/// played thru ends, and only then is the match made again.
+#[test]
+fn a_port_that_appears_under_a_held_key_does_not_hang_the_note() {
+    for (down, up) in [
+        ([0x90, 60, 100], [0x80, 60, 0]),
+        ([0x90, 60, 100], [0x90, 60, 0]),
+        ([0xB0, 64, 127], [0xB0, 64, 0]),
+    ] {
+        let g = serial(&TWO[..1]);
+        let (s, seq, _) = song(&g, &[("Keys", Some("MIDI"))], false);
+        s.play(seq.0).unwrap();
+        wait_until("the engine", || s.transport().unwrap().playing);
+        s.stop().unwrap();
+        wait_until("thru", || sounds("Big Keys MIDI", down));
+        set_fake_midi_sources(Some(&TWO));
+        debug_connect_midi_sources();
+        s.idle().unwrap();
+        assert!(sounds("Big Keys MIDI", up), "{up:?} never came");
+        wait_until("the match to run again", || {
+            s.idle().unwrap();
+            !heard("Big Keys MIDI")
+        });
+        s.close().unwrap();
+        drop(g);
+    }
+}
+
+/// A source unplugged with a key down takes its held key with it.
+#[test]
+fn an_unplugged_keyboard_does_not_hold_the_match() {
+    let g = serial(&TWO);
+    let (s, seq, _) = song(&g, &[("All", None), ("Keys", Some("MIDI"))], false);
+    s.play(seq.0).unwrap();
+    wait_until("the engine", || s.transport().unwrap().playing);
+    s.stop().unwrap();
+    wait_until("thru", || sounds("Small Keys MIDI", [0x90, 60, 100]));
+    set_fake_midi_sources(Some(&TWO[..1]));
+    debug_connect_midi_sources();
+    // Twice: "All" and, its name its own again, "Keys".
+    wait_until("the name to mean the port left", || {
+        s.idle().unwrap();
+        drain_offline_log();
+        debug_midi_from_source("Big Keys MIDI", 0, &[0x90, 72, 100]);
+        std::thread::sleep(Duration::from_millis(100));
+        let heard = drain_offline_log();
+        debug_midi_from_source("Big Keys MIDI", 0, &[0x80, 72, 0]);
+        heard.iter().filter(|(_, b)| *b == [0x90, 72, 100]).count() == 2
+    });
+    s.close().unwrap();
+}

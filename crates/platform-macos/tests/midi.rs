@@ -250,6 +250,8 @@ fn a_source_listener_reconnects_new_sources_without_doubling_old_ones() {
     );
     // A second reconnect with nothing new connects nothing.
     assert_eq!(listener.reconnect(), 0);
+    let nothing = core_engine::input::Rematch::default();
+    assert_eq!(listener.reconnect_keeping(true), nothing);
     std::thread::sleep(Duration::from_millis(50));
     assert!(first.send(now_ns(), &[0x95, 60, 1]));
     assert!(second.send(now_ns(), &[0x96, 61, 2]));

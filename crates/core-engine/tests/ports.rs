@@ -173,3 +173,59 @@ fn a_sources_key_hears_its_full_and_its_own_short_name() {
         assert_eq!(SourceKey::from_bits(k.to_bits()), k);
     }
 }
+
+/// With `keep`, a source connected already stays under its key when others
+/// come or go; new ones get theirs, as does one renamed. Without, all are
+/// matched again.
+#[test]
+fn kept_sources_stay_under_their_keys() {
+    use core_engine::input::source_keys;
+    let one = present(vec![raw("Big", "MIDI", 1, false)]);
+    let two = present(vec![
+        raw("Small", "MIDI", 2, false),
+        raw("Big", "MIDI", 1, false),
+    ]);
+    let midi = Some(port_key("MIDI"));
+    let (keys, r) = source_keys(&[1], &one, &[], true);
+    assert_eq!((keys[0].short, r.gone, r.kept), (midi, 0, false));
+    let connected = [(1, keys[0])];
+    let (kept, r) = source_keys(&[2, 1], &two, &connected, true);
+    assert_eq!(kept[1], keys[0]);
+    assert_eq!((kept[0].short, kept[0].shared), (None, midi));
+    assert_eq!((r.gone, r.kept), (0, true));
+    let (again, r) = source_keys(&[2, 1], &two, &connected, false);
+    assert_eq!((again[1].short, again[1].shared), (None, midi));
+    assert!(!r.kept);
+    // Gone, and another port under its ID.
+    let (other, r) = source_keys(&[1], &two[..1], &connected, true);
+    assert_eq!(other[0], SourceKey::of(0, &two[..1]));
+    assert!(!r.kept);
+    let (_, r) = source_keys(&[2], &two[..1], &connected, true);
+    assert_eq!(r.gone, 1);
+}
+
+#[test]
+fn held_keys_and_pedals_are_known_until_let_go() {
+    use core_engine::input::{HeldKeys, channel_message};
+    let h = HeldKeys::new();
+    let send = |b: &[u8]| h.observe(&channel_message(b).unwrap());
+    for (down, up) in [
+        ([0x90, 0, 1], [0x80, 0, 64]),
+        ([0x9F, 127, 1], [0x9F, 127, 0]),
+        ([0x93, 64, 9], [0xB3, 123, 0]),
+        ([0xBF, 64, 64], [0xBF, 64, 63]),
+        ([0xB1, 64, 127], [0xB1, 121, 0]),
+    ] {
+        send(&down);
+        // Another channel's or another note's release is not it.
+        send(&[0x85, down[1], 0]);
+        send(&[0x80 | down[0] & 0x0F, 33, 0]);
+        send(&[0xC0, 5]);
+        assert!(h.any(), "{down:?}");
+        send(&up);
+        assert!(!h.any(), "{up:?}");
+    }
+    send(&[0x90, 60, 1]);
+    h.clear();
+    assert!(!h.any());
+}

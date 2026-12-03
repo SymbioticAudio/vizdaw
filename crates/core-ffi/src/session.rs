@@ -2931,6 +2931,7 @@ impl Session {
                 self.claim(seq);
             }
             host::reap_retired();
+            host::rematch_midi_sources();
             let mut inner = self.lock_inner();
             self.apply_pending_pass(&mut inner);
             self.apply_pending_automation(&mut inner);
@@ -8186,7 +8187,7 @@ impl Session {
         // MIDI sources plugged in since the engine started are heard too
         // (a live host only: pre-flight M7).
         if !midi_lanes.is_empty() {
-            host::listen_to_midi_sources();
+            host::listen_for_record();
         }
         // Without a loop a derived length is no end: the song grows with
         // the take, so the pass rolls until Stop, from past the end too
