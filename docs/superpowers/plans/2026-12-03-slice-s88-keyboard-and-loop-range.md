@@ -8,15 +8,16 @@ Four fixes for the keyboard:
 - its Main port cannot be the surface's port;
 - a track picked in the arrangement reaches it;
 - every mode report brings a full resend;
-- its bank follows VizDAW's shown mixer.
+- its bank follows VizDAW's shown mixer, and its own Bank and Track buttons scroll that mixer.
 
 The loop range has a ruler brace, Start and End fields, commands, undo and a saved range.
 
 **Architecture:**
-- **Keyboard (Tasks 1–7).**
+- **Keyboard (Tasks 1–7, with 6b).**
   - The codec (`core-surface/src/kontrol.rs`) gets a port-name helper and the resend rule.
   - The core's registry (`core-ffi/src/surfaces.rs`) refuses the keyboard's other ports and moves the keyboard's bank on request.
   - `vizdaw-app` turns arrangement selections and shown mixers into the two existing kinds of core call: selection and bank.
+  - The keyboard's buttons scroll the shown mixer through one surface event. The mixer's report is the only thing that settles where the bank starts.
   - Task 7 is gated on the owner's capture.
 - **Loop range (Tasks 8–12).**
   - The range is a field of the sequence, `Sequence.loop_range`, changed by one command, `SequenceCmd::SetLoopRange`.
@@ -25,7 +26,7 @@ The loop range has a ruler brace, Start and End fields, commands, undo and a sav
 
 **Tech Stack:** Rust 2024; GPUI at the slice 1 pin; uniffi records in `core-ffi`. No new dependency; `Cargo.lock` doesn't change.
 
-**Spec:** `docs/superpowers/specs/2026-12-03-s88-and-loop-range-design.md` (read it first).
+**Spec:** `docs/superpowers/specs/2026-12-03-s88-and-loop-range-design.md` (read it first). The owner approved it on 2026-12-03, with answers on Loop on, two-way follow and the saved Main port. The design holds them, marked "(owner)".
 - The diagnosis, with file:line evidence for every finding: `/private/tmp/claude-503/-Users-lattawb-workspace-SVP/1356a9a3-a485-46f6-abef-46c956d44807/scratchpad/s88-diag/diagnosis.md`. That file is in a scratch folder: if it is gone, the design's "Approach" holds everything a task needs.
 - The keyboard plan: `docs/superpowers/plans/2026-11-03-kontrol-mk3.md`, Rulings 2–6.
 - The Swift app had no loop range. For the keyboard it ran the same core: `git show "swift-parity-baseline:<path>"`, quoted.
@@ -83,6 +84,7 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 | 4 Arrangement selection | 2 | `document/editing.rs` |
 | 5 Core: bank follows | 2 | `session.rs` (10r: other functions) |
 | 6 App: mixer reports | 5, and **10t merged into `next`, and `next` into slice-s88** | `mixer_view.rs` (10r, 10t), `shell.rs` |
+| 6b Keyboard scrolls the mixer | 6 | `surface_relay.rs`, `mixer_view.rs` |
 | 7 Plug-in mode | **the M50 capture**, and 1 | `kontrol.rs` |
 | 8 Model | nothing | none |
 | 9 Engine and core | 8 | `session.rs` (10r: other functions) |
@@ -105,8 +107,9 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 1. **The owner's own `surfaces.json` names the Main port (data loss of a setup).**
    - The file still loads: no `.bad` copy, and no "VizDAW starts with no surfaces".
    - The other units are driven.
-   - The keyboard's row is there with a line under it, and Remove works.
-   - Test: `a_saved_keyboard_on_its_main_port_loads_with_a_line` (Task 2).
+   - The keyboard's row is there as "Not driven", with a line under it, and Remove works.
+   - The Main port's notes reach an armed track at once.
+   - Tests: `a_saved_keyboard_on_its_main_port_loads_disabled_with_a_line` and `a_disabled_keyboards_port_reaches_an_armed_track` (Task 2).
 2. **Songs from before this slice (wrong result).**
    - A version-12 song loads with no loop range.
    - It is saved as version 13 with no `loop_range` key, and is otherwise the same.
@@ -150,11 +153,15 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 - [ ] **Step 4: Run** `cargo test -p core-surface`. Expected: PASS.
 - [ ] **Step 5: Commit** `fix(kontrol): every mode report resends the keyboard's state; the keyboard's other ports are known`.
 
-### Task 2: The core refuses the keyboard's other ports; a saved one loads with a line
+### Task 2: The core refuses the keyboard's other ports; a saved one loads disabled, with a line
 
 **Files:**
-- Modify: `crates/core-ffi/src/surfaces.rs` (`check_unit`, `parse_file`, `Registry::state`)
-- Test: `crates/core-ffi/tests/kontrol.rs`
+- Modify: `crates/core-ffi/src/surfaces.rs`:
+  - `check_unit`, `parse_file` and `Registry::state`;
+  - `Unit` (`disabled`), `Unit::row`, `SurfaceRow` (`driven`);
+  - `publish`, `route`, the greeting (`refresh_and_check`'s hello) and `feedback`/`due`.
+- Modify: `crates/vizdaw-app/src/surface_settings.rs` (`status`).
+- Test: `crates/core-ffi/tests/kontrol.rs`, `crates/vizdaw-app/tests/surface_settings.rs`
 
 **Interfaces:**
 - Consumes: `core_surface::kontrol::is_other_keyboard_port` (Task 1).
@@ -163,24 +170,37 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
   - `check_unit`: the new port check, then `check_layout`.
   - `parse_file` calls `check_layout`.
   - `Registry::wrong_keyboard_ports(&self) -> Vec<String>`, added to `state()`'s problems after `shared_names()`.
+  - `Unit.disabled: bool`. `parse_file` sets it for a `KontrolMk3` whose input or output is the keyboard's other port, and `add` never sets it.
+  - What `disabled` means for the unit:
+    - `publish` leaves its input out of the claims' `names` and `inputs`;
+    - `route` never hands it bytes;
+    - it gets no hello and is never due for feedback;
+    - it is saved back as written.
+  - `SurfaceRow.driven: bool`, which is `!disabled`.
+  - `surface_settings::status` gives "Not driven" when `!driven`, before the connected cases.
 
 - [ ] **Step 1: Write the failing tests** (hold `serial()`, as the neighbours do):
 
   | Test | Asserts |
   |---|---|
   | `the_main_port_is_refused_for_the_keyboard` | `surface_add(KontrolMk3, MAIN, DAW)`, `(DAW, MAIN)` and `(MAIN, MAIN)` are each `Err(Model)`, with the message (see Step 3) naming `MAIN`; `surface_list()` is empty; `surface_add(Mcu, MAIN, MAIN)` is accepted (only the keyboard type is checked) |
-  | `a_saved_keyboard_on_its_main_port_loads_with_a_line` | write `debug_support_file()` by hand: version 1, an MCU on `M In`/`M Out` and a `kontrol_mk3` on `MAIN`/`MAIN`; `surfaces_load()`: `surface_list()` has both; no `surfaces.json.bad` beside it; `surfaces_state().problems` holds the line (Step 3) for the keyboard's ID; `surface_remove(<keyboard id>)` succeeds, and the line is gone from the next `surfaces_state()` |
+  | `a_saved_keyboard_on_its_main_port_loads_disabled_with_a_line` | write `debug_support_file()` by hand: version 1, an MCU on `M In`/`M Out` and a `kontrol_mk3` on `MAIN`/`MAIN`; `surfaces_load()`: `surface_list()` has both; the keyboard's row has `driven == false`, the MCU's `true`; no `surfaces.json.bad` beside it; `debug_sent(MAIN)` stays empty after `debug_advance(3000)` (no hello); `surfaces_state().problems` holds the line (Step 3) for the keyboard's ID; `surface_remove(<keyboard id>)` succeeds, and the line is gone from the next `surfaces_state()` |
+  | `a_disabled_keyboards_port_reaches_an_armed_track` | the same file, loaded; a demo session; arm its instrument track with `MAIN` as its MIDI input, record (as `tests/record.rs` does), `inject_midi(MAIN, note on)`, then `note off`, stop: the pass holds the note; the keyboard's `ignored` stays 0 |
+  | `status_says_a_disabled_surface_is_not_driven` (vizdaw-app) | a row with `driven: false` and `connected: true` reads "Not driven" |
   | `the_daw_port_keyboard_is_still_accepted` | the existing `kontrol(&s)` helper's add on `DAW` still works (a pin) |
 
-- [ ] **Step 2: Run** `cargo test -p core-ffi --test kontrol`. Expected: the first two FAIL. The first fails because the add is accepted. The second fails because the line is missing.
+- [ ] **Step 2: Run** `cargo test -p core-ffi --test kontrol`. Expected: FAIL to compile (no `driven`). Once that field is stubbed, these fail:
+  - the refusal test, because the add is accepted;
+  - the load test, because the line is missing and a hello is sent;
+  - the armed-track test, because the surface claims `MAIN`.
 - [ ] **Step 3: Implement.**
   - **Refusal.** For `SurfaceKind::KontrolMk3`, `check_unit` checks the input first, then the output. For the first one where `is_other_keyboard_port` is true, it returns `crate::events::bad` with exactly:
     `“<port>” is not the keyboard’s “DAW” port: choose its “DAW” port for input and output. Its “Main” port stays a MIDI keyboard for your tracks.`
   - **Load line.** `wrong_keyboard_ports` gives one line per such unit. It names the first offending port, in the format the Settings row matches (`surface <id>: `):
     `surface <id>: “<port>” is not the keyboard’s “DAW” port, so its keys reach no track: remove this surface and add it again with its “DAW” port.`
-  - Nothing else changes: a loaded unit on such a port is driven and claims its ports, as before (design Ruling 3).
-- [ ] **Step 4: Run** `cargo test -p core-ffi --test kontrol --test surfaces` and `cargo test -p core-ffi --lib surfaces`. Expected: PASS.
-- [ ] **Step 5: Commit** `fix(surfaces): the keyboard's Main port is refused; a saved one loads with a line saying what to do`.
+  - A loaded unit on such a port is disabled as in Interfaces (owner, design Ruling 3). It still counts toward `MAX_SURFACES` and holds its ID.
+- [ ] **Step 4: Run** `cargo test -p core-ffi --test kontrol --test surfaces --test record`, `cargo test -p core-ffi --lib surfaces`, and `cargo test -p vizdaw-app --test surface_settings`. Expected: PASS.
+- [ ] **Step 5: Commit** `fix(surfaces): the keyboard's Main port is refused; a saved one loads disabled and leaves the keys to the tracks`.
 
 ### Task 3: Add Surface offers the keyboard only its DAW port
 
@@ -248,9 +268,11 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
   /// 8 strips show; hidden, the banks stay. An unknown strip moves nothing.
   pub fn set_surface_mixer(&self, first: Option<u64>) -> Result<(), VizError>;
   // core-ffi/src/surfaces.rs
-  /// Sets every Kontrol group's offset to `first` (clamped to `strips`) when `id` has
-  /// the focus; the units of a group that moved are refreshed. False: not focused.
-  pub(crate) fn follow_mixer(id: u64, first: usize, strips: usize) -> bool;
+  /// While `id` has the focus: `Some(first)` sets every Kontrol group's offset to
+  /// `first` (clamped to `strips`), refreshes the units of a group that moved, and
+  /// marks the registry as following a mixer; `None` ends following and moves nothing.
+  /// False: not focused, so nothing changed.
+  pub(crate) fn follow_mixer(id: u64, first: Option<usize>, strips: usize) -> bool;
   ```
 
 - [ ] **Step 1: Write the failing tests** (add 12 buses, as `track_navigation_moves_the_kontrols_own_bank_with_the_selection` does; `strips = s.mixer().unwrap().strips`, display order):
@@ -265,7 +287,8 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 
 - [ ] **Step 2: Run** `cargo test -p core-ffi --test kontrol`. Expected: FAIL to compile.
 - [ ] **Step 3: Implement.**
-  - `set_surface_mixer` stores the strip in `mixer_first` (it keeps `None` for an unknown strip). With a strip, it calls `follow_mixer` with its index in `display_order` and the order's length.
+  - `set_surface_mixer` stores the strip in `mixer_first`, and stores `None` for an unknown strip. It calls `follow_mixer` with the strip's index in `display_order` (or `None`) and the order's length.
+  - The registry keeps `following: bool`, set and cleared only by `follow_mixer`. Task 6b reads it.
   - `focus_surfaces` does the same after it takes the focus, before its feed.
   - `follow_mixer` touches only `Group::Kontrol` banks: `offset = first`, then `Bank::clamp`, and `refresh()` on that group's units if the offset changed.
 - [ ] **Step 4: Run** the crate's full tests. Expected: PASS.
@@ -299,6 +322,49 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
   - `place_mixer(p, false)` reports `(p, None)` when its slot held a view.
 - [ ] **Step 4: Run** `cargo test -p vizdaw-app` and `cargo test -p vizdaw-gpui`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(mixer): the shown mixer's first strip reaches the surfaces`.
+
+### Task 6b: The keyboard's Bank and Track buttons scroll the shown mixer (owner, 2026-12-03)
+
+**Rule:** while a mixer shows, its first visible strip is the one source of truth for where the bank starts.
+- The keyboard's press moves the bank at once, and asks the app to scroll the mixer there.
+- The mixer's report then settles the bank: Task 6's path, unchanged.
+- No side acts on a value it already has, so nothing echoes.
+
+**Files:**
+- Modify: `crates/core-ffi/src/surfaces.rs` (`SurfaceEventRow::ScrollMixer`; `unit_actions`' `Bank`/`Channel` arm); `crates/core-ffi/src/session.rs` (where the registry's acts become surface events: the offset becomes a strip ID through `display_order`)
+- Modify: `crates/vizdaw-app/src/surface_relay.rs` (`RelayStep::ScrollMixer`); `crates/vizdaw-app/src/mixer/mod.rs` (`DocumentModel::scroll_mixer_to`, `take_mixer_scroll`); `crates/vizdaw-gpui/src/mixer_view.rs` (the placement that counts takes the request)
+- Test: `crates/core-ffi/tests/kontrol.rs`, `crates/vizdaw-app/tests/surface_relay.rs`, `crates/vizdaw-gpui/tests/mixer.rs`
+
+**Interfaces:**
+- Consumes: Task 5's `follow_mixer` and `following`; Task 6's `set_mixer_shown`, the placement order, and `MixerView::scroll_to`.
+- Produces:
+  - `SurfaceEventRow::ScrollMixer { strip: u64 }`: the strip now first in a Kontrol's bank. It is emitted only when a Kontrol's `Bank` or `Channel` action moved its group's offset while the registry was `following` for the focused session.
+  - `DocumentModel::scroll_mixer_to(&mut self, strip: u64)`: a request for the placement that counts (Window, then View, then Pane). With no mixer shown, it does nothing.
+  - `DocumentModel::take_mixer_scroll(&mut self, placement: MixerPlacement) -> Option<u64>`: taken once by that placement's view.
+  - In `MixerView`, a taken request scrolls so that the strip's column is the first visible one, `scroll_to(<column left> − PADDING, y)`. `gather` clamps that to the room.
+
+- [ ] **Step 1: Write the failing tests.**
+
+  | Test | Asserts |
+  |---|---|
+  | `a_bank_press_asks_the_mixer_to_scroll` (core-ffi; 12 buses, `set_surface_mixer(Some(strips[0]))`) | inject `BF 31 01`: `take_surface_events()` holds `ScrollMixer { strip: strips[8].id }`, and slot 0 shows `strips[8]` at once; `BF 31 7F` gives `strips[0]` |
+  | `a_track_press_past_the_bank_scrolls_by_one` | selection on `strips[7]`, bank at 0: `BF 30 01` gives `Select { strips[8] }` and `ScrollMixer { strips[1] }` |
+  | `a_bank_press_at_the_end_asks_nothing` | bank already at the clamp: `BF 31 01` gives no `ScrollMixer`, and nothing moves |
+  | `with_no_mixer_shown_the_bank_moves_alone` | `set_surface_mixer(None)`: `BF 31 01` moves the bank and gives no `ScrollMixer` (today's behaviour) |
+  | `the_mixers_report_never_comes_back_as_a_scroll` | after a press, `set_surface_mixer(Some(strips[8]))` (the report) and `feed`: no new event, no refresh (feedback holds nothing new); a report of `strips[6]` (the mixer could not reach 8) moves slot 0 to `strips[6]` and gives no event |
+  | `the_relay_scrolls_the_mixer_that_counts` (vizdaw-app) | with Window and Pane shown, `ScrollMixer { 9 }` makes `take_mixer_scroll(Window) == Some(9)`, once; `take_mixer_scroll(Pane) == None` |
+  | `a_bank_press_scrolls_the_shown_mixer_by_8` (vizdaw-gpui, the Mixer window over a fake with 20 strips) | relay `ScrollMixer { <strip 8> }`; after a draw, `scroll().0` puts strip 8's column first, and `surface_mixers()` gains exactly `Some(<strip 8>)`; two more draws add nothing |
+  | `a_scroll_moves_the_keyboard` | `scroll_to` strip 3's column: `surface_mixers()` gains `Some(<strip 3>)` once |
+  | `a_press_and_a_scroll_in_one_frame_settle_once` | relay `ScrollMixer { <strip 8> }` and `scroll_to(<strip 3's column>)` before one draw: exactly one new report, the mixer's position after the draw (the hand scroll, applied after the request); two more draws add nothing |
+  | `a_track_button_selects_the_strip_in_the_mixer` (vizdaw-app) | relay `Select { s }`: `selected_strips() == {s}` (a pin of today's path) |
+
+- [ ] **Step 2: Run** `cargo test -p core-ffi --test kontrol`, `cargo test -p vizdaw-app --test surface_relay` and `cargo test -p vizdaw-gpui --test mixer`. Expected: FAIL to compile.
+- [ ] **Step 3: Implement.**
+  - **Core.** In the `Bank`/`Channel` arm, after `shift`, compare the group's offset with its value before. When it moved, the group is `Group::Kontrol` and the registry is `following`, push an act that the session turns into `ScrollMixer { strip: display_order[offset] }`.
+  - **Relay.** `RelayStep::ScrollMixer` calls `scroll_mixer_to`.
+  - **Mixer view.** It takes its request at the start of a draw, before the hand scroll of that frame is applied. A hand scroll then wins, and the report goes out once, from the draw.
+- [ ] **Step 4: Run** `cargo test -p core-ffi`, `cargo test -p vizdaw-app` and `cargo test -p vizdaw-gpui`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(surfaces): the keyboard's Bank and Track buttons scroll the shown mixer`.
 
 ### Task 7: Plug-in mode as the keyboard really sends it (after the M50 capture)
 
@@ -425,7 +491,12 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
     pub fn default_loop(&self) -> Option<TickRange>;
     /// One undo step "Set Loop Range"; false with the status saying why.
     pub fn set_loop_range(&mut self, seq: u64, range: Option<TickRange>) -> bool;
-    /// The time selection as the shown sequence's range; NEEDS_RANGE without one.
+    /// The range edit as `set_loop_range`; when it succeeded, Loop is turned on if it
+    /// was off (owner: a new brace, Set Loop to Selection). Loop's on/off is session
+    /// state, not an undo step, as for the Loop button today.
+    pub fn set_loop_range_and_loop(&mut self, seq: u64, range: TickRange) -> bool;
+    /// The time selection as the shown sequence's range, through
+    /// `set_loop_range_and_loop`; NEEDS_RANGE without one.
     pub fn loop_to_selection(&mut self) -> bool;
     ```
 
@@ -435,6 +506,8 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
   |---|---|
   | `loop_range_commands_preview_with_a_sequence` (core-control) | both are in `PREVIEWABLE`; a planned `transport.set_loop_range` without `seq` is refused with "name the sequence's `seq`"; with `seq` it is admitted; `command.run` of it on the Co-Producer socket is refused with the "preview it with co_producer.preview" message; `transport.loop_to_selection` "cannot be run" |
   | `set_loop_to_selection_sets_the_shown_sequences_range` (vizdaw-app) | with a time range, `run("transport.loop_to_selection")` gives one `edit` of `SetLoopRange` with that range; with none, it is refused with `NEEDS_RANGE` and nothing is edited |
+  | `set_loop_to_selection_turns_loop_on` | Loop off: after the command, `looping()` is true and the fake saw `set_loop(true)` after the edit; Loop already on: no `set_loop` call; an edit the fake refuses: no `set_loop` call, and Loop stays off; an undo afterwards restores the range and leaves Loop on |
+  | `set_and_clear_from_the_channel_leave_loop_alone` | `transport.set_loop_range` and `transport.clear_loop_range` run with Loop off and with Loop on: no `set_loop` call either way |
   | `clear_loop_range_is_enabled_only_with_a_range` | menu enabled false, then true after a set; running it edits `range: None` |
   | `set_loop_range_over_the_channel_checks_its_ends` | `end <= start` is refused with "End must be after Start." and nothing is edited; `seq` defaults to the shown sequence |
   | `a_loop_range_previews_and_applies` (`co_producer_commands.rs`) | the preview of `transport.set_loop_range` with `start: 2 BAR, end: 4 BAR` lists `("Sequence 1, Song", "loop set to 3.1.0 to 5.1.0")`; applying it is one undo step |
@@ -479,6 +552,7 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
   | `typing_loop_end_with_no_range_starts_at_bar_one` | Loop End `9` gives `[0, 8 BAR)` |
   | `loop_end_must_be_after_loop_start` | with `[4 BAR, 8 BAR)`: Loop End `3` is refused with "Loop End must be after Loop Start." and nothing is edited |
   | `loop_start_after_the_end_moves_the_end` | with `[4 BAR, 8 BAR)`: Loop Start `10` gives `[9 BAR, 10 BAR)` |
+  | `the_loop_fields_leave_loop_alone` | typing either field with Loop off: no `set_loop` call |
   | `the_standard_bar_has_the_loop_fields` | `standard()` has `LoopFields` right after `EditFields`; `parse("…,loop_fields")` round-trips |
   | `the_loop_fields_edit_from_the_bar` (vizdaw-gpui) | click "Loop Start", type `3`, press Return: the fake's last edit is `SetLoopRange` with `start: 2 BAR`; Tab from Edit Out goes to Loop Start |
 
@@ -541,7 +615,8 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
   |---|---|
   | `a_drag_in_the_loop_band_draws_a_range` | drag from `(40, 18)` to `(200, 18)`: one edit `SetLoopRange` of `[BAR / 4, 5 * BAR / 4)` (the same snapping as `a_ruler_drag_selects_a_range`); the time selection is unchanged |
   | `the_ruler_above_the_band_still_selects_and_a_click_still_locates` | `a_ruler_click_locates` and `a_ruler_drag_selects_a_range` at y 10 pass unchanged; a click at y 18 locates |
-  | `dragging_the_braces_end_changes_only_the_end` | with `[BAR, 2 BAR)` set, drag from the end's x at y 18 to 1 bar later: `[BAR, 3 BAR)` |
+  | `a_new_brace_turns_loop_on` | Loop off: the drag above also turns Loop on (`set_loop(true)` after the edit); Loop on: no `set_loop` call |
+  | `dragging_the_braces_end_changes_only_the_end` | with `[BAR, 2 BAR)` set, drag from the end's x at y 18 to 1 bar later: `[BAR, 3 BAR)`; with Loop off, Loop stays off (no `set_loop` call); the same for a drag of the whole brace |
   | `escape_during_a_brace_drag_changes_nothing` | no edit |
   | `a_brace_drag_changes_only_its_own_sequence` | press in the band, then show another sequence (`select` it in the model), then release: no `SetLoopRange` edit, or one naming the first sequence; never the second |
   | `the_brace_draws_in_the_accent_while_looping` | the frame's cached brace has the set range and `bright == looping`; with no range and Loop on, the default range dimmed; no range and Loop off: none |
@@ -549,12 +624,15 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
   - e2e `gpui_the_loop_brace_drags_on_the_ruler`:
     - `ui.drag` in the band from `x + 40` to `x + 200` at canvas `y + 18`;
     - `state.get document`'s `loop_range` is `{start: 15360, end: 76800}` (README 85's numbers);
-    - `undo` is "Set Loop Range".
+    - `undo` is "Set Loop Range";
+    - `state.get record`'s `loop` is true (Loop was off).
 - [ ] **Step 2: Run** `cargo test -p vizdaw-app --test arrangement` and `cargo test -p vizdaw-gpui --test arrangement`. Expected: FAIL to compile.
 - [ ] **Step 3: Implement.**
   - **Press.** A press at `y >= LoopBrace::BAND_TOP` in the ruler starts a `RulerDrag` with `loop_grab: Some(grab)` and the shown sequence's ID, `seq`.
   - **Moves.** They update a brace preview instead of the selection preview. Auto-scroll works as for the range drag.
-  - **Release.** A release that moved calls `set_loop_range(seq, Some(range))` only if `seq` is still the shown sequence. A click locates, as everywhere in the ruler.
+  - **Release.** A release that moved acts only if `seq` is still the shown sequence. A click locates, as everywhere in the ruler.
+    - A `New` grab calls `set_loop_range_and_loop(seq, range)`.
+    - `Start`, `End` and `Whole` call `set_loop_range(seq, Some(range))`.
   - **Paint.** `paint_ruler` draws the cached brace in the band:
     - the fill is `accent.accent` at `colors::RULER_SHADE` while bright, and `text.disabled` at the same alpha while dim;
     - each end is a 2-point bar in the same token, at full alpha.
@@ -582,11 +660,12 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
   - **M51 (Mac, built from `main` after the merge with `scripts/make-gpui-app.sh`).**
     - In Settings › Surfaces, add the keyboard: only its "DAW" port is offered. Typing its Main port is refused, with the message.
     - Pick tracks in the arrangement: the keyboard shows each one as selected. Plug-in mode shows the track's instrument (after Task 7).
-    - With the Mixer window open, scroll the mixer: the keyboard's 8 tracks follow. Move a fader on screen: the keyboard's knob value and text follow.
+    - With the Mixer window open, scroll the mixer: the keyboard's 8 tracks follow. Press the keyboard's Bank buttons and Track buttons: the mixer scrolls with them, and the Track buttons select the strip on screen too. Move a fader on screen: the keyboard's knob value and text follow.
+    - If an older setup had the keyboard on its Main port, its row reads "Not driven", and the keys play a track before anything is changed.
     - Press Mixer and Plug-in on the keyboard: its screen redraws in full.
     - Expected: as said, and the keys play a track the whole time.
   - **M52 (Mac, same build).** The loop range:
-    - drag a new brace in the ruler's lower band; drag its two ends and its middle; ⌘Z after each;
+    - with Loop off, drag a new brace in the ruler's lower band: Loop turns on; drag its two ends and its middle: Loop stays as it is; ⌘Z after each;
     - type Loop Start and Loop End;
     - Transport › Set Loop to Selection, then Clear Loop Range;
     - play with Loop on, and listen that it wraps at the brace's end;
@@ -598,7 +677,6 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 - [ ] **Step 3: Backlog.**
   - **New rows:**
     - "Kontrol MK3: Plug-in mode bytes", only if Task 7 did not run: the M50 steps and Task 7's table.
-    - "Kontrol MK3: the keyboard's bank buttons scroll VizDAW's mixer" (two-way follow, owner question 1).
     - "MCU and HUI banks follow the shown mixer".
     - "The loop brace in the editors' rulers".
     - "A heard log per surface" (plan kontrol-ui-takes Task 2, pointing at M50).
@@ -611,7 +689,7 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 ## Not in this slice
 
 - Sending a mode to the keyboard, or switching its screen when VizDAW's view changes (design, Non-goals).
-- Two-way bank follow, and MCU and HUI follow (backlog rows, Task 13).
+- MCU and HUI banks following the mixer (backlog row, Task 13).
 - Handing a plug-in to the keyboard's own instrument mode (backlog row "…hand-off…", Maybe).
 - The derived length's rounding up to the next barline, and a note held at Stop ending at the Stop tick. The set range is the owner's fix.
 - The keyboard's Move Loop control (`0x35`), Metro, Quantize and Clear (existing backlog rows).
