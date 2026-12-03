@@ -8018,11 +8018,11 @@ impl Session {
                 std::cmp::Ordering::Less => None,
                 std::cmp::Ordering::Equal => Some(
                     "The playhead is at the end of this sequence, whose length is locked. \
-                     Move it back, or unlock the length, to record.",
+                     Move it back to record.",
                 ),
                 std::cmp::Ordering::Greater => Some(
                     "The playhead is past the end of this sequence, whose length is locked. \
-                     Move it back, or unlock the length, to record.",
+                     Move it back to record.",
                 ),
             };
         };
@@ -8033,7 +8033,7 @@ impl Session {
         if end.is_some_and(|e| punch_in >= e) {
             return Some(
                 "The punch range is past the end of this sequence, whose length is locked. \
-                 Move it back, or unlock the length, to record.",
+                 Move it back to record.",
             );
         }
         // From a locked end or later the Play starts at bar 1.

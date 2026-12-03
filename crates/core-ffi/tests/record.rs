@@ -1940,11 +1940,11 @@ fn a_pass_that_a_locked_length_would_drop_is_refused() {
     let d = doc(2, true, true);
     let s = untitled(&g, d.doc.clone());
     let at_end = "The playhead is at the end of this sequence, whose length is locked. \
-                  Move it back, or unlock the length, to record.";
+                  Move it back to record.";
     let past_end = "The playhead is past the end of this sequence, whose length is locked. \
-                    Move it back, or unlock the length, to record.";
+                    Move it back to record.";
     let punch_out = "The punch range is past the end of this sequence, whose length is locked. \
-                     Move it back, or unlock the length, to record.";
+                     Move it back to record.";
     let punch_behind = PUNCH_BEHIND;
     let punch = |start: i64, end: i64| {
         Some(TickRange {
