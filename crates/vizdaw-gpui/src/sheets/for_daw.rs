@@ -171,7 +171,7 @@ pub(crate) fn waiting_row(t: &str, scope: &mut RegistryScope) -> AnyElement {
         .into_any_element()
 }
 
-/// The error line.
+/// The error line; a long one wraps.
 pub(crate) fn error_row(e: &str, scope: &mut RegistryScope) -> AnyElement {
     div()
         .flex()
@@ -179,7 +179,7 @@ pub(crate) fn error_row(e: &str, scope: &mut RegistryScope) -> AnyElement {
         .gap_2()
         .text_color(rgb(colors::error()))
         .child(div().flex_none().child("\u{2716}"))
-        .child(text(e, scope).flex_1())
+        .child(text(e, scope).flex_1().min_w_0())
         .into_any_element()
 }
 

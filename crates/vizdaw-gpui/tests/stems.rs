@@ -515,6 +515,30 @@ fn warnings_and_problems_are_listed(cx: &mut TestAppContext) {
     s.expect(w, "text", PROBLEM);
 }
 
+/// A problem longer than the card is wide wraps inside it: its end says why
+/// Import is off.
+#[gpui::test]
+fn a_long_problem_wraps_inside_the_card(cx: &mut TestAppContext) {
+    const LONG: &str = "Test Song (Bass).wav is at 48000 Hz and the project is at 44100 Hz. \
+                        VizDAW can't convert sample rates on this system yet.";
+    let mut row = info();
+    row.tracks[2].problem = Some(LONG.into());
+    let mut s = setup(cx, row);
+    let w = s.window.into();
+    s.choose();
+    let (card_left, _, card_right, _) = frame(&s.expect(w, "sheet", TITLE));
+    let (left, top, right, bottom) = frame(&s.expect(w, "text", LONG));
+    assert!(
+        left >= card_left && right <= card_right,
+        "the problem is {left} to {right}, the card {card_left} to {card_right}"
+    );
+    let line = {
+        let (_, top, _, bottom) = frame(&s.expect(w, "text", TITLE));
+        bottom - top
+    };
+    assert!(bottom - top > 1.5 * line, "{} is one line", bottom - top);
+}
+
 #[gpui::test]
 fn cancel_and_escape_change_nothing(cx: &mut TestAppContext) {
     let mut s = setup(cx, info());
