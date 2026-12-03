@@ -296,10 +296,11 @@ impl AppPlugins {
 
     /// A format was switched `on` or off in Settings (the core knows): the
     /// rows are read again; on, what of it is not known is scanned, after
-    /// the scan that runs if one does.
+    /// the scan that runs if one does (an off leaves that scan waiting: it
+    /// may be another format's).
     pub fn format_switched(&mut self, on: bool) {
         self.refresh();
-        self.scan_after = on && self.live().is_some();
+        self.scan_after |= on && self.live().is_some();
         self.poll();
     }
 

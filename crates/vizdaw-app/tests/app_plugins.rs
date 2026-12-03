@@ -320,4 +320,18 @@ fn switching_a_format_on_scans_what_is_not_known() {
     assert_eq!(cat.state().scans, [false, false]);
     p.poll();
     assert_eq!(cat.state().scans.len(), 2, "once");
+    // Another format switched off in between: the scan is still to come.
+    cat.state().progress = [true, true, true, false]
+        .map(|running| ScanProgress {
+            running,
+            done: 0,
+            total: 2,
+        })
+        .into();
+    p.format_switched(true);
+    p.format_switched(false);
+    assert_eq!(cat.state().scans.len(), 2, "it waits");
+    p.poll();
+    p.poll();
+    assert_eq!(cat.state().scans.len(), 3);
 }
