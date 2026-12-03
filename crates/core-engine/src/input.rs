@@ -5,6 +5,7 @@
 //! [`InputRoutes`] at its next load, and the renderer applies them each
 //! block. // RT where marked
 
+use crate::backend::MidiPortInfo;
 use crate::midi1::Midi1Msg;
 use crate::schedule::TargetIdx;
 use core_model::ids::{DestId, LaneId, OutputPathId};
@@ -21,21 +22,209 @@ pub const MIDI_IN_PER_BLOCK: usize = 1024;
 pub const MAX_MONITOR_ROUTES: usize = 64;
 
 /// How lanes name a MIDI source to the real-time side: FNV-1a of its
-/// name.
+/// name, in 31 bits (so that two keys and a flag fit a callback's value:
+/// [`SourceKey::to_bits`]).
 pub fn port_key(name: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for b in name.as_bytes() {
         h ^= u32::from(*b);
         h = h.wrapping_mul(0x0100_0193);
     }
-    h
+    h & KEY
+}
+
+/// The bits a [`port_key`] uses.
+const KEY: u32 = u32::MAX >> 1;
+/// [`SourceKey::to_bits`]'s flag: the second key is `shared`, not `short`.
+const SHARED: u64 = 1 << 63;
+
+/// The names a source's messages go by: lanes, surfaces and learned
+/// controls may have saved either (`crate::ports`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SourceKey {
+    /// [`port_key`] of its full name.
+    pub port: u32,
+    /// [`port_key`] of its short name, when a saved short name means this
+    /// source and no other.
+    pub short: Option<u32>,
+    /// [`port_key`] of its short name, when other sources have it too: a
+    /// saved one then means none of them, but a surface or a learned
+    /// control saved so still keeps their messages out of the lanes.
+    pub shared: Option<u32>,
+}
+
+impl SourceKey {
+    /// The key of source `i` among `ports`, those present.
+    pub fn of(i: usize, ports: &[MidiPortInfo]) -> SourceKey {
+        SourceKey {
+            port: port_key(ports.get(i).map_or("", |p| p.name.as_str())),
+            short: crate::ports::short_name(i, ports).map(port_key),
+            shared: crate::ports::shared_name(i, ports).map(port_key),
+        }
+    }
+
+    /// Whether the source goes by the name with key `saved`. // RT
+    pub fn is(self, saved: u32) -> bool {
+        self.port == saved || self.short == Some(saved)
+    }
+
+    /// The keys in one value, as a callback carries them (0: no short
+    /// name's; it is never both `short` and `shared`).
+    pub fn to_bits(self) -> u64 {
+        let (second, flag) = match (self.short, self.shared) {
+            (None, Some(s)) => (s, SHARED),
+            (s, _) => (s.unwrap_or(0), 0),
+        };
+        flag | u64::from(second & KEY) << 32 | u64::from(self.port)
+    }
+
+    /// The key [`SourceKey::to_bits`] made. // RT
+    pub fn from_bits(bits: u64) -> SourceKey {
+        let second = Some((bits >> 32) as u32 & KEY).filter(|s| *s != 0);
+        let shared = bits & SHARED != 0;
+        SourceKey {
+            port: bits as u32,
+            short: second.filter(|_| !shared),
+            shared: second.filter(|_| shared),
+        }
+    }
+}
+
+impl From<u32> for SourceKey {
+    /// A source known by one name only.
+    fn from(port: u32) -> SourceKey {
+        SourceKey {
+            port,
+            short: None,
+            shared: None,
+        }
+    }
+}
+
+/// What a look at the sources found, next to their keys ([`source_keys`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rematch {
+    /// How many sources were connected.
+    pub added: usize,
+    /// How many connected ones are no longer there.
+    pub gone: usize,
+    /// A source was left its old key: the match is to be made again.
+    pub kept: bool,
+}
+
+/// The keys of the sources `ports` (present, with their `ids`). With `keep`
+/// (a pass runs, or a note played thru is held) a source `connected`
+/// already stays under its key where the new one lacks its short name,
+/// whatever ports came since: else a track saved with that name would stop
+/// hearing it, its note-offs too. A short name that has become its own is
+/// given at once: the full name still matches, so it cuts nothing off, and
+/// a track saved with it may be the next pass's. One renamed, or another
+/// under a reused ID, gets its own. `added` is left to the caller.
+pub fn source_keys<I: PartialEq>(
+    ids: &[I],
+    ports: &[MidiPortInfo],
+    connected: &[(I, SourceKey)],
+    keep: bool,
+) -> (Vec<SourceKey>, Rematch) {
+    let mut found = Rematch {
+        gone: connected.iter().filter(|(c, _)| !ids.contains(c)).count(),
+        ..Rematch::default()
+    };
+    let keys = ids.iter().enumerate().map(|(i, id)| {
+        let new = SourceKey::of(i, ports);
+        let old = connected.iter().find(|(c, _)| c == id).map(|(_, k)| *k);
+        let loses = |k: &SourceKey| k.short.is_some() && k.short != new.short;
+        match old.filter(|k| keep && k.port == new.port && loses(k)) {
+            Some(k) => {
+                found.kept = true;
+                k
+            }
+            None => new,
+        }
+    });
+    (keys.collect(), found)
+}
+
+/// The keys and sustain pedals held down on the sources, from the messages
+/// that went to the engine. One bit per channel and note, whichever source
+/// it came from. Its methods neither wait nor allocate.
+#[derive(Debug)]
+pub struct HeldKeys {
+    /// Two words per channel: its notes 0–63 and 64–127.
+    notes: [AtomicU64; 32],
+    /// One bit per channel.
+    pedals: AtomicU64,
+}
+
+impl HeldKeys {
+    /// Nothing held.
+    pub const fn new() -> HeldKeys {
+        HeldKeys {
+            notes: [const { AtomicU64::new(0) }; 32],
+            pedals: AtomicU64::new(0),
+        }
+    }
+
+    /// Notes what `msg` presses or lets go. // RT
+    pub fn observe(&self, msg: &Midi1Msg) {
+        let &[status, a, b] = msg.as_slice() else {
+            return;
+        };
+        let ch = usize::from(status & 0x0F);
+        let set = |word: &AtomicU64, bit: u8, on: bool| {
+            let bit = 1u64 << (bit & 63);
+            if on {
+                word.fetch_or(bit, Ordering::Relaxed);
+            } else {
+                word.fetch_and(!bit, Ordering::Relaxed);
+            }
+        };
+        match status & 0xF0 {
+            0x80 | 0x90 => {
+                if let Some(w) = self.notes.get(2 * ch + usize::from(a >> 6 & 1)) {
+                    set(w, a, status & 0xF0 == 0x90 && b > 0);
+                }
+            }
+            0xB0 => match a {
+                64 => set(&self.pedals, ch as u8, b >= 64),
+                121 => set(&self.pedals, ch as u8, false),
+                // All sound off, all notes off and the mode changes.
+                120 | 123..=127 => {
+                    for w in self.notes.iter().skip(2 * ch).take(2) {
+                        w.store(0, Ordering::Relaxed);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Whether a key or a pedal is down.
+    pub fn any(&self) -> bool {
+        let mut words = self.notes.iter().chain(std::iter::once(&self.pedals));
+        words.any(|w| w.load(Ordering::Relaxed) != 0)
+    }
+
+    /// Forgets them (a source went away with its keys down).
+    pub fn clear(&self) {
+        for w in self.notes.iter().chain(std::iter::once(&self.pedals)) {
+            w.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Default for HeldKeys {
+    fn default() -> HeldKeys {
+        HeldKeys::new()
+    }
 }
 
 /// A MIDI channel message from a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MidiIn {
-    /// The source ([`port_key`] of its name).
-    pub port: u32,
+    /// The source.
+    pub port: SourceKey,
     /// When it arrived, in host nanoseconds; 0: now (an injected message,
     /// placed at the block that takes it; plan 5c Ruling 8).
     pub host_ns: u64,
@@ -209,7 +398,7 @@ impl MidiRoute {
     /// // RT
     pub fn matches(&self, ev: &MidiIn) -> bool {
         let ch = ev.msg.bytes[0] & 0x0F;
-        self.spec.port.is_none_or(|p| p == ev.port)
+        self.spec.port.is_none_or(|p| ev.port.is(p))
             && match &self.decoder {
                 Some(d) => d.accepts(ch),
                 None => self.spec.channel.is_none_or(|c| c == ch),
@@ -276,7 +465,7 @@ mod tests {
 
     fn ev(pitch: u8) -> MidiIn {
         MidiIn {
-            port: port_key("Keys"),
+            port: port_key("Keys").into(),
             host_ns: 0,
             msg: Midi1Msg::three(0x90, pitch, 100),
         }

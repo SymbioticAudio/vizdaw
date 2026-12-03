@@ -15,7 +15,7 @@ mod common;
 use core_engine::fixtures::{Builder, Q};
 use core_engine::offline::FakeInput;
 use core_media::caf::{CafReader, CafWriter, WriteMode};
-use core_model::command::{Command, LaneCmd, RoutingCmd, SequenceCmd};
+use core_model::command::{Command, EventCmd, LaneCmd, RoutingCmd, SequenceCmd};
 use core_model::document::Document;
 use core_model::event::Fade;
 use core_model::format::BitDepth;
@@ -1689,6 +1689,508 @@ fn a_count_in_plays_before_the_pass_and_does_not_move_the_take() {
     let r = regions(&s, d.seq.0, d.mic.0);
     assert_eq!(r.len(), 1);
     assert_eq!((r[0].tick, r[0].source_offset), (4 * Q, 0));
+    s.close().unwrap();
+}
+
+/// [`doc`] with the length its events give it: two bars while Keys holds
+/// its two notes, one bar with `empty`.
+fn derived(empty: bool, arm_keys: bool, arm_mic: bool) -> Doc {
+    let d = doc(8, arm_keys, arm_mic);
+    let mut b = Builder::from_doc(d.doc.clone());
+    if empty {
+        b.run(Command::Event(EventCmd::Delete {
+            events: d
+                .doc
+                .lane(d.seq, d.keys)
+                .unwrap()
+                .active()
+                .unwrap()
+                .events
+                .keys()
+                .map(|(_, id)| *id)
+                .collect(),
+        }))
+        .unwrap();
+    }
+    b.run(Command::Sequence(SequenceCmd::SetLength {
+        seq: d.seq,
+        length: SeqLength::Derived,
+    }))
+    .unwrap();
+    Doc {
+        doc: b.finish(),
+        ..d
+    }
+}
+
+fn length(s: &Session) -> i64 {
+    s.snapshot().unwrap().sequences[0].length_ticks
+}
+
+/// Waits for `to` recorded frames (with the app's `idle` polls); fails
+/// when the pass ends by itself first.
+fn record_to(s: &Session, to: u64) {
+    wait_until("the pass to go on, or to end", || {
+        s.idle().unwrap();
+        !s.record_state().unwrap().recording || frames(s) >= to
+    });
+    assert!(
+        s.record_state().unwrap().recording,
+        "the pass ended by itself before frame {to}"
+    );
+}
+
+/// Plays pitch 60 in for about half a beat, the pass at frame `at` or
+/// later.
+fn play_in(s: &Session, at: u64) {
+    record_to(s, at);
+    assert!(s.inject_midi("Keys".into(), vec![0x90, 60, 100]).unwrap());
+    let at = frames(s);
+    record_to(s, at + BEAT as u64 / 2);
+    assert!(s.inject_midi("Keys".into(), vec![0x80, 60, 0]).unwrap());
+    let at = frames(s);
+    record_to(s, at + 4_800);
+}
+
+/// A plain Play from `from` stops at the song's end, `length` ticks.
+fn plays_to_the_end(s: &Session, d: &Doc, from: i64) {
+    let end = length(s);
+    s.play_from(d.seq.0, from, None).unwrap();
+    wait_until("playing", || s.transport().unwrap().playing);
+    wait_until("the song's end", || !s.transport().unwrap().playing);
+    assert_eq!(s.transport().unwrap().tick, end);
+}
+
+/// Owner report 2026-12-02: in a new song (nothing in it yet, so one bar
+/// long) Record counted in, played one bar and stopped. A pass without a
+/// loop goes on until Stop while the length is derived, what it recorded
+/// is one step "Record", and the song then covers it. A plain Play after
+/// it stops at the song's end.
+#[test]
+fn recording_into_an_empty_song_goes_on_until_stop() {
+    let g = serial(None);
+    let d = derived(true, true, false);
+    let s = untitled(&g, d.doc.clone());
+    assert_eq!(length(&s), 4 * Q);
+    s.record(
+        d.seq.0,
+        RecordSpecRow {
+            count_in_bars: 1,
+            ..spec()
+        },
+    )
+    .unwrap();
+    // In the third bar, two bars past the end of an empty song.
+    play_in(&s, 8 * BEAT as u64);
+    // One more, still held at Stop.
+    assert!(s.inject_midi("Keys".into(), vec![0x90, 64, 100]).unwrap());
+    let at = frames(&s);
+    record_to(&s, at + BEAT as u64);
+    s.stop().unwrap();
+    let got = notes(&s, d.seq.0, d.keys.0);
+    let pitches: Vec<u8> = got.iter().map(|(_, p)| *p).collect();
+    assert_eq!(pitches, [60, 64], "{got:?}");
+    assert!((8 * Q..16 * Q).contains(&got[0].0), "{got:?}");
+    let held = s
+        .lane_events(d.seq.0, d.keys.0)
+        .unwrap()
+        .events
+        .iter()
+        .find(|e| e.kind == EventKindRow::Note && e.pitch == 64)
+        .map(|e| (e.tick, e.duration))
+        .unwrap();
+    assert!(held.1 >= Q / 2, "held to Stop: {held:?}");
+    let end = length(&s);
+    assert!(end >= held.0 + held.1 && end % (4 * Q) == 0, "{end}");
+    plays_to_the_end(&s, &d, end - Q);
+    assert_eq!(s.snapshot().unwrap().undo_label.as_deref(), Some("Record"));
+    s.undo().unwrap();
+    assert!(notes(&s, d.seq.0, d.keys.0).is_empty());
+    assert_eq!(length(&s), 4 * Q);
+    assert!(s.snapshot().unwrap().undo_label.is_none(), "one step");
+    s.close().unwrap();
+}
+
+/// An audio pass into an empty song: the take is as long as it was
+/// recorded, past the bar the song was, also after an edit mid-pass
+/// compiled the song again.
+#[test]
+fn an_audio_pass_into_an_empty_song_goes_on_until_stop() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = derived(true, false, true);
+    let s = untitled(&g, d.doc.clone());
+    s.record(d.seq.0, spec()).unwrap();
+    record_to(&s, 5 * BEAT as u64);
+    // Past the old end, then a reload.
+    s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+    record_to(&s, 7 * BEAT as u64);
+    s.stop().unwrap();
+    let r = regions(&s, d.seq.0, d.mic.0);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!((r[0].tick, r[0].source_offset), (0, 0));
+    assert!(r[0].frames >= 7 * BEAT as u64, "{}", r[0].frames);
+    assert_eq!(r[0].frames, s.media().unwrap()[0].frames);
+    assert!(length(&s) >= 8 * Q, "{}", length(&s));
+    s.undo().unwrap();
+    assert!(regions(&s, d.seq.0, d.mic.0).is_empty());
+    assert!(s.snapshot().unwrap().undo_label.is_none(), "one step");
+    s.close().unwrap();
+}
+
+/// A pass started past the end of a song with notes rolls from there, not
+/// from bar 1: the take lands where it was played, the old notes stay.
+#[test]
+fn a_pass_started_past_the_end_lands_where_it_started() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = derived(false, true, true);
+    let s = untitled(&g, d.doc.clone());
+    assert_eq!(length(&s), 8 * Q);
+    s.locate(12 * Q).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    play_in(&s, BEAT as u64);
+    s.stop().unwrap();
+    let got = notes(&s, d.seq.0, d.keys.0);
+    let pitches: Vec<u8> = got.iter().map(|(_, p)| *p).collect();
+    assert_eq!(pitches, [40, 41, 60], "{got:?}");
+    assert!(got[2].0 >= 13 * Q, "{got:?}");
+    let r = regions(&s, d.seq.0, d.mic.0);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!((r[0].tick, r[0].source_offset), (12 * Q, 0));
+    assert!(length(&s) >= 16 * Q);
+    s.close().unwrap();
+}
+
+/// The same from exactly the end (where playing to the end leaves the
+/// transport), and from the middle over the end.
+#[test]
+fn a_pass_from_the_middle_rolls_over_the_end() {
+    let g = serial(None);
+    let d = derived(false, true, false);
+    let s = untitled(&g, d.doc.clone());
+    plays_to_the_end(&s, &d, 7 * Q);
+    s.record(d.seq.0, spec()).unwrap();
+    play_in(&s, BEAT as u64);
+    s.stop().unwrap();
+    let got = notes(&s, d.seq.0, d.keys.0);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!((9 * Q..16 * Q).contains(&got[2].0), "{got:?}");
+    s.undo().unwrap();
+    s.locate(6 * Q).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    play_in(&s, 4 * BEAT as u64);
+    s.stop().unwrap();
+    let got = notes(&s, d.seq.0, d.keys.0);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!((10 * Q..18 * Q).contains(&got[2].0), "{got:?}");
+    s.close().unwrap();
+}
+
+/// A punch after the end of a song with a derived length is reached, and
+/// the pass rolls on past the punch-out until Stop.
+#[test]
+fn a_punch_past_the_end_is_reached() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = derived(true, false, true);
+    let s = untitled(&g, d.doc.clone());
+    s.record(
+        d.seq.0,
+        RecordSpecRow {
+            punch: Some(TickRange {
+                start: 5 * Q,
+                end: 7 * Q,
+            }),
+            ..spec()
+        },
+    )
+    .unwrap();
+    record_to(&s, 9 * BEAT as u64);
+    s.stop().unwrap();
+    let r = regions(&s, d.seq.0, d.mic.0);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!((r[0].tick, r[0].frames), (5 * Q, 2 * BEAT as u64));
+    s.close().unwrap();
+}
+
+/// A locked length still ends the pass by itself.
+#[test]
+fn a_locked_length_still_ends_the_pass() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(1, false, true);
+    let s = untitled(&g, d.doc.clone());
+    s.locate(2 * Q).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    wait_until("the pass to end", || {
+        s.idle().unwrap();
+        !s.record_state().unwrap().recording
+    });
+    let r = regions(&s, d.seq.0, d.mic.0);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!((r[0].tick, r[0].frames), (2 * Q, 2 * BEAT as u64));
+    assert_eq!(length(&s), 4 * Q);
+    s.close().unwrap();
+}
+
+/// Review I1 (2026-12-02): a pass without a loop that would record nothing
+/// inside a locked length is refused before anything starts, with why. The
+/// position, the transport, the count-in and the document stay as they
+/// were, and the refusal is the same however often it is asked.
+#[test]
+fn a_pass_that_a_locked_length_would_drop_is_refused() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(2, true, true);
+    let s = untitled(&g, d.doc.clone());
+    let at_end = "The playhead is at the end of this sequence, whose length is locked. \
+                  Move it back to record.";
+    let past_end = "The playhead is past the end of this sequence, whose length is locked. \
+                    Move it back to record.";
+    let punch_out = "The punch range is past the end of this sequence, whose length is locked. \
+                     Move it back to record.";
+    let punch_behind = PUNCH_BEHIND;
+    let punch = |start: i64, end: i64| {
+        Some(TickRange {
+            start: start * Q,
+            end: end * Q,
+        })
+    };
+    let check = |at: i64, spec: RecordSpecRow, why: &str| {
+        // A locate reaches a running engine with its next block.
+        wait_until("the position", || s.transport().unwrap().tick == at);
+        let before = s.snapshot().unwrap();
+        for _ in 0..2 {
+            match s.record(d.seq.0, spec.clone()) {
+                Err(VizError::Model { message }) => assert_eq!(message, why, "{spec:?}"),
+                r => panic!("{spec:?} at {at}: {r:?}"),
+            }
+        }
+        assert!(!s.record_state().unwrap().recording);
+        let t = s.transport().unwrap();
+        assert!(!t.playing && !t.counting_in, "{spec:?}");
+        assert_eq!(t.tick, at, "{spec:?}");
+        let after = s.snapshot().unwrap();
+        assert_eq!(after.version, before.version, "{spec:?}");
+        assert_eq!(after.undo_label, before.undo_label, "{spec:?}");
+    };
+    // Never played (the position is the session's own).
+    s.locate(8 * Q).unwrap();
+    check(8 * Q, spec(), at_end);
+    // Where playing to the end leaves the transport, also with a count-in
+    // or a pre-roll that starts inside.
+    plays_to_the_end(&s, &d, 7 * Q);
+    check(8 * Q, spec(), at_end);
+    for (count_in_bars, pre_roll_bars) in [(1, 0), (0, 1), (2, 1)] {
+        let spec = RecordSpecRow {
+            count_in_bars,
+            pre_roll_bars,
+            ..spec()
+        };
+        check(8 * Q, spec, at_end);
+    }
+    s.locate(12 * Q).unwrap();
+    check(12 * Q, spec(), past_end);
+    // Punches: wholly past the end, or behind the playhead.
+    s.locate(Q).unwrap();
+    for (a, b) in [(8, 9), (10, 12)] {
+        let spec = RecordSpecRow {
+            punch: punch(a, b),
+            ..spec()
+        };
+        check(Q, spec, punch_out);
+    }
+    s.locate(5 * Q).unwrap();
+    for (pre_roll_bars, a, b) in [(0, 2, 5), (0, 1, 3), (1, 0, 1)] {
+        let spec = RecordSpecRow {
+            pre_roll_bars,
+            punch: punch(a, b),
+            ..spec()
+        };
+        check(5 * Q, spec, punch_behind);
+    }
+    assert!(s.media().unwrap().is_empty());
+    assert!(s.snapshot().unwrap().undo_label.is_none());
+    s.close().unwrap();
+}
+
+/// The refusal of a punch that the Play starts at or past the end of.
+const PUNCH_BEHIND: &str = "The playhead is at or past the end of the punch range. \
+                            Move it back to record.";
+
+/// A derived length never ends the pass, so one that starts at or past the
+/// punch-out would roll on for nothing: refused, before anything starts.
+#[test]
+fn a_pass_behind_its_punch_is_refused_on_a_derived_length_too() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = derived(false, true, true);
+    let s = untitled(&g, d.doc.clone());
+    let version = s.snapshot().unwrap().version;
+    // The last: a pre-roll that only reaches the punch-out itself.
+    for (at, pre_roll_bars, a, b) in [(2, 0, 1, 2), (3, 0, 1, 2), (40, 0, 1, 2), (6, 1, 1, 2)] {
+        s.locate(at * Q).unwrap();
+        wait_until("the position", || s.transport().unwrap().tick == at * Q);
+        let spec = RecordSpecRow {
+            pre_roll_bars,
+            count_in_bars: 1,
+            punch: Some(TickRange {
+                start: a * Q,
+                end: b * Q,
+            }),
+            ..spec()
+        };
+        match s.record(d.seq.0, spec) {
+            Err(VizError::Model { message }) => assert_eq!(message, PUNCH_BEHIND, "{at}"),
+            r => panic!("{at}: {r:?}"),
+        }
+        let t = s.transport().unwrap();
+        assert!(!t.playing && !t.counting_in && t.tick == at * Q, "{at}");
+        assert!(!s.record_state().unwrap().recording);
+    }
+    assert_eq!(s.snapshot().unwrap().version, version);
+    assert!(s.media().unwrap().is_empty());
+    s.close().unwrap();
+}
+
+/// What still records on a derived length: a pre-roll that reaches into the
+/// punch, and a loop, which comes round to it.
+#[test]
+fn a_punch_the_pass_still_reaches_records_on_a_derived_length() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = derived(false, false, true);
+    for (at, pre_roll_bars, looped, (a, b), landed) in [
+        (5, 1, false, (0, 3), 1),
+        (3, 1, false, (1, 2), 1),
+        (3, 0, true, (1, 2), 1),
+    ] {
+        let s = untitled(&g, d.doc.clone());
+        s.locate(at * Q).unwrap();
+        let spec = RecordSpecRow {
+            pre_roll_bars,
+            looped,
+            punch: Some(TickRange {
+                start: a * Q,
+                end: b * Q,
+            }),
+            ..spec()
+        };
+        s.record(d.seq.0, spec).unwrap();
+        wait_until("the punch to be over", || {
+            s.idle().unwrap();
+            !regions(&s, d.seq.0, d.mic.0).is_empty() || frames(&s) >= 10 * BEAT as u64
+        });
+        s.stop().unwrap();
+        let r = regions(&s, d.seq.0, d.mic.0);
+        assert!(!r.is_empty(), "{at} {a} {b}");
+        assert_eq!(r[0].tick, landed * Q, "{at} {a} {b}");
+        s.close().unwrap();
+    }
+}
+
+/// A refusal leaves a transport that plays playing (Record pressed behind
+/// the punch of a locked song).
+#[test]
+fn a_refused_pass_leaves_playing_alone() {
+    let g = serial(None);
+    let d = doc(64, true, false);
+    let s = untitled(&g, d.doc.clone());
+    s.play_from(d.seq.0, 8 * Q, None).unwrap();
+    wait_until("playing", || s.transport().unwrap().tick > 8 * Q);
+    let at = s.transport().unwrap().tick;
+    let behind = RecordSpecRow {
+        punch: Some(TickRange { start: 0, end: Q }),
+        ..spec()
+    };
+    assert!(matches!(
+        s.record(d.seq.0, behind),
+        Err(VizError::Model { .. })
+    ));
+    assert!(s.transport().unwrap().playing);
+    wait_until("playing on", || s.transport().unwrap().tick > at + Q);
+    s.stop().unwrap();
+    s.close().unwrap();
+}
+
+/// What a locked length still lets through: a pass that starts inside it
+/// (a punch or pre-roll that reaches in), and a punch asked for from the
+/// end, which plays from bar 1 and is reached.
+#[test]
+fn a_locked_length_refuses_only_what_would_be_lost() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(2, false, true);
+    for (at, pre_roll_bars, punch, landed) in [
+        (7, 0, None, 7),
+        (5, 1, Some((2, 4)), 2),
+        (7, 0, Some((6, 12)), 7),
+        (8, 0, Some((1, 2)), 1),
+    ] {
+        let s = untitled(&g, d.doc.clone());
+        s.locate(at * Q).unwrap();
+        s.record(
+            d.seq.0,
+            RecordSpecRow {
+                pre_roll_bars,
+                punch: punch.map(|(a, b)| TickRange {
+                    start: a * Q,
+                    end: b * Q,
+                }),
+                ..spec()
+            },
+        )
+        .unwrap();
+        wait_until("the pass to end", || {
+            s.idle().unwrap();
+            !s.record_state().unwrap().recording
+        });
+        let r = regions(&s, d.seq.0, d.mic.0);
+        assert_eq!(r.len(), 1, "{at} {punch:?}: {r:?}");
+        assert_eq!(r[0].tick, landed * Q, "{at} {punch:?}");
+        s.close().unwrap();
+    }
+}
+
+/// A loop pass on a derived length keeps its loop: it wraps at the song's
+/// end into pass 2 and its takes are as long as the song was.
+#[test]
+fn a_loop_pass_on_a_derived_length_keeps_its_loop() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = derived(true, false, true);
+    let s = untitled(&g, d.doc.clone());
+    assert_eq!(length(&s), 4 * Q);
+    s.record(
+        d.seq.0,
+        RecordSpecRow {
+            looped: true,
+            ..spec()
+        },
+    )
+    .unwrap();
+    record_to(&s, 6 * BEAT as u64);
+    let st = s.record_state().unwrap();
+    assert_eq!((st.pass, st.pass_start_tick), (2, Some(0)));
+    s.stop().unwrap();
+    assert_eq!(takes(&s, d.seq.0, d.mic.0).0, 3, "two passes, two takes");
+    assert_eq!(length(&s), 4 * Q);
+    s.close().unwrap();
+}
+
+/// A pass that rolled past the end and recorded nothing leaves a plain
+/// Play as it was: from past the end it starts at bar 1, and it stops at
+/// the song's end.
+#[test]
+fn a_plain_play_after_an_open_pass_stops_at_the_end() {
+    let g = serial(None);
+    let d = derived(false, true, false);
+    let s = untitled(&g, d.doc.clone());
+    s.locate(7 * Q).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    record_to(&s, 2 * BEAT as u64);
+    s.stop().unwrap();
+    assert_eq!(length(&s), 8 * Q);
+    assert!(s.transport().unwrap().tick > 8 * Q);
+    s.play(d.seq.0).unwrap();
+    wait_until("bar 1", || {
+        let t = s.transport().unwrap();
+        t.playing && t.tick < 4 * Q
+    });
+    s.stop().unwrap();
+    plays_to_the_end(&s, &d, 7 * Q);
     s.close().unwrap();
 }
 

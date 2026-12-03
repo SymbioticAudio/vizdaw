@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use core_control::protocol::{RawRequest, RequestId};
 use gpui::{
-    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext,
-    VisualTestContext, WindowHandle, point, px,
+    Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
 };
 use serde_json::{Map, Value, json};
 use vizdaw_app::DocumentStore;
-use vizdaw_app::testing::{FakeSession, demo_fake, lane_row};
+use vizdaw_app::testing::{FakeCore, FakeSession, demo_fake, lane_row};
 use vizdaw_ffi::edit::{EditCommand, LaneEdit};
 use vizdaw_ffi::snapshot::TakeRow;
 use vizdaw_ffi::tracks::TrackKindRow;
@@ -1341,4 +1341,137 @@ fn one_input_picker_is_open_per_window(cx: &mut TestAppContext) {
     s.click("button", "Add Track");
     assert_eq!(open(&mut s), None);
     assert!(s.find("menuitem", "New Audio Track").is_none());
+}
+
+/// Owner report 2026-12-02: a MIDI track's input picker with forty ports
+/// fits in the window, opens at the track's port, scrolls with the wheel
+/// (the rows behind stand still), and stays whole in the tree; `ui.click`
+/// on an item out of view brings it into view and picks it.
+#[gpui::test]
+fn a_long_input_picker_scrolls_and_the_channel_reaches_every_item(cx: &mut TestAppContext) {
+    let ports: Vec<String> = (1..=40)
+        .map(|n| match n % 3 {
+            0 => format!("Keys {n}"),
+            1 => format!("Rack Interface 8x8 Port {n}"),
+            _ => format!("Stage Interface With A Long Name Bank {n} MIDI IN"),
+        })
+        .collect();
+    let fake = demo_fake();
+    let mut keys = lane_row(31, "Keys", false);
+    keys.midi_dest = Some(1);
+    keys.input = Some(LaneInputRow::Midi {
+        port: Some(ports[35].clone()),
+        channel: None,
+    });
+    // More tracks than fit: the canvas behind the picker could scroll.
+    let mut lanes = vec![keys];
+    lanes.extend((40..80).map(|id| lane_row(id, &format!("Track {id}"), false)));
+    fake.set_lanes(3, lanes);
+    let core = Arc::new(FakeCore::new());
+    core.set_midi_sources(ports.clone());
+    let fake = Arc::new(fake);
+    core.hand_out("new_demo", fake.clone());
+    let (app, window) = cx.update(|cx| {
+        let app = vizdaw_gpui::install(DocumentStore::with_core(core.clone()), cx);
+        app.update(cx, |s, _| s.warm_sources());
+        let window = vizdaw_gpui::new_demo(cx).expect("a demo window");
+        (app, window)
+    });
+    let vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    let mut s = Setup {
+        fake,
+        app,
+        window,
+        cx: vcx,
+    };
+    let shown = |s: &mut Setup, e: &Element| {
+        s.window
+            .read_with(&s.cx, |v, _| v.registry().borrow().visible_part(e))
+            .unwrap()
+    };
+    for viewport in [size(px(1152.), px(720.)), size(px(700.), px(420.))] {
+        s.cx.simulate_resize(viewport);
+        s.cx.run_until_parked();
+        s.click("menu", "Input of Keys");
+        let titles: Vec<String> = s.menuitems().into_iter().map(|i| i.0).collect();
+        let listed: Vec<String> = titles
+            .iter()
+            .filter(|t| ports.contains(t))
+            .cloned()
+            .collect();
+        assert_eq!(listed, ports);
+        let inside = Bounds::new(point(px(0.), px(0.)), viewport);
+        let items: Vec<Element> = s
+            .elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .collect();
+        let mut parts = vec![];
+        for e in &items {
+            parts.extend(shown(&mut s, e));
+        }
+        assert!(parts.len() >= 8, "{} rows show", parts.len());
+        for b in &parts {
+            assert!(b.is_contained_within(&inside), "{b:?} in {viewport:?}");
+        }
+        let current = s.element("menuitem", &ports[35]);
+        assert!(current.selected);
+        assert_eq!(shown(&mut s, &current), Some(current.bounds));
+        // The wheel: to the last item, nothing behind moved.
+        let header = s.element("menu", "Input of Keys").bounds;
+        // On the list, over the arrangement's rows.
+        let over = point(px(500.), px(200.));
+        assert!(parts.iter().any(|b| b.contains(&over)));
+        let last = titles.last().unwrap().clone();
+        for _ in 0..40 {
+            s.cx.simulate_event(ScrollEvent {
+                position: over,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+                ..Default::default()
+            });
+            s.cx.run_until_parked();
+        }
+        let end = s.element("menuitem", &last);
+        assert_eq!(shown(&mut s, &end), Some(end.bounds), "{last}");
+        assert_eq!(s.element("menu", "Input of Keys").bounds, header);
+        assert!(s.picker_open(), "scrolling closes nothing");
+        // Out of view now; the channel picks it all the same.
+        let first = s.element("menuitem", "No Input");
+        assert_eq!(shown(&mut s, &first), None);
+        s.channel_click("menuitem", "No Input");
+        assert!(!s.picker_open());
+        assert_eq!(s.input_edits().pop(), Some((31, None)));
+        // Back to the port, from a list that opens at its top.
+        s.click("menu", "Input of Keys");
+        let port = s.element("menuitem", &ports[35]);
+        assert_eq!(shown(&mut s, &port), None, "opens at No Input");
+        s.channel_click("menuitem", &ports[35]);
+        let set = Some(LaneInputRow::Midi {
+            port: Some(ports[35].clone()),
+            channel: None,
+        });
+        assert_eq!(s.input_edits().pop(), Some((31, set)));
+        // A click outside still closes it.
+        s.click("menu", "Input of Keys");
+        let outside = point(viewport.width - px(6.), viewport.height - px(6.));
+        s.click_at(outside, Modifiers::none());
+        assert!(!s.picker_open());
+        // With it closed the same wheel does move the rows.
+        let wheel = |s: &mut Setup, dy: f32| {
+            s.cx.simulate_event(ScrollEvent {
+                position: over,
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            });
+            s.cx.run_until_parked();
+        };
+        wheel(&mut s, -40.);
+        assert_ne!(
+            s.find("menu", "Input of Keys").map(|e| e.bounds),
+            Some(header)
+        );
+        wheel(&mut s, 400.);
+        assert_eq!(s.element("menu", "Input of Keys").bounds, header);
+    }
 }

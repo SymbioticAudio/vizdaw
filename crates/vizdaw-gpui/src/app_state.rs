@@ -12,6 +12,7 @@ use vizdaw_app::editor::TornId;
 use vizdaw_app::transport::{PollResult, TransportModel, TransportReadout};
 use vizdaw_app::transport_bar::TransportLayout;
 use vizdaw_app::{DocId, DocumentModel, DocumentStore, Prefs, SaveAction, SaveChoice, WindowToken};
+use vizdaw_ffi::snapshot::PluginFormatTag;
 
 use crate::plugin_windows::PluginWindows;
 use crate::registry::SharedRegistry;
@@ -306,6 +307,18 @@ impl AppState {
         crate::appearance::set_colour_bars(self.appearance.colour_bars);
         self.keys = vizdaw_app::key_prefs::KeyBindings::load(&prefs);
         self.prefs = prefs;
+    }
+
+    /// Settings › Plug-ins switches a plug-in format on or off: the core
+    /// takes it, it is saved, and every open picker in every window is read
+    /// again; on, what is not known of it is scanned.
+    pub fn set_plugin_format_on(&mut self, format: PluginFormatTag, on: bool) {
+        let core = self.store.core();
+        let _ = self
+            .plugins
+            .set_format_on(format, on, &mut self.prefs, core.as_ref());
+        self.app_plugins.format_switched(on);
+        self.store.reread_browsers(&self.app_plugins);
     }
 
     /// File › New's Create: `format` is the default from now on, and is

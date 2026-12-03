@@ -486,12 +486,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
         cfg: PluginAudioConfiguration,
     ) -> Result<Self, PluginError> {
         match shared.kind {
-            Kind::Crasher => {
-                // SAFETY: this is undefined behaviour by design: a deliberate
-                // null write that raises SIGSEGV, for the scanner's crash
-                // tests.
-                unsafe { std::ptr::null_mut::<u8>().write_volatile(1) };
-            }
+            Kind::Crasher => crate::crash::run(shared.bundle),
             Kind::Hanger => loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             },

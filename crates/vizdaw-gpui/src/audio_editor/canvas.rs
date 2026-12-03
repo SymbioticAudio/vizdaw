@@ -49,6 +49,7 @@ use crate::arrangement::{
     RADIUS_S, canvas_rect, colors, menu_list, paint_readout, shape, with_alpha,
 };
 use crate::controls::MixerRef;
+use crate::popup_list::popup_anchor;
 use crate::region_drawing::{
     OFFLINE, hatch_lines, offline_pill_rect, waveform_bars, waveform_path,
 };
@@ -957,11 +958,11 @@ pub(super) fn shape_menu(
     )
     .with_priority(1)
     .into_any_element();
-    let mut list = menu_list("audio-editor-canvas-menu");
+    let mut list = menu_list("audio-editor-canvas-menu", scope);
     let event = m.event;
     for (n, (title, checked, pick)) in m.items.iter().cloned().enumerate() {
         let mark = if checked { "\u{2713} " } else { "    " };
-        list = list.child(
+        list = list.row(
             div()
                 .id(("audio-editor-canvas-menu-item", n))
                 .relative()
@@ -974,10 +975,11 @@ pub(super) fn shape_menu(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.audio_pick_menu(event, pick.clone(), cx);
                 })),
+            checked,
         );
     }
     let at = point(px(m.at.x), px(m.at.y));
-    let list = deferred(anchored().position(at).snap_to_window().child(list))
+    let list = deferred(popup_anchor().position(at).child(list))
         .with_priority(2)
         .into_any_element();
     vec![backdrop, list]

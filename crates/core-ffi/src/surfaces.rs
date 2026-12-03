@@ -24,6 +24,9 @@ use crate::automation::{SurfaceId, TouchHolder};
 use crate::error::VizError;
 use crate::events::{AutomationTargetRow, automation_target_row};
 use crate::guard::{ffi_guard, lock as lock_mutex};
+use core_engine::backend::MidiPortInfo;
+use core_engine::input::SourceKey;
+use core_engine::ports::{PortMatch, match_port, short_name};
 use core_model::automation::AutomationTarget;
 use core_model::ids::StripId;
 use core_model::learn::{LearnKind, LearnMap, LearnMode, LearnSource};
@@ -631,32 +634,43 @@ struct Claims {
 
 impl Claims {
     /// Whether `bytes` from the port with key `key` are taken.
-    fn takes(&self, key: u32, bytes: &[u8]) -> bool {
-        if self.inputs.contains(&key) {
+    fn takes(&self, key: SourceKey, bytes: &[u8]) -> bool {
+        // Also by a short name several ports have: what is saved so drives
+        // nothing, but its messages stay out of the lanes, as they did when
+        // ports went by their short names.
+        let keys = || {
+            let short = key.short.into_iter().chain(key.shared);
+            std::iter::once(key.port).chain(short)
+        };
+        if keys().any(|k| self.inputs.contains(&k)) {
             return true;
         }
         if self.learning && learnable_message(bytes) {
             return true;
         }
-        if self
-            .keys
-            .get(&key)
-            .is_some_and(|name| self.mapper.takes(name, bytes))
-        {
+        let learned = |ports: &BTreeMap<u32, String>, m: &Mapper| {
+            keys()
+                .filter_map(|k| ports.get(&k))
+                .any(|name| m.takes(name, bytes))
+        };
+        if learned(&self.keys, &self.mapper) {
             return true;
         }
         // The lanes that hear input are the engine holder's: its own maps
         // keep their messages out of them, focused or not (ruling F-1).
         self.sessions
             .get(&crate::host::holder_now())
-            .is_some_and(|(keys, m)| keys.get(&key).is_some_and(|name| m.takes(name, bytes)))
+            .is_some_and(|(ports, m)| learned(ports, m))
     }
 
-    /// Whether a surface, a learn or a map listens to `port`: never while
+    /// Whether a surface, a learn or a map listens to `port`, by either of
+    /// its names: never while
     /// no session is focused, since nothing routes the queue then and a
     /// backlog would replay into the next project (final review I1).
-    fn listens(&self, port: &str) -> bool {
-        self.focused && (self.names.contains(port) || self.learning || self.mapper.listens(port))
+    fn listens(&self, port: &str, short: Option<&str>) -> bool {
+        let mut names = std::iter::once(port).chain(short);
+        self.focused
+            && (self.learning || names.any(|p| self.names.contains(p) || self.mapper.listens(p)))
     }
 }
 
@@ -843,7 +857,8 @@ impl Registry {
         let dests = ports.destinations();
         for i in 0..self.units.len() {
             let Some(u) = self.units.get(i) else { continue };
-            let present = sources.contains(&u.input) && dests.contains(&u.output);
+            let present = match_port(&u.input, &sources).index().is_some()
+                && match_port(&u.output, &dests).index().is_some();
             match (u.connected, present) {
                 (true, false) => self.disconnect(i),
                 (false, true) => self.connect(i),
@@ -1023,6 +1038,7 @@ impl Registry {
         now: Instant,
     ) -> Result<SurfaceId, VizError> {
         let position = check_unit(&self.units, &self.kept, kind, &input, &output, position)?;
+        self.check_other_names(&input, &output)?;
         let id = self
             .free_id()
             .ok_or_else(|| crate::events::bad("VizDAW drives at most 16 surfaces"))?;
@@ -1032,6 +1048,33 @@ impl Registry {
         self.rebank();
         self.refresh_and_check(now);
         Ok(id)
+    }
+
+    /// `check_unit`'s refusal of a port in use, for one a unit has saved by
+    /// its other name.
+    fn check_other_names(&self, input: &str, output: &str) -> Result<(), VizError> {
+        let Some(ports) = self.ports.as_ref() else {
+            return Ok(());
+        };
+        let same = |a: &str, b: &str, ports: &[MidiPortInfo]| {
+            let at = match_port(a, ports).index();
+            at.is_some() && at == match_port(b, ports).index()
+        };
+        let (sources, dests) = (ports.sources(), ports.destinations());
+        for u in &self.units {
+            let used = if same(&u.input, input, &sources) {
+                input
+            } else if same(&u.output, output, &dests) {
+                output
+            } else {
+                continue;
+            };
+            return Err(crate::events::bad(&format!(
+                "“{used}” is used by surface {}",
+                u.id.get()
+            )));
+        }
+        Ok(())
     }
 
     /// Removes unit `id`: what it holds is owed to the focused session. The
@@ -1335,7 +1378,10 @@ impl Registry {
             let tag = self.tag();
             // Injected bytes and an unknown host time are stamped now.
             let host_ns = (item.host_ns != 0).then_some(item.host_ns);
-            if let Some(i) = self.units.iter().position(|u| u.input == item.port) {
+            let unit = std::iter::once(&item.port)
+                .chain(&item.short)
+                .find_map(|p| self.units.iter().position(|u| u.input == *p));
+            if let Some(i) = unit {
                 let (acts, problem, came_online) = match self.units.get_mut(i) {
                     Some(u) => {
                         let page = u.surface.shows_page();
@@ -1369,7 +1415,10 @@ impl Registry {
             } else if let Some(l) = self.learn.as_mut() {
                 l.learner.feed(&item.port, &item.bytes, item.at);
             } else {
-                let acts = self.mapper.input(&item.port, &item.bytes, item.at, current);
+                let mut acts = self.mapper.input(&item.port, &item.bytes, item.at, current);
+                if let Some(short) = &item.short {
+                    acts.extend(self.mapper.input(short, &item.bytes, item.at, current));
+                }
                 out.extend(acts.into_iter().map(|action| Act {
                     holder: TouchHolder::Learn,
                     unit: None,
@@ -1492,7 +1541,7 @@ impl Registry {
             let dests = self.ports().destinations();
             for (port, msg) in self.mapper.feedback(current) {
                 // Back to the output with the source's name, if there is one.
-                if dests.contains(&port) {
+                if match_port(&port, &dests).index().is_some() {
                     let _ = self.ports().send(&port, &msg);
                 }
             }
@@ -1576,6 +1625,7 @@ impl Registry {
         let l = self.learn.as_mut().filter(|l| l.session == id)?;
         let (source, mode) = l.learner.decide(now)?;
         let l = self.learn.take()?;
+        let source = self.saved_source(id, source);
         let what = format!("{} → {}", source.describe(), l.text);
         self.last = Some(what);
         let out = match l.what {
@@ -1601,6 +1651,30 @@ impl Registry {
         };
         self.publish();
         out
+    }
+
+    /// `source` as session `id`'s maps or the commands already have it: a
+    /// control saved by its port's short name is learned again as that one,
+    /// so it is replaced, not doubled.
+    fn saved_source(&self, id: u64, source: LearnSource) -> LearnSource {
+        let sources = self.ports.as_ref().map_or_else(Vec::new, |p| p.sources());
+        let short = sources
+            .iter()
+            .position(|p| p.name == source.port)
+            .and_then(|i| short_name(i, &sources));
+        let Some(short) = short else {
+            return source;
+        };
+        let saved = LearnSource {
+            port: short.to_string(),
+            kind: source.kind,
+        };
+        let maps = self.session_maps.get(&id).into_iter().flatten();
+        let known = maps
+            .map(|m| &m.source)
+            .chain(self.commands.iter().map(|c| &c.source))
+            .any(|s| *s == saved);
+        if known { saved } else { source }
     }
 
     /// Session `id`'s maps are `maps`: a claimed control they have now is
@@ -1642,9 +1716,51 @@ impl Registry {
         self.publish();
     }
 
+    /// A line for each unit that is disconnected because the short name it
+    /// has saved could be several ports, and for each such name learned
+    /// controls (the focused project's) and commands have.
+    fn shared_names(&self) -> Vec<String> {
+        let Some(ports) = self.ports.as_ref() else {
+            return Vec::new();
+        };
+        let (sources, dests) = (ports.sources(), ports.destinations());
+        let learned: BTreeSet<&str> = self
+            .maps
+            .iter()
+            .map(|m| &m.source)
+            .chain(self.commands.iter().map(|c| &c.source))
+            .map(|s| s.port.as_str())
+            .filter(|p| match_port(p, &sources) == PortMatch::Several)
+            .collect();
+        let learned = learned.into_iter().map(|p| {
+            format!(
+                "learned controls: more than one MIDI port is named “{p}”; \
+                 learn the controls of “{p}” again"
+            )
+        });
+        self.units
+            .iter()
+            .filter(|u| !u.connected)
+            .filter_map(|u| {
+                let shared = |(name, ports)| match_port(name, ports) == PortMatch::Several;
+                let name = [(&*u.input, &*sources), (&*u.output, &*dests)]
+                    .into_iter()
+                    .find(|p| shared(*p))?
+                    .0;
+                Some(format!(
+                    "surface {}: more than one MIDI port is named “{name}”; \
+                     remove the surface and add it again",
+                    u.id.get()
+                ))
+            })
+            .chain(learned)
+            .collect()
+    }
+
     /// `state.get surfaces`: with feedback rows for a document.
     fn state(&self, feedback: bool) -> SurfaceStateRow {
         let mut problems = self.problems.clone();
+        problems.extend(self.shared_names());
         let dropped = dropped();
         if dropped > 0 {
             problems.push(format!(
@@ -2059,8 +2175,10 @@ pub(crate) fn now() -> Instant {
 /// One message from a port.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Input {
-    /// The source's name.
+    /// The source's full name.
     pub port: String,
+    /// Its short name, while a saved one means it (`core_engine::ports`).
+    pub short: Option<String>,
     /// Its host time in nanoseconds (0: now).
     pub host_ns: u64,
     /// The surfaces clock at the push.
@@ -2096,30 +2214,30 @@ pub(crate) static INPUT_BUSY: AtomicU64 = AtomicU64::new(0);
 /// Never waits: while the claims are being rewritten the message is passed
 /// on (false). It answers for one message (`surfaces::takes` is asked per
 /// message on every path; a packet of several is never taken whole).
-pub(crate) fn takes(port_key: u32, bytes: &[u8]) -> bool {
-    claims().is_some_and(|c| c.takes(port_key, bytes))
+pub(crate) fn takes(port: SourceKey, bytes: &[u8]) -> bool {
+    claims().is_some_and(|c| c.takes(port, bytes))
 }
 
-/// Raw input from a port (CoreMIDI's surfaces listener): queued with its
-/// host time (0: now) when a surface, a learn or a map listens to `port`;
-/// never waits. True when one listens.
+/// Raw input from a port (CoreMIDI's surfaces listener), by its full name
+/// and the short one that means it, if any: queued with its host time (0:
+/// now) when a surface, a learn or a map listens to it; never waits. True when one listens.
 #[cfg_attr(
     any(feature = "test-hooks", not(target_os = "macos")),
     allow(dead_code) // Only CoreMIDI's sink calls it; tests inject.
 )]
-pub(crate) fn input(port: &str, bytes: &[u8], host_ns: u64) -> bool {
-    push(port, bytes, host_ns, false)
+pub(crate) fn input(port: &str, short: Option<&str>, bytes: &[u8], host_ns: u64) -> bool {
+    push(port, short, bytes, host_ns, false)
 }
 
 /// Injected bytes (`midi.inject`, Ruling 16): as [`input`] at host time 0,
 /// marked programmatic (Ruling 12).
 pub(crate) fn inject(port: &str, bytes: &[u8]) -> bool {
-    push(port, bytes, 0, true)
+    push(port, None, bytes, 0, true)
 }
 
 /// Queues `bytes` from `port` when something listens to it.
-fn push(port: &str, bytes: &[u8], host_ns: u64, programmatic: bool) -> bool {
-    let Some(listens) = claims().map(|c| c.listens(port)) else {
+fn push(port: &str, short: Option<&str>, bytes: &[u8], host_ns: u64, programmatic: bool) -> bool {
+    let Some(listens) = claims().map(|c| c.listens(port, short)) else {
         // Lost to a swap: counted, so `problems` explains it.
         INPUT_BUSY.fetch_add(1, Ordering::Relaxed);
         return false;
@@ -2132,12 +2250,18 @@ fn push(port: &str, bytes: &[u8], host_ns: u64, programmatic: bool) -> bool {
     if bytes.iter().all(|b| *b >= 0xF8) {
         return true;
     }
-    enqueue(port, bytes, host_ns, programmatic);
+    enqueue(port, short, bytes, host_ns, programmatic);
     true
 }
 
 /// Pushes one item (`try_lock`, drop and count, never wait).
-fn enqueue(port: &str, bytes: &[u8], host_ns: u64, programmatic: bool) -> bool {
+fn enqueue(
+    port: &str,
+    short: Option<&str>,
+    bytes: &[u8],
+    host_ns: u64,
+    programmatic: bool,
+) -> bool {
     let at = now();
     let mut q = match INPUT.try_lock() {
         Ok(q) => q,
@@ -2153,12 +2277,24 @@ fn enqueue(port: &str, bytes: &[u8], host_ns: u64, programmatic: bool) -> bool {
     }
     q.items.push_back(Input {
         port: port.to_string(),
+        short: short.map(str::to_string),
         host_ns,
         at,
         bytes: bytes.to_vec(),
         programmatic,
     });
     true
+}
+
+/// The surface whose saved input is the short name `key`'s source shares
+/// with others: it is not connected, and the source's messages reach no
+/// track ([`takes`]). Its ID and that name.
+pub(crate) fn shared_input(key: SourceKey) -> Option<(u32, String)> {
+    let shared = key.shared?;
+    let r = lock();
+    let is = |u: &&Unit| core_engine::input::port_key(&u.input) == shared;
+    let u = r.units.iter().find(is)?;
+    Some((u.id.get(), u.input.clone()))
 }
 
 /// Takes the whole queue.
@@ -2318,7 +2454,7 @@ pub(crate) fn inject_unit(surface: u32, bytes: &[u8]) -> Result<bool, VizError> 
         .find(|u| u.id.get() == surface)
         .map(|u| (u.input.clone(), u.fed.is_none()))
         .ok_or_else(|| crate::events::bad(&format!("there is no surface {surface}")))?;
-    if !enqueue(&port, bytes, 0, true) {
+    if !enqueue(&port, None, bytes, 0, true) {
         return Err(VizError::Busy {
             message: "the surfaces' input queue is full".into(),
         });
@@ -2514,14 +2650,23 @@ pub fn surface_ports() -> SurfacePortsRow {
     std::panic::catch_unwind(|| {
         let r = lock();
         match r.ports.as_ref() {
-            Some(p) => SurfacePortsRow {
-                sources: p.sources(),
-                destinations: p.destinations(),
-            },
+            Some(p) => ports_row(p.sources(), p.destinations()),
             None => system_ports(),
         }
     })
     .unwrap_or_default()
+}
+
+/// The ports by their full names (a nameless one is not listed).
+fn ports_row(sources: Vec<MidiPortInfo>, destinations: Vec<MidiPortInfo>) -> SurfacePortsRow {
+    let names = |v: Vec<MidiPortInfo>| {
+        let names = v.into_iter().map(|p| p.name);
+        names.filter(|n| !n.is_empty()).collect()
+    };
+    SurfacePortsRow {
+        sources: names(sources),
+        destinations: names(destinations),
+    }
 }
 
 /// The system's ports, before the transport exists.
@@ -2529,13 +2674,10 @@ fn system_ports() -> SurfacePortsRow {
     #[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
     {
         if !crate::host::offline_mode() {
-            return SurfacePortsRow {
-                sources: platform_macos::midi::list_sources(),
-                destinations: platform_macos::midi::list_destinations()
-                    .into_iter()
-                    .map(|d| d.name)
-                    .collect(),
-            };
+            return ports_row(
+                platform_macos::midi::list_sources(),
+                platform_macos::midi::list_destinations(),
+            );
         }
     }
     SurfacePortsRow::default()
@@ -2719,7 +2861,7 @@ pub fn debug_sent(port: &str) -> Vec<Vec<u8>> {
 /// test's hardware stand-in).
 #[cfg(feature = "test-hooks")]
 pub fn debug_input(port: &str, bytes: &[u8]) -> bool {
-    input(port, bytes, 0)
+    input(port, None, bytes, 0)
 }
 
 /// Moves the surfaces clock on by `ms`.
@@ -2898,9 +3040,12 @@ mod tests {
         claim_s(false, Vec::new());
         let _ = take_input();
         let before = lock_mutex(&INPUT).dropped;
-        assert!(!input("Keyboard", &[0x90, 60, 100], 0), "not a surface's");
+        assert!(
+            !input("Keyboard", None, &[0x90, 60, 100], 0),
+            "not a surface's"
+        );
         for _ in 0..INPUT_LIMIT + 3 {
-            assert!(input("S", &[0x90, 0x68, 0x7F], 5));
+            assert!(input("S", None, &[0x90, 0x68, 0x7F], 5));
         }
         let items = take_input();
         assert_eq!(items.len(), INPUT_LIMIT);
@@ -2929,13 +3074,13 @@ mod tests {
         let _ = take_input();
         let before = dropped();
         for _ in 0..5000 {
-            let _ = input("S", &[0xF8], 0);
-            let _ = input("S", &[0xFE, 0xF8], 0);
+            let _ = input("S", None, &[0xF8], 0);
+            let _ = input("S", None, &[0xFE, 0xF8], 0);
         }
         assert!(take_input().is_empty(), "nothing queued");
         assert_eq!(dropped(), before, "no drop to report");
         assert!(
-            input("S", &[0xF8, 0x90, 0x68, 0x7F], 0),
+            input("S", None, &[0xF8, 0x90, 0x68, 0x7F], 0),
             "a message among them is"
         );
         assert_eq!(take_input().len(), 1);
@@ -2949,7 +3094,7 @@ mod tests {
     fn the_claims_take_surface_ports_learned_messages_and_a_waiting_learns() {
         let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         use core_model::learn::{LearnKind, LearnSource};
-        let key = core_engine::input::port_key;
+        let key = |n: &str| SourceKey::from(core_engine::input::port_key(n));
         claim_s(false, Vec::new());
         assert!(
             takes(key("S"), &[0xF0, 0x00, 0xF7]),
@@ -2987,13 +3132,173 @@ mod tests {
         set_claims(Claims::default());
     }
 
+    /// The keyboard's DAW port by its full name, and the short one an older
+    /// build saved.
+    const FULL: &str = "KONTROL S88 MK3 DAW";
+
+    /// A registry whose transport has the port [`FULL`], not one named
+    /// "DAW".
+    fn with_daw_port() -> Registry {
+        let mut r = registry();
+        fake(&mut r).set_missing(vec!["DAW".into()]);
+        fake(&mut r).add_named(FULL, "DAW");
+        r
+    }
+
+    /// `surfaces.json` and learned controls saved short names before the
+    /// full ones were shown: they connect to the port the name means, and
+    /// to none (said in the state) once a second port has it. What is
+    /// saved stays as it was.
+    #[test]
+    fn a_unit_saved_with_a_short_name_is_on_the_port_it_means() {
+        let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = take_input();
+        let mut r = with_daw_port();
+        r.add(SurfaceKind::Mcu, "DAW".into(), "DAW".into(), None, now())
+            .unwrap();
+        assert!(r.units[0].connected);
+        assert!(!fake(&mut r).take_sent(FULL).is_empty(), "greeted");
+        r.publish();
+        let daw = SourceKey {
+            port: core_engine::input::port_key(FULL),
+            short: Some(core_engine::input::port_key("DAW")),
+            shared: None,
+        };
+        assert!(takes(daw, &[0x90, 60, 100]), "kept out of the lanes");
+        assert!(!takes(SourceKey { short: None, ..daw }, &[0x90, 60, 100]));
+        // The Play button, pressed: routed to the unit.
+        assert!(!input(FULL, None, &[0x90, 0x5E, 0x7F], 0));
+        assert!(input(FULL, Some("DAW"), &[0x90, 0x5E, 0x7F], 0));
+        let acts = r.route(0, &|_| None);
+        assert!(acts.iter().any(|a| a.unit.is_some()), "{acts:?}");
+        let problems = |r: &Registry| {
+            let mut p = r.state(false).problems;
+            // Other tests fill the process's queue.
+            p.retain(|l| !l.contains("were dropped"));
+            p
+        };
+        assert!(problems(&r).is_empty());
+
+        fake(&mut r).add_named("Small Box DAW", "DAW");
+        r.refresh_and_check(now());
+        assert!(!r.units[0].connected, "it could be either");
+        assert_eq!(
+            problems(&r),
+            ["surface 0: more than one MIDI port is named “DAW”; \
+              remove the surface and add it again"]
+        );
+        let saved = serde_json::to_string(&r.file()).unwrap();
+        assert!(saved.contains(r#""input":"DAW""#), "{saved}");
+
+        // Learned controls: a map and its feedback.
+        let mut r = with_daw_port();
+        r.set_maps(daw_maps());
+        assert!(takes(daw, &[0xB0, 7, 1]));
+        assert!(!takes(daw, &[0xB0, 8, 1]));
+        assert!(input(FULL, Some("DAW"), &[0xB0, 7, 64], 0));
+        let acts = r.route(0, &|_| Some(0.0));
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(problems(&r).is_empty());
+        // Shared: said once for the port, however many are learned on it,
+        // and their messages are still no track's.
+        r.commands.push(CommandEntry {
+            source: daw_maps().remove(0).source,
+            mode: LearnMode::Absolute,
+            command: "transport.play".into(),
+        });
+        fake(&mut r).add_named("Small Box DAW", "DAW");
+        assert_eq!(
+            problems(&r),
+            ["learned controls: more than one MIDI port is named “DAW”; \
+              learn the controls of “DAW” again"]
+        );
+        let shared = SourceKey {
+            short: None,
+            shared: daw.short,
+            ..daw
+        };
+        assert!(takes(shared, &[0xB0, 7, 1]));
+        assert!(!takes(shared, &[0xB0, 8, 1]));
+        let mut r = with_daw_port();
+        r.set_maps(daw_maps());
+        let due = Due {
+            units: Vec::new(),
+            visible: BTreeSet::new(),
+            plugin: false,
+            page: false,
+            mapper: true,
+        };
+        r.feedback(now(), &due, &view(), &|_| Some(0.5));
+        assert_eq!(fake(&mut r).take_sent(FULL), [vec![0xB0, 7, 64]]);
+        set_claims(Claims::default());
+    }
+
+    /// The port's other name does not let a second unit onto it.
+    #[test]
+    fn a_unit_cannot_take_a_used_port_by_its_other_name() {
+        let mut r = with_daw_port();
+        r.add(SurfaceKind::Mcu, "DAW".into(), "DAW".into(), None, now())
+            .unwrap();
+        let mut add = |i: &str, o: &str| {
+            r.add(SurfaceKind::Hui, i.into(), o.into(), None, now())
+                .map_err(|e| e.to_string())
+        };
+        for (i, o) in [(FULL, "Free"), ("Free", FULL)] {
+            let e = add(i, o).unwrap_err();
+            assert!(e.contains("is used by surface 0"), "{e}");
+        }
+        assert!(add("Free", "Free").is_ok());
+    }
+
+    /// A control learned again arrives by the port's full name: it replaces
+    /// what was learned under the short one instead of doubling it.
+    #[test]
+    fn a_control_learned_again_replaces_its_short_named_one() {
+        use core_model::learn::{LearnKind, LearnSource};
+        let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let cc = |cc| LearnKind::Cc7 { channel: 0, cc };
+        let mut r = with_daw_port();
+        r.session_maps.insert(7, daw_maps());
+        let mut learn = |what: LearnFor, n: u8| {
+            r.start_learn(7, what, "Learned".into());
+            let t0 = now();
+            let l = &mut r.learn.as_mut().unwrap().learner;
+            l.feed(FULL, &[0xB0, n, 64], t0);
+            let l = r.decide(7, t0 + Duration::from_millis(301));
+            l.map(|l| l.source)
+        };
+        let t = LearnFor::Target(AutomationTarget::StripPan(StripId(1)));
+        let source = |port: &str, n| LearnSource {
+            port: port.into(),
+            kind: cc(n),
+        };
+        assert_eq!(learn(t.clone(), 7), Some(source("DAW", 7)));
+        // A control nothing was learned for: by the full name.
+        assert_eq!(learn(t, 8), Some(source(FULL, 8)));
+        set_claims(Claims::default());
+    }
+
+    /// CC 7 on channel 1 of the port saved as "DAW", to strip 1's fader.
+    fn daw_maps() -> Vec<LearnMap> {
+        use core_model::learn::{LearnKind, LearnSource};
+        vec![LearnMap {
+            source: LearnSource {
+                port: "DAW".into(),
+                kind: LearnKind::Cc7 { channel: 0, cc: 7 },
+            },
+            target: AutomationTarget::StripFader(StripId(1)),
+            mode: LearnMode::Absolute,
+            pickup: false,
+        }]
+    }
+
     /// Final review N4: a target learn that decided keeps its control's
     /// messages out of the lanes until the project's map takes over, or
     /// the learn fails.
     #[test]
     fn a_decided_learn_claims_its_control_until_the_map_exists() {
         let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = core_engine::input::port_key;
+        let key = |n: &str| SourceKey::from(core_engine::input::port_key(n));
         let mut r = registry();
         let t = AutomationTarget::StripFader(StripId(1));
         r.start_learn(7, LearnFor::Target(t), "Fader".into());

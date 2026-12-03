@@ -1470,7 +1470,7 @@ fn windows_state(cx: &mut App) -> Value {
 /// [`is_channel_click`] while it is delivered. An element partly scrolled
 /// out of view is clicked at the centre of the part that shows; one
 /// wholly scrolled out is refused (the click would land on whatever is
-/// drawn there).
+/// drawn there), but a pop-up list's row is scrolled into view first.
 fn click(
     handle: AnyWindowHandle,
     registry: &SharedRegistry,
@@ -1481,6 +1481,10 @@ fn click(
     cx: &mut App,
 ) -> Result<Value, ControlError> {
     fresh_frame(handle, cx)?;
+    let moved = registry.borrow().scroll_into_view(id)?;
+    if moved {
+        fresh_frame(handle, cx)?;
+    }
     let at = element_point(registry, id)?;
     click_at(handle, at, button, count, modifiers, cx)
 }

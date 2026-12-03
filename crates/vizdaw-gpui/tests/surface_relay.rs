@@ -192,6 +192,34 @@ fn a_programmatic_save_answers_no_dialog(cx: &mut TestAppContext) {
     assert!(s.cx.did_prompt_for_new_path(), "the device's Save asks");
 }
 
+/// A surface's Record the core refuses (here at the end of a locked
+/// length) says why in the status line, from a device and injected.
+#[gpui::test]
+fn a_refused_surface_record_says_why_in_the_status_line(cx: &mut TestAppContext) {
+    let f = Arc::new(demo_fake());
+    let (mut s, windows) = setup(cx, std::slice::from_ref(&f));
+    let doc = s.doc(windows[0]);
+    for programmatic in [false, true] {
+        let why = format!("The playhead is at the end. ({programmatic})");
+        f.fail_next(
+            "record",
+            vizdaw_ffi::VizError::Model {
+                message: why.clone(),
+            },
+        );
+        f.push_surface_events(vec![SurfaceEventRow::Command {
+            id: "transport.record".into(),
+            programmatic,
+        }]);
+        s.poll();
+        assert_eq!(s.status(doc), Some(why));
+        let recording = s.app.read_with(&s.cx, |a, _| {
+            a.store.document(doc).unwrap().record().is_recording()
+        });
+        assert!(!recording);
+    }
+}
+
 impl Setup {
     /// One surface tick of the test clock (no real time passes).
     fn tick(&mut self) {

@@ -130,6 +130,191 @@ fn a_scan_fills_the_manager_and_blocklists_crashers() {
     );
 }
 
+/// Owner 2026-12-02: CLAP switched off. Nothing of it is scanned ("Rescan
+/// All", Rescan Selected and Clear Blocklist too), offered or given to
+/// Co-Producer; a song that uses one loads it, and undo, duplicate and
+/// paste of its slot work.
+#[test]
+fn a_format_switched_off_is_neither_scanned_nor_offered_but_songs_keep_it() {
+    use vizdaw_ffi::catalog::set_plugin_formats_off;
+    struct On;
+    impl Drop for On {
+        fn drop(&mut self) {
+            set_plugin_formats_off(vec![]);
+        }
+    }
+    let _g = serial();
+    let _on = On;
+    // Off before the catalog opens (the launch's order): it stays off.
+    set_plugin_formats_off(vec![PluginFormatTag::Clap]);
+    let (d, clap) = plugins_dir();
+    let c = PluginCatalog::open(config(d.path(), &clap)).unwrap();
+    for all in [false, true] {
+        c.scan(all).unwrap();
+        wait_scan(&c);
+        assert!(c.rows().unwrap().is_empty(), "scanned (all: {all})");
+    }
+    // On: what is not known is scanned.
+    set_plugin_formats_off(vec![]);
+    c.scan(false).unwrap();
+    wait_scan(&c);
+    assert_eq!(status(&c, "vizdaw.test.gain"), PluginStatusRow::Ok);
+
+    set_plugin_formats_off(vec![PluginFormatTag::Clap]);
+    assert!(c.browser(PluginKindTag::Effect).unwrap().is_empty());
+    assert!(c.browser(PluginKindTag::Instrument).unwrap().is_empty());
+    assert!(c.rows().unwrap().iter().all(|r| r.format_off));
+    let known = c.rows().unwrap();
+    c.rescan(vec![key("vizdaw.test.gain")]).unwrap();
+    wait_scan(&c);
+    assert_eq!(c.progress().unwrap().total, 0, "Rescan Selected skips it");
+    c.clear_blocklist(vec![key("vizdaw.test.crasher")]).unwrap();
+    c.scan(true).unwrap();
+    wait_scan(&c);
+    assert_eq!(c.rows().unwrap(), known, "nothing is forgotten");
+    let listed = vizdaw_ffi::mixer_chores::co_producer_plugins(None).plugins;
+    assert!(listed.iter().all(|p| p.format == "built_in"), "{listed:?}");
+
+    // A song with one: it loads and lives through undo and a duplicate.
+    let gain = PluginRefRow {
+        format: PluginFormatTag::Clap,
+        id: "vizdaw.test.gain".into(),
+        name: "Test Gain".into(),
+        vendor: "VizDAW".into(),
+        version: "1.0.0".into(),
+    };
+    let s = Session::new_demo().unwrap();
+    let strip = s.mixer().unwrap().strips[0].id;
+    s.add_insert(strip, None, gain.clone()).unwrap();
+    let live = |s: &Session, n: usize| {
+        let t = Instant::now();
+        loop {
+            s.idle().unwrap();
+            let slots = s.plugin_slots().unwrap();
+            if slots.len() >= n && slots.iter().all(|x| x.status == SlotStatus::Live) {
+                return;
+            }
+            assert!(t.elapsed() < Duration::from_secs(60), "{slots:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    live(&s, 1);
+    let slot = s.plugin_slots().unwrap()[0].id;
+    s.remove_insert(slot).unwrap();
+    s.undo().unwrap();
+    live(&s, 1);
+    // A track that plays one, duplicated.
+    let synth = PluginRefRow {
+        id: "vizdaw.test.synth4".into(),
+        name: "Synth".into(),
+        ..gain
+    };
+    let dest = s.mixer().unwrap().strips.len();
+    s.add_plugin_instrument("Synth".into(), synth).unwrap();
+    assert!(s.mixer().unwrap().strips.len() > dest);
+    live(&s, 2);
+    let seq = s.snapshot().unwrap().sequences;
+    let seq = seq.iter().find(|q| q.top_level).unwrap().id;
+    let lane = s.lanes(seq).unwrap().last().unwrap().id;
+    s.duplicate_track(seq, lane).unwrap();
+    live(&s, 2);
+    let song = d.path().join("Song.vizdaw");
+    s.save_as(song.to_string_lossy().into_owned()).unwrap();
+    s.close().unwrap();
+    let s = Session::open(song.to_string_lossy().into_owned()).unwrap();
+    live(&s, 2);
+    s.close().unwrap();
+}
+
+/// A format switched off while a scan runs: the changed bundles still in
+/// its queue, and those whose blocklist entry was just cleared, are not
+/// scanned, and keep what was known of them.
+#[test]
+fn a_format_switched_off_during_a_scan_loses_no_entry() {
+    use core_host::catalog::{Catalog, CatalogEntry, ScanStatus, Source};
+    use vizdaw_ffi::catalog::set_plugin_formats_off;
+    struct On;
+    impl Drop for On {
+        fn drop(&mut self) {
+            set_plugin_formats_off(vec![]);
+        }
+    }
+    let _g = serial();
+    let _on = On;
+    // Two more bundles than are scanned at once. Each has the hanger, so
+    // the last two are still queued at the switch.
+    let d = tempfile::tempdir().unwrap();
+    let clap = d.path().join("CLAP");
+    std::fs::create_dir_all(&clap).unwrap();
+    let bundles: Vec<PathBuf> = (0..core_host::scan::PARALLEL + 2)
+        .map(|i| clap.join(format!("B{i}.clap")))
+        .collect();
+    for b in &bundles {
+        test_plugins::copy_bundle(b);
+    }
+    let paths = |c: Vec<PathBuf>| -> Vec<PathBuf> {
+        let mut c: Vec<PathBuf> = c.into_iter().filter(|p| bundles.contains(p)).collect();
+        c.sort();
+        c.dedup();
+        c
+    };
+    for cleared in [false, true] {
+        set_plugin_formats_off(vec![]);
+        let mut cfg = config(d.path(), &clap);
+        cfg.timeout_ms = Some(2_000);
+        let file = PathBuf::from(&cfg.path);
+        let mut cat = Catalog::new();
+        for (i, b) in bundles.iter().enumerate() {
+            let mut source = Source::clap_bundle(b);
+            let mut status = ScanStatus::Ok;
+            if cleared {
+                let reason = "timed out".into();
+                status = ScanStatus::Blocklisted { reason };
+            } else {
+                source.mtime = 1;
+            }
+            let plugin = core_model::mixer::PluginRef {
+                format: core_model::mixer::PluginFormat::Clap,
+                id: format!("old.{i}"),
+                name: "Old".into(),
+                vendor: String::new(),
+                version: "1".into(),
+            };
+            let entry = CatalogEntry {
+                source: source.clone(),
+                plugin,
+                kind: None,
+                info: None,
+                status,
+            };
+            cat.record(&source, vec![entry]);
+        }
+        cat.save(&file).unwrap();
+        let c = PluginCatalog::open(cfg).unwrap();
+        if cleared {
+            let keys = (0..bundles.len()).map(|i| key(&format!("old.{i}")));
+            c.clear_blocklist(keys.collect()).unwrap();
+        } else {
+            c.scan(false).unwrap();
+        }
+        // Time for the first ones to start (the hanger holds each for 2 s).
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(c.progress().unwrap().running);
+        set_plugin_formats_off(vec![PluginFormatTag::Clap]);
+        // A quit here: the file still has them all.
+        let saved = Catalog::load(&file).unwrap();
+        let saved = saved.entries().iter().map(|e| e.source.path.clone());
+        assert_eq!(paths(saved.collect()), bundles, "cleared: {cleared}");
+        wait_scan(&c);
+        let rows = c.rows().unwrap();
+        let known = rows.iter().map(|r| PathBuf::from(&r.path));
+        assert_eq!(paths(known.collect()), bundles, "cleared: {cleared}");
+        let old = rows.iter().filter(|r| r.plugin.id.starts_with("old."));
+        assert!(old.count() >= 2, "the queued ones were not scanned");
+        assert!(c.take_problem().unwrap().is_none());
+    }
+}
+
 #[test]
 fn disabling_a_plugin_makes_its_slots_placeholders_until_enabled() {
     let _g = serial();

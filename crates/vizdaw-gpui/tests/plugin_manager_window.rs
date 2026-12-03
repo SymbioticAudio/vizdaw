@@ -341,3 +341,38 @@ fn the_table_toggles_selects_and_runs_its_buttons(cx: &mut TestAppContext) {
     // A row's tooltip is its path: in the tree as the row's value.
     assert_eq!(s.get("row", "Comp").value.as_deref(), Some("/p/x.Comp"));
 }
+
+/// A format switched off in Settings: the table says why it has no news.
+#[gpui::test]
+fn the_manager_says_which_formats_are_off(cx: &mut TestAppContext) {
+    let mut s = setup(cx);
+    s.open_from_menu();
+    let line = "CLAP plug-ins are switched off in Settings \u{203a} Plug-ins: they are not scanned or offered. Projects that use them still load them.";
+    assert!(!s.drawn().iter().any(|e| e.label == line));
+    for r in s.cat.state().rows.iter_mut() {
+        r.format_off = r.plugin.format == PluginFormatTag::Clap;
+    }
+    s.app.update(&mut s.cx, |a, cx| {
+        a.set_plugin_format_on(PluginFormatTag::Clap, false);
+        cx.notify();
+    });
+    s.cx.run_until_parked();
+    let drawn = s.drawn();
+    assert!(drawn.iter().any(|e| e.label == line));
+    let status = |t: &str| {
+        drawn
+            .iter()
+            .filter(|e| e.role == "text" && e.label == t)
+            .count()
+    };
+    assert_eq!(status("Off in Settings"), 1, "Lead");
+    assert_eq!(status("OK"), 1, "Comp, a VST3");
+    assert_eq!(status("Blocklisted: timed out"), 1);
+    // The On toggles are the plug-ins' own.
+    let lead = drawn
+        .iter()
+        .find(|e| e.role == "checkbox" && e.label == "Lead")
+        .unwrap();
+    assert!(lead.enabled);
+    assert_eq!(lead.value.as_deref(), Some("on"));
+}

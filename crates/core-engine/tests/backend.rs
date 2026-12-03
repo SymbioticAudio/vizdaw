@@ -42,6 +42,7 @@ fn errors_read_well() {
 fn port_info_compares_by_name_and_id() {
     let a = MidiPortInfo {
         name: "IAC Bus 1".into(),
+        short: String::new(),
         unique_id: Some(7),
     };
     assert_eq!(a.clone(), a);
@@ -49,6 +50,7 @@ fn port_info_compares_by_name_and_id() {
         a,
         MidiPortInfo {
             name: "IAC Bus 1".into(),
+            short: String::new(),
             unique_id: None
         }
     );

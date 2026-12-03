@@ -3,6 +3,7 @@
 
 use crate::backend::MidiPortInfo;
 use crate::error::EngineError;
+use crate::ports::{PortMatch, match_port};
 use core_model::document::DestKind;
 use core_model::ids::PluginInstanceId;
 
@@ -185,16 +186,25 @@ pub fn kinds_for(
             VIRTUAL_OUT_REF => Ok(vec![TargetKind::MidiVirtualSource]),
             name => find_port(name, ports)
                 .map(|p| vec![TargetKind::MidiDestination(p.clone())])
-                .ok_or_else(|| format!("no MIDI destination named {name:?}")),
+                .ok_or_else(|| match match_port(name, ports) {
+                    PortMatch::Several => format!(
+                        "more than one MIDI destination is named {name:?}; choose one again"
+                    ),
+                    _ => format!("no MIDI destination named {name:?}"),
+                }),
         },
     }
 }
 
-/// Finds a destination by display name, then by unique ID written as a
-/// decimal number.
+/// Finds a destination by name ([`match_port`]), then by unique ID written
+/// as a decimal number.
 pub fn find_port<'a>(name: &str, ports: &'a [MidiPortInfo]) -> Option<&'a MidiPortInfo> {
-    ports.iter().find(|p| p.name == name).or_else(|| {
-        let id: i32 = name.parse().ok()?;
-        ports.iter().find(|p| p.unique_id == Some(id))
-    })
+    match match_port(name, ports) {
+        PortMatch::Full(i) | PortMatch::Short(i) => ports.get(i),
+        PortMatch::Several => None,
+        PortMatch::Missing => {
+            let id: i32 = name.parse().ok()?;
+            ports.iter().find(|p| p.unique_id == Some(id))
+        }
+    }
 }

@@ -26,6 +26,7 @@ use vizdaw_app::track_routing::mpe::{MpeChoice, MpeSection};
 use vizdaw_ffi::edit::LaneInputRow;
 
 use crate::arrangement::{menu_list, menu_separator};
+use crate::popup_list::popup_anchor;
 use crate::registry::RegistryScope;
 use crate::transport_bar::colors;
 
@@ -172,7 +173,7 @@ pub(crate) fn items_popup(
         .absolute()
         .top_full()
         .left_0()
-        .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+        .child(deferred(popup_anchor().child(list)).with_priority(2))
         .into_any_element();
     vec![backdrop, list]
 }
@@ -184,9 +185,10 @@ fn list(
     close: Close,
     choose: ChooseAt,
 ) -> AnyElement {
-    let mut list = menu_list(id).min_w(px(180.));
+    let mut list = menu_list(id, scope).min_w(px(180.));
     for (n, item) in items.into_iter().enumerate() {
-        list = list.child(match item {
+        let current = matches!(&item, Item::Choice { checked: true, .. });
+        let row = match item {
             Item::Separator => menu_separator(),
             Item::Title(title) => div()
                 .id(("input-picker-title", n))
@@ -239,7 +241,8 @@ fn list(
                     })
                     .into_any_element()
             }
-        });
+        };
+        list = list.row(row, current);
     }
     list.into_any_element()
 }

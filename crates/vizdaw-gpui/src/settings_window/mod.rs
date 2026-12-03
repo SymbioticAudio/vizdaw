@@ -39,14 +39,13 @@ use crate::app_state::AppState;
 use crate::controls;
 use crate::controls::stepper::{Range, stepper_buttons};
 use crate::menus::{CloseWindow, SETTINGS_WINDOW_CONTEXT};
+use crate::popup_list::popup_anchor;
 use crate::registry::{RegistryScope, SharedRegistry};
 use crate::sheet_host::{Sheet, SheetHost, SheetKey, render_card};
 use crate::strip_palette::tokens;
 
 /// The window's width (Swift's Form width).
 pub const WIDTH: f32 = 500.;
-/// Its content height when a tab has no height of its own.
-pub const DEFAULT_HEIGHT: f32 = 340.;
 /// The Audio tab's content height: four sections, nine rows, six captions.
 pub const AUDIO_HEIGHT: f32 = 660.;
 /// The Recording tab's content height: three sections, nine rows.
@@ -139,8 +138,8 @@ impl SettingsTab {
             SettingsTab::Keys => KEYS_HEIGHT,
             SettingsTab::Editing => EDITING_HEIGHT,
             SettingsTab::Surfaces => SURFACES_HEIGHT,
+            SettingsTab::Plugins => plugins::PLUGINS_HEIGHT,
             SettingsTab::CoProducer => CO_PRODUCER_HEIGHT,
-            _ => DEFAULT_HEIGHT,
         }
     }
 }
@@ -242,6 +241,8 @@ pub struct SettingsWindow {
     /// The 1 Hz poll, alive only while the Audio tab shows.
     poll: Option<Task<()>>,
     menu: Option<AudioMenu>,
+    /// The EQ picker's open submenus: each depth's row.
+    eq_open: Vec<usize>,
     /// The command whose key the Keys tab awaits.
     recording: Option<&'static str>,
     /// What gives the recorder its keys, and what ends it when the
@@ -292,6 +293,7 @@ impl SettingsWindow {
             reading: false,
             poll: None,
             menu: None,
+            eq_open: vec![],
             recording: None,
             capture: None,
             activation: None,
@@ -818,11 +820,11 @@ impl SettingsWindow {
                 ),
             )
             .with_priority(1);
-            let mut list = crate::arrangement::menu_list("settings-menu");
             let mut inner = scope.container();
+            let mut list = crate::arrangement::menu_list("settings-menu", &inner);
             for (n, c) in items.into_iter().enumerate() {
                 let (closing, pick) = (me.clone(), c.pick.clone());
-                list = list.child(
+                list = list.row(
                     div()
                         .id(("settings-menu-item", n))
                         .relative()
@@ -849,6 +851,7 @@ impl SettingsWindow {
                             closing.update(cx, |t, cx| t.close_menu(cx)).ok();
                             pick(window, cx);
                         }),
+                    c.checked,
                 );
             }
             holder = holder.child(backdrop).child(
@@ -856,7 +859,7 @@ impl SettingsWindow {
                     .absolute()
                     .top_full()
                     .left_0()
-                    .child(deferred(anchored().snap_to_window().child(list)).with_priority(2)),
+                    .child(deferred(popup_anchor().child(list)).with_priority(2)),
             );
         }
         holder.into_any_element()
@@ -867,6 +870,7 @@ impl SettingsWindow {
             self.menu = None;
         } else {
             self.menu = Some(which);
+            self.eq_open.clear();
             // The picker opens: the device list is read again.
             if which == AudioMenu::Device {
                 self.read_devices(cx);

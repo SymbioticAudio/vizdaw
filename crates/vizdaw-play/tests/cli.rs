@@ -203,7 +203,9 @@ fn scan_fills_the_catalog_and_plugins_lists_it() {
             "--scan",
             "--no-au",
             "--scan-timeout-ms",
-            "2000",
+            // Wide: macOS checks the new library, and the machine may be
+            // busy. Only the hanger takes all of it.
+            "15000",
             "--catalog",
         ])
         .arg(&catalog)

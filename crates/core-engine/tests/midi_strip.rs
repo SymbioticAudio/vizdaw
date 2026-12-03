@@ -518,7 +518,7 @@ fn live_thru_to_a_muted_destination_drops_notes_and_still_records() {
         Midi1Msg::three(0x80, 60, 0),
     ] {
         assert!(e.midi_sender().send(MidiIn {
-            port: port_key("Keys"),
+            port: port_key("Keys").into(),
             host_ns: 0,
             msg,
         }));
@@ -577,6 +577,7 @@ fn send_now_and_activity_use_the_loaded_targets_not_the_port_list() {
     let f = Ports::default();
     f.ports.lock().unwrap().push(MidiPortInfo {
         name: "Synth Port".into(),
+        short: String::new(),
         unique_id: None,
     });
     let (mut e, mut r) = Engine::new(EngineConfig::new(48_000.0), Box::new(f.clone())).unwrap();
@@ -634,7 +635,7 @@ fn muting_ends_a_held_thru_note() {
     e.load(&open, seq).unwrap();
     let mut ns = 0;
     assert!(e.midi_sender().send(MidiIn {
-        port: port_key("Keys"),
+        port: port_key("Keys").into(),
         host_ns: 0,
         msg: Midi1Msg::three(0x90, 50, 100),
     }));
@@ -647,7 +648,7 @@ fn muting_ends_a_held_thru_note() {
     // review I3).
     let key = |msg| {
         assert!(e.midi_sender().send(MidiIn {
-            port: port_key("Keys"),
+            port: port_key("Keys").into(),
             host_ns: ns,
             msg,
         }));
@@ -660,7 +661,7 @@ fn muting_ends_a_held_thru_note() {
     blocks(&mut r, 1, 256, &mut ns);
     log.drain();
     assert!(e.midi_sender().send(MidiIn {
-        port: port_key("Keys"),
+        port: port_key("Keys").into(),
         host_ns: ns,
         msg: Midi1Msg::three(0x90, 52, 100),
     }));

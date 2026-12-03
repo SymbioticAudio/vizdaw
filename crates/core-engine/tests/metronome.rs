@@ -18,6 +18,7 @@ use core_engine::metronome::ClickSpec;
 use core_engine::offline::{OfflineBackend, OfflineSinks};
 use core_engine::record::RecordRequest;
 use core_engine::schedule::TempoTable;
+use core_engine::transport::PlayEnd;
 use core_model::command::{Command, SequenceCmd};
 use core_model::document::Document;
 use core_model::ids::SeqId;
@@ -273,7 +274,7 @@ fn the_count_in_hands_over_without_a_double_click() {
     let (b, seq) = song(4, 0);
     let doc = b.finish();
     let (mut engine, mut out) = rig(&doc, seq, ON);
-    let mut p = engine.begin_play(None);
+    let mut p = engine.begin_play(PlayEnd::Sequence);
     p.set_count_in(Some(CountIn {
         beats: 4,
         per_bar: 4,
@@ -316,4 +317,69 @@ fn a_loop_wrap_clicks_its_first_beat() {
         &expected(&onsets, 144_000, 1.0),
         "each pass clicks",
     );
+}
+
+/// An open-ended record pass clicks on past the song's end (a one-bar
+/// derived length), the meter's last entry on; a counted-in one from past
+/// the end too, and a reload of the schedule does not end it.
+#[test]
+fn an_open_pass_clicks_past_the_songs_end() {
+    let mut b = Builder::new();
+    let (seq, _) = b.sequence("Song", "Track", None).unwrap();
+    let doc = b.finish();
+    let (mut engine, mut out) = rig(&doc, seq, ON);
+    assert_eq!(engine.length_frames(), 96_000);
+    let play = |engine: &mut Engine, count_in: Option<CountIn>| {
+        let mut p = engine.begin_play(PlayEnd::Open);
+        p.set_count_in(count_in);
+        p.wait();
+        engine.finish_play(p).unwrap();
+    };
+    play(&mut engine, None);
+    let left = render(&mut out, 500_000);
+    let onsets: Vec<(usize, bool)> = (0..21).map(|k| (k * 24_000, k % 4 == 0)).collect();
+    same(
+        &left[..500_000],
+        &expected(&onsets, 500_000, 1.0),
+        "five bars click",
+    );
+    engine.stop().unwrap();
+    render(&mut out, 4096);
+    // Bar 3, two bars past the start of the end: counted in, then beat 3.1.
+    engine.locate_frame(192_000).unwrap();
+    play(
+        &mut engine,
+        Some(CountIn {
+            beats: 4,
+            per_bar: 4,
+            beat_frames: 24_000.0,
+        }),
+    );
+    // 100 blocks after the roll: a frame that is a whole tick, so the
+    // reload does not round the position.
+    let mut left = render(&mut out, 288 * BLOCK as usize);
+    engine.load(&doc, seq).unwrap();
+    left.extend(render(&mut out, 150_000));
+    let mut onsets: Vec<(usize, bool)> = (0..4).map(|k| (256 + k * 24_000, k == 0)).collect();
+    onsets.extend((0..8).map(|k| (96_256 + k * 24_000, k % 4 == 0)));
+    same(
+        &left[..280_000],
+        &expected(&onsets, 280_000, 1.0),
+        "counted in, then on",
+    );
+    assert!(engine.transport_frames() >= 192_000 + 190_000);
+    // A plain Play ends at the end again, and is silent there.
+    engine.stop().unwrap();
+    render(&mut out, 4096);
+    engine.locate_frame(48_000).unwrap();
+    engine.play().unwrap();
+    let left = render(&mut out, 200_000);
+    same(
+        &left[..200_000],
+        &expected(&[(0, false), (24_000, false)], 200_000, 1.0),
+        "the rest of the bar",
+    );
+    render(&mut out, 600_000);
+    assert!(engine.take_ended());
+    assert_eq!(engine.transport_frames(), 96_000);
 }

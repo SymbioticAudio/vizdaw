@@ -265,10 +265,15 @@ impl MixerModel {
             .then(|| SlotLabels::FAULTED.to_owned())
     }
 
-    /// The slot's help: its reason, else "<plugin> (<vendor>)".
+    /// The slot's help: "<plugin> (<format>)" (one plug-in is often
+    /// installed as several), then its reason when it passes audio through.
     pub fn slot_help(&self, x: &SlotRow) -> String {
-        self.slot_reason(x)
-            .unwrap_or_else(|| format!("{} ({})", x.plugin.name, x.plugin.vendor))
+        let format = crate::plugins::format_label(x.plugin.format);
+        let name = format!("{} ({format})", x.plugin.name);
+        match self.slot_reason(x) {
+            Some(why) => format!("{name} \u{2014} {why}"),
+            None => name,
+        }
     }
 
     /// Strips that may feed a sidechain of `s`'s slots: every strip but

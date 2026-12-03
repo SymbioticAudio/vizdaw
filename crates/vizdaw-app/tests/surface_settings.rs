@@ -103,11 +103,23 @@ fn a_kontrol_draft_without_a_keyboard_says_so() {
     s.begin_add(&c);
     s.set_draft_kind(SurfaceKindRow::KontrolMk3, &c);
     let d = s.draft().unwrap();
-    assert_eq!((d.input.as_str(), d.output.as_str()), ("In A", "Out A"));
+    // Not another device's ports (owner report 2026-12-02; Swift left the
+    // first ones).
+    assert_eq!((d.input.as_str(), d.output.as_str()), ("", ""));
     assert_eq!(s.draft_note(), Some(NO_KONTROL));
     s.set_draft_kind(SurfaceKindRow::Hui, &c);
     assert!(s.draft_note().is_none());
-    assert_eq!(s.draft().unwrap().kind, SurfaceKindRow::Hui);
+    let d = s.draft().unwrap();
+    assert_eq!(d.kind, SurfaceKindRow::Hui);
+    assert_eq!((d.input.as_str(), d.output.as_str()), ("In A", "Out A"));
+    // A port chosen by hand stays, until the sheet opens again.
+    s.set_draft_input("In B".into());
+    s.set_draft_kind(SurfaceKindRow::KontrolMk3, &c);
+    let d = s.draft().unwrap();
+    assert_eq!((d.input.as_str(), d.output.as_str()), ("In B", ""));
+    s.begin_add(&c);
+    s.set_draft_kind(SurfaceKindRow::KontrolMk3, &c);
+    assert_eq!(s.draft().unwrap().input, "");
     s.cancel_add();
     s.set_draft_kind(SurfaceKindRow::KontrolMk3, &c);
     assert!(s.draft().is_none(), "no sheet, nothing to set");
@@ -165,7 +177,7 @@ fn a_half_found_kontrol_fills_the_side_found() {
     s.begin_add(&c);
     s.set_draft_kind(SurfaceKindRow::KontrolMk3, &c);
     let d = s.draft().unwrap();
-    assert_eq!((d.input.as_str(), d.output.as_str()), (KONTROL, "Out A"));
+    assert_eq!((d.input.as_str(), d.output.as_str()), (KONTROL, ""));
     assert!(s.draft_note().is_none());
     c.set_kontrol_ports(ports(&[], &["KONTROL S49 MK3 DAW"]));
     s.begin_add(&c);
@@ -173,7 +185,7 @@ fn a_half_found_kontrol_fills_the_side_found() {
     let d = s.draft().unwrap();
     assert_eq!(
         (d.input.as_str(), d.output.as_str()),
-        ("In A", "KONTROL S49 MK3 DAW")
+        ("", "KONTROL S49 MK3 DAW")
     );
     assert!(s.draft_note().is_none());
 }

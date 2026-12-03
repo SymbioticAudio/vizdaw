@@ -6,23 +6,26 @@
 use crate::error::VizError;
 use crate::guard::lock;
 use crate::plugins;
-use core_engine::backend::{AudioBackend, BackendEvent};
+use core_engine::backend::{AudioBackend, BackendEvent, MidiPortInfo};
 use core_engine::count_in::CountIn;
 use core_engine::engine::{Engine, EngineConfig, PendingPlay};
 use core_engine::graph::NoInserts;
-use core_engine::input::{InputSpec, MidiIn, MidiInputSpec, MidiSender, MonitorRoute, port_key};
+use core_engine::input::{
+    HeldKeys, InputSpec, MidiIn, MidiInputSpec, MidiSender, MonitorRoute, Rematch, SourceKey,
+    port_key,
+};
 use core_engine::measure::MeasureStatus;
 use core_engine::offline::{EventLog, FakeInput, FakeSynth, OfflineBackend, OfflineSinks};
 use core_engine::record::{RecordHandles, RecordRequest};
 use core_engine::render::Renderer;
 use core_engine::schedule::CompileReport;
-use core_engine::transport::PlayState;
+use core_engine::transport::{PlayEnd, PlayState};
 use core_host::{IdleReport, PluginHost};
 use core_model::document::Document;
 use core_model::ids::{DestId, SeqId};
 use core_model::lane::{LaneInput, MonitorMode};
 use core_model::time::Tick;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -237,6 +240,13 @@ fn offline_input(
 /// (spec §6.6; set by `install`, Task 12 review M1).
 static MIDI_TO: Mutex<Option<MidiSender>> = Mutex::new(None);
 
+/// The keys held down on the sources ([`connect_sources`]).
+static HELD: HeldKeys = HeldKeys::new();
+
+/// A connect left a source the key it had: [`rematch_midi_sources`] makes
+/// the match again.
+static REMATCH: AtomicBool = AtomicBool::new(false);
+
 /// Source messages dropped because `MIDI_TO` was busy (pre-flight M8:
 /// CoreMIDI's thread never waits for it).
 static MIDI_SOURCE_DROPS: AtomicU64 = AtomicU64::new(0);
@@ -255,7 +265,7 @@ static SOURCES: Mutex<Option<platform_macos::midi::SourceListener>> = Mutex::new
     all(not(target_os = "macos"), not(feature = "test-hooks")),
     allow(dead_code)
 )]
-fn midi_from_source(port: u32, host_ns: u64, bytes: &[u8]) {
+fn midi_from_source(port: SourceKey, host_ns: u64, bytes: &[u8]) {
     // A panic must not unwind into CoreMIDI (final review T8 m4: this now
     // runs the surfaces' claims).
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -276,6 +286,7 @@ fn midi_from_source(port: u32, host_ns: u64, bytes: &[u8]) {
             }
         };
         if let Some(tx) = to.as_ref() {
+            HELD.observe(&msg);
             let _ = tx.send(MidiIn { port, host_ns, msg });
         }
     }));
@@ -306,10 +317,58 @@ fn listener_drops() -> u64 {
 }
 
 /// Hands `bytes` to the engine as if CoreMIDI source `name` sent them at
-/// `host_ns` (test hook: tests connect no CoreMIDI listener).
+/// `host_ns` (test hook: tests connect no CoreMIDI listener). A connected
+/// fake source's message carries its key.
 #[cfg(feature = "test-hooks")]
 pub fn debug_midi_from_source(name: &str, host_ns: u64, bytes: &[u8]) {
-    midi_from_source(port_key(name), host_ns, bytes);
+    let key = lock(&FAKE_SOURCES).as_ref().and_then(|f| {
+        let known = f.connected.iter().find(|(n, _)| n == name);
+        known.map(|(_, k)| *k)
+    });
+    midi_from_source(key.unwrap_or_else(|| port_key(name).into()), host_ns, bytes);
+}
+
+/// The sources [`set_fake_midi_sources`] makes, and those connected with
+/// their keys, as CoreMIDI's listener has them.
+#[cfg(feature = "test-hooks")]
+struct FakeSources {
+    present: Vec<MidiPortInfo>,
+    connected: Vec<(String, SourceKey)>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl FakeSources {
+    /// As `SourceListener::reconnect_keeping`.
+    fn reconnect(&mut self, keep: bool) -> Rematch {
+        let ids: Vec<String> = self.present.iter().map(|p| p.name.clone()).collect();
+        let (keys, found) =
+            core_engine::input::source_keys(&ids, &self.present, &self.connected, keep);
+        self.connected = ids.into_iter().zip(keys).collect();
+        found
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+static FAKE_SOURCES: Mutex<Option<FakeSources>> = Mutex::new(None);
+
+/// The MIDI sources present (full name, short name) in place of the
+/// system's (test hook; `None`: none of it). They carry their keys from the
+/// next connect on (`debug_pretend_live_midi`, `debug_connect_midi_sources`).
+#[cfg(feature = "test-hooks")]
+pub fn set_fake_midi_sources(ports: Option<&[(&str, &str)]>) {
+    let mut fake = lock(&FAKE_SOURCES);
+    let connected = fake.take().map(|f| f.connected).unwrap_or_default();
+    *fake = ports.map(|p| FakeSources {
+        present: p
+            .iter()
+            .map(|(name, short)| MidiPortInfo {
+                name: name.to_string(),
+                short: short.to_string(),
+                unique_id: None,
+            })
+            .collect(),
+        connected,
+    });
 }
 
 /// Connect attempts, counted in every build (Task 12 review M3: tests
@@ -371,13 +430,15 @@ fn try_connect_midi_sources() -> Result<(), String> {
     if let Some(why) = lock(&MIDI_CONNECT_FAILURE).clone() {
         return Err(why);
     }
+    #[cfg(feature = "test-hooks")]
+    if let Some(f) = lock(&FAKE_SOURCES).as_mut() {
+        connect_sources(|keep| f.reconnect(keep));
+    }
     #[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
     {
         let mut slot = lock(&SOURCES);
         match slot.as_mut() {
-            Some(l) => {
-                l.reconnect();
-            }
+            Some(l) => connect_sources(|keep| l.reconnect_keeping(keep)),
             None => {
                 let l = platform_macos::midi::SourceListener::connect_all(
                     "VizDAW Record Input",
@@ -389,6 +450,41 @@ fn try_connect_midi_sources() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Connects the sources with `reconnect`, which leaves the ones connected
+/// already their keys while a pass runs or a key is held (it takes whether
+/// to): a port that appears then must not cut a track off or hang a note
+/// played thru.
+#[cfg_attr(
+    all(not(target_os = "macos"), not(feature = "test-hooks")),
+    allow(dead_code)
+)]
+fn connect_sources(mut reconnect: impl FnMut(bool) -> Rematch) {
+    let pass = lock_host().as_ref().is_some_and(|h| h.record_hold);
+    let mut found = reconnect(pass || HELD.any());
+    if found.gone > 0 {
+        // Its held keys went with it: they hold nothing up.
+        HELD.clear();
+        if found.kept && !pass {
+            found = reconnect(false);
+        }
+    }
+    REMATCH.store(found.kept, Ordering::Relaxed);
+}
+
+/// Makes the match a pass or a held key put off ([`connect_sources`]), once
+/// neither is there any more (every session's `idle`).
+pub(crate) fn rematch_midi_sources() {
+    if !REMATCH.load(Ordering::Relaxed)
+        || HELD.any()
+        || lock_host().as_ref().is_some_and(|h| h.record_hold)
+    {
+        return;
+    }
+    if REMATCH.swap(false, Ordering::Relaxed) {
+        listen_to_midi_sources_soon();
+    }
 }
 
 /// Reports `fault` (a MIDI input that could not open) on `h` once.
@@ -418,6 +514,17 @@ pub fn listen_to_midi_sources() {
     let live = live || PRETEND_LIVE_MIDI.load(Ordering::Relaxed);
     if live {
         connect_and_report();
+    }
+}
+
+/// [`listen_to_midi_sources`] for a Record about to start: also before its
+/// Play makes the live host, so that the pass does not keep keys from a
+/// listener that last looked for an earlier one.
+pub fn listen_for_record() {
+    if lock_host().is_none() && !offline_mode() {
+        connect_and_report();
+    } else {
+        listen_to_midi_sources();
     }
 }
 
@@ -1117,31 +1224,59 @@ fn offline_choice() -> (Option<FakeInput>, Option<f64>) {
 /// `HOST`, so later callers are unaffected.
 #[uniffi::export]
 pub fn midi_destination_ports() -> Vec<String> {
-    std::panic::catch_unwind(destination_ports).unwrap_or_default()
+    std::panic::catch_unwind(|| full_names(destination_ports())).unwrap_or_default()
 }
 
-/// [`midi_destination_ports`]' body, which may panic.
-fn destination_ports() -> Vec<String> {
+/// The names the app shows and saves.
+fn full_names(ports: Vec<MidiPortInfo>) -> Vec<String> {
+    ports.into_iter().map(|p| p.name).collect()
+}
+
+/// [`midi_destination_ports`]' ports (may panic).
+fn destination_ports() -> Vec<MidiPortInfo> {
     if let Some(ports) = lock_host().as_ref().map(|h| h.engine.ports()) {
-        return ports.into_iter().map(|p| p.name).collect();
+        return ports;
     }
     if offline_mode() {
         return match offline_choice() {
-            (_, Some(_)) => vec![core_engine::offline::FAKE_SYNTH_PORT.to_string()],
+            (_, Some(_)) => vec![MidiPortInfo {
+                name: core_engine::offline::FAKE_SYNTH_PORT.to_string(),
+                short: String::new(),
+                unique_id: None,
+            }],
             _ => Vec::new(),
         };
     }
     #[cfg(target_os = "macos")]
     {
         platform_macos::midi::list_destinations()
-            .into_iter()
-            .map(|p| p.name)
-            .collect()
     }
     #[cfg(not(target_os = "macos"))]
     {
         Vec::new()
     }
+}
+
+/// The short names that still mean a destination (an older build saved
+/// them), each with the full name [`midi_destination_ports`] lists: what
+/// the destination editor shows for a port saved so. Infallible, as that
+/// one is.
+#[uniffi::export]
+pub fn midi_destination_short_names() -> HashMap<String, String> {
+    std::panic::catch_unwind(|| short_names(&destination_ports())).unwrap_or_default()
+}
+
+/// Each short name that means one of `ports` and no other, with that
+/// port's full name.
+fn short_names(ports: &[MidiPortInfo]) -> HashMap<String, String> {
+    ports
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let short = core_engine::ports::short_name(i, ports)?;
+            Some((short.to_string(), p.name.clone()))
+        })
+        .collect()
 }
 
 /// The audio input devices Settings › Audio offers (plan 5d-2 Task 1):
@@ -1256,11 +1391,23 @@ fn audio_input_channels_body() -> Option<crate::live::InputChannelsRow> {
 /// pre-flight M1).
 #[uniffi::export]
 pub fn midi_source_ports() -> Vec<String> {
-    std::panic::catch_unwind(midi_source_ports_body).unwrap_or_default()
+    std::panic::catch_unwind(|| full_names(source_ports())).unwrap_or_default()
 }
 
-/// [`midi_source_ports`]' body, which may panic.
-fn midi_source_ports_body() -> Vec<String> {
+/// The short names that still mean a source, as
+/// [`midi_destination_short_names`]: what the input picker shows for an
+/// input saved so.
+#[uniffi::export]
+pub fn midi_source_short_names() -> HashMap<String, String> {
+    std::panic::catch_unwind(|| short_names(&source_ports())).unwrap_or_default()
+}
+
+/// [`midi_source_ports`]' ports (may panic).
+pub(crate) fn source_ports() -> Vec<MidiPortInfo> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(f) = lock(&FAKE_SOURCES).as_ref() {
+        return f.present.clone();
+    }
     if offline_mode() {
         return Vec::new();
     }
@@ -1778,9 +1925,9 @@ struct Host {
     /// its next audio block, so `engine.state()` can still say Stopped
     /// right after `play`; a rebuild must resume from this too.
     want_play: bool,
-    /// Where the asked Play stops (Play Selection, plan 4f): a rebuild
-    /// resumes with it.
-    until: Option<Tick>,
+    /// Where the asked Play ends (Play Selection, plan 4f; an open-ended
+    /// record pass): a rebuild resumes with it.
+    end: PlayEnd<Tick>,
     /// The count-in the asked Play sent (set by [`finish_play`], cleared
     /// by [`stop`]): a rebuild before the renderer applied it counts in
     /// from the start (plan release-fixes Task 1).
@@ -1968,7 +2115,7 @@ impl Host {
             seq: SeqId(0),
             looped: false,
             want_play: false,
-            until: None,
+            end: PlayEnd::Sequence,
             count_in: None,
             resumed_at: None,
             epoch: next_epoch(),
@@ -2656,7 +2803,7 @@ fn rebuild(
         count_in,
         drain,
     } = r;
-    let (owner, seq, looped, until) = (old.owner, old.seq, old.looped, old.until);
+    let (owner, seq, looped, end) = (old.owner, old.seq, old.looped, old.end);
     if drain && !park {
         std::thread::sleep(DRAIN);
     }
@@ -2691,14 +2838,14 @@ fn rebuild(
     new.engine.locate_tick(at)?;
     new.resumed_at = Some(at);
     if playing {
-        let mut p = new.engine.begin_play(until);
+        let mut p = new.engine.begin_play(end);
         if let Some((c, done)) = count_in {
             p.resume_count_in(c, done);
         }
         p.wait();
         new.engine.finish_play(p)?;
         new.want_play = true;
-        new.until = until;
+        new.end = end;
         new.count_in = count_in.map(|(c, _)| c);
     }
     new.owner = owner;
@@ -2909,14 +3056,14 @@ fn claim_host(
 /// §5.5): the caller drops every lock and calls [`finish_play`]. A
 /// different owner, sequence or an explicit `start` reloads (stopping
 /// whoever played); otherwise the engine resumes where it stopped.
-/// `until` stops it there (the loop ignored; plan 4f Ruling 9). `Busy`
+/// `end` says where it ends (the loop obeyed only by a plain Play). `Busy`
 /// while a measurement runs (plan 5c-2 Ruling 9).
 pub fn play(
     owner: u64,
     doc: &Document,
     seq: SeqId,
     start: Option<Tick>,
-    until: Option<Tick>,
+    end: PlayEnd<Tick>,
     looped: bool,
     plugins: Option<&mut PluginHost>,
 ) -> Result<HostPlay, VizError> {
@@ -2956,9 +3103,9 @@ pub fn play(
     }
     // The intent is Play from here on: a rebuild during the wait resumes
     // playing, and a Stop during it cancels this Play.
-    let pending = host.engine.begin_play(until);
+    let pending = host.engine.begin_play(end);
     host.want_play = true;
-    host.until = until;
+    host.end = end;
     // Until `finish_play` sends this Play's count-in, none is asked.
     host.count_in = None;
     host.epoch = next_epoch();
@@ -3012,7 +3159,7 @@ pub fn stop(owner: u64) -> Result<(), VizError> {
     match slot.as_mut() {
         Some(h) if h.owner == owner => {
             h.want_play = false;
-            h.until = None;
+            h.end = PlayEnd::Sequence;
             h.count_in = None;
             h.epoch = next_epoch();
             Ok(h.engine.stop()?)
@@ -3268,7 +3415,7 @@ pub fn claim_idle(
     host.owner = owner;
     host.seq = seq;
     host.want_play = false;
-    host.until = None;
+    host.end = PlayEnd::Sequence;
     host.epoch = next_epoch();
     host.ensure_input(wants_audio_input(doc, seq));
     Ok(true)
@@ -3587,7 +3734,7 @@ pub fn stop_recording(owner: u64) -> Result<(), VizError> {
     match slot.as_mut() {
         Some(h) if h.owner == owner => {
             h.want_play = false;
-            h.until = None;
+            h.end = PlayEnd::Sequence;
             h.epoch = next_epoch();
             // Every step runs whatever an earlier one says (Task 11
             // re-review m1): the pass is over for the session either way,
@@ -3737,7 +3884,7 @@ fn install_measure(
     host.owner = owner;
     host.seq = seq;
     host.want_play = false;
-    host.until = None;
+    host.end = PlayEnd::Sequence;
     host.epoch = next_epoch();
     let first = channels.first();
     let mut inputs = vec![first];
@@ -4070,7 +4217,7 @@ mod tests {
         let before = midi_source_drops();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            midi_from_source(port_key("Keystation"), 0, &[0x90, 60, 100]);
+            midi_from_source(port_key("Keystation").into(), 0, &[0x90, 60, 100]);
             let _ = tx.send(());
         });
         let returned = rx.recv_timeout(Duration::from_secs(2)).is_ok();

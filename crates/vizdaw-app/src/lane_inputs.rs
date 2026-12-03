@@ -87,6 +87,8 @@ pub struct InputGroup {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct InputSources {
     pub midi: Vec<String>,
+    /// The short names that mean one of them, each with its full name.
+    pub midi_short: HashMap<String, String>,
     pub device: Option<InputChannelsRow>,
 }
 
@@ -104,6 +106,7 @@ pub struct SourceRead {
 pub struct SourcesRead {
     pub(crate) generation: Option<u64>,
     pub(crate) midi: Vec<String>,
+    pub(crate) midi_short: HashMap<String, String>,
     /// `None`: the device was not read (the engine's input is open).
     pub(crate) device: Option<Option<InputChannelsRow>>,
 }
@@ -123,10 +126,12 @@ impl SourceRead {
     /// thread).
     pub fn run(self) -> SourcesRead {
         let midi = self.core.midi_source_ports();
+        let midi_short = self.core.midi_source_short_names();
         let device = self.wants_device.then(|| self.core.audio_input_channels());
         SourcesRead {
             generation: self.generation,
             midi,
+            midi_short,
             device,
         }
     }
@@ -141,6 +146,9 @@ pub struct LaneInputs {
     device: Option<InputChannelsRow>,
     /// The MIDI sources as the last refresh read them.
     midi_sources: Vec<String>,
+    /// The short names an older build saved that mean one of them, each
+    /// with its full name.
+    midi_short: HashMap<String, String>,
     /// The surfaces' input ports, which reach no track (plan 5f-1 Ruling
     /// 17), from the store.
     claimed: Vec<String>,
@@ -182,6 +190,7 @@ impl LaneInputs {
             info: None,
             device: None,
             midi_sources: vec![],
+            midi_short: HashMap::new(),
             claimed: vec![],
             started: 0,
             applied: 0,
@@ -202,6 +211,7 @@ impl LaneInputs {
     pub(crate) fn attach(&mut self, core: Arc<dyn CoreCalls>, last: &InputSources) {
         self.core = core;
         self.midi_sources = last.midi.clone();
+        self.midi_short = last.midi_short.clone();
         self.device = last.device.clone();
         self.refresh_monitoring();
     }
@@ -314,16 +324,21 @@ impl LaneInputs {
                     channel,
                 }),
             )];
+            // A saved name means `p`: its full name, or its short one.
+            let means =
+                |saved: &String, p: &String| saved == p || self.midi_short.get(saved) == Some(p);
             ports.extend(self.midi_sources.iter().map(|p| {
-                let title = if self.claimed.contains(p) {
+                let title = if self.claimed.iter().any(|c| means(c, p)) {
                     format!("{p} (used by a surface)")
                 } else {
                     p.clone()
                 };
+                // The track's own port stays as it is saved.
+                let saved = port.as_ref().filter(|s| means(s, p)).unwrap_or(p);
                 InputChoice::new(
                     title,
                     Some(LaneInputRow::Midi {
-                        port: Some(p.clone()),
+                        port: Some(saved.clone()),
                         channel,
                     }),
                 )
@@ -507,6 +522,7 @@ impl LaneInputs {
         }
         self.applied = mine;
         self.midi_sources = read.midi.clone();
+        self.midi_short = read.midi_short.clone();
         if let Some(device) = &read.device {
             self.device = device.clone();
         }

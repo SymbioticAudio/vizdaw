@@ -245,6 +245,7 @@ impl SinkFactory for PortFactory {
         (0..=MAX_TARGETS)
             .map(|i| MidiPortInfo {
                 name: format!("Port {i}"),
+                short: String::new(),
                 unique_id: None,
             })
             .collect()

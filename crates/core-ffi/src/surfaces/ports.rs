@@ -1,22 +1,25 @@
 //! The surfaces' port transport (plan 5f-1 Ruling 10): the fake one in
 //! test builds and offline, CoreMIDI on macOS live builds, none elsewhere.
 
+use core_engine::backend::MidiPortInfo;
+use core_engine::ports::match_port;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The most sends [`FakePorts`] remembers per port (an offline app runs
 /// for hours).
 const FAKE_SENT_LIMIT: usize = 4096;
 
-/// How the surfaces reach their MIDI ports.
+/// How the surfaces reach their MIDI ports. A `port` may be an older
+/// build's short name (`core_engine::ports`).
 pub(crate) trait Ports: Send {
     /// Sends one message to destination `port`; false when it could not
     /// (the port is gone or its queue is full).
     fn send(&mut self, port: &str, bytes: &[u8]) -> bool;
-    /// The source names present (as of the last [`Ports::refresh`] for
+    /// The sources present (as of the last [`Ports::refresh`] for
     /// CoreMIDI).
-    fn sources(&self) -> Vec<String>;
-    /// The destination names present (as of the last refresh for CoreMIDI).
-    fn destinations(&self) -> Vec<String>;
+    fn sources(&self) -> Vec<MidiPortInfo>;
+    /// The destinations present (as of the last refresh for CoreMIDI).
+    fn destinations(&self) -> Vec<MidiPortInfo>;
     /// Looks at the system again: connects new sources, forgets gone ones,
     /// reopens outputs.
     fn refresh(&mut self);
@@ -38,6 +41,8 @@ pub(crate) struct FakePorts {
     wanted: BTreeSet<String>,
     /// Other names present (test hook: ports no surface uses yet).
     extra: BTreeSet<String>,
+    /// The short names of those that have one.
+    short: BTreeMap<String, String>,
     /// Names that are not present.
     missing: BTreeSet<String>,
     /// Answer the last refresh's lists.
@@ -65,6 +70,13 @@ impl FakePorts {
         }
     }
 
+    /// Adds a port present by its full name, with its short one.
+    #[cfg(test)]
+    pub(crate) fn add_named(&mut self, name: &str, short: &str) {
+        self.short.insert(name.to_string(), short.to_string());
+        self.add_ports(vec![name.to_string()]);
+    }
+
     /// Turns stale lists on or off.
     pub(crate) fn set_stale(&mut self, on: bool) {
         self.stale = on;
@@ -86,21 +98,30 @@ impl FakePorts {
     }
 
     /// The list `sources` and `destinations` answer.
-    fn list(&self) -> Vec<String> {
-        if self.stale {
+    fn list(&self) -> Vec<MidiPortInfo> {
+        let names = if self.stale {
             self.seen.clone()
         } else {
             self.present()
-        }
+        };
+        names
+            .into_iter()
+            .map(|name| MidiPortInfo {
+                short: self.short.get(&name).cloned().unwrap_or_default(),
+                name,
+                unique_id: None,
+            })
+            .collect()
     }
 }
 
 impl Ports for FakePorts {
     fn send(&mut self, port: &str, bytes: &[u8]) -> bool {
-        if !self.list().iter().any(|p| p == port) {
+        let list = self.list();
+        let Some(p) = match_port(port, &list).index().and_then(|i| list.get(i)) else {
             return false;
-        }
-        let q = self.sent.entry(port.to_string()).or_default();
+        };
+        let q = self.sent.entry(p.name.clone()).or_default();
         if q.len() >= FAKE_SENT_LIMIT {
             q.pop_front();
         }
@@ -108,11 +129,11 @@ impl Ports for FakePorts {
         true
     }
 
-    fn sources(&self) -> Vec<String> {
+    fn sources(&self) -> Vec<MidiPortInfo> {
         self.list()
     }
 
-    fn destinations(&self) -> Vec<String> {
+    fn destinations(&self) -> Vec<MidiPortInfo> {
         self.list()
     }
 
@@ -145,11 +166,11 @@ impl Ports for NoPorts {
         false
     }
 
-    fn sources(&self) -> Vec<String> {
+    fn sources(&self) -> Vec<MidiPortInfo> {
         Vec::new()
     }
 
-    fn destinations(&self) -> Vec<String> {
+    fn destinations(&self) -> Vec<MidiPortInfo> {
         Vec::new()
     }
 
@@ -163,6 +184,8 @@ pub(crate) use live::CoreMidiPorts;
 mod live {
     use super::Ports;
     use core_engine::backend::{MidiBackend, MidiOut, MidiPortInfo};
+    use core_engine::input::SourceKey;
+    use core_engine::ports::match_port;
     use platform_macos::midi::{MidiSystem, SourceListener, list_destination_refs};
     use std::collections::BTreeMap;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -172,6 +195,9 @@ mod live {
     /// The client name of the surfaces' input and output.
     const CLIENT: &str = "VizDAW Surfaces";
 
+    /// Each source's full name, and its short one while that means it too.
+    type Names = BTreeMap<SourceKey, (String, Option<String>)>;
+
     /// CoreMIDI (Ruling 10): a [`SourceListener`] for input, whose sink
     /// queues each message under its source's name, and a [`MidiSystem`]
     /// whose destinations are opened on first send. Either half that could
@@ -179,11 +205,11 @@ mod live {
     pub(crate) struct CoreMidiPorts {
         listener: Option<SourceListener>,
         system: Option<MidiSystem>,
-        /// Source key → name, for the sink (`try_read`: it never waits).
-        names: Arc<RwLock<BTreeMap<u32, String>>>,
+        /// Source key → names, for the sink (`try_read`: it never waits).
+        names: Arc<RwLock<Names>>,
         /// The destinations the last refresh saw, with their endpoint refs.
         dests: Vec<(u32, MidiPortInfo)>,
-        /// The outputs opened, by name, with the endpoint ref and the
+        /// The outputs opened, by the name asked for, with the endpoint ref and the
         /// destination they opened (review M1: keyed on the ref, which a
         /// re-created endpoint changes).
         outs: BTreeMap<String, (u32, MidiPortInfo, Box<dyn MidiOut>)>,
@@ -206,12 +232,12 @@ mod live {
         /// The sink: CoreMIDI's thread; looks up and pushes, never waits,
         /// never unwinds into CoreMIDI. A message lost to a name-map rewrite
         /// is counted (review M3).
-        fn sink(names: Arc<RwLock<BTreeMap<u32, String>>>) -> platform_macos::midi::SourceSink {
+        fn sink(names: Arc<RwLock<Names>>) -> platform_macos::midi::SourceSink {
             Box::new(move |key, host_ns, bytes| {
                 let _ = catch_unwind(AssertUnwindSafe(|| match names.try_read() {
                     Ok(n) => {
-                        if let Some(name) = n.get(&key) {
-                            super::super::input(name, bytes, host_ns);
+                        if let Some((name, short)) = n.get(&key) {
+                            super::super::input(name, short.as_deref(), bytes, host_ns);
                         }
                     }
                     Err(_) => {
@@ -225,8 +251,8 @@ mod live {
     impl Ports for CoreMidiPorts {
         fn send(&mut self, port: &str, bytes: &[u8]) -> bool {
             if !self.outs.contains_key(port) {
-                let Some((r, info)) = self.dests.iter().find(|(_, d)| d.name == port).cloned()
-                else {
+                let found = match_port(port, &self.destinations()).index();
+                let Some((r, info)) = found.and_then(|i| self.dests.get(i)).cloned() else {
                     return false;
                 };
                 let Some(system) = self.system.as_mut() else {
@@ -242,15 +268,15 @@ mod live {
                 .is_some_and(|(_, _, out)| out.send(0, bytes))
         }
 
-        fn sources(&self) -> Vec<String> {
+        fn sources(&self) -> Vec<MidiPortInfo> {
             self.listener
                 .as_ref()
                 .map(|l| l.sources().to_vec())
                 .unwrap_or_default()
         }
 
-        fn destinations(&self) -> Vec<String> {
-            self.dests.iter().map(|(_, d)| d.name.clone()).collect()
+        fn destinations(&self) -> Vec<MidiPortInfo> {
+            self.dests.iter().map(|(_, d)| d.clone()).collect()
         }
 
         fn refresh(&mut self) {
@@ -264,11 +290,12 @@ mod live {
                             .ok();
                 }
             }
-            let names: BTreeMap<u32, String> = self
-                .sources()
-                .into_iter()
-                .map(|n| (core_engine::input::port_key(&n), n))
-                .collect();
+            let names: Names = self.listener.as_ref().map_or_else(Names::new, |l| {
+                let names = |(k, p): (SourceKey, &MidiPortInfo)| {
+                    (k, (p.name.clone(), k.short.map(|_| p.short.clone())))
+                };
+                l.keys().into_iter().zip(l.sources()).map(names).collect()
+            });
             // Rewritten only when it changed, so the sink is not refused a
             // read every 2 s (review M3).
             let changed = self.names.read().map_or(true, |n| *n != names);
@@ -280,10 +307,15 @@ mod live {
             }
             self.dests = list_destination_refs();
             // Reopen what vanished or was re-created: an output is kept
-            // only while the same endpoint is listed (review M1).
+            // only while the same endpoint is listed (review M1), and one
+            // opened by a short name only while that still means it.
             let dests = &self.dests;
-            self.outs
-                .retain(|_, (r, info, _)| dests.iter().any(|(dr, d)| dr == r && d == info));
+            let infos = self.destinations();
+            self.outs.retain(|port, (r, info, _)| {
+                let meant = match_port(port, &infos).index().and_then(|i| infos.get(i));
+                dests.iter().any(|(dr, d)| dr == r && d == info)
+                    && (*port == info.name || meant == Some(&*info))
+            });
         }
     }
 }
@@ -292,24 +324,25 @@ mod live {
 mod tests {
     use super::*;
 
-    fn names(n: &[&str]) -> BTreeSet<String> {
+    fn wanted(n: &[&str]) -> BTreeSet<String> {
         n.iter().map(|s| s.to_string()).collect()
     }
 
     #[test]
     fn the_fake_has_what_is_wanted_but_missing_and_records_sends() {
         let mut p = FakePorts::default();
-        p.want(&names(&["A", "B"]));
-        assert_eq!(p.sources(), vec!["A".to_string(), "B".to_string()]);
+        p.want(&wanted(&["A", "B"]));
+        let names = |v: Vec<MidiPortInfo>| v.into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(names(p.sources()), ["A", "B"]);
         p.set_missing(vec!["B".into()]);
-        assert_eq!(p.destinations(), vec!["A".to_string()]);
+        assert_eq!(names(p.destinations()), ["A"]);
         assert!(p.send("A", &[1, 2]));
         assert!(!p.send("B", &[3]), "a missing port refuses");
         assert_eq!(p.take_sent("A"), vec![vec![1, 2]]);
         assert!(p.take_sent("A").is_empty(), "drained");
         p.set_stale(true);
         p.set_missing(Vec::new());
-        assert_eq!(p.sources(), vec!["A".to_string()], "stale until a refresh");
+        assert_eq!(names(p.sources()), ["A"], "stale until a refresh");
         p.refresh();
         assert_eq!(p.sources().len(), 2);
         for _ in 0..FAKE_SENT_LIMIT + 5 {
