@@ -63,6 +63,7 @@ use crate::arrangement::{
 use crate::detail_pane;
 use crate::expression_pane::{self, ExpressionState};
 use crate::fade_menu::FadeMenu;
+use crate::icons::Face;
 use crate::list_editor::{Entry, bar_menu};
 use crate::region_strip::{self, StripState};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -808,7 +809,15 @@ fn bar(
         });
     }));
     let button = |id: &'static str, glyph: &str, label: &str, scope: &mut RegistryScope| {
-        transport_bar::cluster_button(id, glyph, label, true, bar_colors::button(), scope)
+        transport_bar::cluster_button(
+            id,
+            Face::Text(glyph),
+            label,
+            None,
+            true,
+            bar_colors::button(),
+            scope,
+        )
     };
     let shorter = button("roll-shorter", "\u{25be}", SHORTER_ROWS, scope)
         .on_click(cx.listener(|this, _, _, cx| this.set_roll_rows(-ROW_STEP, cx)));

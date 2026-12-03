@@ -65,7 +65,7 @@ use vizdaw_ffi::selection::TickRange;
 use vizdaw_ffi::{OverviewRows, OverviewStateRow};
 
 use crate::cascade_menu::{CascadeEntry, cascade};
-use crate::icons;
+use crate::icons::{self, Face};
 use crate::region_drawing::{RegionDraw, paint_region, paint_waveform, wave_rect};
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::shell::DocumentWindow;
@@ -1094,16 +1094,24 @@ pub(crate) fn toolbar(
     }));
     let zoom_out = transport_bar::cluster_button(
         "zoom-out",
-        "\u{2212}",
+        Face::Text("\u{2212}"),
         ZOOM_OUT,
+        None,
         true,
         bar_colors::button(),
         scope,
     )
     .on_click(cx.listener(|this, _, _, cx| this.zoom_by(ZOOM_STEP, cx)));
-    let zoom_in =
-        transport_bar::cluster_button("zoom-in", "+", ZOOM_IN, true, bar_colors::button(), scope)
-            .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1. / ZOOM_STEP, cx)));
+    let zoom_in = transport_bar::cluster_button(
+        "zoom-in",
+        Face::Text("+"),
+        ZOOM_IN,
+        None,
+        true,
+        bar_colors::button(),
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1. / ZOOM_STEP, cx)));
     div()
         .flex()
         .flex_row()

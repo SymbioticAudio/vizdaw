@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{IntoElement, SharedString, Styled, TransformationMatrix, canvas, px};
+use gpui::{AnyElement, IntoElement, SharedString, Styled, TransformationMatrix, canvas, px};
 use vizdaw_app::app_icon::AppIcon;
 
 use crate::appearance;
@@ -20,6 +20,23 @@ pub const SIZE: f32 = 16.;
 pub const SMALL: f32 = 12.;
 /// Above an empty pane's text.
 pub const PLACEHOLDER: f32 = 40.;
+
+/// What a button shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face<'a> {
+    Text(&'a str),
+    /// At [`SIZE`].
+    Icon(AppIcon),
+}
+
+impl Face<'_> {
+    pub(crate) fn element(self, scope: &RegistryScope) -> AnyElement {
+        match self {
+            Face::Text(text) => text.to_owned().into_any_element(),
+            Face::Icon(i) => icon(scope, i, SIZE).into_any_element(),
+        }
+    }
+}
 
 /// An SVG and its key in the window's atlas.
 type Svg = (SharedString, Arc<[u8]>);

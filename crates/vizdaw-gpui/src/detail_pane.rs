@@ -12,6 +12,7 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::editor::DetailEditorKind;
 
 use crate::drum_grid::{self, DrumGridState, DrumGridView};
+use crate::icons::Face;
 use crate::list_editor::{self, ListEditor, ListState};
 use crate::menus;
 use crate::piano_roll::{self, PianoRoll, RollState};
@@ -111,8 +112,9 @@ fn detail(
         .child(
             transport_bar::cluster_button(
                 "close-detail",
-                "\u{2715}",
+                Face::Text("\u{2715}"),
                 CLOSE,
+                None,
                 true,
                 colors::bar(),
                 scope,

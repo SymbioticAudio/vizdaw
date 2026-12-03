@@ -37,6 +37,7 @@ use crate::appearance::ThemedCorners as _;
 use crate::arrangement::colors;
 use crate::controls::{self, MixerRef, NumberBinding, NumberBox};
 use crate::detail_pane;
+use crate::icons::Face;
 use crate::list_editor::{Entry, bar_menu};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
@@ -495,7 +496,15 @@ fn icon_button(
     scope: &mut RegistryScope,
 ) -> gpui::Stateful<gpui::Div> {
     crate::sheet_host::with_help(
-        transport_bar::cluster_button(id, glyph, label, true, bar_colors::button(), scope),
+        transport_bar::cluster_button(
+            id,
+            Face::Text(glyph),
+            label,
+            None,
+            true,
+            bar_colors::button(),
+            scope,
+        ),
         label,
     )
 }

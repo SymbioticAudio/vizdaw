@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use support::{FakeSession, demo_fake};
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::bar_items::{
     self, BarAction, CommandButtonFace, EntryKind, MenuEntry, STALE_TOOLTIP, cannot_run,
-    click_entry, click_is_on, click_menu, command_enabled, device_text, dsp_text,
+    click_entry, click_is_on, click_menu, command_enabled, command_icon, device_text, dsp_text,
 };
 use vizdaw_ffi::ClickRow;
 use vizdaw_ffi::control::{ControlArg, ControlValue};
@@ -239,6 +240,26 @@ fn stale_commands_stay_greyed() {
         ("Mix", "Mixer")
     );
     assert_eq!(given.accessibility_label, "Mixer");
+}
+
+/// Swift `CommandGlyphs`: six commands have an icon, a stale id none.
+#[test]
+fn command_icons_are_swifts() {
+    for (id, icon) in [
+        ("window.mixer", Some(AppIcon::Mixer)),
+        ("editors.piano_roll", Some(AppIcon::PianoRoll)),
+        ("editors.list", Some(AppIcon::List)),
+        ("editors.drum_grid", Some(AppIcon::DrumGrid)),
+        ("transport.loop", Some(AppIcon::Loop)),
+        ("transport.record", Some(AppIcon::Record)),
+        ("file.save", None),
+    ] {
+        assert_eq!(command_icon(id), icon, "{id}");
+        assert_eq!(CommandButtonFace::make(id, None, None).icon, icon, "{id}");
+    }
+    let stale = CommandButtonFace::make("gone.command", None, None);
+    assert!(stale.stale);
+    assert_eq!(stale.icon, None);
 }
 
 /// Swift `commandAvailabilityFollowsTheMenus`: as its menu item is

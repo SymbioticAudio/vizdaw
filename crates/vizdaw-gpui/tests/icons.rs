@@ -14,11 +14,16 @@ use gpui::{
 use icon_support as scenes;
 use serde_json::json;
 use vizdaw_app::app_icon::AppIcon;
-use vizdaw_app::editor::{DetailEditorKind, Tool};
+use vizdaw_app::editor::{DetailEditorKind, PaneSide, Tool};
+use vizdaw_app::testing::{FakeSession, demo_fake, lane_row};
 use vizdaw_app::theme::themes;
+use vizdaw_ffi::edit::LaneInputRow;
+use vizdaw_gpui::appearance::current;
 use vizdaw_gpui::icons::{PLACEHOLDER, SIZE, SMALL, icon, svg_for};
 use vizdaw_gpui::registry::{DrawnIcon, RegistryScope, SharedRegistry};
-use vizdaw_gpui::transport_bar::colors;
+use vizdaw_gpui::transport_bar::{
+    MORE, PADDING, PLAY_HELP, STOP_HELP, colors, hold_help, pane_help,
+};
 
 /// The icon's tile, as the window's atlas rasterises it on a 1× display.
 fn scale(points: f32) -> i32 {
@@ -283,4 +288,186 @@ fn the_drum_tools_are_icons(cx: &mut TestAppContext) {
         assert_eq!(holds(&icons, &button), vec![icon], "{label}");
         assert_eq!(button.bounds.size.width, px(TOOL_SEGMENT), "{label}");
     }
+}
+
+/// The colour `button`'s `icon` is drawn in.
+fn colour_of(s: &mut scenes::Setup, button: &str, icon: AppIcon) -> Hsla {
+    let bounds = s.element("button", button).bounds;
+    let held = scenes::icons_in(&s.icons(), bounds);
+    assert_eq!(held.len(), 1, "{button}: {held:?}");
+    assert_eq!(held[0].icon, icon, "{button}");
+    assert_eq!(held[0].bounds.size, size(px(SIZE), px(SIZE)), "{button}");
+    held[0].color
+}
+
+/// The demo with Groove armed, so Record starts.
+fn armed_fake() -> FakeSession {
+    let f = demo_fake();
+    let mut groove = lane_row(30, "Groove", false);
+    groove.arm = true;
+    groove.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![groove]);
+    f
+}
+
+#[gpui::test]
+fn the_transport_bar_draws_its_icons(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, armed_fake());
+    s.set_bar("cluster,loop,record_options,click,panes,faults");
+    // Each in its button's text colour.
+    let text = Hsla::from(rgb(colors::text()));
+    let record = Hsla::from(rgb(current().state.record.rgb));
+    for (button, icon, colour) in [
+        ("Return to Start", AppIcon::ReturnToStart, text),
+        ("Rewind", AppIcon::Rewind, text),
+        ("Fast Forward", AppIcon::FastForward, text),
+        ("Play", AppIcon::Play, text),
+        ("Record", AppIcon::Record, record),
+        ("Record Options", AppIcon::MenuDown, text),
+        ("Loop", AppIcon::Loop, text),
+        // The scripted session has no click settings yet.
+        (
+            "Click Options",
+            AppIcon::MenuDown,
+            rgb(colors::disabled()).into(),
+        ),
+        ("Left Pane", AppIcon::LeftPane, text),
+        ("Bottom Pane", AppIcon::BottomPane, text),
+        ("Right Pane", AppIcon::RightPane, text),
+    ] {
+        assert_eq!(colour_of(&mut s, button, icon), colour, "{button}");
+    }
+    let click = s.element("button", "Click");
+    assert_eq!(holds(&s.icons(), &click), vec![], "Click is its word");
+
+    s.click("button", "Play");
+    assert_eq!(
+        colour_of(&mut s, "Stop", AppIcon::Stop),
+        rgb(colors::playing()).into()
+    );
+    s.click("button", "Stop");
+    colour_of(&mut s, "Play", AppIcon::Play);
+
+    s.click("button", "Record");
+    assert_eq!(
+        colour_of(&mut s, "Stop Recording", AppIcon::Recording),
+        record
+    );
+    s.click("button", "Stop Recording");
+    colour_of(&mut s, "Record", AppIcon::Record);
+
+    assert!(s.find("button", "Faults").is_none());
+    s.fake
+        .set_transport(|t| t.faults = vec!["stream-underrun".into()]);
+    s.update_model(|d| {
+        let _ = d.poll_transport();
+    });
+    assert_eq!(
+        colour_of(&mut s, "Faults", AppIcon::FaultIndicator),
+        rgb(colors::error()).into()
+    );
+}
+
+#[gpui::test]
+fn a_disabled_transport_button_draws_a_disabled_icon(cx: &mut TestAppContext) {
+    let mut s = scenes::no_sequence(cx);
+    let disabled = Hsla::from(rgb(colors::disabled()));
+    let text = Hsla::from(rgb(colors::text()));
+    assert_ne!(disabled, text);
+    let buttons = [
+        ("Return to Start", AppIcon::ReturnToStart),
+        ("Rewind", AppIcon::Rewind),
+        ("Fast Forward", AppIcon::FastForward),
+        ("Play", AppIcon::Play),
+        ("Record", AppIcon::Record),
+    ];
+    for (button, icon) in buttons {
+        assert!(!s.element("button", button).enabled, "{button}");
+        assert_eq!(colour_of(&mut s, button, icon), disabled, "{button}");
+    }
+    let mut s = scenes::document(cx, demo_fake());
+    for (button, icon) in &buttons[..4] {
+        assert!(s.element("button", button).enabled, "{button}");
+        assert_eq!(colour_of(&mut s, button, *icon), text, "{button}");
+    }
+}
+
+/// A command button's icon and the gap after it.
+const COMMAND_ICON: f32 = SIZE + 4.;
+
+#[gpui::test]
+fn a_command_button_fits_its_icon(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, demo_fake());
+    // Save under the Mixer button's word, so the two differ by the icon.
+    s.set_bar("cluster,command:window.mixer,command:file.save:Mixer");
+    let icons = s.icons();
+    let mixer = s.element("button", "Mixer").bounds;
+    let save = s.element("button", "Save").bounds;
+    assert_eq!(scenes::icons_in(&icons, save), vec![], "Save has no icon");
+    let held = scenes::icons_in(&icons, mixer);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].icon, AppIcon::Mixer);
+    // To the point: a layout may round each button's edges.
+    let wider = f32::from(mixer.size.width - save.size.width);
+    assert!((wider - COMMAND_ICON).abs() <= 1., "{wider} wider");
+    let icon = held[0].bounds;
+    assert_eq!(icon.size, size(px(SIZE), px(SIZE)));
+    assert_eq!(icon.left() - mixer.left(), px(12.), "the padding");
+    assert!(icon.top() >= mixer.top() && icon.bottom() <= mixer.bottom());
+
+    // The bar counts the icon: the button shows where it fits and folds a
+    // point before it would be cut (its text's width is rounded up).
+    s.set_bar("cluster,command:window.mixer");
+    let needs = f32::from(s.element("button", "Mixer").bounds.right()) + PADDING;
+    for (width, shown) in [(needs.ceil() + 1., true), (needs.floor() - 1., false)] {
+        s.cx.simulate_resize(size(px(width), px(scenes::HEIGHT)));
+        s.cx.run_until_parked();
+        assert_eq!(s.find("button", "Mixer").is_some(), shown, "at {width}");
+        assert_eq!(s.find("button", MORE).is_some(), !shown, "at {width}");
+    }
+}
+
+#[gpui::test]
+fn a_folded_loop_stays_text(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, demo_fake());
+    s.set_bar("cluster,bar,time,tempo,signature,loop");
+    s.cx.simulate_resize(size(px(440.), px(scenes::HEIGHT)));
+    s.cx.run_until_parked();
+    s.click("button", MORE);
+    assert!(s.find("menuitem", "Loop").is_some());
+    let icons = s.icons();
+    assert!(icons.iter().all(|i| i.icon != AppIcon::Loop), "{icons:?}");
+}
+
+/// What the buttons say under the pointer (GPUI's test platform doesn't
+/// expose a shown tooltip).
+#[test]
+fn the_transport_hover_titles_are_swifts() {
+    assert_eq!(
+        hold_help(false, true),
+        "Rewind one bar; hold to wind; \u{21e7}-click: previous marker"
+    );
+    assert_eq!(
+        hold_help(true, true),
+        "Fast Forward one bar; hold to wind; \u{21e7}-click: next marker"
+    );
+    assert_eq!(
+        hold_help(false, false),
+        "Rewind one bar; hold to wind; Shift-click: previous marker"
+    );
+    assert_eq!(
+        hold_help(true, false),
+        "Fast Forward one bar; hold to wind; Shift-click: next marker"
+    );
+    assert_eq!((PLAY_HELP, STOP_HELP), ("Play (Space)", "Stop (Space)"));
+    let key = Some("\u{2303}\u{2318}\u{2190}");
+    assert_eq!(
+        pane_help(PaneSide::Left, key),
+        "Left Pane (\u{2303}\u{2318}\u{2190})"
+    );
+    assert_eq!(pane_help(PaneSide::Right, None), "Right Pane");
 }
