@@ -202,6 +202,14 @@ fn kept_sources_stay_under_their_keys() {
     assert!(!r.kept);
     let (_, r) = source_keys(&[2], &two[..1], &connected, true);
     assert_eq!(r.gone, 1);
+    // Two "MIDI", then one: the name is the other's own again, and it gets
+    // it at once. It cut nothing off: the port's full name still matches.
+    let (both, _) = source_keys(&[2, 1], &two, &[], true);
+    assert_eq!((both[1].short, both[1].shared), (None, midi));
+    let connected = [(2, both[0]), (1, both[1])];
+    let (left, r) = source_keys(&[1], &one, &connected, true);
+    assert_eq!((left[0].short, left[0].shared), (midi, None));
+    assert_eq!((r.gone, r.kept), (1, false));
 }
 
 #[test]

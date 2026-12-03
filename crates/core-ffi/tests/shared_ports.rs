@@ -323,12 +323,16 @@ fn a_control_learned_on_a_shared_name_stays_out_of_the_tracks() {
     s.close().unwrap();
 }
 
+/// How long one send may take to come out (a busy machine stalls the
+/// engine for seconds).
+const SEND: Duration = Duration::from_secs(15);
+
 /// Sends `bytes` from `port`: whether they came out through the synth (a
 /// note-on of velocity 0 as the note-off it is).
 fn sounds(port: &str, bytes: [u8; 3]) -> bool {
     let off = |b: &[u8]| matches!(*b, [0x80, _, _] | [0x90, _, 0]).then(|| b.get(1).copied());
     debug_midi_from_source(port, 0, &bytes);
-    let until = Instant::now() + Duration::from_secs(1);
+    let until = Instant::now() + SEND;
     while Instant::now() < until {
         if drain_offline_log()
             .iter()
@@ -341,11 +345,25 @@ fn sounds(port: &str, bytes: [u8; 3]) -> bool {
     false
 }
 
-/// Whether a short note from `port` sounds.
+/// The port a song of [`song`]'s tracks hears whatever the others' names
+/// are: what it sends shows that the engine ran.
+const PIANO: (&str, &str) = ("Piano", "Piano");
+
+/// Whether a short note from `port` sounds. One from [`PIANO`], sent after
+/// it and waited for, shows that the engine took both.
 fn heard(port: &str) -> bool {
-    let on = sounds(port, [0x90, 70, 100]);
-    debug_midi_from_source(port, 0, &[0x80, 70, 0]);
-    on
+    drain_offline_log();
+    let mut log = Vec::new();
+    for status in [0x90, 0x80] {
+        debug_midi_from_source(port, 0, &[status, 70, 100]);
+        debug_midi_from_source(PIANO.0, 0, &[status, 71, 100]);
+        wait_until("the Piano's note", || {
+            log.extend(drain_offline_log().into_iter().map(|(_, b)| b));
+            let off = |b: &[u8]| status == 0x80 && b[0] == 0x90 && b[2] == 0;
+            log.iter().any(|b| b[1] == 71 && (b[0] == status || off(b)))
+        });
+    }
+    log.iter().any(|b| b[..] == [0x90, 70, 100])
 }
 
 /// A second port with the track's short name appears during a pass, and the
@@ -353,12 +371,13 @@ fn heard(port: &str) -> bool {
 /// is told apart once the pass is over.
 #[test]
 fn a_port_that_appears_during_a_pass_does_not_cut_the_track_off() {
-    let g = serial(&TWO[..1]);
-    let (s, seq, lanes) = song(&g, &[("Keys", Some("MIDI"))], false);
+    let g = serial(&[TWO[0], PIANO]);
+    let inputs = [("Keys", Some("MIDI")), ("Piano", Some("Piano"))];
+    let (s, seq, lanes) = song(&g, &inputs, false);
     s.record(seq.0, spec()).unwrap();
     wait_until("the roll", || s.transport().unwrap().playing);
     note(&s, "Big Keys MIDI", 60);
-    set_fake_midi_sources(Some(&TWO));
+    set_fake_midi_sources(Some(&[TWO[0], TWO[1], PIANO]));
     debug_connect_midi_sources();
     note(&s, "Big Keys MIDI", 62);
     note(&s, "Small Keys MIDI", 64);
@@ -369,8 +388,31 @@ fn a_port_that_appears_during_a_pass_does_not_cut_the_track_off() {
         s.idle().unwrap();
         !heard("Big Keys MIDI")
     });
-    assert_eq!(refused(&s, seq), line("Keys", "MIDI"));
+    s.record(seq.0, spec()).unwrap();
+    assert_eq!(problems(&s), [line("Keys", "MIDI")]);
+    s.stop().unwrap();
     s.close().unwrap();
+}
+
+/// Two "MIDI" ports, one unplugged during window A's pass, then Record in
+/// window B (which ends A's pass): B's track saved as "MIDI" hears the one
+/// left. The listener must not keep its key of when there were two.
+#[test]
+fn a_name_that_is_a_ports_own_again_is_heard_in_the_next_pass() {
+    let g = serial(&TWO);
+    let (a, a_seq, _) = song(&g, &[("All", None)], false);
+    let (b, b_seq, b_lanes) = song(&g, &[("Keys", Some("MIDI"))], false);
+    a.record(a_seq.0, spec()).unwrap();
+    wait_until("A's roll", || a.transport().unwrap().playing);
+    set_fake_midi_sources(Some(&TWO[..1]));
+    b.record(b_seq.0, spec()).unwrap();
+    assert!(problems(&b).is_empty());
+    wait_until("B's roll", || b.transport().unwrap().playing);
+    note(&b, "Big Keys MIDI", 60);
+    b.stop().unwrap();
+    assert_eq!(pitches(&b, b_seq, b_lanes[0]), [60]);
+    a.close().unwrap();
+    b.close().unwrap();
 }
 
 /// The same while a key or the pedal is held and no pass runs: the note
@@ -382,13 +424,14 @@ fn a_port_that_appears_under_a_held_key_does_not_hang_the_note() {
         ([0x90, 60, 100], [0x90, 60, 0]),
         ([0xB0, 64, 127], [0xB0, 64, 0]),
     ] {
-        let g = serial(&TWO[..1]);
-        let (s, seq, _) = song(&g, &[("Keys", Some("MIDI"))], false);
+        let g = serial(&[TWO[0], PIANO]);
+        let inputs = [("Keys", Some("MIDI")), ("Piano", Some("Piano"))];
+        let (s, seq, _) = song(&g, &inputs, false);
         s.play(seq.0).unwrap();
         wait_until("the engine", || s.transport().unwrap().playing);
         s.stop().unwrap();
         wait_until("thru", || sounds("Big Keys MIDI", down));
-        set_fake_midi_sources(Some(&TWO));
+        set_fake_midi_sources(Some(&[TWO[0], TWO[1], PIANO]));
         debug_connect_midi_sources();
         s.idle().unwrap();
         assert!(sounds("Big Keys MIDI", up), "{up:?} never came");

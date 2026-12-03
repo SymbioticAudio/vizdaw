@@ -114,10 +114,12 @@ pub struct Rematch {
 
 /// The keys of the sources `ports` (present, with their `ids`). With `keep`
 /// (a pass runs, or a note played thru is held) a source `connected`
-/// already stays under its key, whatever ports came since: else a track
-/// saved with its short name would stop hearing it, its note-offs too. One
-/// renamed, or another under a reused ID, gets its own. `added` is left to
-/// the caller.
+/// already stays under its key where the new one lacks its short name,
+/// whatever ports came since: else a track saved with that name would stop
+/// hearing it, its note-offs too. A short name that has become its own is
+/// given at once: the full name still matches, so it cuts nothing off, and
+/// a track saved with it may be the next pass's. One renamed, or another
+/// under a reused ID, gets its own. `added` is left to the caller.
 pub fn source_keys<I: PartialEq>(
     ids: &[I],
     ports: &[MidiPortInfo],
@@ -131,9 +133,10 @@ pub fn source_keys<I: PartialEq>(
     let keys = ids.iter().enumerate().map(|(i, id)| {
         let new = SourceKey::of(i, ports);
         let old = connected.iter().find(|(c, _)| c == id).map(|(_, k)| *k);
-        match old.filter(|k| keep && k.port == new.port) {
+        let loses = |k: &SourceKey| k.short.is_some() && k.short != new.short;
+        match old.filter(|k| keep && k.port == new.port && loses(k)) {
             Some(k) => {
-                found.kept |= k != new;
+                found.kept = true;
                 k
             }
             None => new,
