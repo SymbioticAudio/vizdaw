@@ -63,6 +63,8 @@ pub struct StripTokens {
     pub on_accent: u32,
     pub text_primary: u32,
     pub text_secondary: u32,
+    /// Bypassed dots, a disabled send's name, the unlit VCA mark.
+    pub text_disabled: u32,
     pub text_inverse: u32,
     // The eight strip colours (`swatch.*`).
     pub swatch_red: u32,
@@ -118,6 +120,7 @@ pub const CLASSIC_LIGHT: StripTokens = StripTokens {
     on_accent: 0xFFFFFF,
     text_primary: 0x000000,
     text_secondary: 0x3A3A3A,
+    text_disabled: 0x8A8A8A,
     text_inverse: 0xFFFFFF,
     swatch_red: 0xC8201C,
     swatch_orange: 0xC25A00,
@@ -192,6 +195,7 @@ impl StripTokens {
             on_accent: t.accent.on_accent.rgb,
             text_primary: t.text.primary.rgb,
             text_secondary: t.text.secondary.rgb,
+            text_disabled: t.text.disabled.rgb,
             text_inverse: t.text.inverse.rgb,
             swatch_red: t.swatch.red.rgb,
             swatch_orange: t.swatch.orange.rgb,

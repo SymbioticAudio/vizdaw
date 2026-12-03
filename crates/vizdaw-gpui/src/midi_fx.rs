@@ -263,7 +263,7 @@ fn slot(
         .justify_center()
         .cursor_pointer()
         .child(div().size(px(DOT)).rounded_full().bg(rgb(if row.bypass {
-            colors::disabled()
+            t.text_disabled
         } else {
             t.state_play
         })))

@@ -17,6 +17,7 @@ use super::relief::{self, Layer};
 use super::{ControlBinding, StepKeys, drag_state, drag_surface, has_focus};
 use crate::appearance::current;
 use crate::arrangement::colors;
+use crate::legend::Typed;
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
 
@@ -111,6 +112,7 @@ pub fn fader_on(
                 .justify_end()
                 .items_center()
                 .text_size(px(9.))
+                .digits()
                 .line_height(px(12.))
                 .text_color(rgb(t.fader_scale))
                 .child(label)

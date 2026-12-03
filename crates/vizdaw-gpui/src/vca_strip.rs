@@ -17,9 +17,10 @@ use vizdaw_app::mixer::layout::{RowHeights, StripLayout, StripRowKind};
 use vizdaw_app::mixer::{AutomationModes, VcaStripLabels};
 
 use crate::controls;
+use crate::legend::Typed;
 use crate::mixer_view::{
     BoxKind, ColumnKey, MenuEntry, MixerView, Place, RenameTarget, StripMenu, VcaParts, at, edge,
-    popup,
+    popup, type_scale,
 };
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
@@ -134,10 +135,9 @@ fn header(
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .legend_type(type_scale().body, Some(FontWeight::SEMIBOLD))
         .text_color(rgb(t.text_primary))
-        .child(v.name.clone())
+        .child(v.drawn_name.clone())
         .child(scope.control("text", &v.title, true))
         .on_mouse_down(MouseButton::Right, move |_, _, cx| {
             menu.update(cx, |w, cx| w.open_menu(id, StripMenu::Vca, cx))
@@ -184,9 +184,9 @@ fn header(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(10.))
+                .legend_type(type_scale().caption, None)
                 .text_color(rgb(t.text_secondary))
-                .child(v.kind_line.clone())
+                .child(v.drawn_kind.clone())
                 .child(scope.control("text", &v.kind_line, true)),
         )
         .into_any_element()

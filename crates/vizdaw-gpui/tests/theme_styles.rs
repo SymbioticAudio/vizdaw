@@ -868,3 +868,245 @@ fn strip_text_reads_on_every_surface_under_it() {
     }
     assert!(least >= 5.2, "{least}");
 }
+
+/// The groups' mixer with a strip, a VCA and a MIDI strip all named "Lead
+/// Vox": the strip (2, Kick's place) in group Drums with Snare, an EQ, two
+/// inserts, a pre-fader send and a disabled send to Bus 1; the VCA over
+/// both; the MIDI strip an external destination.
+fn legends_fake() -> vizdaw_app::testing::FakeSession {
+    use vizdaw_app::testing::{ext_dest, group_row, groups_fake, slot_row, vca_row};
+    use vizdaw_ffi::mixer::SendRow;
+    let f = groups_fake(
+        vec![vca_row(9, "Lead Vox", &[2, 3], -3.0)],
+        vec![group_row(1, "Drums", &[2, 3])],
+    );
+    f.edit_mixer(|m| {
+        let s = &mut m.strips[0];
+        s.name = "Lead Vox".into();
+        s.kind_label = "Audio: Out 1".into();
+        s.eq = Some(slot_row(40, "Tone"));
+        let mut off = slot_row(42, "Room");
+        off.bypass = true;
+        s.inserts = vec![slot_row(41, "Squash"), off];
+        s.sends = vec![
+            SendRow {
+                target: 5,
+                level_db: -6.0,
+                pre_fader: true,
+                enabled: true,
+            },
+            SendRow {
+                target: 5,
+                level_db: -12.0,
+                pre_fader: false,
+                enabled: false,
+            },
+        ];
+    });
+    f.set_destinations(vec![ext_dest(
+        7,
+        "Lead Vox",
+        vizdaw_ffi::mixer::MidiMixRow::default(),
+    )]);
+    f
+}
+
+/// `text` in theme `id`'s label case (Swift `stripLabel`).
+fn cased(id: &str, text: &str) -> String {
+    match id {
+        "classic-light" | "studio-dark" => text.to_owned(),
+        "flat" => text.to_lowercase(),
+        _ => text.to_uppercase(),
+    }
+}
+
+/// The name and kind as drawn: the strip's in `drawn()`, the VCA's and
+/// the MIDI strip's in their own lists.
+#[gpui::test]
+fn strip_legends_are_drawn_in_the_themes_case(cx: &mut TestAppContext) {
+    let mut s = mixer_support::setup(cx, legends_fake());
+    let names = [
+        "Lead Vox", "Lead Vox", "lead vox", "LEAD VOX", "LEAD VOX", "LEAD VOX",
+    ];
+    for (id, name) in IDS.into_iter().zip(names) {
+        drawn_in(&mut s, id);
+        let v = s.view();
+        let (strip, vca, midi) = v.read_with(&s.cx, |v, _| {
+            let strip = v.drawn().iter().find(|l| l.strip == 2).cloned();
+            (strip, v.vca_legends().to_vec(), v.midi_legends().to_vec())
+        });
+        let strip = strip.expect("Lead Vox drawn");
+        assert_eq!(
+            strip.legends,
+            (name.to_owned(), cased(id, "Audio: Out 1")),
+            "{id}: the strip"
+        );
+        assert_eq!(
+            vca,
+            [(9, (name.to_owned(), cased(id, "VCA \u{b7} 2 members")))],
+            "{id}: the VCA"
+        );
+        assert_eq!(
+            midi,
+            [(7, (name.to_owned(), cased(id, "MIDI")))],
+            "{id}: the MIDI strip"
+        );
+    }
+}
+
+/// What is drawn changes, what is recorded doesn't: every element's path,
+/// role, label, value and enabled state are Classic Light's in the others.
+#[gpui::test]
+fn the_tree_is_the_same_in_every_theme(cx: &mut TestAppContext) {
+    let mut s = mixer_support::setup(cx, legends_fake());
+    let tree = |s: &mut mixer_support::Setup| {
+        s.elements()
+            .into_iter()
+            .map(|e| (e.path, e.role, e.label, e.value, e.enabled))
+            .collect::<Vec<_>>()
+    };
+    drawn_in(&mut s, "classic-light");
+    let want = tree(&mut s);
+    // What the fake shows is in it, as typed.
+    for (role, label, value) in [
+        ("text", "Lead Vox", None),
+        ("text", "Audio: Out 1", None),
+        ("text", "VCA Lead Vox", None),
+        ("text", "VCA \u{b7} 2 members", None),
+        ("text", "MIDI", None),
+        ("text", "PRE", None),
+        ("menu", "Group Drums", Some("Drums")),
+    ] {
+        assert!(
+            want.iter()
+                .any(|(_, r, l, v, _)| r == role && l == label && v.as_deref() == value),
+            "no {role} {label:?} ({value:?}) in {want:#?}"
+        );
+    }
+    for id in IDS.into_iter().skip(1) {
+        drawn_in(&mut s, id);
+        let got = tree(&mut s);
+        let first = want.iter().zip(&got).find(|(a, b)| a != b);
+        assert!(
+            first.is_none() && want.len() == got.len(),
+            "{id}: first difference {first:#?} ({} against {})",
+            got.len(),
+            want.len()
+        );
+    }
+}
+
+/// In Console the name is drawn in capitals; its rename field starts from
+/// the name as typed, and Return with it unchanged renames nothing.
+#[gpui::test]
+fn a_rename_starts_from_the_typed_name(cx: &mut TestAppContext) {
+    let f = vizdaw_app::testing::mixer_fake();
+    f.edit_mixer(|m| m.strips[0].name = "Lead Vox".into());
+    let mut s = mixer_support::setup(cx, f);
+    drawn_in(&mut s, "console");
+    s.double_click("text", "Lead Vox");
+    let field = s.element("textfield", vizdaw_gpui::mixer_view::NAME);
+    assert_eq!(field.value.as_deref(), Some("Lead Vox"));
+    assert!(field.focused);
+    s.cx.simulate_keystrokes("enter");
+    s.cx.run_until_parked();
+    assert!(
+        !s.fake.calls().iter().any(|c| c.starts_with("rename_strip")),
+        "{:?}",
+        s.fake.calls()
+    );
+    assert!(s.find("textfield", vizdaw_gpui::mixer_view::NAME).is_none());
+    assert!(s.find("text", "Lead Vox").is_some());
+}
+
+/// With the mixer drawn, the legends take the technical family in Console,
+/// none in Flat, and the technical one again after switching back; an
+/// element given a legend type carries it.
+#[gpui::test]
+fn the_font_follows_the_theme(cx: &mut TestAppContext) {
+    use gpui::Styled as _;
+    use vizdaw_gpui::legend::{Typed, current_family, set_installed};
+    let mut s = mixer_support::setup(cx, vizdaw_app::testing::mixer_fake());
+    set_installed(&["DIN Alternate"]);
+    for (id, want) in [
+        ("console", Some("DIN Alternate")),
+        ("flat", None),
+        ("console", Some("DIN Alternate")),
+    ] {
+        let t = drawn_in(&mut s, id);
+        assert_eq!(current_family(), want, "{id}");
+        let mut el = gpui::div().legend_type(t.type_scale.body, None);
+        let got = el.style().text.font_family.as_ref().map(|f| f.as_ref());
+        assert_eq!(got, want, "{id}: the family set on the element");
+    }
+}
+
+/// Headings take the theme's case: lower case in Flat, capitals elsewhere.
+#[gpui::test]
+fn headings_follow_the_theme(cx: &mut TestAppContext) {
+    use vizdaw_gpui::mixer_view::heading_text;
+    app(cx);
+    use_theme(cx, "flat");
+    assert_eq!(heading_text("MIDI FX"), "midi fx");
+    use_theme(cx, "console");
+    assert_eq!(heading_text("MIDI FX"), "MIDI FX");
+    use_theme(cx, "classic-light");
+    assert_eq!(heading_text("Inserts"), "INSERTS");
+    let src =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mixer_view.rs"))
+            .unwrap();
+    assert!(!code_of(&src).contains("to_uppercase()"));
+    assert!(code_of(&src).contains(".child(heading_text(text))"));
+}
+
+/// `src` without its comments.
+fn code_of(src: &str) -> String {
+    src.lines()
+        .map(|l| l.split("//").next().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// No strip draws a name or kind as typed: each draws the parts' drawn
+/// legend (the typed text stays for the tree, renames and menus), and the
+/// group tag is a legend face.
+#[test]
+fn no_strip_draws_a_typed_legend() {
+    let typed = [
+        "s.name",
+        "s.kind_label",
+        "v.name",
+        "v.kind_line",
+        "x.name",
+        "x.kind_label",
+        "g.name",
+    ];
+    let mut bad = vec![];
+    for file in ["mixer_view.rs", "vca_strip.rs", "midi_strip.rs"] {
+        let src =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file))
+                .unwrap();
+        let code = code_of(&src);
+        for t in typed {
+            for open in [".child(", ".child(&"] {
+                let needle = format!("{open}{t}");
+                for (at, _) in code.match_indices(&needle) {
+                    let next = code[at + needle.len()..].chars().next();
+                    if !next.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        bad.push(format!("{file}: {needle}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+    let src =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mixer_view.rs"))
+            .unwrap();
+    let tag = src
+        .split("fn group_tag(")
+        .nth(1)
+        .and_then(|r| r.split("\nfn ").next())
+        .expect("group_tag");
+    assert!(tag.contains("legend_menu_face("), "the group tag");
+}
