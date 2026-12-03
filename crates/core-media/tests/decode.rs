@@ -416,6 +416,36 @@ fn a_96_khz_m4a_keeps_its_rate() {
     assert_eq!(decoded(&src, 96_000).unwrap().len(), 10 * 1024 - 2112);
 }
 
+/// Final review M-1: a 96 kHz AAC whose sample entry and time scale both say
+/// 48 000, with true timing (512 ticks a packet), keeps its whole length: the
+/// library's frame count is in the entry's rate, not the decoder's.
+#[test]
+fn an_m4a_whose_decoder_runs_at_another_rate_keeps_its_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("pkg");
+    let packets: Vec<(Vec<u8>, u32)> = (0..10).map(|_| (SILENT_AAC.to_vec(), 512)).collect();
+    // LC, 96 kHz (index 0), mono.
+    let src = file(
+        dir.path(),
+        "x.m4a",
+        &mp4(
+            Codec::Aac(&[0x10, 0x08]),
+            1,
+            48_000,
+            &packets,
+            &Said::default(),
+        ),
+    );
+    let info = FileImporter.probe(&src).unwrap();
+    assert_eq!(
+        (info.sample_rate, info.frames),
+        (96_000.0, 10 * 1024 - 2112)
+    );
+    assert_eq!(decoded(&src, 96_000).unwrap().len(), 10 * 1024 - 2112);
+    let got = import_at(&src, &pkg, 96_000).unwrap();
+    assert_eq!(got[0].length_frames, 10 * 1024 - 2112);
+}
+
 /// F4: HE-AAC said as LC with an SBR extension after it, or as its own
 /// object type, is refused, never read as its lower half.
 #[test]

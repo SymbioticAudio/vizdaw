@@ -309,10 +309,16 @@ fn alac_bits(cookie: &[u8]) -> u32 {
     c.get(5).map_or(0, |b| u32::from(*b))
 }
 
-/// The track's length in frames at `rate`: its frame count, else its
-/// duration in its time base.
+/// The track's length in frames at `rate`: its frame count when the track
+/// says that rate, else its duration in its time base. The library counts an
+/// M4A's frames whenever its sample entry's rate equals its time scale, even
+/// when the decoder runs at another rate (final review M-1).
 fn track_frames(track: &Track, rate: u32) -> Option<u64> {
-    if let Some(n) = track.num_frames {
+    let said = match &track.codec_params {
+        Some(CodecParameters::Audio(p)) => p.sample_rate,
+        _ => None,
+    };
+    if let Some(n) = track.num_frames.filter(|_| said == Some(rate)) {
         return Some(n);
     }
     let tb = track.time_base?;
