@@ -51,6 +51,7 @@
 
 use crate::appearance::ThemedCorners as _;
 use crate::midi_fx::FxLane;
+use crate::midi_fx::settings::{FxPicker, HeldSlider};
 use crate::popup_list::{PopupList, popup_anchor};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -68,6 +69,7 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::builtin_synth_window::builtin_synth_destination;
+use vizdaw_app::input_fx::SettingsSlot;
 use vizdaw_app::lane_inputs::LaneInputs;
 use vizdaw_app::mixer::layout::{
     RowHeights, StripGrid, StripLayout, StripRowKind, midi_rows, rows_of, vca_rows,
@@ -341,6 +343,11 @@ pub struct MixerView {
     bar_menu: Option<BarMenu>,
     /// The open plug-in browser's field.
     browser: Option<BrowserField>,
+    /// The MIDI FX popover's open list and the popover it belongs to: it
+    /// shows, and Escape closes it, only while that popover shows.
+    pub(crate) fx_picker: Option<(SettingsSlot, FxPicker)>,
+    /// The MIDI FX popover's slider held.
+    pub(crate) fx_slider: Option<HeldSlider>,
     /// Where the open browser's opener was drawn: a press on it is its
     /// own toggle, not a press outside.
     browser_opener: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -397,6 +404,10 @@ impl MixerView {
                     }
                 });
             }
+            // A MIDI FX slider held as the placement goes: one edit.
+            if let Some(held) = v.fx_slider.take() {
+                gone.with(cx, |_, d| held.commit(d));
+            }
             if v.appeared {
                 gone.with(cx, |m, d| m.disappeared(d, p, Instant::now()));
             }
@@ -427,6 +438,8 @@ impl MixerView {
             pointer_menu: None,
             bar_menu: None,
             browser: None,
+            fx_picker: None,
+            fx_slider: None,
             browser_opener: Rc::default(),
             appeared: false,
             hold: None,
@@ -756,8 +769,9 @@ impl MixerView {
 
     /// Escape: each press closes one thing of this placement and answers
     /// true. First an open menu (a strip's or the bar's, with its
-    /// submenus), then the plug-in browser, then the MIDI FX settings
-    /// popover shown here (another placement's stays).
+    /// submenus), then the plug-in browser, then the MIDI FX popover's open
+    /// list, then the MIDI FX settings popover shown here (another
+    /// placement's stays).
     pub(crate) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.menu.is_some() || self.bar_menu.is_some() {
             self.close_menu(cx);
@@ -766,6 +780,16 @@ impl MixerView {
         if self.browser.is_some() {
             self.close_browser(cx);
             return true;
+        }
+        if let Some((slot, _)) = self.fx_picker.take() {
+            cx.notify();
+            let shown = self
+                .mixer
+                .read(cx, |_, d| d.input_fx().settings() == Some(slot))
+                .unwrap_or(false);
+            if shown {
+                return true;
+            }
         }
         let p = self.mixer.placement;
         let shown = self.mixer.with(cx, |_, d| {
@@ -1432,6 +1456,7 @@ fn gather(
             }
             Column::Mixer(MixerColumn::Midi(x)) => midi_parts(
                 m,
+                d,
                 mixer,
                 Some(x),
                 m.midi_lane(d, x.id, p),
@@ -1442,7 +1467,7 @@ fn gather(
             // The left pane's own MIDI strip is not marked: it shows by
             // focus.
             Column::Track { lane, dest } => {
-                midi_parts(m, mixer, *dest, Some(lane), false, index).map(ColumnParts::Midi)
+                midi_parts(m, d, mixer, *dest, Some(lane), false, index).map(ColumnParts::Midi)
             }
         };
         strips.extend(part);
@@ -1572,7 +1597,9 @@ fn audio_parts(
         group,
         offset,
         midi_fx: m.shows_midi_fx(s).then(|| crate::midi_fx::Fx {
-            lane: m.midi_fx_lane(d, s, mixer.placement).map(FxLane::of),
+            lane: m
+                .midi_fx_lane(d, s, mixer.placement)
+                .map(|l| FxLane::of(d, l)),
             key: s.id,
             name: s.name.clone(),
             empty_help: NO_TRACK_THROUGH_STRIP,
@@ -1652,6 +1679,7 @@ fn vca_parts(m: &MixerModel, mixer: &MixerRef, vca: u64, index: usize) -> Option
 /// pan, fader, volume and M off and R still arming the track.
 fn midi_parts(
     m: &MixerModel,
+    d: &DocumentModel,
     mixer: &MixerRef,
     x: Option<&DestRow>,
     lane: Option<&LaneRow>,
@@ -1765,7 +1793,7 @@ fn midi_parts(
         activity: dest.map_or(0., |dest| m.midi_activity(dest)),
         selected,
         midi_fx: crate::midi_fx::Fx {
-            lane: lane.map(FxLane::of),
+            lane: lane.map(|l| FxLane::of(d, l)),
             key: midi_fx_key(dest, lane.map_or(0, |l| l.id)),
             name: name.clone(),
             empty_help: MidiStripLabels::NO_TRACK_HELP,
@@ -1816,6 +1844,16 @@ pub fn render(
         let v = view.read(cx);
         (v.mixer.clone(), v.appeared)
     };
+    // A MIDI FX list belongs to the popover it was opened in: once that
+    // closed, a popover opened later starts with its lists closed.
+    let settings = mixer.read(cx, |_, d| d.input_fx().settings()).flatten();
+    if view
+        .read(cx)
+        .fx_picker
+        .is_some_and(|(s, _)| Some(s) != settings)
+    {
+        view.update(cx, |v, _| v.fx_picker = None);
+    }
     // The poll's clock (the test platform's is its own).
     let now = cx.background_executor().now();
     let doc = mixer.doc;
@@ -1864,32 +1902,47 @@ pub fn render(
     let clip = area_scope.clip();
     let t = tokens();
     let dragging = weak.clone();
-    // An insert's drag follows the pointer anywhere in the window: these
-    // listeners are registered on every paint and see at the event whether
-    // an insert is pressed (the mouse-up may come before the frame after
-    // the press). They listen in the capture phase, so no element that
-    // stops the event can keep the drop from them; and a press while a drag
-    // is still open (its mouse-up was lost) ends that drag first, moving
-    // nothing.
+    // An insert's drag, and a MIDI FX slider's, follow the pointer
+    // anywhere in the window: these listeners are registered on every
+    // paint and see at the event whether one is pressed (the mouse-up may
+    // come before the frame after the press). They listen in the capture
+    // phase, so no element that stops the event can keep the drop from
+    // them; and a press while a drag is still open (its mouse-up was lost)
+    // ends that drag first: an insert moves nothing, a slider edits once.
     let listeners = canvas(
         |_, _, _| {},
         move |_, _, window, _| {
             let pressed = dragging.clone();
             window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    pressed.update(cx, |v, cx| v.cancel_insert_drag(cx)).ok();
+                    pressed
+                        .update(cx, |v, cx| {
+                            v.cancel_insert_drag(cx);
+                            v.release_fx_slider(cx);
+                        })
+                        .ok();
                 }
             });
             let moved = dragging.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    moved.update(cx, |v, cx| v.drag_insert(e, cx)).ok();
+                    moved
+                        .update(cx, |v, cx| {
+                            v.drag_insert(e, cx);
+                            v.move_fx_slider(e, cx);
+                        })
+                        .ok();
                 }
             });
             let dropped = dragging.clone();
             window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                    dropped.update(cx, |v, cx| v.drop_insert(cx)).ok();
+                    dropped
+                        .update(cx, |v, cx| {
+                            v.drop_insert(cx);
+                            v.release_fx_slider(cx);
+                        })
+                        .ok();
                 }
             });
         },
