@@ -6,7 +6,7 @@ mod common;
 
 use common::{
     Codec, CountingAlloc, SILENT_AAC, Said, aiff16, alac_m4a, flac, flac_at, is_tone, m4a, measure,
-    mp3_frame, mp4, scaled, sine, smpb,
+    mp3_frame, mp4, nested_chaps, scaled, sine, smpb,
 };
 use core_media::MediaError;
 use core_media::caf::CafReader;
@@ -819,4 +819,106 @@ fn odd_boxes_never_hang() {
             assert!(got.len() as u64 <= info.frames, "{k}");
         }
     }
+}
+
+/// Task 4 review C1: Symphonia's ID3v2 reader nests CHAP frames without a
+/// limit, copying the rest of the tag at each level, which no `catch_unwind`
+/// survives. Leading tags are skipped before it sees the file, and an AIFF's
+/// `ID3 ` chunk is hidden from it: the audio reads, quickly and in bounded
+/// memory.
+#[test]
+fn a_nested_id3_tag_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let frames = mp3_frame(9).repeat(40);
+    // 64 KiB first: without the fix it fails here, short of 1 MiB's 20 GB.
+    for levels in [2_400, 39_000] {
+        let tag = nested_chaps(levels);
+        let mut aiff_tag = tag.clone();
+        if aiff_tag.len() % 2 == 1 {
+            aiff_tag.push(0);
+        }
+        let aiff = {
+            let plain = aiff16(1, 100, &[0x12; 200]);
+            let mut body = plain[8..].to_vec();
+            body.extend_from_slice(b"ID3 ");
+            body.extend_from_slice(&(aiff_tag.len() as u32).to_be_bytes());
+            body.extend(&aiff_tag);
+            [
+                b"FORM".to_vec(),
+                (body.len() as u32).to_be_bytes().to_vec(),
+                body,
+            ]
+            .concat()
+        };
+        let cases = [
+            (
+                "a.mp3",
+                [tag.clone(), frames.clone()].concat(),
+                40 * 1152,
+                2,
+            ),
+            // Two tags in a row, the first with a footer.
+            (
+                "b.mp3",
+                [
+                    b"ID3\x04\x00\x10\x00\x00\x00\x02\0\0".to_vec(),
+                    b"3DI\x04\x00\x10\x00\x00\x00\x02".to_vec(),
+                    tag.clone(),
+                    frames.clone(),
+                ]
+                .concat(),
+                40 * 1152,
+                2,
+            ),
+            ("c.aif", aiff, 100, 1),
+        ];
+        for (name, bytes, want, channels) in cases {
+            let src = file(dir.path(), name, &bytes);
+            let t = Instant::now();
+            let ((probed, got), seen) = measure(|| {
+                let probed = FileImporter.probe(&src);
+                let rate = probed.as_ref().map_or(48_000, |i| i.sample_rate as u32);
+                (probed, decoded(&src, rate))
+            });
+            let took = t.elapsed();
+            println!(
+                "{name}, {levels} levels: {took:?}, peak {} bytes",
+                seen.peak
+            );
+            assert!(seen.peak < 16 << 20, "{name}: peak {} bytes", seen.peak);
+            assert!(took < Duration::from_secs(5), "{name}: {took:?}");
+            assert_eq!(probed.unwrap().frames, want, "{name}");
+            assert_eq!(got.unwrap().len(), want as usize * channels, "{name}");
+        }
+    }
+    // A title that looks like another kind's start: skipped with its tag,
+    // never taken for a FLAC stream.
+    let mut title = b"TIT2\0\0\0\x09\0\0\0fLaC\0\0\0\x22".to_vec();
+    title.truncate(19);
+    let tag = [b"ID3\x03\x00\x00\x00\x00\x00\x13".to_vec(), title].concat();
+    // A nested tag after junk past the first tag: the probe looks through it
+    // for a known start, and its ID3v2 reader isn't one.
+    let after_junk = [
+        b"ID3\x03\x00\x00\x00\x00\x00\x00".to_vec(),
+        b"xyz".to_vec(),
+        nested_chaps(2_400),
+        frames.clone(),
+    ]
+    .concat();
+    for (name, bytes) in [
+        ("e.mp3", [tag, frames.clone()].concat()),
+        ("f.mp3", after_junk),
+    ] {
+        let src = file(dir.path(), name, &bytes);
+        let (got, seen) = measure(|| decoded(&src, 44_100));
+        println!("{name}: peak {} bytes", seen.peak);
+        assert!(seen.peak < 16 << 20, "{name}: peak {} bytes", seen.peak);
+        assert_eq!(got.unwrap().len(), 2 * 40 * 1152, "{name}");
+    }
+    // A tag that says it is longer than the file.
+    let mut cut = nested_chaps(100);
+    cut.truncate(1_000);
+    let src = file(dir.path(), "d.mp3", &cut);
+    let e = FileImporter.probe(&src).unwrap_err();
+    assert_eq!(e.to_string(), refusal(&src, "damaged 0.0 s in"));
 }

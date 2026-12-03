@@ -2,7 +2,9 @@
 //! track H4, Task 4), behind two functions: the decoders are Symphonia's.
 //!
 //! What is ours: the file is opened as a regular file only, through a source
-//! that stops reading once the import is cancelled; both functions catch a
+//! that stops reading once the import is cancelled and that Symphonia's ID3v2
+//! reader never sees (its frames nest without a limit, which ends the
+//! process: Task 4 review C1); both functions catch a
 //! decoder's panic as a refusal of the file; the channels are checked before a
 //! decoder is made; a packet that fails, or a FLAC frame that is missing, is
 //! damage (Ruling 8); and an MP3 or M4A starts and ends where the system
@@ -13,6 +15,7 @@ use crate::import::{KIND_MESSAGE, SourceInfo, open_regular};
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +27,7 @@ use symphonia::core::codecs::audio::well_known::{
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::common::Limit;
 use symphonia::core::errors::Error;
-use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::probe::{Hint, Probe};
 use symphonia::core::formats::well_known::{
     FORMAT_ID_AIFF, FORMAT_ID_FLAC, FORMAT_ID_ISOMP4, FORMAT_ID_MP3,
 };
@@ -49,6 +52,11 @@ const AAC_PRIMING: u64 = 2112;
 /// (F14). Symphonia 0.6.1's readers take the option but don't use it yet.
 const TAG_BYTES: usize = 64 * 1024;
 const PICTURE_BYTES: usize = 0;
+
+/// The most ID3v2 tags skipped at the start of a file.
+const MAX_ID3_TAGS: u32 = 64;
+/// The most chunks of an AIFF looked through for `ID3 ` chunks.
+const MAX_AIFF_CHUNKS: u32 = 4096;
 
 /// What the file holds, from its format and codec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,12 +84,18 @@ impl Kind {
     }
 }
 
-/// The file as Symphonia reads it: its `read` fails once `cancel` is set, so
-/// a demuxer that looks through a long stretch inside one call stops too
+/// The file as Symphonia reads it: from `base` (past any leading ID3v2 tags)
+/// to the end, with each AIFF chunk ID at `hidden` reading as `JUNK`, so its
+/// ID3v2 reader is never given a tag. Its `read` fails once `cancel` is set,
+/// so a demuxer that looks through a long stretch inside one call stops too
 /// (F9). The error isn't `Interrupted`, which would be tried again.
 struct Source<'a> {
     file: File,
+    base: u64,
     len: u64,
+    /// Where the next read starts, from `base`.
+    pos: u64,
+    hidden: Vec<u64>,
     cancel: &'a AtomicBool,
 }
 
@@ -90,13 +104,37 @@ impl Read for Source<'_> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(std::io::Error::other("cancelled"));
         }
-        self.file.read(buf)
+        let at = self.base.saturating_add(self.pos);
+        let left = usize::try_from(self.len.saturating_sub(at)).unwrap_or(usize::MAX);
+        let n = buf.len().min(left);
+        let Some(buf) = buf.get_mut(..n) else {
+            return Ok(0);
+        };
+        let n = self.file.read_at(buf, at)?;
+        for &id in &self.hidden {
+            for (i, b) in (id..id + 4).zip(b"JUNK") {
+                if let Some(x) = i.checked_sub(at).and_then(|k| buf.get_mut(k as usize))
+                    && i < at + n as u64
+                {
+                    *x = *b;
+                }
+            }
+        }
+        self.pos += n as u64;
+        Ok(n)
     }
 }
 
 impl Seek for Source<'_> {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.file.seek(pos)
+        let end = self.len.saturating_sub(self.base);
+        let to = match pos {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => end.checked_add_signed(d),
+        };
+        self.pos = to.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        Ok(self.pos)
     }
 }
 
@@ -106,8 +144,112 @@ impl MediaSource for Source<'_> {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        Some(self.len)
+        Some(self.len.saturating_sub(self.base))
     }
+}
+
+/// Up to `N` bytes of `file` at `at`; fewer at its end.
+fn head<const N: usize>(file: &File, at: u64) -> std::io::Result<([u8; N], usize)> {
+    let mut buf = [0; N];
+    let mut got = 0;
+    while let Some(rest) = buf.get_mut(got..)
+        && !rest.is_empty()
+    {
+        match file.read_at(rest, at + got as u64) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((buf, got))
+}
+
+/// Where the audio starts: past the ID3v2 tags at the start of `file` (each
+/// 10 bytes, its syncsafe size, and 10 more with a footer). `None` for a tag
+/// that runs past the end, or more than [`MAX_ID3_TAGS`] of them.
+fn past_id3(file: &File, len: u64) -> std::io::Result<Option<u64>> {
+    let mut at = 0u64;
+    for _ in 0..=MAX_ID3_TAGS {
+        let (h, got) = head::<10>(file, at)?;
+        if got < 10 || h.get(..3) != Some(b"ID3".as_slice()) {
+            return Ok(Some(at));
+        }
+        let size = h
+            .get(6..10)
+            .unwrap_or_default()
+            .iter()
+            .fold(0u64, |s, b| (s << 7) | u64::from(b & 0x7F));
+        let footer = if h.get(5).is_some_and(|f| f & 0x10 != 0) {
+            10
+        } else {
+            0
+        };
+        at = at + 10 + size + footer;
+        if at > len {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
+/// Where the `ID3 ` chunk IDs of an AIFF at `base` are, chunk by chunk as
+/// Symphonia's reader walks them (its reader of those chunks is the same
+/// ID3v2 reader). Not an AIFF: none. `None` past [`MAX_AIFF_CHUNKS`].
+fn aiff_id3_chunks(file: &File, base: u64) -> std::io::Result<Option<Vec<u64>>> {
+    let (h, got) = head::<12>(file, base)?;
+    let form = h.get(8..12);
+    if got < 12
+        || h.get(..4) != Some(b"FORM".as_slice())
+        || !matches!(form, Some(b"AIFF" | b"AIFC"))
+    {
+        return Ok(Some(Vec::new()));
+    }
+    let size = h
+        .get(4..8)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u32::from_be_bytes);
+    let limit = u64::from(size).saturating_sub(4);
+    let start = base + 12;
+    let mut found = Vec::new();
+    let mut used = 0u64;
+    for _ in 0..MAX_AIFF_CHUNKS {
+        used += used & 1;
+        if used + 8 > limit {
+            return Ok(Some(found));
+        }
+        let (c, got) = head::<8>(file, start + used)?;
+        if got < 8 {
+            return Ok(Some(found));
+        }
+        let length = c
+            .get(4..8)
+            .and_then(|b| b.try_into().ok())
+            .map_or(0, u32::from_be_bytes);
+        if c.get(..4) == Some(b"ID3 ".as_slice()) {
+            found.push(start + used);
+        }
+        used += 8;
+        // Where Symphonia's reader refuses the file.
+        if limit - used < u64::from(length) {
+            return Ok(Some(found));
+        }
+        used += u64::from(length);
+    }
+    Ok(None)
+}
+
+/// Symphonia's probe for the kinds decoded here, without its ID3v2 reader.
+fn probe_formats() -> Probe {
+    use symphonia::default::{formats, meta};
+    let mut p = Probe::new();
+    p.register_format::<formats::AdtsReader<'_>>();
+    p.register_format::<formats::FlacReader<'_>>();
+    p.register_format::<formats::IsoMp4Reader<'_>>();
+    p.register_format::<formats::MpaReader<'_>>();
+    p.register_format::<formats::AiffReader<'_>>();
+    p.register_metadata::<meta::Id3v1Reader<'_>>();
+    p
 }
 
 /// An open file, ready to decode.
@@ -285,14 +427,23 @@ fn track_frames(track: &Track, rate: u32) -> Option<u64> {
 fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaError> {
     let file = open_regular(path)?;
     let len = file.metadata()?.len();
+    let base = past_id3(&file, len)?.ok_or_else(|| damaged(path, 0.0))?;
+    let hidden = aiff_id3_chunks(&file, base)?.ok_or_else(|| damaged(path, 0.0))?;
     // The same open file, for the M4A boxes Symphonia doesn't act on.
     let boxes = file.try_clone()?;
-    let source = Source { file, len, cancel };
+    let source = Source {
+        file,
+        base,
+        len,
+        pos: 0,
+        hidden,
+        cancel,
+    };
     let stream = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
     let meta = MetadataOptions::default()
         .limit_tag_bytes(Limit::Maximum(TAG_BYTES))
         .limit_visual_bytes(Limit::Maximum(PICTURE_BYTES));
-    let reader = symphonia::default::get_probe()
+    let reader = probe_formats()
         .probe(&Hint::new(), stream, FormatOptions::default(), meta)
         .map_err(|_| failed(path, cancel, 0.0))?;
     let format = reader.format_info().format;

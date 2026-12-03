@@ -166,6 +166,21 @@ pub fn aiff16(channels: u16, frames: u32, data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// An ID3v2.3 tag of `levels` CHAP frames, each inside the last (27 bytes a
+/// level, no end but the size), as a hostile file nests them.
+pub fn nested_chaps(levels: usize) -> Vec<u8> {
+    let total = 27 * levels;
+    let mut out = b"ID3\x03\x00\x00".to_vec();
+    let size = total as u32;
+    out.extend((0..4).rev().map(|k| ((size >> (7 * k)) & 0x7F) as u8));
+    for k in 0..levels {
+        out.extend_from_slice(b"CHAP");
+        out.extend_from_slice(&((27 * (levels - k) - 10) as u32).to_be_bytes());
+        out.extend_from_slice(&[0; 2 + 1 + 16]);
+    }
+    out
+}
+
 /// One silent MPEG-1 Layer III frame, 44.1 kHz stereo, no CRC, of the
 /// bit rate with this index (1: 32 kbit/s, 9: 128, 14: 320): a header,
 /// then zeros (side info and body).

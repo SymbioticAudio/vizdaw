@@ -9,7 +9,7 @@ mod common;
 
 use common::{
     Allocated, Codec, CountingAlloc, SILENT_AAC, Said, aiff16, alac_m4a, cases, flac, m4a, measure,
-    mp3_frame, mp4, smpb,
+    mp3_frame, mp4, nested_chaps, smpb,
 };
 use core_media::MediaError;
 use core_media::export::{Container, ExportFormat, PcmWriter};
@@ -192,9 +192,28 @@ fn trimmed() -> Said {
     }
 }
 
+/// An AIFF with an `ID3 ` chunk of nested CHAP frames.
+fn aiff_with_id3() -> Vec<u8> {
+    let tag = nested_chaps(40);
+    let mut body = aiff16(2, 100, &[0x12; 400])[8..].to_vec();
+    body.extend_from_slice(b"ID3 ");
+    body.extend_from_slice(&(tag.len() as u32).to_be_bytes());
+    body.extend(&tag);
+    if tag.len() % 2 == 1 {
+        body.push(0);
+    }
+    [
+        b"FORM".to_vec(),
+        (body.len() as u32).to_be_bytes().to_vec(),
+        body,
+    ]
+    .concat()
+}
+
 /// The valid files the damage starts from: AIFF, AIFF-C, FLAC (two blocks),
-/// MP3 bare and after an ID3 tag, an AAC M4A plain and with an edit list and
-/// a tag, and an ALAC M4A with them.
+/// MP3 bare and after an ID3 tag, MP3 and AIFF with a tag of nested CHAP
+/// frames (Task 4 review C1), an AAC M4A plain and with an edit list and a
+/// tag, and an ALAC M4A with them.
 fn fixtures() -> Vec<Vec<u8>> {
     let samples: Vec<i16> = (0..5_000).map(|i| ((i * 7_919) % 65_536) as i16).collect();
     let mut id3 = b"ID3\x04\x00\x00\x00\x00\x00\x0A".to_vec();
@@ -206,6 +225,8 @@ fn fixtures() -> Vec<Vec<u8>> {
         flac(&samples, 5_000),
         mp3_frame(9).repeat(8),
         id3,
+        [nested_chaps(40), mp3_frame(9).repeat(6)].concat(),
+        aiff_with_id3(),
         m4a(
             &[0x11, 0x88, 0x56, 0xE5, 0x00],
             1,
