@@ -1,0 +1,622 @@
+# 27.1.0 Slice s88: the S-Series MK3 Keyboard Fixes and the Loop Range Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** fix what the owner's first hardware session with the keyboard showed, and add a loop range set by locators on the ruler.
+
+Four fixes for the keyboard:
+- its Main port cannot be the surface's port;
+- a track picked in the arrangement reaches it;
+- every mode report brings a full resend;
+- its bank follows VizDAW's shown mixer.
+
+The loop range has a ruler brace, Start and End fields, commands, undo and a saved range.
+
+**Architecture:**
+- **Keyboard (Tasks 1–7).**
+  - The codec (`core-surface/src/kontrol.rs`) gets a port-name helper and the resend rule.
+  - The core's registry (`core-ffi/src/surfaces.rs`) refuses the keyboard's other ports and moves the keyboard's bank on request.
+  - `vizdaw-app` turns arrangement selections and shown mixers into the two existing kinds of core call: selection and bank.
+  - Task 7 is gated on the owner's capture.
+- **Loop range (Tasks 8–12).**
+  - The range is a field of the sequence, `Sequence.loop_range`, changed by one command, `SequenceCmd::SetLoopRange`.
+  - The engine already loops `schedule.loop_range` and follows it on every reload, so the compiler only fills it from the field.
+  - The app reads `SequenceInfo.loop_range` and edits through `EditCommand::Sequence`. The commands, the fields and the ruler are all thin over that one edit.
+
+**Tech Stack:** Rust 2024; GPUI at the slice 1 pin; uniffi records in `core-ffi`. No new dependency; `Cargo.lock` doesn't change.
+
+**Spec:** `docs/superpowers/specs/2026-12-03-s88-and-loop-range-design.md` (read it first).
+- The diagnosis, with file:line evidence for every finding: `/private/tmp/claude-503/-Users-lattawb-workspace-SVP/1356a9a3-a485-46f6-abef-46c956d44807/scratchpad/s88-diag/diagnosis.md`. That file is in a scratch folder: if it is gone, the design's "Approach" holds everything a task needs.
+- The keyboard plan: `docs/superpowers/plans/2026-11-03-kontrol-mk3.md`, Rulings 2–6.
+- The Swift app had no loop range. For the keyboard it ran the same core: `git show "swift-parity-baseline:<path>"`, quoted.
+
+## Global Constraints
+
+- **No vendor, DAW or plug-in brand names** in code, UI text, docs, commits or reports. The list is in slice 10q's plan, Global Constraints. Licence notices are exempt.
+  - Say "the S-Series MK3 keyboard", or the surface type's existing name, Kontrol MK3.
+  - Port-name test strings use the keyboard's own port names, as `tests/kontrol.rs` does (`KONTROL S88 MK3 DAW`, `… Main`). They name no vendor.
+- **The UI says "track", never "lane".** GPUI tests press `secondary-` keys.
+- **Colours come from theme tokens only:** `no_source_file_keeps_a_colour_literal` stays green.
+- **Everything works on Linux** (X11 and XWayland). Linux CI runs the GPUI tests and the e2e offline in a 1152×720 window.
+- **Every cargo command runs under a process-group alarm,** with `export PATH="$HOME/.cargo/bin:$PATH"` (macOS has no `timeout`), and that includes `fmt` and `clippy`:
+  ```
+  CARGO_BUILD_JOBS=4 perl -e '$t=shift;$p=fork;if(!$p){setpgrp(0,0);exec @ARGV}$SIG{ALRM}=sub{kill 9,-$p;exit 142};alarm $t;waitpid($p,0);exit($?>>8)' 3000 cargo test -p vizdaw-app
+  ```
+  - Use 1500 seconds for one test target or `cargo fmt`, and 3000 for a crate's full tests, the workspace clippy and the e2e.
+  - Exit 142 is a hang to diagnose, never a pass.
+  - Leave nothing running, and never kill a process you did not start. Run every suite in the foreground.
+- **Write the failing test first,** and see it fail for the stated reason.
+- **Before every commit,** under the alarm:
+  - `cargo fmt --all -- --check`. CI stops there.
+  - `cargo clippy --workspace --all-targets -- -D warnings`.
+  - The tests the task names.
+  - No `#[allow(dead_code)]`, and no unused item waiting for a later task.
+- **e2e on the Mac:**
+  - Build with `cargo build -p vizdaw-gpui -p vizdaw-scan`.
+  - Run with `VIZDAW_E2E_APP=target/debug/vizdaw-gpui VIZDAW_AUDIO=offline cargo test -p vizctl --test e2e_gpui -- --ignored --exact <name>`.
+  - New e2e tests go at the end of `crates/vizctl/tests/e2e_gpui.rs`. Wait on conditions, never sleep.
+  - **Before the PR,** run the full Mac e2e: `cargo test -p vizctl --test e2e_gpui -- --ignored`.
+- **Linux** runs through the box script (`box.sh` in the session's scratch folder; the controller's). Never run builds on the box's main SSD.
+- **Safety:**
+  - Tests use `temp_home()` and never the real home, `surfaces.json` or support folder.
+  - No GUI or screen tools.
+  - Never commit `.DS_Store`, `.superpowers/`, generated FFI files, `target/` or brand assets.
+  - Don't push.
+- **No per-frame writes or session reads.** Render reads cached rows only. A shown mixer reports to the model only when the value it reports changes.
+- **Disk:** under 20 GB free (`df -h .`), run `cargo clean -p vizdaw-gpui -p vizdaw-app` first.
+- **Review pace (owner):** review loops fix only crashes, data loss and wrong overwrites or results. The rest goes to the backlog.
+- **Commit trailers,** on every commit:
+  ```
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01QPzFTS3DgR5v1Njo5p5jh7
+  ```
+
+## Order, and the files other slices own
+
+Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are being built at the same time. Find places by name, not by line, after a merge.
+
+| Task | Waits for | Files shared with other slices |
+|---|---|---|
+| 1 Codec | nothing | none |
+| 2 Core: other ports | 1 | `surfaces.rs`: 10r Task 3 and H3 change `load_from` and `service`; this task changes only `check_unit`, `parse_file` and `state` |
+| 3 Add Surface | 1 | `sheets/add_surface.rs` (10t: one line) |
+| 4 Arrangement selection | 2 | `document/editing.rs` |
+| 5 Core: bank follows | 2 | `session.rs` (10r: other functions) |
+| 6 App: mixer reports | 5, and **10t merged into `next`, and `next` into slice-s88** | `mixer_view.rs` (10r, 10t), `shell.rs` |
+| 7 Plug-in mode | **the M50 capture**, and 1 | `kontrol.rs` |
+| 8 Model | nothing | none |
+| 9 Engine and core | 8 | `session.rs` (10r: other functions) |
+| 10 Commands | 9 | `commands.rs`, `registry.rs` |
+| 11 Fields | 10, and **the 10t merge** | `transport_bar.rs` (10t) |
+| 12 Ruler brace | 10, and **the 10t merge** | `arrangement.rs` (10t, 10r: other functions) |
+| 13 Docs | all but 7 | the checklist, backlog and manual checks (other slices write there too) |
+
+- **Start at once:** Tasks 1–5 and 8–10, in that order. Two implementers can work in parallel: one on 1–5, one on 8–10.
+- **Task 7** runs only once the owner's M50 capture is in. If it is not in when Task 13 starts, Task 13 writes Task 7 out as a backlog row, and the slice merges without it.
+- **Pinned icon names:** `tests/icon_names.txt` (10s) pins the names of every scene in `icon_support`. If Task 11 changes it, the only allowed difference is the new "Loop Start" and "Loop End" field rows. The implementer stops and reports the diff, and **the controller reads it and blesses it** (`VIZDAW_BLESS=1`). Implementers never bless.
+
+## Owner checks this plan asks for
+
+- **M50 (now, with the build the owner already has):** the capture that decides Task 7. Send it to the owner when the slice starts. It is written out in Task 13, Step 2.
+- **M51** (the keyboard fixes on hardware), **M52** (the loop range by hand on the Mac) and **L64** (the loop range on Linux, plus the keyboard once H3 is in): after the merge.
+
+## Review Focus
+
+1. **The owner's own `surfaces.json` names the Main port (data loss of a setup).**
+   - The file still loads: no `.bad` copy, and no "VizDAW starts with no surfaces".
+   - The other units are driven.
+   - The keyboard's row is there with a line under it, and Remove works.
+   - Test: `a_saved_keyboard_on_its_main_port_loads_with_a_line` (Task 2).
+2. **Songs from before this slice (wrong result).**
+   - A version-12 song loads with no loop range.
+   - It is saved as version 13 with no `loop_range` key, and is otherwise the same.
+   - An older build refuses a version-13 song with "newer format".
+   - Test: `a_version_12_song_loads_unchanged_and_saves_without_a_loop_range` (Task 8).
+3. **A brace drag while the shown sequence changes (wrong overwrite).**
+   - The release sets the range of the sequence the drag started on, or none. It never sets another sequence's range.
+   - Test: `a_brace_drag_changes_only_its_own_sequence` (Task 12).
+4. **A loop range change while recording loop passes (wrong result).**
+   - Refused with `Busy` "Stop recording to change the loop range.", and the passes keep wrapping where they did.
+   - Test: `the_loop_range_waits_for_recording_to_stop` (Task 9).
+5. **The bank following a mixer near its end, or with fewer than 8 strips (wrong result or a panic).**
+   - The offset is clamped so that 8 strips show, or 0 when there are fewer.
+   - A strip that no longer exists moves nothing.
+   - Test: `the_keyboards_bank_is_clamped_at_the_mixers_end` (Task 5).
+
+---
+
+### Task 1: The codec resends on every mode report and knows the keyboard's other ports
+
+**Files:**
+- Modify: `crates/core-surface/src/kontrol.rs` (`is_daw_port`'s neighbour; the `0x05` arm of `control`)
+- Test: `crates/core-surface/tests/kontrol_input.rs`, and the `tests` module of `kontrol.rs` if it has one (else `kontrol_input.rs`)
+
+**Interfaces:**
+- Produces: `pub fn is_other_keyboard_port(name: &str) -> bool`. It splits `name` into words as `is_daw_port` does, and answers true when the words include `KONTROL` and `MK3` but not `DAW`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `the_keyboards_other_ports_are_known`:
+    - true for `KONTROL S88 MK3 Main`, `KONTROL S49 MK3 MIDI 2.0`, `KONTROL S61 MK3 Ext` and `kontrol s88 mk3 main`;
+    - false for `KONTROL S88 MK3 DAW`, `IAC Bus 1`, `KONTROL S88 MK2 Main`, `MK3 Main` and `""`.
+  - `a_mode_report_vizdaw_already_has_resends_everything`, with `online(&v, 0)`:
+    - take one feedback; a second feedback with the same view is empty;
+    - input `BF 05 00` (Mixer, which it already is); the next feedback holds the slot-0 name SysEx (`0x48`) and `BF 05 00` again;
+    - `k.mode()` is still `Mixer`, and `ignored()` is unchanged.
+  - `a_repeated_plugin_report_keeps_the_page_and_resends`: in Plug-in mode with a page shown, `BF 05 01` again keeps the mode and resends the chain SysEx (`0x71`).
+- [ ] **Step 2: Run** `cargo test -p core-surface --test kontrol_input`. Expected: compile error (no `is_other_keyboard_port`). Once that function is stubbed, the two resend tests fail on the empty second feedback.
+- [ ] **Step 3: Implement.**
+  - `is_other_keyboard_port` as above.
+  - In the `0x05` arm, values 0 and 1 always call `self.refresh()`. The mode, and clearing `page` on Mixer, still happen only when the mode differs.
+- [ ] **Step 4: Run** `cargo test -p core-surface`. Expected: PASS.
+- [ ] **Step 5: Commit** `fix(kontrol): every mode report resends the keyboard's state; the keyboard's other ports are known`.
+
+### Task 2: The core refuses the keyboard's other ports; a saved one loads with a line
+
+**Files:**
+- Modify: `crates/core-ffi/src/surfaces.rs` (`check_unit`, `parse_file`, `Registry::state`)
+- Test: `crates/core-ffi/tests/kontrol.rs`
+
+**Interfaces:**
+- Consumes: `core_surface::kontrol::is_other_keyboard_port` (Task 1).
+- Produces:
+  - `fn check_layout(units, kept, kind, input, output, position) -> Result<u8, VizError>`: today's `check_unit` body, renamed.
+  - `check_unit`: the new port check, then `check_layout`.
+  - `parse_file` calls `check_layout`.
+  - `Registry::wrong_keyboard_ports(&self) -> Vec<String>`, added to `state()`'s problems after `shared_names()`.
+
+- [ ] **Step 1: Write the failing tests** (hold `serial()`, as the neighbours do):
+
+  | Test | Asserts |
+  |---|---|
+  | `the_main_port_is_refused_for_the_keyboard` | `surface_add(KontrolMk3, MAIN, DAW)`, `(DAW, MAIN)` and `(MAIN, MAIN)` are each `Err(Model)`, with the message (see Step 3) naming `MAIN`; `surface_list()` is empty; `surface_add(Mcu, MAIN, MAIN)` is accepted (only the keyboard type is checked) |
+  | `a_saved_keyboard_on_its_main_port_loads_with_a_line` | write `debug_support_file()` by hand: version 1, an MCU on `M In`/`M Out` and a `kontrol_mk3` on `MAIN`/`MAIN`; `surfaces_load()`: `surface_list()` has both; no `surfaces.json.bad` beside it; `surfaces_state().problems` holds the line (Step 3) for the keyboard's ID; `surface_remove(<keyboard id>)` succeeds, and the line is gone from the next `surfaces_state()` |
+  | `the_daw_port_keyboard_is_still_accepted` | the existing `kontrol(&s)` helper's add on `DAW` still works (a pin) |
+
+- [ ] **Step 2: Run** `cargo test -p core-ffi --test kontrol`. Expected: the first two FAIL. The first fails because the add is accepted. The second fails because the line is missing.
+- [ ] **Step 3: Implement.**
+  - **Refusal.** For `SurfaceKind::KontrolMk3`, `check_unit` checks the input first, then the output. For the first one where `is_other_keyboard_port` is true, it returns `crate::events::bad` with exactly:
+    `“<port>” is not the keyboard’s “DAW” port: choose its “DAW” port for input and output. Its “Main” port stays a MIDI keyboard for your tracks.`
+  - **Load line.** `wrong_keyboard_ports` gives one line per such unit. It names the first offending port, in the format the Settings row matches (`surface <id>: `):
+    `surface <id>: “<port>” is not the keyboard’s “DAW” port, so its keys reach no track: remove this surface and add it again with its “DAW” port.`
+  - Nothing else changes: a loaded unit on such a port is driven and claims its ports, as before (design Ruling 3).
+- [ ] **Step 4: Run** `cargo test -p core-ffi --test kontrol --test surfaces` and `cargo test -p core-ffi --lib surfaces`. Expected: PASS.
+- [ ] **Step 5: Commit** `fix(surfaces): the keyboard's Main port is refused; a saved one loads with a line saying what to do`.
+
+### Task 3: Add Surface offers the keyboard only its DAW port
+
+**Files:**
+- Modify: `crates/vizdaw-app/src/surface_settings.rs`; `crates/vizdaw-gpui/src/sheets/add_surface.rs` (the pickers read `draft_ports()` instead of `ports()`)
+- Test: `crates/vizdaw-app/tests/surface_settings.rs`, `crates/vizdaw-gpui/tests/settings_surfaces.rs`
+
+**Interfaces:**
+- Consumes: `vizdaw_ffi`'s re-export of `core_surface::kontrol::is_other_keyboard_port`. Add `pub use core_surface::kontrol::is_other_keyboard_port;` in `core-ffi/src/surfaces.rs` if the app cannot reach `core_surface`. The app calls this pure function directly, as it calls `vizdaw_ffi::overviews::check_columns`.
+- Produces: `SurfaceSettings::draft_ports(&self) -> SurfacePortsRow`. It is `ports()` with every name for which `is_other_keyboard_port` is true removed from both lists, while the draft's kind is `KontrolMk3`. For any other kind, and with no draft, it is `ports()` unchanged.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `the_keyboards_pickers_leave_out_its_other_ports` (vizdaw-app, `FakeCore` ports `[DAW, MAIN, "IAC Bus 1"]`):
+    - after `set_draft_kind(KontrolMk3)`, `draft_ports().sources` is `[DAW, "IAC Bus 1"]`, and the same for destinations;
+    - after `set_draft_kind(Mcu)`, all three are listed.
+  - `a_refused_main_port_shows_in_the_sheet` (vizdaw-gpui): with a `FakeCore` whose `surface_add` answers the Task 2 message, set the draft input to `MAIN` through `set_draft_input` and press Add. The sheet stays open and shows the message.
+- [ ] **Step 2: Run** `cargo test -p vizdaw-app --test surface_settings` and `cargo test -p vizdaw-gpui --test settings_surfaces`. Expected: FAIL (no `draft_ports`).
+- [ ] **Step 3: Implement** `draft_ports`, and use it for both pickers and their faces in `add_surface.rs`.
+- [ ] **Step 4: Run** both test targets. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(surfaces): Add Surface offers the keyboard only its DAW port`.
+
+### Task 4: A track picked in the arrangement selects its strip for the surfaces
+
+**Files:**
+- Modify: `crates/vizdaw-app/src/document/editing.rs` (`set_selection`)
+- Test: `crates/vizdaw-app/tests/document.rs`, `crates/vizctl/tests/e2e_gpui.rs` (append)
+
+**Interfaces:**
+- Consumes: `StripFocus::strip_of` (`vizdaw-app/src/view.rs`); `DocumentModel::set_selected_strips`; `FakeCore::surface_selections()`.
+- Produces: no new public item.
+
+- [ ] **Step 1: Write the failing tests** (vizdaw-app, the demo fake):
+
+  | Test | Asserts |
+  |---|---|
+  | `a_track_picked_in_the_arrangement_selects_its_strip` | `select_track(<Chords>)`: `surface_selections().last()` is `[<the strip Chords plays through>]` (compute it with `StripFocus::strip_of` over the fake's mixer and destinations); `selected_strips()` is the same set |
+  | `several_tracks_select_their_strips` | `select_track(a)`, then `select_track(b, extend)`: the strips of both, once each, even when they share a strip |
+  | `a_track_with_no_strip_keeps_the_strip_selection` | an external-MIDI track (script one with `midi_dest` of an `external` destination): the strip selection and `surface_selections()` are unchanged |
+  | `a_time_range_alone_sends_nothing_new` | `set_time_range(..)` with the tracks unchanged: no new `set_surface_selection` call |
+
+- [ ] **Step 2: Run** `cargo test -p vizdaw-app --test document`. Expected: the first two FAIL (no call).
+- [ ] **Step 3: Implement** in `set_selection`'s `Ok` path.
+  - Act only when the selection's tracks of the shown sequence differ from before.
+  - Map them with `StripFocus::strip_of`. Read the strips and destinations from `self.mixer()` when it is there, else from `session.mixer()` and `session.destinations()`. That read happens on a selection change, never per frame.
+  - An empty result leaves the strip selection alone. Otherwise call `set_selected_strips` with the set.
+- [ ] **Step 4: Append the e2e `gpui_the_keyboard_follows_the_arrangement_and_refuses_its_main_port`:**
+  - `start_demo`, then `surface.add` with `kontrol_mk3` on `KONTROL S88 MK3 Main` for both ports: refused, and the message names the "DAW" port.
+  - Add it on `KONTROL S88 MK3 DAW`, and `surface.inject` `bf 01 04`.
+  - `select_chords`. Wait until `state.get surfaces`' `feedback[0].messages` holds `core_surface::midi::hex(&sysex(0x42, 1, <slot of Chords' strip>, &[]))`. Find the slot by Chords' strip's index in `state.get mixer`'s display order (master excluded).
+- [ ] **Step 5: Run** `cargo test -p vizdaw-app`, `cargo test -p vizdaw-gpui`, and the e2e on the Mac with `gpui_drives_the_mixer_from_a_kontrol_mk3` beside it. Expected: PASS.
+- [ ] **Step 6: Commit** `fix(surfaces): a track picked in the arrangement is the keyboard's selected strip`.
+
+### Task 5: The core moves the keyboard's bank to the shown mixer's first strip
+
+**Files:**
+- Modify: `crates/core-ffi/src/surfaces.rs` (a `follow_mixer` function next to `focus`); `crates/core-ffi/src/session.rs` (`set_surface_mixer`; `focus_surfaces`; the surfaces part of `Inner` gains `mixer_first: Option<StripId>`)
+- Test: `crates/core-ffi/tests/kontrol.rs`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  // core-ffi/src/session.rs, in the #[uniffi::export] impl with set_surface_selection
+  /// The first strip the app's shown mixer shows (None: no mixer shows). While this
+  /// session has the surfaces, every Kontrol MK3's bank starts there, clamped so that
+  /// 8 strips show; hidden, the banks stay. An unknown strip moves nothing.
+  pub fn set_surface_mixer(&self, first: Option<u64>) -> Result<(), VizError>;
+  // core-ffi/src/surfaces.rs
+  /// Sets every Kontrol group's offset to `first` (clamped to `strips`) when `id` has
+  /// the focus; the units of a group that moved are refreshed. False: not focused.
+  pub(crate) fn follow_mixer(id: u64, first: usize, strips: usize) -> bool;
+  ```
+
+- [ ] **Step 1: Write the failing tests** (add 12 buses, as `track_navigation_moves_the_kontrols_own_bank_with_the_selection` does; `strips = s.mixer().unwrap().strips`, display order):
+
+  | Test | Asserts |
+  |---|---|
+  | `the_keyboards_bank_follows_the_shown_mixer` | `set_surface_mixer(Some(strips[4].id))`; after `feed(&s)`, slot 0's name SysEx (`0x48`, index 0) is `strips[4]`'s name; an MCU added beside it still shows `strips[0]` in its slot 0 |
+  | `the_keyboards_bank_is_clamped_at_the_mixers_end` | `Some(<the last strip>)`: slot 0 shows `strips[len - 8]`; on a demo with fewer than 8 strips, slot 0 shows `strips[0]`; `Some(999_999)` changes nothing |
+  | `a_hidden_mixer_leaves_the_bank` | `Some(strips[4])`, then `None`: slot 0 still shows `strips[4]` |
+  | `the_keyboards_own_bank_buttons_still_move_it` | after `Some(strips[4])`, inject `BF 31 01` (bank right): slot 0 shows `strips[12]`, or the clamp |
+  | `a_background_songs_mixer_moves_no_bank` | two sessions; `b.set_surface_mixer(Some(..))` while `a` has the focus: nothing moves; `b.focus_surfaces()`: the bank moves to `b`'s strip |
+
+- [ ] **Step 2: Run** `cargo test -p core-ffi --test kontrol`. Expected: FAIL to compile.
+- [ ] **Step 3: Implement.**
+  - `set_surface_mixer` stores the strip in `mixer_first` (it keeps `None` for an unknown strip). With a strip, it calls `follow_mixer` with its index in `display_order` and the order's length.
+  - `focus_surfaces` does the same after it takes the focus, before its feed.
+  - `follow_mixer` touches only `Group::Kontrol` banks: `offset = first`, then `Bank::clamp`, and `refresh()` on that group's units if the offset changed.
+- [ ] **Step 4: Run** the crate's full tests. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(surfaces): the keyboard's bank follows the mixer VizDAW shows`.
+
+### Task 6: A shown mixer tells the core its first strip
+
+**Files:**
+- Modify: `crates/vizdaw-app/src/session.rs` (`CoreCalls`, `LiveCore`); `testing.rs` (`FakeCore`); `crates/vizdaw-gpui/tests/control_files.rs` (`PanickyCore`); `crates/vizdaw-app/src/mixer/mod.rs` (`DocumentModel::set_mixer_shown`); `crates/vizdaw-gpui/src/mixer_view.rs` (`gather`, `Gathered`, `MixerView`); `crates/vizdaw-gpui/src/shell.rs` (`place_mixer`)
+- Test: `crates/vizdaw-app/tests/mixer_model.rs`, `crates/vizdaw-gpui/tests/mixer.rs`
+
+**Interfaces:**
+- Consumes: `Session::set_surface_mixer` (Task 5).
+- Produces:
+  - `CoreCalls::set_surface_mixer(&self, first: Option<u64>) -> Result<(), VizError>`, with no default body.
+  - `FakeCore::surface_mixers(&self) -> Vec<Option<u64>>`, every call in order.
+  - `DocumentModel::set_mixer_shown(&mut self, placement: MixerPlacement, first: Option<u64>)`. It keeps one value per placement. The value that counts is the Window's, else the View's, else the Pane's; `Strip` is ignored. It calls the core only when the value that counts changes.
+
+- [ ] **Step 1: Write the failing tests.**
+
+  | Test | Asserts |
+  |---|---|
+  | `the_shown_mixer_that_counts_reaches_the_core` (vizdaw-app) | `set_mixer_shown(Pane, Some(5))` gives `[Some(5)]`; `(Window, Some(7))` adds `Some(7)`; `(Pane, Some(6))` adds nothing; `(Window, None)` adds `Some(6)`; `(Pane, None)` adds `None`; `(Strip, Some(1))` adds nothing; the same value twice adds nothing |
+  | `a_scrolled_mixer_reports_its_first_strip` (vizdaw-gpui, the Mixer window over a fake with 12 strips) | after the first draw, `surface_mixers().last()` is `Some(<first strip>)`; `scroll_to(<x of strip 5's left edge>, 0)` and a draw report strip 5's ID once; a second draw with no scroll reports nothing new; closing the window reports `None` |
+  | `the_channel_strip_pane_reports_nothing` | only the left pane's strip shows: no call |
+
+- [ ] **Step 2: Run** both test targets. Expected: FAIL to compile.
+- [ ] **Step 3: Implement.**
+  - `gather` fills `Gathered.first_audio: Option<u64>`: the first `MixerColumn::Audio` column (not master), left to right, with `left + StripLayout::WIDTH / 2 >= scroll.0` and `left < scroll.0 + view.0`.
+  - `MixerView` keeps `reported: Option<Option<u64>>`, and reports through `set_mixer_shown(placement, first_audio)` where it stores `g.scroll` back, only when the value differs. If the store cannot be updated during render, defer the call.
+  - `place_mixer(p, false)` reports `(p, None)` when its slot held a view.
+- [ ] **Step 4: Run** `cargo test -p vizdaw-app` and `cargo test -p vizdaw-gpui`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(mixer): the shown mixer's first strip reaches the surfaces`.
+
+### Task 7: Plug-in mode as the keyboard really sends it (after the M50 capture)
+
+**Gate:** start only when the owner has sent M50's capture. Paste it into this task (bytes, port and step) before Step 1, and pick the row below that it matches. Never guess bytes.
+
+**Files:**
+- Modify: `crates/core-surface/src/kontrol.rs` (`control` or `command`, `send_state`, `send_page`), and for row D also `crates/core-ffi/src/surfaces.rs` (`due`, `Due.page`) and `crates/core-ffi/src/session.rs` (`feed_surfaces`, `surface_view`)
+- Test: `crates/core-surface/tests/kontrol_input.rs`, `kontrol_feedback.rs`, `crates/core-ffi/tests/kontrol.rs`
+
+| Capture on the DAW port, when Plug-in is pressed | Change | Tests |
+|---|---|---|
+| A: `BF 05 01` (and `BF 05 00` for Mixer) | None in the codec. Task 4 was the gap. | `the_captured_mode_bytes_switch_modes`: the captured bytes, pinned as today's behaviour |
+| B: another CC or value | The `0x05` arm becomes the captured CC and values (Task 1's resend rule kept), and the echo in `send_state` sends the same. | `the_captured_plugin_bytes_enter_plugin_mode`, `the_captured_mixer_bytes_leave_it`, and the echo in `kontrol_feedback.rs` |
+| C: a SysEx | A `command` arm for the captured command and value, with the same effect as the `0x05` arm. | as B, with the SysEx |
+| D: nothing on the DAW port | The keyboard waits for the host. `send_page`'s chain message (`CMD_CHAIN` and the instance name) is also sent in Mixer mode for the selected strip. `due.page` holds for a Kontrol in either mode. | `the_chain_is_announced_in_mixer_mode`; `a_selected_strip_with_an_instrument_announces_it` (core-ffi) |
+| E: bytes only on the Main port | Stop and ask the owner: the protocol is not what plan 5f-4 assumed. Write a backlog row with the capture. | none |
+
+- [ ] **Step 1:** write the row's failing tests with the captured bytes verbatim.
+- [ ] **Step 2: Run** `cargo test -p core-surface --test kontrol_input`. Expected: FAIL (except row A, a pin).
+- [ ] **Step 3:** implement the row's change, and nothing else.
+- [ ] **Step 4: Run** `cargo test -p core-surface -p core-ffi --test kontrol`. Expected: PASS.
+- [ ] **Step 5: Commit** `fix(kontrol): Plug-in mode as the keyboard sends it (owner capture M50)`.
+
+### Task 8: The model keeps a loop range per sequence (format version 13)
+
+**Files:**
+- Modify: `crates/core-model/src/sequence.rs`; `command/sequence.rs`; `rules.rs` (`validate`); `file.rs` (`VERSION`, `MIGRATIONS`); `diff.rs` (`sequences`)
+- Test: `crates/core-model/tests/cmd_sequence.rs`, `file.rs`, `diff.rs`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  // core-model/src/sequence.rs
+  /// A loop range `[start, end)` in ticks of its sequence.
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+  #[serde(deny_unknown_fields)]
+  pub struct LoopRange { pub start: Tick, pub end: Tick }
+  impl LoopRange {
+      /// 0 <= start < end <= MAX_TICKS (`ModelError::range` naming `loop_range`).
+      pub fn check(&self) -> Result<()>;
+  }
+  // on Sequence, after `length`:
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub loop_range: Option<LoopRange>,
+  // command/sequence.rs; name "Set Loop Range"
+  SequenceCmd::SetLoopRange { seq: SeqId, range: Option<LoopRange> }
+  // file.rs
+  pub fn migrate_v12_to_v13(v: Value) -> Result<Value>; // returns v unchanged
+  ```
+
+- [ ] **Step 1: Write the failing tests.**
+
+  | Test | Asserts |
+  |---|---|
+  | `set_loop_range_sets_and_clears_in_one_step` | set `[2 bars, 4 bars)` on the demo's song, then `None`; each is one history step named "Set Loop Range"; undo restores the previous value each time |
+  | `a_bad_loop_range_is_refused` | `start == end`, `start > end`, `start < 0` and `end > MAX_TICKS`: each `Err(Range)`, document unchanged |
+  | `duplicate_sequence_keeps_the_loop_range` | the copy has the same range |
+  | `a_version_12_song_loads_unchanged_and_saves_without_a_loop_range` | a v12 fixture (`from_json`) loads; every sequence's `loop_range` is `None`; saved text has `"version": 13` and no `loop_range`, and is otherwise equal to a save of the same document before this change (compare the parsed JSON with `version` removed) |
+  | `a_loop_range_round_trips` | set, save, load: equal; the JSON has `"loop_range": {"start": …, "end": …}` on that sequence only |
+  | `a_file_with_a_bad_loop_range_is_refused` | `end <= start` in the JSON: load fails with the integrity error naming `loop_range` |
+  | `the_preview_names_a_loop_range_change` (diff) | set: `item("Sequence 1, Song", "loop set to 3.1.0 to 5.1.0")`; changed: the same with the new ends; cleared: `item("Sequence 1, Song", "loop range removed")`. Positions use `meter.tick_to_bbu(t, 960)` as `bar.beat.unit` |
+
+  Update the tests that pin `VERSION == 12` to 13.
+- [ ] **Step 2: Run** `cargo test -p core-model`. Expected: FAIL to compile.
+- [ ] **Step 3: Implement** as in Interfaces. `validate` runs `check()` on every set range. The migration's doc comment follows `migrate_v10_to_v11`'s: an optional field, so the document is unchanged, and the bump makes an older build answer "newer format".
+- [ ] **Step 4: Run** `cargo test -p core-model`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(model): a loop range per sequence, one undo step, format version 13`.
+
+### Task 9: The engine loops the range; the core edits and reports it
+
+**Files:**
+- Modify: `crates/core-engine/src/schedule/compile.rs` (`loop_range`); `crates/core-engine/src/transport.rs` (`play`); `crates/core-ffi/src/edit.rs` (`SequenceEdit`, `to_command`); `events.rs` (`SequenceInfo`, where it is filled); `session.rs` (`check_records`, the `set_loop` doc); `control.rs` (`ControlResult::Document`, its JSON); `crates/vizdaw-gpui/src/control.rs` (fills `loop_range` where it fills `markers`)
+- Test: `crates/core-engine/tests/transport.rs`, `schedule.rs`; `crates/core-ffi/tests/transport.rs`
+
+**Interfaces:**
+- Consumes: Task 8's `LoopRange`, `SetLoopRange`.
+- Produces:
+  - `SequenceEdit::SetLoopRange { seq: u64, range: Option<crate::selection::TickRange> }`.
+  - `SequenceInfo.loop_range: Option<TickRange>`.
+  - `pub const RECORDING_LOOP: &str = "Stop recording to change the loop range.";` in `core-ffi/src/session.rs`.
+  - `ControlResult::Document.loop_range: Option<TickRange>`, written as `"loop_range": {"start", "end"}` or `null`.
+
+- [ ] **Step 1: Write the failing tests.**
+
+  | Test | Asserts |
+  |---|---|
+  | `a_set_range_is_the_schedules_loop` (engine, `schedule.rs`) | compile a sequence with `[1 bar, 3 bars)`: `loop_range == Some((frame(1 bar), frame(3 bars)))`; without one, it is as today |
+  | `play_inside_a_loop_past_the_end_starts_there` (engine, `transport.rs`) | `loop_range = (100, 200)`, `pos = 150`, `length = 120`, `play(120)`: `pos` stays 150; with no loop it goes to 0 as today |
+  | `a_loop_range_wraps_at_its_end` (core-ffi, after `loop_wraps_to_bar_one`) | edit `[2 BAR, 3 BAR)` on the demo's song, `set_loop(true)`, locate `3 BAR - PPQ / 4`, play, `ms(400)`: the tick is in `[2 BAR, 3 BAR)` |
+  | `a_range_set_while_looping_moves_the_loop` | looping bar 1 to the end, play from `BAR`; edit `[BAR, 2 BAR)`; locate `2 BAR - PPQ / 4`, `ms(400)`: the tick is in `[BAR, 2 BAR)` |
+  | `clearing_the_range_loops_to_the_end_again` | after a clear, the `loop_wraps_to_bar_one` case holds |
+  | `the_loop_range_waits_for_recording_to_stop` | start a recording (as `tests/record.rs` does); the edit is `Busy` with `RECORDING_LOOP`; the sequence's range is unchanged |
+  | `sequence_info_has_the_loop_range` | `sequence_info(song).loop_range` is `None`, then the edited range |
+
+- [ ] **Step 2: Run** `cargo test -p core-engine --test schedule --test transport` and `cargo test -p core-ffi --test transport`. Expected: FAIL to compile.
+- [ ] **Step 3: Implement.**
+  - `compile.rs`: the sequence's range in frames when it is set and `end > start`, else today's `(bar1, length)` rule.
+  - `play`: keep `pos` when it is inside `active_loop()`.
+  - `check_records`: a `SetLoopRange` while `recording`, `finishing` or a pass waits gives `Busy` `RECORDING_LOOP`.
+  - `set_loop`'s doc: "Loops the sequence's loop range, else bar 1 to its end."
+  - `FakeCore` takes the same rule in Task 10.
+- [ ] **Step 4: Run** the full tests of `core-engine` and `core-ffi`, and the real-time allocation tests (`rt_alloc*`). Expected: PASS.
+- [ ] **Step 5: Commit** `feat(engine): Loop plays the sequence's loop range; the core edits and reports it`.
+
+### Task 10: Set, clear and from-selection commands, for the menu, the channel and the Co-Producer
+
+**Files:**
+- Modify: `crates/core-control/src/registry.rs` (three entries right after `transport.loop`); `co_producer.rs` (`PREVIEWABLE`, `admit_planned`); `crates/vizdaw-app/src/commands.rs` (`TRANSPORT_COMMANDS`, `run`, the enabled rules); `crates/vizdaw-app/src/document.rs` (the loop functions, next to `toggle_loop`); `testing.rs` (`FakeCore::edit`, `waits` rule)
+- Test: `crates/core-control/tests/co_producer.rs`, `crates/vizdaw-app/tests/transport_commands.rs`, `co_producer_commands.rs`, `crates/vizctl/tests/e2e_gpui.rs` (append)
+
+**Interfaces:**
+- Consumes: Task 9's `SequenceEdit::SetLoopRange`, `SequenceInfo.loop_range`.
+- Produces:
+  - **Registry entries:**
+    - `transport.set_loop_range`: `key_only`, `Class::Change`. Params: `seq` (`opt_id_param`, "The sequence (default: the shown one)."), `start` and `end` (`Int { min: 0, max: MAX_TICK }`, required, "In ticks."). Title "Set Loop Range".
+    - `transport.clear_loop_range`: a menu item "Clear Loop Range", `Class::Remove`, param `seq` (optional).
+    - `transport.loop_to_selection`: a menu item "Set Loop to Selection", `Class::Refused`, no params.
+    - None has a default key.
+  - **`DocumentModel`:**
+    ```rust
+    /// The shown sequence's loop range, if one is set.
+    pub fn loop_range(&self) -> Option<TickRange>;
+    /// Bar 1 to the shown sequence's length; None for a length of 0 or no sequence.
+    pub fn default_loop(&self) -> Option<TickRange>;
+    /// One undo step "Set Loop Range"; false with the status saying why.
+    pub fn set_loop_range(&mut self, seq: u64, range: Option<TickRange>) -> bool;
+    /// The time selection as the shown sequence's range; NEEDS_RANGE without one.
+    pub fn loop_to_selection(&mut self) -> bool;
+    ```
+
+- [ ] **Step 1: Write the failing tests.**
+
+  | Test | Asserts |
+  |---|---|
+  | `loop_range_commands_preview_with_a_sequence` (core-control) | both are in `PREVIEWABLE`; a planned `transport.set_loop_range` without `seq` is refused with "name the sequence's `seq`"; with `seq` it is admitted; `command.run` of it on the Co-Producer socket is refused with the "preview it with co_producer.preview" message; `transport.loop_to_selection` "cannot be run" |
+  | `set_loop_to_selection_sets_the_shown_sequences_range` (vizdaw-app) | with a time range, `run("transport.loop_to_selection")` gives one `edit` of `SetLoopRange` with that range; with none, it is refused with `NEEDS_RANGE` and nothing is edited |
+  | `clear_loop_range_is_enabled_only_with_a_range` | menu enabled false, then true after a set; running it edits `range: None` |
+  | `set_loop_range_over_the_channel_checks_its_ends` | `end <= start` is refused with "End must be after Start." and nothing is edited; `seq` defaults to the shown sequence |
+  | `a_loop_range_previews_and_applies` (`co_producer_commands.rs`) | the preview of `transport.set_loop_range` with `start: 2 BAR, end: 4 BAR` lists `("Sequence 1, Song", "loop set to 3.1.0 to 5.1.0")`; applying it is one undo step |
+  | `the_fake_refuses_a_loop_range_while_recording` | `FakeCore`, like the core: `Busy` `RECORDING_LOOP` while a pass records |
+
+- [ ] **Step 2: Run** `cargo test -p core-control --test co_producer` and `cargo test -p vizdaw-app --test transport_commands --test co_producer_commands`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - The registry entries.
+  - `admit_planned` requires `seq` for the two, as it does for `track.rename`.
+  - The `run` arms, and the enabled rules: from-selection needs a sequence and a time range; clear needs a range; set needs a sequence.
+  - The `DocumentModel` functions.
+  - `FakeCore::edit` stores a `SetLoopRange` into the scripted `sequence_info` and labels it "Set Loop Range".
+  - Tests that list every registry command or every Transport menu item take the three new rows.
+- [ ] **Step 4: Append the e2e `gpui_loops_a_set_range_over_the_channel`** (real core, offline audio):
+  - On the demo, run `transport.set_loop_range` with `{start: 61440, end: 122880}`.
+  - `state.get document`'s `loop_range` equals it, and `undo` is "Set Loop Range".
+  - Run `transport.loop`, locate `110000`, `transport.play`. Poll `state.get transport` until a tick below 70000 follows one above 110000. Every tick seen after the first wrap is in `[61440, 122880)`.
+  - Stop, Save As in the temp home, and check that `project.json` has `"loop_range"` and `"version": 13`.
+  - `edit.undo`: `loop_range` is `null`.
+- [ ] **Step 5: Run** `cargo test -p core-control -p vizdaw-app -p vizdaw-mcp`, `cargo test -p vizdaw-gpui --test menus`, and the e2e. Expected: PASS.
+- [ ] **Step 6: Commit** `feat(transport): set, clear and loop-to-selection commands for the loop range`.
+
+### Task 11: Loop Start and Loop End fields in the transport bar
+
+**Files:**
+- Modify: `crates/vizdaw-app/src/transport_fields.rs`; `transport_bar.rs` (`TransportItem::LoopFields`, its token, `standard()`); `transport_customize.rs` (the palette); `crates/vizdaw-gpui/src/transport_bar.rs` (`Piece::LoopFields`)
+- Test: `crates/vizdaw-app/tests/transport_fields.rs`, `transport_bar.rs`; `crates/vizdaw-gpui/tests/transport.rs`
+
+**Interfaces:**
+- Consumes: Task 10's `loop_range`, `default_loop` and `set_loop_range`.
+- Produces:
+  - `TransportField::LoopStart` and `LoopEnd`, titled "Loop Start" and "Loop End". In `ALL` and `EVERY` they come after `EditOut`.
+  - `TransportItem::LoopFields`, token `loop_fields`. It goes in `standard()` after `EditFields`, and in the palette after `EditFields`.
+  - `Piece::LoopFields`, labelled "Loop Start and End".
+
+- [ ] **Step 1: Write the failing tests.**
+
+  | Test | Asserts |
+  |---|---|
+  | `loop_fields_show_the_range_or_nothing` | empty with no range; `3.1.0` and `5.1.0` after a set |
+  | `typing_loop_start_with_no_range_keeps_the_songs_end` | no range, the fake's song `length_ticks` L > 4 BAR: Loop Start `5` gives `[4 BAR, L)`; with L at or before the start, the end is the start plus one bar |
+  | `typing_loop_end_with_no_range_starts_at_bar_one` | Loop End `9` gives `[0, 8 BAR)` |
+  | `loop_end_must_be_after_loop_start` | with `[4 BAR, 8 BAR)`: Loop End `3` is refused with "Loop End must be after Loop Start." and nothing is edited |
+  | `loop_start_after_the_end_moves_the_end` | with `[4 BAR, 8 BAR)`: Loop Start `10` gives `[9 BAR, 10 BAR)` |
+  | `the_standard_bar_has_the_loop_fields` | `standard()` has `LoopFields` right after `EditFields`; `parse("…,loop_fields")` round-trips |
+  | `the_loop_fields_edit_from_the_bar` (vizdaw-gpui) | click "Loop Start", type `3`, press Return: the fake's last edit is `SetLoopRange` with `start: 2 BAR`; Tab from Edit Out goes to Loop Start |
+
+- [ ] **Step 2: Run** `cargo test -p vizdaw-app --test transport_fields --test transport_bar` and `cargo test -p vizdaw-gpui --test transport`. Expected: FAIL to compile.
+- [ ] **Step 3: Implement.**
+  - `field_tick` and `commit_field` arms by the rules in the tests, through `set_loop_range(selected_seq, …)`.
+  - `item_holding` and the GPUI piece, like the Punch pair.
+  - Fix the tests that pin `standard()` or the bar's item count. Run `icon_names` and follow "Order" if it changes.
+- [ ] **Step 4: Run** `cargo test -p vizdaw-app` and `cargo test -p vizdaw-gpui`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(transport): Loop Start and Loop End fields`.
+
+### Task 12: The loop brace on the arrangement's ruler
+
+**Files:**
+- Modify: `crates/vizdaw-app/src/arrangement.rs` (`LoopBrace`, next to `RulerSelection`); `crates/vizdaw-gpui/src/arrangement.rs` (`RulerDrag`, `arrangement_mouse_down`, `ruler_drag_to`, `auto_scroll_step`, `ruler_release`, `cancel_ruler_drag`, `paint_ruler`, the frame's cached brace)
+- Test: `crates/vizdaw-app/tests/arrangement.rs`, `crates/vizdaw-gpui/tests/arrangement.rs`, `crates/vizctl/tests/e2e_gpui.rs` (append)
+
+**Interfaces:**
+- Consumes: Task 10's `loop_range`, `default_loop`, `set_loop_range`; `DocumentModel::looping`.
+- Produces:
+  ```rust
+  // vizdaw-app/src/arrangement.rs
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub enum LoopGrab { Start, End, Whole, New }
+  pub struct LoopBrace;
+  impl LoopBrace {
+      /// The ruler's loop band: y from here to RULER_HEIGHT.
+      pub const BAND_TOP: f32 = 14.;
+      /// How near an end, in points, grabs it.
+      pub const EDGE: f32 = 4.;
+      /// What the brace shows: the set range (true), else the default while
+      /// looping (false), else nothing.
+      pub fn shown(set: Option<TickRange>, default: Option<TickRange>, looping: bool)
+          -> Option<(TickRange, bool)>;
+      /// What a press at `x` grabs of `shown`.
+      pub fn grab(shown: Option<TickRange>, x: f32, axis: &TimeAxis) -> LoopGrab;
+      /// The range a drag of `grab` from tick `anchor` to `x` makes; None while empty.
+      pub fn dragged(grab: LoopGrab, shown: Option<TickRange>, anchor: i64, x: f32,
+          axis: &TimeAxis, snap: &Snap, meter: &[MeterEntryRow]) -> Option<TickRange>;
+  }
+  ```
+  - **`grab`:**
+    - `Start` within `EDGE` of the start's x, `End` within `EDGE` of the end's x. When both match, the nearer one wins, and `End` wins a tie.
+    - `Whole` inside the brace, `New` elsewhere, and `New` when nothing is shown.
+  - **`dragged`:**
+    - `Start` and `End` move that end to the snapped tick at `x`, and are `None` when the range is empty.
+    - `Whole` moves both ends by `snap(start + (tick_at(x) − anchor)) − start`, at least to 0.
+    - `New` is `RulerSelection::range`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - vizdaw-app, `LoopBrace`:
+    - `the_brace_shows_the_set_range_or_the_default_while_looping`;
+    - `a_press_near_an_end_grabs_it_and_inside_grabs_the_whole`, including a brace narrower than `2 * EDGE`;
+    - `dragging_an_end_snaps_and_never_crosses_the_other`;
+    - `dragging_the_whole_keeps_its_length_and_stops_at_bar_one`;
+    - `a_new_drag_is_a_ruler_range`.
+  - vizdaw-gpui (FakeCore, `setup(cx, with_blocks())`):
+
+  | Test | Asserts |
+  |---|---|
+  | `a_drag_in_the_loop_band_draws_a_range` | drag from `(40, 18)` to `(200, 18)`: one edit `SetLoopRange` of `[BAR / 4, 5 * BAR / 4)` (the same snapping as `a_ruler_drag_selects_a_range`); the time selection is unchanged |
+  | `the_ruler_above_the_band_still_selects_and_a_click_still_locates` | `a_ruler_click_locates` and `a_ruler_drag_selects_a_range` at y 10 pass unchanged; a click at y 18 locates |
+  | `dragging_the_braces_end_changes_only_the_end` | with `[BAR, 2 BAR)` set, drag from the end's x at y 18 to 1 bar later: `[BAR, 3 BAR)` |
+  | `escape_during_a_brace_drag_changes_nothing` | no edit |
+  | `a_brace_drag_changes_only_its_own_sequence` | press in the band, then show another sequence (`select` it in the model), then release: no `SetLoopRange` edit, or one naming the first sequence; never the second |
+  | `the_brace_draws_in_the_accent_while_looping` | the frame's cached brace has the set range and `bright == looping`; with no range and Loop on, the default range dimmed; no range and Loop off: none |
+
+  - e2e `gpui_the_loop_brace_drags_on_the_ruler`:
+    - `ui.drag` in the band from `x + 40` to `x + 200` at canvas `y + 18`;
+    - `state.get document`'s `loop_range` is `{start: 15360, end: 76800}` (README 85's numbers);
+    - `undo` is "Set Loop Range".
+- [ ] **Step 2: Run** `cargo test -p vizdaw-app --test arrangement` and `cargo test -p vizdaw-gpui --test arrangement`. Expected: FAIL to compile.
+- [ ] **Step 3: Implement.**
+  - **Press.** A press at `y >= LoopBrace::BAND_TOP` in the ruler starts a `RulerDrag` with `loop_grab: Some(grab)` and the shown sequence's ID, `seq`.
+  - **Moves.** They update a brace preview instead of the selection preview. Auto-scroll works as for the range drag.
+  - **Release.** A release that moved calls `set_loop_range(seq, Some(range))` only if `seq` is still the shown sequence. A click locates, as everywhere in the ruler.
+  - **Paint.** `paint_ruler` draws the cached brace in the band:
+    - the fill is `accent.accent` at `colors::RULER_SHADE` while bright, and `text.disabled` at the same alpha while dim;
+    - each end is a 2-point bar in the same token, at full alpha.
+  - **Render** reads only the frame's cached brace.
+- [ ] **Step 4: Run** `cargo test -p vizdaw-app`, `cargo test -p vizdaw-gpui`, and the e2e with `gpui_drags_over_the_channel` beside it. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(arrangement): the loop brace on the ruler`.
+
+### Task 13: The docs
+
+**Files:** `docs/testing/manual-checks.md`, `docs/feature-backlog.md`, `docs/superpowers/specs/2026-11-22-parity-checklist.md`, and this plan's Outcome. Go by row name.
+
+- [ ] **Step 1: Checklist.**
+  - Add rows for `transport.set_loop_range`, `transport.clear_loop_range` and `transport.loop_to_selection`, with S88 and the test names. They are new: Swift had none.
+  - Add rows for the e2e tests `the_keyboard_follows_the_arrangement_and_refuses_its_main_port`, `loops_a_set_range_over_the_channel` and `the_loop_brace_drags_on_the_ruler`. The Linux cells are the controller's, after CI.
+- [ ] **Step 2: Manual checks.** First, `grep -nE "\| (M5[0-2]|L64) \|" docs/testing/manual-checks.md` must print nothing.
+  - **M50 (Mac, the build the owner has now; the capture for Task 7).**
+    - *Setup:* the keyboard is set up in Settings › Surfaces on its "DAW" port, and the row says it answers. Open a MIDI monitor app that shows every MIDI source, and watch the keyboard's "DAW" and "Main" sources at once. In VizDAW, open a song with a software instrument track, and click that track's strip in the mixer.
+    - *Presses:* clear the monitor, then:
+      1. press the keyboard's Plug-in button, wait two seconds, and press its Mixer button;
+      2. turn knob 1 one notch right;
+      3. turn the 4-D encoder one notch;
+      4. press one track's Mute button once.
+    - *What to send:* every line the monitor shows, with its source port, in that order.
+    - *Expected:* nothing to judge. The bytes decide Task 7.
+  - **M51 (Mac, built from `main` after the merge with `scripts/make-gpui-app.sh`).**
+    - In Settings › Surfaces, add the keyboard: only its "DAW" port is offered. Typing its Main port is refused, with the message.
+    - Pick tracks in the arrangement: the keyboard shows each one as selected. Plug-in mode shows the track's instrument (after Task 7).
+    - With the Mixer window open, scroll the mixer: the keyboard's 8 tracks follow. Move a fader on screen: the keyboard's knob value and text follow.
+    - Press Mixer and Plug-in on the keyboard: its screen redraws in full.
+    - Expected: as said, and the keys play a track the whole time.
+  - **M52 (Mac, same build).** The loop range:
+    - drag a new brace in the ruler's lower band; drag its two ends and its middle; ⌘Z after each;
+    - type Loop Start and Loop End;
+    - Transport › Set Loop to Selection, then Clear Loop Range;
+    - play with Loop on, and listen that it wraps at the brace's end;
+    - Save, close and reopen;
+    - in each of the six themes, the brace bright and dim.
+  - **L64 (Linux, XWayland, `VIZDAW_AUDIO=offline`).**
+    - M52's steps, and whether the Loop fields fit at the window's default width or fold into ».
+    - After H3: M51's steps with the keyboard plugged into the Linux box.
+- [ ] **Step 3: Backlog.**
+  - **New rows:**
+    - "Kontrol MK3: Plug-in mode bytes", only if Task 7 did not run: the M50 steps and Task 7's table.
+    - "Kontrol MK3: the keyboard's bank buttons scroll VizDAW's mixer" (two-way follow, owner question 1).
+    - "MCU and HUI banks follow the shown mixer".
+    - "The loop brace in the editors' rulers".
+    - "A heard log per surface" (plan kontrol-ui-takes Task 2, pointing at M50).
+    - "A loop shortened under the playhead plays on to the song end".
+    - "Slice s88: review leftovers".
+  - **Correct:** "Kontrol MK3: a keep-alive…" and "Kontrol MK3: track buttons on release": M50 step 4 answers whether Mute sends one message or two. Write what it showed.
+- [ ] **Step 4: Fill the Outcome**, as 10q's.
+- [ ] **Step 5: Commit** `docs: slice s88 checklist, manual checks and backlog`.
+
+## Not in this slice
+
+- Sending a mode to the keyboard, or switching its screen when VizDAW's view changes (design, Non-goals).
+- Two-way bank follow, and MCU and HUI follow (backlog rows, Task 13).
+- Handing a plug-in to the keyboard's own instrument mode (backlog row "…hand-off…", Maybe).
+- The derived length's rounding up to the next barline, and a note held at Stop ending at the Stop tick. The set range is the owner's fix.
+- The keyboard's Move Loop control (`0x35`), Metro, Quantize and Clear (existing backlog rows).
+- The loop brace in the Piano Roll, Drum Grid, Strip Chart and Audio Editor.
+
+## Outcome
+
+To be filled by Task 13.
