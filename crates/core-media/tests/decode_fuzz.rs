@@ -244,6 +244,49 @@ fn fixtures() -> Vec<Vec<u8>> {
     ]
 }
 
+/// The Task 4 review's attack files (fix round 2): an AIFF with a nested
+/// tag in an `ID3 ` chunk after a byte of junk, after an empty ID3v2 tag and
+/// junk, and with a `COMM` whose declared length (100, 0) hides that chunk.
+fn attacks() -> Vec<Vec<u8>> {
+    let aiff = aiff_with_id3();
+    let tag = nested_chaps(40);
+    let id3 = [
+        b"ID3 ".to_vec(),
+        (tag.len() as u32).to_be_bytes().to_vec(),
+        tag,
+    ]
+    .concat();
+    let comm = |says: u32| {
+        let mut c = b"COMM".to_vec();
+        c.extend_from_slice(&says.to_be_bytes());
+        c.extend_from_slice(&aiff16(2, 100, &[])[20..38]);
+        c
+    };
+    let ssnd = |data: &[u8]| {
+        let mut c = b"SSND".to_vec();
+        c.extend_from_slice(&(data.len() as u32 + 8).to_be_bytes());
+        c.extend_from_slice(&[0; 8]);
+        c.extend_from_slice(data);
+        c
+    };
+    let raw_form = |body: Vec<u8>| {
+        [
+            b"FORM".to_vec(),
+            (body.len() as u32 + 4).to_be_bytes().to_vec(),
+            b"AIFF".to_vec(),
+            body,
+        ]
+        .concat()
+    };
+    vec![
+        [b"x".to_vec(), aiff.clone()].concat(),
+        [b"ID3\x03\x00\x00\x00\x00\x00\x00xyz".to_vec(), aiff].concat(),
+        raw_form([ssnd(&[0x12; 400]), comm(100), id3.clone()].concat()),
+        raw_form([comm(100), id3.clone(), ssnd(&[0x12; 400])].concat()),
+        raw_form([comm(0), id3, ssnd(&[0x12; 400])].concat()),
+    ]
+}
+
 /// The magic bytes `FileImporter` sends to the decoders.
 fn magics() -> Vec<Vec<u8>> {
     vec![
@@ -413,4 +456,27 @@ fn odd_box_trees_read_or_are_refused() {
         .unwrap();
     println!("{:?}", t.elapsed());
     print_caught("odd box trees");
+}
+
+#[test]
+fn the_reviews_attack_files_read_or_are_refused() {
+    count_decoder_panics();
+    let all = attacks();
+    for bytes in &all {
+        check(bytes).unwrap();
+    }
+    let strategy = (0..all.len(), prop::collection::vec(damage(), 0..=8));
+    let mut runner = TestRunner::new(config());
+    let t = Instant::now();
+    runner
+        .run(&strategy, |(k, damages)| {
+            let mut bytes = all[k].clone();
+            for d in &damages {
+                apply(&mut bytes, d);
+            }
+            check(&bytes)
+        })
+        .unwrap();
+    println!("{:?}", t.elapsed());
+    print_caught("attack files");
 }

@@ -1,17 +1,18 @@
-//! AIFF, FLAC, MP3 and M4A (AAC-LC or ALAC) without a system importer (host
-//! track H4, Task 4), behind two functions: the decoders are Symphonia's.
+//! FLAC, MP3 and M4A (AAC-LC or ALAC) without a system importer (host track
+//! H4, Task 4), behind two functions: the decoders are Symphonia's. AIFF is
+//! read by [`crate::aiff`].
 //!
 //! What is ours: the file is opened as a regular file only, through a source
 //! that stops reading once the import is cancelled and that Symphonia's ID3v2
 //! reader never sees (its frames nest without a limit, which ends the
-//! process: Task 4 review C1); both functions catch a
-//! decoder's panic as a refusal of the file; the channels are checked before a
-//! decoder is made; a packet that fails, or a FLAC frame that is missing, is
-//! damage (Ruling 8); and an MP3 or M4A starts and ends where the system
-//! importer puts it (preflight F1, F6; an M4A's own numbers: `mp4_trim`).
+//! process: Task 4 review C1); both functions catch a decoder's panic as a
+//! refusal of the file; the channels are checked before a decoder is made; a
+//! packet that fails, or a FLAC frame that is missing, is damage (Ruling 8);
+//! and an MP3 or M4A starts and ends where the system importer puts it
+//! (preflight F1, F6; an M4A's own numbers: `mp4_trim`).
 
 use crate::MediaError;
-use crate::import::{KIND_MESSAGE, SourceInfo, open_regular};
+use crate::import::{KIND_MESSAGE, SourceInfo, open_regular, past_id3};
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -21,16 +22,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::{
-    CODEC_ID_AAC, CODEC_ID_ALAC, CODEC_ID_FLAC, CODEC_ID_MP3, CODEC_ID_PCM_ALAW,
-    CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F64BE, CODEC_ID_PCM_MULAW,
+    CODEC_ID_AAC, CODEC_ID_ALAC, CODEC_ID_FLAC, CODEC_ID_MP3,
 };
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::common::Limit;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::{Hint, Probe};
-use symphonia::core::formats::well_known::{
-    FORMAT_ID_AIFF, FORMAT_ID_FLAC, FORMAT_ID_ISOMP4, FORMAT_ID_MP3,
-};
+use symphonia::core::formats::well_known::{FORMAT_ID_FLAC, FORMAT_ID_ISOMP4, FORMAT_ID_MP3};
 use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
@@ -59,15 +57,9 @@ const AAC_PRIMING: u64 = 2112;
 const TAG_BYTES: usize = 64 * 1024;
 const PICTURE_BYTES: usize = 0;
 
-/// The most ID3v2 tags skipped at the start of a file.
-const MAX_ID3_TAGS: u32 = 64;
-/// The most chunks of an AIFF looked through for `ID3 ` chunks.
-const MAX_AIFF_CHUNKS: u32 = 4096;
-
 /// What the file holds, from its format and codec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    Aiff,
     Flac,
     Mp3,
     Aac,
@@ -77,7 +69,6 @@ enum Kind {
 impl Kind {
     fn name(self) -> &'static str {
         match self {
-            Kind::Aiff => "AIFF",
             Kind::Flac => "FLAC",
             Kind::Mp3 => "MP3",
             Kind::Aac => "AAC",
@@ -90,9 +81,9 @@ impl Kind {
     }
 }
 
-/// The file as Symphonia reads it: from `base` (past any leading ID3v2 tags)
-/// to the end, with each AIFF chunk ID at `hidden` reading as `JUNK`, so its
-/// ID3v2 reader is never given a tag. Its `read` fails once `cancel` is set,
+/// The file as Symphonia reads it: from `base` (past any leading ID3v2 tags,
+/// which its ID3v2 reader, nesting without a limit, must never see) to the
+/// end. Its `read` fails once `cancel` is set,
 /// so a demuxer that looks through a long stretch inside one call stops too
 /// (F9). The error isn't `Interrupted`, which would be tried again.
 struct Source<'a> {
@@ -101,7 +92,6 @@ struct Source<'a> {
     len: u64,
     /// Where the next read starts, from `base`.
     pos: u64,
-    hidden: Vec<u64>,
     cancel: &'a AtomicBool,
 }
 
@@ -117,15 +107,6 @@ impl Read for Source<'_> {
             return Ok(0);
         };
         let n = self.file.read_at(buf, at)?;
-        for &id in &self.hidden {
-            for (i, b) in (id..id + 4).zip(b"JUNK") {
-                if let Some(x) = i.checked_sub(at).and_then(|k| buf.get_mut(k as usize))
-                    && i < at + n as u64
-                {
-                    *x = *b;
-                }
-            }
-        }
         self.pos += n as u64;
         Ok(n)
     }
@@ -154,98 +135,9 @@ impl MediaSource for Source<'_> {
     }
 }
 
-/// Up to `N` bytes of `file` at `at`; fewer at its end.
-fn head<const N: usize>(file: &File, at: u64) -> std::io::Result<([u8; N], usize)> {
-    let mut buf = [0; N];
-    let mut got = 0;
-    while let Some(rest) = buf.get_mut(got..)
-        && !rest.is_empty()
-    {
-        match file.read_at(rest, at + got as u64) {
-            Ok(0) => break,
-            Ok(n) => got += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok((buf, got))
-}
-
-/// Where the audio starts: past the ID3v2 tags at the start of `file` (each
-/// 10 bytes, its syncsafe size, and 10 more with a footer). `None` for a tag
-/// that runs past the end, or more than [`MAX_ID3_TAGS`] of them.
-fn past_id3(file: &File, len: u64) -> std::io::Result<Option<u64>> {
-    let mut at = 0u64;
-    for _ in 0..=MAX_ID3_TAGS {
-        let (h, got) = head::<10>(file, at)?;
-        if got < 10 || h.get(..3) != Some(b"ID3".as_slice()) {
-            return Ok(Some(at));
-        }
-        let size = h
-            .get(6..10)
-            .unwrap_or_default()
-            .iter()
-            .fold(0u64, |s, b| (s << 7) | u64::from(b & 0x7F));
-        let footer = if h.get(5).is_some_and(|f| f & 0x10 != 0) {
-            10
-        } else {
-            0
-        };
-        at = at + 10 + size + footer;
-        if at > len {
-            return Ok(None);
-        }
-    }
-    Ok(None)
-}
-
-/// Where the `ID3 ` chunk IDs of an AIFF at `base` are, chunk by chunk as
-/// Symphonia's reader walks them (its reader of those chunks is the same
-/// ID3v2 reader). Not an AIFF: none. `None` past [`MAX_AIFF_CHUNKS`].
-fn aiff_id3_chunks(file: &File, base: u64) -> std::io::Result<Option<Vec<u64>>> {
-    let (h, got) = head::<12>(file, base)?;
-    let form = h.get(8..12);
-    if got < 12
-        || h.get(..4) != Some(b"FORM".as_slice())
-        || !matches!(form, Some(b"AIFF" | b"AIFC"))
-    {
-        return Ok(Some(Vec::new()));
-    }
-    let size = h
-        .get(4..8)
-        .and_then(|b| b.try_into().ok())
-        .map_or(0, u32::from_be_bytes);
-    let limit = u64::from(size).saturating_sub(4);
-    let start = base + 12;
-    let mut found = Vec::new();
-    let mut used = 0u64;
-    for _ in 0..MAX_AIFF_CHUNKS {
-        used += used & 1;
-        if used + 8 > limit {
-            return Ok(Some(found));
-        }
-        let (c, got) = head::<8>(file, start + used)?;
-        if got < 8 {
-            return Ok(Some(found));
-        }
-        let length = c
-            .get(4..8)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0, u32::from_be_bytes);
-        if c.get(..4) == Some(b"ID3 ".as_slice()) {
-            found.push(start + used);
-        }
-        used += 8;
-        // Where Symphonia's reader refuses the file.
-        if limit - used < u64::from(length) {
-            return Ok(Some(found));
-        }
-        used += u64::from(length);
-    }
-    Ok(None)
-}
-
-/// Symphonia's probe for the kinds decoded here, without its ID3v2 reader.
+/// Symphonia's probe for the kinds decoded here, without its ID3v2 reader
+/// (and without its AIFF reader, which hands `ID3 ` chunks to it: AIFF is
+/// read by [`crate::aiff`]).
 fn probe_formats() -> Probe {
     use symphonia::default::{formats, meta};
     let mut p = Probe::new();
@@ -253,7 +145,6 @@ fn probe_formats() -> Probe {
     p.register_format::<formats::FlacReader<'_>>();
     p.register_format::<formats::IsoMp4Reader<'_>>();
     p.register_format::<formats::MpaReader<'_>>();
-    p.register_format::<formats::AiffReader<'_>>();
     p.register_metadata::<meta::Id3v1Reader<'_>>();
     p
 }
@@ -428,13 +319,12 @@ fn track_frames(track: &Track, rate: u32) -> Option<u64> {
 }
 
 /// Opens `path`, finds its first audio track and makes its decoder. What
-/// isn't AIFF, FLAC, MP3 or M4A with AAC or ALAC is another kind of file; what
+/// isn't FLAC, MP3 or M4A with AAC or ALAC is another kind of file; what
 /// can't be opened is damaged at its start.
 fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaError> {
     let file = open_regular(path)?;
     let len = file.metadata()?.len();
     let base = past_id3(&file, len)?.ok_or_else(|| damaged(path, 0.0))?;
-    let hidden = aiff_id3_chunks(&file, base)?.ok_or_else(|| damaged(path, 0.0))?;
     // The same open file, for the M4A boxes Symphonia doesn't act on.
     let boxes = file.try_clone()?;
     let source = Source {
@@ -442,7 +332,6 @@ fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaErro
         base,
         len,
         pos: 0,
-        hidden,
         cancel,
     };
     let stream = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
@@ -462,7 +351,6 @@ fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaErro
         return Err(other_kind());
     };
     let kind = match (format, params.codec) {
-        (FORMAT_ID_AIFF, _) => Kind::Aiff,
         (FORMAT_ID_FLAC, CODEC_ID_FLAC) => Kind::Flac,
         (FORMAT_ID_MP3, CODEC_ID_MP3) => Kind::Mp3,
         (FORMAT_ID_ISOMP4, CODEC_ID_AAC) => Kind::Aac,
@@ -503,16 +391,7 @@ fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaErro
         .ok_or_else(|| damaged(path, 0.0))?;
     check_channels(path, kind, channels)?;
     let bits = match kind {
-        Kind::Aiff | Kind::Flac => {
-            dp.bits_per_sample
-                .or(params.bits_per_sample)
-                .unwrap_or(match params.codec {
-                    CODEC_ID_PCM_F32BE => 32,
-                    CODEC_ID_PCM_F64BE => 64,
-                    CODEC_ID_PCM_ALAW | CODEC_ID_PCM_MULAW => 8,
-                    _ => 0,
-                })
-        }
+        Kind::Flac => dp.bits_per_sample.or(params.bits_per_sample).unwrap_or(0),
         Kind::Alac => params.extra_data.as_deref().map_or(0, alac_bits),
         Kind::Mp3 | Kind::Aac => 0,
     };

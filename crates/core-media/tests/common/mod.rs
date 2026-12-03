@@ -143,6 +143,55 @@ pub fn flac(samples: &[i16], total: u64) -> Vec<u8> {
     flac_at(48_000, samples, total)
 }
 
+/// `rate` as an 80-bit IEEE extended, big-endian (an AIFF `COMM` rate).
+pub fn ext80(rate: u32) -> [u8; 10] {
+    let mut out = [0u8; 10];
+    if rate > 0 {
+        let msb = 31 - rate.leading_zeros();
+        out[..2].copy_from_slice(&((16_383 + msb) as u16).to_be_bytes());
+        out[2..].copy_from_slice(&((u64::from(rate)) << (63 - msb)).to_be_bytes());
+    }
+    out
+}
+
+/// A `COMM` body: an AIFF's, or with `code` an AIFF-C's (and an empty name).
+pub fn comm(channels: u16, frames: u32, bits: u16, rate: u32, code: Option<&[u8; 4]>) -> Vec<u8> {
+    let mut b = channels.to_be_bytes().to_vec();
+    b.extend_from_slice(&frames.to_be_bytes());
+    b.extend_from_slice(&bits.to_be_bytes());
+    b.extend_from_slice(&ext80(rate));
+    if let Some(code) = code {
+        b.extend_from_slice(code);
+        b.extend_from_slice(&[0, 0]);
+    }
+    b
+}
+
+/// An `SSND` body: offset 0, block size 0, then `data`.
+pub fn ssnd(data: &[u8]) -> Vec<u8> {
+    [&[0u8; 8][..], data].concat()
+}
+
+/// A `FORM` file of `form` (`AIFF` or `AIFC`) holding these chunks, each
+/// padded to an even length.
+pub fn form(form: &[u8; 4], chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut body = form.to_vec();
+    for (id, b) in chunks {
+        body.extend_from_slice(*id);
+        body.extend_from_slice(&(b.len() as u32).to_be_bytes());
+        body.extend_from_slice(b);
+        if b.len() % 2 == 1 {
+            body.push(0);
+        }
+    }
+    [
+        b"FORM".to_vec(),
+        (body.len() as u32).to_be_bytes().to_vec(),
+        body,
+    ]
+    .concat()
+}
+
 /// An AIFF by hand: `channels` of 16-bit samples at 48 kHz, `frames` of
 /// them stated, `data` as it is.
 pub fn aiff16(channels: u16, frames: u32, data: &[u8]) -> Vec<u8> {
@@ -248,6 +297,9 @@ pub struct Said {
     pub tag: Option<String>,
     /// The movie's time scale; the rate if `None`.
     pub movie_scale: Option<u32>,
+    /// `moov` after `mdat`, as a writer that doesn't move it to the front
+    /// leaves it.
+    pub moov_last: bool,
     /// Bytes put as they are at the end of `moov`, and of `stbl`.
     pub in_moov: Vec<u8>,
     pub in_stbl: Vec<u8>,
@@ -403,11 +455,15 @@ pub fn mp4(
         iso_box(b"moov", &moov)
     };
     let ftyp = iso_box(b"ftyp", b"M4A \0\0\0\0M4A isom");
-    let offset = (ftyp.len() + moov(0).len() + 8) as u32;
-    let mut out = ftyp;
-    out.extend(moov(offset));
     let data: Vec<u8> = packets.iter().flat_map(|p| p.0.iter().copied()).collect();
-    out.extend(iso_box(b"mdat", &data));
+    let mut out = ftyp.clone();
+    if said.moov_last {
+        out.extend(iso_box(b"mdat", &data));
+        out.extend(moov((ftyp.len() + 8) as u32));
+    } else {
+        out.extend(moov((ftyp.len() + moov(0).len() + 8) as u32));
+        out.extend(iso_box(b"mdat", &data));
+    }
     out
 }
 

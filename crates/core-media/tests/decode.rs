@@ -10,7 +10,6 @@ use common::{
 };
 use core_media::MediaError;
 use core_media::caf::CafReader;
-use core_media::export::{Container, ExportFormat, PcmWriter};
 use core_media::import::{
     FileImporter, INCOMING_DIR, Imported, MEDIA_DIR, MediaImporter, import_file,
 };
@@ -105,53 +104,6 @@ fn pattern(n: usize) -> Vec<i16> {
             _ => ((i * 7919) % 65_536) as i32 as i16,
         })
         .collect()
-}
-
-#[test]
-fn our_own_aiffs_read_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let pkg = dir.path().join("pkg");
-    for (depth, bits) in [
-        (BitDepth::Int16, 16),
-        (BitDepth::Int24, 24),
-        (BitDepth::Float32, 32),
-    ] {
-        let full = match depth {
-            BitDepth::Int16 => 32_768.0,
-            BitDepth::Int24 => 8_388_608.0,
-            _ => 1.0,
-        };
-        // Values each depth holds exactly, in both channels.
-        let wanted: Vec<f32> = (0..2_000)
-            .map(|i| {
-                if full == 1.0 {
-                    ((i as f32) * 0.013).sin() * 0.9
-                } else {
-                    ((i * 37 % 2_001) as f32 - 1_000.0) / full
-                }
-            })
-            .collect();
-        let src = dir.path().join(format!("x{bits}.aif"));
-        let fmt = ExportFormat {
-            container: Container::Aiff,
-            depth,
-            rate: 48_000,
-            dither: false,
-            dither_stream: 0,
-        };
-        let mut w = PcmWriter::create(&src, &fmt, 2).unwrap();
-        w.write(&wanted).unwrap();
-        w.finish().unwrap();
-        let info = FileImporter.probe(&src).unwrap();
-        assert_eq!(info.format_name, "AIFF");
-        assert_eq!(
-            (info.sample_rate, info.bits, info.channels, info.frames),
-            (48_000.0, bits, 2, 1_000)
-        );
-        let got = go(&src, &pkg).unwrap();
-        assert_eq!(got[0].length_frames, 1_000);
-        assert!(samples(&pkg, &got[0]) == wanted, "{depth:?}");
-    }
 }
 
 #[test]
@@ -504,32 +456,6 @@ fn a_wide_m4a_is_refused() {
     assert_eq!(FileImporter.probe(&src).unwrap_err().to_string(), want);
     assert_eq!(go(&src, &pkg).unwrap_err().to_string(), want);
     media_is_empty(&pkg);
-}
-
-/// F14: the channel count is checked before a decoder is made for it.
-#[test]
-fn a_file_with_65_channels_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let src = file(dir.path(), "x.aif", &aiff16(65, 10, &[0; 65 * 10 * 2]));
-    let want = refusal(&src, "65 channels (1 to 64 are read)");
-    assert_eq!(FileImporter.probe(&src).unwrap_err().to_string(), want);
-    // Refused before a decoder takes room for them.
-    let src = file(dir.path(), "z.aif", &aiff16(30_000, 10, &[0; 1_000]));
-    let (r, seen) = measure(|| FileImporter.probe(&src));
-    let want = refusal(&src, "30000 channels (1 to 64 are read)");
-    assert_eq!(r.unwrap_err().to_string(), want);
-    assert!(seen.peak < 4 << 20, "peak {} bytes", seen.peak);
-    // From 32 768 the reader's frame size overflows: a panic in a debug
-    // build (caught: damaged), a wrap in release (then refused as above).
-    let src = file(dir.path(), "w.aif", &aiff16(u16::MAX, 10, &[0; 1_000]));
-    assert!(matches!(
-        FileImporter.probe(&src),
-        Err(MediaError::Unsupported(_))
-    ));
-    // 64 are read.
-    let src = file(dir.path(), "y.aif", &aiff16(64, 10, &[0; 64 * 10 * 2]));
-    assert_eq!(FileImporter.probe(&src).unwrap().channels, 64);
-    assert_eq!(decoded(&src, 48_000).unwrap().len(), 64 * 10);
 }
 
 /// F9: the sink's own errors come back as they are, never as damage.

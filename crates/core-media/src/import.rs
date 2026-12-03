@@ -8,6 +8,7 @@
 //! wrote.
 
 use crate::MediaError;
+use crate::aiff::AiffReader;
 use crate::caf::{CafReader, CafWriter, WriteMode, Written};
 use crate::overview::{Overview, Stamp};
 use crate::resample::Resampler;
@@ -158,8 +159,63 @@ const CAF_MESSAGE: &str = "only VizDAW's own CAF files are read on this system";
 enum Kind {
     Wav,
     Caf,
-    /// AIFF, FLAC, MP3 or M4A: Symphonia's (`decode`).
+    /// AIFF or AIFF-C, at the start or after leading ID3v2 tags.
+    Aiff,
+    /// FLAC, MP3 or M4A: Symphonia's (`decode`).
     Decoded,
+}
+
+/// The most ID3v2 tags skipped at the start of a file.
+const MAX_ID3_TAGS: u32 = 64;
+
+/// Up to `N` bytes of `file` at `at`; fewer at its end.
+pub(crate) fn head<const N: usize>(
+    file: &std::fs::File,
+    at: u64,
+) -> std::io::Result<([u8; N], usize)> {
+    use std::os::unix::fs::FileExt;
+    let mut buf = [0; N];
+    let mut got = 0;
+    while let Some(rest) = buf.get_mut(got..)
+        && !rest.is_empty()
+    {
+        match file.read_at(rest, at + got as u64) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((buf, got))
+}
+
+/// Where the audio starts: past the ID3v2 tags at the start of `file` (each
+/// 10 bytes, its syncsafe size, and 10 more with a footer), which are never
+/// parsed (Task 4 review C1). `None` for a tag that runs past the end, or
+/// more than [`MAX_ID3_TAGS`] of them.
+pub(crate) fn past_id3(file: &std::fs::File, len: u64) -> std::io::Result<Option<u64>> {
+    let mut at = 0u64;
+    for _ in 0..=MAX_ID3_TAGS {
+        let (h, got) = head::<10>(file, at)?;
+        if got < 10 || h.get(..3) != Some(b"ID3".as_slice()) {
+            return Ok(Some(at));
+        }
+        let size = h
+            .get(6..10)
+            .unwrap_or_default()
+            .iter()
+            .fold(0u64, |s, b| (s << 7) | u64::from(b & 0x7F));
+        let footer = if h.get(5).is_some_and(|f| f & 0x10 != 0) {
+            10
+        } else {
+            0
+        };
+        at = at + 10 + size + footer;
+        if at > len {
+            return Ok(None);
+        }
+    }
+    Ok(None)
 }
 
 /// Opens `path` for reading if it is a regular file: checked before opening
@@ -183,19 +239,31 @@ pub(crate) fn open_regular(path: &Path) -> Result<std::fs::File, MediaError> {
 }
 
 /// Refuses anything but a regular file, then tells the kinds apart by
-/// content. An MPEG sync with layer bits 00 is raw AAC (ADTS), which never
-/// says whether it is HE-AAC: another kind (F4).
+/// content. An AIFF is one whose `FORM` is at the start, or right after
+/// leading ID3v2 tags; one found after anything else is not. An MPEG sync
+/// with layer bits 00 is raw AAC (ADTS), which never says whether it is
+/// HE-AAC: another kind (F4).
 fn sniff(path: &Path) -> Result<Kind, MediaError> {
-    use std::io::Read;
     let file = open_regular(path)?;
-    let mut head = Vec::with_capacity(12);
-    (&file).take(12).read_to_end(&mut head)?;
-    let at = |range: std::ops::Range<usize>| head.get(range).unwrap_or_default();
-    let mpeg = matches!(head.as_slice(), [0xFF, b, ..] if b & 0xE0 == 0xE0 && b & 0x06 != 0);
+    let (h, got) = head::<12>(&file, 0)?;
+    let start = h.get(..got).unwrap_or_default();
+    let at = |range: std::ops::Range<usize>| start.get(range).unwrap_or_default();
+    let aiff = |b: &[u8]| {
+        b.get(..4) == Some(b"FORM".as_slice()) && matches!(b.get(8..12), Some(b"AIFF" | b"AIFC"))
+    };
+    if at(0..3) == b"ID3"
+        && let Some(base) = past_id3(&file, file.metadata()?.len())?
+    {
+        let (after, got) = head::<12>(&file, base)?;
+        if aiff(after.get(..got).unwrap_or_default()) {
+            return Ok(Kind::Aiff);
+        }
+    }
+    let mpeg = matches!(start, [0xFF, b, ..] if b & 0xE0 == 0xE0 && b & 0x06 != 0);
     match at(0..4) {
         b"RIFF" | b"RF64" | b"BW64" => Ok(Kind::Wav),
         b"caff" => Ok(Kind::Caf),
-        b"FORM" if matches!(at(8..12), b"AIFF" | b"AIFC") => Ok(Kind::Decoded),
+        _ if aiff(start) => Ok(Kind::Aiff),
         b"fLaC" => Ok(Kind::Decoded),
         _ if at(0..3) == b"ID3" || mpeg || at(4..8) == b"ftyp" => Ok(Kind::Decoded),
         _ => Err(MediaError::Unsupported(format!(
@@ -249,6 +317,17 @@ impl MediaImporter for FileImporter {
         match sniff(path)? {
             Kind::Caf => CafImporter.probe(path).map_err(foreign_caf(path)),
             Kind::Decoded => crate::decode::probe(path),
+            Kind::Aiff => {
+                let r = AiffReader::open(path)?;
+                let i = r.info();
+                Ok(SourceInfo {
+                    format_name: "AIFF".into(),
+                    sample_rate: f64::from(i.sample_rate),
+                    bits: i.encoding.bytes() as u32 * 8,
+                    channels: i.channels,
+                    frames: i.frames,
+                })
+            }
             Kind::Wav => {
                 let r = WavReader::open(path)?;
                 let i = r.info();
@@ -281,6 +360,14 @@ impl MediaImporter for FileImporter {
             }
             Kind::Wav => {
                 let r = WavReader::open(path)?;
+                let (from, channels) = (r.info().sample_rate, r.info().channels);
+                let read = |at, buf: &mut [f32], scratch: &mut Vec<u8>| r.read(at, buf, scratch);
+                let decode =
+                    |sink: &mut Sink<'_>| deliver(usize::from(channels), read, sink, cancel);
+                converted(path, from, rate, channels, decode, sink)
+            }
+            Kind::Aiff => {
+                let r = AiffReader::open(path)?;
                 let (from, channels) = (r.info().sample_rate, r.info().channels);
                 let read = |at, buf: &mut [f32], scratch: &mut Vec<u8>| r.read(at, buf, scratch);
                 let decode =
