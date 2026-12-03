@@ -838,4 +838,15 @@ fn arguments_that_name_files_are_kept() {
 
 ## Outcome
 
-Filled in by Task 12.
+Eleven implementation tasks plus this docs task (f14d891d plan commit; implementation f99d234a..1f1192b2, with `next` merged in at 8cbc93c9, then this docs commit). Tasks 2–7 and 9 had a review by a subagent, with one fix round (Task 6, a1c10b30); the controller read the diffs of Tasks 1, 8, 10 and 11. Controller rulings, with their cost if wrong:
+
+1. Planning rulings 1–9 stand as written. Ruling 1: Task 3 (the ruler's snap and Follow) belongs here. Cost if wrong: one task more.
+2. Rulings 3 and 4 are accepted for 27.1 on Linux: each opened file starts a VizDAW of its own, and a `.vizdaw` folder doesn't open with a double-click. The owner was told on 2026-12-02 and has not objected. Both are Linux gaps in the checklist, with backlog rows. Cost if wrong: the hand-over over a private socket.
+3. The recovery of recordings an untitled project lost in a crash goes to slice 10r, for 27.1. Cost if wrong: one slice's delay.
+4. Task 5: a handle End waiting on Busy is resolved as the block drag's is, and focus loss or the Mix view may abort this canvas's own earlier End still waiting on Busy, as for a block. Cost if wrong: one guard in `arrangement.rs`.
+5. Task 4: a drag's End reads the release's modifiers, as Swift does; Task 6: the strip's readout is gain only, and a second press on a handle still drags it, as in Swift. Cost if wrong: a line each.
+6. Task 12 also corrected the README's "Not yet in the new app" list.
+
+**The checklist.** Of the nine rows planned for a tick, eight are ticked. "Recording (plan 5c)" stays open: the owner's first hands-on test (2026-12-02) found that a recording into a new song stops after a bar, and the fix is on branch slice-fixes. The rows this slice completes are ticked. "Themes and the channel strip" stays open, and for more than user themes: the test also found the themes' drawing styles lost (plan 10t) and the icons missing (plan 10s). The audit had called README 207–215 done. The Linux cells are the controller's, after CI.
+
+**Left out, with backlog rows:** user themes, the MIDI FX settings, the six Co-Producer e2e, the screen reader, the untitled recordings, the two Linux limits, installing the desktop entry, Follow in the Piano Roll's bar, the arrangement bar at narrow widths, and the strip's nodes at height 0. The reviews' minors are in the "GPUI slice 10q: review leftovers" row. Nobody has seen the handles or the fade menu on screen yet: M42 and L48.
