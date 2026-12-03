@@ -1583,7 +1583,7 @@ const IMPORT_STEMS_PARAMS: &[ParamSpec] = &[
         name: "leave_out",
         kind: ParamKind::Text,
         required: false,
-        help: "Tracks to leave out, by name, comma-separated.",
+        help: "Tracks to leave out, by name, comma-separated. A name may hold commas: the longest track name between commas is taken, so \"Guitar, Lead\" can be one track. For two tracks, name them in the other order.",
     },
 ];
 
