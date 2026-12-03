@@ -103,7 +103,7 @@ fn note(on: bool, pitch: u8) -> Midi1Msg {
 
 fn send(engine: &Engine, port: &str, host_ns: u64, msg: Midi1Msg) {
     assert!(engine.midi_sender().send(MidiIn {
-        port: port_key(port),
+        port: port_key(port).into(),
         host_ns,
         msg,
     }));
@@ -157,6 +157,34 @@ fn thru_plays_at_once_on_the_destination_channel_stopped_or_playing() {
     assert_eq!(got, vec![(512, vec![0x93, 64, 100])]);
 }
 
+/// A track whose input was saved by the port's short name hears the source
+/// that name stands for, and no other.
+#[test]
+fn a_track_saved_with_a_short_name_hears_its_source() {
+    let d = doc();
+    let (engine, mut b, log) = start(
+        &d,
+        InputSpec {
+            midi: vec![keys_spec(&d, true, false)],
+            monitor: vec![],
+        },
+        FakeInput::Signals,
+    );
+    b.run_frames(512);
+    log.drain();
+    let full = port_key("Iface16 Keys");
+    for (short, pitch) in [(Some(port_key("Keys")), 64), (None, 65)] {
+        assert!(engine.midi_sender().send(MidiIn {
+            port: core_engine::input::SourceKey { port: full, short },
+            host_ns: 0,
+            msg: note(true, pitch),
+        }));
+    }
+    b.run_frames(256);
+    let got: Vec<Vec<u8>> = log.drain().iter().map(|r| r.bytes().to_vec()).collect();
+    assert_eq!(got, vec![vec![0x93, 64, 100]]);
+}
+
 #[test]
 fn rerouting_ends_notes_thru_started() {
     let d = doc();
@@ -198,6 +226,7 @@ fn a_released_targets_thru_note_ends_once() {
     let (on1, _, _, _) = port_doc("Port 1");
     let info = |name: &str| core_engine::backend::MidiPortInfo {
         name: name.into(),
+        short: String::new(),
         unique_id: None,
     };
     let sinks = OfflineSinks::new(10_000).with_ports(vec![info("Port 0"), info("Port 1")]);
@@ -384,6 +413,7 @@ fn external_midi_is_scheduled_at_the_audible_time() {
         .iter()
         .map(|n| MidiPortInfo {
             name: (*n).into(),
+            short: String::new(),
             unique_id: None,
         })
         .collect();
@@ -644,6 +674,7 @@ fn thru_past_the_target_limit_is_reported() {
     let ports: Vec<MidiPortInfo> = (0..=MAX_TARGETS)
         .map(|i| MidiPortInfo {
             name: format!("Port {i}"),
+            short: String::new(),
             unique_id: None,
         })
         .collect();

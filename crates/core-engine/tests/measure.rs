@@ -46,6 +46,7 @@ fn measure_with(
     let sinks = OfflineSinks::new(1 << 16)
         .with_ports(vec![MidiPortInfo {
             name: "Other".into(),
+            short: String::new(),
             unique_id: None,
         }])
         .with_fake_synth(&synth);
@@ -206,6 +207,7 @@ fn removing_a_measurement_mid_note_sends_its_note_off() {
         .targets()
         .find(&TargetKind::MidiDestination(MidiPortInfo {
             name: FAKE_SYNTH_PORT.into(),
+            short: String::new(),
             unique_id: None,
         }))
         .unwrap();

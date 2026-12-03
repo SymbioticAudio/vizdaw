@@ -101,7 +101,7 @@ fn midi_strips_never_allocate() {
             let on = i % 10 == 0;
             let msg = Midi1Msg::three(if on { 0x90 } else { 0x80 }, 60 + (i % 12) as u8, 99);
             midi.send(MidiIn {
-                port: port_key("Keys"),
+                port: port_key("Keys").into(),
                 host_ns: 0,
                 msg,
             });

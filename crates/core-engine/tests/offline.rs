@@ -672,6 +672,7 @@ fn sinks_get_the_engine_target_index_after_a_failed_load() {
     let ports: Vec<MidiPortInfo> = (0..=MAX_TARGETS)
         .map(|i| MidiPortInfo {
             name: format!("Port {i}"),
+            short: String::new(),
             unique_id: None,
         })
         .collect();

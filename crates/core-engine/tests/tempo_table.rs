@@ -60,6 +60,7 @@ fn target_table_interns_and_caps_at_max_targets() {
     for i in 0..MAX_TARGETS - 2 {
         let p = MidiPortInfo {
             name: format!("P{i}"),
+            short: String::new(),
             unique_id: None,
         };
         t.intern(TargetKind::MidiDestination(p)).unwrap();
@@ -67,6 +68,7 @@ fn target_table_interns_and_caps_at_max_targets() {
     assert_eq!(t.len(), MAX_TARGETS);
     let p = MidiPortInfo {
         name: "one too many".into(),
+        short: String::new(),
         unique_id: None,
     };
     assert_eq!(
@@ -92,10 +94,12 @@ fn endpoint_refs_map_to_target_kinds() {
     let ports = vec![
         MidiPortInfo {
             name: "IAC Bus 1".into(),
+            short: String::new(),
             unique_id: Some(11),
         },
         MidiPortInfo {
             name: "Synth".into(),
+            short: String::new(),
             unique_id: Some(-5),
         },
     ];
@@ -131,6 +135,25 @@ fn endpoint_refs_map_to_target_kinds() {
         kinds_for(&ep("Nope"), BuiltinRoute::Builtin, &ports)
             .unwrap_err()
             .contains("Nope")
+    );
+    // A short name saved by an older build: its port; shared by two: none,
+    // and the reason says so.
+    let mut ports = ports;
+    for (device, id) in [("Box A", 20), ("Box B", 21)] {
+        ports.push(MidiPortInfo {
+            name: format!("{device} Ctrl"),
+            short: "Ctrl".into(),
+            unique_id: Some(id),
+        });
+    }
+    assert_eq!(
+        kinds_for(&ep("Ctrl"), BuiltinRoute::Builtin, &ports),
+        Err("more than one MIDI destination is named \"Ctrl\"; choose one again".into())
+    );
+    ports.pop();
+    assert_eq!(
+        kinds_for(&ep("Ctrl"), BuiltinRoute::Builtin, &ports),
+        Ok(vec![TargetKind::MidiDestination(ports[2].clone())])
     );
     let plugin = DestKind::plugin("au:x");
     assert_eq!(

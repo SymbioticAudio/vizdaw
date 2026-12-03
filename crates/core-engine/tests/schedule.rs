@@ -310,10 +310,12 @@ fn named_destination_routes_by_name_or_unique_id() {
     let ports = vec![
         MidiPortInfo {
             name: "IAC Bus 1".into(),
+            short: String::new(),
             unique_id: Some(7),
         },
         MidiPortInfo {
             name: "Other".into(),
+            short: String::new(),
             unique_id: Some(-12345),
         },
     ];
@@ -442,6 +444,7 @@ fn too_many_targets_is_an_error() {
         b.notes(seq, l, &[(0, 60, 0x8000, Q)]).unwrap();
         ports.push(MidiPortInfo {
             name,
+            short: String::new(),
             unique_id: None,
         });
     }

@@ -5749,6 +5749,8 @@ struct CoreState {
     midi_sources: Vec<String>,
     /// What `midi_destination_ports` answers.
     midi_destinations: Vec<String>,
+    /// What `midi_source_short_names` and the destinations' answer.
+    midi_short_names: HashMap<String, String>,
     /// What `audio_settings` answers (`None`: the core's).
     audio_settings: Option<AudioSettingsRow>,
     /// What `audio_input_device_list` answers (default none, as off macOS).
@@ -5968,6 +5970,15 @@ impl FakeCore {
     /// What `midi_destination_ports` answers from now on.
     pub fn set_midi_destinations(&self, ports: Vec<String>) {
         self.st().midi_destinations = ports;
+    }
+
+    /// The short names that mean a port, with its full name, from now on
+    /// (sources and destinations alike).
+    pub fn set_midi_short_names(&self, names: &[(&str, &str)]) {
+        self.st().midi_short_names = names
+            .iter()
+            .map(|(short, full)| (short.to_string(), full.to_string()))
+            .collect();
     }
 
     /// `midi_destination_ports` calls.
@@ -6280,8 +6291,14 @@ impl CoreCalls for FakeCore {
     fn midi_source_ports(&self) -> Vec<String> {
         self.source("midi_source_ports", |s| s.midi_sources.clone())
     }
+    fn midi_source_short_names(&self) -> HashMap<String, String> {
+        self.st().midi_short_names.clone()
+    }
     fn midi_destination_ports(&self) -> Vec<String> {
         self.source("midi_destination_ports", |s| s.midi_destinations.clone())
+    }
+    fn midi_destination_short_names(&self) -> HashMap<String, String> {
+        self.st().midi_short_names.clone()
     }
     fn set_software_monitoring(&self, on: bool) {
         self.st()

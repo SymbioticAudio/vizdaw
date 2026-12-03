@@ -1146,6 +1146,7 @@ impl DocumentStore {
 
     fn keep_sources(&mut self, r: crate::lane_inputs::SourcesRead) {
         self.input_sources.midi = r.midi;
+        self.input_sources.midi_short = r.midi_short;
         if let Some(device) = r.device {
             self.input_sources.device = device;
         }

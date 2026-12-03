@@ -161,18 +161,18 @@ fn a_note_listener_skips_this_processs_own_virtual_source() {
 /// connected in tests).
 #[test]
 fn a_source_listener_names_the_source_and_keeps_the_time() {
-    use core_engine::input::port_key;
+    use core_engine::input::{SourceKey, port_key};
     use platform_macos::midi::SourceListener;
     use std::sync::{Arc, Mutex};
     let _g = serial();
     let mut sys = MidiSystem::new("VizDAW Record Test").unwrap();
     let mut out = sys.open_virtual_source("VizDAW Record Test Out").unwrap();
     std::thread::sleep(Duration::from_millis(50));
-    let got = Arc::new(Mutex::new(Vec::<(u32, u64, Vec<u8>)>::new()));
+    let got = Arc::new(Mutex::new(Vec::<(SourceKey, u64, Vec<u8>)>::new()));
     let sink = Arc::clone(&got);
     let listener = SourceListener::connect_own_only(
         "VizDAW Record Test In",
-        Box::new(move |key: u32, ns: u64, b: &[u8]| {
+        Box::new(move |key: SourceKey, ns: u64, b: &[u8]| {
             sink.lock().unwrap().push((key, ns, b.to_vec()))
         }),
     )
@@ -181,19 +181,21 @@ fn a_source_listener_names_the_source_and_keeps_the_time() {
         listener
             .sources()
             .iter()
-            .any(|n| n == "VizDAW Record Test Out")
+            .any(|p| p.name == "VizDAW Record Test Out")
     );
     std::thread::sleep(Duration::from_millis(50));
     let at = now_ns() + 20_000_000;
     assert!(out.send(at, &[0x94, 62, 90]));
     let deadline = Instant::now() + Duration::from_secs(3);
-    let mine =
-        |g: &Vec<(u32, u64, Vec<u8>)>| g.iter().find(|(_, _, b)| b == &vec![0x94, 62, 90]).cloned();
+    let mine = |g: &Vec<(SourceKey, u64, Vec<u8>)>| {
+        g.iter().find(|(_, _, b)| b == &vec![0x94, 62, 90]).cloned()
+    };
     while mine(&got.lock().unwrap()).is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
     let (key, ns, _) = mine(&got.lock().unwrap()).expect("the message arrived");
-    assert_eq!(key, port_key("VizDAW Record Test Out"));
+    // A virtual source has one name, so no short one beside it.
+    assert_eq!(key, SourceKey::from(port_key("VizDAW Record Test Out")));
     // Delivered with the time it was scheduled for (host-clock rounding).
     assert!(ns.abs_diff(at) < 1_000, "{ns} vs {at}");
 }
@@ -213,21 +215,36 @@ fn a_source_listener_reconnects_new_sources_without_doubling_old_ones() {
     let sink = Arc::clone(&got);
     let mut listener = SourceListener::connect_own_only(
         "VizDAW Reconnect In",
-        Box::new(move |_: u32, _: u64, b: &[u8]| sink.lock().unwrap().push(b.to_vec())),
+        Box::new(move |_, _: u64, b: &[u8]| sink.lock().unwrap().push(b.to_vec())),
     )
     .unwrap();
-    assert!(listener.sources().iter().any(|n| n == "VizDAW Reconnect A"));
-    assert!(!listener.sources().iter().any(|n| n == "VizDAW Reconnect B"));
+    assert!(
+        listener
+            .sources()
+            .iter()
+            .any(|p| p.name == "VizDAW Reconnect A")
+    );
+    assert!(
+        !listener
+            .sources()
+            .iter()
+            .any(|p| p.name == "VizDAW Reconnect B")
+    );
     let mut second = sys.open_virtual_source("VizDAW Reconnect B").unwrap();
     std::thread::sleep(Duration::from_millis(50));
     let added = listener.reconnect();
     assert!(added >= 1, "B is new");
-    assert!(listener.sources().iter().any(|n| n == "VizDAW Reconnect B"));
+    assert!(
+        listener
+            .sources()
+            .iter()
+            .any(|p| p.name == "VizDAW Reconnect B")
+    );
     assert_eq!(
         listener
             .sources()
             .iter()
-            .filter(|n| *n == "VizDAW Reconnect A")
+            .filter(|p| p.name == "VizDAW Reconnect A")
             .count(),
         1
     );
@@ -259,8 +276,67 @@ fn sources_are_listed_without_this_processs_own() {
     std::thread::sleep(Duration::from_millis(50));
     let names = platform_macos::midi::list_sources();
     assert!(
-        !names.iter().any(|n| n == "VizDAW Sources Test Out"),
+        !names.iter().any(|p| p.name == "VizDAW Sources Test Out"),
         "{names:?}"
     );
-    assert!(names.iter().all(|n| !n.is_empty()), "{names:?}");
+    assert!(names.iter().all(|p| !p.name.is_empty()), "{names:?}");
+}
+
+/// Two sources with one name, as two identical devices have, made as
+/// another program makes them: both are listed and heard, under one key.
+/// One its owner marks offline is listed nowhere and no longer heard.
+/// (A virtual source's display name is its name, and CoreMIDI refuses to
+/// set another: devices' names are checked in `midi::tests`.)
+#[test]
+fn twin_sources_are_both_there_until_one_is_marked_offline() {
+    use core_engine::input::{SourceKey, port_key};
+    use objc2_core_foundation::CFString;
+    use objc2_core_midi as cm;
+    use platform_macos::midi::{SourceListener, list_sources};
+    use std::ptr::NonNull;
+    const NAME: &str = "VizDAW Twin Test";
+    let _g = serial();
+    let name = CFString::from_str(NAME);
+    let (mut client, mut twins) = (0, [0; 2]);
+    // SAFETY: valid out-pointers, a live client and string, no callback.
+    unsafe {
+        let st = cm::MIDIClientCreate(
+            &name,
+            None,
+            std::ptr::null_mut(),
+            NonNull::from(&mut client),
+        );
+        assert_eq!(st, 0);
+        for e in &mut twins {
+            let p = cm::MIDIProtocolID::Protocol_1_0;
+            let st = cm::MIDISourceCreateWithProtocol(client, &name, p, NonNull::from(e));
+            assert_eq!(st, 0);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let count = |v: &[core_engine::backend::MidiPortInfo]| {
+        v.iter()
+            .filter(|p| p.name == NAME && p.short == NAME)
+            .count()
+    };
+    assert_eq!(count(&list_sources()), 2);
+    let mut l = SourceListener::connect_all("VizDAW Twin In", Box::new(|_, _, _| {})).unwrap();
+    assert_eq!(count(l.sources()), 2);
+    let key = SourceKey::from(port_key(NAME));
+    assert_eq!(l.keys().iter().filter(|k| **k == key).count(), 2);
+    // SAFETY: this test's own live endpoint.
+    let st = unsafe { cm::MIDIObjectSetIntegerProperty(twins[1], cm::kMIDIPropertyOffline, 1) };
+    assert_eq!(st, 0);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(count(&list_sources()), 1);
+    l.reconnect();
+    assert_eq!(count(l.sources()), 1);
+    drop(l);
+    // SAFETY: this test's own objects, not used again.
+    unsafe {
+        for e in twins {
+            cm::MIDIEndpointDispose(e);
+        }
+        cm::MIDIClientDispose(client);
+    }
 }

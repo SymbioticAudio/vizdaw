@@ -6,11 +6,13 @@
 use crate::error::VizError;
 use crate::guard::lock;
 use crate::plugins;
-use core_engine::backend::{AudioBackend, BackendEvent};
+use core_engine::backend::{AudioBackend, BackendEvent, MidiPortInfo};
 use core_engine::count_in::CountIn;
 use core_engine::engine::{Engine, EngineConfig, PendingPlay};
 use core_engine::graph::NoInserts;
-use core_engine::input::{InputSpec, MidiIn, MidiInputSpec, MidiSender, MonitorRoute, port_key};
+use core_engine::input::{
+    InputSpec, MidiIn, MidiInputSpec, MidiSender, MonitorRoute, SourceKey, port_key,
+};
 use core_engine::measure::MeasureStatus;
 use core_engine::offline::{EventLog, FakeInput, FakeSynth, OfflineBackend, OfflineSinks};
 use core_engine::record::{RecordHandles, RecordRequest};
@@ -22,7 +24,7 @@ use core_model::document::Document;
 use core_model::ids::{DestId, SeqId};
 use core_model::lane::{LaneInput, MonitorMode};
 use core_model::time::Tick;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -255,7 +257,7 @@ static SOURCES: Mutex<Option<platform_macos::midi::SourceListener>> = Mutex::new
     all(not(target_os = "macos"), not(feature = "test-hooks")),
     allow(dead_code)
 )]
-fn midi_from_source(port: u32, host_ns: u64, bytes: &[u8]) {
+fn midi_from_source(port: SourceKey, host_ns: u64, bytes: &[u8]) {
     // A panic must not unwind into CoreMIDI (final review T8 m4: this now
     // runs the surfaces' claims).
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -309,7 +311,7 @@ fn listener_drops() -> u64 {
 /// `host_ns` (test hook: tests connect no CoreMIDI listener).
 #[cfg(feature = "test-hooks")]
 pub fn debug_midi_from_source(name: &str, host_ns: u64, bytes: &[u8]) {
-    midi_from_source(port_key(name), host_ns, bytes);
+    midi_from_source(port_key(name).into(), host_ns, bytes);
 }
 
 /// Connect attempts, counted in every build (Task 12 review M3: tests
@@ -1117,31 +1119,59 @@ fn offline_choice() -> (Option<FakeInput>, Option<f64>) {
 /// `HOST`, so later callers are unaffected.
 #[uniffi::export]
 pub fn midi_destination_ports() -> Vec<String> {
-    std::panic::catch_unwind(destination_ports).unwrap_or_default()
+    std::panic::catch_unwind(|| full_names(destination_ports())).unwrap_or_default()
 }
 
-/// [`midi_destination_ports`]' body, which may panic.
-fn destination_ports() -> Vec<String> {
+/// The names the app shows and saves.
+fn full_names(ports: Vec<MidiPortInfo>) -> Vec<String> {
+    ports.into_iter().map(|p| p.name).collect()
+}
+
+/// [`midi_destination_ports`]' ports (may panic).
+fn destination_ports() -> Vec<MidiPortInfo> {
     if let Some(ports) = lock_host().as_ref().map(|h| h.engine.ports()) {
-        return ports.into_iter().map(|p| p.name).collect();
+        return ports;
     }
     if offline_mode() {
         return match offline_choice() {
-            (_, Some(_)) => vec![core_engine::offline::FAKE_SYNTH_PORT.to_string()],
+            (_, Some(_)) => vec![MidiPortInfo {
+                name: core_engine::offline::FAKE_SYNTH_PORT.to_string(),
+                short: String::new(),
+                unique_id: None,
+            }],
             _ => Vec::new(),
         };
     }
     #[cfg(target_os = "macos")]
     {
         platform_macos::midi::list_destinations()
-            .into_iter()
-            .map(|p| p.name)
-            .collect()
     }
     #[cfg(not(target_os = "macos"))]
     {
         Vec::new()
     }
+}
+
+/// The short names that still mean a destination (an older build saved
+/// them), each with the full name [`midi_destination_ports`] lists: what
+/// the destination editor shows for a port saved so. Infallible, as that
+/// one is.
+#[uniffi::export]
+pub fn midi_destination_short_names() -> HashMap<String, String> {
+    std::panic::catch_unwind(|| short_names(&destination_ports())).unwrap_or_default()
+}
+
+/// Each short name that means one of `ports` and no other, with that
+/// port's full name.
+fn short_names(ports: &[MidiPortInfo]) -> HashMap<String, String> {
+    ports
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let short = core_engine::ports::short_name(i, ports)?;
+            Some((short.to_string(), p.name.clone()))
+        })
+        .collect()
 }
 
 /// The audio input devices Settings › Audio offers (plan 5d-2 Task 1):
@@ -1256,11 +1286,19 @@ fn audio_input_channels_body() -> Option<crate::live::InputChannelsRow> {
 /// pre-flight M1).
 #[uniffi::export]
 pub fn midi_source_ports() -> Vec<String> {
-    std::panic::catch_unwind(midi_source_ports_body).unwrap_or_default()
+    std::panic::catch_unwind(|| full_names(source_ports())).unwrap_or_default()
 }
 
-/// [`midi_source_ports`]' body, which may panic.
-fn midi_source_ports_body() -> Vec<String> {
+/// The short names that still mean a source, as
+/// [`midi_destination_short_names`]: what the input picker shows for an
+/// input saved so.
+#[uniffi::export]
+pub fn midi_source_short_names() -> HashMap<String, String> {
+    std::panic::catch_unwind(|| short_names(&source_ports())).unwrap_or_default()
+}
+
+/// [`midi_source_ports`]' ports (may panic).
+fn source_ports() -> Vec<MidiPortInfo> {
     if offline_mode() {
         return Vec::new();
     }
@@ -4070,7 +4108,7 @@ mod tests {
         let before = midi_source_drops();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            midi_from_source(port_key("Keystation"), 0, &[0x90, 60, 100]);
+            midi_from_source(port_key("Keystation").into(), 0, &[0x90, 60, 100]);
             let _ = tx.send(());
         });
         let returned = rx.recv_timeout(Duration::from_secs(2)).is_ok();

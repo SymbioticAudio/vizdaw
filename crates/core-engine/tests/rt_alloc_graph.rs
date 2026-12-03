@@ -310,6 +310,7 @@ fn graph_render_path_never_allocates() {
     // render thread, without allocating.
     let port = |name: &str| core_engine::backend::MidiPortInfo {
         name: name.into(),
+        short: String::new(),
         unique_id: None,
     };
     let port_doc = |name: &str| {

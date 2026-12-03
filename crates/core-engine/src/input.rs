@@ -5,6 +5,7 @@
 //! [`InputRoutes`] at its next load, and the renderer applies them each
 //! block. // RT where marked
 
+use crate::backend::MidiPortInfo;
 use crate::midi1::Midi1Msg;
 use crate::schedule::TargetIdx;
 use core_model::ids::{DestId, LaneId, OutputPathId};
@@ -31,11 +32,57 @@ pub fn port_key(name: &str) -> u32 {
     h
 }
 
+/// The names a source's messages go by: lanes, surfaces and learned
+/// controls may have saved either (`crate::ports`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SourceKey {
+    /// [`port_key`] of its full name.
+    pub port: u32,
+    /// [`port_key`] of its short name, when a saved short name means this
+    /// source and no other.
+    pub short: Option<u32>,
+}
+
+impl SourceKey {
+    /// The key of source `i` among `ports`, those present.
+    pub fn of(i: usize, ports: &[MidiPortInfo]) -> SourceKey {
+        SourceKey {
+            port: port_key(ports.get(i).map_or("", |p| p.name.as_str())),
+            short: crate::ports::short_name(i, ports).map(port_key),
+        }
+    }
+
+    /// Whether the source goes by the name with key `saved`. // RT
+    pub fn is(self, saved: u32) -> bool {
+        self.port == saved || self.short == Some(saved)
+    }
+
+    /// Both keys in one value, as a callback carries them (0: no short).
+    pub fn to_bits(self) -> u64 {
+        u64::from(self.short.unwrap_or(0)) << 32 | u64::from(self.port)
+    }
+
+    /// The key [`SourceKey::to_bits`] made. // RT
+    pub fn from_bits(bits: u64) -> SourceKey {
+        SourceKey {
+            port: bits as u32,
+            short: Some((bits >> 32) as u32).filter(|s| *s != 0),
+        }
+    }
+}
+
+impl From<u32> for SourceKey {
+    /// A source known by one name only.
+    fn from(port: u32) -> SourceKey {
+        SourceKey { port, short: None }
+    }
+}
+
 /// A MIDI channel message from a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MidiIn {
-    /// The source ([`port_key`] of its name).
-    pub port: u32,
+    /// The source.
+    pub port: SourceKey,
     /// When it arrived, in host nanoseconds; 0: now (an injected message,
     /// placed at the block that takes it; plan 5c Ruling 8).
     pub host_ns: u64,
@@ -209,7 +256,7 @@ impl MidiRoute {
     /// // RT
     pub fn matches(&self, ev: &MidiIn) -> bool {
         let ch = ev.msg.bytes[0] & 0x0F;
-        self.spec.port.is_none_or(|p| p == ev.port)
+        self.spec.port.is_none_or(|p| ev.port.is(p))
             && match &self.decoder {
                 Some(d) => d.accepts(ch),
                 None => self.spec.channel.is_none_or(|c| c == ch),
@@ -276,7 +323,7 @@ mod tests {
 
     fn ev(pitch: u8) -> MidiIn {
         MidiIn {
-            port: port_key("Keys"),
+            port: port_key("Keys").into(),
             host_ns: 0,
             msg: Midi1Msg::three(0x90, pitch, 100),
         }

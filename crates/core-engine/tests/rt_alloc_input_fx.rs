@@ -98,7 +98,7 @@ fn the_input_chain_never_allocates() {
             let on = i % 18 == 0;
             let msg = Midi1Msg::three(if on { 0x90 } else { 0x80 }, 48 + (i % 24) as u8, 100);
             midi.send(MidiIn {
-                port: port_key("Keys"),
+                port: port_key("Keys").into(),
                 host_ns: 0,
                 msg,
             });

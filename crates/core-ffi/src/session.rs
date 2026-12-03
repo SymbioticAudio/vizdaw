@@ -10834,7 +10834,7 @@ impl Session {
             let count = parsed.len();
             let msgs: Vec<_> = parsed
                 .into_iter()
-                .filter(|m| !crate::surfaces::takes(key, m.as_slice()))
+                .filter(|m| !crate::surfaces::takes(key.into(), m.as_slice()))
                 .collect();
             // Taken: a surface port's every message, a learn's or a map's.
             let learnt = queued && msgs.len() < count;
@@ -10846,7 +10846,7 @@ impl Session {
             };
             for msg in msgs {
                 let sent = tx.send(core_engine::input::MidiIn {
-                    port: key,
+                    port: key.into(),
                     host_ns: 0,
                     msg,
                 });

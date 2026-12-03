@@ -1,5 +1,6 @@
 //! The slice of the core session the document model uses.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use vizdaw_ffi::SequenceTemplate;
@@ -1540,6 +1541,11 @@ pub trait CoreCalls: Send + Sync {
     fn midi_source_ports(&self) -> Vec<String> {
         vizdaw_ffi::host::midi_source_ports()
     }
+    /// The short names (as older builds saved them) that mean one of those
+    /// sources, each with its full name. Slow, as the listing.
+    fn midi_source_short_names(&self) -> HashMap<String, String> {
+        vizdaw_ffi::host::midi_source_short_names()
+    }
     /// Software Monitoring on or off (core `set_software_monitoring`).
     fn set_software_monitoring(&self, on: bool) {
         vizdaw_ffi::audio::set_software_monitoring(on)
@@ -1685,6 +1691,10 @@ pub trait CoreCalls: Send + Sync {
     /// listing): call it off the UI thread.
     fn midi_destination_ports(&self) -> Vec<String> {
         vizdaw_ffi::host::midi_destination_ports()
+    }
+    /// The same for the destinations.
+    fn midi_destination_short_names(&self) -> HashMap<String, String> {
+        vizdaw_ffi::host::midi_destination_short_names()
     }
 }
 
