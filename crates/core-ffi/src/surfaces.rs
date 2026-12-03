@@ -716,6 +716,13 @@ fn claims() -> Option<Arc<Claims>> {
 /// that publishes.
 static RETIRED: Mutex<Option<Arc<Claims>>> = Mutex::new(None);
 
+/// Serializes the lib tests that set the process's claims or use its
+/// input queue. A `Session` does both (`focus`, `close`, `idle`), so a lib
+/// test that makes one holds it too: a session closed in another test
+/// while a queue test ran replaced its claims and failed it at random.
+#[cfg(test)]
+pub(crate) static CLAIMS_TESTS: Mutex<()> = Mutex::new(());
+
 /// Swaps in `claims`; the set it replaces is retired, and the one retired
 /// before is dropped, after the lock is released.
 fn set_claims(claims: Claims) {
@@ -3005,11 +3012,8 @@ mod tests {
         );
     }
 
-    /// Serializes the tests that set the process's claims.
-    static CLAIMS_TESTS: Mutex<()> = Mutex::new(());
-
     /// The claims with surface input "S", for the queue and claim tests
-    /// (they share the process's claims and queue; no other lib test does).
+    /// (they share the process's claims and queue: see [`CLAIMS_TESTS`]).
     fn claim_s(learning: bool, maps: Vec<LearnMap>) {
         // Callers hold `CLAIMS_TESTS`.
         let mut mapper = Mapper::default();
