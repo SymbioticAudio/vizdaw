@@ -649,3 +649,46 @@ fn insert_event_goes_to_the_list_last_focused() {
     assert_eq!(m.list_command_slot(), None);
     assert!(commands::run("editors.insert_event", &[], &mut m).is_err());
 }
+
+/// Swift `ListEditorModelTests.openingAReferenceOpensItsSequence`.
+#[test]
+fn opening_a_reference_opens_its_sequence() {
+    let f = Arc::new(roll_fake());
+    let mut r = EventRow::blank(7, 0, vizdaw_ffi::events::EventKindRow::Reference);
+    r.ref_seq = Some(2);
+    f.set_events(3, 31, vec![r, support::note_row(1, 0, 60)]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(lane_target(), Some(DetailEditorKind::List));
+    m.select(Some(3));
+    m.list_set_cursor(Some("e7".into()));
+    assert!(m.list_open_reference_in(vizdaw_app::editor::DetailSlot::Pane, "e7"));
+    assert_eq!(
+        m.list_target_in(vizdaw_app::editor::DetailSlot::Pane),
+        Some(EditorTarget::Sequence { seq: 2 })
+    );
+    assert_eq!(m.selected_seq(), Some(2));
+    assert_eq!(m.navigation(), [3]);
+    assert_eq!(m.list().cursor(), None, "no cursor");
+    assert!(
+        !m.list_open_reference_in(vizdaw_app::editor::DetailSlot::Pane, "e1"),
+        "not a reference"
+    );
+    assert!(
+        !m.list_open_reference_in(vizdaw_app::editor::DetailSlot::Pane, "e99"),
+        "no such row"
+    );
+    let f = Arc::new(roll_fake());
+    let mut gone = EventRow::blank(8, 0, vizdaw_ffi::events::EventKindRow::Reference);
+    gone.ref_seq = Some(99);
+    f.set_events(3, 31, vec![gone]);
+    let mut m = DocumentModel::new(f).unwrap();
+    m.open_detail(lane_target(), Some(DetailEditorKind::List));
+    m.select(Some(3));
+    assert_eq!(ids(&m), ["e8"]);
+    let before = m.navigation().to_vec();
+    assert!(
+        !m.list_open_reference_in(vizdaw_app::editor::DetailSlot::Pane, "e8"),
+        "a sequence that is gone"
+    );
+    assert_eq!(m.navigation(), before, "the trail is untouched");
+}

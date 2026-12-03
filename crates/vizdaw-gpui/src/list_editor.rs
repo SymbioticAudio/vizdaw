@@ -38,7 +38,7 @@ use crate::shell::DocumentWindow;
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::transport_bar::colors;
 
-actions!(list_editor, [EditRow, DeleteRows]);
+actions!(list_editor, [EditRow, DeleteRows, OpenReference]);
 
 /// The table's key context: its keys outrank the window's (Return edits
 /// instead of returning to start).
@@ -101,6 +101,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", EditRow, c),
         KeyBinding::new("backspace", DeleteRows, c),
         KeyBinding::new("delete", DeleteRows, c),
+        KeyBinding::new(crate::menus::secondary!("down"), OpenReference, c),
     ]
 }
 
@@ -871,6 +872,13 @@ fn table(
         .text_color(rgb(colors::text()))
         .on_action(cx.listener(|this, _: &EditRow, window, cx| this.list_return(window, cx)))
         .on_action(cx.listener(|this, _: &DeleteRows, _, cx| this.list_delete_rows(cx)))
+        .on_action(cx.listener(|this, _: &OpenReference, window, cx| {
+            // Off macOS the chord is ⌃↓, the Hide Bottom Pane command's
+            // too: on any row but a reference it goes on to that.
+            if !this.list_open_selected_reference(window, cx) {
+                cx.propagate();
+            }
+        }))
         .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.list_wheel(e, cx)))
         .child(header)
         .child(body)
@@ -1099,6 +1107,13 @@ impl DocumentWindow {
         if e.click_count >= 2
             && let Some(column) = column
         {
+            // A reference row's Kind and Data 1 open its sequence
+            // (`E/ListEditorView.swift:449-459`).
+            if matches!(column, ListColumn::Kind | ListColumn::Data1)
+                && self.list_open_reference(id, window, cx)
+            {
+                return;
+            }
             self.begin_list_cell(id, column, window, cx);
             return;
         }
@@ -1172,6 +1187,47 @@ impl DocumentWindow {
         if let Some(row) = row {
             self.begin_list_cell(&row, ListColumn::Position, window, cx);
         }
+    }
+
+    /// ⌘↓ in the table: the selected row, if it is a reference, opens its
+    /// sequence; on any other row nothing happens (`:438`). Whether it
+    /// opened one.
+    fn list_open_selected_reference(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let slot = self.list_editor.slot;
+        self.list_follow(cx);
+        let cursor = {
+            let app = self.app().clone();
+            let s = app.read(cx);
+            s.store
+                .document(self.doc())
+                .and_then(|d| d.list_in(slot).and_then(|l| l.cursor()).map(str::to_owned))
+        };
+        let ed = &self.list_editor;
+        let row = cursor
+            .filter(|c| ed.selected_set.contains(c))
+            .or_else(|| ed.selected.last().cloned());
+        match row {
+            Some(row) => self.list_open_reference(&row, window, cx),
+            None => false,
+        }
+    }
+
+    /// Opens the sequence reference row `id` plays in this list. An open
+    /// cell edit ends first, committed. False for any other row.
+    fn list_open_reference(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let slot = self.list_editor.slot;
+        self.end_list_cell(true, Movement::Other, window, cx);
+        self.with_model(cx, |d| d.list_open_reference_in(slot, id))
+            .unwrap_or(false)
     }
 
     /// Delete or Forward Delete in the table: the selected rows go.

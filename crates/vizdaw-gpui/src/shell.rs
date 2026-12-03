@@ -1617,6 +1617,8 @@ impl DocumentWindow {
             return;
         };
         self.end_rename(true, window, cx);
+        self.end_sequence_rename(true, window, cx);
+        self.sequences.close_menu();
         self.pane_menu = None;
         // The dragged pane changed under the drag (the main view went, or
         // its key, the channel or a picker set it): the drag was seeded
@@ -1767,6 +1769,7 @@ impl DocumentWindow {
         let record = self.escape_record_popover(window, cx);
         let arrangement = self.arrangement.close_menus();
         let detail = self.pane_menu.take().is_some();
+        let sequences = self.sequences.close_menu();
         let list = self.list_editor.close_menu();
         let roll = self.piano_roll.close_menu();
         let charts = self.strip_chart.close_menu()
@@ -1782,6 +1785,7 @@ impl DocumentWindow {
             || record
             || arrangement
             || detail
+            || sequences
             || list
             || roll
             || charts

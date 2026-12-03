@@ -808,3 +808,97 @@ fn the_list_bars_modify_opens_change_values_with_the_lists_filter(cx: &mut TestA
     assert_eq!(task, vizdaw_app::select_modify::PanelTask::Change);
     assert_eq!(got, filter);
 }
+
+/// The roll fake with a reference to Groove (2) as event 7, on Chords.
+fn reference_list(cx: &mut TestAppContext) -> Setup {
+    let fake = roll_fake();
+    let mut r = vizdaw_ffi::events::EventRow::blank(
+        7,
+        2 * BAR,
+        vizdaw_ffi::events::EventKindRow::Reference,
+    );
+    r.ref_seq = Some(2);
+    fake.set_events(3, 31, vec![note_row(1, 0, 60), r]);
+    let mut s = list_on(cx, fake);
+    s.update_model(|d| d.select(Some(3)));
+    s
+}
+
+fn reference_label(s: &mut Setup) -> String {
+    s.rows()
+        .into_iter()
+        .map(|r| r.label)
+        .find(|l| l.starts_with("Reference"))
+        .unwrap_or_else(|| panic!("no reference row"))
+}
+
+#[gpui::test]
+fn a_double_click_on_a_reference_row_opens_its_sequence(cx: &mut TestAppContext) {
+    let mut s = reference_list(cx);
+    let label = reference_label(&mut s);
+    // Position: the cell's own edit (a reference's cells are read-only
+    // here), so nothing opens.
+    let position = s.cell(&label, "Position");
+    s.click_with(&position, Modifiers::none(), 2);
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+    assert!(s.model(|d| d.navigation().is_empty()));
+    // Kind opens it.
+    let kind = s.cell(&label, "Kind");
+    s.click_with(&kind, Modifiers::none(), 2);
+    assert_eq!(s.model(|d| d.selected_seq()), Some(2));
+    assert_eq!(s.model(|d| d.navigation().to_vec()), [3]);
+    assert_eq!(
+        s.model(|d| d.list_target()),
+        Some(EditorTarget::Sequence { seq: 2 })
+    );
+    assert_eq!(s.editing(), None);
+}
+
+#[gpui::test]
+fn a_double_click_on_data_1_of_a_reference_opens_it_too(cx: &mut TestAppContext) {
+    let mut s = reference_list(cx);
+    let label = reference_label(&mut s);
+    let data = s.cell(&label, "Data 1");
+    s.click_with(&data, Modifiers::none(), 2);
+    assert_eq!(s.model(|d| d.selected_seq()), Some(2));
+}
+
+#[gpui::test]
+fn a_double_click_on_a_note_cell_still_edits_it(cx: &mut TestAppContext) {
+    let mut s = reference_list(cx);
+    let cell = s.cell(FIRST, "Data 1");
+    s.click_with(&cell, Modifiers::none(), 2);
+    assert_eq!(s.editing(), Some(("e1".into(), ListColumn::Data1)));
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+}
+
+#[gpui::test]
+fn command_down_opens_the_reference_row(cx: &mut TestAppContext) {
+    let mut s = reference_list(cx);
+    let label = reference_label(&mut s);
+    // On the selected reference row it opens its sequence.
+    s.click_row(&label);
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+    s.keys(&secondary("down"));
+    assert_eq!(s.model(|d| d.selected_seq()), Some(2));
+    assert_eq!(s.model(|d| d.navigation().to_vec()), [3]);
+    assert_eq!(
+        s.model(|d| d.list_target()),
+        Some(EditorTarget::Sequence { seq: 2 })
+    );
+    assert_eq!(
+        s.selected(),
+        Vec::<String>::new(),
+        "no cursor, no selection"
+    );
+}
+
+#[gpui::test]
+fn command_down_on_a_note_opens_nothing(cx: &mut TestAppContext) {
+    let mut s = reference_list(cx);
+    s.click_row(FIRST);
+    // (Off macOS the chord is also Hide Bottom Pane's, which then runs.)
+    s.keys(&secondary("down"));
+    assert_eq!(s.model(|d| d.selected_seq()), Some(3));
+    assert!(s.model(|d| d.navigation().is_empty()));
+}

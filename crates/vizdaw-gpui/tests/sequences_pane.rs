@@ -11,7 +11,7 @@ use gpui::{
 };
 use vizdaw_app::DocumentStore;
 use vizdaw_app::editor::PaneView;
-use vizdaw_app::testing::{FakeSession, audio_fake, block_row, editor_fake, seq};
+use vizdaw_app::testing::{FakeCore, FakeSession, audio_fake, block_row, editor_fake, seq};
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
@@ -53,7 +53,37 @@ fn setup(cx: &mut TestAppContext, fake: FakeSession) -> Setup {
     s
 }
 
+/// [`setup`] over a scripted core (a MIDI learn can wait in it).
+fn setup_core(cx: &mut TestAppContext, fake: FakeSession) -> (Setup, Arc<FakeCore>) {
+    let core = Arc::new(FakeCore::new());
+    let fake = Arc::new(fake);
+    core.hand_out("new_demo", fake.clone());
+    let store = DocumentStore::with_core(core.clone());
+    let (app, window) = cx.update(|cx| {
+        let app = vizdaw_gpui::install(store, cx);
+        let window = vizdaw_gpui::new_demo(cx).expect("a demo window");
+        (app, window)
+    });
+    let vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    let mut s = Setup {
+        fake,
+        app,
+        window,
+        cx: vcx,
+    };
+    s.show_sequences();
+    (s, core)
+}
+
 impl Setup {
+    /// What the left pane shows, as `ui.pane` sets it.
+    fn show_left(&mut self, view: PaneView) {
+        self.update_model(|d| {
+            d.update_layout(|l| l.views.current_mut().left.view = view);
+        });
+    }
+
     fn doc(&self) -> vizdaw_app::DocId {
         self.window.read_with(&self.cx, |v, _| v.doc()).unwrap()
     }
@@ -993,4 +1023,77 @@ fn a_first_answer_never_deletes_the_second_sequence_asked_about(cx: &mut TestApp
     s.cx.simulate_prompt_answer("Delete");
     s.cx.run_until_parked();
     assert_eq!(s.edits(), [delete(2, true)]);
+}
+
+#[gpui::test]
+fn a_pane_change_commits_the_sequence_rename(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.double_click_row("Beat");
+    s.cx.simulate_keystrokes("secondary-a");
+    s.cx.simulate_input("Kit");
+    s.show_left(PaneView::Inspector);
+    assert_eq!(s.edits(), [rename(1, "Kit")]);
+    assert_eq!(s.model(|d| d.renaming_seq()), None);
+    s.show_left(PaneView::Sequences);
+    assert!(s.find("textfield", "Name").is_none());
+    assert_eq!(s.edits().len(), 1);
+}
+
+#[gpui::test]
+fn escape_closes_the_sequences_menus(cx: &mut TestAppContext) {
+    let (mut s, core) = setup_core(cx, editor_fake());
+    s.update_model(|d| {
+        d.learn_target(vizdaw_ffi::events::AutomationTargetRow::StripFader { strip: 1 })
+    });
+    assert!(s.model(|d| d.learn.is_learning()));
+    // The "+" menu.
+    s.click("button", "New Sequence");
+    assert!(!s.menu().is_empty());
+    s.cx.simulate_keystrokes("escape");
+    assert!(s.menu().is_empty(), "the + menu closed");
+    assert_eq!(core.learn_cancels(), 0);
+    assert!(s.model(|d| d.learn.is_learning()), "the learn still waits");
+    // A row's menu.
+    s.right_click_row("Groove");
+    assert!(!s.menu().is_empty());
+    s.cx.simulate_keystrokes("escape");
+    assert!(s.menu().is_empty(), "the row menu closed");
+    assert_eq!(core.learn_cancels(), 0);
+    assert!(s.model(|d| d.learn.is_learning()));
+    // The next one cancels the learn.
+    s.cx.simulate_keystrokes("escape");
+    assert_eq!(core.learn_cancels(), 1);
+}
+
+#[gpui::test]
+fn a_pane_change_closes_the_row_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click_row("Groove");
+    assert!(!s.menu().is_empty());
+    s.show_left(PaneView::Inspector);
+    assert!(s.menu().is_empty());
+    s.show_left(PaneView::Sequences);
+    assert!(s.menu().is_empty(), "not back with the pane");
+    // The "+" menu goes the same way.
+    s.click("button", "New Sequence");
+    assert!(!s.menu().is_empty());
+    s.show_left(PaneView::Inspector);
+    s.show_left(PaneView::Sequences);
+    assert!(s.menu().is_empty());
+}
+
+#[gpui::test]
+fn a_click_on_the_shown_sequence_keeps_the_back_trail(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.update_model(|d| {
+        d.choose(Some(3));
+        d.open_reference(&reference_to_groove());
+    });
+    assert_eq!(s.model(|d| d.navigation().to_vec()), [3]);
+    s.click_row("Groove");
+    assert_eq!(s.model(|d| d.selected_seq()), Some(2));
+    assert_eq!(s.model(|d| d.navigation().to_vec()), [3], "the trail stays");
+    s.click_row("Beat");
+    assert_eq!(s.model(|d| d.selected_seq()), Some(1));
+    assert!(s.model(|d| d.navigation().is_empty()));
 }
