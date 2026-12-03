@@ -36,6 +36,8 @@ use symphonia::core::packet::Packet;
 
 /// What is said of an M4A behind an ID3v2 tag.
 const TAGGED_M4A: &str = "an M4A with an ID3 tag in front isn't read";
+/// What is said of an M4A behind bytes that aren't a tag.
+const PREFIXED_M4A: &str = "an M4A with other bytes in front isn't read";
 /// The most channels read, as for WAV.
 const MAX_CHANNELS: usize = 64;
 /// The most frames one packet may stand for (2²⁰).
@@ -362,8 +364,16 @@ fn open<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Opened<'a>, MediaErro
         (FORMAT_ID_ISOMP4, CODEC_ID_ALAC) => Kind::Alac,
         _ => return Err(other_kind()),
     };
-    if kind.is_m4a() && base > 0 {
-        return Err(refused(path, TAGGED_M4A));
+    if kind.is_m4a() {
+        if base > 0 {
+            return Err(refused(path, TAGGED_M4A));
+        }
+        // The probe scans past junk to `ftyp`; the box offsets would then
+        // count from the wrong place.
+        let (b, got) = crate::import::head::<8>(&boxes, base)?;
+        if got < 8 || b.get(4..8) != Some(b"ftyp".as_slice()) {
+            return Err(refused(path, PREFIXED_M4A));
+        }
     }
     // Before a decoder allocates for them (F14).
     if let Some(channels) = &params.channels {

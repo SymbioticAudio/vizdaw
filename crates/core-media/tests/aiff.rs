@@ -223,6 +223,22 @@ fn our_own_aiffs_read_back() {
     }
 }
 
+/// A damaged rate (here about 1e308) is refused in a short sentence, not
+/// one of 300 digits.
+#[test]
+fn an_unusable_rate_is_refused_briefly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = comm(1, 2, 16, 44_100, None);
+    c[8..18].copy_from_slice(&[0x43, 0xFE, 0xC0, 0, 0, 0, 0, 0, 0, 0]);
+    let src = file(
+        dir.path(),
+        "huge.aif",
+        &form(b"AIFF", &[(b"COMM", c), (b"SSND", ssnd(&[0; 4]))]),
+    );
+    let e = FileImporter.probe(&src).unwrap_err().to_string();
+    assert_eq!(e, refusal(&src, "an unusable sample rate"));
+}
+
 #[test]
 fn the_rate_is_the_80_bit_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -341,7 +357,10 @@ fn what_the_reader_does_not_read_says_so() {
             form(b"AIFF", &[(b"COMM", comm(0, 2, 16, 48_000, None))]),
             "0 channels (1 to 64 are read)".into(),
         ),
-        (form(b"AIFF", &[(b"COMM", c0)]), "a sample rate of 0".into()),
+        (
+            form(b"AIFF", &[(b"COMM", c0)]),
+            "an unusable sample rate".into(),
+        ),
         (
             form(b"AIFF", &[(b"SSND", ssnd(&data))]),
             "no COMM chunk".into(),

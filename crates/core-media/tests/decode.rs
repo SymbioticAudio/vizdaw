@@ -883,6 +883,38 @@ fn a_nested_id3_tag_is_skipped() {
     assert_eq!(e.to_string(), refusal(&src, "damaged 0.0 s in"));
 }
 
+/// An M4A behind bytes that aren't a tag (an MPEG sync, `fLaC`) is refused
+/// too, before any packet is read: the probe would scan on to `ftyp` and
+/// every sample offset would be off by the prefix.
+#[test]
+fn an_m4a_behind_other_bytes_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("pkg");
+    let samples = pattern(9_192);
+    let alac = alac_m4a(&samples, 48_000, &Said::default());
+    let packets: Vec<(Vec<u8>, u32)> = (0..10).map(|_| (SILENT_AAC.to_vec(), 1024)).collect();
+    let aac = mp4(Codec::Aac(&LC), 1, 48_000, &packets, &Said::default());
+    for (k, prefix) in [&[0xFF, 0xFB][..], b"fLaC"].into_iter().enumerate() {
+        for (name, m4a) in [("alac", &alac), ("aac", &aac)] {
+            let src = file(
+                dir.path(),
+                &format!("{name}{k}.m4a"),
+                &[prefix, m4a.as_slice()].concat(),
+            );
+            let want = refusal(&src, "an M4A with other bytes in front isn't read");
+            let e = FileImporter.probe(&src).unwrap_err().to_string();
+            // After `fLaC` the probe may give up first: still refused.
+            if k == 1 && e != want {
+                assert_eq!(e, refusal(&src, "damaged 0.0 s in"), "{name} {k}");
+                continue;
+            }
+            assert_eq!(e, want, "{name} {k}");
+            assert_eq!(go(&src, &pkg).unwrap_err().to_string(), want);
+            media_is_empty(&pkg);
+        }
+    }
+}
+
 /// Task 4 fix round 2: an M4A behind ID3v2 tags is refused. Its sample
 /// offsets may count the tags or not (a tagger that puts them in front may
 /// leave the offsets as they were), and the system importer refuses such a

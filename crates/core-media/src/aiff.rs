@@ -165,7 +165,7 @@ fn parse_comm(comm: &[u8], aifc: bool) -> Result<(u32, u16, AiffEncoding, u64), 
     }
     let rounded = rate.round();
     if !(1.0..=f64::from(MAX_RATE)).contains(&rounded) {
-        return Err(format!("a sample rate of {rate}"));
+        return Err("an unusable sample rate".into());
     }
     Ok((rounded as u32, channels, encoding, frames))
 }
