@@ -1184,3 +1184,181 @@ fn every_settings_tab_has_its_icon(cx: &mut TestAppContext) {
         assert!(left >= content, "{shown:?}: {left} of {content}");
     }
 }
+
+/// Every `.rs` file under `src` of this crate and of `vizdaw-app`.
+fn source_files() -> Vec<std::path::PathBuf> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut dirs = vec![root.join("src"), root.join("../vizdaw-app/src")];
+    let mut files = Vec::new();
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// The text of a line without its comment.
+fn code_of(line: &str) -> &str {
+    line.split("//").next().unwrap()
+}
+
+/// The stand-in glyphs the icons replaced (Swift
+/// `theAppUsesNoSystemSymbols`): the transport and pane arrows, squares
+/// and dots, the warning sign, the close and check marks, the clock, the
+/// note signs and the circled letters.
+const STAND_INS: [u32; 21] = [
+    0x25C0, 0x25B6, 0x25A0, 0x25CF, 0x25E7, 0x2B13, 0x25E8, 0x2304, 0x2715, 0x2716, 0x26A0, 0x2298,
+    0x23F1, 0x223F, 0x266A, 0x266B, 0x2296, 0x24D8, 0x25BF, 0x25B5, 0x25B4,
+];
+
+/// A stand-in that stays, by file and exact text. Each is part of an
+/// accessible name, which Swift also wrote as text.
+const STAY_TEXT: [(&str, &str, &str); 3] = [
+    (
+        "vizdaw-app/src/stems.rs",
+        "\"\\u{25C0} beat\"",
+        "the stems sheet's \"◀ beat\" button label, an accessible name",
+    ),
+    (
+        "vizdaw-app/src/stems.rs",
+        "\"beat \\u{25B6}\"",
+        "the stems sheet's \"beat ▶\" button label, an accessible name",
+    ),
+    (
+        "vizdaw-app/src/references.rs",
+        "\"◀ {}\"",
+        "the \"◀ Song\" button's accessible name",
+    ),
+];
+
+/// The stand-ins a code line holds, as a character or as an escape in
+/// either case, once the allowed texts are taken out. Records which
+/// allowed texts it used.
+fn stand_ins_in(file: &str, code: &str, used: &mut Vec<usize>) -> Vec<u32> {
+    let mut code = code.to_owned();
+    for (n, (path, text, _)) in STAY_TEXT.iter().enumerate() {
+        if file.ends_with(path) && code.contains(text) {
+            code = code.replace(text, "");
+            used.push(n);
+        }
+    }
+    let mut found: Vec<u32> = code
+        .chars()
+        .map(|c| c as u32)
+        .filter(|c| STAND_INS.contains(c))
+        .collect();
+    let lower = code.to_lowercase();
+    for (at, _) in lower.match_indices("\\u{") {
+        let hex: String = lower[at + 3..]
+            .chars()
+            .take_while(|c| *c != '}')
+            .filter(|c| *c != '_')
+            .collect();
+        if let Ok(c) = u32::from_str_radix(&hex, 16)
+            && STAND_INS.contains(&c)
+        {
+            found.push(c);
+        }
+    }
+    found
+}
+
+#[test]
+fn no_source_file_draws_a_stand_in_glyph() {
+    let mut hits = Vec::new();
+    let mut used = Vec::new();
+    for f in source_files() {
+        let name = f.to_string_lossy().replace("vizdaw-gpui/../", "");
+        let name = name.rsplit("crates/").next().unwrap().to_owned();
+        let text = std::fs::read_to_string(&f).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            for c in stand_ins_in(&name, code_of(line), &mut used) {
+                hits.push(format!("{name}:{}: U+{c:04X}: {}", n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "a stand-in glyph is back:\n{}",
+        hits.join("\n")
+    );
+    for (n, (path, text, why)) in STAY_TEXT.iter().enumerate() {
+        assert!(
+            used.contains(&n),
+            "the exception for {text} in {path} ({why}) matches nothing: take it out"
+        );
+    }
+}
+
+/// The cases only `of_track` and `of_tool` (in `app_icon.rs`) name; every
+/// other case is named where it is drawn, `command_icon`,
+/// `SettingsTab::icon` and the Drum Grid's own tools included.
+const DRAWN_THROUGH: [(AppIcon, &str); 4] = [
+    (AppIcon::AudioTrack, "AppIcon::of_track"),
+    (AppIcon::InstrumentTrack, "AppIcon::of_track"),
+    (AppIcon::MidiTrack, "AppIcon::of_track"),
+    (AppIcon::Arrow, "AppIcon::of_tool"),
+];
+
+/// Whether `AppIcon::<name>` stands in the code of the sources outside
+/// `app_icon.rs`, followed by a character that is not part of a word
+/// (`Add` is also the start of `AddRow`).
+fn named_in_sources(name: &str, sources: &[String]) -> bool {
+    let needle = format!("AppIcon::{name}");
+    sources.iter().any(|text| {
+        text.lines().any(|line| {
+            let code = code_of(line);
+            code.match_indices(&needle).any(|(at, _)| {
+                !code[at + needle.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+        })
+    })
+}
+
+#[test]
+fn every_icon_is_drawn_somewhere() {
+    let sources: Vec<String> = source_files()
+        .into_iter()
+        .filter(|f| !f.ends_with("app_icon.rs"))
+        .map(|f| std::fs::read_to_string(f).unwrap())
+        .collect();
+    let mut never = Vec::new();
+    for &icon in AppIcon::ALL {
+        let name = format!("{icon:?}");
+        let through = DRAWN_THROUGH.iter().find(|(i, _)| *i == icon);
+        match (named_in_sources(&name, &sources), through) {
+            (false, None) => never.push(name),
+            (true, Some((_, by))) => {
+                panic!("{name} is named where it is drawn: take it out of the list ({by})")
+            }
+            _ => {}
+        }
+    }
+    assert!(never.is_empty(), "no source file draws: {never:?}");
+    // The list is true: each of the functions it names does map its cases.
+    for (icon, by) in DRAWN_THROUGH {
+        let drawn = match by {
+            "AppIcon::of_track" => [
+                vizdaw_ffi::tracks::TrackKindRow::Audio,
+                vizdaw_ffi::tracks::TrackKindRow::Instrument,
+                vizdaw_ffi::tracks::TrackKindRow::Midi,
+            ]
+            .map(AppIcon::of_track)
+            .contains(&icon),
+            _ => [Tool::Arrow, Tool::Pencil, Tool::Eraser]
+                .map(AppIcon::of_tool)
+                .contains(&icon),
+        };
+        assert!(drawn, "{icon:?} is not drawn by {by}");
+    }
+}
