@@ -18,6 +18,7 @@ pub mod knob;
 pub mod menu_face;
 pub mod meter;
 pub mod number_box;
+pub mod relief;
 pub mod stepper;
 pub mod toggle;
 

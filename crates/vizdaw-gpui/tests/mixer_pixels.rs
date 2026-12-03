@@ -2,7 +2,9 @@
 //! already holds the strips (the channel's `ui.screenshot` draws one frame
 //! and captures it). Where the platform has an offscreen renderer (Metal
 //! on macOS) the frame is rendered and its pixels checked: the master's
-//! fader cap shows in its colour, its panel over the mixer's background.
+//! fader cap shows in its colour, its panel over the mixer's background,
+//! and Console's caps are shaded. Gradients are dithered, so those are
+//! compared as lighter and darker, never exactly.
 
 use std::sync::Arc;
 
@@ -31,11 +33,12 @@ fn app() -> (HeadlessAppContext, WindowHandle<DocumentWindow>) {
     (cx, window)
 }
 
-/// Switches to the Mix view, then draws one whole frame as `ui.screenshot`
-/// does, and answers what it captures and records, all in one update: no
+/// Switches to the Mix view in the theme `id`, then draws one whole frame as
+/// `ui.screenshot` does, and answers what it captures and records, all in one update: no
 /// effect runs between the switch and the frame (the real app draws on
 /// its display's next refresh, the test platform at once).
 fn switch_and_draw(
+    id: &str,
     window: WindowHandle<DocumentWindow>,
     cx: &mut App,
 ) -> (Option<image::RgbaImage>, Vec<Element>) {
@@ -45,6 +48,11 @@ fn switch_and_draw(
         .unwrap();
     any.update(cx, |_, w, cx| {
         AppState::global(cx).update(cx, |s, cx| {
+            let mut prefs = vizdaw_app::Prefs::in_memory();
+            prefs
+                .set_raw("appearance", serde_json::json!({"theme": id}))
+                .unwrap();
+            s.set_prefs(prefs);
             s.store.with_document(doc, |d, _| {
                 vizdaw_app::commands::perform_from_menu("ui.view_mix", d).expect("the Mix view")
             });
@@ -62,7 +70,7 @@ fn switch_and_draw(
 #[test]
 fn the_first_frame_of_the_mix_view_paints_its_strips() {
     let (mut cx, window) = app();
-    let (shot, all) = cx.update(|cx| switch_and_draw(window, cx));
+    let (shot, all) = cx.update(|cx| switch_and_draw("classic-light", window, cx));
     let fader = all
         .iter()
         .find(|e| e.role == "slider" && e.label == "Fader of Master")
@@ -90,4 +98,74 @@ fn the_first_frame_of_the_mix_view_paints_its_strips() {
     // The strip's panel shows over the mixer's background.
     let panel = px(f32::from(fader.origin.x) - 4., top - 4.);
     assert_eq!(panel, rgb(t.surface_raised), "the master's panel");
+}
+
+#[test]
+fn consoles_caps_are_shaded() {
+    let (mut cx, window) = app();
+    let (shot, all) = cx.update(|cx| switch_and_draw("console", window, cx));
+    let fader = all
+        .iter()
+        .find(|e| e.role == "slider" && e.label == "Fader of Master")
+        .expect("the master's fader")
+        .bounds;
+    let Some(image) = shot else {
+        return;
+    };
+    let t = tokens();
+    // The cap's body, where the scene has it.
+    let any: AnyWindowHandle = window.into();
+    let (cap, scale) = cx
+        .update(|cx| {
+            any.update(cx, |_, w, _| {
+                let colour = gpui::Background::from(gpui::rgb(t.strip_master));
+                let inside = fader.scale(w.scale_factor());
+                let cap = w
+                    .painted_quads()
+                    .into_iter()
+                    .find(|q| q.background == colour && inside.contains(&q.bounds.center()))
+                    .expect("the master's cap");
+                (cap.bounds, w.scale_factor())
+            })
+        })
+        .unwrap();
+    let (left, top) = (cap.left().0 / scale, cap.top().0 / scale);
+    let (mid, bottom) = (left + 14.5, cap.bottom().0 / scale);
+    // How light a point is: its three channels' sum.
+    let shot_scale = image.width() as f32 / 1440.;
+    let light = |x: f32, y: f32| -> i32 {
+        let p = image.get_pixel((x * shot_scale) as u32, (y * shot_scale) as u32);
+        p.0[..3].iter().map(|c| i32::from(*c)).sum()
+    };
+    let colour: i32 = [16, 8, 0]
+        .iter()
+        .map(|s| ((t.strip_master >> s) & 0xff) as i32)
+        .sum();
+    // The four points above the first ridge and the three below the last.
+    for dy in [1.25, 2.25, 3.25] {
+        let got = light(mid, top + dy);
+        assert!(got > colour + 30, "{dy} from the top: {got}, not {colour}");
+    }
+    for dy in [0.75, 1.75, 2.75] {
+        let got = light(mid, bottom - dy);
+        assert!(got < colour - 60, "{dy} from the end: {got}, not {colour}");
+    }
+    // Right under the cap, beside the well and its ticks, lies the shadow;
+    // past the cap's side at the same height is the bare strip.
+    let (under, bare) = (
+        light(mid + 11., bottom + 0.25),
+        light(mid + 16.5, bottom + 0.25),
+    );
+    assert!(under < bare - 30, "under the cap {under}, beside it {bare}");
+    // A ridge is darker than the cap above and its light edge below it.
+    let middle = (top + bottom) / 2.;
+    let (above, ridge, edge) = (
+        light(mid + 8., middle + 2.5),
+        light(mid + 8., middle + 3.75),
+        light(mid + 8., middle + 4.75),
+    );
+    assert!(
+        ridge < above - 60 && ridge < edge - 60,
+        "above {above}, the ridge {ridge}, its edge {edge}"
+    );
 }
