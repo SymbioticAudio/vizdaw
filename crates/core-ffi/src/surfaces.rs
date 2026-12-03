@@ -745,7 +745,8 @@ pub(crate) struct Registry {
     focus: Option<u64>,
     /// Releases each session is owed (Ruling 11).
     owed: BTreeMap<u64, Vec<Owed>>,
-    /// The transport, made on the first surface or learn (Ruling 10).
+    /// The transport, made on the first surface, learn, learned command
+    /// or learned control (Ruling 10).
     ports: Option<Box<dyn Ports>>,
     /// When the ports were last refreshed.
     checked: Option<Instant>,
@@ -1029,7 +1030,8 @@ impl Registry {
         self.rebank();
         self.reset_mapper_commands();
         self.publish();
-        if !self.units.is_empty() {
+        // A learned command with no surface is heard from launch.
+        if self.hears_something() {
             self.refresh_and_check(now);
         }
     }
@@ -1243,9 +1245,22 @@ impl Registry {
         set_claims(claims);
     }
 
-    /// The 2 s port check (Ruling 10), while any surface exists.
+    /// Whether anything listens to MIDI ports: a unit, a learned command,
+    /// the focused session's maps or any open session's (the engine
+    /// holder's are claimed while it is not focused, ruling F-1). The
+    /// transport is made and refreshed only then.
+    fn hears_something(&self) -> bool {
+        !self.units.is_empty()
+            || !self.commands.is_empty()
+            || !self.maps.is_empty()
+            || self.session_maps.values().any(|m| !m.is_empty())
+    }
+
+    /// The 2 s port check (Ruling 10), while anything listens
+    /// ([`Registry::hears_something`]): learned commands and controls with
+    /// no surface hear ports plugged in later too.
     fn service(&mut self, now: Instant) {
-        if self.units.is_empty() {
+        if !self.hears_something() {
             return;
         }
         let due = self
@@ -3294,6 +3309,95 @@ mod tests {
             mode: LearnMode::Absolute,
             pickup: false,
         }]
+    }
+
+    /// One learned command on "Pads", saved with no surface.
+    fn play_on_pads() -> CommandEntry {
+        use core_model::learn::{LearnKind, LearnSource};
+        CommandEntry {
+            source: LearnSource {
+                port: "Pads".into(),
+                kind: LearnKind::Cc7 { channel: 0, cc: 20 },
+            },
+            mode: LearnMode::Absolute,
+            command: "transport.play".into(),
+        }
+    }
+
+    /// A learned command with no surface is heard from launch: loading
+    /// `surfaces.json` makes the transport and refreshes it.
+    #[test]
+    fn learned_commands_alone_make_the_transport_at_launch() {
+        let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let mut saved = Registry::new();
+        saved.commands.push(play_on_pads());
+        std::fs::write(&path, serde_json::to_string(&saved.file()).unwrap()).unwrap();
+        let mut r = Registry::new();
+        assert!(r.ports.is_none());
+        let t = now();
+        r.load_from(&path, t);
+        assert_eq!(r.commands.len(), 1, "the command is read");
+        assert!(r.ports.is_some(), "the transport is made");
+        assert_eq!(r.checked, Some(t), "and refreshed");
+        set_claims(Claims::default());
+    }
+
+    /// `service` on a registry with no unit, then 2 s later: the first
+    /// makes the transport, the second refreshes it.
+    fn serviced_twice(r: &mut Registry) {
+        assert!(r.ports.is_none());
+        let t = now();
+        r.service(t);
+        assert!(r.ports.is_some(), "the transport is made");
+        assert_eq!(r.checked, Some(t));
+        let later = t + PORT_CHECK;
+        r.service(later);
+        assert_eq!(r.checked, Some(later), "refreshed every 2 s");
+    }
+
+    /// The focused song's learned controls are heard with no surface.
+    #[test]
+    fn learned_controls_alone_make_the_transport() {
+        let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut r = Registry::new();
+        r.focus(7, daw_maps());
+        serviced_twice(&mut r);
+        set_claims(Claims::default());
+    }
+
+    /// A background song holding the engine: its learned controls keep
+    /// their messages out of its lanes, so they are heard too.
+    #[test]
+    fn an_unfocused_sessions_controls_make_it_too() {
+        let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut r = Registry::new();
+        r.session_maps.insert(9, daw_maps());
+        assert!(r.focus.is_none() && r.maps.is_empty());
+        serviced_twice(&mut r);
+        set_claims(Claims::default());
+    }
+
+    /// Nothing to hear: no transport is made (no MIDI client at launch).
+    #[test]
+    fn nothing_to_hear_makes_no_transport() {
+        let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(
+            &path,
+            serde_json::to_string(&Registry::new().file()).unwrap(),
+        )
+        .unwrap();
+        let mut r = Registry::new();
+        r.load_from(&path, now());
+        assert!(r.loaded);
+        r.service(now());
+        r.service(now() + PORT_CHECK);
+        assert!(r.ports.is_none());
+        assert!(r.checked.is_none());
+        set_claims(Claims::default());
     }
 
     /// Final review N4: a target learn that decided keeps its control's
