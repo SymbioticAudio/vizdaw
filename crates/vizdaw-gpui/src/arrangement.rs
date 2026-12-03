@@ -929,12 +929,9 @@ fn bar_button_frame(
         .round_md()
         .cursor_pointer()
         .text_xs()
-        .bg(rgb(if on {
-            bar_colors::on()
-        } else {
-            bar_colors::button()
-        }))
+        .bg(rgb(bar_colors::button()))
         .text_color(rgb(bar_colors::text()))
+        .when(on, crate::transport_bar::chosen)
 }
 
 /// A tool segment's width: the icon with its padding.

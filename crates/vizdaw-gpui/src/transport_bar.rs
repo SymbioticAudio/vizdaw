@@ -212,10 +212,22 @@ pub mod colors {
     pub fn playing() -> u32 {
         current().state.play.rgb
     }
-    /// A toggle that is on: the accent at 0.18 over the bar (Swift
-    /// `TransportItemViews.swift:204`).
+    /// The Step Entry pill's fill (Swift `TransportItemViews.swift:204`),
+    /// which an on control in a popover, sheet or plug-in window takes
+    /// too: the accent at 0.18 over the bar. A chosen tool or an on bar
+    /// button is [`chosen`].
     pub fn on() -> u32 {
         on_of(current())
+    }
+    /// A chosen tool or segment, or a bar toggle that is on: its fill and
+    /// the ink on it (`accent.accent`, `accent.onAccent`), as the chosen
+    /// Settings tab. This app's choice: Swift took the look from the system.
+    pub fn chosen() -> (u32, u32) {
+        chosen_of(current())
+    }
+    /// [`chosen`] for `t`.
+    pub fn chosen_of(t: &Theme) -> (u32, u32) {
+        (t.accent.accent.rgb, t.accent.on_accent.rgb)
     }
     /// [`on`] for `t`.
     pub fn on_of(t: &Theme) -> u32 {
@@ -875,6 +887,13 @@ impl Plan {
     }
 }
 
+/// `e` drawn chosen: [`colors::chosen`]'s fill, and its ink for the text
+/// and icons on it.
+pub(crate) fn chosen<E: Styled>(e: E) -> E {
+    let (fill, ink) = colors::chosen();
+    e.bg(rgb(fill)).text_color(rgb(ink))
+}
+
 fn color(enabled: bool) -> Rgba {
     rgb(if enabled {
         colors::text()
@@ -1174,27 +1193,19 @@ fn replace_overdub(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let enabled = !r.recording;
-    let button = face(
-        "replace-overdub",
-        r.mode_title,
-        enabled,
-        if r.overdub {
-            colors::on()
-        } else {
-            colors::button()
-        },
-    )
-    .w(px(MODE))
-    .child(scope.control_with(
-        "button",
-        &r.mode_label(),
-        enabled,
-        Some(if r.overdub { "on" } else { "off" }),
-        false,
-    ))
-    .when(enabled, |b| {
-        b.on_click(cx.listener(|this, _, _, cx| this.press_record_mode(cx)))
-    });
+    let button = face("replace-overdub", r.mode_title, enabled, colors::button())
+        .when(r.overdub, chosen)
+        .w(px(MODE))
+        .child(scope.control_with(
+            "button",
+            &r.mode_label(),
+            enabled,
+            Some(if r.overdub { "on" } else { "off" }),
+            false,
+        ))
+        .when(enabled, |b| {
+            b.on_click(cx.listener(|this, _, _, cx| this.press_record_mode(cx)))
+        });
     crate::sheet_host::with_help(button, vizdaw_app::record::MODE_HELP.to_owned())
         .into_any_element()
 }
@@ -1207,27 +1218,19 @@ fn count_in(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let enabled = !r.recording;
-    let button = face(
-        "count-in",
-        "Count-in",
-        enabled,
-        if r.count_in {
-            colors::on()
-        } else {
-            colors::button()
-        },
-    )
-    .w(px(COUNT_IN))
-    .child(scope.control_with(
-        "button",
-        "Count-in",
-        enabled,
-        Some(if r.count_in { "on" } else { "off" }),
-        false,
-    ))
-    .when(enabled, |b| {
-        b.on_click(cx.listener(|this, _, _, cx| this.toggle_count_in(cx)))
-    });
+    let button = face("count-in", "Count-in", enabled, colors::button())
+        .when(r.count_in, chosen)
+        .w(px(COUNT_IN))
+        .child(scope.control_with(
+            "button",
+            "Count-in",
+            enabled,
+            Some(if r.count_in { "on" } else { "off" }),
+            false,
+        ))
+        .when(enabled, |b| {
+            b.on_click(cx.listener(|this, _, _, cx| this.toggle_count_in(cx)))
+        });
     crate::sheet_host::with_help(button, COUNT_IN_HELP.to_owned()).into_any_element()
 }
 
@@ -1267,13 +1270,8 @@ fn click_item(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let enabled = c.known;
-    let toggle =
-        face(
-            "click-toggle",
-            bar_items::CLICK,
-            enabled,
-            if c.on { colors::on() } else { colors::button() },
-        )
+    let toggle = face("click-toggle", bar_items::CLICK, enabled, colors::button())
+        .when(c.on, chosen)
         .w(px(CLICK_TOGGLE))
         .child(scope.control_with(
             "button",
@@ -1509,8 +1507,8 @@ fn loop_button(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let value = if on { "on" } else { "off" };
-    let background = if on { colors::on() } else { colors::button() };
-    let button = face_frame("loop", true, background)
+    let button = face_frame("loop", true, colors::button())
+        .when(on, chosen)
         .w(px(LOOP))
         .child(icons::icon(scope, AppIcon::Loop, icons::SIZE))
         .child(scope.control_with("button", "Loop", true, Some(value), false))
@@ -1781,17 +1779,13 @@ fn main_view(
         let on = main == current;
         let title = panes::main_title(main);
         picker = picker.child(
-            face(
-                ("main-view", main as usize),
-                title,
-                true,
-                if on { colors::on() } else { colors::button() },
-            )
-            .w(px(SEGMENT))
-            .child(scope.control_selected("button", title, true, None, on))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.run_command(&RunCommand::new(view_command(main)), window, cx)
-            })),
+            face(("main-view", main as usize), title, true, colors::button())
+                .when(on, chosen)
+                .w(px(SEGMENT))
+                .child(scope.control_selected("button", title, true, None, on))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_command(&RunCommand::new(view_command(main)), window, cx)
+                })),
         );
     }
     picker.into_any_element()
@@ -1808,15 +1802,11 @@ fn pane_toggles(
     let mut row = div().flex().flex_row().flex_none().gap(px(CLUSTER_GAP));
     for (id, side, icon) in PANE_TOGGLES {
         let shown = on[side as usize];
-        let background = if shown {
-            colors::on()
-        } else {
-            colors::button()
-        };
         let key = crate::app_state::try_global(cx).and_then(|app| {
             menus::key_text(id, app.read(cx).keys.keymap(), cfg!(target_os = "macos"))
         });
-        let button = face_frame(("pane-toggle", side as usize), true, background)
+        let button = face_frame(("pane-toggle", side as usize), true, colors::button())
+            .when(shown, crate::transport_bar::chosen)
             .w(px(CLUSTER_BUTTON))
             .child(icons::icon(scope, icon, icons::SIZE))
             .child(scope.control_with(
