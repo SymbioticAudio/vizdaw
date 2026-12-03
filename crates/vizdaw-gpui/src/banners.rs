@@ -18,8 +18,10 @@ use gpui::{
     Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px, relative, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::banners::ProjectBanner;
 
+use crate::icons;
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
 use crate::transport_bar::{self, colors};
@@ -77,7 +79,7 @@ fn row(
     let text = b.text();
     let lead = match b {
         ProjectBanner::Job { progress, .. } => progress_bar(*progress, &text, scope),
-        other => glyph(other).into_any_element(),
+        other => glyph(scope, other).into_any_element(),
     };
     let problems = matches!(b, ProjectBanner::Problems(_));
     let label = div()
@@ -155,15 +157,18 @@ fn progress_bar(progress: f32, label: &str, scope: &mut RegistryScope) -> gpui::
         .into_any_element()
 }
 
-/// The bar's icon (Swift `AppIcon.warning|muted|diskSlow|problem`), a
-/// glyph until the icon set lands.
-fn glyph(b: &ProjectBanner) -> impl IntoElement {
-    let g = match b {
-        ProjectBanner::RateMismatch { .. } => "\u{2298}",
-        ProjectBanner::DiskTooSlow => "\u{23F1}",
-        _ => "\u{26A0}",
+/// The bar's icon (Swift `AppIcon.warning|muted|diskSlow|problem`).
+fn glyph(scope: &RegistryScope, b: &ProjectBanner) -> impl IntoElement + use<> {
+    let icon = match b {
+        ProjectBanner::RateMismatch { .. } => AppIcon::Muted,
+        ProjectBanner::DiskTooSlow => AppIcon::DiskSlow,
+        ProjectBanner::Problems(_) => AppIcon::Problem,
+        _ => AppIcon::Warning,
     };
-    div().flex_none().text_color(rgb(colors::dim())).child(g)
+    div()
+        .flex_none()
+        .text_color(rgb(colors::dim()))
+        .child(icons::icon(scope, icon, icons::SIZE))
 }
 
 #[cfg(test)]

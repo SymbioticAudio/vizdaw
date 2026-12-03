@@ -1,0 +1,358 @@
+//! The icon table: every icon VizDAW draws, the role it has in
+//! symbiotic-design, and the MIT file (a copy, under `assets/icons/`) that
+//! draws it. Several cases may share a file (a Settings tab and the tool
+//! it shows, a track kind and a control). An official build draws three of
+//! them from the owner's brand glyphs instead, which are all rights
+//! reserved and never in this repo (`build.rs`).
+
+use vizdaw_ffi::tracks::TrackKindRow;
+
+use crate::editor::Tool;
+
+/// Written by `build.rs`.
+mod brand {
+    include!(concat!(env!("OUT_DIR"), "/brand.rs"));
+}
+
+/// Whether this build has the owner's brand glyphs.
+pub use brand::BRANDED;
+
+/// The two icon sets of symbiotic-design that are MIT-licensed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IconSet {
+    Standard,
+    Angular,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AppIcon {
+    Warning,
+    Problem,
+    Fault,
+    FaultIndicator,
+    Info,
+    Mixer,
+    Add,
+    Remove,
+    Confirm,
+    Close,
+    ZoomIn,
+    ZoomOut,
+    Audio,
+    DrumGrid,
+    PianoRoll,
+    List,
+    Muted,
+    Loop,
+    Split,
+    DiskSlow,
+    Record,
+    Recording,
+    Expand,
+    Collapse,
+    MenuDown,
+    Arrow,
+    Pencil,
+    Eraser,
+    LeftPane,
+    BottomPane,
+    RightPane,
+    SettingsEditing,
+    SettingsKeys,
+    SettingsAudio,
+    SettingsRecording,
+    SettingsAutomation,
+    SettingsSurfaces,
+    SettingsAppearance,
+    SettingsPlugins,
+    SettingsCoProducer,
+    /// After the name of a track or strip Co-Producer added.
+    CoProducerBadge,
+    Eq,
+    Play,
+    Stop,
+    MidiLearn,
+    ReturnToStart,
+    Rewind,
+    FastForward,
+    AudioTrack,
+    InstrumentTrack,
+    MidiTrack,
+}
+
+macro_rules! icon_file {
+    (Standard, $name:literal) => {
+        include_str!(concat!("../assets/icons/standard/", $name, ".svg"))
+    };
+    (Angular, $name:literal) => {
+        include_str!(concat!("../assets/icons/angular/", $name, ".svg"))
+    };
+}
+
+impl AppIcon {
+    /// Every case, in the order of the enum.
+    pub const ALL: &'static [AppIcon] = &[
+        AppIcon::Warning,
+        AppIcon::Problem,
+        AppIcon::Fault,
+        AppIcon::FaultIndicator,
+        AppIcon::Info,
+        AppIcon::Mixer,
+        AppIcon::Add,
+        AppIcon::Remove,
+        AppIcon::Confirm,
+        AppIcon::Close,
+        AppIcon::ZoomIn,
+        AppIcon::ZoomOut,
+        AppIcon::Audio,
+        AppIcon::DrumGrid,
+        AppIcon::PianoRoll,
+        AppIcon::List,
+        AppIcon::Muted,
+        AppIcon::Loop,
+        AppIcon::Split,
+        AppIcon::DiskSlow,
+        AppIcon::Record,
+        AppIcon::Recording,
+        AppIcon::Expand,
+        AppIcon::Collapse,
+        AppIcon::MenuDown,
+        AppIcon::Arrow,
+        AppIcon::Pencil,
+        AppIcon::Eraser,
+        AppIcon::LeftPane,
+        AppIcon::BottomPane,
+        AppIcon::RightPane,
+        AppIcon::SettingsEditing,
+        AppIcon::SettingsKeys,
+        AppIcon::SettingsAudio,
+        AppIcon::SettingsRecording,
+        AppIcon::SettingsAutomation,
+        AppIcon::SettingsSurfaces,
+        AppIcon::SettingsAppearance,
+        AppIcon::SettingsPlugins,
+        AppIcon::SettingsCoProducer,
+        AppIcon::CoProducerBadge,
+        AppIcon::Eq,
+        AppIcon::Play,
+        AppIcon::Stop,
+        AppIcon::MidiLearn,
+        AppIcon::ReturnToStart,
+        AppIcon::Rewind,
+        AppIcon::FastForward,
+        AppIcon::AudioTrack,
+        AppIcon::InstrumentTrack,
+        AppIcon::MidiTrack,
+    ];
+
+    /// Role, set and the MIT file's text. No wildcard, so a new case is
+    /// given all three.
+    fn row(self) -> (&'static str, IconSet, &'static str) {
+        use IconSet::{Angular, Standard};
+        match self {
+            AppIcon::Warning => ("status.warning", Standard, icon_file!(Standard, "warning")),
+            AppIcon::Problem => (
+                "status.problem",
+                Standard,
+                icon_file!(Standard, "alert-circle"),
+            ),
+            AppIcon::Fault => ("status.fault", Angular, icon_file!(Angular, "fault")),
+            AppIcon::FaultIndicator => (
+                "status.fault-indicator",
+                Angular,
+                icon_file!(Angular, "fault-indicator"),
+            ),
+            AppIcon::Info => ("status.info", Standard, icon_file!(Standard, "info")),
+            AppIcon::Mixer => ("view.mixer", Standard, icon_file!(Standard, "mixer")),
+            AppIcon::Add => ("edit.add", Standard, icon_file!(Standard, "add")),
+            AppIcon::Remove => ("edit.remove", Angular, icon_file!(Angular, "remove")),
+            AppIcon::Confirm => ("edit.confirm", Standard, icon_file!(Standard, "check")),
+            AppIcon::Close => ("edit.close", Standard, icon_file!(Standard, "close")),
+            AppIcon::ZoomIn => ("view.zoom-in", Angular, icon_file!(Angular, "zoom-in")),
+            AppIcon::ZoomOut => ("view.zoom-out", Angular, icon_file!(Angular, "zoom-out")),
+            AppIcon::Audio => ("input.audio", Angular, icon_file!(Angular, "audio")),
+            AppIcon::DrumGrid => (
+                "editor.drum-grid",
+                Standard,
+                icon_file!(Standard, "drum-grid"),
+            ),
+            AppIcon::PianoRoll => (
+                "editor.piano-roll",
+                Angular,
+                icon_file!(Angular, "piano-roll"),
+            ),
+            AppIcon::List => ("editor.list", Standard, icon_file!(Standard, "list")),
+            AppIcon::Muted => (
+                "status.audio-muted",
+                Standard,
+                icon_file!(Standard, "speaker-off"),
+            ),
+            AppIcon::Loop => ("mode.loop", Standard, icon_file!(Standard, "loop")),
+            AppIcon::Split => (
+                "view.split",
+                Standard,
+                icon_file!(Standard, "split-stacked"),
+            ),
+            AppIcon::DiskSlow => (
+                "status.disk-slow",
+                Standard,
+                icon_file!(Standard, "drive-warning"),
+            ),
+            AppIcon::Record => ("transport.record", Angular, icon_file!(Angular, "record")),
+            AppIcon::Recording => (
+                "transport.recording",
+                Angular,
+                icon_file!(Angular, "recording"),
+            ),
+            AppIcon::Expand => ("view.expand", Standard, icon_file!(Standard, "expand")),
+            AppIcon::Collapse => ("view.collapse", Standard, icon_file!(Standard, "collapse")),
+            AppIcon::MenuDown => ("nav.down", Standard, icon_file!(Standard, "chevron-down")),
+            AppIcon::Arrow => ("tool.arrow", Standard, icon_file!(Standard, "pointer")),
+            AppIcon::Pencil => ("tool.pencil", Standard, icon_file!(Standard, "pencil")),
+            AppIcon::Eraser => ("tool.eraser", Standard, icon_file!(Standard, "eraser")),
+            AppIcon::LeftPane => (
+                "view.left-pane",
+                Standard,
+                icon_file!(Standard, "left-pane"),
+            ),
+            AppIcon::BottomPane => (
+                "view.bottom-pane",
+                Standard,
+                icon_file!(Standard, "bottom-pane"),
+            ),
+            AppIcon::RightPane => (
+                "view.right-pane",
+                Standard,
+                icon_file!(Standard, "right-pane"),
+            ),
+            AppIcon::SettingsEditing => ("tool.pencil", Standard, icon_file!(Standard, "pencil")),
+            AppIcon::SettingsKeys => (
+                "settings.keys",
+                Angular,
+                icon_file!(Angular, "settings-keys"),
+            ),
+            AppIcon::SettingsAudio => (
+                "settings.audio",
+                Angular,
+                icon_file!(Angular, "settings-audio"),
+            ),
+            AppIcon::SettingsRecording => {
+                ("transport.record", Angular, icon_file!(Angular, "record"))
+            }
+            AppIcon::SettingsAutomation => (
+                "editor.envelope",
+                Standard,
+                icon_file!(Standard, "envelope"),
+            ),
+            AppIcon::SettingsSurfaces => (
+                "settings.surfaces",
+                Standard,
+                icon_file!(Standard, "surfaces"),
+            ),
+            AppIcon::SettingsAppearance => (
+                "settings.appearance",
+                Standard,
+                icon_file!(Standard, "appearance"),
+            ),
+            AppIcon::SettingsPlugins => ("mixer.eq", Standard, icon_file!(Standard, "eq")),
+            AppIcon::SettingsCoProducer => ("control.link", Standard, icon_file!(Standard, "link")),
+            AppIcon::CoProducerBadge => ("control.link", Standard, icon_file!(Standard, "link")),
+            AppIcon::Eq => ("mixer.eq", Standard, icon_file!(Standard, "eq")),
+            AppIcon::Play => ("transport.play", Angular, icon_file!(Angular, "play")),
+            AppIcon::Stop => ("transport.stop", Angular, icon_file!(Angular, "stop")),
+            AppIcon::MidiLearn => (
+                "control.midi-learn",
+                Standard,
+                icon_file!(Standard, "midi-learn"),
+            ),
+            AppIcon::ReturnToStart => (
+                "transport.return-to-zero",
+                Angular,
+                icon_file!(Angular, "return-to-zero"),
+            ),
+            AppIcon::Rewind => ("transport.rewind", Angular, icon_file!(Angular, "rewind")),
+            AppIcon::FastForward => (
+                "transport.fast-forward",
+                Angular,
+                icon_file!(Angular, "fast-forward"),
+            ),
+            AppIcon::AudioTrack => ("input.audio", Angular, icon_file!(Angular, "audio")),
+            AppIcon::InstrumentTrack => {
+                ("slot.source", Standard, icon_file!(Standard, "oscillator"))
+            }
+            AppIcon::MidiTrack => (
+                "control.midi-learn",
+                Standard,
+                icon_file!(Standard, "midi-learn"),
+            ),
+        }
+    }
+
+    /// The role's id in symbiotic-design, such as `tool.arrow`.
+    pub fn role(self) -> &'static str {
+        self.row().0
+    }
+
+    pub fn set(self) -> IconSet {
+        self.row().1
+    }
+
+    /// The MIT file's SVG text, as copied.
+    pub fn plain_source(self) -> &'static str {
+        self.row().2
+    }
+
+    /// The SVG text to draw: the owner's glyph where this build has one for
+    /// the case, else the MIT file.
+    pub fn source(self) -> &'static str {
+        let glyph = match self {
+            AppIcon::Loop => brand::GLYPH_40,
+            AppIcon::SettingsAutomation => brand::GLYPH_05,
+            AppIcon::CoProducerBadge => brand::GLYPH_10,
+            _ => None,
+        };
+        glyph.unwrap_or_else(|| self.plain_source())
+    }
+
+    pub fn of_track(kind: TrackKindRow) -> AppIcon {
+        match kind {
+            TrackKindRow::Audio => AppIcon::AudioTrack,
+            TrackKindRow::Instrument => AppIcon::InstrumentTrack,
+            TrackKindRow::Midi => AppIcon::MidiTrack,
+        }
+    }
+
+    pub fn of_tool(tool: Tool) -> AppIcon {
+        match tool {
+            Tool::Arrow => AppIcon::Arrow,
+            Tool::Pencil => AppIcon::Pencil,
+            Tool::Eraser => AppIcon::Eraser,
+        }
+    }
+
+    /// `source` with every stroke-width w as w × (width × 24 / size) / 1.2;
+    /// `width` is the theme's stroke in points at `size`. The build has
+    /// checked that a glyph's stroke-widths are numbers.
+    pub fn svg(self, size: f32, width: f32) -> String {
+        const KEY: &str = "stroke-width=\"";
+        let ratio = f64::from(width) * 24.0 / f64::from(size) / 1.2;
+        let mut out = String::with_capacity(self.source().len() + 16);
+        let mut rest = self.source();
+        while let Some(at) = rest.find(KEY) {
+            let (head, tail) = rest.split_at(at + KEY.len());
+            out.push_str(head);
+            let end = tail.find('"').expect("a closed stroke-width");
+            let w: f64 = tail[..end].parse().expect("a numeric stroke-width");
+            out.push_str(&number(w * ratio));
+            rest = &tail[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// Four places, trailing zeros dropped.
+fn number(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}

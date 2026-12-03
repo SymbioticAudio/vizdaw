@@ -20,6 +20,7 @@ use gpui::{
     TextRun, Window, anchored, canvas, deferred, div, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::bar_items::{self, CommandButtonFace, EntryKind, MenuEntry};
 use vizdaw_app::editor::{MainView, PaneSide};
 use vizdaw_app::transport::{ReadoutBox, TransportReadout};
@@ -27,7 +28,8 @@ use vizdaw_app::transport_bar::{Fit, ItemKind, TransportItem, TransportLayout, f
 use vizdaw_app::transport_fields::TransportField;
 
 use crate::control;
-use crate::menus::{PlayStop, RunCommand};
+use crate::icons::{self, Face};
+use crate::menus::{self, PlayStop, RunCommand};
 use crate::panes;
 use crate::record_popover::{self, PopoverState, RecordPopover};
 use crate::registry::RegistryScope;
@@ -313,6 +315,8 @@ const CLICK_TOGGLE: f32 = 52.;
 const CLICK_CHEVRON: f32 = 20.;
 /// A command button's padding, each side (`px_3`).
 const COMMAND_PADDING: f32 = 12.;
+/// Between a command button's icon and its label.
+const COMMAND_ICON_GAP: f32 = 4.;
 /// The widths DSP Load, Audio Device and a command button take in a bar
 /// planned with no window.
 const DSP_WIDTH: f32 = 64.;
@@ -330,10 +334,10 @@ const FAULTS_MIN_WIDTH: f32 = 240.;
 
 /// The pane toggles' commands, in bar order (Swift
 /// `TransportItemEntries.panes`).
-const PANE_TOGGLES: [(&str, PaneSide, &str); 3] = [
-    ("ui.toggle_left", PaneSide::Left, "\u{25e7}"),
-    ("ui.toggle_bottom", PaneSide::Bottom, "\u{2b13}"),
-    ("ui.toggle_right", PaneSide::Right, "\u{25e8}"),
+const PANE_TOGGLES: [(&str, PaneSide, AppIcon); 3] = [
+    ("ui.toggle_left", PaneSide::Left, AppIcon::LeftPane),
+    ("ui.toggle_bottom", PaneSide::Bottom, AppIcon::BottomPane),
+    ("ui.toggle_right", PaneSide::Right, AppIcon::RightPane),
 ];
 
 /// The commands that show each main view.
@@ -410,7 +414,10 @@ impl Shows {
             shows.commands = b
                 .commands
                 .iter()
-                .map(|(_, f)| text_width(window, &f.label, body) + 2. * COMMAND_PADDING)
+                .map(|(_, f)| {
+                    let icon = f.icon.map_or(0., |_| icons::SIZE + COMMAND_ICON_GAP);
+                    icon + text_width(window, &f.label, body) + 2. * COMMAND_PADDING
+                })
                 .collect();
         }
         shows
@@ -459,6 +466,34 @@ impl LabelWidths {
             .position(|g| *g == f)
             .expect("every field");
         self.0[i]
+    }
+}
+
+/// Return to Start's name and help, and Play/Stop's (Swift
+/// `V/TransportItemViews.swift:88-101`).
+const RETURN_TO_START: &str = "Return to Start";
+pub const PLAY_HELP: &str = "Play (Space)";
+pub const STOP_HELP: &str = "Stop (Space)";
+
+/// Rewind's or (`forward`) Fast Forward's help, with the platform's word
+/// for Shift (`mac`: macOS).
+pub fn hold_help(forward: bool, mac: bool) -> String {
+    let shift = if mac { "\u{21e7}" } else { "Shift" };
+    let (does, marker) = if forward {
+        ("Fast Forward", "next")
+    } else {
+        ("Rewind", "previous")
+    };
+    format!("{does} one bar; hold to wind; {shift}-click: {marker} marker")
+}
+
+/// A pane toggle's help: the pane and its command's `key`, if it has one
+/// (Swift `V/TransportItemViews.swift:286`).
+pub fn pane_help(side: PaneSide, key: Option<&str>) -> String {
+    let title = panes::side_title(side);
+    match key {
+        Some(key) => format!("{title} ({key})"),
+        None => title.to_owned(),
     }
 }
 
@@ -759,6 +794,16 @@ pub(crate) fn face(
     enabled: bool,
     background: u32,
 ) -> Stateful<Div> {
+    face_frame(id, enabled, background).child(text.to_owned())
+}
+
+/// [`face`] with nothing on it yet; what is put there takes its text
+/// colour.
+pub(crate) fn face_frame(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    background: u32,
+) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
@@ -771,21 +816,28 @@ pub(crate) fn face(
         .bg(rgb(background))
         .text_color(color(enabled))
         .when(enabled, |b| b.cursor_pointer())
-        .child(text.to_owned())
 }
 
-/// A cluster button: a glyph, with the Swift label in the tree.
+/// A cluster button: an icon or a glyph, with the Swift label in the
+/// tree. `help` is its tooltip only; a caller that adds one itself passes
+/// None (an element takes one).
 pub(crate) fn cluster_button(
     id: &'static str,
-    glyph: &str,
+    face: Face<'_>,
     label: &str,
+    help: Option<&str>,
     enabled: bool,
     background: u32,
     scope: &mut RegistryScope,
 ) -> Stateful<Div> {
-    face(id, glyph, enabled, background)
+    let button = face_frame(id, enabled, background)
         .w(px(CLUSTER_BUTTON))
-        .child(scope.control("button", label, enabled))
+        .child(face.element(scope))
+        .child(scope.control("button", label, enabled));
+    match help {
+        Some(h) => crate::sheet_host::with_help(button, h.to_owned()),
+        None => button,
+    }
 }
 
 /// Rewind or Fast Forward: pressed on mouse-down (⇧: a marker step on
@@ -797,12 +849,22 @@ fn hold_button(
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> Stateful<Div> {
-    let (id, glyph, label) = if forward {
-        ("fast-forward", "\u{25b6}\u{25b6}", "Fast Forward")
+    let (id, icon, label) = if forward {
+        ("fast-forward", AppIcon::FastForward, "Fast Forward")
     } else {
-        ("rewind", "\u{25c0}\u{25c0}", "Rewind")
+        ("rewind", AppIcon::Rewind, "Rewind")
     };
-    cluster_button(id, glyph, label, enabled, colors::button(), scope).when(enabled, |b| {
+    let help = hold_help(forward, cfg!(target_os = "macos"));
+    cluster_button(
+        id,
+        Face::Icon(icon),
+        label,
+        Some(&help),
+        enabled,
+        colors::button(),
+        scope,
+    )
+    .when(enabled, |b| {
         b.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -826,8 +888,9 @@ fn cluster(
     let seq = state.has_sequence;
     let ret = cluster_button(
         "return-to-start",
-        "|\u{25c0}",
-        "Return to Start",
+        Face::Icon(AppIcon::ReturnToStart),
+        RETURN_TO_START,
+        Some(RETURN_TO_START),
         seq,
         colors::button(),
         scope,
@@ -837,20 +900,21 @@ fn cluster(
     });
     let rewind = hold_button(false, seq, scope, cx);
     let forward = hold_button(true, seq, scope, cx);
-    let (glyph, label) = if playing {
-        ("\u{25a0}", "Stop")
+    let (icon, label, help) = if playing {
+        (AppIcon::Stop, "Stop", STOP_HELP)
     } else {
-        ("\u{25b6}", "Play")
+        (AppIcon::Play, "Play", PLAY_HELP)
     };
     let play = cluster_button(
         "play-stop",
-        glyph,
+        Face::Icon(icon),
         label,
+        Some(help),
         state.can_play,
         colors::button(),
         scope,
     )
-    // Swift's Play is an untinted system button: only its glyph takes
+    // Swift's Play is an untinted system button: only its icon takes
     // `state.play` while playing.
     .when(playing && state.can_play, |b| {
         b.text_color(rgb(colors::playing()))
@@ -885,35 +949,42 @@ fn record_button(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let tokens = crate::strip_palette::tokens();
-    let (label, help) = if r.recording {
-        ("Stop Recording", STOP_RECORDING_HELP)
+    let (icon, label, help) = if r.recording {
+        (AppIcon::Recording, "Stop Recording", STOP_RECORDING_HELP)
     } else {
-        ("Record", RECORD_HELP)
+        (AppIcon::Record, "Record", RECORD_HELP)
     };
     let enabled = r.enabled;
     let bounds = fields.record_button.clone();
-    let mut button = face("record", "\u{25cf}", enabled, colors::button())
-        .w(px(CLUSTER_BUTTON))
-        .child(scope.control("button", label, enabled))
-        // Where it is, so a field's edit knows a press on it.
-        .child(
-            canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-        );
+    let mut button = cluster_button(
+        "record",
+        Face::Icon(icon),
+        label,
+        Some(help),
+        enabled,
+        colors::button(),
+        scope,
+    )
+    // Where it is, so a field's edit knows a press on it.
+    .child(
+        canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+    );
     if r.recording {
         // Swift tints the bezel's glyph (`RecordControls.swift:27`), no fill.
         button = button.text_color(rgb(tokens.state_record));
     } else if enabled {
         button = button.text_color(rgb(tokens.state_record));
     }
-    let button = button.when(enabled, |b| {
-        b.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(|this, _, window, cx| this.press_record(window, cx)))
-    });
-    crate::sheet_host::with_help(button, help.to_owned()).into_any_element()
+    button
+        .when(enabled, |b| {
+            b.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(|this, _, window, cx| this.press_record(window, cx)))
+        })
+        .into_any_element()
 }
 
 /// The cluster's readouts after Record: `Count-in` (record colour) while
@@ -1090,8 +1161,9 @@ fn click_item(
             cx.listener(|this, _, _, cx| this.open_click_menu(cx)),
         );
     let toggle = crate::sheet_host::with_help(toggle, bar_items::CLICK_HELP.to_owned());
-    let options = face("click-options", "\u{2304}", enabled, colors::button())
+    let options = face_frame("click-options", enabled, colors::button())
         .w(px(CLICK_CHEVRON))
+        .child(icons::icon(scope, AppIcon::MenuDown, icons::SIZE))
         .child(scope.control("button", bar_items::CLICK_OPTIONS, enabled))
         .when(enabled, |b| {
             b.on_click(cx.listener(|this, _, _, cx| this.toggle_click_menu(cx)))
@@ -1257,9 +1329,9 @@ fn caption_item(label: &str, text: &str, width: f32, scope: &mut RegistryScope) 
         .into_any_element()
 }
 
-/// A command button (Swift `CommandButtonItem`): its face's label, its
-/// tooltip (in the tree as its value) and accessibility label; enabled as
-/// its menu item, a click runs what that item runs.
+/// A command button (Swift `CommandButtonItem`): its face's icon and
+/// label, its tooltip (in the tree as its value) and accessibility label;
+/// enabled as its menu item, a click runs what that item runs.
 fn command_button(
     n: usize,
     id: &str,
@@ -1268,9 +1340,13 @@ fn command_button(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let id = id.to_owned();
-    let button = face(("command-button", n), &f.label, f.enabled, colors::button())
+    let icon = f.icon.map(|i| icons::icon(scope, i, icons::SIZE));
+    let button = face_frame(("command-button", n), f.enabled, colors::button())
         .px(px(COMMAND_PADDING))
+        .gap(px(COMMAND_ICON_GAP))
         .whitespace_nowrap()
+        .children(icon)
+        .child(f.label.clone())
         .child(scope.control_with(
             "button",
             &f.accessibility_label,
@@ -1295,22 +1371,20 @@ fn separator() -> AnyElement {
         .into_any_element()
 }
 
+/// Loop (Swift `LoopItem`): the icon alone, "Loop" its name and tooltip.
 fn loop_button(
     on: bool,
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let value = if on { "on" } else { "off" };
-    face(
-        "loop",
-        "Loop",
-        true,
-        if on { colors::on() } else { colors::button() },
-    )
-    .w(px(LOOP))
-    .child(scope.control_with("button", "Loop", true, Some(value), false))
-    .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx)))
-    .into_any_element()
+    let background = if on { colors::on() } else { colors::button() };
+    let button = face_frame("loop", true, background)
+        .w(px(LOOP))
+        .child(icons::icon(scope, AppIcon::Loop, icons::SIZE))
+        .child(scope.control_with("button", "Loop", true, Some(value), false))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx)));
+    crate::sheet_host::with_help(button, "Loop").into_any_element()
 }
 
 /// The Tempo and Sig readouts' help.
@@ -1577,28 +1651,28 @@ fn main_view(
     picker.into_any_element()
 }
 
-/// The pane toggles (Swift `PanesItem`): one per pane, on while the main
-/// view shows it; a click runs the View menu's toggle.
+/// The pane toggles (Swift `PanesItem`): one icon per pane, on while the
+/// main view shows it; a click runs the View menu's toggle, whose key is
+/// in the tooltip.
 fn pane_toggles(
     on: [bool; 3],
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let mut row = div().flex().flex_row().flex_none().gap(px(CLUSTER_GAP));
-    for (id, side, glyph) in PANE_TOGGLES {
+    for (id, side, icon) in PANE_TOGGLES {
         let shown = on[side as usize];
-        row = row.child(
-            face(
-                ("pane-toggle", side as usize),
-                glyph,
-                true,
-                if shown {
-                    colors::on()
-                } else {
-                    colors::button()
-                },
-            )
+        let background = if shown {
+            colors::on()
+        } else {
+            colors::button()
+        };
+        let key = crate::app_state::try_global(cx).and_then(|app| {
+            menus::key_text(id, app.read(cx).keys.keymap(), cfg!(target_os = "macos"))
+        });
+        let button = face_frame(("pane-toggle", side as usize), true, background)
             .w(px(CLUSTER_BUTTON))
+            .child(icons::icon(scope, icon, icons::SIZE))
             .child(scope.control_with(
                 "button",
                 panes::side_title(side),
@@ -1608,8 +1682,11 @@ fn pane_toggles(
             ))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.run_command(&RunCommand::new(id), window, cx)
-            })),
-        );
+            }));
+        row = row.child(crate::sheet_host::with_help(
+            button,
+            pane_help(side, key.as_deref()),
+        ));
     }
     row.into_any_element()
 }
@@ -2049,9 +2126,10 @@ fn faults_button(
     } else {
         (tokens.state_warning, "warning")
     };
-    let button = face("faults", "\u{26a0}", true, colors::button())
+    let button = face_frame("faults", true, colors::button())
         .w(px(CLUSTER_BUTTON))
         .text_color(rgb(tint))
+        .child(icons::icon(scope, AppIcon::FaultIndicator, icons::SIZE))
         .child(scope.control_with("button", FAULTS, true, Some(value), false))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_faults(cx)));
     let button = crate::sheet_host::with_help(button, FAULTS_HELP.to_owned());

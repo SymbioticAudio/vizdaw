@@ -26,6 +26,7 @@ use gpui::{
     WindowOptions, anchored, deferred, div, point, px, rgb, size,
 };
 use vizdaw_app::alerts::AlertItem;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::commands;
 use vizdaw_app::select_modify::{MODIFY_AGAIN_HELP, ModifyConfig, PanelTask};
 use vizdaw_app::strip_chart::AutomationTargets;
@@ -35,6 +36,7 @@ use vizdaw_ffi::modify::{ConditionTest, ModifyRow};
 
 use crate::app_state::{AppState, WindowKind, modify_panel_title};
 use crate::cascade_menu::{CascadeEntry, cascade};
+use crate::icons::{SIZE, icon};
 use crate::menus::{
     CloseWindow, FileCommand, MODIFY_PANEL_CONTEXT, MixerMenuItem, PlayStop, RegionCommand,
     RunCommand, RunModifyTemplate, Save, SaveAs, StepKey, StopAndReturn,
@@ -922,10 +924,10 @@ impl ModifyPanel {
             .id(("modify-remove-condition", i))
             .relative()
             .flex_none()
-            .px_1()
+            .p_1()
             .text_color(rgb(t.text_secondary))
             .cursor_pointer()
-            .child("\u{2296}")
+            .child(icon(scope, AppIcon::Remove, SIZE))
             .child(scope.control("button", REMOVE_CONDITION, true))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = None;
@@ -1222,7 +1224,7 @@ impl Render for ModifyPanel {
                 .py_1()
                 .text_size(px(11.))
                 .text_color(rgb(t.text_secondary))
-                .child("\u{24D8}")
+                .child(icon(&scope, AppIcon::Info, SIZE))
                 .child(n.clone())
                 .child(scope.control("text", n, true))
         });

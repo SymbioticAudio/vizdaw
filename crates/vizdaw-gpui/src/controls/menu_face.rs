@@ -7,7 +7,9 @@ use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Rgba,
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
+use vizdaw_app::app_icon::AppIcon;
 
+use crate::icons::{SMALL, icon};
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
 
@@ -54,7 +56,7 @@ pub fn menu_face(
             div()
                 .flex_none()
                 .text_color(rgb(k.text_secondary))
-                .child("\u{25BE}"),
+                .child(icon(scope, AppIcon::MenuDown, SMALL)),
         );
     if enabled {
         face = face

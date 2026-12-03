@@ -27,6 +27,7 @@ use super::{
 };
 use crate::app_state::{AppState, WindowKind, media_pool_title};
 use crate::cascade_menu::{CascadeEntry, cascade};
+use crate::icons::Face;
 use crate::menus::{
     CloseWindow, FileCommand, MEDIA_POOL_CONTEXT, MixerMenuItem, PlayStop, RegionCommand,
     RunCommand, RunModifyTemplate, Save, SaveAs, StepKey, StopAndReturn,
@@ -430,7 +431,7 @@ impl MediaPoolWindow {
                         destructive: bool| {
             button(
                 ("pool-button", n),
-                title,
+                Face::Text(title),
                 title,
                 enabled,
                 help,

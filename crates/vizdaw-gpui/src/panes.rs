@@ -28,6 +28,8 @@ use crate::transport_bar::colors;
 
 /// The line between two regions (Swift `PaneGeometry.divider`).
 pub const DIVIDER: f64 = 1.;
+/// A pane picker button's height.
+pub const PICKER_HEIGHT: f64 = 24.;
 /// What the centre keeps, at least (Swift `centreMinimum`).
 pub const CENTRE_MINIMUM: (f64, f64) = (240., 160.);
 /// The narrowest the bottom pane shows (Swift `bottomMinimumWidth`).
@@ -730,7 +732,7 @@ fn picker(
     let mut button = div()
         .id(("pane-picker", side as usize))
         .relative()
-        .h(px(24.))
+        .h(px(PICKER_HEIGHT as f32))
         .flex()
         .flex_none()
         .items_center()

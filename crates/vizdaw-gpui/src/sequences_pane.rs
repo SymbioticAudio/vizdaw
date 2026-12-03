@@ -22,12 +22,14 @@ use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::snapshot::SeqRow;
 
 use crate::cascade_menu::{CascadeEntry, cascade, cascade_above};
+use crate::icons::Face;
 use crate::media_pool::button;
 use crate::registry::RegistryScope;
 use crate::sheet_host::{Ask, ButtonRole, SheetButton, with_help};
 use crate::shell::DocumentWindow;
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::transport_bar::colors;
+use vizdaw_app::app_icon::AppIcon;
 
 /// The slot text's help (`S/SequenceSidebar.swift:105`).
 pub const KEY_SLOT_HELP: &str = "Keyboard slot";
@@ -512,7 +514,7 @@ pub(crate) fn render(
     // The foot: the "+" with its menu under it (`:30-42`).
     let face = button(
         ("sequences-new", 0),
-        "+",
+        Face::Icon(AppIcon::Add),
         NEW_SEQUENCE,
         true,
         Some(NEW_SEQUENCE),

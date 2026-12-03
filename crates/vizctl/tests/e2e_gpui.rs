@@ -10776,3 +10776,125 @@ fn gpui_refuses_a_stems_folder_it_cannot_import() {
     );
     app.quit();
 }
+
+/// The role of the icon drawn in the node labelled `label` (outside the
+/// bottom pane, whose toggle shares a name with the pane): the entry of
+/// `tree["icons"]` whose centre is in the node's frame. None when there is
+/// none; the node must hold at most one.
+fn icon_at(tree: &Value, label: &str) -> Option<String> {
+    let node = find_node_outside(&tree["nodes"], label, "Bottom Pane")?;
+    let f = &node["frame"];
+    let (x, y) = (f["x"].as_f64()?, f["y"].as_f64()?);
+    let (w, h) = (f["width"].as_f64()?, f["height"].as_f64()?);
+    let inside: Vec<String> = tree["icons"]
+        .as_array()?
+        .iter()
+        .filter(|i| {
+            let g = &i["frame"];
+            let cx = g["x"].as_f64().unwrap() + g["width"].as_f64().unwrap() / 2.;
+            let cy = g["y"].as_f64().unwrap() + g["height"].as_f64().unwrap() / 2.;
+            (x..=x + w).contains(&cx) && (y..=y + h).contains(&cy)
+        })
+        .map(|i| i["icon"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(inside.len() <= 1, "{label} holds {inside:?}");
+    inside.into_iter().next()
+}
+
+/// The icon of the Arrow, Pencil and Eraser, and of the transport bar's
+/// buttons, as a list of (label, icon role).
+const TOOL_AND_BAR_ICONS: [(&str, &str); 9] = [
+    ("Arrow", "tool.arrow"),
+    ("Pencil", "tool.pencil"),
+    ("Eraser", "tool.eraser"),
+    ("Return to Start", "transport.return-to-zero"),
+    ("Rewind", "transport.rewind"),
+    ("Fast Forward", "transport.fast-forward"),
+    ("Play", "transport.play"),
+    ("Record", "transport.record"),
+    ("Loop", "mode.loop"),
+];
+
+/// Polls the tree until every label of [`TOOL_AND_BAR_ICONS`] shows its
+/// icon; on the deadline the last answer is in the failure.
+fn wait_for_icons(app: &mut App, window: &Value, when: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    loop {
+        let tree = app.call("ui.tree", json!({"window": window}));
+        let seen: Vec<_> = TOOL_AND_BAR_ICONS
+            .iter()
+            .map(|(label, _)| icon_at(&tree, label))
+            .collect();
+        let want: Vec<_> = TOOL_AND_BAR_ICONS
+            .iter()
+            .map(|(_, icon)| Some((*icon).to_owned()))
+            .collect();
+        if seen == want {
+            return tree;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{when}: after {WAIT_MS} ms the icons are {seen:?}, not {want:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The tools and the transport buttons are icons: the tree's `icons` has
+/// each in its button's frame, a click on Pencil selects it and keeps its
+/// icon, and the six themes change no name and no icon.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_draws_the_icons_over_the_channel() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    // The cluster and the loop button, with nothing to fold into ».
+    run_in(
+        &mut app,
+        &w,
+        "ui.set_transport_bar",
+        json!({"items": "cluster,loop,record_options,panes"}),
+    );
+    // 1. The tools and the buttons, each with its icon.
+    wait_in_tree(&mut app, &w, "the Pencil", |n| {
+        find_node_outside(n, "Pencil", "Bottom Pane")
+    });
+    wait_for_icons(&mut app, &w, "at the start");
+
+    // 2. Pencil by its ID: it is selected, Arrow is not, the icon stays.
+    let pencil = wait_in_tree(&mut app, &w, "the arrangement's Pencil", |n| {
+        find_node_outside(n, "Pencil", "Bottom Pane")
+    });
+    app.call("ui.click", json!({"window": w, "element": pencil["id"]}));
+    wait_for_editor(&mut app, &w, "the pencil", |e| e["tool"] == "pencil");
+    let tree = wait_for_icons(&mut app, &w, "after the click");
+    let selected = |label: &str| {
+        find_node_outside(&tree["nodes"], label, "Bottom Pane").map(|n| n["selected"] == true)
+    };
+    assert_eq!(selected("Pencil"), Some(true), "{tree}");
+    assert_eq!(selected("Arrow"), Some(false), "{tree}");
+    assert_eq!(icon_at(&tree, "Pencil").as_deref(), Some("tool.pencil"));
+
+    // 3. Each theme: the same names, the same icons.
+    for theme in [
+        "classic-light",
+        "studio-dark",
+        "flat",
+        "console",
+        "symbiotic",
+        "eg13",
+    ] {
+        let r = run_in(&mut app, &w, "ui.theme", json!({"theme": theme}));
+        assert_eq!(r["status"], format!("theme {theme}"), "{r}");
+        let tree = wait_for_icons(&mut app, &w, theme);
+        for (label, _) in TOOL_AND_BAR_ICONS {
+            assert!(
+                find_node_outside(&tree["nodes"], label, "Bottom Pane").is_some(),
+                "{theme}: no {label}"
+            );
+        }
+        let pencil = find_node_outside(&tree["nodes"], "Pencil", "Bottom Pane").unwrap();
+        assert_eq!(pencil["selected"], true, "{theme}: {pencil}");
+    }
+    app.quit();
+}

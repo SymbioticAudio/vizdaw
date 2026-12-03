@@ -16,11 +16,13 @@ use gpui::{
     IntoElement, ParentElement, Render, Stateful, StatefulInteractiveElement, Styled, Window, div,
     px, rgb,
 };
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::bar_items::STALE_TOOLTIP;
 use vizdaw_app::transport_bar::{Size, TransportItem};
 use vizdaw_app::transport_customize::{Customizer, DragSource, LABEL_TOO_LONG};
 
 use crate::app_state::AppState;
+use crate::icons::{SIZE, icon};
 use crate::registry::RegistryScope;
 use crate::sheet_host::{ButtonRole, Sheet, SheetButton};
 use crate::text_input::TextInput;
@@ -539,7 +541,12 @@ fn command_editor(
                         .child(div().text_color(rgb(colors::dim())).child(menu))
                         .child(div().flex_1())
                         .when(on, |d| {
-                            d.child(div().text_color(rgb(colors::accent())).child("\u{2713}"))
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(colors::accent()))
+                                    .child(icon(&list_scope, AppIcon::Confirm, SIZE)),
+                            )
                         })
                         .child(list_scope.control_selected("button", &text, true, None, on))
                         .on_click(move |_, window, cx| {

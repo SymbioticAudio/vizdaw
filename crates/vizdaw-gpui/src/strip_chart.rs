@@ -60,6 +60,7 @@ use crate::appearance::ThemedCorners as _;
 use crate::arrangement::{TimeLayer, bar_button, canvas_rect, colors, paint_text, with_alpha};
 use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::detail_pane;
+use crate::icons::Face;
 use crate::list_editor::{Entry, bar_menu};
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::shell::DocumentWindow;
@@ -1779,7 +1780,15 @@ fn bar(
     let n = state.rows;
     let count = format!("Rows: {n}");
     let button = |id: &'static str, glyph: &str, label: &str, on: bool, scope: &mut _| {
-        transport_bar::cluster_button(id, glyph, label, on, bar_colors::button(), scope)
+        transport_bar::cluster_button(
+            id,
+            Face::Text(glyph),
+            label,
+            None,
+            on,
+            bar_colors::button(),
+            scope,
+        )
     };
     let (fewer, more) = (n > 1, n < MAX_ROWS);
     let mut decrease = button("strip-rows-down", "\u{2212}", DECREASE_ROWS, fewer, scope);

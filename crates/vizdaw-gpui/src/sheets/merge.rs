@@ -36,7 +36,7 @@ use vizdaw_app::{DocId, DocumentModel};
 use vizdaw_ffi::{MergePreviewRow, SnapshotRow};
 
 use super::audio_format::{progress_bar, text};
-use super::for_daw::{error_row, present_sheet, waiting_row};
+use super::for_daw::{present_sheet, waiting_row, warning_error_row, warning_row};
 use crate::app_state::AppState;
 use crate::registry::RegistryScope;
 use crate::sheet_host::{ButtonRole, Sheet, SheetButton};
@@ -218,20 +218,7 @@ fn preview_view(p: &MergePreviewRow, scope: &mut RegistryScope) -> AnyElement {
     let items: Vec<AnyElement> = p
         .conflict_lines
         .iter()
-        .map(|l| {
-            div()
-                .flex()
-                .flex_row()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(rgb(colors::warning()))
-                        .child("\u{26A0}"),
-                )
-                .child(text(l, &mut lines).flex_1())
-                .into_any_element()
-        })
+        .map(|l| warning_row(l, &mut lines))
         .collect();
     body.child(
         div()
@@ -293,7 +280,7 @@ impl Sheet for MergeSheet {
             body = body.child(preview_view(p, scope));
         }
         if let Some(e) = &v.error {
-            body = body.child(error_row(e, scope));
+            body = body.child(warning_error_row(e, scope));
         }
         body.into_any_element()
     }

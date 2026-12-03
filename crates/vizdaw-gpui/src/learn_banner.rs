@@ -9,9 +9,11 @@ use gpui::{
     Styled, Window, div, px, rgb,
 };
 use vizdaw_app::DocId;
+use vizdaw_app::app_icon::AppIcon;
 
 use crate::app_state::AppState;
 use crate::arrangement::with_alpha;
+use crate::icons;
 use crate::plugin_windows::PluginWindowView;
 use crate::registry::RegistryScope;
 use crate::settings_window::SettingsWindow;
@@ -52,6 +54,7 @@ pub fn learn_banner(doc: DocId, scope: &mut RegistryScope, cx: &App) -> Option<A
             .bg(with_alpha(t.accent, TINT))
             .text_xs()
             .text_color(rgb(t.text_primary))
+            .child(icons::icon(scope, AppIcon::MidiLearn, icons::SIZE))
             .child(
                 div()
                     .relative()
