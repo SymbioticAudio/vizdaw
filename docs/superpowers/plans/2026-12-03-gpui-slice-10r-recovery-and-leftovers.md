@@ -81,6 +81,7 @@
 | 9 MIDI FX settings | 6, 8, and the 10s merge (it uses `icons::icon`) | `midi_fx.rs` `popover` (10s); a new file for the rest |
 | 10 MIDI FX reorder | 6, 9, and **the 10t merge** | `midi_fx.rs` `slot`, `mixer_view.rs` (10t Tasks 5–6) |
 | 11 Destination menu | 8 and **the 10t merge** | `midi_strip.rs` `header`, `mixer_view.rs` (10t Tasks 5–6) |
+| 13 Linux Trash (owner, 2026-12-03) | 2; before 12 | none |
 | 12 Docs | all | the checklist, backlog and manual checks (10s and 10t write there too) |
 
 Tasks 1–6 can be built now, in order. If 10t slips and 10r must land, Tasks 10 and 11 go first and 10t rebases: the controller decides.
@@ -506,6 +507,38 @@ The controls, 260 wide, one column (`S/InputFxSettings.swift:72-316`):
 - [ ] **Step 4: Append the e2e `gpui_the_left_strip_sets_the_destination`:** a project with two fake external destinations, the block focuses Keys, the Left Pane's "Destination of Keys" menu is clicked, then the second destination's item. Undo is one step, and the strip's name and the Inspector's "Plays" follow.
 - [ ] **Step 5: Run** `cargo test -p vizdaw-gpui`, the e2e, and `gpui_midi_mix_reaches_state_get`. Expected: PASS. If `icon_names` differs, stop: the controller blesses (see "Order").
 - [ ] **Step 6: Commit** `feat(gpui): the left strip's name is the track's destination menu`.
+
+### Task 13: Linux has a Trash (owner, 2026-12-03)
+
+Waits for Task 2. Runs before Task 12. Takes the backlog row "Linux Trash for media retention" and the Trash half of gap H4.
+
+**Files:**
+- Create: `crates/core-ffi/src/trash_xdg.rs` (compiled on every unix, so its tests run on the Mac too; used by `retention::platform` only off macOS)
+- Modify: `crates/core-ffi/src/retention.rs` (`platform`, the `not(macos)` arm)
+- Test: `crates/core-ffi/tests/trash_xdg.rs`; the three places that pin "this platform has no Trash support yet" (`vizctl/tests/e2e_gpui.rs:4348`, `vizdaw-gpui/tests/control.rs:2837`, `vizdaw-app/tests/record.rs:1287,1314`); fakes that only quote the sentence keep it or take another refusal
+
+**Interfaces:**
+```rust
+/// Where the desktop's Trash is, for a file on the home disk and elsewhere.
+pub struct TrashPlaces { pub home_trash: PathBuf /* $XDG_DATA_HOME/Trash, else ~/.local/share/Trash */, pub uid: u32 }
+/// Moves the file or folder at `path` to the desktop's Trash (freedesktop.org Trash specification 1.0).
+pub fn move_to_trash(places: &TrashPlaces, path: &Path) -> Result<(), String>;
+```
+
+**Rules** (std and `libc` only, no new dependency):
+- Same device as the home trash: `files/<name>` and `info/<name>.trashinfo`. The info file is made first with `create_new`, which reserves the name; a taken name in either folder takes the next number. `[Trash Info]`, `Path=` percent-encoded and absolute, `DeletionDate=` local time `YYYY-MM-DDThh:mm:ss`. Then `rename`. If the rename fails, the info file goes and the source stays.
+- Another device: `<top>/.Trash/<uid>` when `<top>/.Trash` is a real, sticky folder (no link), else `<top>/.Trash-<uid>` (made 0700, a real folder owned by us); `Path=` relative to `<top>`. `<top>` is the mount point: the highest parent on the file's device.
+- When neither can be used, or `<top>` is the system temp folder's own disk (a file manager doesn't show a Trash there, and a restart empties it): copy to the home trash, sync, compare the lengths, rename into place, and only then remove the source. Use Task 1's `place_by_copy`; share it, don't write a second one. Any error keeps the source.
+- Never replaces or deletes anything already in a Trash. Never follows a link: a link is trashed as a link.
+- With `test-hooks` the platform Trash still refuses: no test touches a real Trash.
+
+**Tests:** a file and a folder; the info file's text for a name with spaces, `%`, and non-UTF-8 bytes; a second file of the same name keeps both; an orphan in `files/` or `info/` isn't replaced; a read-only trash keeps the source and says why; `.Trash` as a link or without the sticky bit isn't used; the copy path; a failed copy leaves the source and no partial. On Linux CI the e2e `gpui_record_recover_trash_over_the_channel` expects the same as on the Mac (it uses `VIZDAW_TRASH_DIR`; check what it really pins).
+
+**Task 1's `closed` marker stays:** it covers a Trash that refuses.
+
+**By hand (L54):** Discard an untitled take, Move to Trash in Recovered Recordings, and Compact then Save: each file is in the file manager's Trash and Restore puts it back.
+
+**Docs (Task 12):** the backlog row done, the checklist's "gap H4" Trash notes and rows, README, L41's expected text.
 
 ### Task 12: The docs
 
