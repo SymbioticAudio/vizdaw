@@ -65,8 +65,9 @@ pub struct StemsSheet {
 
 impl StemsSheet {
     /// The sheet for the folder `path`, read as `info`. When `before` was the
-    /// same folder with the same tracks, the user's choices are kept; a
-    /// downbeat nobody moved is the new guess.
+    /// same folder with the same tracks, the user's choices are kept. A
+    /// downbeat nobody moved is the new guess, and so is a moved one when
+    /// the beats are others: its number means another place then.
     pub(crate) fn new(path: String, info: StemsInfoRow, before: Option<StemsSheet>) -> Self {
         let mut sheet = StemsSheet {
             downbeat: info.downbeat,
@@ -77,8 +78,9 @@ impl StemsSheet {
             info,
         };
         if let Some(old) = before.filter(|old| sheet.same_tracks(old)) {
-            if old.downbeat != old.info.downbeat {
-                sheet.downbeat = old.downbeat.min(sheet.last_beat());
+            let moved = old.downbeat != old.info.downbeat;
+            if moved && old.info.beat_seconds == sheet.info.beat_seconds {
+                sheet.downbeat = old.downbeat;
             }
             sheet.tempo_text = old.tempo_text;
             sheet.left_out = old.left_out;

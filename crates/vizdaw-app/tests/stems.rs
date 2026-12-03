@@ -307,12 +307,28 @@ fn the_same_folder_read_again_keeps_the_choices() {
     assert!(sheet(&s).shown());
     assert_eq!(sheet(&s).info(), &mended, "what was read is new");
     assert_eq!(choices(&s), (14, "133.5", vec!["Bass"]));
-    // A shorter song has no such beat: its last one.
+    // A shorter song's beats are others: bar 1 is the new guess.
     let mut short = info();
     short.beat_seconds.truncate(10);
     short.downbeat = 1;
     read(&mut s, &core, FOLDER, short);
-    assert_eq!(choices(&s), (9, "133.5", vec!["Bass"]));
+    assert_eq!(choices(&s), (1, "133.5", vec!["Bass"]));
+}
+
+/// A revised song exported into the same folder: a beat the user chose in
+/// the old one says nothing about the new one.
+#[test]
+fn a_moved_downbeat_goes_when_the_beats_are_others() {
+    let (mut s, core) = showing(info());
+    s.edit_stems(|a| a.move_downbeat(1));
+    assert_eq!(sheet(&s).downbeat, 18);
+    s.hide_stems();
+    let mut revised = info();
+    revised.downbeat = 3;
+    revised.beat_seconds = (0..20).map(|i| f64::from(i) * 0.448).collect();
+    read(&mut s, &core, FOLDER, revised);
+    assert_eq!(sheet(&s).downbeat, 3);
+    assert_eq!(sheet(&s).request().downbeat, Some(3));
 }
 
 /// A downbeat the user didn't move is the new read's guess.
