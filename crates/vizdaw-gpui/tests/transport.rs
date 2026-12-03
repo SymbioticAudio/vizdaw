@@ -154,13 +154,13 @@ fn the_bar_names_its_controls_as_the_swift_bar(cx: &mut TestAppContext) {
     // The bar has one Play/Stop button, as Swift's.
     assert!(!s.has("button", "Stop and Return"));
     assert!(!s.has("button", "Stop"));
-    for (label, value) in [
-        ("Bar Readout", "1.1.0"),
-        ("Time Readout", "0:00.000"),
-        ("Tempo Readout", "120.00"),
-        ("Signature Readout", "4/4"),
-    ] {
+    for (label, value) in [("Bar Readout", "1.1.0"), ("Time Readout", "0:00.000")] {
         assert_eq!(s.value("text", label), value, "{label}");
+    }
+    // Tempo and Sig are fields (a double-click edits them).
+    for (label, value) in [("Tempo Readout", "120.00"), ("Signature Readout", "4/4")] {
+        assert_eq!(s.value("textfield", label), value, "{label}");
+        assert!(!s.focused(label));
     }
     assert_eq!(s.value("textfield", "Position"), "1.1.0");
     assert_eq!(s.value("textfield", "Edit In"), "");
@@ -379,7 +379,7 @@ fn escape_and_clicking_away_cancel_the_field(cx: &mut TestAppContext) {
 
     s.click("textfield", "Position");
     s.keys("7");
-    s.click("text", "Tempo Readout");
+    s.click("textfield", "Tempo Readout");
     assert!(s.locates().is_empty());
     assert!(!s.focused("Position"));
     assert!(s.keys_enabled());
@@ -1759,4 +1759,190 @@ fn rebinding_fast_forward_moves_the_held_key(cx: &mut TestAppContext) {
     assert!(s.fake.key_steps().is_empty(), "⇧. no longer steps");
     s.keys("m");
     assert_eq!(s.fake.key_steps(), vec![true], "the new key steps");
+}
+
+// The Tempo and Sig readouts are edited in place (owner 2026-12-02).
+
+/// [`demo_fake`], its Song at 120 in 4/4.
+fn with_maps() -> FakeSession {
+    let f = demo_fake();
+    f.set_info(3, vizdaw_app::testing::four_four(3));
+    f
+}
+
+impl Setup {
+    fn double_click(&mut self, role: &str, label: &str) {
+        let at = self.center(role, label);
+        for count in [1, 2] {
+            self.cx.simulate_event(gpui::MouseDownEvent {
+                position: at,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: count,
+                first_mouse: false,
+            });
+            self.cx.simulate_event(gpui::MouseUpEvent {
+                position: at,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: count,
+            });
+            self.cx.run_until_parked();
+        }
+    }
+
+    /// The tempos and meters sent, as text.
+    fn maps(&self) -> Vec<String> {
+        use vizdaw_ffi::edit::{EditCommand, SequenceEdit as E};
+        let text = |e| match e {
+            EditCommand::Sequence {
+                edit: E::SetTempo { tempo, .. },
+            } => Some(format!("{}", tempo[0].bpm)),
+            EditCommand::Sequence {
+                edit: E::SetMeter { meter, .. },
+            } => Some(format!("{}/{}", meter[0].num, meter[0].den)),
+            _ => None,
+        };
+        self.fake.edits().into_iter().filter_map(text).collect()
+    }
+}
+
+#[gpui::test]
+fn a_double_click_on_tempo_and_sig_edits_them_in_place(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_maps());
+    s.resize(WIDE);
+    let tempo = "Tempo Readout";
+    // One click: nothing, as before.
+    s.click("textfield", tempo);
+    assert!(!s.focused(tempo));
+    assert!(s.keys_enabled());
+    s.double_click("textfield", tempo);
+    assert!(s.focused(tempo));
+    assert!(!s.keys_enabled(), "a text-editing owner");
+    assert_eq!(s.value("textfield", tempo), "120.00");
+    // Its value is selected: typing replaces it. A bad one stays open.
+    s.keys("3 enter");
+    assert!(s.focused(tempo), "still open");
+    assert_eq!(s.value("textfield", tempo), "3");
+    assert_eq!(s.status().as_deref(), Some("Tempo must be 5 to 999 BPM."));
+    s.keys("backspace 9 8 , 5 enter");
+    assert!(!s.focused(tempo));
+    assert!(s.keys_enabled());
+    assert_eq!(s.maps(), ["98.5"]);
+    // Escape and a click elsewhere cancel, as the bar's other fields do.
+    s.double_click("textfield", tempo);
+    s.keys("7 0 escape");
+    assert!(!s.focused(tempo));
+    s.double_click("textfield", tempo);
+    s.keys("7 0");
+    s.click("text", "Bar Readout");
+    assert!(!s.focused(tempo));
+    let sig = "Signature Readout";
+    s.double_click("textfield", sig);
+    assert!(s.focused(sig));
+    assert_eq!(s.value("textfield", sig), "4/4");
+    s.keys("7 / 8 enter");
+    assert!(!s.focused(sig));
+    assert_eq!(s.maps(), ["98.5", "7/8"]);
+    // Tab goes round the position fields only.
+    s.click("textfield", "Edit Out");
+    s.keys("tab");
+    assert!(s.focused("Position"));
+}
+
+#[gpui::test]
+fn the_readouts_say_why_they_take_no_edit(cx: &mut TestAppContext) {
+    let f = armed_fake();
+    f.set_info(3, vizdaw_app::testing::four_four(3));
+    let mut s = setup(cx, f);
+    s.resize(WIDE);
+    s.click("button", "Record");
+    assert!(s.recording());
+    for label in ["Tempo Readout", "Signature Readout"] {
+        s.update_model(|d| d.set_status(None));
+        s.double_click("textfield", label);
+        assert!(!s.focused(label));
+        assert_eq!(
+            s.status().as_deref(),
+            Some("Stop recording to change the tempo or the time signature.")
+        );
+    }
+    // A field left open as Record starts (a surface's button) is refused
+    // at Return, and stays open.
+    s.click("button", "Stop Recording");
+    s.double_click("textfield", "Tempo Readout");
+    s.keys("9 0");
+    s.update_model(|d| d.toggle_record().unwrap());
+    assert!(s.recording());
+    s.keys("enter");
+    assert!(s.focused("Tempo Readout"));
+    assert!(s.maps().is_empty());
+}
+
+/// Every size of the item, in every theme, and folded into ».
+#[gpui::test]
+fn the_tempo_edit_works_in_every_size_theme_and_folded(cx: &mut TestAppContext) {
+    use vizdaw_app::transport_bar::{Size, TransportItem, TransportLayout};
+    let mut s = setup(cx, with_maps());
+    let themes: Vec<String> = vizdaw_app::theme::themes()
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    let mut want = vec![];
+    for (i, theme) in themes.iter().enumerate() {
+        for (j, size) in [Size::Small, Size::Large].into_iter().enumerate() {
+            let items = vec![
+                TransportItem::Cluster,
+                TransportItem::Tempo(size),
+                TransportItem::Signature,
+            ];
+            s.app.update(&mut s.cx, |a, cx| {
+                a.prefs
+                    .set_transport_bar(&TransportLayout { items })
+                    .unwrap();
+                a.appearance.set_theme(theme, &mut a.prefs).unwrap();
+                cx.notify();
+            });
+            s.cx.run_until_parked();
+            s.double_click("textfield", "Tempo Readout");
+            assert!(s.focused("Tempo Readout"), "{theme} {size:?}");
+            let bpm = format!("{}", 60 + 2 * i + j);
+            for k in bpm.chars() {
+                s.keys(&k.to_string());
+            }
+            s.keys("enter");
+            want.push(bpm);
+            assert_eq!(s.maps(), want, "{theme} {size:?}");
+        }
+    }
+    // Folded, the » item opens its field, ready to type in.
+    let items = vec![
+        TransportItem::Cluster,
+        TransportItem::PositionField,
+        TransportItem::EditFields,
+        TransportItem::PunchFields,
+        TransportItem::Tempo(Size::Small),
+        TransportItem::Signature,
+    ];
+    s.app.update(&mut s.cx, |a, cx| {
+        a.prefs
+            .set_transport_bar(&TransportLayout { items })
+            .unwrap();
+        cx.notify();
+    });
+    s.resize(700.);
+    assert!(!s.has("textfield", "Tempo Readout"), "folded");
+    for (item, field, typed, sent) in [
+        ("Tempo", "Tempo", "8 8 . 2 5", "88.25"),
+        ("Time Signature", "Sig", "6 / 8", "6/8"),
+    ] {
+        s.click("button", "More Transport Items");
+        s.click("menuitem", item);
+        assert!(s.focused(field), "{item}");
+        s.keys(typed);
+        s.keys("enter");
+        assert!(!s.has("textfield", field), "its popover closed");
+        want.push(sent.into());
+        assert_eq!(s.maps(), want);
+    }
 }

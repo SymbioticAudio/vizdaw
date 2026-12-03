@@ -15,9 +15,9 @@ use crate::appearance::ThemedCorners as _;
 use crate::popup_list::{PopupList, popup_anchor, popup_list};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Focusable, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Rgba, Stateful, StatefulInteractiveElement, Styled, TextRun,
-    Window, anchored, canvas, deferred, div, point, px, rgb,
+    AnyElement, ClickEvent, Context, Div, ElementId, Focusable, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Rgba, Stateful, StatefulInteractiveElement, Styled,
+    TextRun, Window, anchored, canvas, deferred, div, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::bar_items::{self, CommandButtonFace, EntryKind, MenuEntry};
@@ -437,11 +437,11 @@ fn text_width(window: &Window, text: &str, size: gpui::Pixels) -> f32 {
 /// size (`text_xs`) so none clips; the default is a guess for a bar
 /// planned without a window.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LabelWidths([f32; 5]);
+pub struct LabelWidths([f32; 7]);
 
 impl Default for LabelWidths {
     fn default() -> Self {
-        LabelWidths([52., 44., 52., 56., 64.])
+        LabelWidths([52., 44., 52., 56., 64., 44., 24.])
     }
 }
 
@@ -449,12 +449,12 @@ impl LabelWidths {
     /// The labels' widths in `window`'s font.
     pub fn measure(window: &Window) -> LabelWidths {
         let size = window.rem_size() * 0.75;
-        LabelWidths(TransportField::ALL.map(|f| text_width(window, f.title(), size)))
+        LabelWidths(TransportField::EVERY.map(|f| text_width(window, f.title(), size)))
     }
 
     /// `f`'s label width.
     pub fn of(&self, f: TransportField) -> f32 {
-        let i = TransportField::ALL
+        let i = TransportField::EVERY
             .iter()
             .position(|g| *g == f)
             .expect("every field");
@@ -584,6 +584,8 @@ impl Piece {
             Piece::Position => &[TransportField::Position],
             Piece::EditFields => &[TransportField::EditIn, TransportField::EditOut],
             Piece::PunchFields => &[TransportField::PunchIn, TransportField::PunchOut],
+            Piece::Readout(ReadoutBox::Tempo) => &[TransportField::Tempo],
+            Piece::Readout(ReadoutBox::Signature) => &[TransportField::Signature],
             _ => &[],
         }
     }
@@ -594,6 +596,8 @@ impl Piece {
             TransportField::Position => Piece::Position,
             TransportField::EditIn | TransportField::EditOut => Piece::EditFields,
             TransportField::PunchIn | TransportField::PunchOut => Piece::PunchFields,
+            TransportField::Tempo => Piece::Readout(ReadoutBox::Tempo),
+            TransportField::Signature => Piece::Readout(ReadoutBox::Signature),
         }
     }
 }
@@ -1309,7 +1313,68 @@ fn loop_button(
     .into_any_element()
 }
 
-fn readout(which: ReadoutBox, text: &str, scope: &mut RegistryScope) -> AnyElement {
+/// The Tempo and Sig readouts' help.
+pub const TEMPO_HELP: &str = "Double-click to change the tempo at the playhead";
+pub const SIGNATURE_HELP: &str = "Double-click to change the time signature at the playhead";
+
+/// A readout. Tempo and Sig are fields too: a double-click edits them in
+/// place (a single click does nothing, as on the others).
+fn readout(
+    which: ReadoutBox,
+    state: &BarState,
+    fields: &TransportFields,
+    scope: &mut RegistryScope,
+    window: &Window,
+    cx: &mut Context<DocumentWindow>,
+) -> AnyElement {
+    let text = state.readout.texts.text(which);
+    let Some(f) = Piece::Readout(which).fields().first().copied() else {
+        return readout_face(which, text)
+            .child(scope.control_with("text", which.accessibility_label(), true, Some(text), false))
+            .into_any_element();
+    };
+    let label = which.accessibility_label();
+    if fields.editing() == Some(f) {
+        let input = fields.input(f).clone();
+        let focused = input.focus_handle(cx).is_focused(window);
+        let value = input.read(cx).text().to_owned();
+        return div()
+            .id(("transport-readout", f as usize))
+            .relative()
+            .flex_none()
+            .w(px(readout_width(which)))
+            .h(px(HEIGHT))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .round_md()
+            .bg(rgb(colors::readout()))
+            .overflow_hidden()
+            .text_color(rgb(colors::field_text()))
+            .child(input)
+            .child(scope.control_with("textfield", label, true, Some(&value), focused))
+            .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.press_outside_field(f, e.position, window, cx)
+            }))
+            .into_any_element();
+    }
+    let help = match which {
+        ReadoutBox::Signature => SIGNATURE_HELP,
+        _ => TEMPO_HELP,
+    };
+    let face = readout_face(which, text)
+        .id(("transport-readout", f as usize))
+        .child(scope.control_with("textfield", label, true, Some(text), false))
+        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            if e.click_count() == 2 {
+                this.begin_field(f, window, cx);
+            }
+        }));
+    crate::sheet_host::with_help(face, help).into_any_element()
+}
+
+/// A readout's look: its title over `text`.
+fn readout_face(which: ReadoutBox, text: &str) -> Div {
     div()
         .relative()
         .flex_none()
@@ -1334,8 +1399,6 @@ fn readout(which: ReadoutBox, text: &str, scope: &mut RegistryScope) -> AnyEleme
                 .text_color(rgb(colors::readout_text()))
                 .child(text.to_owned()),
         )
-        .child(scope.control_with("text", which.accessibility_label(), true, Some(text), false))
-        .into_any_element()
 }
 
 /// A field with its label: the model's text until a click (or its key)
@@ -1767,7 +1830,8 @@ fn more_menu(
             | Piece::RecordOptions
             | Piece::Position
             | Piece::EditFields
-            | Piece::PunchFields => true,
+            | Piece::PunchFields
+            | Piece::Readout(ReadoutBox::Tempo | ReadoutBox::Signature) => true,
             Piece::Faults => state.faults.is_some(),
             Piece::ReplaceOverdub | Piece::CountIn => !r.recording,
             _ => false,
@@ -1826,6 +1890,7 @@ fn more_menu(
                         Piece::Position | Piece::EditFields | Piece::PunchFields => {
                             this.open_field_popover(piece, window, cx)
                         }
+                        Piece::Readout(_) => this.open_readout(piece, window, cx),
                         Piece::ReplaceOverdub => this.press_record_mode(cx),
                         Piece::CountIn => this.toggle_count_in(cx),
                         _ => this.toggle_loop(cx),
@@ -1882,7 +1947,7 @@ pub fn render(
         let child = match piece {
             Piece::Cluster => cluster(state, fields, scope, cx),
             Piece::Loop => loop_button(state.looping, scope, cx),
-            Piece::Readout(b) => readout(b, state.readout.texts.text(b), scope),
+            Piece::Readout(b) => readout(b, state, fields, scope, window, cx),
             Piece::Position | Piece::EditFields | Piece::PunchFields => {
                 field_group(piece, state, fields, &plan.labels, scope, window, cx)
             }

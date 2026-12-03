@@ -14,6 +14,11 @@
 //! with nothing on screen. A press on Record with a draft open keeps the
 //! edit (`RecordModel::close_allowed`).
 //!
+//! The Tempo and Sig readouts are such fields too (owner 2026-12-02): a
+//! double-click starts the edit, of what the playhead is on then; Return
+//! (and Tab, which goes nowhere else) applies it, a refused value staying
+//! open with the reason in the status line.
+//!
 //! Folded into », a field item is a popover of its live fields (Swift's
 //! `.popover` entry); the field keys (P, E, U) open it at their field.
 
@@ -53,12 +58,14 @@ pub struct TransportFields {
 
 struct Editing {
     field: TransportField,
+    /// Where the playhead was as it began: what a readout's edit changes.
+    at: i64,
     _subscriptions: Vec<Subscription>,
 }
 
 impl TransportFields {
     pub fn new(cx: &mut Context<DocumentWindow>) -> Self {
-        let inputs = TransportField::ALL
+        let inputs = TransportField::EVERY
             .into_iter()
             .map(|f| (f, cx.new(|cx| TextInput::new("", cx).compact())))
             .collect();
@@ -109,7 +116,9 @@ impl TransportFields {
         if popover.contains(&f) {
             popover.to_vec()
         } else {
-            self.shown.clone()
+            let mut shown = self.shown.clone();
+            shown.retain(|f| !f.is_readout());
+            shown
         }
     }
 }
@@ -125,7 +134,8 @@ impl DocumentWindow {
     }
 
     /// Starts an edit of `f`: its text, all selected, with the keyboard.
-    /// An edit of another field is cancelled first.
+    /// An edit of another field is cancelled first. A readout that takes no
+    /// edit now says why in the status line.
     pub fn begin_field(&mut self, f: TransportField, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(other) = self.editing_field() {
             if other == f {
@@ -133,6 +143,15 @@ impl DocumentWindow {
             }
             self.end_field(other, false, window, cx);
         }
+        if f.is_readout()
+            && let Some(why) = self
+                .read_model(cx, transport_fields::readout_refusal)
+                .flatten()
+        {
+            self.set_status(why, cx);
+            return;
+        }
+        let at = self.read_model(cx, |d| d.last_transport().tick);
         let text = self.field_text(f, cx);
         let input = self.transport_fields.input(f).clone();
         input.update(cx, |i, cx| i.set_text(&text, cx));
@@ -166,6 +185,7 @@ impl DocumentWindow {
         self.with_model(cx, |d| d.begin_text_editing(TEXT_OWNER));
         self.transport_fields.editing = Some(Editing {
             field: f,
+            at: at.unwrap_or_default(),
             _subscriptions: subscriptions,
         });
         cx.notify();
@@ -211,6 +231,48 @@ impl DocumentWindow {
             window.focus(&self.focus_handle(cx), cx);
         }
         cx.notify();
+    }
+
+    /// Applies readout `f`'s typed text: refused, the edit goes on.
+    fn commit_readout(&mut self, f: TransportField, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.transport_fields.editing.as_ref().map(|e| e.at) else {
+            return;
+        };
+        let text = self.transport_fields.input(f).read(cx).text().to_owned();
+        let mut took = false;
+        self.with_model(cx, |d| {
+            took = transport_fields::commit_readout(d, f, &text, at);
+        });
+        if !took {
+            return;
+        }
+        self.end_field(f, false, window, cx);
+        if self.transport_fields.popover_fields().contains(&f) {
+            self.close_field_popover(window, cx);
+        }
+        let doc = self.doc();
+        self.app().update(cx, |s, cx| {
+            s.poll(doc);
+            cx.notify();
+        });
+    }
+
+    /// Folded readout item `piece` of the » menu: its popover, its field
+    /// taking the keyboard.
+    pub(crate) fn open_readout(
+        &mut self,
+        piece: Piece,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(f) = piece.fields().first().copied() else {
+            return;
+        };
+        self.open_field_popover(piece, window, cx);
+        self.begin_field(f, window, cx);
+        if self.editing_field() != Some(f) {
+            self.close_field_popover(window, cx);
+        }
     }
 
     /// A press at `at` outside the field being edited: it ends the edit
@@ -372,6 +434,11 @@ impl DocumentWindow {
         cx: &mut Context<Self>,
     ) {
         match event {
+            TextInputEvent::Confirm | TextInputEvent::Tab | TextInputEvent::BackTab
+                if f.is_readout() =>
+            {
+                self.commit_readout(f, window, cx)
+            }
             TextInputEvent::Confirm => self.end_field(f, true, window, cx),
             TextInputEvent::Cancel => {
                 self.end_field(f, false, window, cx);

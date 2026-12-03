@@ -920,6 +920,48 @@ fn wait_for_undo(app: &mut App, w: &Value, label: &str) {
     wait_for_state(app, w, "document", |d| d["undo"].as_str() == Some(label));
 }
 
+/// A double-click on the Tempo and Sig readouts edits them in place: a bad
+/// value stays open with the reason, Return sets the tempo and the meter
+/// at the playhead, one undo step each, and the List shows them at once.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_edits_the_tempo_and_signature_on_the_bar() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let edit = |app: &mut App, label: &str, typed: &str| {
+        let field = wait_in_tree(app, &w, label, |n| find_role(n, "textfield", label));
+        app.call(
+            "ui.click",
+            json!({"window": w, "element": field["id"], "count": 2}),
+        );
+        wait_in_tree(app, &w, "the open field", |n| {
+            find_role(n, "textfield", label).filter(|f| f["focused"] == true)
+        });
+        app.call("ui.key", json!({"window": w, "text": typed}));
+        app.call("ui.key", json!({"window": w, "key": "return"}));
+    };
+    // The whole song's tempo: the demo has one point.
+    edit(&mut app, "Tempo Readout", "3");
+    wait_for_editor(&mut app, &w, "the refusal", |e| {
+        e["status"] == "Tempo must be 5 to 999 BPM."
+    });
+    let open = wait_for_node(&mut app, &w, "Tempo Readout");
+    assert_eq!(open["focused"], true, "{open}");
+    app.call("ui.key", json!({"window": w, "key": "escape"}));
+    wait_for_value(&mut app, &w, "Tempo Readout", "120.00");
+    edit(&mut app, "Tempo Readout", "98,5");
+    wait_for_value(&mut app, &w, "Tempo Readout", "98.50");
+    wait_for_undo(&mut app, &w, "Set Tempo");
+    edit(&mut app, "Signature Readout", "2/2");
+    wait_for_value(&mut app, &w, "Signature Readout", "2/2");
+    wait_for_undo(&mut app, &w, "Set Meter");
+    for (label, value) in [("Signature Readout", "4/4"), ("Tempo Readout", "120.00")] {
+        app.call("command.run", json!({"id": "edit.undo", "window": w}));
+        wait_for_value(&mut app, &w, label, value);
+    }
+    app.quit();
+}
+
 /// Blocks select by element (⇧ adds a second track), a click on empty
 /// canvas by point clears the selection, a double-click opens the block in
 /// the last-used editor (the Piano Roll at first), and List (⌘2) shows the

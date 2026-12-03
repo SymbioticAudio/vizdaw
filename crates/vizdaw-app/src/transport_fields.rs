@@ -1,15 +1,23 @@
 //! The transport bar's Position, Edit In/Out and Punch In/Out fields
 //! (Swift: `TransportFields.swift`): what each shows, what typed text
 //! does, the Tab order and where a field key (P, E, U) takes the keyboard
-//! (Swift `TransportItemEntries.fieldKey`).
+//! (Swift `TransportItemEntries.fieldKey`). Also the Tempo and Sig
+//! readouts as fields (owner 2026-12-02): they edit the tempo point and
+//! the meter entry in effect at the playhead of the shown sequence, one
+//! undo step each, by the List editor's rules.
 
 use vizdaw_ffi::events::MeterEntryRow;
 use vizdaw_ffi::selection::TickRange;
 
 use crate::alerts::error_message;
+use crate::commands::TEXT_FIELD_HAS_KEYBOARD;
 use crate::document::DocumentModel;
+use crate::editor::GESTURE_OPEN;
+use crate::interchange::NO_SEQUENCE;
+use crate::list::{ListChange, ListColumn, ListContext, ListEdit};
 use crate::position::{Bbu, bar_ticks, parse_position};
-use crate::transport_bar::TransportItem;
+use crate::transport::ReadoutBox;
+use crate::transport_bar::{Size, TransportItem};
 
 /// The text-editing owner while a field is typed in.
 pub const TEXT_OWNER: &str = "transport";
@@ -17,6 +25,10 @@ pub const TEXT_OWNER: &str = "transport";
 pub const TICK_LIMIT: i64 = crate::editor::TransportMarks::TICK_LIMIT;
 /// Why a punch range was refused: it would pass the last position.
 pub const PUNCH_LIMIT: &str = "The punch range must end by the last position.";
+/// Why the Tempo and Sig readouts take no edit.
+pub const READOUT_RECORDING: &str = "Stop recording to change the tempo or the time signature.";
+pub const READOUT_ELSEWHERE: &str =
+    "Another sequence plays. Stop, or show it, to change its tempo or time signature.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportField {
@@ -25,10 +37,14 @@ pub enum TransportField {
     EditOut,
     PunchIn,
     PunchOut,
+    /// The Tempo readout.
+    Tempo,
+    /// The Sig readout.
+    Signature,
 }
 
 impl TransportField {
-    /// Every field, in bar (and Tab) order.
+    /// Every position field, in bar (and Tab) order.
     pub const ALL: [TransportField; 5] = [
         Self::Position,
         Self::EditIn,
@@ -36,6 +52,22 @@ impl TransportField {
         Self::PunchIn,
         Self::PunchOut,
     ];
+    /// Every field: the position fields and the two readouts.
+    pub const EVERY: [TransportField; 7] = [
+        Self::Position,
+        Self::EditIn,
+        Self::EditOut,
+        Self::PunchIn,
+        Self::PunchOut,
+        Self::Tempo,
+        Self::Signature,
+    ];
+
+    /// The Tempo or the Sig readout: a double-click edits it, and Tab does
+    /// not stop there.
+    pub fn is_readout(self) -> bool {
+        matches!(self, Self::Tempo | Self::Signature)
+    }
 
     /// Its label (and its accessibility title).
     pub fn title(self) -> &'static str {
@@ -45,6 +77,8 @@ impl TransportField {
             Self::EditOut => "Edit Out",
             Self::PunchIn => "Punch In",
             Self::PunchOut => "Punch Out",
+            Self::Tempo => ReadoutBox::Tempo.title(),
+            Self::Signature => ReadoutBox::Signature.title(),
         }
     }
 }
@@ -55,6 +89,8 @@ pub fn item_holding(f: TransportField) -> TransportItem {
         TransportField::Position => TransportItem::PositionField,
         TransportField::EditIn | TransportField::EditOut => TransportItem::EditFields,
         TransportField::PunchIn | TransportField::PunchOut => TransportItem::PunchFields,
+        TransportField::Tempo => TransportItem::Tempo(Size::Large),
+        TransportField::Signature => TransportItem::Signature,
     }
 }
 
@@ -114,7 +150,107 @@ fn shown_meter(doc: &DocumentModel) -> Vec<MeterEntryRow> {
         .unwrap_or_default()
 }
 
-/// The tick a field holds; `None` for an edit range that is not set.
+/// Why the Tempo and Sig readouts cannot be edited now.
+pub fn readout_refusal(doc: &DocumentModel) -> Option<&'static str> {
+    let shown = doc
+        .selected_seq()
+        .filter(|s| doc.sequence_info(*s).is_some());
+    let t = doc.last_transport();
+    let elsewhere = t.playing && t.seq != shown;
+    if shown.is_none() {
+        Some(NO_SEQUENCE)
+    } else if doc.record().is_recording() || t.counting_in {
+        Some(READOUT_RECORDING)
+    } else if doc.gesture_open() {
+        Some(GESTURE_OPEN)
+    } else if doc.text_owners().iter().any(|o| o != TEXT_OWNER) {
+        Some(TEXT_FIELD_HAS_KEYBOARD)
+    } else if elsewhere {
+        Some(READOUT_ELSEWHERE)
+    } else {
+        None
+    }
+}
+
+/// The entry of `ticks` (in order) in effect at `at`: the last one at or
+/// before it, else the first.
+fn in_effect(ticks: impl DoubleEndedIterator<Item = i64> + ExactSizeIterator, at: i64) -> usize {
+    ticks.rev().skip_while(|t| *t > at).count().max(1) - 1
+}
+
+/// What the Tempo or Sig field of the shown sequence edits with the
+/// playhead at `at`: the tempo point in effect there (on a ramp, the one
+/// that starts it), to the model's thousandths, or the meter entry. Empty
+/// with no sequence.
+pub fn readout_value(doc: &DocumentModel, f: TransportField, at: i64) -> String {
+    let Some(info) = doc.selected_seq().and_then(|s| doc.sequence_info(s)) else {
+        return String::new();
+    };
+    if f == TransportField::Signature {
+        let i = in_effect(info.meter.iter().map(|m| m.tick), at);
+        return info
+            .meter
+            .get(i)
+            .map_or_else(|| "4/4".into(), |m| format!("{}/{}", m.num, m.den));
+    }
+    let i = in_effect(info.tempo.iter().map(|p| p.tick), at);
+    info.tempo.get(i).map_or_else(String::new, |p| {
+        let exact = format!("{:.3}", p.bpm);
+        // Two places, as the readout, unless it has a third.
+        exact.strip_suffix('0').unwrap_or(&exact).to_owned()
+    })
+}
+
+/// Commits `text` typed into the Tempo or Sig field opened with the
+/// playhead at `at`: the entry in effect there changes, in one undo step
+/// ("Set Tempo", "Set Meter"). A song's only entry is the whole song's.
+/// False, with the status line saying why, when refused.
+pub fn commit_readout(doc: &mut DocumentModel, f: TransportField, text: &str, at: i64) -> bool {
+    if let Some(why) = readout_refusal(doc) {
+        doc.set_status(Some(why.into()));
+        return false;
+    }
+    let Some(seq) = doc.selected_seq() else {
+        return false;
+    };
+    let Some(info) = doc.sequence_info(seq).cloned() else {
+        return false;
+    };
+    let mut c = ListContext::new(seq);
+    c.info = Some(info.clone());
+    let change = if f == TransportField::Signature {
+        let i = in_effect(info.meter.iter().map(|m| m.tick), at);
+        let Some(m) = info.meter.get(i) else {
+            return false;
+        };
+        ListEdit::meter(text.trim(), ListColumn::Data1, i, m, &c)
+    } else {
+        let i = in_effect(info.tempo.iter().map(|p| p.tick), at);
+        let Some(p) = info.tempo.get(i) else {
+            return false;
+        };
+        let point = text.trim().replace(',', ".");
+        ListEdit::tempo(&point, ListColumn::Data1, i, p, &c)
+    };
+    match change {
+        Ok(ListChange::Unchanged) => true,
+        Ok(ListChange::Edit(cmd, _)) => {
+            let took = doc.edit(cmd);
+            if took {
+                // Why an earlier value was refused.
+                doc.set_status(None);
+            }
+            took
+        }
+        Err(e) => {
+            doc.set_status(Some(e.0));
+            false
+        }
+    }
+}
+
+/// The tick a field holds; `None` for an edit range that is not set, and
+/// for the readouts, which hold none.
 pub fn field_tick(doc: &DocumentModel, f: TransportField) -> Option<i64> {
     match f {
         TransportField::Position => Some(doc.last_transport().tick),
@@ -122,11 +258,16 @@ pub fn field_tick(doc: &DocumentModel, f: TransportField) -> Option<i64> {
         TransportField::EditOut => doc.selection().time_range.map(|r| r.end),
         TransportField::PunchIn => Some(doc.layout().transport.punch_in),
         TransportField::PunchOut => Some(doc.layout().transport.punch_out),
+        TransportField::Tempo | TransportField::Signature => None,
     }
 }
 
-/// A field's text: bar.beat.unit, empty when it holds nothing.
+/// A field's text: bar.beat.unit, empty when it holds nothing; a readout's
+/// is [`readout_value`] at the playhead.
 pub fn field_text(doc: &DocumentModel, f: TransportField) -> String {
+    if f.is_readout() {
+        return readout_value(doc, f, doc.last_transport().tick);
+    }
     let meter = shown_meter(doc);
     field_tick(doc, f)
         .map(|t| Bbu::of(t, &meter).text())
@@ -149,6 +290,10 @@ pub fn field_input(doc: &DocumentModel, f: TransportField, text: &str) -> Option
 /// Commits typed text to a field. False, with the status line saying why,
 /// for unreadable text or an impossible range.
 pub fn commit_field(doc: &mut DocumentModel, f: TransportField, text: &str) -> bool {
+    if f.is_readout() {
+        let at = doc.last_transport().tick;
+        return commit_readout(doc, f, text, at);
+    }
     let Some(t) = field_input(doc, f, text).filter(|t| t.abs() <= TICK_LIMIT) else {
         doc.set_status(Some(format!(
             "\u{201c}{text}\u{201d} is not a position (bar.beat.unit)."
@@ -209,6 +354,7 @@ pub fn commit_field(doc: &mut DocumentModel, f: TransportField, text: &str) -> b
             }
             doc.update_layout(|l| l.transport = marks);
         }
+        TransportField::Tempo | TransportField::Signature => {}
     }
     true
 }

@@ -363,7 +363,7 @@ impl ListEdit {
         }
     }
 
-    fn tempo(
+    pub(crate) fn tempo(
         t: &str,
         col: ListColumn,
         i: usize,
@@ -394,7 +394,11 @@ impl ListEdit {
             ListColumn::Data1 => {
                 let lower = t.to_lowercase().replace("bpm", "");
                 match trim_ws(&lower).parse::<f64>() {
-                    Ok(bpm) if bpm.is_finite() && (5.0..=999.0).contains(&bpm) => n.bpm = bpm,
+                    Ok(bpm) if bpm.is_finite() && (5.0..=999.0).contains(&bpm) => {
+                        // The model keeps thousandths: the same tempo
+                        // typed finer is no change.
+                        n.bpm = (bpm * 1000.).round() / 1000.;
+                    }
                     _ => return refuse("Tempo must be 5 to 999 BPM."),
                 }
             }
@@ -419,7 +423,7 @@ impl ListEdit {
         ))
     }
 
-    fn meter(
+    pub(crate) fn meter(
         t: &str,
         col: ListColumn,
         i: usize,
@@ -455,9 +459,8 @@ impl ListEdit {
                     .filter_map(|p| swift_uint(trim_ws(p)).and_then(|v| u8::try_from(v).ok()))
                     .collect();
                 match parts.as_slice() {
-                    [num, den]
-                        if (1..=64).contains(num) && [1, 2, 4, 8, 16, 32, 64].contains(den) =>
-                    {
+                    // The model's range (`Meter::is_valid`).
+                    [num, den] if *num >= 1 && den.is_power_of_two() && *den <= 64 => {
                         n.num = *num;
                         n.den = *den;
                     }
