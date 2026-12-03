@@ -68,6 +68,7 @@ pub mod session;
 pub mod snapshot;
 pub mod stand_ins;
 pub mod starter;
+pub mod stems;
 pub mod step;
 pub mod strip;
 pub mod surfaces;
@@ -170,6 +171,7 @@ pub use snapshot::{
     DocSnapshot, IdleUpdate, KeySlotRow, LaneRow, ParamRow, ParamValue, PluginFormatTag,
     PluginRefRow, SeqRow, SlotRow, SlotStatus, TakeRow, TransportState,
 };
+pub use stems::{StemTrackRow, StemsInfoRow};
 pub use step::{
     NoteValueRow, StepInputRow, StepKindRow, StepNoteRow, StepRecordRow, StepResultRow,
     StepStateRow, step_length, step_parse_pitches, step_state_new,
@@ -216,6 +218,17 @@ pub fn dawproject_info(path: String) -> Result<DawprojectInfoRow, VizError> {
 #[uniffi::export]
 pub fn aaf_info(path: String) -> Result<AafInfoRow, VizError> {
     ffi_guard(|| aaf::info(&path))
+}
+
+/// What a folder of stems at `path` holds for the import sheet (stems import,
+/// Task 4): its tracks, the tempo range, the guess at the first downbeat and
+/// each beat's time, and what can't be imported or may not be right. A free
+/// function, so it works with no document open; call it off the main thread
+/// (it reads every MIDI file and every WAV's header). It writes nothing.
+/// `Model` for a path or folder refused, `Io` when it cannot be read.
+#[uniffi::export]
+pub fn stems_info(path: String) -> Result<StemsInfoRow, VizError> {
+    ffi_guard(|| stems::info(&path))
 }
 
 /// Panics inside the guard (test hook): returns `VizError::Internal`.

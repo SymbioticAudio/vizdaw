@@ -371,6 +371,9 @@ pub fn importer() -> Box<dyn MediaImporter> {
     }
 }
 
+/// Whether [`importer`] converts sample rates.
+pub const IMPORTER_RESAMPLES: bool = cfg!(target_os = "macos");
+
 /// The CAF importer, for depth-only conversions on any platform.
 pub fn caf_importer() -> Box<dyn MediaImporter> {
     Box::new(CafImporter)
