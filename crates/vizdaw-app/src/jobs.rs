@@ -21,9 +21,9 @@ use crate::formats::{int, text};
 use crate::session::DocSession;
 
 /// The jobs whose report the UI keeps when they end well (Swift
-/// `ProjectMedia.pollJobs`: the MIDI, DAWproject, AAF and For Another DAW
-/// imports and exports).
-const REPORTING: [JobKindRow; 7] = [
+/// `ProjectMedia.pollJobs`: the MIDI, DAWproject, AAF, stems and For Another
+/// DAW imports and exports).
+const REPORTING: [JobKindRow; 8] = [
     JobKindRow::ImportMidi,
     JobKindRow::ExportMidi,
     JobKindRow::ExportProject,
@@ -31,6 +31,7 @@ const REPORTING: [JobKindRow; 7] = [
     JobKindRow::ImportProject,
     JobKindRow::ExportAaf,
     JobKindRow::ImportAaf,
+    JobKindRow::ImportStems,
 ];
 
 /// How often [`DocumentModel::has_copies`] counts the copies again.
@@ -81,6 +82,7 @@ pub fn answer(j: &JobRow, bounce: Option<&BounceResultRow>) -> JobAnswer {
                     | K::MergeDawproject
                     | K::ExportAaf
                     | K::ImportAaf
+                    | K::ImportStems
             ) {
                 return JobAnswer::Ok(j.report.as_ref().map(|r| r.summary.clone()));
             }
@@ -193,6 +195,7 @@ pub fn failure_title(kind: JobKindRow) -> &'static str {
         K::MergeDawproject => "DAWproject Merge Failed",
         K::ExportAaf => "AAF Export Failed",
         K::ImportAaf => "AAF Import Failed",
+        K::ImportStems => "Stems Import Failed",
     }
 }
 
@@ -213,6 +216,7 @@ pub fn job_text(kind: JobKindRow) -> &'static str {
         K::MergeDawproject => "Merging DAWproject…",
         K::ExportAaf => "Exporting AAF…",
         K::ImportAaf => "Importing AAF…",
+        K::ImportStems => "Importing Stems…",
     }
 }
 
@@ -496,7 +500,10 @@ impl DocumentModel {
             }
             let opens = matches!(
                 r.kind,
-                JobKindRow::ImportMidi | JobKindRow::ImportProject | JobKindRow::ImportAaf
+                JobKindRow::ImportMidi
+                    | JobKindRow::ImportProject
+                    | JobKindRow::ImportAaf
+                    | JobKindRow::ImportStems
             );
             match answer {
                 JobAnswer::Wait => still.push(r),

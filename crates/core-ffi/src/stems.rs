@@ -1,36 +1,54 @@
 //! Import Stems Folder, from the app: reading the folder for the import
-//! sheet. The import job reads it again with the same code, so it imports
-//! what the sheet showed.
+//! sheet, and the import job. The job reads the folder again with the same
+//! code, so it imports what the sheet showed, or fails. It converts the audio
+//! with the DAWproject import's converter; the session then makes the whole
+//! project in one step, or nothing.
 //!
-//! Nothing here writes, and no file is trusted: the MIDI files of a folder
+//! The folder is only read, and no file is trusted: the MIDI files of a folder
 //! share one limit, and the audio's headers are all that is read of it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use core_io::IoError;
-use core_io::dawproject::package::majority_rate;
-use core_io::limits::{Limits, MAX_MIDI_FILE_BYTES};
-use core_io::midi_in::{ImportOptions, MidiImport, parse};
+use core_io::dawproject::import::{MediaSource, SlotStates, cover_last_event};
+use core_io::dawproject::package::{AudioPackage, AudioRef, AudioSource, majority_rate};
+use core_io::limits::{Limits, MAX_DETAILS, MAX_MIDI_FILE_BYTES};
+use core_io::midi_in::{ImportOptions, MidiImport, PAST_END, parse};
 use core_io::read::read_regular;
+use core_io::report::{ItemKind, Report};
 use core_io::stems::{
-    MapOf, Onset, Role, StemGroup, StemsFolder, beat_times, choose, guess, read, smooth,
+    MapOf, Onset, Role, StemGroup, StemsFolder, beat_times, choose, guess, read, shift_for,
+    shift_meter, smooth,
 };
 use core_media::MediaError;
 use core_media::export::display_name;
-use core_media::import::{MediaImporter, SourceInfo};
+use core_media::import::{Imported, MediaImporter, SourceInfo};
 use core_media::wav::WavReader;
-use core_model::event::EventBody;
+use core_model::command::lane::LaneCmd;
+use core_model::command::{AudioCmd, Command, EventCmd, MediaCmd, SequenceCmd};
+use core_model::document::{Document, MediaOrigin};
+use core_model::event::{EventBody, EventSpec, Fade};
+use core_model::history::History;
+use core_model::ids::{AnyId, LaneId, SeqId};
+use core_model::lane::valid_name;
 use core_model::meter::{Meter, MeterEntry, MeterMap};
 use core_model::rules::MAX_TICKS;
-use core_model::tempo::TempoMap;
+use core_model::tempo::{Bpm, TempoMap};
 use core_model::time::Tick;
 
 use crate::VizError;
 use crate::aaf::{midi_file_not_read, not_a_folder};
+use crate::dawproject::{ImportFiles, ImportJob, Stop, read_and_convert};
+use crate::events::bad;
+use crate::for_daw::CANCELLED;
+use crate::guard::panic_message;
 use crate::interchange::{file_path, io_error};
+use crate::jobs::Work;
 use crate::media::{IMPORTER_RESAMPLES, importer};
+use crate::tracks::{created_lane, new_output_path, step};
 
 /// One track of a folder of stems.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -68,10 +86,49 @@ pub struct StemsInfoRow {
     pub warnings: Vec<String>,
 }
 
+/// Import a folder of stems into this new, empty project.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct StemsImportRequestRow {
+    /// The folder (absolute).
+    pub path: String,
+    /// The beat to put on a bar line, as an index into
+    /// [`StemsInfoRow::beat_seconds`]; `None`: the guess. Only taken when the
+    /// MIDI gives a tempo.
+    #[uniffi(default = None)]
+    pub downbeat: Option<u32>,
+    /// The tempo in BPM, 5 to 999; needed, and only taken, when the MIDI
+    /// gives none.
+    #[uniffi(default = None)]
+    pub tempo: Option<f64>,
+    /// The tracks to leave out, by name, ignoring case.
+    #[uniffi(default = [])]
+    pub leave_out: Vec<String>,
+    /// The tracks as `stems_info` gave them: the import fails when the folder
+    /// has others now. `None`: whatever is there is imported.
+    #[uniffi(default = None)]
+    pub expected: Option<Vec<StemTrackRow>>,
+}
+
 // ---- wording ----
 
+/// The undo label of the import's one transaction.
+pub(crate) const LABEL: &str = "Import Stems";
+
+/// The refusal of a request with no tempo, or a bad one, when the MIDI has
+/// none.
+pub const TEMPO_NEEDED: &str = "The MIDI gives no tempo. Type one from 5 to 999 BPM.";
+/// The refusal of a tempo when the MIDI has one.
+pub const TEMPO_GIVEN: &str = "The MIDI gives the tempo.";
+/// The refusal of a downbeat past the song's last beat, or with no beats to
+/// choose from.
+pub const DOWNBEAT_RANGE: &str = "The downbeat is not a beat of this song.";
+/// The refusal of an import into a project that has tracks.
+pub const NOT_NEW_STEMS: &str = "A folder of stems opens as a new project.";
+/// The refusal of a request that leaves every track out.
+pub const NO_TRACKS: &str = "Choose at least one track to import.";
+
 /// What `file_path` calls a folder of stems.
-const STEMS_FOLDER: &str = "a folder of stems";
+pub(crate) const STEMS_FOLDER: &str = "a folder of stems";
 
 /// Why a MIDI file is not read when the others have used up the limit.
 const MIDI_TOGETHER: &str = "the folder's MIDI files are too large to open together";
@@ -133,6 +190,31 @@ fn later_meters_gone(track: &str) -> String {
          so its later time and key signatures are left out."
     )
 }
+
+/// The import's failure when the sheet saw other files of `track`.
+fn files_changed(track: &str) -> String {
+    format!("The files of {track} have changed since the folder was read. Choose the folder again.")
+}
+
+/// The refusal of a track to leave out that is not there.
+fn no_such_track(name: &str) -> String {
+    format!("There is no track named {name} in this folder.")
+}
+
+/// Changed: the whole song starts `beats` beats later.
+fn moved_later(beats: u32) -> String {
+    let s = if beats == 1 { "" } else { "s" };
+    format!("Moved later by {beats} beat{s} so the first downbeat is on a bar line")
+}
+
+/// Left out: what `StemsFolder::skipped` names.
+const NOT_READ: &str = "Files and folders not read";
+/// Left out: tracks, by name.
+const NOT_CHOSEN: &str = "Tracks not chosen";
+/// Left out: a MIDI file's markers, by its track's name.
+const MARKERS: &str = "Markers in the MIDI";
+/// Left out: meter changes, by where the MIDI has them.
+const OFF_THE_BAR: &str = "Time and key signature changes that are no longer on a bar line";
 
 /// A rate, as "44.1 kHz".
 fn khz(rate: u32) -> String {
@@ -258,13 +340,16 @@ pub(crate) fn info(text: &str) -> Result<StemsInfoRow, VizError> {
 /// WAVs' headers. `Cancelled` once `cancel` is set (looked at before each WAV
 /// and in each MIDI file).
 pub(crate) fn read_stems(path: &Path, cancel: &AtomicBool) -> Result<ReadStems, IoError> {
-    read_with(path, importer().as_ref(), IMPORTER_RESAMPLES, cancel)
+    read_with(path, importer().as_ref(), IMPORTER_RESAMPLES, None, cancel)
 }
 
+/// [`read_stems`] with this importer; `rate`: the project's, when there is
+/// one already.
 fn read_with(
     path: &Path,
     importer: &dyn MediaImporter,
     resamples: bool,
+    rate: Option<u32>,
     cancel: &AtomicBool,
 ) -> Result<ReadStems, IoError> {
     let folder = read(path, cancel)?;
@@ -292,7 +377,7 @@ fn read_with(
         .values()
         .filter(|p| p.frames > 0 && p.channels <= 2)
         .map(rate_of);
-    let rate = majority_rate(rates);
+    let rate = rate.unwrap_or_else(|| majority_rate(rates));
     let mut warnings = Vec::new();
     // The length in frames at `rate` of each WAV that can be imported.
     let mut lengths = Vec::new();
@@ -579,6 +664,481 @@ fn within_song(downbeat: u32, bar: u32, beats: usize) -> u32 {
     downbeat.checked_sub(back).unwrap_or(last)
 }
 
+// ---- the import ----
+
+/// What a stems import makes, worked out by its job and applied by the
+/// session.
+pub struct StemsImported {
+    /// The song's name; may be empty.
+    song: String,
+    /// The project's maps, with the song at its place.
+    tempo: TempoMap,
+    meter: MeterMap,
+    /// Where the audio starts.
+    start: Tick,
+    /// The tracks, in order.
+    tracks: Vec<StemTrack>,
+    /// What is in the project, changed and left out.
+    report: Report,
+}
+
+/// One stem of an import: an audio track, a MIDI track below it, or one of
+/// the two.
+struct StemTrack {
+    name: String,
+    /// It is the whole song, so its audio would double the others'.
+    full_mix: bool,
+    audio: Option<Imported>,
+    /// The events at their places; a file with none still has its track.
+    midi: Option<Vec<EventSpec>>,
+}
+
+impl std::fmt::Debug for StemsImported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StemsImported").finish_non_exhaustive()
+    }
+}
+
+/// The sequence an import goes into; refused when the project has a track.
+pub(crate) fn empty_sequence(doc: &Document) -> Result<SeqId, VizError> {
+    let model = |message: &str| VizError::Model {
+        message: message.into(),
+    };
+    if doc.sequences().values().any(|s| !s.lanes.is_empty()) {
+        return Err(model(NOT_NEW_STEMS));
+    }
+    let first = doc.sequences().keys().next().copied();
+    first.ok_or_else(|| model("the project has no sequence"))
+}
+
+/// Which of `rows`, the tracks in the folder now, `req` imports. Refused: a
+/// folder that is not as the sheet saw it, and a track with a problem.
+fn chosen(req: &StemsImportRequestRow, rows: &[StemTrackRow]) -> Result<Vec<bool>, String> {
+    if let Some(seen) = &req.expected {
+        // The tracks left out count too: one may give the tempo map, or share
+        // its name with another.
+        let same = |a: &StemTrackRow, b: &StemTrackRow| {
+            (&a.name, a.audio, a.midi) == (&b.name, b.audio, b.midi)
+        };
+        let only_in = |these: &[StemTrackRow], those: &[StemTrackRow]| {
+            let only = these.iter().find(|a| !those.iter().any(|b| same(a, b)));
+            only.map(|a| a.name.clone())
+        };
+        if let Some(track) = only_in(seen, rows).or_else(|| only_in(rows, seen)) {
+            return Err(files_changed(&track));
+        }
+    }
+    let names: HashSet<String> = rows.iter().map(|t| t.name.to_lowercase()).collect();
+    let mut out = HashSet::new();
+    for name in &req.leave_out {
+        let key = name.to_lowercase();
+        if !names.contains(&key) {
+            return Err(no_such_track(name));
+        }
+        out.insert(key);
+    }
+    let wanted = |t: &StemTrackRow| !out.contains(&t.name.to_lowercase());
+    if let Some(why) = rows
+        .iter()
+        .filter(|t| wanted(t))
+        .find_map(|t| t.problem.as_ref())
+    {
+        return Err(why.clone());
+    }
+    let chosen: Vec<bool> = rows.iter().map(wanted).collect();
+    if chosen.contains(&true) {
+        Ok(chosen)
+    } else {
+        Err(NO_TRACKS.into())
+    }
+}
+
+/// The project's maps and where the song starts on them.
+struct Placed {
+    tempo: TempoMap,
+    meter: MeterMap,
+    start: Tick,
+}
+
+/// Where the song goes, as `req` says; `report` gets what moved and the meter
+/// changes that had to go. With a typed tempo it starts at bar 1.
+fn placed(
+    stems: &ReadStems,
+    req: &StemsImportRequestRow,
+    report: &mut Report,
+) -> Result<Placed, String> {
+    let Some(raw) = stems.tempo() else {
+        let typed = req.tempo.filter(|t| (5.0..=999.0).contains(t));
+        // The cast is of a number in range.
+        let bpm = typed.map(|t| Bpm((t * 1000.0).round() as u32));
+        let tempo = bpm.and_then(|b| TempoMap::constant(b).ok());
+        let tempo = tempo.ok_or(TEMPO_NEEDED)?;
+        if req.downbeat.is_some() {
+            return Err(DOWNBEAT_RANGE.into());
+        }
+        return Ok(Placed {
+            tempo,
+            meter: stems.meter.clone(),
+            start: Tick::ZERO,
+        });
+    };
+    if req.tempo.is_some() {
+        return Err(TEMPO_GIVEN.into());
+    }
+    let beat = stems.beat_ticks();
+    let downbeat = req.downbeat.unwrap_or(stems.downbeat);
+    let beats = beat_times(raw, beat, stems.end).len();
+    if usize::try_from(downbeat).map_or(true, |d| d >= beats) {
+        return Err(DOWNBEAT_RANGE.into());
+    }
+    let shift = shift_for(downbeat, first_meter(&stems.meter));
+    let start = i64::from(shift).saturating_mul(beat);
+    if shift > 0 {
+        report.add(ItemKind::Changed, &moved_later(shift), None);
+    }
+    let (meter, _) = shift_meter(&stems.meter, shift);
+    let kept: HashSet<i64> = meter.entries().iter().map(|e| e.tick.0).collect();
+    let changes = stems.meter.entries().iter().skip(1);
+    let gone = changes.filter(|e| !kept.contains(&e.tick.0.saturating_add(start)));
+    for (n, e) in gone.enumerate() {
+        // Counting the bars takes a while in a long map.
+        let detail = (n < MAX_DETAILS).then(|| {
+            let bar = stems.meter.tick_to_bbu(e.tick, 1).bar;
+            format!("{}/{} at bar {bar}", e.meter.num, e.meter.den)
+        });
+        report.add(ItemKind::LeftOut, OFF_THE_BAR, detail);
+    }
+    Ok(Placed {
+        tempo: smooth(raw, beat, stems.end, shift).tempo,
+        meter,
+        start: Tick(start),
+    })
+}
+
+/// The chosen WAVs, as the converter takes them; it reads them where they
+/// are. Their keys are their groups' indexes.
+struct StemsAudio {
+    audio: Vec<AudioRef>,
+    /// The project's rate.
+    rate: u32,
+}
+
+impl StemsAudio {
+    fn new(stems: &ReadStems, chosen: &[bool]) -> StemsAudio {
+        let groups = stems.folder.groups.iter().zip(chosen).enumerate();
+        let audio = groups
+            .filter(|(_, (_, chosen))| **chosen)
+            .filter_map(|(key, (g, _))| {
+                let (path, info) = (g.audio.as_ref()?, stems.probes.get(&key)?);
+                let stem = path.file_stem().unwrap_or_default();
+                Some(AudioRef {
+                    key,
+                    source: AudioSource::External(path.clone()),
+                    channels: info.channels,
+                    sample_rate: rate_of(info),
+                    frames: info.frames,
+                    name: stem.to_string_lossy().into_owned(),
+                })
+            });
+        StemsAudio {
+            audio: audio.collect(),
+            rate: stems.rate,
+        }
+    }
+}
+
+impl AudioPackage for StemsAudio {
+    fn audio(&self) -> &[AudioRef] {
+        &self.audio
+    }
+
+    fn needed_bytes(&self, depth_bytes: u32, _: &AtomicBool) -> Result<u64, IoError> {
+        let bytes = |a: &AudioRef| {
+            frames_at(a.frames, a.sample_rate, self.rate)
+                .saturating_mul(u64::from(a.channels))
+                .saturating_mul(u64::from(depth_bytes))
+        };
+        Ok(self.audio.iter().map(bytes).fold(0, u64::saturating_add))
+    }
+
+    fn extract(&self, a: &AudioRef, _: &Path, _: &AtomicBool) -> Result<u64, IoError> {
+        Err(IoError::Refused(format!("{} is read where it is", a.name)))
+    }
+}
+
+/// The one media item `group`'s WAV became. A stems import has no offline
+/// media: anything else is why the import fails.
+fn one_item(group: &StemGroup, media: MediaSource) -> Result<Imported, String> {
+    let file = audio_name(group);
+    match media {
+        MediaSource::Online(items) => match <[Imported; 1]>::try_from(items) {
+            Ok([item]) if item.length_frames > 0 => Ok(item),
+            Ok(_) => Err(no_audio(&file)),
+            Err(_) => Err(audio_not_read(&file, "it is neither mono nor stereo")),
+        },
+        MediaSource::Offline { why } => {
+            let path = group.audio.as_deref().unwrap_or(Path::new(""));
+            Err(audio_not_read(&file, &wav_words(path, MediaError::Io(why))))
+        }
+    }
+}
+
+/// The events of all the tracks of `m`, each `by` later and otherwise as they
+/// were read; `report` gets those past the end of the timeline.
+fn moved(m: MidiImport, by: Tick, report: &mut Report) -> Vec<EventSpec> {
+    let mut out = Vec::new();
+    for mut e in m.tracks.into_iter().flat_map(|t| t.events) {
+        match e.tick.0.checked_add(by.0).filter(|t| *t <= MAX_TICKS) {
+            Some(tick) => {
+                e.tick = Tick(tick);
+                out.push(e);
+            }
+            None => report.add(ItemKind::LeftOut, PAST_END, None),
+        }
+    }
+    out
+}
+
+/// The import job's body: what to make, or how it stopped. Media it makes
+/// goes into `files` as it is made, so the caller can remove it whatever
+/// happens. Of `job`, `path` is the folder; stages 5 (read), 7 (the first
+/// file converted) and 8 (planned) can cancel it.
+fn import_body(
+    job: &ImportJob,
+    req: &StemsImportRequestRow,
+    importer: &dyn MediaImporter,
+    resamples: bool,
+    files: &mut ImportFiles,
+    progress: &AtomicU32,
+    cancel: &AtomicBool,
+) -> Result<Box<StemsImported>, Stop> {
+    let go_on = |stage: u32| {
+        if job.cancel_at == Some(stage) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Cancelled);
+        }
+        Ok(())
+    };
+    // 1. The folder, read again, and what is wanted of it.
+    if !job.path.is_dir() {
+        return Err(Stop::Failed(not_a_folder(&display_name(&job.path))));
+    }
+    let rate = job.format.sample_rate;
+    let mut stems = read_with(&job.path, importer, resamples, Some(rate), cancel)?;
+    go_on(5)?;
+    progress.store(0.1f32.to_bits(), Ordering::Relaxed);
+    let rows = stems.tracks(resamples);
+    let chosen = chosen(req, &rows).map_err(Stop::Failed)?;
+    let mut report = Report::default();
+    for warning in &stems.warnings {
+        report.add(ItemKind::Note, warning, None);
+    }
+    for path in &stems.folder.skipped {
+        report.add(ItemKind::LeftOut, NOT_READ, Some(path.clone()));
+    }
+    for (row, _) in rows.iter().zip(&chosen).filter(|(_, chosen)| !**chosen) {
+        report.add(ItemKind::LeftOut, NOT_CHOSEN, Some(row.name.clone()));
+    }
+    let place = placed(&stems, req, &mut report).map_err(Stop::Failed)?;
+
+    // 2. The free space and the audio (stage 7).
+    let audio = StemsAudio::new(&stems, &chosen);
+    let mut media = read_and_convert(job, &audio, importer, files, progress, cancel)?;
+
+    // 3. The tracks.
+    report.summary.tempo_map = stems.map.is_some();
+    let mut tracks = Vec::new();
+    let groups = stems.folder.groups.into_iter().zip(chosen).enumerate();
+    for (i, (group, _)) in groups.filter(|(_, (_, chosen))| *chosen) {
+        let audio = match media.remove(&i) {
+            Some(source) => Some(one_item(&group, source).map_err(Stop::Failed)?),
+            None => None,
+        };
+        let midi = stems.midi.remove(&i).map(|mut m| {
+            report.merge(std::mem::take(&mut m.report));
+            if !m.markers.is_empty() {
+                report.add(ItemKind::LeftOut, MARKERS, Some(group.name.clone()));
+            }
+            moved(m, place.start, &mut report)
+        });
+        let is_note = |e: &&EventSpec| matches!(e.body, EventBody::Note { .. });
+        let sum = &mut report.summary;
+        sum.notes += midi.iter().flatten().filter(is_note).count() as u64;
+        sum.tracks += u64::from(audio.is_some()) + u64::from(midi.is_some());
+        sum.audio_files += u64::from(audio.is_some());
+        sum.regions += u64::from(audio.is_some());
+        tracks.push(StemTrack {
+            name: group.name,
+            full_mix: group.role == Role::FullMix,
+            audio,
+            midi,
+        });
+    }
+    go_on(8)?;
+    progress.store(0.95f32.to_bits(), Ordering::Relaxed);
+    Ok(Box::new(StemsImported {
+        song: stems.folder.song,
+        tempo: place.tempo,
+        meter: place.meter,
+        start: place.start,
+        tracks,
+        report,
+    }))
+}
+
+/// The import job: every step inside `catch_unwind`. Whatever it converted
+/// is returned with the result, so the session removes it when the import is
+/// not applied.
+pub(crate) fn import_job(
+    job: ImportJob,
+    req: StemsImportRequestRow,
+) -> impl FnOnce(&AtomicU32, &AtomicBool) -> Work + Send + 'static {
+    move |progress, cancel| {
+        let mut files = ImportFiles::new();
+        if cancel.load(Ordering::Relaxed) {
+            return Work::ImportStems {
+                files,
+                result: Err(CANCELLED.to_owned()),
+            };
+        }
+        let importer = importer();
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            import_body(
+                &job,
+                &req,
+                importer.as_ref(),
+                IMPORTER_RESAMPLES,
+                &mut files,
+                progress,
+                cancel,
+            )
+        }));
+        progress.store(1f32.to_bits(), Ordering::Relaxed);
+        let result = match ran {
+            Ok(Ok(imported)) => Ok(imported),
+            Ok(Err(Stop::Cancelled)) => Err(CANCELLED.to_owned()),
+            Ok(Err(Stop::Failed(why))) => Err(why),
+            Err(p) => Err(format!("internal error: {}", panic_message(p.as_ref()))),
+        };
+        Work::ImportStems { files, result }
+    }
+}
+
+/// A new last track of `seq`; `muted` is the only mute it sets.
+fn add_lane(
+    h: &mut History,
+    seq: SeqId,
+    notes: &mut Vec<String>,
+    name: String,
+    muted: bool,
+) -> Result<LaneId, VizError> {
+    let index = None;
+    let add = LaneCmd::Add { seq, name, index };
+    let lane = created_lane(&step(h, notes, Command::Lane(add))?)?;
+    if muted {
+        let flags = LaneCmd::SetFlags {
+            seq,
+            lane,
+            mute: Some(true),
+            solo: None,
+            arm: None,
+        };
+        step(h, notes, Command::Lane(flags))?;
+    }
+    Ok(lane)
+}
+
+/// The media item `item` and one region of all of it on `lane`, at `tick`.
+fn add_region(
+    h: &mut History,
+    seq: SeqId,
+    notes: &mut Vec<String>,
+    lane: LaneId,
+    item: Imported,
+    tick: Tick,
+) -> Result<(), VizError> {
+    let length = item.length_frames;
+    let media = MediaCmd::Add {
+        path: item.path,
+        sample_rate: item.sample_rate,
+        channels: item.channels,
+        length_frames: length,
+        content_hash: Some(item.content_hash),
+        name: Some(item.name),
+        origin: Some(MediaOrigin::Imported {
+            original_name: item.original_name,
+        }),
+    };
+    let made = step(h, notes, Command::Media(media))?;
+    let media = made.created.iter().find_map(|id| match id {
+        AnyId::Media(m) => Some(*m),
+        _ => None,
+    });
+    let region = AudioCmd::Insert {
+        seq,
+        lane,
+        tick,
+        media: media.ok_or_else(|| bad("no media was added"))?,
+        source_offset: 0,
+        length,
+        gain_db: 0.0,
+        fade_in: Fade::default(),
+        fade_out: Fade::default(),
+    };
+    step(h, notes, Command::Audio(region))?;
+    Ok(())
+}
+
+/// Makes the project in `seq`, inside the caller's open transaction. Each
+/// stem's audio gets a track with an output of its own, as a new audio track
+/// does, and one region of the whole file; its MIDI gets a track below, muted
+/// and with no destination, so it stays silent when it is given an instrument
+/// until the user unmutes it.
+pub(crate) fn apply(
+    h: &mut History,
+    stems: StemsImported,
+    seq: SeqId,
+    report: &mut Report,
+) -> Result<SlotStates, VizError> {
+    let mut notes = Vec::new();
+    report.merge(stems.report);
+    // A name of bad characters leaves the sequence's own.
+    if let Some(name) = valid_name(&stems.song) {
+        let name = name.to_owned();
+        let rename = SequenceCmd::Rename { seq, name };
+        step(h, &mut notes, Command::Sequence(rename))?;
+    }
+    let StemsImported { tempo, meter, .. } = stems;
+    let tempo = SequenceCmd::SetTempo { seq, tempo };
+    step(h, &mut notes, Command::Sequence(tempo))?;
+    let meter = SequenceCmd::SetMeter { seq, meter };
+    step(h, &mut notes, Command::Sequence(meter))?;
+    for t in stems.tracks {
+        if let Some(item) = t.audio {
+            let lane = add_lane(h, seq, &mut notes, t.name.clone(), t.full_mix)?;
+            let output = Some(new_output_path(h, &mut notes, &t.name)?);
+            let output = LaneCmd::SetOutput { seq, lane, output };
+            step(h, &mut notes, Command::Lane(output))?;
+            add_region(h, seq, &mut notes, lane, item, stems.start)?;
+        }
+        if let Some(events) = t.midi {
+            let name = format!("{} MIDI", t.name);
+            let lane = add_lane(h, seq, &mut notes, name, true)?;
+            if !events.is_empty() {
+                let insert = EventCmd::Insert { seq, lane, events };
+                step(h, &mut notes, Command::Event(insert))?;
+            }
+        }
+    }
+    cover_last_event(h, seq, report)?;
+    for note in notes {
+        report.add(ItemKind::Note, &note, None);
+    }
+    Ok(Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,7 +1190,7 @@ mod tests {
     fn read_named(names: &[&str], resamples: bool) -> Result<ReadStems, IoError> {
         let d = folder(names);
         let cancel = AtomicBool::new(false);
-        read_with(d.path(), &Named(&cancel), resamples, &cancel)
+        read_with(d.path(), &Named(&cancel), resamples, None, &cancel)
     }
 
     fn problems(r: &ReadStems, resamples: bool) -> Vec<Option<String>> {
@@ -686,13 +1246,13 @@ mod tests {
     fn a_cancel_stops_the_read() {
         let d = folder(&["1 Drums_9_2_48000.wav"]);
         let cancel = AtomicBool::new(true);
-        let r = read_with(d.path(), &Named(&cancel), true, &cancel);
+        let r = read_with(d.path(), &Named(&cancel), true, None, &cancel);
         assert!(matches!(r, Err(IoError::Cancelled)));
         // Set by the last probe: the MIDI is not read, nor called damaged.
         let d = folder(&["Drums.wav"]);
         std::fs::write(d.path().join("Drums.mid"), controllers(1)).unwrap();
         let cancel = AtomicBool::new(false);
-        let r = read_with(d.path(), &Named(&cancel), true, &cancel);
+        let r = read_with(d.path(), &Named(&cancel), true, None, &cancel);
         assert!(matches!(r, Err(IoError::Cancelled)));
     }
 
@@ -790,5 +1350,119 @@ mod tests {
         assert_eq!(within_song(u32::MAX, 4, 65), 63);
         assert_eq!(within_song(2, 4, 2), 1);
         assert_eq!(within_song(u32::MAX, 0, 0), 0);
+    }
+
+    /// What the third file it is asked to decode does.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Third {
+        Decodes,
+        Fails,
+        HoldsNothing,
+        Cancels,
+    }
+
+    /// [`Named`], which decodes every file to 480 stereo frames but the third.
+    struct Decodes<'a>(Named<'a>, Third, std::sync::atomic::AtomicUsize);
+
+    impl MediaImporter for Decodes<'_> {
+        fn probe(&self, path: &Path) -> Result<SourceInfo, MediaError> {
+            self.0.probe(path)
+        }
+
+        fn decode(
+            &self,
+            _: &Path,
+            _: u32,
+            sink: &mut dyn FnMut(&[f32]) -> Result<(), MediaError>,
+            cancel: &AtomicBool,
+        ) -> Result<u64, MediaError> {
+            if self.2.fetch_add(1, Ordering::Relaxed) == 2 {
+                match self.1 {
+                    Third::Decodes => {}
+                    Third::Fails => return Err(MediaError::Io("error -50".into())),
+                    Third::HoldsNothing => return Ok(0),
+                    Third::Cancels => cancel.store(true, Ordering::Relaxed),
+                }
+            }
+            sink(&[0.25; 960])?;
+            Ok(480)
+        }
+    }
+
+    /// Imports four WAVs of `frames` frames at 48 kHz into a project at
+    /// `rate`. How it ended, the media it says it made and the media there is.
+    fn import_four(
+        third: Third,
+        rate: u32,
+        resamples: bool,
+    ) -> (Result<Box<StemsImported>, Stop>, usize, usize) {
+        let names =
+            ["1 Drums", "2 Bass", "3 Keys", "4 Pad"].map(|n| format!("{n}_480_2_48000.wav"));
+        let d = folder(&[&names[0], &names[1], &names[2], &names[3]]);
+        let root = tempfile::tempdir().unwrap();
+        let job = ImportJob {
+            path: d.path().to_path_buf(),
+            root: root.path().to_path_buf(),
+            format: core_model::format::AudioFormat {
+                sample_rate: rate,
+                depth: core_model::format::BitDepth::Int24,
+            },
+            reserved: Default::default(),
+            installed: Default::default(),
+            cancel_at: None,
+            free: None,
+        };
+        let req = StemsImportRequestRow {
+            path: String::new(),
+            downbeat: None,
+            tempo: Some(120.0),
+            leave_out: Vec::new(),
+            expected: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let importer = Decodes(Named(&cancel), third, Default::default());
+        let mut files = ImportFiles::new();
+        let progress = AtomicU32::new(0);
+        let r = import_body(
+            &job, &req, &importer, resamples, &mut files, &progress, &cancel,
+        );
+        let cafs = std::fs::read_dir(root.path().join("Media"))
+            .into_iter()
+            .flatten()
+            .filter(|e| e.as_ref().unwrap().path().extension().is_some())
+            .count();
+        (r, files.len(), cafs)
+    }
+
+    /// No media goes offline: one file that can't be converted fails the
+    /// import, which says what it made so that it can be removed.
+    #[test]
+    fn a_failure_at_the_third_file_fails_the_import() {
+        let (r, files, cafs) = import_four(Third::Decodes, 48_000, true);
+        assert!(r.is_ok());
+        assert_eq!((files, cafs), (4, 4));
+
+        let (r, files, cafs) = import_four(Third::Fails, 48_000, true);
+        let why = "The audio file 3 Keys_480_2_48000.wav could not be read: not a WAV file.";
+        assert!(matches!(r, Err(Stop::Failed(w)) if w == why));
+        assert!(files >= 2 && files == cafs, "{files}, {cafs}");
+
+        let (r, files, cafs) = import_four(Third::HoldsNothing, 48_000, true);
+        assert!(matches!(r, Err(Stop::Failed(w)) if w.contains("3 Keys_480_2_48000.wav")));
+        assert!(files >= 2 && files == cafs, "{files}, {cafs}");
+
+        let (r, files, cafs) = import_four(Third::Cancels, 48_000, true);
+        assert!(matches!(r, Err(Stop::Cancelled)));
+        assert_eq!((files, cafs), (2, 2));
+    }
+
+    /// The audio is judged by the project it goes into.
+    #[test]
+    fn the_projects_rate_counts() {
+        let (r, files, _) = import_four(Third::Decodes, 44_100, false);
+        let why = other_rate("1 Drums_480_2_48000.wav", 48_000, 44_100);
+        assert!(matches!(r, Err(Stop::Failed(w)) if w == why));
+        assert_eq!(files, 0);
+        assert!(import_four(Third::Decodes, 44_100, true).0.is_ok());
     }
 }

@@ -426,6 +426,7 @@ fn interchange(kind: JobKindRow) -> bool {
             | K::MergeDawproject
             | K::ExportAaf
             | K::ImportAaf
+            | K::ImportStems
     )
 }
 

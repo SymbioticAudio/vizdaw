@@ -19,7 +19,11 @@ use std::collections::BTreeSet;
 /// file plays it. The length is locked to the barline after the last such
 /// event (or one tick past it near the end of the timeline); a point that
 /// no length can cover is left out with its line.
-fn cover_last_event(h: &mut History, seq: SeqId, report: &mut Report) -> Result<(), ModelError> {
+pub fn cover_last_event(
+    h: &mut History,
+    seq: SeqId,
+    report: &mut Report,
+) -> Result<(), ModelError> {
     let doc = h.doc();
     let s = doc.sequence(seq)?;
     if matches!(s.length, SeqLength::Locked(_)) {

@@ -103,7 +103,11 @@ fn next_name(doc: &Document, seq: SeqId, kind: TrackKindRow) -> Result<String, V
 }
 
 /// Runs `cmd`; its report's warning lines are added to `notes`.
-fn step(history: &mut History, notes: &mut Vec<String>, cmd: Command) -> Result<Report, VizError> {
+pub(crate) fn step(
+    history: &mut History,
+    notes: &mut Vec<String>,
+    cmd: Command,
+) -> Result<Report, VizError> {
     let r = history
         .execute(&cmd, &ViewFilter::default())
         .map_err(VizError::from)?;
@@ -111,7 +115,8 @@ fn step(history: &mut History, notes: &mut Vec<String>, cmd: Command) -> Result<
     Ok(r)
 }
 
-fn created_lane(r: &Report) -> Result<LaneId, VizError> {
+/// The track `r` says was made.
+pub(crate) fn created_lane(r: &Report) -> Result<LaneId, VizError> {
     r.created
         .iter()
         .find_map(|id| match id {
@@ -124,7 +129,7 @@ fn created_lane(r: &Report) -> Result<LaneId, VizError> {
 /// A new output path named `name` (`audio:1-2`, the values Track Synth
 /// uses), with its own strip routed to master: each new audio track gets
 /// its own mixer channel (owner, 2026-11-17; plan 8e Task 6c).
-fn new_output_path(
+pub(crate) fn new_output_path(
     history: &mut History,
     notes: &mut Vec<String>,
     name: &str,

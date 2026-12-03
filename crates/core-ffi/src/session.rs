@@ -263,8 +263,8 @@ pub(crate) struct Inner {
     /// `project.xml`, 4 before the rename).
     #[cfg(feature = "test-hooks")]
     dawproject_cancel_at: Option<u32>,
-    /// The free bytes DAWproject and AAF exports and imports assume (test
-    /// hook).
+    /// The free bytes DAWproject and AAF exports and imports, and stems
+    /// imports, assume (test hook).
     #[cfg(feature = "test-hooks")]
     dawproject_free: Option<u64>,
     /// The next AAF export or import cancels itself after this stage (test
@@ -272,6 +272,10 @@ pub(crate) struct Inner {
     /// opened, 6 first extracted, 7 first converted, 8 joined, 9 mapped).
     #[cfg(feature = "test-hooks")]
     aaf_cancel_at: Option<u32>,
+    /// The next stems import cancels itself after this stage (test hook: 5
+    /// the folder is read, 7 its first file is converted, 8 planned).
+    #[cfg(feature = "test-hooks")]
+    stems_cancel_at: Option<u32>,
     /// DAWproject exports and checks treat every running slot's capture as
     /// failed (test hook).
     #[cfg(feature = "test-hooks")]
@@ -445,6 +449,8 @@ impl Inner {
             dawproject_free: None,
             #[cfg(feature = "test-hooks")]
             aaf_cancel_at: None,
+            #[cfg(feature = "test-hooks")]
+            stems_cancel_at: None,
             #[cfg(feature = "test-hooks")]
             dawproject_capture_fails: false,
             #[cfg(feature = "test-hooks")]
@@ -635,6 +641,7 @@ impl Inner {
             JobKindRow::MergeDawproject,
             JobKindRow::ExportAaf,
             JobKindRow::ImportAaf,
+            JobKindRow::ImportStems,
         ]) {
             return Err(VizError::Busy {
                 message: "Wait for the media job to finish.".into(),
@@ -4110,6 +4117,16 @@ impl Session {
         })
     }
 
+    /// The next stems import cancels itself after `stage` (5 the folder is
+    /// read; 7 its first audio file is converted; 8 it is planned; None:
+    /// never).
+    pub fn debug_stems_cancel_at(&self, stage: Option<u32>) -> Result<(), VizError> {
+        ffi_guard(|| {
+            self.lock_inner().stems_cancel_at = stage;
+            Ok(())
+        })
+    }
+
     /// Parameter `param` of slot `slot` as the running plug-in reports it
     /// now (test hook; L4). `Model` while the slot is not running.
     pub fn debug_plugin_param(&self, slot: u64, param: u64) -> Result<f64, VizError> {
@@ -6031,6 +6048,7 @@ impl Drop for Session {
                     crate::jobs::JobKindRow::MergeDawproject,
                     crate::jobs::JobKindRow::ExportAaf,
                     crate::jobs::JobKindRow::ImportAaf,
+                    crate::jobs::JobKindRow::ImportStems,
                 ])
             {
                 let root = inner.root(self.id);
@@ -6103,10 +6121,11 @@ pub(crate) fn discard(
             .flatten()
             .map(|i| i.path)
             .collect(),
-        // What a DAWproject import or merge converted (plans 6d, 6e).
+        // What a project import or a merge converted (plans 6d, 6e).
         Work::ImportProject { files, .. }
         | Work::MergeDawproject { files, .. }
-        | Work::ImportAaf { files, .. } => files
+        | Work::ImportAaf { files, .. }
+        | Work::ImportStems { files, .. } => files
             .into_iter()
             .filter_map(|(_, r)| r.ok())
             .flatten()
@@ -6268,7 +6287,10 @@ impl Session {
                     }
                 }
                 Work::ImportProject { files, result } => {
-                    let r = apply_dawproject_work(inner, &root, id, kind, files, result);
+                    let applied = result
+                        .map_err(|message| VizError::Model { message })
+                        .and_then(|imp| apply_dawproject_import(inner, &imp));
+                    let r = import_row(inner, &root, id, kind, files, applied);
                     changed |= r.state == JobStateRow::Done;
                     r
                 }
@@ -6278,7 +6300,18 @@ impl Session {
                     r
                 }
                 Work::ImportAaf { files, result } => {
-                    let r = apply_aaf_work(inner, &root, id, kind, files, result);
+                    let applied = result
+                        .map_err(|message| VizError::Model { message })
+                        .and_then(|a| apply_aaf_import(inner, &a));
+                    let r = import_row(inner, &root, id, kind, files, applied);
+                    changed |= r.state == JobStateRow::Done;
+                    r
+                }
+                Work::ImportStems { files, result } => {
+                    let applied = result
+                        .map_err(|message| VizError::Model { message })
+                        .and_then(|stems| apply_stems_import(inner, *stems));
+                    let r = import_row(inner, &root, id, kind, files, applied);
                     changed |= r.state == JobStateRow::Done;
                     r
                 }
@@ -6421,23 +6454,18 @@ fn apply_midi_import(
     Ok(report)
 }
 
-/// Applies a finished DAWproject import (plan 6d Task 10): as a new
-/// project, through a scratch history that then replaces the session's,
-/// leaving nothing to undo (spec §6.1). On `Err` (and a cancel) the media
-/// it converted is removed, with the overviews built for it, and the row is
-/// Failed (Cancelled for a cancel).
-fn apply_dawproject_work(
+/// Ends an import job that makes media (DAWproject, AAF, stems): `applied`
+/// is its report, or why nothing was applied. Then the media it made is
+/// removed, and the row is Failed, or Cancelled for a cancel.
+fn import_row(
     inner: &mut Inner,
     root: &Path,
     id: u64,
     kind: crate::jobs::JobKindRow,
     files: ImportFiles,
-    result: Result<Box<core_io::dawproject::import::DpImport>, String>,
+    applied: Result<core_io::report::Report, VizError>,
 ) -> crate::jobs::JobRow {
     use crate::jobs::{JobStateRow, row};
-    let applied = result
-        .map_err(|message| VizError::Model { message })
-        .and_then(|imp| apply_dawproject_import(inner, &imp));
     match applied {
         Ok(report) => {
             let report = crate::interchange::report_row(&report, "Imported");
@@ -6638,80 +6666,53 @@ fn apply_dawproject_import(
             message: "the project has no sequence".into(),
         })?;
     let mut report = core_io::report::Report::default();
-    let mut scratch = crate::bundled::history(doc.clone());
-    scratch.begin(LABEL)?;
-    let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        core_io::dawproject::import::apply(&mut scratch, imp, seq, &mut report)
-    }));
-    let states = match applied {
+    as_new_project(inner, LABEL, |h| {
+        core_io::dawproject::import::apply(h, imp, seq, &mut report)
+    })?;
+    Ok(report)
+}
+
+/// Runs `apply` in one transaction `label` of `h`, then captures the states
+/// of the plug-ins it made. An error or a panic in it aborts the transaction.
+fn in_one_step<E: Into<VizError>>(
+    h: &mut History,
+    label: &str,
+    apply: impl FnOnce(&mut History) -> Result<core_io::dawproject::import::SlotStates, E>,
+) -> Result<(), VizError> {
+    h.begin(label)?;
+    let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(h)));
+    let failed = match applied {
         Ok(Ok(states)) => {
-            scratch.commit()?;
-            states
+            h.commit()?;
+            for (slot, bytes) in &states {
+                h.capture_state(*slot, bytes)?;
+            }
+            return Ok(());
         }
-        Ok(Err(e)) => {
-            let _ = scratch.abort();
-            return Err(e.into());
-        }
-        Err(p) => {
-            let _ = scratch.abort();
-            return Err(VizError::Internal {
-                message: crate::guard::panic_message(p.as_ref()),
-            });
-        }
+        Ok(Err(e)) => e.into(),
+        Err(p) => VizError::Internal {
+            message: crate::guard::panic_message(p.as_ref()),
+        },
     };
-    for (slot, bytes) in &states {
-        scratch.capture_state(*slot, bytes)?;
-    }
+    let _ = h.abort();
+    Err(failed)
+}
+
+/// Runs `apply` on a copy of the document ([`in_one_step`]), whose history
+/// then replaces the session's, leaving nothing to undo. On an error nothing
+/// changes.
+fn as_new_project<E: Into<VizError>>(
+    inner: &mut Inner,
+    label: &str,
+    apply: impl FnOnce(&mut History) -> Result<core_io::dawproject::import::SlotStates, E>,
+) -> Result<(), VizError> {
+    let mut scratch = crate::bundled::history(inner.doc().clone());
+    in_one_step(&mut scratch, label, apply)?;
     inner.history = crate::bundled::history(scratch.doc().clone());
     // Serials of the replaced history's steps name nothing now.
     inner.last_step = None;
     inner.surfaces.tempo_step = None;
-    Ok(report)
-}
-
-/// Applies a finished AAF import (plan 6f Task 5), as
-/// [`apply_dawproject_work`] does: on `Err` (and a cancel) the media it
-/// made is removed and the row is Failed (Cancelled for a cancel).
-fn apply_aaf_work(
-    inner: &mut Inner,
-    root: &Path,
-    id: u64,
-    kind: crate::jobs::JobKindRow,
-    files: ImportFiles,
-    result: Result<Box<crate::aaf::AafImported>, String>,
-) -> crate::jobs::JobRow {
-    use crate::jobs::{JobStateRow, row};
-    let applied = result
-        .map_err(|message| VizError::Model { message })
-        .and_then(|a| apply_aaf_import(inner, &a));
-    match applied {
-        Ok(report) => {
-            let report = crate::interchange::report_row(&report, "Imported");
-            inner.interchange_report = Some(report.clone());
-            let mut r = row(id, kind, JobStateRow::Done, None, vec![], vec![]);
-            r.report = Some(report);
-            r
-        }
-        Err(e) => {
-            remove_job_media(inner, root, files);
-            match e {
-                VizError::Model { message } if message == crate::for_daw::CANCELLED => {
-                    row(id, kind, JobStateRow::Cancelled, None, vec![], vec![])
-                }
-                e => row(
-                    id,
-                    kind,
-                    JobStateRow::Failed,
-                    Some(match e {
-                        VizError::Model { message } => message,
-                        e => e.to_string(),
-                    }),
-                    vec![],
-                    vec![],
-                ),
-            }
-        }
-    }
+    Ok(())
 }
 
 /// Applies a mapped AAF file (plan 6f Task 5) by `aaf::import::apply`
@@ -6725,36 +6726,9 @@ fn apply_aaf_import(
 ) -> Result<core_io::report::Report, VizError> {
     use core_io::aaf::import::{LABEL, apply};
     let mut report = core_io::report::Report::default();
-    let run = |h: &mut History,
-               report: &mut core_io::report::Report|
-     -> Result<core_io::dawproject::import::SlotStates, VizError> {
-        h.begin(LABEL)?;
-        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            apply(h, &a.imp, a.midi.as_ref(), &a.place, report)
-        }));
-        let failed = match applied {
-            Ok(Ok(states)) => {
-                h.commit()?;
-                return Ok(states);
-            }
-            Ok(Err(e)) => VizError::from(e),
-            Err(p) => VizError::Internal {
-                message: crate::guard::panic_message(p.as_ref()),
-            },
-        };
-        let _ = h.abort();
-        Err(failed)
-    };
+    let run = |h: &mut History| apply(h, &a.imp, a.midi.as_ref(), &a.place, &mut report);
     if a.place.new_project {
-        let mut scratch = crate::bundled::history(inner.doc().clone());
-        let states = run(&mut scratch, &mut report)?;
-        for (slot, bytes) in &states {
-            scratch.capture_state(*slot, bytes)?;
-        }
-        inner.history = crate::bundled::history(scratch.doc().clone());
-        // Serials of the replaced history's steps name nothing now.
-        inner.last_step = None;
-        inner.surfaces.tempo_step = None;
+        as_new_project(inner, LABEL, run)?;
     } else {
         // The audio was placed on the sequence's map as the job found it;
         // a tempo or file start changed since (an edit, undo or redo)
@@ -6767,11 +6741,22 @@ fn apply_aaf_import(
             });
         }
         crate::bundled::arm(&mut inner.history);
-        let states = run(&mut inner.history, &mut report)?;
-        for (slot, bytes) in &states {
-            inner.history.capture_state(*slot, bytes)?;
-        }
+        in_one_step(&mut inner.history, LABEL, run)?;
     }
+    Ok(report)
+}
+
+/// Makes the new project of a stems import (stems import, Task 5), as
+/// [`apply_dawproject_import`] does; the project must have no tracks.
+fn apply_stems_import(
+    inner: &mut Inner,
+    stems: crate::stems::StemsImported,
+) -> Result<core_io::report::Report, VizError> {
+    let seq = crate::stems::empty_sequence(inner.doc())?;
+    let mut report = core_io::report::Report::default();
+    as_new_project(inner, crate::stems::LABEL, |h| {
+        crate::stems::apply(h, stems, seq, &mut report)
+    })?;
     Ok(report)
 }
 
@@ -11910,6 +11895,41 @@ impl Session {
         })
     }
 
+    /// Starts importing the folder of stems `req.path` into this project,
+    /// which must have no tracks (stems import, Task 5; the app makes it at
+    /// `stems_info`'s rate first): the job ID; `job` reports it (kind
+    /// `ImportStems`) and its report, and applies it with nothing to undo.
+    /// `Model` at once for path text refused and a project with a track;
+    /// `Busy` as `import_aaf`. Nothing is read before the job: a folder or
+    /// request refused fails it with its sentence, and then nothing is
+    /// changed or left in the project.
+    pub fn import_stems(&self, req: crate::stems::StemsImportRequestRow) -> Result<u64, VizError> {
+        ffi_guard(|| {
+            let mut inner = self.lock_inner();
+            self.interchange_idle(&mut inner)?;
+            inner.media_jobs_idle()?;
+            let path = crate::interchange::file_path(&req.path, crate::stems::STEMS_FOLDER)?;
+            crate::stems::empty_sequence(inner.doc())?;
+            #[cfg(feature = "test-hooks")]
+            let (cancel_at, free) = (inner.stems_cancel_at.take(), inner.dawproject_free);
+            #[cfg(not(feature = "test-hooks"))]
+            let (cancel_at, free) = (None, None);
+            let job = crate::dawproject::ImportJob {
+                path,
+                root: inner.root(self.id),
+                format: inner.doc().settings().format,
+                reserved: inner.reserved_names(),
+                installed: Default::default(),
+                cancel_at,
+                free,
+            };
+            inner.spawn_job(
+                crate::jobs::JobKindRow::ImportStems,
+                crate::stems::import_job(job, req),
+            )
+        })
+    }
+
     /// Starts merging the returning DAWproject file `req.path` into this
     /// project (plan 6e Task 8; spec §7.8; Rulings 2, 12, 13): the job ID;
     /// `job` reports it (kind `MergeDawproject`) with its preview (`merge`)
@@ -12131,6 +12151,7 @@ impl Session {
             JobKindRow::MergeDawproject,
             JobKindRow::ExportAaf,
             JobKindRow::ImportAaf,
+            JobKindRow::ImportStems,
         ]) {
             return Err(VizError::Busy {
                 message: "Wait for the running import, export or bounce to finish.".into(),

@@ -171,7 +171,7 @@ pub use snapshot::{
     DocSnapshot, IdleUpdate, KeySlotRow, LaneRow, ParamRow, ParamValue, PluginFormatTag,
     PluginRefRow, SeqRow, SlotRow, SlotStatus, TakeRow, TransportState,
 };
-pub use stems::{StemTrackRow, StemsInfoRow};
+pub use stems::{StemTrackRow, StemsImportRequestRow, StemsInfoRow};
 pub use step::{
     NoteValueRow, StepInputRow, StepKindRow, StepNoteRow, StepRecordRow, StepResultRow,
     StepStateRow, step_length, step_parse_pitches, step_state_new,

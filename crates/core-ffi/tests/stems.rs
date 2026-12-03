@@ -1,15 +1,34 @@
-//! Import Stems Folder from the app: what the sheet is told of a folder.
-//! Every folder is made here: 16-bit WAVs with a click on each beat, and
-//! MIDI files with the tempo map the clicks follow.
+//! Import Stems Folder from the app: what the sheet is told of a folder, and
+//! the import job. Every folder is made here: 16-bit WAVs with a click on
+//! each beat, and MIDI files with the tempo map the clicks follow.
 // `im` maps nest deeply; sending a `Session` to a thread needs more depth.
 #![recursion_limit = "256"]
 
+mod common;
+
+use common::dawproject::{idle_until, listing, serial, text, wait_job};
 use core_engine::midi1::Midi1Msg;
+use core_io::limits::Limits;
+use core_io::midi_in::{ImportOptions, parse_file};
 use core_io::smf::{Division, SmfEvent, SmfFile, SmfTrack, write};
+use core_io::stems::{GRID_LIMIT, max_error};
+use core_model::document::Document;
+use core_model::event::EventBody;
+use core_model::lane::Lane;
+use core_model::sequence::Sequence;
+use core_model::time::{PPQ, Tick};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use vizdaw_ffi::media::IMPORTER_RESAMPLES;
-use vizdaw_ffi::{StemTrackRow, StemsInfoRow, VizError, stems_info};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use vizdaw_ffi::media::{IMPORTER_RESAMPLES, set_scratch_dir};
+use vizdaw_ffi::record::LOW_DISK_STOP;
+use vizdaw_ffi::stems::{DOWNBEAT_RANGE, NO_TRACKS, NOT_NEW_STEMS, TEMPO_GIVEN, TEMPO_NEEDED};
+use vizdaw_ffi::{
+    BitDepthRow, EditCommand, JobKindRow, JobRow, JobStateRow, ProjectFormatRow, ReportKindRow,
+    ReportRow, SequenceEdit, Session, StemTrackRow, StemsImportRequestRow, StemsInfoRow,
+    TrackKindRow, VizError, stems_info,
+};
 
 // ------------------------------------------------------ the folder generator
 
@@ -32,6 +51,8 @@ struct StemsSpec {
     tempo: Vec<f64>,
     /// The first downbeat: where the drums and the bass come in.
     downbeat: u32,
+    /// The quarter notes of a bar, when the MIDI says.
+    meter: Option<u8>,
     /// Tracks with no WAV.
     no_wav: Vec<&'static str>,
     /// Tracks with no MIDI file.
@@ -177,6 +198,7 @@ fn stems_folder(dir: &Path, spec: &StemsSpec) {
         }
         if !spec.no_midi.contains(name) {
             let mut events = tempo_events(&spec.tempo);
+            events.extend(spec.meter.map(|n| (0, meta(0x58, &[n, 2, 24, 8]))));
             events.extend(notes(name, beats, spec.downbeat));
             write_mid(&mid_path(dir, name), events);
         }
@@ -194,6 +216,7 @@ fn test_spec() -> StemsSpec {
         frames: None,
         tempo,
         downbeat: 1,
+        meter: None,
         no_wav: Vec::new(),
         no_midi: Vec::new(),
     }
@@ -201,6 +224,16 @@ fn test_spec() -> StemsSpec {
 
 fn test_song(dir: &Path) -> StemsSpec {
     let spec = test_spec();
+    stems_folder(dir, &spec);
+    spec
+}
+
+/// [`test_song`] with a second of audio, which is sooner converted.
+fn short_song(dir: &Path) -> StemsSpec {
+    let spec = StemsSpec {
+        frames: Some(48_000),
+        ..test_spec()
+    };
     stems_folder(dir, &spec);
     spec
 }
@@ -715,4 +748,898 @@ fn a_folder_of_more_than_a_million_events() {
     hits("Bass", 600_000);
     let i = info(d.path());
     assert!(track(&i, "Drums").midi && !track(&i, "Bass").midi);
+}
+
+// ------------------------------------------------------------------ the import
+
+/// A new project to import into: no tracks, saved as `I.vizdaw` in its own
+/// folder.
+struct Target {
+    _dir: tempfile::TempDir,
+    pkg: PathBuf,
+    s: Arc<Session>,
+}
+
+fn new_session(dir: &Path, rate: u32) -> Arc<Session> {
+    let s = Session::new_project(ProjectFormatRow {
+        sample_rate: rate,
+        depth: BitDepthRow::Int24,
+    })
+    .unwrap();
+    s.debug_set_trash_dir(Some(text(&dir.join("Trash"))));
+    s.debug_free_bytes(None).unwrap();
+    s
+}
+
+fn target() -> Target {
+    let dir = tempfile::tempdir().unwrap();
+    let s = new_session(dir.path(), 48_000);
+    let pkg = dir.path().join("I.vizdaw");
+    s.save_as(text(&pkg)).unwrap();
+    Target { _dir: dir, pkg, s }
+}
+
+/// What the sheet asks for when nothing in it was changed.
+fn request(dir: &Path) -> StemsImportRequestRow {
+    StemsImportRequestRow {
+        path: text(dir),
+        downbeat: None,
+        tempo: None,
+        leave_out: Vec::new(),
+        expected: Some(info(dir).tracks),
+    }
+}
+
+fn import(s: &Session, r: StemsImportRequestRow) -> JobRow {
+    let j = wait_job(s, s.import_stems(r).unwrap());
+    assert_eq!(j.kind, JobKindRow::ImportStems);
+    j
+}
+
+/// Imports as `r` says into a new project, which must work.
+fn imported(r: StemsImportRequestRow) -> (Target, ReportRow) {
+    let t = target();
+    let j = import(&t.s, r);
+    assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+    (t, j.report.unwrap())
+}
+
+fn doc_of(s: &Session) -> Document {
+    core_model::file::from_json(&s.debug_document_json()).unwrap()
+}
+
+fn song(d: &Document) -> &Sequence {
+    assert_eq!(d.sequences().len(), 1);
+    d.sequences().values().next().unwrap()
+}
+
+fn lane_names(d: &Document) -> Vec<&str> {
+    song(d).lanes.iter().map(|l| l.name.as_str()).collect()
+}
+
+fn lane<'a>(d: &'a Document, name: &str) -> &'a Lane {
+    song(d).lanes.iter().find(|l| l.name == name).unwrap()
+}
+
+/// A track's events, as their ticks and what they are.
+fn events(l: &Lane) -> Vec<(i64, EventBody)> {
+    let of = l.active().unwrap().events.values();
+    of.map(|e| (e.tick.0, e.body.clone())).collect()
+}
+
+/// The events the MIDI file at `path` holds, all its tracks' together, in
+/// order and moved later by `by`.
+fn file_events(path: &Path, by: i64) -> Vec<(i64, EventBody)> {
+    let opts = ImportOptions::default();
+    let m = parse_file(path, &opts, &Limits::default(), &AtomicBool::new(false)).unwrap();
+    let all = m.tracks.into_iter().flat_map(|t| t.events);
+    let mut out: Vec<(i64, EventBody)> = all.map(|e| (e.tick.0 + by, e.body)).collect();
+    out.sort_by_key(|(t, _)| *t);
+    out
+}
+
+/// The files under `<pkg>/Media`, hidden ones too.
+fn media_files(pkg: &Path) -> Vec<String> {
+    let mut all = listing(&pkg.join("Media"));
+    all.retain(|f| !f.ends_with('/'));
+    all
+}
+
+/// The report's items of this kind: what, how many and where.
+fn items(r: &ReportRow, kind: ReportKindRow) -> Vec<(&str, u64, Vec<&str>)> {
+    let of = r.items.iter().filter(|i| i.kind == kind);
+    of.map(|i| {
+        let details = i.details.iter().map(String::as_str).collect();
+        (i.what.as_str(), i.count, details)
+    })
+    .collect()
+}
+
+/// Runs `r`, which must end Failed, and gives its sentence. The project and
+/// its files must be as they were.
+fn failure(t: &Target, r: StemsImportRequestRow) -> String {
+    let (doc, files) = (t.s.debug_document_json(), listing(&t.pkg));
+    let j = import(&t.s, r);
+    assert_eq!(j.state, JobStateRow::Failed, "{j:?}");
+    nothing_left(t, &doc, &files);
+    j.message.unwrap()
+}
+
+/// The project is still `doc`, with no more files than `files`, though empty
+/// folders may be left for the close to remove.
+fn nothing_left(t: &Target, doc: &str, files: &[String]) {
+    idle_until(&t.s, |s| s.debug_overviews_idle());
+    assert_eq!(t.s.debug_document_json(), doc);
+    assert!(t.s.snapshot().unwrap().undo_label.is_none());
+    let mut now = listing(&t.pkg);
+    now.retain(|f| !f.ends_with('/') || files.contains(f));
+    assert_eq!(now, files);
+}
+
+#[test]
+fn the_folder_becomes_a_project() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    test_song(d.path());
+    let before = contents(d.path());
+    let (t, report) = imported(request(d.path()));
+    let doc = doc_of(&t.s);
+    assert_eq!(song(&doc).name, SONG);
+    assert_eq!(
+        lane_names(&doc),
+        [
+            "Vocals",
+            "Vocals MIDI",
+            "Drums",
+            "Drums MIDI",
+            "Bass",
+            "Bass MIDI",
+            "Guitar",
+            "Guitar MIDI"
+        ]
+    );
+    // The first downbeat is beat 1, so everything moved three beats later.
+    let by = 3 * PPQ;
+    let mut outputs = Vec::new();
+    for name in ["Vocals", "Drums", "Bass", "Guitar"] {
+        let audio = lane(&doc, name);
+        outputs.push(audio.audio_out.unwrap());
+        let found = events(audio);
+        let [(tick, body)] = &found[..] else {
+            panic!("{name}: {found:?}");
+        };
+        let EventBody::AudioRegion {
+            media,
+            source_offset,
+            length,
+            gain_db,
+            ..
+        } = body
+        else {
+            panic!("{name}: {body:?}");
+        };
+        let m = &doc.media()[media];
+        assert_eq!((*tick, *source_offset, *gain_db), (by, 0, 0.0), "{name}");
+        assert_eq!((*length, m.channels), (m.length_frames, 2), "{name}");
+        assert_eq!(m.name, format!("{SONG} ({name})"));
+        assert!(t.pkg.join(&m.path).is_file());
+
+        let midi = lane(&doc, &format!("{name} MIDI"));
+        let want = file_events(&mid_path(d.path(), name), by);
+        assert!(!want.is_empty());
+        assert_eq!(events(midi), want, "{name}");
+        assert!(midi.audio_out.is_none() && midi.drum.is_none());
+    }
+    // Each stem has an output, and so a mixer strip, of its own.
+    outputs.sort();
+    outputs.dedup();
+    assert_eq!(outputs.len(), 4);
+    assert!(doc.instruments().is_empty());
+    let kinds: Vec<TrackKindRow> =
+        t.s.lanes(song(&doc).id.0)
+            .unwrap()
+            .iter()
+            .map(|l| l.kind)
+            .collect();
+    assert_eq!(kinds, [TrackKindRow::Audio, TrackKindRow::Midi].repeat(4));
+    assert_eq!(core_model::rules::validate(&doc), Vec::<String>::new());
+
+    let notes: usize = song(&doc)
+        .lanes
+        .iter()
+        .flat_map(events)
+        .filter(|(_, b)| matches!(b, EventBody::Note { .. }))
+        .count();
+    assert_eq!(
+        report.summary,
+        format!("Imported 8 tracks, 4 audio files, 4 regions, {notes} notes and the tempo map")
+    );
+    assert_eq!(
+        items(&report, ReportKindRow::Changed),
+        [(
+            "Moved later by 3 beats so the first downbeat is on a bar line",
+            1,
+            vec![]
+        )]
+    );
+    assert!(items(&report, ReportKindRow::LeftOut).is_empty());
+    assert!(items(&report, ReportKindRow::Note).is_empty());
+
+    // The originals are only read, and the copies are the project's own.
+    assert!(before == contents(d.path()));
+    t.s.save().unwrap();
+    t.s.close().unwrap();
+    let again = Session::open(text(&t.pkg)).unwrap();
+    assert!(again.media().unwrap().iter().all(|m| m.offline.is_none()));
+    assert_eq!(doc_of(&again).sequences(), doc.sequences());
+}
+
+#[test]
+fn undo_does_not_reach_before_the_import() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let t = target();
+    // Something to undo in the empty project.
+    let seq = doc_of(&t.s).sequences().keys().next().unwrap().0;
+    let edit = SequenceEdit::Rename {
+        seq,
+        name: "Other".into(),
+    };
+    t.s.edit(EditCommand::Sequence { edit }, None).unwrap();
+    assert!(t.s.snapshot().unwrap().undo_label.is_some());
+    let j = import(&t.s, request(d.path()));
+    assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+    let after = t.s.snapshot().unwrap();
+    assert!(after.undo_label.is_none() && after.redo_label.is_none());
+    let _ = t.s.undo();
+    let _ = t.s.redo();
+    assert_eq!(t.s.lanes(seq).unwrap().len(), 8);
+}
+
+#[test]
+fn the_first_downbeat_is_on_a_bar_line() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    for downbeat in 0..4u32 {
+        let r = StemsImportRequestRow {
+            downbeat: Some(downbeat),
+            ..request(d.path())
+        };
+        let (t, report) = imported(r);
+        let doc = doc_of(&t.s);
+        let start = events(lane(&doc, "Drums"))[0].0;
+        let at = Tick(start + i64::from(downbeat) * PPQ);
+        let bbu = song(&doc).meter.tick_to_bbu(at, 480);
+        assert_eq!((bbu.beat, bbu.unit), (1, 0), "{downbeat}: {bbu:?}");
+        let moved = items(&report, ReportKindRow::Changed);
+        assert_eq!(moved.is_empty(), downbeat == 0, "{moved:?}");
+        if downbeat == 3 {
+            let what = "Moved later by 1 beat so the first downbeat is on a bar line";
+            assert_eq!(moved[0].0, what);
+        }
+    }
+}
+
+/// Audio and notes move by whole beats, in a bar of four and of three, and
+/// nothing takes them back to a bar line.
+#[test]
+fn everything_moves_by_the_shift_alone() {
+    let _g = serial();
+    for (meter, shifts) in [(4u8, 0..4u32), (3, 0..3)] {
+        let d = tempfile::tempdir().unwrap();
+        let spec = StemsSpec {
+            meter: Some(meter),
+            frames: Some(48_000),
+            ..test_spec()
+        };
+        stems_folder(d.path(), &spec);
+        let raw = beat_times(&spec.tempo);
+        for shift in shifts {
+            let downbeat = (u32::from(meter) - shift) % u32::from(meter);
+            let r = StemsImportRequestRow {
+                downbeat: Some(downbeat),
+                ..request(d.path())
+            };
+            let (t, _) = imported(r);
+            let doc = doc_of(&t.s);
+            let s = song(&doc);
+            let by = i64::from(shift) * PPQ;
+            assert_eq!(s.start_offset, Tick(0));
+            assert_eq!(s.meter.entry_at(Tick(0)).meter.num, meter);
+            let clock = s.tempo.clock();
+            let audio = clock.tick_to_seconds(Tick(by));
+            for name in &spec.names {
+                let region = events(lane(&doc, name));
+                assert_eq!(region[0].0, by, "{name}, {meter}/4, {shift}");
+                let notes = events(lane(&doc, &format!("{name} MIDI")));
+                let want = file_events(&mid_path(d.path(), name), by);
+                assert_eq!(notes, want, "{name}, {meter}/4, {shift}");
+                // And so in seconds, from the start of the audio: each note
+                // that is on a beat is heard with that beat's click.
+                for (tick, _) in notes.iter().filter(|(t, _)| (t - by) % PPQ == 0) {
+                    let beat = usize::try_from((tick - by) / PPQ).unwrap();
+                    let off = clock.tick_to_seconds(Tick(*tick)) - audio - raw[beat];
+                    assert!(off.abs() <= GRID_LIMIT, "{name}, beat {beat}: {off}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_grid_holds_ten_ms_in_the_project() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let spec = short_song(d.path());
+    let opts = ImportOptions::default();
+    let mid = mid_path(d.path(), "Drums");
+    let raw = parse_file(&mid, &opts, &Limits::default(), &AtomicBool::new(false))
+        .unwrap()
+        .tempo;
+    let end = Tick(i64::try_from(spec.tempo.len()).unwrap() * PPQ);
+    for shift in 0..4u32 {
+        let r = StemsImportRequestRow {
+            downbeat: Some((4 - shift) % 4),
+            ..request(d.path())
+        };
+        let (t, _) = imported(r);
+        let doc = doc_of(&t.s);
+        let grid = &song(&doc).tempo;
+        let worst = max_error(&raw, grid, PPQ, end, shift);
+        assert!(worst <= GRID_LIMIT, "{shift}: {worst}");
+        assert!(grid.points().len() <= 12, "{}", grid.points().len());
+    }
+}
+
+#[test]
+fn mutes_follow_the_rules() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    write_wav(
+        &d.path().join(format!("{SONG}.wav")),
+        48_000,
+        2,
+        48_000,
+        &[],
+    );
+    let mut events = tempo_events(&test_spec().tempo);
+    events.extend(notes("Keys", 64, 1));
+    write_mid(&d.path().join(format!("{SONG}.mid")), events);
+    let (t, _) = imported(request(d.path()));
+    let doc = doc_of(&t.s);
+    let names = lane_names(&doc);
+    assert_eq!(names.len(), 10);
+    assert_eq!(names[8..], ["Full Mix", "Full Mix MIDI"]);
+    for l in &song(&doc).lanes {
+        let quiet = l.name.ends_with(" MIDI") || l.name == "Full Mix";
+        assert_eq!(l.mute, quiet, "{}", l.name);
+        assert!(l.midi_dest.is_none() && !l.solo && !l.arm, "{}", l.name);
+    }
+    let mixer = doc.mixer();
+    for id in mixer.order().iter() {
+        assert!(!mixer.strip(*id).unwrap().mute);
+    }
+}
+
+#[test]
+fn missing_files_still_make_tracks() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let spec = StemsSpec {
+        names: vec!["Vocals", "Drums", "Bass"],
+        no_wav: vec!["Drums"],
+        no_midi: vec!["Vocals"],
+        frames: Some(48_000),
+        ..test_spec()
+    };
+    stems_folder(d.path(), &spec);
+    // A MIDI file with no events in it still has its track.
+    write_mid(&mid_path(d.path(), "Guitar"), tempo_events(&spec.tempo));
+    let (t, report) = imported(request(d.path()));
+    let doc = doc_of(&t.s);
+    assert_eq!(
+        lane_names(&doc),
+        ["Vocals", "Drums MIDI", "Bass", "Bass MIDI", "Guitar MIDI"]
+    );
+    assert!(events(lane(&doc, "Guitar MIDI")).is_empty());
+    assert_eq!(doc.media().len(), 2);
+    assert!(
+        report
+            .summary
+            .starts_with("Imported 5 tracks, 2 audio files")
+    );
+
+    // Only MIDI, and only audio.
+    let d = tempfile::tempdir().unwrap();
+    let mut spec = test_spec();
+    spec.no_wav = spec.names.clone();
+    stems_folder(d.path(), &spec);
+    let (t, _) = imported(request(d.path()));
+    assert_eq!(lane_names(&doc_of(&t.s)).len(), 4);
+    let d = tempfile::tempdir().unwrap();
+    spec.no_midi = spec.names.clone();
+    spec.no_wav.clear();
+    stems_folder(d.path(), &spec);
+    let (t, _) = imported(StemsImportRequestRow {
+        tempo: Some(120.0),
+        ..request(d.path())
+    });
+    assert_eq!(
+        lane_names(&doc_of(&t.s)),
+        ["Vocals", "Drums", "Bass", "Guitar"]
+    );
+}
+
+#[test]
+fn a_typed_tempo_starts_at_bar_one() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let spec = StemsSpec {
+        tempo: Vec::new(),
+        meter: Some(3),
+        frames: Some(48_000),
+        ..test_spec()
+    };
+    stems_folder(d.path(), &spec);
+    let (t, report) = imported(StemsImportRequestRow {
+        tempo: Some(133.337),
+        ..request(d.path())
+    });
+    let doc = doc_of(&t.s);
+    let s = song(&doc);
+    let points: Vec<(i64, u32)> = s
+        .tempo
+        .points()
+        .iter()
+        .map(|p| (p.tick.0, p.bpm.0))
+        .collect();
+    assert_eq!(points, [(0, 133_337)]);
+    assert_eq!(s.meter.entries().len(), 1);
+    assert_eq!(s.meter.entry_at(Tick(0)).meter.num, 3);
+    for name in &spec.names {
+        assert_eq!(events(lane(&doc, name))[0].0, 0);
+        assert_eq!(
+            events(lane(&doc, &format!("{name} MIDI"))),
+            file_events(&mid_path(d.path(), name), 0)
+        );
+    }
+    assert!(items(&report, ReportKindRow::Changed).is_empty());
+    assert!(!report.summary.contains("tempo map"), "{}", report.summary);
+}
+
+#[test]
+fn the_request_is_checked() {
+    let _g = serial();
+    let t = target();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let ask = |downbeat, tempo| StemsImportRequestRow {
+        downbeat,
+        tempo,
+        ..request(d.path())
+    };
+    assert_eq!(failure(&t, ask(None, Some(120.0))), TEMPO_GIVEN);
+    let beats = u32::try_from(info(d.path()).beat_seconds.len()).unwrap();
+    assert_eq!(failure(&t, ask(Some(beats), None)), DOWNBEAT_RANGE);
+    assert_eq!(failure(&t, ask(Some(u32::MAX), None)), DOWNBEAT_RANGE);
+
+    let e = tempfile::tempdir().unwrap();
+    let mut spec = test_spec();
+    spec.no_midi = spec.names.clone();
+    stems_folder(e.path(), &spec);
+    let ask = |downbeat, tempo| StemsImportRequestRow {
+        downbeat,
+        tempo,
+        ..request(e.path())
+    };
+    let bad = [f64::NAN, f64::INFINITY, 4.9, 999.1, 0.0, -120.0];
+    for tempo in bad.map(Some).into_iter().chain([None]) {
+        assert_eq!(failure(&t, ask(None, tempo)), TEMPO_NEEDED, "{tempo:?}");
+    }
+    // There are no beats to choose from.
+    assert_eq!(failure(&t, ask(Some(0), Some(120.0))), DOWNBEAT_RANGE);
+
+    // The path is checked at once, and the folder in the job.
+    let at = |path: String| StemsImportRequestRow {
+        path,
+        expected: None,
+        ..request(d.path())
+    };
+    for path in ["", "Stems", "/a/../b", "/a\0"] {
+        let r = t.s.import_stems(at(path.into()));
+        assert!(matches!(r, Err(VizError::Model { .. })), "{path:?}: {r:?}");
+    }
+    let gone = format!("{}/Not Here", text(d.path()));
+    assert_eq!(failure(&t, at(gone)), "Not Here is not a folder");
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(
+        failure(&t, at(text(empty.path()))),
+        "There are no stems in this folder."
+    );
+}
+
+#[test]
+fn leave_out_leaves_out() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let before = request(d.path());
+    let ask = |names: &[&str]| StemsImportRequestRow {
+        leave_out: names.iter().map(|n| n.to_string()).collect(),
+        ..before.clone()
+    };
+    let (t, report) = imported(ask(&["drums", "Vocals"]));
+    let doc = doc_of(&t.s);
+    assert_eq!(
+        lane_names(&doc),
+        ["Bass", "Bass MIDI", "Guitar", "Guitar MIDI"]
+    );
+    assert_eq!(doc.media().len(), 2);
+    assert_eq!(
+        items(&report, ReportKindRow::LeftOut),
+        [("Tracks not chosen", 2, vec!["Vocals", "Drums"])]
+    );
+    // The drums left out still say where the downbeat is.
+    assert_eq!(events(lane(&doc, "Bass"))[0].0, 3 * PPQ);
+
+    let t = target();
+    let all = ["Vocals", "Drums", "Bass", "Guitar"];
+    assert_eq!(failure(&t, ask(&all)), NO_TRACKS);
+    assert_eq!(
+        failure(&t, ask(&["Harp"])),
+        "There is no track named Harp in this folder."
+    );
+}
+
+/// What can't be imported holds the import back until it is left out.
+#[test]
+fn a_problem_must_be_left_out() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    write_wav(&wav_path(d.path(), "Guitar"), 48_000, 2, 0, &[]);
+    let t = target();
+    assert_eq!(
+        failure(&t, request(d.path())),
+        "Test Song (Guitar).wav holds no audio."
+    );
+    let j = import(
+        &t.s,
+        StemsImportRequestRow {
+            leave_out: vec!["Guitar".into()],
+            ..request(d.path())
+        },
+    );
+    assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+    assert_eq!(lane_names(&doc_of(&t.s)).len(), 6);
+}
+
+#[test]
+fn a_track_gone_since_the_sheet_fails() {
+    let _g = serial();
+    let t = target();
+    let changed = |change: &dyn Fn(&Path), leave_out: &[&str]| {
+        let d = tempfile::tempdir().unwrap();
+        short_song(d.path());
+        let r = StemsImportRequestRow {
+            leave_out: leave_out.iter().map(|n| n.to_string()).collect(),
+            ..request(d.path())
+        };
+        change(d.path());
+        failure(&t, r)
+    };
+    let says = |track: &str| {
+        format!(
+            "The files of {track} have changed since the folder was read. Choose the folder again."
+        )
+    };
+    let gone = |p: PathBuf| std::fs::remove_file(p).unwrap();
+    // An included track's audio, its MIDI, and both.
+    assert_eq!(changed(&|d| gone(wav_path(d, "Drums")), &[]), says("Drums"));
+    assert_eq!(changed(&|d| gone(mid_path(d, "Drums")), &[]), says("Drums"));
+    let both = |d: &Path| {
+        gone(wav_path(d, "Drums"));
+        gone(mid_path(d, "Drums"));
+    };
+    assert_eq!(changed(&both, &[]), says("Drums"));
+    // One that was left out: it may have given the tempo map.
+    assert_eq!(changed(&both, &["Drums"]), says("Drums"));
+    // MIDI that can't be read any more, and a new track.
+    let damage = |d: &Path| std::fs::write(mid_path(d, "Bass"), b"no").unwrap();
+    assert_eq!(changed(&damage, &[]), says("Bass"));
+    let add = |d: &Path| write_wav(&wav_path(d, "Keys"), 48_000, 2, 480, &[]);
+    assert_eq!(changed(&add, &[]), says("Keys"));
+}
+
+/// The header is damaged after the sheet read it.
+#[test]
+fn a_damaged_wav_fails_the_whole_import() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let r = request(d.path());
+    let bass = wav_path(d.path(), "Bass");
+    let mut b = std::fs::read(&bass).unwrap();
+    b[..12].copy_from_slice(b"not a header");
+    std::fs::write(&bass, b).unwrap();
+    assert_eq!(
+        failure(&target(), r),
+        "The audio file Test Song (Bass).wav could not be read: not a WAV file."
+    );
+}
+
+#[test]
+fn cancel_at_every_stage_leaves_nothing() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let before = contents(d.path());
+    let t = target();
+    let (doc, files) = (t.s.debug_document_json(), listing(&t.pkg));
+    // Before it starts.
+    t.s.debug_hold_jobs(true).unwrap();
+    let id = t.s.import_stems(request(d.path())).unwrap();
+    t.s.cancel_job(id).unwrap();
+    t.s.debug_hold_jobs(false).unwrap();
+    assert_eq!(wait_job(&t.s, id).state, JobStateRow::Cancelled);
+    nothing_left(&t, &doc, &files);
+    // Read, the first file converted, planned.
+    for stage in [5, 7, 8] {
+        t.s.debug_stems_cancel_at(Some(stage)).unwrap();
+        let j = import(&t.s, request(d.path()));
+        assert_eq!(j.state, JobStateRow::Cancelled, "stage {stage}: {j:?}");
+        nothing_left(&t, &doc, &files);
+        assert!(media_files(&t.pkg).is_empty(), "stage {stage}");
+        assert!(t.s.lanes(song(&doc_of(&t.s)).id.0).unwrap().is_empty());
+    }
+    assert!(before == contents(d.path()));
+    // The hook is used once.
+    assert_eq!(import(&t.s, request(d.path())).state, JobStateRow::Done);
+}
+
+/// Bytes of a converted file of `frames` stereo 24-bit frames.
+fn converted(frames: u64) -> u64 {
+    frames * 6
+}
+
+#[test]
+fn not_enough_space_refuses() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let spec = StemsSpec {
+        frames: Some(48_000 * 10),
+        ..test_spec()
+    };
+    stems_folder(d.path(), &spec);
+    let t = target();
+    let says = "Not enough free space to import this file (it needs ";
+    let all = 4 * converted(48_000 * 10);
+    t.s.debug_free_bytes(Some(all - 1)).unwrap();
+    let m = failure(&t, request(d.path()));
+    assert_eq!(m, format!("{says}12 MB)."));
+    // In the middle: there is room for two files and a half, and what is
+    // kept free.
+    let one = converted(48_000 * 10);
+    let budget = converted(48_000) + 2 * 64 * 1024;
+    let free = LOW_DISK_STOP + 2 * one + one / 2 + budget;
+    assert!(free > all);
+    t.s.debug_free_bytes(Some(free)).unwrap();
+    let m = failure(&t, request(d.path()));
+    assert!(m.starts_with(says), "{m}");
+    assert!(media_files(&t.pkg).is_empty());
+    t.s.debug_free_bytes(None).unwrap();
+    assert_eq!(import(&t.s, request(d.path())).state, JobStateRow::Done);
+}
+
+#[test]
+fn a_project_with_tracks_is_refused() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let t = target();
+    let seq = song(&doc_of(&t.s)).id.0;
+    let refused = |r: Result<u64, VizError>| match r {
+        Err(VizError::Model { message }) => assert_eq!(message, NOT_NEW_STEMS),
+        other => panic!("{other:?}"),
+    };
+    // A track made while the job runs: everything was converted, and goes.
+    let before = listing(&t.pkg);
+    t.s.debug_hold_jobs(true).unwrap();
+    let id = t.s.import_stems(request(d.path())).unwrap();
+    t.s.new_track(seq, TrackKindRow::Midi, None).unwrap();
+    t.s.debug_hold_jobs(false).unwrap();
+    let j = wait_job(&t.s, id);
+    assert_eq!(j.state, JobStateRow::Failed, "{j:?}");
+    assert_eq!(j.message.as_deref(), Some(NOT_NEW_STEMS));
+    idle_until(&t.s, |s| s.debug_overviews_idle());
+    let mut now = listing(&t.pkg);
+    now.retain(|f| !f.ends_with('/') || before.contains(f));
+    assert_eq!(now, before);
+    assert_eq!(t.s.lanes(seq).unwrap().len(), 1);
+
+    refused(t.s.import_stems(request(d.path())));
+}
+
+/// An import that did not work leaves nothing on the disk once the project
+/// made for it closes, nor does one the close cuts short.
+#[test]
+fn a_failed_import_leaves_no_scratch_package() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    set_scratch_dir(Some(scratch.clone()));
+    let files = || {
+        let mut all = listing(&scratch);
+        all.retain(|f| f != "VizDAW-untitled/");
+        all
+    };
+    for stage in [5, 7, 8] {
+        let s = new_session(dir.path(), 48_000);
+        s.debug_stems_cancel_at(Some(stage)).unwrap();
+        let j = import(&s, request(d.path()));
+        assert_eq!(j.state, JobStateRow::Cancelled, "{j:?}");
+        s.close().unwrap();
+        assert_eq!(files(), Vec::<String>::new(), "stage {stage}");
+    }
+    // A failure with two files converted.
+    let s = new_session(dir.path(), 48_000);
+    let one = converted(u64::from(wav_frames(&wav_path(d.path(), "Bass"))));
+    let free = LOW_DISK_STOP + 2 * one + one / 2 + converted(48_000) + 2 * 64 * 1024;
+    s.debug_free_bytes(Some(free)).unwrap();
+    let j = import(&s, request(d.path()));
+    assert_eq!(j.state, JobStateRow::Failed, "{j:?}");
+    s.close().unwrap();
+    assert_eq!(files(), Vec::<String>::new());
+    // Closed, and dropped, with the job finished but not applied.
+    for close in [true, false] {
+        let s = new_session(dir.path(), 48_000);
+        s.import_stems(request(d.path())).unwrap();
+        while !s.debug_jobs_settled() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(files().iter().any(|f| f.ends_with(".caf")));
+        if close {
+            s.close().unwrap();
+            assert_eq!(files(), Vec::<String>::new());
+        }
+        drop(s);
+        assert!(
+            !files().iter().any(|f| f.ends_with(".caf")),
+            "{:?}",
+            files()
+        );
+    }
+    set_scratch_dir(None);
+}
+
+/// The frames of a stereo 16-bit WAV this file made.
+fn wav_frames(path: &Path) -> u32 {
+    let bytes = std::fs::metadata(path).unwrap().len() - 44;
+    u32::try_from(bytes / 4).unwrap()
+}
+
+/// One job at a time, as for the other imports.
+#[test]
+fn a_second_job_waits() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    short_song(d.path());
+    let t = target();
+    t.s.debug_hold_jobs(true).unwrap();
+    let id = t.s.import_stems(request(d.path())).unwrap();
+    let again = t.s.import_stems(request(d.path()));
+    assert!(matches!(again, Err(VizError::Busy { .. })), "{again:?}");
+    // A change of format would leave the stems in the old one.
+    let format = t.s.set_project_format(ProjectFormatRow {
+        sample_rate: 44_100,
+        depth: BitDepthRow::Int24,
+    });
+    assert!(matches!(format, Err(VizError::Busy { .. })), "{format:?}");
+    t.s.debug_hold_jobs(false).unwrap();
+    assert_eq!(wait_job(&t.s, id).state, JobStateRow::Done);
+}
+
+/// What the MIDI says and the project can't hold is listed.
+#[test]
+fn the_report_lists_what_is_left_out() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let spec = short_song(d.path());
+    let mut events = tempo_events(&spec.tempo);
+    events.extend(notes("Vocals", 64, 1));
+    // 4/4, 3/4 from bar 3, and 4/4 again four bars later. After a move of
+    // three beats the first change is off the bar lines; the second, 20
+    // beats from the start, is at beat 23.
+    events.push((0, meta(0x58, &[4, 2, 24, 8])));
+    events.push((8 * TPQ, meta(0x58, &[3, 2, 24, 8])));
+    events.push((20 * TPQ, meta(0x58, &[4, 2, 24, 8])));
+    events.push((0, meta(0x06, b"Intro")));
+    events.push((16 * TPQ, meta(0x06, b"Verse")));
+    // Every map is the same, so the first file's is used.
+    write_mid(&mid_path(d.path(), "Vocals"), events);
+    std::fs::write(mid_path(d.path(), "Guitar"), b"not music").unwrap();
+    std::fs::create_dir(d.path().join("output")).unwrap();
+    std::fs::write(d.path().join("Mix.mp3"), b"x").unwrap();
+    let i = info(d.path());
+    assert_eq!(i.downbeat, 1);
+    let (t, report) = imported(request(d.path()));
+    assert_eq!(
+        items(&report, ReportKindRow::LeftOut),
+        [
+            ("Files and folders not read", 2, vec!["Mix.mp3", "output"]),
+            (
+                "Time and key signature changes that are no longer on a bar line",
+                2,
+                vec!["3/4 at bar 3", "4/4 at bar 7"]
+            ),
+            ("Markers in the MIDI", 1, vec!["Vocals"]),
+        ]
+    );
+    assert!(!i.warnings.is_empty());
+    let notes: Vec<&str> = items(&report, ReportKindRow::Note)
+        .into_iter()
+        .map(|n| n.0)
+        .collect();
+    assert_eq!(notes, i.warnings);
+    assert_eq!(song(&doc_of(&t.s)).meter.entries().len(), 1);
+    assert!(song(&doc_of(&t.s)).markers.is_empty());
+}
+
+/// Notes past any song are left out, and the last one that is in is inside
+/// the sequence.
+#[test]
+fn events_at_and_past_the_end() {
+    let _g = serial();
+    let d = tempfile::tempdir().unwrap();
+    let mid = mid_path(d.path(), "Bass");
+    let mut events = tempo_events(&[120.0]);
+    // A controller on a bar line is the last event.
+    let cc = |v| SmfEvent::Channel(Midi1Msg::three(0xB0, 7, v));
+    events.extend([(0, cc(1)), (16 * TPQ, cc(2))]);
+    write_mid(&mid, events);
+    let (t, _) = imported(request(d.path()));
+    let doc = doc_of(&t.s);
+    let length = core_model::query::seq_length(&doc, song(&doc).id).unwrap();
+    assert!(length > Tick(16 * PPQ), "{length:?}");
+
+    // The last tick there is: moved, it would be past the end.
+    let last = u64::try_from(core_model::rules::MAX_TICKS / PPQ).unwrap() * TPQ;
+    let mut far = vec![0, 0x90, 36, 100, 0x83, 0x60, 0x80, 36, 0];
+    let step = 0x0FFF_FFFFu64;
+    let (steps, rest) = ((last - TPQ) / step, (last - TPQ) % step);
+    for _ in 0..steps {
+        far.extend([0xFF, 0xFF, 0xFF, 0x7F, 0xB0, 7, 1]);
+    }
+    let seven = |by: u32| u8::try_from(rest >> by & 0x7F).unwrap();
+    far.extend([
+        0x80 | seven(21),
+        0x80 | seven(14),
+        0x80 | seven(7),
+        seven(0),
+    ]);
+    far.extend([0xB0, 7, 2]);
+    raw_mid(
+        &mid,
+        &[&[0, 0xFF, 0x51, 3, 7, 0xA1, 0x20], &far[..]].concat(),
+        &[],
+        0,
+    );
+    let (t, report) = imported(StemsImportRequestRow {
+        downbeat: Some(1),
+        ..request(d.path())
+    });
+    assert_eq!(
+        items(&report, ReportKindRow::LeftOut),
+        [("Events past the end of the timeline", 1, vec![])]
+    );
+    let doc = doc_of(&t.s);
+    assert_eq!(
+        self::events(lane(&doc, "Bass MIDI")).len() as u64,
+        1 + steps
+    );
 }

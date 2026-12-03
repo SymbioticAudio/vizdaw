@@ -158,7 +158,8 @@ const TIMECODE_TEMPO: &str = "Tempo changes in a timecode-based file";
 const NO_END: &str = "Notes with no end were ended at the end of their track";
 const NO_NOTE: &str = "Note-offs with no note";
 const NO_NOTE_PER_NOTE: &str = "Per-note messages with no note";
-const PAST_END: &str = "Events past the end of the timeline";
+/// Left out: events past the last tick there can be.
+pub const PAST_END: &str = "Events past the end of the timeline";
 const BAD_TEMPO: &str = "Unreadable tempo changes";
 const TEMPO_CLAMPED: &str = "Tempos outside 5 to 999 BPM were clamped";
 const BAD_METER: &str = "Unreadable time signatures";
