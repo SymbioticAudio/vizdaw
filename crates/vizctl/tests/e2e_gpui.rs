@@ -1702,9 +1702,8 @@ fn close_to(a: f64, b: f64) -> bool {
 /// step ("Move Group ‹name›", undone and redone whole), `alone` moves one
 /// member only, a renamed group names its moves; a VCA's offset leaves
 /// the faders alone and its fader shows the level in the Mix view.
-/// Not ported: the transport bar's `command:` item (the GPUI bar does not
-/// draw command items yet) and the click settings (`transport.click`,
-/// `set_click_level`, `set_click_mode`: the recording slice).
+/// The Swift test's transport bar steps (the `command:` item and the click
+/// settings) are in `gpui_transport_bar_click_and_command_buttons`.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_groups_and_vcas_over_the_channel() {
@@ -5904,8 +5903,7 @@ fn gpui_x11_sdk_again_embeds_under_the_plugin_window() {
 }
 
 // ---- Slice 10b: Select and Modify, templates, Modify Again, Exact Mode
-// and the nudges. The control channel has no `ui.drag`, so Exact Mode's
-// drags are left to the GPUI tests and M27.
+// and the nudges. Exact Mode's drags are left to the GPUI tests and M27.
 
 /// Polls `state.get windows` until a "modify_panel" window is listed; its
 /// row.
@@ -6124,8 +6122,7 @@ fn gpui_nudge_moves_the_selection_and_says_why_not() {
 }
 
 // ---- Slice 10c: the Strip Chart and the panel's Strip Chart Line. The
-// control channel has no `ui.drag` (Ruling 9), so the strokes are left
-// to the GPUI tests and M28.
+// strokes are left to the GPUI tests and M28.
 
 /// The labels of the buttons inside the `group` "Strip Chart" whose
 /// label starts with `prefix` (the chart's values; the tree is flat, so
@@ -6562,10 +6559,8 @@ fn normalize_until(app: &mut App, w: &Value, ok: impl Fn(f64) -> bool) -> f64 {
 /// Swift's `edits_a_region_in_the_audio_editor` (README steps 217-224,
 /// `e2e.rs:2727-2985`): hostile calls that change nothing, ⌘5 on the
 /// selected region, no pan in the editor, the typed gain, fade, length
-/// and start, Normalize and its undo, a zoom, and the edits and the
-/// bottom view saved. Swift's gain-drag step is skipped: the GPUI channel
-/// has no `ui.drag` (Ruling 5); `a_gain_drag_is_one_undo_step` and M31
-/// cover it.
+/// and start, the dragged gain, Normalize and its undo, a zoom, and the
+/// edits and the bottom view saved.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_edits_a_region_in_the_audio_editor() {
@@ -6722,18 +6717,27 @@ fn gpui_edits_a_region_in_the_audio_editor() {
         |s| region_of(s)["source_offset"] == 24_000 && region_of(s)["length"] == 48_000,
     );
 
-    // 7. Skipped: Swift dragged the gain band here (Ruling 5). The later
-    // steps compare against the typed −4.2 dB.
-    let typed = -4.2;
+    // 7. Drag the gain band 20 points up: +5 dB at 0.25 dB a point.
+    let handle = in_audio_editor(&mut app, &w, "Gain Handle");
+    let (cx, cy) = centre(&handle);
+    app.call(
+        "ui.drag",
+        json!({"window": w, "from": handle["id"], "to": {"x": cx, "y": cy - 20.0}, "steps": 8}),
+    );
+    let s = wait_for_state(&mut app, &w, "audio_editor", |s| {
+        (gain(s) - 0.8).abs() < 0.3
+    });
+    wait_for_undo(&mut app, &w, "Region Gain");
+    let dragged = gain(&s);
 
     // 8. Normalize to −1 dBFS: −1 − (−12.04) = +11.04 dB; undo brings the
-    // typed gain back.
+    // dragged gain back.
     type_in_audio_editor(&mut app, &w, "Normalize Peak", "-1\n");
     normalize_until(&mut app, &w, |g| (g - 11.04).abs() < 0.05);
     wait_for_undo(&mut app, &w, "Normalize");
     app.call("command.run", json!({"id": "edit.undo", "window": w}));
     wait_for_state(&mut app, &w, "audio_editor", |s| {
-        (gain(s) - typed).abs() < 1e-6
+        (gain(s) - dragged).abs() < 1e-6
     });
     // A bare Return on a negative gain that is not a tenth sends nothing
     // (final review I1): Normalize to −13 dBFS gives −0.96 dB, shown as
@@ -6747,7 +6751,7 @@ fn gpui_edits_a_region_in_the_audio_editor() {
     wait_for_undo(&mut app, &w, "Normalize");
     app.call("command.run", json!({"id": "edit.undo", "window": w}));
     wait_for_state(&mut app, &w, "audio_editor", |s| {
-        (gain(s) - typed).abs() < 1e-6
+        (gain(s) - dragged).abs() < 1e-6
     });
 
     // 9. Zoom In halves the frames per point.
@@ -6770,7 +6774,7 @@ fn gpui_edits_a_region_in_the_audio_editor() {
     app.call("ui.click", json!({"window": w3, "element": region["id"]}));
     let s = wait_for_state(&mut app, &w3, "audio_editor", |s| !s["region"].is_null());
     let r = region_of(&s);
-    assert!((gain(&s) - typed).abs() < 1e-6, "{s}");
+    assert!((gain(&s) - dragged).abs() < 1e-6, "{s}");
     assert_eq!(
         (
             r["fade_in"]["frames"].clone(),
@@ -6892,29 +6896,14 @@ fn gpui_crossfades_over_the_channel() {
 
     // 2. Each region by its element's frame; `b` ends selected. The click
     // lands on the region's gain band (its top edge, the later region on
-    // top), at `at` of its width, as Swift's `select` did. Swift's gain
-    // band selected that region alone; the GPUI arrangement has no region
-    // handles yet ("Regions in the editors", plan 5b), so the click
-    // selects the block of both, and the region's row in the List
-    // ("Audio Region, bar 1 beat N, …") selects it alone.
+    // top), at `at` of its width, as Swift's `select` did: the band
+    // selects that region alone (README 277), not the block of both.
     let select = |app: &mut App, name: &str, at: f64| -> (Value, Value) {
         let n = wait_for_label_like(app, &w, &format!("Region {name} on "), "");
         let f = n["frame"].clone();
         let num = |k: &str| f[k].as_f64().unwrap();
         let (x, y) = (num("x") + at * num("width"), num("y") + 2.0);
         app.call("ui.click", json!({"window": w, "point": {"x": x, "y": y}}));
-        if selection(app, &w)["events"].as_array().unwrap().len() != 1 {
-            app.call("command.run", json!({"id": "editors.list", "window": w}));
-            let at = if name == "a" {
-                "bar 1 beat 1,"
-            } else {
-                "bar 1 beat 2,"
-            };
-            let row = wait_in_tree(app, &w, &format!("the List row {at}"), |t| {
-                node_like(t, "Audio Region, ", at).filter(|r| r["role"] == "row")
-            });
-            app.call("ui.click", json!({"window": w, "element": row["id"]}));
-        }
         let sel = selection(app, &w);
         assert_eq!(sel["events"].as_array().unwrap().len(), 1, "{n}: {sel}");
         (sel["events"][0].clone(), sel["lanes"][0]["lane"].clone())
@@ -9706,9 +9695,10 @@ fn count_role(nodes: &Value, role: &str) -> usize {
     })
 }
 
-// ---- Slice 10o: the Piano Roll's audio region strip. The channel has no
-// `ui.drag` and the roll's bar may be clipped at the Linux CI width, so
-// the drag and the Audio toggle are left to the GPUI tests and M40/L46.
+// ---- Slice 10o: the Piano Roll's audio region strip. The gain drag is in
+// `gpui_drags_over_the_channel`. The roll's bar may be clipped at the Linux
+// CI width, so the Audio toggle is left to the GPUI tests and M40/L46, as
+// is the region move.
 
 /// The nodes of the strip's group whose label starts with `prefix`.
 fn strip_nodes(nodes: &Value, prefix: &str) -> Option<Vec<Value>> {
@@ -9722,15 +9712,23 @@ fn strip_nodes(nodes: &Value, prefix: &str) -> Option<Vec<Value>> {
     )
 }
 
+/// Side `k` ("x", "y", "width" or "height") of node `n`'s frame.
+fn side(n: &Value, k: &str) -> f64 {
+    n["frame"][k].as_f64().unwrap_or_else(|| panic!("{k}: {n}"))
+}
+
+/// The middle of node `n`'s frame.
+fn centre(n: &Value) -> (f64, f64) {
+    (
+        side(n, "x") + side(n, "width") / 2.0,
+        side(n, "y") + side(n, "height") / 2.0,
+    )
+}
+
 /// Clicks the middle of node `n` by point (the strip's nodes have no
 /// press actions).
 fn click_middle(app: &mut App, w: &Value, n: &Value) {
-    let f = &n["frame"];
-    let num = |k: &str| f[k].as_f64().unwrap();
-    let (x, y) = (
-        num("x") + num("width") / 2.0,
-        num("y") + num("height") / 2.0,
-    );
+    let (x, y) = centre(n);
     app.call("ui.click", json!({"window": w, "point": {"x": x, "y": y}}));
 }
 
@@ -9814,10 +9812,10 @@ fn gpui_the_region_strip_mutes_solos_and_selects() {
     app.quit();
 }
 
-// ---- Slice 10p: the Piano Roll's expression pane. The channel has no
-// `ui.drag` and the roll's bar may be clipped at the Linux CI width, so
-// strokes, the eraser and the Expression toggle are left to the GPUI
-// tests and M41/L47; here a tap draws one point.
+// ---- Slice 10p: the Piano Roll's expression pane. Here a tap draws one
+// point; a stroke is in `gpui_drags_over_the_channel`. The eraser is left
+// to the GPUI tests and M41/L47, as is the Expression toggle (the roll's
+// bar may be clipped at the Linux CI width).
 
 /// README 45: ⌘1 on the demo shows the pane "Expression: Per-Note Pitch
 /// Bend" under the notes; a note clicked, a tap over it in the pane is one
@@ -10006,5 +10004,203 @@ fn gpui_records_mpe_as_per_note_expression() {
         "pressure"
     );
     assert_eq!(l.mpe.map(|m| m.members), Some(15));
+    app.quit();
+}
+
+// ---- Slice 10q: drags over the channel.
+
+/// Drags from window point `from` by `by` points through `ui.drag`.
+fn drag_by(app: &mut App, w: &Value, from: (f64, f64), by: (f64, f64)) {
+    let to = (from.0 + by.0, from.1 + by.1);
+    let r = app.call(
+        "ui.drag",
+        json!({
+            "window": w,
+            "from": {"x": from.0, "y": from.1},
+            "to": {"x": to.0, "y": to.1},
+            "steps": 8,
+        }),
+    );
+    assert_eq!(r["events"], 10, "{r}");
+}
+
+/// The document's undo label now (null when there is nothing to undo).
+fn undo_label(app: &mut App, w: &Value) -> Value {
+    app.call("state.get", json!({"target": "document", "window": w}))["undo"].clone()
+}
+
+/// The last edit is one step named `label`: Undo leaves `before`.
+fn undo_one_step(app: &mut App, w: &Value, label: &str, before: &Value) {
+    wait_for_undo(app, w, label);
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(app, w, "document", |d| d["undo"] == *before);
+}
+
+/// Real drags through `ui.drag` on the real core: the arrangement's ruler
+/// selects a time range (README 85), a block moves, a stroke over a note
+/// in the Expression pane draws (README 45), and an imported tone's region
+/// takes its gain and fade in from its handles (README 119-120) in the
+/// arrangement, and its gain in the Piano Roll's strip. Each is one undo
+/// step; the arrangement's handle edits are in the saved song.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_drags_over_the_channel() {
+    use core_model::event::EventBody;
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+
+    // README 85: 40 to 200 points at the default 384 ticks a point.
+    let canvas = wait_in_tree(&mut app, &w, "the arrangement", |n| {
+        find_group(n, "Arrangement")
+    });
+    let at = (side(&canvas, "x") + 40.0, side(&canvas, "y") + 10.0);
+    drag_by(&mut app, &w, at, (160.0, 0.0));
+    let s = wait_for_state(&mut app, &w, "selection", |s| s["time_range"].is_object());
+    assert_eq!(s["time_range"], json!({"start": 15_360, "end": 76_800}));
+
+    // A block's body: 160 points are 61 440 ticks, one bar.
+    let before = undo_label(&mut app, &w);
+    let block = wait_for_label_like(&mut app, &w, "Block on Chords, ", "");
+    let x = side(&block, "x");
+    let at = (x + 20.0, centre(&block).1);
+    drag_by(&mut app, &w, at, (160.0, 0.0));
+    wait_in_tree(&mut app, &w, "the moved block", |n| {
+        node_like(n, "Block on Chords, ", "").filter(|b| (side(b, "x") - x - 160.0).abs() < 1.0)
+    });
+    undo_one_step(&mut app, &w, "Move Block", &before);
+    wait_in_tree(&mut app, &w, "the block back", |n| {
+        node_like(n, "Block on Chords, ", "").filter(|b| (side(b, "x") - x).abs() < 1.0)
+    });
+
+    // README 45: a stroke over the clicked note in the Expression pane,
+    // which is on by default.
+    select_chords(&mut app, &w);
+    app.call(
+        "command.run",
+        json!({"id": "editors.piano_roll", "window": w}),
+    );
+    app.wait(
+        &w,
+        json!({"condition": "detail_kind", "kind": "piano_roll"}),
+    );
+    let note = wait_in_tree(&mut app, &w, "a roll note 50 points wide", |n| {
+        children_of(n, "Piano Roll")?
+            .as_array()?
+            .iter()
+            .find(|e| {
+                e["label"].as_str().is_some_and(|l| l.starts_with("Note "))
+                    && side(e, "width") >= 50.0
+            })
+            .cloned()
+    });
+    click_middle(&mut app, &w, &note);
+    let s = selection(&mut app, &w);
+    assert_eq!(s["events"].as_array().unwrap().len(), 1, "{note}: {s}");
+    let pane = wait_for_node(&mut app, &w, "Expression: Per-Note Pitch Bend");
+    let at = (side(&note, "x") + 4.0, side(&pane, "y") + 10.0);
+    drag_by(&mut app, &w, at, (40.0, 0.0));
+    undo_one_step(&mut app, &w, "Draw Expression", &before);
+    // Closed: the strip's step opens the roll on the sequence.
+    run_in(&mut app, &w, "editors.close_detail", json!({}));
+
+    // README 119-120: 2 s of tone at bar 1 of a new track. The bottom pane
+    // is hidden, so the new track is on screen in a small window too.
+    let tone = home.path().join("tone.caf");
+    audio_file(&tone, 96_000);
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = doc["selected_seq"].as_u64().unwrap();
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": tone, "seq": seq, "tick": 0}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    run_in(
+        &mut app,
+        &w,
+        "ui.pane",
+        json!({"pane": "bottom", "shown": false}),
+    );
+    wait_for_state(&mut app, &w, "layout", |l| {
+        layout_pane(l, "arrange", "bottom")["shown"] == false
+    });
+    // The top edge's middle, 20 points up: +5 dB at 0.25 dB a point.
+    let region = wait_for_label_like(&mut app, &w, "Region tone on ", "gain 0.0 dB");
+    let at = (centre(&region).0, side(&region, "y") + 1.0);
+    drag_by(&mut app, &w, at, (0.0, -20.0));
+    let region = wait_for_label_like(&mut app, &w, "Region tone on ", "gain +5.0 dB");
+    wait_for_undo(&mut app, &w, "Region Gain");
+    // The top left corner, 40 points right.
+    let at = (side(&region, "x") + 1.0, side(&region, "y") + 2.0);
+    drag_by(&mut app, &w, at, (40.0, 0.0));
+    wait_for_undo(&mut app, &w, "Fade In");
+    wait_for_label_like(&mut app, &w, "Region tone on ", "gain +5.0 dB, fades");
+
+    let path = home.path().join("dragged.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": path}));
+    let saved = core_model::file::load(&path).unwrap();
+    let regions: Vec<(f32, u64)> = saved
+        .sequences()
+        .values()
+        .flat_map(|s| &s.lanes)
+        .filter_map(|l| l.active())
+        .flat_map(|t| t.events.values())
+        .filter_map(|e| match &e.body {
+            EventBody::AudioRegion {
+                gain_db, fade_in, ..
+            } => Some((*gain_db, fade_in.length_frames)),
+            _ => None,
+        })
+        .collect();
+    let [(gain, fade)] = regions[..] else {
+        panic!("one region: {regions:?}");
+    };
+    assert!((gain - 5.0).abs() < 1e-3, "{gain}");
+    assert!(fade > 0, "{fade}");
+
+    // The Piano Roll's strip. A click below the tracks clears the
+    // selection, so the roll opens on the sequence. The Expression pane
+    // goes off: it leaves the strip no room in the default bottom pane.
+    let canvas = wait_in_tree(&mut app, &w, "the arrangement", |n| {
+        find_group(n, "Arrangement")
+    });
+    let (x, y) = (
+        side(&canvas, "x") + 30.0,
+        side(&canvas, "y") + side(&canvas, "height") - 10.0,
+    );
+    app.call("ui.click", json!({"window": w, "point": {"x": x, "y": y}}));
+    wait_for_state(&mut app, &w, "selection", |s| s["lanes"] == json!([]));
+    app.call(
+        "command.run",
+        json!({"id": "editors.piano_roll", "window": w}),
+    );
+    wait_for_editor(&mut app, &w, "the roll on the sequence", |e| {
+        e["detail"]["kind"] == "piano_roll"
+            && e["detail"]["seq"] == seq
+            && e["detail"]["lane"].is_null()
+    });
+    let toggle = wait_in_tree(&mut app, &w, "the Expression toggle", |n| {
+        find_node(n, "Expression").filter(|b| b["role"] == "button")
+    });
+    click_middle(&mut app, &w, &toggle);
+    let in_strip = |n: &Value, gain: &str| {
+        strip_nodes(n, "Region tone on ")?
+            .into_iter()
+            .find(|r| r["label"].as_str().is_some_and(|l| l.contains(gain)))
+    };
+    let region = wait_in_tree(&mut app, &w, "the strip's region", |n| {
+        in_strip(n, "gain +5.0 dB").filter(|r| side(r, "height") >= 7.0)
+    });
+    let at = (centre(&region).0, side(&region, "y") + 1.0);
+    drag_by(&mut app, &w, at, (0.0, -12.0));
+    wait_in_tree(&mut app, &w, "the strip's region at +8 dB", |n| {
+        in_strip(n, "gain +8.0 dB")
+    });
+    undo_one_step(&mut app, &w, "Region Gain", &json!("Fade In"));
+    wait_in_tree(&mut app, &w, "the strip's region back", |n| {
+        in_strip(n, "gain +5.0 dB")
+    });
+    // The arrangement's two drags were one step each.
+    undo_one_step(&mut app, &w, "Fade In", &json!("Region Gain"));
+    undo_one_step(&mut app, &w, "Region Gain", &json!("Import Audio"));
     app.quit();
 }
