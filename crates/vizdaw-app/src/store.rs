@@ -159,6 +159,9 @@ pub struct DocumentStore {
     /// The alerts waiting to show, oldest first, each with the document
     /// whose window shows it (`None`: the front window).
     alerts: VecDeque<(Option<DocId>, AlertItem)>,
+    /// The alerts among them that tell the user something no call or job
+    /// did ([`post_notice`](Self::post_notice)), by id.
+    notices: HashSet<u64>,
     last_failure: Option<String>,
     default_format: ProjectFormatRow,
     /// Settings › Recording's defaults: every document made from now on
@@ -226,6 +229,7 @@ impl DocumentStore {
             key_window: None,
             recent_key: Vec::new(),
             alerts: VecDeque::new(),
+            notices: HashSet::new(),
             last_failure: None,
             default_format: crate::formats::FALLBACK_FORMAT,
             record_defaults: crate::record::RecordDefaults::default(),
@@ -556,6 +560,21 @@ impl DocumentStore {
     /// none is dropped. A store alert: the front window shows it.
     pub fn post_alert(&mut self, item: AlertItem) {
         self.alerts.push_back((None, item));
+    }
+
+    /// As [`post_alert`](Self::post_alert), for news no call or job
+    /// raised (the launch's Recovered Recordings): the control channel
+    /// never takes it as a call's or a job's failure ([`is_notice`]).
+    ///
+    /// [`is_notice`]: Self::is_notice
+    pub fn post_notice(&mut self, item: AlertItem) {
+        self.notices.insert(item.id);
+        self.post_alert(item);
+    }
+
+    /// Whether alert `id` was posted with [`post_notice`](Self::post_notice).
+    pub fn is_notice(&self, id: u64) -> bool {
+        self.notices.contains(&id)
     }
 
     /// As [`post_alert`](Self::post_alert), shown in `doc`'s own window

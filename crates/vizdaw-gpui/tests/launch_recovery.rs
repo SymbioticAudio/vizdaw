@@ -250,6 +250,12 @@ fn under_the_channel_it_is_an_alert_to_report(cx: &mut TestAppContext) {
     assert_eq!(shown(cx), []);
     assert!(!cx.has_pending_prompt());
     assert_eq!(waiting(cx), Some(told()));
+    // A notice: no job or call takes it for its own answer.
+    let notice = cx.update(|cx| {
+        let s = AppState::global(cx).read(cx);
+        s.store.alert().is_some_and(|a| s.store.is_notice(a.id))
+    });
+    assert!(notice);
 }
 
 /// The message stays at the front of the store's alerts under the channel,
@@ -276,6 +282,27 @@ fn the_waiting_message_hides_no_failure_from_the_channel(cx: &mut TestAppContext
     let e = run(cx, "file.create_demo").expect_err("no demo");
     assert!(e.message.ends_with("no demo today"), "{e:?}");
     assert_eq!(waiting(cx), Some(told()), "still there to report");
+    // A song not made with no alert of its own (review M-3): its own
+    // words, and nothing older is taken for them.
+    core.fail_next(
+        "new_demo",
+        VizError::Io {
+            message: "no demo today".into(),
+        },
+    );
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |s, _| {
+            s.store
+                .post_alert(vizdaw_app::AlertItem::new("Earlier", "older"))
+        })
+    });
+    let e = run(cx, "file.create_demo").expect_err("no demo");
+    assert!(e.message.ends_with("no demo today"), "{e:?}");
+    let left: Vec<String> = cx.update(|cx| {
+        let s = AppState::global(cx).read(cx);
+        s.store.alerts().map(|(_, a)| a.title.clone()).collect()
+    });
+    assert_eq!(left, [TITLE, "Earlier"]);
     // And a command that works is not refused for it.
     run(cx, "track.new_midi").expect("it ran");
     assert_eq!(waiting(cx), Some(told()));

@@ -870,25 +870,28 @@ pub(super) fn run_app(
     match id {
         "file.new" => {
             let f = formats::new_project_format(args, app.read(cx).store.default_format())?;
+            let before = super::alert_id(cx);
             let doc = app.update(cx, |s, cx| {
                 cx.notify();
                 s.store.new_project(f)
             });
-            made(id, doc, cx)
+            made(id, doc, before, cx)
         }
         "file.create_demo" => {
+            let before = super::alert_id(cx);
             let doc = app.update(cx, |s, cx| {
                 cx.notify();
                 s.store.new_demo()
             });
-            made(id, doc, cx)
+            made(id, doc, before, cx)
         }
         "file.create_demo_audio" => {
+            let before = super::alert_id(cx);
             let doc = app.update(cx, |s, cx| {
                 cx.notify();
                 s.store.new_demo_audio()
             });
-            made(id, doc, cx)
+            made(id, doc, before, cx)
         }
         "file.open" => {
             let Some(path) = formats::text(id, args, "path")? else {
@@ -940,12 +943,13 @@ pub(super) fn open_answered(
 
 /// `app.new_demo {audio: true}`: the demo with audio, in a window.
 pub(super) fn new_demo_audio(cx: &mut App) -> Result<Value, ControlError> {
+    let before = super::alert_id(cx);
     let doc = AppState::global(cx).update(cx, |s, cx| {
         cx.notify();
         s.store.new_demo_audio()
     });
     let Some(doc) = doc else {
-        return Err(made_nothing("app.new_demo", cx));
+        return Err(made_nothing("app.new_demo", before, cx));
     };
     let h = show(doc, cx)?;
     super::opened(h, cx)
@@ -976,22 +980,22 @@ fn recovery_answers(
 
 /// Swift `ControlCommands.made`: the window of `doc`, or the store's
 /// alert ("title: message"), or "<id> made no document.".
-fn made(id: &str, doc: Option<DocId>, cx: &mut App) -> Result<Value, ControlError> {
+fn made(
+    id: &str,
+    doc: Option<DocId>,
+    before: Option<u64>,
+    cx: &mut App,
+) -> Result<Value, ControlError> {
     match doc {
         Some(doc) => shown(id, doc, cx),
-        None => Err(made_nothing(id, cx)),
+        None => Err(made_nothing(id, before, cx)),
     }
 }
 
-fn made_nothing(id: &str, cx: &mut App) -> ControlError {
-    // The newest: an older one may wait in front (`super::alert_id`).
-    let a = super::alert_id(cx).and_then(|id| {
-        AppState::global(cx).update(cx, |s, cx| {
-            cx.notify();
-            s.store.take_alert_id(id)
-        })
-    });
-    match a {
+/// The alert the call raised since `before` ([`super::alert_id`]), or
+/// "<id> made no document.". Never an older one.
+fn made_nothing(id: &str, before: Option<u64>, cx: &mut App) -> ControlError {
+    match super::take_new_alert(before, cx) {
         Some(a) => ControlError::new(ErrorCode::Failed, format!("{}: {}", a.title, a.message)),
         None => ControlError::new(ErrorCode::Failed, format!("{id} made no document.")),
     }

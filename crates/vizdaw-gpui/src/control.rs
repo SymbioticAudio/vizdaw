@@ -2037,21 +2037,36 @@ fn opened(h: WindowHandle<DocumentWindow>, cx: &App) -> Result<Value, ControlErr
     Ok(json!({ "doc": doc_id(doc), "window": number(h) }))
 }
 
-/// The newest store alert, to see whether a call raises another. Not the
-/// first: one may wait there for ever under the channel (the launch's
-/// Recovered Recordings), and a failure is posted behind it.
+/// The store alerts a call may raise, oldest first: not the notices
+/// (`post_notice`), which no call raised.
+fn call_alerts(s: &vizdaw_app::DocumentStore) -> Vec<u64> {
+    s.alerts()
+        .map(|(_, a)| a.id)
+        .filter(|id| !s.is_notice(*id))
+        .collect()
+}
+
+/// The newest store alert a call could have raised, to see whether a call
+/// raises another. Not the first: one may wait there for ever under the
+/// channel (the launch's Recovered Recordings), and a failure is posted
+/// behind it.
 fn alert_id(cx: &App) -> Option<u64> {
-    let s = AppState::global(cx).read(cx);
-    s.store.alerts().last().map(|(_, a)| a.id)
+    call_alerts(&AppState::global(cx).read(cx).store)
+        .last()
+        .copied()
 }
 
 /// The first store alert posted after `before` ([`alert_id`] then), taken
-/// so it is not shown.
+/// so it is not shown; none when `before` is no longer waiting (it was
+/// taken meanwhile, so what follows it cannot be told apart).
 fn take_new_alert(before: Option<u64>, cx: &mut App) -> Option<vizdaw_app::AlertItem> {
     AppState::global(cx).update(cx, |s, cx| {
-        let ids: Vec<u64> = s.store.alerts().map(|(_, a)| a.id).collect();
-        let old = ids.iter().position(|id| Some(*id) == before);
-        let new = *ids.get(old.map_or(0, |i| i + 1))?;
+        let ids = call_alerts(&s.store);
+        let at = match before {
+            None => 0,
+            Some(b) => ids.iter().position(|id| *id == b)? + 1,
+        };
+        let new = *ids.get(at)?;
         cx.notify();
         s.store.take_alert_id(new)
     })

@@ -11017,5 +11017,10 @@ fn gpui_rescues_an_untitled_recording_after_a_crash() {
     let s = app.call("state.get", json!({"target": "windows"}));
     assert_eq!(s["alerts"], json!([]), "{s}");
     assert_eq!(files_in(&recovered), [take]);
+    let folders: Vec<_> = std::fs::read_dir(&recovered)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(folders, ["Untitled"], "one folder, no second");
     app.quit();
 }

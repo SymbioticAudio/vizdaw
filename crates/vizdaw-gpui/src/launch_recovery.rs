@@ -73,7 +73,8 @@ fn log(line: &str) {
 
 fn post(line: &str, cx: &mut App) {
     AppState::global(cx).update(cx, |s, cx| {
-        s.store.post_alert(AlertItem::new(RECOVERY_TITLE, line));
+        // Never a call's or a job's answer under either channel.
+        s.store.post_notice(AlertItem::new(RECOVERY_TITLE, line));
         cx.notify();
     });
 }
