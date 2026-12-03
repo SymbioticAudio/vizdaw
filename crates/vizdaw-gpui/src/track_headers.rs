@@ -45,6 +45,7 @@ use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
 use vizdaw_app::mixer::MixerMath;
 use vizdaw_app::mixer::StripPalette;
 use vizdaw_app::take_commands::{self, takes_menu};
+use vizdaw_app::theme::{Theme, TypeStyle, TypeWeight};
 use vizdaw_app::track_routing::RoutingRow;
 use vizdaw_app::track_routing::mpe::{self, MpeChoice};
 use vizdaw_app::view::StripFocus;
@@ -57,6 +58,7 @@ use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::control;
 use crate::icons::{SIZE, icon};
 use crate::input_picker::{self, Picked, PickerRow};
+use crate::legend::Typed as _;
 use crate::menus::RunCommand;
 use crate::registry::RegistryScope;
 use crate::routing_picker;
@@ -698,6 +700,33 @@ pub struct HeadersState<'a> {
     pub vertical_offset: f32,
 }
 
+/// The type a header row draws in (Swift `LaneHeaderView.draw`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeaderType {
+    /// The track's name: body, medium.
+    pub name: TypeStyle,
+    /// The input and routing rows: label, at the theme's weight.
+    pub rows: TypeStyle,
+    /// The monitor, M, S and R toggles: caption, bold.
+    pub toggles: TypeStyle,
+}
+
+/// The header rows' type in `t`.
+pub fn header_type(t: &Theme) -> HeaderType {
+    let s = &t.type_scale;
+    HeaderType {
+        name: TypeStyle {
+            size: s.body.size,
+            weight: TypeWeight::Medium,
+        },
+        rows: s.label,
+        toggles: TypeStyle {
+            size: s.caption.size,
+            weight: TypeWeight::Bold,
+        },
+    }
+}
+
 /// A row's controls (Swift `LaneHeaderLayout.controls`): x, y from the
 /// row's top, width, height.
 pub(crate) mod place {
@@ -840,6 +869,7 @@ impl TrackHeaders {
             .filter(|r| r.lane == id)
             .map(|r| r.field.clone());
         let (nx, _, nw, _) = place::NAME;
+        let ty = header_type(crate::appearance::current());
         let name = match renaming {
             // The field, a little larger than the name (Swift
             // `insetBy(dx: -2, dy: -2)`).
@@ -854,7 +884,7 @@ impl TrackHeaders {
                 .items_center()
                 .gap(px(4.))
                 .overflow_hidden()
-                .text_sm()
+                .type_size(ty.name)
                 // The name gives the badge its room (Swift
                 // `LaneHeaderView`: `SIDE` and 4 points).
                 .child(
@@ -887,7 +917,7 @@ impl TrackHeaders {
                 .items_center()
                 .justify_center()
                 .round_sm()
-                .text_xs()
+                .type_size(ty.toggles)
                 .cursor_pointer()
                 .bg(rgb(monitor_colours(lane.monitor).0))
                 .text_color(rgb(monitor_colours(lane.monitor).1))
@@ -906,7 +936,7 @@ impl TrackHeaders {
             .flex()
             .items_center()
             .cursor_pointer()
-            .text_xs()
+            .type_size(ty.rows)
             .text_color(rgb(colors::dim()))
             .child(
                 div()
@@ -1176,7 +1206,7 @@ fn toggle(
         .items_center()
         .justify_center()
         .round_sm()
-        .text_xs()
+        .type_size(header_type(crate::appearance::current()).toggles)
         .cursor_pointer()
         .bg(rgb(if on { on_color } else { colors::button() }))
         // Lit: the key ink that reads on the fill; off: the secondary text

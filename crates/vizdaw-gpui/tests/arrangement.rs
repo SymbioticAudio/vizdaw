@@ -1689,6 +1689,89 @@ fn an_audio_regions_waveform_goes_from_pending_to_ready(cx: &mut TestAppContext)
     // model tests show the reads run off the calling thread.)
 }
 
+/// The painted quads that lie inside `b` (window points).
+fn painted_in(s: &mut Setup, b: gpui::Bounds<Pixels>) -> Vec<gpui::Quad> {
+    s.cx.update(|window, _| {
+        let b = b.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| b.intersect(&q.bounds) == q.bounds)
+            .collect()
+    })
+}
+
+/// A region takes its track's strip colour with Show channel colour bars
+/// off (Swift `LaneHeaderView.swift:21`: the bars go, the tints stay):
+/// Vox's block and region in the arrangement, and the region in the
+/// Audio Editor, are filled with `region_fill_of` its red. The header's
+/// bar shows with the bars on only.
+#[gpui::test]
+fn tints_show_with_colour_bars_off(cx: &mut TestAppContext) {
+    use gpui::{Background, Hsla};
+    use vizdaw_ffi::mixer::{StripKindRow, SwatchRow};
+    use vizdaw_gpui::arrangement::colors::region_fill_of;
+    use vizdaw_gpui::strip_palette::{Bar, tokens};
+    let f = with_region(None);
+    // A block wider than its region, so each is painted apart.
+    f.set_blocks(3, VOX, vec![events_block(0, 2 * BAR, &[KICK])]);
+    f.edit_mixer(|m| {
+        let mut vox =
+            vizdaw_app::testing::strip_row(70, "Vox", StripKindRow::AudioPath { path: 7 });
+        vox.colour = Some(SwatchRow::Red);
+        m.strips.push(vox);
+    });
+    let mut s = setup(cx, f);
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.mixer(doc);
+        a.set_colour_bars(false, cx);
+    });
+    s.cx.run_until_parked();
+    let red = Bar::Swatch(SwatchRow::Red);
+    let tint = Background::from(region_fill_of(Some(red)));
+    let bar = Background::from(Hsla::from(tokens().resolve(red)));
+    assert_ne!(tint, Background::from(region_fill_of(None)));
+    let has = |quads: &[gpui::Quad], b: Background| quads.iter().any(|q| q.background == b);
+    for on in [false, true] {
+        let block = s
+            .element("button", "Block on Vox, bars 1 to 2, 1 event")
+            .bounds;
+        let region = s.element("button", KICK_LABEL).bounds;
+        let in_block = painted_in(&mut s, block.dilate(px(1.)));
+        let in_region = painted_in(&mut s, region.dilate(px(1.)));
+        assert!(has(&in_block, tint), "bars {on}: the block's fill");
+        assert!(has(&in_region, tint), "bars {on}: the region's fill");
+        let untinted = Background::from(region_fill_of(None));
+        assert!(!has(&in_block, untinted), "bars {on}: untinted");
+        let headers = s.element("group", "Track Headers").bounds;
+        assert_eq!(
+            has(&painted_in(&mut s, headers), bar),
+            on,
+            "the header's bar"
+        );
+        s.app.update(&mut s.cx, |a, cx| a.set_colour_bars(true, cx));
+        s.cx.run_until_parked();
+    }
+    // The Audio Editor (⌘5) on the region, bars off.
+    s.app
+        .update(&mut s.cx, |a, cx| a.set_colour_bars(false, cx));
+    s.model_mut(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 360.));
+    s.keys("secondary-5");
+    s.model_mut(|d| {
+        d.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![],
+            events: vec![KICK],
+        })
+    });
+    let pane = s.element("group", "Audio Editor Pane").bounds;
+    assert!(
+        has(&painted_in(&mut s, pane), tint),
+        "the Audio Editor's region"
+    );
+}
+
 /// An offline region reads `offline`, says so in its label and is never
 /// asked for.
 #[gpui::test]

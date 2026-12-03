@@ -1129,3 +1129,44 @@ fn the_readouts_read_in_every_theme() {
         assert!(label >= floor, "{id}: label {label}");
     }
 }
+
+/// The track headers take the type scale (Swift `LaneHeaderView`): the
+/// name in body, medium; the input and routing rows in label at the
+/// theme's weight; the M, S, R and monitor toggles in caption, bold. The
+/// rows draw from `header_type`, and no fixed size is left in them.
+#[test]
+fn track_headers_take_the_type_scale() {
+    use vizdaw_app::theme::{TypeStyle, TypeWeight};
+    use vizdaw_gpui::track_headers::header_type;
+    let style = |size: f32, weight: TypeWeight| TypeStyle { size, weight };
+    for id in IDS {
+        let t = theme(id).unwrap();
+        let h = header_type(t);
+        let s = &t.type_scale;
+        assert_eq!(h.name, style(s.body.size, TypeWeight::Medium), "{id}");
+        assert_eq!(h.rows, s.label, "{id}");
+        assert_eq!(h.toggles, style(s.caption.size, TypeWeight::Bold), "{id}");
+        // The sizes the plan read from the themes.
+        let rows = match id {
+            "flat" => TypeWeight::Semibold,
+            "symbiotic" => TypeWeight::Bold,
+            _ => TypeWeight::Medium,
+        };
+        assert_eq!(h.name, style(13., TypeWeight::Medium), "{id}");
+        assert_eq!(h.rows, style(11., rows), "{id}");
+        assert_eq!(h.toggles, style(10., TypeWeight::Bold), "{id}");
+    }
+    for file in ["track_headers.rs", "routing_picker.rs"] {
+        let src =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file))
+                .unwrap();
+        let code = code_of(&src);
+        for fixed in [".text_sm()", ".text_xs()"] {
+            assert!(!code.contains(fixed), "{file}: {fixed}");
+        }
+        assert!(
+            code.contains("header_type("),
+            "{file} draws from header_type"
+        );
+    }
+}

@@ -55,6 +55,8 @@ use crate::region_drawing::{
 };
 use crate::registry::{ChildRecorder, RegistryScope};
 use crate::shell::DocumentWindow;
+use crate::strip_palette::Bar;
+use crate::track_headers::lane_bars;
 use crate::transport_bar::colors as bar_colors;
 
 /// The Audio Editor's colours (`E/EditorTheme.swift:162-173`), read from
@@ -149,6 +151,9 @@ pub(crate) struct CanvasState {
     /// What the editor shows, and the rows held for it.
     want: Option<AudioWant>,
     look: Option<AudioWaveLook>,
+    /// The region's track's strip colour, shown with the colour bars off
+    /// too (Swift `AudioEditorCanvas.swift:423`).
+    tint: Option<Bar>,
     app: Entity<AppState>,
     doc: DocId,
 }
@@ -157,6 +162,16 @@ impl CanvasState {
     pub(crate) fn of(d: &DocumentModel, region: EditedRegion, mixer: &MixerRef) -> Self {
         let want = d.audio_want();
         let look = want.as_ref().map(|w| d.audio_wave(w));
+        let lane = d.lanes().iter().find(|l| l.id == region.lane.1);
+        let tint = match (lane, d.mixer()) {
+            (Some(l), Some(m)) => lane_bars(
+                std::slice::from_ref(l),
+                m.destinations(),
+                &m.snapshot().strips,
+                true,
+            )[0],
+            _ => None,
+        };
         CanvasState {
             region,
             axis: d.audio_axis(),
@@ -165,6 +180,7 @@ impl CanvasState {
             shown_region: d.audio_shown_region(),
             want,
             look,
+            tint,
             app: mixer.app.clone(),
             doc: mixer.doc,
         }
@@ -241,6 +257,7 @@ struct RegionPaint {
     clips: Vec<Rect>,
     cross: Vec<(Point, Point)>,
     pill: Option<(Rect, Label)>,
+    tint: Option<Bar>,
 }
 
 /// A handle as drawn: its fill, and a trim edge's line.
@@ -536,6 +553,7 @@ impl CanvasState {
                     clips,
                     cross,
                     pill,
+                    tint: self.tint,
                 });
             }
         }
@@ -741,8 +759,9 @@ impl Prepared {
         }
         if let Some(reg) = &b.region {
             let v = reg.vis;
-            // The region's fill, as the arrangement fills a region.
-            window.paint_quad(fill(r(v), colors::region_fill()));
+            // The region's fill, in its track's colour, as the
+            // arrangement fills a region.
+            window.paint_quad(fill(r(v), colors::region_fill_of(reg.tint)));
             window.with_content_mask(Some(mask(v)), |window| {
                 // The shaped waveform.
                 if let (Some(heard), Some(span)) = (&reg.heard, b.span)

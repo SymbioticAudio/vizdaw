@@ -220,6 +220,135 @@ fn colour_bars_off_hides_the_bars(cx: &mut TestAppContext) {
     assert!(colour_bars());
 }
 
+/// Swift `EditorTheme.regionFill(tint:)` (owner G1 Q2): a region on a
+/// track whose strip is red is filled with the red, as translucent as the
+/// theme's region fill and at most 0.45; a track that plays nowhere takes
+/// `graph.fill`. A reference block stays purple, and a muted block keeps
+/// the 0.4 factor, tinted or not.
+#[gpui::test]
+fn a_region_takes_its_tracks_colour(cx: &mut TestAppContext) {
+    use gpui::{Hsla, rgb};
+    app(cx);
+    let lanes = vec![lane_row(1, "Kick", false), {
+        let mut l = lane_row(2, "Pad", false);
+        l.audio_out = Some(7);
+        l
+    }];
+    let mut red = strip_row(10, "Pad", StripKindRow::AudioPath { path: 7 });
+    red.colour = Some(SwatchRow::Red);
+    let tints = lane_bars(&lanes, &[], &[red], true);
+    let (nowhere, pad) = (tints[0], tints[1]);
+    assert_eq!(nowhere, None, "a track that plays nowhere has no tint");
+    assert!(pad.is_some());
+    for (id, alpha) in [
+        ("classic-light", 0.45),
+        ("studio-dark", f32::from(0x59u8) / 255.),
+    ] {
+        let t = use_theme(cx, id);
+        let want = Hsla::from(rgb(t.swatch.red.rgb)).opacity(alpha);
+        assert_eq!(colors::region_fill_of(pad), want, "{id}");
+        assert_eq!(
+            colors::region_fill_of(nowhere),
+            colors::paint(t.graph.fill),
+            "{id}"
+        );
+        assert_eq!(colors::region_fill_of(nowhere), colors::region_fill());
+        // The block the regions sit in takes the same fill; muted, 0.4
+        // of it.
+        assert_eq!(colors::block_fill(false, false, pad), want, "{id}");
+        assert_eq!(
+            colors::block_fill(false, true, pad),
+            want.opacity(colors::MUTED_ALPHA),
+            "{id}"
+        );
+        assert_eq!(colors::MUTED_ALPHA, 0.4);
+        // A reference block is purple at 0.30, whatever its track.
+        let purple = Hsla::from(rgb(t.swatch.purple.rgb)).opacity(colors::REFERENCE_ALPHA);
+        for tint in [nowhere, pad] {
+            assert_eq!(colors::block_fill(true, false, tint), purple, "{id}");
+            assert_eq!(
+                colors::block_fill(true, true, tint),
+                purple.opacity(0.4),
+                "{id}"
+            );
+        }
+    }
+}
+
+/// A region's waveform (`graph.line` at 0.65) shows on its fill as drawn
+/// (the region over its block over the canvas), untinted and on every
+/// swatch and strip-kind colour, in every theme: Swift's own pairs, the
+/// least being Studio Dark's and Console's yellow (owner M45 looks at
+/// them).
+#[gpui::test]
+fn waveforms_show_on_every_tint(cx: &mut TestAppContext) {
+    use gpui::{Hsla, rgb};
+    use vizdaw_gpui::appearance::composite;
+    use vizdaw_gpui::strip_palette::Bar;
+    app(cx);
+    let swatches = [
+        SwatchRow::Red,
+        SwatchRow::Orange,
+        SwatchRow::Yellow,
+        SwatchRow::Green,
+        SwatchRow::Teal,
+        SwatchRow::Blue,
+        SwatchRow::Purple,
+        SwatchRow::Pink,
+    ];
+    let kinds = [
+        StripColourRow::Channel,
+        StripColourRow::Instrument,
+        StripColourRow::AuxReturn,
+        StripColourRow::Bus,
+        StripColourRow::Master,
+    ];
+    let tints: Vec<Option<Bar>> = std::iter::once(None)
+        .chain(swatches.map(|c| Some(Bar::Swatch(c))))
+        .chain(kinds.map(|k| Some(Bar::Cap(k))))
+        .collect();
+    let mut least = vec![];
+    for id in [
+        "classic-light",
+        "studio-dark",
+        "flat",
+        "console",
+        "symbiotic",
+        "eg13",
+    ] {
+        let t = use_theme(cx, id);
+        let canvas = t.surface.inset.rgb;
+        let fill_alpha = f32::from(t.graph.fill.alpha) / 255.;
+        for tint in &tints {
+            let (colour, alpha) = match tint {
+                None => (t.graph.fill.rgb, fill_alpha),
+                Some(b) => {
+                    let c = tokens().resolve(*b);
+                    let c = ((c.r * 255.).round() as u32) << 16
+                        | ((c.g * 255.).round() as u32) << 8
+                        | (c.b * 255.).round() as u32;
+                    (c, fill_alpha.min(0.45))
+                }
+            };
+            // The function the drawing calls gives this fill.
+            assert_eq!(
+                colors::region_fill_of(*tint),
+                Hsla::from(rgb(colour)).opacity(alpha),
+                "{id} {tint:?}"
+            );
+            let block = composite(colour, alpha, canvas);
+            let drawn = composite(colour, alpha, block);
+            let wave = composite(t.graph.line.rgb, colors::WAVEFORM_ALPHA, drawn);
+            let c = contrast(wave, drawn);
+            least.push((c, format!("{id} {tint:?}")));
+            assert!(c >= 1.6, "{id} {tint:?}: {c:.2}");
+        }
+    }
+    assert_eq!(colors::WAVEFORM_ALPHA, 0.65);
+    least.sort_by(|a, b| a.0.total_cmp(&b.0));
+    eprintln!("the least waveform pairs: {:?}", &least[..4]);
+}
+
 #[gpui::test]
 fn a_plugin_window_header_takes_the_theme(cx: &mut TestAppContext) {
     app(cx);

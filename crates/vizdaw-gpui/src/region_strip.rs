@@ -277,6 +277,8 @@ fn prepare(
                     selected,
                     handles: state.tool == Tool::Arrow,
                     wave: wave_of(look, r, axis),
+                    // Untinted, as Swift's strip.
+                    tint: None,
                 },
                 label: look.label.clone(),
             });
