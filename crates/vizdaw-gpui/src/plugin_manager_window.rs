@@ -19,7 +19,7 @@ use gpui::{
 use vizdaw_app::plugin_browser::SEARCH;
 use vizdaw_app::plugin_manager::{
     CLEAR_BLOCKLIST, COLUMNS, Click, FOOTER, FormatFilter, ManagerRow, PluginManagerModel,
-    RESCAN_ALL, RESCAN_SELECTED, REVEAL, TITLE,
+    RESCAN_ALL, RESCAN_SELECTED, REVEAL, TITLE, formats_off_line,
 };
 
 use crate::app_state::AppState;
@@ -455,6 +455,14 @@ impl Render for PluginManagerWindow {
         let mut scope = RegistryScope::root(&self.registry);
         let toolbar = self.toolbar(&mut scope, window, cx);
         let table = self.table(&mut scope, cx);
+        let off = AppState::global(cx).read(cx).plugins.formats_off();
+        let off = formats_off_line(off).map(|line| {
+            div()
+                .relative()
+                .text_color(rgb(t.state_warning))
+                .child(line.clone())
+                .child(scope.control("text", &line, true))
+        });
         let footer = div()
             .relative()
             .flex_none()
@@ -463,8 +471,13 @@ impl Render for PluginManagerWindow {
             .text_color(rgb(t.text_secondary))
             .border_t_1()
             .border_color(rgb(t.surface_separator))
-            .child(FOOTER)
-            .child(scope.control("text", FOOTER, true));
+            .children(off)
+            .child(
+                div()
+                    .relative()
+                    .child(FOOTER)
+                    .child(scope.control("text", FOOTER, true)),
+            );
         crate::co_producer::probe::watch_input(div())
             .id("plugin-manager")
             .track_focus(&self.focus)

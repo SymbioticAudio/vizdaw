@@ -98,6 +98,32 @@ pub fn format_label(format: PluginFormatTag) -> &'static str {
     }
 }
 
+/// The formats, in the order every picker lists their folders. (A Linux
+/// catalog has no AU, so its pickers have no such folder.)
+pub const FORMATS: [PluginFormatTag; 3] = [
+    PluginFormatTag::Au,
+    PluginFormatTag::Clap,
+    PluginFormatTag::Vst3,
+];
+
+/// The formats this platform has: AU only on macOS.
+pub fn platform_formats() -> &'static [PluginFormatTag] {
+    if cfg!(target_os = "macos") {
+        &FORMATS
+    } else {
+        &FORMATS[1..]
+    }
+}
+
+/// A format's folder in the plug-in pickers.
+pub fn format_folder(format: PluginFormatTag) -> &'static str {
+    match format {
+        PluginFormatTag::Au => "AU Plug-ins",
+        PluginFormatTag::Clap => "CLAP Plug-ins",
+        PluginFormatTag::Vst3 => "VST3 Plug-ins",
+    }
+}
+
 /// The catalog's key for `plugin`.
 pub fn plugin_key(plugin: &PluginRefRow) -> PluginKey {
     PluginKey {
@@ -137,6 +163,9 @@ pub struct AppPlugins {
     alerts: VecDeque<(String, String)>,
     /// Bumped whenever `rows` is read again.
     version: u64,
+    /// A format was switched on while a scan ran: what it has is looked
+    /// for when that ends.
+    scan_after: bool,
 }
 
 impl Default for AppPlugins {
@@ -149,6 +178,7 @@ impl Default for AppPlugins {
             progress: idle_progress(),
             alerts: VecDeque::new(),
             version: 0,
+            scan_after: false,
         }
     }
 }
@@ -249,6 +279,11 @@ impl AppPlugins {
                 self.read_rows();
             }
         }
+        if self.scan_after && !self.progress.running {
+            self.scan_after = false;
+            self.scan_new();
+            changed = true;
+        }
         self.take_problems();
         changed || self.alerts.len() != alerts
     }
@@ -257,6 +292,16 @@ impl AppPlugins {
     /// runs; `AppPlugins.swift:109-111`).
     pub fn scan_new(&mut self) {
         self.perform(SCAN_FAILED_TITLE, true, |c| c.scan(false));
+    }
+
+    /// A format was switched `on` or off in Settings (the core knows): the
+    /// rows are read again; on, what of it is not known is scanned, after
+    /// the scan that runs if one does (an off leaves that scan waiting: it
+    /// may be another format's).
+    pub fn format_switched(&mut self, on: bool) {
+        self.refresh();
+        self.scan_after |= on && self.live().is_some();
+        self.poll();
     }
 
     /// Scans every plug-in again ("Rescan All").

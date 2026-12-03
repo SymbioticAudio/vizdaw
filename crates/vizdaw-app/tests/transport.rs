@@ -360,6 +360,52 @@ fn the_readout_reads_tempo_and_meter_from_the_sequence_info() {
     assert_eq!(t.readout_of(&doc).texts.signature, "\u{2013}");
 }
 
+/// Stopped, the Tempo and Sig readouts are the shown sequence's at the
+/// playhead, also before anything played (the core then knows no sequence
+/// and says 120) and when another one played last: they show what a
+/// double-click on them edits. Rolling, they are the played one's.
+#[test]
+fn the_stopped_readouts_are_the_shown_sequences() {
+    use vizdaw_ffi::events::TempoPointRow;
+    let f = Arc::new(demo_fake());
+    let mut info = support::four_four(3);
+    let point = |bars: i64, bpm, ramp| TempoPointRow {
+        tick: bars * 61_440,
+        bpm,
+        ramp,
+    };
+    info.tempo = vec![
+        point(0, 98.5, false),
+        point(4, 100., true),
+        point(8, 140., false),
+    ];
+    info.meter[0].num = 3;
+    f.set_info(3, info);
+    let shown = |tick: i64, seq: Option<u64>, playing: bool| {
+        f.set_transport(|t| {
+            t.tick = tick;
+            t.seq = seq;
+            t.playing = playing;
+        });
+        let (doc, t) = setup(&f);
+        assert_eq!(doc.selected_seq(), Some(3));
+        let r = t.readout_of(&doc).texts;
+        (r.tempo, r.signature)
+    };
+    let text = |tempo: &str, sig: &str| (tempo.to_owned(), sig.to_owned());
+    assert_eq!(shown(0, None, false), text("98.50", "3/4"));
+    assert_eq!(shown(-5, None, false), text("98.50", "3/4"));
+    assert_eq!(
+        shown(6 * 61_440, Some(1), false),
+        text("120.00", "3/4"),
+        "up the ramp"
+    );
+    assert_eq!(shown(9 * 61_440, Some(1), false), text("140.00", "3/4"));
+    let (tempo, sig) = shown(0, Some(1), true);
+    assert_eq!(tempo, "120.00", "what plays, as the core says");
+    assert_ne!(sig, "3/4");
+}
+
 #[test]
 fn the_key_and_channel_paths_play_the_same_sequence() {
     let f = Arc::new(demo_fake());

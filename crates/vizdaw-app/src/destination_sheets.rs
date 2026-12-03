@@ -294,22 +294,37 @@ pub struct EditDestinationDraft {
     /// The port it played when the sheet opened (kept as a choice when it
     /// is offline).
     pub current_port: String,
+    /// That port's full name, when the destination was saved with the
+    /// short one and it means a connected port.
+    pub current_full: Option<String>,
 }
 
 impl EditDestinationDraft {
-    /// The ports the picker offers: the system's, then the current one
-    /// when the system no longer lists it.
+    /// The ports the picker offers: the system's (the current one as it is
+    /// saved, full or short), then the current one when the system no
+    /// longer lists it.
     pub fn port_choices(&self) -> Vec<String> {
         let mut v = self.ports.clone();
-        if !self.current_port.is_empty() && !self.ports.contains(&self.current_port) {
+        if let Some(p) = v
+            .iter_mut()
+            .find(|p| Some(&**p) == self.current_full.as_ref())
+        {
+            *p = self.current_port.clone();
+        }
+        if !self.current_port.is_empty() && !v.contains(&self.current_port) {
             v.push(self.current_port.clone());
         }
         v
     }
 
-    /// What the picker shows for `port`: an offline current port is marked
-    /// "(offline)".
+    /// What the picker shows for `port`: a current port saved by its short
+    /// name by its full one, an offline one marked "(offline)".
     pub fn port_title(&self, port: &str) -> String {
+        if port == self.current_port
+            && let Some(full) = &self.current_full
+        {
+            return full.clone();
+        }
         if port == self.current_port && !self.ports.iter().any(|p| p == port) {
             format!("{port} (offline)")
         } else {
@@ -340,6 +355,7 @@ pub fn begin_edit_destination(
         title: row.name.clone(),
         name: row.name,
         current_port: port.clone(),
+        current_full: None,
         port,
         channel: row.channel.unwrap_or(0).saturating_add(1),
         latency_text: ms_text(row.return_latency_ms),

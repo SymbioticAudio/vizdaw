@@ -18,6 +18,21 @@ pub const TIMEOUT_AU_V3: Duration = Duration::from_secs(30);
 /// Scans run at once.
 pub const PARALLEL: usize = 4;
 
+/// `vizdaw-scan`'s exit status for a crash is this plus the signal (204 for
+/// SIGILL, 4 … 211 for SIGSEGV, 11): the scanner catches the fatal signals
+/// and ends by itself, so the system makes no crash report. It is far from
+/// 2 (a failure message) and from a shell's 128 plus the signal. A plug-in
+/// could still call `exit` with it, so it counts only with the signal's
+/// [`crash_line`] on stderr; without the line it is a failure like any
+/// other status.
+pub const CRASH_STATUS: i32 = 200;
+
+/// The line the scanner's signal handler writes to stderr before it ends
+/// (it starts with a line break: a plug-in may have left a line open).
+pub fn crash_line(signal: i32) -> String {
+    format!("\nvizdaw-scan: the plug-in crashed (signal {signal})\n")
+}
+
 /// What `vizdaw-scan` prints on success (one JSON line on stdout).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,7 +51,8 @@ pub enum ScanReply {
 pub enum ScanOutcome {
     /// The scanner answered.
     Done(ScanReply),
-    /// The scanner died from a signal (`None`: unknown).
+    /// A signal ended the scanner (`None`: unknown), caught by its handler
+    /// ([`CRASH_STATUS`]) or not.
     Crashed(Option<i32>),
     /// It took longer than allowed and was killed.
     TimedOut,
@@ -107,6 +123,15 @@ fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
     }
 }
 
+/// The signal the scanner's handler caught, from its exit status and what
+/// is known of its stderr (`None`: the whole of it couldn't be read, so a
+/// missing line says nothing).
+fn caught_signal(status: &std::process::ExitStatus, stderr: Option<&str>) -> Option<i32> {
+    let sig = status.code()? - CRASH_STATUS;
+    let said = stderr.is_none_or(|e| e.contains(&crash_line(sig)));
+    ((1..32).contains(&sig) && said).then_some(sig)
+}
+
 /// Most output kept from each pipe.
 const MAX_OUTPUT: u64 = 1 << 20;
 /// How long to wait for the pipes to close once the scanner is gone.
@@ -164,11 +189,13 @@ fn run_command(mut cmd: Command, timeout: Duration) -> ScanOutcome {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
+            let mut rest = 0;
             if let Some(mut p) = p {
                 let _ = (&mut p).take(MAX_OUTPUT).read_to_end(&mut buf);
-                let _ = std::io::copy(&mut p, &mut std::io::sink());
+                rest = std::io::copy(&mut p, &mut std::io::sink()).unwrap_or(1);
             }
-            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+            // The text, and whether it is all there was.
+            let _ = tx.send((String::from_utf8_lossy(&buf).into_owned(), rest == 0));
         });
         rx
     };
@@ -201,12 +228,13 @@ fn run_command(mut cmd: Command, timeout: Duration) -> ScanOutcome {
     };
     // A helper that outlives the scanner may still hold the pipes: wait a
     // little, then go on with what we have (the threads detach).
-    let stdout = out.recv_timeout(DRAIN_WAIT).unwrap_or_default();
-    let stderr = err.recv_timeout(DRAIN_WAIT).unwrap_or_default();
+    let (stdout, _) = out.recv_timeout(DRAIN_WAIT).unwrap_or_default();
+    let (stderr, whole) = err.recv_timeout(DRAIN_WAIT).unwrap_or_default();
     let Some(status) = status else {
         return ScanOutcome::TimedOut;
     };
-    if let Some(sig) = signal_of(&status) {
+    let caught = || caught_signal(&status, whole.then_some(stderr.as_str()));
+    if let Some(sig) = signal_of(&status).or_else(caught) {
         return ScanOutcome::Crashed(Some(sig));
     }
     if !status.success() {
@@ -358,6 +386,56 @@ mod tests {
         let out = run_command(cmd, Duration::from_millis(300));
         assert_eq!(out, ScanOutcome::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    fn sh(script: &str) -> ScanOutcome {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        run_command(cmd, Duration::from_secs(20))
+    }
+
+    /// The scanner's own way to report a crash: the status and its line. A
+    /// death by signal still counts as one.
+    #[test]
+    fn a_caught_signal_and_a_death_by_signal_are_crashes() {
+        let line = "printf 'open line\\nvizdaw-scan: the plug-in crashed (signal 11)\\n' >&2";
+        assert_eq!(
+            sh(&format!("{line}; exit 211")),
+            ScanOutcome::Crashed(Some(11))
+        );
+        // SIGKILL, as the system makes no crash report (and shows no
+        // window) for it; which signal it was comes from the status.
+        assert_eq!(sh("kill -KILL $$"), ScanOutcome::Crashed(Some(9)));
+        use std::os::unix::process::ExitStatusExt;
+        for sig in [6, 11] {
+            let status = std::process::ExitStatus::from_raw(sig);
+            assert_eq!(signal_of(&status), Some(sig));
+        }
+        // The line can be lost past the output cap, or behind a helper
+        // that holds the pipe: the status alone has to do.
+        assert_eq!(
+            sh(&format!("head -c 1100000 /dev/zero >&2; {line}; exit 211")),
+            ScanOutcome::Crashed(Some(11))
+        );
+        assert_eq!(
+            sh(&format!("sleep 5 & {line}; exit 211")),
+            ScanOutcome::Crashed(Some(11))
+        );
+    }
+
+    /// The status without the line (or with another signal's) is a
+    /// plug-in's own `exit`, and the line without the status is nothing.
+    #[test]
+    fn a_status_without_its_line_is_a_failure() {
+        assert_eq!(
+            sh("exit 211"),
+            ScanOutcome::Failed("exit status exit status: 211".into())
+        );
+        let line = "printf '\\nvizdaw-scan: the plug-in crashed (signal 6)\\n' >&2";
+        for code in [2, 200, 211, 255] {
+            let got = sh(&format!("{line}; exit {code}"));
+            assert!(matches!(got, ScanOutcome::Failed(_)), "{code}: {got:?}");
+        }
     }
 
     #[test]

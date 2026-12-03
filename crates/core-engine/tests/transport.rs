@@ -1,7 +1,7 @@
 use core_engine::midi1::Midi1Msg;
 use core_engine::notes::ActiveNotes;
 use core_engine::schedule::TargetIdx;
-use core_engine::transport::{PlayState, Step, Transport};
+use core_engine::transport::{PlayEnd, PlayState, Step, Transport};
 
 /// Runs one block through the transport and returns its steps.
 fn block(t: &mut Transport, length: u64, frames: u32) -> Vec<Step> {
@@ -229,7 +229,7 @@ fn play_pos_and_boundary_follow_the_loop_and_the_end() {
 fn an_end_stops_playing_there_and_ignores_the_loop() {
     let mut t = Transport::new(0);
     t.loop_range = Some((0, 50));
-    t.end = Some(40);
+    t.end = PlayEnd::At(40);
     t.locate(10);
     t.play(1000);
     assert_eq!(t.play_pos(1000), Some(10));
@@ -250,13 +250,13 @@ fn an_end_stops_playing_there_and_ignores_the_loop() {
     assert!(t.take_ended());
     assert_eq!(t.pos, 40, "it stays at the end");
     // An end past the sequence end is the sequence end.
-    t.end = Some(5000);
+    t.end = PlayEnd::At(5000);
     t.locate(990);
     t.play(1000);
     assert_eq!(t.boundary(1000), Some(1000));
     // Without an end the loop is back.
     t.stop();
-    t.end = None;
+    t.end = PlayEnd::Sequence;
     t.locate(45);
     t.play(1000);
     assert_eq!(t.boundary(1000), Some(50));
@@ -267,7 +267,7 @@ fn an_end_stops_playing_there_and_ignores_the_loop() {
 #[test]
 fn an_end_past_the_sequence_end_ends_at_once() {
     let mut t = Transport::new(0);
-    t.end = Some(3000);
+    t.end = PlayEnd::At(3000);
     t.locate(2000);
     t.play(1000);
     assert_eq!(t.pos, 2000, "the start is kept, not reset to bar 1");
@@ -279,7 +279,64 @@ fn an_end_past_the_sequence_end_ends_at_once() {
     assert_eq!(t.state, PlayState::Stopped);
     assert!(t.take_ended());
     // Without an end, a start past the end is still bar 1.
-    t.end = None;
+    t.end = PlayEnd::Sequence;
     t.play(1000);
     assert_eq!(t.pos, 0);
+}
+
+/// An open end (a record pass over a derived length): the sequence end is
+/// no end, the loop is ignored, and a start at or past the end stays.
+#[test]
+fn an_open_end_plays_past_the_sequence_end() {
+    for from in [0, 990, 1000, 2000] {
+        let mut t = Transport::new(0);
+        t.loop_range = Some((0, 1000));
+        t.end = PlayEnd::Open;
+        t.locate(from);
+        t.play(1000);
+        assert_eq!(t.play_pos(1000), Some(from));
+        assert_eq!(t.boundary(1000), Some(u64::MAX), "nothing ahead");
+        assert_eq!(
+            block(&mut t, 1000, 64),
+            vec![Step::Play {
+                from,
+                to: from + 64,
+                offset: 0
+            }]
+        );
+        assert_eq!(t.state, PlayState::Playing);
+        assert!(!t.take_ended());
+    }
+    // The next Play's end counts again: past the sequence end is bar 1.
+    let mut t = Transport::new(0);
+    t.end = PlayEnd::Open;
+    t.locate(2000);
+    t.play(1000);
+    block(&mut t, 1000, 64);
+    t.stop();
+    t.end = PlayEnd::Sequence;
+    t.play(1000);
+    assert_eq!(t.pos, 0);
+    assert_eq!(t.boundary(1000), Some(1000));
+}
+
+/// The frame count's end is no overflow: playing ends there.
+#[test]
+fn an_open_end_does_not_overflow() {
+    let mut t = Transport::new(0);
+    t.end = PlayEnd::Open;
+    t.locate(u64::MAX - 10);
+    t.play(1000);
+    assert_eq!(
+        block(&mut t, 1000, 64),
+        vec![
+            Step::Play {
+                from: u64::MAX - 10,
+                to: u64::MAX,
+                offset: 0
+            },
+            Step::End { offset: 10 },
+            Step::Idle { len: 54 },
+        ]
+    );
 }

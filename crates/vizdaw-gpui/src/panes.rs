@@ -8,6 +8,7 @@
 //! some for the frame only (the layout keeps them shown).
 
 use crate::appearance::ThemedCorners as _;
+use crate::popup_list::popup_anchor;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, DispatchPhase, Div, Focusable, InteractiveElement, IntoElement,
@@ -792,10 +793,10 @@ fn choice_menu(
     .with_priority(1)
     .into_any_element();
     let current = state.choice(side);
-    let mut list = crate::arrangement::menu_list("pane-menu");
+    let mut list = crate::arrangement::menu_list("pane-menu", scope);
     for (row, choice) in Choice::all(side, state.main).into_iter().enumerate() {
         let on = current == choice;
-        list = list.child(
+        list = list.row(
             div()
                 .id(("pane-choice", row))
                 .relative()
@@ -810,13 +811,14 @@ fn choice_menu(
                 ))
                 .child(scope.control_selected("menuitem", choice.title(), true, None, on))
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_pane(side, choice, cx))),
+            on,
         );
     }
     let list = div()
         .absolute()
         .top_full()
         .left_0()
-        .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+        .child(deferred(popup_anchor().child(list)).with_priority(2))
         .into_any_element();
     vec![backdrop, list]
 }

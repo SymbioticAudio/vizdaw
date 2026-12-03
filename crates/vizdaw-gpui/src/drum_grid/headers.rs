@@ -37,6 +37,7 @@ use vizdaw_ffi::drum::{DrumBandKindRow, DrumLaneRow, DrumSpotRow};
 
 use super::{DrumGridState, DrumGridView, HEADER_WIDTH, ROWS_GROUP};
 use crate::arrangement::{colors, menu_list, menu_separator, with_alpha};
+use crate::popup_list::popup_anchor;
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
 use crate::text_input::{TextInput, TextInputEvent};
@@ -402,7 +403,7 @@ fn row_menu(
     )
     .with_priority(1)
     .into_any_element();
-    let mut list = menu_list("drum-row-menu");
+    let mut list = menu_list("drum-row-menu", scope);
     let items = [
         Some((RENAME, false)),
         Some((SHOW_VELOCITY, m.shown)),
@@ -431,7 +432,7 @@ fn row_menu(
             }
         });
     }
-    let list = deferred(anchored().position(m.at).snap_to_window().child(list))
+    let list = deferred(popup_anchor().position(m.at).child(list))
         .with_priority(2)
         .into_any_element();
     vec![backdrop, list]

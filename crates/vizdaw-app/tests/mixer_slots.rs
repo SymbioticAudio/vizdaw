@@ -137,8 +137,22 @@ fn a_slots_dot_is_faulted_then_its_status() {
         Some("Bypassed: the plugin misbehaved")
     );
     assert_eq!(reason(11), None);
-    assert_eq!(m.slot_help(m.slot(11).unwrap().1), "Inst (V)");
-    assert_eq!(m.slot_help(m.slot(14).unwrap().1), SlotLabels::FAULTED);
+    assert_eq!(m.slot_help(m.slot(11).unwrap().1), "Inst (CLAP)");
+    // A reason follows the name; the label (its name in `ui.tree`) has
+    // neither.
+    let faulted = m.slot(14).unwrap().1;
+    assert_eq!(
+        m.slot_help(faulted),
+        format!(
+            "{} (CLAP) \u{2014} {}",
+            faulted.plugin.name,
+            SlotLabels::FAULTED
+        )
+    );
+    assert_eq!(
+        SlotLabels::slot(faulted, SlotPlace::Insert(0)),
+        faulted.plugin.name
+    );
 }
 
 #[test]

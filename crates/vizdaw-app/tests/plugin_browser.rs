@@ -45,7 +45,7 @@ fn rows() -> Vec<CatalogRowFfi> {
     let mut delay = row("aufx/dely/appl", "AUDelay", "Apple", PluginKindTag::Effect);
     delay.plugin.format = PluginFormatTag::Au;
     vec![
-        row("u.diva", "Diva", "u-he", PluginKindTag::Instrument),
+        row("m.glide", "Glide", "the maker", PluginKindTag::Instrument),
         row("v.zeta", "zeta", "Vendor", PluginKindTag::Effect),
         row("v.alpha", "Alpha", "Vendor", PluginKindTag::Effect),
         row("x.loose", "Loose", "", PluginKindTag::Effect),
@@ -89,13 +89,22 @@ fn names(groups: &[(String, Vec<CatalogRowFfi>)]) -> Vec<String> {
         .collect()
 }
 
+/// What the browser lists for `search`, every folder open: the makers of
+/// each format.
+fn listed(m: &PluginBrowserModel, search: &str) -> Vec<(String, Vec<CatalogRowFfi>)> {
+    m.folders(search, &[])
+        .into_iter()
+        .flat_map(|f| f.makers)
+        .collect()
+}
+
 // PluginBrowserTests.
 
 #[test]
 fn groups_by_vendor_with_other_last() {
     let g = PluginBrowserModel::group(&rows(), "");
     let vendors: Vec<&str> = g.iter().map(|(v, _)| v.as_str()).collect();
-    assert_eq!(vendors, ["Apple", "u-he", "Vendor", "Other"]);
+    assert_eq!(vendors, ["Apple", "the maker", "Vendor", "Other"]);
     assert_eq!(names(&g[2..3]), ["Alpha", "zeta"]);
 }
 
@@ -107,7 +116,7 @@ fn search_matches_name_vendor_or_id_in_any_case() {
             .map(|(v, _)| v)
             .collect()
     };
-    assert_eq!(vendors("DIVA"), ["u-he"]);
+    assert_eq!(vendors("GLIDE"), ["the maker"]);
     assert_eq!(
         names(&PluginBrowserModel::group(&rows(), " vendor ")).len(),
         2
@@ -131,8 +140,8 @@ fn the_model_lists_its_kind_only() {
         plugins.browser(PluginKindTag::Instrument),
     );
     assert_eq!(m.kind, PluginKindTag::Instrument);
-    assert_eq!(names(&m.groups("")), ["Diva"]);
-    assert!(m.groups("zzz").is_empty());
+    assert_eq!(names(&listed(&m, "")), ["Glide"]);
+    assert!(listed(&m, "zzz").is_empty());
     // Swift's strings (`PluginBrowserView.swift:16,19-22`).
     assert_eq!(SEARCH, "Search");
     assert_eq!(m.empty_text("zzz"), NO_MATCH);
@@ -160,7 +169,7 @@ fn a_vst3_row_reads_vst3() {
 #[test]
 fn the_browser_pick_goes_where_it_was_opened() {
     let (f, mut d) = make_with(mixer_fake());
-    let p = pref("u.diva", "Diva", "u-he");
+    let p = pref("m.glide", "Glide", "the maker");
     mx(&mut d, |m, d| {
         m.open_browser(
             BrowserTarget::Insert { strip: 1 },
@@ -186,9 +195,9 @@ fn the_browser_pick_goes_where_it_was_opened() {
     assert_eq!(
         f.calls(),
         [
-            "add_insert(1,None,u.diva)",
-            "add_plugin_instrument(Diva,u.diva)",
-            "set_destination_plugin(7,u.diva)"
+            "add_insert(1,None,m.glide)",
+            "add_plugin_instrument(Glide,m.glide)",
+            "set_destination_plugin(7,m.glide)"
         ]
     );
     assert!(!BrowserTarget::Insert { strip: 1 }.wants_instrument());
@@ -198,6 +207,135 @@ fn the_browser_pick_goes_where_it_was_opened() {
     // A pick with no browser open sends nothing.
     mx(&mut d, |m, d| assert_eq!(m.pick(d, &p), None));
     assert_eq!(f.calls().len(), 3);
+}
+
+/// "Synth One" by Acme as a VST3, a CLAP and an AU (one id in two of
+/// them), and the VST3-only "Keys" by Beta.
+fn one_name_in_three_formats(kind: PluginKindTag) -> Vec<CatalogRowFfi> {
+    let mut rows = vec![];
+    for (format, id) in [
+        (PluginFormatTag::Vst3, "acme.one"),
+        (PluginFormatTag::Clap, "acme.one"),
+        (PluginFormatTag::Au, "aumu/one1/acme"),
+    ] {
+        let mut r = row(id, "Synth One", "Acme", kind);
+        r.plugin.format = format;
+        rows.push(r);
+    }
+    let mut keys = row("beta.keys", "Keys", "Beta", kind);
+    keys.plugin.format = PluginFormatTag::Vst3;
+    rows.push(keys);
+    rows
+}
+
+/// The menu's checked plug-ins' ids.
+fn checked(menu: &vizdaw_app::mixer::InstrumentMenu) -> Vec<&str> {
+    menu.folders
+        .iter()
+        .flat_map(|f| &f.makers)
+        .flat_map(|m| &m.choices)
+        .filter(|c| c.checked)
+        .map(|c| c.plugin.id.as_str())
+        .collect()
+}
+
+/// Owner 2026-12-02: one folder per format, AU, CLAP then VST3; the loaded
+/// plug-in is checked in its own format's folder only.
+#[test]
+fn the_instrument_menu_has_a_folder_per_format() {
+    let rows = one_name_in_three_formats(PluginKindTag::Instrument);
+    let current = rows[1].plugin.clone();
+    let menu = MixerModel::instrument_menu(&rows, Some(&current));
+    let titles: Vec<String> = menu.items().iter().map(|i| i.title().to_owned()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Open Editor",
+            "",
+            "AU Plug-ins",
+            "CLAP Plug-ins",
+            "VST3 Plug-ins"
+        ]
+    );
+    let mut makers = vec![];
+    for f in &menu.folders {
+        for m in &f.makers {
+            let [c] = &m.choices[..] else { panic!("{m:?}") };
+            makers.push((f.format, m.vendor.as_str(), c.checked));
+        }
+    }
+    use PluginFormatTag::{Au, Clap, Vst3};
+    assert_eq!(
+        makers,
+        [
+            (Au, "Acme", false),
+            (Clap, "Acme", true),
+            (Vst3, "Acme", false),
+            (Vst3, "Beta", false),
+        ]
+    );
+    // A format with no instrument has no folder.
+    let vst3 = MixerModel::instrument_menu(&rows[..1], None);
+    assert_eq!(vst3.folders.len(), 1);
+    assert_eq!(vst3.items()[2].title(), "VST3 Plug-ins");
+}
+
+/// The browser's sections: the formats' folders, open unless closed; a
+/// search shows every match of every format whatever the folders' state.
+#[test]
+fn the_browser_groups_by_format_and_a_search_opens_every_folder() {
+    let m = PluginBrowserModel::new(
+        PluginKindTag::Effect,
+        one_name_in_three_formats(PluginKindTag::Effect),
+    );
+    let shown = |search: &str, closed: &[PluginFormatTag]| -> Vec<(&'static str, bool, usize)> {
+        m.folders(search, closed)
+            .into_iter()
+            .map(|f| {
+                let rows = f.makers.iter().map(|(_, r)| r.len()).sum();
+                (f.title(), f.open, rows)
+            })
+            .collect()
+    };
+    assert_eq!(
+        shown("", &[]),
+        [
+            ("AU Plug-ins", true, 1),
+            ("CLAP Plug-ins", true, 1),
+            ("VST3 Plug-ins", true, 2)
+        ]
+    );
+    let closed = [PluginFormatTag::Au, PluginFormatTag::Vst3];
+    assert_eq!(
+        shown(" ", &closed),
+        [
+            ("AU Plug-ins", false, 1),
+            ("CLAP Plug-ins", true, 1),
+            ("VST3 Plug-ins", false, 2)
+        ]
+    );
+    assert_eq!(
+        shown("one", &closed),
+        [
+            ("AU Plug-ins", true, 1),
+            ("CLAP Plug-ins", true, 1),
+            ("VST3 Plug-ins", true, 1)
+        ]
+    );
+    assert_eq!(shown("keys", &closed), [("VST3 Plug-ins", true, 1)]);
+    assert!(m.folders("nothing", &closed).is_empty());
+    // Return's pick: the only plug-in in sight.
+    assert_eq!(
+        m.only_match("one", &closed),
+        None,
+        "one name, three formats"
+    );
+    assert_eq!(m.only_match("keys", &closed).unwrap().name, "Keys");
+    assert_eq!(
+        m.only_match("", &closed).unwrap().format,
+        PluginFormatTag::Clap
+    );
+    assert_eq!(m.only_match("", &[]), None);
 }
 
 #[test]
@@ -210,39 +348,33 @@ fn the_instrument_menu_groups_by_maker_and_marks_the_current_plugin() {
     ];
     let current = rows[2].plugin.clone();
     let menu = MixerModel::instrument_menu(&rows, Some(&current));
-    let vendors: Vec<&str> = menu.makers.iter().map(|m| m.vendor.as_str()).collect();
+    // One format: one folder, the makers inside it.
+    let [folder] = &menu.folders[..] else {
+        panic!("{:?}", menu.folders)
+    };
+    assert_eq!(folder.format, PluginFormatTag::Clap);
+    let vendors: Vec<&str> = folder.makers.iter().map(|m| m.vendor.as_str()).collect();
     assert_eq!(vendors, ["Alpha", "beta", "Other"]);
-    let beta: Vec<&str> = menu.makers[1]
+    let beta: Vec<&str> = folder.makers[1]
         .choices
         .iter()
         .map(|c| c.plugin.name.as_str())
         .collect();
     assert_eq!(beta, ["alpha", "Zeta"]);
-    let checked: Vec<&str> = menu
-        .makers
-        .iter()
-        .flat_map(|m| &m.choices)
-        .filter(|c| c.checked)
-        .map(|c| c.plugin.id.as_str())
-        .collect();
-    assert_eq!(checked, ["b.1"]);
+    assert_eq!(checked(&menu), ["b.1"]);
     // "Open Editor" first, enabled with a plug-in loaded, then a separator.
     let items = menu.items();
     assert_eq!(items[0], InstrumentMenuItem::OpenEditor { enabled: true });
     assert_eq!(items[1], InstrumentMenuItem::Separator);
-    assert_eq!(items.len(), 2 + 3);
+    assert_eq!(items.len(), 2 + 1);
+    assert_eq!(items[2].title(), "CLAP Plug-ins");
+    assert!(items[2].enabled());
     assert_eq!(
         InstrumentMenuItem::OpenEditor { enabled: true }.title(),
         "Open Editor"
     );
     let plain = MixerModel::instrument_menu(&rows, None);
-    assert!(
-        plain
-            .makers
-            .iter()
-            .flat_map(|m| &m.choices)
-            .all(|c| !c.checked)
-    );
+    assert!(checked(&plain).is_empty());
     assert_eq!(
         plain.items()[0],
         InstrumentMenuItem::OpenEditor { enabled: false }
@@ -272,16 +404,17 @@ fn the_instrument_menu_leaves_out_effects_and_disabled_plugins() {
     let mut all = rows.clone();
     all.push(off_but_ok);
     let menu = MixerModel::instrument_menu(&all, None);
-    let vendors: Vec<&str> = menu.makers.iter().map(|m| m.vendor.as_str()).collect();
-    assert_eq!(vendors, ["A"]);
-    let ids: Vec<&str> = menu.makers[0]
+    let makers = &menu.folders[0].makers;
+    let vendors: Vec<&str> = makers.iter().map(|m| m.vendor.as_str()).collect();
+    assert_eq!((menu.folders.len(), &vendors[..]), (1, &["A"][..]));
+    let ids: Vec<&str> = makers[0]
         .choices
         .iter()
         .map(|c| c.plugin.id.as_str())
         .collect();
     assert_eq!(ids, ["k"]);
     let empty = MixerModel::instrument_menu(&[], None);
-    assert!(empty.makers.is_empty());
+    assert!(empty.folders.is_empty());
     assert_eq!(
         empty.items(),
         [
@@ -297,7 +430,7 @@ fn the_instrument_menu_leaves_out_effects_and_disabled_plugins() {
     assert!(!InstrumentMenuItem::NoInstruments.enabled());
     assert!(
         MixerModel::instrument_menu(&rows[..1], None)
-            .makers
+            .folders
             .is_empty()
     );
 }
@@ -307,9 +440,9 @@ fn picking_an_instrument_replaces_it_in_that_destination() {
     let (f, mut d) = make_with(mixer_fake());
     let mut strip = strip_row(5, "Keys", StripKindRow::Instrument { dest: 7 });
     strip.instrument = Some(slot_row(50, "Old"));
-    let new = pref("u.diva", "Diva", "u-he");
+    let new = pref("m.glide", "Glide", "the maker");
     mx(&mut d, |m, d| m.pick_instrument(d, &new, &strip));
-    assert_eq!(f.calls(), ["set_destination_plugin(7,u.diva)"]);
+    assert_eq!(f.calls(), ["set_destination_plugin(7,m.glide)"]);
     assert!(d.alert.is_none());
 }
 
@@ -411,7 +544,7 @@ fn a_destinations_instrument_is_replaced_unless_it_is_the_loaded_one() {
     seven.plugin = Some(old.clone());
     f.set_destinations(vec![seven, dest_row(4, "Built-in Synth")]);
     let (f, mut d) = make_with(f);
-    let new = pref("u.diva", "Diva", "u-he");
+    let new = pref("m.glide", "Glide", "the maker");
     mx(&mut d, |m, d| {
         m.pick_instrument_on_destination(d, &old, 7);
         assert!(f.calls().is_empty());
@@ -423,7 +556,7 @@ fn a_destinations_instrument_is_replaced_unless_it_is_the_loaded_one() {
     assert_eq!(
         f.calls(),
         [
-            "set_destination_plugin(7,u.diva)",
+            "set_destination_plugin(7,m.glide)",
             "set_destination_plugin(4,u.old)"
         ]
     );
@@ -453,7 +586,7 @@ fn browser_models_are_reused_while_open_and_reset_on_close() {
         assert!(m.browser().is_none());
         m.open_browser(BrowserTarget::Instrument, MixerPlacement::Window, &plugins);
         let a = m.browser().unwrap() as *const PluginBrowserModel;
-        assert_eq!(names(&m.browser().unwrap().groups("")), ["Diva"]);
+        assert_eq!(names(&listed(m.browser().unwrap(), "")), ["Glide"]);
         // A scan adds a plug-in while the browser shows: it keeps its rows.
         cat.state()
             .rows
@@ -465,12 +598,12 @@ fn browser_models_are_reused_while_open_and_reset_on_close() {
         );
         let b = m.browser().unwrap() as *const PluginBrowserModel;
         assert_eq!(a, b);
-        assert_eq!(names(&m.browser().unwrap().groups("")), ["Diva"]);
+        assert_eq!(names(&listed(m.browser().unwrap(), "")), ["Glide"]);
         m.close_browser();
         assert!(m.browser().is_none());
         assert_eq!(m.browser_target(), None);
         m.open_browser(BrowserTarget::Instrument, MixerPlacement::Window, &plugins);
-        assert_eq!(names(&m.browser().unwrap().groups("")), ["Newer", "Diva"]);
+        assert_eq!(names(&listed(m.browser().unwrap(), "")), ["Newer", "Glide"]);
         // Another kind is another model.
         m.open_browser(
             BrowserTarget::Insert { strip: 1 },
@@ -565,7 +698,7 @@ fn a_pick_after_the_plugin_went_missing_is_an_alert() {
     });
     cat.state().rows[0].status = PluginStatusRow::Missing;
     plugins.poll();
-    let shown = d.mixer().unwrap().browser().unwrap().groups("");
+    let shown = listed(d.mixer().unwrap().browser().unwrap(), "");
     assert_eq!(names(&shown), ["Verb"], "the open browser keeps its rows");
     let verb = shown[0].1[0].plugin.clone();
     let refusal = model_err("plugin x.Verb is missing");
@@ -583,7 +716,7 @@ fn a_pick_after_the_plugin_went_missing_is_an_alert() {
             MixerPlacement::Window,
             &plugins,
         );
-        assert!(m.browser().unwrap().groups("").is_empty());
+        assert!(listed(m.browser().unwrap(), "").is_empty());
     });
 }
 

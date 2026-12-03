@@ -70,7 +70,7 @@ fn send(engine: &Engine, bytes: &[[u8; 3]]) {
             _ => Midi1Msg::three(b[0], b[1], b[2]),
         };
         assert!(engine.midi_sender().send(MidiIn {
-            port: port_key("MPE Keys"),
+            port: port_key("MPE Keys").into(),
             host_ns: 0,
             msg
         }));
@@ -729,6 +729,7 @@ fn playing_on_a(
     .unwrap();
     let info = |name: &str| core_engine::backend::MidiPortInfo {
         name: name.into(),
+        short: String::new(),
         unique_id: None,
     };
     let sinks = OfflineSinks::new(100_000).with_ports(vec![info("Synth A"), info("Synth B")]);

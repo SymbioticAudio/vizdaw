@@ -142,7 +142,7 @@ impl TempoTable {
                 };
                 a.frame + x * (b.frame - a.frame)
             }
-            (Some(a), None) => a.frame + (t - a.tick) as f64 * self.tail_slope,
+            (Some(a), None) => a.frame + t.saturating_sub(a.tick) as f64 * self.tail_slope,
             (None, Some(b)) => b.frame - (b.tick - t) as f64 * self.head_slope,
             (None, None) => 0.0,
         };

@@ -8,12 +8,16 @@ use std::sync::Arc;
 
 use support::{demo_fake, four_four};
 use vizdaw_app::DocumentModel;
+use vizdaw_app::editor::{DetailEditorKind, EditorTarget};
+use vizdaw_app::list::{ListColumn, ListContext, ListKind, ListText};
 use vizdaw_app::transport_bar::{Size, TransportItem};
 use vizdaw_app::transport_fields::{
-    FieldKeyTarget, PUNCH_LIMIT, TransportField, commit_field, field_key, field_text, item_holding,
-    tab_target,
+    FieldKeyTarget, PUNCH_LIMIT, READOUT_ELSEWHERE, READOUT_GONE, READOUT_RECORDING,
+    TransportField, commit_field, commit_readout, field_key, field_text, item_holding,
+    readout_entry, readout_refusal, readout_value, tab_target,
 };
-use vizdaw_ffi::events::MeterEntryRow;
+use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+use vizdaw_ffi::events::{MeterEntryRow, TempoPointRow};
 
 const BAR: i64 = 61_440;
 
@@ -157,4 +161,285 @@ fn the_field_keys_open_their_field() {
         field_key(Position, &standard, &[TransportItem::Bar(Size::Large)]),
         Some(FieldKeyTarget::OnRow)
     );
+}
+
+// The Tempo and Sig readouts as fields (owner 2026-12-02).
+
+fn point(tick: i64, bpm: f64, ramp: bool) -> TempoPointRow {
+    TempoPointRow { tick, bpm, ramp }
+}
+
+fn entry(tick: i64, num: u8, den: u8) -> MeterEntryRow {
+    MeterEntryRow {
+        tick,
+        num,
+        den,
+        sharps: 2,
+        minor: true,
+    }
+}
+
+/// The demo, its Song with `tempo` and `meter`, the playhead at `at`.
+fn mapped(
+    tempo: Vec<TempoPointRow>,
+    meter: Vec<MeterEntryRow>,
+    at: i64,
+) -> (Arc<support::FakeSession>, DocumentModel) {
+    let f = Arc::new(demo_fake());
+    let mut info = four_four(3);
+    info.tempo = tempo;
+    info.meter = meter;
+    f.set_info(3, info);
+    f.set_transport(|t| t.tick = at);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    m.poll_transport().unwrap();
+    (f, m)
+}
+
+fn tempos(f: &support::FakeSession) -> Vec<Vec<TempoPointRow>> {
+    f.edits()
+        .into_iter()
+        .filter_map(|e| match e {
+            EditCommand::Sequence {
+                edit: SequenceEdit::SetTempo { seq: 3, tempo },
+            } => Some(tempo),
+            _ => None,
+        })
+        .collect()
+}
+
+fn meters(f: &support::FakeSession) -> Vec<Vec<MeterEntryRow>> {
+    f.edits()
+        .into_iter()
+        .filter_map(|e| match e {
+            EditCommand::Sequence {
+                edit: SequenceEdit::SetMeter { seq: 3, meter },
+            } => Some(meter),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_tempo_field_changes_the_point_in_effect_at_the_playhead() {
+    use TransportField::Tempo;
+    let map = vec![
+        point(0, 120., false),
+        point(4 * BAR, 90.125, true),
+        point(8 * BAR, 140., false),
+    ];
+    // Between the points, on a ramp: the point that starts it.
+    let (f, mut m) = mapped(map.clone(), vec![entry(0, 4, 4)], 6 * BAR);
+    assert_eq!(field_text(&m, Tempo), "90.125");
+    assert!(commit_field(&mut m, Tempo, " 98,5 "));
+    let mut want = map.clone();
+    want[1].bpm = 98.5;
+    assert_eq!(tempos(&f), [want]);
+    // On a point, and before the first one.
+    for (at, shown, i) in [
+        (8 * BAR, "140.00", 2),
+        (4 * BAR - 1, "120.00", 0),
+        (-BAR, "120.00", 0),
+    ] {
+        let (f, mut m) = mapped(map.clone(), vec![entry(0, 4, 4)], at);
+        assert_eq!(field_text(&m, Tempo), shown);
+        assert!(commit_field(&mut m, Tempo, "99.9994"), "{:?}", m.status());
+        let mut want = map.clone();
+        want[i].bpm = 99.999;
+        assert_eq!(tempos(&f), [want], "to the model's thousandths");
+    }
+    // The playhead moves on while the field is open: the point it was
+    // opened on changes.
+    let (f, mut m) = mapped(map.clone(), vec![entry(0, 4, 4)], 0);
+    assert_eq!(readout_value(&m, Tempo, 0), "120.00");
+    let opened = readout_entry(&m, Tempo, 0).unwrap();
+    f.set_transport(|t| t.tick = 9 * BAR);
+    m.poll_transport().unwrap();
+    assert!(commit_readout(&mut m, Tempo, "60", opened));
+    assert_eq!(tempos(&f)[0][0].bpm, 60.);
+}
+
+#[test]
+fn a_tempo_out_of_range_is_refused_and_the_same_one_changes_nothing() {
+    use TransportField::Tempo;
+    let (f, mut m) = mapped(vec![point(0, 120., false)], vec![entry(0, 4, 4)], BAR);
+    for bad in ["", "4.99", "999.01", "1,000.5", "fast", "nan", "-120"] {
+        assert!(!commit_field(&mut m, Tempo, bad), "{bad}");
+        assert_eq!(m.status(), Some("Tempo must be 5 to 999 BPM."), "{bad}");
+        m.set_status(None);
+    }
+    for same in ["120", "120.00", "120,0004"] {
+        assert!(commit_field(&mut m, Tempo, same), "{same}");
+    }
+    assert!(f.edits().is_empty());
+    for ok in ["5", "999"] {
+        assert!(commit_field(&mut m, Tempo, ok), "{ok}");
+    }
+}
+
+#[test]
+fn the_signature_field_changes_the_entry_in_effect_at_the_playhead() {
+    use TransportField::Signature;
+    let map = vec![entry(0, 4, 4), entry(4 * BAR, 3, 4)];
+    let (f, mut m) = mapped(vec![point(0, 120., false)], map.clone(), 5 * BAR);
+    assert_eq!(field_text(&m, Signature), "3/4");
+    assert!(commit_field(&mut m, Signature, " 7/8 "));
+    assert_eq!(
+        meters(&f),
+        [vec![entry(0, 4, 4), entry(4 * BAR, 7, 8)]],
+        "its key stays"
+    );
+    // Earlier: 4/4 to 2/2 keeps the later entry on a bar line; 3/4 would
+    // not, and is refused rather than moving it.
+    let (f, mut m) = mapped(vec![point(0, 120., false)], map, BAR);
+    assert!(!commit_field(&mut m, Signature, "3/4"));
+    assert_eq!(
+        m.status(),
+        Some("That meter would move a later meter change off its barline.")
+    );
+    assert!(f.edits().is_empty());
+    assert!(commit_field(&mut m, Signature, "2/2"));
+    assert_eq!(meters(&f), [vec![entry(0, 2, 2), entry(4 * BAR, 3, 4)]]);
+    // The model's range: 1 to 255 beats of a power of two up to 64.
+    let (_, mut m) = mapped(vec![point(0, 120., false)], vec![entry(0, 4, 4)], BAR);
+    assert!(
+        commit_field(&mut m, Signature, "255/64"),
+        "{:?}",
+        m.status()
+    );
+    for bad in ["", "7", "7/6", "0/4", "256/4", "7/128", "x"] {
+        assert!(!commit_field(&mut m, Signature, bad), "{bad}");
+        assert_eq!(
+            m.status(),
+            Some("Type the meter as beats/unit, such as 6/8."),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn the_readouts_are_refused_in_the_middle_of_something() {
+    let one = || mapped(vec![point(0, 120., false)], vec![entry(0, 4, 4)], 0);
+    let refused = |m: &mut DocumentModel, why: &str| {
+        assert_eq!(readout_refusal(m), Some(why));
+        assert!(!commit_field(m, TransportField::Tempo, "100"));
+        assert_eq!(m.status(), Some(why));
+        assert!(!commit_field(m, TransportField::Signature, "3/4"));
+    };
+    let (f, mut m) = one();
+    m.begin_text_editing("transport");
+    assert_eq!(readout_refusal(&m), None, "its own field");
+    m.begin_text_editing("inspector name");
+    refused(&mut m, "A text field has the keyboard.");
+    m.end_text_editing("inspector name");
+    assert!(m.begin_gesture("Move", vec![(3, 30)]));
+    refused(&mut m, "Finish the drag first.");
+    assert!(f.edits().is_empty());
+    // Another sequence plays.
+    let (f, mut m) = one();
+    f.set_transport(|t| {
+        t.playing = true;
+        t.seq = Some(1);
+    });
+    m.poll_transport().unwrap();
+    refused(&mut m, READOUT_ELSEWHERE);
+    // Counting in, before any pass.
+    let (f, mut m) = one();
+    f.set_transport(|t| t.counting_in = true);
+    m.poll_transport().unwrap();
+    refused(&mut m, READOUT_RECORDING);
+    assert!(f.edits().is_empty());
+}
+
+/// On a real session, for each map: its second entry is taken away by an
+/// undo while its field is open, then is back with another one put before
+/// it. Only the entry the field was opened on ever changes.
+#[test]
+fn a_readout_changes_only_the_entry_it_was_opened_on() {
+    let session = vizdaw_ffi::Session::new_demo().unwrap();
+    let mut m = DocumentModel::new(session).unwrap();
+    let seq = m.selected_seq().unwrap();
+    let info = |m: &DocumentModel| m.sequence_info(seq).unwrap().clone();
+    let set = |m: &mut DocumentModel, f: TransportField, ticks: &[i64]| {
+        let edit = if f == TransportField::Tempo {
+            let tempo = ticks.iter().map(|t| point(*t, 120., false)).collect();
+            SequenceEdit::SetTempo { seq, tempo }
+        } else {
+            let meter = ticks.iter().map(|t| entry(*t, 4, 4)).collect();
+            SequenceEdit::SetMeter { seq, meter }
+        };
+        assert!(m.edit(EditCommand::Sequence { edit }), "{:?}", m.status());
+    };
+    for (f, text) in [
+        (TransportField::Tempo, "90.00"),
+        (TransportField::Signature, "2/4"),
+    ] {
+        set(&mut m, f, &[0, 4 * BAR]);
+        let opened = readout_entry(&m, f, 5 * BAR).unwrap();
+        m.undo();
+        let before = info(&m);
+        assert!(commit_readout(&mut m, f, text, opened), "it closes");
+        assert_eq!(m.status(), Some(READOUT_GONE));
+        assert_eq!(info(&m), before);
+        set(&mut m, f, &[0, 2 * BAR, 4 * BAR, 5 * BAR]);
+        assert!(commit_readout(&mut m, f, text, opened));
+        assert_eq!(m.status(), None);
+        let at = |t: i64| readout_value(&m, f, t);
+        assert_eq!(at(4 * BAR), text);
+        for other in [0, 2 * BAR, 5 * BAR] {
+            assert_ne!(at(other), text, "{f:?} at {other}");
+        }
+        // Another sequence shown, then none: nothing changes.
+        let before = info(&m);
+        let others = m.snapshot().sequences.clone();
+        let other = others.iter().map(|q| q.id).find(|q| *q != seq).unwrap();
+        for shown in [Some(other), None] {
+            m.select(shown);
+            m.set_status(None);
+            assert!(commit_readout(&mut m, f, "77", opened));
+            assert_eq!(m.status(), Some(READOUT_GONE));
+        }
+        m.select(Some(seq));
+        assert_eq!(info(&m), before);
+    }
+}
+
+/// On a real session: one undo step, named as the List editor's is, and
+/// the events keep their ticks.
+#[test]
+fn each_readout_edit_is_one_undo_step_of_the_lists_name() {
+    let session = vizdaw_ffi::Session::new_demo().unwrap();
+    let mut m = DocumentModel::new(session.clone()).unwrap();
+    let seq = m.selected_seq().unwrap();
+    let lane = session.lanes(seq).unwrap()[0].id;
+    let ticks = || -> Vec<i64> {
+        let rows = session.lane_events(seq, lane).unwrap().events;
+        rows.iter().map(|e| e.tick).collect()
+    };
+    let before = ticks();
+    // The List of the whole sequence shows each change at once.
+    m.open_detail(EditorTarget::Sequence { seq }, Some(DetailEditorKind::List));
+    let listed = |m: &DocumentModel, kind: ListKind| {
+        let rows = m.list_rows();
+        let row = rows.iter().find(|r| r.kind() == kind).expect("a map row");
+        ListText::cell(row, ListColumn::Data1, &ListContext::new(seq))
+    };
+    for (f, text, label) in [
+        (TransportField::Tempo, "87.50", "Set Tempo"),
+        (TransportField::Signature, "2/2", "Set Meter"),
+    ] {
+        let kind = match f {
+            TransportField::Tempo => ListKind::Tempo,
+            _ => ListKind::Meter,
+        };
+        let was = field_text(&m, f);
+        assert!(commit_field(&mut m, f, text), "{:?}", m.status());
+        assert_eq!(field_text(&m, f), text);
+        assert_eq!(listed(&m, kind), text);
+        assert_eq!(m.snapshot().undo_label.as_deref(), Some(label));
+        assert_eq!(ticks(), before);
+        m.undo();
+        assert_eq!(field_text(&m, f), was, "one step");
+        assert!(!m.can_undo());
+    }
 }

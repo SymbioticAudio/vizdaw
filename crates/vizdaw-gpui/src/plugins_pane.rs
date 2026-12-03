@@ -44,7 +44,7 @@ impl PluginsPane {
                     // Return picks the one plug-in the search leaves.
                     let text = field.read(cx).text().to_owned();
                     let model = effects(this, cx);
-                    if let Some(plugin) = plugin_browser::only_match(&model, &text) {
+                    if let Some(plugin) = plugin_browser::only_match(&model, &text, cx) {
                         pick(this, &plugin, cx);
                     }
                 }

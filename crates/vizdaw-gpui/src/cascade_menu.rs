@@ -14,6 +14,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, rgb,
 };
 
+use crate::popup_list::{PopupList, popup_anchor};
 use crate::registry::RegistryScope;
 use crate::transport_bar::colors;
 
@@ -132,7 +133,7 @@ fn placed(
     let handlers = Handlers { on_open, on_close };
     let list = rows(id, entries, open, &[], &handlers, scope);
     let list = match at {
-        Some(at) => deferred(anchored().position(at).snap_to_window().child(list))
+        Some(at) => deferred(popup_anchor().position(at).child(list))
             .with_priority(2)
             .into_any_element(),
         None if above => div()
@@ -140,20 +141,15 @@ fn placed(
             .top_0()
             .left_0()
             .child(
-                deferred(
-                    anchored()
-                        .anchor(gpui::Anchor::BottomLeft)
-                        .snap_to_window()
-                        .child(list),
-                )
-                .with_priority(2),
+                deferred(popup_anchor().anchor(gpui::Anchor::BottomLeft).child(list))
+                    .with_priority(2),
             )
             .into_any_element(),
         None => div()
             .absolute()
             .top_full()
             .left_0()
-            .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+            .child(deferred(popup_anchor().child(list)).with_priority(2))
             .into_any_element(),
     };
     vec![backdrop, list]
@@ -168,8 +164,8 @@ fn rows(
     prefix: &[usize],
     handlers: &Handlers,
     scope: &mut RegistryScope,
-) -> gpui::Stateful<gpui::Div> {
-    let mut list = crate::arrangement::menu_list(id);
+) -> PopupList {
+    let mut list = crate::arrangement::menu_list(id, scope);
     let row_div = |row: usize, enabled: bool| {
         div()
             .id(("cascade-menu-item", row))
@@ -206,7 +202,7 @@ fn rows(
                         close(window, cx);
                     });
                 }
-                list = list.child(el);
+                list = list.row(el, checked);
             }
             CascadeEntry::Submenu {
                 title,
@@ -239,9 +235,13 @@ fn rows(
                 }
                 if is_open {
                     let nested = rows(id, items, &open[1..], &path, handlers, scope);
-                    el = el.child(div().absolute().top_0().left_full().child(
-                        deferred(anchored().snap_to_window().child(nested)).with_priority(3),
-                    ));
+                    el = el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_full()
+                            .child(deferred(popup_anchor().child(nested)).with_priority(3)),
+                    );
                 }
                 list = list.child(el);
             }
@@ -256,12 +256,13 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{
-        Context, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
-        Render, Styled, TestAppContext, Window, div, px,
+        Bounds, Context, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+        ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, Styled, TestAppContext,
+        VisualTestContext, Window, div, point, px, size,
     };
 
     use super::{CascadeEntry, cascade};
-    use crate::registry::{RegistryScope, SharedRegistry};
+    use crate::registry::{Element, RegistryScope, SharedRegistry};
 
     /// A window showing one cascading menu open along `open`.
     struct Host {
@@ -365,5 +366,187 @@ mod tests {
             .map(|e| e.label.clone())
             .collect();
         assert_eq!(labels, ["Top", "One"]);
+    }
+    /// Forty made-up ports, short and long names mixed.
+    fn ports() -> Vec<String> {
+        (1..=40)
+            .map(|n| match n % 3 {
+                0 => format!("Keys {n}"),
+                1 => format!("Rack Interface 8x8 Port {n}"),
+                _ => format!("Stage Interface With A Long Name Bank {n} MIDI IN"),
+            })
+            .collect()
+    }
+
+    /// The row of the long submenu, and of the short one, in [`LongHost`].
+    const LONG: usize = 45;
+    const SHORT: usize = 50;
+
+    /// Sixty rows; "Ports" opens the forty ports, "Short" one item.
+    struct LongHost {
+        registry: SharedRegistry,
+        open: Vec<usize>,
+        picked: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Render for LongHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut scope = RegistryScope::root(&self.registry);
+            let entries = (0..60)
+                .map(|n| match n {
+                    LONG => CascadeEntry::submenu(
+                        "Ports",
+                        ports()
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, p)| {
+                                let (picked, title) = (self.picked.clone(), p.clone());
+                                CascadeEntry::Item {
+                                    title: p,
+                                    checked: i == 33,
+                                    enabled: true,
+                                    pick: Rc::new(move |_, _| {
+                                        picked.borrow_mut().push(title.clone())
+                                    }),
+                                }
+                            })
+                            .collect(),
+                    ),
+                    SHORT => {
+                        CascadeEntry::submenu("Short", vec![CascadeEntry::item("Leaf", |_, _| {})])
+                    }
+                    _ => CascadeEntry::item(format!("Row {n}"), |_, _| {}),
+                })
+                .collect();
+            let me = cx.entity();
+            let menu = cascade(
+                "long-cascade",
+                entries,
+                &self.open,
+                None,
+                Rc::new(move |path, _, cx| {
+                    me.update(cx, |h, cx| {
+                        h.open = path;
+                        cx.notify();
+                    })
+                }),
+                Rc::new(|_, _| {}),
+                &mut scope,
+            );
+            div()
+                .size_full()
+                .child(div().relative().w(px(80.)).h(px(20.)).children(menu))
+        }
+    }
+
+    fn items(registry: &SharedRegistry) -> Vec<Element> {
+        registry
+            .borrow()
+            .elements()
+            .iter()
+            .filter(|e| e.role == "menuitem")
+            .cloned()
+            .collect()
+    }
+
+    fn item(registry: &SharedRegistry, label: &str) -> Element {
+        items(registry)
+            .into_iter()
+            .find(|e| e.label == label)
+            .unwrap_or_else(|| panic!("no {label}"))
+    }
+
+    fn shown(registry: &SharedRegistry, e: &Element) -> Option<Bounds<Pixels>> {
+        registry.borrow().visible_part(e)
+    }
+
+    /// Scrolls the list `over` is in until `label` is wholly in view.
+    fn wheel_to(
+        registry: &SharedRegistry,
+        over: gpui::Point<Pixels>,
+        label: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        for _ in 0..200 {
+            let e = item(registry, label);
+            if shown(registry, &e) == Some(e.bounds) {
+                return;
+            }
+            cx.simulate_event(ScrollEvent {
+                position: over,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+        panic!("{label} never came into view");
+    }
+
+    /// Owner report 2026-12-02: a menu longer than its window scrolls, at
+    /// each level; a submenu opens beside its row after the scrolling, the
+    /// wheel moves only the list it is over, and every item stays listed.
+    #[gpui::test]
+    fn a_long_cascade_scrolls_at_each_level(cx: &mut TestAppContext) {
+        for window in [size(px(1152.), px(720.)), size(px(480.), px(320.))] {
+            let registry = SharedRegistry::default();
+            let picked = Rc::new(RefCell::new(vec![]));
+            let (shared, log) = (registry.clone(), picked.clone());
+            let (_, cx) = cx.add_window_view(move |_, _| LongHost {
+                registry: shared,
+                open: vec![],
+                picked: log,
+            });
+            cx.simulate_resize(window);
+            cx.run_until_parked();
+            let inside = Bounds::new(point(px(0.), px(0.)), window);
+            let fits = |least: usize| {
+                let parts: Vec<_> = items(&registry)
+                    .iter()
+                    .filter_map(|e| shown(&registry, e))
+                    .collect();
+                assert!(parts.len() >= least, "{} rows show", parts.len());
+                for b in parts {
+                    assert!(b.is_contained_within(&inside), "{b:?} in {window:?}");
+                }
+            };
+            fits(8);
+            assert_eq!(items(&registry).len(), 60);
+            let over = item(&registry, "Row 2").bounds.center();
+            wheel_to(&registry, over, "Short", cx);
+            assert!(shown(&registry, &item(&registry, "Row 2")).is_none());
+            // The short submenu: at its row's right, level with it.
+            let row = item(&registry, "Short").bounds;
+            cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+            cx.run_until_parked();
+            let leaf = item(&registry, "Leaf").bounds;
+            assert!(
+                (leaf.top() - row.top()).abs() < px(12.),
+                "{leaf:?} beside {row:?}"
+            );
+            assert!(leaf.left() >= row.right() - px(2.), "{leaf:?} {row:?}");
+            // The long one: whole in the tree, open at its checked item.
+            wheel_to(&registry, row.center(), "Ports", cx);
+            let row = item(&registry, "Ports").bounds;
+            cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+            cx.run_until_parked();
+            let all = ports();
+            let listed: Vec<String> = items(&registry)
+                .into_iter()
+                .map(|e| e.label)
+                .filter(|l| all.contains(l))
+                .collect();
+            assert_eq!(listed, all);
+            fits(16);
+            let checked = item(&registry, &all[33]);
+            assert_eq!(shown(&registry, &checked), Some(checked.bounds));
+            // The wheel over it moves it alone.
+            let over = checked.bounds.center();
+            wheel_to(&registry, over, &all[39], cx);
+            assert_eq!(item(&registry, "Ports").bounds, row);
+            let last = item(&registry, &all[39]).bounds;
+            cx.simulate_click(last.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(picked.take(), [all[39].clone()]);
+        }
     }
 }

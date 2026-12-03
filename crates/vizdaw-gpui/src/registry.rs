@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use core_control::{ControlError, ErrorCode};
-use gpui::{Bounds, IntoElement, Pixels, Styled, canvas};
+use gpui::{Bounds, IntoElement, Pixels, ScrollHandle, Styled, canvas, point};
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +37,17 @@ pub struct Registry {
     /// Scrolling containers: a container's path and the bounds it clips
     /// its children to.
     clips: Vec<(Vec<u32>, Bounds<Pixels>)>,
+    /// The pop-up lists (`popup_list`).
+    popups: Vec<PopupArea>,
+}
+
+/// A pop-up list: what it shows its rows in, and how it scrolls them.
+#[derive(Debug, Clone)]
+struct PopupArea {
+    /// Its rows' paths.
+    rows: Vec<Vec<u32>>,
+    view: Bounds<Pixels>,
+    scroll: ScrollHandle,
 }
 
 /// A window's registry, shared with the draw callbacks that fill it.
@@ -46,6 +57,63 @@ impl Registry {
     pub fn clear(&mut self) {
         self.elements.clear();
         self.clips.clear();
+        self.popups.clear();
+    }
+
+    /// Records a pop-up list showing in `view` the elements recorded from
+    /// index `from` on, scrolled by `scroll`. `in_order`: they move to
+    /// where their container is in the tree (they were drawn after the
+    /// whole list around the row they hang from).
+    pub(crate) fn record_popup(
+        &mut self,
+        from: usize,
+        view: Bounds<Pixels>,
+        scroll: &ScrollHandle,
+        in_order: bool,
+    ) {
+        let rows: Vec<Vec<u32>> = self.elements[from..]
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        if in_order
+            && let Some(first) = rows.first()
+            && let Some((_, list)) = first.split_last()
+            && let Some((_, around)) = list.split_last()
+            && let Some(to) = self.elements[..from]
+                .iter()
+                .position(|e| e.path.starts_with(around) && e.path.as_slice() > list)
+        {
+            self.elements[to..].rotate_right(rows.len());
+        }
+        self.popups.push(PopupArea {
+            rows,
+            view,
+            scroll: scroll.clone(),
+        });
+    }
+
+    /// The pop-up list `e` is a row of.
+    fn popup_of(&self, e: &Element) -> Option<&PopupArea> {
+        self.popups.iter().find(|p| p.rows.contains(&e.path))
+    }
+
+    /// Scrolls the pop-up list element `id` is in so that it shows; true
+    /// when it had to (draw the window again to see it there).
+    pub(crate) fn scroll_into_view(&self, id: &str) -> Result<bool, ControlError> {
+        let e = self.resolve(id)?;
+        let Some(p) = self.popup_of(e) else {
+            return Ok(false);
+        };
+        let by = if e.bounds.top() < p.view.top() {
+            p.view.top() - e.bounds.top()
+        } else if e.bounds.bottom() > p.view.bottom() {
+            p.view.bottom() - e.bounds.bottom()
+        } else {
+            return Ok(false);
+        };
+        p.scroll
+            .set_offset(p.scroll.offset() + point(Pixels::ZERO, by));
+        Ok(true)
     }
 
     /// Records that the container at `path` shows its children only
@@ -57,8 +125,15 @@ impl Registry {
     /// The part of `e` that shows: its bounds cut to every scrolling
     /// container it is in; `None` when nothing of it shows (a click would
     /// land on whatever is drawn there). Menu items are drawn deferred,
-    /// above every container, and are never clipped.
+    /// above every container: only the pop-up list they are in cuts them.
     pub fn visible_part(&self, e: &Element) -> Option<Bounds<Pixels>> {
+        if let Some(p) = self.popup_of(e) {
+            let shown = e.bounds.intersect(&p.view);
+            return (e.bounds.intersects(&p.view)
+                && shown.size.width > Pixels::ZERO
+                && shown.size.height > Pixels::ZERO)
+                .then_some(shown);
+        }
         if e.role == "menuitem" {
             return Some(e.bounds);
         }
@@ -184,6 +259,11 @@ impl RegistryScope {
             path: Vec::new(),
             next: 0,
         }
+    }
+
+    /// The window's registry.
+    pub(crate) fn registry(&self) -> SharedRegistry {
+        self.registry.clone()
     }
 
     /// The path of this container.
@@ -401,4 +481,41 @@ fn overlay(registry: SharedRegistry, path: Vec<u32>, n: Node) -> impl IntoElemen
     .top_0()
     .left_0()
     .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Bounds, ScrollHandle, point, px, size};
+
+    use super::Registry;
+
+    /// A submenu drawn after the whole list around its row follows its row
+    /// in the tree, and its rows still belong to its own scrolling.
+    #[test]
+    fn a_submenu_drawn_late_follows_its_row() {
+        let at = |y: f32| Bounds::new(point(px(0.), px(y)), size(px(10.), px(10.)));
+        let mut r = Registry::default();
+        let row = |r: &mut Registry, path: &[u32], label: &str, y: f32| {
+            r.record(path, "menuitem", label, at(y), true)
+        };
+        row(&mut r, &[4, 0], "Open", 0.);
+        row(&mut r, &[4, 1], "Recent", 10.);
+        row(&mut r, &[4, 3], "Save", 20.);
+        r.record(&[5], "button", "Play", at(90.), true);
+        let (around, own) = (ScrollHandle::new(), ScrollHandle::new());
+        r.record_popup(0, at(0.), &around, false);
+        let from = r.elements().len();
+        row(&mut r, &[4, 2, 0], "A", 10.);
+        row(&mut r, &[4, 2, 1], "B", 20.);
+        r.record_popup(from, at(10.), &own, true);
+        let labels: Vec<&str> = r.elements().iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["Open", "Recent", "A", "B", "Save", "Play"]);
+        let b = r.elements()[3].clone();
+        assert_eq!(r.visible_part(&b), None);
+        assert!(r.scroll_into_view(&b.id).unwrap());
+        assert_eq!(own.offset().y, px(-10.));
+        assert_eq!(around.offset().y, px(0.));
+        let a = r.elements()[2].id.clone();
+        assert!(!r.scroll_into_view(&a).unwrap(), "in view");
+    }
 }

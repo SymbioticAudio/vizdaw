@@ -629,6 +629,27 @@ fn an_offline_port_stays_a_choice(cx: &mut TestAppContext) {
     assert!(w.find("menuitem", "Second Port").is_some());
 }
 
+/// The port an older build saved by its short name shows by its full one,
+/// and Done keeps the destination as it is.
+#[gpui::test]
+fn a_short_named_port_shows_its_full_name(cx: &mut TestAppContext) {
+    let mut s = setup(cx, vec![synth_fake()]);
+    s.core
+        .set_midi_destinations(vec!["Box A Fake Synth".into(), "Second Port".into()]);
+    s.core
+        .set_midi_short_names(&[("Fake Synth", "Box A Fake Synth")]);
+    let w = &mut s.wins[0];
+    w.open_edit("Chords");
+    assert_eq!(w.menu("MIDI port").as_deref(), Some("Box A Fake Synth"));
+    w.click("menu", "MIDI port");
+    assert!(w.find("menuitem", "Box A Fake Synth").is_some());
+    assert!(w.find("menuitem", "Fake Synth (offline)").is_none());
+    w.click("menuitem", "Box A Fake Synth");
+    w.click("button", "Done");
+    assert_eq!(w.sheet(), None);
+    assert!(w.fake.edited_destinations().is_empty());
+}
+
 /// README 157: under the channel no sheet shows and no port is read.
 #[gpui::test]
 fn under_the_channel_the_destination_sheets_open_nothing(cx: &mut TestAppContext) {

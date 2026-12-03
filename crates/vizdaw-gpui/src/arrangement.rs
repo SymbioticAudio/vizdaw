@@ -26,6 +26,7 @@
 
 use crate::appearance::ThemedCorners as _;
 use crate::fade_menu::{self, FadeMenu};
+use crate::popup_list::{PopupList, popup_anchor, popup_list};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -850,10 +851,10 @@ fn block_menu(
     )
 }
 
-pub(crate) fn menu_list(id: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
+/// A menu's list, its rows recorded in `scope`'s window (`popup_list`).
+pub(crate) fn menu_list(id: &'static str, scope: &RegistryScope) -> PopupList {
+    let frame = div()
         .id(id)
-        .occlude()
         .flex()
         .flex_col()
         .min_w(px(160.))
@@ -863,7 +864,8 @@ pub(crate) fn menu_list(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .border_color(rgb(bar_colors::border()))
         .round_md()
         .shadow_md()
-        .text_color(rgb(bar_colors::text()))
+        .text_color(rgb(bar_colors::text()));
+    popup_list(frame, scope)
 }
 
 pub(crate) fn menu_separator() -> AnyElement {
@@ -1146,9 +1148,9 @@ fn choice_menu(
     )
     .with_priority(1)
     .into_any_element();
-    let mut list = menu_list(id);
+    let mut list = menu_list(id, scope);
     for (row, (title, current, pick)) in items.into_iter().enumerate() {
-        list = list.child(
+        list = list.row(
             div()
                 .id((id, row))
                 .relative()
@@ -1167,13 +1169,14 @@ fn choice_menu(
                         })
                     });
                 })),
+            current,
         );
     }
     let list = div()
         .absolute()
         .top_full()
         .left_0()
-        .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+        .child(deferred(popup_anchor().child(list)).with_priority(2))
         .into_any_element();
     vec![backdrop, list]
 }
@@ -1202,10 +1205,10 @@ fn division_menu(
     )
     .with_priority(1)
     .into_any_element();
-    let mut list = menu_list("division-menu");
+    let mut list = menu_list("division-menu", scope);
     for d in Division::ALL {
         let current = snap.division == d;
-        list = list.child(
+        list = list.row(
             div()
                 .id(("division-item", d as usize))
                 .relative()
@@ -1223,6 +1226,7 @@ fn division_menu(
                     this.arrangement.division_open = false;
                     this.with_model(cx, |m| m.update_layout(|l| l.snap.division = d));
                 })),
+            current,
         );
     }
     list = list.child(menu_separator());
@@ -1264,7 +1268,7 @@ fn division_menu(
         .absolute()
         .top_full()
         .left_0()
-        .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+        .child(deferred(popup_anchor().child(list)).with_priority(2))
         .into_any_element();
     vec![backdrop, list]
 }

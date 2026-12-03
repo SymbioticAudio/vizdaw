@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::events::MeterEntryRow;
+use vizdaw_ffi::events::{MeterEntryRow, TempoPointRow};
 use vizdaw_ffi::snapshot::TransportState;
 
 use core_control::{ControlError, ErrorCode};
@@ -216,11 +216,26 @@ impl TransportModel {
     }
 
     /// The readouts of `doc`'s transport: tempo and meter come from the
-    /// sequence it plays, else the shown one.
+    /// sequence it plays; stopped, from the shown one (Play starts there,
+    /// and a double-click on the readout edits it).
     pub fn readout_of(&self, doc: &DocumentModel) -> TransportReadout {
-        let seq = self.state.seq.or(doc.selected_seq());
+        let (playing, shown) = (self.state.seq, doc.selected_seq());
+        let rolling = self.state.playing || self.state.counting_in;
+        let seq = if rolling {
+            playing.or(shown)
+        } else {
+            shown.or(playing)
+        };
         let info = seq.and_then(|s| doc.sequence_info(s));
-        self.readout(info.map(|i| i.meter.as_slice()))
+        let mut r = self.readout(info.map(|i| i.meter.as_slice()));
+        // The core's tempo is of the sequence that played last, or none.
+        if seq != playing
+            && !rolling
+            && let Some(bpm) = info.and_then(|i| bpm_at(&i.tempo, self.state.tick))
+        {
+            r.texts.tempo = TransportReadouts::tempo_text(bpm * 15_360. / 60.);
+        }
+        r
     }
 
     /// The four readout texts; `meter` is the sequence info's meter map
@@ -231,6 +246,20 @@ impl TransportModel {
             playing: self.state.playing,
         }
     }
+}
+
+/// The tempo of `points` at `tick`, a ramp going evenly by tick (core
+/// `TempoMap::bpm_at`); `None` with no points.
+fn bpm_at(points: &[TempoPointRow], tick: i64) -> Option<f64> {
+    let next = points.iter().position(|p| p.tick > tick);
+    let i = next.unwrap_or(points.len()).max(1) - 1;
+    let p = points.get(i)?;
+    Some(match next.and_then(|n| points.get(n)) {
+        Some(n) if p.ramp && tick >= p.tick => {
+            p.bpm + (n.bpm - p.bpm) * (tick - p.tick) as f64 / (n.tick - p.tick) as f64
+        }
+        _ => p.bpm,
+    })
 }
 
 /// What the transport bar shows.

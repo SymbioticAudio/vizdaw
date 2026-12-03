@@ -920,6 +920,48 @@ fn wait_for_undo(app: &mut App, w: &Value, label: &str) {
     wait_for_state(app, w, "document", |d| d["undo"].as_str() == Some(label));
 }
 
+/// A double-click on the Tempo and Sig readouts edits them in place: a bad
+/// value stays open with the reason, Return sets the tempo and the meter
+/// at the playhead, one undo step each, and the List shows them at once.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_edits_the_tempo_and_signature_on_the_bar() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let edit = |app: &mut App, label: &str, typed: &str| {
+        let field = wait_in_tree(app, &w, label, |n| find_role(n, "textfield", label));
+        app.call(
+            "ui.click",
+            json!({"window": w, "element": field["id"], "count": 2}),
+        );
+        wait_in_tree(app, &w, "the open field", |n| {
+            find_role(n, "textfield", label).filter(|f| f["focused"] == true)
+        });
+        app.call("ui.key", json!({"window": w, "text": typed}));
+        app.call("ui.key", json!({"window": w, "key": "return"}));
+    };
+    // The whole song's tempo: the demo has one point.
+    edit(&mut app, "Tempo Readout", "3");
+    wait_for_editor(&mut app, &w, "the refusal", |e| {
+        e["status"] == "Tempo must be 5 to 999 BPM."
+    });
+    let open = wait_for_node(&mut app, &w, "Tempo Readout");
+    assert_eq!(open["focused"], true, "{open}");
+    app.call("ui.key", json!({"window": w, "key": "escape"}));
+    wait_for_value(&mut app, &w, "Tempo Readout", "120.00");
+    edit(&mut app, "Tempo Readout", "98,5");
+    wait_for_value(&mut app, &w, "Tempo Readout", "98.50");
+    wait_for_undo(&mut app, &w, "Set Tempo");
+    edit(&mut app, "Signature Readout", "2/2");
+    wait_for_value(&mut app, &w, "Signature Readout", "2/2");
+    wait_for_undo(&mut app, &w, "Set Meter");
+    for (label, value) in [("Signature Readout", "4/4"), ("Tempo Readout", "120.00")] {
+        app.call("command.run", json!({"id": "edit.undo", "window": w}));
+        wait_for_value(&mut app, &w, label, value);
+    }
+    app.quit();
+}
+
 /// Blocks select by element (⇧ adds a second track), a click on empty
 /// canvas by point clears the selection, a double-click opens the block in
 /// the last-used editor (the Piano Roll at first), and List (⌘2) shows the
@@ -3889,6 +3931,82 @@ fn gpui_arms_meters_counts_in_and_draws_the_take() {
     app.quit();
 }
 
+/// Owner report 2026-12-02: a new song, a new instrument track, armed,
+/// Record with one bar of count-in: the pass goes on past the bar an empty
+/// song is long, and MIDI played in after it lands where it was played.
+/// Everything as the app makes it: the track's own input (any port) and a
+/// derived length.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_records_midi_into_a_new_song_past_its_first_bar() {
+    use core_model::event::EventBody;
+    const Q: i64 = 15_360;
+    let home = temp_home();
+    let mut app = App::start(home.path(), false);
+    let w = app.command("file.new", json!({}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    let run = |app: &mut App, id: &str, params: Value| {
+        app.call(
+            "command.run",
+            json!({"id": id, "params": params, "window": w}),
+        )
+    };
+    run(&mut app, "track.new_instrument", json!({}));
+    run(&mut app, "transport.arm_previous", json!({}));
+    let lane = lane_named(&mut app, &w, "Inst 1");
+    assert_eq!(lane["arm"], true, "{lane}");
+    assert_eq!(
+        (lane["input"]["kind"].clone(), lane["input"]["port"].clone()),
+        (json!("midi"), Value::Null),
+        "it hears every port: {lane}"
+    );
+    run(&mut app, "record.set", json!({"count_in": 1}));
+    run(&mut app, "transport.record", json!({}));
+    wait_for_state(&mut app, &w, "transport", |t| t["counting_in"] == true);
+    // Two bars and a half past the roll (120 BPM, 24 000 frames a beat).
+    let r = wait_for_record(&mut app, &w, |r| {
+        r["recording"] == false || r["frames"].as_u64() >= Some(10 * 24_000)
+    });
+    assert_eq!(r["recording"], true, "the pass ended by itself: {r}");
+    let inject = |app: &mut App, bytes: &str| {
+        app.call(
+            "command.run",
+            json!({"id": "midi.inject", "params": {"port": "Keys", "bytes": bytes}, "window": w}),
+        )
+    };
+    inject(&mut app, "90 3c 64");
+    let at = r["frames"].as_u64().unwrap();
+    wait_for_record(&mut app, &w, |r| r["frames"].as_u64() >= Some(at + 24_000));
+    inject(&mut app, "80 3c 00");
+    let r = wait_for_record(&mut app, &w, |r| {
+        r["frames"].as_u64() >= Some(at + 2 * 24_000)
+    });
+    assert_eq!(r["recording"], true, "{r}");
+    run(&mut app, "transport.record", json!({}));
+    wait_for_record(&mut app, &w, |r| r["recording"] == false);
+    wait_for_undo(&mut app, &w, "Record");
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(d["lanes"][0]["events"], 1, "{d}");
+    assert!(d["sequences"][0]["length"].as_i64() >= Some(12 * Q), "{d}");
+    let path = home.path().join("New.vizdaw");
+    run(&mut app, "file.save_as", json!({"path": path}));
+    let doc = core_model::file::load(&path).unwrap();
+    let notes: Vec<(i64, u8)> = doc
+        .sequences()
+        .values()
+        .flat_map(|s| s.lanes.iter())
+        .filter_map(|l| l.active())
+        .flat_map(|t| t.events.values())
+        .filter_map(|e| match &e.body {
+            EventBody::Note { pitch, .. } => Some((e.tick.0, *pitch)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].0 >= 10 * Q && notes[0].1 == 60, "{notes:?}");
+    app.quit();
+}
+
 /// Ported from `arpeggiates_an_injected_chord_while_recording` (spec
 /// §12.3; README 239): a C major chord held for a bar into "Keys" with an
 /// Up arpeggiator at 1/16 records as C, E, G repeating, each on a
@@ -4893,6 +5011,191 @@ fn gpui_plugin_inserts_and_eq_over_the_channel() {
         tracks.iter().any(|(_, n)| n == name) && !tracks_before.iter().any(|(_, n)| n == name),
         "{name:?} in {tracks:?}"
     );
+    app.quit();
+}
+
+/// Clicks the open menu's item `title` in `window`.
+fn click_item(app: &mut App, window: &Value, title: &str) {
+    let item = wait_in_tree(app, window, title, |n| find_role(n, "menuitem", title));
+    app.call("ui.click", json!({"window": window, "element": item["id"]}));
+}
+
+/// The instrument menu and the effect browser keep the formats apart: the
+/// test bundles as CLAP and VST3 (both have a "Test Gain"), each in its
+/// format's folder; the picked instrument is checked there.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_plugins_are_picked_from_their_formats_folders() {
+    let home = temp_home();
+    seed_catalog(
+        home.path(),
+        &[test_plugins::bundle()],
+        &[test_plugins::vst3_bundle()],
+    );
+    let (mut app, w) = start_demo(home.path());
+    app.call("command.run", json!({"id": "window.mixer", "window": w}));
+    let mixer = wait_for_mixer_window(&mut app);
+    let slot = "Built-in Synth, instrument";
+    let synth = wait_in_tree(&mut app, &mixer, slot, |n| find_role(n, "button", slot));
+    app.call("ui.click", json!({"window": mixer, "element": synth["id"]}));
+    let open = wait_in_tree(&mut app, &mixer, "the instrument menu", |n| {
+        find_role(n, "menuitem", "Open Editor").map(|_| n.clone())
+    });
+    for folder in ["CLAP Plug-ins", "VST3 Plug-ins"] {
+        assert!(find_role(&open, "menuitem", folder).is_some(), "{open}");
+    }
+    assert!(find_role(&open, "menuitem", "AU Plug-ins").is_none());
+    for item in ["VST3 Plug-ins", "VizDAW"] {
+        click_item(&mut app, &mixer, item);
+    }
+    wait_in_tree(&mut app, &mixer, "Test Synth", |n| {
+        find_role(n, "menuitem", "Test Synth")
+    });
+    for item in ["CLAP Plug-ins", "VizDAW", "Test Synth 4-Out"] {
+        click_item(&mut app, &mixer, item);
+    }
+    let slot = "Test Synth 4-Out, instrument";
+    let loaded = wait_in_tree(&mut app, &mixer, slot, |n| find_role(n, "button", slot));
+    assert_eq!(loaded["value"], "Test Synth 4-Out (CLAP)", "{loaded}");
+    app.call(
+        "ui.click",
+        json!({"window": mixer, "element": loaded["id"]}),
+    );
+    for item in ["CLAP Plug-ins", "VizDAW"] {
+        click_item(&mut app, &mixer, item);
+    }
+    wait_in_tree(&mut app, &mixer, "the loaded plug-in checked", |n| {
+        find_role(n, "menuitem", "Test Synth 4-Out").filter(|i| i["selected"] == true)
+    });
+    app.call("ui.key", json!({"window": mixer, "key": "escape"}));
+
+    // The effect browser: "Test Gain" once in each format's folder; a
+    // closed folder is closed the next time too.
+    let gains = |n: &Value| -> Option<Vec<String>> {
+        let rows = children_of(n, "Plugin Browser")?;
+        let gains = rows.as_array()?.iter();
+        let gains = gains.filter(|r| r["label"] == "Test Gain");
+        Some(
+            gains
+                .filter_map(|r| Some(r["value"].as_str()?.into()))
+                .collect(),
+        )
+    };
+    let add = |app: &mut App, label: &str| {
+        let plus = wait_in_tree(app, &mixer, label, |n| find_role(n, "button", label));
+        app.call("ui.click", json!({"window": mixer, "element": plus["id"]}));
+    };
+    let label = "Add an effect to Master";
+    add(&mut app, label);
+    let shown = wait_in_tree(&mut app, &mixer, "the browser", gains);
+    assert_eq!(shown, ["CLAP", "VST3"]);
+    let clap = wait_in_tree(&mut app, &mixer, "the CLAP folder", |n| {
+        find_role(n, "disclosure", "CLAP Plug-ins")
+    });
+    app.call("ui.click", json!({"window": mixer, "element": clap["id"]}));
+    let only_vst3 = |n: &Value| gains(n).filter(|g| *g == ["VST3"]);
+    wait_in_tree(&mut app, &mixer, "the closed folder", only_vst3);
+    app.call("ui.key", json!({"window": mixer, "key": "escape"}));
+    wait_in_tree(&mut app, &mixer, "no browser", |n| {
+        find_group(n, "Plugin Browser").is_none().then_some(())
+    });
+    add(&mut app, label);
+    wait_in_tree(&mut app, &mixer, "the closed folder again", only_vst3);
+    app.quit();
+}
+
+/// The preferences under `home` (a new one's), as the app reads them.
+fn write_prefs(home: &std::path::Path, prefs: &Value) {
+    let dir = home.join(if cfg!(target_os = "macos") {
+        "Library/Preferences/VizDAW"
+    } else {
+        ".config/vizdaw"
+    });
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("preferences.json"), prefs.to_string()).unwrap();
+}
+
+/// Settings › Plug-ins with every format off (the preference, as a relaunch
+/// finds it): a song that uses a CLAP loads it and it runs; nothing of a
+/// format is offered or scanned, and the Plugin Manager says why.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_a_format_switched_off_is_not_offered_or_scanned_but_still_loads() {
+    let home = temp_home();
+    // A known bundle and, beside it, a new one, in the home's CLAP folder.
+    let clap = if cfg!(target_os = "macos") {
+        home.path().join("Library/Audio/Plug-Ins/CLAP")
+    } else {
+        home.path().join(".clap")
+    };
+    std::fs::create_dir_all(&clap).unwrap();
+    let known = clap.join("Known.clap");
+    test_plugins::copy_bundle(&known);
+    let refs = seed_catalog(home.path(), &[known], &[]);
+    test_plugins::copy_bundle(&clap.join("New.clap"));
+    write_prefs(
+        home.path(),
+        &json!({"pluginFormatsOff": ["au", "clap", "vst3"]}),
+    );
+    let (mut app, w) = start_demo(home.path());
+    let gain = plugin_ref(&refs, "vizdaw.test.gain");
+    let (w, slot, _) = open_with_insert(&mut app, home.path(), &w, &gain, "Gain");
+    wait_for_insert(&mut app, &w, slot, |i| i["status"] == "live");
+
+    // Not offered: the browser, and by name over the channel.
+    app.call("command.run", json!({"id": "window.mixer", "window": w}));
+    let mixer = wait_for_mixer_window(&mut app);
+    let label = "Add an effect to Master";
+    let plus = wait_in_tree(&mut app, &mixer, label, |n| find_role(n, "button", label));
+    app.call("ui.click", json!({"window": mixer, "element": plus["id"]}));
+    let empty = "No plugins found. Scan in Window > Plugin Manager.";
+    wait_in_tree(&mut app, &mixer, empty, |n| find_role(n, "text", empty));
+    app.call("ui.key", json!({"window": mixer, "key": "escape"}));
+    let strip = strip_named(&mixer_state(&mut app, &w), "Built-in Synth")["id"].clone();
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "mixer.add_insert", "window": w,
+            "params": {"strip": strip, "plugin": "clap:vizdaw.test.gain"}}),
+    );
+    assert_eq!(
+        e.message,
+        "Test Gain cannot be used: its format is switched off in Settings \u{203a} Plug-ins."
+    );
+
+    // Not scanned: "Rescan All" skips the new bundle, and the Plugin
+    // Manager says why.
+    app.command("window.plugin_manager", json!({}));
+    let pm = wait_for_manager_window(&mut app);
+    let gains = |n: &Value| -> usize {
+        let rows = n.as_array().into_iter().flatten();
+        rows.filter(|r| r["role"] == "row" && r["label"] == "Test Gain")
+            .count()
+    };
+    let nodes = wait_in_tree(&mut app, &pm, "Test Gain's status", |n| {
+        (manager_status(n, "Test Gain")? == "Off in Settings").then(|| n.clone())
+    });
+    assert_eq!(gains(&nodes), 1);
+    assert!(
+        nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["label"].as_str())
+            .any(|l| l.contains("plug-ins are switched off in Settings")),
+        "{nodes}"
+    );
+    let rescan = find_role(&nodes, "button", "Rescan All").unwrap();
+    app.call("ui.click", json!({"window": pm, "element": rescan["id"]}));
+    let nodes = wait_in_tree(&mut app, &pm, "the end of the scan", |n| {
+        find_role(n, "button", "Rescan All").filter(|b| b["enabled"] == true)?;
+        Some(n.clone())
+    });
+    assert_eq!(gains(&nodes), 1, "the new bundle was not scanned: {nodes}");
+    assert_eq!(
+        manager_status(&nodes, "Test Gain").as_deref(),
+        Some("Off in Settings")
+    );
+    wait_for_insert(&mut app, &w, slot, |i| i["status"] == "live");
     app.quit();
 }
 

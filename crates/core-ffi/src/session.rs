@@ -24,6 +24,7 @@ use crate::surfaces::{
 };
 use core_engine::gesture::{GestureMsg, GesturePhase};
 use core_engine::schedule::AutoDest;
+use core_engine::transport::PlayEnd;
 use core_host::PluginHost;
 use core_model::automation::{AutomationMode, AutomationTarget};
 use core_model::command::Command;
@@ -1898,9 +1899,10 @@ impl Session {
             _ => None,
         });
         let looped = inner.looped;
+        let end = until.map_or(PlayEnd::Sequence, PlayEnd::At);
         inner.mark(self.id, true);
         let played = plugins::with(self.id, |p| {
-            host::play(self.id, inner.doc(), id, start, until, looped, p)
+            host::play(self.id, inner.doc(), id, start, end, looped, p)
         })
         .and_then(|r| r);
         let pending = match played {
@@ -2929,6 +2931,7 @@ impl Session {
                 self.claim(seq);
             }
             host::reap_retired();
+            host::rematch_midi_sources();
             let mut inner = self.lock_inner();
             self.apply_pending_pass(&mut inner);
             self.apply_pending_automation(&mut inner);
@@ -7617,7 +7620,11 @@ impl Session {
     /// under `Media/Recorded/`, armed MIDI lanes record what they hear, and
     /// at Stop everything recorded becomes one undo step "Record". `Model`
     /// when no armed lane has an input, an audio lane names a channel the
-    /// input does not have, or the spec is out of range; `Busy` while
+    /// input does not have, the spec is out of range, the pass would start
+    /// behind its punch, a locked length would drop all of it (from its
+    /// end, or a punch that is never reached), or no armed track could
+    /// record because several connected ports have its input's short name
+    /// (while another one can, that is a problem line); `Busy` while
     /// recording or finishing a pass,
     /// while an edit is open, while a project format change has not been
     /// applied (review I-1), or when the disk is almost full. While it
@@ -7922,6 +7929,42 @@ fn recover_into_lanes(
     }
 }
 
+/// What Record says of the armed MIDI tracks of `seq` that a short port
+/// name several connected ports have keeps from recording; `all` when no
+/// armed track, audio ones too, could record.
+fn unheard_tracks(doc: &Document, seq: u64) -> crate::record::Unheard {
+    use core_model::lane::LaneInput;
+    let armed = || {
+        let s = seq_id(doc, seq).ok().and_then(|id| doc.sequence(id).ok());
+        let lanes = s.into_iter().flat_map(|s| s.lanes.iter());
+        lanes.filter(|l| l.arm)
+    };
+    let midi: Vec<(String, Option<String>)> = armed()
+        .filter_map(|l| match &l.input {
+            Some(LaneInput::Midi { port, .. }) => Some((l.name.clone(), port.clone())),
+            _ => None,
+        })
+        .collect();
+    if midi.is_empty() {
+        return crate::record::Unheard::default();
+    }
+    // A panic in the listing must not stop Record: no source is known then.
+    let sources = std::panic::catch_unwind(host::source_ports).unwrap_or_default();
+    let mut unheard = crate::record::unheard(&midi, &sources, crate::surfaces::shared_input);
+    unheard.all &= !armed().any(|l| matches!(l.input, Some(LaneInput::Audio { .. })));
+    unheard
+}
+
+/// Where the Play of a pass at `at` starts: `bars` bars earlier, at the
+/// sequence's start at the earliest.
+fn pre_rolled(s: &core_model::sequence::Sequence, at: Tick, bars: u8) -> Tick {
+    let bar = s.meter.entry_at(at).meter.bar_ticks();
+    Tick(
+        at.0.saturating_sub(bar.saturating_mul(i64::from(bars)))
+            .max(-s.start_offset.0),
+    )
+}
+
 impl Session {
     fn press_pass(&self, keep: bool) -> Result<(), VizError> {
         let mut inner = self.lock_inner();
@@ -7929,6 +7972,75 @@ impl Session {
             Some(r) => r.press(keep),
             None => Err(crate::events::bad("nothing is recording")),
         }
+    }
+
+    /// Where Record starts in sequence `id`: the position as heard.
+    fn record_position(&self, inner: &Inner, id: SeqId) -> Tick {
+        match host::position(self.id) {
+            Some((sq, t)) if sq == id => t,
+            _ => match (inner.cursor, inner.cursor_seq) {
+                (Some(t), None) => t,
+                (Some(t), Some(sq)) if sq == id => t,
+                _ => Tick::ZERO,
+            },
+        }
+    }
+
+    /// Why a pass without a loop would record nothing, if so, without a
+    /// word: the Play starts (after the pre-roll) at or past its punch-out;
+    /// or the sequence's length is locked, where it ends by itself, and the
+    /// take (the Play then starts at bar 1) or the punch would start there.
+    /// `None` also for what `start_recording` refuses.
+    fn lost_pass(
+        &self,
+        inner: &Inner,
+        seq: u64,
+        spec: &crate::record::RecordSpecRow,
+    ) -> Option<&'static str> {
+        let doc = inner.doc();
+        let id = seq_id(doc, seq).ok()?;
+        let s = doc.sequence(id).ok()?;
+        if spec.looped {
+            return None;
+        }
+        let rate = f64::from(doc.settings().format.sample_rate);
+        let tempo =
+            core_engine::schedule::TempoTable::build(&s.tempo, Tick(-s.start_offset.0), rate);
+        let frame = |t: Tick| tempo.tick_to_frame(t);
+        // A derived length is no end (`PlayEnd::Open`).
+        let end = match s.length {
+            core_model::sequence::SeqLength::Locked(len) => Some(frame(len)),
+            core_model::sequence::SeqLength::Derived => None,
+        };
+        let at = self.record_position(inner, id);
+        let Some(punch) = &spec.punch else {
+            return match frame(at).cmp(&end?) {
+                std::cmp::Ordering::Less => None,
+                std::cmp::Ordering::Equal => Some(
+                    "The playhead is at the end of this sequence, whose length is locked. \
+                     Move it back to record.",
+                ),
+                std::cmp::Ordering::Greater => Some(
+                    "The playhead is past the end of this sequence, whose length is locked. \
+                     Move it back to record.",
+                ),
+            };
+        };
+        let (punch_in, punch_out) = (frame(Tick(punch.start)), frame(Tick(punch.end)));
+        if punch_in >= punch_out {
+            return None;
+        }
+        if end.is_some_and(|e| punch_in >= e) {
+            return Some(
+                "The punch range is past the end of this sequence, whose length is locked. \
+                 Move it back to record.",
+            );
+        }
+        // From a locked end or later the Play starts at bar 1.
+        let from = frame(pre_rolled(s, at, spec.pre_roll_bars));
+        (end.is_none_or(|e| from < e) && from >= punch_out).then_some(
+            "The playhead is at or past the end of the punch range. Move it back to record.",
+        )
     }
 
     /// [`Session::record`].
@@ -7951,6 +8063,14 @@ impl Session {
             return Err(VizError::Busy {
                 message: "Finish the open edit first.".into(),
             });
+        }
+        // Before anything lands or rolls.
+        if let Some(why) = self.lost_pass(&inner, seq, &spec) {
+            return Err(crate::events::bad(why));
+        }
+        let unheard = unheard_tracks(inner.doc(), seq);
+        if unheard.all {
+            return Err(crate::events::bad(&unheard.lines.join(" ")));
         }
         // A Record while a pass writes lands it first (plan 5e-1 Ruling
         // 23), before the recording is planned on the document.
@@ -8024,19 +8144,8 @@ impl Session {
         let rate = f64::from(format.sample_rate);
         let origin = Tick(-s.start_offset.0);
         let tempo = core_engine::schedule::TempoTable::build(&s.tempo, origin, rate);
-        let at = match host::position(self.id) {
-            Some((sq, t)) if sq == id => t,
-            _ => match (inner.cursor, inner.cursor_seq) {
-                (Some(t), None) => t,
-                (Some(t), Some(sq)) if sq == id => t,
-                _ => Tick::ZERO,
-            },
-        };
-        let bar = s.meter.entry_at(at).meter.bar_ticks();
-        let play_from = Tick(
-            at.0.saturating_sub(bar.saturating_mul(i64::from(spec.pre_roll_bars)))
-                .max(origin.0),
-        );
+        let at = self.record_position(&inner, id);
+        let play_from = pre_rolled(s, at, spec.pre_roll_bars);
         let frame = |t: i64| tempo.tick_to_frame(Tick(t));
         // Count-in (plan 5d-1 Ruling 7): one click per beat of the meter at
         // the roll point, at its tempo, before the transport rolls.
@@ -8079,16 +8188,25 @@ impl Session {
                 "the record range is empty (an empty loop, or a punch outside it)",
             ));
         }
+        inner.news.problems.extend(unheard.lines);
         // MIDI sources plugged in since the engine started are heard too
         // (a live host only: pre-flight M7).
         if !midi_lanes.is_empty() {
-            host::listen_to_midi_sources();
+            host::listen_for_record();
         }
+        // Without a loop a derived length is no end: the song grows with
+        // the take, so the pass rolls until Stop, from past the end too
+        // (controller ruling 2026-12-02). A locked length still ends it.
+        let end = if !spec.looped && s.length == core_model::sequence::SeqLength::Derived {
+            PlayEnd::Open
+        } else {
+            PlayEnd::Sequence
+        };
         // The engine plays (this loads the sequence and locates); the tap
         // goes in before the Play, so the roll is the first block captured.
         inner.mark(self.id, true);
         let played = plugins::with(self.id, |p| {
-            host::play(self.id, &doc, id, Some(play_from), None, spec.looped, p)
+            host::play(self.id, &doc, id, Some(play_from), end, spec.looped, p)
         })
         .and_then(|r| r);
         let mut pending = match played {
@@ -10824,7 +10942,7 @@ impl Session {
             let count = parsed.len();
             let msgs: Vec<_> = parsed
                 .into_iter()
-                .filter(|m| !crate::surfaces::takes(key, m.as_slice()))
+                .filter(|m| !crate::surfaces::takes(key.into(), m.as_slice()))
                 .collect();
             // Taken: a surface port's every message, a learn's or a map's.
             let learnt = queued && msgs.len() < count;
@@ -10836,7 +10954,7 @@ impl Session {
             };
             for msg in msgs {
                 let sent = tx.send(core_engine::input::MidiIn {
-                    port: key,
+                    port: key.into(),
                     host_ns: 0,
                     msg,
                 });

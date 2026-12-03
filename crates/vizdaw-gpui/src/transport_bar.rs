@@ -12,11 +12,12 @@
 //! fields.
 
 use crate::appearance::ThemedCorners as _;
+use crate::popup_list::{PopupList, popup_anchor, popup_list};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Focusable, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Rgba, Stateful, StatefulInteractiveElement, Styled, TextRun,
-    Window, anchored, canvas, deferred, div, point, px, rgb,
+    AnyElement, ClickEvent, Context, Div, ElementId, Focusable, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Rgba, Stateful, StatefulInteractiveElement, Styled,
+    TextRun, Window, anchored, canvas, deferred, div, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::bar_items::{self, CommandButtonFace, EntryKind, MenuEntry};
@@ -436,11 +437,11 @@ fn text_width(window: &Window, text: &str, size: gpui::Pixels) -> f32 {
 /// size (`text_xs`) so none clips; the default is a guess for a bar
 /// planned without a window.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LabelWidths([f32; 5]);
+pub struct LabelWidths([f32; 7]);
 
 impl Default for LabelWidths {
     fn default() -> Self {
-        LabelWidths([52., 44., 52., 56., 64.])
+        LabelWidths([52., 44., 52., 56., 64., 44., 24.])
     }
 }
 
@@ -448,12 +449,12 @@ impl LabelWidths {
     /// The labels' widths in `window`'s font.
     pub fn measure(window: &Window) -> LabelWidths {
         let size = window.rem_size() * 0.75;
-        LabelWidths(TransportField::ALL.map(|f| text_width(window, f.title(), size)))
+        LabelWidths(TransportField::EVERY.map(|f| text_width(window, f.title(), size)))
     }
 
     /// `f`'s label width.
     pub fn of(&self, f: TransportField) -> f32 {
-        let i = TransportField::ALL
+        let i = TransportField::EVERY
             .iter()
             .position(|g| *g == f)
             .expect("every field");
@@ -583,6 +584,8 @@ impl Piece {
             Piece::Position => &[TransportField::Position],
             Piece::EditFields => &[TransportField::EditIn, TransportField::EditOut],
             Piece::PunchFields => &[TransportField::PunchIn, TransportField::PunchOut],
+            Piece::Readout(ReadoutBox::Tempo) => &[TransportField::Tempo],
+            Piece::Readout(ReadoutBox::Signature) => &[TransportField::Signature],
             _ => &[],
         }
     }
@@ -593,6 +596,8 @@ impl Piece {
             TransportField::Position => Piece::Position,
             TransportField::EditIn | TransportField::EditOut => Piece::EditFields,
             TransportField::PunchIn | TransportField::PunchOut => Piece::PunchFields,
+            TransportField::Tempo => Piece::Readout(ReadoutBox::Tempo),
+            TransportField::Signature => Piece::Readout(ReadoutBox::Signature),
         }
     }
 }
@@ -1136,7 +1141,7 @@ fn click_item(
                     .absolute()
                     .top_full()
                     .left_0()
-                    .child(deferred(anchored().snap_to_window().child(list)).with_priority(2)),
+                    .child(deferred(popup_anchor().child(list)).with_priority(2)),
             );
     }
     item.into_any_element()
@@ -1159,10 +1164,9 @@ fn bar_menu_list(
     owner: MenuOwner,
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
-) -> Stateful<Div> {
-    let mut list = div()
+) -> PopupList {
+    let frame = div()
         .id(("bar-menu", depth))
-        .occlude()
         .flex()
         .flex_col()
         .min_w(px(160.))
@@ -1173,6 +1177,7 @@ fn bar_menu_list(
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()));
+    let mut list = popup_list(frame, scope);
     for (row, e) in entries.iter().enumerate() {
         let mut el = div()
             .id(("bar-menu-item", depth * 1000 + row))
@@ -1218,20 +1223,20 @@ fn bar_menu_list(
                 }
             }
         }
-        list = list.child(el);
+        list = list.row(el, e.checked);
     }
     list
 }
 
 /// A submenu's list beside its row: to the right of Click's own menu, to
 /// the left in » (it hangs from the window's right edge).
-fn side_list(owner: MenuOwner, list: Stateful<Div>, depth: usize) -> AnyElement {
+fn side_list(owner: MenuOwner, list: PopupList, depth: usize) -> AnyElement {
     let at = div().absolute().top_0();
     let at = match owner {
         MenuOwner::Click => at.left_full(),
         MenuOwner::More => at.right_full(),
     };
-    at.child(deferred(anchored().snap_to_window().child(list)).with_priority(3 + depth))
+    at.child(deferred(popup_anchor().child(list)).with_priority(3 + depth))
         .into_any_element()
 }
 
@@ -1308,7 +1313,68 @@ fn loop_button(
     .into_any_element()
 }
 
-fn readout(which: ReadoutBox, text: &str, scope: &mut RegistryScope) -> AnyElement {
+/// The Tempo and Sig readouts' help.
+pub const TEMPO_HELP: &str = "Double-click to change the tempo at the playhead";
+pub const SIGNATURE_HELP: &str = "Double-click to change the time signature at the playhead";
+
+/// A readout. Tempo and Sig are fields too: a double-click edits them in
+/// place (a single click does nothing, as on the others).
+fn readout(
+    which: ReadoutBox,
+    state: &BarState,
+    fields: &TransportFields,
+    scope: &mut RegistryScope,
+    window: &Window,
+    cx: &mut Context<DocumentWindow>,
+) -> AnyElement {
+    let text = state.readout.texts.text(which);
+    let Some(f) = Piece::Readout(which).fields().first().copied() else {
+        return readout_face(which, text)
+            .child(scope.control_with("text", which.accessibility_label(), true, Some(text), false))
+            .into_any_element();
+    };
+    let label = which.accessibility_label();
+    if fields.editing() == Some(f) {
+        let input = fields.input(f).clone();
+        let focused = input.focus_handle(cx).is_focused(window);
+        let value = input.read(cx).text().to_owned();
+        return div()
+            .id(("transport-readout", f as usize))
+            .relative()
+            .flex_none()
+            .w(px(readout_width(which)))
+            .h(px(HEIGHT))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .round_md()
+            .bg(rgb(colors::readout()))
+            .overflow_hidden()
+            .text_color(rgb(colors::field_text()))
+            .child(input)
+            .child(scope.control_with("textfield", label, true, Some(&value), focused))
+            .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.press_outside_field(f, e.position, window, cx)
+            }))
+            .into_any_element();
+    }
+    let help = match which {
+        ReadoutBox::Signature => SIGNATURE_HELP,
+        _ => TEMPO_HELP,
+    };
+    let face = readout_face(which, text)
+        .id(("transport-readout", f as usize))
+        .child(scope.control_with("textfield", label, true, Some(text), false))
+        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            if e.click_count() == 2 {
+                this.begin_field(f, window, cx);
+            }
+        }));
+    crate::sheet_host::with_help(face, help).into_any_element()
+}
+
+/// A readout's look: its title over `text`.
+fn readout_face(which: ReadoutBox, text: &str) -> Div {
     div()
         .relative()
         .flex_none()
@@ -1333,8 +1399,6 @@ fn readout(which: ReadoutBox, text: &str, scope: &mut RegistryScope) -> AnyEleme
                 .text_color(rgb(colors::readout_text()))
                 .child(text.to_owned()),
         )
-        .child(scope.control_with("text", which.accessibility_label(), true, Some(text), false))
-        .into_any_element()
 }
 
 /// A field with its label: the model's text until a click (or its key)
@@ -1602,7 +1666,7 @@ fn more_button(
             )
             .child(
                 div().absolute().top_full().right_0().child(
-                    deferred(anchored().snap_to_window().child(more_menu(
+                    deferred(popup_anchor().child(more_menu(
                         folded,
                         state,
                         more_click,
@@ -1624,9 +1688,8 @@ fn more_menu(
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
-    let mut list = div()
+    let frame = div()
         .id("more-menu")
-        .occlude()
         .flex()
         .flex_col()
         .min_w(px(220.))
@@ -1637,6 +1700,7 @@ fn more_menu(
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()));
+    let mut list = popup_list(frame, scope);
     let mut row: usize = 0;
     for piece in folded.iter().copied() {
         if piece == Piece::Panes {
@@ -1766,7 +1830,8 @@ fn more_menu(
             | Piece::RecordOptions
             | Piece::Position
             | Piece::EditFields
-            | Piece::PunchFields => true,
+            | Piece::PunchFields
+            | Piece::Readout(ReadoutBox::Tempo | ReadoutBox::Signature) => true,
             Piece::Faults => state.faults.is_some(),
             Piece::ReplaceOverdub | Piece::CountIn => !r.recording,
             _ => false,
@@ -1825,6 +1890,7 @@ fn more_menu(
                         Piece::Position | Piece::EditFields | Piece::PunchFields => {
                             this.open_field_popover(piece, window, cx)
                         }
+                        Piece::Readout(_) => this.open_readout(piece, window, cx),
                         Piece::ReplaceOverdub => this.press_record_mode(cx),
                         Piece::CountIn => this.toggle_count_in(cx),
                         _ => this.toggle_loop(cx),
@@ -1881,7 +1947,7 @@ pub fn render(
         let child = match piece {
             Piece::Cluster => cluster(state, fields, scope, cx),
             Piece::Loop => loop_button(state.looping, scope, cx),
-            Piece::Readout(b) => readout(b, state.readout.texts.text(b), scope),
+            Piece::Readout(b) => readout(b, state, fields, scope, window, cx),
             Piece::Position | Piece::EditFields | Piece::PunchFields => {
                 field_group(piece, state, fields, &plan.labels, scope, window, cx)
             }
@@ -2006,9 +2072,8 @@ fn faults_popover(
 ) -> AnyElement {
     let size = window.viewport_size();
     let mut scope = scope.container();
-    let mut list = div()
+    let frame = div()
         .id("faults-popover")
-        .occlude()
         .flex()
         .flex_col()
         .gap_1()
@@ -2020,8 +2085,8 @@ fn faults_popover(
         .border_color(rgb(colors::border()))
         .round_md()
         .shadow_md()
-        .text_color(rgb(colors::text()))
-        .child(scope.this("group", FAULTS, true));
+        .text_color(rgb(colors::text()));
+    let mut list = popup_list(frame, &scope);
     for line in &state.lines {
         list = list.child(
             div()
@@ -2030,6 +2095,8 @@ fn faults_popover(
                 .child(scope.control("text", line, true)),
         );
     }
+    let group = scope.this("group", FAULTS, true);
+    let list = div().relative().child(group).child(list);
     // Over its opener, so the list hangs from the opener's bottom edge.
     div()
         .absolute()
@@ -2054,7 +2121,7 @@ fn faults_popover(
                 .absolute()
                 .top_full()
                 .right_0()
-                .child(deferred(anchored().snap_to_window().child(list)).with_priority(2)),
+                .child(deferred(popup_anchor().child(list)).with_priority(2)),
         )
         .into_any_element()
 }

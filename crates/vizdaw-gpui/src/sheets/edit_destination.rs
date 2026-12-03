@@ -306,9 +306,10 @@ pub fn show(
     }
     read_ports_then(window, cx, move |view, ports, window, cx| {
         let draft = view
-            .with_model(cx, |d| begin_edit_destination(d, dest, ports, false))
+            .with_model(cx, |d| begin_edit_destination(d, dest, ports.names, false))
             .flatten();
-        let Some(draft) = draft else { return };
+        let Some(mut draft) = draft else { return };
+        draft.current_full = ports.short.get(&draft.current_port).cloned();
         let name = cx.new(|cx| TextInput::new(NAME_PLACEHOLDER, cx).with_text(&draft.name));
         let latency = cx.new(|cx| TextInput::new(LATENCY, cx).with_text(&draft.latency_text));
         let open = cx.new(|_| None);

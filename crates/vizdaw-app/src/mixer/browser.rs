@@ -11,13 +11,13 @@
 use std::collections::HashSet;
 
 use vizdaw_ffi::mixer::{StripKindRow, StripRow};
-use vizdaw_ffi::snapshot::PluginRefRow;
+use vizdaw_ffi::snapshot::{PluginFormatTag, PluginRefRow};
 use vizdaw_ffi::{CatalogRowFfi, PluginKindTag, PluginStatusRow};
 
 use super::model::{MixerModel, MixerPlacement};
 use crate::document::DocumentModel;
 use crate::plugin_browser::PluginBrowserModel;
-use crate::plugins::AppPlugins;
+use crate::plugins::{AppPlugins, format_folder};
 
 pub const ADD_PLUGIN_FAILED: &str = "Add Plugin Failed";
 pub const NEW_INSTRUMENT_FAILED: &str = "New Instrument Failed";
@@ -80,17 +80,25 @@ pub struct InstrumentMaker {
     pub choices: Vec<InstrumentChoice>,
 }
 
-/// An instrument slot's menu (`S/MixerView.swift:356-391`).
+/// One format's submenu: its makers' submenus.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstrumentFolder {
+    pub format: PluginFormatTag,
+    pub makers: Vec<InstrumentMaker>,
+}
+
+/// An instrument slot's menu (`S/MixerView.swift:356-391`; the folders by
+/// format are the owner's, 2026-12-02).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InstrumentMenu {
     /// "Open Editor" is enabled: a plug-in is loaded (the Built-in Synth
     /// slot has none to open). The view may also turn it off for a slot
     /// with no editor.
     pub open_editor: bool,
-    pub makers: Vec<InstrumentMaker>,
+    pub folders: Vec<InstrumentFolder>,
 }
 
-/// One item of the instrument menu, in Swift's order.
+/// One item of the instrument menu, in its order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InstrumentMenuItem {
     OpenEditor {
@@ -99,7 +107,7 @@ pub enum InstrumentMenuItem {
     Separator,
     /// No usable plug-in instrument: one disabled item.
     NoInstruments,
-    Maker(InstrumentMaker),
+    Folder(InstrumentFolder),
 }
 
 impl InstrumentMenuItem {
@@ -111,7 +119,7 @@ impl InstrumentMenuItem {
             InstrumentMenuItem::OpenEditor { .. } => Self::OPEN_EDITOR,
             InstrumentMenuItem::Separator => "",
             InstrumentMenuItem::NoInstruments => Self::NO_INSTRUMENTS,
-            InstrumentMenuItem::Maker(m) => &m.vendor,
+            InstrumentMenuItem::Folder(f) => format_folder(f.format),
         }
     }
 
@@ -119,14 +127,14 @@ impl InstrumentMenuItem {
         match self {
             InstrumentMenuItem::OpenEditor { enabled } => *enabled,
             InstrumentMenuItem::Separator | InstrumentMenuItem::NoInstruments => false,
-            InstrumentMenuItem::Maker(_) => true,
+            InstrumentMenuItem::Folder(_) => true,
         }
     }
 }
 
 impl InstrumentMenu {
-    /// "Open Editor", a separator, then the makers or "No Plugin
-    /// Instruments".
+    /// "Open Editor", a separator, then the formats' folders or "No
+    /// Plugin Instruments".
     pub fn items(&self) -> Vec<InstrumentMenuItem> {
         let mut out = vec![
             InstrumentMenuItem::OpenEditor {
@@ -134,10 +142,10 @@ impl InstrumentMenu {
             },
             InstrumentMenuItem::Separator,
         ];
-        if self.makers.is_empty() {
+        if self.folders.is_empty() {
             out.push(InstrumentMenuItem::NoInstruments);
         }
-        out.extend(self.makers.iter().cloned().map(InstrumentMenuItem::Maker));
+        out.extend(self.folders.iter().cloned().map(InstrumentMenuItem::Folder));
         out
     }
 }
@@ -169,6 +177,15 @@ impl MixerModel {
             placement,
             model,
         });
+    }
+
+    /// The open browser's list is read again: a format was switched on or
+    /// off, and no picker may offer one that is off.
+    pub fn reread_browser(&mut self, plugins: &AppPlugins) {
+        if let Some(open) = &mut self.browser {
+            let kind = open.model.kind;
+            open.model = PluginBrowserModel::new(kind, plugins.browser(kind));
+        }
     }
 
     /// The open browser's list.
@@ -261,7 +278,8 @@ impl MixerModel {
     }
 
     /// The instrument menu: the enabled, usable instruments of `rows`
-    /// grouped by maker as the browser groups them, `current` checked
+    /// grouped by format, then by maker as the browser groups them,
+    /// `current` checked in its own format's folder
     /// (`M/MixerModel.swift:487-501`). "Open Editor" is enabled with a
     /// plug-in loaded.
     pub fn instrument_menu(
@@ -273,26 +291,29 @@ impl MixerModel {
             .filter(|r| {
                 r.kind == Some(PluginKindTag::Instrument)
                     && r.enabled
+                    && !r.format_off
                     && r.status == PluginStatusRow::Ok
             })
             .cloned()
             .collect();
-        let makers = PluginBrowserModel::group(&usable, "")
-            .into_iter()
-            .map(|(vendor, rows)| InstrumentMaker {
-                vendor,
-                choices: rows
-                    .into_iter()
-                    .map(|r| InstrumentChoice {
-                        checked: current.is_some_and(|c| same(c, &r.plugin)),
-                        plugin: r.plugin,
-                    })
-                    .collect(),
-            })
-            .collect();
+        let maker = |(vendor, rows): (String, Vec<CatalogRowFfi>)| InstrumentMaker {
+            vendor,
+            choices: rows
+                .into_iter()
+                .map(|r| InstrumentChoice {
+                    checked: current.is_some_and(|c| same(c, &r.plugin)),
+                    plugin: r.plugin,
+                })
+                .collect(),
+        };
         InstrumentMenu {
             open_editor: current.is_some(),
-            makers,
+            folders: PluginBrowserModel::by_format(&usable, "")
+                .map(|(format, makers)| InstrumentFolder {
+                    format,
+                    makers: makers.into_iter().map(maker).collect(),
+                })
+                .collect(),
         }
     }
 

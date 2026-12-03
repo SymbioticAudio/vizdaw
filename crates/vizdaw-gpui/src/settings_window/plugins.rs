@@ -1,4 +1,5 @@
-//! Settings › Plug-ins (Swift `PluginSettingsView.swift`, 500 wide): "Put
+//! Settings › Plug-ins (Swift `PluginSettingsView.swift`, 500 wide): a
+//! switch per plug-in format (owner 2026-12-02), then "Put
 //! an EQ on new channels", the picker of which EQ that is, and "Install
 //! Multi-Q for other apps". Everything lives in the app's
 //! [`PluginPrefs`]; this view only reads it. The installed effects are
@@ -14,19 +15,36 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, Context, IntoElement, ParentElement, Styled, Window, div, px,
     rgb,
 };
-use vizdaw_app::plugin_prefs::{InstallOutcome, NO_BUNDLED_EQ, PluginPrefs};
+use vizdaw_app::plugin_browser::PluginBrowserModel;
+use vizdaw_app::plugin_prefs::{InstallOutcome, NO_BUNDLED_EQ, PluginPrefs, eq_of};
+use vizdaw_app::plugins::{format_folder, format_label, platform_formats};
 use vizdaw_app::session::CoreCalls;
 use vizdaw_ffi::bundled::DefaultEqRow;
+use vizdaw_ffi::catalog::CatalogRowFfi;
 use vizdaw_ffi::snapshot::PluginFormatTag;
 
 use super::keys::button;
-use super::{
-    AudioMenu, Choice, Pick, SettingsWindow, caption, form_row, read_off_thread, switch, text,
-};
+use super::{AudioMenu, Pick, SettingsWindow, caption, form_row, read_off_thread, switch, text};
 use crate::app_state::AppState;
+use crate::cascade_menu::{CascadeEntry, cascade};
+use crate::controls;
 use crate::registry::RegistryScope;
 use crate::sheet_host::Ask;
 use crate::strip_palette::tokens;
+
+/// The tab's content height: the formats' switches, then the EQ.
+pub const PLUGINS_HEIGHT: f32 = 470.;
+/// What the formats' switches do.
+pub const FORMATS_CAPTION: &str = "Plug-ins of a format that is off are not scanned or offered. Projects that use them still load them.";
+
+/// A format's switch ("Use AU plug-ins").
+fn format_switch(format: PluginFormatTag) -> (&'static str, &'static str) {
+    match format {
+        PluginFormatTag::Au => ("settings-use-au", "Use AU plug-ins"),
+        PluginFormatTag::Clap => ("settings-use-clap", "Use CLAP plug-ins"),
+        PluginFormatTag::Vst3 => ("settings-use-vst3", "Use VST3 plug-ins"),
+    }
+}
 
 /// The switch's label (and its accessibility label).
 const SWITCH: &str = "Put an EQ on new channels";
@@ -34,14 +52,6 @@ const SWITCH: &str = "Put an EQ on new channels";
 const PICKER: &str = "EQ for new channels";
 /// What the replace question says under its title.
 const REPLACE_DETAIL: &str = "Something is already installed under that name.";
-
-fn format_label(f: PluginFormatTag) -> &'static str {
-    match f {
-        PluginFormatTag::Au => "AU",
-        PluginFormatTag::Clap => "CLAP",
-        PluginFormatTag::Vst3 => "VST3",
-    }
-}
 
 /// Changes the plug-in settings with `f` (core first, saved after).
 fn edit(cx: &mut App, f: impl FnOnce(&mut PluginPrefs, &mut vizdaw_app::Prefs, &dyn CoreCalls)) {
@@ -61,43 +71,55 @@ fn pick_eq(choice: Option<DefaultEqRow>) -> Pick {
     })
 }
 
-/// The picker's items: the built-in EQ, each installed effect, and the
-/// chosen one when it is missing.
-fn eq_items(p: &PluginPrefs, read: bool) -> Vec<Choice> {
+/// The picker's face: what is chosen.
+fn eq_face(p: &PluginPrefs, read: bool) -> String {
+    match (p.default_eq(), p.bundled_eq_name()) {
+        (Some(c), _) if p.default_eq_available() || !read => {
+            format!("{} ({})", c.name, format_label(c.format))
+        }
+        (Some(c), _) => format!("{} (not available)", c.name),
+        (None, Some(name)) => format!("{name} (built in)"),
+        (None, None) => "Multi-Q".to_owned(),
+    }
+}
+
+/// The picker's menu: the built-in EQ, the installed effects in their
+/// formats' folders and their makers' in those (as the plug-in browser has
+/// them), and the chosen one when it is missing.
+fn eq_items(p: &PluginPrefs, read: bool) -> Vec<CascadeEntry> {
     let chosen = p.default_eq();
+    let item = |title: String, checked: bool, choice: Option<DefaultEqRow>| CascadeEntry::Item {
+        title,
+        checked,
+        enabled: true,
+        pick: pick_eq(choice),
+    };
     let mut items = vec![];
     if let Some(name) = p.bundled_eq_name() {
-        items.push(Choice {
-            title: format!("{name} (built in)"),
-            checked: chosen.is_none(),
-            pick: pick_eq(None),
-        });
+        items.push(item(format!("{name} (built in)"), chosen.is_none(), None));
     }
-    for c in p.eq_choices() {
-        items.push(Choice {
-            title: format!("{} ({})", c.name, format_label(c.format)),
-            checked: chosen.is_some_and(|d| d.format == c.format && d.id == c.id),
-            pick: pick_eq(Some(c.clone())),
+    for (format, makers) in PluginBrowserModel::by_format(p.eq_choices(), "") {
+        let effect = |r: CatalogRowFfi| {
+            let c = eq_of(&r.plugin);
+            let checked = chosen.is_some_and(|d| d.format == c.format && d.id == c.id);
+            item(
+                format!("{} ({})", c.name, format_label(c.format)),
+                checked,
+                Some(c),
+            )
+        };
+        let makers = makers.into_iter().map(|(vendor, rows)| {
+            CascadeEntry::submenu(vendor, rows.into_iter().map(effect).collect())
         });
+        items.push(CascadeEntry::submenu(
+            format_folder(format),
+            makers.collect(),
+        ));
     }
     // Before the first read the choice is shown as itself; after it, a
     // choice nobody offers is not available.
-    if let Some(c) = chosen
-        && !p
-            .eq_choices()
-            .iter()
-            .any(|r| r.format == c.format && r.id == c.id)
-    {
-        let tail = if read {
-            "not available"
-        } else {
-            format_label(c.format)
-        };
-        items.push(Choice {
-            title: format!("{} ({tail})", c.name),
-            checked: true,
-            pick: pick_eq(Some(c.clone())),
-        });
+    if let Some(c) = chosen.filter(|_| !p.default_eq_available()) {
+        items.push(item(eq_face(p, read), true, Some(c.clone())));
     }
     items
 }
@@ -182,6 +204,50 @@ impl SettingsWindow {
         .detach();
     }
 
+    /// The EQ picker, its menu open under it.
+    fn eq_picker(
+        &mut self,
+        face: &str,
+        items: Vec<CascadeEntry>,
+        enabled: bool,
+        scope: &mut RegistryScope,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let me = cx.entity().downgrade();
+        let (toggling, opening, closing) = (me.clone(), me.clone(), me);
+        let face = controls::menu_face(PICKER, face, None, enabled, scope, move |_, cx| {
+            toggling
+                .update(cx, |t, cx| t.toggle_menu(AudioMenu::Eq, cx))
+                .ok();
+        });
+        let mut holder = div()
+            .relative()
+            .w(px(240.))
+            .h(px(controls::menu_face::HEIGHT as f32))
+            .child(face);
+        if enabled && self.menu == Some(AudioMenu::Eq) {
+            holder = holder.children(cascade(
+                "settings-eq-menu",
+                items,
+                &self.eq_open,
+                None,
+                Rc::new(move |path, _, cx| {
+                    opening
+                        .update(cx, |t, cx| {
+                            t.eq_open = path;
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+                Rc::new(move |_, cx| {
+                    closing.update(cx, |t, cx| t.close_menu(cx)).ok();
+                }),
+                &mut scope.container(),
+            ));
+        }
+        holder.into_any_element()
+    }
+
     pub(super) fn plugins_tab(
         &mut self,
         scope: &mut RegistryScope,
@@ -201,14 +267,9 @@ impl SettingsWindow {
             problem,
         ) = {
             let p = &AppState::global(cx).read(cx).plugins;
-            let items = eq_items(p, self.eqs_read);
-            let face = items
-                .iter()
-                .find(|c| c.checked)
-                .map_or_else(|| "Multi-Q".to_owned(), |c| c.title.clone());
             (
-                items,
-                face,
+                eq_items(p, self.eqs_read),
+                eq_face(p, self.eqs_read),
                 p.new_channel_eq(),
                 p.bundled_eq_name().is_some() || !p.eq_choices().is_empty(),
                 p.bundled_eq_name().map(str::to_owned),
@@ -237,8 +298,7 @@ impl SettingsWindow {
                 });
             },
         );
-        let picker =
-            self.picker_enabled(PICKER, &face, AudioMenu::Eq, items, on, scope, window, cx);
+        let picker = self.eq_picker(&face, items, on, scope, cx);
 
         let me = cx.entity().downgrade();
         let handle = window.window_handle();
@@ -253,6 +313,26 @@ impl SettingsWindow {
         );
 
         let mut body = div().flex().flex_col().gap(px(6.)).p_4();
+        for &format in platform_formats() {
+            let on = AppState::global(cx).read(cx).plugins.format_on(format);
+            let (id, label) = format_switch(format);
+            let me = cx.entity().downgrade();
+            body = body.child(switch(id, label, on, true, scope, move |_, cx| {
+                AppState::global(cx).update(cx, |s, cx| {
+                    s.set_plugin_format_on(format, !on);
+                    cx.notify();
+                });
+                // The EQ picker's effects too.
+                me.update(cx, |t, cx| t.read_eqs(cx)).ok();
+            }));
+        }
+        body = body.child(caption(FORMATS_CAPTION, scope)).child(
+            div()
+                .h(px(1.))
+                .my(px(6.))
+                .flex_none()
+                .bg(rgb(t.surface_separator)),
+        );
         body = body.child(toggle).child(form_row(PICKER, picker, scope));
         if let Some(n) = note {
             body = body.child(

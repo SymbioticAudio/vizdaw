@@ -24,8 +24,8 @@ use std::time::Instant;
 use vizdaw_ffi::VizError;
 
 pub use browser::{
-    ADD_PLUGIN_FAILED, BrowserTarget, INSTRUMENT_FAILED, InstrumentChoice, InstrumentMaker,
-    InstrumentMenu, InstrumentMenuItem, LOAD_EQ_FAILED, NEW_INSTRUMENT_FAILED,
+    ADD_PLUGIN_FAILED, BrowserTarget, INSTRUMENT_FAILED, InstrumentChoice, InstrumentFolder,
+    InstrumentMaker, InstrumentMenu, InstrumentMenuItem, LOAD_EQ_FAILED, NEW_INSTRUMENT_FAILED,
 };
 pub use groups::{GROUP_FAILED, GroupLabels, UNGROUP_FAILED, strips_text};
 pub use math::{AutomationModes, MixerMath, StripEntry};

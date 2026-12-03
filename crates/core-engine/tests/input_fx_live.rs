@@ -80,7 +80,7 @@ fn start(d: &Doc, midi: Vec<MidiInputSpec>) -> (Engine, OfflineBackend, EventLog
 
 fn send(engine: &Engine, port: &str, bytes: [u8; 3]) {
     assert!(engine.midi_sender().send(MidiIn {
-        port: port_key(port),
+        port: port_key(port).into(),
         host_ns: 0,
         msg: Midi1Msg::three(bytes[0], bytes[1], bytes[2]),
     }));

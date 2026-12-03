@@ -330,6 +330,7 @@ impl OfflineSinks {
         if !self.ports.iter().any(|p| p.name == FAKE_SYNTH_PORT) {
             self.ports.push(MidiPortInfo {
                 name: FAKE_SYNTH_PORT.into(),
+                short: String::new(),
                 unique_id: None,
             });
         }

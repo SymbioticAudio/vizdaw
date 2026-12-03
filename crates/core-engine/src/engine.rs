@@ -19,7 +19,7 @@ use crate::schedule::{
     BuiltinRoute, CompileOptions, CompileReport, MAX_TARGETS, TargetIdx, TargetKind, TargetTable,
     TempoTable, compile,
 };
-use crate::transport::PlayState;
+use crate::transport::{PlayEnd, PlayState};
 use core_media::stream::{DiskMode, MediaFile, StreamConfig, StreamWaiter, Streamer};
 use core_model::document::{DestKind, Document};
 use core_model::ids::{DestId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
@@ -101,7 +101,7 @@ impl EngineConfig {
 pub struct PendingPlay {
     /// Where to wait for the disk (`None`: no wait).
     wait: Option<(StreamWaiter, u64)>,
-    until: Option<Tick>,
+    end: PlayEnd<Tick>,
     /// The count-in to play before rolling (plan 5d-1 Ruling 7).
     count_in: Option<crate::count_in::CountIn>,
     /// Its clicks played before a device rebuild (plan release-fixes
@@ -241,10 +241,10 @@ pub struct Engine {
     located: Option<u64>,
     /// The loop the renderer plays outside Play Selection, or `None`.
     active_loop: Option<(u64, u64)>,
-    /// Play Selection is playing (as commanded: set by `play_until`,
-    /// cleared by `play` and `stop`): the transport ignores the loop, so
-    /// the streamer gets none (see [`Engine::sync_stream_loop`]).
-    selection: bool,
+    /// Play Selection or an open-ended pass is playing (as commanded: set
+    /// by every Play, cleared by `stop`): the transport ignores the loop,
+    /// so the streamer gets none (see [`Engine::sync_stream_loop`]).
+    unlooped: bool,
     /// The last transport command left playing (`play`/`play_until`, and
     /// no `stop` since), as this engine commanded it, not as the renderer
     /// has published yet.
@@ -414,7 +414,7 @@ impl Engine {
             online: BTreeSet::new(),
             located: None,
             active_loop: None,
-            selection: false,
+            unlooped: false,
             commanded_playing: false,
             count_in: None,
             click: (crate::metronome::ClickSpec::OFF, false),
@@ -1221,12 +1221,12 @@ impl Engine {
         out
     }
 
-    /// Tells the streamer the loop the transport plays: none during Play
-    /// Selection (the transport ignores the loop then), else the stored
-    /// one. Every path that changes the loop or the selection goes
+    /// Tells the streamer the loop the transport plays: none while
+    /// the transport ignores it (`unlooped`), else the stored
+    /// one. Every path that changes the loop or that goes
     /// through here (fix round 1, I1).
     fn sync_stream_loop(&self) {
-        self.streamer.set_loop(if self.selection {
+        self.streamer.set_loop(if self.unlooped {
             None
         } else {
             self.active_loop
@@ -1238,13 +1238,13 @@ impl Engine {
     /// playing on as this engine commanded it (a Play, no Stop or Locate
     /// since) and the renderer agrees; the published state alone lags the
     /// commands just sent (fix round 1, I2).
-    fn prime_at(&mut self, until: Option<u64>) -> Option<u64> {
+    fn prime_at(&mut self, end: PlayEnd<Tick>) -> Option<u64> {
         let located = self.located.take();
         if self.commanded_playing && !self.moved_since_play && self.state() == PlayState::Playing {
             return None;
         }
         let at = located.unwrap_or_else(|| self.transport_frames());
-        Some(if at >= self.length_frames && until.is_none() {
+        Some(if at >= self.length_frames && end.is_sequence() {
             0
         } else {
             at
@@ -1254,7 +1254,7 @@ impl Engine {
     /// Starts playback (from the start when at or past the end), waiting
     /// up to [`LOCATE_WAIT`] for the disk first.
     pub fn play(&mut self) -> Result<(), EngineError> {
-        let p = self.begin_play(None);
+        let p = self.begin_play(PlayEnd::Sequence);
         p.wait();
         self.finish_play(p)
     }
@@ -1262,27 +1262,25 @@ impl Engine {
     /// Starts playback that stops at `tick` of the loaded sequence, the
     /// loop ignored (Play Selection, plan 4f Ruling 9).
     pub fn play_until(&mut self, tick: Tick) -> Result<(), EngineError> {
-        let p = self.begin_play(Some(tick));
+        let p = self.begin_play(PlayEnd::At(tick));
         p.wait();
         self.finish_play(p)
     }
 
-    /// The first half of [`Engine::play`] (`until`: [`Engine::play_until`])
-    /// for a host that must not wait for the disk under its own lock
+    /// The first half of [`Engine::play`] (or, by `end`, of
+    /// [`Engine::play_until`] or an open-ended pass) for a host that must not wait for the disk under its own lock
     /// (plan 5a Task 10): sets the loop the streamer plans for and says
     /// where to wait. The caller runs [`PendingPlay::wait`] without the
     /// lock, then [`Engine::finish_play`], unless a Stop, another Play or
     /// a new engine came meanwhile (then it drops it).
-    pub fn begin_play(&mut self, until: Option<Tick>) -> PendingPlay {
-        // Play Selection: the transport ignores the loop until the next
-        // plain Play.
-        self.selection = until.is_some();
+    pub fn begin_play(&mut self, end: PlayEnd<Tick>) -> PendingPlay {
+        // The transport ignores the loop until the next plain Play.
+        self.unlooped = !end.is_sequence();
         self.sync_stream_loop();
-        let frame = until.map(|t| self.tempo.as_ref().map_or(0, |m| m.tick_to_frame(t)));
-        let at = self.prime_at(frame);
+        let at = self.prime_at(end);
         PendingPlay {
             wait: at.map(|a| (self.streamer.waiter(), a)),
-            until,
+            end,
             count_in: None,
             count_in_done: 0,
         }
@@ -1290,11 +1288,9 @@ impl Engine {
 
     /// Sends the Play [`Engine::begin_play`] prepared.
     pub fn finish_play(&mut self, p: PendingPlay) -> Result<(), EngineError> {
-        let until = p
-            .until
-            .map(|t| self.tempo.as_ref().map_or(0, |m| m.tick_to_frame(t)));
+        let end = p.end.map(|t| self.tick_frame(t));
         self.push(EngineCmd::Play {
-            until,
+            end,
             count_in: p.count_in,
             count_in_done: p.count_in_done,
         })?;
@@ -1311,7 +1307,7 @@ impl Engine {
         // playing was applied there, so priming there is harmless.
         self.commanded_playing = false;
         self.moved_since_play = true;
-        self.selection = false;
+        self.unlooped = false;
         self.sync_stream_loop();
         Ok(())
     }

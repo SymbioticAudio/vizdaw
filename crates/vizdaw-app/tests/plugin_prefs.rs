@@ -6,8 +6,9 @@ use core_control::registry::ArgValue;
 use serde_json::json;
 use vizdaw_app::Prefs;
 use vizdaw_app::plugin_prefs::{
-    EQ_KEY, InstallOutcome, MULTIQ_CLAP_ID, NEW_CHANNEL_EQ_KEY, NO_BUNDLED_EQ, NOT_IN_THIS_BUILD,
-    PluginPrefs, eq_choices_from, run_plugins,
+    CLOSED_FOLDERS_KEY, EQ_KEY, FORMATS_OFF_KEY, InstallOutcome, MULTIQ_CLAP_ID,
+    NEW_CHANNEL_EQ_KEY, NO_BUNDLED_EQ, NOT_IN_THIS_BUILD, PluginPrefs, eq_choices_from, eq_of,
+    run_plugins,
 };
 use vizdaw_app::testing::FakeCore;
 use vizdaw_ffi::VizError;
@@ -91,6 +92,86 @@ fn persists() {
         pushed(&core2, "set_new_channel_eq"),
         ["set_new_channel_eq(false)"]
     );
+}
+
+/// The pickers' closed folders live in the preferences: all open at first,
+/// kept across launches; a damaged value is all open.
+#[test]
+fn closed_folders_persist() {
+    use PluginFormatTag::{Au, Clap, Vst3};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("prefs.json");
+    let mut prefs = Prefs::at(&file);
+    let core = FakeCore::new();
+    let mut p = model(&mut prefs, &core);
+    assert!(p.closed_folders().is_empty());
+    p.set_folder_open(Vst3, false, &mut prefs).unwrap();
+    p.set_folder_open(Au, false, &mut prefs).unwrap();
+    p.set_folder_open(Au, false, &mut prefs).unwrap();
+    assert_eq!(p.closed_folders(), [Au, Vst3]);
+    let mut prefs = Prefs::at(&file);
+    assert_eq!(prefs.raw(CLOSED_FOLDERS_KEY), Some(&json!(["au", "vst3"])));
+    let mut p = model(&mut prefs, &core);
+    assert_eq!(p.closed_folders(), [Au, Vst3]);
+    p.set_folder_open(Au, true, &mut prefs).unwrap();
+    p.set_folder_open(Vst3, true, &mut prefs).unwrap();
+    assert_eq!(Prefs::at(&file).raw(CLOSED_FOLDERS_KEY), None);
+    for damaged in [json!("au"), json!({"au": true}), json!(7)] {
+        prefs.set_raw(CLOSED_FOLDERS_KEY, damaged).unwrap();
+        assert!(model(&mut prefs, &core).closed_folders().is_empty());
+    }
+    prefs
+        .set_raw(CLOSED_FOLDERS_KEY, json!(["clap", 3, "other"]))
+        .unwrap();
+    assert_eq!(model(&mut prefs, &core).closed_folders(), [Clap]);
+}
+
+/// The formats' switches: all on at first, pushed to the core at launch
+/// and on each change, kept across launches.
+#[test]
+fn formats_switched_off_persist_and_are_pushed() {
+    use PluginFormatTag::{Clap, Vst3};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("prefs.json");
+    let mut prefs = Prefs::at(&file);
+    let core = FakeCore::new();
+    let mut p = model(&mut prefs, &core);
+    assert!(p.formats_off().is_empty());
+    p.set_format_on(Vst3, false, &mut prefs, &core).unwrap();
+    p.set_format_on(Clap, false, &mut prefs, &core).unwrap();
+    assert!(p.format_on(PluginFormatTag::Au) && !p.format_on(Clap));
+    assert_eq!(
+        pushed(&core, "set_plugin_formats_off"),
+        [
+            "set_plugin_formats_off()",
+            "set_plugin_formats_off(vst3)",
+            "set_plugin_formats_off(clap,vst3)"
+        ]
+    );
+    let mut prefs = Prefs::at(&file);
+    assert_eq!(prefs.raw(FORMATS_OFF_KEY), Some(&json!(["clap", "vst3"])));
+    let core = FakeCore::new();
+    let mut p = model(&mut prefs, &core);
+    assert_eq!(p.formats_off(), [Clap, Vst3]);
+    assert_eq!(
+        pushed(&core, "set_plugin_formats_off"),
+        ["set_plugin_formats_off(clap,vst3)"]
+    );
+    p.set_format_on(Clap, true, &mut prefs, &core).unwrap();
+    p.set_format_on(Vst3, true, &mut prefs, &core).unwrap();
+    assert_eq!(Prefs::at(&file).raw(FORMATS_OFF_KEY), None);
+    // The EQ picker offers none of a format that is off.
+    let mut r = row(
+        "a.fx",
+        "A",
+        Clap,
+        Some(PluginKindTag::Effect),
+        PluginStatusRow::Ok,
+        true,
+    );
+    assert_eq!(eq_choices_from(&[r.clone()]).len(), 1);
+    r.format_off = true;
+    assert!(eq_choices_from(&[r]).is_empty());
 }
 
 #[test]
@@ -431,6 +512,7 @@ fn row(
         status,
         enabled,
         path: String::new(),
+        format_off: false,
     }
 }
 
@@ -478,8 +560,12 @@ fn eq_choices_are_usable_effects_minus_the_multiq_clap() {
         ),
         row("vizdaw.test.unknown", "Unknown", Clap, None, Ok, true),
     ];
+    let choices: Vec<DefaultEqRow> = eq_choices_from(&rows)
+        .iter()
+        .map(|r| eq_of(&r.plugin))
+        .collect();
     assert_eq!(
-        eq_choices_from(&rows),
+        choices,
         vec![
             gain(),
             DefaultEqRow {
