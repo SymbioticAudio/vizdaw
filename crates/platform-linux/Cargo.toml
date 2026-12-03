@@ -1,0 +1,15 @@
+[package]
+name = "platform-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Nothing here is for Linux only: the crate builds, is linted and has its
+# logic tested on the Mac too. The two system libraries are opened at run time.
+[dependencies]
+libc = "0.2"
+libloading = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

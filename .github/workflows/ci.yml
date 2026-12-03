@@ -60,6 +60,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libfontconfig-dev libfreetype-dev xvfb mesa-vulkan-drivers libgl1-mesa-dri
+      - name: PipeWire and ALSA packages (platform-linux's header check and tests)
+        # Nothing links them: the crate opens both libraries at run time.
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libasound2-dev pipewire pipewire-bin
       - name: VST3 SDK sample build packages
         if: runner.os == 'Linux'
         run: |
@@ -101,6 +106,9 @@ jobs:
           # The VST3 host tests load the SDK samples; here a missing one is
           # a failure, not a skip.
           VIZDAW_REQUIRE_VST3_SAMPLES: "1"
+          # The same for the PipeWire and ALSA headers that platform-linux's
+          # declarations are compared with (ignored off Linux).
+          VIZDAW_REQUIRE_LINUX_HEADERS: "1"
       - name: CLAP and VST3 X11 editors and plug-in containers (Linux, virtual X server)
         if: runner.os == 'Linux'
         timeout-minutes: 10

@@ -22,6 +22,10 @@
 #     generated from (MIT; the text is kept in scripts/licence-texts/vst3sdk,
 #     copied from the SDK tag v3.8.0_build_66, the version those bindings
 #     follow);
+#   - PipeWire, whose headers platform-linux's declarations are transcribed
+#     from, in a build that has platform-linux (MIT; the text is kept in
+#     scripts/licence-texts/pipewire, copied from PipeWire's tag 0.3.65, the
+#     version those declarations follow);
 #   - the Swift packages in app/Package.resolved.
 # It reads the registry sources only (cargo metadata --offline) and fails if
 # a crate has no licence text and is not in EXCEPTIONS below.
@@ -244,6 +248,21 @@ if any(p["name"] == "vst3" for p in crates):
     if not os.path.isfile(sdk):
         sys.exit(f"third-party-notices: missing {sdk}")
     texts("the VST 3 SDK", [("LICENSE.txt", sdk)])
+
+if any(packages[i]["name"] == "platform-linux" for i in reached):
+    rule("=")
+    lines.append("PipeWire")
+    rule("=")
+    lines.append("")
+    rule()
+    lines.append("PipeWire 0.3.65 (VizDAW's declarations of its library are transcribed from its headers)")
+    lines.append("Licence: MIT")
+    lines.append("Source: https://gitlab.freedesktop.org/pipewire/pipewire (tag 0.3.65)")
+    rule()
+    pipewire = os.path.join(VENDORED, "pipewire", "COPYING")
+    if not os.path.isfile(pipewire):
+        sys.exit(f"third-party-notices: missing {pipewire}")
+    texts("PipeWire", [("COPYING", pipewire)])
 
 rule("=")
 lines.append("Data files")

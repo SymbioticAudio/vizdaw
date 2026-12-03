@@ -4447,6 +4447,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "platform-linux"
+version = "26.0.0"
+dependencies = [
+ "libc",
+ "libloading",
+ "tempfile",
+]
+
+[[package]]
 name = "platform-macos"
 version = "26.0.0"
 dependencies = [
