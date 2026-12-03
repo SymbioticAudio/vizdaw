@@ -27,8 +27,8 @@ use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, Entity, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PathBuilder, PinchEvent, Pixels, ScrollDelta, ScrollEvent,
-    ShapedLine, SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, Window,
-    anchored, canvas, deferred, div, fill, point, px, quad, rgb,
+    ShapedLine, StatefulInteractiveElement, Styled, TextAlign, Window, anchored, canvas, deferred,
+    div, fill, point, px, quad, rgb,
 };
 use vizdaw_app::arrangement::{Point, Rect, WheelScroll};
 use vizdaw_app::audio_editor::AudioBox;
@@ -45,7 +45,9 @@ use vizdaw_ffi::edit::{AudioEdit, EditCommand};
 
 use super::{AudioEditorView, FadeMenu, MenuPick, TITLE};
 use crate::app_state::{AppState, WindowKind};
-use crate::arrangement::{canvas_rect, colors, menu_list, with_alpha};
+use crate::arrangement::{
+    RADIUS_S, canvas_rect, colors, menu_list, paint_readout, shape, with_alpha,
+};
 use crate::controls::MixerRef;
 use crate::region_drawing::{
     OFFLINE, hatch_lines, offline_pill_rect, waveform_bars, waveform_path,
@@ -76,7 +78,7 @@ pub mod colours {
     }
     /// A handle (`graph.handle`).
     pub fn handle() -> Hsla {
-        paint(current().graph.handle)
+        crate::arrangement::colors::handle()
     }
     /// The pressed handle (`graph.handleSelected`).
     pub fn handle_selected() -> Hsla {
@@ -107,17 +109,14 @@ const XXS: f32 = 2.;
 const XS: f32 = 4.;
 const M: f32 = 12.;
 const XL: f32 = 24.;
-/// `radius.s`.
-const RADIUS_S: f32 = 3.;
 /// The envelope line's width (`:444`).
 const ENVELOPE_WIDTH: f32 = 1.5;
 /// The handles' alphas, pressed or not (`:490-513`).
 const EDGE_FILL_ALPHA: (f32, f32) = (0.45, 0.18);
 const EDGE_LINE_ALPHA: (f32, f32) = (1., 0.6);
 const GAIN_ALPHA: (f32, f32) = (0.6, 0.25);
-/// The caption and label sizes, and a caption's line height.
+/// The caption size and its line height.
 const CAPTION: f32 = 10.;
-const LABEL: f32 = 11.;
 const LINE: f32 = 12.;
 
 /// What the last frame painted (a test seam).
@@ -208,20 +207,6 @@ fn alpha(mut c: Hsla, a: f32) -> Hsla {
     c
 }
 
-fn shape(text: &str, colour: u32, size: f32, window: &Window) -> ShapedLine {
-    let run = TextRun {
-        len: text.len(),
-        font: window.text_style().font(),
-        color: rgb(colour).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window
-        .text_system()
-        .shape_line(SharedString::from(text.to_owned()), px(size), &[run], None)
-}
-
 /// The envelope at `n` columns. Rows held across a span change (until the
 /// new reply lands) can be for another column count: the envelope is
 /// stretched to the overview's by the nearest column, never indexed out
@@ -280,7 +265,7 @@ struct Body {
     hatch: Option<Rect>,
     region: Option<RegionPaint>,
     handles: Vec<HandlePaint>,
-    readout: Option<(Rect, Label)>,
+    readout: Option<(String, Point)>,
 }
 
 /// One frame laid out, canvas points.
@@ -593,24 +578,7 @@ impl CanvasState {
                 },
             });
         }
-        // The readout (Swift `RegionDrawing.readout`).
-        body.readout = scene.readout.as_ref().map(|(text, at)| {
-            let line = shape(text, bar_colors::readout_text(), LABEL, window);
-            let w = f32::from(line.width);
-            (
-                Rect {
-                    x: at.x,
-                    y: at.y,
-                    width: w + 8.,
-                    height: LINE + 4.,
-                },
-                Label {
-                    x: at.x + XS,
-                    y: at.y + XXS,
-                    line,
-                },
-            )
-        });
+        body.readout = scene.readout.clone();
         out.body = Some(body);
         out
     }
@@ -825,12 +793,8 @@ impl Prepared {
             }
         });
         // The readout.
-        if let Some((q, label)) = &b.readout {
-            window.paint_quad(
-                fill(r(*q), rgb(bar_colors::readout()))
-                    .corner_radii(px(crate::appearance::corner(RADIUS_S))),
-            );
-            label.paint(o, window, cx);
+        if let Some((text, at)) = &b.readout {
+            paint_readout(text, *at, o, window, cx);
         }
     }
 }

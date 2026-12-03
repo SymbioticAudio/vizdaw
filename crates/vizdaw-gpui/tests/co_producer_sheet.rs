@@ -567,6 +567,40 @@ fn a_channel_click_never_allows(cx: &mut TestAppContext) {
     assert!(co_log(&r.fa).is_empty(), "{:?}", co_log(&r.fa));
 }
 
+/// 10q Review Focus 3: nor is a drag it delivers, pressed and released on
+/// Allow.
+#[gpui::test]
+fn a_channel_drag_never_allows(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    needs_yes(&r.fa, 'c');
+    let t = r.apply('a');
+    assert_eq!(r.sheet('a').as_deref(), Some(TITLE));
+    let id = r.expect('a', "button", "Allow")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let drag = core_control::validate(&RawRequest {
+        id: RequestId::Num(1),
+        cmd: "ui.drag".into(),
+        params: match json!({ "from": id, "to": id, "window": r.number('a') }) {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        },
+    })
+    .unwrap();
+    let handled = r.va.cx.update(|cx| control::handle(&drag, cx));
+    assert!(
+        matches!(handled, control::Handled::Reply(Ok(_))),
+        "{handled:?}"
+    );
+    r.va.run_until_parked();
+    r.pump();
+    assert_eq!(r.sheet('a').as_deref(), Some(TITLE), "still asking");
+    r.expect('a', "text", ApprovalSheetModel::REFUSED_LINE);
+    assert!(r.reply(t).is_none());
+    assert!(co_log(&r.fa).is_empty(), "{:?}", co_log(&r.fa));
+}
+
 /// README 358: Always allow for a caller VizDAW cannot verify warns first.
 #[gpui::test]
 fn always_allow_for_an_unverified_caller_warns_first(cx: &mut TestAppContext) {

@@ -1,6 +1,7 @@
 //! Fade and gain handles (plan 5b Ruling 7, `E/RegionEditing.swift:31-193`):
 //! the full target of a drag on a region's fades, crossfade and gain.
-//! Pure, and shared with a later arrangement slice (plan 10f Ruling 8).
+//! Pure, and shared by the Audio Editor, the arrangement and the region
+//! strip (plan 10f Ruling 8); `rects` and `hit` are the latter two's.
 
 use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand};
 use vizdaw_ffi::events::{EventRow, FadeRow, FadeShapeRow};
@@ -19,6 +20,19 @@ pub enum RegionHandle {
     Crossfade,
 }
 
+/// A shape menu item: its title, whether it is checked, and the edit it
+/// sends (`None`: the same shape, which still lists and sends nothing).
+pub type ShapeItem = (String, bool, Option<EditCommand>);
+
+/// "Remove Crossfade" (`E/RegionDrawing.swift:304`).
+pub const REMOVE_CROSSFADE: &str = "Remove Crossfade";
+
+/// A corner handle's side (`E/RegionEditing.swift:33`).
+pub const SIZE: f32 = 7.;
+/// The gain band's height along the top edge (`E/RegionEditing.swift:35`).
+pub const BAND: f32 = 4.;
+/// What a press reaches beyond a handle's rect (`E/RegionEditing.swift:86`).
+const SLACK: f32 = 2.;
 /// Narrower regions show no handles (`E/RegionEditing.swift:38`).
 pub const MIN_WIDTH: f32 = 24.;
 /// `E/RegionEditing.swift:39`.
@@ -66,6 +80,52 @@ pub fn fade_in_x(r: &EventRow, rect: Rect) -> f32 {
 /// Where the fade out starts.
 pub fn fade_out_x(r: &EventRow, rect: Rect) -> f32 {
     rect.max_x() - share(r.fade_out.length, r).min(1.) * rect.width
+}
+
+/// The corner squares, `size` a side, along the top edge: centred on the
+/// end of the fade in (or crossfade) and on the start of the fade out.
+pub(super) fn corner_rects(r: &EventRow, rect: Rect, size: f32) -> [Rect; 2] {
+    [fade_in_x(r, rect), fade_out_x(r, rect)].map(|cx| Rect {
+        x: cx - size / 2.,
+        y: rect.y,
+        width: size,
+        height: size,
+    })
+}
+
+/// The handles of `r` in `rect`, in hit order: the crossfade or fade in,
+/// the fade out, the gain band; none when it is narrower than
+/// [`MIN_WIDTH`] or lower than [`SIZE`] (`E/RegionEditing.swift:74-81`).
+pub fn rects(r: &EventRow, rect: Rect) -> Vec<(RegionHandle, Rect)> {
+    if rect.width < MIN_WIDTH || rect.height < SIZE {
+        return vec![];
+    }
+    let first = if r.crossfade {
+        RegionHandle::Crossfade
+    } else {
+        RegionHandle::FadeIn
+    };
+    let [fade_in, fade_out] = corner_rects(r, rect, SIZE);
+    vec![
+        (first, fade_in),
+        (RegionHandle::FadeOut, fade_out),
+        (
+            RegionHandle::Gain,
+            Rect {
+                height: BAND,
+                ..rect
+            },
+        ),
+    ]
+}
+
+/// What a press at `p` grabs: a corner first, then the gain band, each
+/// with 2 points of slack (`E/RegionEditing.swift:85-88`).
+pub fn hit(p: Point, r: &EventRow, rect: Rect) -> Option<RegionHandle> {
+    rects(r, rect)
+        .into_iter()
+        .find(|(_, b)| b.outset(SLACK).contains(p))
+        .map(|(h, _)| h)
 }
 
 /// How long the crossfade on `r` can be (pre-flight F17,
@@ -174,6 +234,25 @@ pub fn gain_command(r: &EventRow, dy: f32, fine: bool) -> Option<EditCommand> {
     })
 }
 
+/// A handle drag's full target, `dx`/`dy` points from the press (the gain
+/// follows `dy`, a fade `dx`; `None`: no change;
+/// `E/RegionEditing.swift:146-156`).
+pub fn target(
+    r: &EventRow,
+    h: RegionHandle,
+    rect: Rect,
+    dx: f32,
+    dy: f32,
+    fine: bool,
+) -> Option<EditCommand> {
+    match h {
+        RegionHandle::Gain => gain_command(r, dy, fine),
+        RegionHandle::FadeIn | RegionHandle::FadeOut | RegionHandle::Crossfade => {
+            fade_command(r, h, dx, rect)
+        }
+    }
+}
+
 /// ⌥-click on the band: 0 dB (`None` when it is already).
 pub fn reset_gain(r: &EventRow) -> Option<EditCommand> {
     (r.gain_db != 0.).then_some(EditCommand::Audio {
@@ -219,6 +298,38 @@ pub fn shape_command(
         _ => return None,
     };
     Some(EditCommand::Audio { edit })
+}
+
+/// The shape menu of fade `h` (`E/RegionDrawing.swift:290-309`): "‹Fade
+/// In|Fade Out|Crossfade›: ‹shape›" for each shape, the current one
+/// checked; a crossfade's adds "Remove Crossfade".
+pub fn shape_items(r: &EventRow, h: RegionHandle) -> Vec<ShapeItem> {
+    let current = if h == RegionHandle::FadeOut {
+        r.fade_out.shape
+    } else {
+        r.fade_in.shape
+    };
+    let fade = handle_label(h);
+    let mut items: Vec<ShapeItem> = FADE_SHAPES
+        .iter()
+        .map(|&(shape, title)| {
+            (
+                format!("{fade}: {title}"),
+                shape == current,
+                shape_command(r, h, shape),
+            )
+        })
+        .collect();
+    if h == RegionHandle::Crossfade {
+        items.push((
+            REMOVE_CROSSFADE.into(),
+            false,
+            Some(EditCommand::Audio {
+                edit: AudioEdit::RemoveCrossfade { event: r.id },
+            }),
+        ));
+    }
+    items
 }
 
 /// Which fade's area `p` is in (between the region's edge and the fade's

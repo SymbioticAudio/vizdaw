@@ -45,6 +45,86 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>VizDAW records audio from your audio interface or microphone into armed tracks.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>VizDAW Project</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSTypeIsPackage</key><true/>
+            <key>LSItemContentTypes</key><array><string>org.vizdaw.project</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>MIDI File</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>public.midi-audio</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>MIDI Clip File</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.vizdaw.midi-clip</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>DAWproject</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.vizdaw.dawproject</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>AAF</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.vizdaw.aaf</string></array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.vizdaw.project</string>
+            <key>UTTypeDescription</key><string>VizDAW Project</string>
+            <key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>vizdaw</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.vizdaw.midi-clip</string>
+            <key>UTTypeDescription</key><string>MIDI Clip File</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>midi2</string></array>
+            </dict>
+        </dict>
+    </array>
+    <!-- DAWproject (plan 6d): an open format we read and write but do not
+         own, so the type is imported, not exported. -->
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.vizdaw.dawproject</string>
+            <key>UTTypeDescription</key><string>DAWproject</string>
+            <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>dawproject</string></array>
+            </dict>
+        </dict>
+        <!-- AAF (plan 6f): an interchange format we read and write but do
+             not own. -->
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.vizdaw.aaf</string>
+            <key>UTTypeDescription</key><string>AAF</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>aaf</string></array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST

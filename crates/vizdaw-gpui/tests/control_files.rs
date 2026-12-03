@@ -1172,21 +1172,6 @@ fn the_dawproject_return_prompt_is_answered_under_the_channel(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_file_commands_are_no_longer_unavailable(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    let e = call(
-        &s,
-        cx,
-        "ui.drag",
-        json!({"from": {"x": 1, "y": 1}, "to": {"x": 2, "y": 2}}),
-    )
-    .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Unavailable);
-    assert!(e.message.contains("slice 8a"), "{}", e.message);
-    assert!(e.message.contains("file.import_*"), "{}", e.message);
-}
-
-#[gpui::test]
 fn state_get_project_on_a_refused_read_answers_no_document(cx: &mut TestAppContext) {
     // Swift `ControlStates.state` gives nil for a refused read: the
     // channel's "No document is open in that window." (no title made up).

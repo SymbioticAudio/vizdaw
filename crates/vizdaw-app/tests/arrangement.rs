@@ -12,6 +12,7 @@ use vizdaw_app::arrangement::{
     TimeAxis, WheelScroll, a11y_label, a11y_label_in, grid_lines, grid_lines_between, label_every,
     sketch,
 };
+use vizdaw_app::editor::{Division, Snap};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow, BlockRule};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
@@ -174,11 +175,16 @@ fn page_follow_jumps_when_the_playhead_leaves() {
     assert_eq!(PageFollow::MARGIN, 16.);
 }
 
-/// Slice 3 has no Snap setting: the range is the raw ticks (Swift snaps).
+/// Both ends snap (Swift `RulerSelection.range`); with Snap off the
+/// ticks are raw.
 #[test]
-fn ruler_ranges_ignore_direction() {
+fn ruler_ranges_ignore_direction_and_snap_both_ends() {
     let a = TimeAxis::new(128., 0);
-    let r = RulerSelection::range(a.tick_at(250.), 10., &a);
+    let off = Snap {
+        enabled: false,
+        ..Default::default()
+    };
+    let r = RulerSelection::range(a.tick_at(250.), 10., &a, &off, &[]);
     assert_eq!(
         r,
         Some(TickRange {
@@ -186,7 +192,25 @@ fn ruler_ranges_ignore_direction() {
             end: 32_000
         })
     );
-    assert_eq!(RulerSelection::range(640, 5., &a), None, "empty");
+    assert_eq!(RulerSelection::range(640, 5., &a, &off, &[]), None, "empty");
+
+    let snap = Snap {
+        division: Division::Quarter,
+        enabled: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        RulerSelection::range(a.tick_at(250.), 10., &a, &snap, &[]),
+        Some(TickRange {
+            start: 0,
+            end: 30_720
+        })
+    );
+    assert_eq!(
+        RulerSelection::range(640, 6., &a, &snap, &[]),
+        None,
+        "both snap to 0"
+    );
 }
 
 #[test]

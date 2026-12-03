@@ -22,18 +22,22 @@ being ported from it in stages ("slices").
   list, and undo and redo.
 - **The transport:** play, loop, locate, markers and locators, the
   transport bar and its fields, and the click.
-- **Editors:** the List editor and the piano roll in the bottom pane, with
-  block editing and step entry.
+- **Editors:** the List editor, the piano roll, the Strip Chart, the drum
+  grid and the audio editor, in the bottom pane or (all but the audio
+  editor) in windows of their own, with block editing and step entry.
 - **Recording audio and MIDI:**
   - track inputs and monitoring, and input meters;
   - count-in, pre-roll and punch;
-  - loop passes kept as takes;
+  - loop passes kept as takes, and choosing, renaming and deleting takes;
   - the take drawn as it records.
 - **The mixer,** in the Mix view or its own window: channel strips, buses,
   sends, fader groups and VCAs.
-- **Plug-ins:** CLAP and VST3 on both platforms, and AU on macOS. A
-  project's plug-ins play and open their editor windows (on Linux under X11
-  or XWayland). Adding and moving inserts is still to come.
+- **Plug-ins:** CLAP and VST3 on both platforms, and AU on macOS. Inserts
+  are added, moved and bypassed on the strips, plug-ins open their editor
+  windows (on Linux under X11 or XWayland), and the Plugin Manager lists
+  them.
+- **The Media Pool.**
+- **Co-Producer,** VizDAW's assistant for agents.
 - **Bounce and interchange:**
   - Standard MIDI File import and export;
   - export for another DAW;
@@ -43,8 +47,8 @@ being ported from it in stages ("slices").
   automation.
 - **Settings:** the Settings window, with its Appearance (six themes:
   Classic Light, Studio Dark, Flat, Console, Symbiotic and EG13), Editing,
-  Keys, Audio, Recording, Automation, Surfaces and Plug-ins tabs.
-  Co-Producer comes in a later slice.
+  Keys, Audio, Recording, Automation, Surfaces, Plug-ins and Co-Producer
+  tabs.
 - **Customize Transport Bar** (View menu): drag items onto, along and off the
   bar, size them, and add command buttons.
 
@@ -52,12 +56,9 @@ being ported from it in stages ("slices").
 
 These worked in the retired Swift app and are still to be ported:
 
-- Settings › Co-Producer and user themes.
-- Adding, moving and bypassing inserts, and the Plugin Manager.
-- The Strip Chart, drum grid and audio editors, and editors in windows of
-  their own.
-- Choosing takes, and the Media Pool.
-- Co-Producer, VizDAW's assistant for agents.
+- User themes.
+- The settings of each MIDI input effect.
+- Most of the icons, and the themes' drawing styles.
 
 On Linux, live audio and MIDI input and output wait for the PipeWire and
 ALSA work (host track H3); until then the Linux app runs on an offline

@@ -13,17 +13,21 @@
 //! those not held are asked for after the frame, off the UI thread.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, InteractiveElement,
-    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Styled, TextRun, Window, canvas, div, fill, px, quad, rgb,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, ExternalPaths,
+    InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Styled, TextRun, Window, canvas, div, fill, px,
+    quad, rgb,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     self as model, MeterBars, Rect, TimeAxis, region_a11y_label, region_name,
 };
-use vizdaw_app::editor::DetailSlot;
+use vizdaw_app::drop_import::dropped_files;
+use vizdaw_app::editor::{DetailSlot, Tool};
 use vizdaw_app::piano_roll::{self as layout, RegionLine, StripFrame, StripPointer};
 use vizdaw_app::region_waves::{RegionWant, WaveLook, WaveState};
 use vizdaw_ffi::{OverviewRows, OverviewStateRow};
@@ -31,7 +35,8 @@ use vizdaw_ffi::{OverviewRows, OverviewStateRow};
 pub use vizdaw_app::piano_roll::{AUDIO, GROUP};
 
 use crate::appearance;
-use crate::arrangement::{canvas_rect, colors, machine_modifiers, paint_text};
+use crate::arrangement::{canvas_rect, colors, machine_modifiers, paint_readout, paint_text};
+use crate::fade_menu::{self, FadeMenu};
 use crate::piano_roll::PianoRoll;
 use crate::region_drawing::{BAND, RegionDraw, paint_region_with, visible_want, wave_rect};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -63,6 +68,8 @@ pub(crate) struct StripState {
     pub(crate) buttons: HashMap<u64, (bool, bool)>,
     pub(crate) regions: HashMap<u64, RegionLook>,
     pub(crate) selected: HashSet<u64>,
+    /// Regions show their handles with the Arrow only.
+    pub(crate) tool: Tool,
     /// Some line has an output and no mixer was made (or refused): the
     /// strip makes it, once.
     pub(crate) needs_mixer: bool,
@@ -128,6 +135,7 @@ impl StripState {
             buttons,
             regions,
             selected: d.selection().events.iter().copied().collect(),
+            tool: d.tool(),
             needs_mixer,
         })
     }
@@ -267,6 +275,7 @@ fn prepare(
                     rect: r,
                     offline: look.offline,
                     selected,
+                    handles: state.tool == Tool::Arrow,
                     wave: wave_of(look, r, axis),
                 },
                 label: look.label.clone(),
@@ -291,7 +300,14 @@ fn prepare(
 }
 
 impl Prepared {
-    fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    /// `readout`: a gain drag's, in strip points.
+    fn paint(
+        self,
+        bounds: Bounds<Pixels>,
+        readout: Option<(String, model::Point)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let o = bounds.origin;
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -339,6 +355,9 @@ impl Prepared {
                         );
                     }
                 });
+            }
+            if let Some((text, at)) = &readout {
+                paint_readout(text, *at, o, window, cx);
             }
         });
     }
@@ -425,8 +444,10 @@ pub(crate) fn render(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let height = layout::height(state.lines.len());
+    let menu = roll.strip_menu.as_ref();
     let mut recorder = scope.children();
     let slot = roll.slot;
+    let readout = roll.strip_pointer.readout();
     let layout_cell = roll.strip_layout.clone();
     let asked = roll.mixer_asked.clone();
     let weak = cx.entity().downgrade();
@@ -462,7 +483,7 @@ pub(crate) fn render(
             prepared
         },
         move |bounds, prepared, window, cx| {
-            prepared.paint(bounds, window, cx);
+            prepared.paint(bounds, readout, window, cx);
             // A press follows the pointer anywhere in the window.
             let moved = weak_events.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
@@ -501,8 +522,27 @@ pub(crate) fn render(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, window, cx| this.strip_press(e, window, cx)),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, e: &MouseDownEvent, _, cx| this.strip_menu_press(e, cx)),
+        )
+        // GPUI's drop listener carries no position: the mouse is where
+        // the files were let go. It fires only for the topmost element
+        // under the pointer, so a sheet or a menu over the strip gets it.
+        .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            this.strip_drop(paths.paths(), window.mouse_position(), cx);
+        }))
         .child(painter)
         .child(scope.this("group", GROUP, true))
+        .when_some(menu, |d, menu| {
+            d.children(fade_menu::render(
+                "strip-fade-menu",
+                menu,
+                |v| v.piano_roll.strip_menu = None,
+                &mut scope.container(),
+                cx,
+            ))
+        })
         .into_any_element()
 }
 
@@ -538,6 +578,33 @@ impl DocumentWindow {
         }
     }
 
+    /// Files dropped at window point `at` on this window's strip: into the
+    /// track of the region under it, else the roll's edit track, at the
+    /// snapped time; MIDI files as MIDI. The drop is this window's own
+    /// slot's and document's. Whether anything started.
+    pub fn strip_drop(
+        &mut self,
+        paths: &[PathBuf],
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let files = dropped_files(paths);
+        if files.is_empty() {
+            return false;
+        }
+        let slot = self.piano_roll.slot;
+        let axis = *self.piano_roll.axis();
+        let at = self.strip_point(at);
+        self.with_model(cx, move |d| {
+            let frame = StripFrame {
+                axis,
+                lines: d.roll_region_lines_in(slot),
+            };
+            d.drop_on_strip_in(slot, files, at, &frame)
+        })
+        .unwrap_or(false)
+    }
+
     /// A press on the strip: the roll's canvas takes the keyboard (so
     /// Escape reaches it), then the tool machine gets the press.
     pub(crate) fn strip_press(
@@ -555,6 +622,24 @@ impl DocumentWindow {
             d.strip_mouse_down_in(slot, p, f, at, clicks, m)
         });
         cx.stop_propagation();
+    }
+
+    /// A right press on the strip: in a region's fade area (not the side
+    /// column), the fade's shape menu opens at the pointer; elsewhere
+    /// nothing (`E/RegionStripView.swift:308-322`).
+    pub(crate) fn strip_menu_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.piano_roll.strip_menu = None;
+        let slot = self.piano_roll.slot;
+        let axis = *self.piano_roll.axis();
+        let at = self.strip_point(e.position);
+        let hit = self.with_model(cx, |d| {
+            layout::fade_area_hit(at, &d.roll_region_lines_in(slot), &axis)
+        });
+        if let Some(Some((lane, row, handle))) = hit {
+            self.piano_roll.strip_menu = Some(FadeMenu::of(lane, &row, handle, e.position));
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// The pointer moved with the button down.

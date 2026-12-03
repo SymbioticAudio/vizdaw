@@ -10,10 +10,14 @@ use vizdaw_ffi::events::{EventRow, MeterEntryRow};
 
 use super::{Geometry, Point, TimeAxis};
 use crate::editor::Snap;
+use crate::region_handles::RegionHandleHit;
 
 /// What a point of the arrangement body lands on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ArrangementHit {
+    /// A region's handle: the canvas looks for one before [`hit_test`],
+    /// which never returns it.
+    Handle(Box<RegionHandleHit>),
     /// Block `index` of track `lane`'s blocks.
     Block { lane: u64, index: usize },
     /// No block: the track of the row (none below the last), and the tick.
