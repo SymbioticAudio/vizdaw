@@ -43,8 +43,13 @@ VIZDAW_REQUIRE_LINUX_HEADERS=1 cargo test -p platform-linux
   `pkg-config` or header is a failure. Without it the check is skipped. Off
   Linux it is always skipped.
 - The test also loads both installed libraries. It connects to nothing.
+- **What is compared:** functions, callbacks and methods by their whole
+  signatures; structs by their size and each member's offset and size; enums
+  by their size and sign; numbers and texts by their values. A struct member's
+  **type** is not compared: an `i32` declared as `u32` passes. Read those in
+  the header.
 - Newer headers may have longer event and method tables than ours, and higher
-  version numbers. Anything else that differs is a failure.
+  version numbers. Any other difference in what is compared is a failure.
 - **Another PipeWire version's headers** can be checked without installing
   them: set `PKG_CONFIG_PATH` to a folder with a `libpipewire-0.3.pc` whose
   `Cflags` name them. Checked by hand on 2026-12-03: 0.3.65, 1.0.5, 1.6.2.
@@ -54,31 +59,26 @@ oldest system that is promised and proved is the one the packages are built
 on (host track H6: Ubuntu 24.04, PipeWire 1.0.5), whose container job runs
 this check.
 
-## Commands on the Linux test machine
+## The commands
 
-The controller has a script that copies a worktree's files to the machine
-(not `.git`, `target/` or scratch), and runs one command in the copy under a
-time limit. Nothing is pushed or checked out there, so uncommitted work can be
-tested too. The script is not in this repo.
+On any Linux machine with the packages above, from the repo's folder:
 
 ```bash
-zsh box.sh <worktree> <seconds> "<command>"
-zsh box.sh ~/workspace/vizdaw-host 1500 \
-  "VIZDAW_REQUIRE_LINUX_HEADERS=1 cargo test -p platform-linux"
-zsh box.sh ~/workspace/vizdaw-host 3000 \
-  "cargo clippy --workspace --all-targets -- -D warnings"
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+VIZDAW_REQUIRE_LINUX_HEADERS=1 cargo test -p platform-linux
+VIZDAW_REQUIRE_LINUX_HEADERS=1 cargo test -p platform-linux \
+  --test ffi_headers -- --nocapture
 ```
 
-- The whole line runs in one bash with `pipefail` under one time limit:
-  settings in front, pipes and loops work, and the exit code is the command's.
-- Look in the output for `… rows, … functions and … table members match`
-  (with `-- --nocapture`): the header check ran and was not skipped.
-- Exit 124 is the time limit: a hang to diagnose, never a pass.
-- Exit 3 is too little free disk: nothing ran. "No space left on device" is no
-  result either. Run again when there is space.
-- Two runs a few seconds apart can test the older sources (seen once, cause not
-  found). When the sources changed on purpose to see a test fail, put
-  `cargo clean -p platform-linux;` in front and look for "Compiling".
+- The last one prints `… rows, … functions and … table members match`: the
+  header check ran and was not skipped.
+- `timeout -k 10 1500` in front ends a hang. Exit 124 is the time limit: a
+  hang to diagnose, never a pass.
+- "No space left on device" is no result. Run again when there is space.
+- Where sources are copied to the machine instead of checked out, copy by
+  content, so that a changed file gets a new time. Otherwise cargo may test
+  the older sources.
 - Build and read only. No test changes the desktop session's PipeWire or
   WirePlumber, its default device or a volume, and nothing plays on a real
   device but the manual checks.

@@ -7,8 +7,26 @@
 //!
 //! Copyright © 2018-2021 Wim Taymans
 //!
-//! under the MIT licence, whose text is in
-//! `scripts/licence-texts/pipewire/COPYING`.
+//! Permission is hereby granted, free of charge, to any person obtaining a
+//! copy of this software and associated documentation files (the "Software"),
+//! to deal in the Software without restriction, including without limitation
+//! the rights to use, copy, modify, merge, publish, distribute, sublicense,
+//! and/or sell copies of the Software, and to permit persons to whom the
+//! Software is furnished to do so, subject to the following conditions:
+//!
+//! The above copyright notice and this permission notice (including the next
+//! paragraph) shall be included in all copies or substantial portions of the
+//! Software.
+//!
+//! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//! IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//! FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+//! THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//! LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+//! FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+//! DEALINGS IN THE SOFTWARE.
+//!
+//! (the MIT licence, also in `scripts/licence-texts/pipewire/COPYING`).
 //!
 //! **A version number of an event table is never raised above 0.3.65's**
 //! without the members that come with it: the library reads the table as far
@@ -637,20 +655,30 @@ pub unsafe fn link_add_listener(
     }
 }
 
-/// Ends a listener. A hook that was never added (zeroed) is left alone.
+/// Ends a listener. A hook that was never added (zeroed) or is removed
+/// already is left alone.
 ///
 /// # Safety
 /// The loop is locked, and the object the hook listens to is still live or
-/// the hook is zeroed.
+/// the hook is zeroed or removed.
 pub unsafe fn hook_remove(hook: *mut spa_hook) {
     // SAFETY: a linked hook's neighbours are live; the library set `removed`.
+    // Both are cleared first: a second call must not reach neighbours that
+    // may be gone by then.
     unsafe {
-        let link = (*hook).link;
+        let link = std::ptr::replace(
+            &raw mut (*hook).link,
+            spa_list {
+                next: std::ptr::null_mut(),
+                prev: std::ptr::null_mut(),
+            },
+        );
+        let removed = (*hook).removed.take();
         if !link.prev.is_null() {
             (*link.prev).next = link.next;
             (*link.next).prev = link.prev;
         }
-        if let Some(removed) = (*hook).removed {
+        if let Some(removed) = removed {
             removed(hook);
         }
     }
@@ -783,6 +811,54 @@ mod tests {
             hook_remove(own);
             assert_eq!(((*list).next, (*list).prev), (list, list));
             assert!((*own).removed.is_none(), "the library was told");
+        }
+    }
+
+    unsafe extern "C" fn count_removed(hook: *mut spa_hook) {
+        // SAFETY: the test's hook, whose `priv` points to the count.
+        unsafe { *(*hook).r#priv.cast::<u32>() += 1 };
+    }
+
+    #[test]
+    fn a_second_removal_touches_nothing() {
+        let mut told = 0u32;
+        let blank = spa_hook {
+            link: spa_list {
+                next: null_mut(),
+                prev: null_mut(),
+            },
+            cb: spa_callbacks {
+                funcs: null(),
+                data: null_mut(),
+            },
+            removed: Some(count_removed),
+            r#priv: (&raw mut told).cast(),
+        };
+        let (mut head, mut a, mut b) = (blank, blank, blank);
+        let (list, a, b) = (&raw mut head.link, &raw mut a, &raw mut b);
+        // SAFETY: all stay in place and are reached by pointer only; a hook
+        // begins with its `link`.
+        unsafe {
+            // head <-> a <-> b <-> head
+            (*list).next = a.cast();
+            (*list).prev = b.cast();
+            (*a).link.next = b.cast();
+            (*a).link.prev = list;
+            (*b).link.next = list;
+            (*b).link.prev = a.cast();
+            hook_remove(a);
+            hook_remove(b);
+            assert_eq!(*(*a).r#priv.cast::<u32>(), 2, "each was told once");
+            // b's memory may be another's by now.
+            let other = list.wrapping_add(1);
+            (*b).link = spa_list {
+                next: other,
+                prev: other,
+            };
+            hook_remove(a);
+            assert_eq!(((*b).link.next, (*b).link.prev), (other, other));
+            assert_eq!(((*list).next, (*list).prev), (list, list));
+            assert_eq!(*(*a).r#priv.cast::<u32>(), 2, "not told again");
         }
     }
 }

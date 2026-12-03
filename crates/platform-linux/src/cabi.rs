@@ -4,6 +4,9 @@
 //! declared without being checked.
 //!
 //! The types' names in the data are Rust's, as written in the declarations.
+//! A struct's member is compared by its offset and size, not by its type: an
+//! `i32` declared as `u32` is not found. Functions and callbacks are compared
+//! by their whole signatures.
 
 /// How a number of ours may differ from the installed header's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
