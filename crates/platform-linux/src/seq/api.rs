@@ -132,6 +132,9 @@ pub trait SeqApi: Send {
     /// The client's queue's real time now (the adjusted reading of
     /// `snd_seq_get_queue_status`), ns.
     fn queue_ns(&mut self) -> u64;
+    /// Removes every event of ours not yet played from the queue and the
+    /// output pool (`snd_seq_drop_output`: `SND_SEQ_REMOVE_OUTPUT`).
+    fn drop_output(&mut self);
 }
 
 /// Where a listener reads its client's events (`snd_seq_event_input` on a
@@ -218,6 +221,8 @@ pub(crate) mod fake {
         /// (our port, the other port): it reads from us.
         pub(crate) to: Vec<(i32, Addr)>,
         pub(crate) sent: Vec<Sent>,
+        /// The events `drop_output` removed.
+        pub(crate) dropped: Vec<Sent>,
         /// Every subscribe and unsubscribe, in order.
         pub(crate) calls: Vec<String>,
         /// Sends from these ports answer `Again`, as many times as said.
@@ -241,6 +246,7 @@ pub(crate) mod fake {
                 from: Vec::new(),
                 to: Vec::new(),
                 sent: Vec::new(),
+                dropped: Vec::new(),
                 calls: Vec::new(),
                 busy: Vec::new(),
                 queries_fail: false,
@@ -373,6 +379,18 @@ pub(crate) mod fake {
 
         fn queue_ns(&mut self) -> u64 {
             self.queue_at(self.clock.now())
+        }
+
+        /// What the queue has not played (stamped now or later) goes, and
+        /// the pool is empty.
+        fn drop_output(&mut self) {
+            let now = self.queue_ns();
+            let (gone, kept) = std::mem::take(&mut self.sent)
+                .into_iter()
+                .partition(|(_, at, _)| *at >= now);
+            self.sent = kept;
+            self.dropped.extend::<Vec<Sent>>(gone);
+            self.busy.clear();
         }
     }
 

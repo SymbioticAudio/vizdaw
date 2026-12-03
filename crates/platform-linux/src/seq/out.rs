@@ -29,8 +29,9 @@ const RESUBSCRIBE_NS: u64 = 1_000_000_000;
 /// More than one tick of the queue's timer, ns: an event stamped now has
 /// gone by then.
 const TICK_NS: u64 = 2_000_000;
-/// How long the silence may take, past the wait.
-const SILENCE_WAIT_NS: u64 = 20_000_000;
+/// How long the silence may take, past the wait: each of its events is
+/// tried again until it is taken or this has passed.
+const SILENCE_WAIT_NS: u64 = 100_000_000;
 const MS: Duration = Duration::from_millis(1);
 
 /// Packet kinds: a short message of `len` bytes, or one 6-byte piece of a
@@ -128,20 +129,35 @@ impl MidiOut for RingMidiOut {
     }
 }
 
-/// One ring and the port of ours it goes out of.
-struct Lane {
-    rx: Consumer<Packet>,
-    own: i32,
-    /// The last event sent: its host time (now, when it was past) and its
-    /// queue time.
+/// What one port of ours has sent, whichever ring it came from.
+#[derive(Debug, Default, Clone, Copy)]
+struct Sent {
+    /// The last event: its host time (now, when it was past) and its queue
+    /// time. Kept per port, so that two tracks playing one synth keep the
+    /// drain's order for equal stamps.
     last: Option<(u64, u64)>,
-    /// The latest queue time of any event sent.
+    /// The latest queue time of any event.
     latest_at: u64,
 }
 
+/// One ring, and the output (an index into [`Lanes`]' outputs) it goes
+/// out of.
+struct Lane {
+    rx: Consumer<Packet>,
+    out: usize,
+}
+
 impl Lane {
-    /// Sends what the ring holds, in order, until the client's pool is full.
-    fn drain(&mut self, seq: &mut (impl SeqApi + ?Sized), now: u64, queue_now: u64) {
+    /// Sends what the ring holds, in order, from our port `own` until the
+    /// client's pool is full.
+    fn drain(
+        &mut self,
+        seq: &mut (impl SeqApi + ?Sized),
+        own: i32,
+        sent: &mut Sent,
+        now: u64,
+        queue_now: u64,
+    ) {
         while let Ok(first) = self.rx.peek() {
             let first = *first;
             let (event, count) = if first.kind == KIND_SHORT {
@@ -160,15 +176,15 @@ impl Lane {
             // before it, however the two clocks were read (F5).
             let host = first.host_ns.max(now);
             let mut at = queue_now.saturating_add(host - now);
-            if let Some((last_host, last_at)) = self.last
+            if let Some((last_host, last_at)) = sent.last
                 && host >= last_host
             {
                 at = at.max(last_at);
             }
-            match seq.send(self.own, at, &event) {
+            match seq.send(own, at, &event) {
                 Ok(()) => {
-                    self.last = Some((host, at));
-                    self.latest_at = self.latest_at.max(at);
+                    sent.last = Some((host, at));
+                    sent.latest_at = sent.latest_at.max(at);
                 }
                 Err(SendError::Again) => return,
                 Err(SendError::Failed(_)) => {}
@@ -215,6 +231,7 @@ struct Output {
     name: String,
     /// The destination it is subscribed to.
     to: Option<(Addr, MidiPortInfo)>,
+    sent: Sent,
 }
 
 /// Every output and every ring of one client: what its sender's thread
@@ -233,15 +250,24 @@ impl Lanes {
         Lanes::default()
     }
 
-    fn add_lane(&mut self, own: i32) -> RingMidiOut {
+    fn add_lane(&mut self, out: usize) -> RingMidiOut {
         let (tx, rx) = RingBuffer::new(MIDI_RING_CAPACITY);
-        self.lanes.push(Lane {
-            rx,
-            own,
-            last: None,
-            latest_at: 0,
-        });
+        self.lanes.push(Lane { rx, out });
         RingMidiOut { tx }
+    }
+
+    /// The index of the output that `found` picks, made with `make` when
+    /// there is none.
+    fn output(
+        &mut self,
+        found: impl Fn(&Output) -> bool,
+        make: impl FnOnce() -> Result<Output, BackendError>,
+    ) -> Result<usize, BackendError> {
+        if let Some(i) = self.outputs.iter().position(found) {
+            return Ok(i);
+        }
+        self.outputs.push(make()?);
+        Ok(self.outputs.len() - 1)
     }
 
     /// A ring to VizDAW's virtual source `name`, made on first use.
@@ -250,23 +276,18 @@ impl Lanes {
         seq: &mut (impl SeqApi + ?Sized),
         name: &str,
     ) -> Result<RingMidiOut, BackendError> {
-        let found = self
-            .outputs
-            .iter()
-            .find(|o| o.to.is_none() && o.name == name);
-        let own = match found {
-            Some(o) => o.own,
-            None => {
-                let own = seq.make_port(name, PortKind::VirtualSource)?;
-                self.outputs.push(Output {
-                    own,
+        let out = self.output(
+            |o| o.to.is_none() && o.name == name,
+            || {
+                Ok(Output {
+                    own: seq.make_port(name, PortKind::VirtualSource)?,
                     name: name.to_string(),
                     to: None,
-                });
-                own
-            }
-        };
-        Ok(self.add_lane(own))
+                    sent: Sent::default(),
+                })
+            },
+        )?;
+        Ok(self.add_lane(out))
     }
 
     /// A ring to the destination that `port`'s name means
@@ -285,22 +306,21 @@ impl Lanes {
         let to = index
             .and_then(|i| all.get(i))
             .ok_or(BackendError::NoDevice)?;
-        let found = self.outputs.iter().find(|o| o.to.as_ref() == Some(to));
-        let own = match found {
-            Some(o) => o.own,
-            None => {
-                let own = seq.make_port("VizDAW Output", PortKind::Output)?;
-                self.outputs.push(Output {
-                    own,
+        let out = self.output(
+            |o| o.to.as_ref() == Some(to),
+            || {
+                Ok(Output {
+                    own: seq.make_port("VizDAW Output", PortKind::Output)?,
                     name: String::new(),
                     to: Some(to.clone()),
-                });
-                own
-            }
-        };
+                    sent: Sent::default(),
+                })
+            },
+        )?;
+        let own = self.outputs.get(out).map_or(0, |o| o.own);
         // A hardware port drops what it gets while nobody is subscribed.
         seq.connect_to(own, to.0)?;
-        Ok(self.add_lane(own))
+        Ok(self.add_lane(out))
     }
 
     /// Sends what every ring holds, through the client's queue. A ring
@@ -310,7 +330,9 @@ impl Lanes {
     pub fn drain(&mut self, seq: &mut (impl SeqApi + ?Sized), now_ns: u64) {
         let queue_now = seq.queue_ns();
         for lane in &mut self.lanes {
-            lane.drain(seq, now_ns, queue_now);
+            if let Some(o) = self.outputs.get_mut(lane.out) {
+                lane.drain(seq, o.own, &mut o.sent, now_ns, queue_now);
+            }
         }
     }
 
@@ -343,9 +365,11 @@ impl Lanes {
     }
 
     /// Before the client closes: drains, waits for the last event scheduled
-    /// (at most [`CLOSE_WAIT`]), then sends All Notes Off and sustain off on
-    /// the 16 channels of every output and waits until the queue has played
-    /// them.
+    /// (at most [`CLOSE_WAIT`]). What is still ahead then is removed from
+    /// the queue (a note-on in it would sound after the silence, and its
+    /// note-off would go with the queue at the close). Then All Notes Off
+    /// and sustain off on the 16 channels of every output, each tried again
+    /// while the pool is full, and a wait until the queue has played them.
     pub fn shutdown(
         &mut self,
         seq: &mut (impl SeqApi + ?Sized),
@@ -360,9 +384,13 @@ impl Lanes {
             }
             sleep(MS);
         }
-        let last = self.lanes.iter().map(|l| l.latest_at).max().unwrap_or(0);
+        let last = self.outputs.iter().map(|o| o.sent.latest_at).max();
+        let last = last.unwrap_or(0);
         while seq.queue_ns() < last && now() < deadline {
             sleep(MS);
+        }
+        if seq.queue_ns() < last {
+            seq.drop_output();
         }
         let at = seq.queue_ns();
         let until = now().saturating_add(SILENCE_WAIT_NS);
@@ -603,11 +631,61 @@ mod tests {
         assert!(clock.now() - start < 200 * MS, "{}", clock.now() - start);
     }
 
+    /// Each of our ports `owns` got All Notes Off and sustain off on the 16
+    /// channels at one time, and nothing else of ours is left in the queue
+    /// at or after it.
+    fn silenced(seq: &FakeSeq, owns: &[i32]) {
+        for &own in owns {
+            let silence = |e: &SeqEvent| {
+                matches!(
+                    e,
+                    SeqEvent::Short {
+                        kind: 10,
+                        param: 123 | 64,
+                        value: 0,
+                        ..
+                    }
+                )
+            };
+            let got = seq.sent_from(own);
+            let ats: Vec<u64> = got
+                .iter()
+                .filter(|(_, e)| silence(e))
+                .map(|(at, _)| *at)
+                .collect();
+            assert_eq!(ats.len(), 32, "port {own}: {got:?}");
+            let at = ats[0];
+            assert!(ats.iter().all(|a| *a == at), "port {own}: {ats:?}");
+            for ch in 0..16u8 {
+                for param in [123, 64] {
+                    let e = SeqEvent::Short {
+                        kind: 10,
+                        channel: ch,
+                        param,
+                        value: 0,
+                    };
+                    assert!(got.contains(&(at, e)), "port {own}: {ch} {param}");
+                }
+            }
+            let left: Vec<_> = got
+                .iter()
+                .filter(|(t, e)| !silence(e) && *t >= at)
+                .collect();
+            assert!(
+                left.is_empty(),
+                "port {own}: left after the silence: {left:?}"
+            );
+        }
+    }
+
     #[test]
     fn closing_waits_half_a_second_at_most() {
         let (mut seq, mut lanes, mut a, _) = setup();
         let start = seq.clock.now();
         assert!(a.send(start + 2_000 * MS, &[0x90, 60, 100]));
+        lanes.drain(&mut seq, start);
+        // The pool answers `Again` from now on, the wait included.
+        seq.busy = vec![(0, usize::MAX), (1, usize::MAX)];
         let clock = seq.clock.clone();
         lanes.shutdown(
             &mut seq,
@@ -616,14 +694,81 @@ mod tests {
         );
         let waited = clock.now() - start;
         assert!((500 * MS..550 * MS).contains(&waited), "{waited}");
-        let got = seq.sent_from(0);
-        assert_eq!(got.len(), 1 + 32);
-        // Silenced now: what is still ahead goes with the queue.
+        // The note still ahead is taken out of the queue, not played after
+        // the silence.
+        assert_eq!(seq.dropped.len(), 1);
+        silenced(&seq, &[0, 1]);
         assert!(
-            got[1..]
+            seq.sent_from(0)
                 .iter()
                 .all(|(at, _)| *at < seq.queue_at(start + 600 * MS))
         );
+    }
+
+    #[test]
+    fn closing_while_the_rings_are_fed_leaves_nothing_after_the_silence() {
+        let (mut seq, mut lanes, mut a, mut b) = setup();
+        let start = seq.clock.now();
+        // The synth's port answers `Again` throughout: its ring never
+        // empties, and the wait runs out.
+        seq.busy.push((1, usize::MAX));
+        assert!(b.send(start, &[0x91, 62, 100]));
+        let (now, fed) = (seq.clock.clone(), seq.clock.clone());
+        // The engine goes on playing 50 ms ahead while closing waits.
+        let sleep = move |d: Duration| {
+            fed.advance(d.as_nanos() as u64);
+            let t = fed.now();
+            a.send(t + 50 * MS, &[0x90, 60, 100]);
+            a.send(t + 60 * MS, &[0x80, 60, 0]);
+        };
+        lanes.shutdown(&mut seq, || now.now(), sleep);
+        assert!(!seq.dropped.is_empty());
+        silenced(&seq, &[0, 1]);
+        let waited = now.now() - start;
+        assert!(waited < 550 * MS, "{waited}");
+    }
+
+    #[test]
+    fn the_silence_waits_for_a_full_pool() {
+        let (mut seq, mut lanes, mut a, _) = setup();
+        let start = seq.clock.now();
+        assert!(a.send(start, &[0x90, 60, 100]));
+        lanes.drain(&mut seq, start);
+        seq.clock.advance(10 * MS);
+        // Nothing ahead to remove, but the pool is full for a while.
+        seq.busy = vec![(0, 5), (1, 5)];
+        let clock = seq.clock.clone();
+        lanes.shutdown(
+            &mut seq,
+            || clock.now(),
+            |d| clock.advance(d.as_nanos() as u64),
+        );
+        assert!(seq.dropped.is_empty());
+        silenced(&seq, &[0, 1]);
+    }
+
+    #[test]
+    fn two_tracks_to_one_synth_keep_their_order() {
+        let mut seq = FakeSeq::new();
+        seq.plug(20, 0, ("Synth", "Synth Port 0"), "w");
+        let mut lanes = Lanes::new();
+        let info = named("Synth Port 0");
+        let mut one = lanes.open_destination(&mut seq, &info, &[]).unwrap();
+        let mut two = lanes.open_destination(&mut seq, &info, &[]).unwrap();
+        let now = seq.clock.now();
+        // One track lets a note go and the other plays it, at one time,
+        // in two drains; the queue reads a little behind at the second.
+        assert!(one.send(now + 10 * MS, &[0x80, 60, 0]));
+        lanes.drain(&mut seq, now);
+        seq.skew = -300_000;
+        seq.clock.advance(MS / 2);
+        assert!(two.send(now + 10 * MS, &[0x90, 60, 100]));
+        let now = seq.clock.now();
+        lanes.drain(&mut seq, now);
+        let got = seq.sent_from(0);
+        assert_eq!(got.len(), 2);
+        assert_eq!((&got[0].1, &got[1].1), (&note(7, 60), &note(6, 60)));
+        assert!(got[0].0 <= got[1].0, "{got:?}");
     }
 
     #[test]
