@@ -9,8 +9,8 @@
 //!
 //! All `unsafe` lives in `pipewire/ffi.rs`, `pipewire/client.rs`,
 //! `pipewire/backend.rs`, `seq/ffi.rs` (there also through `cabi.rs`'s
-//! `functions!`), `cycle.rs` and `clock.rs`, with a `// SAFETY:` comment per
-//! block.
+//! `functions!`), `seq/api.rs`, `cycle.rs` and `clock.rs`, with a
+//! `// SAFETY:` comment per block.
 #![cfg(unix)]
 #![deny(missing_docs)]
 #![cfg_attr(
@@ -27,8 +27,10 @@ pub mod cabi;
 pub mod clock;
 pub mod cycle;
 pub mod hal;
+pub mod midi;
 pub mod permission;
 pub mod pipewire;
 pub mod seq;
+pub mod sinks;
 #[cfg(feature = "test-daemon")]
 pub mod testing;
