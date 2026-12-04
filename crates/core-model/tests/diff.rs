@@ -12,10 +12,12 @@ use core_model::event::{EventBody, EventSpec, Fade, FadeShape};
 use core_model::file::{from_json, to_json};
 use core_model::history::History;
 use core_model::ids::{LaneId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, Swatch};
 use core_model::selection::ViewFilter;
+use core_model::sequence::LoopRange;
 use core_model::tempo::{Bpm, TempoMap};
-use core_model::time::Tick;
+use core_model::time::{PPQ, Tick};
 
 fn run(d: &Document, c: Command) -> Document {
     apply(d, &c).unwrap().doc
@@ -672,6 +674,59 @@ fn marker_changes_are_items() {
     assert_eq!(
         describe(&d, &hostile),
         vec![item("Marker 1, Verse", "renamed to \"Verse OK: all fine\"")]
+    );
+}
+
+fn with_loop(d: &Document, range: Option<(i64, i64)>) -> Document {
+    run(
+        d,
+        Command::Sequence(SequenceCmd::SetLoopRange {
+            seq: SeqId(0),
+            range: range.map(|(start, end)| LoopRange {
+                start: Tick(start),
+                end: Tick(end),
+            }),
+        }),
+    )
+}
+
+#[test]
+fn the_preview_names_a_loop_range_change() {
+    const BAR: i64 = 4 * PPQ;
+    let d = song();
+    let set = with_loop(&d, Some((2 * BAR, 4 * BAR)));
+    assert_eq!(
+        describe(&d, &set),
+        vec![item("Sequence 1, Song", "loop set to 3.1.0 to 5.1.0")]
+    );
+    // Positions are bar.beat.unit, 960 units to the beat.
+    let changed = with_loop(&set, Some((BAR + PPQ + PPQ / 2, 6 * BAR)));
+    assert_eq!(
+        describe(&set, &changed),
+        vec![item("Sequence 1, Song", "loop set to 2.2.480 to 7.1.0")]
+    );
+    let cleared = with_loop(&changed, None);
+    assert_eq!(
+        describe(&changed, &cleared),
+        vec![item("Sequence 1, Song", "loop range removed")]
+    );
+    // In 3/4, bar 3 starts two bars of three beats in.
+    let waltz = run(
+        &d,
+        Command::Sequence(SequenceCmd::SetMeter {
+            seq: SeqId(0),
+            meter: MeterMap::new(vec![MeterEntry {
+                tick: Tick(0),
+                meter: Meter { num: 3, den: 4 },
+                key: KeySig::default(),
+            }])
+            .unwrap(),
+        }),
+    );
+    let set = with_loop(&waltz, Some((6 * PPQ, 9 * PPQ)));
+    assert_eq!(
+        describe(&waltz, &set),
+        vec![item("Sequence 1, Song", "loop set to 3.1.0 to 4.1.0")]
     );
 }
 

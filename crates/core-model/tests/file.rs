@@ -8,14 +8,16 @@ use core_model::event::{EventBody, EventSpec, FadeShape};
 use core_model::file::{
     FORMAT, Migration, VERSION, autosave, from_json, list_autosaves, load, migrate_v1_to_v2,
     migrate_v2_to_v3, migrate_v3_to_v4, migrate_v5_to_v6, migrate_v6_to_v7, migrate_v7_to_v8,
-    migrate_v8_to_v9, migrate_v9_to_v10, run_migrations, save, to_json,
+    migrate_v8_to_v9, migrate_v9_to_v10, migrate_v12_to_v13, run_migrations, save, to_json,
 };
 use core_model::format::{AudioFormat, BitDepth};
 use core_model::history::Timestamp;
 use core_model::ids::{DestId, LaneId, MediaId, OutputPathId, PluginInstanceId, SeqId, StripId};
 use core_model::mixer::{Output, PluginFormat, PluginRef, StripKind};
 use core_model::query::{flatten, seq_length};
+use core_model::rules::MAX_TICKS;
 use core_model::selection::ViewFilter;
+use core_model::sequence::LoopRange;
 use core_model::time::{PPQ, Tick};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -660,7 +662,7 @@ fn a_strip_colour_round_trips_and_none_is_not_written() {
 /// destination without a MIDI mix has the default one).
 #[test]
 fn version_5_projects_migrate_to_version_6() {
-    assert_eq!(VERSION, 12);
+    assert_eq!(VERSION, 13);
     let d = small_doc();
     let mut v: Value = serde_json::from_str(&to_json(&d).unwrap()).unwrap();
     v["version"] = json!(5);
@@ -678,7 +680,7 @@ fn version_5_projects_migrate_to_version_6() {
 /// lane or destination without MPE has none).
 #[test]
 fn version_6_projects_migrate_to_version_7() {
-    assert_eq!(VERSION, 12);
+    assert_eq!(VERSION, 13);
     let d = small_doc();
     let mut v: Value = serde_json::from_str(&to_json(&d).unwrap()).unwrap();
     v["version"] = json!(6);
@@ -697,7 +699,7 @@ fn version_6_projects_migrate_to_version_7() {
 /// without a name have none).
 #[test]
 fn version_7_projects_migrate_to_version_8() {
-    assert_eq!(VERSION, 12);
+    assert_eq!(VERSION, 13);
     let d = small_doc();
     let mut v: Value = serde_json::from_str(&to_json(&d).unwrap()).unwrap();
     v["version"] = json!(7);
@@ -877,7 +879,7 @@ fn overlapping_doc() -> Document {
 /// `crossfade` key.
 #[test]
 fn version_8_projects_migrate_to_version_9() {
-    assert_eq!(VERSION, 12);
+    assert_eq!(VERSION, 13);
     let d = overlapping_doc();
     let text = to_json(&d).unwrap();
     assert!(text.contains(&format!("\"version\": {VERSION}")));
@@ -986,10 +988,10 @@ fn marked_doc() -> Document {
 
 #[test]
 fn marks_round_trip_and_version_10() {
-    assert_eq!(VERSION, 12);
+    assert_eq!(VERSION, 13);
     let d = marked_doc();
     let text = to_json(&d).unwrap();
-    assert!(text.contains("\"version\": 12"));
+    assert!(text.contains("\"version\": 13"));
     let v: Value = serde_json::from_str(&text).unwrap();
     let lanes = v["document"]["sequences"][0]["lanes"].as_array().unwrap();
     assert_eq!(lanes[0].get("co_producer"), None);
@@ -1016,10 +1018,142 @@ fn marks_round_trip_and_version_10() {
     assert!(!to_json(&plain).unwrap().contains("co_producer"));
 
     // A newer file is refused as before.
-    let mut v13: Value = serde_json::from_str(&text).unwrap();
-    v13["version"] = json!(13);
+    let mut v14: Value = serde_json::from_str(&text).unwrap();
+    v14["version"] = json!(14);
     assert!(matches!(
-        from_json(&v13.to_string()),
-        Err(ModelError::NewerFormat { found: 13 })
+        from_json(&v14.to_string()),
+        Err(ModelError::NewerFormat { found: 14 })
+    ));
+}
+
+// ---- Slice s88 Task 8: the loop range and format version 13 ----
+
+/// The demo song as format 12 wrote it (the repo's `fixtures/demo.vizdaw`
+/// before the bump).
+fn v12_demo() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v12/demo.json");
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// `text` parsed, with its `version` taken out.
+fn without_version(text: &str) -> Value {
+    let mut v: Value = serde_json::from_str(text).unwrap();
+    v.as_object_mut().unwrap().remove("version").unwrap();
+    v
+}
+
+fn set_loop(d: &Document, seq: SeqId, range: Option<LoopRange>) -> Document {
+    apply(
+        d,
+        &Command::Sequence(SequenceCmd::SetLoopRange { seq, range }),
+    )
+    .unwrap()
+    .doc
+}
+
+#[test]
+fn a_version_12_song_loads_unchanged_and_saves_without_a_loop_range() {
+    assert_eq!(VERSION, 13);
+    let text = v12_demo();
+    let v12: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v12["version"], json!(12));
+    // The step changes nothing.
+    assert_eq!(migrate_v12_to_v13(v12.clone()).unwrap(), v12);
+    let d = from_json(&text).unwrap();
+    assert_eq!(d.sequences().len(), 3);
+    assert!(d.sequences().values().all(|s| s.loop_range.is_none()));
+    // Saved by this build: version 13, no `loop_range`, and otherwise the
+    // very file format 12 wrote.
+    let saved = to_json(&d).unwrap();
+    assert_eq!(without_version(&saved)["format"], json!(FORMAT));
+    let v13: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(v13["version"], json!(13));
+    assert!(!saved.contains("loop_range"), "{saved}");
+    assert_eq!(without_version(&saved), without_version(&text));
+    // And it loads back the same in this build, from a package too.
+    assert_eq!(from_json(&saved).unwrap(), d);
+    let pkg = temp_package("v12");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(pkg.join("project.json"), &text).unwrap();
+    assert_eq!(load(&pkg).unwrap(), d);
+    save(&d, &pkg).unwrap();
+    assert_eq!(load(&pkg).unwrap(), d);
+    std::fs::remove_dir_all(&pkg).unwrap();
+}
+
+#[test]
+fn a_loop_range_round_trips() {
+    let d = from_json(&v12_demo()).unwrap();
+    let song = d
+        .sequences()
+        .values()
+        .find(|s| s.name == "Song")
+        .unwrap()
+        .id;
+    let range = LoopRange {
+        start: Tick(2 * 4 * PPQ),
+        end: Tick(4 * 4 * PPQ),
+    };
+    let d = set_loop(&d, song, Some(range));
+    let text = to_json(&d).unwrap();
+    let back = from_json(&text).unwrap();
+    assert_eq!(back, d);
+    assert_eq!(back.sequence(song).unwrap().loop_range, Some(range));
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["version"], json!(13));
+    for s in v["document"]["sequences"].as_array().unwrap() {
+        if s["id"] == json!(song.0) {
+            assert_eq!(
+                s["loop_range"],
+                json!({ "start": 2 * 4 * PPQ, "end": 4 * 4 * PPQ })
+            );
+        } else {
+            assert_eq!(s.get("loop_range"), None, "{s}");
+        }
+    }
+    // Through a package as well.
+    let pkg = temp_package("loop");
+    save(&d, &pkg).unwrap();
+    assert_eq!(load(&pkg).unwrap(), d);
+    std::fs::remove_dir_all(&pkg).unwrap();
+    // Cleared, the key goes again.
+    let cleared = set_loop(&d, song, None);
+    assert!(!to_json(&cleared).unwrap().contains("loop_range"));
+    // A build that knows format 13 refuses 14 with its message.
+    let mut v14 = v.clone();
+    v14["version"] = json!(14);
+    let refused = from_json(&v14.to_string());
+    assert_eq!(refused, Err(ModelError::NewerFormat { found: 14 }));
+    assert!(refused.unwrap_err().to_string().contains("newer"));
+}
+
+#[test]
+fn a_file_with_a_bad_loop_range_is_refused() {
+    let d = set_loop(
+        &small_doc(),
+        SeqId(0),
+        Some(LoopRange {
+            start: Tick(PPQ),
+            end: Tick(2 * PPQ),
+        }),
+    );
+    let text = to_json(&d).unwrap();
+    for (start, end) in [(PPQ, PPQ), (2 * PPQ, PPQ), (-PPQ, PPQ), (0, MAX_TICKS + 1)] {
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["document"]["sequences"][0]["loop_range"] = json!({ "start": start, "end": end });
+        match from_json(&v.to_string()) {
+            Err(ModelError::Corrupt { problems }) => {
+                assert_eq!(problems.len(), 1, "{problems:?}");
+                assert!(problems[0].contains("loop_range"), "{problems:?}");
+            }
+            other => panic!("{start}..{end}: expected Corrupt, got {other:?}"),
+        }
+    }
+    // An unknown field inside the range is refused too.
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    v["document"]["sequences"][0]["loop_range"]["bars"] = json!(2);
+    assert!(matches!(
+        from_json(&v.to_string()),
+        Err(ModelError::Corrupt { .. })
     ));
 }

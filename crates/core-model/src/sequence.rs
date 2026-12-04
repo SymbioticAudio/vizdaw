@@ -1,8 +1,10 @@
 //! Sequences: the main unit of work.
 
+use crate::error::{ModelError, Result};
 use crate::ids::{DestId, LaneId, SeqId};
 use crate::lane::{Lane, LaneInput};
 use crate::meter::MeterMap;
+use crate::rules::MAX_TICKS;
 use crate::tempo::TempoMap;
 use crate::time::Tick;
 use im::{OrdMap, Vector};
@@ -32,6 +34,9 @@ pub struct Sequence {
     pub start_offset: Tick,
     /// Derived from the lanes or locked.
     pub length: SeqLength,
+    /// The loop range, if one is set (format 13; absent in older files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_range: Option<LoopRange>,
     /// Lanes in display order.
     pub lanes: Vector<Lane>,
 }
@@ -50,6 +55,7 @@ impl Sequence {
             comment: String::new(),
             start_offset: Tick::ZERO,
             length: SeqLength::Derived,
+            loop_range: None,
             lanes,
         }
     }
@@ -131,4 +137,27 @@ pub enum SeqLength {
     Derived,
     /// Fixed length in ticks (> 0).
     Locked(Tick),
+}
+
+/// A loop range `[start, end)` in ticks of its sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoopRange {
+    /// The first tick of the loop.
+    pub start: Tick,
+    /// The tick the loop wraps at (not played).
+    pub end: Tick,
+}
+
+impl LoopRange {
+    /// Checks `0 <= start < end <= MAX_TICKS` (an out-of-range error naming
+    /// `loop_range`).
+    pub fn check(&self) -> Result<()> {
+        let (start, end) = (self.start.0, self.end.0);
+        if 0 <= start && start < end && end <= MAX_TICKS {
+            Ok(())
+        } else {
+            Err(ModelError::range("loop_range", format!("{start}..{end}")))
+        }
+    }
 }

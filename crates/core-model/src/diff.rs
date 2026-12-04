@@ -381,6 +381,28 @@ fn markers(before: &Sequence, after: &Sequence, out: &mut Vec<ChangeItem>) {
     }
 }
 
+/// A position as `bar.beat.unit` in `seq`'s meter, 960 units to the beat.
+fn position(seq: &Sequence, t: Tick) -> String {
+    let p = seq.meter.tick_to_bbu(t, 960);
+    format!("{}.{}.{}", p.bar, p.beat, p.unit)
+}
+
+/// What a sequence's loop range change says: "loop set to A to B" (the
+/// new ends) or "loop range removed"; `None` when it did not change.
+fn loop_change(before: &Sequence, after: &Sequence) -> Option<String> {
+    if before.loop_range == after.loop_range {
+        return None;
+    }
+    Some(match after.loop_range {
+        Some(r) => format!(
+            "loop set to {} to {}",
+            position(after, r.start),
+            position(after, r.end)
+        ),
+        None => "loop range removed".into(),
+    })
+}
+
 fn sequence(i: usize, name: &str) -> String {
     format!("Sequence {}, {}", i + 1, shown_name(name))
 }
@@ -413,6 +435,10 @@ fn sequences(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
                 if b != a {
                     tracks((before, after), b, a, out);
                     markers(b, a, out);
+                    if let Some(change) = loop_change(b, a) {
+                        let i = ap.get(&id).copied().unwrap_or_default();
+                        out.push(item(sequence(i, &b.name), change));
+                    }
                 }
             }
             (Err(_), Err(_)) => {}

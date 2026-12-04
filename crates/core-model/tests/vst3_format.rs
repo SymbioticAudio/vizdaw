@@ -56,11 +56,11 @@ fn the_format_is_written_as_vst3() {
 
 #[test]
 fn a_vst3_slot_saves_as_version_12_and_loads_back() {
-    assert_eq!(VERSION, 12);
+    assert_eq!(VERSION, 13);
     let d = with_vst3_insert();
     let text = to_json(&d).unwrap();
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["version"], json!(12));
+    assert_eq!(v["version"], json!(13));
     assert!(v["version"].as_u64().unwrap() > LAST_WITHOUT_VST3);
     assert!(text.contains("\"format\": \"vst3\""), "{text}");
     assert_eq!(from_json(&text).unwrap(), d);

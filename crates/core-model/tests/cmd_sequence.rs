@@ -2,11 +2,13 @@ use core_model::ModelError;
 use core_model::command::{Command, SequenceCmd, apply};
 use core_model::document::{Document, DocumentRepr, Settings};
 use core_model::event::{EventBody, EventSpec};
+use core_model::history::History;
 use core_model::ids::{AnyId, Counters, EventId, LaneId, SeqId, TakeId};
 use core_model::lane::Lane;
 use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
-use core_model::rules::validate;
-use core_model::sequence::{KeySlot, SeqLength, Sequence};
+use core_model::rules::{MAX_TICKS, validate};
+use core_model::selection::ViewFilter;
+use core_model::sequence::{KeySlot, LoopRange, SeqLength, Sequence};
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::{PPQ, Tick};
 use im::Vector;
@@ -313,4 +315,126 @@ fn command_names_are_stable() {
         .name(),
         "New Sequence"
     );
+}
+
+// ---- Slice s88 Task 8: a loop range per sequence ----
+
+/// One bar of 4/4.
+const BAR: i64 = PPQ * 4;
+
+/// The demo song as format 12 wrote it.
+fn demo() -> Document {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v12/demo.json");
+    core_model::file::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn seq_named(d: &Document, name: &str) -> SeqId {
+    d.sequences().values().find(|s| s.name == name).unwrap().id
+}
+
+fn loop_range(start: i64, end: i64) -> LoopRange {
+    LoopRange {
+        start: Tick(start),
+        end: Tick(end),
+    }
+}
+
+#[test]
+fn set_loop_range_sets_and_clears_in_one_step() {
+    let d = demo();
+    let song = seq_named(&d, "Song");
+    assert_eq!(d.sequence(song).unwrap().loop_range, None);
+    let mut h = History::new(d.clone());
+    let f = ViewFilter::default();
+    let range = loop_range(2 * BAR, 4 * BAR);
+    let set = Command::Sequence(SequenceCmd::SetLoopRange {
+        seq: song,
+        range: Some(range),
+    });
+    assert_eq!(set.name(), "Set Loop Range");
+    h.execute(&set, &f).unwrap();
+    assert_eq!(h.undo_depth(), 1);
+    assert_eq!(h.undo_label(), Some("Set Loop Range"));
+    assert_eq!(h.doc().sequence(song).unwrap().loop_range, Some(range));
+    let clear = Command::Sequence(SequenceCmd::SetLoopRange {
+        seq: song,
+        range: None,
+    });
+    h.execute(&clear, &f).unwrap();
+    assert_eq!(h.undo_depth(), 2);
+    assert_eq!(h.undo_label(), Some("Set Loop Range"));
+    assert_eq!(h.doc().sequence(song).unwrap().loop_range, None);
+    // Only that sequence changed.
+    for s in d.sequences().values().filter(|s| s.id != song) {
+        assert_eq!(h.doc().sequence(s.id).unwrap(), s);
+    }
+    h.undo().unwrap();
+    assert_eq!(h.doc().sequence(song).unwrap().loop_range, Some(range));
+    h.undo().unwrap();
+    assert_eq!(h.doc().sequence(song).unwrap().loop_range, None);
+    assert_eq!(h.doc(), &d);
+}
+
+#[test]
+fn a_bad_loop_range_is_refused() {
+    let d = song();
+    for (start, end) in [(BAR, BAR), (2 * BAR, BAR), (-1, BAR), (0, MAX_TICKS + 1)] {
+        let mut h = History::new(d.clone());
+        let r = h.execute(
+            &Command::Sequence(SequenceCmd::SetLoopRange {
+                seq: SeqId(0),
+                range: Some(loop_range(start, end)),
+            }),
+            &ViewFilter::default(),
+        );
+        assert_eq!(h.doc(), &d, "{start}..{end}");
+        assert_eq!(h.undo_depth(), 0);
+        assert!(
+            matches!(
+                r,
+                Err(ModelError::OutOfRange {
+                    field: "loop_range",
+                    ..
+                })
+            ),
+            "{start}..{end}: {r:?}"
+        );
+    }
+    // The widest range there is, and an unknown sequence.
+    let widest = run(
+        &d,
+        SequenceCmd::SetLoopRange {
+            seq: SeqId(0),
+            range: Some(loop_range(0, MAX_TICKS)),
+        },
+    )
+    .unwrap();
+    assert!(validate(&widest).is_empty(), "{:?}", validate(&widest));
+    assert!(matches!(
+        run(
+            &d,
+            SequenceCmd::SetLoopRange {
+                seq: SeqId(9),
+                range: None,
+            }
+        ),
+        Err(ModelError::UnknownId(AnyId::Seq(SeqId(9))))
+    ));
+}
+
+#[test]
+fn duplicate_sequence_keeps_the_loop_range() {
+    let range = loop_range(BAR, 3 * BAR);
+    let d = run(
+        &song(),
+        SequenceCmd::SetLoopRange {
+            seq: SeqId(1),
+            range: Some(range),
+        },
+    )
+    .unwrap();
+    let d = run(&d, SequenceCmd::Duplicate { seq: SeqId(1) }).unwrap();
+    assert_eq!(d.sequence(SeqId(2)).unwrap().loop_range, Some(range));
+    assert_eq!(d.sequence(SeqId(0)).unwrap().loop_range, None);
 }
