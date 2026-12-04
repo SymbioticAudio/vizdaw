@@ -370,13 +370,33 @@ fn play_inside_a_loop_past_the_end_starts_there() {
             },
         ]
     );
-    for from in [200, 250] {
-        let mut t = Transport::new(0);
-        t.loop_range = Some((100, 200));
-        t.locate(from);
-        t.play(120);
-        assert_eq!(t.pos, 0, "past the loop: bar 1");
-    }
+    // At the loop's end (a Stop where the wrap was due, or a locate to
+    // the Loop End field) the wrap is due: Play starts at the loop's start
+    // (Task 9 review Minor 2). Past it: bar 1.
+    let mut t = Transport::new(0);
+    t.loop_range = Some((100, 200));
+    t.locate(200);
+    t.play(120);
+    assert_eq!(t.pos, 100, "at the loop's end: its start");
+    assert_eq!(
+        block(&mut t, 120, 8),
+        vec![Step::Play {
+            from: 100,
+            to: 108,
+            offset: 0
+        }]
+    );
+    let mut t = Transport::new(0);
+    t.loop_range = Some((100, 200));
+    t.locate(250);
+    t.play(120);
+    assert_eq!(t.pos, 0, "past the loop: bar 1");
+    // Inside the song too: at the loop's end is its start, with Loop on.
+    let mut t = Transport::new(0);
+    t.loop_range = Some((10, 50));
+    t.locate(50);
+    t.play(1000);
+    assert_eq!(t.pos, 10);
     let mut t = Transport::new(0);
     t.locate(150);
     t.play(120);

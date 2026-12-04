@@ -1157,3 +1157,42 @@ fn a_file_with_a_bad_loop_range_is_refused() {
         Err(ModelError::Corrupt { .. })
     ));
 }
+
+/// Task 9 fix round 1: a file whose loop is shorter than a 32nd note loads
+/// as `Corrupt`, its problem the sentence the edit is refused with.
+#[test]
+fn a_file_with_a_too_short_loop_range_is_refused() {
+    use core_model::sequence::{LOOP_TOO_SHORT, MIN_LOOP_TICKS};
+    let d = set_loop(
+        &small_doc(),
+        SeqId(0),
+        Some(LoopRange {
+            start: Tick(PPQ),
+            end: Tick(2 * PPQ),
+        }),
+    );
+    let text = to_json(&d).unwrap();
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    v["document"]["sequences"][0]["loop_range"] =
+        json!({ "start": PPQ, "end": PPQ + MIN_LOOP_TICKS - 1 });
+    match from_json(&v.to_string()) {
+        Err(ModelError::Corrupt { problems }) => {
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].contains(LOOP_TOO_SHORT), "{problems:?}");
+        }
+        other => panic!("expected Corrupt, got {other:?}"),
+    }
+    v["document"]["sequences"][0]["loop_range"] =
+        json!({ "start": PPQ, "end": PPQ + MIN_LOOP_TICKS });
+    assert_eq!(
+        from_json(&v.to_string())
+            .unwrap()
+            .sequence(SeqId(0))
+            .unwrap()
+            .loop_range,
+        Some(LoopRange {
+            start: Tick(PPQ),
+            end: Tick(PPQ + MIN_LOOP_TICKS),
+        })
+    );
+}

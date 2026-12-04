@@ -149,15 +149,27 @@ pub struct LoopRange {
     pub end: Tick,
 }
 
+/// The shortest loop range: a 32nd note (Task 9 fix round 1). At the
+/// fastest tempo (999 BPM) that is still 7.5 ms, so a loop wraps at most a
+/// few times in any engine block, and each wrap's note-offs and resets
+/// cannot flood a MIDI output.
+pub const MIN_LOOP_TICKS: i64 = crate::time::PPQ / 8;
+
+/// Why a shorter loop range is refused.
+pub const LOOP_TOO_SHORT: &str = "A loop range must be at least a 32nd note long.";
+
 impl LoopRange {
     /// Checks `0 <= start < end <= MAX_TICKS` (an out-of-range error naming
-    /// `loop_range`).
+    /// `loop_range`), then that it is at least [`MIN_LOOP_TICKS`] long
+    /// (`Invalid` [`LOOP_TOO_SHORT`]).
     pub fn check(&self) -> Result<()> {
         let (start, end) = (self.start.0, self.end.0);
-        if 0 <= start && start < end && end <= MAX_TICKS {
-            Ok(())
-        } else {
-            Err(ModelError::range("loop_range", format!("{start}..{end}")))
+        if !(0 <= start && start < end && end <= MAX_TICKS) {
+            return Err(ModelError::range("loop_range", format!("{start}..{end}")));
         }
+        if end - start < MIN_LOOP_TICKS {
+            return Err(ModelError::invalid(LOOP_TOO_SHORT));
+        }
+        Ok(())
     }
 }

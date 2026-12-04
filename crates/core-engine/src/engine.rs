@@ -1245,8 +1245,12 @@ impl Engine {
             return None;
         }
         let at = located.unwrap_or_else(|| self.transport_frames());
-        // As `Transport::play`: a start inside the loop stays, past the
-        // end too.
+        // As `Transport::play`: at the loop's end it starts at the loop's
+        // start; a start inside the loop stays, past the end too.
+        let at = match self.active_loop {
+            Some((s, e)) if at == e && end.is_sequence() => s,
+            _ => at,
+        };
         let in_loop = self.active_loop.is_some_and(|(s, e)| (s..e).contains(&at));
         Some(
             if at >= self.length_frames && end.is_sequence() && !in_loop {

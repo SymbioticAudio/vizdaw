@@ -3315,3 +3315,155 @@ fn an_export_while_recording_makes_no_folder() {
     s.co_producer_end().unwrap();
     s.close().unwrap();
 }
+
+/// Sets (`Some`) or clears sequence `seq`'s loop range, one undo step.
+fn set_loop_range(
+    s: &Session,
+    seq: SeqId,
+    range: Option<(i64, i64)>,
+) -> Result<vizdaw_ffi::DocSnapshot, VizError> {
+    s.edit(
+        vizdaw_ffi::EditCommand::Sequence {
+            edit: vizdaw_ffi::SequenceEdit::SetLoopRange {
+                seq: seq.0,
+                range: range.map(|(start, end)| TickRange { start, end }),
+            },
+        },
+        None,
+    )
+}
+
+fn loop_range_of(s: &Session, seq: SeqId) -> Option<(i64, i64)> {
+    s.sequence_info(seq.0)
+        .unwrap()
+        .loop_range
+        .map(|r| (r.start, r.end))
+}
+
+fn looped() -> RecordSpecRow {
+    RecordSpecRow {
+        looped: true,
+        ..spec()
+    }
+}
+
+/// Task 9 review Important 1: while a loop pass records, an undo or redo
+/// that would move the loop range (the engine would then wrap elsewhere
+/// than the passes are cut) is refused and changes nothing: the
+/// recording's group lets only its own steps be undone or redone
+/// (`History::undo_floor`, `can_redo`), and a loop range edit cannot be
+/// made inside it (`RECORDING_LOOP`). The take is whole and lies in the
+/// range.
+#[test]
+fn undoing_a_loop_range_while_loop_recording_is_refused() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(4, false, true);
+    let s = untitled(&g, d.doc.clone());
+    set_loop_range(&s, d.seq, Some((4 * Q, 8 * Q))).unwrap();
+    set_loop_range(&s, d.seq, Some((8 * Q, 12 * Q))).unwrap();
+    s.undo().unwrap();
+    // Undo would clear [4Q, 8Q); redo would set [8Q, 12Q).
+    assert_eq!(loop_range_of(&s, d.seq), Some((4 * Q, 8 * Q)));
+    s.locate(4 * Q).unwrap();
+    s.record(d.seq.0, looped()).unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    for (what, r) in [("undo", s.undo()), ("redo", s.redo())] {
+        match r {
+            Err(VizError::Model { message }) => {
+                assert_eq!(message, format!("invalid: nothing to {what}"))
+            }
+            other => panic!("{what}: {:?}", other.map(|_| ())),
+        }
+    }
+    assert_eq!(loop_range_of(&s, d.seq), Some((4 * Q, 8 * Q)));
+    // Past the wrap into pass 2, two beats in.
+    record_to(&s, 6 * BEAT as u64);
+    let st = s.record_state().unwrap();
+    assert_eq!((st.pass, st.pass_start_tick), (2, Some(4 * Q)));
+    s.stop().unwrap();
+    assert_eq!(takes(&s, d.seq.0, d.mic.0).0, 3, "two passes, two takes");
+    let r = regions(&s, d.seq.0, d.mic.0);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!(r[0].tick, 4 * Q);
+    // After Stop the loop range steps go through again.
+    assert_eq!(s.snapshot().unwrap().undo_label.as_deref(), Some("Record"));
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(loop_range_of(&s, d.seq), None);
+    s.close().unwrap();
+}
+
+/// Task 9 review Important 2: a looped Record from at or past the loop
+/// range's end would play on to the song's end and keep nothing; it is
+/// refused with a sentence, and nothing records. From before the range
+/// it plays into the loop and the take lies in the range.
+#[test]
+fn a_looped_record_past_the_loop_range_is_refused() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    set_loop_range(&s, d.seq, Some((4 * Q, 8 * Q))).unwrap();
+    for at in [8 * Q, 10 * Q, 40 * Q] {
+        s.locate(at).unwrap();
+        wait_until("the locate", || s.transport().unwrap().tick == at);
+        match s.record(d.seq.0, looped()) {
+            Err(VizError::Model { message }) => {
+                assert_eq!(message, vizdaw_ffi::session::PAST_THE_LOOP, "{at}")
+            }
+            other => panic!("{at}: {other:?}"),
+        }
+        assert!(!s.record_state().unwrap().recording);
+        assert!(!s.transport().unwrap().playing);
+    }
+    // Without a loop the same position records.
+    s.locate(10 * Q).unwrap();
+    wait_until("the locate", || s.transport().unwrap().tick == 10 * Q);
+    s.record(d.seq.0, spec()).unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    s.stop().unwrap();
+    assert_eq!(s.snapshot().unwrap().undo_label.as_deref(), Some("Record"));
+    s.undo().unwrap();
+    assert_eq!(loop_range_of(&s, d.seq), Some((4 * Q, 8 * Q)));
+    // Before the range: it plays into the loop. (Record reads the
+    // position as heard, which follows a locate a block late.)
+    s.locate(2 * Q).unwrap();
+    wait_until("the locate", || s.transport().unwrap().tick == 2 * Q);
+    s.record(d.seq.0, looped()).unwrap();
+    assert_eq!(s.record_state().unwrap().range_start_tick, 4 * Q);
+    // Two beats up to the loop, its four, then two beats of pass 2.
+    record_to(&s, 8 * BEAT as u64);
+    assert_eq!(s.record_state().unwrap().pass, 2);
+    s.stop().unwrap();
+    let r = regions(&s, d.seq.0, d.mic.0);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!(r[0].tick, 4 * Q);
+    s.close().unwrap();
+}
+
+/// Task 9 review Minor 4: a note played in the second pass of a loop range
+/// lands where it was heard in the range, the pass placed against the
+/// range's start, not bar 1.
+#[test]
+fn a_note_recorded_in_a_loop_range_lands_in_it() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, true, false);
+    let s = untitled(&g, d.doc.clone());
+    set_loop_range(&s, d.seq, Some((8 * Q, 12 * Q))).unwrap();
+    s.locate(8 * Q).unwrap();
+    s.record(d.seq.0, looped()).unwrap();
+    // Pass 2 (after four beats), one beat in.
+    play_in(&s, 5 * BEAT as u64);
+    assert_eq!(s.record_state().unwrap().pass, 2);
+    s.stop().unwrap();
+    let got = notes(&s, d.seq.0, d.keys.0);
+    let played: Vec<i64> = got
+        .iter()
+        .filter(|(_, p)| *p == 60)
+        .map(|(t, _)| *t)
+        .collect();
+    assert_eq!(played.len(), 1, "{got:?}");
+    assert!((9 * Q..10 * Q).contains(&played[0]), "{got:?}");
+    // Each pass is a take; the note is in the active one, pass 2's.
+    assert_eq!(takes(&s, d.seq.0, d.keys.0).0, 3, "two passes, two takes");
+    s.close().unwrap();
+}

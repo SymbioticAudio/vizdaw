@@ -7447,6 +7447,12 @@ fn records_busy(inner: &Inner) -> Result<(), VizError> {
 /// at the range they started with.
 pub const RECORDING_LOOP: &str = "Stop recording to change the loop range.";
 
+/// Why a looped Record from at or past the loop range's end is refused
+/// (Task 9 review I2): it would play on to the song's end, never wrap, and
+/// keep nothing.
+pub const PAST_THE_LOOP: &str =
+    "The playhead is at or past the end of the loop range. Move it back to record.";
+
 /// `Busy` [`RECORDING_LOOP`] while `inner` records, finishes a pass or
 /// waits to apply one.
 fn loop_busy(inner: &Inner) -> Result<(), VizError> {
@@ -8002,7 +8008,8 @@ impl Session {
     /// word: the Play starts (after the pre-roll) at or past its punch-out;
     /// or the sequence's length is locked, where it ends by itself, and the
     /// take (the Play then starts at bar 1) or the punch would start there.
-    /// `None` also for what `start_recording` refuses.
+    /// A looped pass records nothing from at or past its loop range's end
+    /// ([`PAST_THE_LOOP`]). `None` also for what `start_recording` refuses.
     fn lost_pass(
         &self,
         inner: &Inner,
@@ -8013,7 +8020,14 @@ impl Session {
         let id = seq_id(doc, seq).ok()?;
         let s = doc.sequence(id).ok()?;
         if spec.looped {
-            return None;
+            // From at or past a loop range's end the Play runs on to the
+            // song's end and never wraps: nothing lands (Task 9 review
+            // I2). From before it, it plays into the loop.
+            let at = self.record_position(inner, id);
+            return s
+                .loop_range
+                .filter(|r| pre_rolled(s, at, spec.pre_roll_bars) >= r.end)
+                .map(|_| PAST_THE_LOOP);
         }
         let rate = f64::from(doc.settings().format.sample_rate);
         let tempo =

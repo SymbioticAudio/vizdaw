@@ -423,6 +423,38 @@ fn a_bad_loop_range_is_refused() {
     ));
 }
 
+/// Task 9 fix round 1 (review Minor 1): a loop shorter than a 32nd note
+/// is refused with a sentence, so a range of a few ticks cannot wrap many
+/// times a block; a 32nd note is the shortest.
+#[test]
+fn a_loop_range_shorter_than_a_32nd_note_is_refused() {
+    use core_model::sequence::{LOOP_TOO_SHORT, MIN_LOOP_TICKS};
+    assert_eq!(MIN_LOOP_TICKS, core_model::time::PPQ / 8);
+    let d = song();
+    for len in [1, MIN_LOOP_TICKS - 1] {
+        let r = run(
+            &d,
+            SequenceCmd::SetLoopRange {
+                seq: SeqId(0),
+                range: Some(loop_range(BAR, BAR + len)),
+            },
+        );
+        match r {
+            Err(ModelError::Invalid { reason }) => assert_eq!(reason, LOOP_TOO_SHORT),
+            other => panic!("{len}: {other:?}"),
+        }
+    }
+    let shortest = run(
+        &d,
+        SequenceCmd::SetLoopRange {
+            seq: SeqId(0),
+            range: Some(loop_range(BAR, BAR + MIN_LOOP_TICKS)),
+        },
+    )
+    .unwrap();
+    assert!(validate(&shortest).is_empty(), "{:?}", validate(&shortest));
+}
+
 #[test]
 fn duplicate_sequence_keeps_the_loop_range() {
     let range = loop_range(BAR, 3 * BAR);

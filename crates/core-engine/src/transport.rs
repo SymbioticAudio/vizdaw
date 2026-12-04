@@ -164,9 +164,16 @@ impl Transport {
     /// playing ends there (a Play Selection past the sequence end ends at
     /// once; an open end plays on from `pos`). A `pos` inside the active
     /// loop stays, past `length` too: a loop range may run past the end.
+    /// At the active loop's end the wrap is due: it starts at the loop's
+    /// start.
     pub fn play(&mut self, length: u64) {
         if self.state == PlayState::Playing {
             return;
+        }
+        if let Some((s, e)) = self.active_loop()
+            && self.pos == e
+        {
+            self.pos = s;
         }
         if self.pos >= length && self.end.is_sequence() && !self.in_active_loop(self.pos) {
             self.pos = 0;

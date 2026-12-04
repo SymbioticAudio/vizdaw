@@ -1209,3 +1209,52 @@ fn the_fake_refuses_a_loop_range_while_recording() {
     run("transport.set_loop_range", &set_range(0, BAR), &mut m).unwrap();
     assert_eq!(loop_edits(&f), [(3, Some(ticks(0, BAR)))]);
 }
+
+/// Task 9 fix round 1 (review Important 1), as the core: while recording,
+/// an undo or redo of a loop range step is refused (the recording's group
+/// holds only its own steps) and changes nothing.
+#[test]
+fn the_fake_refuses_to_undo_or_redo_a_loop_range_while_recording() {
+    use vizdaw_app::DocSession;
+    use vizdaw_ffi::edit::{EditCommand, LaneInputRow, SequenceEdit};
+    let (f, _) = demo();
+    let mut l = support::lane_row(30, "Vocal", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    let set = |range| EditCommand::Sequence {
+        edit: SequenceEdit::SetLoopRange {
+            seq: 3,
+            range: Some(range),
+        },
+    };
+    f.edit(set(ticks(0, BAR))).unwrap();
+    f.edit(set(ticks(BAR, 2 * BAR))).unwrap();
+    // Undo the second: the first is still to undo, the second to redo.
+    let mut next = f.snapshot().unwrap();
+    next.undo_label = Some("Set Loop Range".into());
+    next.redo_label = Some("Set Loop Range".into());
+    f.bump(next);
+    f.undo().unwrap();
+    let range = |f: &FakeSession| f.sequence_info(3).unwrap().loop_range;
+    assert_eq!(range(&f), Some(ticks(0, BAR)));
+    m.toggle_record().unwrap();
+    for (what, r) in [("undo", f.undo()), ("redo", f.redo())] {
+        assert_eq!(
+            format!("{:?}", r.unwrap_err()),
+            format!(
+                "{:?}",
+                VizError::Model {
+                    message: format!("invalid: nothing to {what}")
+                }
+            ),
+            "{what}"
+        );
+    }
+    assert_eq!(range(&f), Some(ticks(0, BAR)));
+}

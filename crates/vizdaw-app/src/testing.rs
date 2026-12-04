@@ -2608,6 +2608,13 @@ impl DocSession for FakeSession {
         if let Some(e) = s.step_error.clone() {
             return Err(e);
         }
+        // As the core's: a recording's group undoes only its own steps,
+        // and a loop range step cannot be one of them.
+        if s.rec.pass.is_some() && s.snap.undo_label.as_deref() == Some("Set Loop Range") {
+            return Err(VizError::Model {
+                message: "invalid: nothing to undo".into(),
+            });
+        }
         s.calls.push("undo".into());
         // Like the core: undoing a loop range step puts the old range back.
         if s.snap.undo_label.as_deref() == Some("Set Loop Range")
@@ -2622,6 +2629,11 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         if let Some(e) = s.step_error.clone() {
             return Err(e);
+        }
+        if s.rec.pass.is_some() && s.snap.redo_label.as_deref() == Some("Set Loop Range") {
+            return Err(VizError::Model {
+                message: "invalid: nothing to redo".into(),
+            });
         }
         s.calls.push("redo".into());
         Ok(Self::command_result(&mut s))
