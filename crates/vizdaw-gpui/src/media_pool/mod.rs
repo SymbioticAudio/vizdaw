@@ -293,7 +293,7 @@ pub fn draw_table<V: 'static>(
         .text_size(px(11.))
         .text_color(rgb(t.text_secondary))
         .border_b_1()
-        .border_color(rgb(t.surface_separator));
+        .border_color(t.separator);
     for (i, title) in titles.iter().enumerate() {
         header = header.child(
             column(i, compact, div().relative())
@@ -709,7 +709,7 @@ pub fn button(
         .items_center()
         .rounded(px(t.radius))
         .border_1()
-        .border_color(rgb(t.surface_separator))
+        .border_color(t.separator)
         .whitespace_nowrap()
         .bg(rgb(t.surface_raised))
         .text_color(rgb(if destructive && enabled {

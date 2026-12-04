@@ -63,7 +63,6 @@ These worked in the retired Swift app and are still to be ported:
 
 - User themes.
 - The settings of each MIDI input effect.
-- The themes' drawing styles.
 
 On Linux, live audio and MIDI input and output wait for the PipeWire and
 ALSA work (host track H3); until then the Linux app runs on an offline

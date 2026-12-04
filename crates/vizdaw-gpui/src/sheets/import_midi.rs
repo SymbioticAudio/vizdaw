@@ -224,7 +224,7 @@ fn picker(
         .gap_2()
         .round_md()
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .bg(rgb(colors::button()))
         .text_color(rgb(if enabled {
             colors::text()
@@ -252,7 +252,7 @@ fn picker(
             .py_1()
             .bg(rgb(colors::list()))
             .border_1()
-            .border_color(rgb(colors::border()))
+            .border_color(colors::border())
             .round_md();
         let mut list = popup_list(frame, scope).key(("midi-import-list", row));
         for (i, (dest, title)) in all.iter().enumerate() {
@@ -369,7 +369,7 @@ impl Sheet for ImportMidiSheet {
                     .h(px(LIST_HEIGHT))
                     .overflow_y_scroll()
                     .border_1()
-                    .border_color(rgb(colors::border()))
+                    .border_color(colors::border())
                     .round_md()
                     .px_2()
                     .child(div().flex().flex_col().children(rows))

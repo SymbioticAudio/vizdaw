@@ -27,6 +27,8 @@
 use crate::appearance::ThemedCorners as _;
 use crate::fade_menu::{self, FadeMenu};
 use crate::popup_list::{PopupList, popup_anchor, popup_list};
+use crate::strip_palette::Bar;
+use crate::track_headers::lane_bars;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -109,6 +111,7 @@ pub const TOOLBAR_HEIGHT: f32 = 32.;
 /// code), apart from a region's fill and the grid, which are the theme's.
 pub mod colors {
     use crate::appearance::current;
+    use crate::strip_palette::{Bar, tokens};
     use gpui::{Hsla, rgb};
     use vizdaw_app::theme::Color;
 
@@ -132,8 +135,8 @@ pub mod colors {
     pub fn beat_line() -> Hsla {
         bar_line().opacity(0.35)
     }
-    pub fn separator() -> u32 {
-        current().surface.separator.rgb
+    pub fn separator() -> Hsla {
+        paint(current().surface.separator)
     }
     /// A ruler tick and the fade lines (`text.secondary`).
     pub fn tick() -> u32 {
@@ -152,6 +155,28 @@ pub mod colors {
     /// A region's and a note's fill: `graph.fill` at its own alpha.
     pub fn region_fill() -> Hsla {
         paint(current().graph.fill)
+    }
+    /// A region's fill on a track whose strip has colour `tint` (Swift
+    /// `EditorTheme.regionFill(tint:)`, owner G1 Q2): the tint, as
+    /// translucent as [`region_fill`] and at most [`TINT_ALPHA`], so the
+    /// outline and the waveform read over it; [`region_fill`] without one.
+    pub fn region_fill_of(tint: Option<Bar>) -> Hsla {
+        let fill = region_fill();
+        match tint {
+            Some(b) => Hsla::from(tokens().resolve(b)).opacity(fill.a.min(TINT_ALPHA)),
+            None => fill,
+        }
+    }
+    /// A block's fill (Swift `ArrangementView.draw`): a reference's
+    /// purple, else [`region_fill_of`] its track's tint; muted,
+    /// [`MUTED_ALPHA`] of it. A region in the block is filled the same.
+    pub fn block_fill(is_reference: bool, muted: bool, tint: Option<Bar>) -> Hsla {
+        let fill = if is_reference {
+            Hsla::from(rgb(reference())).opacity(REFERENCE_ALPHA)
+        } else {
+            region_fill_of(tint)
+        };
+        fill.opacity(if muted { MUTED_ALPHA } else { 1. })
     }
     /// A region's outline (`graph.line`).
     pub fn region_line() -> u32 {
@@ -202,6 +227,8 @@ pub mod colors {
     }
     /// A block's fill alpha for a reference.
     pub const REFERENCE_ALPHA: f32 = 0.30;
+    /// A tinted region's fill is at most this opaque.
+    pub const TINT_ALPHA: f32 = 0.45;
     /// A muted block's fill is this much of the usual.
     pub const MUTED_ALPHA: f32 = 0.4;
     /// The selection's shade in the ruler and over the rows.
@@ -864,7 +891,7 @@ pub(crate) fn menu_list(id: &'static str, scope: &RegistryScope) -> PopupList {
         .py_1()
         .bg(rgb(bar_colors::list()))
         .border_1()
-        .border_color(rgb(bar_colors::border()))
+        .border_color(bar_colors::border())
         .round_md()
         .shadow_md()
         .text_color(rgb(bar_colors::text()));
@@ -875,7 +902,7 @@ pub(crate) fn menu_separator() -> AnyElement {
     div()
         .h(px(1.))
         .my_1()
-        .bg(rgb(bar_colors::border()))
+        .bg(bar_colors::border())
         .into_any_element()
 }
 
@@ -929,12 +956,9 @@ fn bar_button_frame(
         .round_md()
         .cursor_pointer()
         .text_xs()
-        .bg(rgb(if on {
-            bar_colors::on()
-        } else {
-            bar_colors::button()
-        }))
+        .bg(rgb(bar_colors::button()))
         .text_color(rgb(bar_colors::text()))
+        .when(on, crate::transport_bar::chosen)
 }
 
 /// A tool segment's width: the icon with its padding.
@@ -1345,6 +1369,9 @@ pub struct RowState {
     /// Its audio regions near the view, with their names and waveforms
     /// as held.
     pub regions: Vec<RegionState>,
+    /// Its strip's colour, which its blocks and regions take whether the
+    /// colour bars show or not (Swift `ArrangementView.tint`).
+    pub tint: Option<Bar>,
 }
 
 /// An audio region as drawn: its row, its name and its waveform (and,
@@ -1402,12 +1429,18 @@ impl ArrangementState {
                 })
             })
             .collect();
-        let rows = lanes
-            .get(visible.clone())
-            .unwrap_or_default()
+        let shown = lanes.get(visible.clone()).unwrap_or_default();
+        // The tints show with the colour bars off (Swift
+        // `LaneHeaderView.swift:21`); no mixer, no tints.
+        let tints = match doc.mixer() {
+            Some(m) => lane_bars(shown, m.destinations(), &m.snapshot().strips, true),
+            None => vec![None; shown.len()],
+        };
+        let rows = shown
             .iter()
             .zip(visible)
-            .map(|(l, index)| {
+            .zip(tints)
+            .map(|((l, index), tint)| {
                 let blocks = doc.blocks(l.id);
                 let sketched = blocks.iter().any(|b| b.kind == BlockKind::Events);
                 let events = if sketched {
@@ -1443,6 +1476,7 @@ impl ArrangementState {
                     events,
                     blocks,
                     regions,
+                    tint,
                 }
             })
             .collect();
@@ -1647,7 +1681,7 @@ impl TimeLayer {
             }
             window.paint_quad(fill(
                 canvas_rect(o, 0., RULER_HEIGHT - 1., w, 1.),
-                rgb(colors::separator()),
+                colors::separator(),
             ));
         });
     }
@@ -1664,6 +1698,8 @@ struct BlockDraw {
     light: bool,
     /// Its audio regions in view.
     regions: Vec<RegionDraw>,
+    /// Its track's strip colour.
+    tint: Option<Bar>,
 }
 
 impl Scene {
@@ -1719,7 +1755,7 @@ impl Scene {
                 );
                 if b.kind == BlockKind::Events {
                     for r in row.regions.iter().filter(|r| b.events.contains(&r.row.id)) {
-                        if let Some(d) = self.region(r, i, &body, state) {
+                        if let Some(d) = self.region(r, row, &body, state) {
                             regions.push((r, d.rect, d.selected, d.offline));
                             drawn.regions.push(d);
                         }
@@ -1891,13 +1927,13 @@ impl Scene {
     fn region(
         &self,
         r: &RegionState,
-        i: usize,
+        row: &RowState,
         body: &Rect,
         state: &ArrangementState,
     ) -> Option<RegionDraw> {
         let axis = &self.axis;
         let e = &r.row;
-        let rect = self.region_rect(e, i);
+        let rect = self.region_rect(e, row.index);
         rect.intersection(body)?;
         let offline = r.look.state == WaveState::Offline;
         let drawable = |rows: &OverviewRows| {
@@ -1932,6 +1968,7 @@ impl Scene {
             selected: state.selected_events.contains(&e.id),
             handles: state.tool == Tool::Arrow,
             wave,
+            tint: row.tint,
         })
     }
 
@@ -1961,6 +1998,7 @@ impl Scene {
                 vec![]
             },
             regions: vec![],
+            tint: row.tint,
         }
     }
 }
@@ -2008,7 +2046,7 @@ impl Prepared {
         window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
             self.time.paint_grid(o, window);
             for y in &self.separators {
-                window.paint_quad(fill(rect(0., *y, w, 1.), rgb(colors::separator())));
+                window.paint_quad(fill(rect(0., *y, w, 1.), colors::separator()));
             }
             for b in &self.blocks {
                 paint_block(b, &rect, window, cx);
@@ -2078,15 +2116,12 @@ fn paint_block(
     cx: &mut App,
 ) {
     let r = b.rect;
-    let (fill_colour, line) = if b.reference {
-        (
-            with_alpha(colors::reference(), colors::REFERENCE_ALPHA),
-            colors::reference(),
-        )
+    let fill_colour = colors::block_fill(b.reference, b.muted, b.tint);
+    let line = if b.reference {
+        colors::reference()
     } else {
-        (colors::region_fill(), colors::region_line())
+        colors::region_line()
     };
-    let fill_colour = fill_colour.opacity(if b.muted { colors::MUTED_ALPHA } else { 1. });
     let (line, width) = if b.selected {
         (colors::region_selected(), 2.)
     } else {

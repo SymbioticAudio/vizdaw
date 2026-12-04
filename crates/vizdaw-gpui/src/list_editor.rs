@@ -729,7 +729,7 @@ pub(crate) fn bar_menu(
     let mut list = crate::arrangement::menu_list(id, scope);
     for (n, e) in entries.into_iter().enumerate() {
         list = match e {
-            Entry::Separator => list.child(div().h(px(1.)).my_1().bg(rgb(colors::border()))),
+            Entry::Separator => list.child(div().h(px(1.)).my_1().bg(colors::border())),
             Entry::Label(title) => list.child(
                 div()
                     .relative()

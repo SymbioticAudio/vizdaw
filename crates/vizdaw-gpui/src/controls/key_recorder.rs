@@ -126,11 +126,11 @@ pub fn key_recorder(
                 .cursor_pointer()
                 .rounded(px(t.radius))
                 .border_1()
-                .border_color(rgb(if recording {
-                    t.state_record
+                .border_color(if recording {
+                    gpui::Hsla::from(rgb(t.state_record))
                 } else {
-                    t.surface_separator
-                }))
+                    gpui::Hsla::from(t.separator)
+                })
                 .text_size(px(11.))
                 .text_color(rgb(t.text_primary))
                 .child(face)

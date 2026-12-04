@@ -2524,7 +2524,7 @@ impl DocumentWindow {
             .root(cx)
             .children(menu_bar)
             .children(bar)
-            .child(div().h(px(1.)).flex_none().bg(rgb(colors::border())))
+            .child(div().h(px(1.)).flex_none().bg(colors::border()))
             .child(
                 div()
                     .flex()

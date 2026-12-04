@@ -10883,3 +10883,123 @@ fn gpui_draws_the_icons_over_the_channel() {
     }
     app.quit();
 }
+
+// ---- Slice 10t: the themes' drawing styles.
+
+/// Every node of the tree, depth first, as (role, label, value, frame).
+fn tree_rows(nodes: &Value, out: &mut Vec<(Value, Value, Value, Value)>) {
+    for n in nodes.as_array().into_iter().flatten() {
+        out.push((
+            n["role"].clone(),
+            n["label"].clone(),
+            n["value"].clone(),
+            n["frame"].clone(),
+        ));
+        tree_rows(&n["children"], out);
+    }
+}
+
+/// The mixer's own nodes of a tree, from the toolbar's Add Bus on: the
+/// transport bar before it folds items into » by the window's width and
+/// the theme's readouts (Flat's are wider), a product behaviour this test
+/// doesn't judge.
+fn mixer_rows(nodes: &Value) -> Vec<(Value, Value, Value, Value)> {
+    let mut rows = vec![];
+    tree_rows(nodes, &mut rows);
+    let from = rows
+        .iter()
+        .position(|r| r.1 == "Add Bus")
+        .expect("the mixer's Add Bus button");
+    rows.split_off(from)
+}
+
+/// The Mix view's tree as rows.
+fn mix_rows(app: &mut App, w: &Value) -> Vec<(Value, Value, Value, Value)> {
+    mixer_rows(&app.call("ui.tree", json!({"window": w}))["nodes"])
+}
+
+/// The rows without their frames: what a screen reader is told.
+fn spoken(rows: &[(Value, Value, Value, Value)]) -> Vec<(Value, Value, Value)> {
+    rows.iter()
+        .map(|(r, l, v, _)| (r.clone(), l.clone(), v.clone()))
+        .collect()
+}
+
+/// A theme changes how the Mix view is drawn, never what it says: in each
+/// of the six themes the tree has the same roles, labels and values as at
+/// first, Console's Master fader still drags (and undoes), and back in
+/// Classic Light the frames are the first ones.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_every_theme_keeps_the_mixers_names() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    run_in(&mut app, &w, "ui.view_mix", json!({}));
+    wait_for_state(&mut app, &w, "layout", |l| l["main"] == "mix");
+    wait_for_node(&mut app, &w, "Fader of Master");
+    // The tree as it settles: two snapshots a moment apart agree.
+    let first = {
+        let mut a = mix_rows(&mut app, &w);
+        let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let b = mix_rows(&mut app, &w);
+            if a == b {
+                break a;
+            }
+            assert!(Instant::now() < deadline, "the Mix view never settled");
+            a = b;
+        }
+    };
+    assert!(first.len() > 20, "the Mix view has strips: {}", first.len());
+
+    for theme in [
+        "classic-light",
+        "studio-dark",
+        "flat",
+        "console",
+        "symbiotic",
+        "eg13",
+    ] {
+        let r = run_in(&mut app, &w, "ui.theme", json!({"theme": theme}));
+        assert_eq!(r["status"], format!("theme {theme}"), "{r}");
+        wait_for_state(&mut app, &w, "windows", |s| s["theme"] == theme);
+        let now = wait_in_tree(&mut app, &w, theme, |n| {
+            let rows = mixer_rows(n);
+            (spoken(&rows) == spoken(&first)).then_some(rows)
+        });
+        assert_eq!(spoken(&now), spoken(&first), "{theme}");
+
+        if theme == "console" {
+            let fader = wait_for_node(&mut app, &w, "Fader of Master");
+            let value = fader["value"].clone();
+            let before = undo_label(&mut app, &w);
+            let from = centre(&fader);
+            assert!(
+                from.1 + 40.0 < 700.0,
+                "the drag stays in the window: {fader}"
+            );
+            drag_by(&mut app, &w, from, (0.0, 40.0));
+            wait_in_tree(&mut app, &w, "the dragged fader", |n| {
+                find_node(n, "Fader of Master").filter(|f| f["value"] != value)
+            });
+            undo_one_step(&mut app, &w, "Set Fader", &before);
+            wait_for_value(
+                &mut app,
+                &w,
+                "Fader of Master",
+                value.as_str().expect("the fader's value is text"),
+            );
+        }
+    }
+    // Back where it began: after the six, Classic Light is chosen again
+    // and the very frames of the first look return (none of Console's or
+    // EG13's stays).
+    let r = run_in(&mut app, &w, "ui.theme", json!({"theme": "classic-light"}));
+    assert_eq!(r["status"], "theme classic-light", "{r}");
+    wait_for_state(&mut app, &w, "windows", |s| s["theme"] == "classic-light");
+    wait_in_tree(&mut app, &w, "the first frames", |n| {
+        (mixer_rows(n) == first).then_some(())
+    });
+    app.quit();
+}

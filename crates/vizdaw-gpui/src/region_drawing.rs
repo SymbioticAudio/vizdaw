@@ -25,6 +25,7 @@ use vizdaw_ffi::selection::TickRange;
 use vizdaw_ffi::{OverviewRows, OverviewStateRow};
 
 use crate::arrangement::{canvas_rect, colors, paint_text, with_alpha};
+use crate::strip_palette::Bar;
 
 /// The waveform starts under the gain band; a corner handle's side.
 pub use vizdaw_app::audio_editor::handles::{BAND, SIZE as HANDLE, fade_in_x, fade_out_x};
@@ -245,6 +246,9 @@ pub(crate) struct RegionDraw {
     /// The rows held and the rects they cover (one, or the pieces of the
     /// take Stop placed here until the region's own rows are held).
     pub(crate) wave: Vec<(Rect, Arc<OverviewRows>)>,
+    /// Its track's strip colour (Swift `RegionPalette.tint`); none in
+    /// the Piano Roll's region strip.
+    pub(crate) tint: Option<Bar>,
 }
 
 fn stroke(lines: &[(Point, Point)], o: gpui::Point<Pixels>, colour: Hsla, window: &mut Window) {
@@ -324,7 +328,7 @@ pub(crate) fn paint_region_with(
 ) {
     let r = d.rect;
     let muted = d.row.mute;
-    let region_fill = colors::region_fill().opacity(if muted { colors::MUTED_ALPHA } else { 1. });
+    let region_fill = colors::block_fill(false, muted, d.tint);
     let body = canvas_rect(
         o,
         r.x + 0.5,

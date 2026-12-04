@@ -61,14 +61,14 @@ struct Dragged(DragSource);
 /// The chip that follows the pointer.
 struct DragChip {
     title: String,
-    fill: (u32, u32),
+    fill: ChipPaint,
 }
 
 impl Render for DragChip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        face("drag-chip", &self.title, true, self.fill.0)
+        face("drag-chip", &self.title, true, self.fill.fill)
             .px_3()
-            .text_color(rgb(self.fill.1))
+            .text_color(rgb(self.fill.text))
             .border_2()
             .border_color(rgb(colors::accent()))
     }
@@ -134,15 +134,23 @@ fn base_title(item: &TransportItem) -> &'static str {
     Piece::of(item).map_or("", Piece::title)
 }
 
-/// A chip's fill and the text on it, in the bar's own faces: a readout
-/// on the readout fill, anything else a button.
-fn fill(item: &TransportItem) -> (u32, u32) {
-    match item {
-        TransportItem::Bar(_)
-        | TransportItem::Time(_)
-        | TransportItem::Tempo(_)
-        | TransportItem::Signature => (colors::readout(), colors::readout_text()),
-        _ => (colors::button(), colors::text()),
+/// What a chip is drawn with: its fill, the text on it, and the accent
+/// ring a selected chip takes (none otherwise).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChipPaint {
+    pub fill: u32,
+    pub text: u32,
+    pub ring: Option<u32>,
+}
+
+/// Every chip is `surface.raised` with `text.primary`, as Swift draws it,
+/// so the accent ring of a selected chip is never drawn on an accent fill
+/// (a tile theme's readout look is the accent).
+pub fn chip_paint(_item: &TransportItem, selected: bool) -> ChipPaint {
+    ChipPaint {
+        fill: colors::button(),
+        text: colors::text(),
+        ring: selected.then(colors::accent),
     }
 }
 
@@ -167,22 +175,17 @@ fn caption(text: &str, colour: u32, scope: &mut RegistryScope) -> AnyElement {
 }
 
 /// One chip: its face and, selected, the accent's border.
-fn chip(
-    id: impl Into<gpui::ElementId>,
-    text: &str,
-    colours: (u32, u32),
-    selected: bool,
-) -> Stateful<Div> {
-    face(id, text, true, colours.0)
+fn chip(id: impl Into<gpui::ElementId>, text: &str, paint: ChipPaint) -> Stateful<Div> {
+    face(id, text, true, paint.fill)
         .px_3()
-        .text_color(rgb(colours.1))
+        .text_color(rgb(paint.text))
         .whitespace_nowrap()
         .border_2()
-        .border_color(rgb(if selected {
-            colors::accent()
-        } else {
-            colors::border()
-        }))
+        .border_color(
+            paint
+                .ring
+                .map_or_else(colors::border, |r| gpui::Hsla::from(rgb(r))),
+        )
 }
 
 impl State {
@@ -229,11 +232,11 @@ fn bar_chips(
                 TransportItem::Command { .. } => format!("Command Button: {t}"),
                 _ => t.clone(),
             };
-            let colours = fill(item);
             let is = selected == Some(n);
+            let colours = chip_paint(item, is);
             let (click, drop) = (state.clone(), state.clone());
             let drag_title = t.clone();
-            chip(("bar-chip", n), &t, colours, is)
+            chip(("bar-chip", n), &t, colours)
                 .child(scope.control_selected("chip", &label, true, None, is))
                 .on_click(move |_, window, cx| {
                     State::edit(&click, window, cx, |s| {
@@ -286,7 +289,7 @@ fn palette_chips(
                 title(item)
             };
             let label = format!("{t}, not on the bar");
-            let colours = fill(item);
+            let colours = chip_paint(item, false);
             let (double, plus) = (state.clone(), state.clone());
             let drag_title = t.clone();
             let add = move |state: &Entity<State>, window: &mut Window, cx: &mut App| {
@@ -296,7 +299,7 @@ fn palette_chips(
                 });
             };
             let add_again = add;
-            chip(("palette-chip", n), &t, colours, false)
+            chip(("palette-chip", n), &t, colours)
                 .w(px(CELL))
                 .min_w(px(140.))
                 .justify_between()

@@ -204,7 +204,7 @@ fn plus_face(
         .rounded(px(t.radius))
         .border_1()
         .border_dashed()
-        .border_color(rgb(t.surface_separator))
+        .border_color(t.separator)
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(if enabled {
@@ -263,7 +263,7 @@ fn slot(
         .justify_center()
         .cursor_pointer()
         .child(div().size(px(DOT)).rounded_full().bg(rgb(if row.bypass {
-            colors::disabled()
+            t.text_disabled
         } else {
             t.state_play
         })))
@@ -298,7 +298,7 @@ fn slot(
         .rounded(px(t.radius))
         .bg(rgb(t.surface_inset))
         .border_1()
-        .border_color(rgb(t.surface_separator))
+        .border_color(t.separator)
         .cursor_pointer()
         .child(dot)
         .child(title_el)
@@ -415,7 +415,7 @@ fn popover(
         .text_size(px(10.))
         .bg(rgb(colors::list()))
         .border_1()
-        .border_color(rgb(t.surface_separator))
+        .border_color(t.separator)
         .rounded_md()
         .shadow_md()
         .text_color(rgb(t.text_primary))

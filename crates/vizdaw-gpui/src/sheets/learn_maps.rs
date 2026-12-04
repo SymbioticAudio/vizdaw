@@ -225,7 +225,7 @@ impl LearnMapsSheet {
                             .py_1()
                             .bg(rgb(colors::list()))
                             .border_1()
-                            .border_color(rgb(colors::border()))
+                            .border_color(colors::border())
                             .rounded(px(6.))
                             .children(items),
                     ),
@@ -291,7 +291,7 @@ impl Sheet for LearnMapsSheet {
                 .flex()
                 .flex_col()
                 .border_1()
-                .border_color(rgb(colors::border()))
+                .border_color(colors::border())
                 .px_2()
                 .children(rows)
                 .into_any_element()
