@@ -19,6 +19,7 @@ use vizdaw_app::testing::{
     FakeCatalog, FakeSession, catalog_row, dest_row, mixer_fake, slot_row, strip_row,
 };
 use vizdaw_ffi::BuiltinSound;
+use vizdaw_ffi::VizError;
 use vizdaw_ffi::automation::GesturePhaseRow;
 use vizdaw_ffi::events::AutomationTargetRow as T;
 use vizdaw_ffi::mixer::{DestRow, SendRow, StripKindRow};
@@ -967,9 +968,18 @@ fn the_plus_opens_the_effect_browser_and_a_pick_adds_the_insert(cx: &mut TestApp
         "the pick closes it"
     );
     assert!(!browser_open(&mut s));
-    assert_eq!(s.open_windows(), 0, "a browser pick opens no window");
+    // Deliberately unlike the Swift app (owner, 2026-12-04): the new
+    // insert's editor opens.
+    assert_eq!(s.open_windows(), 1, "a browser pick opens the editor");
+    let slot = s.model(|d| {
+        d.mixer()
+            .and_then(|m| m.strip(6))
+            .and_then(|x| x.inserts.last().map(|i| i.id))
+            .unwrap()
+    });
+    assert!(s.is_open(Subject::Plugin(slot)));
     // Dropping an insert on "+" still moves it to the end, opening
-    // nothing.
+    // nothing more.
     let comp = s.element("button", "Comp").bounds.center();
     let plus = s
         .element("button", "Add an effect to Audio 1")
@@ -981,6 +991,22 @@ fn the_plus_opens_the_effect_browser_and_a_pick_adds_the_insert(cx: &mut TestApp
     s.up(plus, 1);
     assert_eq!(s.calls_like("move_insert"), ["move_insert(51,5,1)"]);
     assert!(s.find("group", PLUGIN_BROWSER).is_none());
+}
+
+#[gpui::test]
+fn a_refused_browser_pick_opens_no_editor(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    with_catalog(&mut s, catalog());
+    s.fake.fail_next(
+        "add_insert",
+        VizError::Busy {
+            message: "no".into(),
+        },
+    );
+    s.click("button", "Add an effect to Audio 2");
+    s.click("button", "Chorus");
+    assert_eq!(s.open_windows(), 0, "a refused pick opens nothing");
+    assert!(!browser_open(&mut s));
 }
 
 #[gpui::test]
@@ -1530,7 +1556,9 @@ fn the_plugins_pane_browses_and_a_pick_goes_on_the_target_strip(cx: &mut TestApp
     assert_eq!(added.len(), 1, "{added:?}");
     assert_eq!((added[0].0, added[0].1), (6, None));
     assert_eq!(added[0].2.id, "x.Chorus");
-    assert_eq!(s.open_windows(), 0);
+    // The new insert's editor opens (not Swift's behaviour, on purpose),
+    // and the pane's browser stays.
+    assert_eq!(s.open_windows(), 1);
     assert!(s.find("group", PLUGIN_BROWSER).is_some());
     // The search filters it (Audio 2's new insert is a "Chorus" button
     // too, outside the pane).

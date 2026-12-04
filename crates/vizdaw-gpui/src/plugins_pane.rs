@@ -4,7 +4,8 @@
 //! them at each draw), filtered by its own search. A pick goes on the end
 //! of the inserts of the strip the view points at
 //! ([`vizdaw_app::view::pane_insert_plugin`]); with no strip, or no mixer,
-//! the status line says why. No window opens.
+//! the status line says why. A pick that adds an insert opens its plug-in
+//! window (a deliberate change from the Swift app; owner, 2026-12-04).
 
 use std::rc::Rc;
 
@@ -15,6 +16,7 @@ use vizdaw_ffi::PluginKindTag;
 use vizdaw_ffi::snapshot::PluginRefRow;
 
 use crate::plugin_browser::{self, Fit};
+use crate::plugin_windows::{self, Subject};
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
 use crate::text_input::{TextInput, TextInputEvent};
@@ -71,7 +73,12 @@ fn effects(w: &DocumentWindow, cx: &gpui::App) -> PluginBrowserModel {
 }
 
 fn pick(w: &mut DocumentWindow, plugin: &PluginRefRow, cx: &mut Context<DocumentWindow>) {
-    w.with_model(cx, |d| view::pane_insert_plugin(d, plugin));
+    let slot = w
+        .with_model(cx, |d| view::pane_insert_plugin(d, plugin))
+        .flatten();
+    if let Some(slot) = slot {
+        plugin_windows::show_later(w.doc(), Subject::Plugin(slot), cx);
+    }
 }
 
 /// The view, filling the pane. `scope` is its own container.

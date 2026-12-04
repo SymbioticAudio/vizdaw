@@ -18,7 +18,8 @@
 //! Built-in Synth slot's double-click its sound window. "+" and "EQ ＋"
 //! open the plug-in browser (`plugin_browser`, the effects) under them
 //! for the end of the inserts or the EQ, as does the EQ menu's
-//! "Replace…"; a pick goes there and opens no window. A click on an
+//! "Replace…"; a pick goes there, and one that adds an insert opens the
+//! new insert's plug-in window (the EQ's pick opens none). A click on an
 //! instrument strip's own slot, or on the Built-in Synth's, opens the
 //! instrument menu at the pointer; its pick replaces the instrument and
 //! opens the new slot's plug-in window. Esc or a press outside closes the
@@ -940,19 +941,32 @@ impl MixerView {
 
     /// `plugin` picked in the browser: it goes where the browser was
     /// opened (the end of the inserts, or the EQ slot) and the browser
-    /// closes. Swift's browser pick opened no window, so none opens.
+    /// closes. A pick that adds an insert opens the new insert's editor, as
+    /// the instrument menu's pick does (a deliberate change from the Swift
+    /// app, whose browser pick opened no window; owner, 2026-12-04); a
+    /// refused pick, or one for the EQ or an instrument, opens none.
     fn pick_browser(&mut self, plugin: &PluginRefRow, cx: &mut Context<Self>) {
         let Some(b) = self.browser.take() else {
             return;
         };
         let p = self.mixer.placement;
-        self.mixer.with(cx, |m, d| {
-            d.end_text_editing(&browser_owner(p));
-            // Not another placement's browser.
-            if m.shows_browser(p) && m.browser_target() == Some(b.target) {
-                m.pick(d, plugin);
-            }
-        });
+        let doc = self.mixer.doc;
+        let slot = self
+            .mixer
+            .with(cx, |m, d| {
+                d.end_text_editing(&browser_owner(p));
+                // Not another placement's browser.
+                if m.shows_browser(p) && m.browser_target() == Some(b.target) {
+                    m.pick(d, plugin)
+                } else {
+                    None
+                }
+            })
+            .flatten()
+            .filter(|_| matches!(b.target, BrowserTarget::Insert { .. }));
+        if let Some(slot) = slot {
+            plugin_windows::show_later(doc, Subject::Plugin(slot), cx);
+        }
         cx.notify();
     }
 

@@ -425,12 +425,17 @@ pub fn pane_insert_target(doc: &mut DocumentModel) -> Result<u64, &'static str> 
 /// `plugin`, picked in the right pane's Plug-ins view, goes on the end of
 /// the inserts of [`pane_insert_target`]'s strip (the core's refusal is
 /// the alert "Add Plugin Failed"); with no strip the status line says
-/// why. No window opens (Swift opened none).
-pub fn pane_insert_plugin(doc: &mut DocumentModel, plugin: &PluginRefRow) {
+/// why. Returns the new insert's slot, whose window the view opens (a
+/// deliberate change from the Swift app, which opened none); `None` for a
+/// refusal or no strip.
+pub fn pane_insert_plugin(doc: &mut DocumentModel, plugin: &PluginRefRow) -> Option<u64> {
     match pane_insert_target(doc) {
-        Ok(strip) => {
-            doc.with_mixer(|m, d| m.add_insert_at_end(d, strip, plugin));
+        Ok(strip) => doc
+            .with_mixer(|m, d| m.add_insert_at_end(d, strip, plugin))
+            .flatten(),
+        Err(why) => {
+            doc.set_status(Some(why.into()));
+            None
         }
-        Err(why) => doc.set_status(Some(why.into())),
     }
 }
