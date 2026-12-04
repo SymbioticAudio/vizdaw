@@ -485,7 +485,7 @@ impl SettingsWindow {
                         .size(px(12.))
                         .bg(rgb(c))
                         .border_1()
-                        .border_color(rgb(th.surface.separator.rgb))
+                        .border_color(crate::arrangement::colors::paint(th.surface.separator))
                 });
                 div()
                     .id(("settings-theme", i))
@@ -645,7 +645,7 @@ impl SettingsWindow {
                 .items_center()
                 .rounded(px(t.radius))
                 .border_1()
-                .border_color(rgb(t.surface_separator))
+                .border_color(t.separator)
                 .bg(rgb(t.surface_inset))
                 .opacity(if enabled { 1. } else { 0.45 })
                 .child("Reset Trim");
@@ -1270,7 +1270,7 @@ fn switch(
                 .rounded_full()
                 .bg(rgb(if on { t.accent } else { t.surface_inset }))
                 .border_1()
-                .border_color(rgb(t.surface_separator))
+                .border_color(t.separator)
                 .flex()
                 .flex_row()
                 .when(on, |d| d.justify_end())
@@ -1347,7 +1347,7 @@ impl Render for SettingsWindow {
             .p_1()
             .bg(rgb(t.surface_panel))
             .border_b_1()
-            .border_color(rgb(t.surface_separator));
+            .border_color(t.separator);
         for tab in SettingsTab::ALL {
             let on = tab == self.tab;
             tabs = tabs.child(

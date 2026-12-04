@@ -36,7 +36,6 @@ use crate::input_picker::{ChooseAt, Close, Item, items_popup};
 use crate::mixer_view::MixerView;
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
-use crate::transport_bar::colors;
 
 /// The arpeggiator's modes, in Swift's order.
 const MODES: [ArpModeRow; 7] = [
@@ -354,7 +353,7 @@ impl Editor {
                     .top(px((SLIDER - TRACK) / 2.))
                     .h(px(TRACK))
                     .rounded(px(TRACK / 2.))
-                    .bg(rgb(t.surface_separator)),
+                    .bg(t.separator),
             )
             .child(
                 div()
@@ -375,7 +374,7 @@ impl Editor {
                     .size(px(THUMB))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(t.surface_separator))
+                    .border_color(t.separator)
                     .bg(rgb(t.text_primary)),
             )
             .child(scope.control_with("slider", s.label(), true, Some(&value.to_string()), false))
@@ -448,7 +447,7 @@ pub(super) fn icon_button(
         .text_color(rgb(if enabled {
             t.text_secondary
         } else {
-            colors::disabled()
+            t.text_disabled
         }))
         .child(icon(scope, glyph, SIZE))
         .child(scope.control("button", label, enabled));

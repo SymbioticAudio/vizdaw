@@ -72,7 +72,8 @@ use vizdaw_app::builtin_synth_window::builtin_synth_destination;
 use vizdaw_app::input_fx::SettingsSlot;
 use vizdaw_app::lane_inputs::LaneInputs;
 use vizdaw_app::mixer::layout::{
-    RowHeights, StripGrid, StripLayout, StripRowKind, midi_rows, rows_of, vca_rows,
+    BAND_PADDING, BandShade, RowHeights, StripGrid, StripLayout, StripRowKind, band_of, banded,
+    midi_rows, rows_of, vca_rows,
 };
 use vizdaw_app::mixer::meters::{METER_PERIOD, POLL_INTERVAL};
 use vizdaw_app::mixer::{
@@ -82,6 +83,7 @@ use vizdaw_app::mixer::{
     SlotMenuItem, SlotPlace, SlotState, StripPalette, VcaStripLabels, midi_fx_key,
 };
 use vizdaw_app::plugin_browser::SEARCH;
+use vizdaw_app::theme::{PanelBands, Theme, TypeScale};
 use vizdaw_app::view::StripFocus;
 use vizdaw_ffi::PluginKindTag;
 use vizdaw_ffi::automation::AutomationModeRow;
@@ -90,12 +92,14 @@ use vizdaw_ffi::events::AutomationTargetRow as Target;
 use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow, SwatchRow};
 use vizdaw_ffi::snapshot::{LaneRow, PluginRefRow, SlotRow};
 
+use crate::arrangement::colors;
 use crate::controls::{
     self, ControlBinding, Entry, Grip, KnobSize, MixerRef, NumberBinding, NumberBox, Toggle, fader,
 };
 use crate::frame_stats;
 use crate::icons;
 use crate::input_picker;
+use crate::legend::Typed;
 use crate::mixer_bar_menus::BarMenu;
 use crate::plugin_browser;
 use crate::plugin_windows::{self, Subject};
@@ -113,6 +117,10 @@ pub const ADD_BUS: &str = "Add Bus";
 pub const PADDING: f64 = 8.;
 /// The bar's height.
 pub const BAR_HEIGHT: f64 = 32.;
+/// A strip silenced by another's solo is drawn at this opacity, all of it
+/// but its edge (Swift's `StripPanel` factor, `S/ChannelStrip.swift:230`,
+/// which Swift gave the panel's fill alone).
+pub const SOLO_DIMMED: f32 = 0.5;
 /// How many frames [`MixerView::fits`] keeps.
 const FITS_KEPT: usize = 32;
 /// The rename field's label.
@@ -122,8 +130,6 @@ const NAME_TOP: f64 = StripLayout::COLOUR_BAR + 2.;
 const NAME_HEIGHT: f64 = 16.;
 const KIND_TOP: f64 = NAME_TOP + NAME_HEIGHT + 2.;
 const KIND_HEIGHT: f64 = 14.;
-/// The panel's corner (`radius.m`).
-const PANEL_RADIUS: f32 = 5.;
 /// A wheel line in points.
 const LINE: f32 = 20.;
 /// How often a shown placement polls (Swift sleeps 33 ms between ticks;
@@ -235,17 +241,19 @@ pub struct InsertDrag {
     pub over: Option<usize>,
 }
 
-/// How a strip was drawn last frame: its dimming, its edge and its
-/// meter.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// How a strip was drawn last frame: its dimming, its edge, its meter and
+/// its legends.
+#[derive(Debug, Clone, PartialEq)]
 pub struct StripLook {
     pub strip: u64,
-    /// Silent because other strips solo: the panel at half.
+    /// Silent because other strips solo: the strip at [`SOLO_DIMMED`].
     pub dimmed: bool,
     /// Selected: the 2-point accent edge.
     pub selected: bool,
     /// The meter as drawn (the last read fallen by the time since).
     pub meter: MeterLevel,
+    /// The name and the kind as drawn, in the theme's label case.
+    pub legends: (String, String),
 }
 
 /// What a rename field renames.
@@ -364,6 +372,11 @@ pub struct MixerView {
     /// The MIDI strips drawn last frame: each destination and the note
     /// activity its meter showed.
     midi_drawn: Vec<(u64, f64)>,
+    /// The VCAs drawn last frame: each one's name and kind line as drawn.
+    vca_legends: Vec<(u64, (String, String))>,
+    /// The MIDI strips drawn last frame: each destination's name and kind
+    /// as drawn.
+    midi_legends: Vec<(u64, (String, String))>,
     /// The mixer's `shown_version` this placement last drew for.
     seen: Option<u64>,
     /// When the placement came (the synthetic meters' clock).
@@ -446,6 +459,8 @@ impl MixerView {
             drawn: vec![],
             fits: vec![],
             midi_drawn: vec![],
+            vca_legends: vec![],
+            midi_legends: vec![],
         };
         // Now, so the frame that shows the placement has its strips; a
         // busy core is asked again when the hold ends.
@@ -567,6 +582,18 @@ impl MixerView {
     /// and the note activity (0…1) its meter showed.
     pub fn midi_drawn(&self) -> &[(u64, f64)] {
         &self.midi_drawn
+    }
+
+    /// The VCAs drawn last frame, left to right: each one and its name and
+    /// kind line as drawn.
+    pub fn vca_legends(&self) -> &[(u64, (String, String))] {
+        &self.vca_legends
+    }
+
+    /// The MIDI strips drawn last frame, left to right: each destination
+    /// and its name and kind as drawn.
+    pub fn midi_legends(&self) -> &[(u64, (String, String))] {
+        &self.midi_legends
     }
 
     /// The strips' scroll (x, y).
@@ -1183,6 +1210,9 @@ struct StripParts {
     /// Co-Producer added it: its name row shows the badge.
     co_producer: bool,
     kind_label: String,
+    /// The name and the kind as drawn (the theme's label case).
+    drawn_name: String,
+    drawn_kind: String,
     instrument: Option<InstrumentPart>,
     eq: Option<SlotPart>,
     inserts: Vec<SlotPart>,
@@ -1248,11 +1278,13 @@ struct OffsetParts {
 pub(crate) struct VcaParts {
     pub(crate) index: usize,
     pub(crate) id: u64,
-    pub(crate) name: String,
     /// Its label: "VCA <name>".
     pub(crate) title: String,
     /// "VCA · 3 members".
     pub(crate) kind_line: String,
+    /// The name and the kind line as drawn (the theme's label case).
+    pub(crate) drawn_name: String,
+    pub(crate) drawn_kind: String,
     pub(crate) colour: Rgba,
     pub(crate) fader: ControlBinding,
     pub(crate) level: NumberBinding,
@@ -1271,6 +1303,9 @@ pub(crate) struct MidiParts {
     pub(crate) key: ColumnKey,
     pub(crate) name: String,
     pub(crate) kind_label: String,
+    /// The name and the kind as drawn (the theme's label case).
+    pub(crate) drawn_name: String,
+    pub(crate) drawn_kind: String,
     pub(crate) cap: Rgba,
     pub(crate) pan: ControlBinding,
     pub(crate) pan_box: NumberBinding,
@@ -1312,6 +1347,8 @@ impl ColumnParts {
 /// What the placement draws this frame.
 struct Gathered {
     grid: StripGrid,
+    /// The theme draws bands behind the rows (its grid has them).
+    banded: bool,
     columns: usize,
     divider_before: Option<usize>,
     scroll: (f64, f64),
@@ -1405,6 +1442,13 @@ fn gather(
             Column::Track { lane, .. } => midi_rows(lane.input_fx.len()),
         })
         .collect();
+    // In a banded theme each banded row is taller by its band's padding.
+    let banded_rows = crate::appearance::current().styles.panel_bands == PanelBands::Banded;
+    let rows: Vec<BTreeMap<StripRowKind, f64>> = if banded_rows {
+        rows.into_iter().map(banded).collect()
+    } else {
+        rows
+    };
     let has_vcas = !m.vcas().is_empty();
     let grid = StripGrid::with_offset(&rows, (view.1 - 2. * PADDING).max(0.), has_vcas);
     let content = (
@@ -1474,6 +1518,7 @@ fn gather(
     }
     Gathered {
         grid,
+        banded: banded_rows,
         columns: all.len(),
         divider_before,
         scroll,
@@ -1545,6 +1590,8 @@ fn audio_parts(
         name: s.name.clone(),
         co_producer: s.co_producer,
         kind_label: s.kind_label.clone(),
+        drawn_name: drawn(&s.name),
+        drawn_kind: drawn(&s.kind_label),
         instrument: MixerModel::instrument_row(s).map(|r| match r {
             InstrumentRow::Plugin(x) => InstrumentPart::Plugin(slot(x, SlotPlace::Instrument)),
             InstrumentRow::BuiltinSynth => InstrumentPart::BuiltinSynth,
@@ -1644,12 +1691,14 @@ fn input_parts(d: &DocumentModel, lane: &LaneRow) -> InputParts {
 fn vca_parts(m: &MixerModel, mixer: &MixerRef, vca: u64, index: usize) -> Option<VcaParts> {
     let t = tokens();
     let v = m.vca(vca)?;
+    let kind_line = VcaStripLabels::kind_line(v.members.len());
     Some(VcaParts {
         index,
         id: v.id,
-        name: v.name.clone(),
         title: VcaStripLabels::title(&v.name),
-        kind_line: VcaStripLabels::kind_line(v.members.len()),
+        drawn_name: drawn(&v.name),
+        drawn_kind: drawn(&kind_line),
+        kind_line,
         colour: t.swatch(v.colour),
         fader: ControlBinding::vca(mixer, m, vca)?,
         level: NumberBinding::vca(mixer, m, vca)?,
@@ -1758,14 +1807,15 @@ fn midi_parts(
         (None, Some(l)) => ColumnKey::Track(l.id),
         (None, None) => return None,
     };
+    let kind_label =
+        MidiStripMath::kind_label(x.and_then(|x| x.channel), x.and_then(|x| x.mpe.as_ref()));
     Some(MidiParts {
         index,
         id: dest,
         key,
-        kind_label: MidiStripMath::kind_label(
-            x.and_then(|x| x.channel),
-            x.and_then(|x| x.mpe.as_ref()),
-        ),
+        drawn_name: drawn(&name),
+        drawn_kind: drawn(&kind_label),
+        kind_label,
         cap: t.cap(vizdaw_ffi::mixer::StripColourRow::Instrument),
         pan,
         pan_box,
@@ -1802,6 +1852,16 @@ fn midi_parts(
     })
 }
 
+/// A strip legend (a name or kind) as the current theme draws it.
+fn drawn(text: &str) -> String {
+    crate::appearance::current().legend(text).into_owned()
+}
+
+/// The current theme's type scale.
+pub(crate) fn type_scale() -> TypeScale {
+    crate::appearance::current().type_scale
+}
+
 /// Slot `x` at `place`, as its row shows it.
 fn slot_part(m: &MixerModel, x: &SlotRow, place: SlotPlace) -> SlotPart {
     SlotPart {
@@ -1822,11 +1882,7 @@ fn dot(state: SlotState) -> Rgba {
     match state {
         SlotState::Faulted => rgb(t.state_error),
         SlotState::Live => rgb(t.state_play),
-        SlotState::Bypassed => {
-            let mut c = rgb(t.text_secondary);
-            c.a = 0.5;
-            c
-        }
+        SlotState::Bypassed => rgb(t.text_disabled),
         SlotState::Loading => rgb(t.state_offline),
         SlotState::Placeholder => rgb(t.state_warning),
     }
@@ -1840,6 +1896,8 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    // The legends' family: the installed list is read once, here.
+    crate::legend::prepare(window);
     let (mixer, appeared) = {
         let v = view.read(cx);
         (v.mixer.clone(), v.appeared)
@@ -1981,7 +2039,7 @@ pub fn render(
         .text_color(rgb(t.text_primary))
         .when_some(bar, |d, bar| {
             d.child(bar)
-                .child(div().h(px(1.)).flex_none().bg(rgb(t.surface_separator)))
+                .child(div().h(px(1.)).flex_none().bg(t.separator))
         })
         .children(banner)
         .child(strips_area)
@@ -2031,6 +2089,7 @@ fn strips_in(
                     dimmed: s.dimmed,
                     selected: s.selected,
                     meter: s.meter,
+                    legends: (s.drawn_name.clone(), s.drawn_kind.clone()),
                 }),
                 _ => None,
             })
@@ -2040,6 +2099,24 @@ fn strips_in(
             .iter()
             .filter_map(|c| match c {
                 ColumnParts::Midi(x) => x.id.map(|id| (id, x.activity)),
+                _ => None,
+            })
+            .collect();
+        v.vca_legends = g
+            .strips
+            .iter()
+            .filter_map(|c| match c {
+                ColumnParts::Vca(x) => Some((x.id, (x.drawn_name.clone(), x.drawn_kind.clone()))),
+                _ => None,
+            })
+            .collect();
+        v.midi_legends = g
+            .strips
+            .iter()
+            .filter_map(|c| match c {
+                ColumnParts::Midi(x) => {
+                    x.id.map(|id| (id, (x.drawn_name.clone(), x.drawn_kind.clone())))
+                }
                 _ => None,
             })
             .collect();
@@ -2088,6 +2165,7 @@ fn strips_in(
         };
         let place = Place {
             grid: &g.grid,
+            banded: g.banded,
             divider_before: g.divider_before,
             scroll: (g.scroll.0 - g.shift, g.scroll.1),
         };
@@ -2111,7 +2189,7 @@ fn strips_in(
             .top(px((PADDING - g.scroll.1) as f32))
             .w(px(1.))
             .h(px(g.grid.total as f32))
-            .bg(rgb(t.surface_separator))
+            .bg(t.separator)
     });
     div()
         .relative()
@@ -2171,53 +2249,97 @@ pub(crate) fn at(x: f64, y: f64, w: f64, h: f64) -> gpui::Div {
 /// Where the columns go: the shared rows, the divider, the scroll.
 pub(crate) struct Place<'a> {
     pub(crate) grid: &'a StripGrid,
+    /// The grid's banded rows are taller by their bands' padding.
+    pub(crate) banded: bool,
     pub(crate) divider_before: Option<usize>,
     pub(crate) scroll: (f64, f64),
 }
 
 impl Place<'_> {
-    /// Row `k`'s top and height, when a column has it.
+    /// Row `k`'s content: its top and height, when a column has it. In a
+    /// banded theme a banded row's content is inside its band's padding.
     pub(crate) fn row(&self, k: StripRowKind) -> (Option<f64>, Option<f64>) {
+        let pad = if self.banded && band_of(k).is_some() {
+            BAND_PADDING
+        } else {
+            0.
+        };
         (
-            self.grid.tops.get(&k).copied(),
-            self.grid.rows.get(&k).copied(),
+            self.grid.tops.get(&k).map(|y| y + pad),
+            self.grid.rows.get(&k).map(|h| h - 2. * pad),
         )
     }
 
-    /// Column `index`'s panel, in the scrolled area (half dimmed when
-    /// `dimmed`).
-    pub(crate) fn panel(&self, index: usize, dimmed: bool) -> gpui::Div {
-        let t = tokens();
+    /// Row `k`'s band, behind it the strip's full width and the row's
+    /// whole height, when the theme is banded, the row has a band and the
+    /// column `has` the row (Swift `StripBand`; a strip without sends has
+    /// no sends band). It is dimmed with the strip.
+    pub(crate) fn band(&self, k: StripRowKind, has: bool) -> Option<gpui::Div> {
+        let shade = band_of(k).filter(|_| self.banded && has)?;
+        let (y, h) = (*self.grid.tops.get(&k)?, *self.grid.rows.get(&k)?);
+        let t = crate::appearance::current();
+        let colour = match shade {
+            BandShade::Dark => t.band.dark,
+            BandShade::Light => t.band.light,
+        };
+        Some(at(0., y, StripLayout::WIDTH, h).bg(colors::paint(colour)))
+    }
+
+    /// Column `index`'s place in the scrolled area, empty.
+    pub(crate) fn column(&self, index: usize) -> gpui::Div {
         let left = PADDING + StripGrid::x(index, self.divider_before) - self.scroll.0;
         let top = PADDING - self.scroll.1;
-        let mut fill = rgb(t.surface_raised);
-        if dimmed {
-            fill.a = 0.5;
-        }
         div()
             .absolute()
             .left(px(left as f32))
             .top(px(top as f32))
             .w(px(StripLayout::WIDTH as f32))
             .h(px(self.grid.total as f32))
-            .child(div().absolute().size_full().round_px(PANEL_RADIUS).bg(fill))
+    }
+
+    /// Column `index`'s panel, in the scrolled area.
+    pub(crate) fn panel(&self, index: usize) -> gpui::Div {
+        self.column(index).child(fill())
     }
 }
 
-/// A panel's edge, over every row: the accent when `selected`.
+/// A panel's fill, as large as its column.
+fn fill() -> gpui::Div {
+    let t = crate::appearance::current();
+    div()
+        .absolute()
+        .size_full()
+        .round_px(t.radius.m)
+        .bg(panel_fill(t))
+}
+
+/// A panel's fill (Swift `StripPanel`): the theme's relief gradient from
+/// `panelTop` to `panelBottom` where those aren't clear (Console), else
+/// `surface.raised`. A solo-muted strip dims it with the rest of the
+/// strip ([`SOLO_DIMMED`]).
+pub fn panel_fill(t: &Theme) -> gpui::Background {
+    let (top, bottom) = (t.relief.panel_top, t.relief.panel_bottom);
+    if top.alpha > 0 || bottom.alpha > 0 {
+        controls::relief::down(top, bottom)
+    } else {
+        colors::paint(t.surface.raised).into()
+    }
+}
+
+/// A panel's edge, over every row and band: the accent when `selected`.
 pub(crate) fn edge(selected: bool) -> gpui::Div {
     let t = tokens();
     let (edge, width) = if selected {
-        (t.accent, 2.)
+        (gpui::Hsla::from(rgb(t.accent)), 2.)
     } else {
-        (t.surface_separator, 1.)
+        (gpui::Hsla::from(t.separator), 1.)
     };
     div()
         .absolute()
         .size_full()
-        .round_px(PANEL_RADIUS)
+        .round_px(crate::appearance::current().radius.m)
         .border(px(width))
-        .border_color(rgb(edge))
+        .border_color(edge)
 }
 
 /// One strip, placed in the scrolled area.
@@ -2235,7 +2357,19 @@ fn strip(
     let side = StripLayout::SIDE_PADDING;
     let inner = StripLayout::inner();
     let row = |k: StripRowKind| place.row(k);
-    let mut out = place.panel(s.index, s.dimmed);
+    // The panel, its bands and its rows; the edge goes over them, outside
+    // the solo dimming.
+    let mut out = div().absolute().size_full().child(fill());
+    // The bands, behind the rows this strip has.
+    for (k, has) in [
+        (StripRowKind::Eq, true),
+        (StripRowKind::Inserts, true),
+        (StripRowKind::MidiFx, s.midi_fx.is_some()),
+        (StripRowKind::Sends, s.sends.is_some()),
+        (StripRowKind::Pan, s.pan.is_some()),
+    ] {
+        out = out.children(place.band(k, has));
+    }
     // The header.
     if let (Some(y), Some(h)) = row(StripRowKind::Header) {
         out = out.child(header(view, &s, (side, y, inner, h), scope, window, cx));
@@ -2463,7 +2597,19 @@ fn strip(
         mode = mode.children(popup(view, "mixer-mode-menu", items, scope, window, cx));
     }
     out = out.child(mode);
-    out.child(edge(s.selected)).into_any_element()
+    // Silent because other strips solo: the whole strip is dimmed (Swift
+    // dimmed the panel only, which Console's gradient hid and the light
+    // themes hardly showed; Ruling 3).
+    let out = if s.dimmed {
+        out.opacity(SOLO_DIMMED)
+    } else {
+        out
+    };
+    place
+        .column(s.index)
+        .child(out)
+        .child(edge(s.selected))
+        .into_any_element()
 }
 
 /// A strip's VCA offset row (Swift `StripVcaOffset`): "VCA −3.0" while its
@@ -2478,12 +2624,13 @@ fn vca_offset(name: &str, o: &OffsetParts, scope: &mut RegistryScope) -> AnyElem
         .items_center()
         .justify_center()
         .gap(px(4.))
-        .text_size(px(9.));
+        .type_size(type_scale().caption);
     if let Some(text) = &o.text {
         row = row.child(
             div()
                 .relative()
                 .whitespace_nowrap()
+                .digits()
                 .text_color(rgb(t.text_secondary))
                 .child(text.clone())
                 .child(scope.control("text", &VcaStripLabels::offset(text), true)),
@@ -2493,9 +2640,7 @@ fn vca_offset(name: &str, o: &OffsetParts, scope: &mut RegistryScope) -> AnyElem
         let (fill, legend) = if lit {
             (rgb(t.state_mute), t.legend_on(t.state_mute))
         } else {
-            let mut off = rgb(t.text_secondary);
-            off.a = 0.5;
-            (rgb(t.surface_inset), off)
+            (rgb(t.surface_inset), rgb(t.text_disabled))
         };
         row = row.child(
             div()
@@ -2562,11 +2707,10 @@ fn header(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .legend_type(type_scale().body, Some(FontWeight::SEMIBOLD))
                 .text_color(rgb(t.text_primary))
                 .gap(px(2.))
-                .child(s.name.clone())
+                .child(s.drawn_name.clone())
                 .children(
                     s.co_producer
                         .then(|| crate::co_producer_badge::badge(scope)),
@@ -2623,9 +2767,9 @@ fn header(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(10.))
+                .legend_type(type_scale().caption, None)
                 .text_color(rgb(t.text_secondary))
-                .child(s.kind_label.clone())
+                .child(s.drawn_kind.clone())
                 .child(scope.control("text", &s.kind_label, true)),
         )
         .into_any_element()
@@ -2646,7 +2790,7 @@ fn group_tag(
 ) -> AnyElement {
     let label = VcaStripLabels::group(&g.name);
     let opening = view.downgrade();
-    let face = controls::menu_face(
+    let face = controls::legend_menu_face(
         &label,
         &g.name,
         Some(g.colour),
@@ -2696,6 +2840,11 @@ fn heading(text: &str) -> gpui::Div {
     heading_lit(text, false)
 }
 
+/// A heading as the current theme draws it (Swift `stripHeading`).
+pub fn heading_text(text: &str) -> String {
+    crate::appearance::current().heading(text)
+}
+
 /// [`heading`], in the accent while `lit` (Swift `StripHeading(lit:)`).
 pub(crate) fn heading_lit(text: &str, lit: bool) -> gpui::Div {
     let t = tokens();
@@ -2703,10 +2852,10 @@ pub(crate) fn heading_lit(text: &str, lit: bool) -> gpui::Div {
         .h(px(RowHeights::HEADING as f32))
         .flex()
         .items_center()
-        .text_size(px(9.))
+        .type_size(type_scale().caption)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(if lit { t.accent } else { t.text_secondary }))
-        .child(text.to_uppercase())
+        .child(heading_text(text))
 }
 
 /// A slot row's face (Swift `SlotView`): its dot, then the plugin's name
@@ -2719,7 +2868,7 @@ fn slot_face(dot: Rgba, name: &str, bypass: bool, dim: bool) -> gpui::Div {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(px(10.))
+        .type_size(type_scale().caption)
         .text_color(rgb(if dim {
             t.text_secondary
         } else {
@@ -2739,7 +2888,7 @@ fn slot_face(dot: Rgba, name: &str, bypass: bool, dim: bool) -> gpui::Div {
         .rounded(px(t.radius))
         .bg(rgb(t.surface_inset))
         .border_1()
-        .border_color(rgb(t.surface_separator))
+        .border_color(t.separator)
         .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
         .child(text)
 }
@@ -3063,7 +3212,7 @@ fn add_face(
         .rounded(px(t.radius))
         .border_1()
         .border_dashed()
-        .border_color(rgb(t.surface_separator))
+        .border_color(t.separator)
         .cursor_pointer()
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -3182,7 +3331,7 @@ fn eq_slot(
         .justify_center()
         .cursor_pointer()
         .text_color(rgb(if eq.bypass {
-            crate::transport_bar::colors::disabled()
+            t.text_disabled
         } else {
             t.state_play
         }))
@@ -3322,11 +3471,11 @@ fn sends_row(
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_size(px(10.))
+            .type_size(type_scale().caption)
             .text_color(rgb(if send.enabled {
                 t.text_primary
             } else {
-                t.text_secondary
+                t.text_disabled
             }))
             .child(send.name.clone())
             .child(scope.control("text", &send.name, true));
@@ -3340,7 +3489,7 @@ fn sends_row(
                 .px(px(4.))
                 .rounded(px(t.radius))
                 .bg(rgb(t.control_send))
-                .text_size(px(9.))
+                .type_size(type_scale().caption)
                 .font_weight(FontWeight::BOLD)
                 .text_color(t.legend_on(t.control_send))
                 .child(SendLabels::PRE_CHIP)

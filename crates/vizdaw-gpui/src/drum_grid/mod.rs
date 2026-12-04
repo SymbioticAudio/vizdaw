@@ -16,6 +16,8 @@
 mod canvas;
 mod headers;
 
+pub use canvas::empty_cell_fill;
+
 pub use headers::{REMOVE_ROW, RENAME, SHOW_VELOCITY, SPLIT_ROW};
 
 use std::cell::Cell;

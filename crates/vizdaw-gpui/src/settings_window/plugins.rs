@@ -326,13 +326,9 @@ impl SettingsWindow {
                 me.update(cx, |t, cx| t.read_eqs(cx)).ok();
             }));
         }
-        body = body.child(caption(FORMATS_CAPTION, scope)).child(
-            div()
-                .h(px(1.))
-                .my(px(6.))
-                .flex_none()
-                .bg(rgb(t.surface_separator)),
-        );
+        body = body
+            .child(caption(FORMATS_CAPTION, scope))
+            .child(div().h(px(1.)).my(px(6.)).flex_none().bg(t.separator));
         body = body.child(toggle).child(form_row(PICKER, picker, scope));
         if let Some(n) = note {
             body = body.child(

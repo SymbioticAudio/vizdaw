@@ -29,9 +29,10 @@ use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::control;
 use crate::input_picker::{self, ChooseAt, Close, Item};
+use crate::legend::Typed as _;
 use crate::registry::RegistryScope;
 use crate::shell::DocumentWindow;
-use crate::track_headers::{at, place};
+use crate::track_headers::{at, header_type, place};
 use crate::transport_bar::colors;
 
 /// The routing row's label: "Output of <track>" for an audio track,
@@ -61,7 +62,7 @@ pub(crate) fn routing_row(
         .flex()
         .items_center()
         .cursor_pointer()
-        .text_xs()
+        .type_size(header_type(crate::appearance::current()).rows)
         .text_color(rgb(colors::dim()))
         .child(
             div()

@@ -2464,32 +2464,17 @@ fn gpui_audio_import_plays_and_reports_media() {
         "{p}"
     );
     let import = json!({"id": "media.import", "params": {"path": src}, "window": window});
-    if cfg!(target_os = "linux") {
-        // Linux has no sample-rate converter yet (host track H4, a
-        // resampler): the 48 kHz file cannot go into a 44.1 kHz project, so
-        // the import is refused with both rates. The demo half below is
-        // 48 kHz and runs there (Ruling 12). When the resampler lands this
-        // assertion fails and forces the update.
-        let e = app.call_err("command.run", import);
-        assert_eq!(e.code, core_control::ErrorCode::Failed, "{e:?}");
-        assert!(
-            e.message
-                .contains("the file is 48000 Hz and the project is 44100 Hz"),
-            "{e:?}"
-        );
-    } else {
-        let r = app.call("command.run", import);
-        assert_eq!(r["undo"], "Import Audio", "{r}");
-        let m = app.call("state.get", json!({"target": "media", "window": window}));
-        let item = &m["items"][0];
-        assert_eq!(item["name"], "tone", "{m}");
-        assert_eq!(item["rate"], 44_100);
-        assert_eq!(item["offline"], false);
-        assert!(
-            item["frames"].as_u64().unwrap().abs_diff(88_200) <= 1,
-            "converted to 44.1 kHz: {item}"
-        );
-    }
+    let r = app.call("command.run", import);
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    let m = app.call("state.get", json!({"target": "media", "window": window}));
+    let item = &m["items"][0];
+    assert_eq!(item["name"], "tone", "{m}");
+    assert_eq!(item["rate"], 44_100);
+    assert_eq!(item["offline"], false);
+    assert!(
+        item["frames"].as_u64().unwrap().abs_diff(88_200) <= 1,
+        "converted to 44.1 kHz: {item}"
+    );
 
     // The demo: import into a new lane at bar 1 and play it.
     let demo = app.call("command.run", json!({"id": "file.create_demo"}));
@@ -4815,8 +4800,8 @@ fn run_when_running(app: &mut App, w: &Value, id: &str, params: Value) -> Value 
 /// README "Plugins": the strip's "+" opens the plug-in browser and a pick
 /// adds the insert; then over the channel the insert verbs, the EQ, the
 /// core's refusal of an unknown plug-in and a new plug-in instrument
-/// track. The EQ is Multi-Q where it is built (macOS,
-/// `scripts/build-multiq.sh`), else the test plug-in.
+/// track. The EQ is Multi-Q where it is built (`scripts/build-multiq.sh`;
+/// a bundle on macOS, one file on Linux), else the test plug-in.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_plugin_inserts_and_eq_over_the_channel() {
@@ -4824,7 +4809,7 @@ fn gpui_plugin_inserts_and_eq_over_the_channel() {
     let home = temp_home();
     let multiq =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/multiq/out/Multi-Q.clap");
-    let with_multiq = cfg!(target_os = "macos") && multiq.is_dir();
+    let with_multiq = multiq.exists();
     let mut clap = vec![test_plugins::bundle()];
     if with_multiq {
         clap.push(multiq.canonicalize().unwrap());
@@ -4929,7 +4914,7 @@ fn gpui_plugin_inserts_and_eq_over_the_channel() {
         ("multi-q", "multi-q")
     } else {
         eprintln!(
-            "no Multi-Q CLAP at {} (macOS only, built by scripts/build-multiq.sh): mixer.set_eq uses the test plug-in",
+            "no Multi-Q CLAP at {} (built by scripts/build-multiq.sh): mixer.set_eq uses the test plug-in",
             multiq.display()
         );
         ("clap:vizdaw.test.gain", "clap:vizdaw.test.gain")
@@ -10982,5 +10967,125 @@ fn gpui_rescues_an_untitled_recording_after_a_crash() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(folders, ["Untitled"], "one folder, no second");
+    app.quit();
+}
+
+// ---- Slice 10t: the themes' drawing styles.
+
+/// Every node of the tree, depth first, as (role, label, value, frame).
+fn tree_rows(nodes: &Value, out: &mut Vec<(Value, Value, Value, Value)>) {
+    for n in nodes.as_array().into_iter().flatten() {
+        out.push((
+            n["role"].clone(),
+            n["label"].clone(),
+            n["value"].clone(),
+            n["frame"].clone(),
+        ));
+        tree_rows(&n["children"], out);
+    }
+}
+
+/// The mixer's own nodes of a tree, from the toolbar's Add Bus on: the
+/// transport bar before it folds items into » by the window's width and
+/// the theme's readouts (Flat's are wider), a product behaviour this test
+/// doesn't judge.
+fn mixer_rows(nodes: &Value) -> Vec<(Value, Value, Value, Value)> {
+    let mut rows = vec![];
+    tree_rows(nodes, &mut rows);
+    let from = rows
+        .iter()
+        .position(|r| r.1 == "Add Bus")
+        .expect("the mixer's Add Bus button");
+    rows.split_off(from)
+}
+
+/// The Mix view's tree as rows.
+fn mix_rows(app: &mut App, w: &Value) -> Vec<(Value, Value, Value, Value)> {
+    mixer_rows(&app.call("ui.tree", json!({"window": w}))["nodes"])
+}
+
+/// The rows without their frames: what a screen reader is told.
+fn spoken(rows: &[(Value, Value, Value, Value)]) -> Vec<(Value, Value, Value)> {
+    rows.iter()
+        .map(|(r, l, v, _)| (r.clone(), l.clone(), v.clone()))
+        .collect()
+}
+
+/// A theme changes how the Mix view is drawn, never what it says: in each
+/// of the six themes the tree has the same roles, labels and values as at
+/// first, Console's Master fader still drags (and undoes), and back in
+/// Classic Light the frames are the first ones.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_every_theme_keeps_the_mixers_names() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    run_in(&mut app, &w, "ui.view_mix", json!({}));
+    wait_for_state(&mut app, &w, "layout", |l| l["main"] == "mix");
+    wait_for_node(&mut app, &w, "Fader of Master");
+    // The tree as it settles: two snapshots a moment apart agree.
+    let first = {
+        let mut a = mix_rows(&mut app, &w);
+        let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let b = mix_rows(&mut app, &w);
+            if a == b {
+                break a;
+            }
+            assert!(Instant::now() < deadline, "the Mix view never settled");
+            a = b;
+        }
+    };
+    assert!(first.len() > 20, "the Mix view has strips: {}", first.len());
+
+    for theme in [
+        "classic-light",
+        "studio-dark",
+        "flat",
+        "console",
+        "symbiotic",
+        "eg13",
+    ] {
+        let r = run_in(&mut app, &w, "ui.theme", json!({"theme": theme}));
+        assert_eq!(r["status"], format!("theme {theme}"), "{r}");
+        wait_for_state(&mut app, &w, "windows", |s| s["theme"] == theme);
+        let now = wait_in_tree(&mut app, &w, theme, |n| {
+            let rows = mixer_rows(n);
+            (spoken(&rows) == spoken(&first)).then_some(rows)
+        });
+        assert_eq!(spoken(&now), spoken(&first), "{theme}");
+
+        if theme == "console" {
+            let fader = wait_for_node(&mut app, &w, "Fader of Master");
+            let value = fader["value"].clone();
+            let before = undo_label(&mut app, &w);
+            let from = centre(&fader);
+            assert!(
+                from.1 + 40.0 < 700.0,
+                "the drag stays in the window: {fader}"
+            );
+            drag_by(&mut app, &w, from, (0.0, 40.0));
+            wait_in_tree(&mut app, &w, "the dragged fader", |n| {
+                find_node(n, "Fader of Master").filter(|f| f["value"] != value)
+            });
+            undo_one_step(&mut app, &w, "Set Fader", &before);
+            wait_for_value(
+                &mut app,
+                &w,
+                "Fader of Master",
+                value.as_str().expect("the fader's value is text"),
+            );
+        }
+    }
+    // Back where it began: after the six, Classic Light is chosen again
+    // and the very frames of the first look return (none of Console's or
+    // EG13's stays).
+    let r = run_in(&mut app, &w, "ui.theme", json!({"theme": "classic-light"}));
+    assert_eq!(r["status"], "theme classic-light", "{r}");
+    wait_for_state(&mut app, &w, "windows", |s| s["theme"] == "classic-light");
+    wait_in_tree(&mut app, &w, "the first frames", |n| {
+        (mixer_rows(n) == first).then_some(())
+    });
     app.quit();
 }

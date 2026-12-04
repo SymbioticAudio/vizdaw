@@ -433,7 +433,7 @@ fn same_audio(src: &Path, dst: &Path, hash: Option<&str>) -> bool {
     }
 }
 
-/// The platform importer: ExtAudioFile on macOS; WAV and VizDAW CAF at the project rate elsewhere.
+/// The platform importer: ExtAudioFile on macOS; elsewhere VizDAW's own reader and converter.
 pub fn importer() -> Box<dyn MediaImporter> {
     #[cfg(target_os = "macos")]
     {
@@ -444,9 +444,6 @@ pub fn importer() -> Box<dyn MediaImporter> {
         Box::new(core_media::import::FileImporter)
     }
 }
-
-/// Whether [`importer`] converts sample rates.
-pub const IMPORTER_RESAMPLES: bool = cfg!(target_os = "macos");
 
 /// The CAF importer, for depth-only conversions on any platform.
 pub fn caf_importer() -> Box<dyn MediaImporter> {

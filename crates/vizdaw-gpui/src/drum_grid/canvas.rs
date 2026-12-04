@@ -49,6 +49,11 @@ use crate::transport_bar::colors as bar_colors;
 const SELECTED_ROW_ALPHA: f32 = 0.08;
 /// An empty cell: the separator at this alpha (`:186`).
 const EMPTY_CELL_ALPHA: f32 = 0.15;
+/// An empty cell's fill: the separator's colour at 0.15, replacing the
+/// token's own alpha as Swift's `withAlphaComponent` does.
+pub fn empty_cell_fill() -> Hsla {
+    colors::separator().alpha(EMPTY_CELL_ALPHA)
+}
 /// A hit cell's fill: `0.35 + 0.65 × velocity / 65 535` (`:189`).
 const CELL_BASE_ALPHA: f32 = 0.35;
 const CELL_VELOCITY_ALPHA: f32 = 0.65;
@@ -475,7 +480,7 @@ impl Scene {
             if c.hits.is_empty() {
                 out.push(Shape {
                     rect,
-                    fill: with_alpha(colors::separator(), EMPTY_CELL_ALPHA),
+                    fill: empty_cell_fill(),
                     outline: None,
                 });
             } else {
@@ -598,7 +603,7 @@ impl Prepared {
                 };
                 window.paint_quad(fill(
                     rect(0., top + height - 0.5, w, 1.),
-                    rgb(colors::separator()),
+                    colors::separator(),
                 ));
             }
             self.time.paint_overlay(o, window);

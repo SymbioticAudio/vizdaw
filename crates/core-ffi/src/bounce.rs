@@ -505,13 +505,6 @@ pub(crate) fn plan(
     let (start, end) = (Tick(start), Tick(end));
     let fmt = export_format(req.container, req.depth, req.rate, req.dither);
     let common = common(doc, seq, start, end, &fmt, offline)?;
-    // The CAF importer converts depth only: without the system converter a
-    // file at another rate is refused now, not after the render (final
-    // review m4).
-    #[cfg(not(target_os = "macos"))]
-    if req.path.is_some() {
-        same_rate(&fmt, common.project_rate)?;
-    }
     let ext = fmt.container.extension();
     let (mut mix_path, mut stem_files) = (None, Vec::new());
     if let Some(text) = &req.path {
@@ -590,18 +583,6 @@ pub(crate) fn export_format(
         dither,
         dither_stream: 0,
     }
-}
-
-/// Refuses a rate other than the project's (no system converter).
-#[cfg(not(target_os = "macos"))]
-fn same_rate(fmt: &ExportFormat, project: u32) -> Result<(), VizError> {
-    if fmt.rate != project {
-        return Err(model(format!(
-            "{project} Hz to {} Hz: resampling needs the system importer; bounce at {project} Hz",
-            fmt.rate
-        )));
-    }
-    Ok(())
 }
 
 /// Refuses an unknown strip, one listed twice, and more strips than the
@@ -724,10 +705,6 @@ pub(crate) fn stems_plan(
         return Err(model("the range is empty"));
     }
     let common = common(doc, seq, start, end, &fmt, offline)?;
-    #[cfg(not(target_os = "macos"))]
-    if !strips.is_empty() {
-        same_rate(&fmt, common.project_rate)?;
-    }
     let stem_files: Vec<(PathBuf, PathBuf)> = files.into_iter().map(|f| (f.clone(), f)).collect();
     let import_names = if add {
         import_names(doc, strips, &stem_files)
@@ -838,12 +815,17 @@ fn temp_name() -> String {
     )
 }
 
-/// The bounce engine's sinks (Ruling 8): MIDI is always silent.
+/// The bounce engine's sinks (Ruling 8): MIDI is always silent. The
+/// Built-in Synth is the system's on macOS and the SoundFont player
+/// elsewhere (plan H5); offline, the recording sinks (Ruling 9).
 fn sinks() -> Box<dyn SinkFactory> {
     #[cfg(target_os = "macos")]
     if !crate::host::offline_mode() {
-        // macOS only: the DLS synth; other platforms bounce through the offline sinks
         return Box::new(SilentMidi(platform_macos::sinks::MacSinks::new()));
+    }
+    #[cfg(not(target_os = "macos"))]
+    if !crate::host::offline_mode() {
+        return Box::new(SilentMidi(crate::synth_sinks::SynthSinks));
     }
     Box::new(SilentMidi(OfflineSinks::new(1 << 16)))
 }
@@ -911,6 +893,15 @@ fn render(
             "{} could not load for the bounce and was bypassed",
             slot_name(&job.doc, *id)
         ));
+    }
+    // Ruling 4 in a bounce (plan H5; review Minor 1): lanes on the Built-in
+    // Synth stay silent without its sounds, and the job says why. Their
+    // reason is "<destination>: <why>".
+    #[cfg(not(target_os = "macos"))]
+    if let Some(why) = core_synth::font_problem()
+        && report.unroutable.iter().any(|u| u.reason.ends_with(&why))
+    {
+        problems.push(format!("The Built-in Synth played nothing: {why}"));
     }
     let mut out = OfflineBackend::new(rate, BLOCK);
     if let Err(e) = out.start(renderer) {

@@ -1676,3 +1676,212 @@ fn the_strip_picker_help_names_the_return(cx: &mut TestAppContext) {
     assert_eq!(help, "Input of Groove, recording \u{21E0} Moog");
     assert_eq!(plain, "Input of Groove");
 }
+
+impl Setup {
+    /// `ui.theme` with `id`, then one frame.
+    fn theme(&mut self, id: &str) {
+        self.app.update(&mut self.cx, |a, cx| {
+            let args = [(
+                "theme".to_owned(),
+                core_control::registry::ArgValue::Text(id.into()),
+            )];
+            a.run_ui_theme(&args, cx).unwrap();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn room(&mut self) -> (f64, f64) {
+        let view = self.view(MixerPlacement::View).unwrap();
+        view.read_with(&self.cx, |v, _| v.room())
+    }
+
+    fn faders_line_up(&mut self) {
+        let ys: Vec<Pixels> = self.faders().iter().map(|e| e.bounds.origin.y).collect();
+        assert!(ys.len() > 1 && ys.iter().all(|y| *y == ys[0]), "{ys:?}");
+    }
+}
+
+/// Console's bands make each banded row 8 taller (4 above, 4 below): the
+/// pan's and the sends' content move down by every band above them and
+/// their own 4, in the frame after the switch, and back after the switch
+/// back.
+#[gpui::test]
+fn switching_to_a_banded_theme_moves_the_rows_at_once(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    let pan = |s: &mut Setup| s.element("slider", "Pan knob of Synth").bounds.origin.y;
+    // The sends' content is drawn from its row's top (the pan is centred
+    // in its row): it shows the band's padding above it.
+    let sends = |s: &mut Setup| {
+        let label = vizdaw_app::mixer::SendLabels::add_menu("Synth");
+        s.element("menu", &label).bounds.origin.y
+    };
+    let plain = pan(&mut s);
+    let plain_sends = sends(&mut s);
+    // EQ, inserts and sends above the pan, and MIDI FX where a strip shows
+    // it.
+    let midi_fx = s.model(|d| {
+        let m = d.mixer().unwrap();
+        m.strips().any(|x| m.shows_midi_fx(x))
+    });
+    let above = if midi_fx { 4. } else { 3. };
+    s.theme("console");
+    let banded = pan(&mut s);
+    assert_eq!(
+        banded - plain,
+        px(8. * above + 4.),
+        "{plain:?} -> {banded:?}"
+    );
+    assert_eq!(
+        sends(&mut s) - plain_sends,
+        px(8. * (above - 1.) + 4.),
+        "the sends"
+    );
+    s.faders_line_up();
+    s.theme("classic-light");
+    assert_eq!(pan(&mut s), plain);
+    assert_eq!(sends(&mut s), plain_sends);
+    s.faders_line_up();
+}
+
+/// At the height where Classic Light's strips just fit with the shortest
+/// throw, Console's bands make them scroll, and the mode menus can be
+/// scrolled into view.
+#[gpui::test]
+fn a_short_mixer_scrolls_in_a_banded_theme(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    s.cx.simulate_resize(gpui::size(px(1440.), px(500.)));
+    s.cx.run_until_parked();
+    let over = s.room().1;
+    assert!(over > 0., "the strips are taller than the area at 500");
+    s.cx.simulate_resize(gpui::size(px(1440.), px(500. + over as f32)));
+    s.cx.run_until_parked();
+    assert_eq!(s.room().1, 0., "they just fit");
+    s.theme("console");
+    let room = s.room().1;
+    assert!(room > 0., "Console's bands make them scroll: {room}");
+    let area = s.element("group", "Mixer").bounds;
+    let mode = s.element("menu", "Automation of Synth").bounds;
+    assert!(mode.bottom() > area.bottom(), "{mode:?} below {area:?}");
+    s.scroll(area.center(), 0., -(room as f32) - 10.);
+    let mode = s.element("menu", "Automation of Synth").bounds;
+    assert!(
+        mode.bottom() <= area.bottom() && mode.top() >= area.top(),
+        "{mode:?} in {area:?}"
+    );
+    s.click("menu", "Automation of Synth");
+    assert!(
+        s.titles().contains(&"Touch".to_string()),
+        "{:?}",
+        s.titles()
+    );
+    s.close_menus();
+    s.faders_line_up();
+}
+
+/// [`fake`] with every row a strip can show (the screenshots' scene):
+/// Audio 1 with an EQ, two inserts and a pre-fader send, Audio 1 and 2 in
+/// a group and a VCA (the offset row and the VCA's column), Synth's MIDI
+/// FX.
+fn tallest() -> FakeSession {
+    use vizdaw_app::testing::{group_row, slot_row, vca_row};
+    let f = fake();
+    f.edit_mixer(|m| {
+        let a1 = m.strips.iter_mut().find(|x| x.id == 5).unwrap();
+        a1.eq = Some(slot_row(50, "Q"));
+        a1.inserts = vec![slot_row(51, "Comp"), slot_row(52, "Verb")];
+        a1.sends = vec![vizdaw_ffi::mixer::SendRow {
+            target: 2,
+            level_db: -6.0,
+            pre_fader: true,
+            enabled: true,
+        }];
+        for x in m.strips.iter_mut().filter(|x| [5, 6].contains(&x.id)) {
+            x.group = Some(1);
+            x.vcas = vec![9];
+            x.vca_offset_db = -3.0;
+        }
+        m.groups = vec![group_row(1, "Group 1", &[5, 6])];
+        m.vcas = vec![vca_row(9, "VCA 1", &[5, 6], -3.0)];
+    });
+    f
+}
+
+/// Swift's mixer scrolled on both axes when a strip was taller than its
+/// row (`S/MixerView.swift:107-123`: `ScrollView([.horizontal,
+/// .vertical])`; the throw stops at 160, `StripLayout.split`), and the
+/// window could be as short as 450 (`S/DocumentShell.swift:53`). So at
+/// 1440×900 and at the window's opening size, in every theme, every
+/// control of every strip is in the strips' area or a scroll brings it
+/// there: the automation menus, the panels' foot and all.
+#[gpui::test]
+fn every_strip_control_is_reachable_in_every_theme(cx: &mut TestAppContext) {
+    let mut s = setup(cx, tallest());
+    let opening = s.cx.update(|w, _| w.viewport_size());
+    let mut scrolled = vec![];
+    for size in [
+        opening,
+        gpui::size(px(1440.), px(900.)),
+        // Linux CI's window, and Swift's least window height.
+        gpui::size(px(1152.), px(720.)),
+        gpui::size(px(1440.), px(450.)),
+    ] {
+        s.cx.simulate_resize(size);
+        s.cx.run_until_parked();
+        for id in [
+            "classic-light",
+            "studio-dark",
+            "flat",
+            "console",
+            "symbiotic",
+            "eg13",
+        ] {
+            s.theme(id);
+            let mixer = s.element("group", "Mixer").bounds;
+            let viewport = s.cx.update(|w, _| w.viewport_size());
+            let bottom = mixer.bottom().min(viewport.height);
+            // From the top.
+            s.scroll(mixer.center(), 0., 100_000.);
+            let modes: Vec<Element> = s
+                .elements()
+                .into_iter()
+                .filter(|e| {
+                    e.role == "menu"
+                        && (e.label.starts_with("Automation of ")
+                            || e.label == "VCA automation mode")
+                })
+                .collect();
+            assert_eq!(modes.len(), 6, "{id} at {size:?}: {modes:#?}");
+            // The menus are each strip's lowest control: one below the
+            // area means the strips scroll down.
+            let room = s.room().1;
+            let below: Vec<&Element> = modes
+                .iter()
+                .filter(|e| e.bounds.bottom() > bottom)
+                .collect();
+            assert!(
+                below.is_empty() || room > 0.,
+                "{id} at {size:?}: room {room}, below the area: {below:#?}"
+            );
+            if !below.is_empty() {
+                scrolled.push((id, size.height));
+            }
+            // At the foot: every mode menu is inside the area.
+            s.scroll(mixer.center(), 0., -100_000.);
+            for e in &modes {
+                let now = s.element(&e.role, &e.label).bounds;
+                assert!(
+                    now.top() >= mixer.top() && now.bottom() <= bottom,
+                    "{id} at {size:?}: {} at {now:?}, the area ends at {bottom:?}",
+                    e.label
+                );
+            }
+            s.faders_line_up();
+        }
+        // Back to the top for the next size.
+        let centre = s.element("group", "Mixer").bounds.center();
+        s.scroll(centre, 0., 100_000.);
+    }
+    // The screenshots' case: Console's bands make its strips 19 taller
+    // than a 900-point window has room for, so they scroll there.
+    assert!(scrolled.contains(&("console", px(900.))), "{scrolled:?}");
+}

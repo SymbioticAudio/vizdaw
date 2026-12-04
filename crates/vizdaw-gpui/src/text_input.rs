@@ -2,9 +2,9 @@
 //! pinned revision (see Cargo.toml).
 //! Copyright Zed Industries, Inc.; licensed under the Apache License,
 //! Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
-//! Changes: public `new`, `text`, `with_text`, `set_text`, `compact`, `cell`
-//! and `bindings`; the bindings are scoped to the `TextInput` key context;
-//! Enter, Escape, Tab and Shift-Tab emit [`TextInputEvent`]s. Slice 2 replaces it with a full field (IME
+//! Changes: public `new`, `text`, `with_text`, `set_text`, `set_colours`,
+//! `compact`, `cell` and `bindings`; the bindings are scoped to the
+//! `TextInput` key context; Enter, Escape, Tab and Shift-Tab emit [`TextInputEvent`]s. Slice 2 replaces it with a full field (IME
 //! edge cases, undo, number fields).
 
 use std::ops::Range;
@@ -72,6 +72,8 @@ pub struct TextInput {
     cell: bool,
     /// Its text does not parse: drawn in the error colour.
     error: bool,
+    /// Its fill and its text (0xRRGGBB), in place of the theme's fields'.
+    colours: Option<(u32, u32)>,
 }
 
 impl TextInput {
@@ -553,6 +555,12 @@ impl Element for TextElement {
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
+        // The accent may not show on a fill of the owner's.
+        let caret = if input.colours.is_some() {
+            style.color
+        } else {
+            rgb(crate::transport_bar::colors::accent()).into()
+        };
 
         let (display_text, text_color) = if content.is_empty() {
             (
@@ -616,7 +624,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(crate::transport_bar::colors::accent()),
+                    caret,
                 )),
             )
         } else {
@@ -724,16 +732,20 @@ impl Render for TextInput {
                 } else {
                     (30., 4., 24.)
                 };
+                let (fill, text) = self.colours.unwrap_or((
+                    crate::transport_bar::colors::field(),
+                    crate::transport_bar::colors::field_text(),
+                ));
                 d.line_height(px(line)).text_size(px(size)).child(
                     div()
                         .h(px(line + pad * 2.))
                         .w_full()
                         .p(px(pad))
-                        .bg(rgb(crate::transport_bar::colors::field()))
+                        .bg(rgb(fill))
                         .text_color(rgb(if self.error {
                             crate::strip_palette::tokens().state_error
                         } else {
-                            crate::transport_bar::colors::field_text()
+                            text
                         }))
                         .child(TextElement { input: cx.entity() }),
                 )
@@ -762,6 +774,7 @@ impl TextInput {
             compact: false,
             cell: false,
             error: false,
+            colours: None,
         }
     }
 
@@ -794,6 +807,12 @@ impl TextInput {
             self.error = on;
             cx.notify();
         }
+    }
+
+    /// The fill and the text (and caret) colour, 0xRRGGBB; `None`: the
+    /// theme's fields'. The owner sets them as it draws the field.
+    pub fn set_colours(&mut self, colours: Option<(u32, u32)>) {
+        self.colours = colours;
     }
 
     pub fn is_error(&self) -> bool {

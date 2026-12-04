@@ -2,6 +2,7 @@
 //! symbiotic-design 0.2.3 `tokens/tokens.json` (`assets/symbiotic-tokens.json`).
 
 use serde::{Deserialize, Deserializer};
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 /// A colour from the tokens: `rgb` is 0xRRGGBB, `alpha` is 0-255 (255 where
@@ -264,6 +265,38 @@ pub enum KnobFinish {
     Shaded,
 }
 
+/// A type weight by name (`type.*.weight`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TypeWeight {
+    UltraLight,
+    Thin,
+    Light,
+    Regular,
+    Medium,
+    Semibold,
+    Bold,
+    Heavy,
+    Black,
+}
+
+/// One step of the type scale: a size in points and a weight.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct TypeStyle {
+    pub size: f32,
+    pub weight: TypeWeight,
+}
+
+/// The theme's `type` tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct TypeScale {
+    pub caption: TypeStyle,
+    pub body: TypeStyle,
+    pub label: TypeStyle,
+    pub title: TypeStyle,
+    pub display: TypeStyle,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct Values {
     surface: Surface,
@@ -285,6 +318,8 @@ struct Values {
     keys: Keys,
     readout: Readout,
     band: Band,
+    #[serde(rename = "type")]
+    type_scale: TypeScale,
 }
 
 #[derive(Deserialize)]
@@ -329,6 +364,8 @@ pub struct Theme {
     pub keys: Keys,
     pub readout: Readout,
     pub band: Band,
+    /// The JSON's `type`.
+    pub type_scale: TypeScale,
 }
 
 impl From<RawTheme> for Theme {
@@ -358,7 +395,39 @@ impl From<RawTheme> for Theme {
             keys: v.keys,
             readout: v.readout,
             band: v.band,
+            type_scale: v.type_scale,
         }
+    }
+}
+
+impl Theme {
+    /// A strip legend as drawn (Swift `stripLabel`): as typed, lower case,
+    /// or capitals, by `styles.labels`.
+    pub fn legend<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        match self.styles.labels {
+            Labels::Plain => Cow::Borrowed(text),
+            Labels::Lowercase => Cow::Owned(text.to_lowercase()),
+            Labels::Caps | Labels::CondensedCaps => Cow::Owned(text.to_uppercase()),
+        }
+    }
+
+    /// A heading or readout label: lower case in a lower-case theme, else
+    /// capitals (Swift `TransportReadouts.label`).
+    pub fn heading(&self, text: &str) -> String {
+        if self.styles.labels == Labels::Lowercase {
+            text.to_lowercase()
+        } else {
+            text.to_uppercase()
+        }
+    }
+
+    /// Any of highlight, shadow, capTop, capBottom isn't clear (Swift
+    /// `Relief.isNone`, negated).
+    pub fn has_relief(&self) -> bool {
+        let r = &self.relief;
+        [r.highlight, r.shadow, r.cap_top, r.cap_bottom]
+            .iter()
+            .any(|c| c.alpha != 0)
     }
 }
 

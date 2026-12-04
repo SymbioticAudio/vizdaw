@@ -6,12 +6,10 @@
 //!
 //! Needs the built plug-in: run `scripts/build-multiq.sh`, then
 //! `VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out cargo test -p core-ffi
-//! --test multiq_render -- --ignored`.
-
-#![cfg(target_os = "macos")]
+//! --test multiq_render -- --ignored` (on Linux under `xvfb-run -a`).
 
 // Each test runs in a child whose home is a temp folder: Multi-Q writes
-// its crash-log folder under `NSHomeDirectory()` on load.
+// its crash-log folder under the home on load.
 #[path = "../../core-host/tests/support/temp_home.rs"]
 mod temp_home;
 

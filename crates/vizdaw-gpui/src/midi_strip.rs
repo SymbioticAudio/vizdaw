@@ -17,7 +17,8 @@ use vizdaw_app::mixer::MidiStripMath;
 use vizdaw_app::mixer::layout::{RowHeights, StripLayout, StripRowKind};
 
 use crate::controls::{self, KnobSize, fader};
-use crate::mixer_view::{BoxKind, MidiParts, MixerView, Place, at, edge};
+use crate::legend::Typed;
+use crate::mixer_view::{BoxKind, MidiParts, MixerView, Place, at, edge, type_scale};
 use crate::registry::RegistryScope;
 use crate::strip_palette::{KnobFunction, tokens};
 
@@ -44,8 +45,12 @@ pub(crate) fn midi_strip(
         }
     };
     let mut out = place
-        .panel(x.index, false)
+        .panel(x.index)
         .id(gpui::ElementId::Name(format!("mixer-midi:{key:?}").into()));
+    // The bands behind MIDI FX and the pan (Swift `MidiStripCells`).
+    for k in [StripRowKind::MidiFx, StripRowKind::Pan] {
+        out = out.children(place.band(k, true));
+    }
     if let (Some(y), Some(_)) = place.row(StripRowKind::Header) {
         out = out.child(at(side, y, inner, RowHeights::HEADER).child(header(&x, inner, scope)));
     }
@@ -153,22 +158,21 @@ fn header(x: &MidiParts, w: f64, scope: &mut RegistryScope) -> AnyElement {
         }))
         .child(
             line(name_top, 16.)
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .legend_type(type_scale().body, Some(FontWeight::SEMIBOLD))
                 // No destination: the name is dimmed (Swift's secondary).
                 .text_color(rgb(if x.id.is_some() {
                     t.text_primary
                 } else {
                     t.text_secondary
                 }))
-                .child(x.name.clone())
+                .child(x.drawn_name.clone())
                 .child(scope.control("text", &x.name, true)),
         )
         .child(
             line(kind_top, 14.)
-                .text_size(px(10.))
+                .legend_type(type_scale().caption, None)
                 .text_color(rgb(t.text_secondary))
-                .child(x.kind_label.clone())
+                .child(x.drawn_kind.clone())
                 .child(scope.control("text", &x.kind_label, true)),
         )
         .into_any_element()
