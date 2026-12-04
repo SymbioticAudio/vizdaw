@@ -164,7 +164,12 @@ fn a_midi_track_shows_its_destination_strip(cx: &mut TestAppContext) {
     let mut s = arrange(cx);
     select(&mut s, 42);
     assert_eq!(s.fader_labels(), ["Fader of Juno"]);
-    assert!(s.find("text", "Juno").is_some());
+    // The name is the destination menu (the tests below).
+    assert_eq!(
+        strip_menu_value(&mut s, "Destination of Juno track").as_deref(),
+        Some("Juno")
+    );
+    assert!(s.find("text", "Juno").is_none());
     // R arms the focused track (the mixer's would arm Juno 2, the first
     // that plays Juno).
     assert!(s.find("button", "Record arm Juno 2").is_none());
@@ -188,7 +193,11 @@ fn a_midi_track_shows_its_destination_strip(cx: &mut TestAppContext) {
     // No destination: the "No Destination" strip, only R works.
     select(&mut s, 43);
     assert_eq!(s.fader_labels(), ["Fader of No Destination"]);
-    assert!(s.find("text", "No Destination").is_some());
+    assert_eq!(
+        strip_menu_value(&mut s, "Destination of Chords").as_deref(),
+        Some("No Destination")
+    );
+    assert!(s.find("text", "No Destination").is_none());
     assert!(!s.element("slider", "Fader of No Destination").enabled);
     assert!(!s.element("slider", "Pan knob of No Destination").enabled);
     assert!(!s.element("button", "Mute No Destination").enabled);
@@ -414,4 +423,272 @@ fn the_midi_fx_section_acts_on_its_own_window(cx: &mut TestAppContext) {
         (d.input_fx().lane(), d.input_fx().settings())
     });
     assert_eq!((lane, settings), (None, None), "the other window's own");
+}
+
+/// The menus called `label` in the left pane (the strip's) and outside it
+/// (the track headers').
+fn menus_named(
+    s: &mut Setup,
+    label: &str,
+) -> (
+    Vec<gpui::Point<gpui::Pixels>>,
+    Vec<gpui::Point<gpui::Pixels>>,
+) {
+    let pane = left(s);
+    let (mut inside, mut outside) = (vec![], vec![]);
+    for e in s.all("menu", label) {
+        if pane.contains(&e.bounds.center()) {
+            inside.push(e.bounds.center());
+        } else {
+            outside.push(e.bounds.center());
+        }
+    }
+    (inside, outside)
+}
+
+/// The value of the left pane's menu `label`.
+fn strip_menu_value(s: &mut Setup, label: &str) -> Option<String> {
+    let pane = left(s);
+    s.all("menu", label)
+        .into_iter()
+        .find(|e| pane.contains(&e.bounds.center()))
+        .and_then(|e| e.value)
+}
+
+/// Clicks the strip's (`strip`) or the track header's menu `label`.
+fn click_menu(s: &mut Setup, label: &str, strip: bool) {
+    let (inside, outside) = menus_named(s, label);
+    let at = if strip { inside } else { outside };
+    assert_eq!(at.len(), 1, "{label}: {at:?}");
+    s.click_at(at[0]);
+}
+
+fn set_dest(lane: u64, dest: Option<u64>) -> EditCommand {
+    EditCommand::Lane {
+        edit: LaneEdit::SetDest { seq: 3, lane, dest },
+    }
+}
+
+#[gpui::test]
+fn the_left_strips_name_is_its_tracks_destination_menu(cx: &mut TestAppContext) {
+    let mut s = arrange(cx);
+    select(&mut s, 42);
+    assert_eq!(
+        strip_menu_value(&mut s, "Destination of Juno track").as_deref(),
+        Some("Juno")
+    );
+    assert!(s.find("text", "Juno").is_none(), "no plain name");
+    let (inside, _) = menus_named(&mut s, "Destination of Juno track");
+    assert_eq!(inside.len(), 1, "one in the left pane");
+    // Its items and checks are the track header's picker's.
+    click_menu(&mut s, "Destination of Juno track", false);
+    let header = s.items();
+    assert!(header.len() >= 3, "{header:?}");
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(s.items().is_empty());
+    click_menu(&mut s, "Destination of Juno track", true);
+    assert_eq!(s.items(), header);
+    assert!(header.contains(&("Juno".into(), true, true)), "{header:?}");
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    // No destination.
+    select(&mut s, 43);
+    assert_eq!(
+        strip_menu_value(&mut s, "Destination of Chords").as_deref(),
+        Some("No Destination")
+    );
+    click_menu(&mut s, "Destination of Chords", true);
+    assert!(s.items().contains(&("No Destination".into(), true, true)));
+}
+
+#[gpui::test]
+fn a_pick_in_the_left_strip_sets_the_destination(cx: &mut TestAppContext) {
+    let mut s = arrange(cx);
+    select(&mut s, 42);
+    click_menu(&mut s, "Destination of Juno track", true);
+    s.click("menuitem", "Built-in Synth");
+    assert_eq!(s.fake.edits(), [set_dest(42, Some(5))]);
+    assert!(s.items().is_empty(), "the menu closed");
+    // No Destination sends None.
+    click_menu(&mut s, "Destination of Juno track", true);
+    s.click("menuitem", "No Destination");
+    assert_eq!(s.fake.edits(), [set_dest(42, Some(5)), set_dest(42, None)]);
+    // The checked one (the track still plays Juno in the session) sends
+    // nothing.
+    click_menu(&mut s, "Destination of Juno track", true);
+    s.click("menuitem", "Juno");
+    assert_eq!(s.fake.edits().len(), 2, "{:?}", s.fake.edits());
+    assert!(s.items().is_empty(), "the menu closed");
+}
+
+#[gpui::test]
+fn the_strips_destination_pick_stays_with_its_track(cx: &mut TestAppContext) {
+    let mut s = arrange(cx);
+    // Two tracks play Juno: the menu opened on one is not the other's.
+    select(&mut s, 42);
+    click_menu(&mut s, "Destination of Juno track", true);
+    assert!(!s.items().is_empty());
+    select(&mut s, 45);
+    assert!(s.items().is_empty(), "{:?}", s.items());
+    assert_eq!(
+        strip_view(&mut s)
+            .unwrap()
+            .read_with(&s.cx, |v, _| v.menu()),
+        None
+    );
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    // The other track's own menu opens and edits that track.
+    click_menu(&mut s, "Destination of Juno 2", true);
+    s.click("menuitem", "Built-in Synth");
+    assert_eq!(s.fake.edits(), [set_dest(45, Some(5))]);
+}
+
+#[gpui::test]
+fn the_mixers_midi_strips_have_no_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    assert!(s.find("text", "Juno").is_some(), "{:?}", s.elements());
+    assert!(
+        !s.elements()
+            .iter()
+            .any(|e| e.role == "menu" && e.label.starts_with("Destination of")),
+        "the Mix view"
+    );
+    s.cx.dispatch_action(vizdaw_gpui::RunCommand::new("window.mixer"));
+    s.cx.run_until_parked();
+    let doc = s.doc();
+    let w: gpui::WindowHandle<vizdaw_gpui::DocumentWindow> = s
+        .app
+        .read_with(&s.cx, |a, _| {
+            a.mixer_window_of(doc).and_then(|w| w.document_window())
+        })
+        .expect("a Mixer window");
+    let mcx = gpui::VisualTestContext::from_window(w.into(), &s.cx);
+    mcx.run_until_parked();
+    let all = w
+        .read_with(&mcx, |v, _| v.registry().borrow().elements().to_vec())
+        .unwrap();
+    assert!(
+        all.iter().any(|e| e.role == "text" && e.label == "Juno"),
+        "{all:?}"
+    );
+    assert!(
+        !all.iter()
+            .any(|e| e.role == "menu" && e.label.starts_with("Destination of")),
+        "the Mixer window"
+    );
+}
+
+#[gpui::test]
+fn escape_closes_the_destination_menu(cx: &mut TestAppContext) {
+    let mut s = arrange(cx);
+    select(&mut s, 42);
+    click_menu(&mut s, "Destination of Juno track", true);
+    assert!(!s.items().is_empty(), "the menu is open");
+    let before = (s.fake.calls(), s.fake.edits());
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(s.items().is_empty(), "items left");
+    let view = strip_view(&mut s).unwrap();
+    assert_eq!(view.read_with(&s.cx, |v, _| v.menu()), None);
+    assert_eq!((s.fake.calls(), s.fake.edits()), before, "edited");
+}
+
+/// Moves track `lane` to `dest` in the session and the document, as an
+/// Undo or the Co-Producer would.
+fn move_track(s: &mut Setup, lane: u64, dest: Option<u64>) {
+    let mut lanes = s.fake.lanes_of(3);
+    lanes.iter_mut().find(|l| l.id == lane).unwrap().midi_dest = dest;
+    s.fake.set_lanes(3, lanes);
+    let mut n = s.fake.snap();
+    n.version += 10;
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, _| {
+        a.store.with_document(doc, |d, _| d.apply(n));
+    });
+}
+
+/// A pick the menu hands over is judged against the destination the track
+/// has when it is picked, not the one the menu was read with (the menu
+/// closes at the next frame once the track moved, so the pick is made
+/// on the document directly).
+#[gpui::test]
+fn a_pick_reads_the_destination_as_it_is_when_picked(cx: &mut TestAppContext) {
+    use vizdaw_app::track_routing::RoutingPick;
+    let mut s = arrange(cx);
+    select(&mut s, 42);
+    let pick = |s: &mut Setup, dest: u64| {
+        let doc = s.doc();
+        s.app.update(&mut s.cx, |a, _| {
+            a.store.with_document(doc, |d, _| {
+                vizdaw_gpui::mixer_view::pick_destination(d, 3, 42, &RoutingPick::Dest(Some(dest)))
+            })
+        })
+    };
+    // The track moved from Juno to the Built-in Synth: Juno is a change.
+    move_track(&mut s, 42, Some(5));
+    assert_eq!(pick(&mut s, 7), Some(true));
+    assert_eq!(s.fake.edits(), [set_dest(42, Some(7))]);
+    // The current destination sends nothing.
+    assert_eq!(pick(&mut s, 5), Some(false));
+    assert_eq!(s.fake.edits().len(), 1, "{:?}", s.fake.edits());
+    // The track moved back to Juno: the Built-in Synth is a change again.
+    move_track(&mut s, 42, Some(7));
+    assert_eq!(pick(&mut s, 5), Some(true));
+    assert_eq!(s.fake.edits().len(), 2, "{:?}", s.fake.edits());
+    assert_eq!(pick(&mut s, 7), Some(false));
+}
+
+/// A pick edits the sequence `seq` it was opened on, so it reads the
+/// destination from that sequence, not from the shown one's tracks.
+#[gpui::test]
+fn a_pick_reads_the_destination_from_the_sequence_it_edits(cx: &mut TestAppContext) {
+    use vizdaw_app::track_routing::RoutingPick;
+    let mut s = arrange(cx);
+    select(&mut s, 42);
+    // Sequence 4 holds the same track, on the Built-in Synth; the shown
+    // sequence (3) has it on Juno.
+    let mut other = s.fake.lanes_of(3);
+    other.iter_mut().find(|l| l.id == 42).unwrap().midi_dest = Some(5);
+    s.fake.set_lanes(4, other);
+    let pick = |s: &mut Setup, seq: u64, dest: u64| {
+        let doc = s.doc();
+        s.app.update(&mut s.cx, |a, _| {
+            a.store.with_document(doc, |d, _| {
+                vizdaw_gpui::mixer_view::pick_destination(
+                    d,
+                    seq,
+                    42,
+                    &RoutingPick::Dest(Some(dest)),
+                )
+            })
+        })
+    };
+    // Sequence 4's track is on 5: picking 5 there edits nothing, and
+    // picking 7 (the shown sequence's own) is a change.
+    assert_eq!(pick(&mut s, 4, 5), Some(false));
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    assert_eq!(pick(&mut s, 4, 7), Some(true));
+    assert_eq!(s.fake.edits().len(), 1, "{:?}", s.fake.edits());
+}
+
+#[gpui::test]
+fn the_destination_menu_closes_when_another_sequence_is_shown(cx: &mut TestAppContext) {
+    let mut s = arrange(cx);
+    // The same tracks in a second sequence.
+    s.fake.set_lanes(4, s.fake.lanes_of(3));
+    select(&mut s, 42);
+    click_menu(&mut s, "Destination of Juno track", true);
+    assert!(!s.items().is_empty());
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.with_document(doc, |d, _| d.select(Some(4)));
+        cx.notify();
+    });
+    s.cx.run_until_parked();
+    assert!(s.items().is_empty(), "{:?}", s.items());
+    // The strip may be gone with the selection; if it shows, no menu.
+    let open = strip_view(&mut s).and_then(|v| v.read_with(&s.cx, |v, _| v.menu()));
+    assert_eq!(open, None);
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
 }

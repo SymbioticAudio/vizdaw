@@ -32,6 +32,7 @@ pub mod control;
 pub mod creative;
 pub mod dawproject;
 pub mod drum;
+pub mod durable;
 pub mod edit;
 pub mod editor;
 pub mod error;
@@ -61,6 +62,7 @@ pub mod project_id;
 pub mod record;
 pub mod recovery;
 pub mod relink;
+pub mod rescue;
 pub mod retention;
 pub mod revs;
 pub mod selection;
@@ -77,6 +79,8 @@ pub mod synth;
 pub mod synth_sinks;
 pub mod templates;
 pub mod tracks;
+#[cfg(unix)]
+pub mod trash_xdg;
 
 pub use aaf::{
     AafDepthRow, AafExportRequestRow, AafFpsRow, AafImportRequestRow, AafInfoRow, AafStereoRow,

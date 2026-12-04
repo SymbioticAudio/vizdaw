@@ -446,3 +446,248 @@ impl vizdaw_gpui::control::CallSource for NoCalls {
         true
     }
 }
+
+#[gpui::test]
+fn escape_closes_the_midi_fx_plus_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    s.click("button", "Add a MIDI effect to Keys");
+    assert!(!s.titles().is_empty());
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(s.titles().is_empty(), "the menu closed");
+    assert!(s.fake.edits().is_empty());
+}
+
+#[gpui::test]
+fn escape_closes_the_midi_fx_popover(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false)]));
+    s.click("button", "Transpose, +12");
+    assert!(s.model(|d| d.input_fx().settings().is_some()));
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(s.model(|d| d.input_fx().settings().is_none()));
+    assert!(s.find("button", "Remove Transpose").is_none(), "closed");
+    assert!(s.fake.edits().is_empty());
+    // A popover of a placement with no view here is left alone.
+    let p = vizdaw_app::mixer::MixerPlacement::Pane;
+    let key = s.model(|d| d.input_fx().lane()).unwrap();
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, _| {
+        a.store.with_document(doc, |d, _| {
+            d.midi_fx_click_slot(0, key, key, p, false);
+        });
+    });
+    assert_eq!(
+        s.model(|d| d.input_fx().settings().map(|x| x.placement)),
+        Some(p)
+    );
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert_eq!(
+        s.model(|d| d.input_fx().settings().map(|x| x.placement)),
+        Some(p)
+    );
+}
+
+// Dragging a slot (Swift `MidiFxSlot`'s drag and drop): as the inserts'.
+
+/// The slots' pitch: a drag moves an effect one place per this much.
+const PITCH: f32 = 22.;
+
+fn fx_drag(s: &mut Setup) -> Option<vizdaw_gpui::mixer_view::FxDrag> {
+    s.view().read_with(&s.cx, |v, _| v.fx_drag())
+}
+
+/// A new snapshot in which Keys (31) holds `chain`, as an Undo or the
+/// Co-Producer brings: not an edit of this view. In the caller's update,
+/// so no frame comes between it and what follows there.
+fn snapshot_with(s: &Setup, chain: Vec<InputFxRow>) -> impl FnOnce(&mut gpui::App) + use<> {
+    let (fake, app, doc) = (s.fake.clone(), s.app.clone(), s.doc());
+    move |cx| {
+        let mut lanes = fake.lanes_of(3);
+        lanes.iter_mut().find(|l| l.id == 31).unwrap().input_fx = chain;
+        fake.set_lanes(3, lanes);
+        let mut snap = fake.snap();
+        app.update(cx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                snap.version = snap.version.max(d.snapshot().version) + 1;
+                d.apply(snap)
+            });
+            cx.notify();
+        });
+    }
+}
+
+#[gpui::test]
+fn dragging_an_effect_moves_it_in_one_step(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false), velocity()]));
+    let fx = s.element("button", "Transpose, +12").bounds.center();
+    // A click is no drag: it shows the popover.
+    s.down(fx);
+    s.up(fx, 1);
+    assert!(s.model(|d| d.input_fx().settings().is_some()), "a click");
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    s.down(fx);
+    s.move_to(point(fx.x, fx.y + px(1.)), true);
+    assert_eq!(
+        fx_drag(&mut s).and_then(|d| d.over),
+        None,
+        "not moved far enough"
+    );
+    s.move_to(point(fx.x, fx.y + px(PITCH)), true);
+    let d = fx_drag(&mut s).expect("a drag");
+    assert_eq!((d.lane, d.from, d.over), (31, 0, Some(1)));
+    assert!(edits_of_chain(&s).is_empty(), "nothing until the drop");
+    // Far below: still the last place.
+    s.move_to(point(fx.x, fx.y + px(200.)), true);
+    assert_eq!(fx_drag(&mut s).and_then(|d| d.over), Some(1));
+    s.up(point(fx.x, fx.y + px(200.)), 1);
+    assert_eq!(
+        edits_of_chain(&s),
+        [set_input_fx(31, vec![velocity(), transpose(false)])]
+    );
+    assert!(fx_drag(&mut s).is_none());
+    assert!(s.model(|d| d.input_fx().settings().is_none()), "no popover");
+    let t = s.element("button", "Transpose, +12").bounds.origin.y;
+    let v = s
+        .element("button", "Velocity, \u{D7}100% +0")
+        .bounds
+        .origin
+        .y;
+    assert!(v < t, "moved");
+    // That release was over no slot, so no click took it: the next
+    // press starts afresh and its click shows the popover.
+    s.click("button", "Transpose, +12");
+    assert!(s.model(|d| d.input_fx().settings().is_some()));
+}
+
+#[gpui::test]
+fn an_effect_dropped_where_it_was_moves_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false), velocity()]));
+    let fx = s.element("button", "Transpose, +12").bounds.center();
+    s.down(fx);
+    s.move_to(point(fx.x, fx.y + px(PITCH)), true);
+    s.move_to(point(fx.x, fx.y + px(1.)), true);
+    s.up(point(fx.x, fx.y + px(1.)), 1);
+    assert!(edits_of_chain(&s).is_empty(), "back in its place");
+    // The release over its own slot came after a drag: no click.
+    assert!(
+        s.model(|d| d.input_fx().settings().is_none()),
+        "a drag shows no popover"
+    );
+    // The mouse-up went elsewhere (a move without the button): the drag
+    // ends and nothing moves.
+    s.down(fx);
+    s.move_to(point(fx.x, fx.y + px(PITCH)), true);
+    s.move_to(point(fx.x, fx.y + px(PITCH)), false);
+    assert!(fx_drag(&mut s).is_none());
+    s.up(point(fx.x, fx.y + px(PITCH)), 1);
+    assert!(edits_of_chain(&s).is_empty());
+    // The up never came (something swallowed it): the next press, on the
+    // strip's mute, ends the drag and drops nothing.
+    s.down(fx);
+    s.move_to(point(fx.x, fx.y + px(PITCH)), true);
+    assert_eq!(fx_drag(&mut s).and_then(|d| d.over), Some(1));
+    s.click("button", "Mute Rack");
+    assert!(fx_drag(&mut s).is_none());
+    assert!(edits_of_chain(&s).is_empty());
+    let mutes = s.fake.edits().len();
+    // A drag is no bypass either: dragged from the dot and back.
+    let dot = s.element("button", "Bypass Transpose").bounds.center();
+    s.down(dot);
+    s.move_to(point(dot.x, dot.y + px(PITCH)), true);
+    s.move_to(dot, true);
+    s.up(dot, 1);
+    assert_eq!(s.fake.edits().len(), mutes, "{:?}", s.fake.edits());
+    // A click after all that still shows the popover.
+    s.click("button", "Transpose, +12");
+    assert!(s.model(|d| d.input_fx().settings().is_some()));
+}
+
+/// Pre-flight F4: a drag moves the effect it was pressed on. A snapshot
+/// that brings another chain of the same length (an Undo, the
+/// Co-Producer) ends it: the drop sends nothing.
+#[gpui::test]
+fn a_chain_changed_mid_drag_moves_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, rack(vec![transpose(false), velocity()]));
+    let fx = s.element("button", "Transpose, +12").bounds.center();
+    // The snapshot and the drop with no frame between them: the drop
+    // itself compares the chain.
+    s.down(fx);
+    s.move_to(point(fx.x, fx.y + px(PITCH)), true);
+    assert_eq!(fx_drag(&mut s).and_then(|d| d.over), Some(1));
+    let up = point(fx.x, fx.y + px(PITCH));
+    let swap = snapshot_with(&s, vec![velocity(), transpose(false)]);
+    s.cx.update(|w, cx| {
+        swap(cx);
+        w.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: up,
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    s.cx.run_until_parked();
+    assert!(edits_of_chain(&s).is_empty(), "{:?}", s.fake.edits());
+    assert!(fx_drag(&mut s).is_none());
+    // A frame between them: the drag ends with the snapshot, and the
+    // insertion mark goes.
+    let fx = s
+        .element("button", "Velocity, \u{D7}100% +0")
+        .bounds
+        .center();
+    s.down(fx);
+    s.move_to(point(fx.x, fx.y + px(PITCH)), true);
+    assert!(fx_drag(&mut s).is_some());
+    let bypassed = snapshot_with(&s, vec![transpose(true), velocity()]);
+    s.cx.update(|_, cx| bypassed(cx));
+    s.cx.run_until_parked();
+    assert!(fx_drag(&mut s).is_none(), "ended by the snapshot");
+    s.up(point(fx.x, fx.y + px(PITCH)), 1);
+    assert!(edits_of_chain(&s).is_empty());
+}
+
+/// Two tracks play through the one strip, and the strip shows Keys (31)
+/// until Pads (32) is armed. A slot drag pressed on Keys ends when the
+/// strip shows Pads: its release reorders nothing, and Pads' own slots
+/// are not marked.
+#[gpui::test]
+fn a_drag_ends_when_its_strip_shows_another_track(cx: &mut TestAppContext) {
+    let f = mixer_fake();
+    f.set_destinations(vec![ext_dest(7, "Rack", MidiMixRow::default())]);
+    let mut keys = lane_row(31, "Keys", false);
+    keys.midi_dest = Some(7);
+    keys.input_fx = vec![transpose(false), velocity()];
+    let mut pads = lane_row(32, "Pads", false);
+    pads.midi_dest = Some(7);
+    pads.input_fx = vec![velocity(), transpose(false)];
+    f.set_lanes(3, vec![keys, pads]);
+    let mut s = setup(cx, f);
+    let fx = s.element("button", "Transpose, +12").bounds.center();
+    s.down(fx);
+    s.move_to(point(fx.x, fx.y + px(PITCH)), true);
+    assert_eq!(fx_drag(&mut s).and_then(|d| d.over), Some(1));
+    // Pads is armed: the strip shows it, with the key unchanged.
+    let (fake, app, doc) = (s.fake.clone(), s.app.clone(), s.doc());
+    s.cx.update(|_, cx| {
+        let mut lanes = fake.lanes_of(3);
+        lanes.iter_mut().find(|l| l.id == 32).unwrap().arm = true;
+        fake.set_lanes(3, lanes);
+        let mut snap = fake.snap();
+        app.update(cx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                snap.version = snap.version.max(d.snapshot().version) + 1;
+                d.apply(snap)
+            });
+            cx.notify();
+        });
+    });
+    s.cx.run_until_parked();
+    assert!(fx_drag(&mut s).is_none(), "ended with the strip's track");
+    s.up(point(fx.x, fx.y + px(PITCH)), 1);
+    assert!(edits_of_chain(&s).is_empty(), "{:?}", s.fake.edits());
+}

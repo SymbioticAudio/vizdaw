@@ -36,7 +36,7 @@ pub fn menu_face(
         text,
         text.to_owned(),
         None,
-        dot,
+        Look::Boxed(dot),
         enabled,
         scope,
         on_click,
@@ -62,11 +62,47 @@ pub fn legend_menu_face(
         text,
         drawn,
         Some(caption),
-        dot,
+        Look::Boxed(dot),
         enabled,
         scope,
         on_click,
     )
+}
+
+/// The height of [`legend_menu_line`]: a strip's name line.
+pub const LINE_HEIGHT: f64 = 16.;
+
+/// A strip's name as a menu (the left pane's MIDI strip: Swift's caption
+/// style, centred): `text` as a strip legend, centred on a 16-point line
+/// in `colour`, the menu arrow at its right end, no box. `menu` in the
+/// tree, its value `text` as given.
+pub fn legend_menu_line(
+    label: &str,
+    text: &str,
+    colour: u32,
+    scope: &mut RegistryScope,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let t = appearance::current();
+    let drawn = t.legend(text).into_owned();
+    let caption = t.type_scale.caption;
+    face(
+        label,
+        text,
+        drawn,
+        Some(caption),
+        Look::Line(colour),
+        true,
+        scope,
+        on_click,
+    )
+}
+
+/// How a face is drawn: boxed, with an optional dot, or a bare line in a
+/// colour.
+enum Look {
+    Boxed(Option<Rgba>),
+    Line(u32),
 }
 
 /// The face: `recorded` in the tree, `drawn` on screen, in `legend`'s
@@ -77,20 +113,27 @@ fn face(
     recorded: &str,
     drawn: String,
     legend: Option<TypeStyle>,
-    dot: Option<Rgba>,
+    look: Look,
     enabled: bool,
     scope: &mut RegistryScope,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let k = tokens();
     let caption = appearance::current().type_scale.caption;
+    let (dot, colour, height) = match look {
+        Look::Boxed(dot) => (dot, k.text_primary, HEIGHT),
+        Look::Line(c) => (None, c, LINE_HEIGHT),
+    };
+    let boxed = matches!(look, Look::Boxed(_));
     let text = div()
         .flex_1()
         .min_w_0()
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_color(rgb(k.text_primary));
+        .text_color(rgb(colour));
+    // A line centres its text.
+    let text = if boxed { text } else { text.text_center() };
     let text = match legend {
         Some(s) => text.legend_type(s, None),
         None => text,
@@ -103,10 +146,6 @@ fn face(
         .items_center()
         .gap(px(4.))
         .px(px(4.))
-        .rounded(px(k.radius))
-        .border_1()
-        .border_color(k.separator)
-        .bg(rgb(k.surface_inset))
         .type_size(caption)
         .opacity(if enabled { 1. } else { 0.45 })
         .children(dot.map(|c| div().flex_none().size(px(7.)).rounded_full().bg(c)))
@@ -117,6 +156,13 @@ fn face(
                 .text_color(rgb(k.text_secondary))
                 .child(icon(scope, AppIcon::MenuDown, SMALL)),
         );
+    if boxed {
+        face = face
+            .rounded(px(k.radius))
+            .border_1()
+            .border_color(k.separator)
+            .bg(rgb(k.surface_inset));
+    }
     if enabled {
         face = face
             .cursor_pointer()
@@ -125,7 +171,7 @@ fn face(
     div()
         .relative()
         .w_full()
-        .h(px(HEIGHT as f32))
+        .h(px(height as f32))
         .child(face)
         .child(scope.control_with("menu", label, enabled, Some(recorded), false))
         .into_any_element()

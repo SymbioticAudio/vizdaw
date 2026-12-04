@@ -37,7 +37,7 @@ use crate::AppState;
 
 pub use fader::{fader, fader_on};
 pub use knob::{KnobSize, knob};
-pub use menu_face::{legend_menu_face, menu_face};
+pub use menu_face::{legend_menu_face, legend_menu_line, menu_face};
 pub use meter::meter;
 pub use number_box::{Entry, NumberBinding, NumberBox, number_box};
 pub use toggle::{Toggle, toggle};

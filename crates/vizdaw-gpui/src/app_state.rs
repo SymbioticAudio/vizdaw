@@ -643,14 +643,11 @@ impl AppState {
 
     /// How long until `doc`'s next surface tick; `None` once it is closed.
     /// [`FAST_POLL`] while something listens for surface or learned input
-    /// or steps or detents wait, else [`SURFACE_IDLE`].
+    /// or played notes, or steps or detents wait, else [`SURFACE_IDLE`].
     pub fn surface_interval(&self, doc: DocId) -> Option<std::time::Duration> {
         let d = self.store.document(doc)?;
-        Some(if self.surfaces_fast(doc) || d.surfaces_waiting() {
-            FAST_POLL
-        } else {
-            SURFACE_IDLE
-        })
+        let fast = self.surfaces_fast(doc) || d.surfaces_waiting() || self.store.hears_notes();
+        Some(if fast { FAST_POLL } else { SURFACE_IDLE })
     }
 
     /// A surface is set up, or `doc`'s session listens for learned input
@@ -660,18 +657,22 @@ impl AppState {
     }
 
     /// `doc`'s surface tick (Swift's 60 Hz timer, `S/VizDAWApp.swift:
-    /// 587-603`). While something listens for surface or learned input:
-    /// the focus follows the front document, the session's idle runs (the
-    /// core routes surface input, learned maps and feedback only there,
+    /// 587-603`). First the played notes go to the front document's step
+    /// entry (`:593`; every window's tick polls the one input). While
+    /// something listens for surface or learned input: the focus follows
+    /// the front document, the session's idle runs (the core routes surface
+    /// input, learned maps and feedback only there,
     /// `core-ffi/src/session.rs:2924`) at most every [`FAST_POLL`], and the
     /// events are taken and the jog flushed. The steps are for `doc`'s
-    /// window to run; `true` when the idle brought news to draw. Otherwise
-    /// it only reads, every [`SURFACE_IDLE`], whether something listens.
+    /// window to run; `true` when the notes or the idle brought news to
+    /// draw. Otherwise it only reads, every [`SURFACE_IDLE`], whether
+    /// something listens.
     pub fn surface_tick(
         &mut self,
         doc: DocId,
     ) -> (Vec<vizdaw_app::surface_relay::RelayStep>, bool) {
         let now = Instant::now();
+        let entered = self.store.poll_note_input(now);
         let stale = self
             .listening
             .get(&doc)
@@ -688,10 +689,10 @@ impl AppState {
             .document(doc)
             .is_some_and(DocumentModel::surfaces_waiting);
         if !self.surfaces_fast(doc) && !waiting {
-            return (vec![], false);
+            return (vec![], entered);
         }
         self.store.follow_surface_focus();
-        let idled = self.idle_every(doc, FAST_POLL);
+        let idled = self.idle_every(doc, FAST_POLL) || entered;
         let Some(d) = self.store.document_mut(doc) else {
             return (vec![], idled);
         };

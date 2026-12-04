@@ -51,6 +51,7 @@
 
 use crate::appearance::ThemedCorners as _;
 use crate::midi_fx::FxLane;
+use crate::midi_fx::settings::{FxPicker, HeldSlider};
 use crate::popup_list::{PopupList, popup_anchor};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -68,6 +69,7 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::builtin_synth_window::builtin_synth_destination;
+use vizdaw_app::input_fx::SettingsSlot;
 use vizdaw_app::lane_inputs::LaneInputs;
 use vizdaw_app::mixer::layout::{
     BAND_PADDING, BandShade, RowHeights, StripGrid, StripLayout, StripRowKind, band_of, banded,
@@ -82,11 +84,13 @@ use vizdaw_app::mixer::{
 };
 use vizdaw_app::plugin_browser::SEARCH;
 use vizdaw_app::theme::{PanelBands, Theme, TypeScale};
+use vizdaw_app::track_routing::{self, RoutingPick, RoutingRow, destination_menu};
 use vizdaw_app::view::StripFocus;
 use vizdaw_ffi::PluginKindTag;
 use vizdaw_ffi::automation::AutomationModeRow;
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::events::AutomationTargetRow as Target;
+use vizdaw_ffi::input_fx::InputFxRow;
 use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow, SwatchRow};
 use vizdaw_ffi::snapshot::{LaneRow, PluginRefRow, SlotRow};
 
@@ -196,6 +200,20 @@ pub enum StripMenu {
     /// The MIDI FX section's effect menu, under its "+"; the key is the
     /// strip's (`midi_fx_key` for a MIDI strip).
     MidiFx,
+    /// The left pane's MIDI strip's name, the focused track's
+    /// destination menu; the key is the strip's (`midi_fx_key`), and
+    /// [`DestMenu`] says which track it was opened on.
+    MidiDest,
+}
+
+/// The left strip's destination menu as it opened (read once): the shown
+/// sequence and track it belongs to, and its rows. It is drawn, and a pick
+/// applies, only while the strip shows that track of that sequence.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DestMenu {
+    pub(crate) seq: u64,
+    pub(crate) lane: u64,
+    pub(crate) rows: Vec<RoutingRow>,
 }
 
 impl StripMenu {
@@ -206,7 +224,7 @@ impl StripMenu {
             StripMenu::Vca | StripMenu::VcaMode => ColumnKey::Vca(id),
             // A MIDI strip's section keys by `midi_fx_key`: a destination
             // (top bits 10) or, with none, its track (11).
-            StripMenu::MidiFx => match id >> 62 {
+            StripMenu::MidiFx | StripMenu::MidiDest => match id >> 62 {
                 2 => ColumnKey::Dest(id & !(1 << 63)),
                 3 => ColumnKey::Track(id & !(3 << 62)),
                 _ => ColumnKey::Strip(id),
@@ -237,6 +255,60 @@ pub struct InsertDrag {
     origin: f32,
     /// Where it drops, once the pointer moved: its new place (from 0).
     pub over: Option<usize>,
+}
+
+/// A MIDI effect dragged to another place in its track's chain (Swift
+/// `MidiFxSlot`'s drag and drop), as an insert's: nothing is sent until
+/// the drop, which is one `midi_fx_reorder`, and only while the track's
+/// chain is still the one at the press (slice 10r pre-flight F4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FxDrag {
+    /// The section's key (`midi_fx_key` for a MIDI strip).
+    pub key: u64,
+    pub lane: u64,
+    /// Its place now (from 0).
+    pub from: usize,
+    /// The chain's effects.
+    count: usize,
+    /// Where the press went down (window y).
+    origin: f32,
+    /// Where it drops, once the pointer moved: its new place (from 0).
+    pub over: Option<usize>,
+    /// The track's chain at the press, as the document held it.
+    chain: Vec<InputFxRow>,
+}
+
+/// The place a slot pressed at place `from` of `count` is over after the
+/// pointer moved `dy` from the press: a place per [`INSERT_PITCH`], within
+/// the chain.
+fn drag_place(from: usize, count: usize, dy: f32) -> usize {
+    let places = (f64::from(dy) / INSERT_PITCH).round();
+    let last = count.saturating_sub(1) as f64;
+    (from as f64 + places).clamp(0., last) as usize
+}
+
+/// `lane`'s chain as the document holds it (no draft); `None` when the
+/// shown sequence has no such track.
+fn committed_chain(d: &DocumentModel, lane: u64) -> Option<Vec<InputFxRow>> {
+    d.lanes()
+        .iter()
+        .find(|l| l.id == lane)
+        .map(|l| l.input_fx.clone())
+}
+
+/// The mark of where a dragged slot (insert or MIDI effect) at place
+/// `from` drops at `to`: above the slot it moves before, below the one it
+/// moves after; slot `i` of the column starts at `top(i)`.
+pub(crate) fn drop_mark(from: usize, to: usize, top: impl Fn(usize) -> f64) -> gpui::Div {
+    let gap = RowHeights::PART_GAP;
+    let y = if to < from {
+        top(to) - gap / 2.
+    } else {
+        top(to) + RowHeights::SLOT + gap / 2.
+    };
+    at(0., y - 1., StripLayout::inner(), 2.)
+        .rounded(px(1.))
+        .bg(rgb(tokens().accent))
 }
 
 /// How a strip was drawn last frame: its dimming, its edge, its meter and
@@ -339,9 +411,15 @@ pub struct MixerView {
     area: Rc<Cell<Bounds<Pixels>>>,
     boxes: HashMap<(ColumnKey, BoxKind), Entity<NumberBox>>,
     pub(crate) menu: Option<(u64, StripMenu)>,
+    /// The open destination menu's rows, read as it opened.
+    pub(crate) dest_rows: Option<DestMenu>,
     /// The open submenus of the open menu: each depth's row.
     submenu: Vec<usize>,
     insert_drag: Option<InsertDrag>,
+    fx_drag: Option<FxDrag>,
+    /// The last MIDI effect drag moved: the click its release may make
+    /// (back over its own slot) opens nothing. Cleared at the next press.
+    fx_dragged: bool,
     pub(crate) rename: Option<RenameField>,
     /// The instrument menu's state while it is the open menu.
     pointer_menu: Option<PointerMenu>,
@@ -349,6 +427,11 @@ pub struct MixerView {
     bar_menu: Option<BarMenu>,
     /// The open plug-in browser's field.
     browser: Option<BrowserField>,
+    /// The MIDI FX popover's open list and the popover it belongs to: it
+    /// shows, and Escape closes it, only while that popover shows.
+    pub(crate) fx_picker: Option<(SettingsSlot, FxPicker)>,
+    /// The MIDI FX popover's slider held.
+    pub(crate) fx_slider: Option<HeldSlider>,
     /// Where the open browser's opener was drawn: a press on it is its
     /// own toggle, not a press outside.
     browser_opener: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -410,6 +493,10 @@ impl MixerView {
                     }
                 });
             }
+            // A MIDI FX slider held as the placement goes: one edit.
+            if let Some(held) = v.fx_slider.take() {
+                gone.with(cx, |_, d| held.commit(d));
+            }
             if v.appeared {
                 gone.with(cx, |m, d| m.disappeared(d, p, Instant::now()));
             }
@@ -434,12 +521,17 @@ impl MixerView {
             area: Rc::default(),
             boxes: HashMap::new(),
             menu: None,
+            dest_rows: None,
             submenu: vec![],
             insert_drag: None,
+            fx_drag: None,
+            fx_dragged: false,
             rename: None,
             pointer_menu: None,
             bar_menu: None,
             browser: None,
+            fx_picker: None,
+            fx_slider: None,
             browser_opener: Rc::default(),
             appeared: false,
             hold: None,
@@ -733,6 +825,32 @@ impl MixerView {
         cx.notify();
     }
 
+    /// Opens the left strip's destination menu of `lane` (the strip's
+    /// `key`), reading its rows now, once; or closes it when it is open.
+    pub(crate) fn toggle_dest_menu(&mut self, key: u64, lane: u64, cx: &mut Context<Self>) {
+        if self.menu == Some((key, StripMenu::MidiDest)) {
+            self.close_menu(cx);
+            return;
+        }
+        let rows = self
+            .mixer
+            .with(cx, |_, d| {
+                let seq = d.selected_seq()?;
+                let row = d.lanes().iter().find(|l| l.id == lane)?.clone();
+                Some(DestMenu {
+                    seq,
+                    lane,
+                    rows: destination_menu(d, &row),
+                })
+            })
+            .flatten();
+        self.close_menu(cx);
+        if rows.is_some() {
+            self.menu = Some((key, StripMenu::MidiDest));
+            self.dest_rows = rows;
+        }
+    }
+
     /// Opens a context menu (a right-click).
     pub(crate) fn open_menu(&mut self, strip: u64, which: StripMenu, cx: &mut Context<Self>) {
         self.menu = Some((strip, which));
@@ -759,6 +877,7 @@ impl MixerView {
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
+        self.dest_rows = None;
         self.submenu.clear();
         self.pointer_menu = None;
         self.bar_menu = None;
@@ -781,17 +900,13 @@ impl MixerView {
         }
     }
 
-    /// Escape: closes an open input picker, the instrument menu, a bar
-    /// menu or the plug-in browser. True when one was open.
+    /// Escape: each press closes one thing of this placement and answers
+    /// true. First an open menu (a strip's or the bar's, with its
+    /// submenus), then the plug-in browser, then the MIDI FX popover's open
+    /// list, then the MIDI FX settings popover shown here (another
+    /// placement's stays).
     pub(crate) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self
-            .menu
-            .is_some_and(|(_, m)| matches!(m, StripMenu::Input | StripMenu::Instrument))
-        {
-            self.close_menu(cx);
-            return true;
-        }
-        if self.bar_menu.is_some() {
+        if self.menu.is_some() || self.bar_menu.is_some() {
             self.close_menu(cx);
             return true;
         }
@@ -799,7 +914,29 @@ impl MixerView {
             self.close_browser(cx);
             return true;
         }
-        false
+        if let Some((slot, _)) = self.fx_picker.take() {
+            cx.notify();
+            let shown = self
+                .mixer
+                .read(cx, |_, d| d.input_fx().settings() == Some(slot))
+                .unwrap_or(false);
+            if shown {
+                return true;
+            }
+        }
+        let p = self.mixer.placement;
+        let shown = self.mixer.with(cx, |_, d| {
+            let shown = d.input_fx().settings().is_some_and(|s| s.placement == p);
+            if shown {
+                d.midi_fx_close_settings();
+            }
+            shown
+        });
+        let shown = shown.unwrap_or(false);
+        if shown {
+            cx.notify();
+        }
+        shown
     }
 
     /// A click on `strip`'s own instrument slot, or on the Built-in
@@ -1065,9 +1202,7 @@ impl MixerView {
         if d.over.is_none() && dy.abs() < DRAG_START {
             return;
         }
-        let places = (f64::from(dy) / INSERT_PITCH).round();
-        let last = d.count.saturating_sub(1) as f64;
-        let over = (d.from as f64 + places).clamp(0., last) as usize;
+        let over = drag_place(d.from, d.count, dy);
         if d.over != Some(over) {
             d.over = Some(over);
             cx.notify();
@@ -1093,6 +1228,87 @@ impl MixerView {
             self.mixer
                 .with(cx, |m, doc| m.move_insert(doc, d.slot, d.strip, to));
         }
+    }
+
+    /// The MIDI effect being dragged.
+    pub fn fx_drag(&self) -> Option<FxDrag> {
+        self.fx_drag.clone()
+    }
+
+    /// A press on slot `from` of `lane`'s section `key`: it may be
+    /// dragged. The chain is the document's at the press.
+    pub(crate) fn press_fx(&mut self, key: u64, lane: u64, from: usize, y: Pixels, cx: &App) {
+        self.fx_drag = self
+            .mixer
+            .read(cx, |_, d| committed_chain(d, lane))
+            .flatten()
+            .filter(|chain| from < chain.len())
+            .map(|chain| FxDrag {
+                key,
+                lane,
+                from,
+                count: chain.len(),
+                origin: f32::from(y),
+                over: None,
+                chain,
+            });
+    }
+
+    /// The pointer moved while an effect may be dragged: as an insert's.
+    fn drag_fx(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(d) = self.fx_drag.as_mut() else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.fx_drag = None;
+            cx.notify();
+            return;
+        }
+        let dy = f32::from(e.position.y) - d.origin;
+        if d.over.is_none() && dy.abs() < DRAG_START {
+            return;
+        }
+        let over = drag_place(d.from, d.count, dy);
+        if d.over != Some(over) {
+            d.over = Some(over);
+            cx.notify();
+        }
+    }
+
+    /// A press: an effect drag whose mouse-up never came ends where it
+    /// started, and the last drag's release is over (a guard: a press on a
+    /// slot starts a drag whose own drop sets the flag again).
+    fn cancel_fx_drag(&mut self, cx: &mut Context<Self>) {
+        self.fx_dragged = false;
+        if self.fx_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The mouse-up: a dragged effect lands at its new place (one edit),
+    /// unless its track's chain changed since the press (an Undo, the
+    /// Co-Producer: the place would name another effect). Back where it
+    /// was, or never dragged, nothing is sent.
+    fn drop_fx(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.fx_drag.take() else {
+            return;
+        };
+        cx.notify();
+        self.fx_dragged = d.over.is_some();
+        let Some(to) = d.over.filter(|to| *to != d.from) else {
+            return;
+        };
+        self.mixer.with(cx, |_, doc| {
+            if committed_chain(doc, d.lane).as_ref() == Some(&d.chain) {
+                doc.midi_fx_reorder(d.lane, d.from, to);
+            }
+        });
+    }
+
+    /// Whether this release ends a drag, not a click: true once, for the
+    /// release of a drag that moved.
+    pub(crate) fn take_fx_dragged(&mut self) -> bool {
+        std::mem::take(&mut self.fx_dragged)
     }
 
     fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
@@ -1293,6 +1509,10 @@ pub(crate) struct MidiParts {
     pub(crate) selected: bool,
     /// The MIDI FX section: the track R arms, or none.
     pub(crate) midi_fx: crate::midi_fx::Fx,
+    /// The name is the track's destination menu (the left pane's strip
+    /// with a track): the track's name, for "Destination of <track>".
+    /// Every other placement shows the name as text.
+    pub(crate) dest_menu: Option<String>,
 }
 
 /// One column in view (made and drawn once a frame each, so not boxed).
@@ -1469,6 +1689,7 @@ fn gather(
             }
             Column::Mixer(MixerColumn::Midi(x)) => midi_parts(
                 m,
+                d,
                 mixer,
                 Some(x),
                 m.midi_lane(d, x.id, p),
@@ -1479,7 +1700,7 @@ fn gather(
             // The left pane's own MIDI strip is not marked: it shows by
             // focus.
             Column::Track { lane, dest } => {
-                midi_parts(m, mixer, *dest, Some(lane), false, index).map(ColumnParts::Midi)
+                midi_parts(m, d, mixer, *dest, Some(lane), false, index).map(ColumnParts::Midi)
             }
         };
         strips.extend(part);
@@ -1612,7 +1833,9 @@ fn audio_parts(
         group,
         offset,
         midi_fx: m.shows_midi_fx(s).then(|| crate::midi_fx::Fx {
-            lane: m.midi_fx_lane(d, s, mixer.placement).map(FxLane::of),
+            lane: m
+                .midi_fx_lane(d, s, mixer.placement)
+                .map(|l| FxLane::of(d, l)),
             key: s.id,
             name: s.name.clone(),
             empty_help: NO_TRACK_THROUGH_STRIP,
@@ -1694,6 +1917,7 @@ fn vca_parts(m: &MixerModel, mixer: &MixerRef, vca: u64, index: usize) -> Option
 /// pan, fader, volume and M off and R still arming the track.
 fn midi_parts(
     m: &MixerModel,
+    d: &DocumentModel,
     mixer: &MixerRef,
     x: Option<&DestRow>,
     lane: Option<&LaneRow>,
@@ -1808,11 +2032,14 @@ fn midi_parts(
         activity: dest.map_or(0., |dest| m.midi_activity(dest)),
         selected,
         midi_fx: crate::midi_fx::Fx {
-            lane: lane.map(FxLane::of),
+            lane: lane.map(|l| FxLane::of(d, l)),
             key: midi_fx_key(dest, lane.map_or(0, |l| l.id)),
             name: name.clone(),
             empty_help: MidiStripLabels::NO_TRACK_HELP,
         },
+        dest_menu: lane
+            .filter(|_| mixer.placement == MixerPlacement::Strip)
+            .map(|l| l.name.clone()),
         name,
     })
 }
@@ -1867,6 +2094,16 @@ pub fn render(
         let v = view.read(cx);
         (v.mixer.clone(), v.appeared)
     };
+    // A MIDI FX list belongs to the popover it was opened in: once that
+    // closed, a popover opened later starts with its lists closed.
+    let settings = mixer.read(cx, |_, d| d.input_fx().settings()).flatten();
+    if view
+        .read(cx)
+        .fx_picker
+        .is_some_and(|(s, _)| Some(s) != settings)
+    {
+        view.update(cx, |v, _| v.fx_picker = None);
+    }
     // The poll's clock (the test platform's is its own).
     let now = cx.background_executor().now();
     let doc = mixer.doc;
@@ -1915,32 +2152,50 @@ pub fn render(
     let clip = area_scope.clip();
     let t = tokens();
     let dragging = weak.clone();
-    // An insert's drag follows the pointer anywhere in the window: these
-    // listeners are registered on every paint and see at the event whether
-    // an insert is pressed (the mouse-up may come before the frame after
-    // the press). They listen in the capture phase, so no element that
-    // stops the event can keep the drop from them; and a press while a drag
-    // is still open (its mouse-up was lost) ends that drag first, moving
-    // nothing.
+    // An insert's drag, and a MIDI FX slider's, follow the pointer
+    // anywhere in the window: these listeners are registered on every
+    // paint and see at the event whether one is pressed (the mouse-up may
+    // come before the frame after the press). They listen in the capture
+    // phase, so no element that stops the event can keep the drop from
+    // them; and a press while a drag is still open (its mouse-up was lost)
+    // ends that drag first: an insert moves nothing, a slider edits once.
     let listeners = canvas(
         |_, _, _| {},
         move |_, _, window, _| {
             let pressed = dragging.clone();
             window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    pressed.update(cx, |v, cx| v.cancel_insert_drag(cx)).ok();
+                    pressed
+                        .update(cx, |v, cx| {
+                            v.cancel_insert_drag(cx);
+                            v.cancel_fx_drag(cx);
+                            v.release_fx_slider(cx);
+                        })
+                        .ok();
                 }
             });
             let moved = dragging.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    moved.update(cx, |v, cx| v.drag_insert(e, cx)).ok();
+                    moved
+                        .update(cx, |v, cx| {
+                            v.drag_insert(e, cx);
+                            v.drag_fx(e, cx);
+                            v.move_fx_slider(e, cx);
+                        })
+                        .ok();
                 }
             });
             let dropped = dragging.clone();
             window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                    dropped.update(cx, |v, cx| v.drop_insert(cx)).ok();
+                    dropped
+                        .update(cx, |v, cx| {
+                            v.drop_insert(cx);
+                            v.drop_fx(cx);
+                            v.release_fx_slider(cx);
+                        })
+                        .ok();
                 }
             });
         },
@@ -2009,7 +2264,15 @@ fn strips_in(
     let Some(g) = mixer.read(cx, |m, d| gather(m, d, &mixer, size, scroll, now)) else {
         return div().into_any_element();
     };
+    // The chain of a dragged effect's track, as the document holds it now.
+    let fx_chain = view
+        .read(cx)
+        .fx_drag
+        .as_ref()
+        .and_then(|f| mixer.read(cx, |_, d| committed_chain(d, f.lane)).flatten());
     let weak = view.downgrade();
+    // The shown sequence, for the destination menu's owner.
+    let shown_seq = mixer.read(cx, |_, d| d.selected_seq()).flatten();
     // Boxes of strips that went are dropped (an edit in one ends).
     view.update(cx, |v, cx| {
         v.scroll = g.scroll;
@@ -2066,6 +2329,24 @@ fn strips_in(
             v.menu = None;
             v.submenu.clear();
         }
+        // The destination menu belongs to the track it opened on: once the
+        // strip shows another track (or sequence), it closes.
+        if let Some((key, StripMenu::MidiDest)) = v.menu {
+            let owner = v.dest_rows.as_ref();
+            let shows = g.strips.iter().any(|c| match c {
+                ColumnParts::Midi(x) => {
+                    x.midi_fx.key == key
+                        && x.dest_menu.is_some()
+                        && owner.is_some_and(|o| Some(o.lane) == x.lane && Some(o.seq) == shown_seq)
+                }
+                _ => false,
+            });
+            if !shows {
+                v.menu = None;
+                v.dest_rows = None;
+                v.submenu.clear();
+            }
+        }
         // The column a press holds went (the left pane's focus moved): its
         // drag ends, released once, not left touching.
         if g.pressed.is_some_and(|k| !g.keys.contains(&k)) {
@@ -2077,6 +2358,24 @@ fn strips_in(
             .is_some_and(|d| !g.keys.contains(&ColumnKey::Strip(d.strip)))
         {
             v.insert_drag = None;
+        }
+        // A dragged effect's strip went, or its track's chain changed (an
+        // Undo, the Co-Producer): the drag ends.
+        // The shared strip may show another track under the same key.
+        let shows_other = |d: &FxDrag| {
+            let shown = g.strips.iter().find_map(|c| match c {
+                ColumnParts::Midi(x) if x.midi_fx.key == d.key => Some(&x.midi_fx),
+                ColumnParts::Audio(s) => s.midi_fx.as_ref().filter(|f| f.key == d.key),
+                _ => None,
+            });
+            shown.is_some_and(|f| f.lane.as_ref().map(|l| l.id) != Some(d.lane))
+        };
+        if v.fx_drag.as_ref().is_some_and(|d| {
+            !g.keys.contains(&StripMenu::MidiFx.column(d.key))
+                || fx_chain.as_ref() != Some(&d.chain)
+                || shows_other(d)
+        }) {
+            v.fx_drag = None;
         }
         // The mixer ended the rename (a pane change committed it, the
         // strip or VCA went): the field goes.
@@ -2774,6 +3073,55 @@ fn group_tag(
     holder.into_any_element()
 }
 
+/// A pick of the left strip's destination menu for track `lane` of `seq`,
+/// judged against the track's destination as it is now (not as the menu
+/// was read): a pick of the current one edits nothing (Swift
+/// `MidiStrip.swift:236`). Answers whether it edited.
+pub fn pick_destination(d: &mut DocumentModel, seq: u64, lane: u64, pick: &RoutingPick) -> bool {
+    // The sequence the pick edits, read now: the shown one's tracks may
+    // be another sequence's.
+    let current = d
+        .session()
+        .lanes(seq)
+        .ok()
+        .and_then(|ls| ls.into_iter().find(|l| l.id == lane))
+        .map(|l| l.midi_dest);
+    if matches!(pick, RoutingPick::Dest(x) if current == Some(*x)) {
+        return false;
+    }
+    track_routing::pick(d, seq, lane, pick)
+}
+
+/// The left strip's open destination menu under its name (`key` is the
+/// strip's, `lane` the track it shows): the rows read as it opened; a
+/// pick closes it, then edits the track and sequence it opened on, and the
+/// checked row (the track's own) edits nothing (Swift
+/// `MidiStrip.swift:236`). Nothing while it is not open for `lane`.
+pub(crate) fn dest_popup(
+    view: &Entity<MixerView>,
+    key: u64,
+    lane: Option<u64>,
+    scope: &mut RegistryScope,
+    window: &Window,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let v = view.read(cx);
+    let open = match (&v.dest_rows, v.menu) {
+        (Some(o), Some((k, StripMenu::MidiDest))) if k == key && Some(o.lane) == lane => o.clone(),
+        _ => return vec![],
+    };
+    let mixer = v.mixer.clone();
+    let closing = view.downgrade();
+    let close: crate::input_picker::Close = Rc::new(move |_, cx| {
+        closing.update(cx, |v, cx| v.close_menu(cx)).ok();
+    });
+    let (seq, lane) = (open.seq, open.lane);
+    let choose = Rc::new(move |pick: &RoutingPick, _: &mut Window, cx: &mut App| {
+        mixer.with(cx, |_, d| pick_destination(d, seq, lane, pick));
+    });
+    crate::routing_picker::rows_popup("mixer-dest-menu", &open.rows, scope, window, close, choose)
+}
+
 /// A strip section's small heading (Swift `StripHeading`; not in the
 /// tree, as Swift hides it from VoiceOver).
 fn heading(text: &str) -> gpui::Div {
@@ -3335,7 +3683,6 @@ fn inserts(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let t = tokens();
     let gap = RowHeights::PART_GAP;
     let count = s.inserts.len();
     let drop = view
@@ -3353,17 +3700,7 @@ fn inserts(
         out = out.child(at(0., top(i), StripLayout::inner(), RowHeights::SLOT).child(el));
     }
     if let Some((from, to)) = drop.filter(|(from, to)| from != to) {
-        // Above the slot it moves before, below the one it moves after.
-        let y = if to < from {
-            top(to) - gap / 2.
-        } else {
-            top(to) + RowHeights::SLOT + gap / 2.
-        };
-        out = out.child(
-            at(0., y - 1., StripLayout::inner(), 2.)
-                .rounded(px(1.))
-                .bg(rgb(t.accent)),
-        );
+        out = out.child(drop_mark(from, to, top));
     }
     let label = SlotLabels::add_effect(&s.name);
     let face = AddFace {

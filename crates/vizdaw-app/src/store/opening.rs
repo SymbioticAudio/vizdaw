@@ -358,6 +358,7 @@ enum ReadAnswer {
     Aaf(Result<AafInfoRow, VizError>),
     Stems(Result<StemsInfoRow, VizError>),
     Midi(Result<MidiFileInfoRow, VizError>),
+    NoteInput(Result<u32, VizError>),
 }
 
 /// What a read was for.
@@ -396,6 +397,8 @@ pub(super) enum ReadFor {
         generation: u64,
         path: String,
     },
+    /// The played-note input's start (it opens ports).
+    NoteInput,
 }
 
 /// The MIDI file the import sheet shows (slice 7c), as read.
@@ -1205,6 +1208,14 @@ impl DocumentStore {
         self.read(ReadFor::WarmSources, move || ReadAnswer::Sources(r.run()));
     }
 
+    /// Starts the played-note input off the UI thread (it opens ports).
+    pub(super) fn start_note_input(&mut self) {
+        let core = self.core.clone();
+        self.read(ReadFor::NoteInput, move || {
+            ReadAnswer::NoteInput(core.note_input_start())
+        });
+    }
+
     /// The picker's sources new documents start with.
     pub fn input_sources(&self) -> &crate::lane_inputs::InputSources {
         &self.input_sources
@@ -1269,6 +1280,8 @@ impl DocumentStore {
                 }
                 self.start_audio_wave_read(doc);
             }
+            // A lost start is tried again later.
+            Some(ReadFor::NoteInput) => self.note_input.start_lost(std::time::Instant::now()),
             // A lost Normalize releases its document's lock.
             Some(ReadFor::Normalize(doc)) => {
                 if let Some(d) = self.documents.get_mut(&doc) {
@@ -1327,6 +1340,7 @@ impl DocumentStore {
                 }
             }
             (ReadFor::WarmSources, ReadAnswer::Sources(r)) => self.keep_sources(r),
+            (ReadFor::NoteInput, ReadAnswer::NoteInput(r)) => self.land_note_input(r),
             // A closed document's reply is dropped.
             (ReadFor::Normalize(doc), ReadAnswer::Normalize(r)) => {
                 if let Some(d) = self.documents.get_mut(&doc) {

@@ -1505,7 +1505,9 @@ impl AlertMark {
     }
 
     /// The first alert of `doc` or the store that was not showing then,
-    /// cleared, so no sheet opens for it.
+    /// cleared, so no sheet opens for it. Never a notice (the launch's
+    /// Recovered Recordings, `post_notice`): no job raised it, and it
+    /// waits for the user.
     pub(crate) fn take_new(&self, doc: DocId, cx: &mut App) -> Option<AlertItem> {
         AppState::global(cx).update(cx, |s, cx| {
             if let Some(d) = s.store.document_mut(doc)
@@ -1518,7 +1520,7 @@ impl AlertMark {
                 .store
                 .alerts()
                 .map(|(_, a)| a.id)
-                .find(|id| !self.0.contains(id))?;
+                .find(|id| !self.0.contains(id) && !s.store.is_notice(*id))?;
             cx.notify();
             s.store.take_alert_id(id)
         })
@@ -1530,7 +1532,7 @@ impl AlertMark {
                 .store
                 .alerts()
                 .map(|(_, a)| a.id)
-                .find(|id| !self.0.contains(id))?;
+                .find(|id| !self.0.contains(id) && !s.store.is_notice(*id))?;
             cx.notify();
             s.store.take_alert_id(id)
         })

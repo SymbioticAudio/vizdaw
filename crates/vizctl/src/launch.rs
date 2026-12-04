@@ -1,6 +1,6 @@
 //! `vizctl launch`: starts VizDAW with the control channel on, in a
-//! throwaway home (control spec §12): its own `HOME` and
-//! `CFFIXED_USER_HOME`, support folder (`VIZDAW_SUPPORT_DIR`), private
+//! throwaway home (control spec §12): its own `HOME`,
+//! `CFFIXED_USER_HOME` and `XDG_DATA_HOME`, support folder (`VIZDAW_SUPPORT_DIR`), private
 //! socket directory and log, no plugin scan. Waits until the channel
 //! answers.
 
@@ -313,6 +313,9 @@ pub fn launch(o: &LaunchOptions) -> Result<Launched, String> {
         // `~` through it (a bundled plug-in's own folder under
         // `~/Library`) stays in this home too.
         .env("CFFIXED_USER_HOME", &home)
+        // The desktop's Trash (Linux) and data folders stay in this home
+        // too, whatever the caller's environment says (slice 10r Task 13).
+        .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("VIZDAW_SUPPORT_DIR", &support)
         // Untitled projects' scratch packages, and the lost recordings
         // the app looks for at launch, stay in this home (plan 5c Task 10).

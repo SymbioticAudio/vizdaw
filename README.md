@@ -57,12 +57,17 @@ being ported from it in stages ("slices").
 - **Customize Transport Bar** (View menu): drag items onto, along and off the
   bar, size them, and add command buttons.
 
+**Recovered recordings:** if VizDAW quits or crashes while an untitled song is
+recording, the next launch moves the takes to the Recovered Recordings folder
+and tells you once: `~/Library/Application Support/VizDAW/Recovered Recordings`
+on macOS, `~/.local/share/vizdaw/Recovered Recordings` on Linux. If you never
+saw the message, look there.
+
 ## Not yet in the new app
 
 These worked in the retired Swift app and are still to be ported:
 
 - User themes.
-- The settings of each MIDI input effect.
 
 On Linux, live audio and MIDI input and output wait for the PipeWire and
 ALSA work (host track H3); until then the Linux app runs on an offline

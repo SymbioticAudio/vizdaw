@@ -10,17 +10,25 @@
 //!   neither it nor a slot opens anything (the status line says so, the
 //!   model's rule).
 //! - The popover's top row is the effect's title, the Bypass toggle and
-//!   Remove. The per-effect controls and the drag-reorder of slots wait
-//!   for a later slice.
+//!   Remove; the effect's controls follow ([`settings`]). It shows only
+//!   while its track is the open one (slice 10r pre-flight F3).
+//! - A slot is dragged to another place as an insert is: lifted, the place
+//!   it would land at marked, one reorder at the drop ([`FxDrag`]). Its
+//!   release is no click: it opens no popover and flips no bypass.
 //!
 //! Every click first makes its own strip's track the open one ([`focus`]),
 //! so an edit never lands on a previously focused track's chain, and the
 //! slots are drawn and hit at the heights of the same chain
-//! ([`RowHeights::midi_fx`] over `chain.len()`).
+//! ([`RowHeights::midi_fx`] over `chain.len()`). A held slider's draft
+//! shows in its slot ([`DocumentModel::midi_fx_chain`]).
 
+pub(crate) mod settings;
+
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px, rgb,
+    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, WeakEntity, Window,
+    anchored, deferred, div, px, rgb,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
@@ -31,15 +39,20 @@ use vizdaw_ffi::input_fx::InputFxRow;
 use vizdaw_ffi::snapshot::LaneRow;
 
 use crate::control::channel_on;
-use crate::controls::{self, MixerRef};
-use crate::icons::{SIZE, icon};
-use crate::mixer_view::{MenuEntry, MixerView, StripMenu, at, heading_lit, popup};
+use crate::controls::MixerRef;
+use crate::mixer_view::{
+    FxDrag, MenuEntry, MixerView, StripMenu, at, drop_mark, heading_lit, popup,
+};
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
 use crate::transport_bar::colors;
 
 /// The popover's width (`S/InputFxSettings.swift:28`).
 const POPOVER_WIDTH: f32 = 260.;
+/// The popover's distance from the window's edges at least.
+const MARGIN: f32 = 8.;
+/// A dragged slot, lifted: drawn at this opacity with the accent edge.
+const LIFTED: f32 = 0.6;
 /// The bypass dot's size and its hit area's width.
 const DOT: f32 = 6.;
 const DOT_HIT: f32 = 20.;
@@ -56,11 +69,12 @@ pub(crate) struct FxLane {
 }
 
 impl FxLane {
-    pub(crate) fn of(l: &LaneRow) -> Self {
+    /// `l` as `d` shows it: a held slider's draft in its row.
+    pub(crate) fn of(d: &DocumentModel, l: &LaneRow) -> Self {
         FxLane {
             id: l.id,
             name: l.name.clone(),
-            chain: l.input_fx.clone(),
+            chain: d.midi_fx_chain(l),
             lit: is_lit(l),
         }
     }
@@ -125,9 +139,20 @@ pub(crate) fn section(
             .child(at(0., top(0), inner, RowHeights::ADD).child(face))
             .into_any_element();
     };
+    // A slot of this section dragged: lifted, and the place it would
+    // land at marked.
+    let drag = view
+        .read(cx)
+        .fx_drag()
+        .filter(|d| d.key == x.key && d.lane == lane.id)
+        .and_then(|d: FxDrag| d.over.map(|to| (d.from, to)));
     for (i, row) in lane.chain.iter().enumerate() {
-        let el = slot(view, x.key, lane, i, row, p, scope, window, cx);
+        let lifted = drag.is_some_and(|(from, _)| from == i);
+        let el = slot(view, x.key, lane, i, row, lifted, p, scope, window, cx);
         out = out.child(at(0., top(i), inner, RowHeights::SLOT).child(el));
+    }
+    if let Some((from, to)) = drag.filter(|(from, to)| from != to) {
+        out = out.child(drop_mark(from, to, top));
     }
     if lane.chain.len() < MAX_EFFECTS {
         let (id, key) = (lane.id, x.key);
@@ -224,7 +249,8 @@ fn plus_face(
 }
 
 /// Slot `i`: the dot, the title and the summary; the settings popover
-/// hangs under it while it shows them.
+/// hangs under it while it shows them. A press may drag it (`lifted`
+/// while it is dragged).
 #[allow(clippy::too_many_arguments)]
 fn slot(
     view: &Entity<MixerView>,
@@ -232,6 +258,7 @@ fn slot(
     lane: &FxLane,
     i: usize,
     row: &InputFxRow,
+    lifted: bool,
     p: MixerPlacement,
     scope: &mut RegistryScope,
     window: &Window,
@@ -249,7 +276,7 @@ fn slot(
     } else {
         format!("Bypass {name}")
     };
-    let dot_mixer = mixer.clone();
+    let (dot_mixer, dot_view) = (mixer.clone(), view.downgrade());
     let dot = div()
         .id(gpui::ElementId::Name(
             format!("midi-fx-dot:{key}:{i}").into(),
@@ -269,8 +296,11 @@ fn slot(
         })))
         .child(scope.control("button", &dot_label, true))
         .on_click(move |_, _, cx| {
-            dot_mixer.with(cx, |_, d| d.midi_fx_toggle_bypass(i, id));
             cx.stop_propagation();
+            if dragged(&dot_view, cx) {
+                return;
+            }
+            dot_mixer.with(cx, |_, d| d.midi_fx_toggle_bypass(i, id));
         });
     let dot = crate::sheet_host::with_help(dot, dot_label.clone());
     let mut title_el = div()
@@ -282,7 +312,7 @@ fn slot(
     if row.bypass {
         title_el = title_el.line_through();
     }
-    let click_mixer = mixer.clone();
+    let (click_mixer, click_view, press_view) = (mixer.clone(), view.downgrade(), view.downgrade());
     let face = div()
         .id(gpui::ElementId::Name(
             format!("midi-fx-slot:{key}:{i}").into(),
@@ -299,6 +329,7 @@ fn slot(
         .bg(rgb(t.surface_inset))
         .border_1()
         .border_color(t.separator)
+        .when(lifted, |d| d.opacity(LIFTED).border_color(rgb(t.accent)))
         .cursor_pointer()
         .child(dot)
         .child(title_el)
@@ -320,32 +351,53 @@ fn slot(
             Some(if row.bypass { "bypassed" } else { "on" }),
             false,
         ))
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+            press_view
+                .update(cx, |v, cx| v.press_fx(key, id, i, e.position.y, cx))
+                .ok();
+        })
         .on_click(move |_, _, cx| {
+            if dragged(&click_view, cx) {
+                return;
+            }
             let on = channel_on(cx);
             click_mixer.with(cx, |_, d| d.midi_fx_click_slot(i, id, key, p, on));
         });
     let face = crate::sheet_host::with_help(face, face_label);
+    // Only over the track it was opened on: two tracks can share a strip
+    // (pre-flight F3).
     let shows = mixer
-        .read(cx, |_, d| d.midi_fx_shows_settings(key, i, p))
+        .read(cx, |_, d| {
+            d.midi_fx_shows_settings(key, i, p) && d.input_fx().lane() == Some(id)
+        })
         .unwrap_or(false);
     let mut holder = div().relative().size_full().child(face);
     if shows {
-        holder = holder.children(popover(&mixer, id, i, row, scope, window));
+        holder = holder.children(popover(view, id, i, row, scope, window, cx));
     }
     holder.into_any_element()
 }
 
+/// This click is the release of a drag (pre-flight F14: GPUI still calls
+/// it a click when the drag came back to its own slot).
+fn dragged(view: &WeakEntity<MixerView>, cx: &mut App) -> bool {
+    view.update(cx, |v, _| v.take_fx_dragged()).unwrap_or(false)
+}
+
 /// The settings popover under its slot: a backdrop whose press closes it,
-/// and the card with its top row (the title, Bypass, Remove).
+/// and the card: its top row (the title, Bypass, Remove), then the
+/// effect's controls. A card taller than the window scrolls.
 fn popover(
-    mixer: &MixerRef,
+    view: &Entity<MixerView>,
     lane: u64,
     i: usize,
     row: &InputFxRow,
     scope: &mut RegistryScope,
     window: &Window,
+    cx: &App,
 ) -> Vec<AnyElement> {
     let t = tokens();
+    let mixer = &view.read(cx).mixer;
     let name = title(&row.kind);
     let size = window.viewport_size();
     let closing = mixer.clone();
@@ -380,45 +432,26 @@ fn popover(
         },
     );
     let remove_label = format!("Remove {name}");
-    let remove = crate::sheet_host::with_help(
-        div()
-            .id(("midi-fx-remove", i))
-            .relative()
-            .flex_none()
-            .size(px(controls::toggle::SIDE as f32))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .text_color(rgb(t.text_secondary))
-            .child(icon(scope, AppIcon::Remove, SIZE))
-            .child(scope.control("button", &remove_label, true))
-            .on_click(move |_, _, cx| {
-                removing.with(cx, |_, d| {
-                    focus(d, lane);
-                    d.midi_fx_remove(i);
-                    d.midi_fx_close_settings();
-                });
-                cx.stop_propagation();
-            }),
-        remove_label.clone(),
+    let remove = settings::icon_button(
+        gpui::ElementId::NamedInteger("midi-fx-remove".into(), i as u64),
+        AppIcon::Remove,
+        &remove_label,
+        &remove_label,
+        true,
+        scope,
+        move |_, cx| {
+            removing.with(cx, |_, d| {
+                focus(d, lane);
+                d.midi_fx_remove(i);
+                d.midi_fx_close_settings();
+            });
+        },
     );
-    let card = div()
-        .id("midi-fx-popover")
-        .occlude()
-        .w(px(POPOVER_WIDTH))
-        .p_3()
+    let top = div()
         .flex()
         .flex_row()
         .items_center()
         .gap_2()
-        .text_size(px(10.))
-        .bg(rgb(colors::list()))
-        .border_1()
-        .border_color(t.separator)
-        .rounded_md()
-        .shadow_md()
-        .text_color(rgb(t.text_primary))
         .child(
             div()
                 .relative()
@@ -430,11 +463,38 @@ fn popover(
         )
         .child(toggle)
         .child(remove);
+    let controls = settings::controls(view, lane, i, &row.kind, scope, window, cx);
+    let card = div()
+        .id("midi-fx-popover")
+        .occlude()
+        .w(px(POPOVER_WIDTH))
+        .max_h(size.height - px(2. * MARGIN))
+        .overflow_y_scroll()
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .text_size(px(10.))
+        .bg(rgb(colors::list()))
+        .border_1()
+        .border_color(t.separator)
+        .rounded_md()
+        .shadow_md()
+        .text_color(rgb(t.text_primary))
+        .child(top)
+        .child(controls);
     let list = div()
         .absolute()
         .top_full()
         .left_0()
-        .child(deferred(anchored().snap_to_window().child(card)).with_priority(2))
+        .child(
+            deferred(
+                anchored()
+                    .snap_to_window_with_margin(px(MARGIN))
+                    .child(card),
+            )
+            .with_priority(2),
+        )
         .into_any_element();
     vec![backdrop, list]
 }

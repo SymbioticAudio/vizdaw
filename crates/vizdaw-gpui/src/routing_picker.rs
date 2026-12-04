@@ -18,7 +18,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, rgb,
 };
 use vizdaw_app::track_routing::{
@@ -41,8 +41,14 @@ pub fn routing_label(lane: &LaneRow) -> String {
     if lane.kind == TrackKindRow::Audio {
         format!("Output of {}", lane.name)
     } else {
-        format!("Destination of {}", lane.name)
+        destination_label(&lane.name)
     }
+}
+
+/// "Destination of <track>": the track header's row and the left strip's
+/// name.
+pub fn destination_label(track: &str) -> String {
+    format!("Destination of {track}")
 }
 
 /// Track `lane`'s routing row, with its picker's list when `open` holds
@@ -97,6 +103,37 @@ fn popup(
     window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> Vec<AnyElement> {
+    let weak = cx.entity().downgrade();
+    let closing = weak.clone();
+    let close: Close = Rc::new(move |_, cx| {
+        closing
+            .update(cx, |this, cx| {
+                this.track_headers_mut().routing_picker = None;
+                cx.notify();
+            })
+            .ok();
+    });
+    let choose = Rc::new(move |pick: &RoutingPick, _: &mut Window, cx: &mut App| {
+        weak.update(cx, |this, cx| this.pick_routing(lane, pick, cx))
+            .ok();
+    });
+    rows_popup("routing-picker", rows, scope, window, close, choose)
+}
+
+/// What a routing picker calls with the pick made.
+pub(crate) type ChoosePick = Rc<dyn Fn(&RoutingPick, &mut Window, &mut App)>;
+
+/// A routing picker's list for any owner: `rows` on the input picker's
+/// popup (a title, a separator or a disabled row picks nothing); a pick
+/// closes the list, then calls `choose` with it.
+pub(crate) fn rows_popup(
+    id: &'static str,
+    rows: &[RoutingRow],
+    scope: &mut RegistryScope,
+    window: &Window,
+    close: Close,
+    choose: ChoosePick,
+) -> Vec<AnyElement> {
     let items = rows
         .iter()
         .map(|r| match r {
@@ -117,24 +154,12 @@ fn popup(
             })
             .collect(),
     );
-    let weak = cx.entity().downgrade();
-    let closing = weak.clone();
-    let close: Close = Rc::new(move |_, cx| {
-        closing
-            .update(cx, |this, cx| {
-                this.track_headers_mut().routing_picker = None;
-                cx.notify();
-            })
-            .ok();
-    });
-    let choose: ChooseAt = Rc::new(move |n, _, cx| {
+    let at: ChooseAt = Rc::new(move |n, window, cx| {
         if let Some(Some(pick)) = picks.get(n) {
-            let pick = pick.clone();
-            weak.update(cx, |this, cx| this.pick_routing(lane, &pick, cx))
-                .ok();
+            choose(pick, window, cx);
         }
     });
-    input_picker::items_popup("routing-picker", items, scope, window, close, choose)
+    input_picker::items_popup(id, items, scope, window, close, at)
 }
 
 impl DocumentWindow {

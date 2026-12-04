@@ -5,7 +5,7 @@
 //! Space in it does not play. A tab whose slice has not come shows
 //! "`<Tab>` comes in a later version.".
 
-mod co_producer;
+pub(crate) mod co_producer;
 mod editing;
 mod keys;
 mod plugins;
