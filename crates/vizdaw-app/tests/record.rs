@@ -1361,3 +1361,18 @@ fn set_punch_text_while_the_popover_is_closed_leaves_no_draft() {
     m.set_punch_text(TransportField::PunchOut, "9");
     assert!(!m.has_open_punch_draft());
 }
+
+/// No test in this crate reaches the desktop's Trash (slice 10r Task 13
+/// review M9): the core is built with its test hooks, as under `cargo test
+/// --workspace`, so a real session's platform Trash refuses. The path does
+/// not exist, so a build without the hooks fails here before any Trash is
+/// touched.
+#[test]
+fn no_test_reaches_the_desktops_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("never-made.caf");
+    assert_eq!(
+        vizdaw_ffi::retention::trash(None, &missing),
+        Err("no trash folder in tests".to_string())
+    );
+}

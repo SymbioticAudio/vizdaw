@@ -65,6 +65,9 @@ libc = "0.2"
 screenshot = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
+# The core's test hooks, as under `cargo test --workspace`: no test of this
+# crate reaches the desktop's Trash, support folder or scratch folder.
+core-ffi = { path = "../core-ffi", features = ["test-hooks"] }
 tempfile = "3"
 vizdaw-app = { path = "../vizdaw-app", features = ["test-support"] }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "f4fe0be1f8c7974db07e01c5cd05bee0cf4eb8d9", features = ["test-support"] }

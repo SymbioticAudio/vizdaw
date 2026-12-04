@@ -576,7 +576,45 @@ fn between_two_real_disks() {
         let t = tempfile::tempdir().unwrap();
         let take = fs::canonicalize(t.path()).unwrap().join("z.caf");
         fs::write(&take, b"z").unwrap();
-        move_to_trash(&s.places, &take).unwrap();
+        // Review M10: a regression must not leave a Trash at that disk's
+        // top. What this call would have made there is looked for, and
+        // removed: only folders that were not there, and only `z` entries.
+        let top = mount_top(&take).unwrap();
+        let theirs = [
+            top.join(format!(".Trash-{}", uid())),
+            top.join(".Trash").join(uid().to_string()),
+        ];
+        let existed = theirs.clone().map(|d| fs::symlink_metadata(d).is_ok());
+        let listed = |d: &Path| [names(&d.join("files")), names(&d.join("info"))];
+        let before = theirs.clone().map(|d| listed(&d));
+        let moved = move_to_trash(&s.places, &take);
+        let mut left = Vec::new();
+        for ((dir, existed), before) in theirs.iter().zip(existed).zip(before) {
+            if !existed && fs::symlink_metadata(dir).is_ok() {
+                let _ = fs::remove_dir_all(dir);
+                left.push(dir.clone());
+            } else if existed {
+                // Only new entries of this take's name: the rest is the user's.
+                for (sub, before) in ["files", "info"].into_iter().zip(before) {
+                    for name in names(&dir.join(sub)) {
+                        let b = name.as_bytes();
+                        if !before.contains(&name)
+                            && (b.starts_with(b"z.caf") || b.starts_with(b"z "))
+                        {
+                            let at = dir.join(sub).join(&name);
+                            let _ = fs::remove_file(&at);
+                            left.push(at);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            left,
+            Vec::<PathBuf>::new(),
+            "made at the top of the temporary disk"
+        );
+        moved.unwrap();
         assert_eq!(fs::read(s.trash().join("files/z.caf")).unwrap(), b"z");
         assert_eq!(info_path(&info(s.trash(), "z.caf")), take.to_string_lossy());
     } else {
