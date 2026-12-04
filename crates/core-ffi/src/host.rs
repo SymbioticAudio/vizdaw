@@ -61,22 +61,26 @@ fn same_rate(a: f64, b: f64) -> bool {
 /// rebuilds the host at it, with the regions muted when it is not the
 /// project's (H3 Task 8 review Minor 1).
 ///
-/// `reported` is the pair this host, or the one it was rebuilt from,
-/// reported: the same pair is not reported again (H3 Task 9 review I1). A
-/// rebuild opens output-only and its input open comes after; when the two
-/// shapes land on different rates (an input device that drives the graph
-/// at its own rate) every input open would report the same change and
-/// every report rebuild. So such a host is rebuilt once, then runs at the
-/// output's rate as it did before reopens were reported.
+/// A report sets `reported`, the pair the rebuild carries. A rebuild
+/// opens output-only and its input open comes after; when the two shapes
+/// land on different rates (an input device that drives the graph at its
+/// own rate) every input open would report the same change and every
+/// report rebuild (H3 Task 9 review I1). So the rebuilt host holds the
+/// carried pair back for its own input open only (`held`, taken by the
+/// first open, dropped when that open is done): that open lands on it and
+/// is not reported, and the host runs at the output's rate as it did
+/// before reopens were reported. The same change coming back later is
+/// reported again, and again rebuilds once (re-review I1).
 #[cfg(any(target_os = "macos", target_os = "linux", feature = "test-hooks"))]
 fn note_reopened_rate(
     injected: &mut Vec<BackendEvent>,
     reported: &mut Option<(f64, f64)>,
+    held: &mut Option<(f64, f64)>,
     running: f64,
     opened: f64,
 ) {
     let known = |(r, o): (f64, f64)| same_rate(r, running) && same_rate(o, opened);
-    if same_rate(opened, running) || reported.is_some_and(known) {
+    if same_rate(opened, running) || held.take().is_some_and(known) {
         return;
     }
     *reported = Some((running, opened));
@@ -89,8 +93,8 @@ fn note_reopened_rate(
 #[cfg(feature = "test-hooks")]
 static FAKE_INPUT_RATE_BITS: AtomicU64 = AtomicU64::new(0);
 
-/// Makes offline input opens from now on land at `rate` (test hook); 0:
-/// at the host's rate.
+/// Makes offline input opens from now on land at `rate` (test hook), at
+/// once or on the input thread; 0: at the host's rate.
 #[cfg(feature = "test-hooks")]
 pub fn set_fake_input_rate(rate: f64) {
     FAKE_INPUT_RATE_BITS.store(rate.to_bits(), Ordering::Relaxed);
@@ -2040,14 +2044,20 @@ struct Host {
     /// Events queued by the `simulate_event` test hook, and the new rate
     /// a reopen landed on ([`note_reopened_rate`]).
     injected: Vec<BackendEvent>,
-    /// The (running, opened) rate pair a reopen of this host, or of the
-    /// host it was rebuilt from, reported: not reported again
-    /// ([`note_reopened_rate`]).
+    /// The (running, opened) rate pair a reopen of this host reported: a
+    /// rebuild carries it ([`note_reopened_rate`]).
     #[cfg_attr(
         not(any(target_os = "macos", target_os = "linux", feature = "test-hooks")),
         allow(dead_code)
     )]
     reported_rates: Option<(f64, f64)>,
+    /// The pair the host this one was rebuilt from reported, held back for
+    /// the rebuild's own input open only ([`note_reopened_rate`]).
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux", feature = "test-hooks")),
+        allow(dead_code)
+    )]
+    held_rates: Option<(f64, f64)>,
     /// What the output's input offers.
     inputs: InputInfo,
     /// A live output has its input open (an offline one: the input it
@@ -2217,6 +2227,7 @@ impl Host {
             log,
             injected: Vec::new(),
             reported_rates: None,
+            held_rates: None,
             inputs: InputInfo::default(),
             input_open: false,
             input_changes: 0,
@@ -2371,15 +2382,7 @@ impl Host {
             }
             #[cfg(feature = "test-hooks")]
             if want {
-                let rate = f64::from_bits(FAKE_INPUT_RATE_BITS.load(Ordering::Relaxed));
-                if rate > 0.0 {
-                    note_reopened_rate(
-                        &mut self.injected,
-                        &mut self.reported_rates,
-                        self.sample_rate,
-                        rate,
-                    );
-                }
+                self.note_fake_input_rate();
             }
         }
         self.input_open = want;
@@ -2447,6 +2450,22 @@ impl Host {
         }
     }
 
+    /// An offline input open landing at the test hook's rate, as a device
+    /// open does ([`set_fake_input_rate`]).
+    #[cfg(feature = "test-hooks")]
+    fn note_fake_input_rate(&mut self) {
+        let rate = f64::from_bits(FAKE_INPUT_RATE_BITS.load(Ordering::Relaxed));
+        if rate > 0.0 {
+            note_reopened_rate(
+                &mut self.injected,
+                &mut self.reported_rates,
+                &mut self.held_rates,
+                self.sample_rate,
+                rate,
+            );
+        }
+    }
+
     /// Takes what the input thread found (under the host lock), then
     /// applies what was asked meanwhile.
     fn finish_job(&mut self, want: bool, done: Opened) {
@@ -2463,6 +2482,7 @@ impl Host {
                 note_reopened_rate(
                     &mut self.injected,
                     &mut self.reported_rates,
+                    &mut self.held_rates,
                     self.sample_rate,
                     info.sample_rate,
                 );
@@ -2507,9 +2527,16 @@ impl Host {
                 self.input_open = false;
             }
             #[cfg(feature = "test-hooks")]
-            Opened::Fake => self.input_open = want,
+            Opened::Fake => {
+                self.input_open = want;
+                if want {
+                    self.note_fake_input_rate();
+                }
+            }
         }
         let _ = want;
+        // The rebuild's own input open is done (re-review I1).
+        self.held_rates = None;
         if let Some(j) = job.as_ref().filter(|j| j.want && self.input_open) {
             self.opened_device = j.device.clone();
         }
@@ -2717,6 +2744,7 @@ impl Host {
                 note_reopened_rate(
                     &mut self.injected,
                     &mut self.reported_rates,
+                    &mut self.held_rates,
                     self.sample_rate,
                     info.sample_rate,
                 );
@@ -2941,9 +2969,10 @@ fn rebuild(
         let _ = release.recv_timeout(Duration::from_secs(30));
     }
     let mut new = Host::create(project_rate(doc))?;
-    // Before its input opens below: that open may land on the pair that
-    // brought this rebuild (Task 9 review I1).
-    new.reported_rates = reported_rates;
+    // Held back for its own input open below, which may land on the pair
+    // that brought this rebuild (Task 9 review I1), and for nothing later
+    // (re-review I1).
+    new.held_rates = reported_rates;
     // Without the host lock (a cold CoreMIDI server is slow; M7: live
     // hosts only). Parked: once the new host is in, off this thread.
     if new.is_live() && !park {
@@ -2952,6 +2981,11 @@ fn rebuild(
     }
     new.attach(owner, plugins);
     new.ensure_input(wants_audio_input(doc, seq));
+    // Opened already, or no input open at all: nothing to hold back.
+    // Opening on the input thread: `finish_job` drops it.
+    if new.job.is_none() {
+        new.held_rates = None;
+    }
     // Automated values held while stopped survive the rebuild (Plan 4d
     // Ruling 13, final review Minor 1).
     if let Some(o) = overrides {
