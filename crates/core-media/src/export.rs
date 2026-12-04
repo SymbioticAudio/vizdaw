@@ -9,8 +9,8 @@
 //! error removes the partial; nothing else is ever removed.
 //!
 //! A rate change goes through the [`MediaImporter`]'s decoder (macOS:
-//! ExtAudioFile); the CAF importer converts nothing, so on other platforms
-//! an export at another rate fails cleanly.
+//! ExtAudioFile; elsewhere `FileImporter`'s converter); the CAF importer
+//! converts nothing, so through it an export at another rate fails cleanly.
 
 use crate::MediaError;
 use crate::caf::{CafReader, CafWriter, INT16_SCALE, INT24_SCALE, Tpdf, WriteMode, quantize};
@@ -609,7 +609,7 @@ impl Drop for PartialGuard {
 }
 
 /// `n` frames at `from` Hz in frames at `to` Hz, rounded.
-fn scale_frames(n: u64, from: u32, to: u32) -> u64 {
+pub(crate) fn scale_frames(n: u64, from: u32, to: u32) -> u64 {
     if from == to || from == 0 {
         return n;
     }

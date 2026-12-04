@@ -212,11 +212,21 @@ fn what_the_reader_does_not_read_says_so() {
     let file = |fmt: Vec<u8>| wav(&fmt, &[], &data);
     let good = plain(1, 1, 48_000, 16);
 
+    // Depths that exist, but not with that tag.
+    let left = "isn't read; use 8, 16, 24 or 32-bit PCM or 32 or 64-bit float";
     refused(
-        &file(plain(1, 1, 48_000, 8)),
-        "8-bit WAV isn't read; use 16, 24 or 32-bit PCM or 32-bit float",
+        &file(plain(1, 1, 48_000, 64)),
+        &format!("64-bit WAV {left}"),
     );
-    refused(&file(plain(3, 1, 48_000, 64)), "64-bit WAV isn't read");
+    refused(
+        &file(plain(3, 1, 48_000, 16)),
+        &format!("16-bit WAV {left}"),
+    );
+    refused(&file(plain(3, 1, 48_000, 8)), &format!("8-bit WAV {left}"));
+    refused(
+        &file(plain(1, 1, 48_000, 12)),
+        &format!("12-bit WAV {left}"),
+    );
     refused(
         &file(plain(0x0055, 1, 48_000, 16)),
         "a compressed WAV (format 85) isn't read",
@@ -238,11 +248,6 @@ fn what_the_reader_does_not_read_says_so() {
         refused(&file(extensible(1, 1, 48_000, 24, valid)), "valid bits");
     }
 
-    for id in [b"RF64", b"BW64"] {
-        let mut b = file(good.clone());
-        b[..4].copy_from_slice(id);
-        refused(&b, "WAV files over 4 GB (RF64) aren't read yet");
-    }
     refused(b"", "not a WAV file");
     refused(b"RIFF\0\0\0\0WAV", "not a WAV file");
     refused(b"RIFF\0\0\0\0AVI LIST", "not a WAV file");
@@ -277,6 +282,198 @@ fn what_the_reader_does_not_read_says_so() {
 
     let empty: (&[u8; 4], &[u8]) = (b"junk", b"");
     refused(&wav(&good, &vec![empty; 1025], &data), "too many chunks");
+}
+
+#[test]
+fn eight_bit_and_sixty_four_bit_read() {
+    // 8-bit PCM is unsigned: 0 is full negative, 128 silence.
+    let u8s = wav(&plain(1, 1, 48_000, 8), &[], &[0u8, 128, 192]);
+    assert_eq!(all(&open(&u8s).unwrap()), [-1.0, 0.0, 0.5]);
+    assert_eq!(open(&u8s).unwrap().info().encoding, WavEncoding::UInt8);
+    // The top of the range, and two channels staying in order.
+    let two = wav(&plain(1, 2, 48_000, 8), &[], &[255, 1, 64, 128]);
+    assert_eq!(
+        all(&open(&two).unwrap()),
+        [127.0 / 128.0, -127.0 / 128.0, -0.5, 0.0]
+    );
+    let f64s: Vec<u8> = [-1.0f64, 0.0, 0.5]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let r = open(&wav(&plain(3, 1, 48_000, 64), &[], &f64s)).unwrap();
+    assert_eq!(r.info().encoding, WavEncoding::Float64);
+    assert_eq!(all(&r), [-1.0, 0.0, 0.5]);
+    // Through 0xFFFE too, and a double that doesn't fit an f32 exactly.
+    let f64s: Vec<u8> = [0.1f64, -0.3]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let r = open(&wav(&extensible(3, 1, 48_000, 64, 64), &[], &f64s)).unwrap();
+    assert_eq!(all(&r), [0.1f64 as f32, -0.3f64 as f32]);
+    let r = open(&wav(&extensible(1, 1, 48_000, 8, 8), &[], &[0, 128, 192])).unwrap();
+    assert_eq!(all(&r), [-1.0, 0.0, 0.5]);
+}
+
+/// An RF64 or BW64 file: `ds64` first with `data_size` in it, then `fmt `,
+/// then `data` saying `field` and holding `data`, then `after`.
+fn rf64(
+    id: &[u8; 4],
+    ds64_data: u64,
+    field: u32,
+    fmt: &[u8],
+    data: &[u8],
+    after: &[u8],
+) -> Vec<u8> {
+    let mut ds = Vec::new();
+    ds.extend_from_slice(&0u64.to_le_bytes());
+    ds.extend_from_slice(&ds64_data.to_le_bytes());
+    ds.extend_from_slice(&0u64.to_le_bytes());
+    ds.extend_from_slice(&0u32.to_le_bytes());
+    rf64_with(id, &ds, field, fmt, data, after)
+}
+
+/// As [`rf64`], with the whole `ds64` body given.
+fn rf64_with(
+    id: &[u8; 4],
+    ds: &[u8],
+    field: u32,
+    fmt: &[u8],
+    data: &[u8],
+    after: &[u8],
+) -> Vec<u8> {
+    let mut out = id.to_vec();
+    out.extend_from_slice(&u32::MAX.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    for (id, body) in [(b"ds64", ds), (b"fmt ", fmt)] {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            out.push(0);
+        }
+    }
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&field.to_le_bytes());
+    out.extend_from_slice(data);
+    out.extend_from_slice(after);
+    out
+}
+
+#[test]
+fn rf64_takes_its_size_from_ds64() {
+    let data = le16(&[8192, -8192, 16384, -16384, 4096, -4096]);
+    let fmt = plain(1, 2, 48_000, 16);
+    for id in [b"RF64", b"BW64"] {
+        // `data` says "see ds64"; a LIST chunk follows the audio.
+        let b = rf64(
+            id,
+            data.len() as u64,
+            u32::MAX,
+            &fmt,
+            &data,
+            b"LIST\x08\0\0\0abcdefgh",
+        );
+        let r = open(&b).unwrap();
+        assert_eq!(
+            (r.info().sample_rate, r.info().channels, r.info().frames),
+            (48_000, 2, 3)
+        );
+        assert_eq!(all(&r), [0.25, -0.25, 0.5, -0.5, 0.125, -0.125]);
+        // The size in ds64 is used only when `data` asks for it: a size
+        // written there wins (a short one stops early).
+        let b = rf64(id, 1 << 40, 8, &fmt, &data, b"");
+        assert_eq!(all(&open(&b).unwrap()), [0.25, -0.25, 0.5, -0.5]);
+        let b = rf64(id, 4, u32::MAX, &fmt, &data, b"");
+        assert_eq!(all(&open(&b).unwrap()), [0.25, -0.25]);
+    }
+    // More than the 28 bytes: the rest is skipped, as is an odd length.
+    for extra in [8usize, 9] {
+        let mut ds = Vec::new();
+        ds.extend_from_slice(&0u64.to_le_bytes());
+        ds.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        ds.extend_from_slice(&[0; 12]);
+        ds.extend_from_slice(&vec![0xEE; extra]);
+        let b = rf64_with(b"RF64", &ds, u32::MAX, &fmt, &data, b"LIST\0\0\0\0");
+        assert_eq!(open(&b).unwrap().info().frames, 3, "{extra} extra bytes");
+        assert_eq!(all(&open(&b).unwrap())[5], -0.125);
+    }
+}
+
+#[test]
+fn rf64_reads_past_four_gigabytes() {
+    // A sparse file: a JUNK chunk of 4 GiB (its size is 0xFFFFFFFF, and a
+    // pad byte follows) comes before `data`, which sits past 32 bits.
+    use std::io::{Seek, SeekFrom, Write};
+    let fmt = plain(1, 1, 48_000, 16);
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("x.wav");
+    let b = rf64(b"RF64", 6, u32::MAX, &fmt, &le16(&[-32768, 0, 16384]), b"");
+    let at = b.len() - 8 - 6;
+    let mut f = std::fs::File::create(&p).unwrap();
+    f.write_all(&b[..at]).unwrap();
+    f.write_all(b"JUNK").unwrap();
+    f.write_all(&u32::MAX.to_le_bytes()).unwrap();
+    let data_at = at as u64 + 8 + (1u64 << 32);
+    f.seek(SeekFrom::Start(data_at)).unwrap();
+    f.write_all(&b[at..]).unwrap();
+    drop(f);
+    let r = WavReader::open(&p).unwrap();
+    assert_eq!(r.info().frames, 3);
+    assert_eq!(r.info().data_offset, data_at + 8);
+    let mut out = [9.0; 3];
+    assert_eq!(r.read(0, &mut out, &mut Vec::new()).unwrap(), 3);
+    assert_eq!(out, [-1.0, 0.0, 0.5]);
+}
+
+#[test]
+fn a_ds64_size_past_the_end_is_cut() {
+    let data = le16(&[8192, -8192, 16384, -16384]);
+    let fmt = plain(1, 2, 48_000, 16);
+    for claim in [1u64 << 33, 5 << 30, u64::MAX, u64::from(u32::MAX) + 1] {
+        let b = rf64(b"RF64", claim, u32::MAX, &fmt, &data, b"");
+        assert_eq!(all(&open(&b).unwrap()), [0.25, -0.25, 0.5, -0.5], "{claim}");
+    }
+    // Cut inside a frame: whole frames only.
+    let mut b = rf64(b"RF64", 1 << 40, u32::MAX, &fmt, &data, b"");
+    b.pop();
+    assert_eq!(all(&open(&b).unwrap()), [0.25, -0.25, 0.5, -0.5][..2]);
+    // A plain RIFF saying 0xFFFFFFFF is read to the end of the file,
+    // or to 4 GB.
+    let mut b = wav(&fmt, &[], &data);
+    b[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(open(&b).unwrap().info().frames, 2);
+}
+
+#[test]
+fn rf64_without_ds64_is_refused() {
+    let data = [0u8; 8];
+    let fmt = plain(1, 2, 48_000, 16);
+    let good = rf64(b"RF64", 8, u32::MAX, &fmt, &data, b"");
+    assert_eq!(open(&good).unwrap().info().frames, 2);
+    let part = "damaged RF64 header";
+    for id in [b"RF64", b"BW64"] {
+        // `fmt ` first.
+        let mut b = good.clone();
+        b[12..16].copy_from_slice(b"fmt ");
+        refused(&b, part);
+        // A plain RIFF's layout under the RF64 name.
+        let mut b = wav(&fmt, &[], &data);
+        b[..4].copy_from_slice(id);
+        refused(&b, part);
+        // ds64 too small (27), or cut off by the end of the file.
+        let b = rf64_with(id, &[0; 27], u32::MAX, &fmt, &data, b"");
+        refused(&b, part);
+        let b = rf64_with(id, &[0; 28], u32::MAX, &fmt, &data, b"");
+        assert_eq!(open(&b).unwrap().info().frames, 0);
+        refused(&good[..12 + 8 + 27], part);
+        refused(&good[..12], part);
+        refused(&good[..16], part);
+    }
+    // Not WAVE.
+    let mut b = good.clone();
+    b[8..12].copy_from_slice(b"AVI ");
+    refused(&b, "not a WAV file");
+    refused(b"RF64", "not a WAV file");
 }
 
 #[test]
@@ -387,7 +584,7 @@ fn the_projects_own_wavs_read_back() {
 // Task 2: the importer that picks the reader.
 
 mod importer {
-    use super::common::{plain, wav};
+    use super::common::{aiff16, flac, is_tone, plain, sine, wav};
     use core_media::MediaError;
     use core_media::caf::{CafReader, CafWriter, WriteMode};
     use core_media::import::{
@@ -395,10 +592,10 @@ mod importer {
     };
     use core_model::format::{AudioFormat, BitDepth};
     use std::path::Path;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    const RATE_MESSAGE: &str = "unsupported audio: the file is 44100 Hz and the project is 48000 Hz; this platform can't convert sample rates yet";
-    const KIND_MESSAGE: &str = "only WAV and VizDAW CAF files can be read on this platform yet";
+    const KIND_MESSAGE: &str = "this kind of audio file isn't read on this system; WAV, AIFF, \
+                                FLAC, MP3 and M4A (AAC or ALAC) are";
 
     fn import(src: &Path, pkg: &Path, cancel: &AtomicBool) -> Result<Vec<Imported>, MediaError> {
         let format = AudioFormat {
@@ -488,51 +685,209 @@ mod importer {
         }
     }
 
+    /// A 24-bit WAV at `rate`, one second: a 441 Hz sine in each channel, of
+    /// the amplitudes given.
+    fn tone_wav(path: &Path, rate: u32, amplitudes: &[f64]) {
+        let mut data = Vec::new();
+        for v in tones(rate, rate as usize, amplitudes) {
+            data.extend_from_slice(&((v * 8_388_608.0) as i32).to_le_bytes()[..3]);
+        }
+        let fmt = plain(1, amplitudes.len() as u16, rate, 24);
+        std::fs::write(path, wav(&fmt, &[], &data)).unwrap();
+    }
+
+    /// The same as a VizDAW CAF.
+    fn tone_caf(path: &Path, rate: u32, amplitudes: &[f64]) {
+        let ch = amplitudes.len() as u16;
+        let mut w = CafWriter::create(path, rate, ch, BitDepth::Int24, WriteMode::Normal).unwrap();
+        w.write(&tones(rate, rate as usize, amplitudes)).unwrap();
+        w.finish().unwrap();
+    }
+
+    fn tones(rate: u32, frames: usize, amplitudes: &[f64]) -> Vec<f32> {
+        let all: Vec<_> = amplitudes
+            .iter()
+            .map(|a| sine(*a, 441.0, rate, frames))
+            .collect();
+        (0..frames)
+            .flat_map(|f| all.iter().map(move |c| c[f]))
+            .collect()
+    }
+
     #[test]
-    fn another_rate_is_refused_and_leaves_nothing() {
+    fn another_rate_is_converted() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("pkg");
-        let w = dir.path().join("x.wav");
-        wav24(&w, 44_100, 2, 1_000);
-        let c = dir.path().join("x.caf");
-        let mut cw = CafWriter::create(&c, 44_100, 2, BitDepth::Int24, WriteMode::Normal).unwrap();
-        cw.write(&[0.25; 2_000]).unwrap();
-        cw.finish().unwrap();
+        let (w, c) = (dir.path().join("w.wav"), dir.path().join("c.caf"));
+        tone_wav(&w, 44_100, &[0.5, 0.25]);
+        tone_caf(&c, 44_100, &[0.5, 0.25]);
         for src in [&w, &c] {
-            let e = go(src, &pkg).unwrap_err();
-            assert!(matches!(e, MediaError::Unsupported(_)), "{e:?}");
-            assert_eq!(e.to_string(), RATE_MESSAGE);
-            media_is_empty(&pkg);
+            let got = go(src, &pkg).unwrap();
+            assert_eq!(got.len(), 1);
+            let i = &got[0];
+            assert_eq!(
+                (i.length_frames, i.sample_rate, i.channels, i.clipped),
+                (48_000, 48_000, 2, 0)
+            );
+            let r = CafReader::open(&pkg.join(&i.path)).unwrap();
+            assert_eq!((r.info().sample_rate, r.info().frames), (48_000, 48_000));
+            let out = samples(&pkg, i);
+            is_tone(&out, 2, 0, 48_000, 0.5);
+            is_tone(&out, 2, 1, 48_000, 0.25);
         }
+        // The probe still says what the file holds.
         let info = FileImporter.probe(&w).unwrap();
-        assert_eq!(info.sample_rate, 44_100.0);
+        assert_eq!((info.sample_rate, info.frames), (44_100.0, 44_100));
         assert_eq!(info.format_name, "WAVE");
     }
 
     #[test]
+    fn a_wide_wav_at_another_rate_keeps_its_channels_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, pkg) = (dir.path().join("x.wav"), dir.path().join("pkg"));
+        let amplitudes = [0.5, 0.25, 0.125];
+        tone_wav(&src, 96_000, &amplitudes);
+        let got = go(&src, &pkg).unwrap();
+        assert_eq!(got.len(), 3);
+        for (i, a) in got.iter().zip(amplitudes) {
+            assert_eq!((i.length_frames, i.channels), (48_000, 1));
+            is_tone(&samples(&pkg, i), 1, 0, 48_000, a);
+        }
+    }
+
+    /// Review Focus 4.
+    #[test]
+    fn a_cancel_mid_conversion_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (w, c) = (dir.path().join("w.wav"), dir.path().join("c.caf"));
+        wav24(&w, 44_100, 2, 441_000);
+        let mut cw = CafWriter::create(&c, 44_100, 2, BitDepth::Int24, WriteMode::Normal).unwrap();
+        cw.write(&vec![0.25; 882_000]).unwrap();
+        cw.finish().unwrap();
+        let format = AudioFormat {
+            sample_rate: 48_000,
+            depth: BitDepth::Int24,
+        };
+        for src in [&w, &c] {
+            let pkg = dir.path().join("pkg");
+            let cancel = AtomicBool::new(false);
+            let mut seen = Vec::new();
+            let mut progress = |p: f32| {
+                seen.push(p);
+                if p > 0.3 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            };
+            let e = import_file(&FileImporter, src, &pkg, format, &mut progress, &cancel);
+            assert_eq!(e, Err(MediaError::Cancelled));
+            let last = seen.last().copied().unwrap();
+            assert!(last > 0.3 && last < 0.4, "stopped at {last}");
+            assert!(pkg.join(INCOMING_DIR).is_dir(), "it had begun to write");
+            media_is_empty(&pkg);
+
+            // The decoder sees the flag itself, within one chunk.
+            let cancel = AtomicBool::new(false);
+            let mut frames = 0;
+            let mut sink = |chunk: &[f32]| {
+                frames += chunk.len() / 2;
+                cancel.store(true, Ordering::Relaxed);
+                Ok(())
+            };
+            let e = FileImporter.decode(src, 48_000, &mut sink, &cancel);
+            assert_eq!(e, Err(MediaError::Cancelled));
+            assert!(frames <= 8_920, "{frames} frames after the cancel");
+        }
+    }
+
+    /// What the caller says stops a conversion comes back as it was said: in
+    /// the middle, and from the tail (a short file comes out all at the end).
+    #[test]
+    fn the_sinks_error_comes_back_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (long, short) = (dir.path().join("long.wav"), dir.path().join("short.wav"));
+        wav24(&long, 44_100, 2, 44_100);
+        wav24(&short, 44_100, 2, 50);
+        for src in [&long, &short] {
+            for said in [
+                MediaError::Refused("no room".into()),
+                MediaError::Io("the disk went away".into()),
+                MediaError::Cancelled,
+                MediaError::Unsupported("as it was".into()),
+            ] {
+                let mut calls = 0;
+                let mut sink = |_: &[f32]| {
+                    calls += 1;
+                    Err(said.clone())
+                };
+                let cancel = AtomicBool::new(false);
+                let e = FileImporter.decode(src, 48_000, &mut sink, &cancel);
+                assert_eq!((e, calls), (Err(said), 1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_rate_that_cannot_convert_says_so_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        let (w, c) = (dir.path().join("w.wav"), dir.path().join("c.caf"));
+        wav24(&w, 999, 2, 999);
+        let mut cw = CafWriter::create(&c, 999, 2, BitDepth::Int24, WriteMode::Normal).unwrap();
+        cw.write(&[0.25; 1_998]).unwrap();
+        cw.finish().unwrap();
+        for src in [&w, &c] {
+            let e = go(src, &pkg).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "unsupported audio: {}: 999 Hz can't be converted to 48000 Hz",
+                    src.display()
+                )
+            );
+            media_is_empty(&pkg);
+            // At its own rate nothing is converted, so nothing is refused.
+            let cancel = AtomicBool::new(false);
+            assert_eq!(
+                FileImporter.decode(src, 999, &mut |_| Ok(()), &cancel),
+                Ok(999)
+            );
+        }
+    }
+
+    /// Review Focus 3.
+    #[test]
     fn the_content_decides_not_the_name() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("pkg");
-        // A CAF named a.wav, a WAV named b.caf.
+        // A CAF named a.wav, a WAV named b.caf, an AIFF named c.mp3, a FLAC
+        // named d.wav.
         let a = dir.path().join("a.wav");
         let mut cw = CafWriter::create(&a, 48_000, 1, BitDepth::Int24, WriteMode::Normal).unwrap();
         cw.write(&[0.5; 100]).unwrap();
         cw.finish().unwrap();
         let b = dir.path().join("b.caf");
         wav24(&b, 48_000, 1, 100);
-        assert_eq!(FileImporter.probe(&a).unwrap().format_name, "CAF");
-        assert_eq!(FileImporter.probe(&b).unwrap().format_name, "WAVE");
-        for src in [&a, &b] {
-            assert_eq!(go(src, &pkg).unwrap()[0].length_frames, 100);
+        let c = dir.path().join("c.mp3");
+        std::fs::write(&c, aiff16(1, 100, &[0x10; 200])).unwrap();
+        let d = dir.path().join("d.wav");
+        std::fs::write(&d, flac(&[0x1000; 100], 100)).unwrap();
+        for (src, kind) in [(&a, "CAF"), (&b, "WAVE"), (&c, "AIFF"), (&d, "FLAC")] {
+            assert_eq!(FileImporter.probe(src).unwrap().format_name, kind);
+            assert_eq!(go(src, &pkg).unwrap()[0].length_frames, 100, "{kind}");
         }
-        for (name, bytes) in [
-            ("c.wav", b"ID3\x04 and then some".to_vec()),
-            ("d.wav", b"abc".to_vec()),
-            ("e.wav", Vec::new()),
+        for (name, bytes, why) in [
+            // It starts like an MP3's tag, and can't be opened.
+            (
+                "e.wav",
+                b"ID3\x04 and then some".to_vec(),
+                "damaged 0.0 s in",
+            ),
+            ("f.wav", b"abc".to_vec(), KIND_MESSAGE),
+            ("g.wav", Vec::new(), KIND_MESSAGE),
         ] {
             let p = dir.path().join(name);
             std::fs::write(&p, bytes).unwrap();
-            let want = format!("unsupported audio: {}: {KIND_MESSAGE}", p.display());
+            let want = format!("unsupported audio: {}: {why}", p.display());
             assert_eq!(go(&p, &pkg).unwrap_err().to_string(), want);
             assert_eq!(FileImporter.probe(&p).unwrap_err().to_string(), want);
         }
@@ -564,6 +919,25 @@ mod importer {
         let e = go(&src, &pkg).unwrap_err();
         assert_eq!(e.to_string(), "unsupported audio: the file holds no audio");
         media_is_empty(&pkg);
+    }
+
+    /// So short at a higher rate that nothing of it is left at the project's:
+    /// the same answer, never an empty region.
+    #[test]
+    fn a_wav_too_short_for_the_projects_rate_holds_no_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, pkg) = (dir.path().join("x.wav"), dir.path().join("pkg"));
+        for ch in [2, 3] {
+            wav24(&src, 192_000, ch, 1);
+            let e = go(&src, &pkg).unwrap_err();
+            assert_eq!(e.to_string(), "unsupported audio: the file holds no audio");
+            media_is_empty(&pkg);
+        }
+        // The shortest that leaves a frame imports.
+        wav24(&src, 192_000, 2, 2);
+        let got = go(&src, &pkg).unwrap();
+        assert_eq!(got[0].length_frames, 1);
+        assert_eq!(samples(&pkg, &got[0]).len(), 2);
     }
 
     #[test]
