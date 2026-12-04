@@ -26,6 +26,7 @@ fn serial(input: Option<FakeInput>) -> MutexGuard<'static, ()> {
     force_offline();
     set_fake_input(input);
     vizdaw_ffi::host::set_midi_connect_failure(None);
+    vizdaw_ffi::host::set_fake_input_rate(0.0);
     reset_host();
     g
 }
@@ -681,5 +682,46 @@ fn input_levels_clear_on_read_and_end_with_the_input() {
         assert!(Instant::now() < until, "levels outlived the input");
         std::thread::sleep(Duration::from_millis(20));
     }
+    s.close().unwrap();
+}
+
+/// H3 Task 9 review I1: an input open that lands on another rate than the
+/// host runs at (an input device that drives the graph at its own rate)
+/// is reported, and the host is rebuilt. The rebuilt host opens
+/// output-only at the old rate again and its input open lands on the same
+/// pair: that is not reported again, so it is one rebuild, not one per
+/// poll while the track stays armed.
+#[test]
+fn an_input_open_at_another_rate_rebuilds_once() {
+    let _g = serial(Some(FakeInput::Signals));
+    let s = Session::new_demo_audio().unwrap();
+    let seq = song(&s);
+    let lp = lane(&s, seq, "Loop").id;
+    edit(
+        &s,
+        LaneEdit::SetInput {
+            seq,
+            lane: lp,
+            input: Some(LaneInputRow::Audio {
+                first: 0,
+                stereo: false,
+                return_of: None,
+            }),
+        },
+    )
+    .unwrap();
+    take_engine(&s, seq);
+    assert_eq!(s.transport().unwrap().sample_rate, 48_000.0);
+    vizdaw_ffi::host::set_fake_input_rate(44_100.0);
+    let created = vizdaw_ffi::host::hosts_created();
+    arm(&s, seq, lp);
+    for _ in 0..20 {
+        s.transport().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let rebuilds = vizdaw_ffi::host::hosts_created() - created;
+    assert_eq!(rebuilds, 1, "one rebuild for the one change");
+    assert_eq!(s.transport().unwrap().sample_rate, 48_000.0);
+    vizdaw_ffi::host::set_fake_input_rate(0.0);
     s.close().unwrap();
 }
