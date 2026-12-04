@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -63,6 +63,7 @@ pub fn load(path: &Path) -> Result<Arc<SoundFont>, String> {
         return Err(refused(&"the file is over 1 GB"));
     }
     let mut reader = BufReader::new(file);
+    check_chunks(&mut reader, bytes).map_err(|why| refused(&why))?;
     let font = match catch_unwind(AssertUnwindSafe(|| SoundFont::new(&mut reader))) {
         Ok(Ok(font)) => font,
         Ok(Err(e)) => return Err(refused(&e)),
@@ -82,11 +83,49 @@ pub fn load(path: &Path) -> Result<Arc<SoundFont>, String> {
     Ok(Arc::new(font))
 }
 
-/// The process's font, or why there is none: found and loaded once, by
-/// the first caller; the others wait for it (preflight F11 keeps a
+/// Every RIFF chunk's size fits in the file, its list's and the file's
+/// (review Minor 5): the player allocates what a size claims before it
+/// reads, so a corrupt 4 GB size in an INFO string, `sm24`, `pmod`, `imod`,
+/// `smpl` or a list would allocate past the file, and a refused allocation
+/// aborts, which `catch_unwind` can't catch. Leaves `r` at the start.
+fn check_chunks<R: Read + Seek>(r: &mut R, file_len: u64) -> Result<(), String> {
+    // (start of the next chunk, end of its list): the file, then each LIST.
+    let mut lists = vec![(0u64, file_len)];
+    while let Some((at, end)) = lists.pop() {
+        let mut pos = at;
+        // A chunk header (8 bytes) fits: read it. A pad byte or a short tail
+        // after the last chunk is the player's to judge.
+        while pos.saturating_add(8) <= end {
+            r.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+            let mut head = [0u8; 8];
+            r.read_exact(&mut head).map_err(|e| e.to_string())?;
+            let [a, b, c, d, s0, s1, s2, s3] = head;
+            let size = u64::from(u32::from_le_bytes([s0, s1, s2, s3]));
+            let body = pos + 8;
+            let id = String::from_utf8_lossy(&[a, b, c, d]).into_owned();
+            if size > end - body {
+                return Err(format!(
+                    "the {id} chunk claims {size} bytes, past the end of the file"
+                ));
+            }
+            // RIFF and LIST hold chunks after their 4-byte type.
+            if matches!(&[a, b, c, d], b"RIFF" | b"LIST") && size >= 4 {
+                lists.push((body + 4, body + size));
+            }
+            pos = body + size + (size & 1);
+        }
+    }
+    r.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The process's font, or why there is none (preflight F11 keeps a
 /// failure too, so a broken file isn't read again on every edit).
+static FONT: OnceLock<Result<Arc<SoundFont>, String>> = OnceLock::new();
+
+/// The process's font, or why there is none: found and loaded once, by
+/// the first caller; the others wait for it.
 fn font() -> Result<Arc<SoundFont>, String> {
-    static FONT: OnceLock<Result<Arc<SoundFont>, String>> = OnceLock::new();
     FONT.get_or_init(|| {
         let exe = std::env::current_exe().ok();
         match font_path_from(std::env::var_os(FONT_ENV), exe.as_deref()) {
@@ -95,6 +134,13 @@ fn font() -> Result<Arc<SoundFont>, String> {
         }
     })
     .clone()
+}
+
+/// Why the Built-in Synth can't play: the sentence `instrument` gave, once
+/// the font was looked for and not found or refused; `None` before that,
+/// or when it loaded.
+pub fn font_problem() -> Option<String> {
+    FONT.get()?.as_ref().err().cloned()
 }
 
 /// Loads the font once on a thread of its own, so the first Play doesn't

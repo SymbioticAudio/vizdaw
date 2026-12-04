@@ -54,6 +54,7 @@ pub fn tiny_font() -> Vec<u8> {
     let mut inst = Vec::new();
     let mut ibag = Vec::new();
     let mut igen = Vec::new();
+    let (mut bags, mut gens) = (0u16, 0u16);
     for (i, &(bank, program, _)) in TINY_PRESETS.iter().enumerate() {
         let i = i as u16;
         phdr.extend(name20(&format!("preset{i}")));
@@ -65,10 +66,15 @@ pub fn tiny_font() -> Vec<u8> {
         pgen.extend(generator(41, i)); // instrument
 
         inst.extend(name20(&format!("inst{i}")));
-        inst.extend(i.to_le_bytes()); // bag index
-        ibag.extend(bag(2 * i, 0));
-        igen.extend(generator(54, 1)); // sample modes: loop continuously
-        igen.extend(generator(53, i)); // sample ID, always last
+        inst.extend(bags.to_le_bytes()); // bag index
+        for zone in zones(bank, i) {
+            ibag.extend(bag(gens, 0));
+            bags += 1;
+            for (kind, value) in zone {
+                igen.extend(generator(kind, value));
+                gens += 1;
+            }
+        }
     }
     phdr.extend(name20("EOP"));
     phdr.extend([0u8; 4]);
@@ -77,8 +83,8 @@ pub fn tiny_font() -> Vec<u8> {
     pbag.extend(bag(n, 0));
     pgen.extend(generator(0, 0));
     inst.extend(name20("EOI"));
-    inst.extend(n.to_le_bytes());
-    ibag.extend(bag(2 * n, 0));
+    inst.extend(bags.to_le_bytes());
+    ibag.extend(bag(gens, 0));
     igen.extend(generator(0, 0));
 
     let smpl_bytes: Vec<u8> = smpl.iter().flat_map(|s| s.to_le_bytes()).collect();
@@ -106,6 +112,48 @@ pub fn tiny_font() -> Vec<u8> {
     body.extend(sdta);
     body.extend(pdta);
     chunk(b"RIFF", &body)
+}
+
+/// The keys of the kit's stereo pairs: each plays a left and a right zone
+/// in exclusive class 1, as a General MIDI font's hi-hats do.
+pub const TINY_STEREO_KEYS: [u8; 2] = [42, 44];
+/// A key of the kit with one centred zone, also in exclusive class 1.
+pub const TINY_MONO_CLASS_KEY: u8 = 46;
+
+/// Instrument `i`'s zones, each a list of `(generator, amount)` with the
+/// sample ID last: one looped zone over every key; in the kit (bank 128)
+/// a left and a right zone of the same sample for each of
+/// [`TINY_STEREO_KEYS`], and one for [`TINY_MONO_CLASS_KEY`], all in
+/// exclusive class 1.
+fn zones(bank: u16, i: u16) -> Vec<Vec<(u16, u16)>> {
+    // Key range (43) first, sample modes (54) 1: loop continuously,
+    // exclusive class (57), pan (17), sample ID (53) last.
+    let range = |lo: u8, hi: u8| (43, u16::from(lo) | (u16::from(hi) << 8));
+    if bank != 128 {
+        return vec![vec![(54, 1), (53, i)]];
+    }
+    let [a, b] = TINY_STEREO_KEYS;
+    let c = TINY_MONO_CLASS_KEY;
+    let mut out = vec![
+        vec![range(0, a - 1), (54, 1), (53, i)],
+        vec![range(a + 1, b - 1), (54, 1), (53, i)],
+        vec![range(b + 1, c - 1), (54, 1), (53, i)],
+        vec![range(c + 1, 127), (54, 1), (53, i)],
+        vec![range(c, c), (57, 1), (54, 1), (53, i)],
+    ];
+    for key in TINY_STEREO_KEYS {
+        // Hard left and hard right.
+        for pan in [-500i16, 500] {
+            out.push(vec![
+                range(key, key),
+                (17, pan as u16),
+                (57, 1),
+                (54, 1),
+                (53, i),
+            ]);
+        }
+    }
+    out
 }
 
 fn chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {

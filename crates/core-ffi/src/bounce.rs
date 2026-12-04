@@ -894,6 +894,15 @@ fn render(
             slot_name(&job.doc, *id)
         ));
     }
+    // Ruling 4 in a bounce (plan H5; review Minor 1): lanes on the Built-in
+    // Synth stay silent without its sounds, and the job says why. Their
+    // reason is "<destination>: <why>".
+    #[cfg(not(target_os = "macos"))]
+    if let Some(why) = core_synth::font_problem()
+        && report.unroutable.iter().any(|u| u.reason.ends_with(&why))
+    {
+        problems.push(format!("The Built-in Synth played nothing: {why}"));
+    }
     let mut out = OfflineBackend::new(rate, BLOCK);
     if let Err(e) = out.start(renderer) {
         return Rendered::Failed(e.to_string());

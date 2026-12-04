@@ -1,10 +1,16 @@
 // VizDAW: a vendored copy of rustysynth 1.3.8 as published on crates.io,
-// unchanged except src/oscillator.rs (every change marked "VizDAW patch").
-// A looped voice moved back by one loop at most once per sample, so a step
-// longer than the loop (a high key or a wide pitch bend on a short loop)
-// read past the sample data and panicked on the audio thread. The fix wraps
-// the read position into the loop by as many loops as it takes. The crate's
-// licence is in LICENSE.txt beside this folder's Cargo.toml.
+// unchanged except where marked "VizDAW patch":
+// - src/oscillator.rs: a looped voice moved back by one loop at most once
+//   per sample, so a step longer than the loop (a high key or a wide pitch
+//   bend on a short loop) read past the sample data and panicked on the
+//   audio thread. The fix wraps the read position into the loop by as many
+//   loops as it takes.
+// - src/voice_collection.rs, src/voice.rs, src/synthesizer.rs: an exclusive
+//   class (hi-hats) let the second zone of one note-on take the voice its
+//   first zone had just started, so a stereo pair played one side only.
+//   Voices now carry their note-on's number, and only an earlier note's
+//   voices in the class end (all of them, not just one).
+// The crate's licence is in LICENSE.txt beside this folder's Cargo.toml.
 
 mod error;
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use common::{assert_pitch, pitch, render, render_long, rms};
 use core_engine::backend::{InstrumentNode, StereoBuf};
-use core_synth::testing::{TINY_PRESETS, tiny_font};
+use core_synth::testing::{TINY_MONO_CLASS_KEY, TINY_PRESETS, TINY_STEREO_KEYS, tiny_font};
 use core_synth::{GmSynth, SoundFont};
 
 const RATE: f64 = 48_000.0;
@@ -85,6 +85,75 @@ fn the_kit_ignores_the_channel_zero_program() {
     s.midi(0, &[0xC0, 33]);
     s.midi(0, &[0x99, 60, 100]);
     assert_pitch(measure(&mut s), hz(128, 0), "the kit");
+}
+
+/// The kit's pitch for `key` (its sample's root key is 60).
+fn kit_hz(key: u8) -> f64 {
+    hz(128, 0) * 2f64.powf((f64::from(key) - 60.0) / 12.0)
+}
+
+/// Renders two seconds, then the RMS of both channels over the next half
+/// second: a voice panned to one side still counts.
+fn tail_both_sides(s: &mut GmSynth) -> f64 {
+    render_long(s, TWO_S, MAX);
+    let (left, right) = both_sides(s);
+    rms(&left) + rms(&right)
+}
+
+/// Half a second of both channels, skipping the first 0.1 s.
+fn both_sides(s: &mut GmSynth) -> (Vec<f32>, Vec<f32>) {
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut out = StereoBuf::new(MAX);
+    while left.len() < HALF_S as usize {
+        s.render(MAX, &mut out);
+        left.extend_from_slice(&out.left[..MAX as usize]);
+        right.extend_from_slice(&out.right[..MAX as usize]);
+    }
+    (left.split_off(4_800), right.split_off(4_800))
+}
+
+#[test]
+fn a_stereo_drum_sounds_on_both_sides() {
+    // One note, a left and a right zone in one exclusive class: the second
+    // zone must not take the voice the first has just started.
+    let [key, _] = TINY_STEREO_KEYS;
+    let mut s = synth();
+    dry(&mut s, 9);
+    s.midi(0, &[0x99, key, 100]);
+    let (left, right) = both_sides(&mut s);
+    assert!(rms(&left) > 0.01, "left: {}", rms(&left));
+    assert!(rms(&right) > 0.01, "right: {}", rms(&right));
+    assert_pitch(pitch(&left, RATE), kit_hz(key), "left");
+    assert_pitch(pitch(&right, RATE), kit_hz(key), "right");
+}
+
+#[test]
+fn a_later_note_in_the_class_cuts_the_earlier() {
+    let [first, later] = TINY_STEREO_KEYS;
+    let mut s = synth();
+    dry(&mut s, 9);
+    s.midi(0, &[0x99, first, 100]);
+    render_long(&mut s, 4_800, MAX);
+    // The first note never gets a note-off: the class alone ends it.
+    s.midi(0, &[0x99, later, 100]);
+    let (left, right) = both_sides(&mut s);
+    assert!(rms(&left) > 0.01 && rms(&right) > 0.01, "the later note");
+    s.midi(0, &[0x89, later, 0]);
+    assert_eq!(tail_both_sides(&mut s), 0.0, "the first note still sounds");
+}
+
+#[test]
+fn a_later_note_in_the_class_cuts_every_voice_of_the_earlier() {
+    // Two voices (left and right) ended by a note of one voice.
+    let [first, _] = TINY_STEREO_KEYS;
+    let mut s = synth();
+    dry(&mut s, 9);
+    s.midi(0, &[0x99, first, 100]);
+    render_long(&mut s, 4_800, MAX);
+    s.midi(0, &[0x99, TINY_MONO_CLASS_KEY, 100]);
+    render_long(&mut s, 4_800, MAX);
+    s.midi(0, &[0x89, TINY_MONO_CLASS_KEY, 0]);
+    assert_eq!(tail_both_sides(&mut s), 0.0, "the first note still sounds");
 }
 
 #[test]

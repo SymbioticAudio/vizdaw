@@ -167,12 +167,36 @@ fn broken_fonts_are_refused() {
     let why = load(&big).unwrap_err();
     assert!(why.contains("1 GB"), "{why}");
 
+    // A chunk claiming more than the file holds (4 GB) is refused by name
+    // before the player allocates for it (review Minor 5): an INFO string
+    // (ICMT), the samples (smpl), and a whole list (sdta's LIST).
+    for (find, id, back) in [
+        (*b"INAM", *b"ICMT", 0),
+        (*b"smpl", *b"smpl", 0),
+        (*b"sdta", *b"LIST", 8),
+    ] {
+        let mut f = tiny.clone();
+        let at = f.windows(4).position(|w| w == find).unwrap() - back;
+        f[at..at + 4].copy_from_slice(&id);
+        f[at + 4..at + 8].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        let path = dir.path().join("huge.sf2");
+        std::fs::write(&path, &f).unwrap();
+        let why = load(&path).unwrap_err();
+        let id = std::str::from_utf8(&id).unwrap();
+        assert!(
+            why.contains(&format!("{id} chunk")) && why.contains("past the end of the file"),
+            "{id}: {why}"
+        );
+    }
+
     // The good font still loads and plays.
     std::fs::write(dir.path().join("good.sf2"), &tiny).unwrap();
     plays(&load(&dir.path().join("good.sf2")).unwrap());
 
+    // 0.8 s on an idle Mac: the limit catches a parse that hangs or
+    // slows by an order, not a busy runner (review Minor 6).
     let took = began.elapsed();
-    assert!(took < Duration::from_secs(2), "took {took:?}");
+    assert!(took < Duration::from_secs(10), "took {took:?}");
 }
 
 /// The real font from `VIZDAW_SOUNDFONT`, loaded once for every test here;

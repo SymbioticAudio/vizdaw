@@ -18,6 +18,8 @@ mod node;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use font::{FONT_ENV, FONT_FILE, NO_FONT, font_path_from, instrument, load, preload};
+pub use font::{
+    FONT_ENV, FONT_FILE, NO_FONT, font_path_from, font_problem, instrument, load, preload,
+};
 pub use node::GmSynth;
 pub use rustysynth::SoundFont;

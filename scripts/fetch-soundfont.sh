@@ -31,8 +31,16 @@ pins="ARCHIVE_SHA256=$ARCHIVE_SHA256
 SF2_SHA256=$SF2_SHA256
 LICENCES=1"
 
+# A cargo build finds the font only through VIZDAW_SOUNDFONT (an install
+# keeps it under share/vizdaw/sounds): say how.
+use_it() {
+    echo "soundfont: to play it from a cargo build:"
+    echo "export VIZDAW_SOUNDFONT=$out/FluidR3_GM.sf2"
+}
+
 if [[ -f "$out/stamp" && "$(cat "$out/stamp")" == "$pins" ]]; then
     echo "soundfont: up to date"
+    use_it
     exit 0
 fi
 
@@ -114,3 +122,4 @@ TXT
 # Written last, so a failed fetch is retried on the next run.
 printf '%s\n' "$pins" >"$out/stamp"
 echo "soundfont: fetched $out"
+use_it

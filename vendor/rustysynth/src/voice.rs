@@ -50,6 +50,9 @@ pub(crate) struct Voice {
     pub(crate) current_chorus_send: f32,
 
     exclusive_class: i32,
+    // VizDAW patch: the note-on that started this voice (see
+    // VoiceCollection::request_new).
+    pub(crate) note: u64,
     channel: i32,
     key: i32,
     velocity: i32,
@@ -103,6 +106,7 @@ impl Voice {
             current_reverb_send: 0_f32,
             current_chorus_send: 0_f32,
             exclusive_class: 0,
+            note: 0,
             channel: 0,
             key: 0,
             velocity: 0,

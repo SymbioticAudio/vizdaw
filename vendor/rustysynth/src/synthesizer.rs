@@ -231,6 +231,9 @@ impl Synthesizer {
             }
         }
 
+        // VizDAW patch: the zones below are one note-on (see
+        // VoiceCollection::request_new).
+        self.voices.begin_note();
         let preset = &self.sound_font.presets[preset];
         for preset_region in preset.regions.iter() {
             if preset_region.contains(key, velocity) {

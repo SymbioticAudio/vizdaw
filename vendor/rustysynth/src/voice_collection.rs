@@ -10,6 +10,9 @@ use crate::voice::Voice;
 pub(crate) struct VoiceCollection {
     voices: Vec<Voice>,
     pub(crate) active_voice_count: usize,
+    // VizDAW patch: counts note-ons, so the zones of one note-on can tell
+    // each other from an earlier note's voices.
+    note: u64,
 }
 
 impl VoiceCollection {
@@ -22,7 +25,13 @@ impl VoiceCollection {
         Self {
             voices,
             active_voice_count: 0,
+            note: 0,
         }
+    }
+
+    // VizDAW patch: a new note-on; its zones' voices share its number.
+    pub(crate) fn begin_note(&mut self) {
+        self.note = self.note.wrapping_add(1);
     }
 
     pub(crate) fn request_new(
@@ -30,15 +39,40 @@ impl VoiceCollection {
         region: &InstrumentRegion,
         channel: i32,
     ) -> Option<&mut Voice> {
-        // If an exclusive class is assigned to the region, find a voice with the same class.
-        // If found, reuse it to avoid playing multiple voices with the same class at a time.
+        let note = self.note;
+        let voice = self.request_voice(region, channel);
+        if let Some(v) = voice {
+            v.note = note;
+            return Some(v);
+        }
+        None
+    }
+
+    fn request_voice(&mut self, region: &InstrumentRegion, channel: i32) -> Option<&mut Voice> {
+        // If an exclusive class is assigned to the region, an earlier note's
+        // voices in that class on this channel end: the first is reused, the
+        // rest are killed.
+        // VizDAW patch: only an earlier note's. The original reused any voice
+        // of the class, so the second zone of one note-on (the right half of
+        // a stereo hi-hat) took the voice the first zone had just started.
         let exclusive_class = region.get_exclusive_class();
         if exclusive_class != 0 {
+            let mut reuse = None;
             for i in 0..self.active_voice_count {
-                let voice = &self.voices[i];
-                if voice.exclusive_class() == exclusive_class && voice.channel() == channel {
-                    return Some(&mut self.voices[i]);
+                let voice = &mut self.voices[i];
+                if voice.exclusive_class() == exclusive_class
+                    && voice.channel() == channel
+                    && voice.note != self.note
+                {
+                    if reuse.is_none() {
+                        reuse = Some(i);
+                    } else {
+                        voice.kill();
+                    }
                 }
+            }
+            if let Some(i) = reuse {
+                return Some(&mut self.voices[i]);
             }
         }
 

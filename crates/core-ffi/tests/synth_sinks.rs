@@ -40,6 +40,8 @@ enum Font {
     Real(PathBuf),
     /// None: `VIZDAW_SOUNDFONT` removed.
     Missing,
+    /// A file that isn't a font (the tiny font cut short).
+    Broken,
 }
 
 /// Runs `test` again alone in a child with `font`, away from the audio
@@ -71,6 +73,11 @@ fn in_child(test: &str, font: Font) -> bool {
         }
         Font::Missing => {
             cmd.env_remove(core_synth::FONT_ENV).env(CHILD, "");
+        }
+        Font::Broken => {
+            let p = tmp.path().join("broken.sf2");
+            std::fs::write(&p, &core_synth::testing::tiny_font()[..100]).unwrap();
+            cmd.env(core_synth::FONT_ENV, &p).env(CHILD, &p);
         }
     }
     let out = cmd.output().unwrap();
@@ -132,17 +139,28 @@ fn without_a_font_the_sinks_say_so() {
         return;
     }
     assert!(std::env::var_os(core_synth::FONT_ENV).is_none());
-    for _ in 0..2 {
-        assert_eq!(
-            make(&TargetKind::BuiltinSynth).err().as_deref(),
-            Some(NO_FONT)
-        );
-    }
+    assert_eq!(
+        make(&TargetKind::BuiltinSynth).err().as_deref(),
+        Some(NO_FONT)
+    );
+    // A font appearing now isn't read: the failure is kept for the
+    // process (preflight F11; review Minor 4).
+    let dir = tempfile::tempdir().unwrap();
+    let tiny = dir.path().join("tiny.sf2");
+    std::fs::write(&tiny, core_synth::testing::tiny_font()).unwrap();
+    // SAFETY: this child runs one test on one thread, and nothing else
+    // reads the environment meanwhile.
+    unsafe { std::env::set_var(core_synth::FONT_ENV, &tiny) };
+    assert_eq!(
+        make(&TargetKind::BuiltinSynth).err().as_deref(),
+        Some(NO_FONT)
+    );
 }
 
 /// Bounces the demo song's Song (12 bars) to a 24-bit WAV, without the
-/// offline backend; its samples, left and right interleaved.
-fn bounce_demo() -> Vec<f32> {
+/// offline backend: the finished job, and the WAV's samples, left and
+/// right interleaved.
+fn bounce_demo() -> (JobRow, Vec<f32>) {
     let dir = tempfile::tempdir().unwrap();
     let pkg = dir.path().join("Demo.vizdaw");
     let doc = core_engine::fixtures::demo_document().unwrap();
@@ -174,7 +192,8 @@ fn bounce_demo() -> Vec<f32> {
         .unwrap();
     let j = wait_job(&s, id);
     assert_eq!(j.state, JobStateRow::Done, "{j:?}");
-    wav24(&dest)
+    let samples = wav24(&dest);
+    (j, samples)
 }
 
 fn wait_job(s: &Session, id: u64) -> JobRow {
@@ -216,8 +235,38 @@ fn a_bounce_plays_the_builtin_synth() {
     if !in_child("a_bounce_plays_the_builtin_synth", Font::Tiny) {
         return;
     }
-    let peak = peak_dbfs(&bounce_demo());
+    let (j, samples) = bounce_demo();
+    let peak = peak_dbfs(&samples);
     assert!(peak > -60.0, "the bounce is silent ({peak:.1} dBFS)");
+    assert!(j.problems.is_empty(), "{:?}", j.problems);
+}
+
+/// A bounce without the Built-in Synth's sounds is silent, and its job
+/// says why in a problem line holding `why` (review Minor 1).
+fn a_silent_bounce_says(why: &str) {
+    let (j, samples) = bounce_demo();
+    assert!(samples.iter().all(|v| *v == 0.0), "not silent");
+    assert!(
+        j.problems.iter().any(|p| p.contains(why)),
+        "no word of {why:?} in {:?}",
+        j.problems
+    );
+}
+
+#[test]
+fn a_bounce_without_a_font_says_why() {
+    if !in_child("a_bounce_without_a_font_says_why", Font::Missing) {
+        return;
+    }
+    a_silent_bounce_says(NO_FONT);
+}
+
+#[test]
+fn a_bounce_with_a_broken_font_says_why() {
+    if !in_child("a_bounce_with_a_broken_font_says_why", Font::Broken) {
+        return;
+    }
+    a_silent_bounce_says("broken.sf2 can't be played");
 }
 
 #[test]
@@ -231,7 +280,7 @@ fn the_demo_bounce_peaks_near_the_macs() {
     if !in_child("the_demo_bounce_peaks_near_the_macs", Font::Real(font)) {
         return;
     }
-    let peak = peak_dbfs(&bounce_demo());
+    let peak = peak_dbfs(&bounce_demo().1);
     println!("the demo song's bounce peaks at {peak:.2} dBFS");
     assert!(
         (peak - MAC_DEMO_PEAK_DBFS).abs() <= 3.0,
