@@ -74,6 +74,9 @@ const STRIP_HEIGHT: f32 = 108.;
 /// The round-trip readout's pace while the Audio tab shows (Swift
 /// `AudioSettingsView.swift:110-115`).
 const POLL_EVERY: Duration = Duration::from_secs(1);
+/// The no-audio reason is read every this many polls while the tab shows
+/// (PipeWire starting or stopping while Settings stays open).
+const REASON_EVERY: u32 = 3;
 /// How often a waiting read's answer is looked for.
 const TAKE_EVERY: Duration = Duration::from_millis(20);
 
@@ -247,6 +250,8 @@ pub struct SettingsWindow {
     devices: Vec<InputDeviceRow>,
     /// Why there is no live audio, as the last read found it.
     unavailable: Option<String>,
+    /// A read of the reason is out; the poll starts no second one.
+    reason_reading: bool,
     device_gen: u64,
     /// The first open input as the last read found it (render shows only
     /// this).
@@ -307,6 +312,7 @@ impl SettingsWindow {
             focus,
             devices: vec![],
             unavailable: None,
+            reason_reading: false,
             device_gen: 0,
             info: None,
             round_gen: 0,
@@ -370,8 +376,19 @@ impl SettingsWindow {
         }
         self.read_devices(cx);
         self.poll = Some(cx.spawn(async move |this, cx| {
+            let mut tick = 0u32;
             loop {
-                if this.update(cx, |t, cx| t.read_round_trip(cx)).is_err() {
+                // The reason reads a connection to the audio server, so
+                // it comes every REASON_EVERY polls, not every one.
+                let reason = tick % REASON_EVERY == REASON_EVERY - 1;
+                tick = tick.wrapping_add(1);
+                let ok = this.update(cx, |t, cx| {
+                    t.read_round_trip(cx);
+                    if reason {
+                        t.read_reason(cx);
+                    }
+                });
+                if ok.is_err() {
                     break;
                 }
                 cx.background_executor().timer(POLL_EVERY).await;
@@ -387,16 +404,36 @@ impl SettingsWindow {
         let core = AppState::global(cx).read(cx).store.core();
         read_off_thread(
             cx,
-            move || (core.audio_input_device_list(), core.audio_unavailable()),
-            move |t, read, cx| {
-                let Some((devices, unavailable)) = read else {
-                    return;
-                };
-                if t.device_gen == generation
-                    && (t.devices != devices || t.unavailable != unavailable)
-                {
+            move || core.audio_input_device_list(),
+            move |t, devices, cx| {
+                let Some(devices) = devices else { return };
+                if t.device_gen == generation && t.devices != devices {
                     t.devices = devices;
-                    t.unavailable = unavailable;
+                    cx.notify();
+                }
+            },
+        );
+        self.read_reason(cx);
+    }
+
+    /// Reads why there is no live audio off the UI thread, apart from the
+    /// device list so a slow one holds nothing else; a read still out
+    /// holds off the next, and a read from a closed tab is dropped.
+    fn read_reason(&mut self, cx: &mut Context<Self>) {
+        if self.reason_reading {
+            return;
+        }
+        self.reason_reading = true;
+        let generation = self.round_gen;
+        let core = AppState::global(cx).read(cx).store.core();
+        read_off_thread(
+            cx,
+            move || core.audio_unavailable(),
+            move |t, reason, cx| {
+                t.reason_reading = false;
+                let Some(reason) = reason else { return };
+                if t.round_gen == generation && t.unavailable != reason {
+                    t.unavailable = reason;
                     cx.notify();
                 }
             },
