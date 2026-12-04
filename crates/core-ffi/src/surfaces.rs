@@ -30,6 +30,7 @@ use core_engine::ports::{PortMatch, match_port, short_name};
 use core_model::automation::AutomationTarget;
 use core_model::ids::StripId;
 use core_model::learn::{LearnKind, LearnMap, LearnMode, LearnSource};
+pub use core_surface::kontrol::is_other_keyboard_port;
 use core_surface::learn::{CommandMap, Learner, Mapper};
 use core_surface::{Bank, Held, MixerView, Surface, SurfaceAction, SurfaceKind, new_surface};
 use ports::Ports;

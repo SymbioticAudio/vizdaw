@@ -323,3 +323,24 @@ fn status_says_a_disabled_surface_is_not_driven() {
         "Connected · not answering"
     );
 }
+
+#[test]
+fn the_keyboards_pickers_leave_out_its_other_ports() {
+    const MAIN: &str = "KONTROL S88 MK3 Main";
+    let c = FakeCore::new();
+    c.set_surface_ports(ports(
+        &[KONTROL, MAIN, "IAC Bus 1"],
+        &[KONTROL, MAIN, "IAC Bus 1"],
+    ));
+    let mut s = SurfaceSettings::new();
+    s.begin_add(&c);
+    s.set_draft_kind(SurfaceKindRow::KontrolMk3, &c);
+    let left = vec![KONTROL.to_owned(), "IAC Bus 1".to_owned()];
+    assert_eq!(s.draft_ports().sources, left);
+    assert_eq!(s.draft_ports().destinations, left);
+    // The core's own list is unchanged.
+    assert_eq!(s.ports().sources.len(), 3);
+    s.set_draft_kind(SurfaceKindRow::Mcu, &c);
+    assert_eq!(&s.draft_ports(), s.ports());
+    assert_eq!(s.draft_ports().sources.len(), 3);
+}
