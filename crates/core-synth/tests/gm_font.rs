@@ -189,6 +189,26 @@ fn broken_fonts_are_refused() {
     f[at..at + 4].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
     assert!(load(&write(dir.path(), &f)).is_err());
 
+    // Bags whose generator indices go up and down (0, 65535, 0, …) over a
+    // full generator list: the player would copy the whole list for every
+    // other zone (final review I-2; 64 GB from a 2 MB file). Here 32
+    // copies of 256 KB, small enough that the player's own load can't
+    // harm the machine; the check refuses before it runs.
+    for (bags, gens) in [(*b"ibag", *b"igen"), (*b"pbag", *b"pgen")] {
+        let mut f = tiny.clone();
+        let up_down: Vec<u8> = (0..64u32)
+            .flat_map(|i| [if i % 2 == 0 { 0u16 } else { 65_535 }, 0].map(u16::to_le_bytes))
+            .flatten()
+            .collect();
+        replace_chunk(&mut f, &bags, &up_down);
+        replace_chunk(&mut f, &gens, &vec![0u8; 4 * 65_536]);
+        let bags = std::str::from_utf8(&bags).unwrap();
+        match load(&write(dir.path(), &f)) {
+            Err(why) => assert!(why.contains(bags), "{bags}: {why}"),
+            Ok(_) => panic!("{bags} up and down: loaded"),
+        }
+    }
+
     // The good font still loads and plays.
     std::fs::write(dir.path().join("good.sf2"), &tiny).unwrap();
     plays(&load(&dir.path().join("good.sf2")).unwrap());
@@ -218,6 +238,21 @@ fn insert(f: &mut Vec<u8>, at: usize, bytes: &[u8], list: &[u8; 4]) {
     for size_at in [4, find_at(f, list) - 4] {
         let size = u32::from_le_bytes(f[size_at..size_at + 4].try_into().unwrap());
         let size = size + bytes.len() as u32;
+        f[size_at..size_at + 4].copy_from_slice(&size.to_le_bytes());
+    }
+}
+
+/// Replaces the body of chunk `id` (in pdta) with `body`, fixing the
+/// chunk's, pdta's and the RIFF chunk's sizes.
+fn replace_chunk(f: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
+    let at = find_at(f, id);
+    let old = u32::from_le_bytes(f[at + 4..at + 8].try_into().unwrap()) as usize;
+    f.splice(at + 8..at + 8 + old, body.iter().copied());
+    f[at + 4..at + 8].copy_from_slice(&(body.len() as u32).to_le_bytes());
+    let grow = body.len() as i64 - old as i64;
+    for size_at in [4, find_at(f, b"pdta") - 4] {
+        let size = u32::from_le_bytes(f[size_at..size_at + 4].try_into().unwrap());
+        let size = (i64::from(size) + grow) as u32;
         f[size_at..size_at + 4].copy_from_slice(&size.to_le_bytes());
     }
 }

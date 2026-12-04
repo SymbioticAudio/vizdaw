@@ -154,6 +154,8 @@ fn walk_as_the_player<R: Read + Seek>(r: &mut R, file_len: u64) -> Result<(), St
     // "RIFF", its size (ignored), "sfbk".
     let mut pos = 12;
     let mut samples = false;
+    // Where the player's last pbag, pgen, ibag and igen are: (start, size).
+    let mut zones: [Option<(u64, u64)>; 4] = [None; 4];
     for list in [b"INFO", b"sdta", b"pdta"] {
         // "LIST", the list's size, its type: the player counts from the type.
         let Some((id, end)) = header(r, pos)? else {
@@ -194,11 +196,56 @@ fn walk_as_the_player<R: Read + Seek>(r: &mut R, file_len: u64) -> Result<(), St
                     String::from_utf8_lossy(&id)
                 ));
             }
+            if let Some(i) = ZONE_LISTS.iter().position(|z| *z == id)
+                && let Some(slot) = zones.get_mut(i)
+            {
+                *slot = Some((pos, size));
+            }
             pos += size;
             read += 8 + size;
         }
     }
+    // The player reads every list without an error of its own, then copies
+    // each zone's generators (final review I-2).
+    let [pbag, pgen, ibag, igen] = zones;
+    for (name, bags, gens) in [("pbag", pbag, pgen), ("ibag", ibag, igen)] {
+        if let (Some(bags), Some((_, gen_bytes))) = (bags, gens) {
+            // The player keeps every generator record but the last.
+            let kept = (gen_bytes / 4).saturating_sub(1);
+            let copied = generators_copied(r, bags)?;
+            if copied > kept {
+                return Err(format!(
+                    "the {name} chunk's zones copy {copied} generators, more than the {kept} there are"
+                ));
+            }
+        }
+    }
     Ok(())
+}
+
+/// The bag and generator lists, in [`walk_as_the_player`]'s order.
+const ZONE_LISTS: [[u8; 4]; 4] = [*b"pbag", *b"pgen", *b"ibag", *b"igen"];
+
+/// How many generators the player copies for the bag list at `(start,
+/// size)`: each zone takes the next bag's generator index minus its own,
+/// when that is positive. In a conforming font the indices only rise, so
+/// the sum is the generator count; indices that go up and down make the
+/// player copy a whole list again and again (a 2 MB file, 64 GB).
+fn generators_copied<R: Read + Seek>(r: &mut R, (start, size): (u64, u64)) -> Result<u64, String> {
+    r.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    let mut copied = 0u64;
+    let mut last: Option<u16> = None;
+    for _ in 0..size / 4 {
+        let mut bag = [0u8; 4];
+        r.read_exact(&mut bag).map_err(|e| e.to_string())?;
+        let [g0, g1, _, _] = bag;
+        let index = u16::from_le_bytes([g0, g1]);
+        if let Some(prev) = last {
+            copied += u64::from(index.saturating_sub(prev));
+        }
+        last = Some(index);
+    }
+    Ok(copied)
 }
 
 /// The process's font, or why there is none (preflight F11 keeps a

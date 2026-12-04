@@ -114,12 +114,18 @@ scripts/fetch-soundfont.sh   # target/soundfont/out/FluidR3_GM.sf2
 scripts/build-multiq.sh      # target/multiq/out/Multi-Q.clap
 VIZDAW_SOUNDFONT=$PWD/target/soundfont/out/FluidR3_GM.sf2 \
 VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out \
-VIZDAW_AUDIO=offline cargo run -p vizdaw-gpui --release
+cargo run -p vizdaw-gpui --release
 ```
 
 `VIZDAW_SOUNDFONT` names the font and `VIZDAW_BUNDLED_PLUGINS` the folder of
 the default EQ. Without them a Linux build has no Built-in Synth sound (a
 bounce says so) and new channels get no EQ.
+
+Hear the Built-in Synth on Linux by bouncing, and without
+`VIZDAW_AUDIO=offline`: until host track H3, Play then answers that live
+audio is macOS-only. With `VIZDAW_AUDIO=offline` Play works, but offline
+mode keeps its recording sinks, which never make the synth, so its bounces
+are silent.
 
 **Icons:** a plain `cargo build` has the standard icons, which are in this
 repo under the MIT licence. Official builds draw three of them, and the
