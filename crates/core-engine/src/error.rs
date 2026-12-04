@@ -30,6 +30,11 @@ pub enum BackendError {
     /// come from the plugin factory).
     #[error("{0} is not made by this sink factory")]
     NotSupported(String),
+    /// The Built-in Synth's sounds can't be played off macOS (no font, a
+    /// broken one, or a rate the player refuses), in words (plan H5,
+    /// Rulings 4 and 6).
+    #[error("{0}")]
+    Sounds(String),
 }
 
 /// Failures of the non-real-time engine API.

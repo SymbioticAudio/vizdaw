@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/*"]
+# Third-party crates kept in the repo with a fix; not ours to lint or format.
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
@@ -7,6 +9,11 @@ edition = "2024"
 license = "GPL-3.0-only"
 rust-version = "1.86"
 version = "26.0.0"
+
+# The SoundFont player with its looped-voice fix (plan H5, Task 1 review
+# C1): vendor/rustysynth/src/lib.rs says what changed.
+[patch.crates-io]
+rustysynth = { path = "vendor/rustysynth" }
 
 [profile.release]
 # core-ffi catches panics at the FFI boundary; aborting would kill the app.
@@ -43,4 +50,9 @@ opt-level = 3
 [profile.dev.package.symphonia-codec-aac]
 opt-level = 3
 [profile.dev.package.symphonia-codec-alac]
+opt-level = 3
+
+# The SoundFont player (plan H5): a debug app plays 128 voices on its audio
+# thread, and the font tests load a 142 MB font.
+[profile.dev.package.rustysynth]
 opt-level = 3

@@ -25,8 +25,9 @@
 #   - the Swift packages in app/Package.resolved.
 # Every MPL-2.0 crate gets a line saying where its Source Code Form is (MPL
 # section 3.2).
-# It reads the registry sources only (cargo metadata --offline) and fails if
-# a crate has no licence text and is not in EXCEPTIONS below.
+# It reads the registry sources and the vendored crates in vendor/ (cargo
+# metadata --offline) and fails if a crate has no licence text and is not in
+# EXCEPTIONS below.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 root="$(cd "$(dirname "$0")/.." && pwd)"
