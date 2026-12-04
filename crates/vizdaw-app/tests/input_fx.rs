@@ -50,7 +50,7 @@ fn set_chain(f: &FakeSession, m: &mut DocumentModel, lane: u64, chain: Vec<Input
     l.input_fx = chain;
     f.set_lanes(3, lanes);
     let mut s = f.snap();
-    s.version += 1;
+    s.version = s.version.max(m.snapshot().version) + 1;
     m.apply(s);
 }
 
@@ -469,4 +469,83 @@ fn the_midi_fx_row_heights() {
     assert_eq!(RowHeights::midi_fx(0), RowHeights::INSERTS);
     assert_eq!(RowHeights::midi_fx(2), 14. + 3. * 2. + 2. * 20. + 24.);
     assert_eq!(RowHeights::midi_fx(8), 14. + 8. * 2. + 8. * 20.);
+}
+
+/// Task 9's review (a wrong edit): two alike effects trade places in a
+/// snapshot (an Undo, the Co-Producer) while a slider is held. A draft
+/// compared by value alone would still "hold" on the other Arpeggiator.
+/// The release edits nothing; the popover and the selection go.
+#[test]
+fn a_draft_never_lands_on_the_other_of_two_alike_effects() {
+    for held in [1, 2] {
+        let (f, mut m) = model(vec![up12(), arp(), arp()]);
+        select(&mut m, held);
+        m.midi_fx_begin_draft();
+        let mut gate = arp().kind;
+        let InputFxKindRow::Arpeggiator { gate: g, .. } = &mut gate else {
+            unreachable!()
+        };
+        *g = 120;
+        m.midi_fx_set_draft(gate);
+        set_chain(&f, &mut m, 31, vec![arp(), arp(), up12()]);
+        assert!(m.input_fx().draft().is_none(), "slot {held}: dropped");
+        assert_eq!(m.input_fx().settings(), None, "slot {held}: closed");
+        assert_eq!(m.input_fx().selected(), None, "slot {held}");
+        let before = f.edits().len();
+        m.midi_fx_commit_draft();
+        m.midi_fx_close_settings();
+        assert_eq!(f.edits().len(), before, "slot {held}: nothing sent");
+    }
+}
+
+/// A snapshot that leaves the chain as it was (another track's edit, a
+/// new version) keeps the popover, the selection and the draft.
+#[test]
+fn a_snapshot_that_keeps_the_chain_keeps_the_popover() {
+    let (f, mut m) = model(vec![up12(), arp()]);
+    select(&mut m, 1);
+    m.midi_fx_begin_draft();
+    set_chain(&f, &mut m, 31, vec![up12(), arp()]);
+    assert_eq!(m.input_fx().settings().map(|s| s.index), Some(1));
+    assert_eq!(m.input_fx().selected(), Some(1));
+    assert!(m.input_fx().draft().is_some());
+    // Another row changed by a snapshot: no row is known to be the one
+    // the popover named any more.
+    set_chain(&f, &mut m, 31, vec![row(up12().kind, true), arp()]);
+    assert_eq!(m.input_fx().settings(), None);
+    assert!(m.input_fx().draft().is_none());
+}
+
+/// Task 6's review: the popover names a slot by its place. The editor's
+/// own reorder and remove move it with its row (or close it with its row);
+/// it never shows or edits the effect that took its place.
+#[test]
+fn the_popover_follows_its_row_through_a_reorder_or_a_remove() {
+    let t = |s| row(InputFxKindRow::Transpose { semitones: s }, false);
+    let (f, mut m) = model(vec![t(1), t(2), t(3)]);
+    select(&mut m, 0);
+    let at = |m: &DocumentModel| m.input_fx().settings().map(|s| s.index);
+    assert!(m.midi_fx_reorder(31, 0, 2));
+    assert_eq!(last(&f), Some(vec![t(2), t(3), t(1)]));
+    assert_eq!(at(&m), Some(2), "the moved row");
+    assert!(m.midi_fx_reorder(31, 1, 0));
+    assert_eq!(at(&m), Some(2), "a row on neither side");
+    assert!(m.midi_fx_reorder(31, 0, 2));
+    assert_eq!(last(&f), Some(vec![t(2), t(1), t(3)]));
+    assert_eq!(at(&m), Some(1), "a row moved over it");
+    m.midi_fx_remove(0);
+    assert_eq!(last(&f), Some(vec![t(1), t(3)]));
+    assert_eq!(at(&m), Some(0), "a row removed before it");
+    assert_eq!(m.input_fx().selected(), Some(0));
+    m.midi_fx_remove(1);
+    assert_eq!(at(&m), Some(0), "a row removed after it");
+    m.midi_fx_remove(0);
+    assert_eq!(at(&m), None, "its own row removed");
+    // An Undo of the editor's own edit moves rows too: the popover goes.
+    let (f, mut m) = model(vec![t(1), t(2)]);
+    select(&mut m, 1);
+    assert!(m.midi_fx_reorder(31, 1, 0));
+    assert_eq!(at(&m), Some(0));
+    set_chain(&f, &mut m, 31, vec![t(1), t(2)]);
+    assert_eq!(at(&m), None, "undone");
 }

@@ -638,3 +638,60 @@ fn a_stale_row_never_shows_the_draft(cx: &mut TestAppContext) {
     let end = on_slider(&mut s, "Gate", 0.2);
     s.up(end, 1);
 }
+
+/// Task 9's review (a wrong edit): Keys holds [Transpose, Arp, Arp] and
+/// Gate is held on an Arpeggiator when a snapshot (an Undo, the
+/// Co-Producer) brings [Arp, Arp, Transpose]. The release never writes
+/// into the other Arpeggiator: it edits nothing, and the popover goes.
+#[gpui::test]
+fn a_held_gate_never_lands_on_the_other_arpeggiator(cx: &mut TestAppContext) {
+    held_gate_over_a_reorder(cx, 0);
+}
+
+#[gpui::test]
+fn a_held_gate_on_the_second_arpeggiator_never_lands_on_the_first(cx: &mut TestAppContext) {
+    held_gate_over_a_reorder(cx, 1);
+}
+
+/// Gate held on Arpeggiator `held` (0 or 1) of [Transpose, Arp, Arp]
+/// while a snapshot brings [Arp, Arp, Transpose].
+fn held_gate_over_a_reorder(cx: &mut TestAppContext, held: usize) {
+    let up = K::Transpose { semitones: 12 };
+    let mut s = setup(cx, rack(vec![up.clone(), arp(), arp()]));
+    let arps = s.all("button", &slot(&arp()));
+    assert_eq!(arps.len(), 2);
+    s.click_at(arps[held].bounds.center());
+    let at = on_slider(&mut s, "Gate", 0.2);
+    s.down(at);
+    assert!(draft(&mut s).is_some(), "held");
+    let (fake, app, doc) = (s.fake.clone(), s.app.clone(), s.doc());
+    s.cx.update(|_, cx| {
+        let mut lanes = fake.lanes_of(3);
+        lanes[0].input_fx = vec![row(arp()), row(arp()), row(up.clone())];
+        fake.set_lanes(3, lanes);
+        let mut snap = fake.snap();
+        app.update(cx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                snap.version = snap.version.max(d.snapshot().version) + 1;
+                d.apply(snap)
+            });
+            cx.notify();
+        });
+    });
+    s.cx.run_until_parked();
+    let at = on_gate_or_last(&mut s, at);
+    s.move_to(at, true);
+    s.up(at, 1);
+    assert!(sent(&s).is_empty(), "slot {held}: {:?}", sent(&s));
+    assert!(!has(&mut s, "slider", "Gate"), "slot {held}: closed");
+    assert!(s.model(|d| d.input_fx().settings().is_none()));
+}
+
+/// Where Gate is now, or `at` once the popover is gone.
+fn on_gate_or_last(s: &mut Setup, at: Point<Pixels>) -> Point<Pixels> {
+    if has(s, "slider", "Gate") {
+        on_slider(s, "Gate", 0.8)
+    } else {
+        point(at.x + px(40.), at.y)
+    }
+}

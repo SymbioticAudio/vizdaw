@@ -226,6 +226,12 @@ pub struct InputFx {
     selected: Option<usize>,
     settings: Option<SettingsSlot>,
     draft: Option<Draft>,
+    /// The open lane's chain as the editor last saw or sent it: a snapshot
+    /// with another one came from an Undo or the Co-Producer.
+    known: Option<Vec<InputFxRow>>,
+    /// The editor's own edit is being applied: its caller moves the
+    /// selection, the popover and the draft.
+    sending: bool,
 }
 
 impl InputFx {
@@ -284,6 +290,7 @@ impl DocumentModel {
     /// Opens the editor on `lane` (nothing selected).
     pub fn midi_fx_open(&mut self, lane: u64) {
         self.input_fx.open(lane);
+        self.input_fx.known = Some(self.midi_fx_committed());
     }
 
     /// `lane`'s chain as its slots show it: the draft in place of the
@@ -313,9 +320,21 @@ impl DocumentModel {
                 .is_some_and(|r| r.kind == d.from)
     }
 
-    /// A new snapshot: a draft whose row an Undo or the Co-Producer
-    /// changed (or removed) is dropped, unsent (Ruling 5).
+    /// A new snapshot. One in which an Undo or the Co-Producer changed the
+    /// open chain (moved, added, removed or edited a row) leaves no row
+    /// known to be the one the popover, the selection or a draft named: two
+    /// alike effects can trade places, so a place or a value can't tell. All
+    /// three go, unsent. The editor's own edits keep them (their callers
+    /// move them with their rows); a draft whose row one of them changed is
+    /// dropped, unsent (Ruling 5).
     pub(crate) fn midi_fx_document_changed(&mut self) {
+        let now = self.input_fx.lane.map(|_| self.midi_fx_committed());
+        if !self.input_fx.sending && now != self.input_fx.known {
+            self.input_fx.settings = None;
+            self.input_fx.selected = None;
+            self.input_fx.draft = None;
+        }
+        self.input_fx.known = now;
         if let Some(d) = self.input_fx.draft.as_ref()
             && !self.midi_fx_draft_holds(d)
         {
@@ -327,7 +346,7 @@ impl DocumentModel {
     /// second click on the same track keeps the selection.
     fn midi_fx_focus(&mut self, lane: u64) {
         if self.input_fx.lane != Some(lane) {
-            self.input_fx.open(lane);
+            self.midi_fx_open(lane);
         }
     }
 
@@ -359,9 +378,12 @@ impl DocumentModel {
         if !self.midi_fx_lane_exists() {
             return false;
         }
-        self.edit(EditCommand::Lane {
+        self.input_fx.sending = true;
+        let sent = self.edit(EditCommand::Lane {
             edit: LaneEdit::SetInputFx { seq, lane, chain },
-        })
+        });
+        self.input_fx.sending = false;
+        sent
     }
 
     /// A click on the empty slot: opens the editor on `lane`. True when
@@ -455,7 +477,8 @@ impl DocumentModel {
         }
     }
 
-    /// Removes row `i`; the selection follows.
+    /// Removes row `i`; the selection and the popover follow their rows
+    /// (and go with row `i`).
     pub fn midi_fx_remove(&mut self, i: usize) {
         let mut rows = self.midi_fx_committed();
         if i >= rows.len() {
@@ -466,20 +489,22 @@ impl DocumentModel {
             return;
         }
         self.input_fx.draft = None;
-        self.input_fx.selected = self.input_fx.selected.and_then(|s| {
-            if s == i {
-                None
-            } else if s > i {
-                Some(s - 1)
-            } else {
-                Some(s)
-            }
-        });
+        let after = |s: usize| match s.cmp(&i) {
+            std::cmp::Ordering::Less => Some(s),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(s - 1),
+        };
+        self.input_fx.selected = self.input_fx.selected.and_then(after);
+        self.input_fx.settings = self
+            .input_fx
+            .settings
+            .and_then(|p| after(p.index).map(|index| SettingsSlot { index, ..p }));
     }
 
     /// Slot `from` of `lane` lands at slot `to`: one edit; the selection
-    /// follows its row and a draft is dropped. False, with no edit, for a
-    /// track not shown, a place out of range or nothing moved.
+    /// and the popover follow their rows and a draft is dropped. False,
+    /// with no edit, for a track not shown, a place out of range or
+    /// nothing moved.
     pub fn midi_fx_reorder(&mut self, lane: u64, from: usize, to: usize) -> bool {
         if !self.lanes().iter().any(|l| l.id == lane) {
             return false;
@@ -495,7 +520,7 @@ impl DocumentModel {
             return false;
         }
         self.input_fx.draft = None;
-        self.input_fx.selected = self.input_fx.selected.map(|s| {
+        let after = |s: usize| {
             if s == from {
                 to
             } else if from < s && s <= to {
@@ -505,6 +530,11 @@ impl DocumentModel {
             } else {
                 s
             }
+        };
+        self.input_fx.selected = self.input_fx.selected.map(after);
+        self.input_fx.settings = self.input_fx.settings.map(|p| SettingsSlot {
+            index: after(p.index),
+            ..p
         });
         true
     }
