@@ -1232,6 +1232,15 @@ impl CoreCalls for PanickyCore {
     fn recover_untitled_recordings(&self) -> Result<Option<RescuedRecordingsRow>, VizError> {
         self.0.recover_untitled_recordings()
     }
+    fn note_input_start(&self) -> Result<u32, VizError> {
+        self.0.note_input_start()
+    }
+    fn note_input_stop(&self) -> Result<(), VizError> {
+        self.0.note_input_stop()
+    }
+    fn note_input_take(&self) -> Result<Vec<vizdaw_ffi::NoteInRow>, VizError> {
+        self.0.note_input_take()
+    }
     fn project_rates(&self) -> Vec<u32> {
         self.0.project_rates()
     }
