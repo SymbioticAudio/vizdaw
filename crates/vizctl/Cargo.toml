@@ -25,3 +25,7 @@ tempfile = "3"
 # The GPUI end to end's X11 checks (the plug-in window's container and
 # the plug-in's child window, WM_TRANSIENT_FOR).
 x11rb = "0.13"
+# The live end to end's private PipeWire daemon. In a whole-workspace test
+# build this turns `test-daemon` on for platform-linux everywhere; harmless:
+# nothing connects through it until a `Daemon` starts in that process.
+platform-linux = { path = "../platform-linux", features = ["test-daemon"] }

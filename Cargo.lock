@@ -6408,6 +6408,7 @@ dependencies = [
  "core-media",
  "core-model",
  "image",
+ "platform-linux",
  "serde_json",
  "tempfile",
  "test-plugins",

@@ -10898,3 +10898,344 @@ fn gpui_draws_the_icons_over_the_channel() {
     }
     app.quit();
 }
+
+// Host track H3 Task 12: live audio on Linux, end to end, against a private
+// PipeWire daemon (`platform_linux::testing::Daemon`: null devices only, in a
+// folder of its own), never the user's session. Skipped without
+// `VIZDAW_LIVE_PIPEWIRE=1`; with it, a missing daemon is a failure. The app
+// gets the daemon's socket as `PIPEWIRE_REMOTE` (a whole path: no fallback to
+// another daemon) and no `VIZDAW_AUDIO`, in a throwaway home.
+//
+// The ALSA sequencer is not private: a live app subscribes to every real
+// MIDI source on the machine. That only reads them. "Midi Through" would
+// loop back whatever a track played to it, so no track here has a MIDI
+// destination on the sequencer, and none may be added.
+
+/// Whether the live tests run; says why not when they don't.
+#[cfg(target_os = "linux")]
+fn live_pipewire() -> bool {
+    if std::env::var("VIZDAW_LIVE_PIPEWIRE").as_deref() != Ok("1") {
+        println!("skipped: VIZDAW_LIVE_PIPEWIRE=1 runs it against a private PipeWire daemon");
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+impl App {
+    /// The app on the private daemon `daemon`: live audio, no
+    /// `VIZDAW_AUDIO`.
+    fn start_live(home: &std::path::Path, daemon: &platform_linux::testing::Daemon) -> App {
+        App::start_on_pipewire(home, daemon.dir(), &daemon.socket())
+    }
+
+    /// The app with `dir` as its PipeWire runtime folder and `socket` as
+    /// its only remote. Fails when this process has a variable that would
+    /// turn live audio off or send the app elsewhere.
+    fn start_on_pipewire(
+        home: &std::path::Path,
+        dir: &std::path::Path,
+        socket: &std::path::Path,
+    ) -> App {
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy();
+            assert!(
+                !(name.starts_with("PIPEWIRE_") && name != "PIPEWIRE_RUNTIME_DIR")
+                    && name != "VIZDAW_AUDIO"
+                    && name != "VIZDAW_AUDIO_INPUT",
+                "{name} is set: the live tests won't run with it"
+            );
+        }
+        let dir = dir.to_string_lossy().into_owned();
+        let env = vec![
+            (
+                "PIPEWIRE_REMOTE".to_string(),
+                socket.to_string_lossy().into_owned(),
+            ),
+            ("PIPEWIRE_RUNTIME_DIR".to_string(), dir.clone()),
+            ("XDG_RUNTIME_DIR".to_string(), dir.clone()),
+            // No session bus: nothing of the user's session is reached.
+            (
+                "DBUS_SESSION_BUS_ADDRESS".to_string(),
+                format!("unix:path={dir}/no-session-bus"),
+            ),
+        ];
+        let launched = launch(&LaunchOptions {
+            app: app_path(),
+            home: Some(home.to_path_buf()),
+            demo: false,
+            timeout: Duration::from_secs(180),
+            env,
+        })
+        .unwrap_or_else(|e| panic!("launch: {e}"));
+        let client = Client::connect(&launched.socket).unwrap();
+        App { launched, client }
+    }
+}
+
+/// The audio regions of the song at `path`: (start tick, length in frames).
+#[cfg(target_os = "linux")]
+fn audio_regions(path: &std::path::Path) -> Vec<(i64, u64)> {
+    use core_model::event::EventBody;
+    let doc = core_model::file::load(path).unwrap();
+    doc.sequences()
+        .values()
+        .flat_map(|s| s.lanes.iter())
+        .filter_map(|l| l.active())
+        .flat_map(|t| t.events.values())
+        .filter_map(|e| match &e.body {
+            EventBody::AudioRegion { length, .. } => Some((e.tick.0, *length)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How many events the song at `path` has on its tracks' active takes.
+#[cfg(target_os = "linux")]
+fn event_count(path: &std::path::Path) -> usize {
+    let doc = core_model::file::load(path).unwrap();
+    doc.sequences()
+        .values()
+        .flat_map(|s| s.lanes.iter())
+        .filter_map(|l| l.active())
+        .map(|t| t.events.len())
+        .sum()
+}
+
+/// Arms "Mic" (the last track of `record_fixture`, In 1, monitor off: the
+/// Duplex device hears what it plays, so monitoring would feed back), turns
+/// the click on and records from the start.
+#[cfg(target_os = "linux")]
+fn record_the_click(app: &mut App, w: &Value) {
+    app.command("transport.arm_previous", json!({}));
+    assert_eq!(lane_named(app, w, "Mic")["arm"], true);
+    // Armed, the device's input opens: its two channels.
+    let input = wait_for_state(app, w, "input", |i| i["channels"] != 0);
+    assert_eq!(input["channels"], 2, "{input}");
+    assert_eq!(input["names"], json!(["FL", "FR"]), "{input}");
+    run_in(app, w, "transport.click", json!({"on": true}));
+    app.command(
+        "record.set",
+        json!({"replace": true, "loop": false, "pre_roll": 0, "count_in": 0}),
+    );
+    app.command("transport.return_to_start", json!({}));
+    wait_for_tick(app, w, 0);
+    app.command("transport.record", json!({}));
+    wait_for_record(app, w, |r| r["recording"] == true);
+}
+
+/// The device's two channels; Play plays on "VizDAW Test Duplex"; 2 s of the
+/// click recorded through the Duplex device's loopback on In 1 is one region
+/// as long as the pass (the transport's own start and end, not the wall
+/// clock: CI has no real-time rights), and not silent; saved and reopened,
+/// it is there.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a window server, VIZDAW_E2E_APP and VIZDAW_LIVE_PIPEWIRE=1"]
+fn gpui_live_plays_records_and_lists_devices() {
+    use core_engine::fixtures::Q;
+    if !live_pipewire() {
+        return;
+    }
+    let daemon = platform_linux::testing::Daemon::start();
+    let home = temp_home();
+    // One bar at 120 BPM: a pass of two seconds.
+    let path = home.path().join("Live.vizdaw");
+    record_fixture(&path, 1);
+    let mut app = App::start_live(home.path(), &daemon);
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+
+    // Play: the position moves, on the private daemon's Duplex device.
+    app.command("transport.play_stop", json!({}));
+    app.wait(&w, json!({"condition": "playing"}));
+    let t = wait_for_state(&mut app, &w, "transport", |t| {
+        t["seconds"].as_f64().is_some_and(|s| s > 0.5) || t["playing"] == false
+    });
+    assert_eq!(t["device"], "VizDAW Test Duplex", "{t}");
+    assert_eq!(
+        (t["sample_rate"].clone(), t["rate_mismatch"].clone()),
+        (json!(48_000.0), json!(false)),
+        "{t}"
+    );
+    assert!(t["seconds"].as_f64() > Some(0.5), "the position moves: {t}");
+    app.command("transport.play_stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+
+    // Two seconds of the click, recorded through the loopback.
+    record_the_click(&mut app, &w);
+    wait_for_record(&mut app, &w, |r| r["recording"] == false);
+    wait_for_undo(&mut app, &w, "Record");
+    assert_eq!(lane_named(&mut app, &w, "Mic")["regions"], 1);
+    let m = wait_for_state(&mut app, &w, "media", |m| !m["items"][0]["peak"].is_null());
+    let item = m["items"][0].clone();
+    assert_eq!(
+        (item["origin"].clone(), item["rate"].clone()),
+        (json!("recorded"), json!(48_000)),
+        "{m}"
+    );
+    assert!(
+        item["peak"].as_f64() > Some(0.01),
+        "the click was heard: {m}"
+    );
+    app.command("file.save", json!({}));
+    let regions = audio_regions(&path);
+    assert_eq!(regions.len(), 1, "{regions:?}");
+    let (tick, frames) = regions[0];
+    println!("the region: tick {tick}, {frames} frames");
+    // The pass: from tick 0 to the end of the bar, 4 beats at 24 000 frames.
+    assert_eq!(tick, 0, "the region starts where the pass did");
+    let pass = 4 * 24_000_u64;
+    assert!(
+        frames.abs_diff(pass) <= 2_400,
+        "{frames} frames, not within 50 ms of the pass's {pass} (4 × {Q} ticks)"
+    );
+    app.quit();
+
+    // Reopened: the region and its recording are there.
+    let mut app = App::start_live(home.path(), &daemon);
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    assert_eq!(lane_named(&mut app, &w, "Mic")["regions"], 1);
+    let m = app.call("state.get", json!({"target": "media", "window": w}));
+    assert_eq!(m["items"][0]["offline"], false, "{m}");
+    app.quit();
+}
+
+/// The daemon killed while recording: the app answers at once, the take
+/// recorded until then is kept (placed, or offered by `record.recover`),
+/// and Play says PipeWire is not running. With the daemon back, Play plays.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a window server, VIZDAW_E2E_APP and VIZDAW_LIVE_PIPEWIRE=1"]
+fn gpui_live_survives_the_daemon_going() {
+    use platform_linux::pipewire::client::NOT_RUNNING;
+    if !live_pipewire() {
+        return;
+    }
+    let mut daemon = platform_linux::testing::Daemon::start();
+    let home = temp_home();
+    // Sixteen bars: the pass is still going when the daemon goes.
+    let path = home.path().join("Gone.vizdaw");
+    record_fixture(&path, 16);
+    let mut app = App::start_live(home.path(), &daemon);
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    record_the_click(&mut app, &w);
+    wait_for_record(&mut app, &w, |r| r["frames"].as_u64() >= Some(48_000));
+
+    daemon.kill();
+    // Every call answers within 5 s while the app finds out and stops the
+    // pass: the transport (it reads the host) and the recording.
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    let r = loop {
+        let mut ask = |target: &str| {
+            let start = Instant::now();
+            let answer = app.client.call(
+                "state.get",
+                json!({"target": target, "window": w}),
+                Duration::from_secs(5),
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{target}: no answer within 5 s of the daemon going: {answer:?}\nlog:\n{}",
+                log_tail(&app.launched.log, 40)
+            );
+            answer.unwrap_or_else(|e| panic!("{target}: {e:?}"))
+        };
+        ask("transport");
+        let r = ask("record");
+        if r["recording"] == false {
+            break r;
+        }
+        assert!(Instant::now() < deadline, "still recording: {r}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    // Play (Space, as the user would): the answer says why.
+    let e = app.call_err("ui.key", json!({"window": w, "key": "space"}));
+    assert_eq!(
+        e.message,
+        format!("Play Failed: No audio output: {NOT_RUNNING}"),
+        "{e}"
+    );
+    let t = app.call("state.get", json!({"target": "transport", "window": w}));
+    assert_eq!(t["playing"], false, "{t}");
+
+    // The daemon back: Play plays.
+    daemon.restart();
+    app.command("transport.play_stop", json!({}));
+    app.wait(&w, json!({"condition": "playing"}));
+    let t = app.call("state.get", json!({"target": "transport", "window": w}));
+    assert_eq!(t["device"], "VizDAW Test Duplex", "{t}");
+    app.command("transport.play_stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+
+    // The take up to then: a region on Mic, or a recording that the song
+    // offers to recover when it is opened again.
+    let placed = lane_named(&mut app, &w, "Mic")["regions"] == 1;
+    let offered = |r: &Value| r["recovered"].as_array().is_some_and(|a| !a.is_empty());
+    println!("the take: placed {placed}, offered {}", offered(&r));
+    app.quit();
+    if !placed && !offered(&r) {
+        let mut app = App::start_live(home.path(), &daemon);
+        let w = app.call("app.open", json!({"path": path}))["window"].clone();
+        app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+        let r = app.call("state.get", json!({"target": "record", "window": w}));
+        assert!(
+            offered(&r),
+            "the take is neither placed nor recoverable: {r}"
+        );
+        app.quit();
+    }
+}
+
+/// No PipeWire (its runtime folder empty, and its only remote a socket
+/// that isn't there): the app opens a window, a note is added and saved,
+/// and Play answers why it can't.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a window server, VIZDAW_E2E_APP and VIZDAW_LIVE_PIPEWIRE=1"]
+fn gpui_starts_without_pipewire() {
+    use core_control::ErrorCode;
+    use platform_linux::pipewire::client::NOT_RUNNING;
+    if !live_pipewire() {
+        return;
+    }
+    let empty = tempfile::Builder::new()
+        .prefix("vzpw")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::set_permissions(empty.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let home = temp_home();
+    let mut app =
+        App::start_on_pipewire(home.path(), empty.path(), &empty.path().join("pipewire-0"));
+    let opened = app.call("app.new_demo", json!({}));
+    let w = opened["window"].clone();
+    assert!(w.as_i64().is_some_and(|w| w > 0), "{opened}");
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+
+    let path = home.path().join("Quiet.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": path}));
+    let before = event_count(&path);
+    app.call("command.run", json!({"id": "editors.list", "window": w}));
+    app.wait(&w, json!({"condition": "detail_kind", "kind": "list"}));
+    wait_for_node(&mut app, &w, "Event List");
+    app.call(
+        "command.run",
+        json!({"id": "editors.insert_event", "window": w}),
+    );
+    wait_for_undo(&mut app, &w, "Insert Events");
+    run_in(&mut app, &w, "file.save", json!({}));
+    assert_eq!(event_count(&path), before + 1, "the new note is saved");
+
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "transport.play_stop", "window": w}),
+    );
+    assert!(e.message.contains(NOT_RUNNING), "{e}");
+    assert_ne!(e.code, ErrorCode::Busy, "{e}");
+    let t = app.call("state.get", json!({"target": "transport", "window": w}));
+    assert_eq!(t["playing"], false, "{t}");
+    app.quit();
+}

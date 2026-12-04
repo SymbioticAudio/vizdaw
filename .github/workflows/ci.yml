@@ -141,7 +141,7 @@ jobs:
           VIZDAW_REQUIRE_DISPLAY: "1"
       - name: GPUI end to end (Linux, virtual X server)
         if: runner.os == 'Linux'
-        timeout-minutes: 25
+        timeout-minutes: 30
         run: |
           cargo build -p vizdaw-gpui -p vizdaw-scan -p vizdaw-mcp --features vizdaw-gpui/screenshot
           unset WAYLAND_DISPLAY
@@ -152,6 +152,11 @@ jobs:
           # or SDK `again` sample fails them instead of skipping them.
           VIZDAW_REQUIRE_DISPLAY: "1"
           VIZDAW_REQUIRE_VST3_SAMPLES: "1"
+          # The live tests (gpui_live_*, gpui_starts_without_pipewire) run
+          # the app on a private PipeWire daemon of their own; a missing
+          # daemon fails them. Every other test here sets
+          # VIZDAW_AUDIO=offline for its app.
+          VIZDAW_LIVE_PIPEWIRE: "1"
       - name: Bundled Multi-Q tests
         if: runner.os == 'macOS'
         run: |
