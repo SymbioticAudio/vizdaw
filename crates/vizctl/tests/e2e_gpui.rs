@@ -2464,32 +2464,17 @@ fn gpui_audio_import_plays_and_reports_media() {
         "{p}"
     );
     let import = json!({"id": "media.import", "params": {"path": src}, "window": window});
-    if cfg!(target_os = "linux") {
-        // Linux has no sample-rate converter yet (host track H4, a
-        // resampler): the 48 kHz file cannot go into a 44.1 kHz project, so
-        // the import is refused with both rates. The demo half below is
-        // 48 kHz and runs there (Ruling 12). When the resampler lands this
-        // assertion fails and forces the update.
-        let e = app.call_err("command.run", import);
-        assert_eq!(e.code, core_control::ErrorCode::Failed, "{e:?}");
-        assert!(
-            e.message
-                .contains("the file is 48000 Hz and the project is 44100 Hz"),
-            "{e:?}"
-        );
-    } else {
-        let r = app.call("command.run", import);
-        assert_eq!(r["undo"], "Import Audio", "{r}");
-        let m = app.call("state.get", json!({"target": "media", "window": window}));
-        let item = &m["items"][0];
-        assert_eq!(item["name"], "tone", "{m}");
-        assert_eq!(item["rate"], 44_100);
-        assert_eq!(item["offline"], false);
-        assert!(
-            item["frames"].as_u64().unwrap().abs_diff(88_200) <= 1,
-            "converted to 44.1 kHz: {item}"
-        );
-    }
+    let r = app.call("command.run", import);
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    let m = app.call("state.get", json!({"target": "media", "window": window}));
+    let item = &m["items"][0];
+    assert_eq!(item["name"], "tone", "{m}");
+    assert_eq!(item["rate"], 44_100);
+    assert_eq!(item["offline"], false);
+    assert!(
+        item["frames"].as_u64().unwrap().abs_diff(88_200) <= 1,
+        "converted to 44.1 kHz: {item}"
+    );
 
     // The demo: import into a new lane at bar 1 and play it.
     let demo = app.call("command.run", json!({"id": "file.create_demo"}));

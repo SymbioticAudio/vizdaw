@@ -59,7 +59,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libfontconfig-dev libfreetype-dev xvfb mesa-vulkan-drivers libgl1-mesa-dri
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libfontconfig-dev libfreetype-dev xvfb mesa-vulkan-drivers libgl1-mesa-dri lame
       - name: VST3 SDK sample build packages
         if: runner.os == 'Linux'
         run: |
@@ -101,6 +101,9 @@ jobs:
           # The VST3 host tests load the SDK samples; here a missing one is
           # a failure, not a skip.
           VIZDAW_REQUIRE_VST3_SAMPLES: "1"
+          # The MP3 decode test encodes with lame (installed above on Linux);
+          # there a missing one is a failure. A step's env takes no `if`.
+          VIZDAW_REQUIRE_LAME: ${{ runner.os == 'Linux' && '1' || '' }}
       - name: CLAP and VST3 X11 editors and plug-in containers (Linux, virtual X server)
         if: runner.os == 'Linux'
         timeout-minutes: 10

@@ -23,6 +23,8 @@
 #     copied from the SDK tag v3.8.0_build_66, the version those bindings
 #     follow);
 #   - the Swift packages in app/Package.resolved.
+# Every MPL-2.0 crate gets a line saying where its Source Code Form is (MPL
+# section 3.2).
 # It reads the registry sources only (cargo metadata --offline) and fails if
 # a crate has no licence text and is not in EXCEPTIONS below.
 set -euo pipefail
@@ -63,7 +65,8 @@ ROOTS = ["core-ffi", "vizdaw-scan", "vizdaw-mcp"]
 OBJC2 = "objc2"
 OBJC2_MIT = (OBJC2, ["LICENSE-MIT.txt"])  # objc2, block2, objc2-foundation, objc2-encode: MIT only
 OBJC2_TRIO = (OBJC2, ["LICENSE-ZLIB.txt", "LICENSE-APACHE.txt", "LICENSE-MIT.txt"])  # the rest: Zlib OR Apache-2.0 OR MIT
-UNIFFI = ("uniffi-rs", ["LICENSE"])  # MPL-2.0; source: https://github.com/mozilla/uniffi-rs
+UNIFFI = ("uniffi-rs", ["LICENSE"])  # MPL-2.0
+UNIFFI_SOURCE = "https://github.com/mozilla/uniffi-rs"
 # com-scrape-types lives in the vst3-rs repository (its `repository` field);
 # the texts are the ones the vst3 0.3.0 package ships from that repository
 # (copied 2026-11-23). MIT OR Apache-2.0.
@@ -203,6 +206,11 @@ for pkg in crates:
     lines.append(f"Licence: {pkg.get('license') or 'see the text below'}")
     if pkg.get("repository"):
         lines.append(f"Source: {pkg['repository']}")
+    if "MPL-2.0" in (pkg.get("license") or ""):
+        source = pkg.get("repository") or (UNIFFI_SOURCE if EXCEPTIONS.get(pkg["name"]) == UNIFFI else None)
+        if not source:
+            sys.exit(f"third-party-notices: {section} is MPL-2.0 and names no repository")
+        lines.append(f"Source Code Form: {source} (MPL-2.0 section 3.2).")
     rule()
     files = licence_files(os.path.dirname(pkg["manifest_path"]), pkg.get("license_file"))
     if not files:
@@ -215,8 +223,6 @@ for pkg in crates:
         lost = [p for _, p in files if not os.path.isfile(p)]
         if lost:
             sys.exit("third-party-notices: missing " + ", ".join(lost))
-        if project == "uniffi-rs":
-            lines.append("Source Code Form: https://github.com/mozilla/uniffi-rs (MPL-2.0 section 3.2).")
     texts(section, files)
 if failures:
     sys.exit("third-party-notices: no licence text in " + ", ".join(failures)
