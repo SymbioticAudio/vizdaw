@@ -54,6 +54,19 @@ fn same_rate(a: f64, b: f64) -> bool {
     (a - b).abs() <= 0.5
 }
 
+/// Reports a reopen that landed on another rate than the engine runs at
+/// (`running`; the system forced a new one meanwhile) into the host's
+/// `injected` events: the stream that would have reported it went with the
+/// reopen, and the new one starts from the new rate. The next poll
+/// rebuilds the host at it, with the regions muted when it is not the
+/// project's (H3 Task 8 review Minor 1).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn note_reopened_rate(injected: &mut Vec<BackendEvent>, running: f64, opened: f64) {
+    if !same_rate(opened, running) {
+        injected.push(BackendEvent::SampleRateChanged(opened));
+    }
+}
+
 /// The rate a host for `doc` asks the device for: the project rate.
 fn project_rate(doc: &Document) -> f64 {
     f64::from(doc.settings().format.sample_rate)
@@ -1971,8 +1984,8 @@ struct Host {
     /// Read only by the `drain_offline_log` test hook.
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     log: Option<EventLog>,
-    /// Events queued by the `simulate_event` test hook.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    /// Events queued by the `simulate_event` test hook, and the new rate
+    /// a reopen landed on ([`note_reopened_rate`]).
     injected: Vec<BackendEvent>,
     /// What the output's input offers.
     inputs: InputInfo,
@@ -2373,6 +2386,7 @@ impl Host {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Opened::Device { info, env, failed } => {
                 self.engine.set_rt_env(env);
+                note_reopened_rate(&mut self.injected, self.sample_rate, info.sample_rate);
                 self.input_open = info.input_channels > 0;
                 self.inputs = InputInfo::of(&info);
                 cleared = true;
@@ -2621,6 +2635,7 @@ impl Host {
                 }
                 self.engine
                     .set_rt_env(rt_env(b, info.buffer_frames, info.sample_rate));
+                note_reopened_rate(&mut self.injected, self.sample_rate, info.sample_rate);
                 self.input_open = info.input_channels > 0;
                 self.inputs = InputInfo::of(&info);
                 match refused {
