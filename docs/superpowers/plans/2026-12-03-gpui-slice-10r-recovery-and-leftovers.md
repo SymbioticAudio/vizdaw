@@ -584,10 +584,9 @@ Found by host track H3's preflight (F7, 2026-12-03). The checklist row "Keys and
 
 ## Not in this slice
 
-- **Where untitled recordings are written.** They stay in the temp folder while the song is untitled, so a power cut or a restart before the next launch can still lose them. Moving the scratch folder is a core change with its own cleaning rules (owner question 1).
+- **Where untitled recordings are written.** They stay in the temp folder while the song is untitled, so a power cut or a restart before the next launch can still lose them. Moving the scratch folder is a core change with its own cleaning rules. The owner decided (2026-12-04) that recovered recordings stay in the support folder and that untitled songs will record to `~/Music/VizDAW/Untitled Song <n>/`; that move is planned in host track H3, Task 11, not here.
 - **The rest of a lost untitled project:** its notes and its document (no autosave without a path), imported copies (the originals exist) and `Media/Edits`. Swift left them too.
 - **A package whose pid is ours again** (or a program's that runs): left for a later launch.
-- **A Linux Trash** (row "Linux Trash for media retention", host track H4).
 - **A held Escape in sheets and in a waiting MIDI learn,** and on X11: GPUI's keystroke interceptors and its X11 client don't report repeats.
 - **The Sequences pane:** a multi-line comment editor (GPUI's field is one line; a whole control), keyboard slots in plug-in windows (those windows take no document key at all), the slots' yield rule (no Swift compatibility), a slot in `state.get document` and control IDs (Swift had neither), and the other 10n minors.
 - **Open Swift differences with no slice, found while planning, each with its own backlog row:**
@@ -617,4 +616,18 @@ Found by host track H3's preflight (F7, 2026-12-03). The checklist row "Keys and
 
 ## Outcome
 
-To be filled by Task 12.
+Fourteen implementation tasks plus this docs task (plan commit 1d7b6d2b; implementation 2624fa69..e8c402a1, with `next` merged in twice: e50f8723 with slice 10s, and 9eb2b101 with slices 10t, H4 and H5; then this docs commit). Tasks 1, 2, 4, 6 to 11, 13 and 14 had a review by a subagent, with fix rounds on Tasks 1 (two), 2, 7 and 13; the controller read the diffs of Tasks 3 and 5. Controller rulings, with their cost if wrong:
+
+1. Planning rulings 1 to 10 stand as written; the owner was told of 1 (a folder, not the Trash) and answered the two questions: recovered recordings stay in the support folder (2026-12-03), and untitled songs will record to `~/Music/VizDAW/Untitled Song <n>/` (2026-12-04, host track H3, Task 11). Cost if wrong: one path in `rescue.rs`.
+2. The preflight's F1 to F15 override the plan where they differ (for example F13: a block drag owns its gesture by serial; F7: a discarded untitled take on Linux is not marked closed while a take is kept). Cost if wrong: rework in the named task.
+3. A Linux Trash joined the slice as Task 13 (owner, 2026-12-03) and a played keyboard into Step Entry as Task 14 (found by H3's preflight: no app crate used `NoteInput`). Cost if wrong: one task each.
+4. Save As to another disk could remove the originals before the copies were synced (found in Task 1's review): fixed in the same task, with a sync of each file and folder. Cost: about 0.6 s on a 100-file save to another SSD.
+5. The two flaky `surfaces` tests and a third (the V-pot) were fixed by root cause in Task 3's first commit, since they could stop a merge. Cost: one commit.
+6. Escape on a block drag no longer cancels another view's gesture (Ruling 6 of the plan), and a held Escape goes by `is_held` only; on X11 and XWayland, which report no repeats, a held Escape closes one thing after another (a Linux gap, L54). Cost if wrong: one more Escape in another view.
+7. A change from outside (an Undo, the Co-Producer) that changes the open MIDI FX chain closes its popover and drops a held slider, since rows have no identity (Task 10). Cost if wrong: one lost slider gesture.
+8. Step Entry's input errors go to the status line, as Swift's words, because the GPUI app has no Step Entry pane; "No MIDI input is connected." is new text. Cost if wrong: a line moved.
+9. Task 13's scoped re-review is part of the slice's final review. Cost: none if the final reviewer reads be2f1ec5.
+
+**The checklist.** "MIDI input effects (plan 5g-1)" and "MIDI strips (plan 5g-1b)" are ticked on the Mac, 239 to 243 by ear in M47; the icon check of the left strip's menu (40) is closed; "Editors (plan 4a)", "Keys and step entry (plan 4f)" (with a new row for the played keyboard, which the row had been ticked without) and "Recording (plan 5c)" name what S10r added. The Trash rows and the Linux gap for it are closed naming this slice, and a Linux gap for a held Escape under X11 is new. "Recording (plan 5c)" stays open for the owner's by-hand checks (M46, M47, L53, L54). The Linux cells and the CI run numbers are the controller's, after CI.
+
+**Left out, with backlog rows:** where untitled recordings are written (H3, Task 11), the rest of a lost untitled project, a package whose pid is ours again, a held Escape in sheets and a waiting learn, the keypad twins, Shift held at launch, a MIDI file whose import fails late, and the List editor's MIDI In. The reviews' minors are in the "GPUI slice 10r: review leftovers" row, with one marked first: Task 11's review found that the left strip's menu decides "checked" from the rows read when it opened, so a pick after an Undo can be lost. Nobody has seen the popover's settings, the slot drag, the strip's menu or Step Entry from a keyboard on a real device yet: M47 and L54.
