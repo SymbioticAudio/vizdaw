@@ -355,10 +355,12 @@ fn state_file() -> PathBuf {
     let Some(dump) = dump else {
         return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/multiq-state.b64");
     };
-    assert!(
-        cfg!(target_os = "macos"),
-        "VIZDAW_MULTIQ_DUMP writes the Mac's state: dump it on the Mac only"
-    );
+    // Off the Mac the dump would overwrite the Mac's state with another
+    // platform's: refused. (A branch, not a constant assert, which clippy
+    // refuses; the code below stays built on both platforms.)
+    if !cfg!(target_os = "macos") {
+        panic!("VIZDAW_MULTIQ_DUMP writes the Mac's state: dump it on the Mac only");
+    }
     let path = Path::new(&dump)
         .parent()
         .unwrap_or(Path::new("."))
