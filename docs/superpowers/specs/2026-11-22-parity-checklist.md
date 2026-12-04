@@ -250,7 +250,7 @@ app had neither `file.import_stems` nor `track.set_instrument`: they are new in
 | mixer.remove_insert | Mixer | Remove Insert |  | false | S10a (`gpui_plugin_inserts_and_eq_over_the_channel`) | S10a (CI run 46060100604) |
 | mixer.move_insert | Mixer | Move Insert |  | false | S10a (`gpui_plugin_inserts_and_eq_over_the_channel`) | S10a (CI run 46060100604) |
 | mixer.set_bypass | Mixer | Bypass Insert |  | false | S10a (`gpui_plugin_inserts_and_eq_over_the_channel`) | S10a (CI run 46060100604) |
-| mixer.set_eq | Mixer | Set EQ |  | false | S10a (`gpui_plugin_inserts_and_eq_over_the_channel`) | S10a (CI run 46060100604; the test plug-in stands in for Multi-Q, which is macOS only) |
+| mixer.set_eq | Mixer | Set EQ |  | false | S10a (`gpui_plugin_inserts_and_eq_over_the_channel`) | S10a (CI run 46060100604; the test plug-in stands in for Multi-Q where it isn't built; H5 builds Multi-Q for Linux as well: with it, the same test inserts it) |
 | mixer.set_param | Mixer | Set Plug-in Parameter |  | false | S10a (`gpui_plugin_inserts_and_eq_over_the_channel`) | S10a (CI run 46060100604) |
 | mixer.remove_bus | Mixer | Remove Bus |  | false | S6b | S6b |
 | mixer.new_group | Mixer | Group |  | true | S6b | S6b |
@@ -358,7 +358,7 @@ app had neither `file.import_stems` nor `track.set_instrument`: they are new in
 | ID | Menu | Title | Shortcut | Menu item | Mac | Linux |
 |---|---|---|---|---|---|---|
 | plugins.new_channel_eq | Settings | Put an EQ on New Channels |  | false | S9c | S9c |
-| plugins.install_multiq | Settings | Install Multi-Q for Other Apps |  | false | S9c | S9c (unavailable: no bundled EQ on Linux) |
+| plugins.install_multiq | Settings | Install Multi-Q for Other Apps |  | false | S9c | S9c (unavailable on Linux: the install is an AU feature, and the app reports "Multi-Q is not in this build of VizDAW.") |
 | plugins.default_eq | Settings | EQ for New Channels |  | false | S9c | S9c |
 | settings.co_producer | Settings | Co-Producer |  | false | S10l (`co_producer_channel`, `settings_co_producer`; `gpui_co_producer_over_mcp`) | S10l (CI run 46851446070) |
 | settings.co_producer_answer | Settings | Answer Co-Producer Approval |  | false | S10l (`co_producer_sheet`; `gpui_co_producer_approval_over_mcp`) | S10l (CI run 46851446070) |
@@ -643,7 +643,8 @@ unknown.
 
 | Gap | Answer | Status |
 |---|---|---|
-| The bundled default EQ is AU-only | A CLAP build of it, or a built-in EQ default on Linux | |
+| The bundled default EQ is AU-only | A CLAP build of it, or a built-in EQ default on Linux | Closed (slice H5). `scripts/build-multiq.sh` builds Multi-Q as a CLAP on Linux (x86_64, from the Mac's pins); a new audio channel gets it, a song saved on the Mac loads its state here (`a_mac_state_loads_here`), and L62 is the owner's check. "Install Multi-Q for other apps" stays an AU feature and is unavailable on Linux. |
+| The Built-in Synth is the system's on the Mac | A General MIDI SoundFont player on Linux: the Fluid (R3) GM font (MIT, fetched by `scripts/fetch-soundfont.sh`) played by a vendored copy of a Rust SoundFont player (`core-synth`) | Closed (slice H5), sounds differ from the Mac's. The player ignores channel and poly pressure and the font's modulators, so velocity and brightness follow the standard curves only; the fallback player, or our own handling, comes in 27.x. L61 is the owner's ear check |
 | Co-Producer approvals are stored in the Mac Keychain | The Secret Service password store on Linux | |
 | AU inserts in Mac projects | Shown as placeholders that keep their settings (design section 10); no automatic swap; the GPUI app keeps this: AU inserts stay placeholders (the core's behaviour) | |
 | `ui.screenshot` of a native Wayland window (the GPUI pin has no offscreen render off macOS) | X11 `GetImage` of the window (XWayland, Xvfb); a native Wayland window answers `unavailable` "Screenshots need an X11 window on Linux." until GPUI or the compositor gives a capture | |

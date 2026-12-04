@@ -355,6 +355,10 @@ fn state_file() -> PathBuf {
     let Some(dump) = dump else {
         return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/multiq-state.b64");
     };
+    assert!(
+        cfg!(target_os = "macos"),
+        "VIZDAW_MULTIQ_DUMP writes the Mac's state: dump it on the Mac only"
+    );
     let path = Path::new(&dump)
         .parent()
         .unwrap_or(Path::new("."))
