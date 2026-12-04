@@ -137,6 +137,9 @@ pub struct SurfaceRow {
     /// Malformed or unknown messages so far, and actions that did nothing
     /// (spec §12.2).
     pub ignored: u64,
+    /// VizDAW drives it. A keyboard saved on its Main port is not: it is
+    /// listed and keeps its ID, but claims, hears and sends nothing.
+    pub driven: bool,
 }
 
 /// The MIDI ports the surfaces' transport sees.
@@ -409,6 +412,11 @@ struct Unit {
     meters_sent: u64,
     /// When feedback last went to it.
     fed: Option<Instant>,
+    /// Not driven: a keyboard saved on its Main port (slice s88 Task 2,
+    /// owner). It keeps its ID and ports and is saved as written, but its
+    /// input is not claimed, it is routed nothing, greeted never and never
+    /// due feedback, so the keyboard's keys reach the tracks.
+    disabled: bool,
 }
 
 impl Unit {
@@ -425,6 +433,7 @@ impl Unit {
             log: VecDeque::new(),
             meters_sent: 0,
             fed: None,
+            disabled: false,
         }
     }
 
@@ -438,6 +447,7 @@ impl Unit {
             connected: self.connected,
             online: self.surface.online(),
             ignored: self.surface.ignored().saturating_add(self.refused),
+            driven: !self.disabled,
         }
     }
 
@@ -873,6 +883,9 @@ impl Registry {
             return;
         };
         u.connected = true;
+        if u.disabled {
+            return;
+        }
         u.surface.refresh();
         let hello = u.surface.hello();
         self.send(i, &hello);
@@ -1170,7 +1183,12 @@ impl Registry {
     /// Rewrites the claims (Ruling 17) from the units, the waiting learn,
     /// the command maps and the focused session's maps.
     fn publish(&self) {
-        let names: BTreeSet<String> = self.units.iter().map(|u| u.input.clone()).collect();
+        let names: BTreeSet<String> = self
+            .units
+            .iter()
+            .filter(|u| !u.disabled)
+            .map(|u| u.input.clone())
+            .collect();
         let maps = if self.focus.is_some() {
             self.maps.clone()
         } else {
@@ -1380,7 +1398,7 @@ impl Registry {
             let host_ns = (item.host_ns != 0).then_some(item.host_ns);
             let unit = std::iter::once(&item.port)
                 .chain(&item.short)
-                .find_map(|p| self.units.iter().position(|u| u.input == *p));
+                .find_map(|p| self.units.iter().position(|u| !u.disabled && u.input == *p));
             if let Some(i) = unit {
                 let (acts, problem, came_online) = match self.units.get_mut(i) {
                     Some(u) => {
@@ -1478,7 +1496,7 @@ impl Registry {
         for i in 0..self.units.len() {
             let first = self.first(i);
             let Some(u) = self.units.get(i) else { continue };
-            if !u.connected {
+            if !u.connected || u.disabled {
                 continue;
             }
             let main = u.kind == SurfaceKind::Mcu;
@@ -1528,7 +1546,7 @@ impl Registry {
         for (id, first) in &due.units {
             let Some(i) = self.index(*id) else { continue };
             let msgs = match self.units.get_mut(i) {
-                Some(u) if u.connected => {
+                Some(u) if u.connected && !u.disabled => {
                     u.fed = Some(now);
                     u.surface.feedback(view, *first, now)
                 }
@@ -1554,7 +1572,7 @@ impl Registry {
         let empty = MixerView::default();
         for i in 0..self.units.len() {
             let msgs = match self.units.get_mut(i) {
-                Some(u) if u.connected => {
+                Some(u) if u.connected && !u.disabled => {
                     u.surface.refresh();
                     u.fed = Some(now);
                     u.surface.feedback(&empty, 0, now)
@@ -1757,10 +1775,28 @@ impl Registry {
             .collect()
     }
 
+    /// A line for each keyboard saved on one of its other ports (slice s88
+    /// Task 2): it is not driven until it is added again on its DAW port.
+    fn wrong_keyboard_ports(&self) -> Vec<String> {
+        self.units
+            .iter()
+            .filter(|u| u.disabled)
+            .filter_map(|u| {
+                let port = other_keyboard_port(u.kind, &u.input, &u.output)?;
+                Some(format!(
+                    "surface {}: “{port}” is not the keyboard’s “DAW” port, so its keys reach no \
+                     track: remove this surface and add it again with its “DAW” port.",
+                    u.id.get()
+                ))
+            })
+            .collect()
+    }
+
     /// `state.get surfaces`: with feedback rows for a document.
     fn state(&self, feedback: bool) -> SurfaceStateRow {
         let mut problems = self.problems.clone();
         problems.extend(self.shared_names());
+        problems.extend(self.wrong_keyboard_ports());
         let dropped = dropped();
         if dropped > 0 {
             problems.push(format!(
@@ -1862,9 +1898,40 @@ fn check_port(what: &str, name: &str) -> Result<(), VizError> {
     Ok(())
 }
 
-/// Ruling 4's checks for a new unit beside `units`; the position it gets
-/// (`None`: the next free one in its group).
+/// The first of a keyboard's ports, input then output, that is one of its
+/// other ports (Main and the rest), not its DAW port. Only the keyboard type
+/// is checked.
+fn other_keyboard_port<'a>(kind: SurfaceKind, input: &'a str, output: &'a str) -> Option<&'a str> {
+    if kind != SurfaceKind::KontrolMk3 {
+        return None;
+    }
+    [input, output]
+        .into_iter()
+        .find(|p| core_surface::kontrol::is_other_keyboard_port(p))
+}
+
+/// A new unit's checks: a keyboard on its Main port is refused (slice s88
+/// Task 2: that port carries its keys), then [`check_layout`].
 fn check_unit(
+    units: &[Unit],
+    kept: &[Kept],
+    kind: SurfaceKind,
+    input: &str,
+    output: &str,
+    position: Option<u8>,
+) -> Result<u8, VizError> {
+    if let Some(port) = other_keyboard_port(kind, input, output) {
+        return Err(crate::events::bad(&format!(
+            "“{port}” is not the keyboard’s “DAW” port: choose its “DAW” port for input and \
+             output. Its “Main” port stays a MIDI keyboard for your tracks."
+        )));
+    }
+    check_layout(units, kept, kind, input, output, position)
+}
+
+/// Ruling 4's checks for a unit beside `units`; the position it gets
+/// (`None`: the next free one in its group).
+fn check_layout(
     units: &[Unit],
     kept: &[Kept],
     kind: SurfaceKind,
@@ -2035,10 +2102,15 @@ fn parse_file(text: &str) -> Result<Parsed, String> {
         if serde_json::from_value::<SurfaceKind>(serde_json::Value::String(kind.clone())).is_ok() {
             let e: Entry =
                 serde_json::from_value(raw.clone()).map_err(|err| format!("surface {n}: {err}"))?;
-            let position = check_unit(&units, &[], e.kind, &e.input, &e.output, Some(e.position))
+            let position = check_layout(&units, &[], e.kind, &e.input, &e.output, Some(e.position))
                 .map_err(|err| format!("surface {n}: {err}"))?;
+            // A keyboard on its Main port loads, not driven (owner, design
+            // Ruling 3): `wrong_keyboard_ports` says why.
+            let disabled = other_keyboard_port(e.kind, &e.input, &e.output).is_some();
             raws.insert(id.get(), raw);
-            units.push(Unit::new(id, e.kind, e.input, e.output, position));
+            let mut unit = Unit::new(id, e.kind, e.input, e.output, position);
+            unit.disabled = disabled;
+            units.push(unit);
         } else {
             let ports = ["input", "output"]
                 .iter()
@@ -2358,7 +2430,7 @@ pub(crate) fn sync_maps(id: u64, maps: &[LearnMap]) {
 /// document, not from the focused one's claims).
 pub(crate) fn would_listen(id: u64, port: &str) -> bool {
     let r = lock();
-    r.units.iter().any(|u| u.input == port)
+    r.units.iter().any(|u| !u.disabled && u.input == port)
         || r.learn.is_some()
         || r.commands.iter().any(|c| c.source.port == port)
         || r.session_maps
@@ -2446,14 +2518,19 @@ pub(crate) fn learn_target(id: u64, t: AutomationTarget, text: String) {
 
 /// Feeds `bytes` to surface `surface` as if from its input (programmatic).
 /// True when the unit was never fed (it shows no strips yet). `Model` for
-/// an unknown surface, `Busy` when the queue is full.
+/// an unknown surface or one not driven, `Busy` when the queue is full.
 pub(crate) fn inject_unit(surface: u32, bytes: &[u8]) -> Result<bool, VizError> {
-    let (port, unfed) = lock()
+    let (port, unfed, disabled) = lock()
         .units
         .iter()
         .find(|u| u.id.get() == surface)
-        .map(|u| (u.input.clone(), u.fed.is_none()))
+        .map(|u| (u.input.clone(), u.fed.is_none(), u.disabled))
         .ok_or_else(|| crate::events::bad(&format!("there is no surface {surface}")))?;
+    if disabled {
+        return Err(crate::events::bad(&format!(
+            "surface {surface} is not driven"
+        )));
+    }
     if !enqueue(&port, None, bytes, 0, true) {
         return Err(VizError::Busy {
             message: "the surfaces' input queue is full".into(),
@@ -2937,6 +3014,32 @@ mod tests {
 
     fn fake(r: &mut Registry) -> &mut ports::FakePorts {
         r.ports.as_mut().unwrap().as_fake()
+    }
+
+    /// Slice s88 Task 2: a keyboard loaded on its Main port is connected
+    /// but never greeted and never due feedback; the MCU beside it is.
+    #[test]
+    fn a_keyboard_on_its_main_port_is_never_due() {
+        let main = "KONTROL S88 MK3 Main";
+        let text = serde_json::json!({
+            "version": 1,
+            "surfaces": [
+                {"id": 0, "kind": "mcu", "input": "I", "output": "O", "position": 0},
+                {"id": 1, "kind": "kontrol_mk3", "input": main, "output": main, "position": 0},
+            ],
+            "commands": [],
+        });
+        let (units, _, _) = parse_file(&text.to_string()).unwrap();
+        let mut r = registry();
+        r.units = units;
+        r.rebank();
+        r.refresh_and_check(now());
+        assert!(r.units.iter().all(|u| u.connected));
+        let due = r.due(now(), &[StripId(1)], &[]);
+        let ids: Vec<u32> = due.units.iter().map(|(id, _)| id.get()).collect();
+        assert_eq!(ids, vec![0], "the keyboard is never due");
+        assert!(!due.page);
+        assert!(fake(&mut r).take_sent(main).is_empty(), "never greeted");
     }
 
     #[test]

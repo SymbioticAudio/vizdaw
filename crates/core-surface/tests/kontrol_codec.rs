@@ -106,6 +106,8 @@ fn the_keyboards_other_ports_are_known() {
         "KONTROL S49 MK3 MIDI 2.0",
         "KONTROL S61 MK3 Ext",
         "kontrol s88 mk3 main",
+        "KONTROL S88 MK3",
+        "Maker - KONTROL S61 MK3 - Main",
     ] {
         assert!(is_other_keyboard_port(yes), "{yes}");
     }
@@ -115,6 +117,10 @@ fn the_keyboards_other_ports_are_known() {
         "KONTROL S88 MK2 Main",
         "MK3 Main",
         "",
+        // Another MK3 unit of the same line, not an S-Series keyboard.
+        "KONTROL S4 MK3",
+        "KONTROL X1 MK3 Main",
+        "KONTROL MK3 Main",
     ] {
         assert!(!is_other_keyboard_port(no), "{no}");
     }

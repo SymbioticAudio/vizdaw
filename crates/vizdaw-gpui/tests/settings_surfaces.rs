@@ -48,6 +48,7 @@ fn unit(id: u32, kind: SurfaceKindRow, position: u8, connected: bool, online: bo
         connected,
         online,
         ignored: 0,
+        driven: true,
     }
 }
 

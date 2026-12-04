@@ -882,6 +882,7 @@ fn surfaces_state_answers_in_the_channels_spelling() {
         connected: true,
         online: id == 0,
         ignored: 2,
+        driven: true,
     };
     let state = SurfaceStateRow {
         surfaces: vec![

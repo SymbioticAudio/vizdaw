@@ -8,7 +8,9 @@ use vizdaw_app::surface_settings::{
 };
 use vizdaw_app::testing::FakeCore;
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::surfaces::{SurfaceKindRow, SurfacePortsRow, SurfaceStateRow, learnable};
+use vizdaw_ffi::surfaces::{
+    SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow, learnable,
+};
 
 const KONTROL: &str = "KONTROL S88 MK3 DAW";
 
@@ -294,5 +296,30 @@ fn learnable_matches_the_keys_rows() {
     assert!(
         !learnable("surface.add"),
         "the Surfaces group is the channel's"
+    );
+}
+
+/// Slice s88 Task 2: a keyboard saved on its Main port is not driven,
+/// whatever its ports say.
+#[test]
+fn status_says_a_disabled_surface_is_not_driven() {
+    let row = SurfaceRow {
+        id: 1,
+        kind: SurfaceKindRow::KontrolMk3,
+        input: "KONTROL S88 MK3 Main".into(),
+        output: "KONTROL S88 MK3 Main".into(),
+        position: 0,
+        connected: true,
+        online: false,
+        ignored: 0,
+        driven: false,
+    };
+    assert_eq!(status(&row), "Not driven");
+    assert_eq!(
+        status(&SurfaceRow {
+            driven: true,
+            ..row
+        }),
+        "Connected · not answering"
     );
 }

@@ -1105,3 +1105,187 @@ fn two_kontrols_turning_the_tempo_make_steps_of_their_own() {
         bpm(&s)
     );
 }
+
+/// The refusal of the keyboard's other ports (slice s88 Task 2).
+fn main_port_refusal(port: &str) -> String {
+    format!(
+        "“{port}” is not the keyboard’s “DAW” port: choose its “DAW” port for input and output. \
+         Its “Main” port stays a MIDI keyboard for your tracks."
+    )
+}
+
+/// The line a saved keyboard on its other port gets (slice s88 Task 2).
+fn main_port_line(id: u32, port: &str) -> String {
+    format!(
+        "surface {id}: “{port}” is not the keyboard’s “DAW” port, so its keys reach no track: \
+         remove this surface and add it again with its “DAW” port."
+    )
+}
+
+/// Slice s88 Task 2: the keyboard's Main port carries its keys, so the
+/// keyboard type refuses it on either side; other types take any port.
+#[test]
+fn the_main_port_is_refused_for_the_keyboard() {
+    let _g = serial();
+    for (input, output) in [(MAIN, DAW), (DAW, MAIN), (MAIN, MAIN)] {
+        let e = surface_add(Kind::KontrolMk3, input.into(), output.into(), None).unwrap_err();
+        match e {
+            vizdaw_ffi::VizError::Model { message } => {
+                assert_eq!(message, main_port_refusal(MAIN), "{input} / {output}");
+            }
+            other => panic!("{input} / {output}: {other:?}"),
+        }
+    }
+    assert!(surface_list().is_empty());
+    // Another MK3 unit of the same line is not the S-Series keyboard.
+    let other = "KONTROL S4 MK3";
+    let k = surface_add(Kind::KontrolMk3, other.into(), other.into(), None).unwrap();
+    surface_remove(k).unwrap();
+    let mcu = surface_add(Kind::Mcu, MAIN.into(), MAIN.into(), None).unwrap();
+    assert_eq!(
+        row(mcu).kind,
+        Kind::Mcu,
+        "only the keyboard type is checked"
+    );
+}
+
+/// Writes a `surfaces.json` with an MCU on `M In`/`M Out` (ID 0) and a
+/// keyboard on its Main port (ID 1), as an earlier build could save it.
+fn write_main_port_file() -> std::path::PathBuf {
+    let f = debug_support_file();
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let text = serde_json::json!({
+        "version": 1,
+        "surfaces": [
+            {"id": 0, "kind": "mcu", "input": "M In", "output": "M Out", "position": 0},
+            {"id": 1, "kind": "kontrol_mk3", "input": MAIN, "output": MAIN, "position": 0},
+        ],
+        "commands": [],
+    });
+    std::fs::write(&f, text.to_string()).unwrap();
+    f
+}
+
+/// Slice s88 Task 2, Review Focus 1 (owner, Ruling 3): the owner's own file
+/// loads; the keyboard on its Main port is listed but not driven, with a
+/// line, and can be removed.
+#[test]
+fn a_saved_keyboard_on_its_main_port_loads_disabled_with_a_line() {
+    let _g = serial();
+    let f = write_main_port_file();
+    surfaces_load().unwrap();
+    let list = surface_list();
+    let kinds: Vec<_> = list.iter().map(|r| (r.id, r.kind)).collect();
+    assert_eq!(kinds, vec![(0, Kind::Mcu), (1, Kind::KontrolMk3)]);
+    assert!(row(0).driven, "the MCU is driven");
+    assert!(!row(1).driven, "the keyboard is not");
+    assert!(
+        !f.with_extension("json.bad").exists(),
+        "nothing is set aside"
+    );
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    for _ in 0..3 {
+        debug_advance(1_000);
+        s.idle().unwrap();
+    }
+    assert!(debug_sent(MAIN).is_empty(), "no hello, no feedback");
+    assert!(
+        s.inject_surface(1, V4.to_vec()).is_err(),
+        "nothing is routed to it"
+    );
+    assert!(!row(1).online);
+    let line = main_port_line(1, MAIN);
+    let problems = surfaces_state().problems;
+    assert!(problems.contains(&line), "{problems:?}");
+    let saved = std::fs::read_to_string(&f).unwrap();
+    assert!(saved.contains(MAIN), "kept as written: {saved}");
+    surface_remove(1).unwrap();
+    let problems = surfaces_state().problems;
+    assert!(!problems.contains(&line), "{problems:?}");
+}
+
+/// Slice s88 Task 2, Review Focus 1: a keyboard loaded on its Main port
+/// claims nothing, so its keys reach an armed track at once.
+#[test]
+fn a_disabled_keyboards_port_reaches_an_armed_track() {
+    use vizdaw_ffi::{EditCommand, EventKindRow, LaneEdit, LaneInputRow};
+    let _g = serial();
+    write_main_port_file();
+    surfaces_load().unwrap();
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    let trash = tempfile::tempdir().unwrap();
+    s.debug_set_trash_dir(Some(trash.path().join("Trash").display().to_string()));
+    s.focus_surfaces().unwrap();
+    let seq = song(&s);
+    let chords = s
+        .lanes(seq)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == "Chords")
+        .unwrap()
+        .id;
+    let edit = |e: LaneEdit| s.edit(EditCommand::Lane { edit: e }, None).unwrap();
+    edit(LaneEdit::SetInput {
+        seq,
+        lane: chords,
+        input: Some(LaneInputRow::Midi {
+            port: Some(MAIN.into()),
+            channel: None,
+        }),
+    });
+    edit(LaneEdit::SetFlags {
+        seq,
+        lane: chords,
+        mute: None,
+        solo: None,
+        arm: Some(true),
+    });
+    const PITCH: u8 = 99;
+    let played = |s: &vizdaw_ffi::Session| {
+        s.lane_events(seq, chords)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKindRow::Note && e.pitch == PITCH)
+            .count()
+    };
+    assert_eq!(played(&s), 0);
+    s.record(
+        seq,
+        vizdaw_ffi::record::RecordSpecRow {
+            replace: false,
+            punch: None,
+            looped: false,
+            count_in_bars: 0,
+            pre_roll_bars: 0,
+            passes_as_takes: false,
+        },
+    )
+    .unwrap();
+    wait_until("the pass", || s.record_state().unwrap().recording);
+    let start = s.transport().unwrap().tick;
+    assert!(s.inject_midi(MAIN.into(), vec![0x90, PITCH, 100]).unwrap());
+    wait_until("a little later", || {
+        s.transport().unwrap().tick > start + 60
+    });
+    assert!(s.inject_midi(MAIN.into(), vec![0x80, PITCH, 0]).unwrap());
+    wait_until("the note off to be heard", || {
+        s.idle().unwrap();
+        s.transport().unwrap().tick > start + 240
+    });
+    s.stop().unwrap();
+    assert_eq!(played(&s), 1, "the pass holds the note");
+    assert_eq!(row(1).ignored, 0, "the keyboard heard nothing");
+    drop(trash);
+}
+
+/// A pin: the keyboard on its DAW port is still accepted and driven.
+#[test]
+fn the_daw_port_keyboard_is_still_accepted() {
+    let _g = serial();
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    let id = kontrol(&s);
+    assert!(row(id).driven && row(id).online);
+    assert!(surfaces_state().problems.is_empty());
+}

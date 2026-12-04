@@ -354,8 +354,12 @@ pub fn kind_title(kind: SurfaceKindRow) -> &'static str {
 }
 
 /// "Connected", "Connected · not answering", "Disconnected"
-/// (`M/SurfaceSettings.swift:178-181`).
+/// (`M/SurfaceSettings.swift:178-181`); "Not driven" first, for a keyboard
+/// saved on its Main port (slice s88 Task 2).
 pub fn status(row: &SurfaceRow) -> &'static str {
+    if !row.driven {
+        return "Not driven";
+    }
     match (row.connected, row.online) {
         (false, _) => "Disconnected",
         (true, true) => "Connected",

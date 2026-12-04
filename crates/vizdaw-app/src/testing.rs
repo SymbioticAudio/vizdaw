@@ -6494,6 +6494,7 @@ impl CoreCalls for FakeCore {
             connected: true,
             online: false,
             ignored: 0,
+            driven: true,
         };
         let at = s.surfaces.rows.partition_point(|r| r.id < id);
         s.surfaces.rows.insert(at, row);
