@@ -150,7 +150,7 @@ pub struct TakeRow {
 
 /// Counts a take's `(midi, regions, references)` events, as the lane row
 /// counts its active take's.
-fn take_counts(take: &core_model::lane::Take) -> (usize, usize, usize) {
+pub(crate) fn take_counts(take: &core_model::lane::Take) -> (usize, usize, usize) {
     let (mut midi, mut regions, mut refs) = (0usize, 0usize, 0usize);
     for ev in take.events.values() {
         match ev.body {

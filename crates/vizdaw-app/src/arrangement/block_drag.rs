@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use vizdaw_ffi::blocks::BlockRow;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
-use vizdaw_ffi::events::{EventRow, MeterEntryRow};
+use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 
 use super::{Geometry, Point, TimeAxis};
 use crate::editor::Snap;
@@ -178,6 +178,10 @@ pub struct BlockDragState {
     pub events: Vec<u64>,
     /// The source track's rows, for a copy (empty for a move).
     pub rows: Vec<EventRow>,
+    /// The kinds of the events the drag carries, read when it began: a
+    /// move may take them off the source track on the way (slice s88 Task
+    /// 14a).
+    pub kinds: Vec<EventKindRow>,
     /// ⌥ was held when the drag began (pressing it later changes nothing).
     pub copy: bool,
     /// The tick under the press.

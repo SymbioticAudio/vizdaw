@@ -344,16 +344,26 @@ impl DocumentModel {
         else {
             return false;
         };
-        let lane = drop_lane(at, &f.lines, &f.axis)
-            .or_else(|| self.roll_edit_lane_in(slot))
-            .filter(|l| l.seq == seq)
-            .map(|l| l.lane);
+        let aimed = drop_lane(at, &f.lines, &f.axis);
         let tick = drop_tick(
             f.axis.tick_at(at.x - SIDE),
             &self.layout().snap,
             &self.roll_meter(slot),
         );
-        self.import_dropped(paths, ImportTargetRow { seq, lane, tick });
+        let on = |l: Option<LaneRef>| ImportTargetRow {
+            seq,
+            lane: l.filter(|l| l.seq == seq).map(|l| l.lane),
+            tick,
+        };
+        // Off a region's line the roll's edit track is only selected: a
+        // file of another kind goes on a new track (slice s88 Task 14a).
+        match aimed {
+            Some(_) => self.import_dropped(paths, on(aimed)),
+            None => {
+                let target = on(self.roll_edit_lane_in(slot));
+                self.import_dropped_on_selected(paths, target);
+            }
+        }
         true
     }
 

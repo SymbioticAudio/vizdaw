@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use vizdaw_ffi::host::{force_offline, reset_host};
 use vizdaw_ffi::{
     AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, EventKindRow, EventRow, FadeRow,
-    FadeShapeRow, ImportTargetRow, JobStateRow, LaneEdit, Session, TrackKindRow, VizError,
+    FadeShapeRow, ImportTargetRow, JobStateRow, LaneEdit, Session, VizError,
 };
 
 const Q: i64 = 15_360;
@@ -543,9 +543,17 @@ fn pasted_rows_carry_the_flag() {
     };
     assert!(flag(&b));
     assert!(!flag(&a));
-    // Onto another audio track (slice s88 Task 14a: a MIDI track takes
-    // no region).
-    fx.s.new_track(fx.seq, TrackKindRow::Audio, None).unwrap();
+    fx.s.edit(
+        EditCommand::Lane {
+            edit: LaneEdit::Add {
+                seq: fx.seq,
+                name: "Copy".into(),
+                index: None,
+            },
+        },
+        None,
+    )
+    .unwrap();
     let other = fx.s.lanes(fx.seq).unwrap().last().unwrap().id;
     fx.s.edit(
         EditCommand::Event {

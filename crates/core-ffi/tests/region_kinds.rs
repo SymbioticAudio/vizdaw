@@ -457,3 +457,67 @@ fn a_placement_already_in_a_song_stays_and_moves_in_time() {
     assert_eq!(t.kinds(old), Vec::<EventKindRow>::new());
     t.s.close().unwrap();
 }
+
+impl Song {
+    /// A blank track ("LaneEdit::Add": no input, destination or output,
+    /// nothing on it), last.
+    fn blank(&self, name: &str) -> u64 {
+        self.s
+            .edit(
+                EditCommand::Lane {
+                    edit: LaneEdit::Add {
+                        seq: self.seq,
+                        name: name.into(),
+                        index: None,
+                    },
+                },
+                None,
+            )
+            .unwrap();
+        self.s.lanes(self.seq).unwrap().last().unwrap().id
+    }
+}
+
+/// Fix round 1 (controller ruling): a blank track takes either kind; one
+/// holding notes, routed or not, refuses audio.
+#[test]
+fn a_blank_track_takes_either_kind() {
+    let _g = serial();
+    let t = song();
+    let region = t.ids(t.audio, EventKindRow::AudioRegion);
+    // An audio region moved onto it lands; the track is an audio track now.
+    let a = t.blank("A");
+    t.s.edit(mv(region.clone(), 0, t.to(a)), None).unwrap();
+    assert_eq!(t.ids(a, EventKindRow::AudioRegion), region);
+    let kind = |lane| {
+        t.s.lanes(t.seq)
+            .unwrap()
+            .into_iter()
+            .find(|l| l.id == lane)
+            .unwrap()
+            .kind
+    };
+    assert_eq!(kind(a), TrackKindRow::Audio);
+    refused(
+        t.s.edit(mv(t.ids(t.midi, EventKindRow::Note), 0, t.to(a)), None),
+        MIDI_ON_AUDIO,
+    );
+    // A copy of the region (an ⌥-drag) and an import onto blank tracks.
+    let b = t.blank("B");
+    t.s.edit(insert(t.seq, b, t.events(a)), None).unwrap();
+    assert_eq!(t.kinds(b), [EventKindRow::AudioRegion]);
+    let c = t.blank("C");
+    let job = import_onto(&t.s, t.seq, c, &tone(t._dir.path()));
+    assert_eq!(job.state, JobStateRow::Done, "{job:?}");
+    assert_eq!(t.kinds(c), [EventKindRow::AudioRegion]);
+    // A MIDI drag onto a blank track lands; then it holds notes and
+    // refuses audio, though it has no routing.
+    let d = t.blank("D");
+    let notes = t.ids(t.midi, EventKindRow::Note);
+    t.s.edit(mv(notes.clone(), 0, t.to(d)), None).unwrap();
+    assert_eq!(t.ids(d, EventKindRow::Note), notes);
+    refused(t.s.edit(mv(region, 0, t.to(d)), None), AUDIO_ON_MIDI);
+    let job = import_onto(&t.s, t.seq, d, &tone(t._dir.path()));
+    assert_eq!(job.message.as_deref(), Some(AUDIO_ON_MIDI), "{job:?}");
+    t.s.close().unwrap();
+}

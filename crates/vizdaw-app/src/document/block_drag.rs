@@ -10,7 +10,7 @@ use crate::editor::Tool;
 use crate::select_modify::GestureOrigin;
 use std::collections::HashSet;
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
-use vizdaw_ffi::tracks::placement_refusal;
+use vizdaw_ffi::tracks::row_refusal;
 
 impl DocumentModel {
     /// Runs the block-drag part of `events` (a begin on a block, moves,
@@ -103,15 +103,19 @@ impl DocumentModel {
         let seq = self.selected_seq()?;
         let blocks = self.blocks(lane);
         let pressed = blocks.get(index)?;
+        let events = BlockDrag::events(pressed, &blocks, &self.selected_events);
+        let shown = self.shown_lane_events(lane);
+        let dragged: HashSet<u64> = events.iter().copied().collect();
         let d = BlockDragState {
             source: LaneRef { seq, lane },
             block_start: pressed.start,
-            events: BlockDrag::events(pressed, &blocks, &self.selected_events),
-            rows: if copy {
-                self.shown_lane_events(lane).to_vec()
-            } else {
-                vec![]
-            },
+            kinds: shown
+                .iter()
+                .filter(|e| dragged.contains(&e.id))
+                .map(|e| e.kind)
+                .collect(),
+            events,
+            rows: if copy { shown.to_vec() } else { vec![] },
             copy,
             start_tick: frame.axis.tick_at(from.x),
         };
@@ -139,28 +143,17 @@ impl DocumentModel {
     }
 
     /// Whether the track under `to` takes the drag's events: their own
-    /// track does; another only when it is of their kind (slice s88 Task
-    /// 14a, the rule the core refuses the rest by).
+    /// track does; another when it is blank or of their kind (slice s88
+    /// Task 14a, the rule the core refuses the rest by).
     fn takes_drop(&self, d: &BlockDragState, frame: &ArrangementFrame, to: Point) -> bool {
         let target = d.target_lane(frame, &self.lane_ids(), to);
         if target == d.source {
             return true;
         }
-        let Some(kind) = self
-            .lanes()
+        self.lanes()
             .iter()
             .find(|l| l.id == target.lane)
-            .map(|l| l.kind)
-        else {
-            return true;
-        };
-        let dragged: HashSet<u64> = d.events.iter().copied().collect();
-        let rows = self.shown_lane_events(d.source.lane);
-        let kinds = rows
-            .iter()
-            .filter(|e| dragged.contains(&e.id))
-            .map(|e| e.kind);
-        placement_refusal(kind, kinds).is_none()
+            .is_none_or(|row| row_refusal(row, d.kinds.iter().copied()).is_none())
     }
 
     fn lane_ids(&self) -> Vec<u64> {

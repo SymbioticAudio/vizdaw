@@ -30,7 +30,7 @@ use vizdaw_ffi::host::{force_offline, reset_host};
 use vizdaw_ffi::{
     AudioEdit, BitDepthRow, EditCommand, EventEdit, EventKindRow, EventRow, ExternalEditRow,
     ExternalEditStateRow, FadeRow, FadeShapeRow, ImportTargetRow, JobRow, JobStateRow,
-    MediaOriginRow, MediaRow, ProjectFormatRow, SequenceEdit, Session, VizError,
+    MediaOriginRow, MediaRow, ProjectFormatRow, SequenceEdit, Session, TrackKindRow, VizError,
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -148,6 +148,7 @@ fn build(depth: BitDepthRow, saved: bool) -> Project {
         .find(|q| q.name == "Song")
         .unwrap()
         .id;
+    let lane = s.lanes(seq).unwrap()[0].id;
     let src = dir.path().join("tone.caf");
     let mut w = CafWriter::create(&src, 48_000, 2, BitDepth::Float32, WriteMode::Normal).unwrap();
     w.write(
@@ -162,15 +163,12 @@ fn build(depth: BitDepthRow, saved: bool) -> Project {
             vec![src.display().to_string()],
             Some(ImportTargetRow {
                 seq,
-                lane: None,
+                lane: Some(lane),
                 tick: 0,
             }),
         )
         .unwrap();
     assert_eq!(wait_job(&s, job).state, JobStateRow::Done);
-    // On a new track of its own: the sequence's first track is a MIDI
-    // track, which takes no region (slice s88 Task 14a).
-    let lane = s.lanes(seq).unwrap().last().unwrap().id;
     let media = s.media().unwrap()[0].id;
     let first = region_rows(&s, seq, lane)[0].id;
     for edit in [
@@ -450,8 +448,10 @@ fn hostile_external_calls_are_refused() {
     note.pitch = 60;
     note.velocity = 0x8000;
     note.duration = 960;
-    // On the sequence's first track, a MIDI track (slice s88 Task 14a).
-    let midi = p.s.lanes(p.seq).unwrap()[0].id;
+    // On a MIDI track of its own: the tone's track is an audio track now
+    // (slice s88 Task 14a).
+    p.s.new_track(p.seq, TrackKindRow::Midi, None).unwrap();
+    let midi = p.s.lanes(p.seq).unwrap().last().unwrap().id;
     p.s.edit(
         EditCommand::Event {
             edit: EventEdit::Insert {

@@ -765,3 +765,34 @@ fn a_real_convert_runs_as_a_convert_job() {
     assert!(m.alert.is_none(), "{:?}", m.alert);
     assert_eq!(m.project_info().unwrap().mismatched, 0);
 }
+
+/// Slice s88 Task 14a, fix round 1: File › Import Audio with a MIDI track
+/// selected puts the file on a new track; an audio or blank track
+/// selected takes it.
+#[test]
+fn a_selected_track_of_another_kind_gives_way_to_a_new_track() {
+    let f = fake();
+    let mut lanes = f.lanes_of(3);
+    lanes[0].midi_dest = Some(5);
+    lanes[1].kind = vizdaw_ffi::TrackKindRow::Audio;
+    lanes[1].audio_out = Some(7);
+    let (midi, audio) = (lanes[0].id, lanes[1].id);
+    f.set_lanes(3, lanes);
+    let mut m = model(&f);
+    let lane_of = |f: &FakeSession| match f.jobs_started().pop().unwrap().request {
+        JobRequest::Import { target, .. } => target.unwrap().lane,
+        other => panic!("{other:?}"),
+    };
+    m.select_track(midi, false);
+    m.import_audio(vec!["/a.wav".into()]);
+    assert_eq!(lane_of(&f), None);
+    m.select_track(audio, false);
+    m.import_audio(vec!["/b.wav".into()]);
+    assert_eq!(lane_of(&f), Some(audio));
+    let f = fake();
+    let blank = f.lanes_of(3)[0].id;
+    let mut m = model(&f);
+    m.select_track(blank, false);
+    m.import_audio(vec!["/c.wav".into()]);
+    assert_eq!(lane_of(&f), Some(blank));
+}

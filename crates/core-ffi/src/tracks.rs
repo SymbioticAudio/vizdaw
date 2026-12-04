@@ -4,6 +4,7 @@
 
 use crate::error::VizError;
 use crate::events::{EventKindRow, bad, kind_row};
+use crate::snapshot::LaneRow;
 use core_model::command::lane::LaneCmd;
 use core_model::command::routing::RoutingCmd;
 use core_model::command::{AudioCmd, Command, EventCmd, Report};
@@ -11,7 +12,7 @@ use core_model::document::{DestKind, Document};
 use core_model::event::EventBody;
 use core_model::history::History;
 use core_model::ids::{AnyId, DestId, LaneId, OutputPathId, PluginInstanceId, SeqId};
-use core_model::lane::{InputChannels, LaneInput, MonitorMode};
+use core_model::lane::{InputChannels, Lane, LaneInput, MonitorMode};
 use core_model::mixer::{BUILTIN_SYNTH_REF, PluginRef, PluginSlot};
 use core_model::selection::ViewFilter;
 
@@ -67,15 +68,20 @@ pub const MIDI_ON_AUDIO: &str = "A MIDI region goes only on a MIDI or instrument
 pub const AUDIO_ON_MIDI: &str = "An audio region goes only on an audio track.";
 
 /// The sentence refusing events of `kinds` on a track of kind `track`;
-/// `None` when every one may go there (slice s88 Task 14a). An audio
+/// `None` when every one may go there (slice s88 Task 14a). A `blank`
+/// track (see [`lane_is_blank`]) takes either kind. Otherwise an audio
 /// region goes only on an audio track; MIDI events (those
 /// `EventBody::is_midi` routes) only on a MIDI or instrument track;
 /// references, text and automation points on any track.
 pub fn placement_refusal(
     track: TrackKindRow,
+    blank: bool,
     kinds: impl IntoIterator<Item = EventKindRow>,
 ) -> Option<&'static str> {
     use EventKindRow as K;
+    if blank {
+        return None;
+    }
     kinds.into_iter().find_map(|k| match (k, track) {
         (K::Reference | K::Text | K::Automation, _) => None,
         (K::AudioRegion, TrackKindRow::Audio) => None,
@@ -129,10 +135,43 @@ pub(crate) fn check_kinds(
     lane: LaneId,
     kinds: impl IntoIterator<Item = EventKindRow>,
 ) -> Result<(), VizError> {
-    let Ok(track) = track_kind(doc, seq, lane) else {
+    let (Ok(track), Ok(l)) = (track_kind(doc, seq, lane), doc.lane(seq, lane)) else {
         return Ok(());
     };
-    placement_refusal(track, kinds).map_or(Ok(()), |why| Err(bad(why)))
+    placement_refusal(track, lane_is_blank(l), kinds).map_or(Ok(()), |why| Err(bad(why)))
+}
+
+/// Whether a track is blank, and so takes either kind (slice s88 Task 14a,
+/// fix round 1): no input, no MIDI destination, no output path, and its
+/// active take holds no audio region and no MIDI or text event (the
+/// counts its row shows). A track with no routing that holds notes is
+/// not blank: audio would make it an audio track under its own notes.
+pub(crate) fn lane_is_blank(l: &Lane) -> bool {
+    l.input.is_none()
+        && l.midi_dest.is_none()
+        && l.audio_out.is_none()
+        && l.active().is_none_or(|t| {
+            let (midi, regions, _) = crate::snapshot::take_counts(t);
+            midi == 0 && regions == 0
+        })
+}
+
+/// [`lane_is_blank`] from a track's row, as the snapshot gives it.
+pub fn row_is_blank(r: &LaneRow) -> bool {
+    r.input.is_none()
+        && r.midi_dest.is_none()
+        && r.audio_out.is_none()
+        && r.midi_event_count == 0
+        && r.region_count == 0
+}
+
+/// [`placement_refusal`] for events of `kinds` landing on the track whose
+/// row is `r`.
+pub fn row_refusal(
+    r: &LaneRow,
+    kinds: impl IntoIterator<Item = EventKindRow>,
+) -> Option<&'static str> {
+    placement_refusal(r.kind, row_is_blank(r), kinds)
 }
 
 /// The history label of a new track of `kind`.
