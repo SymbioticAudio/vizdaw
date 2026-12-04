@@ -129,7 +129,7 @@ pub fn key_recorder(
                 .border_color(if recording {
                     gpui::Hsla::from(rgb(t.state_record))
                 } else {
-                    gpui::Hsla::from(gpui::rgba(t.separator))
+                    gpui::Hsla::from(t.separator)
                 })
                 .text_size(px(11.))
                 .text_color(rgb(t.text_primary))

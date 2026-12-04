@@ -29,13 +29,14 @@ const CONDENSED: [&str; 4] = [
     "Nimbus Sans Narrow",
 ];
 
-type Answers = [Option<Option<&'static str>>; 6];
+/// One slot per theme, grown to the theme list when an answer is kept.
+type Answers = Vec<Option<Option<&'static str>>>;
 
 thread_local! {
     /// The installed families, once read.
     static INSTALLED: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
     /// The family each theme took from `INSTALLED`, by index in `themes()`.
-    static KEPT: RefCell<Answers> = const { RefCell::new([None; 6]) };
+    static KEPT: RefCell<Answers> = const { RefCell::new(Vec::new()) };
 }
 
 /// The families `t`'s legends try, in order; none for the system font.
@@ -47,6 +48,22 @@ fn wanted(t: &Theme) -> &'static [&'static str] {
     } else {
         &[]
     }
+}
+
+/// The answer kept for theme `index`.
+fn kept(index: usize) -> Option<Option<&'static str>> {
+    KEPT.with(|k| k.borrow().get(index).copied().flatten())
+}
+
+/// Keeps `answer` for theme `index`.
+fn keep(index: usize, answer: Option<&'static str>) {
+    KEPT.with(|k| {
+        let mut k = k.borrow_mut();
+        if k.len() <= index {
+            k.resize((index + 1).max(themes().len()), None);
+        }
+        k[index] = Some(answer);
+    });
 }
 
 /// The first installed family `t`'s legends take; `None`: leave the font alone.
@@ -67,7 +84,7 @@ pub fn prepare(window: &Window) {
 /// The family the current theme's legends take now.
 pub fn current_family() -> Option<&'static str> {
     let index = appearance::current_index();
-    if let Some(kept) = KEPT.with(|k| k.borrow()[index]) {
+    if let Some(kept) = kept(index) {
         return kept;
     }
     let t = &themes()[index];
@@ -80,7 +97,7 @@ pub fn current_family() -> Option<&'static str> {
             .as_ref()
             .map(|set| family(t, &|f| set.contains(f)))
     })?;
-    KEPT.with(|k| k.borrow_mut()[index] = Some(answer));
+    keep(index, answer);
     answer
 }
 
@@ -90,7 +107,7 @@ pub fn set_installed(families: &[&str]) {
     INSTALLED.with(|i| {
         *i.borrow_mut() = Some(families.iter().map(|f| (*f).to_string()).collect());
     });
-    KEPT.with(|k| *k.borrow_mut() = [None; 6]);
+    KEPT.with(|k| k.borrow_mut().clear());
 }
 
 /// GPUI's weight for a type weight.
@@ -140,3 +157,22 @@ pub trait Typed: Styled + Sized {
 }
 
 impl<T: Styled> Typed for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A theme added to the tokens file past the sixth is kept too, or at
+    /// worst asked again; it never indexes past the slots.
+    #[test]
+    fn a_theme_past_the_sixth_has_a_slot() {
+        let past = themes().len() + 1;
+        assert_eq!(kept(past), None);
+        keep(past, Some("X"));
+        assert_eq!(kept(past), Some(Some("X")));
+        assert!(KEPT.with(|k| k.borrow().len() >= themes().len()));
+        keep(themes().len() - 1, None);
+        assert_eq!(kept(themes().len() - 1), Some(None));
+        set_installed(&[]);
+    }
+}

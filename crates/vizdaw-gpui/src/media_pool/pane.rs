@@ -195,7 +195,7 @@ impl MediaPoolPane {
             .text_size(px(13.))
             .child(table)
             .children(report)
-            .child(div().flex_none().h(px(1.)).bg(gpui::rgba(t.separator)))
+            .child(div().flex_none().h(px(1.)).bg(t.separator))
             .child(footer)
             .into_any_element()
     }

@@ -75,8 +75,17 @@ fn a_hairline_keeps_its_alpha(cx: &mut TestAppContext) {
         ("symbiotic", 0x000000FF),
     ] {
         let t = use_theme(cx, id);
-        assert_eq!(tokens().separator, want, "{id}");
+        assert_eq!(tokens().separator, gpui::rgba(want), "{id}");
+        let drawn = Hsla::from(tokens().separator);
         let sep = colors::paint(t.surface.separator);
+        for (a, b, what) in [
+            (drawn.h, sep.h, "h"),
+            (drawn.s, sep.s, "s"),
+            (drawn.l, sep.l, "l"),
+            (drawn.a, sep.a, "a"),
+        ] {
+            assert!((a - b).abs() < 1e-4, "{id}: {what} drawn {a} against {b}");
+        }
         assert_eq!(colors::separator(), sep, "{id}");
         assert_eq!(transport_bar::colors::border(), sep, "{id}");
         assert_eq!(card_colours().border, sep, "{id}");
@@ -133,6 +142,7 @@ fn no_file_drops_the_separators_alpha() {
             let code = line.split("//").next().unwrap();
             if (code.contains("separator.rgb") && !code.contains("separator.rgba()"))
                 || code.contains("surface_separator")
+                || (code.contains("rgb(") && code.contains(".separator"))
             {
                 bad.push(format!("{}:{}", f.display(), n + 1));
             }

@@ -99,7 +99,7 @@ pub fn toggle(
         .justify_center()
         .rounded(px(k.radius))
         .border_1()
-        .border_color(gpui::rgba(k.separator))
+        .border_color(k.separator)
         .bg(rgb(fill))
         .text_size(px(11.))
         .font_weight(FontWeight::BOLD)

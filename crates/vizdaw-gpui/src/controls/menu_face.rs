@@ -105,7 +105,7 @@ fn face(
         .px(px(4.))
         .rounded(px(k.radius))
         .border_1()
-        .border_color(gpui::rgba(k.separator))
+        .border_color(k.separator)
         .bg(rgb(k.surface_inset))
         .type_size(caption)
         .opacity(if enabled { 1. } else { 0.45 })

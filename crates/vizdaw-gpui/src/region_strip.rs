@@ -389,7 +389,7 @@ fn paint_button(
         radius,
         gpui::transparent_black(),
         px(1.),
-        gpui::rgba(t.separator),
+        t.separator,
         BorderStyle::Solid,
     ));
     let ink = if on {

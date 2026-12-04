@@ -1975,7 +1975,7 @@ pub fn render(
         .text_color(rgb(t.text_primary))
         .when_some(bar, |d, bar| {
             d.child(bar)
-                .child(div().h(px(1.)).flex_none().bg(gpui::rgba(t.separator)))
+                .child(div().h(px(1.)).flex_none().bg(t.separator))
         })
         .children(banner)
         .child(strips_area)
@@ -2125,7 +2125,7 @@ fn strips_in(
             .top(px((PADDING - g.scroll.1) as f32))
             .w(px(1.))
             .h(px(g.grid.total as f32))
-            .bg(gpui::rgba(t.separator))
+            .bg(t.separator)
     });
     div()
         .relative()
@@ -2263,7 +2263,7 @@ pub(crate) fn edge(selected: bool) -> gpui::Div {
     let (edge, width) = if selected {
         (gpui::Hsla::from(rgb(t.accent)), 2.)
     } else {
-        (gpui::Hsla::from(gpui::rgba(t.separator)), 1.)
+        (gpui::Hsla::from(t.separator), 1.)
     };
     div()
         .absolute()
@@ -2805,7 +2805,7 @@ fn slot_face(dot: Rgba, name: &str, bypass: bool, dim: bool) -> gpui::Div {
         .rounded(px(t.radius))
         .bg(rgb(t.surface_inset))
         .border_1()
-        .border_color(gpui::rgba(t.separator))
+        .border_color(t.separator)
         .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
         .child(text)
 }
@@ -3129,7 +3129,7 @@ fn add_face(
         .rounded(px(t.radius))
         .border_1()
         .border_dashed()
-        .border_color(gpui::rgba(t.separator))
+        .border_color(t.separator)
         .cursor_pointer()
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)

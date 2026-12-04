@@ -173,7 +173,7 @@ fn button(
         .gap(px(4.))
         .rounded(px(t.radius))
         .border_1()
-        .border_color(gpui::rgba(t.separator))
+        .border_color(t.separator)
         .bg(rgb(t.surface_inset))
         .whitespace_nowrap()
         .when(enabled, |d| d.cursor_pointer())

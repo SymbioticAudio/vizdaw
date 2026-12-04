@@ -1522,7 +1522,7 @@ fn separator() -> AnyElement {
         .flex_none()
         .w(px(1.))
         .h(px(18.))
-        .bg(gpui::rgba(tokens.separator))
+        .bg(tokens.separator)
         .into_any_element()
 }
 
