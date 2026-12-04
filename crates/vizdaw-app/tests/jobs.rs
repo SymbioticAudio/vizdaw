@@ -714,9 +714,8 @@ fn a_real_import_runs_as_an_import_job() {
     assert_eq!(m.session().media().unwrap().len(), 1);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
-fn a_wav_at_another_rate_is_listed_and_the_rest_import() {
+fn a_wav_at_another_rate_imports_with_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let slow = dir.path().join("slow.wav");
     let tone = dir.path().join("tone.wav");
@@ -733,17 +732,9 @@ fn a_wav_at_another_rate_is_listed_and_the_rest_import() {
         .unwrap();
     settle(&mut m);
     let r = m.session().job(id).unwrap();
-    assert_eq!(r.created.len(), 1, "{r:?}");
-    let p: Vec<_> = r
-        .problems
-        .iter()
-        .filter(|p| p.starts_with("slow.wav: "))
-        .collect();
-    assert_eq!(p.len(), 1, "{r:?}");
-    assert!(
-        p[0].contains("the file is 44100 Hz and the project is 48000 Hz"),
-        "{r:?}"
-    );
+    assert_eq!(r.state, JobStateRow::Done, "{r:?}");
+    assert_eq!(r.created.len(), 2, "{r:?}");
+    assert!(r.problems.is_empty(), "{r:?}");
 }
 
 #[test]

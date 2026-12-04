@@ -37,21 +37,29 @@ impl DocumentModel {
                         self.begin_block_drag(*lane, *index, *from, to, modifiers.option, frame);
                 }
                 MachineEvent::Move { to, .. } => {
-                    if let Some(d) = drag.as_ref() {
+                    let Some(d) = drag.as_ref() else {
+                        continue;
+                    };
+                    if self.drag_goes_on(d) {
                         let target = self.drag_target(d, frame, *to);
                         self.update_gesture(target);
+                    } else {
+                        self.drop_block_drag(drag);
                     }
                 }
                 MachineEvent::End { to, .. } => {
-                    if let Some(d) = drag.take() {
+                    let Some(d) = drag.take() else {
+                        continue;
+                    };
+                    if self.drag_goes_on(&d) {
                         let target = self.drag_target(&d, frame, *to);
                         self.end_gesture(target);
+                    } else if self.owns_block_gesture(&d) {
+                        self.cancel_gesture();
                     }
                 }
                 MachineEvent::Cancel => {
-                    if drag.take().is_some() {
-                        self.cancel_gesture();
-                    }
+                    self.drop_block_drag(drag);
                 }
                 MachineEvent::Begin { .. } | MachineEvent::Click { .. } => {}
             }
@@ -59,20 +67,42 @@ impl DocumentModel {
     }
 
     /// Escape on the canvas (Swift `ArrangementView.contentCancel`): the
-    /// machine's cancel runs, the drag is dropped, and a gesture still
-    /// open is cancelled too, which also aborts a final edit still
-    /// pending on Busy after the mouse-up. The machine then swallows the
-    /// matching mouse-up.
+    /// machine's cancel runs and the drag is dropped with its own gesture.
+    /// `own` is the serial of the last gesture the canvas opened: while it
+    /// is the open one, a final edit of it still pending on Busy after the
+    /// mouse-up is aborted too. Another view's gesture is left alone. The
+    /// machine then swallows the matching mouse-up.
     pub fn cancel_block_drag(
         &mut self,
         machine: &mut ToolMachine<ArrangementHit>,
         drag: &mut Option<BlockDragState>,
+        own: Option<u64>,
         frame: &ArrangementFrame,
     ) {
         let events = machine.cancel();
         self.block_drag_events(drag, &events, frame);
-        *drag = None;
-        if self.gesture_open() {
+        self.drop_block_drag(drag);
+        if own.is_some() && self.gesture_serial() == own {
+            self.cancel_gesture();
+        }
+    }
+
+    /// The open gesture is the one `d` opened.
+    fn owns_block_gesture(&self, d: &BlockDragState) -> bool {
+        d.serial.is_some() && self.gesture_serial() == d.serial
+    }
+
+    /// `d` may move or end: its gesture is the open one, and the sequence
+    /// it was pressed in is still shown.
+    fn drag_goes_on(&self, d: &BlockDragState) -> bool {
+        self.owns_block_gesture(d) && self.selected_seq() == Some(d.source.seq)
+    }
+
+    /// Drops `drag`, cancelling its gesture only while it is the open one.
+    fn drop_block_drag(&mut self, drag: &mut Option<BlockDragState>) {
+        if let Some(d) = drag.take()
+            && self.owns_block_gesture(&d)
+        {
             self.cancel_gesture();
         }
     }
@@ -106,10 +136,14 @@ impl DocumentModel {
             },
             copy,
             start_tick: frame.axis.tick_at(from.x),
+            serial: None,
         };
         let lanes = d.touched(frame, &self.lane_ids(), to);
         self.begin_gesture_from(BlockDrag::label(copy), lanes, GestureOrigin::Blocks)
-            .then_some(d)
+            .then(|| BlockDragState {
+                serial: self.gesture_serial(),
+                ..d
+            })
     }
 
     /// Watches the source and target tracks with the pointer at `to`, and

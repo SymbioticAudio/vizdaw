@@ -807,6 +807,12 @@ pub(crate) fn keep_snapshots(from: &Path, to: &Path) -> Result<(), String> {
                 first_error.get_or_insert(e);
             }
         }
+        // Their names too: Save As may remove `from` (slice 10r).
+        for dir in [&dst, to] {
+            if let Err(e) = crate::durable::sync_dir(dir) {
+                first_error.get_or_insert(format!("{}: {e}", display_name(dir)));
+            }
+        }
     }
     let mut all = snapshots_in(&dst);
     all.sort();

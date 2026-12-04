@@ -42,7 +42,7 @@ impl Face<'_> {
 }
 
 /// An SVG and its key in the window's atlas.
-type Svg = (SharedString, Arc<[u8]>);
+pub(crate) type Svg = (SharedString, Arc<[u8]>);
 
 thread_local! {
     /// What [`svg_for`] answered, by icon, size (its bits) and theme.

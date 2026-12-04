@@ -34,6 +34,11 @@ pub enum BackendError {
     /// text says why, in the words the user is shown.
     #[error("{0}")]
     Unavailable(String),
+    /// The Built-in Synth's sounds can't be played off macOS (no font, a
+    /// broken one, or a rate the player refuses), in words (plan H5,
+    /// Rulings 4 and 6).
+    #[error("{0}")]
+    Sounds(String),
 }
 
 /// Failures of the non-real-time engine API.

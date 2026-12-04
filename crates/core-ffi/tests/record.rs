@@ -26,8 +26,11 @@ use core_model::time::Tick;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use vizdaw_ffi::durable::{DiskFault, set_disk_faults};
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input, set_fake_microphone_denied};
+use vizdaw_ffi::media::CLOSED;
 use vizdaw_ffi::record::{set_free_bytes, set_hold_finish, set_ring_frames};
+use vizdaw_ffi::rescue::rescue_untitled;
 use vizdaw_ffi::{
     EventKindRow, EventRow, MediaOriginRow, RecordSpecRow, Session, TickRange, VizError,
 };
@@ -47,6 +50,7 @@ fn serial(input: Option<FakeInput>) -> Serial {
     set_free_bytes(None);
     set_ring_frames(None);
     set_hold_finish(false);
+    set_disk_faults(&[]);
     set_fake_microphone_denied(false);
     vizdaw_ffi::host::inject_stop_recording_fault(false);
     reset_host();
@@ -63,6 +67,24 @@ fn untitled(g: &Serial, doc: Document) -> Arc<Session> {
     let s = Session::from_document(doc).unwrap();
     s.debug_set_trash_dir(Some(g.dir.path().join("Trash").display().to_string()));
     s
+}
+
+/// A scratch folder of the test's own until it ends: the override is
+/// process-wide, and [`Serial`] lets one test at a time run.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(g: &Serial) -> Scratch {
+        let p = g.dir.path().join("scratch");
+        vizdaw_ffi::media::set_scratch_dir(Some(p.clone()));
+        Scratch(p)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        vizdaw_ffi::media::set_scratch_dir(None);
+    }
 }
 
 /// 120 BPM at 48 kHz: one beat (Q ticks) is 24 000 frames.
@@ -1157,8 +1179,447 @@ fn an_untitled_close_that_cannot_trash_keeps_the_recordings() {
         package.extension().is_some_and(|e| e == "vizdaw"),
         "{package:?}"
     );
+    // What the session left was discarded: no launch offers it again.
+    let marked = package.join(CLOSED).is_file();
+    // A closed session that records after all has takes to lose again.
+    s.record(d.seq.0, spec()).unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    let open = !package.join(CLOSED).exists();
+    s.stop().unwrap();
+    s.close().unwrap();
+    let again = package.join(CLOSED).is_file();
     let _ = std::fs::remove_dir_all(&package);
     assert!(kept, "never unlinked");
+    assert!(marked, "marked closed");
+    assert!(open, "not closed while it records");
+    assert!(again, "marked closed again");
+}
+
+/// Runs the rescue on `package` as the next launch would, with this VizDAW
+/// dead.
+fn rescue_as_dead(package: &Path, parent: &Path, into: &Path) {
+    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    c.wait().unwrap();
+    let dead = package.with_file_name(format!("{}-1.vizdaw", c.id()));
+    std::fs::rename(package, &dead).unwrap();
+    assert!(rescue_untitled(parent, into).is_some());
+}
+
+/// A take the session kept and told the user so (its track was removed
+/// while it recorded) is no discarded one: a close that cannot trash it
+/// leaves the package unmarked, and the next launch moves it to safety
+/// (preflight F7). The same package marked is left alone.
+#[test]
+fn an_untitled_close_that_kept_a_take_leaves_it_to_the_next_launch() {
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = Session::from_document(d.doc.clone()).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    let rel = s.record_state().unwrap().lanes[0].path.clone().unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    s.edit(
+        EditCommand::Lane {
+            edit: LaneEdit::Remove {
+                seq: d.seq.0,
+                lane: d.mic.0,
+            },
+        },
+        None,
+    )
+    .unwrap();
+    s.stop().unwrap();
+    let package = scratch_of(&rel);
+    s.close().unwrap();
+    assert!(package.join(&rel).is_file(), "never unlinked");
+    assert!(!package.join(CLOSED).exists(), "kept, so not closed");
+    // The next launch, with this VizDAW dead.
+    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    c.wait().unwrap();
+    let dead = package.with_file_name(format!("{}-1.vizdaw", c.id()));
+    std::fs::rename(&package, &dead).unwrap();
+    let into = g.dir.path().join("into");
+    std::fs::write(dead.join(CLOSED), b"").unwrap();
+    assert_eq!(rescue_untitled(&scratch.0, &into), None);
+    std::fs::remove_file(dead.join(CLOSED)).unwrap();
+    assert!(rescue_untitled(&scratch.0, &into).is_some());
+    let name = Path::new(&rel).file_name().unwrap();
+    assert!(into.join("Untitled").join(name).is_file());
+}
+
+/// An untitled project's Save As that cannot trash a take the project did
+/// not carry says so and leaves the scratch package unmarked: the take is
+/// nowhere else, so the next launch moves it to safety.
+#[test]
+fn a_take_save_as_left_behind_is_not_hidden() {
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = Session::from_document(d.doc.clone()).unwrap();
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    let name = "Mic 1971-01-01 000000.caf";
+    let unused = package.join("Media/Recorded").join(name);
+    std::fs::copy(package.join(&rel), &unused).unwrap();
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    let problems = s.idle().unwrap().problems;
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains(&package.display().to_string())),
+        "{problems:?}"
+    );
+    assert!(pkg.join(&rel).is_file());
+    assert!(unused.is_file(), "never unlinked");
+    assert!(!package.join(CLOSED).exists(), "not hidden");
+    s.close().unwrap();
+    let into = g.dir.path().join("into");
+    rescue_as_dead(&package, &scratch.0, &into);
+    assert!(into.join("Untitled").join(name).is_file());
+}
+
+/// Only an edit copy was left: every take is in the saved project, so the
+/// next launch must not offer their scratch originals as lost.
+#[test]
+fn a_save_as_that_left_only_an_edit_copy_marks_the_package() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = Session::from_document(d.doc.clone()).unwrap();
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    let edit = package.join("Media/Edits/x.caf");
+    std::fs::create_dir_all(edit.parent().unwrap()).unwrap();
+    std::fs::write(&edit, b"edit").unwrap();
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    assert!(edit.is_file());
+    assert!(pkg.join(&rel).is_file());
+    assert!(package.join(CLOSED).is_file());
+    assert!(!pkg.join(CLOSED).exists(), "not the project's own package");
+    s.close().unwrap();
+}
+
+/// Task 1 review, Minor 3: everything was saved, but the scratch package
+/// could not be removed.
+#[cfg(unix)]
+#[test]
+fn a_scratch_package_that_stays_after_a_clean_save_as_is_marked() {
+    use std::os::unix::fs::PermissionsExt;
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    let shut = package.join("Other");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::write(shut.join("x"), b"x").unwrap();
+    let mode = |m| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    if std::fs::write(shut.join("probe"), b"").is_ok() {
+        eprintln!("skipped: permissions do not bind this user");
+        return;
+    }
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    mode(0o755);
+    assert!(pkg.join(&rel).is_file());
+    assert!(shut.join("x").is_file(), "the removal was refused");
+    assert!(package.join(CLOSED).is_file());
+    s.close().unwrap();
+}
+
+/// A take the project names that Save As could not carry (here its name is
+/// a broken link) keeps the scratch package, unmarked, and is told.
+#[cfg(unix)]
+#[test]
+fn a_take_save_as_could_not_read_keeps_the_scratch_package() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    let away = package.join("away.caf");
+    std::fs::rename(package.join(&rel), &away).unwrap();
+    std::os::unix::fs::symlink("nowhere", package.join(&rel)).unwrap();
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    assert!(!pkg.join(&rel).exists());
+    assert!(away.is_file(), "the scratch package stays");
+    assert!(!package.join(CLOSED).exists());
+    let problems = s.idle().unwrap().problems;
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains(&package.display().to_string())),
+        "{problems:?}"
+    );
+    s.close().unwrap();
+}
+
+/// Save As to another disk: while the copy, its length or a sync reports an
+/// error the save fails and the scratch package is whole; the same Save As
+/// works once the disk does. Also where the takes are hard links.
+#[test]
+fn a_save_as_removes_nothing_before_the_takes_are_on_disk() {
+    use DiskFault::{Copy, FileSync, FolderSync, Link, OuterSync, Short};
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    for (n, (faults, then)) in [
+        (vec![Link, Copy], vec![Link]),
+        (vec![Link, Short], vec![Link]),
+        (vec![Link, FileSync], vec![Link]),
+        (vec![Link, FolderSync], vec![Link]),
+        (vec![Link, OuterSync], vec![Link]),
+        (vec![FileSync], vec![]),
+        (vec![FolderSync], vec![]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        set_disk_faults(&[]);
+        let d = doc(8, false, true);
+        let s = untitled(&g, d.doc.clone());
+        let rel = one_take(&s, &d);
+        let package = scratch_of(&rel);
+        let bytes = std::fs::read(package.join(&rel)).unwrap();
+        // In a folder Save As makes.
+        let pkg = g.dir.path().join(format!("new {n}/P.vizdaw"));
+        set_disk_faults(&faults);
+        // Again: what a try left must not pass for saved. With no folder
+        // synced, each try gets one step further: the package, its media
+        // folder, the take, and the take found there.
+        for _ in 0..4 {
+            let r = s.save_as(pkg.display().to_string());
+            assert!(matches!(r, Err(VizError::Io { .. })), "{faults:?}: {r:?}");
+            assert_eq!(std::fs::read(package.join(&rel)).unwrap(), bytes);
+            assert!(!package.join(CLOSED).exists());
+            assert!(!pkg.join("project.json").exists(), "{faults:?}");
+            assert_eq!(s.path().unwrap(), None);
+        }
+        if faults.contains(&FolderSync) {
+            // The take is there by now: it is synced all the same.
+            assert!(pkg.join(&rel).is_file());
+            set_disk_faults(&[FileSync]);
+            assert!(s.save_as(pkg.display().to_string()).is_err());
+            assert!(package.join(&rel).is_file());
+        }
+        set_disk_faults(&then);
+        s.save_as(pkg.display().to_string()).unwrap();
+        assert_eq!(std::fs::read(pkg.join(&rel)).unwrap(), bytes);
+        assert_eq!(trash_names(&pkg.join("Media/Recorded")).len(), 1);
+        assert!(!package.exists());
+        s.close().unwrap();
+    }
+    set_disk_faults(&[]);
+    assert!(trash_names(&g.dir.path().join("Trash")).is_empty());
+}
+
+/// A mode a test gave a file or folder, 0o755 again at the end.
+#[cfg(unix)]
+struct Mode(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Mode {
+    /// `None`, with a message, when modes do not bind this user.
+    fn set(path: &Path, mode: u32) -> Option<Mode> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let m = Mode(path.to_path_buf());
+        if std::fs::File::open(path).is_ok() {
+            eprintln!("skipped: file modes do not bind this user (root)");
+            return None;
+        }
+        Some(m)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Mode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// An older package at `pkg` whose `rel` holds other audio: its files.
+fn older_package(pkg: &Path, rel: &str) -> Vec<(std::path::PathBuf, &'static [u8])> {
+    let files: Vec<(_, &[u8])> = vec![
+        (pkg.join("project.json"), b"old project"),
+        (pkg.join(rel), b"old audio"),
+    ];
+    for (f, bytes) in &files {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, bytes).unwrap();
+    }
+    files
+}
+
+/// Fix round 2: a folder that takes files but cannot be read (a drop box)
+/// cannot be synced either, which is no reason to refuse a Save As: a new
+/// package, one in a folder made for it, and one over an older package.
+#[cfg(unix)]
+#[test]
+fn a_save_as_into_a_folder_it_cannot_read_works() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    for (name, older) in [
+        ("P.vizdaw", false),
+        ("made/P.vizdaw", false),
+        ("P.vizdaw", true),
+    ] {
+        let d = doc(8, false, true);
+        let s = untitled(&g, d.doc.clone());
+        let rel = one_take(&s, &d);
+        let bytes = std::fs::read(scratch_of(&rel).join(&rel)).unwrap();
+        let dir = g.dir.path().join("box");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let pkg = dir.join(name);
+        if older {
+            older_package(&pkg, &rel);
+        }
+        let Some(shut) = Mode::set(&dir, 0o333) else {
+            return;
+        };
+        let r = s.save_as(pkg.display().to_string());
+        drop(shut);
+        r.unwrap_or_else(|e| panic!("{name}, older {older}: {e:?}"));
+        assert_eq!(std::fs::read(pkg.join(&rel)).unwrap(), bytes);
+        assert!(std::fs::read(pkg.join("project.json")).unwrap().len() > 100);
+        s.close().unwrap();
+    }
+}
+
+/// A Save As over an older package that is going to fail, on the sync of
+/// the folder the package is in or on a folder of the package that cannot
+/// be read, fails before it replaces anything, and says where.
+#[test]
+fn a_save_as_that_cannot_sync_leaves_the_older_package_as_it_was() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let pkg = g.dir.path().join("P.vizdaw");
+    let old = older_package(&pkg, &rel);
+    let refused = |folder: &Path| {
+        let r = s.save_as(pkg.display().to_string());
+        let Err(VizError::Io { message }) = r else {
+            panic!("{folder:?}: {r:?}");
+        };
+        assert!(
+            message.contains(&format!("sync the folder {} (", folder.display())),
+            "{message}"
+        );
+    };
+    let whole = || {
+        for (f, bytes) in &old {
+            assert_eq!(&std::fs::read(f).unwrap(), bytes, "{f:?}");
+        }
+        assert_eq!(trash_names(&pkg).len(), 2);
+        assert_eq!(trash_names(&pkg.join("Media/Recorded")).len(), 1);
+        assert!(scratch_of(&rel).join(&rel).is_file());
+    };
+    set_disk_faults(&[DiskFault::OuterSync]);
+    refused(g.dir.path());
+    set_disk_faults(&[]);
+    whole();
+    #[cfg(unix)]
+    for folder in [pkg.clone(), pkg.join("Media"), pkg.join("Media/Recorded")] {
+        let Some(shut) = Mode::set(&folder, 0o333) else {
+            return;
+        };
+        refused(&folder);
+        drop(shut);
+        whole();
+    }
+    s.save_as(pkg.display().to_string()).unwrap();
+    s.close().unwrap();
+}
+
+/// A media file that cannot be read is linked as before: the link is the
+/// original's own data. A copy of it stays an error, which names it.
+#[cfg(unix)]
+#[test]
+fn a_take_that_cannot_be_read_is_linked_and_not_copied() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let take = scratch_of(&rel).join(&rel);
+    let bytes = std::fs::read(&take).unwrap();
+    let pkg = g.dir.path().join("P.vizdaw");
+    let Some(shut) = Mode::set(&take, 0o000) else {
+        return;
+    };
+    set_disk_faults(&[DiskFault::Link]);
+    match s.save_as(pkg.display().to_string()) {
+        Err(VizError::Io { message }) => {
+            assert!(message.contains(&take.display().to_string()), "{message}");
+        }
+        r => panic!("{r:?}"),
+    }
+    assert!(take.is_file());
+    assert!(!pkg.join("project.json").exists());
+    set_disk_faults(&[]);
+    s.save_as(pkg.display().to_string()).unwrap();
+    drop(shut);
+    // The scratch name is gone: the mode is given back by the new one.
+    drop(Mode(pkg.join(&rel)));
+    assert_eq!(std::fs::read(pkg.join(&rel)).unwrap(), bytes);
+    s.close().unwrap();
+}
+
+/// Preflight F1: a VizDAW that got a dead VizDAW's pid never uses its
+/// packages, nor the marks in them, whatever its session numbers are.
+#[test]
+fn a_reused_pid_never_meets_an_old_package() {
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let packages = scratch.0.join(vizdaw_ffi::media::UNTITLED_DIR);
+    let pid = std::process::id();
+    // More than the sessions this binary makes; another process's start
+    // value too.
+    let old: Vec<_> = (1..=2000u32)
+        .flat_map(|n| [format!("{pid}-{n}"), format!("{pid}-18c0ffee-{n}")])
+        .map(|n| packages.join(format!("{n}.vizdaw")))
+        .collect();
+    for p in &old {
+        std::fs::create_dir_all(p.join("Media/Recorded")).unwrap();
+        std::fs::write(p.join("Media/Recorded/lost.caf"), b"lost").unwrap();
+        std::fs::write(p.join(CLOSED), b"").unwrap();
+    }
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let rel = one_take(&s, &d);
+    let package = scratch_of(&rel);
+    assert!(!old.contains(&package), "{package:?}");
+    assert_eq!(
+        package
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split('-')
+            .next(),
+        Some(pid.to_string().as_str()),
+        "the rescue reads the pid"
+    );
+    assert!(!package.join(CLOSED).exists());
+    s.close().unwrap();
+    assert!(!package.exists(), "its own package goes");
+    for p in &old {
+        assert!(p.join("Media/Recorded/lost.caf").is_file(), "{p:?}");
+        assert!(p.join(CLOSED).is_file());
+    }
+    let trash = trash_names(&g.dir.path().join("Trash"));
+    assert!(!trash.iter().any(|n| n.contains("lost")), "{trash:?}");
 }
 
 /// Pre-flight I3: a take whose lane was removed while recording is kept

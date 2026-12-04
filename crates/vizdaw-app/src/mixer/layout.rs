@@ -179,6 +179,44 @@ impl RowHeights {
     }
 }
 
+/// A band's shade (Swift `StripBandShade`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BandShade {
+    Dark,
+    Light,
+}
+
+/// The band behind row `k` in a banded theme: EQ, inserts, MIDI FX and
+/// pan dark, sends light, the rest none (Swift `StripCells`,
+/// `MidiStripCells`).
+pub fn band_of(k: StripRowKind) -> Option<BandShade> {
+    match k {
+        StripRowKind::Eq | StripRowKind::Inserts | StripRowKind::MidiFx | StripRowKind::Pan => {
+            Some(BandShade::Dark)
+        }
+        StripRowKind::Sends => Some(BandShade::Light),
+        StripRowKind::Header
+        | StripRowKind::Instrument
+        | StripRowKind::Input
+        | StripRowKind::Output => None,
+    }
+}
+
+/// A band's padding above and below its row's content (`spacing.xs`;
+/// Swift `StripBand`).
+pub const BAND_PADDING: f64 = 4.;
+
+/// `rows` in a banded theme: each banded row is [`BAND_PADDING`] taller
+/// above and below.
+pub fn banded(rows: BTreeMap<StripRowKind, f64>) -> BTreeMap<StripRowKind, f64> {
+    rows.into_iter()
+        .map(|(k, h)| match band_of(k) {
+            Some(_) => (k, h + 2. * BAND_PADDING),
+            None => (k, h),
+        })
+        .collect()
+}
+
 /// One strip's rows and heights. `input`: the strip has an input track.
 /// `midi_fx`: the strip has the MIDI FX section, with this many slots.
 pub fn rows_of(s: &StripRow, input: bool, midi_fx: Option<usize>) -> BTreeMap<StripRowKind, f64> {

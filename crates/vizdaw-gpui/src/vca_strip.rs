@@ -17,9 +17,10 @@ use vizdaw_app::mixer::layout::{RowHeights, StripLayout, StripRowKind};
 use vizdaw_app::mixer::{AutomationModes, VcaStripLabels};
 
 use crate::controls;
+use crate::legend::Typed;
 use crate::mixer_view::{
     BoxKind, ColumnKey, MenuEntry, MixerView, Place, RenameTarget, StripMenu, VcaParts, at, edge,
-    popup,
+    popup, type_scale,
 };
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
@@ -43,7 +44,7 @@ pub(crate) fn vca_strip(
     let inner = StripLayout::inner();
     let id = v.id;
     let mut out = place
-        .panel(v.index, false)
+        .panel(v.index)
         .id(gpui::ElementId::Name(format!("mixer-vca:{id}").into()));
     if let (Some(y), Some(h)) = place.row(StripRowKind::Header) {
         out = out.child(at(side, y, inner, h).child(header(view, &v, inner, scope, window, cx)));
@@ -134,10 +135,9 @@ fn header(
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .legend_type(type_scale().body, Some(FontWeight::SEMIBOLD))
         .text_color(rgb(t.text_primary))
-        .child(v.name.clone())
+        .child(v.drawn_name.clone())
         .child(scope.control("text", &v.title, true))
         .on_mouse_down(MouseButton::Right, move |_, _, cx| {
             menu.update(cx, |w, cx| w.open_menu(id, StripMenu::Vca, cx))
@@ -184,9 +184,9 @@ fn header(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(10.))
+                .legend_type(type_scale().caption, None)
                 .text_color(rgb(t.text_secondary))
-                .child(v.kind_line.clone())
+                .child(v.drawn_kind.clone())
                 .child(scope.control("text", &v.kind_line, true)),
         )
         .into_any_element()
@@ -240,7 +240,7 @@ fn rename_popover(
         .p(px(8.))
         .rounded(px(t.radius))
         .border_1()
-        .border_color(rgb(t.surface_separator))
+        .border_color(t.separator)
         .bg(rgb(t.surface_raised))
         .child(
             div()

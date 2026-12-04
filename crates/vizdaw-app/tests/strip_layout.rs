@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 
 use support::strip_row;
 use vizdaw_app::mixer::layout::{
-    RowHeights, StripGrid, StripLayout, StripRowKind as K, StripSplit, midi_rows, rows_of, vca_rows,
+    BAND_PADDING, BandShade, RowHeights, StripGrid, StripLayout, StripRowKind as K, StripSplit,
+    band_of, banded, midi_rows, rows_of, vca_rows,
 };
 use vizdaw_ffi::mixer::StripKindRow;
 
@@ -221,4 +222,37 @@ fn group_tags_vca_offsets_and_columns_keep_the_strip_fitting() {
         g.mode_top + StripLayout::MODE_MENU + StripLayout::PADDING,
         g.total
     );
+}
+
+/// Console's bands (Swift `StripBand`): EQ, inserts, MIDI FX and pan on
+/// the dark band, sends on the light one; each banded row is 4 points
+/// taller above and below.
+#[test]
+fn bands_make_their_rows_taller() {
+    let audio = strip_row(5, "Audio 1", StripKindRow::AudioPath { path: 1 });
+    let plain = rows_of(&audio, true, Some(0));
+    let b = banded(plain.clone());
+    assert_eq!(b.len(), plain.len());
+    for k in K::ALL {
+        let Some(h) = plain.get(&k) else { continue };
+        let more = if band_of(k).is_some() {
+            2. * BAND_PADDING
+        } else {
+            0.
+        };
+        assert_eq!(b[&k], h + more, "{k:?}");
+    }
+    assert_eq!(BAND_PADDING, 4.);
+    for k in [K::Eq, K::Inserts, K::MidiFx, K::Pan] {
+        assert_eq!(band_of(k), Some(BandShade::Dark), "{k:?}");
+    }
+    assert_eq!(band_of(K::Sends), Some(BandShade::Light));
+    for k in [K::Header, K::Instrument, K::Input, K::Output] {
+        assert_eq!(band_of(k), None, "{k:?}");
+    }
+    // A VCA's only row has no band; a MIDI strip's MIDI FX and pan do.
+    assert_eq!(banded(vca_rows()), vca_rows());
+    let midi = banded(midi_rows(2));
+    assert_eq!(midi[&K::MidiFx], RowHeights::midi_fx(2) + 8.);
+    assert_eq!(midi[&K::Pan], RowHeights::PAN + 8.);
 }

@@ -30,6 +30,14 @@ fn engine_errors_map_to_engine_except_no_device() {
     assert!(matches!(e, VizError::NoDevice { .. }));
     let e: VizError = BackendError::ComponentMissing.into();
     assert!(matches!(e, VizError::Engine { .. }));
+    // The Built-in Synth without its font (plan H5, Ruling 4): its text as it is.
+    let e: VizError = BackendError::Sounds("No sounds.".into()).into();
+    assert_eq!(
+        e,
+        VizError::Engine {
+            message: "No sounds.".into()
+        }
+    );
 }
 
 #[test]

@@ -182,6 +182,9 @@ pub struct BlockDragState {
     pub copy: bool,
     /// The tick under the press.
     pub start_tick: i64,
+    /// The serial of the gesture the drag opened: it moves and ends only
+    /// while that one is open.
+    pub serial: Option<u64>,
 }
 
 impl BlockDragState {

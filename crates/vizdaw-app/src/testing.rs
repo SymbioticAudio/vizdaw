@@ -33,6 +33,7 @@ use vizdaw_ffi::mixer::{
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow, SettingsEdit};
 use vizdaw_ffi::record::{RecordLaneRow, RecordSpecRow, RecordStateRow, RecoveredFileRow};
+use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::revs::LaneRev;
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::session::CopiesSizeRow;
@@ -58,7 +59,9 @@ use vizdaw_ffi::{
     ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow, SnapshotRow, SongInfoRow,
     StemsImportRequestRow, StemsInfoRow,
 };
-use vizdaw_ffi::{AudioSettingsRow, ClickRow, InputInfoRow, OverviewRows, OverviewStateRow};
+use vizdaw_ffi::{
+    AudioSettingsRow, ClickRow, InputInfoRow, NoteInRow, OverviewRows, OverviewStateRow,
+};
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
 use vizdaw_ffi::{CatalogRowFfi, PluginKey, PluginKindTag, PluginStatusRow, ScanProgress};
 
@@ -4523,6 +4526,33 @@ impl DocSession for FakeSession {
                     }
                 }
             }
+            // As the core's: keys down make a chord, entered when the
+            // last one is let go.
+            StepInputRow::NoteOn { note } => {
+                if !next.held.contains(&note.pitch) {
+                    next.held.push(note.pitch);
+                }
+                if !next.chord.iter().any(|n| n.pitch == note.pitch) {
+                    next.chord.push(note);
+                }
+            }
+            StepInputRow::NoteOff { pitch } => {
+                let was_held = next.held.contains(&pitch);
+                next.held.retain(|p| *p != pitch);
+                if was_held && next.held.is_empty() && !next.chord.is_empty() {
+                    next.chord.clear();
+                    next.history.push(StepRecordRow {
+                        tick: next.tick,
+                        length: len,
+                        kind: StepKindRow::Notes { events: vec![] },
+                    });
+                    next.tick += len;
+                    moved = true;
+                    Self::command_result(&mut s);
+                    s.snap.undo_label = Some("Step Entry".into());
+                    snapshot = Some(s.snap.clone());
+                }
+            }
             _ => {}
         }
         Ok(StepResultRow {
@@ -5752,6 +5782,8 @@ struct CoreState {
     aaf: HashMap<String, AafInfoRow>,
     stems: HashMap<String, StemsInfoRow>,
     recovery: HashMap<String, RecoveryInfo>,
+    /// What `recover_untitled_recordings` answers (default: nothing).
+    rescued: Option<RescuedRecordingsRow>,
     /// The plug-ins `disable_plugins` turned off, in order.
     disabled: Vec<(vizdaw_ffi::snapshot::PluginFormatTag, String)>,
     /// What `audio_input_channels` answers (default `None`, as off macOS).
@@ -5781,6 +5813,27 @@ struct CoreState {
     read_threads: HashMap<String, Vec<std::thread::ThreadId>>,
     /// The process-wide surfaces (slice 9d).
     surfaces: CoreSurfaces,
+    /// The played notes (Swift's `FakeNoteInput`): no port.
+    notes: CoreNotes,
+}
+
+/// The fake core's note input, as Swift's `FakeNoteInput`: notes a test
+/// plays wait until taken, started or not.
+struct CoreNotes {
+    queued: Vec<NoteInRow>,
+    /// What `note_input_start` answers (default 1).
+    sources: u32,
+    listening: bool,
+}
+
+impl Default for CoreNotes {
+    fn default() -> Self {
+        CoreNotes {
+            queued: vec![],
+            sources: 1,
+            listening: false,
+        }
+    }
 }
 
 /// The fake core's surfaces, as Swift's `FakeSurfaceCore`: no CoreMIDI
@@ -6091,6 +6144,11 @@ impl FakeCore {
         self.st().recovery.insert(path.to_owned(), row);
     }
 
+    /// What `recover_untitled_recordings` answers from now on.
+    pub fn set_rescued(&self, row: Option<RescuedRecordingsRow>) {
+        self.st().rescued = row;
+    }
+
     fn scripted(s: &mut CoreState, call: &str) -> Result<(), VizError> {
         if let Some(e) = s.next_errors.get_mut(call).and_then(VecDeque::pop_front) {
             return Err(e);
@@ -6236,6 +6294,28 @@ impl FakeCore {
     }
 }
 
+impl FakeCore {
+    /// Notes played on a source, waiting until taken.
+    pub fn play_notes(&self, notes: &[NoteInRow]) {
+        self.st().notes.queued.extend_from_slice(notes);
+    }
+
+    /// How many played notes wait to be taken.
+    pub fn queued_notes(&self) -> usize {
+        self.st().notes.queued.len()
+    }
+
+    /// How many sources `note_input_start` finds from now on.
+    pub fn set_note_sources(&self, n: u32) {
+        self.st().notes.sources = n;
+    }
+
+    /// Started and not stopped since.
+    pub fn note_input_listening(&self) -> bool {
+        self.st().notes.listening
+    }
+}
+
 fn as_doc(f: Arc<FakeSession>) -> Arc<dyn DocSession> {
     f
 }
@@ -6308,6 +6388,46 @@ impl CoreCalls for FakeCore {
                 loading: vec![],
                 autosave: None,
             }))
+    }
+    /// Logged even when refused, so a test sees it was asked.
+    fn recover_untitled_recordings(&self) -> Result<Option<RescuedRecordingsRow>, VizError> {
+        let mut s = self.st();
+        s.calls.push("recover_untitled_recordings".into());
+        Self::scripted(&mut s, "recover_untitled_recordings")?;
+        Ok(s.rescued.clone())
+    }
+    /// Logged with its thread even when refused (`fail_next`), and held
+    /// by `hold`, as a source read.
+    fn note_input_start(&self) -> Result<u32, VizError> {
+        let (answer, hold) = {
+            let mut s = self.st();
+            s.calls.push("note_input_start".into());
+            s.read_threads
+                .entry("note_input_start".to_owned())
+                .or_default()
+                .push(std::thread::current().id());
+            let hold = s
+                .holds
+                .get_mut("note_input_start")
+                .and_then(VecDeque::pop_front);
+            let answer = Self::scripted(&mut s, "note_input_start").map(|()| s.notes.sources);
+            s.notes.listening = answer.is_ok();
+            (answer, hold)
+        };
+        if let Some(h) = hold {
+            h.hold();
+        }
+        answer
+    }
+    fn note_input_stop(&self) -> Result<(), VizError> {
+        let mut s = self.st();
+        s.calls.push("note_input_stop".into());
+        s.notes.listening = false;
+        Ok(())
+    }
+    /// Not logged: the poll takes 60 times a second.
+    fn note_input_take(&self) -> Result<Vec<NoteInRow>, VizError> {
+        Ok(std::mem::take(&mut self.st().notes.queued))
     }
     fn project_rates(&self) -> Vec<u32> {
         vizdaw_ffi::project_rates()

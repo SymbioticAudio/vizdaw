@@ -56,7 +56,7 @@ fn button(
         .justify_center()
         .rounded(px(k.radius))
         .border_1()
-        .border_color(rgb(k.surface_separator))
+        .border_color(k.separator)
         .bg(rgb(k.surface_inset))
         .text_color(rgb(k.text_primary))
         .opacity(if enabled { 1. } else { 0.45 })

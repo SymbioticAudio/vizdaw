@@ -10,6 +10,7 @@ use std::sync::Arc;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::host::InputDeviceRow;
 use vizdaw_ffi::live::InputChannelsRow;
+use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::surfaces::{
     CommandMapRow, LearnStateRow, SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
 };
@@ -20,6 +21,7 @@ use vizdaw_ffi::{
 
 use crate::alerts::{AlertItem, error_message};
 use crate::document::DocumentModel;
+use crate::note_input_hub::{NoteInputHub, Polled};
 use crate::plugins::AppPlugins;
 use crate::session::{CoreCalls, DocSession, LiveCore};
 use crate::stems::StemsSheet;
@@ -97,6 +99,9 @@ impl CoreCalls for Makers {
     fn recovery_check(&self, _path: &str) -> Result<RecoveryInfo, VizError> {
         Err(not_scripted("recovery_check"))
     }
+    fn recover_untitled_recordings(&self) -> Result<Option<RescuedRecordingsRow>, VizError> {
+        Ok(None)
+    }
     fn project_rates(&self) -> Vec<u32> {
         LiveCore.project_rates()
     }
@@ -126,6 +131,17 @@ impl CoreCalls for Makers {
     }
     fn midi_destination_short_names(&self) -> HashMap<String, String> {
         HashMap::new()
+    }
+    // No port: one source that never plays, so a store of makers hears
+    // nothing and has nothing to say about it.
+    fn note_input_start(&self) -> Result<u32, VizError> {
+        Ok(1)
+    }
+    fn note_input_stop(&self) -> Result<(), VizError> {
+        Ok(())
+    }
+    fn note_input_take(&self) -> Result<Vec<vizdaw_ffi::NoteInRow>, VizError> {
+        Ok(vec![])
     }
     // The surfaces are the fake's here, as Swift's `FakeSurfaceCore`: no
     // system MIDI client and no `surfaces.json` (slice 9d).
@@ -181,6 +197,9 @@ pub struct DocumentStore {
     /// The alerts waiting to show, oldest first, each with the document
     /// whose window shows it (`None`: the front window).
     alerts: VecDeque<(Option<DocId>, AlertItem)>,
+    /// The alerts among them that tell the user something no call or job
+    /// did ([`post_notice`](Self::post_notice)), by id.
+    notices: HashSet<u64>,
     last_failure: Option<String>,
     default_format: ProjectFormatRow,
     /// Settings › Recording's defaults: every document made from now on
@@ -223,6 +242,8 @@ pub struct DocumentStore {
     /// fakes unless the app asks for the live ones, a fresh set per
     /// document so a late open failure stays on its own document.
     external_tools: Box<dyn Fn() -> crate::external::ExternalTools>,
+    /// Played-note input for the documents' step entry.
+    note_input: NoteInputHub,
 }
 
 impl DocumentStore {
@@ -248,6 +269,7 @@ impl DocumentStore {
             key_window: None,
             recent_key: Vec::new(),
             alerts: VecDeque::new(),
+            notices: HashSet::new(),
             last_failure: None,
             default_format: crate::formats::FALLBACK_FORMAT,
             record_defaults: crate::record::RecordDefaults::default(),
@@ -268,6 +290,7 @@ impl DocumentStore {
             has_surfaces: false,
             learn_owner: Default::default(),
             external_tools: Box::new(crate::external::ExternalTools::default),
+            note_input: NoteInputHub::new(),
         }
     }
 
@@ -515,6 +538,44 @@ impl DocumentStore {
         }
     }
 
+    /// One tick of played-note input (the app's timer; Swift
+    /// `noteInputHub.poll`): the front document's step entry takes the
+    /// notes played. The input starts, off the UI thread, when a document
+    /// starts listening, and stops when none does. True when a document
+    /// has something new to draw.
+    pub fn poll_note_input(&mut self, now: std::time::Instant) -> bool {
+        let front = self.front();
+        let polled = self
+            .note_input
+            .poll(self.core.as_ref(), &mut self.documents, front, now);
+        match polled {
+            Polled::Entered => true,
+            Polled::Start => {
+                self.start_note_input();
+                false
+            }
+            Polled::Nothing => false,
+        }
+    }
+
+    /// Played-note input runs, starts or is wanted: the app's timer polls
+    /// at its fast rate.
+    pub fn hears_notes(&self) -> bool {
+        self.note_input.is_wanted(&self.documents)
+    }
+
+    /// The note input's start landed.
+    fn land_note_input(&mut self, answer: Result<u32, VizError>) {
+        let front = self.front();
+        self.note_input.started(
+            answer,
+            self.core.as_ref(),
+            &mut self.documents,
+            front,
+            std::time::Instant::now(),
+        );
+    }
+
     /// The document whose learn waits, for Esc (`S/KeyMonitor.swift:161`;
     /// at most one: a newer learn replaces the older).
     pub fn learning_document(&self) -> Option<DocId> {
@@ -565,6 +626,10 @@ impl DocumentStore {
             }
             let _ = session.close();
         }
+        // Its step entry was the last to listen: the input stops (quit
+        // closes every document).
+        self.note_input
+            .release_unheard(self.core.as_ref(), &self.documents);
     }
 
     pub fn close_all(&mut self) {
@@ -578,6 +643,21 @@ impl DocumentStore {
     /// none is dropped. A store alert: the front window shows it.
     pub fn post_alert(&mut self, item: AlertItem) {
         self.alerts.push_back((None, item));
+    }
+
+    /// As [`post_alert`](Self::post_alert), for news no call or job
+    /// raised (the launch's Recovered Recordings): the control channel
+    /// never takes it as a call's or a job's failure ([`is_notice`]).
+    ///
+    /// [`is_notice`]: Self::is_notice
+    pub fn post_notice(&mut self, item: AlertItem) {
+        self.notices.insert(item.id);
+        self.post_alert(item);
+    }
+
+    /// Whether alert `id` was posted with [`post_notice`](Self::post_notice).
+    pub fn is_notice(&self, id: u64) -> bool {
+        self.notices.contains(&id)
     }
 
     /// As [`post_alert`](Self::post_alert), shown in `doc`'s own window

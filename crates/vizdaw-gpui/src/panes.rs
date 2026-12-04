@@ -1002,7 +1002,7 @@ pub(crate) fn dividers(
         let label = format!("{} Size", side_title(side));
         let value = format!("{} points", state.setup.pane(side).size as i64);
         let color = if dragging.is_some() {
-            colors::accent()
+            gpui::Hsla::from(rgb(colors::accent()))
         } else {
             colors::border()
         };
@@ -1021,7 +1021,7 @@ pub(crate) fn dividers(
                     .w(px(line_w as f32))
                     .h(px(line_h as f32))
                     .flex_none()
-                    .bg(rgb(color)),
+                    .bg(color),
             )
             .child(scope.control_with("slider", &label, true, Some(&value), false))
             .on_mouse_down(

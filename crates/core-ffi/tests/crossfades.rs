@@ -614,8 +614,6 @@ fn the_earlier_regions_envelope_follows_the_complement() {
 }
 
 /// Carry-over: a sample-rate convert that shortens a crossfade says so.
-/// macOS only: resampling uses the system importer, which Linux CI lacks.
-#[cfg(target_os = "macos")]
 #[test]
 fn a_convert_that_shortens_a_crossfade_says_so() {
     use vizdaw_ffi::{BitDepthRow, ProjectFormatRow};

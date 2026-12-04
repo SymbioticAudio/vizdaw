@@ -557,3 +557,116 @@ fn step_menu_items_run_every_time(cx: &mut TestAppContext) {
     s.keys(".");
     assert_eq!(s.step_inputs().len(), 5);
 }
+
+/// A played key down and up, as the fake core hands them to the app.
+fn played(pitch: u8) -> [vizdaw_ffi::NoteInRow; 2] {
+    let n = |on: bool| vizdaw_ffi::NoteInRow {
+        pitch,
+        velocity: if on { 0x8000 } else { 0 },
+        channel: 0,
+        on,
+    };
+    [n(true), n(false)]
+}
+
+/// Notes played on a MIDI source reach the front document's step entry
+/// on the app's timer (Swift `NoteInputHub`; slice 10r Task 14), over a
+/// fake core: no port is opened. Off, nothing is entered; a document
+/// without the focus enters nothing.
+#[gpui::test]
+fn step_entry_hears_the_played_keyboard(cx: &mut TestAppContext) {
+    use vizdaw_app::testing::FakeCore;
+    let core = Arc::new(FakeCore::new());
+    let store = DocumentStore::with_core(core.clone());
+    let (app, first, second) = cx.update(|cx| {
+        let app = vizdaw_gpui::install(store, cx);
+        let first = vizdaw_gpui::new_demo(cx).expect("a demo window");
+        let second = vizdaw_gpui::new_demo(cx).expect("a second demo window");
+        (app, first, second)
+    });
+    cx.run_until_parked();
+    let fakes: Vec<Arc<FakeSession>> = core.made().into_iter().map(|(_, f)| f).collect();
+    let doc = |w: WindowHandle<DocumentWindow>, cx: &mut TestAppContext| {
+        w.read_with(cx, |v, _| v.doc()).unwrap()
+    };
+    // The front document is the second made, so "the first that listens"
+    // is never mistaken for the focused one.
+    let (a, b) = (doc(second, cx), doc(first, cx));
+    let (fa, fb) = (fakes[1].clone(), fakes[0].clone());
+    second
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |s, _| s.store.front()), Some(a));
+    // Let the timer run: a tick is 16 ms while something listens.
+    let ticks = |cx: &mut TestAppContext| {
+        for _ in 0..8 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let step = |doc, on: bool, cx: &mut TestAppContext| {
+        app.update(cx, |s, cx| {
+            s.store.with_document(doc, |d, _| {
+                let args = [("on".to_owned(), core_control::registry::ArgValue::Flag(on))];
+                vizdaw_app::commands::run("step.entry", &args, d).unwrap();
+            });
+            cx.notify();
+        });
+    };
+    let history = |doc, cx: &mut TestAppContext| {
+        app.read_with(cx, |s, _| {
+            s.store
+                .document(doc)
+                .and_then(|d| d.step_entry().state().map(|st| st.history.clone()))
+                .unwrap_or_default()
+        })
+    };
+
+    // Off: nothing listens, so nothing is read or entered.
+    core.play_notes(&played(60));
+    ticks(cx);
+    assert_eq!(core.call_count("note_input_start"), 0, "nothing opened");
+    assert_eq!(core.queued_notes(), 2, "nothing read");
+    assert!(fa.step_inputs().is_empty());
+
+    // On, at the insertion point: what was played before is dropped,
+    // a note now is one step there, and the cursor moves on.
+    fa.set_transport(|t| t.tick = BAR);
+    step(a, true, cx);
+    ticks(cx);
+    // (A store read, on the background executor: the app's tests show
+    // the poll never starts it itself.)
+    assert_eq!(core.call_count("note_input_start"), 1);
+    assert_eq!(core.queued_notes(), 0);
+    assert!(fa.step_inputs().is_empty(), "the stale notes dropped");
+    core.play_notes(&played(64));
+    ticks(cx);
+    let h = history(a, cx);
+    assert_eq!(h.len(), 1, "one step: {h:?}");
+    assert_eq!(h[0].tick, BAR, "at the insertion point");
+    let tick = {
+        use vizdaw_app::DocSession;
+        fa.transport().unwrap().tick
+    };
+    assert_eq!(tick, BAR + h[0].length, "the cursor moved on");
+
+    // The other document, on too but without the focus, enters nothing.
+    step(b, true, cx);
+    ticks(cx);
+    core.play_notes(&played(67));
+    ticks(cx);
+    assert_eq!(history(a, cx).len(), 2);
+    assert!(fb.step_inputs().is_empty(), "not the front document");
+
+    // Off: nothing is entered, and the input stops once nobody listens.
+    step(a, false, cx);
+    step(b, false, cx);
+    ticks(cx);
+    core.play_notes(&played(69));
+    ticks(cx);
+    assert_eq!(fa.step_inputs().len(), 4);
+    assert!(fb.step_inputs().is_empty());
+    assert!(!core.note_input_listening(), "stopped");
+}

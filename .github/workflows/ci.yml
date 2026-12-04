@@ -59,7 +59,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libfontconfig-dev libfreetype-dev xvfb mesa-vulkan-drivers libgl1-mesa-dri
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libfontconfig-dev libfreetype-dev xvfb mesa-vulkan-drivers libgl1-mesa-dri lame
       - name: PipeWire and ALSA packages (platform-linux's header check and tests)
         # Nothing links them: the crate opens both libraries at run time.
         if: runner.os == 'Linux'
@@ -86,15 +86,25 @@ jobs:
       - name: Real-time allocation tests (rt-check)
         if: runner.os == 'macOS'
         run: cargo test -p core-engine --features rt-check --test rt_alloc --test rt_alloc_graph --test rt_alloc_record --test rt_alloc_gestures --test rt_alloc_bounce --test rt_alloc_input_fx --test rt_alloc_midi_strip --test rt_alloc_mpe --test rt_alloc_crossfade
+      - name: Multi-Q build packages
+        # JUCE's Linux build list, less what Multi-Q's build turns off.
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y cmake ninja-build g++ pkg-config libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev
       - name: Multi-Q (cached)
-        if: runner.os == 'macOS'
         uses: actions/cache@v4
         with:
           path: target/multiq/out
           key: multiq-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-multiq.sh') }}
       - name: Build Multi-Q
-        if: runner.os == 'macOS'
         run: scripts/build-multiq.sh
+      - name: SoundFont (cached)
+        uses: actions/cache@v4
+        with:
+          path: target/soundfont/out
+          key: soundfont-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-soundfont.sh') }}
+      - name: Fetch the SoundFont
+        run: scripts/fetch-soundfont.sh
       - name: VST3 SDK samples (cached)
         uses: actions/cache@v4
         with:
@@ -111,6 +121,9 @@ jobs:
           # The VST3 host tests load the SDK samples; here a missing one is
           # a failure, not a skip.
           VIZDAW_REQUIRE_VST3_SAMPLES: "1"
+          # The MP3 decode test encodes with lame (installed above on Linux);
+          # there a missing one is a failure. A step's env takes no `if`.
+          VIZDAW_REQUIRE_LAME: ${{ runner.os == 'Linux' && '1' || '' }}
           # The same for the PipeWire and ALSA headers that platform-linux's
           # declarations are compared with (ignored off Linux).
           VIZDAW_REQUIRE_LINUX_HEADERS: "1"
@@ -127,6 +140,16 @@ jobs:
           # A missing daemon or library fails these tests instead of
           # skipping them.
           VIZDAW_LIVE_PIPEWIRE: "1"
+      - name: SoundFont tests
+        # The font is set on this step only: the rest of the workspace runs
+        # as a plain build does, without one. Here a missing font fails.
+        # synth_sinks includes the 3 dB level test of the demo bounce.
+        run: |
+          cargo test -p core-synth --test gm_font
+          cargo test -p core-ffi --test synth_sinks
+        env:
+          VIZDAW_SOUNDFONT: ${{ github.workspace }}/target/soundfont/out/FluidR3_GM.sf2
+          VIZDAW_REQUIRE_SOUNDFONT: "1"
       - name: CLAP and VST3 X11 editors and plug-in containers (Linux, virtual X server)
         if: runner.os == 'Linux'
         timeout-minutes: 10
@@ -157,6 +180,15 @@ jobs:
           # daemon fails them. Every other test here sets
           # VIZDAW_AUDIO=offline for its app.
           VIZDAW_LIVE_PIPEWIRE: "1"
+      - name: Bundled Multi-Q tests (Linux, virtual X server)
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: |
+          unset WAYLAND_DISPLAY
+          export VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out
+          xvfb-run -a -s "-screen 0 1280x800x24" cargo test -p core-host --test multiq -- --ignored
+          xvfb-run -a -s "-screen 0 1280x800x24" cargo test -p core-ffi --test new_channel_eq -- --ignored
+          xvfb-run -a -s "-screen 0 1280x800x24" cargo test -p core-ffi --test multiq_render -- --ignored
       - name: Bundled Multi-Q tests
         if: runner.os == 'macOS'
         run: |

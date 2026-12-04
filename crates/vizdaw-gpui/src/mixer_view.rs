@@ -51,6 +51,7 @@
 
 use crate::appearance::ThemedCorners as _;
 use crate::midi_fx::FxLane;
+use crate::midi_fx::settings::{FxPicker, HeldSlider};
 use crate::popup_list::{PopupList, popup_anchor};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -68,9 +69,11 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::builtin_synth_window::builtin_synth_destination;
+use vizdaw_app::input_fx::SettingsSlot;
 use vizdaw_app::lane_inputs::LaneInputs;
 use vizdaw_app::mixer::layout::{
-    RowHeights, StripGrid, StripLayout, StripRowKind, midi_rows, rows_of, vca_rows,
+    BAND_PADDING, BandShade, RowHeights, StripGrid, StripLayout, StripRowKind, band_of, banded,
+    midi_rows, rows_of, vca_rows,
 };
 use vizdaw_app::mixer::meters::{METER_PERIOD, POLL_INTERVAL};
 use vizdaw_app::mixer::{
@@ -80,20 +83,25 @@ use vizdaw_app::mixer::{
     SlotMenuItem, SlotPlace, SlotState, StripPalette, VcaStripLabels, midi_fx_key,
 };
 use vizdaw_app::plugin_browser::SEARCH;
+use vizdaw_app::theme::{PanelBands, Theme, TypeScale};
+use vizdaw_app::track_routing::{self, RoutingPick, RoutingRow, destination_menu};
 use vizdaw_app::view::StripFocus;
 use vizdaw_ffi::PluginKindTag;
 use vizdaw_ffi::automation::AutomationModeRow;
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::events::AutomationTargetRow as Target;
+use vizdaw_ffi::input_fx::InputFxRow;
 use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow, SwatchRow};
 use vizdaw_ffi::snapshot::{LaneRow, PluginRefRow, SlotRow};
 
+use crate::arrangement::colors;
 use crate::controls::{
     self, ControlBinding, Entry, Grip, KnobSize, MixerRef, NumberBinding, NumberBox, Toggle, fader,
 };
 use crate::frame_stats;
 use crate::icons;
 use crate::input_picker;
+use crate::legend::Typed;
 use crate::mixer_bar_menus::BarMenu;
 use crate::plugin_browser;
 use crate::plugin_windows::{self, Subject};
@@ -111,6 +119,10 @@ pub const ADD_BUS: &str = "Add Bus";
 pub const PADDING: f64 = 8.;
 /// The bar's height.
 pub const BAR_HEIGHT: f64 = 32.;
+/// A strip silenced by another's solo is drawn at this opacity, all of it
+/// but its edge (Swift's `StripPanel` factor, `S/ChannelStrip.swift:230`,
+/// which Swift gave the panel's fill alone).
+pub const SOLO_DIMMED: f32 = 0.5;
 /// How many frames [`MixerView::fits`] keeps.
 const FITS_KEPT: usize = 32;
 /// The rename field's label.
@@ -120,8 +132,6 @@ const NAME_TOP: f64 = StripLayout::COLOUR_BAR + 2.;
 const NAME_HEIGHT: f64 = 16.;
 const KIND_TOP: f64 = NAME_TOP + NAME_HEIGHT + 2.;
 const KIND_HEIGHT: f64 = 14.;
-/// The panel's corner (`radius.m`).
-const PANEL_RADIUS: f32 = 5.;
 /// A wheel line in points.
 const LINE: f32 = 20.;
 /// How often a shown placement polls (Swift sleeps 33 ms between ticks;
@@ -190,6 +200,20 @@ pub enum StripMenu {
     /// The MIDI FX section's effect menu, under its "+"; the key is the
     /// strip's (`midi_fx_key` for a MIDI strip).
     MidiFx,
+    /// The left pane's MIDI strip's name, the focused track's
+    /// destination menu; the key is the strip's (`midi_fx_key`), and
+    /// [`DestMenu`] says which track it was opened on.
+    MidiDest,
+}
+
+/// The left strip's destination menu as it opened (read once): the shown
+/// sequence and track it belongs to, and its rows. It is drawn, and a pick
+/// applies, only while the strip shows that track of that sequence.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DestMenu {
+    pub(crate) seq: u64,
+    pub(crate) lane: u64,
+    pub(crate) rows: Vec<RoutingRow>,
 }
 
 impl StripMenu {
@@ -200,7 +224,7 @@ impl StripMenu {
             StripMenu::Vca | StripMenu::VcaMode => ColumnKey::Vca(id),
             // A MIDI strip's section keys by `midi_fx_key`: a destination
             // (top bits 10) or, with none, its track (11).
-            StripMenu::MidiFx => match id >> 62 {
+            StripMenu::MidiFx | StripMenu::MidiDest => match id >> 62 {
                 2 => ColumnKey::Dest(id & !(1 << 63)),
                 3 => ColumnKey::Track(id & !(3 << 62)),
                 _ => ColumnKey::Strip(id),
@@ -233,17 +257,73 @@ pub struct InsertDrag {
     pub over: Option<usize>,
 }
 
-/// How a strip was drawn last frame: its dimming, its edge and its
-/// meter.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A MIDI effect dragged to another place in its track's chain (Swift
+/// `MidiFxSlot`'s drag and drop), as an insert's: nothing is sent until
+/// the drop, which is one `midi_fx_reorder`, and only while the track's
+/// chain is still the one at the press (slice 10r pre-flight F4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FxDrag {
+    /// The section's key (`midi_fx_key` for a MIDI strip).
+    pub key: u64,
+    pub lane: u64,
+    /// Its place now (from 0).
+    pub from: usize,
+    /// The chain's effects.
+    count: usize,
+    /// Where the press went down (window y).
+    origin: f32,
+    /// Where it drops, once the pointer moved: its new place (from 0).
+    pub over: Option<usize>,
+    /// The track's chain at the press, as the document held it.
+    chain: Vec<InputFxRow>,
+}
+
+/// The place a slot pressed at place `from` of `count` is over after the
+/// pointer moved `dy` from the press: a place per [`INSERT_PITCH`], within
+/// the chain.
+fn drag_place(from: usize, count: usize, dy: f32) -> usize {
+    let places = (f64::from(dy) / INSERT_PITCH).round();
+    let last = count.saturating_sub(1) as f64;
+    (from as f64 + places).clamp(0., last) as usize
+}
+
+/// `lane`'s chain as the document holds it (no draft); `None` when the
+/// shown sequence has no such track.
+fn committed_chain(d: &DocumentModel, lane: u64) -> Option<Vec<InputFxRow>> {
+    d.lanes()
+        .iter()
+        .find(|l| l.id == lane)
+        .map(|l| l.input_fx.clone())
+}
+
+/// The mark of where a dragged slot (insert or MIDI effect) at place
+/// `from` drops at `to`: above the slot it moves before, below the one it
+/// moves after; slot `i` of the column starts at `top(i)`.
+pub(crate) fn drop_mark(from: usize, to: usize, top: impl Fn(usize) -> f64) -> gpui::Div {
+    let gap = RowHeights::PART_GAP;
+    let y = if to < from {
+        top(to) - gap / 2.
+    } else {
+        top(to) + RowHeights::SLOT + gap / 2.
+    };
+    at(0., y - 1., StripLayout::inner(), 2.)
+        .rounded(px(1.))
+        .bg(rgb(tokens().accent))
+}
+
+/// How a strip was drawn last frame: its dimming, its edge, its meter and
+/// its legends.
+#[derive(Debug, Clone, PartialEq)]
 pub struct StripLook {
     pub strip: u64,
-    /// Silent because other strips solo: the panel at half.
+    /// Silent because other strips solo: the strip at [`SOLO_DIMMED`].
     pub dimmed: bool,
     /// Selected: the 2-point accent edge.
     pub selected: bool,
     /// The meter as drawn (the last read fallen by the time since).
     pub meter: MeterLevel,
+    /// The name and the kind as drawn, in the theme's label case.
+    pub legends: (String, String),
 }
 
 /// What a rename field renames.
@@ -331,9 +411,15 @@ pub struct MixerView {
     area: Rc<Cell<Bounds<Pixels>>>,
     boxes: HashMap<(ColumnKey, BoxKind), Entity<NumberBox>>,
     pub(crate) menu: Option<(u64, StripMenu)>,
+    /// The open destination menu's rows, read as it opened.
+    pub(crate) dest_rows: Option<DestMenu>,
     /// The open submenus of the open menu: each depth's row.
     submenu: Vec<usize>,
     insert_drag: Option<InsertDrag>,
+    fx_drag: Option<FxDrag>,
+    /// The last MIDI effect drag moved: the click its release may make
+    /// (back over its own slot) opens nothing. Cleared at the next press.
+    fx_dragged: bool,
     pub(crate) rename: Option<RenameField>,
     /// The instrument menu's state while it is the open menu.
     pointer_menu: Option<PointerMenu>,
@@ -341,6 +427,11 @@ pub struct MixerView {
     bar_menu: Option<BarMenu>,
     /// The open plug-in browser's field.
     browser: Option<BrowserField>,
+    /// The MIDI FX popover's open list and the popover it belongs to: it
+    /// shows, and Escape closes it, only while that popover shows.
+    pub(crate) fx_picker: Option<(SettingsSlot, FxPicker)>,
+    /// The MIDI FX popover's slider held.
+    pub(crate) fx_slider: Option<HeldSlider>,
     /// Where the open browser's opener was drawn: a press on it is its
     /// own toggle, not a press outside.
     browser_opener: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -357,6 +448,11 @@ pub struct MixerView {
     /// The MIDI strips drawn last frame: each destination and the note
     /// activity its meter showed.
     midi_drawn: Vec<(u64, f64)>,
+    /// The VCAs drawn last frame: each one's name and kind line as drawn.
+    vca_legends: Vec<(u64, (String, String))>,
+    /// The MIDI strips drawn last frame: each destination's name and kind
+    /// as drawn.
+    midi_legends: Vec<(u64, (String, String))>,
     /// The mixer's `shown_version` this placement last drew for.
     seen: Option<u64>,
     /// When the placement came (the synthetic meters' clock).
@@ -397,6 +493,10 @@ impl MixerView {
                     }
                 });
             }
+            // A MIDI FX slider held as the placement goes: one edit.
+            if let Some(held) = v.fx_slider.take() {
+                gone.with(cx, |_, d| held.commit(d));
+            }
             if v.appeared {
                 gone.with(cx, |m, d| m.disappeared(d, p, Instant::now()));
             }
@@ -421,18 +521,25 @@ impl MixerView {
             area: Rc::default(),
             boxes: HashMap::new(),
             menu: None,
+            dest_rows: None,
             submenu: vec![],
             insert_drag: None,
+            fx_drag: None,
+            fx_dragged: false,
             rename: None,
             pointer_menu: None,
             bar_menu: None,
             browser: None,
+            fx_picker: None,
+            fx_slider: None,
             browser_opener: Rc::default(),
             appeared: false,
             hold: None,
             drawn: vec![],
             fits: vec![],
             midi_drawn: vec![],
+            vca_legends: vec![],
+            midi_legends: vec![],
         };
         // Now, so the frame that shows the placement has its strips; a
         // busy core is asked again when the hold ends.
@@ -554,6 +661,18 @@ impl MixerView {
     /// and the note activity (0…1) its meter showed.
     pub fn midi_drawn(&self) -> &[(u64, f64)] {
         &self.midi_drawn
+    }
+
+    /// The VCAs drawn last frame, left to right: each one and its name and
+    /// kind line as drawn.
+    pub fn vca_legends(&self) -> &[(u64, (String, String))] {
+        &self.vca_legends
+    }
+
+    /// The MIDI strips drawn last frame, left to right: each destination
+    /// and its name and kind as drawn.
+    pub fn midi_legends(&self) -> &[(u64, (String, String))] {
+        &self.midi_legends
     }
 
     /// The strips' scroll (x, y).
@@ -706,6 +825,32 @@ impl MixerView {
         cx.notify();
     }
 
+    /// Opens the left strip's destination menu of `lane` (the strip's
+    /// `key`), reading its rows now, once; or closes it when it is open.
+    pub(crate) fn toggle_dest_menu(&mut self, key: u64, lane: u64, cx: &mut Context<Self>) {
+        if self.menu == Some((key, StripMenu::MidiDest)) {
+            self.close_menu(cx);
+            return;
+        }
+        let rows = self
+            .mixer
+            .with(cx, |_, d| {
+                let seq = d.selected_seq()?;
+                let row = d.lanes().iter().find(|l| l.id == lane)?.clone();
+                Some(DestMenu {
+                    seq,
+                    lane,
+                    rows: destination_menu(d, &row),
+                })
+            })
+            .flatten();
+        self.close_menu(cx);
+        if rows.is_some() {
+            self.menu = Some((key, StripMenu::MidiDest));
+            self.dest_rows = rows;
+        }
+    }
+
     /// Opens a context menu (a right-click).
     pub(crate) fn open_menu(&mut self, strip: u64, which: StripMenu, cx: &mut Context<Self>) {
         self.menu = Some((strip, which));
@@ -732,6 +877,7 @@ impl MixerView {
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
+        self.dest_rows = None;
         self.submenu.clear();
         self.pointer_menu = None;
         self.bar_menu = None;
@@ -754,17 +900,13 @@ impl MixerView {
         }
     }
 
-    /// Escape: closes an open input picker, the instrument menu, a bar
-    /// menu or the plug-in browser. True when one was open.
+    /// Escape: each press closes one thing of this placement and answers
+    /// true. First an open menu (a strip's or the bar's, with its
+    /// submenus), then the plug-in browser, then the MIDI FX popover's open
+    /// list, then the MIDI FX settings popover shown here (another
+    /// placement's stays).
     pub(crate) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self
-            .menu
-            .is_some_and(|(_, m)| matches!(m, StripMenu::Input | StripMenu::Instrument))
-        {
-            self.close_menu(cx);
-            return true;
-        }
-        if self.bar_menu.is_some() {
+        if self.menu.is_some() || self.bar_menu.is_some() {
             self.close_menu(cx);
             return true;
         }
@@ -772,7 +914,29 @@ impl MixerView {
             self.close_browser(cx);
             return true;
         }
-        false
+        if let Some((slot, _)) = self.fx_picker.take() {
+            cx.notify();
+            let shown = self
+                .mixer
+                .read(cx, |_, d| d.input_fx().settings() == Some(slot))
+                .unwrap_or(false);
+            if shown {
+                return true;
+            }
+        }
+        let p = self.mixer.placement;
+        let shown = self.mixer.with(cx, |_, d| {
+            let shown = d.input_fx().settings().is_some_and(|s| s.placement == p);
+            if shown {
+                d.midi_fx_close_settings();
+            }
+            shown
+        });
+        let shown = shown.unwrap_or(false);
+        if shown {
+            cx.notify();
+        }
+        shown
     }
 
     /// A click on `strip`'s own instrument slot, or on the Built-in
@@ -1038,9 +1202,7 @@ impl MixerView {
         if d.over.is_none() && dy.abs() < DRAG_START {
             return;
         }
-        let places = (f64::from(dy) / INSERT_PITCH).round();
-        let last = d.count.saturating_sub(1) as f64;
-        let over = (d.from as f64 + places).clamp(0., last) as usize;
+        let over = drag_place(d.from, d.count, dy);
         if d.over != Some(over) {
             d.over = Some(over);
             cx.notify();
@@ -1066,6 +1228,87 @@ impl MixerView {
             self.mixer
                 .with(cx, |m, doc| m.move_insert(doc, d.slot, d.strip, to));
         }
+    }
+
+    /// The MIDI effect being dragged.
+    pub fn fx_drag(&self) -> Option<FxDrag> {
+        self.fx_drag.clone()
+    }
+
+    /// A press on slot `from` of `lane`'s section `key`: it may be
+    /// dragged. The chain is the document's at the press.
+    pub(crate) fn press_fx(&mut self, key: u64, lane: u64, from: usize, y: Pixels, cx: &App) {
+        self.fx_drag = self
+            .mixer
+            .read(cx, |_, d| committed_chain(d, lane))
+            .flatten()
+            .filter(|chain| from < chain.len())
+            .map(|chain| FxDrag {
+                key,
+                lane,
+                from,
+                count: chain.len(),
+                origin: f32::from(y),
+                over: None,
+                chain,
+            });
+    }
+
+    /// The pointer moved while an effect may be dragged: as an insert's.
+    fn drag_fx(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(d) = self.fx_drag.as_mut() else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.fx_drag = None;
+            cx.notify();
+            return;
+        }
+        let dy = f32::from(e.position.y) - d.origin;
+        if d.over.is_none() && dy.abs() < DRAG_START {
+            return;
+        }
+        let over = drag_place(d.from, d.count, dy);
+        if d.over != Some(over) {
+            d.over = Some(over);
+            cx.notify();
+        }
+    }
+
+    /// A press: an effect drag whose mouse-up never came ends where it
+    /// started, and the last drag's release is over (a guard: a press on a
+    /// slot starts a drag whose own drop sets the flag again).
+    fn cancel_fx_drag(&mut self, cx: &mut Context<Self>) {
+        self.fx_dragged = false;
+        if self.fx_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The mouse-up: a dragged effect lands at its new place (one edit),
+    /// unless its track's chain changed since the press (an Undo, the
+    /// Co-Producer: the place would name another effect). Back where it
+    /// was, or never dragged, nothing is sent.
+    fn drop_fx(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.fx_drag.take() else {
+            return;
+        };
+        cx.notify();
+        self.fx_dragged = d.over.is_some();
+        let Some(to) = d.over.filter(|to| *to != d.from) else {
+            return;
+        };
+        self.mixer.with(cx, |_, doc| {
+            if committed_chain(doc, d.lane).as_ref() == Some(&d.chain) {
+                doc.midi_fx_reorder(d.lane, d.from, to);
+            }
+        });
+    }
+
+    /// Whether this release ends a drag, not a click: true once, for the
+    /// release of a drag that moved.
+    pub(crate) fn take_fx_dragged(&mut self) -> bool {
+        std::mem::take(&mut self.fx_dragged)
     }
 
     fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
@@ -1152,6 +1395,9 @@ struct StripParts {
     /// Co-Producer added it: its name row shows the badge.
     co_producer: bool,
     kind_label: String,
+    /// The name and the kind as drawn (the theme's label case).
+    drawn_name: String,
+    drawn_kind: String,
     instrument: Option<InstrumentPart>,
     eq: Option<SlotPart>,
     inserts: Vec<SlotPart>,
@@ -1217,11 +1463,13 @@ struct OffsetParts {
 pub(crate) struct VcaParts {
     pub(crate) index: usize,
     pub(crate) id: u64,
-    pub(crate) name: String,
     /// Its label: "VCA <name>".
     pub(crate) title: String,
     /// "VCA · 3 members".
     pub(crate) kind_line: String,
+    /// The name and the kind line as drawn (the theme's label case).
+    pub(crate) drawn_name: String,
+    pub(crate) drawn_kind: String,
     pub(crate) colour: Rgba,
     pub(crate) fader: ControlBinding,
     pub(crate) level: NumberBinding,
@@ -1240,6 +1488,9 @@ pub(crate) struct MidiParts {
     pub(crate) key: ColumnKey,
     pub(crate) name: String,
     pub(crate) kind_label: String,
+    /// The name and the kind as drawn (the theme's label case).
+    pub(crate) drawn_name: String,
+    pub(crate) drawn_kind: String,
     pub(crate) cap: Rgba,
     pub(crate) pan: ControlBinding,
     pub(crate) pan_box: NumberBinding,
@@ -1258,6 +1509,10 @@ pub(crate) struct MidiParts {
     pub(crate) selected: bool,
     /// The MIDI FX section: the track R arms, or none.
     pub(crate) midi_fx: crate::midi_fx::Fx,
+    /// The name is the track's destination menu (the left pane's strip
+    /// with a track): the track's name, for "Destination of <track>".
+    /// Every other placement shows the name as text.
+    pub(crate) dest_menu: Option<String>,
 }
 
 /// One column in view (made and drawn once a frame each, so not boxed).
@@ -1281,6 +1536,8 @@ impl ColumnParts {
 /// What the placement draws this frame.
 struct Gathered {
     grid: StripGrid,
+    /// The theme draws bands behind the rows (its grid has them).
+    banded: bool,
     columns: usize,
     divider_before: Option<usize>,
     scroll: (f64, f64),
@@ -1374,6 +1631,13 @@ fn gather(
             Column::Track { lane, .. } => midi_rows(lane.input_fx.len()),
         })
         .collect();
+    // In a banded theme each banded row is taller by its band's padding.
+    let banded_rows = crate::appearance::current().styles.panel_bands == PanelBands::Banded;
+    let rows: Vec<BTreeMap<StripRowKind, f64>> = if banded_rows {
+        rows.into_iter().map(banded).collect()
+    } else {
+        rows
+    };
     let has_vcas = !m.vcas().is_empty();
     let grid = StripGrid::with_offset(&rows, (view.1 - 2. * PADDING).max(0.), has_vcas);
     let content = (
@@ -1425,6 +1689,7 @@ fn gather(
             }
             Column::Mixer(MixerColumn::Midi(x)) => midi_parts(
                 m,
+                d,
                 mixer,
                 Some(x),
                 m.midi_lane(d, x.id, p),
@@ -1435,13 +1700,14 @@ fn gather(
             // The left pane's own MIDI strip is not marked: it shows by
             // focus.
             Column::Track { lane, dest } => {
-                midi_parts(m, mixer, *dest, Some(lane), false, index).map(ColumnParts::Midi)
+                midi_parts(m, d, mixer, *dest, Some(lane), false, index).map(ColumnParts::Midi)
             }
         };
         strips.extend(part);
     }
     Gathered {
         grid,
+        banded: banded_rows,
         columns: all.len(),
         divider_before,
         scroll,
@@ -1513,6 +1779,8 @@ fn audio_parts(
         name: s.name.clone(),
         co_producer: s.co_producer,
         kind_label: s.kind_label.clone(),
+        drawn_name: drawn(&s.name),
+        drawn_kind: drawn(&s.kind_label),
         instrument: MixerModel::instrument_row(s).map(|r| match r {
             InstrumentRow::Plugin(x) => InstrumentPart::Plugin(slot(x, SlotPlace::Instrument)),
             InstrumentRow::BuiltinSynth => InstrumentPart::BuiltinSynth,
@@ -1565,7 +1833,9 @@ fn audio_parts(
         group,
         offset,
         midi_fx: m.shows_midi_fx(s).then(|| crate::midi_fx::Fx {
-            lane: m.midi_fx_lane(d, s, mixer.placement).map(FxLane::of),
+            lane: m
+                .midi_fx_lane(d, s, mixer.placement)
+                .map(|l| FxLane::of(d, l)),
             key: s.id,
             name: s.name.clone(),
             empty_help: NO_TRACK_THROUGH_STRIP,
@@ -1610,12 +1880,14 @@ fn input_parts(d: &DocumentModel, lane: &LaneRow) -> InputParts {
 fn vca_parts(m: &MixerModel, mixer: &MixerRef, vca: u64, index: usize) -> Option<VcaParts> {
     let t = tokens();
     let v = m.vca(vca)?;
+    let kind_line = VcaStripLabels::kind_line(v.members.len());
     Some(VcaParts {
         index,
         id: v.id,
-        name: v.name.clone(),
         title: VcaStripLabels::title(&v.name),
-        kind_line: VcaStripLabels::kind_line(v.members.len()),
+        drawn_name: drawn(&v.name),
+        drawn_kind: drawn(&kind_line),
+        kind_line,
         colour: t.swatch(v.colour),
         fader: ControlBinding::vca(mixer, m, vca)?,
         level: NumberBinding::vca(mixer, m, vca)?,
@@ -1645,6 +1917,7 @@ fn vca_parts(m: &MixerModel, mixer: &MixerRef, vca: u64, index: usize) -> Option
 /// pan, fader, volume and M off and R still arming the track.
 fn midi_parts(
     m: &MixerModel,
+    d: &DocumentModel,
     mixer: &MixerRef,
     x: Option<&DestRow>,
     lane: Option<&LaneRow>,
@@ -1723,14 +1996,15 @@ fn midi_parts(
         (None, Some(l)) => ColumnKey::Track(l.id),
         (None, None) => return None,
     };
+    let kind_label =
+        MidiStripMath::kind_label(x.and_then(|x| x.channel), x.and_then(|x| x.mpe.as_ref()));
     Some(MidiParts {
         index,
         id: dest,
         key,
-        kind_label: MidiStripMath::kind_label(
-            x.and_then(|x| x.channel),
-            x.and_then(|x| x.mpe.as_ref()),
-        ),
+        drawn_name: drawn(&name),
+        drawn_kind: drawn(&kind_label),
+        kind_label,
         cap: t.cap(vizdaw_ffi::mixer::StripColourRow::Instrument),
         pan,
         pan_box,
@@ -1758,13 +2032,26 @@ fn midi_parts(
         activity: dest.map_or(0., |dest| m.midi_activity(dest)),
         selected,
         midi_fx: crate::midi_fx::Fx {
-            lane: lane.map(FxLane::of),
+            lane: lane.map(|l| FxLane::of(d, l)),
             key: midi_fx_key(dest, lane.map_or(0, |l| l.id)),
             name: name.clone(),
             empty_help: MidiStripLabels::NO_TRACK_HELP,
         },
+        dest_menu: lane
+            .filter(|_| mixer.placement == MixerPlacement::Strip)
+            .map(|l| l.name.clone()),
         name,
     })
+}
+
+/// A strip legend (a name or kind) as the current theme draws it.
+fn drawn(text: &str) -> String {
+    crate::appearance::current().legend(text).into_owned()
+}
+
+/// The current theme's type scale.
+pub(crate) fn type_scale() -> TypeScale {
+    crate::appearance::current().type_scale
 }
 
 /// Slot `x` at `place`, as its row shows it.
@@ -1787,11 +2074,7 @@ fn dot(state: SlotState) -> Rgba {
     match state {
         SlotState::Faulted => rgb(t.state_error),
         SlotState::Live => rgb(t.state_play),
-        SlotState::Bypassed => {
-            let mut c = rgb(t.text_secondary);
-            c.a = 0.5;
-            c
-        }
+        SlotState::Bypassed => rgb(t.text_disabled),
         SlotState::Loading => rgb(t.state_offline),
         SlotState::Placeholder => rgb(t.state_warning),
     }
@@ -1805,10 +2088,22 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    // The legends' family: the installed list is read once, here.
+    crate::legend::prepare(window);
     let (mixer, appeared) = {
         let v = view.read(cx);
         (v.mixer.clone(), v.appeared)
     };
+    // A MIDI FX list belongs to the popover it was opened in: once that
+    // closed, a popover opened later starts with its lists closed.
+    let settings = mixer.read(cx, |_, d| d.input_fx().settings()).flatten();
+    if view
+        .read(cx)
+        .fx_picker
+        .is_some_and(|(s, _)| Some(s) != settings)
+    {
+        view.update(cx, |v, _| v.fx_picker = None);
+    }
     // The poll's clock (the test platform's is its own).
     let now = cx.background_executor().now();
     let doc = mixer.doc;
@@ -1857,32 +2152,50 @@ pub fn render(
     let clip = area_scope.clip();
     let t = tokens();
     let dragging = weak.clone();
-    // An insert's drag follows the pointer anywhere in the window: these
-    // listeners are registered on every paint and see at the event whether
-    // an insert is pressed (the mouse-up may come before the frame after
-    // the press). They listen in the capture phase, so no element that
-    // stops the event can keep the drop from them; and a press while a drag
-    // is still open (its mouse-up was lost) ends that drag first, moving
-    // nothing.
+    // An insert's drag, and a MIDI FX slider's, follow the pointer
+    // anywhere in the window: these listeners are registered on every
+    // paint and see at the event whether one is pressed (the mouse-up may
+    // come before the frame after the press). They listen in the capture
+    // phase, so no element that stops the event can keep the drop from
+    // them; and a press while a drag is still open (its mouse-up was lost)
+    // ends that drag first: an insert moves nothing, a slider edits once.
     let listeners = canvas(
         |_, _, _| {},
         move |_, _, window, _| {
             let pressed = dragging.clone();
             window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    pressed.update(cx, |v, cx| v.cancel_insert_drag(cx)).ok();
+                    pressed
+                        .update(cx, |v, cx| {
+                            v.cancel_insert_drag(cx);
+                            v.cancel_fx_drag(cx);
+                            v.release_fx_slider(cx);
+                        })
+                        .ok();
                 }
             });
             let moved = dragging.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    moved.update(cx, |v, cx| v.drag_insert(e, cx)).ok();
+                    moved
+                        .update(cx, |v, cx| {
+                            v.drag_insert(e, cx);
+                            v.drag_fx(e, cx);
+                            v.move_fx_slider(e, cx);
+                        })
+                        .ok();
                 }
             });
             let dropped = dragging.clone();
             window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                    dropped.update(cx, |v, cx| v.drop_insert(cx)).ok();
+                    dropped
+                        .update(cx, |v, cx| {
+                            v.drop_insert(cx);
+                            v.drop_fx(cx);
+                            v.release_fx_slider(cx);
+                        })
+                        .ok();
                 }
             });
         },
@@ -1921,7 +2234,7 @@ pub fn render(
         .text_color(rgb(t.text_primary))
         .when_some(bar, |d, bar| {
             d.child(bar)
-                .child(div().h(px(1.)).flex_none().bg(rgb(t.surface_separator)))
+                .child(div().h(px(1.)).flex_none().bg(t.separator))
         })
         .children(banner)
         .child(strips_area)
@@ -1951,7 +2264,15 @@ fn strips_in(
     let Some(g) = mixer.read(cx, |m, d| gather(m, d, &mixer, size, scroll, now)) else {
         return div().into_any_element();
     };
+    // The chain of a dragged effect's track, as the document holds it now.
+    let fx_chain = view
+        .read(cx)
+        .fx_drag
+        .as_ref()
+        .and_then(|f| mixer.read(cx, |_, d| committed_chain(d, f.lane)).flatten());
     let weak = view.downgrade();
+    // The shown sequence, for the destination menu's owner.
+    let shown_seq = mixer.read(cx, |_, d| d.selected_seq()).flatten();
     // Boxes of strips that went are dropped (an edit in one ends).
     view.update(cx, |v, cx| {
         v.scroll = g.scroll;
@@ -1971,6 +2292,7 @@ fn strips_in(
                     dimmed: s.dimmed,
                     selected: s.selected,
                     meter: s.meter,
+                    legends: (s.drawn_name.clone(), s.drawn_kind.clone()),
                 }),
                 _ => None,
             })
@@ -1983,11 +2305,47 @@ fn strips_in(
                 _ => None,
             })
             .collect();
+        v.vca_legends = g
+            .strips
+            .iter()
+            .filter_map(|c| match c {
+                ColumnParts::Vca(x) => Some((x.id, (x.drawn_name.clone(), x.drawn_kind.clone()))),
+                _ => None,
+            })
+            .collect();
+        v.midi_legends = g
+            .strips
+            .iter()
+            .filter_map(|c| match c {
+                ColumnParts::Midi(x) => {
+                    x.id.map(|id| (id, (x.drawn_name.clone(), x.drawn_kind.clone())))
+                }
+                _ => None,
+            })
+            .collect();
         if v.menu
             .is_some_and(|(id, which)| !g.keys.contains(&which.column(id)))
         {
             v.menu = None;
             v.submenu.clear();
+        }
+        // The destination menu belongs to the track it opened on: once the
+        // strip shows another track (or sequence), it closes.
+        if let Some((key, StripMenu::MidiDest)) = v.menu {
+            let owner = v.dest_rows.as_ref();
+            let shows = g.strips.iter().any(|c| match c {
+                ColumnParts::Midi(x) => {
+                    x.midi_fx.key == key
+                        && x.dest_menu.is_some()
+                        && owner.is_some_and(|o| Some(o.lane) == x.lane && Some(o.seq) == shown_seq)
+                }
+                _ => false,
+            });
+            if !shows {
+                v.menu = None;
+                v.dest_rows = None;
+                v.submenu.clear();
+            }
         }
         // The column a press holds went (the left pane's focus moved): its
         // drag ends, released once, not left touching.
@@ -2000,6 +2358,24 @@ fn strips_in(
             .is_some_and(|d| !g.keys.contains(&ColumnKey::Strip(d.strip)))
         {
             v.insert_drag = None;
+        }
+        // A dragged effect's strip went, or its track's chain changed (an
+        // Undo, the Co-Producer): the drag ends.
+        // The shared strip may show another track under the same key.
+        let shows_other = |d: &FxDrag| {
+            let shown = g.strips.iter().find_map(|c| match c {
+                ColumnParts::Midi(x) if x.midi_fx.key == d.key => Some(&x.midi_fx),
+                ColumnParts::Audio(s) => s.midi_fx.as_ref().filter(|f| f.key == d.key),
+                _ => None,
+            });
+            shown.is_some_and(|f| f.lane.as_ref().map(|l| l.id) != Some(d.lane))
+        };
+        if v.fx_drag.as_ref().is_some_and(|d| {
+            !g.keys.contains(&StripMenu::MidiFx.column(d.key))
+                || fx_chain.as_ref() != Some(&d.chain)
+                || shows_other(d)
+        }) {
+            v.fx_drag = None;
         }
         // The mixer ended the rename (a pane change committed it, the
         // strip or VCA went): the field goes.
@@ -2028,6 +2404,7 @@ fn strips_in(
         };
         let place = Place {
             grid: &g.grid,
+            banded: g.banded,
             divider_before: g.divider_before,
             scroll: (g.scroll.0 - g.shift, g.scroll.1),
         };
@@ -2051,7 +2428,7 @@ fn strips_in(
             .top(px((PADDING - g.scroll.1) as f32))
             .w(px(1.))
             .h(px(g.grid.total as f32))
-            .bg(rgb(t.surface_separator))
+            .bg(t.separator)
     });
     div()
         .relative()
@@ -2111,53 +2488,97 @@ pub(crate) fn at(x: f64, y: f64, w: f64, h: f64) -> gpui::Div {
 /// Where the columns go: the shared rows, the divider, the scroll.
 pub(crate) struct Place<'a> {
     pub(crate) grid: &'a StripGrid,
+    /// The grid's banded rows are taller by their bands' padding.
+    pub(crate) banded: bool,
     pub(crate) divider_before: Option<usize>,
     pub(crate) scroll: (f64, f64),
 }
 
 impl Place<'_> {
-    /// Row `k`'s top and height, when a column has it.
+    /// Row `k`'s content: its top and height, when a column has it. In a
+    /// banded theme a banded row's content is inside its band's padding.
     pub(crate) fn row(&self, k: StripRowKind) -> (Option<f64>, Option<f64>) {
+        let pad = if self.banded && band_of(k).is_some() {
+            BAND_PADDING
+        } else {
+            0.
+        };
         (
-            self.grid.tops.get(&k).copied(),
-            self.grid.rows.get(&k).copied(),
+            self.grid.tops.get(&k).map(|y| y + pad),
+            self.grid.rows.get(&k).map(|h| h - 2. * pad),
         )
     }
 
-    /// Column `index`'s panel, in the scrolled area (half dimmed when
-    /// `dimmed`).
-    pub(crate) fn panel(&self, index: usize, dimmed: bool) -> gpui::Div {
-        let t = tokens();
+    /// Row `k`'s band, behind it the strip's full width and the row's
+    /// whole height, when the theme is banded, the row has a band and the
+    /// column `has` the row (Swift `StripBand`; a strip without sends has
+    /// no sends band). It is dimmed with the strip.
+    pub(crate) fn band(&self, k: StripRowKind, has: bool) -> Option<gpui::Div> {
+        let shade = band_of(k).filter(|_| self.banded && has)?;
+        let (y, h) = (*self.grid.tops.get(&k)?, *self.grid.rows.get(&k)?);
+        let t = crate::appearance::current();
+        let colour = match shade {
+            BandShade::Dark => t.band.dark,
+            BandShade::Light => t.band.light,
+        };
+        Some(at(0., y, StripLayout::WIDTH, h).bg(colors::paint(colour)))
+    }
+
+    /// Column `index`'s place in the scrolled area, empty.
+    pub(crate) fn column(&self, index: usize) -> gpui::Div {
         let left = PADDING + StripGrid::x(index, self.divider_before) - self.scroll.0;
         let top = PADDING - self.scroll.1;
-        let mut fill = rgb(t.surface_raised);
-        if dimmed {
-            fill.a = 0.5;
-        }
         div()
             .absolute()
             .left(px(left as f32))
             .top(px(top as f32))
             .w(px(StripLayout::WIDTH as f32))
             .h(px(self.grid.total as f32))
-            .child(div().absolute().size_full().round_px(PANEL_RADIUS).bg(fill))
+    }
+
+    /// Column `index`'s panel, in the scrolled area.
+    pub(crate) fn panel(&self, index: usize) -> gpui::Div {
+        self.column(index).child(fill())
     }
 }
 
-/// A panel's edge, over every row: the accent when `selected`.
+/// A panel's fill, as large as its column.
+fn fill() -> gpui::Div {
+    let t = crate::appearance::current();
+    div()
+        .absolute()
+        .size_full()
+        .round_px(t.radius.m)
+        .bg(panel_fill(t))
+}
+
+/// A panel's fill (Swift `StripPanel`): the theme's relief gradient from
+/// `panelTop` to `panelBottom` where those aren't clear (Console), else
+/// `surface.raised`. A solo-muted strip dims it with the rest of the
+/// strip ([`SOLO_DIMMED`]).
+pub fn panel_fill(t: &Theme) -> gpui::Background {
+    let (top, bottom) = (t.relief.panel_top, t.relief.panel_bottom);
+    if top.alpha > 0 || bottom.alpha > 0 {
+        controls::relief::down(top, bottom)
+    } else {
+        colors::paint(t.surface.raised).into()
+    }
+}
+
+/// A panel's edge, over every row and band: the accent when `selected`.
 pub(crate) fn edge(selected: bool) -> gpui::Div {
     let t = tokens();
     let (edge, width) = if selected {
-        (t.accent, 2.)
+        (gpui::Hsla::from(rgb(t.accent)), 2.)
     } else {
-        (t.surface_separator, 1.)
+        (gpui::Hsla::from(t.separator), 1.)
     };
     div()
         .absolute()
         .size_full()
-        .round_px(PANEL_RADIUS)
+        .round_px(crate::appearance::current().radius.m)
         .border(px(width))
-        .border_color(rgb(edge))
+        .border_color(edge)
 }
 
 /// One strip, placed in the scrolled area.
@@ -2175,7 +2596,19 @@ fn strip(
     let side = StripLayout::SIDE_PADDING;
     let inner = StripLayout::inner();
     let row = |k: StripRowKind| place.row(k);
-    let mut out = place.panel(s.index, s.dimmed);
+    // The panel, its bands and its rows; the edge goes over them, outside
+    // the solo dimming.
+    let mut out = div().absolute().size_full().child(fill());
+    // The bands, behind the rows this strip has.
+    for (k, has) in [
+        (StripRowKind::Eq, true),
+        (StripRowKind::Inserts, true),
+        (StripRowKind::MidiFx, s.midi_fx.is_some()),
+        (StripRowKind::Sends, s.sends.is_some()),
+        (StripRowKind::Pan, s.pan.is_some()),
+    ] {
+        out = out.children(place.band(k, has));
+    }
     // The header.
     if let (Some(y), Some(h)) = row(StripRowKind::Header) {
         out = out.child(header(view, &s, (side, y, inner, h), scope, window, cx));
@@ -2403,7 +2836,19 @@ fn strip(
         mode = mode.children(popup(view, "mixer-mode-menu", items, scope, window, cx));
     }
     out = out.child(mode);
-    out.child(edge(s.selected)).into_any_element()
+    // Silent because other strips solo: the whole strip is dimmed (Swift
+    // dimmed the panel only, which Console's gradient hid and the light
+    // themes hardly showed; Ruling 3).
+    let out = if s.dimmed {
+        out.opacity(SOLO_DIMMED)
+    } else {
+        out
+    };
+    place
+        .column(s.index)
+        .child(out)
+        .child(edge(s.selected))
+        .into_any_element()
 }
 
 /// A strip's VCA offset row (Swift `StripVcaOffset`): "VCA −3.0" while its
@@ -2418,12 +2863,13 @@ fn vca_offset(name: &str, o: &OffsetParts, scope: &mut RegistryScope) -> AnyElem
         .items_center()
         .justify_center()
         .gap(px(4.))
-        .text_size(px(9.));
+        .type_size(type_scale().caption);
     if let Some(text) = &o.text {
         row = row.child(
             div()
                 .relative()
                 .whitespace_nowrap()
+                .digits()
                 .text_color(rgb(t.text_secondary))
                 .child(text.clone())
                 .child(scope.control("text", &VcaStripLabels::offset(text), true)),
@@ -2433,9 +2879,7 @@ fn vca_offset(name: &str, o: &OffsetParts, scope: &mut RegistryScope) -> AnyElem
         let (fill, legend) = if lit {
             (rgb(t.state_mute), t.legend_on(t.state_mute))
         } else {
-            let mut off = rgb(t.text_secondary);
-            off.a = 0.5;
-            (rgb(t.surface_inset), off)
+            (rgb(t.surface_inset), rgb(t.text_disabled))
         };
         row = row.child(
             div()
@@ -2502,11 +2946,10 @@ fn header(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .legend_type(type_scale().body, Some(FontWeight::SEMIBOLD))
                 .text_color(rgb(t.text_primary))
                 .gap(px(2.))
-                .child(s.name.clone())
+                .child(s.drawn_name.clone())
                 .children(
                     s.co_producer
                         .then(|| crate::co_producer_badge::badge(scope)),
@@ -2563,9 +3006,9 @@ fn header(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(10.))
+                .legend_type(type_scale().caption, None)
                 .text_color(rgb(t.text_secondary))
-                .child(s.kind_label.clone())
+                .child(s.drawn_kind.clone())
                 .child(scope.control("text", &s.kind_label, true)),
         )
         .into_any_element()
@@ -2586,7 +3029,7 @@ fn group_tag(
 ) -> AnyElement {
     let label = VcaStripLabels::group(&g.name);
     let opening = view.downgrade();
-    let face = controls::menu_face(
+    let face = controls::legend_menu_face(
         &label,
         &g.name,
         Some(g.colour),
@@ -2630,10 +3073,64 @@ fn group_tag(
     holder.into_any_element()
 }
 
+/// A pick of the left strip's destination menu for track `lane` of `seq`,
+/// judged against the track's destination as it is now (not as the menu
+/// was read): a pick of the current one edits nothing (Swift
+/// `MidiStrip.swift:236`). Answers whether it edited.
+pub fn pick_destination(d: &mut DocumentModel, seq: u64, lane: u64, pick: &RoutingPick) -> bool {
+    // The sequence the pick edits, read now: the shown one's tracks may
+    // be another sequence's.
+    let current = d
+        .session()
+        .lanes(seq)
+        .ok()
+        .and_then(|ls| ls.into_iter().find(|l| l.id == lane))
+        .map(|l| l.midi_dest);
+    if matches!(pick, RoutingPick::Dest(x) if current == Some(*x)) {
+        return false;
+    }
+    track_routing::pick(d, seq, lane, pick)
+}
+
+/// The left strip's open destination menu under its name (`key` is the
+/// strip's, `lane` the track it shows): the rows read as it opened; a
+/// pick closes it, then edits the track and sequence it opened on, and the
+/// checked row (the track's own) edits nothing (Swift
+/// `MidiStrip.swift:236`). Nothing while it is not open for `lane`.
+pub(crate) fn dest_popup(
+    view: &Entity<MixerView>,
+    key: u64,
+    lane: Option<u64>,
+    scope: &mut RegistryScope,
+    window: &Window,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let v = view.read(cx);
+    let open = match (&v.dest_rows, v.menu) {
+        (Some(o), Some((k, StripMenu::MidiDest))) if k == key && Some(o.lane) == lane => o.clone(),
+        _ => return vec![],
+    };
+    let mixer = v.mixer.clone();
+    let closing = view.downgrade();
+    let close: crate::input_picker::Close = Rc::new(move |_, cx| {
+        closing.update(cx, |v, cx| v.close_menu(cx)).ok();
+    });
+    let (seq, lane) = (open.seq, open.lane);
+    let choose = Rc::new(move |pick: &RoutingPick, _: &mut Window, cx: &mut App| {
+        mixer.with(cx, |_, d| pick_destination(d, seq, lane, pick));
+    });
+    crate::routing_picker::rows_popup("mixer-dest-menu", &open.rows, scope, window, close, choose)
+}
+
 /// A strip section's small heading (Swift `StripHeading`; not in the
 /// tree, as Swift hides it from VoiceOver).
 fn heading(text: &str) -> gpui::Div {
     heading_lit(text, false)
+}
+
+/// A heading as the current theme draws it (Swift `stripHeading`).
+pub fn heading_text(text: &str) -> String {
+    crate::appearance::current().heading(text)
 }
 
 /// [`heading`], in the accent while `lit` (Swift `StripHeading(lit:)`).
@@ -2643,10 +3140,10 @@ pub(crate) fn heading_lit(text: &str, lit: bool) -> gpui::Div {
         .h(px(RowHeights::HEADING as f32))
         .flex()
         .items_center()
-        .text_size(px(9.))
+        .type_size(type_scale().caption)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(if lit { t.accent } else { t.text_secondary }))
-        .child(text.to_uppercase())
+        .child(heading_text(text))
 }
 
 /// A slot row's face (Swift `SlotView`): its dot, then the plugin's name
@@ -2659,7 +3156,7 @@ fn slot_face(dot: Rgba, name: &str, bypass: bool, dim: bool) -> gpui::Div {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(px(10.))
+        .type_size(type_scale().caption)
         .text_color(rgb(if dim {
             t.text_secondary
         } else {
@@ -2679,7 +3176,7 @@ fn slot_face(dot: Rgba, name: &str, bypass: bool, dim: bool) -> gpui::Div {
         .rounded(px(t.radius))
         .bg(rgb(t.surface_inset))
         .border_1()
-        .border_color(rgb(t.surface_separator))
+        .border_color(t.separator)
         .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
         .child(text)
 }
@@ -3003,7 +3500,7 @@ fn add_face(
         .rounded(px(t.radius))
         .border_1()
         .border_dashed()
-        .border_color(rgb(t.surface_separator))
+        .border_color(t.separator)
         .cursor_pointer()
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -3122,7 +3619,7 @@ fn eq_slot(
         .justify_center()
         .cursor_pointer()
         .text_color(rgb(if eq.bypass {
-            crate::transport_bar::colors::disabled()
+            t.text_disabled
         } else {
             t.state_play
         }))
@@ -3186,7 +3683,6 @@ fn inserts(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let t = tokens();
     let gap = RowHeights::PART_GAP;
     let count = s.inserts.len();
     let drop = view
@@ -3204,17 +3700,7 @@ fn inserts(
         out = out.child(at(0., top(i), StripLayout::inner(), RowHeights::SLOT).child(el));
     }
     if let Some((from, to)) = drop.filter(|(from, to)| from != to) {
-        // Above the slot it moves before, below the one it moves after.
-        let y = if to < from {
-            top(to) - gap / 2.
-        } else {
-            top(to) + RowHeights::SLOT + gap / 2.
-        };
-        out = out.child(
-            at(0., y - 1., StripLayout::inner(), 2.)
-                .rounded(px(1.))
-                .bg(rgb(t.accent)),
-        );
+        out = out.child(drop_mark(from, to, top));
     }
     let label = SlotLabels::add_effect(&s.name);
     let face = AddFace {
@@ -3262,11 +3748,11 @@ fn sends_row(
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_size(px(10.))
+            .type_size(type_scale().caption)
             .text_color(rgb(if send.enabled {
                 t.text_primary
             } else {
-                t.text_secondary
+                t.text_disabled
             }))
             .child(send.name.clone())
             .child(scope.control("text", &send.name, true));
@@ -3280,7 +3766,7 @@ fn sends_row(
                 .px(px(4.))
                 .rounded(px(t.radius))
                 .bg(rgb(t.control_send))
-                .text_size(px(9.))
+                .type_size(type_scale().caption)
                 .font_weight(FontWeight::BOLD)
                 .text_color(t.legend_on(t.control_send))
                 .child(SendLabels::PRE_CHIP)

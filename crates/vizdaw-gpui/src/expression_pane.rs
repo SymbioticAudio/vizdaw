@@ -127,10 +127,7 @@ impl Prepared {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, rgb(colors::canvas())));
             window.paint_quad(fill(canvas_rect(o, 0., 0., SIDE, h), rgb(colors::ruler())));
-            window.paint_quad(fill(
-                canvas_rect(o, 0., 0., w, 1.),
-                rgb(colors::separator()),
-            ));
+            window.paint_quad(fill(canvas_rect(o, 0., 0., w, 1.), colors::separator()));
             paint_text(
                 &self.title,
                 o.x + px(6.),
@@ -144,7 +141,7 @@ impl Prepared {
                 if let Some(y) = self.centre {
                     window.paint_quad(fill(
                         canvas_rect(o, SIDE, y, w, CENTRE_HEIGHT),
-                        rgb(colors::separator()),
+                        colors::separator(),
                     ));
                 }
                 let colour = colors::swatch(self.colour);

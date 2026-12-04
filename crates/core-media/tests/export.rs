@@ -1,11 +1,14 @@
 //! Bounce files (plan 5f-2 Task 1; spec §9.2, §12.3; Rulings 1, 3, 12, 13).
 
+mod common;
+
+use common::{is_tone, sine};
 use core_media::caf::{CafReader, CafWriter, WriteMode};
 use core_media::export::{
     Container, ExportFormat, PcmWriter, check_destination, check_folder, edit_copy_name, export,
     partial_path, write_partial, write_span,
 };
-use core_media::import::CafImporter;
+use core_media::import::{CafImporter, FileImporter, MediaImporter};
 use core_model::format::BitDepth;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -711,6 +714,69 @@ fn hostile_exports_are_refused() {
         !d.path().join("rate.wav").exists() && !partial_path(&d.path().join("rate.wav")).exists()
     );
     assert_eq!(names(d.path()), ["folder.wav", "junk.caf", "render.caf"]);
+}
+
+/// Host track H4: a bounce at another rate without a system importer. The
+/// source is as long as the bounce, or longer (a tail that is cut): then the
+/// writer stops the decoder, which is no failure.
+#[test]
+fn a_bounce_file_at_another_rate_has_the_expected_frames() {
+    let d = tempfile::tempdir().unwrap();
+    for (name, held) in [("exact", 48_000), ("longer", 60_000)] {
+        let src = d.path().join(format!("{name}.caf"));
+        let mut w =
+            CafWriter::create(&src, 48_000, 2, BitDepth::Float32, WriteMode::Normal).unwrap();
+        let (left, right) = (
+            sine(0.5, 441.0, 48_000, held),
+            sine(0.25, 441.0, 48_000, held),
+        );
+        let both: Vec<f32> = left
+            .iter()
+            .zip(&right)
+            .flat_map(|(l, r)| [*l, *r])
+            .collect();
+        w.write(&both).unwrap();
+        w.finish().unwrap();
+        for container in [Container::Wav, Container::Aiff, Container::Caf] {
+            let f = ExportFormat {
+                rate: 44_100,
+                ..fmt(container, BitDepth::Int24, false)
+            };
+            let dest = d
+                .path()
+                .join(format!("{name} out.{}", container.extension()));
+            let done = write_partial(
+                &FileImporter,
+                &src,
+                &dest,
+                &f,
+                Some(48_000),
+                false,
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .commit()
+            .unwrap();
+            assert_eq!(done.frames, 44_100, "{name} {container:?}");
+            // The AIFF isn't read here yet.
+            if container == Container::Aiff {
+                continue;
+            }
+            let info = FileImporter.probe(&dest).unwrap();
+            assert_eq!((info.sample_rate, info.frames), (44_100.0, 44_100));
+            let mut out = Vec::new();
+            let mut sink = |c: &[f32]| {
+                out.extend_from_slice(c);
+                Ok(())
+            };
+            FileImporter
+                .decode(&dest, 44_100, &mut sink, &AtomicBool::new(false))
+                .unwrap();
+            is_tone(&out, 2, 0, 44_100, 0.5);
+            is_tone(&out, 2, 1, 44_100, 0.25);
+        }
+    }
 }
 
 /// Fix round 1 (review I1, ruling T1-1): a partial a crash left behind is

@@ -519,8 +519,8 @@ fn warnings_and_problems_are_listed(cx: &mut TestAppContext) {
 /// Import is off.
 #[gpui::test]
 fn a_long_problem_wraps_inside_the_card(cx: &mut TestAppContext) {
-    const LONG: &str = "Test Song (Bass).wav is at 48000 Hz and the project is at 44100 Hz. \
-                        VizDAW can't convert sample rates on this system yet.";
+    const LONG: &str = "The audio file Test Song (Bass).wav could not be read: 12-bit WAV \
+                        isn't read; use 8, 16, 24 or 32-bit PCM or 32 or 64-bit float.";
     let mut row = info();
     row.tracks[2].problem = Some(LONG.into());
     let mut s = setup(cx, row);

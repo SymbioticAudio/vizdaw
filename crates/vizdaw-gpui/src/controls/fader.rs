@@ -1,17 +1,23 @@
 //! The long-throw fader (Swift `Fader`, `FaderDrawing`): the dB scale's
 //! labels on the left, then the cap column with the well, the scale's
-//! ticks either side of it and the cap in the strip kind's colour. Drag
-//! up or down anywhere on the cap column (⌥ fine; ⌥ at the press moves a
-//! strip fader alone), double-click for 0 dB, Up and Down (⇧ ×10) when
-//! focused. No scroll wheel (Swift has none).
+//! ticks either side of it and the cap in the strip kind's colour and the
+//! theme's cap style: outlined, flush, or ridged and shaded (ported from
+//! symbiotic-design 0.2.3, MIT). Drag up or down anywhere on the cap column
+//! (⌥ fine; ⌥ at the press moves a strip fader alone), double-click for
+//! 0 dB, Up and Down (⇧ ×10) when focused. No scroll wheel (Swift has none).
 
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, IntoElement, ParentElement, Pixels, Rgba, Styled, Window,
-    canvas, div, fill, point, px, quad, rgb, size,
+    AnyElement, App, Background, BorderStyle, Bounds, IntoElement, ParentElement, Pixels, Rgba,
+    Styled, Window, canvas, div, point, px, quad, rgb, size,
 };
 use vizdaw_app::mixer::MixerMath;
+use vizdaw_app::theme::{CapStyle, Theme};
 
+use super::relief::{self, Layer};
 use super::{ControlBinding, StepKeys, drag_state, drag_surface, has_focus};
+use crate::appearance::current;
+use crate::arrangement::colors;
+use crate::legend::Typed;
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
 
@@ -106,6 +112,7 @@ pub fn fader_on(
                 .justify_end()
                 .items_center()
                 .text_size(px(9.))
+                .digits()
                 .line_height(px(12.))
                 .text_color(rgb(t.fader_scale))
                 .child(label)
@@ -148,6 +155,110 @@ pub fn fader_on(
         .into_any_element()
 }
 
+/// What a fader's layers depend on, beside its scale and the theme.
+pub struct CapLook {
+    /// The position, 0 to 1.
+    pub value: f64,
+    pub throw: f64,
+    /// The cap's colour.
+    pub cap: Rgba,
+    /// The window's device pixels to a point.
+    pub scale: f32,
+}
+
+impl CapLook {
+    /// `points` to the nearest device pixel.
+    fn snap(&self, points: f64) -> f64 {
+        let scale = f64::from(self.scale);
+        (points * scale).round() / scale
+    }
+
+    /// The cap's place in its column, its top and height on whole device
+    /// pixels.
+    fn cap_bounds(&self) -> Bounds<Pixels> {
+        let top = self.snap(cap_y(self.value, self.throw) - CAP.1 / 2.);
+        rect((COLUMN - CAP.0) / 2., top, CAP.0, self.snap(CAP.1))
+    }
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(x as f32), px(y as f32)),
+        size(px(w as f32), px(h as f32)),
+    )
+}
+
+/// The well, the scale's ticks at `marks` and the cap, back to front, with
+/// the origin at the cap column's top left (Swift `FaderDrawing.draw`). The
+/// cap and what lies on it stand on whole device pixels, so the ridges keep
+/// their places on it while it moves.
+pub fn layers(look: &CapLook, marks: &[f64], t: &Theme) -> Vec<Layer> {
+    let layer = |bounds, radius, fill| Layer {
+        bounds,
+        radius,
+        fill,
+        border: None,
+    };
+    let solid = |c| Background::from(colors::paint(c));
+    let r = t.radius.s;
+    let cx = COLUMN / 2.;
+    let mut out = Vec::with_capacity(marks.len() * 2 + 21);
+    // The well, spanning the cap's travel.
+    let well = rect(cx - 2., CAP.1 / 2. - 2., 4., look.throw + 4.);
+    out.push(layer(well, r, solid(t.fader.well)));
+    // The scale's ticks either side of the well.
+    for m in marks {
+        let y = cap_y(*m, look.throw) - 0.5;
+        for x in [cx - 10., cx + 5.] {
+            out.push(layer(rect(x, y, 5., 1.), 0., solid(t.fader.scale)));
+        }
+    }
+    // The cap: its shadow, its colour, the light on it.
+    let shaded = t.has_relief();
+    let style = t.styles.cap_style;
+    let line = colors::paint(t.fader.cap_line);
+    let cap = look.cap_bounds();
+    if shaded && style != CapStyle::Flush {
+        let under = cap + point(px(0.), px(look.snap(1.5) as f32));
+        out.push(layer(under, r, solid(t.relief.shadow)));
+    }
+    out.push(Layer {
+        border: (style == CapStyle::Outlined).then(|| (1., line.opacity(0.6))),
+        ..layer(cap, r, look.cap.into())
+    });
+    if shaded {
+        let shine = relief::down(t.relief.cap_top, t.relief.cap_bottom);
+        out.push(layer(cap, r, shine));
+    }
+    let left = f64::from(cap.left());
+    let middle = f64::from(cap.center().y);
+    if style == CapStyle::Ridged {
+        // Four ridges above the value line, and their mirror images below,
+        // each with a light edge under it.
+        let (high, edge) = (look.snap(1.), look.snap(0.75));
+        let dark = if shaded {
+            solid(t.relief.shadow)
+        } else {
+            line.opacity(0.4).into()
+        };
+        for i in 1..=4 {
+            let up = look.snap(middle - f64::from(i) * CAP.1 / 11. - 0.5);
+            for y in [up, 2. * middle - up - high] {
+                let w = CAP.0 - 8.;
+                out.push(layer(rect(left + 4., y, w, high), 0., dark));
+                if shaded {
+                    let under = rect(left + 4., y + high, w, edge);
+                    out.push(layer(under, 0., solid(t.relief.highlight)));
+                }
+            }
+        }
+    }
+    // The value line across it.
+    let across = rect(left + 2., middle - 1., CAP.0 - 4., 2.);
+    out.push(layer(across, 0., line.into()));
+    out
+}
+
 /// The fader's drawing, apart from its behaviour.
 struct Drawing {
     value: f64,
@@ -160,56 +271,24 @@ struct Drawing {
 
 impl Drawing {
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
-        let t = tokens();
-        let o = bounds.origin;
-        let rect = |x: f64, y: f64, w: f64, h: f64| {
-            Bounds::new(
-                point(o.x + px(x as f32), o.y + px(y as f32)),
-                size(px(w as f32), px(h as f32)),
-            )
+        let t = current();
+        let look = CapLook {
+            value: self.value,
+            throw: self.throw,
+            cap: self.cap,
+            scale: window.scale_factor(),
         };
-        let r = px(t.radius);
-        let cx = COLUMN / 2.;
-        // The well, spanning the cap's travel.
-        window.paint_quad(quad(
-            rect(cx - 2., CAP.1 / 2. - 2., 4., self.throw + 4.),
-            r,
-            rgb(t.fader_well),
-            px(0.),
-            rgb(t.fader_well),
-            BorderStyle::Solid,
-        ));
-        // The scale's ticks either side of the well.
-        for m in &self.marks {
-            let y = cap_y(*m, self.throw) - 0.5;
-            window.paint_quad(fill(rect(cx - 10., y, 5., 1.), rgb(t.fader_scale)));
-            window.paint_quad(fill(rect(cx + 5., y, 5., 1.), rgb(t.fader_scale)));
+        let mut layers = layers(&look, &self.marks, t);
+        for l in &mut layers {
+            l.bounds.origin += bounds.origin;
         }
-        // The cap, outlined, with its value line.
-        let cy = cap_y(self.value, self.throw);
-        let (cw, ch) = CAP;
-        let mut line = rgb(t.fader_cap_line);
-        line.a = 0.6;
-        window.paint_quad(quad(
-            rect(cx - cw / 2., cy - ch / 2., cw, ch),
-            r,
-            self.cap,
-            px(1.),
-            line,
-            BorderStyle::Solid,
-        ));
-        window.paint_quad(fill(
-            rect(cx - cw / 2. + 2., cy - 1., cw - 4., 2.),
-            rgb(t.fader_cap_line),
-        ));
+        relief::paint(&layers, window);
         if self.focused {
-            window.paint_quad(ring(
-                rect(cx - cw / 2. - 2., cy - ch / 2. - 2., cw + 4., ch + 4.),
-                t.radius + 2.,
-            ));
+            let cap = look.cap_bounds() + bounds.origin;
+            window.paint_quad(ring(cap.dilate(px(2.)), t.radius.s + 2.));
         }
         if self.touched {
-            window.paint_quad(ring(bounds, t.radius));
+            window.paint_quad(ring(bounds, t.radius.s));
         }
     }
 }

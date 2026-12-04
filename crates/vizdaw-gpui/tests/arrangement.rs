@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use core_control::protocol::{RawRequest, RequestId};
 use gpui::{
-    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px,
+    Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px,
 };
 use serde_json::{Map, json};
 use vizdaw_app::DocSession;
@@ -165,6 +165,17 @@ impl Setup {
 
     fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    /// A key-down the platform reports as a key repeat.
+    fn held(&mut self, k: &'static str) {
+        let keystroke = Keystroke::parse(k).unwrap();
+        self.cx.simulate_event(KeyDownEvent {
+            keystroke,
+            is_held: true,
+            prefer_character_input: false,
+        });
         self.cx.run_until_parked();
     }
 
@@ -1456,6 +1467,23 @@ fn escape_aborts_a_released_drag_pending_on_busy(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_held_escape_does_nothing_more(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    release_on_busy(&mut s);
+    s.held("escape");
+    assert!(s.model(|d| d.gesture().is_some_and(|g| g.finishing)));
+    s.keys("escape");
+    assert!(!s.model(|d| d.gesture_open()));
+    // The same for a menu.
+    s.right_click(ON_CHORDS);
+    assert!(s.find("menuitem", "Delete").is_some());
+    s.held("escape");
+    assert!(s.find("menuitem", "Delete").is_some(), "a repeat keeps it");
+    s.keys("escape");
+    assert!(s.find("menuitem", "Delete").is_none());
+}
+
+#[gpui::test]
 fn a_double_click_keeps_the_saved_last_editor(cx: &mut TestAppContext) {
     let fake = with_blocks();
     fake.set_layout(Some(r#"{"lastKind":"list"}"#));
@@ -1687,6 +1715,89 @@ fn an_audio_regions_waveform_goes_from_pending_to_ready(cx: &mut TestAppContext)
     assert_eq!(s.fake.count("region_waveform"), calls, "render reads none");
     // (The test platform runs background tasks on its one thread; the
     // model tests show the reads run off the calling thread.)
+}
+
+/// The painted quads that lie inside `b` (window points).
+fn painted_in(s: &mut Setup, b: gpui::Bounds<Pixels>) -> Vec<gpui::Quad> {
+    s.cx.update(|window, _| {
+        let b = b.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| b.intersect(&q.bounds) == q.bounds)
+            .collect()
+    })
+}
+
+/// A region takes its track's strip colour with Show channel colour bars
+/// off (Swift `LaneHeaderView.swift:21`: the bars go, the tints stay):
+/// Vox's block and region in the arrangement, and the region in the
+/// Audio Editor, are filled with `region_fill_of` its red. The header's
+/// bar shows with the bars on only.
+#[gpui::test]
+fn tints_show_with_colour_bars_off(cx: &mut TestAppContext) {
+    use gpui::{Background, Hsla};
+    use vizdaw_ffi::mixer::{StripKindRow, SwatchRow};
+    use vizdaw_gpui::arrangement::colors::region_fill_of;
+    use vizdaw_gpui::strip_palette::{Bar, tokens};
+    let f = with_region(None);
+    // A block wider than its region, so each is painted apart.
+    f.set_blocks(3, VOX, vec![events_block(0, 2 * BAR, &[KICK])]);
+    f.edit_mixer(|m| {
+        let mut vox =
+            vizdaw_app::testing::strip_row(70, "Vox", StripKindRow::AudioPath { path: 7 });
+        vox.colour = Some(SwatchRow::Red);
+        m.strips.push(vox);
+    });
+    let mut s = setup(cx, f);
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.mixer(doc);
+        a.set_colour_bars(false, cx);
+    });
+    s.cx.run_until_parked();
+    let red = Bar::Swatch(SwatchRow::Red);
+    let tint = Background::from(region_fill_of(Some(red)));
+    let bar = Background::from(Hsla::from(tokens().resolve(red)));
+    assert_ne!(tint, Background::from(region_fill_of(None)));
+    let has = |quads: &[gpui::Quad], b: Background| quads.iter().any(|q| q.background == b);
+    for on in [false, true] {
+        let block = s
+            .element("button", "Block on Vox, bars 1 to 2, 1 event")
+            .bounds;
+        let region = s.element("button", KICK_LABEL).bounds;
+        let in_block = painted_in(&mut s, block.dilate(px(1.)));
+        let in_region = painted_in(&mut s, region.dilate(px(1.)));
+        assert!(has(&in_block, tint), "bars {on}: the block's fill");
+        assert!(has(&in_region, tint), "bars {on}: the region's fill");
+        let untinted = Background::from(region_fill_of(None));
+        assert!(!has(&in_block, untinted), "bars {on}: untinted");
+        let headers = s.element("group", "Track Headers").bounds;
+        assert_eq!(
+            has(&painted_in(&mut s, headers), bar),
+            on,
+            "the header's bar"
+        );
+        s.app.update(&mut s.cx, |a, cx| a.set_colour_bars(true, cx));
+        s.cx.run_until_parked();
+    }
+    // The Audio Editor (⌘5) on the region, bars off.
+    s.app
+        .update(&mut s.cx, |a, cx| a.set_colour_bars(false, cx));
+    s.model_mut(|d| d.update_layout(|l| l.views.current_mut().bottom.size = 360.));
+    s.keys("secondary-5");
+    s.model_mut(|d| {
+        d.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![],
+            events: vec![KICK],
+        })
+    });
+    let pane = s.element("group", "Audio Editor Pane").bounds;
+    assert!(
+        has(&painted_in(&mut s, pane), tint),
+        "the Audio Editor's region"
+    );
 }
 
 /// An offline region reads `offline`, says so in its label and is never
@@ -2741,14 +2852,49 @@ fn escape_after_a_refused_handle_begin_leaves_the_open_gesture(cx: &mut TestAppC
     }
 }
 
-/// Escape on a block drag still cancels whatever gesture is open.
+/// Escape on a block drag cancels only the drag's own gesture: another
+/// view's stays open, and the release changes nothing.
 #[gpui::test]
-fn escape_on_a_block_drag_cancels_any_gesture(cx: &mut TestAppContext) {
+fn escape_on_a_block_drag_leaves_another_gesture(cx: &mut TestAppContext) {
     let mut s = setup(cx, with_region(None));
     s.press_and_move((80., TOP + 24.), (300., TOP + 24.), Modifiers::none());
     s.replace_gesture();
+    s.fake.clear_calls();
     s.keys("escape");
+    assert!(s.other_is_open());
+    s.release_with((300., TOP + 24.), Modifiers::none());
+    assert!(s.other_is_open(), "released");
+    assert!(s.drag_calls().is_empty(), "{:?}", s.drag_calls());
+    assert_eq!(s.undo_label(), None);
+}
+
+/// A gesture the canvas did not open, its End waiting on Busy, survives
+/// Escape on the focused canvas, also after a drag of the canvas's own.
+#[gpui::test]
+fn escape_in_the_arrangement_leaves_another_views_pending_end(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.press_and_move(ON_CHORDS, (300., ON_CHORDS.1), Modifiers::none());
+    s.release_with((300., ON_CHORDS.1), Modifiers::none());
     assert!(!s.model(|d| d.gesture_open()));
+    assert!(s.canvas_focused());
+    s.fake.fail_next("end_edit", busy());
+    s.model_mut(|d| {
+        assert!(d.begin_gesture("Other", vec![(3, 31)]));
+        d.end_gesture(None);
+    });
+    assert!(s.model(|d| d.gesture().is_some_and(|g| g.finishing)));
+    s.fake.clear_calls();
+    s.keys("escape");
+    assert!(
+        s.model(|d| d
+            .gesture()
+            .is_some_and(|g| g.label == "Other" && g.finishing)),
+        "the other view's End still waits"
+    );
+    assert!(s.drag_calls().is_empty(), "{:?}", s.drag_calls());
+    s.model_mut(|d| d.tick());
+    assert!(!s.model(|d| d.gesture_open()));
+    assert_eq!(s.drag_calls().last().unwrap(), "end_edit");
 }
 
 /// A gain drag released with its `end_edit` meeting Busy.

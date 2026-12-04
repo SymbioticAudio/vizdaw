@@ -446,3 +446,27 @@ fn the_key_and_channel_paths_play_the_same_sequence() {
         .collect();
     assert_eq!(plays, vec!["play(1)", "play(1)"]);
 }
+
+/// Swift `TransportReadouts.look`: a tile theme's readouts are accent
+/// tiles; the others are lit boxes edged in the separator, at its alpha.
+#[test]
+fn the_readout_look_is_swifts() {
+    use vizdaw_app::theme::{Color, theme};
+    use vizdaw_app::transport::ReadoutLook;
+    let flat = ReadoutLook::of(theme("flat").unwrap());
+    assert_eq!(
+        (flat.fill, flat.value, flat.label, flat.edge),
+        (0x2F5FC4, 0xFFFFFF, 0xFFFFFF, None)
+    );
+    assert_eq!(flat.radius, 0.);
+    let console = ReadoutLook::of(theme("console").unwrap());
+    assert_eq!((console.fill, console.value), (0x07090B, 0xFFC24A));
+    // `readout.text` at 0.72 over `readout.background`.
+    assert_eq!(console.label, 0xBA8E38);
+    let separator = Color {
+        rgb: 0x000000,
+        alpha: 0xB3,
+    };
+    assert_eq!(console.edge, Some(separator));
+    assert_eq!(console.radius, 6.);
+}

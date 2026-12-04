@@ -8,9 +8,8 @@
 //! at 1 s, so two regions use the tone. One test at a time: the engine
 //! host is process-wide.
 //!
-//! Applying an edit imports a WAV at the project's rate, which every
-//! platform reads. The one test that applies an edit at another rate is
-//! macOS only: Linux has no resampler yet (host track H4).
+//! Applying an edit imports the WAV; one at another rate is converted to
+//! the project's.
 
 mod common;
 
@@ -25,18 +24,14 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
-use vizdaw_ffi::MediaRow;
 use vizdaw_ffi::bounce::{BounceRangeRow, BounceRequestRow, BounceSourceRow, ContainerRow};
 use vizdaw_ffi::external::copy_name;
 use vizdaw_ffi::host::{force_offline, reset_host};
 use vizdaw_ffi::{
     AudioEdit, BitDepthRow, EditCommand, EventEdit, EventKindRow, EventRow, ExternalEditRow,
     ExternalEditStateRow, FadeRow, FadeShapeRow, ImportTargetRow, JobRow, JobStateRow,
-    ProjectFormatRow, SequenceEdit, Session, VizError,
+    MediaOriginRow, MediaRow, ProjectFormatRow, SequenceEdit, Session, VizError,
 };
-// Only the 44.1 kHz test, which needs a rate change, reads the origin.
-#[cfg(target_os = "macos")]
-use vizdaw_ffi::MediaOriginRow;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -903,7 +898,6 @@ fn reload_finds_the_copy_or_says_it_is_gone() {
 
 /// Review Focus 2: a mono, shorter edit at another rate relinks that
 /// region alone as one step "External Edit"; its fades are clamped.
-#[cfg(target_os = "macos")] // needs a rate change: the edit is 44.1 kHz in a 48 kHz project (host track H4)
 #[test]
 fn a_shorter_mono_edit_relinks_the_region() {
     let _g = serial();
@@ -1026,37 +1020,6 @@ fn an_unreadable_or_wide_edit_changes_nothing() {
         assert_eq!(p.s.snapshot().unwrap().undo_label, undo, "{what}");
         assert_eq!(cafs(&pkg), before, "{what}: what it imported is removed");
     }
-    p.s.close().unwrap();
-}
-
-/// Review Focus 5: an edit saved at another sample rate is a Failed job
-/// that names the file's rate, and changes nothing. Linux has no
-/// resampler yet (host track H4); the system importer converts.
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn an_edit_saved_at_another_rate_changes_nothing() {
-    let _g = serial();
-    let p = build(BitDepthRow::Int24, true);
-    let pkg = p.pkg();
-    let copy = PathBuf::from(p.s.open_external(p.second).unwrap().path);
-    let region = p.region(p.second);
-    let undo = p.s.snapshot().unwrap().undo_label;
-    let before = cafs(&pkg);
-    replace_with_wav(&copy, 2, 44_100, 4_410);
-    let job =
-        p.s.apply_external_edit(p.second, copy.display().to_string())
-            .unwrap();
-    let j = wait_job(&p.s, job);
-    assert_eq!(j.state, JobStateRow::Failed, "{j:?}");
-    assert!(
-        j.message
-            .as_deref()
-            .is_some_and(|m| m.contains("the file is 44100 Hz")),
-        "{j:?}"
-    );
-    assert_eq!(p.region(p.second), region, "unchanged");
-    assert_eq!(p.s.snapshot().unwrap().undo_label, undo);
-    assert_eq!(cafs(&pkg), before, "what it imported is removed");
     p.s.close().unwrap();
 }
 

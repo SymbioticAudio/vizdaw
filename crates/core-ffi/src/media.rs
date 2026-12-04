@@ -2,6 +2,7 @@
 //! 19, 22): where the files live, which are offline and why, the rows the
 //! app shows, and copying files into a package on save.
 
+use crate::durable::{check_dir, link_or_copy, make_dir, sync_dir, sync_file, sync_outer_dir};
 use crate::error::VizError;
 use core_media::caf::{CafReader, hash_file};
 use core_media::import::{CafImporter, MediaImporter};
@@ -9,7 +10,7 @@ use core_media::stream::MediaFile;
 use core_model::document::{Document, MediaOrigin};
 use core_model::event::EventBody;
 use core_model::ids::MediaId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Why a media item cannot play.
@@ -136,8 +137,31 @@ fn used_percent(spans: Option<&Vec<(u64, u64)>>, len: u64) -> f32 {
 }
 
 /// The folder under [`scratch_parent`] holding untitled sessions'
-/// packages, `<pid>-<session>.vizdaw` each.
+/// packages, `<pid>-<start>-<session>.vizdaw` each ([`own_package`]).
 pub const UNTITLED_DIR: &str = "VizDAW-untitled";
+
+/// The file that says a session is done with this package: what it left was
+/// discarded, or is in the project it was saved as.
+pub const CLOSED: &str = "closed";
+
+/// Marks the untitled package `package` as [`CLOSED`]: the next launch
+/// does not bring back what its session left
+/// ([`crate::rescue::rescue_untitled`]).
+pub(crate) fn mark_closed(package: &Path) {
+    let mark = package.join(CLOSED);
+    if let Err(e) = std::fs::File::create(&mark) {
+        eprintln!("VizDAW: {}: not written ({e})", mark.display());
+    }
+}
+
+/// Takes the mark of [`mark_closed`] away: a new recording goes into
+/// `package`, and a crash must not hide it.
+pub(crate) fn unmark_closed(package: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(package.join(CLOSED)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
 
 /// The scratch folder's test override ([`set_scratch_dir`]).
 static SCRATCH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
@@ -171,11 +195,25 @@ pub fn set_scratch_dir(dir: Option<PathBuf>) {
     *crate::guard::lock(&SCRATCH) = dir;
 }
 
+/// The name of a package of this process: `<pid>-<start>-<what>.vizdaw`.
+/// `<start>` is the clock at the first use (hex, nanoseconds): pids are
+/// reused, and a VizDAW that gets a dead one's must not use its packages
+/// (slice 10r preflight F1).
+pub(crate) fn own_package(what: &str) -> String {
+    static START: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    let start = START.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    });
+    format!("{}-{start:x}-{what}.vizdaw", std::process::id())
+}
+
 /// Where an untitled session keeps its media (Ruling 14).
 pub fn scratch_root(session: u64) -> PathBuf {
     scratch_parent()
         .join(UNTITLED_DIR)
-        .join(format!("{}-{session}.vizdaw", std::process::id()))
+        .join(own_package(&session.to_string()))
 }
 
 /// The offline items of `doc` under `root`, with why (Ruling 22; the
@@ -282,6 +320,12 @@ pub fn rows(doc: &Document, offline: &BTreeMap<MediaId, OfflineReasonRow>) -> Ve
 /// replaced atomically: copied to a temp file beside it, then renamed over
 /// it. Files of `to` not named are left alone. Missing sources are skipped
 /// (they stay offline).
+///
+/// When this returns, every file it took care of is synced and as long as
+/// its source, and so are the folders that name them, up to the one `to`
+/// is in: the first Save As removes the originals (slice 10r). One sync a
+/// file and one a folder. Not synced is what this user may not open: the
+/// folder `to` is in, and a hard link's data.
 pub fn copy_media(
     media: &BTreeMap<String, Option<String>>,
     from: &Path,
@@ -290,12 +334,31 @@ pub fn copy_media(
     if from == to {
         return Ok(());
     }
+    // The folders to sync: up to the package, as an earlier try may have
+    // made them, unsynced.
+    let mut folders = BTreeSet::from([to.to_path_buf()]);
+    for path in media.keys().filter(|p| from.join(p).is_file()) {
+        let above = to.join(path);
+        let above = above.ancestors().skip(1);
+        folders.extend(
+            above
+                .take_while(|d| d.starts_with(to))
+                .map(Path::to_path_buf),
+        );
+    }
+    // What can be known to fail does so before a file is replaced.
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty());
+    make_dir(to).map_err(failed("make and sync the folder", to))?;
+    // The package's own name, also when an earlier try made it.
+    if let Some(p) = parent {
+        sync_outer_dir(p).map_err(failed("sync the folder", p))?;
+    }
+    for f in folders.iter().filter(|f| f.exists()) {
+        check_dir(f).map_err(failed("sync the folder", f))?;
+    }
     for (path, hash) in media {
         let (src, dst) = (from.join(path), to.join(path));
         if !src.is_file() {
-            continue;
-        }
-        if dst.exists() && same_audio(&src, &dst, hash.as_deref()) {
             continue;
         }
         let Some(dir) = dst.parent() else {
@@ -303,23 +366,40 @@ pub fn copy_media(
                 message: format!("no folder for {}", dst.display()),
             });
         };
-        std::fs::create_dir_all(dir).map_err(io)?;
+        if dst.exists() && same_audio(&src, &dst, hash.as_deref()) {
+            // Perhaps from a Save As that failed after this file.
+            sync_file(&dst).map_err(failed("sync the file", &dst))?;
+            continue;
+        }
+        make_dir(dir).map_err(failed("make and sync the folder", dir))?;
         let name = dst
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let tmp = dir.join(format!(".{name}.{}{TMP_SUFFIX}", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
-        // A hard link when both are on one volume; else a copy.
-        let placed = std::fs::hard_link(&src, &tmp)
-            .or_else(|_| std::fs::copy(&src, &tmp).map(|_| ()))
-            .and_then(|()| std::fs::rename(&tmp, &dst));
-        if let Err(e) = placed {
+        if let Err(e) = link_or_copy(&src, &tmp).and_then(|()| std::fs::rename(&tmp, &dst)) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(io(e));
+            let what = format!("copy {} to", src.display());
+            return Err(failed(&what, &dst)(e));
         }
     }
+    for f in &folders {
+        sync_dir(f).map_err(failed("sync the folder", f))?;
+    }
+    // The folders above may be as new (made in the save panel), but not all
+    // can be opened or synced, and most are old: best effort.
+    for above in parent.into_iter().flat_map(|p| p.ancestors().skip(1)) {
+        let _ = sync_dir(above);
+    }
     Ok(())
+}
+
+/// What [`copy_media`] tells: `Could not <what> <path> (<why>).`
+fn failed<'a>(what: &'a str, path: &'a Path) -> impl FnOnce(std::io::Error) -> VizError + 'a {
+    move |e| VizError::Io {
+        message: format!("Could not {what} {} ({e}).", path.display()),
+    }
 }
 
 /// The end of the temp files `copy_media` writes (`.<name>.<pid>` before
@@ -353,13 +433,7 @@ fn same_audio(src: &Path, dst: &Path, hash: Option<&str>) -> bool {
     }
 }
 
-fn io(e: std::io::Error) -> VizError {
-    VizError::Io {
-        message: e.to_string(),
-    }
-}
-
-/// The platform importer: ExtAudioFile on macOS; WAV and VizDAW CAF at the project rate elsewhere.
+/// The platform importer: ExtAudioFile on macOS; elsewhere VizDAW's own reader and converter.
 pub fn importer() -> Box<dyn MediaImporter> {
     #[cfg(target_os = "macos")]
     {
@@ -370,9 +444,6 @@ pub fn importer() -> Box<dyn MediaImporter> {
         Box::new(core_media::import::FileImporter)
     }
 }
-
-/// Whether [`importer`] converts sample rates.
-pub const IMPORTER_RESAMPLES: bool = cfg!(target_os = "macos");
 
 /// The CAF importer, for depth-only conversions on any platform.
 pub fn caf_importer() -> Box<dyn MediaImporter> {

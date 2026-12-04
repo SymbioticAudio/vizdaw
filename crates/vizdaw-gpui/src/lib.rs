@@ -26,7 +26,9 @@ pub mod frame_stats;
 pub mod icons;
 pub mod input_picker;
 mod inspector_pane;
+mod launch_recovery;
 pub mod learn_banner;
+pub mod legend;
 pub mod licences_window;
 pub mod list_editor;
 pub mod measure;
@@ -423,6 +425,8 @@ pub fn run() {
     let app = platform_application();
     let mut requests = open_files::listen(&app);
     app.run(move |cx: &mut App| {
+        // Off macOS the Built-in Synth's sounds load meanwhile (plan H5).
+        vizdaw_ffi::preload_builtin_synth();
         let state = install(DocumentStore::live(), cx);
         pump_plugin_run_loop(cx);
         file_panels::use_native(cx);
@@ -469,8 +473,9 @@ pub fn run() {
 /// thread; then the demo when `demo`, and each of `files` as File › Open
 /// opens it. When none of those opened a document at once (a failure, a
 /// question, a file being read first), an empty one (Swift
-/// `takePending() ?? newEmpty()`, `M/DocumentStore.swift:647`). Answers
-/// the first document window.
+/// `takePending() ?? newEmpty()`, `M/DocumentStore.swift:647`); last, off
+/// the UI thread, the recordings of untitled projects that were not closed
+/// ([`launch_recovery`]). Answers the first document window.
 pub fn launch(
     state: &gpui::Entity<AppState>,
     prefs: vizdaw_app::Prefs,
@@ -494,6 +499,9 @@ pub fn launch(
         let first = demo.or_else(|| files.first().copied());
         let first = first.or_else(|| new_document(cx));
         alerts::present(cx);
+        // Last. Never the projects just opened: the core skips this
+        // process's own.
+        launch_recovery::start(cx);
         first
     })
 }
