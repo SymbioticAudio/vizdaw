@@ -536,7 +536,7 @@ Every place of the inventory has its icon but **row 40**: the GPUI app has no "D
 
 **Not run or not verified:**
 
-- **Linux:** nothing of this slice has run there yet. `icon_names.txt` was made on the Mac and read for platform differences; only the CI run can confirm it. The checklist's Linux cells wait for that run.
+- **Linux:** the suites and the e2e passed there in CI (run 47136231092, PR #38), `icon_names.txt` included. By hand nothing has been tried on Linux (L51).
 - **By eye:** nobody has looked at the icons, on any platform: M44 and L51 are open. The tests check the frames, the colours and that every icon has ink. No test sees a hover title shown.
 - **`make-gpui-app.sh` as a whole** has not run with the brand step: its steps were run one by one, on a stand-in bundle. Not checked: the signing after the app's icon goes in, and the app itself.
 - **`brand-icons.sh`** ran on the Mac only (bash 3.2, git 2.54). That an older git refuses the fetch was not tried.

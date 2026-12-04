@@ -47,7 +47,7 @@ use crate::for_daw::CANCELLED;
 use crate::guard::panic_message;
 use crate::interchange::{file_path, io_error};
 use crate::jobs::Work;
-use crate::media::{IMPORTER_RESAMPLES, importer};
+use crate::media::importer;
 use crate::tracks::{created_lane, new_output_path, step};
 
 /// One track of a folder of stems.
@@ -148,17 +148,7 @@ fn too_many_channels(file: &str, channels: u16) -> String {
     format!("{file} has {channels} channels. A stem must be mono or stereo.")
 }
 
-/// A problem, where sample rates can't be converted.
-fn other_rate(file: &str, from: u32, to: u32) -> String {
-    format!(
-        "{file} is at {} and the project will be at {}. \
-         VizDAW can't convert sample rates on this system yet.",
-        khz(from),
-        khz(to)
-    )
-}
-
-/// A warning, where they can.
+/// A warning: `file` is converted to the project's rate.
 fn will_convert(file: &str, from: u32, to: u32) -> String {
     format!(
         "{file} is at {} and will be converted to {}.",
@@ -290,16 +280,15 @@ impl ReadStems {
         first_meter(&self.meter).beat_ticks()
     }
 
-    /// The tracks, with what can't be imported; `resamples`: whether the
-    /// importer converts sample rates.
-    pub(crate) fn tracks(&self, resamples: bool) -> Vec<StemTrackRow> {
+    /// The tracks, with what can't be imported.
+    pub(crate) fn tracks(&self) -> Vec<StemTrackRow> {
         let row = |(i, g): (usize, &StemGroup)| StemTrackRow {
             name: g.name.clone(),
             audio: g.audio.is_some(),
             midi: self.midi.contains_key(&i),
             problem: self.unread.get(&i).cloned().or_else(|| {
                 let info = self.probes.get(&i)?;
-                problem(&audio_name(g), info, self.rate, resamples)
+                problem(&audio_name(g), info)
             }),
         };
         self.folder.groups.iter().enumerate().map(row).collect()
@@ -322,7 +311,7 @@ pub(crate) fn folder_path(text: &str) -> Result<PathBuf, VizError> {
 pub(crate) fn info(text: &str) -> Result<StemsInfoRow, VizError> {
     let path = folder_path(text)?;
     let stems = read_stems(&path, &AtomicBool::new(false)).map_err(io_error)?;
-    let tracks = stems.tracks(IMPORTER_RESAMPLES);
+    let tracks = stems.tracks();
     let (mut range, mut beat_seconds) = (None, Vec::new());
     if let Some(tempo) = stems.tempo() {
         let beat = stems.beat_ticks();
@@ -346,7 +335,7 @@ pub(crate) fn info(text: &str) -> Result<StemsInfoRow, VizError> {
 /// WAVs' headers. `Cancelled` once `cancel` is set (looked at before each WAV
 /// and in each MIDI file).
 pub(crate) fn read_stems(path: &Path, cancel: &AtomicBool) -> Result<ReadStems, IoError> {
-    read_with(path, importer().as_ref(), IMPORTER_RESAMPLES, None, cancel)
+    read_with(path, importer().as_ref(), None, cancel)
 }
 
 /// [`read_stems`] with this importer; `rate`: the project's, when there is
@@ -354,7 +343,6 @@ pub(crate) fn read_stems(path: &Path, cancel: &AtomicBool) -> Result<ReadStems, 
 fn read_with(
     path: &Path,
     importer: &dyn MediaImporter,
-    resamples: bool,
     rate: Option<u32>,
     cancel: &AtomicBool,
 ) -> Result<ReadStems, IoError> {
@@ -390,7 +378,7 @@ fn read_with(
     for (i, g) in groups.iter().enumerate() {
         let Some(info) = probes.get(&i) else { continue };
         let name = audio_name(g);
-        if problem(&name, info, rate, resamples).is_some() {
+        if problem(&name, info).is_some() {
             continue;
         }
         let from = rate_of(info);
@@ -478,15 +466,12 @@ fn audio_name(g: &StemGroup) -> String {
     g.audio.as_deref().map(display_name).unwrap_or_default()
 }
 
-/// Why the WAV `file` can't be imported into a project at `rate`.
-fn problem(file: &str, info: &SourceInfo, rate: u32, resamples: bool) -> Option<String> {
-    let from = rate_of(info);
+/// Why the WAV `file` can't be imported.
+fn problem(file: &str, info: &SourceInfo) -> Option<String> {
     if info.frames == 0 {
         Some(no_audio(file))
     } else if info.channels > 2 {
         Some(too_many_channels(file, info.channels))
-    } else if from != rate && !resamples {
-        Some(other_rate(file, from, rate))
     } else {
         None
     }
@@ -949,7 +934,6 @@ fn import_body(
     job: &ImportJob,
     req: &StemsImportRequestRow,
     importer: &dyn MediaImporter,
-    resamples: bool,
     files: &mut ImportFiles,
     progress: &AtomicU32,
     cancel: &AtomicBool,
@@ -968,10 +952,10 @@ fn import_body(
         return Err(Stop::Failed(not_a_folder(&display_name(&job.path))));
     }
     let rate = job.format.sample_rate;
-    let mut stems = read_with(&job.path, importer, resamples, Some(rate), cancel)?;
+    let mut stems = read_with(&job.path, importer, Some(rate), cancel)?;
     go_on(5)?;
     progress.store(0.1f32.to_bits(), Ordering::Relaxed);
-    let rows = stems.tracks(resamples);
+    let rows = stems.tracks();
     let chosen = chosen(req, &rows).map_err(Stop::Failed)?;
     let mut report = Report::default();
     for warning in &stems.warnings {
@@ -1047,15 +1031,7 @@ pub(crate) fn import_job(
         }
         let importer = importer();
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            import_body(
-                &job,
-                &req,
-                importer.as_ref(),
-                IMPORTER_RESAMPLES,
-                &mut files,
-                progress,
-                cancel,
-            )
+            import_body(&job, &req, importer.as_ref(), &mut files, progress, cancel)
         }));
         progress.store(1f32.to_bits(), Ordering::Relaxed);
         let result = match ran {
@@ -1229,27 +1205,26 @@ mod tests {
         d
     }
 
-    fn read_named(names: &[&str], resamples: bool) -> Result<ReadStems, IoError> {
+    fn read_named(names: &[&str]) -> Result<ReadStems, IoError> {
         let d = folder(names);
         let cancel = AtomicBool::new(false);
-        read_with(d.path(), &Named(&cancel), resamples, None, &cancel)
+        read_with(d.path(), &Named(&cancel), None, &cancel)
     }
 
-    fn problems(r: &ReadStems, resamples: bool) -> Vec<Option<String>> {
-        let rows = r.tracks(resamples).into_iter();
+    fn problems(r: &ReadStems) -> Vec<Option<String>> {
+        let rows = r.tracks().into_iter();
         rows.map(|t| t.problem).collect()
     }
 
-    /// Both platforms' rules, on either.
     #[test]
-    fn another_rate_is_converted_or_refused() {
+    fn another_rate_is_converted() {
         // Two at 48 kHz, 10 s each, and 12 s at 22.05 kHz.
         let names = [
             "1 Drums_480000_2_48000.wav",
             "2 Bass_480000_1_48000.wav",
             "3 Keys_264600_2_22050.wav",
         ];
-        let r = read_named(&names, true).ok().unwrap();
+        let r = read_named(&names).ok().unwrap();
         assert_eq!(r.rate, 48_000);
         assert_eq!(
             r.warnings,
@@ -1258,15 +1233,7 @@ mod tests {
                 "The audio files differ in length, from 0:10 to 0:12.",
             ]
         );
-        assert_eq!(problems(&r, true), [None, None, None]);
-
-        // What can't be imported has no say in the length.
-        let r = read_named(&names, false).ok().unwrap();
-        assert_eq!(r.rate, 48_000);
-        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
-        let keys = "3 Keys_264600_2_22050.wav is at 22.05 kHz and the project will be at 48 kHz. \
-                    VizDAW can't convert sample rates on this system yet.";
-        assert_eq!(problems(&r, false), [None, None, Some(keys.to_string())]);
+        assert_eq!(problems(&r), [None, None, None]);
     }
 
     #[test]
@@ -1276,9 +1243,7 @@ mod tests {
         let slow = format!("2 Bass_{most}_2_1.wav");
         let fast = format!("3 Keys_1_2_{most}.wav");
         let still = "4 Pad_9_2_0.wav";
-        let r = read_named(&[&huge, &slow, &fast, still], true)
-            .ok()
-            .unwrap();
+        let r = read_named(&[&huge, &slow, &fast, still]).ok().unwrap();
         assert_eq!(r.rate, 48_000);
         assert_eq!(r.warnings.len(), 4, "{:?}", r.warnings);
         assert_eq!(frames_at(u64::MAX, 0, u32::MAX), u64::MAX);
@@ -1288,13 +1253,13 @@ mod tests {
     fn a_cancel_stops_the_read() {
         let d = folder(&["1 Drums_9_2_48000.wav"]);
         let cancel = AtomicBool::new(true);
-        let r = read_with(d.path(), &Named(&cancel), true, None, &cancel);
+        let r = read_with(d.path(), &Named(&cancel), None, &cancel);
         assert!(matches!(r, Err(IoError::Cancelled)));
         // Set by the last probe: the MIDI is not read, nor called damaged.
         let d = folder(&["Drums.wav"]);
         std::fs::write(d.path().join("Drums.mid"), controllers(1)).unwrap();
         let cancel = AtomicBool::new(false);
-        let r = read_with(d.path(), &Named(&cancel), true, None, &cancel);
+        let r = read_with(d.path(), &Named(&cancel), None, &cancel);
         assert!(matches!(r, Err(IoError::Cancelled)));
     }
 
@@ -1433,11 +1398,7 @@ mod tests {
 
     /// Imports four WAVs of `frames` frames at 48 kHz into a project at
     /// `rate`. How it ended, the media it says it made and the media there is.
-    fn import_four(
-        third: Third,
-        rate: u32,
-        resamples: bool,
-    ) -> (Result<Box<StemsImported>, Stop>, usize, usize) {
+    fn import_four(third: Third, rate: u32) -> (Result<Box<StemsImported>, Stop>, usize, usize) {
         let names =
             ["1 Drums", "2 Bass", "3 Keys", "4 Pad"].map(|n| format!("{n}_480_2_48000.wav"));
         let d = folder(&[&names[0], &names[1], &names[2], &names[3]]);
@@ -1465,9 +1426,7 @@ mod tests {
         let importer = Decodes(Named(&cancel), third, Default::default());
         let mut files = ImportFiles::new();
         let progress = AtomicU32::new(0);
-        let r = import_body(
-            &job, &req, &importer, resamples, &mut files, &progress, &cancel,
-        );
+        let r = import_body(&job, &req, &importer, &mut files, &progress, &cancel);
         let cafs = std::fs::read_dir(root.path().join("Media"))
             .into_iter()
             .flatten()
@@ -1480,31 +1439,27 @@ mod tests {
     /// import, which says what it made so that it can be removed.
     #[test]
     fn a_failure_at_the_third_file_fails_the_import() {
-        let (r, files, cafs) = import_four(Third::Decodes, 48_000, true);
+        let (r, files, cafs) = import_four(Third::Decodes, 48_000);
         assert!(r.is_ok());
         assert_eq!((files, cafs), (4, 4));
 
-        let (r, files, cafs) = import_four(Third::Fails, 48_000, true);
+        let (r, files, cafs) = import_four(Third::Fails, 48_000);
         let why = "The audio file 3 Keys_480_2_48000.wav could not be read: not a WAV file.";
         assert!(matches!(r, Err(Stop::Failed(w)) if w == why));
         assert!(files >= 2 && files == cafs, "{files}, {cafs}");
 
-        let (r, files, cafs) = import_four(Third::HoldsNothing, 48_000, true);
+        let (r, files, cafs) = import_four(Third::HoldsNothing, 48_000);
         assert!(matches!(r, Err(Stop::Failed(w)) if w.contains("3 Keys_480_2_48000.wav")));
         assert!(files >= 2 && files == cafs, "{files}, {cafs}");
 
-        let (r, files, cafs) = import_four(Third::Cancels, 48_000, true);
+        let (r, files, cafs) = import_four(Third::Cancels, 48_000);
         assert!(matches!(r, Err(Stop::Cancelled)));
         assert_eq!((files, cafs), (2, 2));
     }
 
-    /// The audio is judged by the project it goes into.
+    /// The audio is converted to the rate of the project it goes into.
     #[test]
     fn the_projects_rate_counts() {
-        let (r, files, _) = import_four(Third::Decodes, 44_100, false);
-        let why = other_rate("1 Drums_480_2_48000.wav", 48_000, 44_100);
-        assert!(matches!(r, Err(Stop::Failed(w)) if w == why));
-        assert_eq!(files, 0);
-        assert!(import_four(Third::Decodes, 44_100, true).0.is_ok());
+        assert!(import_four(Third::Decodes, 44_100).0.is_ok());
     }
 }

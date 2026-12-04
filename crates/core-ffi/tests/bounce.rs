@@ -1331,8 +1331,6 @@ fn the_tail_limit_is_clamped() {
     });
 }
 
-// macOS only: rate conversion goes through ExtAudioFile (the CAF importer converts depth only).
-#[cfg(target_os = "macos")]
 #[test]
 fn a_bounce_at_another_rate_converts() {
     let _g = serial();
@@ -1351,42 +1349,6 @@ fn a_bounce_at_another_rate_converts() {
     assert_eq!(rate, 44_100);
     let want = BARS4_FRAMES * 44_100 / 48_000;
     assert!(frames.abs_diff(want) <= 1, "{frames} vs {want}");
-}
-
-/// Final review m4: without the system converter a rate change is refused
-/// before the render (a `Model` error), not after it.
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn a_rate_change_without_the_system_converter_is_refused() {
-    let _g = serial();
-    let p = project(|_, _, _| {});
-    let dest = p.dir.path().join("44k1.wav");
-    let req = BounceRequestRow {
-        rate: 44_100,
-        ..mix_to(&p, &dest)
-    };
-    for e in [
-        p.s.bounce(req.clone()).unwrap_err(),
-        p.s.bounce_check(req.clone()).unwrap_err(),
-    ] {
-        assert!(
-            matches!(&e, VizError::Model { message } if message.contains("system importer")),
-            "{e:?}"
-        );
-    }
-    // Add to project alone imports at the project rate: no conversion.
-    let j = wait_job(
-        &p.s,
-        p.s.bounce(BounceRequestRow {
-            path: None,
-            add_to_project: true,
-            ..req
-        })
-        .unwrap(),
-    );
-    assert_eq!(j.state, JobStateRow::Done, "{j:?}");
-    assert!(!dest.exists() && !p.dir.path().join(".44k1.wav.partial").exists());
-    assert!(incoming(&p).is_empty());
 }
 
 /// Final review T4-1 (Ruling 12): one "Add to project" import that fails

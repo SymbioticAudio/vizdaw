@@ -66,7 +66,7 @@ These worked in the retired Swift app and are still to be ported:
 
 On Linux, live audio and MIDI input and output wait for the PipeWire and
 ALSA work (host track H3); until then the Linux app runs on an offline
-device. Control surfaces need H3's MIDI ports. On Linux, WAV files import at the project's sample rate; other sample rates and other formats (AIFF, FLAC, MP3) come with host track H4.
+device. Control surfaces need H3's MIDI ports. Linux reads WAV, AIFF, FLAC, MP3, and M4A (AAC-LC or ALAC) files, and converts sample rates.
 
 ## Platforms
 
