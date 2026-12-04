@@ -21,6 +21,7 @@ use crate::document::DocumentModel;
 pub use crate::drum_grid::{DRUM_COMMANDS, drum_enabled, drum_is_on, run_drum};
 use crate::editor::{DetailEditorKind, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, TornId};
 pub use crate::lane_inputs::LANE_INPUT_COMMANDS;
+use crate::list::MapChange;
 pub use crate::media_pool::MEDIA_POOL_COMMANDS;
 use crate::mixer::commands::{SELECTION_FILLED, SUSPEND, mode_of, suspend};
 use crate::mixer::strips_text;
@@ -178,6 +179,8 @@ pub const TRANSPORT_COMMANDS: &[&str] = &[
     "transport.set_loop_range",
     "transport.clear_loop_range",
     "transport.loop_to_selection",
+    "transport.insert_tempo",
+    "transport.insert_meter",
     "transport.go_position",
     "transport.go_edit_in",
     "transport.record",
@@ -266,6 +269,12 @@ const LOOP_RANGE_COMMANDS: &[&str] = &[
     "transport.clear_loop_range",
     "transport.loop_to_selection",
 ];
+
+/// Insert Tempo Change and Insert Meter Change (slice s88 Task 10b). They
+/// have no key of their own, so a text field never holds them.
+const MAP_CHANGE_COMMANDS: &[&str] = &["transport.insert_tempo", "transport.insert_meter"];
+/// An insert refused with no word from the core.
+const MAP_CHANGE_REFUSED: &str = "The change was refused.";
 
 /// What a key bound to Set Loop Range says: it has no range to give.
 pub const LOOP_RANGE_NEEDS: &str = "Set Loop Range needs a start and an end.";
@@ -1171,6 +1180,7 @@ fn types_text(id: &str) -> bool {
             | "transport.arm_next"
     ) && !CLICK_COMMANDS.contains(&id)
         && !LOOP_RANGE_COMMANDS.contains(&id)
+        && !MAP_CHANGE_COMMANDS.contains(&id)
 }
 
 /// Whether a transport command can run now (its menu item is enabled).
@@ -1192,6 +1202,7 @@ fn transport_enabled(id: &str, doc: &DocumentModel) -> bool {
         "transport.overdub" | "transport.punch" => true,
         "transport.clear_loop_range" => doc.loop_range().is_some(),
         "transport.loop_to_selection" => seq && doc.selection().time_range.is_some(),
+        _ if MAP_CHANGE_COMMANDS.contains(&id) => seq && !doc.gesture_open(),
         // Locators need no sequence, as in `run`.
         _ if locator(id).is_some() => true,
         _ => seq,
@@ -1321,6 +1332,7 @@ fn run_transport(
             });
         }
         _ if LOOP_RANGE_COMMANDS.contains(&id) => run_loop_range(id, args, doc)?,
+        _ if MAP_CHANGE_COMMANDS.contains(&id) => run_map_change(id, args, doc)?,
         _ if locator(id).is_some() => {
             if let Some(e) = text_gate(doc) {
                 return Err(e);
@@ -1384,6 +1396,58 @@ fn run_loop_range(
     if !done {
         let message = doc.status().filter(|s| !s.is_empty());
         return Err(failed(message.unwrap_or(LOOP_RANGE_REFUSED)));
+    }
+    Ok(())
+}
+
+/// Insert Tempo Change or Insert Meter Change (slice s88 Task 10b) through
+/// [`DocumentModel::insert_map_change`]: `seq` defaults to the shown
+/// sequence, `tick` to the transport's when it stands on that sequence
+/// (else bar 1), and the value is the core's to check. With no value the
+/// List shows the new row. An open drag is `unavailable`; the core's
+/// refusal is `failed` with its words (the status line says them too).
+fn run_map_change(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<(), ControlError> {
+    let Some(seq) = number(id, args, "seq")?.or(doc.selected_seq()) else {
+        return Err(unavailable(NO_SEQUENCE));
+    };
+    if !doc.snapshot().sequences.iter().any(|q| q.id == seq) {
+        return Err(failed(format!("There is no sequence {seq}.")));
+    }
+    let kind = if id == "transport.insert_tempo" {
+        MapChange::Tempo
+    } else {
+        MapChange::Meter
+    };
+    let value = match args.iter().find(|(n, _)| n == kind.value_name()) {
+        None => None,
+        Some((_, ArgValue::Text(t))) => Some(t.clone()),
+        Some(_) => {
+            return Err(ControlError::params(
+                id,
+                format!("`{}` is text", kind.value_name()),
+            ));
+        }
+    };
+    if doc.gesture_open() {
+        return Err(unavailable(GESTURE_OPEN));
+    }
+    let tick = match number(id, args, "tick")? {
+        Some(t) => {
+            i64::try_from(t).map_err(|_| ControlError::params(id, "`tick` is out of range"))?
+        }
+        None => {
+            let _ = doc.poll_transport();
+            let t = doc.last_transport();
+            if t.seq == Some(seq) { t.tick } else { 0 }
+        }
+    };
+    if !doc.insert_map_change(kind, seq, tick, value) {
+        let message = doc.status().filter(|s| !s.is_empty());
+        return Err(failed(message.unwrap_or(MAP_CHANGE_REFUSED)));
     }
     Ok(())
 }

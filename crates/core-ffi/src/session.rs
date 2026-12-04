@@ -4739,7 +4739,8 @@ impl Session {
     /// the registry, the command is built from the present document by
     /// [`crate::chores::command_for`] (as the preview builds it), and it is
     /// one undo step. A marker command's step is "Add Marker", "Rename
-    /// Marker" or "Remove Marker" (Ruling 4). `Model` for an unknown or
+    /// Marker" or "Remove Marker" (Ruling 4); an insert's is "Insert Tempo
+    /// Change" or "Insert Meter Change" (slice s88 Task 10b). `Model` for an unknown or
     /// other ID, a refused argument or a target that is not there; `Busy`
     /// as `edit` is. Inside a Co-Producer call it is Co-Producer's step.
     pub fn run_chore(
@@ -4770,6 +4771,45 @@ impl Session {
                                 .map(|m| crate::events::MarkerRow {
                                     tick: m.tick.0,
                                     name: m.name.clone(),
+                                })
+                                .collect(),
+                        },
+                    }],
+                    None,
+                ),
+                // Slice s88 Task 10b: one step named after the insert.
+                Command::Sequence(SequenceCmd::SetTempo { seq, tempo }) => self.edit_all(
+                    label,
+                    vec![EditCommand::Sequence {
+                        edit: SequenceEdit::SetTempo {
+                            seq: seq.0,
+                            tempo: tempo
+                                .points()
+                                .iter()
+                                .map(|p| crate::events::TempoPointRow {
+                                    tick: p.tick.0,
+                                    bpm: p.bpm.as_f64(),
+                                    ramp: p.ramp,
+                                })
+                                .collect(),
+                        },
+                    }],
+                    None,
+                ),
+                Command::Sequence(SequenceCmd::SetMeter { seq, meter }) => self.edit_all(
+                    label,
+                    vec![EditCommand::Sequence {
+                        edit: SequenceEdit::SetMeter {
+                            seq: seq.0,
+                            meter: meter
+                                .entries()
+                                .iter()
+                                .map(|e| crate::events::MeterEntryRow {
+                                    tick: e.tick.0,
+                                    num: e.meter.num,
+                                    den: e.meter.den,
+                                    sharps: e.key.sharps,
+                                    minor: e.key.minor,
                                 })
                                 .collect(),
                         },

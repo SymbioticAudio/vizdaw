@@ -34,10 +34,43 @@ pub struct ListPrefs {
 
 /// The statuses Insert and Delete leave (Swift's exact strings).
 pub const INSERT_REFERENCE: &str = "References and regions are made in the arrangement.";
-pub const INSERT_METER_TAKEN: &str = "There is already a meter change at the next barline.";
+pub const INSERT_METER_TAKEN: &str = vizdaw_ffi::chores::METER_TAKEN;
 pub const INSERT_NO_TRACK: &str = "There is no track to insert into.";
 pub const FIRST_TEMPO_STAYS: &str = "The first tempo change stays.";
 pub const FIRST_METER_STAYS: &str = "The first meter change stays.";
+
+/// What Insert Tempo Change and Insert Meter Change insert (slice s88
+/// Task 10b; [`DocumentModel::insert_map_change`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapChange {
+    Tempo,
+    Meter,
+}
+
+impl MapChange {
+    /// The core chore that inserts it.
+    pub fn command_id(self) -> &'static str {
+        match self {
+            MapChange::Tempo => "transport.insert_tempo",
+            MapChange::Meter => "transport.insert_meter",
+        }
+    }
+
+    /// The chore's value parameter: `bpm` or `meter`.
+    pub fn value_name(self) -> &'static str {
+        match self {
+            MapChange::Tempo => "bpm",
+            MapChange::Meter => "meter",
+        }
+    }
+
+    fn list_kind(self) -> ListKind {
+        match self {
+            MapChange::Tempo => ListKind::Tempo,
+            MapChange::Meter => ListKind::Meter,
+        }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 struct RowsKey {
@@ -542,6 +575,62 @@ impl DocumentModel {
                 self.list_select_in(slot, &[id]);
             }
         }
+    }
+
+    /// Inserts a tempo (meter) change in `seq` at `tick` through the
+    /// core's chore: one undo step, "Insert Tempo Change" ("Insert Meter
+    /// Change"); a meter change goes on the barline at or after `tick`.
+    /// With `value` None (the value is left to type: the menu and the
+    /// ruler), the pane's detail then shows the List on the whole sequence,
+    /// with its cursor on the new row: the Tempo row at `tick`, or the
+    /// first Meter row at or after it. False, with the status saying why,
+    /// when refused; nothing opens then.
+    pub fn insert_map_change(
+        &mut self,
+        kind: MapChange,
+        seq: u64,
+        tick: i64,
+        value: Option<String>,
+    ) -> bool {
+        use vizdaw_ffi::control::{ControlArg, ControlValue};
+        let int = |name: &str, value: i64| ControlArg {
+            name: name.into(),
+            value: ControlValue::Int { value },
+        };
+        let reveal = value.is_none();
+        let mut args = vec![
+            int("seq", i64::try_from(seq).unwrap_or(i64::MAX)),
+            int("tick", tick),
+        ];
+        if let Some(value) = value {
+            args.push(ControlArg {
+                name: kind.value_name().into(),
+                value: ControlValue::Text { value },
+            });
+        }
+        if !self.change(|s| s.run_chore(kind.command_id().into(), args)) {
+            return false;
+        }
+        if reveal {
+            let slot = DetailSlot::Pane;
+            self.open_detail(EditorTarget::Sequence { seq }, Some(DetailEditorKind::List));
+            let k = kind.list_kind();
+            let made = self
+                .list_rows_in(slot)
+                .iter()
+                .find(|r| {
+                    r.kind() == k
+                        && match kind {
+                            MapChange::Tempo => r.tick() == tick,
+                            MapChange::Meter => r.tick() >= tick,
+                        }
+                })
+                .map(|r| r.id().to_owned());
+            if let Some(id) = made {
+                self.list_set_cursor_in(slot, Some(id));
+            }
+        }
+        true
     }
 
     /// `slot`'s detail shows the whole of sequence `seq`, with no track

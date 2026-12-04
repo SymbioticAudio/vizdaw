@@ -1235,6 +1235,76 @@ impl FakeSession {
         s.infos.insert(seq, info);
     }
 
+    /// Insert Tempo Change or Insert Meter Change, as the core makes it
+    /// (slice s88 Task 10b): a tempo point at `tick` (at `bpm`, else the
+    /// tempo there), or a meter entry on the barline at or after `tick`
+    /// (at `meter`, else the meter there). The fake refuses nothing.
+    fn insert_map_change(s: &mut State, id: &str, args: &[ControlArg]) {
+        let int = |n: &str| {
+            args.iter()
+                .find(|a| a.name == n)
+                .and_then(|a| match a.value {
+                    ControlValue::Int { value } => Some(value),
+                    _ => None,
+                })
+        };
+        let text = |n: &str| {
+            args.iter()
+                .find(|a| a.name == n)
+                .and_then(|a| match &a.value {
+                    ControlValue::Text { value } => Some(value.clone()),
+                    _ => None,
+                })
+        };
+        let (Some(seq), Some(tick)) = (int("seq"), int("tick")) else {
+            return;
+        };
+        let Ok(seq) = u64::try_from(seq) else {
+            return;
+        };
+        let Ok(mut info) = Self::info_of(s, seq) else {
+            return;
+        };
+        if id == "transport.insert_tempo" {
+            let in_force = info
+                .tempo
+                .iter()
+                .rev()
+                .find(|p| p.tick <= tick)
+                .map_or(120., |p| p.bpm);
+            let bpm = text("bpm").and_then(|t| t.parse().ok()).unwrap_or(in_force);
+            info.tempo.retain(|p| p.tick != tick);
+            let at = info.tempo.partition_point(|p| p.tick < tick);
+            info.tempo.insert(
+                at,
+                TempoPointRow {
+                    tick,
+                    bpm,
+                    ramp: false,
+                },
+            );
+        } else {
+            let bar = crate::arrangement::bar_at(tick, &info.meter);
+            let at = if tick == bar.start {
+                tick
+            } else {
+                bar.start + bar.length
+            };
+            let mut entry = MeterEntryRow {
+                tick: at,
+                ..bar.meter
+            };
+            if let Some((num, den)) = text("meter").as_deref().and_then(|t| t.split_once('/')) {
+                entry.num = num.parse().unwrap_or(entry.num);
+                entry.den = den.parse().unwrap_or(entry.den);
+            }
+            info.meter.retain(|e| e.tick != at);
+            let i = info.meter.partition_point(|e| e.tick < at);
+            info.meter.insert(i, entry);
+        }
+        s.infos.insert(seq, info);
+    }
+
     fn command_result(s: &mut State) -> DocSnapshot {
         match s.next_snapshot.take() {
             Some(n) => s.snap = n,
@@ -4596,15 +4666,22 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "run_chore")?;
         s.calls.push(format!("run_chore({id})"));
-        // The core names a marker chore's undo step (`FFI/session.rs`).
+        // The core names a marker chore's and an insert's undo step
+        // (`FFI/session.rs`).
         let label = match id.as_str() {
             "marker.add" => Some("Add Marker"),
             "marker.rename" => Some("Rename Marker"),
             "marker.remove" => Some("Remove Marker"),
+            "transport.insert_tempo" => Some("Insert Tempo Change"),
+            "transport.insert_meter" => Some("Insert Meter Change"),
             _ => None,
         };
-        if id == "marker.add" {
-            Self::add_marker(&mut s, &args);
+        match id.as_str() {
+            "marker.add" => Self::add_marker(&mut s, &args),
+            "transport.insert_tempo" | "transport.insert_meter" => {
+                Self::insert_map_change(&mut s, &id, &args);
+            }
+            _ => {}
         }
         s.rec.chores.push((id, args));
         Self::command_result(&mut s);

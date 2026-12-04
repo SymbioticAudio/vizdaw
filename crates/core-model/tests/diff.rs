@@ -16,7 +16,7 @@ use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, Swatch};
 use core_model::selection::ViewFilter;
 use core_model::sequence::LoopRange;
-use core_model::tempo::{Bpm, TempoMap};
+use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::{PPQ, Tick};
 
 fn run(d: &Document, c: Command) -> Document {
@@ -305,16 +305,18 @@ fn strips_added_removed_and_renamed() {
 #[test]
 fn an_unlisted_change_is_other_changes() {
     let d = song();
-    let faster = run(
+    // The tempo and meter maps are listed (slice s88 Task 10b); a start
+    // offset is not.
+    let later = run(
         &d,
-        Command::Sequence(SequenceCmd::SetTempo {
+        Command::Sequence(SequenceCmd::SetStartOffset {
             seq: SeqId(0),
-            tempo: TempoMap::constant(Bpm(140_000)).unwrap(),
+            offset: Tick(PPQ),
         }),
     );
-    assert_ne!(d, faster);
+    assert_ne!(d, later);
     assert_eq!(
-        describe(&d, &faster),
+        describe(&d, &later),
         vec![item("The song", "other changes")]
     );
 }
@@ -727,6 +729,104 @@ fn the_preview_names_a_loop_range_change() {
     assert_eq!(
         describe(&waltz, &set),
         vec![item("Sequence 1, Song", "loop set to 3.1.0 to 4.1.0")]
+    );
+}
+
+fn with_tempo(d: &Document, points: &[(i64, u32)]) -> Document {
+    run(
+        d,
+        Command::Sequence(SequenceCmd::SetTempo {
+            seq: SeqId(0),
+            tempo: TempoMap::new(
+                points
+                    .iter()
+                    .map(|(t, milli)| TempoPoint {
+                        tick: Tick(*t),
+                        bpm: Bpm(*milli),
+                        ramp: false,
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        }),
+    )
+}
+
+fn with_meter(d: &Document, entries: &[(i64, u8, u8)]) -> Document {
+    run(
+        d,
+        Command::Sequence(SequenceCmd::SetMeter {
+            seq: SeqId(0),
+            meter: MeterMap::new(
+                entries
+                    .iter()
+                    .map(|(t, num, den)| MeterEntry {
+                        tick: Tick(*t),
+                        meter: Meter {
+                            num: *num,
+                            den: *den,
+                        },
+                        key: KeySig::default(),
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        }),
+    )
+}
+
+/// Slice s88 Task 10b: a new tempo point or meter entry is its
+/// sequence's item, at its place in the new meter; any other change to
+/// either map is one plain item.
+#[test]
+fn the_diff_names_tempo_and_meter_changes() {
+    const BAR: i64 = 4 * PPQ;
+    const SONG: &str = "Sequence 1, Song";
+    let d = song();
+    let tempo = with_tempo(&d, &[(0, 120_000), (2 * BAR, 90_000)]);
+    assert_eq!(
+        describe(&d, &tempo),
+        vec![item(SONG, "tempo change added at 3.1.0: 90 BPM")]
+    );
+    // A fraction of a BPM is shown as the file has it.
+    let half = with_tempo(&d, &[(0, 120_000), (BAR + PPQ, 133_500)]);
+    assert_eq!(
+        describe(&d, &half),
+        vec![item(SONG, "tempo change added at 2.2.0: 133.5 BPM")]
+    );
+    let meter = with_meter(&d, &[(0, 4, 4), (3 * BAR, 3, 4)]);
+    assert_eq!(
+        describe(&d, &meter),
+        vec![item(SONG, "meter change added at 4.1.0: 3/4")]
+    );
+    // The position is read in the new meter: two bars of 3/4, then 6/8.
+    let waltz = with_meter(&d, &[(0, 3, 4)]);
+    let six = with_meter(&waltz, &[(0, 3, 4), (6 * PPQ, 6, 8)]);
+    assert_eq!(
+        describe(&waltz, &six),
+        vec![item(SONG, "meter change added at 3.1.0: 6/8")]
+    );
+    // An existing point's BPM, or an existing entry's meter, changed.
+    let slower = with_tempo(&tempo, &[(0, 120_000), (2 * BAR, 80_000)]);
+    assert_eq!(
+        describe(&tempo, &slower),
+        vec![item(SONG, "tempo map changed")]
+    );
+    assert_eq!(describe(&d, &waltz), vec![item(SONG, "meter map changed")]);
+    // A point removed is a change, not an add.
+    assert_eq!(describe(&tempo, &d), vec![item(SONG, "tempo map changed")]);
+    // Both kinds at once: the add and the change, tempo first.
+    let both = with_meter(
+        &with_tempo(&d, &[(0, 100_000), (BAR, 90_000)]),
+        &[(0, 4, 4), (BAR, 3, 4)],
+    );
+    assert_eq!(
+        describe(&d, &both),
+        vec![
+            item(SONG, "tempo change added at 2.1.0: 90 BPM"),
+            item(SONG, "tempo map changed"),
+            item(SONG, "meter change added at 2.1.0: 3/4"),
+        ]
     );
 }
 

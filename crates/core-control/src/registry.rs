@@ -1904,6 +1904,46 @@ const SET_LOOP_RANGE_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// Where Insert Tempo Change goes (slice s88 Task 10b).
+const INSERT_TICK: ParamSpec = ParamSpec {
+    name: "tick",
+    kind: ParamKind::Int {
+        min: 0,
+        max: MAX_TICK,
+    },
+    required: false,
+    help: "Where, in ticks (default: the playhead).",
+};
+
+/// `transport.insert_tempo` (slice s88 Task 10b): `bpm` is checked with
+/// [`stems_tempo`].
+const INSERT_TEMPO_PARAMS: &[ParamSpec] = &[
+    LOOP_SEQ,
+    INSERT_TICK,
+    ParamSpec {
+        name: "bpm",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The tempo in BPM, a plain decimal from 5 to 999 (default: the tempo there).",
+    },
+];
+
+/// `transport.insert_meter` (slice s88 Task 10b): `meter` is checked with
+/// [`crate::starter::meter_text`].
+const INSERT_METER_PARAMS: &[ParamSpec] = &[
+    LOOP_SEQ,
+    ParamSpec {
+        help: "In ticks; the change goes on the barline there, else the next one (default: the playhead).",
+        ..INSERT_TICK
+    },
+    ParamSpec {
+        name: "meter",
+        kind: ParamKind::Text,
+        required: false,
+        help: "\"<beats>/<value>\", such as \"3/4\" (default: the meter there).",
+    },
+];
+
 /// A required sequence ID (plan 8c Rulings 2 and 4). A song's first
 /// sequence is 0, so 0 is allowed (plan 8c Task 2).
 const CHORE_SEQ: ParamSpec = ParamSpec {
@@ -3367,6 +3407,31 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         true,
     ),
+    // Slice s88 Task 10b: a tempo or meter change in the shown (or named)
+    // sequence at the playhead (or `tick`). The menu leaves the value to
+    // type in the List; the channel and Co-Producer give it.
+    CommandSpec {
+        class: Class::Change,
+        params: INSERT_TEMPO_PARAMS,
+        ..cmd(
+            "transport.insert_tempo",
+            "Transport",
+            "Insert Tempo Change",
+            None,
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: INSERT_METER_PARAMS,
+        ..cmd(
+            "transport.insert_meter",
+            "Transport",
+            "Insert Meter Change",
+            None,
+            true,
+        )
+    },
     CommandSpec {
         params: ON,
         ..cmd("transport.overdub", "Transport", "Overdub", Some("O"), true)
@@ -4458,8 +4523,9 @@ fn text_arg<'a>(out: &'a [(String, ArgValue)], name: &str) -> Option<&'a str> {
 }
 
 /// Plan 8c Rulings 2 and 4's rules across parameters: a note chore's
-/// `lanes` list, its `start`/`end` pair and its values, and a marker's
-/// name (stored trimmed).
+/// `lanes` list, its `start`/`end` pair and its values, a marker's name
+/// (stored trimmed), and Insert Tempo and Meter Change's `bpm` and `meter`
+/// (slice s88 Task 10b).
 fn chore_rules(
     p: &Params<'_>,
     id: &str,
@@ -4496,6 +4562,16 @@ fn chore_rules(
                 "`amount` must be 1 to 127 for set, -126 to 126 (not 0) for add, and 10 to 400 for scale",
             ));
         }
+    }
+    if id == "transport.insert_tempo"
+        && let Some(t) = text_arg(out, "bpm")
+    {
+        stems_tempo(t).map_err(|m| p.error(format!("`bpm` {m}")))?;
+    }
+    if id == "transport.insert_meter"
+        && let Some(t) = text_arg(out, "meter")
+    {
+        crate::starter::meter_text(t).map_err(|m| p.error(format!("`meter` {m}")))?;
     }
     if matches!(id, "marker.add" | "marker.rename") {
         for (n, v) in out.iter_mut() {

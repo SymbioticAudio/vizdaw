@@ -13,6 +13,7 @@ use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId,
 use crate::lane::Lane;
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
 use crate::sequence::{Marker, Sequence};
+use crate::tempo::TempoPoint;
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -407,6 +408,54 @@ fn sequence(i: usize, name: &str) -> String {
     format!("Sequence {}, {}", i + 1, shown_name(name))
 }
 
+/// What a sequence's tempo and meter map changes say (slice s88 Task
+/// 10b): "tempo change added at <bar.beat.unit>: <bpm> BPM" for each point
+/// at a new tick, "meter change added at <bar.beat.unit>: <num>/<den>" for
+/// each entry at a new tick (positions in `after`'s meter), and "tempo map
+/// changed" or "meter map changed" once for any other difference.
+fn map_changes(before: &Sequence, after: &Sequence) -> Vec<String> {
+    let mut out = Vec::new();
+    if before.tempo != after.tempo {
+        let old: BTreeMap<Tick, &TempoPoint> =
+            before.tempo.points().iter().map(|p| (p.tick, p)).collect();
+        let mut kept = Vec::new();
+        for p in after.tempo.points() {
+            if old.contains_key(&p.tick) {
+                kept.push(p);
+            } else {
+                out.push(format!(
+                    "tempo change added at {}: {} BPM",
+                    position(after, p.tick),
+                    value(p.bpm.as_f64())
+                ));
+            }
+        }
+        if !before.tempo.points().iter().eq(kept) {
+            out.push("tempo map changed".into());
+        }
+    }
+    if before.meter != after.meter {
+        let old: BTreeSet<Tick> = before.meter.entries().iter().map(|e| e.tick).collect();
+        let mut kept = Vec::new();
+        for e in after.meter.entries() {
+            if old.contains(&e.tick) {
+                kept.push(e);
+            } else {
+                out.push(format!(
+                    "meter change added at {}: {}/{}",
+                    position(after, e.tick),
+                    e.meter.num,
+                    e.meter.den
+                ));
+            }
+        }
+        if !before.meter.entries().iter().eq(kept) {
+            out.push("meter map changed".into());
+        }
+    }
+    out
+}
+
 fn sequences(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
     let pos = |d: &Document| -> BTreeMap<SeqId, usize> {
         d.sequences()
@@ -435,8 +484,11 @@ fn sequences(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
                 if b != a {
                     tracks((before, after), b, a, out);
                     markers(b, a, out);
+                    let i = ap.get(&id).copied().unwrap_or_default();
+                    for change in map_changes(b, a) {
+                        out.push(item(sequence(i, &b.name), change));
+                    }
                     if let Some(change) = loop_change(b, a) {
-                        let i = ap.get(&id).copied().unwrap_or_default();
                         out.push(item(sequence(i, &b.name), change));
                     }
                 }

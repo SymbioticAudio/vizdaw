@@ -1726,3 +1726,77 @@ fn a_loop_range_previews_as_its_sequences_item() {
     assert_eq!(untouched(&s, &pkg), before);
     s.close().unwrap();
 }
+
+/// Slice s88 Task 10b: the core previews Insert Tempo Change and Insert
+/// Meter Change on its clone through the chore's own command, and the
+/// apply is one undo step.
+#[test]
+fn inserting_tempo_and_meter_previews_what_runs() {
+    const BAR: u64 = 61_440;
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, pkg) = saved(dir.path());
+    let seq = first_seq(&s);
+    s.edit(
+        EditCommand::Sequence {
+            edit: vizdaw_ffi::edit::SequenceEdit::Rename {
+                seq,
+                name: "Song".into(),
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let tempo = planned(
+        "transport.insert_tempo",
+        vec![int("seq", seq), int("tick", 2 * BAR), text("bpm", "90")],
+    );
+    let meter = planned(
+        "transport.insert_meter",
+        vec![
+            int("seq", seq),
+            int("tick", 2 * BAR + 100),
+            text("meter", "3/4"),
+        ],
+    );
+    for (plan, change) in [
+        (tempo, "tempo change added at 3.1.0: 90 BPM"),
+        (meter, "meter change added at 4.1.0: 3/4"),
+    ] {
+        let id = plan.id.clone();
+        let before = s.debug_document_json();
+        s.co_producer_begin("tempo and meter".into()).unwrap();
+        let p = preview(&s, &pkg, vec![plan.clone()]);
+        assert_eq!(p.items, vec![row("Sequence 1, Song", change, true)], "{id}");
+        assert!(p.needs_yes, "{id}");
+        s.co_producer_enter(STAMP.into()).unwrap();
+        let ran = s
+            .co_producer_take(p.token, vec![plan.clone()], CoProducerApproval::Sheet)
+            .and_then(|()| s.run_chore(plan.id.clone(), plan.args.clone()));
+        s.co_producer_leave();
+        ran.unwrap();
+        s.co_producer_end().unwrap();
+        assert_ne!(s.debug_document_json(), before, "{id}");
+        s.undo().unwrap();
+        assert_eq!(s.debug_document_json(), before, "{id}: one undo step");
+    }
+    // A meter where one already is, and a plan without `tick`, are refused.
+    let e = s
+        .co_producer_preview(vec![planned(
+            "transport.insert_meter",
+            vec![int("seq", seq), int("tick", 0)],
+        )])
+        .unwrap_err();
+    assert_eq!(message(e), vizdaw_ffi::chores::METER_TAKEN);
+    let e = s
+        .co_producer_preview(vec![planned(
+            "transport.insert_tempo",
+            vec![int("seq", seq), text("bpm", "90")],
+        )])
+        .unwrap_err();
+    assert_eq!(
+        message(e),
+        "transport.insert_tempo: name the sequence's `seq` and the `tick`"
+    );
+    s.close().unwrap();
+}

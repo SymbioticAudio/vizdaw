@@ -7,7 +7,10 @@ use core_control::{ControlError, ErrorCode};
 use support::{FakeSession, demo_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands::{FieldFocus, Ran, TRANSPORT_COMMANDS, enabled, perform_from_menu, run};
+use vizdaw_app::editor::{DetailEditorKind, EditorTarget, GESTURE_OPEN};
+use vizdaw_app::list::ListKind;
 use vizdaw_ffi::VizError;
+use vizdaw_ffi::control::ControlValue;
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 
 const BAR: i64 = 61_440;
@@ -475,8 +478,8 @@ fn the_text_editing_owners_gate_the_keys() {
 fn every_transport_command_is_in_the_registry() {
     assert_eq!(
         TRANSPORT_COMMANDS.len(),
-        59,
-        "slice s88 adds the three loop range commands"
+        61,
+        "slice s88 adds the three loop range commands, and Task 10b the two inserts"
     );
     for id in TRANSPORT_COMMANDS {
         assert!(registry::find(id).is_some(), "{id}");
@@ -1257,4 +1260,242 @@ fn the_fake_refuses_to_undo_or_redo_a_loop_range_while_recording() {
         );
     }
     assert_eq!(range(&f), Some(ticks(0, BAR)));
+}
+
+// ---- Insert Tempo Change and Insert Meter Change (slice s88 Task 10b) ----
+
+const INSERT_TEMPO: &str = "transport.insert_tempo";
+const INSERT_METER: &str = "transport.insert_meter";
+
+/// The demo's Song shown (eight bars at 120 BPM in 4/4), the transport
+/// stopped at `tick` on it, and no detail open.
+fn song_at(tick: i64) -> (Arc<FakeSession>, DocumentModel) {
+    use vizdaw_app::DocSession;
+    let f = Arc::new(demo_fake());
+    f.set_length(3, 8 * BAR);
+    let mut info = f.sequence_info(3).unwrap();
+    info.tempo = vec![vizdaw_ffi::events::TempoPointRow {
+        tick: 0,
+        bpm: 120.,
+        ramp: false,
+    }];
+    f.set_info(3, info);
+    f.set_transport(|t| {
+        t.seq = Some(3);
+        t.tick = tick;
+    });
+    let m = DocumentModel::new(f.clone()).unwrap();
+    assert!(m.layout().detail.is_none());
+    (f, m)
+}
+
+fn text(name: &str, v: &str) -> (String, ArgValue) {
+    (name.to_string(), ArgValue::Text(v.into()))
+}
+
+/// The last chore the session ran, its arguments as (name, value).
+fn last_chore(f: &FakeSession) -> (String, Vec<(String, ControlValue)>) {
+    let (id, args) = f.chores_run().last().cloned().expect("a chore ran");
+    (id, args.into_iter().map(|a| (a.name, a.value)).collect())
+}
+
+fn int_value(name: &str, value: i64) -> (String, ControlValue) {
+    (name.to_string(), ControlValue::Int { value })
+}
+
+fn text_value(name: &str, value: &str) -> (String, ControlValue) {
+    (
+        name.to_string(),
+        ControlValue::Text {
+            value: value.into(),
+        },
+    )
+}
+
+/// The pane's detail: a List on the whole of sequence 3.
+fn shows_the_song_list(m: &DocumentModel) {
+    let d = m.layout().detail.clone().expect("a detail");
+    assert_eq!(
+        (d.kind, d.target),
+        (DetailEditorKind::List, EditorTarget::Sequence { seq: 3 })
+    );
+}
+
+fn cursor(m: &DocumentModel) -> (ListKind, i64) {
+    let r = m.list_cursor_row().expect("a cursor row");
+    (r.kind(), r.tick())
+}
+
+#[test]
+fn insert_tempo_from_the_menu_inserts_at_the_playhead_and_shows_the_row() {
+    let (f, mut m) = song_at(2 * BAR);
+    go(INSERT_TEMPO, &mut m).unwrap();
+    assert_eq!(
+        last_chore(&f),
+        (
+            INSERT_TEMPO.to_string(),
+            vec![int_value("seq", 3), int_value("tick", 2 * BAR)]
+        ),
+        "no `bpm`: the core takes the tempo there"
+    );
+    assert_eq!(
+        m.snapshot().undo_label.as_deref(),
+        Some("Insert Tempo Change")
+    );
+    shows_the_song_list(&m);
+    assert_eq!(cursor(&m), (ListKind::Tempo, 2 * BAR));
+
+    // From the menu, over a List open on one track: the whole sequence.
+    let (f, mut m) = song_at(BAR);
+    m.open_detail(
+        EditorTarget::Lane { seq: 3, lane: 31 },
+        Some(DetailEditorKind::List),
+    );
+    perform_from_menu(INSERT_TEMPO, &mut m).unwrap();
+    assert_eq!(f.chores_run().len(), 1);
+    shows_the_song_list(&m);
+    assert_eq!(cursor(&m), (ListKind::Tempo, BAR));
+
+    // The transport on another sequence: bar 1 of the shown one.
+    let (f, mut m) = song_at(BAR);
+    f.set_transport(|t| t.seq = Some(2));
+    go(INSERT_TEMPO, &mut m).unwrap();
+    assert_eq!(
+        last_chore(&f).1,
+        [int_value("seq", 3), int_value("tick", 0)]
+    );
+}
+
+#[test]
+fn insert_meter_from_the_menu_goes_to_the_next_barline() {
+    use vizdaw_app::DocSession;
+    let (f, mut m) = song_at(2 * BAR + 100);
+    perform_from_menu(INSERT_METER, &mut m).unwrap();
+    assert_eq!(
+        last_chore(&f),
+        (
+            INSERT_METER.to_string(),
+            vec![int_value("seq", 3), int_value("tick", 2 * BAR + 100)]
+        )
+    );
+    assert_eq!(
+        m.snapshot().undo_label.as_deref(),
+        Some("Insert Meter Change")
+    );
+    let ticks: Vec<i64> = f
+        .sequence_info(3)
+        .unwrap()
+        .meter
+        .iter()
+        .map(|e| e.tick)
+        .collect();
+    assert_eq!(ticks, [0, 3 * BAR], "the fake puts it on the next barline");
+    shows_the_song_list(&m);
+    assert_eq!(cursor(&m), (ListKind::Meter, 3 * BAR));
+}
+
+#[test]
+fn a_given_value_opens_no_list() {
+    let (f, mut m) = song_at(2 * BAR);
+    run(INSERT_TEMPO, &[text("bpm", "90")], &mut m).unwrap();
+    assert_eq!(
+        last_chore(&f).1,
+        [
+            int_value("seq", 3),
+            int_value("tick", 2 * BAR),
+            text_value("bpm", "90")
+        ]
+    );
+    assert!(m.layout().detail.is_none(), "{:?}", m.layout().detail);
+    // The arguments as given: another tick, another sequence.
+    run(
+        INSERT_METER,
+        &[int("seq", 2), int("tick", BAR), text("meter", "3/4")],
+        &mut m,
+    )
+    .unwrap();
+    assert_eq!(
+        last_chore(&f),
+        (
+            INSERT_METER.to_string(),
+            vec![
+                int_value("seq", 2),
+                int_value("tick", BAR),
+                text_value("meter", "3/4")
+            ]
+        )
+    );
+    assert!(m.layout().detail.is_none());
+    // An unknown sequence never reaches the core.
+    is(
+        &failure(run(INSERT_TEMPO, &[int("seq", 99)], &mut m)),
+        ErrorCode::Failed,
+        "There is no sequence 99.",
+    );
+    assert_eq!(f.chores_run().len(), 2);
+}
+
+#[test]
+fn a_refused_insert_opens_no_list() {
+    const TAKEN: &str = "There is already a tempo change there.";
+    let (f, mut m) = song_at(2 * BAR);
+    f.fail_next(
+        "run_chore",
+        VizError::Model {
+            message: TAKEN.into(),
+        },
+    );
+    is(&failure(go(INSERT_TEMPO, &mut m)), ErrorCode::Failed, TAKEN);
+    assert_eq!(m.status(), Some(TAKEN));
+    assert!(m.layout().detail.is_none());
+    f.fail_next(
+        "run_chore",
+        VizError::Model {
+            message: vizdaw_ffi::chores::METER_TAKEN.into(),
+        },
+    );
+    let e = perform_from_menu(INSERT_METER, &mut m).unwrap_err();
+    assert_eq!(e.message, vizdaw_ffi::chores::METER_TAKEN);
+    assert_eq!(m.status(), Some(vizdaw_ffi::chores::METER_TAKEN));
+    assert!(m.layout().detail.is_none());
+    // The List's own refusal is the core's sentence.
+    assert_eq!(
+        vizdaw_app::list::INSERT_METER_TAKEN,
+        vizdaw_ffi::chores::METER_TAKEN
+    );
+}
+
+#[test]
+fn insert_needs_a_sequence_and_no_open_drag() {
+    let (f, mut m) = song_at(0);
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(enabled(id, &m), "{id}");
+    }
+    // They have no key: a text field does not hold them.
+    m.begin_text_editing("track-rename");
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(enabled(id, &m), "{id}");
+    }
+    m.end_text_editing("track-rename");
+    assert!(m.begin_gesture("Move Block", vec![(3, 31)]));
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(!enabled(id, &m), "{id}");
+        is(
+            &failure(go(id, &mut m)),
+            ErrorCode::Unavailable,
+            GESTURE_OPEN,
+        );
+    }
+    assert!(f.chores_run().is_empty());
+    m.end_gesture(None);
+    m.select(None);
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(!enabled(id, &m), "{id}");
+        is(
+            &failure(go(id, &mut m)),
+            ErrorCode::Unavailable,
+            "Select a sequence first.",
+        );
+    }
+    assert!(f.chores_run().is_empty());
 }

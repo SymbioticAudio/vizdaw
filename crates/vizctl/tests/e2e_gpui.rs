@@ -11069,3 +11069,78 @@ fn gpui_loops_a_set_range_over_the_channel() {
     );
     app.quit();
 }
+
+/// Slice s88 Task 10b: Insert Tempo Change and Insert Meter Change at the
+/// playhead over the channel (the real core, offline audio). With no value
+/// the List shows the whole sequence; a given value changes the readouts
+/// at once; a barline that has a meter change refuses another; each
+/// insert is one undo step.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_inserts_tempo_and_meter_changes_at_the_playhead() {
+    use core_control::ErrorCode;
+    const BAR: i64 = 61_440;
+    let home = temp_home();
+    // The demo's Song: 4/4 at 120 BPM over its first ten bars.
+    let (mut app, w) = start_demo(home.path());
+    let song =
+        app.call("state.get", json!({"target": "document", "window": w}))["selected_seq"].clone();
+    app.call(
+        "command.run",
+        json!({"id": "ui.set_transport_bar", "window": w,
+               "params": {"items": "cluster,bar,time,tempo,signature"}}),
+    );
+    wait_for_value(&mut app, &w, "Tempo Readout", "120.00");
+    wait_for_value(&mut app, &w, "Signature Readout", "4/4");
+    for n in 1..=2 {
+        run_in(&mut app, &w, "transport.fast_forward", json!({}));
+        wait_for_tick(&mut app, &w, n * BAR);
+    }
+
+    // No value: one step, and the List on the whole Song.
+    let r = run_in(&mut app, &w, "transport.insert_tempo", json!({}));
+    assert_eq!(r["undo"], "Insert Tempo Change", "{r}");
+    let e = wait_for_editor(&mut app, &w, "the List", |e| e["detail"]["kind"] == "list");
+    let d = &e["detail"];
+    assert_eq!(d["seq"], song, "{e}");
+    for k in ["lane", "start", "end"] {
+        assert!(d[k].is_null(), "the whole sequence ({k}): {e}");
+    }
+
+    // A given BPM on that point: the readout follows at once, and the
+    // third bar takes four seconds.
+    let r = run_in(
+        &mut app,
+        &w,
+        "transport.insert_tempo",
+        json!({"tick": 2 * BAR, "bpm": "60"}),
+    );
+    assert_eq!(r["undo"], "Insert Tempo Change", "{r}");
+    wait_for_value(&mut app, &w, "Tempo Readout", "60.00");
+    run_in(&mut app, &w, "transport.fast_forward", json!({}));
+    wait_for_tick(&mut app, &w, 3 * BAR);
+    wait_for_value(&mut app, &w, "Time Readout", "0:08.000");
+
+    // A meter inside bar 3 goes on bar 4's barline, where the playhead is.
+    let meter = json!({"tick": 2 * BAR + 100, "meter": "3/4"});
+    let r = run_in(&mut app, &w, "transport.insert_meter", meter.clone());
+    assert_eq!(r["undo"], "Insert Meter Change", "{r}");
+    wait_for_value(&mut app, &w, "Signature Readout", "3/4");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "transport.insert_meter", "window": w, "params": meter}),
+    );
+    assert_eq!(e.code, ErrorCode::Failed, "{e}");
+    assert_eq!(
+        e.message,
+        "There is already a meter change at the next barline."
+    );
+
+    // Three steps back: the Song as it was.
+    for _ in 0..3 {
+        run_in(&mut app, &w, "edit.undo", json!({}));
+    }
+    wait_for_value(&mut app, &w, "Tempo Readout", "120.00");
+    wait_for_value(&mut app, &w, "Signature Readout", "4/4");
+    app.quit();
+}

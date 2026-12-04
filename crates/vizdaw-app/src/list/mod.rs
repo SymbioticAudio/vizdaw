@@ -15,7 +15,7 @@ pub use format::{
 };
 pub use model::{
     FIRST_METER_STAYS, FIRST_TEMPO_STAYS, INSERT_METER_TAKEN, INSERT_NO_TRACK, INSERT_REFERENCE,
-    ListModel, ListPrefs,
+    ListModel, ListPrefs, MapChange,
 };
 pub use rows::{
     ListColumn, ListColumns, ListContext, ListFilter, ListInput, ListKind, ListLane, ListRow,

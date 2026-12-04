@@ -8,12 +8,14 @@ use core_control::registry::ArgValue;
 use core_model::command::{Command, SequenceCmd};
 use core_model::document::Document;
 use core_model::ids::{LaneId, SeqId};
+use core_model::meter::KeySig;
 use core_model::modify::{Modify, Quantize, ValueOp};
 use core_model::sequence::Marker;
+use core_model::tempo::Bpm;
 use core_model::time::Tick;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use vizdaw_ffi::chores::{CHORE_IDS, command_for};
+use vizdaw_ffi::chores::{CHORE_IDS, METER_TAKEN, PREVIEWABLE_CHORES, command_for, label};
 use vizdaw_ffi::co_producer::{CoProducerApproval, PlannedRow};
 use vizdaw_ffi::control::{ControlArg, ControlResult, ControlValue, result_json};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, SequenceEdit};
@@ -566,6 +568,182 @@ fn run_chore_refuses_hostile_input() {
         s.snapshot().unwrap().undo_label.as_deref(),
         Some("Add Marker")
     );
+}
+
+// ---- Slice s88 Task 10b: Insert Tempo Change and Insert Meter Change ----
+
+/// The demo's Song (120 BPM in 4/4 over its first ten bars).
+fn demo_song() -> (Arc<Session>, u64) {
+    let s = Session::new_demo().unwrap();
+    let seq = s
+        .snapshot()
+        .unwrap()
+        .sequences
+        .iter()
+        .find(|q| q.name == "Song")
+        .unwrap()
+        .id;
+    (s, seq)
+}
+
+/// The Song's tempo points as (tick, milli-BPM, ramp).
+fn tempo_of(s: &Session, seq: u64) -> Vec<(i64, u32, bool)> {
+    doc(s)
+        .sequence(SeqId(seq))
+        .unwrap()
+        .tempo
+        .points()
+        .iter()
+        .map(|p| (p.tick.0, p.bpm.0, p.ramp))
+        .collect()
+}
+
+/// The Song's meter entries as (tick, num, den, key).
+fn meter_of(s: &Session, seq: u64) -> Vec<(i64, u8, u8, KeySig)> {
+    doc(s)
+        .sequence(SeqId(seq))
+        .unwrap()
+        .meter
+        .entries()
+        .iter()
+        .map(|e| (e.tick.0, e.meter.num, e.meter.den, e.key))
+        .collect()
+}
+
+#[test]
+fn insert_tempo_and_meter_build_from_the_song() {
+    const BAR: i64 = 4 * 15_360;
+    const TEMPO: &str = "transport.insert_tempo";
+    const METER: &str = "transport.insert_meter";
+    let _g = serial();
+    let (s, seq) = demo_song();
+    let id = seq as i64;
+    assert!(CHORE_IDS.contains(&TEMPO) && CHORE_IDS.contains(&METER));
+    assert!(PREVIEWABLE_CHORES.contains(&TEMPO) && PREVIEWABLE_CHORES.contains(&METER));
+    let start = tempo_of(&s, seq);
+    assert_eq!(start[0], (0, 120_000, false), "{start:?}");
+    assert!(start.iter().all(|p| p.0 == 0 || p.0 > 2 * BAR), "{start:?}");
+    // The key the demo has in force, kept on a new entry.
+    let key = KeySig {
+        sharps: -2,
+        minor: true,
+    };
+    s.edit(
+        EditCommand::Sequence {
+            edit: SequenceEdit::SetMeter {
+                seq,
+                meter: vec![vizdaw_ffi::MeterEntryRow {
+                    tick: 0,
+                    num: 4,
+                    den: 4,
+                    sharps: key.sharps,
+                    minor: key.minor,
+                }],
+            },
+        },
+        None,
+    )
+    .unwrap();
+
+    // The command the preview and the run build.
+    let at = |tick: i64| vec![int("seq", id), int("tick", tick)];
+    let cmd = command_for(&doc(&s), TEMPO, &arg_values(&at(2 * BAR))).unwrap();
+    let Command::Sequence(SequenceCmd::SetTempo { seq: built, tempo }) = &cmd else {
+        panic!("{cmd:?}");
+    };
+    assert_eq!(*built, SeqId(seq));
+    assert!(
+        tempo
+            .points()
+            .iter()
+            .any(|p| p.tick == Tick(2 * BAR) && p.bpm == Bpm(120_000) && !p.ramp)
+    );
+    assert_eq!(label(TEMPO, &cmd), "Insert Tempo Change");
+
+    // No `bpm`: a point at the tempo in force; one undo step.
+    let before = s.debug_document_json();
+    s.run_chore(TEMPO.into(), at(2 * BAR)).unwrap();
+    let mut want = start.clone();
+    want.push((2 * BAR, 120_000, false));
+    want.sort();
+    assert_eq!(tempo_of(&s, seq), want);
+    assert_eq!(undo_label(&s).as_deref(), Some("Insert Tempo Change"));
+    s.undo().unwrap();
+    assert_eq!(s.debug_document_json(), before, "one undo step");
+
+    // With `bpm`: 90 000 milli-BPM, and on an existing point its tempo.
+    let ninety = || {
+        let mut a = at(2 * BAR);
+        a.push(text("bpm", "90"));
+        a
+    };
+    s.run_chore(TEMPO.into(), ninety()).unwrap();
+    assert!(tempo_of(&s, seq).contains(&(2 * BAR, 90_000, false)));
+    let mut slower = at(2 * BAR);
+    slower.push(text("bpm", "60.5"));
+    s.run_chore(TEMPO.into(), slower).unwrap();
+    let now = tempo_of(&s, seq);
+    assert!(now.contains(&(2 * BAR, 60_500, false)), "{now:?}");
+    assert_eq!(now.len(), start.len() + 1, "changed, not added: {now:?}");
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(s.debug_document_json(), before);
+
+    // Meter: on the next barline, with the key in force there.
+    let mut waltz = at(2 * BAR + 100);
+    waltz.push(text("meter", "3/4"));
+    s.run_chore(METER.into(), waltz.clone()).unwrap();
+    assert_eq!(
+        meter_of(&s, seq),
+        vec![(0, 4, 4, key), (3 * BAR, 3, 4, key)]
+    );
+    assert_eq!(undo_label(&s).as_deref(), Some("Insert Meter Change"));
+    let taken = s.debug_document_json();
+    // Already one there: refused.
+    let e = s.run_chore(METER.into(), waltz).unwrap_err();
+    assert_eq!(e.to_string(), METER_TAKEN);
+    assert_eq!(s.debug_document_json(), taken);
+    s.undo().unwrap();
+    assert_eq!(s.debug_document_json(), before, "one undo step");
+    // No `meter`: the one in force; on a barline, there.
+    s.run_chore(METER.into(), at(BAR)).unwrap();
+    assert_eq!(meter_of(&s, seq), vec![(0, 4, 4, key), (BAR, 4, 4, key)]);
+    s.undo().unwrap();
+
+    // Refused, changing nothing.
+    let point = start.iter().find(|p| p.0 > 0).unwrap().0;
+    let cases: Vec<(&str, Vec<ControlArg>, Option<&str>)> = vec![
+        (
+            TEMPO,
+            at(point),
+            Some("There is already a tempo change there."),
+        ),
+        (METER, at(0), Some(METER_TAKEN)),
+        (TEMPO, at(-1), None),
+        (METER, at(-1), None),
+        (TEMPO, vec![int("seq", 999), int("tick", 0)], None),
+        (METER, vec![int("seq", 999), int("tick", BAR)], None),
+        (TEMPO, vec![int("seq", id)], None),
+        (METER, vec![int("tick", BAR)], None),
+        (
+            TEMPO,
+            vec![int("seq", id), int("tick", BAR), text("bpm", "1000")],
+            None,
+        ),
+        (
+            METER,
+            vec![int("seq", id), int("tick", BAR), text("meter", "5/5")],
+            None,
+        ),
+    ];
+    for (which, args, message) in cases {
+        let e = s.run_chore(which.into(), args.clone()).unwrap_err();
+        if let Some(m) = message {
+            assert_eq!(e.to_string(), m, "{which} {args:?}");
+        }
+        assert_eq!(s.debug_document_json(), before, "{which} {args:?}");
+    }
+    s.close().unwrap();
 }
 
 // ---- Plan 8c Task 3: the export plan (Ruling 1), and jobs that land in
