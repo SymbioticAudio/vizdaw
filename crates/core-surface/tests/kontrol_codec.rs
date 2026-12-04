@@ -4,8 +4,8 @@
 
 use core_surface::TrackKind;
 use core_surface::kontrol::{
-    HEADER, MAX_TEXT, ascii, color, is_daw_port, is_meter, parse_sysex, relative, sysex, tempo_bpm,
-    tempo_bytes, track_type, vu,
+    HEADER, MAX_TEXT, ascii, color, is_daw_port, is_meter, is_other_keyboard_port, parse_sysex,
+    relative, sysex, tempo_bpm, tempo_bytes, track_type, vu,
 };
 
 #[test]
@@ -97,6 +97,27 @@ fn relative_values_are_twos_complement_on_seven_bits() {
         [1, 63, 127, 65, 0, 64].map(relative),
         [1, 63, -1, -63, 0, 0]
     );
+}
+
+#[test]
+fn the_keyboards_other_ports_are_known() {
+    for yes in [
+        "KONTROL S88 MK3 Main",
+        "KONTROL S49 MK3 MIDI 2.0",
+        "KONTROL S61 MK3 Ext",
+        "kontrol s88 mk3 main",
+    ] {
+        assert!(is_other_keyboard_port(yes), "{yes}");
+    }
+    for no in [
+        "KONTROL S88 MK3 DAW",
+        "IAC Bus 1",
+        "KONTROL S88 MK2 Main",
+        "MK3 Main",
+        "",
+    ] {
+        assert!(!is_other_keyboard_port(no), "{no}");
+    }
 }
 
 #[test]
