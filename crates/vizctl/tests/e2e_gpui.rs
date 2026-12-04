@@ -10899,12 +10899,23 @@ fn tree_rows(nodes: &Value, out: &mut Vec<(Value, Value, Value, Value)>) {
     }
 }
 
+/// The mixer's own nodes of a tree, from the toolbar's Add Bus on: the
+/// transport bar before it folds items into » by the window's width and
+/// the theme's readouts (Flat's are wider), a product behaviour this test
+/// doesn't judge.
+fn mixer_rows(nodes: &Value) -> Vec<(Value, Value, Value, Value)> {
+    let mut rows = vec![];
+    tree_rows(nodes, &mut rows);
+    let from = rows
+        .iter()
+        .position(|r| r.1 == "Add Bus")
+        .expect("the mixer's Add Bus button");
+    rows.split_off(from)
+}
+
 /// The Mix view's tree as rows.
 fn mix_rows(app: &mut App, w: &Value) -> Vec<(Value, Value, Value, Value)> {
-    let tree = app.call("ui.tree", json!({"window": w}));
-    let mut rows = vec![];
-    tree_rows(&tree["nodes"], &mut rows);
-    rows
+    mixer_rows(&app.call("ui.tree", json!({"window": w}))["nodes"])
 }
 
 /// The rows without their frames: what a screen reader is told.
@@ -10954,8 +10965,7 @@ fn gpui_every_theme_keeps_the_mixers_names() {
         assert_eq!(r["status"], format!("theme {theme}"), "{r}");
         wait_for_state(&mut app, &w, "windows", |s| s["theme"] == theme);
         let now = wait_in_tree(&mut app, &w, theme, |n| {
-            let mut rows = vec![];
-            tree_rows(n, &mut rows);
+            let rows = mixer_rows(n);
             (spoken(&rows) == spoken(&first)).then_some(rows)
         });
         assert_eq!(spoken(&now), spoken(&first), "{theme}");
@@ -10989,9 +10999,7 @@ fn gpui_every_theme_keeps_the_mixers_names() {
     assert_eq!(r["status"], "theme classic-light", "{r}");
     wait_for_state(&mut app, &w, "windows", |s| s["theme"] == "classic-light");
     wait_in_tree(&mut app, &w, "the first frames", |n| {
-        let mut rows = vec![];
-        tree_rows(n, &mut rows);
-        (rows == first).then_some(())
+        (mixer_rows(n) == first).then_some(())
     });
     app.quit();
 }
