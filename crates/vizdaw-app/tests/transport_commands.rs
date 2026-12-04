@@ -473,7 +473,11 @@ fn the_text_editing_owners_gate_the_keys() {
 
 #[test]
 fn every_transport_command_is_in_the_registry() {
-    assert_eq!(TRANSPORT_COMMANDS.len(), 56);
+    assert_eq!(
+        TRANSPORT_COMMANDS.len(),
+        59,
+        "slice s88 adds the three loop range commands"
+    );
     for id in TRANSPORT_COMMANDS {
         assert!(registry::find(id).is_some(), "{id}");
     }
@@ -900,4 +904,308 @@ fn armed_audio(id: u64) -> vizdaw_ffi::snapshot::LaneRow {
         return_of: None,
     });
     l
+}
+
+// ---- The loop range (slice s88 Task 10) ----
+
+fn int(name: &str, v: i64) -> (String, ArgValue) {
+    (name.to_string(), ArgValue::Int(v))
+}
+
+fn ticks(start: i64, end: i64) -> TickRange {
+    TickRange { start, end }
+}
+
+fn set_range(start: i64, end: i64) -> Vec<(String, ArgValue)> {
+    vec![int("start", start), int("end", end)]
+}
+
+/// The loop range edits the session received: (sequence, range).
+fn loop_edits(f: &FakeSession) -> Vec<(u64, Option<TickRange>)> {
+    use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+    f.edits()
+        .into_iter()
+        .filter_map(|e| match e {
+            EditCommand::Sequence {
+                edit: SequenceEdit::SetLoopRange { seq, range },
+            } => Some((seq, range)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The session's Loop switches, in order.
+fn loop_switches(f: &FakeSession) -> Vec<String> {
+    f.calls()
+        .into_iter()
+        .filter(|c| c.starts_with("set_loop("))
+        .collect()
+}
+
+#[test]
+fn set_loop_to_selection_sets_the_shown_sequences_range() {
+    use vizdaw_app::references::NEEDS_RANGE;
+    let (f, mut m) = demo();
+    assert_eq!(m.selected_seq(), Some(3));
+    assert!(!enabled("transport.loop_to_selection", &m));
+    is(
+        &failure(go("transport.loop_to_selection", &mut m)),
+        ErrorCode::Unavailable,
+        NEEDS_RANGE,
+    );
+    let e = perform_from_menu("transport.loop_to_selection", &mut m).unwrap_err();
+    assert_eq!(e.message, NEEDS_RANGE);
+    assert_eq!(m.status(), Some(NEEDS_RANGE));
+    assert!(!m.loop_to_selection());
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+
+    m.set_time_range(ticks(BAR, 3 * BAR));
+    assert!(enabled("transport.loop_to_selection", &m));
+    go("transport.loop_to_selection", &mut m).unwrap();
+    assert_eq!(f.edits().len(), 1, "{:?}", f.edits());
+    assert_eq!(loop_edits(&f), [(3, Some(ticks(BAR, 3 * BAR)))]);
+    assert_eq!(m.loop_range(), Some(ticks(BAR, 3 * BAR)));
+    assert_eq!(m.snapshot().undo_label.as_deref(), Some("Set Loop Range"));
+}
+
+#[test]
+fn set_loop_to_selection_turns_loop_on() {
+    let (f, mut m) = demo();
+    m.set_time_range(ticks(0, BAR));
+    assert!(!m.looping());
+    f.clear_calls();
+    perform_from_menu("transport.loop_to_selection", &mut m).unwrap();
+    assert!(m.looping() && f.looped());
+    let calls = f.calls();
+    let edit = calls.iter().position(|c| c == "edit");
+    let on = calls.iter().position(|c| c == "set_loop(true)");
+    assert!(
+        edit.is_some() && on.is_some() && edit < on,
+        "the range first, then Loop: {calls:?}"
+    );
+
+    // Loop already on: the range alone.
+    f.clear_calls();
+    m.set_time_range(ticks(BAR, 2 * BAR));
+    go("transport.loop_to_selection", &mut m).unwrap();
+    assert_eq!(loop_edits(&f).len(), 2);
+    assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+    assert_eq!(m.loop_range(), Some(ticks(BAR, 2 * BAR)));
+
+    // Undo puts the range back; Loop's switch is not part of the step.
+    go("edit.undo", &mut m).unwrap();
+    assert_eq!(m.loop_range(), Some(ticks(0, BAR)));
+    assert!(m.looping() && f.looped());
+    assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+
+    // A refused edit leaves Loop off.
+    let (f, mut m) = demo();
+    m.set_time_range(ticks(0, BAR));
+    f.set_edit_error(Some(VizError::Model {
+        message: "Not now.".into(),
+    }));
+    f.clear_calls();
+    is(
+        &failure(go("transport.loop_to_selection", &mut m)),
+        ErrorCode::Failed,
+        "Not now.",
+    );
+    assert!(!m.set_loop_range_and_loop(3, ticks(0, BAR)));
+    assert_eq!(m.status(), Some("Not now."));
+    assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+    assert!(!m.looping() && !f.looped());
+}
+
+#[test]
+fn set_and_clear_from_the_channel_leave_loop_alone() {
+    for looping in [false, true] {
+        let (f, mut m) = demo();
+        if looping {
+            go("transport.loop", &mut m).unwrap();
+        }
+        f.clear_calls();
+        run("transport.set_loop_range", &set_range(0, BAR), &mut m).unwrap();
+        assert_eq!(m.loop_range(), Some(ticks(0, BAR)));
+        run("transport.clear_loop_range", &[], &mut m).unwrap();
+        assert_eq!(m.loop_range(), None);
+        assert_eq!(loop_edits(&f), [(3, Some(ticks(0, BAR))), (3, None)]);
+        assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+        assert_eq!((m.looping(), f.looped()), (looping, looping));
+        // The model's own call leaves it too.
+        assert!(m.set_loop_range(3, Some(ticks(BAR, 2 * BAR))));
+        assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+        assert_eq!(m.looping(), looping);
+    }
+}
+
+#[test]
+fn clear_loop_range_is_enabled_only_with_a_range() {
+    let (f, mut m) = demo();
+    assert!(!enabled("transport.clear_loop_range", &m));
+    assert!(enabled("transport.set_loop_range", &m));
+    run("transport.set_loop_range", &set_range(BAR, 2 * BAR), &mut m).unwrap();
+    assert!(enabled("transport.clear_loop_range", &m));
+    perform_from_menu("transport.clear_loop_range", &mut m).unwrap();
+    assert_eq!(loop_edits(&f).last(), Some(&(3, None)));
+    assert_eq!(m.loop_range(), None);
+    assert!(!enabled("transport.clear_loop_range", &m));
+    assert_eq!(m.snapshot().undo_label.as_deref(), Some("Set Loop Range"));
+    // A text field holds no key of theirs: they stay enabled.
+    run("transport.set_loop_range", &set_range(BAR, 2 * BAR), &mut m).unwrap();
+    m.set_time_range(ticks(0, BAR));
+    m.begin_text_editing("track-rename");
+    for id in [
+        "transport.set_loop_range",
+        "transport.clear_loop_range",
+        "transport.loop_to_selection",
+    ] {
+        assert!(enabled(id, &m), "{id}");
+    }
+    m.end_text_editing("track-rename");
+    // No sequence shown: none of them.
+    m.select(None);
+    for id in [
+        "transport.set_loop_range",
+        "transport.clear_loop_range",
+        "transport.loop_to_selection",
+    ] {
+        assert!(!enabled(id, &m), "{id}");
+    }
+}
+
+#[test]
+fn the_default_loop_is_bar_1_to_the_end() {
+    let (f, mut m) = demo();
+    assert_eq!(m.default_loop(), Some(ticks(0, BAR)));
+    f.set_length(3, 0);
+    let mut m0 = DocumentModel::new(f.clone()).unwrap();
+    assert_eq!(m0.selected_seq(), Some(3));
+    assert_eq!(m0.default_loop(), None);
+    m0.select(None);
+    assert_eq!(m0.default_loop(), None);
+    m.select(None);
+    assert_eq!(m.loop_range(), None);
+}
+
+#[test]
+fn set_loop_range_over_the_channel_checks_its_ends() {
+    let (f, mut m) = demo();
+    for (start, end) in [(BAR, BAR), (2 * BAR, BAR)] {
+        is(
+            &failure(run(
+                "transport.set_loop_range",
+                &set_range(start, end),
+                &mut m,
+            )),
+            ErrorCode::InvalidParams,
+            "End must be after Start.",
+        );
+    }
+    let only_start = vec![int("start", 0)];
+    assert_eq!(
+        failure(run("transport.set_loop_range", &only_start, &mut m)).code,
+        ErrorCode::InvalidParams
+    );
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+
+    // `seq` defaults to the shown sequence; another is named.
+    run("transport.set_loop_range", &set_range(0, BAR), &mut m).unwrap();
+    let mut other = set_range(BAR, 2 * BAR);
+    other.push(int("seq", 1));
+    run("transport.set_loop_range", &other, &mut m).unwrap();
+    run("transport.clear_loop_range", &[int("seq", 1)], &mut m).unwrap();
+    assert_eq!(
+        loop_edits(&f),
+        [
+            (3, Some(ticks(0, BAR))),
+            (1, Some(ticks(BAR, 2 * BAR))),
+            (1, None),
+        ]
+    );
+    assert_eq!(m.loop_range(), Some(ticks(0, BAR)), "the shown one's");
+
+    let mut unknown = set_range(0, BAR);
+    unknown.push(int("seq", 99));
+    is(
+        &failure(run("transport.set_loop_range", &unknown, &mut m)),
+        ErrorCode::Failed,
+        "There is no sequence 99.",
+    );
+    is(
+        &failure(run("transport.clear_loop_range", &[int("seq", 99)], &mut m)),
+        ErrorCode::Failed,
+        "There is no sequence 99.",
+    );
+    m.select(None);
+    is(
+        &failure(run("transport.set_loop_range", &set_range(0, BAR), &mut m)),
+        ErrorCode::Unavailable,
+        "Select a sequence first.",
+    );
+    assert_eq!(loop_edits(&f).len(), 3);
+}
+
+#[test]
+fn the_fake_refuses_a_loop_range_while_recording() {
+    use vizdaw_app::DocSession;
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneInputRow, SequenceEdit};
+    use vizdaw_ffi::session::{RECORDING_LANES, RECORDING_LOOP};
+    let (f, _) = demo();
+    let mut l = support::lane_row(30, "Vocal", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.toggle_record().unwrap();
+    let set = EditCommand::Sequence {
+        edit: SequenceEdit::SetLoopRange {
+            seq: 3,
+            range: Some(ticks(0, BAR)),
+        },
+    };
+    let busy = |message: &str| VizError::Busy {
+        message: message.into(),
+    };
+    assert_eq!(
+        format!("{:?}", f.edit(set.clone()).unwrap_err()),
+        format!("{:?}", busy(RECORDING_LOOP))
+    );
+    let arm = EditCommand::Lane {
+        edit: LaneEdit::SetFlags {
+            seq: 3,
+            lane: 30,
+            mute: None,
+            solo: None,
+            arm: Some(false),
+        },
+    };
+    assert_eq!(
+        format!("{:?}", f.edit(arm).unwrap_err()),
+        format!("{:?}", busy(RECORDING_LANES)),
+        "a lanes change keeps its own words"
+    );
+    assert!(!m.set_loop_range(3, None));
+    assert_eq!(m.status(), Some(RECORDING_LOOP));
+    m.set_time_range(ticks(0, BAR));
+    for (id, args) in [
+        ("transport.set_loop_range", set_range(0, BAR)),
+        ("transport.clear_loop_range", vec![]),
+        ("transport.loop_to_selection", vec![]),
+    ] {
+        is(
+            &failure(run(id, &args, &mut m)),
+            ErrorCode::Busy,
+            RECORDING_LOOP,
+        );
+    }
+    assert!(loop_edits(&f).is_empty(), "{:?}", f.edits());
+    assert!(!m.looping());
+    // After Stop it goes through.
+    m.toggle_record().unwrap();
+    run("transport.set_loop_range", &set_range(0, BAR), &mut m).unwrap();
+    assert_eq!(loop_edits(&f), [(3, Some(ticks(0, BAR)))]);
 }

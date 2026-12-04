@@ -332,6 +332,31 @@ fn track_command(p: &Planned) -> Result<core_model::command::Command, VizError> 
     crate::edit::to_command(&EditCommand::Lane { edit })
 }
 
+/// The core-model command `transport.set_loop_range` or
+/// `transport.clear_loop_range` builds (slice s88 Task 10), as
+/// `Session::edit` does: the plan names the sequence.
+fn loop_range_command(p: &Planned) -> Result<core_model::command::Command, VizError> {
+    use crate::edit::{EditCommand, SequenceEdit};
+    use crate::selection::TickRange;
+    let int = |name: &str| match p.args.iter().find(|(n, _)| n == name) {
+        Some((_, ArgValue::Int(i))) => Ok(*i),
+        _ => Err(model(format!("{}: name the sequence's `{name}`", p.id))),
+    };
+    let seq = u64::try_from(int("seq")?)
+        .map_err(|_| model(format!("{}: `seq` is out of range", p.id)))?;
+    let range = if p.id == "transport.set_loop_range" {
+        Some(TickRange {
+            start: int("start")?,
+            end: int("end")?,
+        })
+    } else {
+        None
+    };
+    crate::edit::to_command(&EditCommand::Sequence {
+        edit: SequenceEdit::SetLoopRange { seq, range },
+    })
+}
+
 /// The core-model command the strip's Colour menu builds (plan 8b Ruling
 /// 3): `none` clears the colour.
 fn colour_command(p: &Planned) -> Result<core_model::command::Command, VizError> {
@@ -780,6 +805,14 @@ pub fn preview_items(
                 let before = h.doc().clone();
                 h.execute(&cmd, &filter)?;
                 out.extend(own_rows(diff::describe(&before, h.doc())));
+            }
+            // Slice s88 Task 10: the sequence's item ("loop set to …"),
+            // which is the composer's work.
+            "transport.set_loop_range" | "transport.clear_loop_range" => {
+                let cmd = loop_range_command(p)?;
+                let before = h.doc().clone();
+                h.execute(&cmd, &filter)?;
+                out.extend(rows(diff::describe(&before, h.doc()), true));
             }
             id if crate::chores::PREVIEWABLE_CHORES.contains(&id) => {
                 // Ruling 3: every note or marker change is the composer's

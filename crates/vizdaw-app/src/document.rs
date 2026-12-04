@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::BlockRow;
-use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneRef};
+use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneRef, SequenceEdit};
 use vizdaw_ffi::events::{EventRow, SequenceInfo};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, TransportState};
@@ -899,6 +899,58 @@ impl DocumentModel {
             Ok(()) => self.looping = !self.looping,
             Err(e) => self.alert = Some(AlertItem::from_error(&e, "Loop Failed")),
         }
+    }
+
+    /// The shown sequence's loop range, if one is set.
+    pub fn loop_range(&self) -> Option<TickRange> {
+        self.sequence_info(self.selected_seq()?)?.loop_range
+    }
+
+    /// Bar 1 to the shown sequence's length; None for a length of 0 or no
+    /// sequence.
+    pub fn default_loop(&self) -> Option<TickRange> {
+        let seq = self.selected_seq()?;
+        let row = self.snapshot.sequences.iter().find(|q| q.id == seq)?;
+        (row.length_ticks > 0).then_some(TickRange {
+            start: 0,
+            end: row.length_ticks,
+        })
+    }
+
+    /// One undo step "Set Loop Range" on `seq` (`None` clears it); false
+    /// with the status saying why. Loop's switch stays as it is.
+    pub fn set_loop_range(&mut self, seq: u64, range: Option<TickRange>) -> bool {
+        self.edit(EditCommand::Sequence {
+            edit: SequenceEdit::SetLoopRange { seq, range },
+        })
+    }
+
+    /// The range edit as [`DocumentModel::set_loop_range`]; when it
+    /// succeeded, Loop is turned on if it was off (owner: a new brace, Set
+    /// Loop to Selection). Loop's on/off is session state, not an undo
+    /// step, as for the Loop button: a failure to turn it on is the alert
+    /// "Loop Failed", and the range stays set.
+    pub fn set_loop_range_and_loop(&mut self, seq: u64, range: TickRange) -> bool {
+        if !self.set_loop_range(seq, Some(range)) {
+            return false;
+        }
+        if !self.looping {
+            self.toggle_loop();
+        }
+        true
+    }
+
+    /// The time selection as the shown sequence's range, through
+    /// [`DocumentModel::set_loop_range_and_loop`]; [`NEEDS_RANGE`] without
+    /// one.
+    ///
+    /// [`NEEDS_RANGE`]: crate::references::NEEDS_RANGE
+    pub fn loop_to_selection(&mut self) -> bool {
+        let (Some(seq), Some(range)) = (self.selected_seq(), self.selection.time_range) else {
+            self.status = Some(crate::references::NEEDS_RANGE.into());
+            return false;
+        };
+        self.set_loop_range_and_loop(seq, range)
     }
 
     /// Moves the transport to `tick` (a click in a ruler); a failure is the

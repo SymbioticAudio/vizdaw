@@ -1632,3 +1632,97 @@ fn token_dies_with_save_as() {
     assert_eq!(message(take(&u, p.token, plan()).unwrap_err()), USED);
     u.close().unwrap();
 }
+
+fn loop_range_of(s: &Session) -> Option<(i64, i64)> {
+    s.sequence_info(first_seq(s))
+        .unwrap()
+        .loop_range
+        .map(|r| (r.start, r.end))
+}
+
+/// Slice s88 Task 10 (preflight F2): the core previews the loop range's
+/// set and clear on its clone, as the sequence's item, and changes
+/// nothing.
+#[test]
+fn a_loop_range_previews_as_its_sequences_item() {
+    const BAR: u64 = 61_440;
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, pkg) = saved(dir.path());
+    let seq = first_seq(&s);
+    let name = s.snapshot().unwrap().sequences[0].name.clone();
+    let thing = format!("Sequence 1, {name}");
+    let set = |start: u64, end: u64| {
+        planned(
+            "transport.set_loop_range",
+            vec![int("seq", seq), int("start", start), int("end", end)],
+        )
+    };
+    let clear = planned("transport.clear_loop_range", vec![int("seq", seq)]);
+
+    let p = preview(&s, &pkg, vec![set(2 * BAR, 4 * BAR)]);
+    assert_eq!(
+        p.items,
+        vec![row(&thing, "loop set to 3.1.0 to 5.1.0", true)]
+    );
+    assert!(p.needs_yes);
+    assert_eq!(loop_range_of(&s), None, "the preview set nothing");
+
+    // Set then cleared in one plan: both items, worked out in order.
+    let p = preview(&s, &pkg, vec![set(2 * BAR, 4 * BAR), clear.clone()]);
+    assert_eq!(
+        p.items,
+        vec![
+            row(&thing, "loop set to 3.1.0 to 5.1.0", true),
+            row(&thing, "loop range removed", true),
+        ]
+    );
+
+    // With a range set by hand, Clear previews its removal.
+    s.edit(
+        EditCommand::Sequence {
+            edit: vizdaw_ffi::edit::SequenceEdit::SetLoopRange {
+                seq,
+                range: Some(vizdaw_ffi::selection::TickRange {
+                    start: 0,
+                    end: BAR as i64,
+                }),
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let p = preview(&s, &pkg, vec![clear]);
+    assert_eq!(p.items, vec![row(&thing, "loop range removed", true)]);
+    assert_eq!(loop_range_of(&s), Some((0, BAR as i64)));
+
+    // A range that ends before it starts, an unknown sequence and a plan
+    // without `seq` are refused, changing nothing.
+    let before = untouched(&s, &pkg);
+    for plan in [
+        set(4 * BAR, 2 * BAR),
+        set(BAR, BAR),
+        planned(
+            "transport.set_loop_range",
+            vec![int("seq", 999_999), int("start", 0), int("end", BAR)],
+        ),
+        planned(
+            "transport.set_loop_range",
+            vec![int("start", 0), int("end", BAR)],
+        ),
+        planned("transport.clear_loop_range", vec![]),
+    ] {
+        let id = plan.id.clone();
+        let e = s.co_producer_preview(vec![plan]).unwrap_err();
+        assert!(matches!(e, VizError::Model { .. }), "{id}: {e:?}");
+    }
+    let e = s
+        .co_producer_preview(vec![planned("transport.clear_loop_range", vec![])])
+        .unwrap_err();
+    assert_eq!(
+        message(e),
+        "transport.clear_loop_range: name the sequence's `seq`"
+    );
+    assert_eq!(untouched(&s, &pkg), before);
+    s.close().unwrap();
+}

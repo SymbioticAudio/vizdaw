@@ -144,6 +144,7 @@ const CHANGE: &[&str] = &[
     "mixer.assign_vca",
     "mixer.unassign_vca",
     "mixer.set_vca",
+    "transport.set_loop_range",
 ];
 const REMOVE: &[&str] = &[
     "track.delete",
@@ -157,6 +158,7 @@ const REMOVE: &[&str] = &[
     "mixer.remove_bus",
     "mixer.delete_group",
     "mixer.delete_vca",
+    "transport.clear_loop_range",
 ];
 /// Spec §6.5's refused commands (the layout `ui.*` included).
 const SPEC_REFUSED: &[&str] = &[
@@ -216,8 +218,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        240,
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems"
+        243,
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -1711,6 +1713,8 @@ fn chore_commands_have_their_class() {
             "mixer.unassign_vca",
             "mixer.set_vca",
             "mixer.delete_vca",
+            "transport.set_loop_range",
+            "transport.clear_loop_range",
         ]
     );
 }
@@ -2856,8 +2860,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        43,
-        "8e adds automation.write; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument"
+        45,
+        "8e adds automation.write; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]
@@ -3758,4 +3762,107 @@ fn vca_automation_is_refused_plainly() {
         let m = registry::automation_target(odd).unwrap_err();
         assert!(m.starts_with("must be fader:"), "{odd}: {m}");
     }
+}
+
+/// Slice s88 Task 10: the loop range's set and clear preview, each naming
+/// its sequence; Set Loop to Selection is the composer's alone.
+#[test]
+fn loop_range_commands_preview_with_a_sequence() {
+    const SET: &str = "transport.set_loop_range";
+    const CLEAR: &str = "transport.clear_loop_range";
+    for (id, class, title, menu_item) in [
+        (SET, Class::Change, "Set Loop Range", false),
+        (CLEAR, Class::Remove, "Clear Loop Range", true),
+        (
+            "transport.loop_to_selection",
+            Class::Refused,
+            "Set Loop to Selection",
+            true,
+        ),
+    ] {
+        let c = registry::find(id).unwrap();
+        assert_eq!((c.class, c.menu, c.title), (class, "Transport", title));
+        assert_eq!(c.menu_item, menu_item, "{id}");
+        assert!(c.document, "{id}");
+        assert_eq!(c.shortcut, None, "{id}");
+    }
+    // Right after Loop, in this order.
+    let ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).collect();
+    let at = ids.iter().position(|i| *i == "transport.loop").unwrap();
+    assert_eq!(
+        ids[at + 1..at + 4],
+        [SET, CLEAR, "transport.loop_to_selection"]
+    );
+    let names = |id: &str| -> Vec<(&str, bool)> {
+        registry::find(id)
+            .unwrap()
+            .params
+            .iter()
+            .map(|p| (p.name, p.required))
+            .collect()
+    };
+    assert_eq!(names(SET), [("seq", false), ("start", true), ("end", true)]);
+    assert_eq!(names(CLEAR), [("seq", false)]);
+    assert!(names("transport.loop_to_selection").is_empty());
+
+    for id in [SET, CLEAR] {
+        assert!(PREVIEWABLE.contains(&id), "{id}");
+    }
+    assert!(!PREVIEWABLE.contains(&"transport.loop_to_selection"));
+    let set = json!({"seq": 0, "start": 2 * 61_440, "end": 4 * 61_440});
+    let clear = json!({"seq": 0});
+    for (id, params) in [(SET, set.clone()), (CLEAR, clear.clone())] {
+        assert_eq!(
+            preview(json!([{"id": id, "params": params}])),
+            Ok(()),
+            "{id}"
+        );
+        let m = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::NotAllowed,
+        );
+        assert_eq!(
+            m,
+            format!(
+                "{id} changes your work: preview it with co_producer.preview and apply it with the composer's yes."
+            )
+        );
+    }
+    // Without `seq` a plan could land on whichever sequence is shown.
+    for (id, params) in [
+        (SET, json!({"start": 0, "end": 61_440})),
+        (CLEAR, json!({})),
+    ] {
+        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{id}: {}", e.message);
+        assert_eq!(e.message, format!("{id}: name the sequence's `seq`"));
+    }
+    let m = assert_code(
+        "command.run",
+        json!({"id": "transport.loop_to_selection"}),
+        ErrorCode::NotAllowed,
+    );
+    assert_eq!(m, "Co-Producer cannot run transport.loop_to_selection.");
+    let e = preview(json!([{"id": "transport.loop_to_selection"}])).unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotAllowed);
+    assert_eq!(
+        e.message,
+        "Co-Producer cannot run transport.loop_to_selection."
+    );
+    // Hostile ends are refused before the app sees them.
+    let mut cases = Vec::new();
+    for name in ["start", "end"] {
+        cases.push(with(&set, name, Value::Null));
+        for bad in [json!(-1), json!("0"), json!(2.5), json!((1_i64 << 40) + 1)] {
+            cases.push(with(&set, name, bad));
+        }
+    }
+    for bad in [json!(-1), json!("0"), json!(u64::MAX)] {
+        cases.push(with(&set, "seq", bad.clone()));
+        all_invalid(CLEAR, &[with(&clear, "seq", bad)]);
+    }
+    cases.push(with(&set, "on", json!(true)));
+    all_invalid(SET, &cases);
+    all_invalid(CLEAR, &[with(&clear, "start", json!(0))]);
 }

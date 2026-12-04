@@ -86,6 +86,9 @@ struct State {
     span: Option<TickRange>,
     marker_ticks: Vec<i64>,
     infos: HashMap<u64, SequenceInfo>,
+    /// Each loop range edit's sequence and the range it replaced, for
+    /// Undo (the fake keeps no other undo).
+    loop_undo: Vec<(u64, Option<TickRange>)>,
     blocks: HashMap<(u64, u64), Vec<BlockRow>>,
     events: HashMap<(u64, u64), Vec<EventRow>>,
     plays_from: Vec<(u64, i64, Option<i64>)>,
@@ -692,6 +695,7 @@ impl FakeSession {
             span: None,
             marker_ticks: vec![],
             infos: HashMap::new(),
+            loop_undo: vec![],
             blocks: HashMap::new(),
             events: HashMap::new(),
             plays_from: vec![],
@@ -2605,6 +2609,13 @@ impl DocSession for FakeSession {
             return Err(e);
         }
         s.calls.push("undo".into());
+        // Like the core: undoing a loop range step puts the old range back.
+        if s.snap.undo_label.as_deref() == Some("Set Loop Range")
+            && let Some((seq, range)) = s.loop_undo.pop()
+            && let Some(info) = s.infos.get_mut(&seq)
+        {
+            info.loop_range = range;
+        }
         Ok(Self::command_result(&mut s))
     }
     fn redo(&self) -> Result<DocSnapshot, VizError> {
@@ -2781,6 +2792,13 @@ impl DocSession for FakeSession {
                 message: vizdaw_ffi::session::RECORDING_LANES.into(),
             });
         }
+        // As the core's: the loop range waits for Stop, with its own words
+        // (slice s88 preflight F8).
+        if s.rec.pass.is_some() && vizdaw_ffi::edit::sets_loop_range(&cmd) {
+            return Err(VizError::Busy {
+                message: vizdaw_ffi::session::RECORDING_LOOP.into(),
+            });
+        }
         // Select and Modify, as the core's: templates by name, the last
         // modification for Modify Again.
         match &cmd {
@@ -2823,6 +2841,9 @@ impl DocSession for FakeSession {
                 ReferenceEdit::Flatten { .. } => "Flatten Reference",
                 ReferenceEdit::SetParams { .. } => "Set Reference Parameters",
             }),
+            EditCommand::Sequence {
+                edit: SequenceEdit::SetLoopRange { .. },
+            } => Some("Set Loop Range"),
             _ => None,
         };
         // Like the core: marking a lane gives it (or takes away) its drum
@@ -2899,13 +2920,14 @@ impl DocSession for FakeSession {
                 _ => {}
             }
         }
-        // As the core's: the tempo, meter and marker maps take the edit,
-        // so the next `sequence_info` answers with it.
+        // As the core's: the tempo, meter and marker maps and the loop
+        // range take the edit, so the next `sequence_info` answers with it.
         if let EditCommand::Sequence { edit } = &cmd {
             let seq = match edit {
                 SequenceEdit::SetTempo { seq, .. }
                 | SequenceEdit::SetMeter { seq, .. }
-                | SequenceEdit::SetMarkers { seq, .. } => Some(*seq),
+                | SequenceEdit::SetMarkers { seq, .. }
+                | SequenceEdit::SetLoopRange { seq, .. } => Some(*seq),
                 _ => None,
             };
             if let Some(seq) = seq
@@ -2915,6 +2937,10 @@ impl DocSession for FakeSession {
                     SequenceEdit::SetTempo { tempo, .. } => info.tempo = tempo.clone(),
                     SequenceEdit::SetMeter { meter, .. } => info.meter = meter.clone(),
                     SequenceEdit::SetMarkers { markers, .. } => info.markers = markers.clone(),
+                    SequenceEdit::SetLoopRange { range, .. } => {
+                        s.loop_undo.push((seq, info.loop_range));
+                        info.loop_range = *range;
+                    }
                     _ => {}
                 }
                 s.infos.insert(seq, info);

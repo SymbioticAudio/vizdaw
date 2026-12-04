@@ -10968,3 +10968,104 @@ fn gpui_the_keyboard_follows_the_arrangement_and_refuses_its_main_port() {
     );
     app.quit();
 }
+
+/// Every value of key `key` anywhere in `v`.
+fn values_of<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                if k == key {
+                    out.push(x);
+                }
+                values_of(x, key, out);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| values_of(x, key, out)),
+        _ => {}
+    }
+}
+
+/// Slice s88 Task 10: a loop range set over the channel is one undo step,
+/// Loop plays it (the real core, offline audio), a save keeps it in
+/// format 13, and Undo clears it.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_loops_a_set_range_over_the_channel() {
+    const START: i64 = 61_440;
+    const END: i64 = 122_880;
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let range = json!({"start": START, "end": END});
+    let r = run_in(&mut app, &w, "transport.set_loop_range", range.clone());
+    assert_eq!(r["undo"], "Set Loop Range", "{r}");
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(d["loop_range"], range, "{d}");
+    assert_eq!(d["undo"], "Set Loop Range", "{d}");
+
+    // Locate to 110000 (2.4.155 in the demo's 4/4) in the Position field.
+    app.call(
+        "command.run",
+        json!({"id": "ui.set_transport_bar", "window": w,
+               "params": {"items": "cluster,position_field"}}),
+    );
+    let n = wait_for_node(&mut app, &w, "Position");
+    app.call("ui.click", json!({"window": w, "element": n["id"]}));
+    app.call("ui.key", json!({"window": w, "text": "2.4.155\n"}));
+    wait_for_tick(&mut app, &w, 110_000);
+
+    run_in(&mut app, &w, "transport.loop", json!({"on": true}));
+    run_in(&mut app, &w, "transport.play", json!({}));
+    app.wait(&w, json!({"condition": "playing"}));
+    // Poll until the playhead wraps (a tick below 70000 after one above
+    // 110000), then until it wraps once more: every tick after the first
+    // wrap is inside the range.
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    let mut seen: Vec<i64> = Vec::new();
+    let mut wraps = 0;
+    while wraps < 2 {
+        let t = app.call("state.get", json!({"target": "transport", "window": w}));
+        assert_eq!(t["playing"], true, "{t} after {seen:?}");
+        let tick = t["tick"].as_i64().unwrap();
+        if let Some(&last) = seen.last() {
+            let wrapped = if wraps == 0 {
+                last > 110_000 && tick < 70_000
+            } else {
+                tick < last
+            };
+            if wrapped {
+                wraps += 1;
+            }
+        }
+        if wraps > 0 {
+            assert!(
+                (START..END).contains(&tick),
+                "tick {tick} left the range after the wrap: {seen:?}"
+            );
+        }
+        seen.push(tick);
+        assert!(
+            Instant::now() < deadline,
+            "no two wraps within {WAIT_MS} ms: {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    run_in(&mut app, &w, "transport.stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+
+    let path = home.path().join("Loop.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": path}));
+    let project: Value =
+        serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap();
+    assert_eq!(project["version"], 13);
+    let mut ranges = Vec::new();
+    values_of(&project, "loop_range", &mut ranges);
+    assert_eq!(ranges, [&range], "the shown sequence's range alone");
+
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    assert!(
+        d.as_object().unwrap().contains_key("loop_range") && d["loop_range"].is_null(),
+        "{d}"
+    );
+    app.quit();
+}

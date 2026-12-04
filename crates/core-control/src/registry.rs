@@ -1875,6 +1875,35 @@ const GRID_NAMES: &[&str] = &["1/4", "1/8", "1/16", "1/32", "1/8t", "1/16t"];
 /// The latest tick a note chore or a marker takes.
 const MAX_TICK: i64 = 1 << 40;
 
+/// The loop range commands' sequence (slice s88 Task 10).
+const LOOP_SEQ: ParamSpec = opt_id_param("seq", "The sequence (default: the shown one).");
+
+/// `transport.clear_loop_range`.
+const LOOP_SEQ_PARAMS: &[ParamSpec] = &[LOOP_SEQ];
+
+/// `transport.set_loop_range`: the range's ends, `end` exclusive.
+const SET_LOOP_RANGE_PARAMS: &[ParamSpec] = &[
+    LOOP_SEQ,
+    ParamSpec {
+        name: "start",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: true,
+        help: "In ticks.",
+    },
+    ParamSpec {
+        name: "end",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: true,
+        help: "In ticks.",
+    },
+];
+
 /// A required sequence ID (plan 8c Rulings 2 and 4). A song's first
 /// sequence is 0, so 0 is allowed (plan 8c Task 2).
 const CHORE_SEQ: ParamSpec = ParamSpec {
@@ -3306,6 +3335,38 @@ pub const COMMANDS: &[CommandSpec] = &[
         params: ON,
         ..cmd("transport.loop", "Transport", "Loop", Some("L"), true)
     },
+    // Slice s88 Task 10: the shown (or named) sequence's loop range. Set
+    // and Clear leave Loop's switch alone; Set Loop to Selection turns it
+    // on, so it is the composer's alone.
+    CommandSpec {
+        class: Class::Change,
+        params: SET_LOOP_RANGE_PARAMS,
+        ..key_only(cmd(
+            "transport.set_loop_range",
+            "Transport",
+            "Set Loop Range",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: LOOP_SEQ_PARAMS,
+        ..cmd(
+            "transport.clear_loop_range",
+            "Transport",
+            "Clear Loop Range",
+            None,
+            true,
+        )
+    },
+    cmd(
+        "transport.loop_to_selection",
+        "Transport",
+        "Set Loop to Selection",
+        None,
+        true,
+    ),
     CommandSpec {
         params: ON,
         ..cmd("transport.overdub", "Transport", "Overdub", Some("O"), true)

@@ -8,7 +8,8 @@ use core_control::registry::{self, ArgValue};
 use core_control::{ControlError, ErrorCode};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::edit::{EditCommand, LaneEdit};
-use vizdaw_ffi::session::RECORDING_LANES;
+use vizdaw_ffi::selection::TickRange;
+use vizdaw_ffi::session::{RECORDING_LANES, RECORDING_LOOP};
 use vizdaw_ffi::snapshot::LaneRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
@@ -25,6 +26,7 @@ use crate::mixer::commands::{SELECTION_FILLED, SUSPEND, mode_of, suspend};
 use crate::mixer::strips_text;
 pub use crate::modify_commands::MODIFY_COMMANDS;
 use crate::prefs::Prefs;
+use crate::references::NEEDS_RANGE;
 pub use crate::region_commands::REGION_COMMANDS;
 use crate::region_commands::SET_FADE_SHAPE;
 use crate::select_modify::model::HIDDEN_SELECTION;
@@ -173,6 +175,9 @@ pub const TRANSPORT_COMMANDS: &[&str] = &[
     "transport.previous_marker",
     "transport.next_marker",
     "transport.loop",
+    "transport.set_loop_range",
+    "transport.clear_loop_range",
+    "transport.loop_to_selection",
     "transport.go_position",
     "transport.go_edit_in",
     "transport.record",
@@ -253,6 +258,21 @@ pub const APP_COMMANDS: &[&str] = &[
     "audio.set",
     "ui.theme",
 ];
+
+/// The loop range commands (slice s88 Task 10). They have no key of
+/// their own, so a text field never holds them.
+const LOOP_RANGE_COMMANDS: &[&str] = &[
+    "transport.set_loop_range",
+    "transport.clear_loop_range",
+    "transport.loop_to_selection",
+];
+
+/// What a key bound to Set Loop Range says: it has no range to give.
+pub const LOOP_RANGE_NEEDS: &str = "Set Loop Range needs a start and an end.";
+/// Set Loop Range with its ends the wrong way round, or equal.
+pub const LOOP_END_FIRST: &str = "End must be after Start.";
+/// A loop range edit refused with no word from the core.
+const LOOP_RANGE_REFUSED: &str = "The loop range was refused.";
 
 /// Why a bare transport key does nothing while a field is typed in.
 pub const TEXT_FIELD_HAS_KEYBOARD: &str = "A text field has the keyboard.";
@@ -1150,6 +1170,7 @@ fn types_text(id: &str) -> bool {
             | "transport.arm_previous"
             | "transport.arm_next"
     ) && !CLICK_COMMANDS.contains(&id)
+        && !LOOP_RANGE_COMMANDS.contains(&id)
 }
 
 /// Whether a transport command can run now (its menu item is enabled).
@@ -1169,6 +1190,8 @@ fn transport_enabled(id: &str, doc: &DocumentModel) -> bool {
         "transport.return_to_start" => seq && doc.return_key_enabled(),
         "transport.go_position" | "transport.go_edit_in" | "transport.go_punch" => true,
         "transport.overdub" | "transport.punch" => true,
+        "transport.clear_loop_range" => doc.loop_range().is_some(),
+        "transport.loop_to_selection" => seq && doc.selection().time_range.is_some(),
         // Locators need no sequence, as in `run`.
         _ if locator(id).is_some() => true,
         _ => seq,
@@ -1204,6 +1227,7 @@ fn transport_from_menu(id: &str, doc: &mut DocumentModel) -> Result<Ran, Control
         // A key or menu item has no argument to give.
         "transport.set_click_level" => Err(refused(doc, unavailable(CLICK_LEVEL_NEEDS))),
         "transport.set_click_mode" => Err(refused(doc, unavailable(CLICK_MODE_NEEDS))),
+        "transport.set_loop_range" => Err(refused(doc, unavailable(LOOP_RANGE_NEEDS))),
         _ => run_transport(id, &[], doc).map_err(|e| refused(doc, e)),
     }
 }
@@ -1296,6 +1320,7 @@ fn run_transport(
                 *flag = on.unwrap_or(!*flag);
             });
         }
+        _ if LOOP_RANGE_COMMANDS.contains(&id) => run_loop_range(id, args, doc)?,
         _ if locator(id).is_some() => {
             if let Some(e) = text_gate(doc) {
                 return Err(e);
@@ -1307,6 +1332,60 @@ fn run_transport(
         _ => run_key_command(id, doc)?,
     }
     Ok(ran(doc))
+}
+
+/// Set Loop Range, Clear Loop Range or Set Loop to Selection on the named
+/// (`seq`) or shown sequence: one undo step "Set Loop Range". Only Set
+/// Loop to Selection turns Loop on. An open drag is `unavailable`; a
+/// recording, read fresh, is `busy` [`RECORDING_LOOP`] with the status
+/// line saying so; the core's refusal is `failed` with its words.
+fn run_loop_range(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<(), ControlError> {
+    let Some(seq) = number(id, args, "seq")?.or(doc.selected_seq()) else {
+        return Err(unavailable(NO_SEQUENCE));
+    };
+    if !doc.snapshot().sequences.iter().any(|q| q.id == seq) {
+        return Err(failed(format!("There is no sequence {seq}.")));
+    }
+    let tick = |name: &str| -> Result<Option<i64>, ControlError> {
+        Ok(number(id, args, name)?.and_then(|t| i64::try_from(t).ok()))
+    };
+    let range = match id {
+        "transport.set_loop_range" => {
+            let (Some(start), Some(end)) = (tick("start")?, tick("end")?) else {
+                return Err(ControlError::params(id, "give `start` and `end`"));
+            };
+            if end <= start {
+                return Err(ControlError::new(ErrorCode::InvalidParams, LOOP_END_FIRST));
+            }
+            Some(TickRange { start, end })
+        }
+        "transport.loop_to_selection" if doc.selection().time_range.is_none() => {
+            return Err(unavailable(NEEDS_RANGE));
+        }
+        _ => None,
+    };
+    if doc.gesture_open() {
+        return Err(unavailable(GESTURE_OPEN));
+    }
+    doc.refresh_record(true);
+    if doc.record().is_recording() {
+        doc.set_status(Some(RECORDING_LOOP.into()));
+        return Err(ControlError::new(ErrorCode::Busy, RECORDING_LOOP));
+    }
+    let done = if id == "transport.loop_to_selection" {
+        doc.loop_to_selection()
+    } else {
+        doc.set_loop_range(seq, range)
+    };
+    if !done {
+        let message = doc.status().filter(|s| !s.is_empty());
+        return Err(failed(message.unwrap_or(LOOP_RANGE_REFUSED)));
+    }
+    Ok(())
 }
 
 /// One of the click commands with the channel's `args` as given: the
