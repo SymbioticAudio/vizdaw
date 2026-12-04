@@ -488,3 +488,48 @@ fn length_covers_whole_bars() {
     let (s, _, _) = compile_all(&doc, seq, &CompileOptions::new(44_100.0));
     assert_eq!(s.length_frames, 2 * 88_200);
 }
+
+/// The sequence's loop range is the schedule's loop, in frames (slice s88
+/// Task 9), past the sequence's end too; a pickup moves it as it moves
+/// bar 1. Without a range the loop is bar 1 to the end, as before.
+#[test]
+fn a_set_range_is_the_schedules_loop() {
+    let (doc, seq) = one_bar();
+    let opts = CompileOptions::new(48_000.0);
+    let (s, _, _) = compile_all(&doc, seq, &opts);
+    assert_eq!(s.loop_range, Some((0, 96_000)));
+    let ranged = core_model::command::apply(
+        &doc,
+        &Command::Sequence(SequenceCmd::SetLoopRange {
+            seq,
+            range: Some(core_model::sequence::LoopRange {
+                start: Tick(BAR),
+                end: Tick(3 * BAR),
+            }),
+        }),
+    )
+    .unwrap()
+    .doc;
+    let (s, _, _) = compile_all(&ranged, seq, &opts);
+    assert_eq!(s.length_frames, 96_000);
+    assert_eq!(s.loop_range, Some((96_000, 288_000)));
+    let picked_up = core_model::command::apply(
+        &ranged,
+        &Command::Sequence(SequenceCmd::SetStartOffset {
+            seq,
+            offset: Tick(Q),
+        }),
+    )
+    .unwrap()
+    .doc;
+    let (s, _, _) = compile_all(&picked_up, seq, &opts);
+    assert_eq!(s.loop_range, Some((120_000, 312_000)));
+    let cleared = core_model::command::apply(
+        &ranged,
+        &Command::Sequence(SequenceCmd::SetLoopRange { seq, range: None }),
+    )
+    .unwrap()
+    .doc;
+    let (s, _, _) = compile_all(&cleared, seq, &opts);
+    assert_eq!(s.loop_range, Some((0, 96_000)));
+}

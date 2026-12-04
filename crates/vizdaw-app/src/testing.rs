@@ -1194,6 +1194,7 @@ impl FakeSession {
                 minor: false,
             }],
             markers: vec![],
+            loop_range: None,
             generated: false,
         })
     }
@@ -5485,6 +5486,7 @@ pub fn four_four(seq: u64) -> SequenceInfo {
             minor: false,
         }],
         markers: vec![],
+        loop_range: None,
         generated: false,
     }
 }

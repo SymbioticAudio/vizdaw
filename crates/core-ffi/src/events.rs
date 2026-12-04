@@ -446,6 +446,9 @@ pub struct SequenceInfo {
     pub meter: Vec<MeterEntryRow>,
     /// Markers.
     pub markers: Vec<MarkerRow>,
+    /// The loop range Loop plays, `end` exclusive; none: bar 1 to the end
+    /// (slice s88).
+    pub loop_range: Option<crate::selection::TickRange>,
     /// A generated sequence.
     pub generated: bool,
 }
@@ -875,6 +878,10 @@ pub fn sequence_info(doc: &Document, seq: SeqId) -> Result<SequenceInfo, VizErro
                 name: m.name.clone(),
             })
             .collect(),
+        loop_range: s.loop_range.map(|r| crate::selection::TickRange {
+            start: r.start.0,
+            end: r.end.0,
+        }),
         generated: matches!(s.kind, SeqKind::Generated { .. }),
     })
 }

@@ -1670,6 +1670,9 @@ impl Session {
         if crate::edit::waits_for_recording_cmd(&cmd) {
             records_busy(&inner)?;
         }
+        if crate::edit::sets_loop_range_cmd(&cmd) {
+            loop_busy(&inner)?;
+        }
         let before = inner.doc().clone();
         // New strips get the EQ the switch and the catalog say now (plan 6g
         // Ruling 6).
@@ -2123,11 +2126,17 @@ impl Session {
     /// [`records_busy`] repeats it under the lock the command applies
     /// under, so a pass another thread starts meanwhile is seen (Task 9
     /// review M5).
+    /// A loop range change waits the same way, with its own message
+    /// ([`RECORDING_LOOP`], slice s88 preflight F8), also repeated under
+    /// that lock ([`loop_busy`]).
     fn check_records(&self, cmds: &[crate::edit::EditCommand]) -> Result<(), VizError> {
-        if !cmds.iter().any(crate::edit::waits_for_recording) {
-            return Ok(());
+        if cmds.iter().any(crate::edit::waits_for_recording) {
+            records_busy(&self.lock_inner())?;
         }
-        records_busy(&self.lock_inner())
+        if cmds.iter().any(crate::edit::sets_loop_range) {
+            loop_busy(&self.lock_inner())?;
+        }
+        Ok(())
     }
 
     /// Why Measure or Track Synth cannot start or take its step now:
@@ -2811,7 +2820,8 @@ impl Session {
         })
     }
 
-    /// Loops from bar 1 to the end of the sequence, or stops looping.
+    /// Loops the sequence's loop range, else bar 1 to its end, or stops
+    /// looping.
     pub fn set_loop(&self, on: bool) -> Result<(), VizError> {
         self.transport_call(|| {
             let mut inner = self.lock_inner();
@@ -4596,7 +4606,8 @@ impl Session {
     /// would merge the command into that undo step, or lose it on abort
     /// (plan 5d-1 Ruling 20). `Busy` [`RECORDING_LANES`] for an arm or
     /// input change, or a take choice, rename or delete, while recording
-    /// (Ruling 18; plan 5c-2 takes Task 2).
+    /// (Ruling 18; plan 5c-2 takes Task 2); `Busy` [`RECORDING_LOOP`] for a
+    /// loop range change (slice s88).
     pub fn edit(
         &self,
         cmd: crate::edit::EditCommand,
@@ -7429,9 +7440,25 @@ pub const RECORDING_LANES: &str = "Stop recording to change which tracks record.
 /// `Busy` [`RECORDING_LANES`] while `inner` records, finishes a pass or
 /// waits to apply one.
 fn records_busy(inner: &Inner) -> Result<(), VizError> {
+    busy_while_recording(inner, RECORDING_LANES)
+}
+
+/// Why a loop range change waits for Stop (slice s88): loop passes wrap
+/// at the range they started with.
+pub const RECORDING_LOOP: &str = "Stop recording to change the loop range.";
+
+/// `Busy` [`RECORDING_LOOP`] while `inner` records, finishes a pass or
+/// waits to apply one.
+fn loop_busy(inner: &Inner) -> Result<(), VizError> {
+    busy_while_recording(inner, RECORDING_LOOP)
+}
+
+/// `Busy` `message` while `inner` records, finishes a pass or waits to
+/// apply one.
+fn busy_while_recording(inner: &Inner, message: &str) -> Result<(), VizError> {
     if inner.recording.is_some() || inner.finishing || inner.pending_pass.is_some() {
         return Err(VizError::Busy {
-            message: RECORDING_LANES.into(),
+            message: message.into(),
         });
     }
     Ok(())
@@ -8146,9 +8173,14 @@ impl Session {
             }
         });
         let punch = spec.punch.as_ref().map(|p| (frame(p.start), frame(p.end)));
+        // The loop the engine plays (the schedule's): the sequence's loop
+        // range, else bar 1 to the end (slice s88 Task 9).
         let looped = spec.looped.then(|| {
             let end = core_model::query::seq_length(&doc, id).unwrap_or(Tick::ZERO);
-            (frame(0), frame(end.0))
+            match s.loop_range.map(|r| (frame(r.start.0), frame(r.end.0))) {
+                Some((a, b)) if b > a => (a, b),
+                _ => (frame(0), frame(end.0)),
+            }
         });
         let range = match (looped, punch) {
             (Some((a, b)), Some((pa, pb))) => crate::passes::RecordRange {

@@ -1114,8 +1114,8 @@ fn app_wide(
 }
 
 /// `state.get document`, in the Swift app's fields: the latest snapshot,
-/// the shown sequence and its lanes and markers, the destinations, and the
-/// alert the window shows.
+/// the shown sequence and its lanes, markers and loop range, the
+/// destinations, and the alert the window shows.
 fn document_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
     let s = AppState::global(cx);
     let s = s.read(cx);
@@ -1135,6 +1135,9 @@ fn document_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
         markers: selected_seq
             .and_then(|q| session.markers(q).ok())
             .unwrap_or_default(),
+        loop_range: selected_seq
+            .and_then(|q| session.sequence_info(q).ok())
+            .and_then(|i| i.loop_range),
         destinations: session.destinations().unwrap_or_default(),
         alert,
     }))

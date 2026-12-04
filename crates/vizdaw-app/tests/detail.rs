@@ -244,6 +244,7 @@ fn the_title_names_the_sequence_track_and_bars() {
                 minor: false,
             }],
             markers: vec![],
+            loop_range: None,
             generated: false,
         },
     );

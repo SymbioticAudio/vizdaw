@@ -454,6 +454,7 @@ fn markers_reach_the_state() {
         selected_seq: Some(seq),
         lanes: s.lanes(seq).unwrap(),
         markers: s.sequence_info(seq).unwrap().markers,
+        loop_range: None,
         destinations: vec![],
         alert: None,
     });

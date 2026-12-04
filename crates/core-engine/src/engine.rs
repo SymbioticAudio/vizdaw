@@ -199,7 +199,8 @@ pub struct Engine {
     tempo: Option<TempoTable>,
     length_frames: u64,
     loop_range: Option<(u64, u64)>,
-    /// The default loop (bar 1 to the end) is on: loads re-send it.
+    /// The default loop (the sequence's loop range, else bar 1 to the
+    /// end) is on: loads re-send it.
     default_loop: bool,
     /// Each target's sink.
     sinks: [SinkInfo; MAX_TARGETS],
@@ -1244,11 +1245,16 @@ impl Engine {
             return None;
         }
         let at = located.unwrap_or_else(|| self.transport_frames());
-        Some(if at >= self.length_frames && end.is_sequence() {
-            0
-        } else {
-            at
-        })
+        // As `Transport::play`: a start inside the loop stays, past the
+        // end too.
+        let in_loop = self.active_loop.is_some_and(|(s, e)| (s..e).contains(&at));
+        Some(
+            if at >= self.length_frames && end.is_sequence() && !in_loop {
+                0
+            } else {
+                at
+            },
+        )
     }
 
     /// Starts playback (from the start when at or past the end), waiting
@@ -1332,7 +1338,8 @@ impl Engine {
         self.tempo.as_ref().map_or(0, |t| t.tick_to_frame(tick))
     }
 
-    /// Loops bar 1 to the end of the loaded sequence, or stops looping.
+    /// Loops the loaded sequence's loop range, else bar 1 to its end, or
+    /// stops looping.
     pub fn set_loop(&mut self, on: bool) -> Result<(), EngineError> {
         let range = if on { self.loop_range } else { None };
         self.push(EngineCmd::SetLoop(range))?;

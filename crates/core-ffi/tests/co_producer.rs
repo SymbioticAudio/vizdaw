@@ -1536,6 +1536,7 @@ fn marks_reach_the_rows_and_state() {
         selected_seq: Some(seq),
         lanes: rows.clone(),
         markers: vec![],
+        loop_range: None,
         destinations: vec![],
         alert: None,
     });

@@ -340,3 +340,52 @@ fn an_open_end_does_not_overflow() {
         ]
     );
 }
+
+/// A Play inside the active loop but past the sequence's end starts there
+/// (slice s88 Task 9: a loop range may run past the end); outside it, or
+/// with no loop, a start past the end is bar 1 as before.
+#[test]
+fn play_inside_a_loop_past_the_end_starts_there() {
+    let mut t = Transport::new(0);
+    t.loop_range = Some((100, 200));
+    t.locate(150);
+    t.play(120);
+    assert_eq!(t.pos, 150);
+    assert_eq!(
+        block(&mut t, 120, 64),
+        vec![
+            Step::Play {
+                from: 150,
+                to: 200,
+                offset: 0
+            },
+            Step::Wrap {
+                offset: 50,
+                to: 100
+            },
+            Step::Play {
+                from: 100,
+                to: 114,
+                offset: 50
+            },
+        ]
+    );
+    for from in [200, 250] {
+        let mut t = Transport::new(0);
+        t.loop_range = Some((100, 200));
+        t.locate(from);
+        t.play(120);
+        assert_eq!(t.pos, 0, "past the loop: bar 1");
+    }
+    let mut t = Transport::new(0);
+    t.locate(150);
+    t.play(120);
+    assert_eq!(t.pos, 0, "no loop: bar 1");
+    // A loop the Play ignores (Play Selection) keeps the old rule too.
+    let mut t = Transport::new(0);
+    t.loop_range = Some((100, 200));
+    t.end = PlayEnd::At(300);
+    t.locate(150);
+    t.play(120);
+    assert_eq!(t.pos, 150, "an end of its own keeps the start");
+}

@@ -145,6 +145,12 @@ impl Transport {
         self.loop_range.filter(|(s, e)| e > s)
     }
 
+    /// Whether `frame` lies inside the active loop, `[start, end)`. // RT
+    pub fn in_active_loop(&self, frame: u64) -> bool {
+        self.active_loop()
+            .is_some_and(|(s, e)| (s..e).contains(&frame))
+    }
+
     /// The frame playing ends at without a loop (`u64::MAX`: never). // RT
     fn last(&self, length: u64) -> u64 {
         match self.end {
@@ -156,12 +162,13 @@ impl Transport {
 
     /// Starts playing from `pos`, or from 0 when at or past `length` and
     /// playing ends there (a Play Selection past the sequence end ends at
-    /// once; an open end plays on from `pos`).
+    /// once; an open end plays on from `pos`). A `pos` inside the active
+    /// loop stays, past `length` too: a loop range may run past the end.
     pub fn play(&mut self, length: u64) {
         if self.state == PlayState::Playing {
             return;
         }
-        if self.pos >= length && self.end.is_sequence() {
+        if self.pos >= length && self.end.is_sequence() && !self.in_active_loop(self.pos) {
             self.pos = 0;
         }
         self.state = PlayState::Playing;

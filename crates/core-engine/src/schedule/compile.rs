@@ -491,7 +491,12 @@ pub fn compile(
         sysex: arena.into_boxed_slice(),
         tempo: TempoTable::build(&s.tempo, origin, sr),
         length_frames,
-        loop_range: (bar1 < length_frames).then_some((bar1, length_frames)),
+        // The sequence's loop range when it is set, past the end too
+        // (slice s88 Task 9); else bar 1 to the end.
+        loop_range: match s.loop_range.map(|r| (frame(r.start), frame(r.end))) {
+            Some((a, b)) if b > a => Some((a, b)),
+            _ => (bar1 < length_frames).then_some((bar1, length_frames)),
+        },
         used_channels,
         chase,
         preamble: preamble.into_boxed_slice(),

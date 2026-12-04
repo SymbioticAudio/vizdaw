@@ -129,6 +129,7 @@ fn lane_rows_list_takes() {
         selected_seq: Some(f.s.0),
         lanes: s.lanes(f.s.0).unwrap(),
         markers: vec![],
+        loop_range: None,
         destinations: vec![],
         alert: None,
     });
