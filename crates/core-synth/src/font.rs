@@ -83,39 +83,121 @@ pub fn load(path: &Path) -> Result<Arc<SoundFont>, String> {
     Ok(Arc::new(font))
 }
 
-/// Every RIFF chunk's size fits in the file, its list's and the file's
-/// (review Minor 5): the player allocates what a size claims before it
-/// reads, so a corrupt 4 GB size in an INFO string, `sm24`, `pmod`, `imod`,
-/// `smpl` or a list would allocate past the file, and a refused allocation
-/// aborts, which `catch_unwind` can't catch. Leaves `r` at the start.
+/// Every size the player allocates for fits in the rest of the file
+/// (review Minor 5): it makes a buffer of the size a chunk claims before it
+/// reads, so a corrupt 4 GB size in an INFO string, `sm24`, `pmod`, `imod`
+/// or `smpl` would allocate past the file, and a refused allocation aborts,
+/// which `catch_unwind` can't catch. Leaves `r` at the start.
+///
+/// The walk reads the file as the player does, so the sizes it checks are
+/// the ones the player will use (re-review N1, N2): it ignores the RIFF
+/// size, reads the INFO, sdta and pdta lists in that order and nothing
+/// after them, never descends into a list inside a list, adds no pad byte
+/// after an odd chunk, and steps 4 bytes over `ifil` and `iver` whatever
+/// they claim. Where the player would stop with an error of its own, the
+/// walk stops and leaves the refusal to it.
 fn check_chunks<R: Read + Seek>(r: &mut R, file_len: u64) -> Result<(), String> {
-    // (start of the next chunk, end of its list): the file, then each LIST.
-    let mut lists = vec![(0u64, file_len)];
-    while let Some((at, end)) = lists.pop() {
-        let mut pos = at;
-        // A chunk header (8 bytes) fits: read it. A pad byte or a short tail
-        // after the last chunk is the player's to judge.
-        while pos.saturating_add(8) <= end {
-            r.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
-            let mut head = [0u8; 8];
-            r.read_exact(&mut head).map_err(|e| e.to_string())?;
-            let [a, b, c, d, s0, s1, s2, s3] = head;
-            let size = u64::from(u32::from_le_bytes([s0, s1, s2, s3]));
-            let body = pos + 8;
-            let id = String::from_utf8_lossy(&[a, b, c, d]).into_owned();
-            if size > end - body {
+    let checked = walk_as_the_player(r, file_len);
+    r.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    checked
+}
+
+/// How the player reads a chunk of a list.
+enum Step {
+    /// `ifil` and `iver`: 4 bytes, whatever the size says.
+    Fixed4,
+    /// Read or discarded whole: a buffer of the claimed size.
+    Sized,
+    /// Records of this many bytes; another size is the player's error.
+    Records(u64),
+    /// The samples: an even size, once; another is the player's error.
+    Samples,
+}
+
+/// The step the player takes for chunk `id` of list `list`, or `None` for
+/// an id it refuses.
+fn step(list: &[u8; 4], id: &[u8; 4]) -> Option<Step> {
+    Some(match (list, id) {
+        (b"INFO", b"ifil" | b"iver") => Step::Fixed4,
+        (
+            b"INFO",
+            b"isng" | b"INAM" | b"irom" | b"ICRD" | b"IENG" | b"IPRD" | b"ICOP" | b"ICMT" | b"ISFT",
+        ) => Step::Sized,
+        (b"sdta", b"smpl") => Step::Samples,
+        (b"sdta", b"sm24") | (b"pdta", b"pmod" | b"imod") => Step::Sized,
+        (b"pdta", b"phdr") => Step::Records(38),
+        (b"pdta", b"inst") => Step::Records(22),
+        (b"pdta", b"shdr") => Step::Records(46),
+        (b"pdta", b"pbag" | b"pgen" | b"ibag" | b"igen") => Step::Records(4),
+        _ => return None,
+    })
+}
+
+/// Reads 8 bytes at `pos` as an id and a size, or `None` past the end.
+fn header<R: Read + Seek>(r: &mut R, pos: u64) -> Result<Option<([u8; 4], u64)>, String> {
+    r.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+    let mut head = [0u8; 8];
+    match r.read_exact(&mut head) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    }
+    let [a, b, c, d, s0, s1, s2, s3] = head;
+    Ok(Some((
+        [a, b, c, d],
+        u64::from(u32::from_le_bytes([s0, s1, s2, s3])),
+    )))
+}
+
+/// [`check_chunks`]' walk. `Ok` also where the player stops on its own.
+fn walk_as_the_player<R: Read + Seek>(r: &mut R, file_len: u64) -> Result<(), String> {
+    // "RIFF", its size (ignored), "sfbk".
+    let mut pos = 12;
+    let mut samples = false;
+    for list in [b"INFO", b"sdta", b"pdta"] {
+        // "LIST", the list's size, its type: the player counts from the type.
+        let Some((id, end)) = header(r, pos)? else {
+            return Ok(());
+        };
+        if id != *b"LIST" {
+            return Ok(());
+        }
+        let Some((kind, _)) = header(r, pos + 8)? else {
+            return Ok(());
+        };
+        if kind != *list {
+            return Ok(());
+        }
+        pos += 12;
+        let mut read = 4;
+        while read < end {
+            let Some((id, size)) = header(r, pos)? else {
+                return Ok(());
+            };
+            pos += 8;
+            let Some(step) = step(list, &id) else {
+                return Ok(());
+            };
+            let size = match step {
+                Step::Fixed4 => 4,
+                Step::Records(n) if size == 0 || size % n != 0 => return Ok(()),
+                Step::Samples if samples || size % 2 != 0 => return Ok(()),
+                Step::Samples => {
+                    samples = true;
+                    size
+                }
+                Step::Sized | Step::Records(_) => size,
+            };
+            if size > file_len.saturating_sub(pos) {
                 return Err(format!(
-                    "the {id} chunk claims {size} bytes, past the end of the file"
+                    "the {} chunk claims {size} bytes, past the end of the file",
+                    String::from_utf8_lossy(&id)
                 ));
             }
-            // RIFF and LIST hold chunks after their 4-byte type.
-            if matches!(&[a, b, c, d], b"RIFF" | b"LIST") && size >= 4 {
-                lists.push((body + 4, body + size));
-            }
-            pos = body + size + (size & 1);
+            pos += size;
+            read += 8 + size;
         }
     }
-    r.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     Ok(())
 }
 

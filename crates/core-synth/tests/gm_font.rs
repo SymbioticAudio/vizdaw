@@ -169,25 +169,25 @@ fn broken_fonts_are_refused() {
 
     // A chunk claiming more than the file holds (4 GB) is refused by name
     // before the player allocates for it (review Minor 5): an INFO string
-    // (ICMT), the samples (smpl), and a whole list (sdta's LIST).
-    for (find, id, back) in [
-        (*b"INAM", *b"ICMT", 0),
-        (*b"smpl", *b"smpl", 0),
-        (*b"sdta", *b"LIST", 8),
-    ] {
+    // (ICMT) and the samples (smpl).
+    for (find, id) in [(*b"INAM", *b"ICMT"), (*b"smpl", *b"smpl")] {
         let mut f = tiny.clone();
-        let at = f.windows(4).position(|w| w == find).unwrap() - back;
+        let at = find_at(&f, &find);
         f[at..at + 4].copy_from_slice(&id);
         f[at + 4..at + 8].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
-        let path = dir.path().join("huge.sf2");
-        std::fs::write(&path, &f).unwrap();
-        let why = load(&path).unwrap_err();
+        let why = load(&write(dir.path(), &f)).unwrap_err();
         let id = std::str::from_utf8(&id).unwrap();
         assert!(
             why.contains(&format!("{id} chunk")) && why.contains("past the end of the file"),
             "{id}: {why}"
         );
     }
+    // A list's own size allocates nothing; the player reads past it and
+    // refuses what it finds.
+    let mut f = tiny.clone();
+    let at = find_at(&f, b"sdta") - 4;
+    f[at..at + 4].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+    assert!(load(&write(dir.path(), &f)).is_err());
 
     // The good font still loads and plays.
     std::fs::write(dir.path().join("good.sf2"), &tiny).unwrap();
@@ -197,6 +197,86 @@ fn broken_fonts_are_refused() {
     // slows by an order, not a busy runner (review Minor 6).
     let took = began.elapsed();
     assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+/// Where `id` first is in `f`.
+fn find_at(f: &[u8], id: &[u8; 4]) -> usize {
+    f.windows(4).position(|w| w == id).unwrap()
+}
+
+/// `f` as a file in `dir` (the same name each time).
+fn write(dir: &Path, f: &[u8]) -> std::path::PathBuf {
+    let path = dir.join("font.sf2");
+    std::fs::write(&path, f).unwrap();
+    path
+}
+
+/// Inserts `bytes` at `at`, growing the list `list` and the RIFF chunk by
+/// as much.
+fn insert(f: &mut Vec<u8>, at: usize, bytes: &[u8], list: &[u8; 4]) {
+    f.splice(at..at, bytes.iter().copied());
+    for size_at in [4, find_at(f, list) - 4] {
+        let size = u32::from_le_bytes(f[size_at..size_at + 4].try_into().unwrap());
+        let size = size + bytes.len() as u32;
+        f[size_at..size_at + 4].copy_from_slice(&size.to_le_bytes());
+    }
+}
+
+#[test]
+fn the_check_reads_the_file_as_the_player_does() {
+    // The size check walks the chunks the player reads, in its order and
+    // with its steps (re-review N1, N2), so nothing the player reads
+    // safely is refused, and every size it allocates for is checked.
+    let tiny = tiny_font();
+    let dir = tempfile::tempdir().unwrap();
+    let loads = |what: &str, f: &[u8]| match load(&write(dir.path(), f)) {
+        Ok(font) => plays(&font),
+        Err(why) => panic!("{what}: {why}"),
+    };
+
+    // The player ignores the RIFF size and anything after the three lists.
+    let mut f = tiny.clone();
+    f[4..8].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+    loads("a RIFF size past the end", &f);
+    let mut f = tiny.clone();
+    f.extend(b"JUNK");
+    f.extend(0xFFFF_FFF0u32.to_le_bytes());
+    f.extend([0u8; 100]);
+    loads("bytes after the RIFF chunk", &f);
+
+    // It adds no pad byte after an odd chunk: an unpadded 3-byte sm24.
+    let mut f = tiny.clone();
+    let smpl = find_at(&f, b"smpl");
+    let end = smpl + 8 + u32::from_le_bytes(f[smpl + 4..smpl + 8].try_into().unwrap()) as usize;
+    insert(&mut f, end, b"sm24\x03\0\0\0\x01\x02\x03", b"sdta");
+    loads("an unpadded odd sm24", &f);
+
+    // Where a walk of its own would part from the player's: ifil claims 8
+    // bytes, the player reads its 4 and then an ICMT claiming 4 GB, which
+    // a walk trusting ifil's size steps over.
+    let mut f = tiny.clone();
+    let ifil = find_at(&f, b"ifil");
+    f[ifil + 4..ifil + 8].copy_from_slice(&8u32.to_le_bytes());
+    let mut hidden = b"ICMT".to_vec();
+    hidden.extend(0xFFFF_FFF0u32.to_le_bytes());
+    hidden.extend([0u8; 4]);
+    insert(&mut f, ifil + 12, &hidden, b"INFO");
+    let why = load(&write(dir.path(), &f)).unwrap_err();
+    assert!(why.contains("ICMT chunk"), "{why}");
+
+    // Two million empty lists where INFO should be: refused at the first,
+    // in constant memory, without reading the rest.
+    let mut f = b"RIFF\0\0\0\0sfbk".to_vec();
+    for _ in 0..2_000_000 {
+        f.extend(b"LIST\x04\0\0\0INFO");
+    }
+    let riff = (f.len() - 8) as u32;
+    f[4..8].copy_from_slice(&riff.to_le_bytes());
+    let path = write(dir.path(), &f);
+    let began = Instant::now();
+    assert!(load(&path).is_err());
+    let took = began.elapsed();
+    assert!(took < Duration::from_millis(500), "took {took:?}");
 }
 
 /// The real font from `VIZDAW_SOUNDFONT`, loaded once for every test here;
