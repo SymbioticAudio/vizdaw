@@ -4840,8 +4840,8 @@ fn run_when_running(app: &mut App, w: &Value, id: &str, params: Value) -> Value 
 /// README "Plugins": the strip's "+" opens the plug-in browser and a pick
 /// adds the insert; then over the channel the insert verbs, the EQ, the
 /// core's refusal of an unknown plug-in and a new plug-in instrument
-/// track. The EQ is Multi-Q where it is built (macOS,
-/// `scripts/build-multiq.sh`), else the test plug-in.
+/// track. The EQ is Multi-Q where it is built (`scripts/build-multiq.sh`;
+/// a bundle on macOS, one file on Linux), else the test plug-in.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_plugin_inserts_and_eq_over_the_channel() {
@@ -4849,7 +4849,7 @@ fn gpui_plugin_inserts_and_eq_over_the_channel() {
     let home = temp_home();
     let multiq =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/multiq/out/Multi-Q.clap");
-    let with_multiq = cfg!(target_os = "macos") && multiq.is_dir();
+    let with_multiq = multiq.exists();
     let mut clap = vec![test_plugins::bundle()];
     if with_multiq {
         clap.push(multiq.canonicalize().unwrap());
@@ -4954,7 +4954,7 @@ fn gpui_plugin_inserts_and_eq_over_the_channel() {
         ("multi-q", "multi-q")
     } else {
         eprintln!(
-            "no Multi-Q CLAP at {} (macOS only, built by scripts/build-multiq.sh): mixer.set_eq uses the test plug-in",
+            "no Multi-Q CLAP at {} (built by scripts/build-multiq.sh): mixer.set_eq uses the test plug-in",
             multiq.display()
         );
         ("clap:vizdaw.test.gain", "clap:vizdaw.test.gain")

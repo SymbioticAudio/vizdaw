@@ -1,18 +1,23 @@
-//! The bundled Multi-Q EQ (plan 6g): it lists, loads, is flat by default,
-//! and its band parameters match the committed table
-//! `tests/data/multiq-params.json`.
+//! The bundled Multi-Q EQ (plan 6g; on Linux H5 Task 5): it lists, loads,
+//! is flat by default, its band parameters match the committed table
+//! `tests/data/multiq-params.json`, and a state saved on the Mac
+//! (`tests/data/multiq-state.b64`) loads and saves again here (H5 Review
+//! Focus 5: songs move between the Mac and Linux).
 //!
 //! These tests need the built plug-in: run `scripts/build-multiq.sh`, then
 //! `VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out cargo test -p core-host
-//! --test multiq -- --ignored`. With `VIZDAW_MULTIQ_DUMP=<path>` as well,
-//! the dump test writes the table to `<path>` instead of checking it.
-//! Each test runs again in a child process whose `HOME` and
-//! `CFFIXED_USER_HOME` are a temp folder (`support/temp_home.rs`).
-
-#![cfg(target_os = "macos")]
+//! --test multiq -- --ignored` (on Linux under `xvfb-run -a`). With
+//! `VIZDAW_MULTIQ_DUMP=<path>` as well, the dump test writes the table to
+//! `<path>` instead of checking it, and the state test writes a fresh
+//! state with its three changed bands to `multiq-state.b64` beside
+//! `<path>` and checks that one. The committed state is the Mac's: dump it
+//! on the Mac only.
+//! Each test runs again in a child process whose `HOME`,
+//! `CFFIXED_USER_HOME` and XDG folders are in a temp folder
+//! (`support/temp_home.rs`).
 
 // Each test runs in a child whose home is a temp folder: Multi-Q writes
-// its crash-log folder under `NSHomeDirectory()` on load.
+// its crash-log folder under the home on load.
 #[path = "support/temp_home.rs"]
 mod temp_home;
 
@@ -21,9 +26,9 @@ use core_host::clap::{ClapFormat, list_bundle};
 use core_host::{
     LoadRequest, ParamInfo, ParamOut, PluginFormat, PluginInstance, PluginKind, ProcessCtx,
 };
-use core_model::mixer::{PluginFormat as Format, PluginRef};
+use core_model::mixer::{ParamId, PluginFormat as Format, PluginRef};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Multi-Q's CLAP ID.
 const CLAP_ID: &str = "com.dusk-audio.multi-q";
@@ -276,4 +281,117 @@ fn bundled_multiq_dumps_its_parameters() {
             );
         }
     }
+}
+
+/// The three bands the committed state changes, as normalized values:
+/// band 2's gain to +6 dB, band 4's frequency to about 1.26 kHz and band
+/// 6's Q to about 3.2. None is its default.
+const CHANGED: [(&str, f64); 3] = [("band2_gain", 0.625), ("band4_freq", 0.6), ("band6_q", 0.5)];
+
+/// The base64 alphabet (RFC 4648 §4).
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// `bytes` as padded base64, in lines of 76 characters.
+fn b64_encode(bytes: &[u8]) -> String {
+    let mut flat = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = |i: usize| chunk.get(i).copied().map_or(0, u32::from);
+        let n = (b(0) << 16) | (b(1) << 8) | b(2);
+        let sym = |shift: u32| char::from(B64[((n >> shift) & 0x3f) as usize]);
+        flat.push(sym(18));
+        flat.push(sym(12));
+        flat.push(if chunk.len() > 1 { sym(6) } else { '=' });
+        flat.push(if chunk.len() > 2 { sym(0) } else { '=' });
+    }
+    let mut out = String::new();
+    for line in flat.as_bytes().chunks(76) {
+        out.push_str(std::str::from_utf8(line).unwrap());
+        out.push('\n');
+    }
+    out
+}
+
+/// [`b64_encode`]'s text back as bytes; whitespace is skipped.
+fn b64_decode(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text
+        .bytes()
+        .filter(|c| !c.is_ascii_whitespace() && *c != b'=')
+    {
+        let v = B64
+            .iter()
+            .position(|&s| s == c)
+            .unwrap_or_else(|| panic!("{:?} is not base64", char::from(c)));
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    out
+}
+
+/// Each of [`CHANGED`]'s values as `inst` reports it, within 1e-4.
+fn assert_changed(inst: &mut dyn PluginInstance, when: &str) {
+    for (string_id, want) in CHANGED {
+        let id = ParamId(u64::from(juce_hash(string_id)));
+        let got = inst
+            .param_value(id)
+            .unwrap_or_else(|| panic!("{when}: no value for {string_id}"));
+        assert!(
+            (got - want).abs() < 1e-4,
+            "{when}: {string_id} is {got}, not {want}"
+        );
+    }
+}
+
+/// The committed Mac state, or with `VIZDAW_MULTIQ_DUMP` a fresh one
+/// written beside the dump path: the file the test checks.
+fn state_file() -> PathBuf {
+    let dump = std::env::var_os("VIZDAW_MULTIQ_DUMP").filter(|p| !p.is_empty());
+    let Some(dump) = dump else {
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/multiq-state.b64");
+    };
+    let path = Path::new(&dump)
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("multiq-state.b64");
+    let mut inst = load();
+    let values: Vec<(ParamId, f64)> = CHANGED
+        .iter()
+        .map(|(s, v)| (ParamId(u64::from(juce_hash(s))), *v))
+        .collect();
+    inst.set_params(&values).unwrap();
+    std::fs::write(&path, b64_encode(&inst.save_state().unwrap())).unwrap();
+    path
+}
+
+#[test]
+#[ignore = "needs scripts/build-multiq.sh and VIZDAW_BUNDLED_PLUGINS"]
+fn a_mac_state_loads_here() {
+    if !temp_home::in_temp_home("a_mac_state_loads_here") {
+        return;
+    }
+    let path = state_file();
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    assert!(
+        text.len() < 20_000,
+        "{} is {} bytes",
+        path.display(),
+        text.len()
+    );
+    let mac = b64_decode(&text);
+
+    let mut first = load();
+    first.load_state(&mac).unwrap();
+    assert_changed(first.as_mut(), "the Mac state");
+    let saved = first.save_state().unwrap();
+
+    let mut second = load();
+    second.load_state(&saved).unwrap();
+    assert_changed(second.as_mut(), "the state saved again here");
 }
