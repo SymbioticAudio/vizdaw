@@ -34,8 +34,6 @@ pub struct ListPrefs {
 
 /// The statuses Insert and Delete leave (Swift's exact strings).
 pub const INSERT_REFERENCE: &str = "References and regions are made in the arrangement.";
-pub const INSERT_MAP_NEEDS_SEQUENCE: &str =
-    "Open the whole sequence to add tempo, meter or marker rows.";
 pub const INSERT_METER_TAKEN: &str = "There is already a meter change at the next barline.";
 pub const INSERT_NO_TRACK: &str = "There is no track to insert into.";
 pub const FIRST_TEMPO_STAYS: &str = "The first tempo change stays.";
@@ -458,15 +456,15 @@ impl DocumentModel {
         self.list_insert_kinds_in(DetailSlot::Pane)
     }
 
-    /// What Insert offers in `slot`: map kinds only for a whole sequence.
+    /// What Insert offers in `slot`: every insertable kind whenever `slot`
+    /// has a list target. Swift offered tempo, meter and marker rows only
+    /// on a whole sequence; offering them at all times is the owner's
+    /// change (2026-12-03).
     pub fn list_insert_kinds_in(&self, slot: DetailSlot) -> Vec<ListKind> {
-        let whole = self
-            .list_target_in(slot)
-            .is_some_and(|t| t.lane().is_none());
-        ListKind::INSERTABLE
-            .into_iter()
-            .filter(|k| whole || k.event_kind().is_some())
-            .collect()
+        if self.list_target_in(slot).is_none() {
+            return vec![];
+        }
+        ListKind::INSERTABLE.to_vec()
     }
 
     pub fn list_insert(&mut self, kind: Option<ListKind>) {
@@ -474,6 +472,10 @@ impl DocumentModel {
     }
 
     /// Inserts `kind`, or `slot`'s last inserted kind, into `slot`'s list.
+    /// A tempo, meter or marker row goes into the target's sequence. Swift
+    /// refused one on a single track's list; the owner's change
+    /// (2026-12-03) inserts it there too, and once the edit succeeds that
+    /// list shows the whole sequence with its cursor on the new row.
     pub fn list_insert_in(&mut self, slot: DetailSlot, kind: Option<ListKind>) {
         let Some(t) = self.list_target_in(slot) else {
             return;
@@ -484,10 +486,6 @@ impl DocumentModel {
         let k = kind.unwrap_or(last);
         if matches!(k, ListKind::Reference | ListKind::AudioRegion) {
             self.status = Some(INSERT_REFERENCE.into());
-            return;
-        }
-        if !self.list_insert_kinds_in(slot).contains(&k) {
-            self.status = Some(INSERT_MAP_NEEDS_SEQUENCE.into());
             return;
         }
         let tick = self.list_insert_tick(slot);
@@ -526,6 +524,9 @@ impl DocumentModel {
         if let Some(l) = self.editor.lists.get_mut(slot) {
             l.last_insert_kind = k;
         }
+        if k.event_kind().is_none() && t.lane().is_some() {
+            self.list_show_sequence_in(slot, seq);
+        }
         let rows = self.list_rows_in(slot);
         let made = if k.event_kind().is_none() {
             rows.iter().find(|r| r.kind() == k && r.tick() >= tick)
@@ -541,6 +542,19 @@ impl DocumentModel {
                 self.list_select_in(slot, &[id]);
             }
         }
+    }
+
+    /// `slot`'s detail shows the whole of sequence `seq`, with no track
+    /// filter and no cursor (through `update_detail_in`, then
+    /// `slots_changed(before)`).
+    pub(crate) fn list_show_sequence_in(&mut self, slot: DetailSlot, seq: u64) {
+        let before = self.slot_states();
+        self.update_detail_in(slot, |d| {
+            d.target = EditorTarget::Sequence { seq };
+            d.set_lanes(None);
+        });
+        self.list_set_cursor_in(slot, None);
+        self.slots_changed(before);
     }
 
     /// The cursor row's tick, else the stopped transport's when it lies in

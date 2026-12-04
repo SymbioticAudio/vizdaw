@@ -14,7 +14,7 @@ use vizdaw_app::DocumentStore;
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget};
 use vizdaw_app::list::{ListColumn, ListKind};
 use vizdaw_app::testing::{FakeSession, demo_fake, note_row, roll_fake};
-use vizdaw_ffi::edit::{EditCommand, EventEdit};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, SequenceEdit};
 use vizdaw_ffi::events::EventRow;
 use vizdaw_gpui::registry::Element;
 use vizdaw_gpui::{AppState, DocumentWindow};
@@ -125,6 +125,15 @@ impl Setup {
         let all = self.elements();
         self.find(role, label)
             .unwrap_or_else(|| panic!("no {role} {label:?} in {all:#?}"))
+    }
+
+    /// The open menu's items, in order.
+    fn menu_items(&mut self) -> Vec<String> {
+        self.elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .map(|e| e.label)
+            .collect()
     }
 
     fn rows(&mut self) -> Vec<Element> {
@@ -494,22 +503,10 @@ fn the_bar_inserts_and_chooses_columns_and_kinds(cx: &mut TestAppContext) {
     let mut s = list_view(cx);
     s.click("button", "Insert Note");
     assert_eq!(s.fake.edits().len(), 1, "Insert inserts the last kind");
-    // The split button's menu lists the kinds a track's list can insert.
+    // The split button's menu lists every insertable kind, on a track's
+    // list too (owner, 2026-12-03).
     s.click("button", "Insert Kind");
-    let items: Vec<String> = s
-        .elements()
-        .into_iter()
-        .filter(|e| e.role == "menuitem")
-        .map(|e| e.label)
-        .collect();
-    assert_eq!(
-        items,
-        ListKind::INSERTABLE
-            .iter()
-            .filter(|k| k.event_kind().is_some())
-            .map(|k| k.title())
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(s.menu_items(), insertable_titles());
     s.click("menuitem", "Controller");
     assert_eq!(s.fake.edits().len(), 2);
     assert!(s.find("button", "Insert Controller").is_some());
@@ -532,6 +529,49 @@ fn the_bar_inserts_and_chooses_columns_and_kinds(cx: &mut TestAppContext) {
     s.click("button", "Show");
     s.click("menuitem", "Show Everything");
     assert!(s.rows().iter().any(|r| r.label == FIRST));
+}
+
+fn insertable_titles() -> Vec<String> {
+    ListKind::INSERTABLE
+        .iter()
+        .map(|k| k.title().to_owned())
+        .collect()
+}
+
+/// Owner, 2026-12-03: a track's List offers tempo, meter and marker rows
+/// (Swift offered them only on a whole sequence). One inserted there
+/// goes into the sequence, and the List shows the whole sequence.
+#[gpui::test]
+fn the_insert_menu_lists_every_kind_on_a_track(cx: &mut TestAppContext) {
+    let mut s = list_view(cx);
+    s.click("button", "Insert Kind");
+    let items = s.menu_items();
+    assert_eq!(items, insertable_titles());
+    for kind in ["Tempo", "Meter and Key", "Marker"] {
+        assert!(items.iter().any(|i| i == kind), "{kind} is offered");
+    }
+    assert!(s.rows().iter().all(|r| !r.label.starts_with("Tempo")));
+    s.click("menuitem", "Tempo");
+    let edits = s.fake.edits();
+    assert_eq!(edits.len(), 1);
+    assert!(
+        matches!(
+            edits[0],
+            EditCommand::Sequence {
+                edit: SequenceEdit::SetTempo { seq: 3, .. }
+            }
+        ),
+        "{edits:?}"
+    );
+    assert_eq!(
+        s.model(|d| d.list_target()),
+        Some(EditorTarget::Sequence { seq: 3 })
+    );
+    assert!(
+        s.rows().iter().any(|r| r.label.starts_with("Tempo")),
+        "the whole sequence shows: {:?}",
+        s.rows().iter().map(|r| r.label.clone()).collect::<Vec<_>>()
+    );
 }
 
 #[gpui::test]

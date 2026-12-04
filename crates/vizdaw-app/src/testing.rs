@@ -20,7 +20,8 @@ use vizdaw_ffi::co_producer::{CoProducerApproval, CoProducerRequestRow, PlannedR
 use vizdaw_ffi::control::{ControlArg, ControlValue, ExportWhatRow};
 use vizdaw_ffi::drum::{DrumEdit, DrumHitRow, DrumLaneRow, DrumRowRow};
 use vizdaw_ffi::edit::{
-    EditCommand, LaneEdit, LaneInputRow, LaneRef, MonitorModeRow, ReferenceEdit, ViewFilterRow,
+    EditCommand, LaneEdit, LaneInputRow, LaneRef, MonitorModeRow, ReferenceEdit, SequenceEdit,
+    ViewFilterRow,
 };
 use vizdaw_ffi::events::AutomationTargetRow;
 use vizdaw_ffi::events::{
@@ -2895,6 +2896,27 @@ impl DocSession for FakeSession {
                         .retain(|r| !(r.seq == *seq && r.lane == *lane));
                 }
                 _ => {}
+            }
+        }
+        // As the core's: the tempo, meter and marker maps take the edit,
+        // so the next `sequence_info` answers with it.
+        if let EditCommand::Sequence { edit } = &cmd {
+            let seq = match edit {
+                SequenceEdit::SetTempo { seq, .. }
+                | SequenceEdit::SetMeter { seq, .. }
+                | SequenceEdit::SetMarkers { seq, .. } => Some(*seq),
+                _ => None,
+            };
+            if let Some(seq) = seq
+                && let Ok(mut info) = Self::info_of(&s, seq)
+            {
+                match edit {
+                    SequenceEdit::SetTempo { tempo, .. } => info.tempo = tempo.clone(),
+                    SequenceEdit::SetMeter { meter, .. } => info.meter = meter.clone(),
+                    SequenceEdit::SetMarkers { markers, .. } => info.markers = markers.clone(),
+                    _ => {}
+                }
+                s.infos.insert(seq, info);
             }
         }
         s.edits.push(cmd);
