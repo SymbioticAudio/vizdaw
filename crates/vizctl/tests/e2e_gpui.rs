@@ -10941,7 +10941,20 @@ fn gpui_every_theme_keeps_the_mixers_names() {
     run_in(&mut app, &w, "ui.view_mix", json!({}));
     wait_for_state(&mut app, &w, "layout", |l| l["main"] == "mix");
     wait_for_node(&mut app, &w, "Fader of Master");
-    let first = mix_rows(&mut app, &w);
+    // The tree as it settles: two snapshots a moment apart agree.
+    let first = {
+        let mut a = mix_rows(&mut app, &w);
+        let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let b = mix_rows(&mut app, &w);
+            if a == b {
+                break a;
+            }
+            assert!(Instant::now() < deadline, "the Mix view never settled");
+            a = b;
+        }
+    };
     assert!(first.len() > 20, "the Mix view has strips: {}", first.len());
 
     for theme in [
@@ -10984,8 +10997,16 @@ fn gpui_every_theme_keeps_the_mixers_names() {
             );
         }
     }
-    // Back where it began: the very frames of the first look.
-    let last = mix_rows(&mut app, &w);
-    assert_eq!(last, first, "the frames are the first ones");
+    // Back where it began: after the six, Classic Light is chosen again
+    // and the very frames of the first look return (none of Console's or
+    // EG13's stays).
+    let r = run_in(&mut app, &w, "ui.theme", json!({"theme": "classic-light"}));
+    assert_eq!(r["status"], "theme classic-light", "{r}");
+    wait_for_state(&mut app, &w, "windows", |s| s["theme"] == "classic-light");
+    wait_in_tree(&mut app, &w, "the first frames", |n| {
+        let mut rows = vec![];
+        tree_rows(n, &mut rows);
+        (rows == first).then_some(())
+    });
     app.quit();
 }

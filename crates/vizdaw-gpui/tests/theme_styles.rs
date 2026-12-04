@@ -1183,29 +1183,67 @@ fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// True when `code` holds `needle` as whole words: not the start of a
+/// longer name, and not the tail of one.
+fn reads(code: &str, needle: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices(needle).any(|(at, _)| {
+        let before = code[..at].chars().next_back();
+        let after = code[at + needle.len()..].chars().next();
+        let starts_word = needle.starts_with(|c: char| !ident(c)) || !before.is_some_and(ident);
+        let ends_word = needle.ends_with(|c: char| !ident(c)) || !after.is_some_and(ident);
+        starts_word && ends_word
+    })
+}
+
 /// Each style a theme names is read by code that draws it: outside
 /// `theme.rs`, which only declares them, the code of the app and GPUI
 /// crates holds one of the reads listed here. A style nothing reads is a
-/// choice in the theme data that changes nothing on screen.
+/// choice in the theme data that changes nothing on screen. The list is
+/// the fields of `ThemeStyles` (read from `theme.rs`) plus `knob_finish`
+/// and `has_relief`, which the theme carries beside them.
 #[test]
 fn every_style_is_drawn() {
     // (style, the texts by which drawing code reads it).
-    let reads: [(&str, &[&str]); 8] = [
+    let reads_of: [(&str, &[&str]); 9] = [
         ("labels", &["styles.labels", ".legend(", ".heading("]),
+        ("corners", &["styles.corners"]),
         ("panel_bands", &["styles.panel_bands"]),
         ("knob_skirt", &["styles.knob_skirt"]),
         ("cap_style", &["styles.cap_style"]),
         ("tile", &["styles.tile"]),
         ("legend_family", &["styles.legend_family"]),
         ("has_relief", &[".has_relief()"]),
-        ("knob_finish", &[".knob_finish =="]),
+        ("knob_finish", &[".knob_finish"]),
     ];
-    // Listed, not read: no built-in theme chooses `number_family`'s other
-    // value, so the number box draws every theme's readout the one way.
+    // Declared, never read: no built-in theme chooses `number_family`'s
+    // other value, so the number box draws every theme's readout one way.
     let unread = ["number_family"];
-    assert_eq!(unread.len(), 1);
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let theme_rs = root.join("vizdaw-app/src/theme.rs");
+    // The fields of `ThemeStyles`: a new style must be listed here.
+    let declared = std::fs::read_to_string(&theme_rs).unwrap();
+    let body = declared
+        .split("pub struct ThemeStyles {")
+        .nth(1)
+        .and_then(|r| r.split('}').next())
+        .expect("ThemeStyles");
+    let mut fields: Vec<&str> = body
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("pub "))
+        .filter_map(|l| l.split(':').next())
+        .collect();
+    fields.sort();
+    let mut listed: Vec<&str> = reads_of
+        .iter()
+        .map(|(s, _)| *s)
+        .chain(unread)
+        .filter(|s| !["has_relief", "knob_finish"].contains(s))
+        .collect();
+    listed.sort();
+    assert_eq!(fields, listed, "ThemeStyles' fields and this list differ");
+
     let mut files = vec![];
     for krate in ["vizdaw-app", "vizdaw-gpui"] {
         rs_files(&root.join(krate).join("src"), &mut files);
@@ -1215,9 +1253,9 @@ fn every_style_is_drawn() {
         .filter(|f| !f.ends_with("vizdaw-app/src/theme.rs"))
         .map(|f| code_of(&std::fs::read_to_string(f).unwrap()))
         .collect();
-    let never: Vec<&str> = reads
+    let never: Vec<&str> = reads_of
         .iter()
-        .filter(|(_, texts)| !code.iter().any(|c| texts.iter().any(|t| c.contains(t))))
+        .filter(|(_, texts)| !code.iter().any(|c| texts.iter().any(|t| reads(c, t))))
         .map(|(style, _)| *style)
         .collect();
     assert!(never.is_empty(), "read nowhere outside theme.rs: {never:?}");
