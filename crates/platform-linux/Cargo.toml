@@ -10,6 +10,8 @@ rust-version.workspace = true
 # opened at run time.
 [dependencies]
 core-engine = { path = "../core-engine" }
+# The Built-in Synth's SoundFont player (host track H5).
+core-synth = { path = "../core-synth" }
 libc = "0.2"
 libloading = "0.8"
 rtrb = "0.4"

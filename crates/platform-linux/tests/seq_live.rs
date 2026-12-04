@@ -524,6 +524,14 @@ fn the_sinks_play_through_the_virtual_source() {
     assert!(out.send(now_ns() + 5 * MS, &[0xB3, 7, 99]));
     assert!(until(Duration::from_secs(1), || count(&heard) == 1));
     assert_eq!(bytes(&heard), [vec![0xB3, 7, 99]]);
+    // The Built-in Synth is the SoundFont player: an instrument with a
+    // font, else the font's problem in words (host track H5).
     let built_in = sinks.make(TargetIdx(1), &TargetKind::BuiltinSynth, 48_000.0, 512);
-    assert!(matches!(built_in, Ok(Sink::Instrument(_))), "{built_in:?}");
+    match built_in {
+        Ok(Sink::Instrument(_)) => assert_eq!(core_synth::font_problem(), None),
+        Err(BackendError::Sounds(why)) => {
+            assert_eq!(Some(why), core_synth::font_problem());
+        }
+        other => panic!("not the Built-in Synth: {other:?}"),
+    }
 }

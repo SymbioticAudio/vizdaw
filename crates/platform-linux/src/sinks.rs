@@ -3,7 +3,7 @@
 
 use crate::midi::{MidiSystem, list_destinations};
 use core_engine::BackendError;
-use core_engine::backend::{InstrumentNode, MidiBackend, MidiPortInfo, StereoBuf};
+use core_engine::backend::{MidiBackend, MidiPortInfo};
 use core_engine::engine::SinkFactory;
 use core_engine::render::Sink;
 use core_engine::schedule::{TargetIdx, TargetKind};
@@ -47,7 +47,12 @@ impl SinkFactory for LinuxSinks {
         max_frames: u32,
     ) -> Result<Sink, BackendError> {
         Ok(match kind {
-            TargetKind::BuiltinSynth => Sink::Instrument(builtin_synth(sample_rate, max_frames)?),
+            // The SoundFont player (host track H5). Without a font, or with
+            // one it refuses, the error says why in the user's words and the
+            // tracks that play it are unroutable.
+            TargetKind::BuiltinSynth => {
+                Sink::Instrument(core_synth::instrument(sample_rate, max_frames)?)
+            }
             TargetKind::MidiVirtualSource => {
                 Sink::Midi(self.midi()?.open_virtual_source(VIRTUAL_SOURCE_NAME)?)
             }
@@ -59,52 +64,26 @@ impl SinkFactory for LinuxSinks {
     }
 }
 
-/// The Built-in Synth. Host track H5 puts its SoundFont player here
-/// (`core_synth::instrument`); until then it is a silent instrument, not
-/// an error, which would mark every track that plays it unroutable.
-fn builtin_synth(
-    sample_rate: f64,
-    max_frames: u32,
-) -> Result<Box<dyn InstrumentNode>, BackendError> {
-    let _ = (sample_rate, max_frames);
-    Ok(Box::new(SilentSynth))
-}
-
-/// An instrument that plays nothing.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SilentSynth;
-
-impl InstrumentNode for SilentSynth {
-    /// // RT
-    fn midi(&mut self, _offset: u32, _msg: &[u8]) {}
-
-    /// Silence. // RT
-    fn render(&mut self, frames: u32, out: &mut StereoBuf) {
-        out.clear(frames);
-    }
-
-    /// // RT
-    fn reset(&mut self) {}
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Holds whether or not `VIZDAW_SOUNDFONT` names a font: the Built-in
+    /// Synth is core-synth's player, or its error is the font's problem.
     #[test]
-    fn the_builtin_synth_is_a_silent_instrument() {
+    fn the_builtin_synth_is_the_soundfont_player() {
         let mut sinks = LinuxSinks::new();
         let made = sinks.make(TargetIdx(0), &TargetKind::BuiltinSynth, 48_000.0, 256);
-        let Ok(Sink::Instrument(mut synth)) = made else {
-            panic!("not an instrument: {made:?}");
-        };
-        let mut out = StereoBuf::new(256);
-        out.left.fill(0.5);
-        out.right.fill(-0.5);
-        synth.midi(0, &[0x90, 60, 100]);
-        synth.render(256, &mut out);
-        assert!(out.left.iter().chain(out.right.iter()).all(|s| *s == 0.0));
-        synth.reset();
+        match made {
+            Ok(Sink::Instrument(_)) => assert_eq!(core_synth::font_problem(), None),
+            Err(BackendError::Sounds(why)) => {
+                assert_eq!(Some(why.clone()), core_synth::font_problem());
+                if std::env::var_os(core_synth::FONT_ENV).is_none_or(|v| v.is_empty()) {
+                    assert_eq!(why, core_synth::NO_FONT);
+                }
+            }
+            other => panic!("not the Built-in Synth: {other:?}"),
+        }
         // No MIDI client was opened for it.
         assert!(sinks.midi.is_none());
     }

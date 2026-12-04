@@ -4498,6 +4498,7 @@ name = "platform-linux"
 version = "26.0.0"
 dependencies = [
  "core-engine",
+ "core-synth",
  "libc",
  "libloading",
  "rtrb",

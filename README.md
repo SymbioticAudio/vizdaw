@@ -101,10 +101,8 @@ open target/VizDAW-GPUI.app
 ```bash
 sudo apt-get install libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
   libxcb1-dev libvulkan-dev libfontconfig-dev libfreetype-dev
-VIZDAW_AUDIO=offline cargo run -p vizdaw-gpui --release
+cargo run -p vizdaw-gpui --release
 ```
-
-`VIZDAW_AUDIO=offline` is needed until host track H3 adds live audio.
 
 On Linux the Built-in Synth and the default EQ are built or fetched first,
 into `target/` (the font is about 140 MB; the EQ needs `cmake`, `ninja-build`,
@@ -125,9 +123,8 @@ cargo run -p vizdaw-gpui --release
 the default EQ. Without them a Linux build has no Built-in Synth sound (a
 bounce says so) and new channels get no EQ.
 
-Hear the Built-in Synth on Linux by bouncing, and without
-`VIZDAW_AUDIO=offline`: until host track H3, Play then answers that live
-audio is macOS-only. With `VIZDAW_AUDIO=offline` Play works, but offline
+Run without `VIZDAW_AUDIO=offline` to hear the Built-in Synth, live or in a
+bounce. With it, the app runs on an offline device: Play works, but offline
 mode keeps its recording sinks, which never make the synth, so its bounces
 are silent.
 
