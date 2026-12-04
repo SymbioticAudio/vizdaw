@@ -115,6 +115,10 @@ pub const ADD_BUS: &str = "Add Bus";
 pub const PADDING: f64 = 8.;
 /// The bar's height.
 pub const BAR_HEIGHT: f64 = 32.;
+/// A strip silenced by another's solo is drawn at this opacity, all of it
+/// but its edge (Swift's `StripPanel` factor, `S/ChannelStrip.swift:230`,
+/// which Swift gave the panel's fill alone).
+pub const SOLO_DIMMED: f32 = 0.5;
 /// How many frames [`MixerView::fits`] keeps.
 const FITS_KEPT: usize = 32;
 /// The rename field's label.
@@ -240,7 +244,7 @@ pub struct InsertDrag {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StripLook {
     pub strip: u64,
-    /// Silent because other strips solo: the panel at half.
+    /// Silent because other strips solo: the strip at [`SOLO_DIMMED`].
     pub dimmed: bool,
     /// Selected: the 2-point accent edge.
     pub selected: bool,
@@ -2209,7 +2213,7 @@ impl Place<'_> {
     /// Row `k`'s band, behind it the strip's full width and the row's
     /// whole height, when the theme is banded, the row has a band and the
     /// column `has` the row (Swift `StripBand`; a strip without sends has
-    /// no sends band). Solo dimming leaves it at full strength, as Swift.
+    /// no sends band). It is dimmed with the strip.
     pub(crate) fn band(&self, k: StripRowKind, has: bool) -> Option<gpui::Div> {
         let shade = band_of(k).filter(|_| self.banded && has)?;
         let (y, h) = (*self.grid.tops.get(&k)?, *self.grid.rows.get(&k)?);
@@ -2221,10 +2225,8 @@ impl Place<'_> {
         Some(at(0., y, StripLayout::WIDTH, h).bg(colors::paint(colour)))
     }
 
-    /// Column `index`'s panel, in the scrolled area (half dimmed when
-    /// `dimmed`).
-    pub(crate) fn panel(&self, index: usize, dimmed: bool) -> gpui::Div {
-        let t = crate::appearance::current();
+    /// Column `index`'s place in the scrolled area, empty.
+    pub(crate) fn column(&self, index: usize) -> gpui::Div {
         let left = PADDING + StripGrid::x(index, self.divider_before) - self.scroll.0;
         let top = PADDING - self.scroll.1;
         div()
@@ -2233,28 +2235,35 @@ impl Place<'_> {
             .top(px(top as f32))
             .w(px(StripLayout::WIDTH as f32))
             .h(px(self.grid.total as f32))
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .round_px(t.radius.m)
-                    .bg(panel_fill(t, dimmed)),
-            )
     }
+
+    /// Column `index`'s panel, in the scrolled area.
+    pub(crate) fn panel(&self, index: usize) -> gpui::Div {
+        self.column(index).child(fill())
+    }
+}
+
+/// A panel's fill, as large as its column.
+fn fill() -> gpui::Div {
+    let t = crate::appearance::current();
+    div()
+        .absolute()
+        .size_full()
+        .round_px(t.radius.m)
+        .bg(panel_fill(t))
 }
 
 /// A panel's fill (Swift `StripPanel`): the theme's relief gradient from
 /// `panelTop` to `panelBottom` where those aren't clear (Console), else
-/// `surface.raised`; half dimmed while other strips solo, the gradient
-/// too (Swift painted it opaque over the dimmed fill).
-pub fn panel_fill(t: &Theme, dimmed: bool) -> gpui::Background {
+/// `surface.raised`. A solo-muted strip dims it with the rest of the
+/// strip ([`SOLO_DIMMED`]).
+pub fn panel_fill(t: &Theme) -> gpui::Background {
     let (top, bottom) = (t.relief.panel_top, t.relief.panel_bottom);
-    let fill = if top.alpha > 0 || bottom.alpha > 0 {
+    if top.alpha > 0 || bottom.alpha > 0 {
         controls::relief::down(top, bottom)
     } else {
         colors::paint(t.surface.raised).into()
-    };
-    if dimmed { fill.opacity(0.5) } else { fill }
+    }
 }
 
 /// A panel's edge, over every row and band: the accent when `selected`.
@@ -2288,7 +2297,9 @@ fn strip(
     let side = StripLayout::SIDE_PADDING;
     let inner = StripLayout::inner();
     let row = |k: StripRowKind| place.row(k);
-    let mut out = place.panel(s.index, s.dimmed);
+    // The panel, its bands and its rows; the edge goes over them, outside
+    // the solo dimming.
+    let mut out = div().absolute().size_full().child(fill());
     // The bands, behind the rows this strip has.
     for (k, has) in [
         (StripRowKind::Eq, true),
@@ -2526,7 +2537,19 @@ fn strip(
         mode = mode.children(popup(view, "mixer-mode-menu", items, scope, window, cx));
     }
     out = out.child(mode);
-    out.child(edge(s.selected)).into_any_element()
+    // Silent because other strips solo: the whole strip is dimmed (Swift
+    // dimmed the panel only, which Console's gradient hid and the light
+    // themes hardly showed; Ruling 3).
+    let out = if s.dimmed {
+        out.opacity(SOLO_DIMMED)
+    } else {
+        out
+    };
+    place
+        .column(s.index)
+        .child(out)
+        .child(edge(s.selected))
+        .into_any_element()
 }
 
 /// A strip's VCA offset row (Swift `StripVcaOffset`): "VCA −3.0" while its

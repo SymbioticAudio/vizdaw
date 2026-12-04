@@ -24,7 +24,7 @@ use vizdaw_gpui::controls::number_box::edge;
 use vizdaw_gpui::controls::relief::{Layer, down, shade};
 use vizdaw_gpui::drum_grid::empty_cell_fill;
 use vizdaw_gpui::legend::family;
-use vizdaw_gpui::mixer_view::panel_fill;
+use vizdaw_gpui::mixer_view::{SOLO_DIMMED, panel_fill};
 use vizdaw_gpui::plugin_windows::window_colours;
 use vizdaw_gpui::sheet_host::card_colours;
 use vizdaw_gpui::strip_chart::centre_line;
@@ -790,9 +790,9 @@ fn a_panel_keeps_to_its_budget(cx: &mut TestAppContext) {
             }
             // The panel is painted in its fill.
             assert!(
-                q.iter().any(|q| q.background == panel_fill(t, false)),
+                q.iter().any(|q| q.background == panel_fill(t)),
                 "{id}, {name}: no panel in {:?}",
-                panel_fill(t, false)
+                panel_fill(t)
             );
         }
     }
@@ -832,17 +832,11 @@ fn midi_strips_have_their_bands_and_vcas_none(cx: &mut TestAppContext) {
 fn consoles_panel_is_a_gradient() {
     let t = theme("console").unwrap();
     let g = down(t.relief.panel_top, t.relief.panel_bottom);
-    assert_eq!(panel_fill(t, false), g);
-    assert_eq!(panel_fill(t, true), g.opacity(0.5));
+    assert_eq!(panel_fill(t), g);
     for id in IDS.iter().filter(|i| **i != "console") {
         let t = theme(id).unwrap();
         let raised = colors::paint(t.surface.raised);
-        assert_eq!(panel_fill(t, false), Background::from(raised), "{id}");
-        assert_eq!(
-            panel_fill(t, true),
-            Background::from(raised.opacity(0.5)),
-            "{id}"
-        );
+        assert_eq!(panel_fill(t), Background::from(raised), "{id}");
     }
 }
 
@@ -1269,4 +1263,132 @@ fn every_style_is_drawn() {
         .map(|(style, _)| *style)
         .collect();
     assert!(never.is_empty(), "read nowhere outside theme.rs: {never:?}");
+}
+
+/// Two strips alike but for their names, Audio 2 silenced by a solo
+/// elsewhere (implicitly muted), before Synth, Bus 1 and Master.
+fn solo_fake() -> vizdaw_app::testing::FakeSession {
+    use vizdaw_app::testing::strip_row;
+    use vizdaw_ffi::mixer::StripKindRow;
+    let f = vizdaw_app::testing::mixer_fake();
+    f.edit_mixer(|m| {
+        let a1 = strip_row(5, "Audio 1", StripKindRow::AudioPath { path: 1 });
+        let mut a2 = strip_row(6, "Audio 2", StripKindRow::AudioPath { path: 2 });
+        a2.solo_muted = true;
+        m.strips.insert(0, a1);
+        m.strips.insert(1, a2);
+    });
+    f
+}
+
+/// Every quad painted in the column under `fader`, from the column's
+/// left, top to bottom.
+fn column_quads(s: &mut mixer_support::Setup, fader: &str) -> Vec<gpui::Quad> {
+    let x = s.element("slider", fader).bounds.center().x;
+    let area = s.area();
+    let width = vizdaw_app::mixer::layout::StripLayout::WIDTH as f32;
+    s.cx.update(|w, _| {
+        let scale = w.scale_factor();
+        let x = f32::from(x) * scale;
+        let area = area.scale(scale);
+        // The column's panel: the strip-wide quad under the fader.
+        let left = w
+            .painted_quads()
+            .into_iter()
+            .filter(|q| (q.bounds.size.width.0 - width * scale).abs() < 0.01)
+            .map(|q| q.bounds.origin.x.0)
+            .filter(|l| *l <= x && x < l + width * scale)
+            .fold(f32::NAN, f32::max);
+        let column = Bounds::new(
+            point(gpui::ScaledPixels(left), area.origin.y),
+            size(gpui::ScaledPixels(width * scale), area.size.height),
+        );
+        let mut quads: Vec<gpui::Quad> = w
+            .painted_quads()
+            .into_iter()
+            .filter(|q| column.intersect(&q.bounds) == q.bounds)
+            .map(|mut q| {
+                q.bounds.origin.x.0 -= left;
+                q
+            })
+            .collect();
+        quads.sort_by(|a, b| {
+            (a.bounds.origin.y.0, a.bounds.origin.x.0, a.order)
+                .partial_cmp(&(b.bounds.origin.y.0, b.bounds.origin.x.0, b.order))
+                .unwrap()
+        });
+        quads
+    })
+}
+
+/// A strip silenced by another's solo is dimmed in every theme: the whole
+/// strip (panel, bands, controls, legends) at Swift's 0.5, its edge as it
+/// was. Swift dimmed only the panel's fill, which Console's opaque
+/// gradient hid and the light themes' near-equal surfaces hardly showed.
+/// A playing strip is drawn as before.
+#[gpui::test]
+fn a_solo_muted_strip_is_dimmed_in_every_theme(cx: &mut TestAppContext) {
+    let mut s = mixer_support::setup(cx, solo_fake());
+    for id in IDS {
+        let t = drawn_in(&mut s, id);
+        let playing = column_quads(&mut s, "Fader of Audio 1");
+        let silent = column_quads(&mut s, "Fader of Audio 2");
+        assert_eq!(playing.len(), silent.len(), "{id}");
+        // The strip's edge: as large as the panel and not its fill (GPUI
+        // paints a square border in parts, each with the whole bounds).
+        let edge = |q: &gpui::Quad| q.bounds == playing[0].bounds && q.background != panel_fill(t);
+        // The playing strip's panel is the theme's, at full strength.
+        assert!(
+            playing.iter().any(|q| q.background == panel_fill(t)),
+            "{id}: the playing panel"
+        );
+        let mut halved = 0;
+        for (p, d) in playing.iter().zip(&silent) {
+            assert_eq!(p.bounds, d.bounds, "{id}");
+            if edge(p) {
+                assert_eq!(d.border_color, p.border_color, "{id}: the edge");
+                assert_eq!(d.background, p.background, "{id}: the edge");
+                continue;
+            }
+            assert_eq!(
+                d.background,
+                p.background.opacity(SOLO_DIMMED),
+                "{id}: {:?}",
+                p.bounds
+            );
+            assert_eq!(
+                d.border_color,
+                p.border_color.opacity(SOLO_DIMMED),
+                "{id}: {:?}",
+                p.bounds
+            );
+            halved += 1;
+        }
+        // The panel and the controls on it (the level box, M S R I, the
+        // menus), not the panel alone.
+        assert!(halved > 10, "{id}: {halved}");
+    }
+}
+
+/// What the dimming shows: the strip's name drawn at Swift's 0.5 over the
+/// panel at 0.5 over the mixer's background, against the name on a
+/// playing strip, is a contrast of at least 1.3 in every theme (2.69 to
+/// 4.73). The panel alone at 0.5, as Swift dimmed it, was 1.06 to 1.13.
+#[test]
+fn a_dimmed_legend_stands_apart_from_a_playing_one() {
+    use vizdaw_gpui::appearance::composite;
+    for id in IDS {
+        let t = theme(id).unwrap();
+        // Console's legends sit on its gradient: its top is under the name.
+        let panel = if t.relief.panel_top.alpha > 0 {
+            t.relief.panel_top.rgb
+        } else {
+            t.surface.raised.rgb
+        };
+        let under = composite(panel, SOLO_DIMMED, t.surface.panel.rgb);
+        let playing = t.text.primary.rgb;
+        let silent = composite(playing, SOLO_DIMMED, under);
+        let got = contrast(playing, silent);
+        assert!(got >= 1.3, "{id}: {got}");
+    }
 }

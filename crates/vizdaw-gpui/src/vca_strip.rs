@@ -44,7 +44,7 @@ pub(crate) fn vca_strip(
     let inner = StripLayout::inner();
     let id = v.id;
     let mut out = place
-        .panel(v.index, false)
+        .panel(v.index)
         .id(gpui::ElementId::Name(format!("mixer-vca:{id}").into()));
     if let (Some(y), Some(h)) = place.row(StripRowKind::Header) {
         out = out.child(at(side, y, inner, h).child(header(view, &v, inner, scope, window, cx)));

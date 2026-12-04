@@ -91,7 +91,7 @@ GPUI lines are at `e4efc266`; files are in `crates/vizdaw-gpui/src/`. **"9b" say
 
 1. **Swift's values win,** token by token. Where GPUI can't, the table above says what is drawn.
 2. **The drawn text changes, the recorded text doesn't.** Case and font apply to the `.child(…)` text only. `scope.control(…)` keeps the name as typed, and element paths don't move.
-3. **A solo-muted strip is dimmed in Console too.** Swift painted the opaque gradient over the dimmed fill, which hid the dimming. Here the gradient takes the 0.5.
+3. **A solo-muted strip is dimmed in every theme, Console too.** Swift dimmed the panel's fill alone to 0.5 (`S/ChannelStrip.swift:230`) and painted the opaque gradient over it, which hid the dimming in Console. **Amended after the screenshots (2026-12-03):** the panel alone at 0.5 is a contrast of 1.06 to 1.13 against a playing strip's in the six themes, so the whole strip (panel, bands, controls, legends; not its edge) takes Swift's 0.5 (`mixer_view::SOLO_DIMMED`): the name then differs from a playing one's by 2.69 (Studio Dark) to 4.73. Tests: `a_solo_muted_strip_is_dimmed_in_every_theme`, `a_dimmed_legend_stands_apart_from_a_playing_one`.
 4. **Bands follow the strip's own rows:** a strip without sends has no sends band, and the 5 pt between rows stays panel.
 5. **Readouts keep GPUI's 8 pt side padding** (Swift: 12), so the bar doesn't fold sooner than it must. Their width is the widest text in the theme's font.
 6. **The readout group** is a run of neighbouring readout pieces: hairline edge round it, hairlines between. Pieces that aren't neighbours stand alone. Each stays one `text` element.

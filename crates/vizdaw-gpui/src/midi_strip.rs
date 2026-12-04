@@ -45,7 +45,7 @@ pub(crate) fn midi_strip(
         }
     };
     let mut out = place
-        .panel(x.index, false)
+        .panel(x.index)
         .id(gpui::ElementId::Name(format!("mixer-midi:{key:?}").into()));
     // The bands behind MIDI FX and the pan (Swift `MidiStripCells`).
     for k in [StripRowKind::MidiFx, StripRowKind::Pan] {
