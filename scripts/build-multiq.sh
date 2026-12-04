@@ -17,8 +17,9 @@ set -euo pipefail
 MULTIQ_SHA=00e3dc10f4a26931da823eca425dc9860d5e1737
 JUCE_SHA=51d11a2be6d5c97ccf12b4e5e827006e19f0555a
 CJE_SHA=e8de9e8571626633b8541a54c2406fccc4272767
-# JUCE's LICENSE.md names the AGPLv3 but does not ship its text: take it from
-# gnu.org, checked against this digest.
+# JUCE's LICENSE.md names the AGPLv3 but does not ship its text: the text is
+# kept in scripts/licence-texts/agpl/ (as published at AGPL_URL), checked
+# against this digest. No network fetch: a CI runner can't always reach it.
 AGPL_URL=https://www.gnu.org/licenses/agpl-3.0.txt
 AGPL_SHA256=0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
 
@@ -111,15 +112,12 @@ checkout() {
 
 mkdir -p "$work/home"
 agpl="$work/agpl-3.0.txt"
-if [[ ! -f "$agpl" ]] || ! sha256 "$agpl" | grep -q "^$AGPL_SHA256 "; then
-    curl -fsSL --retry 3 --retry-all-errors "$AGPL_URL" -o "$agpl.part"
-    if ! sha256 "$agpl.part" | grep -q "^$AGPL_SHA256 "; then
-        rm -f "$agpl.part"
-        echo "multiq: $AGPL_URL does not match AGPL_SHA256" >&2
-        exit 1
-    fi
-    mv "$agpl.part" "$agpl"
+agpl_kept="$root/scripts/licence-texts/agpl/agpl-3.0.txt"
+if ! sha256 "$agpl_kept" | grep -q "^$AGPL_SHA256 "; then
+    echo "multiq: $agpl_kept does not match AGPL_SHA256" >&2
+    exit 1
 fi
+cp "$agpl_kept" "$agpl"
 checkout "$MULTIQ_URL" "$src" "$MULTIQ_SHA"
 checkout "$JUCE_URL" "$juce" "$JUCE_SHA"
 git -C "$src" submodule update --init --recursive external/clap-juce-extensions
