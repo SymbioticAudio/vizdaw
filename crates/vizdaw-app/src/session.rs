@@ -1538,8 +1538,8 @@ pub trait CoreCalls: Send + Sync {
     }
     /// The chosen input device's channels and names for the input picker
     /// (core `audio_input_channels`), read without opening the device.
-    /// `None` when unknown; off macOS `None` unless offline with the fake
-    /// input. Slow (a HAL read): call it off the UI thread.
+    /// `None` when unknown (no device, or another system); offline the
+    /// fake input's. Slow (a device read): call it off the UI thread.
     fn audio_input_channels(&self) -> Option<InputChannelsRow> {
         vizdaw_ffi::host::audio_input_channels()
     }
