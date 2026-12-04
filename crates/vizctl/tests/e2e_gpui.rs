@@ -10931,7 +10931,9 @@ impl App {
 
     /// The app with `dir` as its PipeWire runtime folder and `socket` as
     /// its only remote. Fails when this process has a variable that would
-    /// turn live audio off or send the app elsewhere.
+    /// turn live audio off or send the app elsewhere: `VIZDAW_AUDIO`, or a
+    /// desktop's audio settings (`PIPEWIRE_*`, `PULSE_*`, `JACK_*`, which
+    /// `Daemon::command` strips; the launcher can only add variables).
     fn start_on_pipewire(
         home: &std::path::Path,
         dir: &std::path::Path,
@@ -10941,6 +10943,8 @@ impl App {
             let name = name.to_string_lossy();
             assert!(
                 !(name.starts_with("PIPEWIRE_") && name != "PIPEWIRE_RUNTIME_DIR")
+                    && !name.starts_with("PULSE_")
+                    && !name.starts_with("JACK_")
                     && name != "VIZDAW_AUDIO"
                     && name != "VIZDAW_AUDIO_INPUT",
                 "{name} is set: the live tests won't run with it"
@@ -11069,6 +11073,16 @@ fn gpui_live_plays_records_and_lists_devices() {
     assert_eq!(lane_named(&mut app, &w, "Mic")["regions"], 1);
     let m = wait_for_state(&mut app, &w, "media", |m| !m["items"][0]["peak"].is_null());
     let item = m["items"][0].clone();
+    // The pass: from tick 0 to the end of the bar, 4 beats at 24 000 frames.
+    let pass = 4 * 24_000_u64;
+    // The recording is as long as the pass: a capture that lost frames is
+    // shorter (within 50 ms, as the region below).
+    let recorded = item["frames"].as_u64().unwrap_or(0);
+    println!("the recording: {recorded} frames");
+    assert!(
+        recorded.abs_diff(pass) <= 2_400,
+        "the recording has {recorded} frames, not within 50 ms of the pass's {pass}: {m}"
+    );
     assert_eq!(
         (item["origin"].clone(), item["rate"].clone()),
         (json!("recorded"), json!(48_000)),
@@ -11083,9 +11097,7 @@ fn gpui_live_plays_records_and_lists_devices() {
     assert_eq!(regions.len(), 1, "{regions:?}");
     let (tick, frames) = regions[0];
     println!("the region: tick {tick}, {frames} frames");
-    // The pass: from tick 0 to the end of the bar, 4 beats at 24 000 frames.
     assert_eq!(tick, 0, "the region starts where the pass did");
-    let pass = 4 * 24_000_u64;
     assert!(
         frames.abs_diff(pass) <= 2_400,
         "{frames} frames, not within 50 ms of the pass's {pass} (4 × {Q} ticks)"
@@ -11152,13 +11164,26 @@ fn gpui_live_survives_the_daemon_going() {
         std::thread::sleep(Duration::from_millis(50));
     };
 
-    // Play (Space, as the user would): the answer says why.
-    let e = app.call_err("ui.key", json!({"window": w, "key": "space"}));
-    assert_eq!(
-        e.message,
-        format!("Play Failed: No audio output: {NOT_RUNNING}"),
-        "{e}"
-    );
+    // Play (Space, as the user would): the answer says why. The rebuild
+    // after the loss runs off the UI thread, so until it has given up a
+    // press may be answered Busy: pressed again for up to 5 s.
+    let why = format!("Play Failed: No audio output: {NOT_RUNNING}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let answer = app.client.call(
+            "ui.key",
+            json!({"window": w, "key": "space"}),
+            Duration::from_millis(WAIT_MS),
+        );
+        if matches!(&answer, Err(CallError::Reply(e)) if e.message == why) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Play never answered {why:?}; the last answer: {answer:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let t = app.call("state.get", json!({"target": "transport", "window": w}));
     assert_eq!(t["playing"], false, "{t}");
 
