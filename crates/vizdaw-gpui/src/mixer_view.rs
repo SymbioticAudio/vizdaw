@@ -89,6 +89,7 @@ use vizdaw_ffi::PluginKindTag;
 use vizdaw_ffi::automation::AutomationModeRow;
 use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::events::AutomationTargetRow as Target;
+use vizdaw_ffi::input_fx::InputFxRow;
 use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow, SwatchRow};
 use vizdaw_ffi::snapshot::{LaneRow, PluginRefRow, SlotRow};
 
@@ -241,6 +242,60 @@ pub struct InsertDrag {
     pub over: Option<usize>,
 }
 
+/// A MIDI effect dragged to another place in its track's chain (Swift
+/// `MidiFxSlot`'s drag and drop), as an insert's: nothing is sent until
+/// the drop, which is one `midi_fx_reorder`, and only while the track's
+/// chain is still the one at the press (slice 10r pre-flight F4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FxDrag {
+    /// The section's key (`midi_fx_key` for a MIDI strip).
+    pub key: u64,
+    pub lane: u64,
+    /// Its place now (from 0).
+    pub from: usize,
+    /// The chain's effects.
+    count: usize,
+    /// Where the press went down (window y).
+    origin: f32,
+    /// Where it drops, once the pointer moved: its new place (from 0).
+    pub over: Option<usize>,
+    /// The track's chain at the press, as the document held it.
+    chain: Vec<InputFxRow>,
+}
+
+/// The place a slot pressed at place `from` of `count` is over after the
+/// pointer moved `dy` from the press: a place per [`INSERT_PITCH`], within
+/// the chain.
+fn drag_place(from: usize, count: usize, dy: f32) -> usize {
+    let places = (f64::from(dy) / INSERT_PITCH).round();
+    let last = count.saturating_sub(1) as f64;
+    (from as f64 + places).clamp(0., last) as usize
+}
+
+/// `lane`'s chain as the document holds it (no draft); `None` when the
+/// shown sequence has no such track.
+fn committed_chain(d: &DocumentModel, lane: u64) -> Option<Vec<InputFxRow>> {
+    d.lanes()
+        .iter()
+        .find(|l| l.id == lane)
+        .map(|l| l.input_fx.clone())
+}
+
+/// The mark of where a dragged slot (insert or MIDI effect) at place
+/// `from` drops at `to`: above the slot it moves before, below the one it
+/// moves after; slot `i` of the column starts at `top(i)`.
+pub(crate) fn drop_mark(from: usize, to: usize, top: impl Fn(usize) -> f64) -> gpui::Div {
+    let gap = RowHeights::PART_GAP;
+    let y = if to < from {
+        top(to) - gap / 2.
+    } else {
+        top(to) + RowHeights::SLOT + gap / 2.
+    };
+    at(0., y - 1., StripLayout::inner(), 2.)
+        .rounded(px(1.))
+        .bg(rgb(tokens().accent))
+}
+
 /// How a strip was drawn last frame: its dimming, its edge, its meter and
 /// its legends.
 #[derive(Debug, Clone, PartialEq)]
@@ -344,6 +399,10 @@ pub struct MixerView {
     /// The open submenus of the open menu: each depth's row.
     submenu: Vec<usize>,
     insert_drag: Option<InsertDrag>,
+    fx_drag: Option<FxDrag>,
+    /// The last MIDI effect drag moved: the click its release may make
+    /// (back over its own slot) opens nothing. Cleared at the next press.
+    fx_dragged: bool,
     pub(crate) rename: Option<RenameField>,
     /// The instrument menu's state while it is the open menu.
     pointer_menu: Option<PointerMenu>,
@@ -447,6 +506,8 @@ impl MixerView {
             menu: None,
             submenu: vec![],
             insert_drag: None,
+            fx_drag: None,
+            fx_dragged: false,
             rename: None,
             pointer_menu: None,
             bar_menu: None,
@@ -1096,9 +1157,7 @@ impl MixerView {
         if d.over.is_none() && dy.abs() < DRAG_START {
             return;
         }
-        let places = (f64::from(dy) / INSERT_PITCH).round();
-        let last = d.count.saturating_sub(1) as f64;
-        let over = (d.from as f64 + places).clamp(0., last) as usize;
+        let over = drag_place(d.from, d.count, dy);
         if d.over != Some(over) {
             d.over = Some(over);
             cx.notify();
@@ -1124,6 +1183,87 @@ impl MixerView {
             self.mixer
                 .with(cx, |m, doc| m.move_insert(doc, d.slot, d.strip, to));
         }
+    }
+
+    /// The MIDI effect being dragged.
+    pub fn fx_drag(&self) -> Option<FxDrag> {
+        self.fx_drag.clone()
+    }
+
+    /// A press on slot `from` of `lane`'s section `key`: it may be
+    /// dragged. The chain is the document's at the press.
+    pub(crate) fn press_fx(&mut self, key: u64, lane: u64, from: usize, y: Pixels, cx: &App) {
+        self.fx_drag = self
+            .mixer
+            .read(cx, |_, d| committed_chain(d, lane))
+            .flatten()
+            .filter(|chain| from < chain.len())
+            .map(|chain| FxDrag {
+                key,
+                lane,
+                from,
+                count: chain.len(),
+                origin: f32::from(y),
+                over: None,
+                chain,
+            });
+    }
+
+    /// The pointer moved while an effect may be dragged: as an insert's.
+    fn drag_fx(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(d) = self.fx_drag.as_mut() else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.fx_drag = None;
+            cx.notify();
+            return;
+        }
+        let dy = f32::from(e.position.y) - d.origin;
+        if d.over.is_none() && dy.abs() < DRAG_START {
+            return;
+        }
+        let over = drag_place(d.from, d.count, dy);
+        if d.over != Some(over) {
+            d.over = Some(over);
+            cx.notify();
+        }
+    }
+
+    /// A press: an effect drag whose mouse-up never came ends where it
+    /// started, and the last drag's release is over (a guard: a press on a
+    /// slot starts a drag whose own drop sets the flag again).
+    fn cancel_fx_drag(&mut self, cx: &mut Context<Self>) {
+        self.fx_dragged = false;
+        if self.fx_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The mouse-up: a dragged effect lands at its new place (one edit),
+    /// unless its track's chain changed since the press (an Undo, the
+    /// Co-Producer: the place would name another effect). Back where it
+    /// was, or never dragged, nothing is sent.
+    fn drop_fx(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.fx_drag.take() else {
+            return;
+        };
+        cx.notify();
+        self.fx_dragged = d.over.is_some();
+        let Some(to) = d.over.filter(|to| *to != d.from) else {
+            return;
+        };
+        self.mixer.with(cx, |_, doc| {
+            if committed_chain(doc, d.lane).as_ref() == Some(&d.chain) {
+                doc.midi_fx_reorder(d.lane, d.from, to);
+            }
+        });
+    }
+
+    /// Whether this release ends a drag, not a click: true once, for the
+    /// release of a drag that moved.
+    pub(crate) fn take_fx_dragged(&mut self) -> bool {
+        std::mem::take(&mut self.fx_dragged)
     }
 
     fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
@@ -1976,6 +2116,7 @@ pub fn render(
                     pressed
                         .update(cx, |v, cx| {
                             v.cancel_insert_drag(cx);
+                            v.cancel_fx_drag(cx);
                             v.release_fx_slider(cx);
                         })
                         .ok();
@@ -1987,6 +2128,7 @@ pub fn render(
                     moved
                         .update(cx, |v, cx| {
                             v.drag_insert(e, cx);
+                            v.drag_fx(e, cx);
                             v.move_fx_slider(e, cx);
                         })
                         .ok();
@@ -1998,6 +2140,7 @@ pub fn render(
                     dropped
                         .update(cx, |v, cx| {
                             v.drop_insert(cx);
+                            v.drop_fx(cx);
                             v.release_fx_slider(cx);
                         })
                         .ok();
@@ -2069,6 +2212,12 @@ fn strips_in(
     let Some(g) = mixer.read(cx, |m, d| gather(m, d, &mixer, size, scroll, now)) else {
         return div().into_any_element();
     };
+    // The chain of a dragged effect's track, as the document holds it now.
+    let fx_chain = view
+        .read(cx)
+        .fx_drag
+        .as_ref()
+        .and_then(|f| mixer.read(cx, |_, d| committed_chain(d, f.lane)).flatten());
     let weak = view.downgrade();
     // Boxes of strips that went are dropped (an edit in one ends).
     view.update(cx, |v, cx| {
@@ -2137,6 +2286,14 @@ fn strips_in(
             .is_some_and(|d| !g.keys.contains(&ColumnKey::Strip(d.strip)))
         {
             v.insert_drag = None;
+        }
+        // A dragged effect's strip went, or its track's chain changed (an
+        // Undo, the Co-Producer): the drag ends.
+        if v.fx_drag.as_ref().is_some_and(|d| {
+            !g.keys.contains(&StripMenu::MidiFx.column(d.key))
+                || fx_chain.as_ref() != Some(&d.chain)
+        }) {
+            v.fx_drag = None;
         }
         // The mixer ended the rename (a pane change committed it, the
         // strip or VCA went): the field goes.
@@ -3395,7 +3552,6 @@ fn inserts(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let t = tokens();
     let gap = RowHeights::PART_GAP;
     let count = s.inserts.len();
     let drop = view
@@ -3413,17 +3569,7 @@ fn inserts(
         out = out.child(at(0., top(i), StripLayout::inner(), RowHeights::SLOT).child(el));
     }
     if let Some((from, to)) = drop.filter(|(from, to)| from != to) {
-        // Above the slot it moves before, below the one it moves after.
-        let y = if to < from {
-            top(to) - gap / 2.
-        } else {
-            top(to) + RowHeights::SLOT + gap / 2.
-        };
-        out = out.child(
-            at(0., y - 1., StripLayout::inner(), 2.)
-                .rounded(px(1.))
-                .bg(rgb(t.accent)),
-        );
+        out = out.child(drop_mark(from, to, top));
     }
     let label = SlotLabels::add_effect(&s.name);
     let face = AddFace {

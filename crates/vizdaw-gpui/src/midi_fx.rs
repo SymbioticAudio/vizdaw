@@ -11,8 +11,10 @@
 //!   model's rule).
 //! - The popover's top row is the effect's title, the Bypass toggle and
 //!   Remove; the effect's controls follow ([`settings`]). It shows only
-//!   while its track is the open one (slice 10r pre-flight F3). The
-//!   drag-reorder of slots waits for a later task.
+//!   while its track is the open one (slice 10r pre-flight F3).
+//! - A slot is dragged to another place as an insert is: lifted, the place
+//!   it would land at marked, one reorder at the drop ([`FxDrag`]). Its
+//!   release is no click: it opens no popover and flips no bypass.
 //!
 //! Every click first makes its own strip's track the open one ([`focus`]),
 //! so an edit never lands on a previously focused track's chain, and the
@@ -22,9 +24,11 @@
 
 pub(crate) mod settings;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px, rgb,
+    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, WeakEntity, Window,
+    anchored, deferred, div, px, rgb,
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
@@ -36,7 +40,9 @@ use vizdaw_ffi::snapshot::LaneRow;
 
 use crate::control::channel_on;
 use crate::controls::MixerRef;
-use crate::mixer_view::{MenuEntry, MixerView, StripMenu, at, heading_lit, popup};
+use crate::mixer_view::{
+    FxDrag, MenuEntry, MixerView, StripMenu, at, drop_mark, heading_lit, popup,
+};
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
 use crate::transport_bar::colors;
@@ -45,6 +51,8 @@ use crate::transport_bar::colors;
 const POPOVER_WIDTH: f32 = 260.;
 /// The popover's distance from the window's edges at least.
 const MARGIN: f32 = 8.;
+/// A dragged slot, lifted: drawn at this opacity with the accent edge.
+const LIFTED: f32 = 0.6;
 /// The bypass dot's size and its hit area's width.
 const DOT: f32 = 6.;
 const DOT_HIT: f32 = 20.;
@@ -131,9 +139,20 @@ pub(crate) fn section(
             .child(at(0., top(0), inner, RowHeights::ADD).child(face))
             .into_any_element();
     };
+    // A slot of this section dragged: lifted, and the place it would
+    // land at marked.
+    let drag = view
+        .read(cx)
+        .fx_drag()
+        .filter(|d| d.key == x.key && d.lane == lane.id)
+        .and_then(|d: FxDrag| d.over.map(|to| (d.from, to)));
     for (i, row) in lane.chain.iter().enumerate() {
-        let el = slot(view, x.key, lane, i, row, p, scope, window, cx);
+        let lifted = drag.is_some_and(|(from, _)| from == i);
+        let el = slot(view, x.key, lane, i, row, lifted, p, scope, window, cx);
         out = out.child(at(0., top(i), inner, RowHeights::SLOT).child(el));
+    }
+    if let Some((from, to)) = drag.filter(|(from, to)| from != to) {
+        out = out.child(drop_mark(from, to, top));
     }
     if lane.chain.len() < MAX_EFFECTS {
         let (id, key) = (lane.id, x.key);
@@ -230,7 +249,8 @@ fn plus_face(
 }
 
 /// Slot `i`: the dot, the title and the summary; the settings popover
-/// hangs under it while it shows them.
+/// hangs under it while it shows them. A press may drag it (`lifted`
+/// while it is dragged).
 #[allow(clippy::too_many_arguments)]
 fn slot(
     view: &Entity<MixerView>,
@@ -238,6 +258,7 @@ fn slot(
     lane: &FxLane,
     i: usize,
     row: &InputFxRow,
+    lifted: bool,
     p: MixerPlacement,
     scope: &mut RegistryScope,
     window: &Window,
@@ -255,7 +276,7 @@ fn slot(
     } else {
         format!("Bypass {name}")
     };
-    let dot_mixer = mixer.clone();
+    let (dot_mixer, dot_view) = (mixer.clone(), view.downgrade());
     let dot = div()
         .id(gpui::ElementId::Name(
             format!("midi-fx-dot:{key}:{i}").into(),
@@ -275,8 +296,11 @@ fn slot(
         })))
         .child(scope.control("button", &dot_label, true))
         .on_click(move |_, _, cx| {
-            dot_mixer.with(cx, |_, d| d.midi_fx_toggle_bypass(i, id));
             cx.stop_propagation();
+            if dragged(&dot_view, cx) {
+                return;
+            }
+            dot_mixer.with(cx, |_, d| d.midi_fx_toggle_bypass(i, id));
         });
     let dot = crate::sheet_host::with_help(dot, dot_label.clone());
     let mut title_el = div()
@@ -288,7 +312,7 @@ fn slot(
     if row.bypass {
         title_el = title_el.line_through();
     }
-    let click_mixer = mixer.clone();
+    let (click_mixer, click_view, press_view) = (mixer.clone(), view.downgrade(), view.downgrade());
     let face = div()
         .id(gpui::ElementId::Name(
             format!("midi-fx-slot:{key}:{i}").into(),
@@ -305,6 +329,7 @@ fn slot(
         .bg(rgb(t.surface_inset))
         .border_1()
         .border_color(t.separator)
+        .when(lifted, |d| d.opacity(LIFTED).border_color(rgb(t.accent)))
         .cursor_pointer()
         .child(dot)
         .child(title_el)
@@ -326,7 +351,15 @@ fn slot(
             Some(if row.bypass { "bypassed" } else { "on" }),
             false,
         ))
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+            press_view
+                .update(cx, |v, cx| v.press_fx(key, id, i, e.position.y, cx))
+                .ok();
+        })
         .on_click(move |_, _, cx| {
+            if dragged(&click_view, cx) {
+                return;
+            }
             let on = channel_on(cx);
             click_mixer.with(cx, |_, d| d.midi_fx_click_slot(i, id, key, p, on));
         });
@@ -343,6 +376,12 @@ fn slot(
         holder = holder.children(popover(view, id, i, row, scope, window, cx));
     }
     holder.into_any_element()
+}
+
+/// This click is the release of a drag (pre-flight F14: GPUI still calls
+/// it a click when the drag came back to its own slot).
+fn dragged(view: &WeakEntity<MixerView>, cx: &mut App) -> bool {
+    view.update(cx, |v, _| v.take_fx_dragged()).unwrap_or(false)
 }
 
 /// The settings popover under its slot: a backdrop whose press closes it,

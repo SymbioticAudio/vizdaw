@@ -11089,3 +11089,113 @@ fn gpui_every_theme_keeps_the_mixers_names() {
     });
     app.quit();
 }
+
+// ---- Slice 10r Task 10: dragging a MIDI effect's slot.
+
+/// A MIDI effect's slot dragged onto another's place (Swift `MidiFxSlot`'s
+/// drag and drop): the chain Transpose, Chord becomes Chord, Transpose in
+/// one "Set Input Effects" step, the saved project keeps it, and Undo puts
+/// it back.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_reorders_midi_effects_by_a_drag() {
+    use core_engine::fixtures::Builder;
+    use core_model::input_fx::InputFxKind;
+    let home = temp_home();
+    let mut app = App::start_with(home.path(), false, &[("VIZDAW_FAKE_SYNTH", "25")]);
+    let mut b = Builder::new();
+    let rack = b.dest("Rack", "Fake Synth", 3).unwrap();
+    let (seq, keys) = b.sequence("Song", "Keys", Some(rack)).unwrap();
+    b.notes(seq, keys, &[(0, 60, 0x8000, core_engine::fixtures::Q)])
+        .unwrap();
+    let path = home.path().join("Rack.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+
+    // 1. The Keys block focuses the track: its strip is in the left pane.
+    let block = wait_in_tree(&mut app, &w, "the Keys block", |n| block_on(n, "Keys"));
+    app.call("ui.click", json!({"window": w, "element": block}));
+    wait_in_tree(&mut app, &w, "MIDI FX of Keys", |n| {
+        let p = in_pane(n, "Left Pane")?;
+        find_role(&p, "group", "MIDI FX of Keys")
+    });
+
+    // 2. The channel sets Transpose, Chord.
+    let chain = json!([
+        {"kind": {"transpose": {"semitones": 12}}},
+        {"kind": {"chord": {"intervals": [4, 7]}}},
+    ])
+    .to_string();
+    run_in(
+        &mut app,
+        &w,
+        "lane.set_input_fx",
+        json!({"seq": seq.0, "lane": keys.0, "chain": chain}),
+    );
+    let kinds = |app: &mut App, w: &Value| -> Vec<String> {
+        lane_named(app, w, "Keys")["input_fx"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["kind"].as_object()?.keys().next().cloned())
+            .collect()
+    };
+    let (transpose, chord) = wait_in_tree(&mut app, &w, "the two slots", |n| {
+        let p = in_pane(n, "Left Pane")?;
+        Some((
+            find_role(&p, "button", "Transpose, +12")?,
+            find_role(&p, "button", "Chord, +4 +7")?,
+        ))
+    });
+    assert_eq!(kinds(&mut app, &w), ["transpose", "chord"]);
+
+    // 3. Chord dragged onto Transpose's place: one step.
+    let to = centre(&transpose);
+    let r = app.call(
+        "ui.drag",
+        json!({"window": w, "from": chord["id"], "to": {"x": to.0, "y": to.1}, "steps": 8}),
+    );
+    assert_eq!(r["events"], 10, "{r}");
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"].as_array().is_some_and(|ls| {
+            ls.iter()
+                .any(|l| l["name"] == "Keys" && l["input_fx"][0]["kind"].get("chord").is_some())
+        })
+    });
+    assert_eq!(kinds(&mut app, &w), ["chord", "transpose"]);
+    wait_for_undo(&mut app, &w, "Set Input Effects");
+
+    // 4. The saved project's chain is Chord, Transpose.
+    app.call("command.run", json!({"id": "file.save", "window": w}));
+    let doc = core_model::file::load(&path).unwrap();
+    let l = doc
+        .sequence(seq)
+        .unwrap()
+        .lanes
+        .iter()
+        .find(|l| l.id == keys)
+        .unwrap();
+    let saved: Vec<&InputFxKind> = l.input_fx.iter().map(|f| &f.kind).collect();
+    assert!(
+        matches!(
+            saved.as_slice(),
+            [
+                InputFxKind::Chord { .. },
+                InputFxKind::Transpose { semitones: 12 }
+            ]
+        ),
+        "{saved:?}"
+    );
+
+    // 5. Undo puts it back.
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"].as_array().is_some_and(|ls| {
+            ls.iter()
+                .any(|l| l["name"] == "Keys" && l["input_fx"][0]["kind"].get("transpose").is_some())
+        })
+    });
+    assert_eq!(kinds(&mut app, &w), ["transpose", "chord"]);
+    app.quit();
+}
