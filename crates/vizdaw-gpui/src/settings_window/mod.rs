@@ -245,6 +245,8 @@ pub struct SettingsWindow {
     focus: FocusHandle,
     /// The input devices as the last read found them.
     devices: Vec<InputDeviceRow>,
+    /// Why there is no live audio, as the last read found it.
+    unavailable: Option<String>,
     device_gen: u64,
     /// The first open input as the last read found it (render shows only
     /// this).
@@ -304,6 +306,7 @@ impl SettingsWindow {
             registry: SharedRegistry::default(),
             focus,
             devices: vec![],
+            unavailable: None,
             device_gen: 0,
             info: None,
             round_gen: 0,
@@ -384,11 +387,16 @@ impl SettingsWindow {
         let core = AppState::global(cx).read(cx).store.core();
         read_off_thread(
             cx,
-            move || core.audio_input_device_list(),
-            move |t, devices, cx| {
-                let Some(devices) = devices else { return };
-                if t.device_gen == generation && t.devices != devices {
+            move || (core.audio_input_device_list(), core.audio_unavailable()),
+            move |t, read, cx| {
+                let Some((devices, unavailable)) = read else {
+                    return;
+                };
+                if t.device_gen == generation
+                    && (t.devices != devices || t.unavailable != unavailable)
+                {
                     t.devices = devices;
+                    t.unavailable = unavailable;
                     cx.notify();
                 }
             },
@@ -721,6 +729,11 @@ impl SettingsWindow {
         body = body
             .child(section("Input", scope))
             .child(form_row("Input device", device, scope))
+            .children(
+                self.unavailable
+                    .as_ref()
+                    .map(|why| caption(&format!("No live audio: {why}"), scope)),
+            )
             .child(caption(
                 "A new device takes effect at once; while recording or measuring, once that stops.",
                 scope,

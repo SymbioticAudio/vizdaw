@@ -1370,6 +1370,30 @@ fn audio_input_device_list_body() -> Vec<InputDeviceRow> {
     }
 }
 
+/// Why there is no live audio now, in the words the user is shown: `None`
+/// offline, on a system that has it, and on the Mac. Linux: the audio
+/// server's answer (PipeWire missing or not running). Infallible: a panic
+/// answers `None` rather than crossing the FFI.
+#[uniffi::export]
+pub fn audio_unavailable() -> Option<String> {
+    std::panic::catch_unwind(audio_unavailable_body).unwrap_or_default()
+}
+
+/// [`audio_unavailable`]'s body, which may panic.
+fn audio_unavailable_body() -> Option<String> {
+    if offline_mode() {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::hal::unavailable()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// The chosen input device's channels and their names (5d-2 final review
 /// I4), for the input picker before any document holds the engine: read
 /// from the device's properties, so no device is opened, no host made and

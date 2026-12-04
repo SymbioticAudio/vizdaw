@@ -1587,6 +1587,11 @@ pub trait CoreCalls: Send + Sync {
     fn audio_input_device_list(&self) -> Vec<InputDeviceRow> {
         vizdaw_ffi::host::audio_input_device_list()
     }
+    /// Why there is no live audio, if there is none (Linux without a
+    /// running PipeWire; a connection test: call it off the UI thread).
+    fn audio_unavailable(&self) -> Option<String> {
+        vizdaw_ffi::host::audio_unavailable()
+    }
     /// The automation settings (after Write, return time, thinning).
     fn set_automation_settings(&self, row: AutomationSettingsRow) -> Result<(), VizError> {
         vizdaw_ffi::automation::set_automation_settings(row)

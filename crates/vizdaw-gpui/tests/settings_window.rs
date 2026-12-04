@@ -414,6 +414,22 @@ fn an_absent_device_shows_not_connected(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_audio_tab_says_why_there_is_no_audio(cx: &mut TestAppContext) {
+    let mut s = setup(cx, true);
+    let why = "PipeWire is not running. VizDAW's live audio on Linux needs it.";
+    s.core.set_audio_unavailable(Some(why.into()));
+    s.open(Some(SettingsTab::Audio));
+    s.wait_for("the reason", |s| {
+        s.find("text", &format!("No live audio: {why}")).is_some()
+    });
+    s.core.set_audio_unavailable(None);
+    s.click("menu", "Input device");
+    s.wait_for("the reason gone", |s| {
+        s.find("text", &format!("No live audio: {why}")).is_none()
+    });
+}
+
+#[gpui::test]
 fn reset_trim_is_off_at_zero(cx: &mut TestAppContext) {
     let mut s = setup(cx, true);
     s.open(Some(SettingsTab::Audio));

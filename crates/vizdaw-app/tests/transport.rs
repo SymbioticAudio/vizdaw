@@ -40,6 +40,22 @@ fn no_device_on_play_becomes_an_alert_and_stays_stopped() {
 }
 
 #[test]
+fn play_without_audio_says_why() {
+    let why = "PipeWire is not running. VizDAW's live audio on Linux needs it. \
+               VIZDAW_AUDIO=offline starts VizDAW without an audio device.";
+    let f = Arc::new(demo_fake());
+    f.set_play_error(Some(VizError::NoDevice {
+        message: why.into(),
+    }));
+    let (doc, mut t) = setup(&f);
+    let mut s = store();
+    t.play_stop(&doc, &mut s);
+    let alert = s.alert().unwrap();
+    assert_eq!(alert.message, format!("No audio output: {why}"));
+    assert!(!t.is_playing());
+}
+
+#[test]
 fn play_stop_toggles_and_poll_interval_follows() {
     let f = Arc::new(demo_fake());
     let (doc, mut t) = setup(&f);
