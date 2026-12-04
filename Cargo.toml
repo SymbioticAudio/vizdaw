@@ -44,3 +44,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.symphonia-codec-alac]
 opt-level = 3
+
+# The SoundFont player (plan H5): a debug app plays 128 voices on its audio
+# thread, and the font tests load a 142 MB font.
+[profile.dev.package.rustysynth]
+opt-level = 3
