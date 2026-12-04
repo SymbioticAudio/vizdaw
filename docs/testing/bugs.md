@@ -33,10 +33,10 @@ Claude tidies each entry into the shape below when it triages them.
 
 # Session: (date, build)
 
-# Session: 2026-12-03, build e0ceaccd (27.1 GPUI, `next`), owner's manual checks on macOS
+# Session: 2026-12-03, build ac33ca57 (27.1 GPUI, `next`; app built 07:18, after slice-icons merged), owner's manual checks on macOS
 
 ## B-002 A MIDI region can be copied onto an audio track
-- Build: e0ceaccd
+- Build: ac33ca57
 - Where: arrangement, MIDI region → audio track
 - Steps: 1. Select a MIDI region. 2. Copy it onto an audio track.
 - Expected: refused; a MIDI region only goes on a MIDI or instrument track.
@@ -47,7 +47,7 @@ Claude tidies each entry into the shape below when it triages them.
   both? Does a plain drag (a move) do the same?
 
 ## B-003 The Arrow tool can't select a MIDI region
-- Build: e0ceaccd
+- Build: ac33ca57
 - Where: arrangement, Arrow tool, MIDI region on a MIDI track
 - Steps: 1. Choose the Arrow tool. 2. Click a MIDI region on its track.
 - Expected: the region is selected (highlighted).
@@ -59,7 +59,7 @@ Claude tidies each entry into the shape below when it triages them.
   click do anything else (move the playhead, open an editor)?
 
 ## B-004 Settings › Keys won't record ⌘W for Go to Locator 2
-- Build: e0ceaccd
+- Build: ac33ca57
 - Where: Settings › Keys, Go to Locator 2 (manual check M21)
 - Steps: 1. Settings › Keys. 2. Start recording a key on Go to Locator 2.
   3. Press ⌘W.
@@ -72,7 +72,7 @@ Claude tidies each entry into the shape below when it triages them.
   ⌘Q record on another row, or quit the app?
 
 ## B-005 Another app asks to lower security settings to load Multi-Q
-- Build: e0ceaccd
+- Build: ac33ca57
 - Where: Settings › Plug-ins › Install Multi-Q for other apps (manual check M22)
 - Steps: 1. Install Multi-Q for other apps. 2. Open another app that hosts
   AUs and load Multi-Q.
@@ -88,7 +88,7 @@ Claude tidies each entry into the shape below when it triages them.
   replace?
 
 ## B-006 A plug-in added to an insert slot doesn't open its editor window
-- Build: e0ceaccd
+- Build: ac33ca57
 - Where: insert slot › plug-in browser (manual check M26)
 - Steps: 1. Open an insert slot's browser. 2. Add a plug-in.
 - Expected: the plug-in's editor window opens.
@@ -99,6 +99,112 @@ Claude tidies each entry into the shape below when it triages them.
   or double-click on the slot, or its menu)? Is it every format (AU, CLAP,
   VST3) or only some? Built-in plug-ins (Multi-Q) too?
 
+## B-007 Double-clicking a number in the Transpose panel doesn't select it
+- Build: ac33ca57
+- Where: Modify › Transpose… panel, number fields (manual check M27b)
+- Steps: 1. Open Modify › Transpose…. 2. Double-click the number in a field.
+- Expected: the number is selected, so typing replaces it.
+- Actual: the number is not selected.
+- Screenshot: —
+- Status: open
+- Notes: Questions: does the double-click put the caret in the field at
+  all? Does ⌘A in the field select it? Is it the same in other number
+  fields (Audio Editor boxes, Settings)?
+
+## B-008 Transpose "Apply To a Copy" +4 makes no copy
+- Build: ac33ca57
+- Where: Modify › Transpose… panel, Apply To a Copy (manual check M27c)
+- Steps: 1. Select a MIDI block with notes. 2. Modify › Transpose…, To a
+  Copy, +4. 3. Apply.
+- Expected: the originals stay and a copy 4 semitones up is added.
+- Actual: no copy is made.
+- Screenshot: —
+- Status: open
+- Notes: Questions: did the original notes move up 4 instead, or did
+  nothing change? Does Edit › Undo show a step for it?
+
+## B-009 Transpose "Change Values": no shape pictures, and Apply changes nothing
+- Build: ac33ca57
+- Where: Modify › Transpose… panel, Change Values (manual check M27d)
+- Steps: 1. Select notes with varied velocities. 2. Modify › Transpose…,
+  Change Values. 3. Pick a shape. 4. Apply.
+- Expected: each shape shows its picture; Apply changes the values as drawn.
+- Actual: the shapes have no picture; Apply makes no visible change.
+- Screenshot: —
+- Status: open
+- Notes: A plain +4 transpose in place applies correctly, so Apply itself
+  works; the failure is in Change Values (and To a Copy, B-008).
+
+## B-010 Transpose panel's Template Name keeps the last template's name on reopen
+- Build: ac33ca57
+- Where: Modify › Transpose… panel, Template Name field (manual check M27e)
+- Steps: 1. Save as Template with a name. 2. Save As the project, close,
+  reopen. 3. Open Modify › Transpose….
+- Expected: Template Name is empty (or the panel's own default) until a
+  template is loaded.
+- Actual: Template Name already shows the previous template's name before
+  Load Template is chosen.
+- Screenshot: —
+- Status: open
+- Notes: The template itself is listed after reopen and loads and runs
+  (M27e otherwise passes). Owner saw "some UI bugs"; this is the one
+  reported. Question: did the panel's other settings also come back as
+  the template's, or only the name?
+
+## B-011 A note in the Piano Roll pane can't be dragged left or right
+- Build: ac33ca57
+- Where: Piano Roll (bottom pane), a single note
+- Steps: 1. Open a MIDI block in the Piano Roll pane. 2. Click a note (it
+  selects). 3. Drag it left or right.
+- Expected: the note moves in time with the drag.
+- Actual: the note selects, but a sideways drag doesn't move it. Changing
+  its pitch (transposing it) works.
+- Screenshot: —
+- Status: open
+- Notes: Found during M28. Exact Mode is off. First reported as "can't
+  select a note"; corrected: selecting works, only the move in time fails.
+  Questions: does the pitch change come from an up/down drag, or from the
+  arrow keys / Transpose panel? Does ⌥←/→ (which passed in M27h) move the
+  note in time? Is snap on, and at what value (a coarse snap could hide
+  short drags)?
+
+## B-012 A single click in a Strip Chart row doesn't set a value
+- Build: ac33ca57
+- Where: Strip Chart (⌘3), Draw tool, a row (manual check M28a)
+- Steps: 1. Select a block, ⌘3. 2. Draw tool. 3. Click once in a row.
+- Expected: the click sets one value at that spot.
+- Actual: nothing is set.
+- Screenshot: —
+- Status: open
+- Notes: A left-to-right drag draws its line fine. Questions: does a
+  right-to-left drag draw? Which row was clicked (velocity, a controller,
+  automation)? Possibly the same click handling as B-003 and B-011.
+
+## B-013 The Strip Chart's tool buttons have no icons
+- Build: ac33ca57
+- Where: Strip Chart (⌘3), tool buttons (Draw and the others)
+- Steps: 1. Select a block, ⌘3. 2. Look at the tool buttons.
+- Expected: each tool button shows its icon.
+- Actual: the icons are missing (Draw at least).
+- Screenshot: —
+- Status: open
+- Notes: The build includes the icons slice (ac33ca57 merged it at 07:14,
+  the app was built at 07:18). Questions: are the buttons blank or do they
+  show text? Is it every tool, and every theme? Are icons missing anywhere
+  else (the arrangement's tools, the transport)?
+
+## B-014 Strip Chart shapes Osc, Curve and Random don't draw as named
+- Build: ac33ca57
+- Where: Strip Chart (⌘3), Draw tool shapes (manual check M28b)
+- Steps: 1. Select a block, ⌘3. 2. Draw tool, pick Osc, Curve or Random.
+  3. Drag across a row.
+- Expected: each draws its shape (a wave, a curve, random values).
+- Actual: Osc, Curve and Random all fail.
+- Screenshot: —
+- Status: open
+- Notes: Line works (M28a). Questions: does each draw nothing, or a
+  straight line? Did Step 1/64 against 1/8 make a difference? Any other
+  shapes in the list, and do they work?
 
 # Session: 2026-11-19, build dd36914d (26.0.0), README checks 439–456 run by Claude through the control channel
 
