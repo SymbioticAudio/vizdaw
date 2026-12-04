@@ -101,6 +101,31 @@ VIZDAW_AUDIO=offline cargo run -p vizdaw-gpui --release
 
 `VIZDAW_AUDIO=offline` is needed until host track H3 adds live audio.
 
+On Linux the Built-in Synth and the default EQ are built or fetched first,
+into `target/` (the font is about 140 MB; the EQ needs `cmake`, `ninja-build`,
+`g++`, `pkg-config` and the JUCE libraries: `libasound2-dev`,
+`libfreetype-dev`, `libfontconfig1-dev`, `libx11-dev` and the
+`libxcomposite`, `libxcursor`, `libxext`, `libxinerama`, `libxrandr` and
+`libxrender` `-dev` packages):
+
+```bash
+scripts/fetch-soundfont.sh   # target/soundfont/out/FluidR3_GM.sf2
+scripts/build-multiq.sh      # target/multiq/out/Multi-Q.clap
+VIZDAW_SOUNDFONT=$PWD/target/soundfont/out/FluidR3_GM.sf2 \
+VIZDAW_BUNDLED_PLUGINS=$PWD/target/multiq/out \
+cargo run -p vizdaw-gpui --release
+```
+
+`VIZDAW_SOUNDFONT` names the font and `VIZDAW_BUNDLED_PLUGINS` the folder of
+the default EQ. Without them a Linux build has no Built-in Synth sound (a
+bounce says so) and new channels get no EQ.
+
+Hear the Built-in Synth on Linux by bouncing, and without
+`VIZDAW_AUDIO=offline`: until host track H3, Play then answers that live
+audio is macOS-only. With `VIZDAW_AUDIO=offline` Play works, but offline
+mode keeps its recording sinks, which never make the synth, so its bounces
+are silent.
+
 **Icons:** a plain `cargo build` has the standard icons, which are in this
 repo under the MIT licence. Official builds draw three of them, and the
 app's icon on macOS, from SymbioticAudio's branded glyphs. Those are all

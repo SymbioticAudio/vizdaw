@@ -73,6 +73,8 @@ pub mod step;
 pub mod strip;
 pub mod surfaces;
 pub mod synth;
+#[cfg(not(target_os = "macos"))]
+pub mod synth_sinks;
 pub mod templates;
 pub mod tracks;
 
@@ -182,6 +184,16 @@ pub use strip::{
 pub use synth::MeasureRow;
 pub use templates::SequenceTemplate;
 pub use tracks::TrackKindRow;
+
+/// Starts loading the Built-in Synth's sounds on a thread of their own,
+/// so the first Play doesn't wait (plan H5, preflight F10). Off macOS and
+/// not offline only; on macOS the system synth needs nothing.
+pub fn preload_builtin_synth() {
+    #[cfg(not(target_os = "macos"))]
+    if !host::offline_mode() {
+        core_synth::preload();
+    }
+}
 
 /// The app is quitting: stops and drops the engine host so no plugin
 /// host is still rendering when thread-local destructors run at exit.

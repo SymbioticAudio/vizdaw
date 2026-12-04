@@ -424,6 +424,8 @@ pub fn run() {
     let app = platform_application();
     let mut requests = open_files::listen(&app);
     app.run(move |cx: &mut App| {
+        // Off macOS the Built-in Synth's sounds load meanwhile (plan H5).
+        vizdaw_ffi::preload_builtin_synth();
         let state = install(DocumentStore::live(), cx);
         pump_plugin_run_loop(cx);
         file_panels::use_native(cx);
