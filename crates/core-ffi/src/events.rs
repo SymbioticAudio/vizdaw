@@ -473,7 +473,7 @@ fn narrow<T: TryFrom<i64>>(v: i64, what: &str) -> Result<T, VizError> {
     T::try_from(v).map_err(|_| bad(&format!("{what} {v} is out of range")))
 }
 
-fn kind_row(b: &EventBody) -> EventKindRow {
+pub(crate) fn kind_row(b: &EventBody) -> EventKindRow {
     match b {
         EventBody::Note { .. } => EventKindRow::Note,
         EventBody::Cc { .. } => EventKindRow::Cc,

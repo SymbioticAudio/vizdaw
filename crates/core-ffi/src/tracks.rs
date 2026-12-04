@@ -3,10 +3,10 @@
 //! inside the caller's open transaction.
 
 use crate::error::VizError;
-use crate::events::bad;
+use crate::events::{EventKindRow, bad, kind_row};
 use core_model::command::lane::LaneCmd;
 use core_model::command::routing::RoutingCmd;
-use core_model::command::{Command, Report};
+use core_model::command::{AudioCmd, Command, EventCmd, Report};
 use core_model::document::{DestKind, Document};
 use core_model::event::EventBody;
 use core_model::history::History;
@@ -56,6 +56,83 @@ pub(crate) fn track_kind(
         return Ok(TrackKindRow::Audio);
     }
     Ok(TrackKindRow::Midi)
+}
+
+/// Slice s88 Task 14a (owner bug B-002): the refusal of MIDI events on an
+/// audio track.
+pub const MIDI_ON_AUDIO: &str = "A MIDI region goes only on a MIDI or instrument track.";
+
+/// Slice s88 Task 14a (owner bug B-002): the refusal of an audio region on
+/// a MIDI or instrument track.
+pub const AUDIO_ON_MIDI: &str = "An audio region goes only on an audio track.";
+
+/// The sentence refusing events of `kinds` on a track of kind `track`;
+/// `None` when every one may go there (slice s88 Task 14a). An audio
+/// region goes only on an audio track; MIDI events (those
+/// `EventBody::is_midi` routes) only on a MIDI or instrument track;
+/// references, text and automation points on any track.
+pub fn placement_refusal(
+    track: TrackKindRow,
+    kinds: impl IntoIterator<Item = EventKindRow>,
+) -> Option<&'static str> {
+    use EventKindRow as K;
+    kinds.into_iter().find_map(|k| match (k, track) {
+        (K::Reference | K::Text | K::Automation, _) => None,
+        (K::AudioRegion, TrackKindRow::Audio) => None,
+        (K::AudioRegion, _) => Some(AUDIO_ON_MIDI),
+        (_, TrackKindRow::Audio) => Some(MIDI_ON_AUDIO),
+        _ => None,
+    })
+}
+
+/// Refuses `cmd` with [`placement_refusal`]'s sentence when it puts events
+/// on a track of another kind: an event or audio region insert into a
+/// track, or a move to another track (events already on that track only
+/// move in time). Nothing else is looked at, so what a song already holds
+/// stays where it is; an unknown track or event is the command's own
+/// refusal.
+pub(crate) fn check_placement(doc: &Document, cmd: &Command) -> Result<(), VizError> {
+    let (seq, lane, kinds): (SeqId, LaneId, Vec<EventKindRow>) = match cmd {
+        Command::Event(EventCmd::Insert { seq, lane, events }) => (
+            *seq,
+            *lane,
+            events.iter().map(|e| kind_row(&e.body)).collect(),
+        ),
+        Command::Event(EventCmd::Move {
+            events,
+            to_lane: Some((seq, lane)),
+            ..
+        }) => (
+            *seq,
+            *lane,
+            events
+                .iter()
+                .filter_map(|e| doc.event(*e).ok())
+                .filter(|(_, at)| (at.seq, at.lane) != (*seq, *lane))
+                .map(|(e, _)| kind_row(&e.body))
+                .collect(),
+        ),
+        Command::Audio(AudioCmd::Insert { seq, lane, .. }) => {
+            (*seq, *lane, vec![EventKindRow::AudioRegion])
+        }
+        _ => return Ok(()),
+    };
+    check_kinds(doc, seq, lane, kinds)
+}
+
+/// Refuses events of `kinds` landing on lane `lane` of `seq` with
+/// [`placement_refusal`]'s sentence; an unknown lane is left to the
+/// caller's own refusal.
+pub(crate) fn check_kinds(
+    doc: &Document,
+    seq: SeqId,
+    lane: LaneId,
+    kinds: impl IntoIterator<Item = EventKindRow>,
+) -> Result<(), VizError> {
+    let Ok(track) = track_kind(doc, seq, lane) else {
+        return Ok(());
+    };
+    placement_refusal(track, kinds).map_or(Ok(()), |why| Err(bad(why)))
 }
 
 /// The history label of a new track of `kind`.

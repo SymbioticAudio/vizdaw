@@ -1673,6 +1673,9 @@ impl Session {
         if crate::edit::sets_loop_range_cmd(&cmd) {
             loop_busy(&inner)?;
         }
+        // A region goes only on a track of its kind (slice s88 Task 14a):
+        // every edit, gesture step and list step passes here.
+        crate::tracks::check_placement(inner.doc(), &cmd)?;
         let before = inner.doc().clone();
         // New strips get the EQ the switch and the catalog say now (plan 6g
         // Ruling 6).
@@ -5876,6 +5879,7 @@ impl Session {
                 let mut created = Vec::new();
                 for (i, c) in cmds.iter().enumerate() {
                     edit_all_hook(label, i);
+                    crate::tracks::check_placement(inner.history.doc(), c)?;
                     let r = inner.history.execute(c, &ViewFilter::default())?;
                     created.extend(r.created.iter().filter_map(|a| match a {
                         core_model::ids::AnyId::Event(e) => Some(*e),
@@ -6472,6 +6476,19 @@ fn apply_midi_import(
     mut place: core_io::midi_in::Placement,
 ) -> Result<core_io::report::Report, VizError> {
     const LABEL: &str = "Import MIDI File";
+    // A one-track file dropped on a track lands there: only on a MIDI or
+    // instrument track (slice s88 Task 14a).
+    if let (Some(lane), [track]) = (place.lane, imp.tracks.as_slice()) {
+        crate::tracks::check_kinds(
+            inner.doc(),
+            place.seq,
+            lane,
+            track
+                .events
+                .iter()
+                .map(|e| crate::events::kind_row(&e.body)),
+        )?;
+    }
     let s = inner.doc().sequence(place.seq)?;
     place.use_tempo |= s
         .lanes
@@ -6943,7 +6960,18 @@ fn apply_import_as(
             let Some(t) = target else { continue };
             let seq = SeqId(t.seq);
             let lane = match t.lane {
-                Some(l) if single => LaneId(l),
+                // Only onto an audio track (slice s88 Task 14a); a new
+                // track takes it.
+                Some(l) if single => {
+                    let lane = LaneId(l);
+                    crate::tracks::check_kinds(
+                        h.doc(),
+                        seq,
+                        lane,
+                        [crate::events::EventKindRow::AudioRegion],
+                    )?;
+                    lane
+                }
                 _ => {
                     let n = h.doc().sequence(seq)?.lanes.len() + 1;
                     let r = h.execute(

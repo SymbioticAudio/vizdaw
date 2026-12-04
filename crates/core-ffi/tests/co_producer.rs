@@ -400,18 +400,20 @@ fn previews_list_exactly_what_changes() {
     let dir = tempfile::tempdir().unwrap();
     let (s, pkg) = saved(dir.path());
     let seq = first_seq(&s);
-    let (vox, old) = lanes(&s)[1].clone();
+    // Notes go on a MIDI track (slice s88 Task 14a): the third.
+    add_track(&s, TrackKindRow::Midi);
+    let (vox, old) = lanes(&s)[2].clone();
     add_notes(&s, vox, 4);
 
     let p = preview(&s, &pkg, vec![rename(seq, vox, "Vox")]);
     assert_eq!(
         p.items,
-        vec![row(&format!("Track 2, {old}"), "renamed to \"Vox\"", true)]
+        vec![row(&format!("Track 3, {old}"), "renamed to \"Vox\"", true)]
     );
     assert!(p.needs_yes);
 
     let p = preview(&s, &pkg, vec![delete(seq, vox)]);
-    assert_eq!(p.items[0].thing, format!("Track 2, {old}"));
+    assert_eq!(p.items[0].thing, format!("Track 3, {old}"));
     assert_eq!(p.items[0].change, "deleted, with 4 notes");
     assert!(p.needs_yes);
 

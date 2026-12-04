@@ -11144,3 +11144,84 @@ fn gpui_inserts_tempo_and_meter_changes_at_the_playhead() {
     wait_for_value(&mut app, &w, "Signature Readout", "4/4");
     app.quit();
 }
+
+// ---- Slice s88 Task 14a (owner bug B-002): a region goes only on a track
+// of its kind.
+
+/// Real drags through `ui.drag` on the real core: the demo's Chords block
+/// dragged onto an imported tone's audio track, plain and with ⌥, stays
+/// where it was, and the tone's region dragged onto Chords stays too. No
+/// step is added; the status says why each time.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_a_region_goes_only_on_a_track_of_its_kind() {
+    const MIDI_ON_AUDIO: &str = "A MIDI region goes only on a MIDI or instrument track.";
+    const AUDIO_ON_MIDI: &str = "An audio region goes only on an audio track.";
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    // A tone on a new track; the bottom pane is hidden so that track is on
+    // screen in a small window too.
+    let tone = home.path().join("tone.caf");
+    audio_file(&tone, 96_000);
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = doc["selected_seq"].as_u64().unwrap();
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": tone, "seq": seq, "tick": 0}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    run_in(
+        &mut app,
+        &w,
+        "ui.pane",
+        json!({"pane": "bottom", "shown": false}),
+    );
+    wait_for_state(&mut app, &w, "layout", |l| {
+        layout_pane(l, "arrange", "bottom")["shown"] == false
+    });
+    let region = wait_for_label_like(&mut app, &w, "Region tone on ", "");
+    let block = wait_for_label_like(&mut app, &w, "Block on Chords, ", "");
+    let before = undo_label(&mut app, &w);
+    let in_place = |app: &mut App, prefix: &str, was: &Value| {
+        let x = side(was, "x");
+        let y = side(was, "y");
+        wait_in_tree(app, &w, &format!("{prefix} in place"), |n| {
+            node_like(n, prefix, "")
+                .filter(|b| (side(b, "x") - x).abs() < 1.0 && (side(b, "y") - y).abs() < 1.0)
+        });
+    };
+    let drag = |app: &mut App, from: &Value, onto: &Value, modifiers: Value| {
+        let (x, y) = centre(from);
+        let r = app.call(
+            "ui.drag",
+            json!({
+                "window": w,
+                "from": {"x": x, "y": y},
+                "to": {"x": x, "y": centre(onto).1},
+                "steps": 8,
+                "modifiers": modifiers,
+            }),
+        );
+        assert_eq!(r["events"], 10, "{r}");
+    };
+
+    drag(&mut app, &block, &region, json!([]));
+    wait_for_editor(&mut app, &w, "the MIDI refusal", |e| {
+        e["status"] == MIDI_ON_AUDIO
+    });
+    in_place(&mut app, "Block on Chords, ", &block);
+
+    drag(&mut app, &region, &block, json!([]));
+    wait_for_editor(&mut app, &w, "the audio refusal", |e| {
+        e["status"] == AUDIO_ON_MIDI
+    });
+    in_place(&mut app, "Region tone on ", &region);
+
+    drag(&mut app, &block, &region, json!(["option"]));
+    wait_for_editor(&mut app, &w, "the copy's refusal", |e| {
+        e["status"] == MIDI_ON_AUDIO
+    });
+    in_place(&mut app, "Block on Chords, ", &block);
+    assert_eq!(undo_label(&mut app, &w), before);
+    app.quit();
+}

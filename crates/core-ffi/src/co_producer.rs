@@ -774,6 +774,17 @@ fn param_lookup(
     }
 }
 
+/// Runs one previewed command on the clone, refused as its apply would
+/// be: a region goes only on a track of its kind (slice s88 Task 14a).
+fn run(
+    h: &mut History,
+    cmd: &core_model::command::Command,
+    filter: &ViewFilter,
+) -> Result<core_model::command::Report, VizError> {
+    crate::tracks::check_placement(h.doc(), cmd)?;
+    Ok(h.execute(cmd, filter)?)
+}
+
 /// What `plan` would change (Ruling 6), worked out in order on a clone of
 /// `history` with Co-Producer acting, as the apply will run it. `package`
 /// is the song's file, if saved; `host` resolves plug-ins and reads the
@@ -803,7 +814,7 @@ pub fn preview_items(
                     track_command(p)?
                 };
                 let before = h.doc().clone();
-                h.execute(&cmd, &filter)?;
+                run(&mut h, &cmd, &filter)?;
                 out.extend(own_rows(diff::describe(&before, h.doc())));
             }
             // Slice s88 Task 10: the sequence's item ("loop set to …"),
@@ -811,7 +822,7 @@ pub fn preview_items(
             "transport.set_loop_range" | "transport.clear_loop_range" => {
                 let cmd = loop_range_command(p)?;
                 let before = h.doc().clone();
-                h.execute(&cmd, &filter)?;
+                run(&mut h, &cmd, &filter)?;
                 out.extend(rows(diff::describe(&before, h.doc()), true));
             }
             id if crate::chores::PREVIEWABLE_CHORES.contains(&id) => {
@@ -819,7 +830,7 @@ pub fn preview_items(
                 // work, even on Co-Producer's own track.
                 let cmd = crate::chores::command_for(h.doc(), id, &p.args)?;
                 let before = h.doc().clone();
-                h.execute(&cmd, &filter)?;
+                run(&mut h, &cmd, &filter)?;
                 out.extend(rows(diff::describe(&before, h.doc()), true));
             }
             id if crate::mixer_chores::builds(id) => {
@@ -829,7 +840,7 @@ pub fn preview_items(
                 let cmds = crate::mixer_chores::commands_for(h.doc(), id, &p.args, host)?;
                 let before = h.doc().clone();
                 for cmd in &cmds {
-                    h.execute(cmd, &filter)?;
+                    run(&mut h, cmd, &filter)?;
                 }
                 let lookup = param_lookup(host);
                 let theirs = crate::mixer_chores::feeds_composers_bus(&before, h.doc());
@@ -873,7 +884,7 @@ pub fn preview_items(
                 let cmds = crate::creative::commands_for(h.doc(), id, &p.args, host)?;
                 let before = h.doc().clone();
                 for cmd in &cmds {
-                    h.execute(cmd, &filter)?;
+                    run(&mut h, cmd, &filter)?;
                 }
                 let lookup = param_lookup(host);
                 // A solo target asks on any strip, as every solo change
@@ -921,7 +932,7 @@ pub fn preview_items(
                     continue;
                 };
                 let before = h.doc().clone();
-                h.execute(&cmd, &filter)?;
+                run(&mut h, &cmd, &filter)?;
                 // Plan 8e final review Minor 2: routing a track into a
                 // strip that is not Co-Producer's asks, as 8d's routing
                 // into a composer's bus does.
@@ -978,4 +989,45 @@ pub fn preview_items(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run;
+    use core_engine::fixtures::Builder;
+    use core_model::command::{Command, EventCmd};
+    use core_model::event::Fade;
+    use core_model::history::History;
+    use core_model::selection::ViewFilter;
+    use core_model::time::Tick;
+
+    /// Slice s88 Task 14a: the preview refuses what the apply refuses, so
+    /// no plan previews a MIDI region onto an audio track.
+    #[test]
+    fn a_preview_refuses_a_region_on_a_track_of_another_kind() {
+        let mut b = Builder::new();
+        let (seq, keys) = b.sequence("Song", "Keys", None).unwrap();
+        let notes = b.notes(seq, keys, &[(0, 60, 0x8000, 100)]).unwrap();
+        let audio = b.lane(seq, "Audio", None).unwrap();
+        let media = b.media("Media/a.caf", 4_800, 1).unwrap();
+        let fade = Fade::default();
+        b.region(seq, audio, 0, media, 0, 4_800, 0.0, fade, fade)
+            .unwrap();
+        let mut h = History::new(b.finish());
+        let to = |lane| {
+            Command::Event(EventCmd::Move {
+                events: notes.clone(),
+                delta: Tick(0),
+                to_lane: Some((seq, lane)),
+            })
+        };
+        let filter = ViewFilter::default();
+        match run(&mut h, &to(audio), &filter) {
+            Err(crate::VizError::Model { message }) => {
+                assert_eq!(message, crate::tracks::MIDI_ON_AUDIO);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(run(&mut h, &to(keys), &filter).is_ok());
+    }
 }

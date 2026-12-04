@@ -8,7 +8,9 @@ use crate::arrangement::{
 };
 use crate::editor::Tool;
 use crate::select_modify::GestureOrigin;
+use std::collections::HashSet;
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
+use vizdaw_ffi::tracks::placement_refusal;
 
 impl DocumentModel {
     /// Runs the block-drag part of `events` (a begin on a block, moves,
@@ -38,12 +40,18 @@ impl DocumentModel {
                 }
                 MachineEvent::Move { to, .. } => {
                     if let Some(d) = drag.as_ref() {
-                        let target = self.drag_target(d, frame, *to);
+                        // A track of another kind shows no drop target: the
+                        // blocks stay where they were (slice s88 Task 14a).
+                        let target = self
+                            .drag_target(d, frame, *to)
+                            .filter(|_| self.takes_drop(d, frame, *to));
                         self.update_gesture(target);
                     }
                 }
                 MachineEvent::End { to, .. } => {
                     if let Some(d) = drag.take() {
+                        // A release there still sends the drop: the core
+                        // refuses it, and its sentence is the status.
                         let target = self.drag_target(&d, frame, *to);
                         self.end_gesture(target);
                     }
@@ -128,6 +136,31 @@ impl DocumentModel {
             .map(|i| i.meter.as_slice())
             .unwrap_or_default();
         d.target(frame, &lanes, to, &snap, meter)
+    }
+
+    /// Whether the track under `to` takes the drag's events: their own
+    /// track does; another only when it is of their kind (slice s88 Task
+    /// 14a, the rule the core refuses the rest by).
+    fn takes_drop(&self, d: &BlockDragState, frame: &ArrangementFrame, to: Point) -> bool {
+        let target = d.target_lane(frame, &self.lane_ids(), to);
+        if target == d.source {
+            return true;
+        }
+        let Some(kind) = self
+            .lanes()
+            .iter()
+            .find(|l| l.id == target.lane)
+            .map(|l| l.kind)
+        else {
+            return true;
+        };
+        let dragged: HashSet<u64> = d.events.iter().copied().collect();
+        let rows = self.shown_lane_events(d.source.lane);
+        let kinds = rows
+            .iter()
+            .filter(|e| dragged.contains(&e.id))
+            .map(|e| e.kind);
+        placement_refusal(kind, kinds).is_none()
     }
 
     fn lane_ids(&self) -> Vec<u64> {
