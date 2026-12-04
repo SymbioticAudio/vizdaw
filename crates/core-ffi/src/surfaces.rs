@@ -2361,11 +2361,12 @@ fn enqueue(
 
 /// The surface whose saved input is the short name `key`'s source shares
 /// with others: it is not connected, and the source's messages reach no
-/// track ([`takes`]). Its ID and that name.
+/// track ([`takes`]). Its ID and that name. A unit that is not driven
+/// claims nothing, so it is never the one.
 pub(crate) fn shared_input(key: SourceKey) -> Option<(u32, String)> {
     let shared = key.shared?;
     let r = lock();
-    let is = |u: &&Unit| core_engine::input::port_key(&u.input) == shared;
+    let is = |u: &&Unit| !u.disabled && core_engine::input::port_key(&u.input) == shared;
     let u = r.units.iter().find(is)?;
     Some((u.id.get(), u.input.clone()))
 }

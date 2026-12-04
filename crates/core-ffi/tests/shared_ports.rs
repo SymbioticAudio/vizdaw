@@ -15,7 +15,8 @@ use vizdaw_ffi::host::{
     force_offline, reset_host, set_fake_input, set_fake_midi_sources,
 };
 use vizdaw_ffi::surfaces::{
-    SurfaceKindRow, debug_advance, debug_reset, surface_add, surface_remove,
+    SurfaceKindRow, debug_advance, debug_reset, debug_support_file, surface_add, surface_list,
+    surface_remove, surfaces_load,
 };
 use vizdaw_ffi::{EventKindRow, RecordSpecRow, Session, VizError};
 
@@ -466,4 +467,40 @@ fn an_unplugged_keyboard_does_not_hold_the_match() {
         heard.iter().filter(|(_, b)| *b == [0x90, 72, 100]).count() == 2
     });
     s.close().unwrap();
+}
+
+/// Slice s88 Task 2 (review Minor 1): a keyboard saved on its Main port is
+/// not driven and claims nothing, so a short name its input shares with
+/// another source is no reason for Record's surface line: the notes are
+/// recorded.
+#[test]
+fn a_keyboard_not_driven_is_no_reason_for_the_surface_line() {
+    const MAIN: &str = "KONTROL S88 MK3 Main";
+    let twins = [
+        ("One KONTROL S88 MK3 Main", MAIN),
+        ("Two KONTROL S88 MK3 Main", MAIN),
+    ];
+    let g = serial(&twins);
+    let f = debug_support_file();
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let text = serde_json::json!({
+        "version": 1,
+        "surfaces": [
+            {"id": 0, "kind": "kontrol_mk3", "input": MAIN, "output": MAIN, "position": 0},
+        ],
+        "commands": [],
+    });
+    std::fs::write(&f, text.to_string()).unwrap();
+    surfaces_load().unwrap();
+    assert!(!surface_list()[0].driven);
+    let (s, seq, lanes) = song(&g, &[("All", None)], false);
+    s.record(seq.0, spec()).unwrap();
+    assert!(problems(&s).is_empty(), "no surface line");
+    wait_until("the roll", || s.transport().unwrap().playing);
+    note(&s, "One KONTROL S88 MK3 Main", 60);
+    s.stop().unwrap();
+    assert_eq!(pitches(&s, seq, lanes[0]), [60]);
+    s.close().unwrap();
+    surface_remove(0).unwrap();
+    let _ = std::fs::remove_file(&f);
 }

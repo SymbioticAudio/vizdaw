@@ -344,3 +344,33 @@ fn the_keyboards_pickers_leave_out_its_other_ports() {
     assert_eq!(&s.draft_ports(), s.ports());
     assert_eq!(s.draft_ports().sources.len(), 3);
 }
+
+/// Slice s88 (Task 3 review Minor 1): a Main port chosen by hand for
+/// another type is not kept when the type becomes the keyboard, whose
+/// pickers hide it: that side is empty, or the DAW port where one is found.
+#[test]
+fn the_keyboard_drops_a_main_port_chosen_for_another_type() {
+    const MAIN: &str = "KONTROL S88 MK3 Main";
+    let c = FakeCore::new();
+    c.set_surface_ports(ports(&[MAIN, "In A"], &[MAIN, "Out A"]));
+    let mut s = SurfaceSettings::new();
+    s.begin_add(&c);
+    s.set_draft_kind(SurfaceKindRow::Mcu, &c);
+    s.set_draft_input(MAIN.into());
+    s.set_draft_output(MAIN.into());
+    s.set_draft_kind(SurfaceKindRow::KontrolMk3, &c);
+    let d = s.draft().unwrap().clone();
+    assert_eq!((d.input.as_str(), d.output.as_str()), ("", ""));
+    let shown = s.draft_ports();
+    assert!(!shown.sources.contains(&MAIN.to_owned()));
+    assert!(!shown.destinations.contains(&MAIN.to_owned()));
+    // With the keyboard found, its DAW port on both sides.
+    c.set_surface_ports(ports(&[MAIN, KONTROL], &[MAIN, KONTROL]));
+    c.set_kontrol_ports(ports(&[KONTROL], &[KONTROL]));
+    s.set_draft_kind(SurfaceKindRow::Mcu, &c);
+    s.set_draft_input(MAIN.into());
+    s.set_draft_kind(SurfaceKindRow::KontrolMk3, &c);
+    let d = s.draft().unwrap();
+    assert_eq!((d.input.as_str(), d.output.as_str()), (KONTROL, KONTROL));
+    assert!(s.draft_ports().sources.contains(&d.input));
+}

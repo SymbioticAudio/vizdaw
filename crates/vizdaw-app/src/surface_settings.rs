@@ -222,7 +222,8 @@ impl SurfaceSettings {
     /// Sets the sheet's type (`:82-97`); the keyboard takes its DAW port
     /// where one is found, each side on its own; a side with none found
     /// keeps a port chosen by hand and is else empty, never another
-    /// device's first port (owner report 2026-12-02). The other types have
+    /// device's first port (owner report 2026-12-02), nor one of the
+    /// keyboard's other ports, which its pickers hide. The other types have
     /// the first ports. The ports are read again first, so one that
     /// appeared since the sheet opened is in the pickers. Without an open
     /// sheet, nothing.
@@ -240,7 +241,7 @@ impl SurfaceSettings {
             let found = core.kontrol_ports();
             let side = |port: &mut String, found: &[String], chosen: bool| match found.first() {
                 Some(p) => *port = p.clone(),
-                None if !chosen => port.clear(),
+                None if !chosen || is_other_keyboard_port(port) => port.clear(),
                 None => {}
             };
             side(&mut d.input, &found.sources, self.draft_chosen.0);

@@ -1190,10 +1190,15 @@ fn a_saved_keyboard_on_its_main_port_loads_disabled_with_a_line() {
         s.idle().unwrap();
     }
     assert!(debug_sent(MAIN).is_empty(), "no hello, no feedback");
-    assert!(
-        s.inject_surface(1, V4.to_vec()).is_err(),
-        "nothing is routed to it"
-    );
+    match s.inject_surface(1, V4.to_vec()) {
+        Err(vizdaw_ffi::VizError::Model { message }) => {
+            assert_eq!(
+                message, "surface 1 is not driven",
+                "nothing is routed to it"
+            );
+        }
+        other => panic!("nothing is routed to it: {other:?}"),
+    }
     assert!(!row(1).online);
     let line = main_port_line(1, MAIN);
     let problems = surfaces_state().problems;
@@ -1288,4 +1293,35 @@ fn the_daw_port_keyboard_is_still_accepted() {
     let id = kontrol(&s);
     assert!(row(id).driven && row(id).online);
     assert!(surfaces_state().problems.is_empty());
+}
+
+/// Slice s88 Task 2 (review Minor 3): a command learned on the Main port
+/// runs while the keyboard saved on that port is not driven; its bytes go
+/// to the learn and the mapper, never to the keyboard.
+#[test]
+fn a_command_learned_on_the_main_port_runs_beside_a_keyboard_not_driven() {
+    use vizdaw_ffi::surfaces::{SurfaceEventRow as E, command_maps, learn_command};
+    let _g = serial();
+    write_main_port_file();
+    surfaces_load().unwrap();
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    learn_command("transport.play_stop".into()).unwrap();
+    s.inject_midi(MAIN.into(), vec![0x90, 36, 100]).unwrap();
+    debug_advance(301);
+    s.idle().unwrap();
+    let maps = command_maps();
+    assert_eq!(maps.len(), 1, "learned on the Main port");
+    assert_eq!(maps[0].source.port, MAIN);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_midi(MAIN.into(), vec![0x90, 36, 100]).unwrap();
+    s.idle().unwrap();
+    assert_eq!(
+        s.take_surface_events().unwrap(),
+        vec![E::Command {
+            id: "transport.play_stop".into(),
+            programmatic: true
+        }]
+    );
+    assert_eq!(row(1).ignored, 0, "the keyboard heard nothing");
 }
