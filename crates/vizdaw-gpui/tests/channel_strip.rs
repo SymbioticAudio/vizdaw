@@ -593,3 +593,69 @@ fn escape_closes_the_destination_menu(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(&s.cx, |v, _| v.menu()), None);
     assert_eq!((s.fake.calls(), s.fake.edits()), before, "edited");
 }
+
+/// Moves track `lane` to `dest` in the session and the document, as an
+/// Undo or the Co-Producer would.
+fn move_track(s: &mut Setup, lane: u64, dest: Option<u64>) {
+    let mut lanes = s.fake.lanes_of(3);
+    lanes.iter_mut().find(|l| l.id == lane).unwrap().midi_dest = dest;
+    s.fake.set_lanes(3, lanes);
+    let mut n = s.fake.snap();
+    n.version += 10;
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, _| {
+        a.store.with_document(doc, |d, _| d.apply(n));
+    });
+}
+
+/// A pick the menu hands over is judged against the destination the track
+/// has when it is picked, not the one the menu was read with (the menu
+/// closes at the next frame once the track moved, so the pick is made
+/// on the document directly).
+#[gpui::test]
+fn a_pick_reads_the_destination_as_it_is_when_picked(cx: &mut TestAppContext) {
+    use vizdaw_app::track_routing::RoutingPick;
+    let mut s = arrange(cx);
+    select(&mut s, 42);
+    let pick = |s: &mut Setup, dest: u64| {
+        let doc = s.doc();
+        s.app.update(&mut s.cx, |a, _| {
+            a.store.with_document(doc, |d, _| {
+                vizdaw_gpui::mixer_view::pick_destination(d, 3, 42, &RoutingPick::Dest(Some(dest)))
+            })
+        })
+    };
+    // The track moved from Juno to the Built-in Synth: Juno is a change.
+    move_track(&mut s, 42, Some(5));
+    assert_eq!(pick(&mut s, 7), Some(true));
+    assert_eq!(s.fake.edits(), [set_dest(42, Some(7))]);
+    // The current destination sends nothing.
+    assert_eq!(pick(&mut s, 5), Some(false));
+    assert_eq!(s.fake.edits().len(), 1, "{:?}", s.fake.edits());
+    // The track moved back to Juno: the Built-in Synth is a change again.
+    move_track(&mut s, 42, Some(7));
+    assert_eq!(pick(&mut s, 5), Some(true));
+    assert_eq!(s.fake.edits().len(), 2, "{:?}", s.fake.edits());
+    assert_eq!(pick(&mut s, 7), Some(false));
+}
+
+#[gpui::test]
+fn the_destination_menu_closes_when_another_sequence_is_shown(cx: &mut TestAppContext) {
+    let mut s = arrange(cx);
+    // The same tracks in a second sequence.
+    s.fake.set_lanes(4, s.fake.lanes_of(3));
+    select(&mut s, 42);
+    click_menu(&mut s, "Destination of Juno track", true);
+    assert!(!s.items().is_empty());
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, cx| {
+        a.store.with_document(doc, |d, _| d.select(Some(4)));
+        cx.notify();
+    });
+    s.cx.run_until_parked();
+    assert!(s.items().is_empty(), "{:?}", s.items());
+    // The strip may be gone with the selection; if it shows, no menu.
+    let open = strip_view(&mut s).and_then(|v| v.read_with(&s.cx, |v, _| v.menu()));
+    assert_eq!(open, None);
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+}

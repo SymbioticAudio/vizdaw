@@ -3063,6 +3063,18 @@ fn group_tag(
     holder.into_any_element()
 }
 
+/// A pick of the left strip's destination menu for track `lane` of `seq`,
+/// judged against the track's destination as it is now (not as the menu
+/// was read): a pick of the current one edits nothing (Swift
+/// `MidiStrip.swift:236`). Answers whether it edited.
+pub fn pick_destination(d: &mut DocumentModel, seq: u64, lane: u64, pick: &RoutingPick) -> bool {
+    let current = d.lanes().iter().find(|l| l.id == lane).map(|l| l.midi_dest);
+    if matches!(pick, RoutingPick::Dest(x) if current == Some(*x)) {
+        return false;
+    }
+    track_routing::pick(d, seq, lane, pick)
+}
+
 /// The left strip's open destination menu under its name (`key` is the
 /// strip's, `lane` the track it shows): the rows read as it opened; a
 /// pick closes it, then edits the track and sequence it opened on, and the
@@ -3086,14 +3098,9 @@ pub(crate) fn dest_popup(
     let close: crate::input_picker::Close = Rc::new(move |_, cx| {
         closing.update(cx, |v, cx| v.close_menu(cx)).ok();
     });
-    let (seq, lane, rows) = (open.seq, open.lane, open.rows.clone());
+    let (seq, lane) = (open.seq, open.lane);
     let choose = Rc::new(move |pick: &RoutingPick, _: &mut Window, cx: &mut App| {
-        let own = rows
-            .iter()
-            .any(|r| matches!(r, RoutingRow::Choice { pick: p, checked: true, .. } if p == pick));
-        if !own {
-            mixer.with(cx, |_, d| track_routing::pick(d, seq, lane, pick));
-        }
+        mixer.with(cx, |_, d| pick_destination(d, seq, lane, pick));
     });
     crate::routing_picker::rows_popup("mixer-dest-menu", &open.rows, scope, window, close, choose)
 }
