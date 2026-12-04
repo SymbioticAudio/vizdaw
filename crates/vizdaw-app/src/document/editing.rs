@@ -269,18 +269,18 @@ impl DocumentModel {
 
     /// ⌘1–⌘4: the detail pane shows `kind`, on its current target or on
     /// the selection; nothing to show opens nothing. ⌘2 (the List) with no
-    /// track selected shows the whole shown sequence, even over an open
+    /// track selected shows the whole shown sequence over a track's open
     /// detail: Swift kept the open detail's target
     /// (`S/AppCommands.swift:194-197`); this is the owner's change
-    /// (2026-12-03).
+    /// (2026-12-03). A block the user opened (a sequence's, too) stays.
     pub fn show_detail(&mut self, kind: DetailEditorKind) {
-        let whole = (kind == DetailEditorKind::List && self.selection.lanes.is_empty())
+        let open = self.layout().detail.as_ref().map(|d| d.target);
+        let on_track = open.is_none_or(|t| matches!(t, EditorTarget::Lane { .. }));
+        let whole = (kind == DetailEditorKind::List && self.selection.lanes.is_empty() && on_track)
             .then_some(self.selected_seq)
             .flatten()
             .map(|seq| EditorTarget::Sequence { seq });
-        let target = whole
-            .or_else(|| self.layout().detail.as_ref().map(|d| d.target))
-            .or_else(|| self.detail_target());
+        let target = whole.or(open).or_else(|| self.detail_target());
         if let Some(t) = target {
             self.open_detail(t, Some(kind));
         }

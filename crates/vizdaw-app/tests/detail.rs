@@ -132,6 +132,26 @@ fn the_list_with_no_track_selected_shows_the_whole_sequence() {
     assert_eq!(d.target, EditorTarget::Sequence { seq: 3 });
 }
 
+/// A block the user opened (a double-click) stays when the editor
+/// changes, with no track selected too: only a track's detail gives way
+/// to the whole sequence.
+#[test]
+fn the_list_keeps_a_block_you_opened() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    m.open_detail(block(0, BAR), Some(DetailEditorKind::PianoRoll));
+    assert!(m.selection().lanes.is_empty(), "no track selected");
+    m.show_detail(DetailEditorKind::List);
+    let d = m.layout().detail.clone().unwrap();
+    assert_eq!(d.kind, DetailEditorKind::List);
+    assert_eq!(d.target, block(0, BAR));
+    m.open_detail(block(0, BAR), Some(DetailEditorKind::PianoRoll));
+    commands::run("editors.list", &[], &mut m).unwrap();
+    let d = m.layout().detail.clone().unwrap();
+    assert_eq!(d.kind, DetailEditorKind::List);
+    assert_eq!(d.target, block(0, BAR));
+}
+
 #[test]
 fn the_other_editors_keep_the_open_target() {
     let f = Arc::new(editor_fake());
