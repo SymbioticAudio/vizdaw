@@ -12,7 +12,12 @@ Four fixes for the keyboard:
 
 The loop range has a ruler brace, Start and End fields, commands, undo and a saved range.
 
+Tempo and meter changes become visible at all times (owner, 2026-12-03): the List offers them on any target, ⌘2 with no track selected shows the whole sequence, and Transport › Insert Tempo Change and Insert Meter Change work at the playhead, also from the ruler's right-click menu.
+
+First, Task 0 fixes the Mac CI's test-plugin bundle flake.
+
 **Architecture:**
+- **CI flake (Task 0).** `crates/test-plugins/src/bundle.rs` installs the bundle from one read of the library, so a cargo run that re-creates the library meanwhile no longer breaks it.
 - **Keyboard (Tasks 1–7, with 6b).**
   - The codec (`core-surface/src/kontrol.rs`) gets a port-name helper and the resend rule.
   - The core's registry (`core-ffi/src/surfaces.rs`) refuses the keyboard's other ports and moves the keyboard's bank on request.
@@ -23,10 +28,14 @@ The loop range has a ruler brace, Start and End fields, commands, undo and a sav
   - The range is a field of the sequence, `Sequence.loop_range`, changed by one command, `SequenceCmd::SetLoopRange`.
   - The engine already loops `schedule.loop_range` and follows it on every reload, so the compiler only fills it from the field.
   - The app reads `SequenceInfo.loop_range` and edits through `EditCommand::Sequence`. The commands, the fields and the ruler are all thin over that one edit.
+- **Tempo and meter at all times (Tasks 4b, 10b and 12b).**
+  - The List's Insert ▾ offers every insertable kind on any target. A map row inserted from a single track's List goes into the sequence, and that List switches to the whole sequence (Task 4b). ⌘2 with no track selected shows the whole sequence (Task 4b).
+  - `transport.insert_tempo` and `transport.insert_meter` are core chores, like the marker commands: `core-ffi/src/chores.rs` builds the command for both the Co-Producer's preview and the run, so the preview shows exactly what runs (Task 10b).
+  - The Transport menu and the ruler's right-click menu run them with the value left to type. The List then shows the new row (Tasks 10b and 12b).
 
 **Tech Stack:** Rust 2024; GPUI at the slice 1 pin; uniffi records in `core-ffi`. No new dependency; `Cargo.lock` doesn't change.
 
-**Spec:** `docs/superpowers/specs/2026-12-03-s88-and-loop-range-design.md` (read it first). The owner approved it on 2026-12-03, with answers on Loop on, two-way follow and the saved Main port. The design holds them, marked "(owner)".
+**Spec:** `docs/superpowers/specs/2026-12-03-s88-and-loop-range-design.md` (read it first). The owner approved it on 2026-12-03, with answers on Loop on, two-way follow and the saved Main port. The design holds them, marked "(owner)". Later that day, after a hands-on session with build ac33ca57, the owner added tempo and meter at all times ("it should be visible at all times"; design, "Tempo and meter").
 - The diagnosis, with file:line evidence for every finding: `/private/tmp/claude-503/-Users-lattawb-workspace-SVP/1356a9a3-a485-46f6-abef-46c956d44807/scratchpad/s88-diag/diagnosis.md`. That file is in a scratch folder: if it is gone, the design's "Approach" holds everything a task needs.
 - The keyboard plan: `docs/superpowers/plans/2026-11-03-kontrol-mk3.md`, Rulings 2–6.
 - The Swift app had no loop range. For the keyboard it ran the same core: `git show "swift-parity-baseline:<path>"`, quoted.
@@ -78,10 +87,12 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 
 | Task | Waits for | Files shared with other slices |
 |---|---|---|
+| 0 Bundle flake | nothing; **first** | none |
 | 1 Codec | nothing | none |
 | 2 Core: other ports | 1 | `surfaces.rs`: 10r Task 3 and H3 change `load_from` and `service`; this task changes only `check_unit`, `parse_file` and `state` |
 | 3 Add Surface | 1 | `sheets/add_surface.rs` (10t: one line) |
 | 4 Arrangement selection | 2 | `document/editing.rs` |
+| 4b The List: map rows at all times, ⌘2 | nothing | `list/model.rs`, `tests/list_model.rs`, `vizdaw-gpui/tests/list.rs` (10r adds beside them); `document/editing.rs` (Task 4: another function) |
 | 5 Core: bank follows | 2 | `session.rs` (10r: other functions) |
 | 6 App: mixer reports | 5, and **10t merged into `next`, and `next` into slice-s88** | `mixer_view.rs` (10r, 10t), `shell.rs` |
 | 6b Keyboard scrolls the mixer | 6 | `surface_relay.rs`, `mixer_view.rs` |
@@ -89,18 +100,20 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 | 8 Model | nothing | none |
 | 9 Engine and core | 8 | `session.rs` (10r: other functions) |
 | 10 Commands | 9 | `commands.rs`, `registry.rs` |
+| 10b Insert Tempo and Meter Change | 4b, 10 | `chores.rs`, `diff.rs` (Task 8), `registry.rs` and `commands.rs` (Task 10), `testing.rs` (10r, H3: other functions), `e2e_gpui.rs` (append) |
 | 11 Fields | 10, and **the 10t merge** | `transport_bar.rs` (10t) |
 | 12 Ruler brace | 10, and **the 10t merge** | `arrangement.rs` (10t, 10r: other functions) |
+| 12b Ruler menu | 10b, 12, and **the 10t merge** | `arrangement.rs` (`block_menu_press`; 10t and 10r change other functions) |
 | 13 Docs | all but 7 | the checklist, backlog and manual checks (other slices write there too) |
 
-- **Start at once:** Tasks 1–5 and 8–10, in that order. Two implementers can work in parallel: one on 1–5, one on 8–10.
+- **Start at once:** Task 0 first (it unblocks the Mac CI), then Tasks 1–5 with 4b, and 8–10. Two implementers can work in parallel: one on 1–5 and 4b, one on 8–10, then 10b.
 - **Task 7** runs only once the owner's M50 capture is in. If it is not in when Task 13 starts, Task 13 writes Task 7 out as a backlog row, and the slice merges without it.
-- **Pinned icon names:** `tests/icon_names.txt` (10s) pins the names of every scene in `icon_support`. If Task 11 changes it, the only allowed difference is the new "Loop Start" and "Loop End" field rows. The implementer stops and reports the diff, and **the controller reads it and blesses it** (`VIZDAW_BLESS=1`). Implementers never bless.
+- **Pinned icon names:** `tests/icon_names.txt` (10s) pins the names of every scene in `icon_support`. If Task 11 changes it, the only allowed difference is the new "Loop Start" and "Loop End" field rows; if Task 10 or 10b changes it, only their new Transport menu rows. The implementer stops and reports the diff, and **the controller reads it and blesses it** (`VIZDAW_BLESS=1`). Implementers never bless.
 
 ## Owner checks this plan asks for
 
 - **M50 (now, with the build the owner already has):** the capture that decides Task 7. Send it to the owner when the slice starts. It is written out in Task 13, Step 2.
-- **M51** (the keyboard fixes on hardware), **M52** (the loop range by hand on the Mac) and **L64** (the loop range on Linux, plus the keyboard once H3 is in): after the merge.
+- **M51** (the keyboard fixes on hardware), **M52** (the loop range, and tempo and meter changes, by hand on the Mac) and **L64** (the same on Linux, plus the keyboard once H3 is in): after the merge.
 
 ## Review Focus
 
@@ -127,6 +140,71 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
    - Test: `the_keyboards_bank_is_clamped_at_the_mixers_end` (Task 5).
 
 ---
+
+### Task 0: The test-plugin bundle installs from one read of its library (the Mac CI flake)
+
+**Why.** Run 47151739534 failed `core-ffi`'s `mixer_chores` test `task4::parameters_need_a_running_plugin` with a bare `No such file or directory (os error 2)` at `bundle.rs:197`.
+- Diagnosis (the controller's scratch folder; if it is gone, this section holds what the task needs): `/private/tmp/claude-503/-Users-lattawb-workspace-SVP/1356a9a3-a485-46f6-abef-46c956d44807/scratchpad/bundle-flake/diagnosis.md`.
+- On macOS, every `cargo build` of test-plugins deletes and re-creates `target/test-plugins/debug/libtest_plugins.dylib`, even a build that rebuilds nothing (cargo uplifts by copying there).
+- About 20 child test processes run that build back to back. `install()` reads the library outside any lock. A read that lands while the file is gone makes `same_bytes` answer "different". `std::fs::copy(&lib, &bin)` then fails with ENOENT.
+
+**Files:**
+- Modify: `crates/test-plugins/src/bundle.rs` only (`install`, `same_bytes`, a new `read_lib`, and a new `#[cfg(test)] mod tests`).
+
+**Interfaces:**
+- Produces (private to the module; nothing public changes):
+  ```rust
+  /// The library's bytes, read once. A missing file is read again every 10 ms,
+  /// up to 100 times (a cargo run is re-creating it). Any other error, or a file
+  /// still missing after that, is an Err naming `lib`.
+  fn read_lib(lib: &Path) -> Result<Vec<u8>, String>;
+  /// `install`'s body, with the library and the target directory passed in, so
+  /// that the tests can point both at a temporary folder.
+  fn install_from(lib: &Path, target: &Path, name: &str, layout: Layout, plist: &str)
+      -> Result<PathBuf, String>;
+  ```
+  `install` becomes `build_lib()?`, then `install_from(&lib, &target, name, layout, plist)`.
+
+- [ ] **Step 1: Reproduce first** (the diagnosis's stress loop), on the Mac, in this worktree. Run it as one foreground script under the alarm, so that the alarm's process-group kill also stops the background builder:
+  ```sh
+  CARGO_BUILD_JOBS=4 perl -e '$t=shift;$p=fork;if(!$p){setpgrp(0,0);exec @ARGV}$SIG{ALRM}=sub{kill 9,-$p;exit 142};alarm $t;waitpid($p,0);exit($?>>8)' 3000 bash -c '
+    cargo test -p core-ffi --test mixer_chores --no-run || exit 1
+    ( while :; do cargo build -q -p test-plugins --lib --target-dir target/test-plugins; done ) & B=$!
+    trap "kill $B" EXIT
+    for i in $(seq 50); do
+      cargo test -q -p core-ffi --test mixer_chores 2>&1 | grep -m1 -E "bundle\.rs:[0-9]+|No such file" && { echo "failed on run $i"; break; }
+    done'
+  ```
+  - Expected: a line naming `bundle.rs` or "No such file" within the 50 runs. Put the run number in the report.
+  - If no run fails, run the diagnosis's step 2: a loop of `[ -e target/test-plugins/debug/libtest_plugins.dylib ]` beside the same builder, under the same alarm. It shows the gap. Say so in the report and go on: Step 2's first test is the deterministic proof.
+- [ ] **Step 2: Write the failing tests** in `bundle.rs`'s new `mod tests`:
+  - Each test uses its own folder, `std::env::temp_dir()` joined with the test's name and the process ID, and removes it at the end. No new dependency.
+  - The library is any bytes the test writes, such as `b"library v1"`.
+
+  | Test | Asserts |
+  |---|---|
+  | `a_library_missing_for_a_moment_still_installs` | For `clap_layout` and `vst3_layout`: the library is absent; a thread writes it 50 ms later, to a side file that it then `rename`s into place (cargo's copy is atomic too). `install_from` is `Ok`. The bundle's binary (the bundle itself when the layout is `None`) holds the library's bytes. On Unix its mode `& 0o777` is `0o755`. |
+  | `a_library_that_never_appears_is_an_error_naming_it` | `Err` whose text contains the library's path, returned within 5 s |
+  | `an_identical_bundle_is_left_alone` | Install twice. The second call leaves the binary untouched: the same `modified()`, and on Unix the same inode (`MetadataExt::ino`). |
+  | `a_changed_library_replaces_the_bundle` | Change the library's bytes and install again: the binary holds the new bytes, with mode `0o755` on Unix. |
+- [ ] **Step 3: Run** `cargo test -p test-plugins --lib bundle`. Expected:
+  - The first test FAILS with "No such file or directory" (today's `fs::copy`).
+  - The second FAILS, because today's error does not name the path.
+  - The other two pass. They pin today's behaviour.
+- [ ] **Step 4: Implement.**
+  - `read_lib` as in Interfaces. Only `ErrorKind::NotFound` is retried.
+  - `install_from` begins with `let bytes = read_lib(lib)?;`. Both checks compare `std::fs::read(&installed)` with `bytes`. A missing or unreadable bundle still counts as different; a missing library no longer does.
+  - The binary is written with `std::fs::write(&bin, &bytes)`, both in the `Some(rel)` layout and in the `None` one. On Unix, it then gets `set_permissions(Permissions::from_mode(0o755))`, the mode that `fs::copy` used to carry over.
+  - `same_bytes` is then unused: remove it.
+  - Leave `build_lib`, the lock and `copy_tree` as they are. The diagnosis rejected the alternatives:
+    - holding `bundle.lock` around cargo breaks once a cold build takes longer than the lock's 60 s;
+    - copying from `deps/` breaks under cargo's new build-dir layout on the runner.
+- [ ] **Step 5: Run.**
+  - Step 2's tests: PASS.
+  - Step 1's loop again: nothing in 50 runs.
+  - `cargo test -p test-plugins` and `cargo test -p core-ffi --test mixer_chores`: PASS.
+  - On Linux (the box script): `cargo test -p test-plugins`: PASS. It covers the CLAP layout `None`.
+- [ ] **Step 6: Commit** `fix(test-plugins): install the bundle from one read of its library`.
 
 ### Task 1: The codec resends on every mode report and knows the keyboard's other ports
 
@@ -252,6 +330,61 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
   - `select_chords`. Wait until `state.get surfaces`' `feedback[0].messages` holds `core_surface::midi::hex(&sysex(0x42, 1, <slot of Chords' strip>, &[]))`. Find the slot by Chords' strip's index in `state.get mixer`'s display order (master excluded).
 - [ ] **Step 5: Run** `cargo test -p vizdaw-app`, `cargo test -p vizdaw-gpui`, and the e2e on the Mac with `gpui_drives_the_mixer_from_a_kontrol_mk3` beside it. Expected: PASS.
 - [ ] **Step 6: Commit** `fix(surfaces): a track picked in the arrangement is the keyboard's selected strip`.
+
+### Task 4b: The List offers tempo, meter and marker rows at all times; ⌘2 with no track selected shows the whole sequence (owner, 2026-12-03)
+
+**Owner decision (2026-12-03, after a hands-on session with build ac33ca57): "it should be visible at all times."** This is a deliberate change from Swift, and the code comments say so:
+- Swift's List hid Tempo, Meter and Key, and Marker from Insert ▾ unless it showed the whole sequence. The port kept that rule in `list_insert_kinds_in`.
+- Swift's ⌘1–⌘4 kept an open detail's target (`S/AppCommands.swift:194-197`), as `show_detail` does today. So ⌘2 after clearing the track selection still showed "Sequence 1 › Inst 2".
+
+**Files:**
+- Modify: `crates/vizdaw-app/src/list/model.rs` (`list_insert_kinds_in`; `list_insert_in`; a new `list_show_sequence_in`; `INSERT_MAP_NEEDS_SEQUENCE` removed); `crates/vizdaw-app/src/list/mod.rs` (that constant's re-export); `crates/vizdaw-app/src/document/editing.rs` (`show_detail`)
+- Test: `crates/vizdaw-app/tests/list_model.rs`, `crates/vizdaw-app/tests/detail.rs`, `crates/vizdaw-gpui/tests/list.rs`
+
+**Interfaces:**
+- Consumes: `DocumentModel::update_detail_in`, `slot_states`, `slots_changed`; `DetailState::set_lanes`.
+- Produces:
+  - `list_insert_kinds_in(slot)`: all of `ListKind::INSERTABLE` whenever `slot` has a list target.
+  - The new helper:
+    ```rust
+    /// `slot`'s detail shows the whole of sequence `seq`, with no track
+    /// filter and no cursor (through `update_detail_in`, then
+    /// `slots_changed(before)`).
+    pub(crate) fn list_show_sequence_in(&mut self, slot: DetailSlot, seq: u64);
+    ```
+    Slice 10r's `list_open_reference_in` makes the same three changes. If 10r is merged first, it calls this helper instead.
+  - `list_insert_in` with Tempo, Meter or Marker on a single-track target:
+    - the row goes into the target's sequence, as on a whole-sequence List, with today's tick rule (the cursor row's tick, else the stopped transport's, else the target's start);
+    - once the edit succeeds, `list_show_sequence_in(slot, seq)` runs, and the cursor goes to the new row, found as today (the first row of that kind at or after the tick);
+    - a refused insert switches nothing; for example, a meter change already at the next barline leaves the status `INSERT_METER_TAKEN`.
+  - `show_detail(kind)`: for `DetailEditorKind::List`, while the selection has no track (`selection.lanes` is empty) and a sequence is shown, the target is `EditorTarget::Sequence { seq: <the shown one> }`, even when a detail is open.
+    - Every other case keeps today's rule: the open detail's target, else `detail_target()`.
+    - The other editors (⌘1, ⌘3, ⌘4) and torn-off windows (`set_window_kind`) are unchanged.
+
+- [ ] **Step 1: Write the failing tests.**
+
+  | Test | Asserts |
+  |---|---|
+  | `insert_offers_tempo_meter_and_marker_on_a_track` (list_model) | on `lane_target()`, `list_insert_kinds()` equals `ListKind::INSERTABLE` |
+  | `a_tempo_inserted_in_a_track_list_goes_into_the_sequence` | on `lane_target()`, with the cursor on a row at tick `t`: `list_insert(Some(Tempo))` makes one edit, `SetTempo { seq: 3, .. }`, with a point at `t`. `list_target()` is `Sequence { seq: 3 }`, the cursor is on the new Tempo row, and `list_filter()` is unchanged. |
+  | `a_meter_inserted_in_a_track_list_goes_to_the_next_barline` | the same with Meter, at a tick inside a bar: the entry is at the next barline. A second insert at the same tick makes no edit, and the status is `INSERT_METER_TAKEN`. |
+  | `a_marker_inserted_in_a_track_list_goes_into_the_sequence` | one `SetMarkers` edit with "Marker N" at the tick; the List shows the sequence |
+  | `a_refused_map_insert_keeps_the_track_list` | `set_edit_error(Some(..))`, then insert Tempo: the target stays `lane_target()` |
+  | `the_list_with_no_track_selected_shows_the_whole_sequence` (detail.rs) | `open_detail(Lane { seq: 3, lane: 31 }, Some(PianoRoll))` with no track selected; `show_detail(List)` gives a List on `Sequence { seq: 3 }`. `commands::run("editors.list", ..)` does the same. |
+  | `the_other_editors_keep_the_open_target` | no track selected, a List open on a track: `show_detail(PianoRoll)` stays on that track |
+  | `the_insert_menu_lists_every_kind_on_a_track` (vizdaw-gpui, `list_view`) | Insert Kind's menu items are every `INSERTABLE` title in order, including "Tempo", "Meter and Key" and "Marker". Clicking "Tempo" makes one `SetTempo` edit, and the table then shows the whole sequence. |
+
+  Update the tests that pinned Swift's rules. Never loosen an assertion:
+  - `insert_repeats_the_last_kind` (list_model): drop the step that expected Tempo to be refused on a track (the new tests cover it). Keep the rest.
+  - `the_bar_inserts_and_chooses_columns_and_kinds` (vizdaw-gpui): the expected menu becomes every `INSERTABLE` title.
+  - `another_target_drops_the_piano_roll_lanes_but_keeps_the_rest` (detail.rs) opens a track's detail with no track selected, then calls `show_detail(List)`. Select track 31 first, which is the setup it means. Give any other test that does the same the same one-line fix, for example `a_chart_that_stops_showing_drops_its_stroke` in `strip_chart_model.rs` if it fails. List each one in the report.
+- [ ] **Step 2: Run** `cargo test -p vizdaw-app --test list_model --test detail` and `cargo test -p vizdaw-gpui --test list`. Expected: FAIL.
+  - The kinds tests fail because the map kinds are missing.
+  - The insert tests fail with the status "Open the whole sequence to add tempo, meter or marker rows." and no edit.
+  - The ⌘2 test fails because the target stays the track.
+- [ ] **Step 3: Implement** as in Interfaces. Remove `INSERT_MAP_NEEDS_SEQUENCE` and its re-export. Each changed function's doc says what Swift did and that this is the owner's change.
+- [ ] **Step 4: Run** `cargo test -p vizdaw-app`, `cargo test -p vizdaw-gpui`, and the e2e tests `gpui_the_list_edits_inserts_and_deletes` and `gpui_blocks_select_and_open_in_the_list`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(list): tempo, meter and marker rows from any List; ⌘2 with no track selected shows the whole sequence`.
 
 ### Task 5: The core moves the keyboard's bank to the shown mixer's first strip
 
@@ -530,6 +663,104 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 - [ ] **Step 5: Run** `cargo test -p core-control -p vizdaw-app -p vizdaw-mcp`, `cargo test -p vizdaw-gpui --test menus`, and the e2e. Expected: PASS.
 - [ ] **Step 6: Commit** `feat(transport): set, clear and loop-to-selection commands for the loop range`.
 
+### Task 10b: Insert Tempo Change and Insert Meter Change at the playhead: menu, channel and Co-Producer (owner, 2026-12-03)
+
+**Why core chores.** These two are built like `marker.add` (plan 8c). `core-ffi/src/chores.rs::command_for` builds the command from the arguments, and both the Co-Producer's preview (`co_producer::preview_items`, through `PREVIEWABLE_CHORES`) and the run (`Session::run_chore`) use it. So the preview shows exactly what the yes runs.
+
+**Files:**
+- Modify:
+  - `crates/core-ffi/src/chores.rs` (`CHORE_IDS`, `PREVIEWABLE_CHORES`, `command_for`, `label`, a new `METER_TAKEN`);
+  - `crates/core-ffi/src/session.rs` (`run_chore`: the tempo and meter arms);
+  - `crates/core-model/src/diff.rs` (`sequences`: the tempo and meter items);
+  - `crates/core-control/src/registry.rs` (two entries right after Task 10's three; `chore_rules`);
+  - `crates/core-control/src/starter.rs` (`meter`'s text rule as a public function);
+  - `crates/core-control/src/co_producer.rs` (`PREVIEWABLE`, `admit_planned`);
+  - `crates/vizdaw-app/src/commands.rs` (`TRANSPORT_COMMANDS`, `transport_enabled`, `run_transport`);
+  - `crates/vizdaw-app/src/list/model.rs` (`MapChange`, `insert_map_change`; `INSERT_METER_TAKEN` becomes `vizdaw_ffi::chores::METER_TAKEN`);
+  - `crates/vizdaw-app/src/testing.rs` (`FakeSession::run_chore`).
+- Test: `crates/core-ffi/tests/chores.rs`, `crates/core-ffi/tests/co_producer.rs`, `crates/core-model/tests/diff.rs`, `crates/core-control/tests/co_producer.rs`, `crates/vizdaw-app/tests/transport_commands.rs`, `crates/vizctl/tests/e2e_gpui.rs` (append)
+
+**Interfaces:**
+- Consumes: `DocumentModel::open_detail` and Task 4b's way of finding the new row; Task 10's registry entries (the new ones follow them) and its `admit_planned` rule for `seq`.
+- Produces:
+  - **Registry entries** (menu items in the Transport menu, after Clear Loop Range, `Class::Change`, no default key):
+    - `transport.insert_tempo`, "Insert Tempo Change". Params:
+      - `seq` (`opt_id_param`, "The sequence (default: the shown one).");
+      - `tick` (`Int { min: 0, max: MAX_TICK }`, optional, "Where, in ticks (default: the playhead).");
+      - `bpm` (Text, optional, "The tempo in BPM, a plain decimal from 5 to 999 (default: the tempo there).").
+    - `transport.insert_meter`, "Insert Meter Change". Params:
+      - `seq` (as above);
+      - `tick` ("In ticks; the change goes on the barline there, else the next one (default: the playhead).");
+      - `meter` (Text, optional, "\"<beats>/<value>\", such as \"3/4\" (default: the meter there).").
+    - `chore_rules` checks `bpm` with `stems_tempo` (the tempo map's own range, 5 to 999) and `meter` with `starter::meter_text`. A refusal names the parameter.
+  - `pub fn meter_text(text: &str) -> Result<(u8, u8), String>` in `starter.rs`: today's `meter` rule, applied to a string. `meter` calls it.
+  - **core-ffi `chores`.** Both IDs go in `CHORE_IDS` and `PREVIEWABLE_CHORES`. `command_for` requires `seq` and `tick` (the app fills them in):
+    - `transport.insert_tempo`:
+      - a point at `tick`, with `ramp: false`;
+      - its tempo is `bpm` when given, else that of the last point at or before `tick` (the List's rule in `ListInsert::command`);
+      - a point already at `tick`: with `bpm`, that point's tempo changes; without one, the command is refused with "There is already a tempo change there.".
+    - `transport.insert_meter`:
+      - an entry at `meter.barline_at_or_after(tick)`;
+      - its meter is `meter` when given, else the one in force there; its key is the one in force there (`entry_at`);
+      - an entry already at that barline: refused with `pub const METER_TAKEN: &str = "There is already a meter change at the next barline."`.
+    - `label`: "Insert Tempo Change", "Insert Meter Change".
+  - **`run_chore`.** `SetTempo` and `SetMeter` go through `edit_all(label, ..)`, as the marker arm does, so that the undo step carries the label.
+  - **`diff::sequences`.** For each sequence, after its markers:
+    - `"tempo change added at <bar.beat.unit>: <bpm> BPM"` for each new point (the BPM through the file's `value`);
+    - `"meter change added at <bar.beat.unit>: <num>/<den>"` for each new entry;
+    - `"tempo map changed"` or `"meter map changed"` for any other difference.
+    - Positions are as in Task 8 (`meter.tick_to_bbu(t, 960)`, using the new map).
+  - **core-control.** Both IDs go in `PREVIEWABLE`. `admit_planned` requires both `seq` and `tick` for the two ("name the sequence's `seq` and the `tick`"), because a plan holds explicit targets.
+  - **vizdaw-app:**
+    ```rust
+    // list/model.rs
+    pub enum MapChange { Tempo, Meter }
+    /// Inserts a tempo (meter) change in `seq` at `tick` through the core's
+    /// chore: one undo step, "Insert Tempo Change" ("Insert Meter Change").
+    /// With `value` None (the value is left to type: the menu and the ruler),
+    /// the pane's detail then shows the List on the whole sequence, with its
+    /// cursor on the new row. False, with the status saying why, when refused.
+    pub fn insert_map_change(&mut self, kind: MapChange, seq: u64, tick: i64,
+        value: Option<String>) -> bool;
+    ```
+    - The `run_transport` arms fill in what the arguments leave out:
+      - `seq`: the shown sequence;
+      - `tick`: the transport's tick when `last_transport().seq == Some(seq)`, else 0.
+    - Enabled while a sequence is shown and no gesture is open (`GESTURE_OPEN`, as for the marker chores).
+    - The reveal is `open_detail(EditorTarget::Sequence { seq }, Some(DetailEditorKind::List))`, which also covers a pane already showing a List on one track, followed by the cursor on the new row: the Tempo row at `tick`, or the first Meter row at or after `tick`.
+  - **`FakeSession::run_chore`** labels the two IDs. Like `add_marker`, it adds the point or entry to the scripted `sequence_info`; the meter entry goes on the next barline, found with `arrangement::bar_at`.
+
+- [ ] **Step 1: Write the failing tests.** `BAR` is 3840; the demo is 120 BPM in 4/4.
+
+  | Test | Asserts |
+  |---|---|
+  | `insert_tempo_and_meter_build_from_the_song` (core-ffi `chores.rs`) | On the demo: tempo at `2 * BAR` with no `bpm` adds a point there at the tempo in force; with `bpm: "90"` it is 90 000 (milli-BPM). Meter at `2 * BAR + 100` with `"3/4"` adds an entry at `3 * BAR`, 3/4, with the key in force. Each is one undo step with its label. Refused, with the document unchanged: a tempo with no `bpm` where a point already is; a meter where an entry already is (`METER_TAKEN`); `tick: -1`; an unknown `seq`. |
+  | `inserting_tempo_and_meter_previews_what_runs` (core-ffi `co_producer.rs`) | The preview of `transport.insert_tempo` with `{seq, tick: 2 * BAR, bpm: "90"}` lists `("Sequence 1, Song", "tempo change added at 3.1.0: 90 BPM")`. `transport.insert_meter` with `{seq, tick: 2 * BAR + 100, meter: "3/4"}` lists `"meter change added at 4.1.0: 3/4"`. Applying either is one undo step. |
+  | `the_diff_names_tempo_and_meter_changes` (core-model `diff.rs`) | the two "added" items; a changed BPM on an existing point gives `"tempo map changed"` |
+  | `insert_commands_preview_with_a_sequence_and_a_tick` (core-control) | Both are in `PREVIEWABLE`. A plan without `seq`, or without `tick`, is refused with that text; with both it is admitted. `command.run` on the Co-Producer socket is refused with the "preview it" message. `bpm` "abc", "4" and "1000", and `meter` "5/5" and "x", are refused on both sockets, naming the parameter. `creative_commands_have_their_class` pins `PREVIEWABLE.len()`: add 2, and name Task 10b in its message. |
+  | `insert_tempo_from_the_menu_inserts_at_the_playhead_and_shows_the_row` (vizdaw-app `transport_commands.rs`) | The transport is at `2 * BAR` on the shown sequence, with no detail open. `run("transport.insert_tempo")`: `chores_run().last()` is `transport.insert_tempo` with `seq`, `tick: 2 * BAR` and no `bpm`. The undo label is "Insert Tempo Change". The pane's detail is a List on `Sequence { seq }`, with its cursor on the Tempo row at `2 * BAR`. |
+  | `insert_meter_from_the_menu_goes_to_the_next_barline` | The transport is at `2 * BAR + 100`: the chore has that tick, and the List's cursor is on the Meter row at `3 * BAR`. |
+  | `a_given_value_opens_no_list` | `run("transport.insert_tempo", bpm "90")`: the chore runs, and no detail opens |
+  | `a_refused_insert_opens_no_list` | With `run_chore` scripted to fail: the status gives the core's message, and no detail opens. |
+  | `insert_needs_a_sequence_and_no_open_drag` | The enabled rules for both IDs. |
+
+  Tests that list every registry command or every Transport menu item take the two new rows.
+- [ ] **Step 2: Run** `cargo test -p core-ffi --test chores --test co_producer`, `cargo test -p core-model --test diff`, `cargo test -p core-control --test co_producer` and `cargo test -p vizdaw-app --test transport_commands`. Expected: FAIL (unknown IDs; no diff items).
+- [ ] **Step 3: Implement** as in Interfaces.
+- [ ] **Step 4: Append the e2e `gpui_inserts_tempo_and_meter_changes_at_the_playhead`** (real core, offline audio). Read the readouts as `gpui_transport_jumps_readouts_and_fields_over_the_channel` does:
+  - On the demo, set the bar to `cluster,bar,time,tempo,signature`. Run `transport.fast_forward` twice, so the tick is `2 * BAR`.
+  - Run `transport.insert_tempo` with no params:
+    - `undo` is "Insert Tempo Change";
+    - `state.get editor`'s detail is the List on the whole sequence.
+  - Run `transport.insert_tempo` with `{tick: 2 * BAR, bpm: "60"}`:
+    - "Tempo Readout" is "60.00";
+    - after `transport.fast_forward`, "Time Readout" is "0:08.000" (two bars at 120, then one at 60).
+  - Run `transport.insert_meter` with `{tick: 2 * BAR + 100, meter: "3/4"}`: at `3 * BAR`, "Signature Readout" is "3/4".
+  - Run the same insert again: it is refused with "There is already a meter change at the next barline.".
+  - Run `edit.undo` three times: the readouts are "120.00" and "4/4" again.
+- [ ] **Step 5: Run** `cargo test -p core-model -p core-control -p core-ffi -p vizdaw-app -p vizdaw-mcp`, `cargo test -p vizdaw-gpui --test menus`, and the e2e. Expected: PASS.
+- [ ] **Step 6: Commit** `feat(transport): Insert Tempo Change and Insert Meter Change at the playhead`.
+
 ### Task 11: Loop Start and Loop End fields in the transport bar
 
 **Files:**
@@ -640,13 +871,48 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 - [ ] **Step 4: Run** `cargo test -p vizdaw-app`, `cargo test -p vizdaw-gpui`, and the e2e with `gpui_drags_over_the_channel` beside it. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(arrangement): the loop brace on the ruler`.
 
+### Task 12b: The ruler's right-click menu inserts tempo and meter changes (owner, 2026-12-03)
+
+**Files:**
+- Modify: `crates/vizdaw-gpui/src/arrangement.rs`:
+  - `block_menu_press`, which today returns on a press in the ruler (`at.y < 0`);
+  - a `RulerMenu` beside `BlockMenu`, drawn with `cascade` as `block_menu` is;
+  - `ruler_menu_choose`;
+  - the Escape handler.
+- Test: `crates/vizdaw-gpui/tests/arrangement.rs`
+
+**Interfaces:**
+- Consumes: Task 10b's `insert_map_change` and `MapChange`; `ruler_snap` and the axis, as a ruler click uses them to locate.
+- Produces: `RulerMenu { at: Point<Pixels>, seq: u64, tick: i64 }` in the arrangement's state. Its items are "Insert Tempo Change" and "Insert Meter Change", the registry titles of `transport.insert_tempo` and `transport.insert_meter`.
+- Rules:
+  - A right press anywhere in the ruler, both bands, opens the menu at the press. It closes the block and fade menus. It does not locate, select or start a drag.
+  - `tick` is the snapped tick under the press: the tick a left click there would locate to.
+  - Choosing an item calls `insert_map_change(kind, seq, tick, None)`, so the List shows the new row. This happens only if `seq` is still the shown sequence, as in Task 12's release rule.
+  - Escape, or a press anywhere else, closes the menu.
+
+- [ ] **Step 1: Write the failing tests** (FakeSession, `setup(cx, with_blocks())`):
+
+  | Test | Asserts |
+  |---|---|
+  | `a_right_click_in_the_ruler_offers_tempo_and_meter` | A right press at `(120, 10)`, and again at `(120, 18)`, gives the menu items `["Insert Tempo Change", "Insert Meter Change"]`. No locate, no edit, no change to the time selection. |
+  | `the_ruler_menu_inserts_where_it_was_opened` | Choose "Insert Tempo Change": `chores_run().last()` is `transport.insert_tempo` with the shown `seq` and the tick that a left click at x 120 locates to. The List shows the whole sequence. Do the same for "Insert Meter Change". |
+  | `the_ruler_menu_keeps_to_its_sequence` | Open the menu, show another sequence, then choose: no chore runs. |
+  | `escape_closes_the_ruler_menu` | no chore runs |
+  | `a_right_click_below_the_ruler_still_opens_the_block_menu` | a pin of today's behaviour |
+- [ ] **Step 2: Run** `cargo test -p vizdaw-gpui --test arrangement`. Expected: FAIL (no menu).
+- [ ] **Step 3: Implement** as in Interfaces.
+- [ ] **Step 4: Run** `cargo test -p vizdaw-gpui`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(arrangement): the ruler's menu inserts tempo and meter changes`.
+
 ### Task 13: The docs
 
 **Files:** `docs/testing/manual-checks.md`, `docs/feature-backlog.md`, `docs/superpowers/specs/2026-11-22-parity-checklist.md`, and this plan's Outcome. Go by row name.
 
 - [ ] **Step 1: Checklist.**
   - Add rows for `transport.set_loop_range`, `transport.clear_loop_range` and `transport.loop_to_selection`, with S88 and the test names. They are new: Swift had none.
-  - Add rows for the e2e tests `the_keyboard_follows_the_arrangement_and_refuses_its_main_port`, `loops_a_set_range_over_the_channel` and `the_loop_brace_drags_on_the_ruler`. The Linux cells are the controller's, after CI.
+  - Add rows for `transport.insert_tempo` and `transport.insert_meter`, with S88 and the test names. They are new: Swift had none.
+  - In the `editors.list` row, note S88: with no track selected, ⌘2 shows the whole sequence. Note also that the List's Insert ▾ offers tempo, meter and marker rows on any target, a deliberate change from Swift (owner, 2026-12-03).
+  - Add rows for the e2e tests `the_keyboard_follows_the_arrangement_and_refuses_its_main_port`, `loops_a_set_range_over_the_channel`, `the_loop_brace_drags_on_the_ruler` and `inserts_tempo_and_meter_changes_at_the_playhead`. The Linux cells are the controller's, after CI.
 - [ ] **Step 2: Manual checks.** First, `grep -nE "\| (M5[0-2]|L64) \|" docs/testing/manual-checks.md` must print nothing.
   - **M50 (Mac, the build the owner has now; the capture for Task 7).**
     - *Setup:* the keyboard is set up in Settings › Surfaces on its "DAW" port, and the row says it answers. Open a MIDI monitor app that shows every MIDI source, and watch the keyboard's "DAW" and "Main" sources at once. In VizDAW, open a song with a software instrument track, and click that track's strip in the mixer.
@@ -671,8 +937,15 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
     - play with Loop on, and listen that it wraps at the brace's end;
     - Save, close and reopen;
     - in each of the six themes, the brace bright and dim.
+    - Tempo and meter changes:
+      - Open the List on one track (⌘2 with the track selected). Insert ▾ offers Tempo, Meter and Key, and Marker. Insert Tempo: the List switches to the whole sequence, with the cursor on the new row. Type a BPM there.
+      - Click empty space so that no track is selected, open the Piano Roll (⌘1), then press ⌘2: the List shows the whole sequence.
+      - Move the playhead to bar 3 and choose Transport › Insert Tempo Change: the List shows the new row at 3.1.0. Type 60, play across bar 3, and hear the tempo halve.
+      - Move the playhead into the middle of bar 4 and choose Transport › Insert Meter Change: the row is at 5.1.0. Make it 3/4; the ruler's bars follow.
+      - Right-click the ruler at bar 6: the menu offers both, and each inserts at bar 6.
+      - ⌘Z after each: one step, named "Insert Tempo Change" or "Insert Meter Change".
   - **L64 (Linux, XWayland, `VIZDAW_AUDIO=offline`).**
-    - M52's steps, and whether the Loop fields fit at the window's default width or fold into ».
+    - M52's steps, the tempo and meter ones included, and whether the Loop fields fit at the window's default width or fold into ».
     - After H3: M51's steps with the keyboard plugged into the Linux box.
 - [ ] **Step 3: Backlog.**
   - **New rows:**
@@ -681,6 +954,8 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
     - "The loop brace in the editors' rulers".
     - "A heard log per surface" (plan kontrol-ui-takes Task 2, pointing at M50).
     - "A loop shortened under the playhead plays on to the song end".
+    - "The Mac CI's scan test times out" (`vizdaw-play` `scan_fills_the_catalog_and_plugins_lists_it`: the hanger timed out on every entry in jobs 143597998946, 143230193776 and 143042381761; Task 0's diagnosis, Side notes).
+    - "The CI app job builds test-plugins without line-tables-only" (`ci.yml`: the `rust` job sets `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and the `app` job does not, so each job rebuilds test-plugins).
     - "Slice s88: review leftovers".
   - **Correct:** "Kontrol MK3: a keep-alive…" and "Kontrol MK3: track buttons on release": M50 step 4 answers whether Mute sends one message or two. Write what it showed.
 - [ ] **Step 4: Fill the Outcome**, as 10q's.
@@ -694,6 +969,8 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 - The derived length's rounding up to the next barline, and a note held at Stop ending at the Stop tick. The set range is the owner's fix.
 - The keyboard's Move Loop control (`0x35`), Metro, Quantize and Clear (existing backlog rows).
 - The loop brace in the Piano Roll, Drum Grid, Strip Chart and Audio Editor.
+- ⌘1, ⌘3 and ⌘4 with no track selected: they keep today's target rule (Task 4b changes only ⌘2).
+- Dragging or typing tempo and meter changes on the ruler itself: the ruler menu inserts them, and the List edits them.
 
 ## Outcome
 

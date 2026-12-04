@@ -17,6 +17,13 @@ badly:
 The owner approved this design on 2026-12-03 and answered its questions.
 Their answers are marked "(owner)" below.
 
+The same day, the owner's hands-on session with build ac33ca57 found that
+tempo and meter changes could not be found. The List offered them only on
+a whole sequence, and ⌘2 kept the open detail's track. The owner's ruling:
+"it should be visible at all times". This design adds it (see "Tempo and
+meter" below). The slice also carries one CI fix: the Mac runner's
+test-plugin bundle flake.
+
 This slice fixes what the code reading confirmed. It builds the two
 features the owner chose: the keyboard follows VizDAW's mixer, and a loop
 range set with locators on the ruler. The parts that only hardware can
@@ -53,6 +60,21 @@ settle wait for one owner capture and are built after it, not guessed.
    commands leave Loop as it is.
 6. **With no range set,** Loop plays bar 1 to the song's end, as today.
    While Loop is on, the brace shows that default range dimmed.
+7. **The List's Insert ▾ always offers Tempo, Meter and Key, and Marker**
+   (owner), on a single track's List too. Swift hid them there; this
+   is a deliberate change from Swift. Inserting one from a single track's
+   List puts it in the sequence, and the List switches to the whole
+   sequence with the new row under its cursor.
+8. **⌘2 (Editors › List) with no track selected shows the whole
+   sequence,** even when a detail editor is already open on a track.
+   Swift, and the port until now, kept the open editor's track.
+9. **Transport › Insert Tempo Change and Insert Meter Change** insert at
+   the playhead. A meter change goes on the next barline, as the List
+   puts it. The arrangement ruler's right-click menu has both items. Each
+   insert is one undo step. The List then shows the new row, so the BPM
+   or meter can be typed at once. The Co-Producer (previewed, with the
+   composer's yes) and `vizctl` can run both, giving the value
+   themselves.
 
 ## Goals
 
@@ -76,6 +98,11 @@ settle wait for one owner capture and are built after it, not guessed.
   - a file format version in which older songs load unchanged.
 - **Plug-in mode.** One owner capture of the keyboard's bytes, and a task
   ready to change the mode handling once that capture is in.
+- **Tempo and meter at all times** (owner, 2026-12-03): items 7 to 9
+  above.
+- **The Mac CI flake.** The test-plugin bundle installs from one read of
+  its library, so a cargo run that re-creates the library meanwhile no
+  longer fails a test.
 
 ## Non-goals
 
@@ -92,6 +119,12 @@ settle wait for one owner capture and are built after it, not guessed.
 - **The keyboard's Move Loop control** (`0x35`).
 - **A heard log per surface** (plan kontrol-ui-takes Task 2). The capture
   uses a MIDI monitor app instead.
+- **⌘1, ⌘3 and ⌘4 with no track selected.** They keep today's target
+  rule. Only ⌘2 changes.
+- **Editing tempo and meter on the ruler** (dragging or typing there).
+  The ruler's menu inserts a change, and the List edits it.
+- **The other CI flakes** (the scan test's timeouts) and the app job's
+  extra test-plugins builds. These go to backlog rows.
 
 ## Constraints
 
@@ -99,7 +132,9 @@ settle wait for one owner capture and are built after it, not guessed.
   S-Series MK3 keyboard", or the surface type's existing name, Kontrol MK3.
   The UI says "track". Colours come from theme tokens.
 - The Swift app is retired. It had no loop range, so the range has no
-  Swift behaviour to match.
+  Swift behaviour to match. The List's Insert rule and ⌘2's target are
+  deliberate changes from Swift (owner, 2026-12-03). The code comments
+  and the parity checklist say so.
 - Everything works on Linux, under X11 and XWayland. The keyboard itself
   needs live MIDI, which comes with host track H3.
 - Review loops fix only crashes, data loss and wrong overwrites or results.
@@ -223,6 +258,49 @@ settle wait for one owner capture and are built after it, not guessed.
   - The brace is filled with `accent.accent` while Loop is on, and drawn
     dimmed while Loop is off.
 
+**Tempo and meter** (owner, 2026-12-03: "it should be visible at all
+times").
+
+- *The List.*
+  - Insert ▾ lists every insertable kind on any target.
+  - A tempo, meter or marker row inserted from a single track's List goes
+    into the sequence, by the List's existing rules for the tick and the
+    barline.
+  - Once the edit succeeds, that List shows the whole sequence, with no
+    track filter, and its cursor is on the new row.
+  - A refused insert changes nothing.
+- *⌘2.* While no track is selected, Editors › List shows the shown
+  sequence whole, even over an open detail. In every other case it keeps
+  today's rule.
+- *Commands.* `transport.insert_tempo` (seq, tick, bpm) and
+  `transport.insert_meter` (seq, tick, meter) are Transport menu items.
+  - Every argument is optional for the menu and the channel. The defaults
+    are the shown sequence, the playhead's tick, and the tempo or meter in
+    force there.
+  - They are core chores, like the marker commands, so the Co-Producer's
+    preview and the run build the same command. The Co-Producer must name
+    `seq` and `tick`.
+  - A meter change goes on the barline at the tick or the next one, and
+    keeps the key in force.
+  - A point already at the tick changes only when a BPM is given. A meter
+    entry already on that barline is refused, as the List refuses it.
+  - Each insert is one undo step, "Insert Tempo Change" or "Insert Meter
+    Change".
+  - The change preview says "tempo change added at A: N BPM" or "meter
+    change added at A: n/d".
+- *Revealing the row.* When the value is left to type (the menu and the
+  ruler give none), the pane's detail shows the List on the whole
+  sequence, with its cursor on the new row.
+- *Ruler menu.* A right press anywhere in the arrangement ruler opens a
+  menu with both items. It inserts at the snapped tick under the press,
+  the tick a click there would locate to.
+
+**The Mac CI flake.** On macOS, a cargo build of test-plugins re-creates
+the uplifted library even when it rebuilds nothing. The bundle installer
+read that library twice outside its lock. It now reads it once, retrying
+briefly while the file is missing, and writes the bundle's binary from
+those bytes with mode 0755.
+
 ## Rulings (my calls; cost if wrong)
 
 1. **One range per sequence, not per song.** Cost if wrong: the model
@@ -241,6 +319,17 @@ settle wait for one owner capture and are built after it, not guessed.
 6. **The Loop fields are on the standard bar.** A user's own saved bar
    gains them only through Customize. Cost if wrong: one line in
    `TransportLayout::standard`.
+7. **Tempo and meter at all times (owner, 2026-12-03).** The List offers
+   the map kinds on any target, and ⌘2 with no track selected shows the
+   whole sequence.
+8. **The List opens only when the value is left to type.** The menu and
+   the ruler give no value, so the List shows the new row. The channel
+   and the Co-Producer give one, so nothing opens. Cost if wrong: one
+   condition in `insert_map_change`.
+9. **The ruler menu inserts where it was opened, not at the playhead.**
+   Cost if wrong: one argument in `ruler_menu_choose`.
+10. **Only ⌘2 changes its target rule.** Cost if wrong: the same test in
+    `show_detail` for the other kinds.
 
 ## Left to the builder
 
