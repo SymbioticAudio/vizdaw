@@ -87,16 +87,31 @@ fn build_vst3() -> Result<PathBuf, String> {
 fn install(name: &str, layout: Layout, plist: &str) -> Result<PathBuf, String> {
     let lib = build_lib()?;
     let target = workspace_root().join("target").join("test-plugins");
+    install_from(&lib, &target, name, layout, plist)
+}
+
+/// `install`'s body, with the library and the target directory passed in, so
+/// that the tests can point both at a temporary folder.
+fn install_from(
+    lib: &Path,
+    target: &Path,
+    name: &str,
+    layout: Layout,
+    plist: &str,
+) -> Result<PathBuf, String> {
+    // One read of the library: the comparisons and the copy all use these
+    // bytes, so cargo re-creating the file mid-install cannot split them.
+    let bytes = read_lib(lib)?;
     let bundle = target.join(name);
     let installed = layout().map_or_else(|| bundle.clone(), |rel| bundle.join(rel));
     // An identical bundle is left alone: another process may have just
     // returned it and be about to load it.
-    if same_bytes(&lib, &installed) {
+    if std::fs::read(&installed).is_ok_and(|b| b == bytes) {
         return Ok(bundle);
     }
     let _lock = Lock::take(&target.join("bundle.lock"))?;
     // Another process may have installed it while we waited for the lock.
-    if same_bytes(&lib, &installed) {
+    if std::fs::read(&installed).is_ok_and(|b| b == bytes) {
         return Ok(bundle);
     }
     // Build the new bundle beside the old one, then swap it in.
@@ -109,14 +124,14 @@ fn install(name: &str, layout: Layout, plist: &str) -> Result<PathBuf, String> {
             if let Some(dir) = bin.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
-            std::fs::copy(&lib, &bin).map_err(|e| e.to_string())?;
+            write_executable(&bin, &bytes)?;
             if cfg!(target_os = "macos") {
                 std::fs::write(tmp.join("Contents").join("Info.plist"), plist)
                     .map_err(|e| e.to_string())?;
             }
         }
         None => {
-            std::fs::copy(&lib, &tmp).map_err(|e| e.to_string())?;
+            write_executable(&tmp, &bytes)?;
         }
     }
     let _ = std::fs::remove_dir_all(&bundle);
@@ -125,11 +140,34 @@ fn install(name: &str, layout: Layout, plist: &str) -> Result<PathBuf, String> {
     Ok(bundle)
 }
 
-fn same_bytes(a: &Path, b: &Path) -> bool {
-    match (std::fs::read(a), std::fs::read(b)) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => false,
+/// The library's bytes, read once. A missing file is read again every 10 ms,
+/// up to 100 times (a cargo run is re-creating it). Any other error, or a file
+/// still missing after that, is an Err naming `lib`.
+fn read_lib(lib: &Path) -> Result<Vec<u8>, String> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(lib) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("cannot read {lib:?}: {e}")),
+        }
     }
+}
+
+/// Writes `bytes` to `path` and, on Unix, makes it executable (the mode that
+/// copying the built library used to carry over).
+fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// An exclusive lock file shared by every test process (std only). A lock
@@ -279,3 +317,117 @@ const VST3_INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A scratch folder named after the test and the process, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(test: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("{test}.{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The bundle's binary: the bundle itself when the layout is `None`.
+    fn binary(bundle: &Path, layout: Layout) -> PathBuf {
+        layout().map_or_else(|| bundle.to_path_buf(), |rel| bundle.join(rel))
+    }
+
+    #[cfg(unix)]
+    fn assert_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "{path:?}");
+    }
+
+    #[cfg(not(unix))]
+    fn assert_executable(_: &Path) {}
+
+    #[test]
+    fn a_library_missing_for_a_moment_still_installs() {
+        for (name, layout) in [
+            (BUNDLE_NAME, clap_layout as Layout),
+            (VST3_BUNDLE_NAME, vst3_layout as Layout),
+        ] {
+            let dir = Scratch::new("a_library_missing_for_a_moment_still_installs");
+            let lib = dir.0.join("library");
+            let target = dir.0.join("target");
+            std::fs::create_dir_all(&target).unwrap();
+            let writer = {
+                let (lib, side) = (lib.clone(), dir.0.join("library.side"));
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    std::fs::write(&side, b"library v1").unwrap();
+                    std::fs::rename(&side, &lib).unwrap();
+                })
+            };
+            let bundle = install_from(&lib, &target, name, layout, "<plist/>")
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            writer.join().unwrap();
+            let bin = binary(&bundle, layout);
+            assert_eq!(std::fs::read(&bin).unwrap(), b"library v1", "{name}");
+            assert_executable(&bin);
+        }
+    }
+
+    #[test]
+    fn a_library_that_never_appears_is_an_error_naming_it() {
+        let dir = Scratch::new("a_library_that_never_appears_is_an_error_naming_it");
+        let lib = dir.0.join("never-built-library");
+        let target = dir.0.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let start = Instant::now();
+        let err = install_from(&lib, &target, BUNDLE_NAME, clap_layout, "<plist/>").unwrap_err();
+        assert!(err.contains(&*lib.to_string_lossy()), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_identical_bundle_is_left_alone() {
+        let dir = Scratch::new("an_identical_bundle_is_left_alone");
+        let lib = dir.0.join("library");
+        let target = dir.0.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(&lib, b"library v1").unwrap();
+        let bundle = install_from(&lib, &target, BUNDLE_NAME, clap_layout, "<plist/>").unwrap();
+        let bin = binary(&bundle, clap_layout);
+        let before = std::fs::metadata(&bin).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        install_from(&lib, &target, BUNDLE_NAME, clap_layout, "<plist/>").unwrap();
+        let after = std::fs::metadata(&bin).unwrap();
+        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(before.ino(), after.ino());
+        }
+    }
+
+    #[test]
+    fn a_changed_library_replaces_the_bundle() {
+        let dir = Scratch::new("a_changed_library_replaces_the_bundle");
+        let lib = dir.0.join("library");
+        let target = dir.0.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(&lib, b"library v1").unwrap();
+        install_from(&lib, &target, BUNDLE_NAME, clap_layout, "<plist/>").unwrap();
+        std::fs::write(&lib, b"library v2").unwrap();
+        let bundle = install_from(&lib, &target, BUNDLE_NAME, clap_layout, "<plist/>").unwrap();
+        let bin = binary(&bundle, clap_layout);
+        assert_eq!(std::fs::read(&bin).unwrap(), b"library v2");
+        assert_executable(&bin);
+    }
+}
