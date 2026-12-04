@@ -42,8 +42,8 @@ GPUI lines are at `e4efc266`; files are in `crates/vizdaw-gpui/src/`. **"9b" say
 | 12 | `surface.separator` **alpha** | Hairlines at the token's own alpha: **Studio Dark** white at 12 %, **Console** black at 70 %, **EG13** black at 20 % | `strip_palette.rs:187`, `transport_bar.rs:256`, `arrangement.rs:123` and five more drop the alpha: **Studio Dark has solid white lines round every strip, box and menu, EG13 solid black ones** | NO | 1 |
 | 13 | `readout.*` | Number box edge: `readout.text` at 35 % (`S/ChannelStrip.swift:1161`) | `controls/number_box.rs:394`: at full strength (solid amber in **Console**, black in the light themes) | NO | 4 |
 | 14 | `readout.*` | A number box being typed in keeps the readout's fill and digit colour (`S/ChannelStrip.swift:1123`) | `number_box.rs:378`: `surface.raised`, then `text_input.rs:732`'s field colours: the lit box goes plain | NO | 4 |
-| 15 | `style.tile` `tile`, `type.title` | **Flat:** readouts are accent-blue tiles, 4 pt apart, with 20 pt light digits (`M/TransportReadouts.swift:114`, `E/TransportReadoutsView.swift:143`) | `transport_bar.rs:1311` `readout`: grey boxes, 16 pt regular | yes (as "tile") | 7 |
-| 16 | `readout.*`, `type` | **Others:** one LCD group with `surface.separator` edges and hairlines between boxes, 15 pt semibold digits | Four separate boxes with no edge, 16 pt regular, in a fixed 84 pt that clips "999:59.999" | NO | 7 |
+| 15 | `style.tile` `tile`, `type.title` | **Flat:** readouts are accent-blue tiles, each a bar item of its own, the bar's spacing apart (the look's 4 pt `gap` spaced boxes only inside one view; see row 16), with 20 pt light digits (`M/TransportReadouts.swift:114`, `E/TransportReadoutsView.swift:143`) | `transport_bar.rs:1311` `readout`: grey boxes, 16 pt regular | yes (as "tile") | 7 |
+| 16 | `readout.*`, `type` | **Others:** each readout a box of its own in the readout colours with a 1-pt `surface.separator` edge round it, the bar's spacing apart; 15 pt semibold digits. **Corrected 2026-12-03** (this row first said "one LCD group … hairlines between boxes"): `TransportReadoutsView` can hold several boxes in one edged group (`E/TransportReadoutsView.swift:199-217`), but the bar makes one view per item, `TransportReadoutsView(document: document, boxes: [b], size: item.size)` (`E/TransportRowView.swift:136`), so no group ever spans two readouts | Four separate boxes with no edge, 16 pt regular, in a fixed 84 pt that clips "999:59.999" | NO | 7 |
 | 17 | readout size | `bar:small` draws body digits, `bar:large` title digits (`E/TransportReadoutsView.swift:143`) | `transport_bar.rs:1311` ignores the saved size, so the Customize sheet's Small and Large do nothing | NO | 7 |
 | 18 | `radius.m` | Panel corner 6 | `mixer_view.rs:121` `PANEL_RADIUS` 5 | NO | 5 |
 | 19 | `capStyle` `flush` | **Flat:** no outline on the cap | `fader.rs:191-201`: a white outline | yes | 3 |
@@ -94,7 +94,7 @@ GPUI lines are at `e4efc266`; files are in `crates/vizdaw-gpui/src/`. **"9b" say
 3. **A solo-muted strip is dimmed in every theme, Console too.** Swift dimmed the panel's fill alone to 0.5 (`S/ChannelStrip.swift:230`) and painted the opaque gradient over it, which hid the dimming in Console. **Amended after the screenshots (2026-12-03):** the panel alone at 0.5 is a contrast of 1.06 to 1.13 against a playing strip's in the six themes, so the whole strip (panel, bands, controls, legends; not its edge) takes Swift's 0.5 (`mixer_view::SOLO_DIMMED`): the name then differs from a playing one's by 2.69 (Studio Dark) to 4.73. Tests: `a_solo_muted_strip_is_dimmed_in_every_theme`, `a_dimmed_legend_stands_apart_from_a_playing_one`.
 4. **Bands follow the strip's own rows:** a strip without sends has no sends band, and the 5 pt between rows stays panel.
 5. **Readouts keep GPUI's 8 pt side padding** (Swift: 12), so the bar doesn't fold sooner than it must. Their width is the widest text in the theme's font.
-6. **The readout group** is a run of neighbouring readout pieces: hairline edge round it, hairlines between. Pieces that aren't neighbours stand alone. Each stays one `text` element.
+6. **Each readout is a box of its own** (corrected 2026-12-03 from Swift's source; this ruling first said "a run of neighbouring readout pieces is one group"): Swift's bar made one `TransportReadoutsView` per item with `boxes: [b]` (`E/TransportRowView.swift:136`), so each box has its own 1-pt `surface.separator` edge in a lit theme and none in a tile theme, and neighbours stand the bar's gap apart, as any two items (Swift: the row's `theme.spacing.m`; GPUI's bar keeps its `GAP`, 8, for every item). Each stays one `text` element.
 7. **Type sizes outside the strips, the track headers and the readouts stay,** sheet titles included (Flat's were 20 light). They go to the backlog.
 8. **The relief is drawn only where its tokens aren't clear** and, for knobs, where `knobFinish` is `shaded`. No code asks for a theme by name.
 9. **The other four themes' knobs keep their arc** and change only by row 20.
@@ -487,23 +487,23 @@ Inventory 9, 11, 15–17.
 - Produces, in `vizdaw_app::transport`:
   ```rust
   /// Swift `TransportReadouts.look`.
-  pub struct ReadoutLook { pub fill: u32, pub value: u32, pub label: u32, pub edge: Option<Color>, pub gap: f32, pub radius: f32 }
+  pub struct ReadoutLook { pub fill: u32, pub value: u32, pub label: u32, pub edge: Option<Color>, pub radius: f32 }
   impl ReadoutLook { pub fn of(t: &Theme) -> ReadoutLook; }
   ```
-  Tile: the accent, `onAccent` twice, no edge, gap 4, `radius.m`. Else: `readout.background`, `readout.text`, the 0.72 mix, `surface.separator`, gap 1, `radius.m`.
+  Tile: the accent, `onAccent` twice, no edge, `radius.m`. Else: `readout.background`, `readout.text`, the 0.72 mix, `surface.separator`, `radius.m`. (Swift's look also has a `gap`, 4 or 1, between boxes inside one view; the bar never put two boxes in one view (Ruling 6), so the build has none.)
 - Produces, in `transport_bar`: `Piece::Readout(ReadoutBox, Size)` (Signature is Large); `Shows.readouts: Option<…>`, the widths measured per box and size; `readout_width` stays as the width planned with no window. `colors::readout*` read the look.
 
 **Values:** value text `type.title` (Large) or `type.body` (Small), at its weight, `.digits()`; label `type.caption`, `theme.heading(title)`. Width: the wider of `TransportReadouts::WIDEST` and the label in their fonts, + 2 × 8, rounded up.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `the_readout_look_is_swifts`: Flat: fill `0x2F5FC4`, value and label `0xFFFFFF`, no edge, gap 4; Console: fill `0x07090B`, value `0xFFC24A`, edge the separator at its alpha, gap 1.
+  - `the_readout_look_is_swifts`: Flat: fill `0x2F5FC4`, value and label `0xFFFFFF`, no edge; Console: fill `0x07090B`, value `0xFFC24A`, edge the separator at its alpha.
   - `the_readouts_read_in_every_theme`: value on fill ≥ 4.5; label on fill ≥ 4.5, but 4.3 in EG13 (Swift's own pair is 4.31:1; the token stays, and Task 10 adds it to the backlog).
   - `the_widest_readout_fits_in_every_theme`: for each theme, box and size, the measured width holds the widest text.
   - `a_small_readout_is_smaller`: `bar:small` and `bar:large` give different widths in Classic Light.
-  - `neighbouring_readouts_are_one_group`: a bar `cluster,bar,time,space,tempo`: Bar and Time are 1 apart, and the group's edge encloses both; Tempo stands alone. In Flat, Bar and Time are 4 apart.
+  - `each_readout_has_its_own_edge` (first planned as `neighbouring_readouts_are_one_group`; corrected with Ruling 6): a bar `cluster,bar,time,space,tempo` in Console, Studio Dark, EG13 and Flat: each box's face is the box itself; in a lit theme each has its own 1-pt edge in the separator at its alpha, in Flat none; Bar and Time's faces are the bar's gap apart, as Swift's one view per item.
   - `the_standard_bar_at_1152_keeps_its_items`: list what the standard bar shows at 1152 in Classic Light **before** the change; nothing more folds after it.
 - [ ] **Step 2: Run** them. Expected: FAIL to compile.
-- [ ] **Step 3: Implement.** If the last test fails, side padding goes to 4; if it still fails, keep 4, write down what folds, and fix the e2e tests that clicked it through `ui.set_transport_bar`. `Plan`'s gap between two readouts is the look's gap, not `GAP`.
+- [ ] **Step 3: Implement.** If the last test fails, side padding goes to 4; if it still fails, keep 4, write down what folds, and fix the e2e tests that clicked it through `ui.set_transport_bar`. Two readouts are the bar's `GAP` apart, as any two items (Ruling 6).
 - [ ] **Step 4: Run** both `transport` tests, `--test theme_styles`, `theme_chrome`, `customize_sheet`, `bar_items`, `icon_names`. Expected: PASS.
 - [ ] **Step 5: Commit** `themes: the transport readouts`.
 

@@ -2281,9 +2281,13 @@ fn a_small_readout_is_smaller(cx: &mut TestAppContext) {
     assert!(small < large, "{small} against {large}");
 }
 
-/// Swift drew each bar item as a box of its own: in a lit theme each has
-/// its own 1-point edge in the separator at its alpha and `radius.m`; in
-/// a tile theme none. Neighbours stand the bar's gap apart.
+/// Swift drew each bar item as a box of its own: its bar made one readouts
+/// view per item, `TransportReadoutsView(document: document, boxes: [b],
+/// size: item.size)` (`E/TransportRowView.swift:136`), so the view's group
+/// edge (`E/TransportReadoutsView.swift:202-213`) never joined two
+/// readouts. In a lit theme each box has its own 1-point edge in the
+/// separator at its alpha and `radius.m`; in a tile theme none.
+/// Neighbours stand the bar's gap apart, as any two items.
 #[gpui::test]
 fn each_readout_has_its_own_edge(cx: &mut TestAppContext) {
     use vizdaw_app::transport::ReadoutLook;
@@ -2343,6 +2347,10 @@ fn each_readout_has_its_own_edge(cx: &mut TestAppContext) {
         }
         let (bar, time) = (faces[0], faces[1]);
         let gap = time.origin.x.0 - (bar.origin.x.0 + bar.size.width.0);
-        assert_eq!(gap, 8. * scale, "{id}: the bar's gap");
+        assert_eq!(
+            gap,
+            vizdaw_gpui::transport_bar::GAP * scale,
+            "{id}: the bar's gap"
+        );
     }
 }
