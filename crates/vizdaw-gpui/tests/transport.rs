@@ -2149,6 +2149,46 @@ const READOUTS: [(&str, &str); 4] = [
     ("textfield", "Signature Readout"),
 ];
 
+/// The readouts' labels are drawn and measured in the theme's legend
+/// family (Console's technical face, Symbiotic's and EG13's condensed one),
+/// and in the window's own font where the theme has none or the face isn't
+/// installed.
+#[gpui::test]
+fn the_readout_labels_take_the_legend_family(cx: &mut TestAppContext) {
+    use gpui::Styled as _;
+    use vizdaw_app::transport::ReadoutBox;
+    use vizdaw_gpui::legend::{family, set_installed};
+    use vizdaw_gpui::transport_bar::{readout_label, readout_label_font};
+    let installed = ["DIN Alternate", "Avenir Next Condensed"];
+    let mut s = setup(cx, demo_fake());
+    let own = s.cx.update(|window, _| window.text_style().font().family);
+    for faces in [&installed[..], &[]] {
+        set_installed(faces);
+        for t in vizdaw_app::theme::themes() {
+            s.use_theme(&t.id);
+            let want = family(t, &|f| faces.contains(&f));
+            for b in ReadoutBox::ALL {
+                let mut label = readout_label(b);
+                let drawn = label
+                    .style()
+                    .text
+                    .font_family
+                    .as_ref()
+                    .map(|f| f.to_string());
+                assert_eq!(drawn.as_deref(), want, "{} drawn {b:?}", t.id);
+            }
+            let measured = s.cx.update(|window, _| readout_label_font(window).family);
+            assert_eq!(
+                measured.as_ref(),
+                want.unwrap_or(own.as_ref()),
+                "{} measured",
+                t.id
+            );
+        }
+    }
+    set_installed(&[]);
+}
+
 /// At 1152 points (the e2e window) the standard bar folds what it folded
 /// before the readouts took their widths, in every theme.
 #[gpui::test]

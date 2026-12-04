@@ -458,6 +458,7 @@ pub struct ReadoutWidths {
 impl ReadoutWidths {
     /// The widths for the current theme in `window`'s font.
     pub fn measure(window: &Window) -> ReadoutWidths {
+        crate::legend::prepare(window);
         let t = crate::appearance::current();
         let edge = if ReadoutLook::of(t).edge.is_some() {
             2.
@@ -469,7 +470,7 @@ impl ReadoutWidths {
             let value = readout_value_type(t, size);
             ReadoutBox::ALL.map(|b| {
                 let digits = text_width(window, TransportReadouts::WIDEST.text(b), value, true);
-                let label = text_width(window, &t.heading(b.title()), caption, false);
+                let label = label_width(window, &t.heading(b.title()), caption);
                 (digits.max(label) + 2. * READOUT_PADDING).ceil() + edge
             })
         };
@@ -548,6 +549,23 @@ fn text_width(window: &Window, text: &str, s: TypeStyle, digits: bool) -> f32 {
     if digits {
         font.features = crate::legend::digits_features();
     }
+    shaped_width(window, text, px(s.size), font)
+}
+
+/// A readout label's font: the window's, in the theme's legend family where
+/// it has one that is installed (the face [`readout_label`] draws in).
+pub fn readout_label_font(window: &Window) -> gpui::Font {
+    let mut font = window.text_style().font();
+    if let Some(f) = crate::legend::current_family() {
+        font.family = f.into();
+    }
+    font
+}
+
+/// `text`'s width in [`readout_label_font`] at type `s` and its weight.
+fn label_width(window: &Window, text: &str, s: TypeStyle) -> f32 {
+    let mut font = readout_label_font(window);
+    font.weight = crate::legend::weight(s.weight);
     shaped_width(window, text, px(s.size), font)
 }
 
@@ -1603,6 +1621,17 @@ fn readout(
     crate::sheet_host::with_help(face, help).into_any_element()
 }
 
+/// A readout's label in the theme's case and caption type, in its legend
+/// family (the face [`ReadoutWidths::measure`] measures it in).
+pub fn readout_label(which: ReadoutBox) -> Div {
+    let t = crate::appearance::current();
+    div()
+        .legend_type(t.type_scale.caption, None)
+        .line_height(px(READOUT_LABEL_LINE))
+        .text_color(rgb(ReadoutLook::of(t).label))
+        .child(t.heading(which.title()))
+}
+
 /// A readout's look (Swift `TransportReadoutsView`): its label, in the
 /// theme's case and caption type, over `text` in the theme's title
 /// (`size` large) or body digits, `width` wide, a box of its own.
@@ -1628,14 +1657,7 @@ fn readout_face(which: ReadoutBox, text: &str, width: f32, size: Size) -> Div {
             .border_color(crate::arrangement::colors::paint(edge)),
         None => face,
     };
-    face.child(
-        div()
-            .type_size(t.type_scale.caption)
-            .line_height(px(READOUT_LABEL_LINE))
-            .text_color(rgb(look.label))
-            .child(t.heading(which.title())),
-    )
-    .child(
+    face.child(readout_label(which)).child(
         div()
             .type_size(readout_value_type(t, size))
             .digits()
