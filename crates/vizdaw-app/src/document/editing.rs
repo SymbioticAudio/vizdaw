@@ -2,11 +2,14 @@
 //! detail parts): the parts of the editor state that need the session or
 //! the selection. The state itself is [`EditorModel`].
 
+use std::collections::BTreeSet;
+
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::BlockRow;
 use vizdaw_ffi::edit::{EditCommand, LaneRef, ViewFilterRow};
+use vizdaw_ffi::mixer::{DestRow, StripRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
-use vizdaw_ffi::snapshot::DocSnapshot;
+use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
 
 use super::{DocumentModel, empty_selection};
 use crate::alerts::error_message;
@@ -15,6 +18,7 @@ use crate::editor::{
     DetailEditorKind, EditorLayout, EditorModel, EditorTarget, GESTURE_OPEN, MainView, PaneView,
     SlotStates, Tool,
 };
+use crate::view::StripFocus;
 
 impl DocumentModel {
     pub fn editor(&self) -> &EditorModel {
@@ -110,12 +114,56 @@ impl DocumentModel {
         let before = self.selection.clone();
         self.hold(s.clone());
         match self.session.set_selection(s) {
-            Ok(()) => self.refresh_selection(),
+            Ok(()) => {
+                self.refresh_selection();
+                let seq = self.selected_seq;
+                let tracks = |s: &SelectionRow| -> Vec<u64> {
+                    s.lanes
+                        .iter()
+                        .filter(|r| Some(r.seq) == seq)
+                        .map(|r| r.lane)
+                        .collect()
+                };
+                let now = tracks(&self.selection);
+                if now != tracks(&before) {
+                    self.select_strips_of(&now);
+                }
+            }
             Err(e) => {
                 self.report(&e);
                 let held = self.session.selection().unwrap_or(before);
                 self.hold(held);
             }
+        }
+    }
+
+    /// The mixer's selected strips become the ones `tracks` (of the shown
+    /// sequence) play through, so the surfaces show them. Tracks with no
+    /// strip (an external destination, none) leave the strips as they are.
+    /// The mixer is read from the session only when none was made.
+    fn select_strips_of(&mut self, tracks: &[u64]) {
+        let lanes: Vec<&LaneRow> = tracks
+            .iter()
+            .filter_map(|id| self.lanes().iter().find(|l| l.id == *id))
+            .collect();
+        if lanes.is_empty() {
+            return;
+        }
+        let strips_of = |dests: &[DestRow], strips: &[StripRow]| -> BTreeSet<u64> {
+            lanes
+                .iter()
+                .filter_map(|l| StripFocus::strip_of(l, dests, strips))
+                .collect()
+        };
+        let strips = match self.mixer() {
+            Some(m) => strips_of(m.destinations(), &m.snapshot().strips),
+            None => match (self.session.mixer(), self.session.destinations()) {
+                (Ok(mixer), Ok(dests)) => strips_of(&dests, &mixer.strips),
+                _ => return,
+            },
+        };
+        if !strips.is_empty() {
+            self.set_selected_strips(strips);
         }
     }
 

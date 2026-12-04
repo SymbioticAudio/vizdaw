@@ -734,6 +734,9 @@ fn a_stroke_loads_the_automation_targets_once(cx: &mut TestAppContext) {
         );
     });
     assert_eq!(s.model(|d| d.strip_rows(PANE_SLOT).len()), 2);
+    // The stroke's track is selected first: a track picked selects its
+    // strip, reading the mixer once, which is not the chart's read.
+    s.update_model(|d| d.select_track(31, false));
     let before = s.fake.mixer_reads();
     let from = s.at(START_X, 30.);
     s.down(from, Modifiers::none());

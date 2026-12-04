@@ -558,3 +558,121 @@ fn shows_faults_is_per_document() {
     m.toggle_faults();
     assert!(!other.shows_faults());
 }
+
+// ---------------------------------------------------------------------
+// A track picked in the arrangement selects its strip (the surfaces show
+// the mixer's selected strips).
+
+/// [`demo_fake`] whose Song tracks play through strips: Groove (30) and
+/// Bass (32) through the built-in synth (destination 5, strip 1), Chords
+/// (31) through audio path 9 (strip 3), and Ext (33) to the external
+/// destination 7 (no strip). The mixer has Synth (1), Chords (3), Bus 1
+/// (2) and Master (0).
+fn strips_fake() -> Arc<support::FakeSession> {
+    use support::{dest_row, ext_dest, lane_row, strip_row};
+    use vizdaw_ffi::mixer::{BusRow, MixerSnapshot, StripKindRow};
+    use vizdaw_ffi::tracks::TrackKindRow;
+    let f = demo_fake();
+    let mut groove = lane_row(30, "Groove", false);
+    groove.midi_dest = Some(5);
+    let mut chords = lane_row(31, "Chords", false);
+    chords.kind = TrackKindRow::Audio;
+    chords.audio_out = Some(9);
+    let mut bass = lane_row(32, "Bass", false);
+    bass.midi_dest = Some(5);
+    let mut ext = lane_row(33, "Ext", false);
+    ext.midi_dest = Some(7);
+    f.set_lanes(3, vec![groove, chords, bass, ext]);
+    f.set_destinations(vec![
+        dest_row(5, "Built-in Synth"),
+        ext_dest(7, "Fake Synth", Default::default()),
+    ]);
+    f.set_mixer(MixerSnapshot {
+        version: 0,
+        strips: vec![
+            strip_row(1, "Synth", StripKindRow::BuiltinSynth),
+            strip_row(3, "Chords", StripKindRow::AudioPath { path: 9 }),
+            strip_row(2, "Bus 1", StripKindRow::Bus),
+            strip_row(0, "Master", StripKindRow::Master),
+        ],
+        buses: vec![BusRow {
+            id: 2,
+            name: "Bus 1".into(),
+        }],
+        groups: vec![],
+        vcas: vec![],
+    });
+    Arc::new(f)
+}
+
+#[test]
+fn a_track_picked_in_the_arrangement_selects_its_strip() {
+    use vizdaw_app::DocSession;
+    use vizdaw_app::view::StripFocus;
+    let f = strips_fake();
+    let mut m = model(&f);
+    let lanes = f.lanes(3).unwrap();
+    let chords = lanes.iter().find(|l| l.name == "Chords").unwrap();
+    let strip = StripFocus::strip_of(
+        chords,
+        &f.destinations().unwrap(),
+        &f.mixer().unwrap().strips,
+    );
+    assert_eq!(strip, Some(3), "the fixture routes Chords to its own strip");
+    m.select_track(chords.id, false);
+    assert_eq!(f.surface_selections().last(), Some(&vec![3]));
+    assert_eq!(m.selected_strips().iter().copied().collect::<Vec<_>>(), [3]);
+}
+
+#[test]
+fn several_tracks_select_their_strips() {
+    let f = strips_fake();
+    let mut m = model(&f);
+    m.select_track(30, false);
+    m.select_track(31, true);
+    assert_eq!(f.surface_selections().last(), Some(&vec![1, 3]));
+    assert_eq!(
+        m.selected_strips().iter().copied().collect::<Vec<_>>(),
+        [1, 3]
+    );
+    // Bass shares Groove's strip: each strip once.
+    m.select_track(32, true);
+    assert_eq!(m.selected_lanes(), [30, 31, 32]);
+    assert_eq!(f.surface_selections().last(), Some(&vec![1, 3]));
+    assert_eq!(
+        m.selected_strips().iter().copied().collect::<Vec<_>>(),
+        [1, 3]
+    );
+}
+
+#[test]
+fn a_track_with_no_strip_keeps_the_strip_selection() {
+    let f = strips_fake();
+    let mut m = model(&f);
+    m.select_track(31, false);
+    let sent = f.surface_selections();
+    assert_eq!(sent.last(), Some(&vec![3]));
+    m.select_track(33, false);
+    assert_eq!(m.selected_lanes(), [33]);
+    assert_eq!(m.selected_strips().iter().copied().collect::<Vec<_>>(), [3]);
+    assert_eq!(f.surface_selections(), sent, "nothing new reaches the core");
+}
+
+#[test]
+fn a_time_range_alone_sends_nothing_new() {
+    use vizdaw_ffi::selection::TickRange;
+    let f = strips_fake();
+    let mut m = model(&f);
+    m.select_track(31, false);
+    // The mixer picks another strip; the tracks stay.
+    m.set_selected_strips([1].into());
+    let sent = f.surface_selections();
+    assert_eq!(sent.last(), Some(&vec![1]));
+    m.set_time_range(TickRange {
+        start: 0,
+        end: 3840,
+    });
+    assert_eq!(m.selected_lanes(), [31]);
+    assert_eq!(f.surface_selections(), sent);
+    assert_eq!(m.selected_strips().iter().copied().collect::<Vec<_>>(), [1]);
+}

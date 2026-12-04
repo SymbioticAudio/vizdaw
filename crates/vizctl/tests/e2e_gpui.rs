@@ -10883,3 +10883,88 @@ fn gpui_draws_the_icons_over_the_channel() {
     }
     app.quit();
 }
+
+/// Slice s88 Task 4: the keyboard is refused on its Main port (the message
+/// names its "DAW" port); added on its DAW port, a track picked in the
+/// arrangement lights its strip's select button (`0x42` with value 1 at the
+/// strip's slot: its place in the mixer's order, master left out).
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_keyboard_follows_the_arrangement_and_refuses_its_main_port() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let main = "KONTROL S88 MK3 Main";
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "surface.add", "window": w,
+               "params": {"type": "kontrol_mk3", "input": main, "output": main}}),
+    );
+    assert!(
+        e.message.contains(main) && e.message.contains("“DAW” port"),
+        "{e}"
+    );
+    let st = app.call("state.get", json!({"target": "surfaces", "window": w}));
+    assert!(
+        st["surfaces"].as_array().is_some_and(|s| s.is_empty()),
+        "nothing was added: {st}"
+    );
+
+    let port = "KONTROL S88 MK3 DAW";
+    app.call(
+        "command.run",
+        json!({"id": "surface.add", "window": w,
+               "params": {"type": "kontrol_mk3", "input": port, "output": port}}),
+    );
+    let st = app.call("state.get", json!({"target": "surfaces", "window": w}));
+    let id = st["surfaces"][0]["id"].as_u64().unwrap();
+    app.call(
+        "command.run",
+        json!({"id": "surface.inject", "window": w,
+               "params": {"surface": id, "bytes": "bf 01 04"}}),
+    );
+    let header = "f0 00 21 09 00 00 44 43 01 00";
+    // The first refresh ends with the last slot's lines (its select off
+    // among them): only then is the log free of the refresh's own lines
+    // (`messages` keeps the last 64).
+    let last_slot = format!("{header} 42 00 07 f7");
+    let st = wait_for_state(&mut app, &w, "surfaces", |s| {
+        s["surfaces"][0]["online"] == true
+            && s["feedback"][0]["messages"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|x| x.as_str() == Some(last_slot.as_str())))
+    });
+    let select_on = format!("{header} 42 01 ");
+    assert!(
+        !st["feedback"][0]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m.as_str().is_some_and(|t| t.starts_with(&select_on))),
+        "no strip is selected yet: {st}"
+    );
+
+    select_chords(&mut app, &w);
+    let l = app.call("state.get", json!({"target": "layout", "window": w}));
+    let strip = l["left_strip"].as_u64().unwrap_or_else(|| panic!("{l}"));
+    let m = mixer_state(&mut app, &w);
+    let slot = m["strips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind_colour"] != "master")
+        .position(|s| s["id"].as_u64() == Some(strip))
+        .unwrap_or_else(|| panic!("no strip {strip} in {m}"));
+    assert!(slot < 8, "Chords' strip is in the first bank: {m}");
+    // `kontrol::sysex(0x42, 1, slot, &[])` as hex.
+    let lit = format!("{header} 42 01 {slot:02x} f7");
+    wait_for_state(&mut app, &w, "surfaces", |s| {
+        s["feedback"][0]["messages"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|x| x.as_str() == Some(lit.as_str())))
+    });
+    app.call(
+        "command.run",
+        json!({"id": "surface.remove", "window": w, "params": {"surface": id}}),
+    );
+    app.quit();
+}
