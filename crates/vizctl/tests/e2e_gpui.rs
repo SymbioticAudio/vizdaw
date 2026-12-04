@@ -11199,3 +11199,64 @@ fn gpui_reorders_midi_effects_by_a_drag() {
     assert_eq!(kinds(&mut app, &w), ["transpose", "chord"]);
     app.quit();
 }
+
+/// The left strip's name is the focused track's destination menu: a click
+/// opens it, the second destination's item sets it as one undo step, and
+/// the strip's name and the Inspector's "Plays" follow.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_left_strip_sets_the_destination() {
+    use core_engine::fixtures::Builder;
+    let home = temp_home();
+    let mut app = App::start_with(home.path(), false, &[("VIZDAW_FAKE_SYNTH", "25")]);
+    let mut b = Builder::new();
+    let rack = b.dest("Rack", "Fake Synth", 3).unwrap();
+    b.dest("Stack", "Fake Synth", 4).unwrap();
+    let (seq, keys) = b.sequence("Song", "Keys", Some(rack)).unwrap();
+    b.notes(seq, keys, &[(0, 60, 0x8000, core_engine::fixtures::Q)])
+        .unwrap();
+    let path = home.path().join("Rack.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    let destination = |app: &mut App, w: &Value| lane_named(app, w, "Keys")["destination"].clone();
+
+    // 1. The Keys block focuses the track: the Left Pane's name is the
+    // menu (the track header has one of the same name, outside the pane).
+    let block = wait_in_tree(&mut app, &w, "the Keys block", |n| block_on(n, "Keys"));
+    app.call("ui.click", json!({"window": w, "element": block}));
+    let menu = |n: &Value| {
+        let p = in_pane(n, "Left Pane")?;
+        find_role_value(&p, "menu", "Destination of Keys", "Rack")
+    };
+    let strip = wait_in_tree(&mut app, &w, "the strip's destination menu", menu);
+    assert_eq!(destination(&mut app, &w), "Rack");
+
+    // 2. A click opens it, under the channel too; Stack is its item.
+    app.call("ui.click", json!({"window": w, "element": strip["id"]}));
+    click_role(&mut app, &w, "menuitem", "Stack");
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"]
+            .as_array()
+            .is_some_and(|ls| ls.iter().any(|l| l["destination"] == "Stack"))
+    });
+    wait_in_tree(&mut app, &w, "the strip's name follows", |n| {
+        let p = in_pane(n, "Left Pane")?;
+        find_role_value(&p, "menu", "Destination of Keys", "Stack")
+    });
+
+    // 3. The Inspector's "Plays" follows.
+    run_in(
+        &mut app,
+        &w,
+        "ui.pane",
+        json!({"pane": "left", "view": "inspector"}),
+    );
+    wait_for_role_value(&mut app, &w, "text", "Plays", "Stack");
+
+    // 4. One undo step puts it back.
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    wait_for_role_value(&mut app, &w, "text", "Plays", "Rack");
+    assert_eq!(destination(&mut app, &w), "Rack");
+    app.quit();
+}
