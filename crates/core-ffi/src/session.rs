@@ -13034,6 +13034,22 @@ impl Session {
         })
     }
 
+    /// The first strip the app's shown mixer shows (None: no mixer shows).
+    /// While this session has the surfaces, every Kontrol MK3's bank starts
+    /// there, clamped so that 8 strips show; hidden, the banks stay. An
+    /// unknown strip moves nothing (slice s88 Task 5).
+    pub fn set_surface_mixer(&self, first: Option<u64>) -> Result<(), VizError> {
+        ffi_guard(|| {
+            {
+                let mut inner = self.lock_inner();
+                let order = display_order(inner.doc());
+                inner.surfaces.mixer_first = first.map(StripId).filter(|s| order.contains(s));
+            }
+            self.follow_shown_mixer();
+            Ok(())
+        })
+    }
+
     /// The document's record count-in is on (`RecordModel.countInBars >
     /// 0`): a Kontrol lights its Count-in button by it (plan 5f-4 Ruling
     /// 16).
@@ -13239,10 +13255,28 @@ impl Session {
     }
 
     /// Makes this session the focused one, with its document's maps. True
-    /// when the focus moved here.
+    /// when the focus moved here: the Kontrols' banks then go to this
+    /// session's shown mixer (slice s88 Task 5), before any feed.
     fn focus_here(&self) -> bool {
         let maps = self.lock_inner().doc().settings().learn.clone();
-        crate::surfaces::focus(self.id, maps)
+        let moved = crate::surfaces::focus(self.id, maps);
+        if moved {
+            self.follow_shown_mixer();
+        }
+        moved
+    }
+
+    /// While this session has the surfaces, the Kontrols' banks go to the
+    /// first strip its shown mixer shows; a mixer that is hidden, or whose
+    /// strip is gone, moves nothing (slice s88 Task 5).
+    fn follow_shown_mixer(&self) {
+        let inner = self.lock_inner();
+        let order = display_order(inner.doc());
+        let at = inner
+            .surfaces
+            .mixer_first
+            .and_then(|f| order.iter().position(|s| *s == f));
+        crate::surfaces::follow_mixer(self.id, at, order.len());
     }
 
     /// The surfaces get this document's maps now (a learn edit; Ruling 17).

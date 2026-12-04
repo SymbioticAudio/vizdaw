@@ -967,6 +967,29 @@ impl Registry {
         self.banks.get(&g).map_or(0, |b| b.first(rank))
     }
 
+    /// Every Kontrol group's offset goes to `first`, clamped to `strips`
+    /// (slice s88 Task 5); the units of a group that moved get a full
+    /// refresh. The MCU and HUI groups keep their banks.
+    fn follow(&mut self, first: usize, strips: usize) {
+        let mut moved = BTreeSet::new();
+        for (g, b) in &mut self.banks {
+            if !matches!(g, Group::Kontrol(_)) {
+                continue;
+            }
+            let was = b.offset;
+            b.offset = first;
+            b.clamp(strips);
+            if b.offset != was {
+                moved.insert(*g);
+            }
+        }
+        for u in &mut self.units {
+            if moved.contains(&u.group()) {
+                u.surface.refresh();
+            }
+        }
+    }
+
     /// Clamps every group's offset to the strips there are (pre-flight
     /// M20: after a mixer change).
     fn clamp(&mut self, strips: usize) {
@@ -2394,6 +2417,21 @@ pub(crate) fn focus(id: u64, maps: Vec<LearnMap>) -> bool {
     lock().focus(id, maps)
 }
 
+/// While `id` has the focus: `Some(first)` sets every Kontrol group's
+/// offset to `first` (clamped to `strips`) and refreshes the units of a
+/// group that moved; `None` moves nothing (slice s88 Task 5). False: not
+/// focused, so nothing changed.
+pub(crate) fn follow_mixer(id: u64, first: Option<usize>, strips: usize) -> bool {
+    let mut r = lock();
+    if r.focus != Some(id) {
+        return false;
+    }
+    if let Some(first) = first {
+        r.follow(first, strips);
+    }
+    true
+}
+
 /// Steps 0–1 for session `id`: when focused, the 2 s port check; then the
 /// releases it is owed. Answers them and whether it is focused.
 pub(crate) fn begin(id: u64, now: Instant) -> (Vec<Owed>, bool) {
@@ -2638,6 +2676,10 @@ pub(crate) struct SessionSurfaces {
     pub events: Vec<SurfaceEventRow>,
     /// The app's selected strips (`set_surface_selection`).
     pub selection: Vec<StripId>,
+    /// The first strip the app's shown mixer shows (`set_surface_mixer`;
+    /// slice s88 Task 5): the Kontrols' banks start there while this
+    /// session has the surfaces.
+    pub mixer_first: Option<StripId>,
     /// Where the last skip or wind went, and when (surfaces clock).
     pub wind: Option<(Instant, i64)>,
     /// The existing automation, by (document version, sequence).
