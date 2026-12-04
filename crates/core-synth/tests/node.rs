@@ -223,7 +223,11 @@ fn a_rate_the_player_lacks_is_refused() {
         let Err(why) = GmSynth::new(&font, rate, MAX) else {
             panic!("{rate} Hz was accepted");
         };
-        assert!(why.contains("16") && why.contains("192"), "{why}");
+        // The node's own sentence, not the player's.
+        assert!(
+            why.starts_with("The Built-in Synth plays at 16 to 192 kHz"),
+            "{why}"
+        );
     }
     assert!(GmSynth::new(&font, 44_100.0, MAX).is_ok());
     assert!(GmSynth::new(&font, 192_000.0, MAX).is_ok());
@@ -301,4 +305,38 @@ fn frames_past_max_frames_are_silenced() {
     assert!(rms(&out.left[64..256]) > 0.001);
     assert!(out.left[256..].iter().all(|v| *v == 0.0));
     assert!(out.right[256..].iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn extreme_bends_never_read_past_the_sample() {
+    // RPN 0 = 127 semitones and a full bend move a looped voice by more
+    // than its loop each sample (review C1): the player must stay inside
+    // the sample's data.
+    let font = font();
+    for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        for &(bank, program, _) in &TINY_PRESETS {
+            let ch: u8 = if bank == 128 { 9 } else { 0 };
+            for bend in [[0x7F, 0x7F], [0x00, 0x00]] {
+                for key in [0u8, 127] {
+                    let mut s = GmSynth::new(&font, rate, MAX).unwrap();
+                    for msg in [
+                        [0xB0 | ch, 101, 0],
+                        [0xB0 | ch, 100, 0],
+                        [0xB0 | ch, 6, 127],
+                        [0xB0 | ch, 38, 0],
+                    ] {
+                        s.midi(0, &msg);
+                    }
+                    s.midi(0, &[0xC0 | ch, program as u8]);
+                    s.midi(0, &[0xE0 | ch, bend[0], bend[1]]);
+                    s.midi(0, &[0x90 | ch, key, 100]);
+                    let out = render_long(&mut s, 8 * MAX as usize, MAX);
+                    assert!(
+                        out.iter().all(|v| v.is_finite()),
+                        "{rate} Hz, {bank}:{program}, key {key}, bend {bend:?}"
+                    );
+                }
+            }
+        }
+    }
 }
