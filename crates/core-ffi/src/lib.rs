@@ -77,6 +77,8 @@ pub mod surfaces;
 pub mod synth;
 pub mod templates;
 pub mod tracks;
+#[cfg(unix)]
+pub mod trash_xdg;
 
 pub use aaf::{
     AafDepthRow, AafExportRequestRow, AafFpsRow, AafImportRequestRow, AafInfoRow, AafStereoRow,

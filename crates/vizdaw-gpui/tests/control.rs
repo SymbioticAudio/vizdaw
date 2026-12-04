@@ -2833,8 +2833,7 @@ fn record_recover_answers_without_the_alert(cx: &mut TestAppContext) {
     no_alert(&s, cx);
     // A file left in place: its problem line is the answer.
     s.fake.set_recovered_files(vec![file]);
-    let line =
-        "Media/Recorded/a.caf: not moved to the Trash (this platform has no Trash support yet)";
+    let line = "Media/Recorded/a.caf: not moved to the Trash (Permission denied (os error 13))";
     s.fake.set_idle_problems(vec![line.into()]);
     assert_eq!(
         refusal(run_id(&s, cx, "record.recover", json!({"action": "trash"}))),

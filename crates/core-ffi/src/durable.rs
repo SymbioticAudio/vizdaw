@@ -1,6 +1,7 @@
 //! Copies that are on disk before their originals go (slice 10r): shared by
-//! the launch rescue ([`crate::rescue`]) and Save As
-//! ([`crate::media::copy_media`], whose scratch package is then removed).
+//! the launch rescue ([`crate::rescue`]), Save As
+//! ([`crate::media::copy_media`], whose scratch package is then removed)
+//! and the desktop's Trash between disks (`crate::trash_xdg`).
 
 use std::fs;
 use std::io;
@@ -166,4 +167,148 @@ pub(crate) fn make_dir(dir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Fails with `AlreadyExists` when something, a link too, is at `to`.
+pub(crate) fn refuse_taken(to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(())
+}
+
+/// Renames `from` to `to`, never over something at `to` (`AlreadyExists`).
+/// Where the file system cannot refuse it in the rename itself, `to` is
+/// looked at just before.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_exclusive(from, to) {
+        Some(r) => r,
+        None => {
+            refuse_taken(to)?;
+            fs::rename(from, to)
+        }
+    }
+}
+
+/// `renameat2` with `RENAME_NOREPLACE`; `None` where the file system or
+/// the kernel does not have it.
+#[cfg(target_os = "linux")]
+fn rename_exclusive(from: &Path, to: &Path) -> Option<io::Result<()>> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes()).ok()?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).ok()?;
+    // SAFETY: both are valid C strings for the whole call.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    exclusive_result(r == 0, &[libc::EINVAL, libc::ENOSYS, libc::EOPNOTSUPP])
+}
+
+/// `renamex_np` with `RENAME_EXCL`; `None` where the volume does not have it.
+#[cfg(target_os = "macos")]
+fn rename_exclusive(from: &Path, to: &Path) -> Option<io::Result<()>> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes()).ok()?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).ok()?;
+    // SAFETY: both are valid C strings for the whole call.
+    let r = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    exclusive_result(r == 0, &[libc::EINVAL, libc::ENOTSUP])
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn rename_exclusive(_from: &Path, _to: &Path) -> Option<io::Result<()>> {
+    None
+}
+
+/// The answer of an exclusive rename: `None` for the errors that say it
+/// is not to be had here.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exclusive_result(done: bool, unsupported: &[i32]) -> Option<io::Result<()>> {
+    if done {
+        return Some(Ok(()));
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(code) if unsupported.contains(&code) => None,
+        _ => Some(Err(e)),
+    }
+}
+
+/// Moves the regular file `from` to `to`, which must be free, by copy: a
+/// dot-named partial, synced and as long as the source, is renamed to `to`
+/// (never over anything) and its folder synced before the source goes. On
+/// an error the source is whole and nothing is at `to`.
+pub(crate) fn place_by_copy(from: &Path, to: &Path) -> io::Result<()> {
+    refuse_taken(to)?;
+    // Short: the dot and the ending must not push a long name over the
+    // file system's limit.
+    let short: String = to
+        .file_name()
+        .map(|n| n.to_string_lossy().chars().take(60).collect())
+        .unwrap_or_default();
+    let partial = to.with_file_name(format!(".{short}.partial"));
+    // Not removed when this fails: it is not ours then.
+    let out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)?;
+    let length = match write_copy(from, out).and_then(|n| rename_new(&partial, to).map(|()| n)) {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = fs::remove_file(&partial);
+            return Err(e);
+        }
+    };
+    if let Err(e) = to.parent().map_or(Ok(()), sync_dir) {
+        let _ = fs::remove_file(to);
+        return Err(e);
+    }
+    if let Err(e) = fs::remove_file(from) {
+        // The new copy goes (preflight F5: else every launch adds one), but
+        // only while the source is seen to be whole: it may be gone all the
+        // same, and then the copy is the recording.
+        if fs::symlink_metadata(from).is_ok_and(|m| m.is_file() && m.len() == length) {
+            let _ = fs::remove_file(to);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Over a file, a link or an empty folder (which `rename` replaces),
+    /// the rename is refused and both stay.
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_never_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        fs::write(p("a"), b"a").unwrap();
+        fs::write(p("b"), b"b").unwrap();
+        std::os::unix::fs::symlink("nowhere", p("link")).unwrap();
+        fs::create_dir(p("empty")).unwrap();
+        fs::create_dir(p("folder")).unwrap();
+        for to in ["b", "link"] {
+            let e = rename_new(&p("a"), &p(to)).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{to}");
+        }
+        let e = rename_new(&p("folder"), &p("empty")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(p("a")).unwrap(), b"a");
+        assert_eq!(fs::read(p("b")).unwrap(), b"b");
+        assert_eq!(fs::read_link(p("link")).unwrap(), Path::new("nowhere"));
+        assert!(p("folder").is_dir() && p("empty").is_dir());
+        rename_new(&p("a"), &p("c")).unwrap();
+        assert_eq!(fs::read(p("c")).unwrap(), b"a");
+    }
 }

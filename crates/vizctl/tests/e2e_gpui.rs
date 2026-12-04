@@ -4245,24 +4245,22 @@ fn gpui_keys_drive_step_entry_and_locators() {
     app.quit();
 }
 
-/// `record.recover` over the channel (slice 8a; Linux gap H4): a take
-/// left in the project's `Media/Recorded` that no region uses is offered
-/// at the next open, without the Recovered Recordings alert while the
-/// channel is on. Trash moves it to the trash folder on macOS (the e2e's
-/// own, never the real Trash); on Linux the file stays, the problem
-/// line is the call's answer, and the Faults popover lists it.
+/// `record.recover` over the channel (slice 8a; Linux since slice 10r): a
+/// take left in the project's `Media/Recorded` that no region uses is
+/// offered at the next open, without the Recovered Recordings alert while
+/// the channel is on. Trash moves it to the trash folder (the e2e's own,
+/// never the desktop's Trash).
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_record_recover_trash_over_the_channel() {
     let home = temp_home();
     let trash = home.path().join("Trash");
     let trash_env = trash.to_string_lossy().into_owned();
-    let mut env = vec![("VIZDAW_AUDIO_INPUT", "fake")];
-    // macOS: never the real Trash. Linux: no folder, so the platform's
-    // (missing) Trash is what answers.
-    if cfg!(target_os = "macos") {
-        env.push(("VIZDAW_TRASH_DIR", &trash_env));
-    }
+    // Never the desktop's Trash: a folder of the throwaway home.
+    let env = [
+        ("VIZDAW_AUDIO_INPUT", "fake"),
+        ("VIZDAW_TRASH_DIR", trash_env.as_str()),
+    ];
     let mut app = App::start_with(home.path(), false, &env);
     let path = home.path().join("Left.vizdaw");
     record_fixture(&path, 1);
@@ -4326,50 +4324,12 @@ fn gpui_record_recover_trash_over_the_channel() {
         json!({"id": "record.recover", "params": {"action": "trash"}, "window": w}),
         Duration::from_millis(WAIT_MS),
     );
-    if cfg!(target_os = "macos") {
-        answer.unwrap_or_else(|e| panic!("record.recover: {e:?}"));
-        assert!(!left.exists(), "moved out of the project");
-        assert!(
-            trash.join("Left Behind.caf").is_file(),
-            "into the trash folder"
-        );
-    } else {
-        match answer {
-            Err(CallError::Reply(e)) => assert_eq!(
-                e.message,
-                "Media/Recorded/Left Behind.caf: not moved to the Trash (this platform has no \
-                 Trash support yet)"
-            ),
-            other => panic!("expected the problem line, got {other:?}"),
-        }
-        assert!(left.is_file(), "the file stays where it was");
-        // The line stays for the user: Faults lists it (slice 8b Task 1).
-        let line = "Media/Recorded/Left Behind.caf: not moved to the Trash (this platform \
-                    has no Trash support yet)";
-        // A short bar keeps Faults on the row whatever the window's width
-        // (the Linux CI window is narrower and folds it into ».)
-        run_in(
-            &mut app,
-            &w,
-            "ui.set_transport_bar",
-            json!({"items": "cluster,faults"}),
-        );
-        let faults = wait_in_tree(&mut app, &w, "Faults button", |nodes| {
-            nodes
-                .as_array()?
-                .iter()
-                .find(|n| n["role"] == "button" && n["label"] == "Faults")
-                .map(|n| n["id"].clone())
-        });
-        app.call("ui.click", json!({"window": w, "element": faults}));
-        wait_in_tree(&mut app, &w, "the not-moved line in Faults", |nodes| {
-            nodes
-                .as_array()?
-                .iter()
-                .find(|n| n["role"] == "text" && n["label"] == line)
-                .map(|_| ())
-        });
-    }
+    answer.unwrap_or_else(|e| panic!("record.recover: {e:?}"));
+    assert!(!left.exists(), "moved out of the project");
+    assert!(
+        trash.join("Left Behind.caf").is_file(),
+        "into the trash folder"
+    );
     let shown = app.call("state.get", json!({"target": "windows"}));
     assert_eq!(shown["alerts"], json!([]), "{shown}");
     app.quit();

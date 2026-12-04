@@ -8,7 +8,7 @@
 //! process is the claim: only one rename can win. A VizDAW that dies after
 //! its claim leaves a dead pid's package again, for the next launch.
 
-use crate::durable::{make_dir, sync_dir, write_copy};
+use crate::durable::{make_dir, place_by_copy, refuse_taken, sync_dir};
 use crate::error::VizError;
 use crate::media::{CLOSED, UNTITLED_DIR};
 use crate::record::RECORDED_DIR;
@@ -333,50 +333,6 @@ fn linked(m: &fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn linked(_m: &fs::Metadata) -> bool {
     false
-}
-
-fn refuse_taken(to: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(to).is_ok() {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    Ok(())
-}
-
-/// Moves `from` to `to` by copy: a dot-named partial, synced and as long
-/// as the source, is renamed to `to` and its folder synced before the
-/// source goes. On an error the source is whole and nothing is at `to`.
-fn place_by_copy(from: &Path, to: &Path) -> io::Result<()> {
-    refuse_taken(to)?;
-    // Short: the dot and the ending must not push a long name over the
-    // file system's limit.
-    let short: String = file_name(to).chars().take(60).collect();
-    let partial = to.with_file_name(format!(".{short}.partial"));
-    // Not removed when this fails: it is not ours then.
-    let out = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&partial)?;
-    let length = match write_copy(from, out).and_then(|n| fs::rename(&partial, to).map(|()| n)) {
-        Ok(n) => n,
-        Err(e) => {
-            let _ = fs::remove_file(&partial);
-            return Err(e);
-        }
-    };
-    if let Err(e) = to.parent().map_or(Ok(()), sync_dir) {
-        let _ = fs::remove_file(to);
-        return Err(e);
-    }
-    if let Err(e) = fs::remove_file(from) {
-        // The new copy goes (preflight F5: else every launch adds one), but
-        // only while the source is seen to be whole: it may be gone all the
-        // same, and then the copy is the recording.
-        if fs::symlink_metadata(from).is_ok_and(|m| m.is_file() && m.len() == length) {
-            let _ = fs::remove_file(to);
-            return Err(e);
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
