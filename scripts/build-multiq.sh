@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Builds Dusk Audio Multi-Q (CLAP and AU) from pinned sources into
-# target/multiq/out, with its licence texts and SOURCE.txt (plan 6g).
-# Usage: scripts/build-multiq.sh   (no arguments; macOS only)
+# Builds Dusk Audio Multi-Q (CLAP and AU on macOS, CLAP on Linux) from pinned
+# sources into target/multiq/out, with its licence texts and SOURCE.txt.
+# Usage: scripts/build-multiq.sh   (no arguments; macOS and Linux only)
 #
 # Nothing is installed: CMake runs with HOME set to target/multiq/work/home
 # and DUSK_COPY_AFTER_BUILD=OFF, so no copy-after-build can reach
-# ~/Library/Audio/Plug-Ins. The AU is never registered or validated.
+# ~/Library/Audio/Plug-Ins or ~/.clap. The AU is never registered or validated.
+# On Linux the build needs cmake, ninja, a C++ compiler and the JUCE
+# development packages (ALSA, FreeType, Fontconfig, X11); CXX picks another
+# compiler.
 set -euo pipefail
 
 # The pins. Multi-Q: release tag multi-q-v0.10.9. JUCE: tag 8.0.4, the version
@@ -23,10 +26,13 @@ MULTIQ_URL=https://github.com/dusk-audio/dusk-audio-plugins
 JUCE_URL=https://github.com/juce-framework/JUCE
 CJE_URL=https://github.com/free-audio/clap-juce-extensions
 
-if [[ "$(uname -s)" != Darwin ]]; then
-    echo "multiq: macOS only"
+system="$(uname -s)"
+if [[ "$system" != Darwin && "$system" != Linux ]]; then
+    echo "multiq: only macOS and Linux are supported (this is $system)"
     exit 0
 fi
+mac=0
+[[ "$system" == Darwin ]] && mac=1
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 base="$root/target/multiq"
@@ -41,9 +47,12 @@ build="$work/build"
 # modules come from plugins/multi-q/CMakeLists.txt (juce_audio_utils,
 # juce_dsp and what they pull in); the list was checked against the built
 # binaries' symbols (no VST3, LV2, ARA, oboe, box2d or choc code is in them).
-# AudioUnitSDK is in the AU only.
-JUCE_DEPS=(
-    "AudioUnitSDK-LICENSE.txt modules/juce_audio_plugin_client/AU/AudioUnitSDK/LICENSE.txt"
+# AudioUnitSDK is in the AU only, so it is listed on macOS only.
+JUCE_DEPS=()
+if ((mac)); then
+    JUCE_DEPS+=("AudioUnitSDK-LICENSE.txt modules/juce_audio_plugin_client/AU/AudioUnitSDK/LICENSE.txt")
+fi
+JUCE_DEPS+=(
     "FLAC-LICENSE.txt modules/juce_audio_formats/codecs/flac/Flac Licence.txt"
     "OggVorbis-LICENSE.txt modules/juce_audio_formats/codecs/oggvorbis/Ogg Vorbis Licence.txt"
     "libvorbis-COPYING.txt modules/juce_audio_formats/codecs/oggvorbis/libvorbis-1.3.7/COPYING"
@@ -60,16 +69,32 @@ pins="MULTIQ_SHA=$MULTIQ_SHA
 JUCE_SHA=$JUCE_SHA
 CJE_SHA=$CJE_SHA
 AGPL_SHA256=$AGPL_SHA256
-LICENCES=2"
+LICENCES=3
+SYSTEM=$system"
 
 if [[ -f "$out/stamp" && "$(cat "$out/stamp")" == "$pins" ]]; then
     echo "multiq: up to date"
     exit 0
 fi
 
-for tool in git cmake ninja ditto curl shasum; do
+if ((mac)); then
+    tools=(git cmake ninja ditto curl shasum)
+else
+    tools=(git cmake ninja curl sha256sum ldd readelf nm grep cp)
+fi
+for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || { echo "multiq: $tool is missing" >&2; exit 1; }
 done
+
+# sha256 FILE: prints the digest, then the file name.
+sha256() {
+    if ((mac)); then shasum -a 256 "$1"; else sha256sum "$1"; fi
+}
+
+# copy FROM TO: copies a file or a folder, keeping links and modes.
+copy() {
+    if ((mac)); then ditto "$1" "$2"; else cp -R "$1" "$2"; fi
+}
 
 # Clones `url` into `dir` (once) and checks out commit `sha`.
 checkout() {
@@ -86,9 +111,9 @@ checkout() {
 
 mkdir -p "$work/home"
 agpl="$work/agpl-3.0.txt"
-if [[ ! -f "$agpl" ]] || ! shasum -a 256 "$agpl" | grep -q "^$AGPL_SHA256 "; then
-    curl -fsSL "$AGPL_URL" -o "$agpl.part"
-    if ! shasum -a 256 "$agpl.part" | grep -q "^$AGPL_SHA256 "; then
+if [[ ! -f "$agpl" ]] || ! sha256 "$agpl" | grep -q "^$AGPL_SHA256 "; then
+    curl -fsSL --retry 3 --retry-all-errors "$AGPL_URL" -o "$agpl.part"
+    if ! sha256 "$agpl.part" | grep -q "^$AGPL_SHA256 "; then
         rm -f "$agpl.part"
         echo "multiq: $AGPL_URL does not match AGPL_SHA256" >&2
         exit 1
@@ -111,43 +136,86 @@ configure=(cmake -G Ninja -S "$src" -B "$build"
     -DBUILD_CONVOLUTION_REVERB=OFF -DBUILD_TAPE_ECHO=OFF
     -DBUILD_CHORD_ANALYZER=OFF -DBUILD_SPECTRUM_ANALYZER=OFF
     -DBUILD_DUSKVERB=OFF -DBUILD_DUSKAMP=OFF
-    -DBUILD_VST3=OFF -DBUILD_LV2=OFF -DBUILD_AU=ON -DBUILD_CLAP=ON
-    -DDUSK_COPY_AFTER_BUILD=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0)
-compile=(cmake --build "$build" --target MultiQ_CLAP MultiQ_AU)
+    -DBUILD_VST3=OFF -DBUILD_LV2=OFF -DBUILD_CLAP=ON
+    -DDUSK_COPY_AFTER_BUILD=OFF)
+if ((mac)); then
+    configure+=(-DBUILD_AU=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0)
+    compile=(cmake --build "$build" --target MultiQ_CLAP MultiQ_AU)
+else
+    configure+=(-DBUILD_AU=OFF)
+    [[ -z "${CXX:-}" ]] || configure+=("-DCMAKE_CXX_COMPILER=$CXX")
+    compile=(cmake --build "$build" --target MultiQ_CLAP)
+fi
 HOME="$work/home" "${configure[@]}"
 HOME="$work/home" "${compile[@]}"
 
 # plugins/multi-q/CMakeLists.txt sets the output directory to <build>/bin.
 clap="$build/bin/CLAP/Multi-Q.clap"
 au="$build/bin/AU/Multi-Q.component"
-for bundle in "$clap" "$au"; do
-    [[ -d "$bundle" ]] || { echo "multiq: $bundle was not built" >&2; exit 1; }
-done
+if ((mac)); then
+    for bundle in "$clap" "$au"; do
+        [[ -d "$bundle" ]] || { echo "multiq: $bundle was not built" >&2; exit 1; }
+    done
+else
+    # On Linux the CLAP is one shared-object file, not a folder.
+    [[ -f "$clap" ]] || { echo "multiq: $clap was not built" >&2; exit 1; }
+    if ldd "$clap" | grep -q "not found"; then
+        echo "multiq: $clap needs libraries that are missing:" >&2
+        ldd "$clap" | grep "not found" >&2
+        exit 1
+    fi
+    needed="$(readelf -d "$clap" | grep NEEDED)"
+    if grep -Eiq 'curl|webkit|gtk|jack' <<<"$needed"; then
+        echo "multiq: $clap needs curl, WebKit, GTK or JACK:" >&2
+        grep -Ei 'curl|webkit|gtk|jack' <<<"$needed" >&2
+        exit 1
+    fi
+    nm -D --defined-only "$clap" | grep -Eq ' [A-Za-z] clap_entry$' || {
+        echo "multiq: $clap does not export clap_entry" >&2
+        exit 1
+    }
+    # Baseline x86-64: no -march=native (or -mavx and the like) in any command.
+    if grep -Eq -e '-march=native|-mtune=native|-mavx|-mfma' "$build/build.ninja"; then
+        echo "multiq: build.ninja uses a host-specific instruction set" >&2
+        exit 1
+    fi
+fi
 
 cje="$src/external/clap-juce-extensions"
 rm -rf "$out"
 mkdir -p "$out/licences"
-ditto "$clap" "$out/Multi-Q.clap"
-ditto "$au" "$out/Multi-Q.component"
-ditto "$src/LICENSE" "$out/licences/Multi-Q-LICENSE"
-ditto "$juce/LICENSE.md" "$out/licences/JUCE-LICENSE.md"
-ditto "$cje/LICENSE.md" "$out/licences/clap-juce-extensions-LICENSE.md"
-ditto "$cje/clap-libs/clap/LICENSE" "$out/licences/CLAP-LICENSE"
-ditto "$agpl" "$out/licences/AGPL-3.0.txt"
+copy "$clap" "$out/Multi-Q.clap"
+if ((mac)); then
+    copy "$au" "$out/Multi-Q.component"
+fi
+copy "$src/LICENSE" "$out/licences/Multi-Q-LICENSE"
+copy "$juce/LICENSE.md" "$out/licences/JUCE-LICENSE.md"
+copy "$cje/LICENSE.md" "$out/licences/clap-juce-extensions-LICENSE.md"
+copy "$cje/clap-libs/clap/LICENSE" "$out/licences/CLAP-LICENSE"
+copy "$agpl" "$out/licences/AGPL-3.0.txt"
 mkdir -p "$out/licences/JUCE-deps"
 for dep in "${JUCE_DEPS[@]}"; do
     name="${dep%% *}"
     from="$juce/${dep#* }"
     [[ -f "$from" ]] || { echo "multiq: licence $from is missing" >&2; exit 1; }
-    ditto "$from" "$out/licences/JUCE-deps/$name"
+    copy "$from" "$out/licences/JUCE-deps/$name"
 done
 
 configure_text="${configure[*]}"
 compile_text="${compile[*]}"
 clap_sha="$(git -C "$cje/clap-libs/clap" rev-parse HEAD)"
 helpers_sha="$(git -C "$cje/clap-libs/clap-helpers" rev-parse HEAD)"
+if ((mac)); then
+    kinds="CLAP and AU"
+    deps_text="AudioUnitSDK, FLAC, Ogg Vorbis, zlib, the IJG JPEG library,
+libpng, HarfBuzz and SheenBidi"
+else
+    kinds="CLAP"
+    deps_text="FLAC, Ogg Vorbis, zlib, the IJG JPEG library,
+libpng, HarfBuzz and SheenBidi"
+fi
 cat >"$out/licences/SOURCE.txt" <<EOF
-Multi-Q (CLAP and AU), built by VizDAW's scripts/build-multiq.sh from:
+Multi-Q ($kinds), built by VizDAW's scripts/build-multiq.sh from:
 
 Multi-Q              $MULTIQ_URL
                      commit $MULTIQ_SHA (tag multi-q-v0.10.9), folder plugins/multi-q
@@ -163,8 +231,7 @@ JUCE is used under the AGPLv3. Its text, AGPL-3.0.txt, is from
 $AGPL_URL (SHA-256 $AGPL_SHA256).
 CLAP-LICENSE covers clap-helpers too: its LICENSE is the same text.
 JUCE-deps/ holds the notices of the third-party code JUCE compiles into
-the plug-ins (AudioUnitSDK, FLAC, Ogg Vorbis, zlib, the IJG JPEG library,
-libpng, HarfBuzz and SheenBidi), copied from the JUCE commit above.
+the plug-ins ($deps_text), copied from the JUCE commit above.
 
 Build command:
 HOME=<temp> ${configure_text//"$root"/<repo>}
