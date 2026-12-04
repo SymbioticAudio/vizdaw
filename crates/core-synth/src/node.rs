@@ -12,6 +12,10 @@ const QUEUE_LEN: usize = 4096;
 const PLAYER_BLOCK: usize = 32;
 /// Voices before the player takes the oldest (Ruling 5).
 const VOICES: usize = 128;
+/// The player's master volume (its own default is 0.5): the demo song's
+/// bounce then peaks within 3 dB of the Mac's, whose system synth peaks at
+/// -12.0 dBFS there (plan H5, Task 3; 0.5 peaked at -17.4 dBFS).
+const MASTER_VOLUME: f32 = 0.9;
 /// The rates the player accepts, in Hz.
 const RATES: std::ops::RangeInclusive<f64> = 16_000.0..=192_000.0;
 
@@ -72,7 +76,8 @@ impl GmSynth {
         settings.block_size = PLAYER_BLOCK;
         settings.maximum_polyphony = VOICES;
         settings.enable_reverb_and_chorus = true;
-        let synth = Synthesizer::new(font, &settings).map_err(|e| e.to_string())?;
+        let mut synth = Synthesizer::new(font, &settings).map_err(|e| e.to_string())?;
+        synth.set_master_volume(MASTER_VOLUME);
         Ok(GmSynth {
             synth,
             queue: Vec::with_capacity(QUEUE_LEN),

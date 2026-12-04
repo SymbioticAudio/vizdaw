@@ -1319,6 +1319,7 @@ dependencies = [
  "core-media",
  "core-model",
  "core-surface",
+ "core-synth",
  "libc",
  "platform-macos",
  "proptest",
@@ -1457,6 +1458,7 @@ dependencies = [
  "core-engine",
  "core-synth",
  "rustysynth",
+ "tempfile",
 ]
 
 [[package]]

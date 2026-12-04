@@ -815,12 +815,17 @@ fn temp_name() -> String {
     )
 }
 
-/// The bounce engine's sinks (Ruling 8): MIDI is always silent.
+/// The bounce engine's sinks (Ruling 8): MIDI is always silent. The
+/// Built-in Synth is the system's on macOS and the SoundFont player
+/// elsewhere (plan H5); offline, the recording sinks (Ruling 9).
 fn sinks() -> Box<dyn SinkFactory> {
     #[cfg(target_os = "macos")]
     if !crate::host::offline_mode() {
-        // macOS only: the DLS synth; other platforms bounce through the offline sinks
         return Box::new(SilentMidi(platform_macos::sinks::MacSinks::new()));
+    }
+    #[cfg(not(target_os = "macos"))]
+    if !crate::host::offline_mode() {
+        return Box::new(SilentMidi(crate::synth_sinks::SynthSinks));
     }
     Box::new(SilentMidi(OfflineSinks::new(1 << 16)))
 }
