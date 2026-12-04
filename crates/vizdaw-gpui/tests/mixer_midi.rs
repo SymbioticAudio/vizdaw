@@ -650,3 +650,44 @@ fn a_chain_changed_mid_drag_moves_nothing(cx: &mut TestAppContext) {
     s.up(point(fx.x, fx.y + px(PITCH)), 1);
     assert!(edits_of_chain(&s).is_empty());
 }
+
+/// Two tracks play through the one strip, and the strip shows Keys (31)
+/// until Pads (32) is armed. A slot drag pressed on Keys ends when the
+/// strip shows Pads: its release reorders nothing, and Pads' own slots
+/// are not marked.
+#[gpui::test]
+fn a_drag_ends_when_its_strip_shows_another_track(cx: &mut TestAppContext) {
+    let f = mixer_fake();
+    f.set_destinations(vec![ext_dest(7, "Rack", MidiMixRow::default())]);
+    let mut keys = lane_row(31, "Keys", false);
+    keys.midi_dest = Some(7);
+    keys.input_fx = vec![transpose(false), velocity()];
+    let mut pads = lane_row(32, "Pads", false);
+    pads.midi_dest = Some(7);
+    pads.input_fx = vec![velocity(), transpose(false)];
+    f.set_lanes(3, vec![keys, pads]);
+    let mut s = setup(cx, f);
+    let fx = s.element("button", "Transpose, +12").bounds.center();
+    s.down(fx);
+    s.move_to(point(fx.x, fx.y + px(PITCH)), true);
+    assert_eq!(fx_drag(&mut s).and_then(|d| d.over), Some(1));
+    // Pads is armed: the strip shows it, with the key unchanged.
+    let (fake, app, doc) = (s.fake.clone(), s.app.clone(), s.doc());
+    s.cx.update(|_, cx| {
+        let mut lanes = fake.lanes_of(3);
+        lanes.iter_mut().find(|l| l.id == 32).unwrap().arm = true;
+        fake.set_lanes(3, lanes);
+        let mut snap = fake.snap();
+        app.update(cx, |a, cx| {
+            a.store.with_document(doc, |d, _| {
+                snap.version = snap.version.max(d.snapshot().version) + 1;
+                d.apply(snap)
+            });
+            cx.notify();
+        });
+    });
+    s.cx.run_until_parked();
+    assert!(fx_drag(&mut s).is_none(), "ended with the strip's track");
+    s.up(point(fx.x, fx.y + px(PITCH)), 1);
+    assert!(edits_of_chain(&s).is_empty(), "{:?}", s.fake.edits());
+}

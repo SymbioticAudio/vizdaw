@@ -2361,9 +2361,19 @@ fn strips_in(
         }
         // A dragged effect's strip went, or its track's chain changed (an
         // Undo, the Co-Producer): the drag ends.
+        // The shared strip may show another track under the same key.
+        let shows_other = |d: &FxDrag| {
+            let shown = g.strips.iter().find_map(|c| match c {
+                ColumnParts::Midi(x) if x.midi_fx.key == d.key => Some(&x.midi_fx),
+                ColumnParts::Audio(s) => s.midi_fx.as_ref().filter(|f| f.key == d.key),
+                _ => None,
+            });
+            shown.is_some_and(|f| f.lane.as_ref().map(|l| l.id) != Some(d.lane))
+        };
         if v.fx_drag.as_ref().is_some_and(|d| {
             !g.keys.contains(&StripMenu::MidiFx.column(d.key))
                 || fx_chain.as_ref() != Some(&d.chain)
+                || shows_other(d)
         }) {
             v.fx_drag = None;
         }
@@ -3068,7 +3078,14 @@ fn group_tag(
 /// was read): a pick of the current one edits nothing (Swift
 /// `MidiStrip.swift:236`). Answers whether it edited.
 pub fn pick_destination(d: &mut DocumentModel, seq: u64, lane: u64, pick: &RoutingPick) -> bool {
-    let current = d.lanes().iter().find(|l| l.id == lane).map(|l| l.midi_dest);
+    // The sequence the pick edits, read now: the shown one's tracks may
+    // be another sequence's.
+    let current = d
+        .session()
+        .lanes(seq)
+        .ok()
+        .and_then(|ls| ls.into_iter().find(|l| l.id == lane))
+        .map(|l| l.midi_dest);
     if matches!(pick, RoutingPick::Dest(x) if current == Some(*x)) {
         return false;
     }

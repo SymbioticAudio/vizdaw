@@ -639,6 +639,39 @@ fn a_pick_reads_the_destination_as_it_is_when_picked(cx: &mut TestAppContext) {
     assert_eq!(pick(&mut s, 7), Some(false));
 }
 
+/// A pick edits the sequence `seq` it was opened on, so it reads the
+/// destination from that sequence, not from the shown one's tracks.
+#[gpui::test]
+fn a_pick_reads_the_destination_from_the_sequence_it_edits(cx: &mut TestAppContext) {
+    use vizdaw_app::track_routing::RoutingPick;
+    let mut s = arrange(cx);
+    select(&mut s, 42);
+    // Sequence 4 holds the same track, on the Built-in Synth; the shown
+    // sequence (3) has it on Juno.
+    let mut other = s.fake.lanes_of(3);
+    other.iter_mut().find(|l| l.id == 42).unwrap().midi_dest = Some(5);
+    s.fake.set_lanes(4, other);
+    let pick = |s: &mut Setup, seq: u64, dest: u64| {
+        let doc = s.doc();
+        s.app.update(&mut s.cx, |a, _| {
+            a.store.with_document(doc, |d, _| {
+                vizdaw_gpui::mixer_view::pick_destination(
+                    d,
+                    seq,
+                    42,
+                    &RoutingPick::Dest(Some(dest)),
+                )
+            })
+        })
+    };
+    // Sequence 4's track is on 5: picking 5 there edits nothing, and
+    // picking 7 (the shown sequence's own) is a change.
+    assert_eq!(pick(&mut s, 4, 5), Some(false));
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    assert_eq!(pick(&mut s, 4, 7), Some(true));
+    assert_eq!(s.fake.edits().len(), 1, "{:?}", s.fake.edits());
+}
+
 #[gpui::test]
 fn the_destination_menu_closes_when_another_sequence_is_shown(cx: &mut TestAppContext) {
     let mut s = arrange(cx);
