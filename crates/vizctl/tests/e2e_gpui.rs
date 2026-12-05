@@ -12010,3 +12010,28 @@ fn gpui_the_left_strip_sets_the_destination() {
     assert_eq!(destination(&mut app, &w), "Rack");
     app.quit();
 }
+
+/// Slice s88 Task 12: a drag in the ruler's loop band sets the loop range
+/// as one undo step and turns Loop on (README 85's numbers).
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_loop_brace_drags_on_the_ruler() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let canvas = wait_in_tree(&mut app, &w, "the arrangement", |n| {
+        find_group(n, "Arrangement")
+    });
+    wait_for_role_value(&mut app, &w, "button", "Loop", "off");
+    // 40 to 200 points at the default 384 ticks a point, in the band.
+    let at = (side(&canvas, "x") + 40.0, side(&canvas, "y") + 18.0);
+    drag_by(&mut app, &w, at, (160.0, 0.0));
+    let d = wait_for_state(&mut app, &w, "document", |d| d["loop_range"].is_object());
+    assert_eq!(
+        d["loop_range"],
+        json!({"start": 15_360, "end": 76_800}),
+        "{d}"
+    );
+    assert_eq!(d["undo"], "Set Loop Range", "{d}");
+    wait_for_role_value(&mut app, &w, "button", "Loop", "on");
+    app.quit();
+}

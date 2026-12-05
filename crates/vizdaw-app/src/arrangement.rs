@@ -576,6 +576,91 @@ impl RulerSelection {
     }
 }
 
+/// What a press on the loop brace grabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopGrab {
+    Start,
+    End,
+    Whole,
+    New,
+}
+
+/// The loop band at the bottom of the ruler: what it shows, what a press
+/// grabs and the range a drag makes.
+pub struct LoopBrace;
+
+impl LoopBrace {
+    /// The ruler's loop band: y from here to `RULER_HEIGHT`.
+    pub const BAND_TOP: f32 = 14.;
+    /// How near an end, in points, grabs it.
+    pub const EDGE: f32 = 4.;
+
+    /// What the brace shows: the set range (true), else the default while
+    /// looping (false), else nothing.
+    pub fn shown(
+        set: Option<TickRange>,
+        default: Option<TickRange>,
+        looping: bool,
+    ) -> Option<(TickRange, bool)> {
+        match set {
+            Some(r) => Some((r, true)),
+            None => default.filter(|_| looping).map(|r| (r, false)),
+        }
+    }
+
+    /// What a press at `x` grabs of `shown`.
+    pub fn grab(shown: Option<TickRange>, x: f32, axis: &TimeAxis) -> LoopGrab {
+        let Some(r) = shown else {
+            return LoopGrab::New;
+        };
+        let (from, to) = (axis.x(r.start), axis.x(r.end));
+        let (near_from, near_to) = ((x - from).abs(), (x - to).abs());
+        match (near_from <= Self::EDGE, near_to <= Self::EDGE) {
+            (true, true) if near_from < near_to => LoopGrab::Start,
+            (_, true) => LoopGrab::End,
+            (true, false) => LoopGrab::Start,
+            _ if x > from && x < to => LoopGrab::Whole,
+            _ => LoopGrab::New,
+        }
+    }
+
+    /// The range a drag of `grab` from tick `anchor` to `x` makes; `None`
+    /// while empty.
+    pub fn dragged(
+        grab: LoopGrab,
+        shown: Option<TickRange>,
+        anchor: i64,
+        x: f32,
+        axis: &TimeAxis,
+        snap: &Snap,
+        meter: &[MeterEntryRow],
+    ) -> Option<TickRange> {
+        let at = || snap.apply(axis.tick_at(x), meter);
+        match (grab, shown) {
+            (LoopGrab::Start, Some(r)) => {
+                let start = at();
+                (start < r.end).then_some(TickRange { start, end: r.end })
+            }
+            (LoopGrab::End, Some(r)) => {
+                let end = at();
+                (end > r.start).then_some(TickRange {
+                    start: r.start,
+                    end,
+                })
+            }
+            (LoopGrab::Whole, Some(r)) => {
+                let moved = snap.apply(r.start + (axis.tick_at(x) - anchor), meter) - r.start;
+                let start = (r.start + moved).max(0);
+                Some(TickRange {
+                    start,
+                    end: start + (r.end - r.start),
+                })
+            }
+            (LoopGrab::New, _) | (_, None) => RulerSelection::range(anchor, x, axis, snap, meter),
+        }
+    }
+}
+
 /// Scroll-wheel deltas: precise deltas are points; a notched wheel's
 /// lines scale to points and to a ~10% zoom step per notch.
 pub struct WheelScroll;

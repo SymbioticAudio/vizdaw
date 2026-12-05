@@ -19,7 +19,7 @@ use vizdaw_app::editor::{DetailEditorKind, EditorTarget, LightMode, Tool};
 use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, editor_fake, lane_row};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{
-    AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, ReferenceEdit,
+    AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, ReferenceEdit, SequenceEdit,
 };
 use vizdaw_ffi::events::{EventKindRow, EventRow, FadeShapeRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
@@ -3232,4 +3232,156 @@ fn the_same_status_set_again_restarts_its_timer(cx: &mut TestAppContext) {
         .advance_clock(vizdaw_gpui::shell::STATUS_TIMEOUT);
     s.cx.run_until_parked();
     assert_eq!(s.status(), None);
+}
+
+// MARK: The loop brace
+
+/// The loop band's y: below `LoopBrace::BAND_TOP`, inside the ruler.
+const LOOP_BAND: f32 = 18.;
+
+impl Setup {
+    /// The `SetLoopRange` edits sent so far, as (sequence, range).
+    fn loop_edits(&self) -> Vec<(u64, Option<TickRange>)> {
+        self.fake
+            .edits()
+            .into_iter()
+            .filter_map(|e| match e {
+                EditCommand::Sequence {
+                    edit: SequenceEdit::SetLoopRange { seq, range },
+                } => Some((seq, range)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn brace(&mut self) -> Option<(TickRange, bool)> {
+        self.window
+            .read_with(&self.cx, |v, _| v.arrangement().brace())
+            .unwrap()
+    }
+
+    fn set_range(&mut self, range: Option<TickRange>) {
+        self.model_mut(|d| {
+            assert!(d.set_loop_range(3, range));
+        });
+    }
+}
+
+fn bars(from: i64, to: i64) -> TickRange {
+    TickRange {
+        start: from,
+        end: to,
+    }
+}
+
+#[gpui::test]
+fn a_drag_in_the_loop_band_draws_a_range(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., LOOP_BAND), s.at(200., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.loop_edits(), vec![(3, Some(bars(BAR / 4, 5 * BAR / 4)))]);
+    assert_eq!(s.time_range(), None, "the time selection is unchanged");
+    assert!(s.locates().is_empty(), "a drag is not a click");
+}
+
+#[gpui::test]
+fn the_ruler_above_the_band_still_selects_and_a_click_still_locates(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., 10.), s.at(200., 10.));
+    s.drag(from, to);
+    s.release(to);
+    assert!(s.loop_edits().is_empty());
+    assert_eq!(s.time_range(), Some(bars(BAR / 4, 5 * BAR / 4)));
+    let at = s.at(160., LOOP_BAND);
+    s.click_at(at);
+    assert_eq!(s.locates(), vec![format!("locate({BAR})")]);
+    assert!(s.loop_edits().is_empty(), "a click is not a brace");
+}
+
+#[gpui::test]
+fn a_new_brace_turns_loop_on(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., LOOP_BAND), s.at(200., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.fake.count("set_loop(true)"), 1);
+    assert!(s.fake.looped());
+    // Loop on: another new brace makes no set_loop call.
+    let (from, to) = (s.at(400., LOOP_BAND), s.at(600., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.loop_edits().len(), 2);
+    assert_eq!(s.fake.count("set_loop(true)"), 1);
+    assert_eq!(s.fake.count("set_loop(false)"), 0);
+}
+
+#[gpui::test]
+fn dragging_the_braces_end_changes_only_the_end(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.set_range(Some(bars(BAR, 2 * BAR)));
+    // 384 ticks per point: the end is at 320 points.
+    let (from, to) = (s.at(320., LOOP_BAND), s.at(480., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.loop_edits().last(), Some(&(3, Some(bars(BAR, 3 * BAR)))));
+    assert_eq!(s.fake.count("set_loop(true)"), 0, "Loop stays off");
+    // The whole brace, from its middle (x 400 now), a bar earlier.
+    let (from, to) = (s.at(400., LOOP_BAND), s.at(240., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.loop_edits().last(), Some(&(3, Some(bars(0, 2 * BAR)))));
+    assert_eq!(s.fake.count("set_loop(true)"), 0, "Loop stays off");
+    assert!(s.locates().is_empty());
+}
+
+#[gpui::test]
+fn escape_during_a_brace_drag_changes_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., LOOP_BAND), s.at(200., LOOP_BAND));
+    s.drag(from, to);
+    s.keys("escape");
+    s.release(to);
+    assert!(s.fake.edits().is_empty());
+    assert_eq!(s.fake.count("set_loop(true)"), 0);
+    assert!(s.locates().is_empty());
+}
+
+#[gpui::test]
+fn a_brace_drag_changes_only_its_own_sequence(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., LOOP_BAND), s.at(200., LOOP_BAND));
+    s.drag(from, to);
+    s.model_mut(|d| d.select(Some(2)));
+    s.release(to);
+    assert!(
+        s.loop_edits().iter().all(|(seq, _)| *seq != 2),
+        "{:?}",
+        s.loop_edits()
+    );
+    assert!(s.loop_edits().is_empty());
+}
+
+#[gpui::test]
+fn the_brace_draws_in_the_accent_while_looping(cx: &mut TestAppContext) {
+    let f = with_blocks();
+    f.set_length(3, 4 * BAR);
+    let mut s = setup(cx, f);
+    assert_eq!(s.brace(), None, "no range, Loop off");
+    s.set_range(Some(bars(BAR, 2 * BAR)));
+    assert_eq!(
+        s.brace(),
+        Some((bars(BAR, 2 * BAR), false)),
+        "set, Loop off"
+    );
+    s.model_mut(|d| d.toggle_loop());
+    assert_eq!(s.brace(), Some((bars(BAR, 2 * BAR), true)), "set, Loop on");
+    s.set_range(None);
+    assert_eq!(
+        s.brace(),
+        Some((bars(0, 4 * BAR), false)),
+        "default, dimmed"
+    );
+    s.model_mut(|d| d.toggle_loop());
+    assert_eq!(s.brace(), None, "no range, Loop off");
 }
