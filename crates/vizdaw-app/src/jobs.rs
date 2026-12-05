@@ -19,6 +19,8 @@ use crate::alerts::AlertItem;
 use crate::document::DocumentModel;
 use crate::formats::{int, text};
 use crate::session::DocSession;
+use vizdaw_ffi::events::EventKindRow;
+use vizdaw_ffi::tracks::row_refusal;
 
 /// The jobs whose report the UI keeps when they end well (Swift
 /// `ProjectMedia.pollJobs`: the MIDI, DAWproject, AAF, stems and For Another
@@ -722,8 +724,30 @@ impl DocumentModel {
             &self.selection().lanes,
             paths.len(),
             self.last_transport().tick,
-        );
+        )
+        .map(|t| self.selected_takes(t, EventKindRow::AudioRegion));
         self.import_audio_at(paths, target);
+    }
+
+    /// `target` for a file of `kind` whose track is only selected, not
+    /// aimed at (slice s88 Task 14a): a track that does not take `kind`
+    /// gives way to a new track, as for several files. A file dropped on a
+    /// track's row keeps that track, and the core refuses a wrong kind.
+    pub(crate) fn selected_takes(
+        &self,
+        target: ImportTargetRow,
+        kind: EventKindRow,
+    ) -> ImportTargetRow {
+        let refused = target.lane.is_some_and(|lane| {
+            self.lane_rows(target.seq)
+                .iter()
+                .find(|l| l.id == lane)
+                .is_some_and(|row| row_refusal(row, [kind]).is_some())
+        });
+        ImportTargetRow {
+            lane: target.lane.filter(|_| !refused),
+            ..target
+        }
     }
 
     /// Imports `paths` at `target` (`None`: into the pool only).

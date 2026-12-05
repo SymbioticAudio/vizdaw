@@ -481,3 +481,42 @@ fn a_load_jitter_inside_one_percent_is_not_a_change() {
     mx(&mut d, |m, d| m.tick(d, at(400)));
     assert_ne!(mx(&mut d, |m, _| m.shown_version()), v, "13% is a change");
 }
+
+#[test]
+fn the_shown_mixer_that_counts_reaches_the_core() {
+    use MixerPlacement::{Pane, Strip, View, Window};
+    let (f, mut d) = make();
+    assert!(f.surface_mixers().is_empty());
+    d.set_mixer_shown(Pane, Some(5));
+    assert_eq!(f.surface_mixers(), [Some(5)]);
+    d.set_mixer_shown(Window, Some(7));
+    assert_eq!(f.surface_mixers(), [Some(5), Some(7)]);
+    // The Pane is not the one that counts.
+    d.set_mixer_shown(Pane, Some(6));
+    assert_eq!(f.surface_mixers(), [Some(5), Some(7)]);
+    // The Window shows none: the Pane's counts.
+    d.set_mixer_shown(Window, None);
+    assert_eq!(f.surface_mixers(), [Some(5), Some(7), Some(6)]);
+    d.set_mixer_shown(Pane, None);
+    assert_eq!(f.surface_mixers().last(), Some(&None));
+    let n = f.surface_mixers().len();
+    d.set_mixer_shown(Strip, Some(1));
+    d.set_mixer_shown(Pane, None);
+    assert_eq!(f.surface_mixers().len(), n);
+    // The View outranks the Pane.
+    d.set_mixer_shown(Pane, Some(2));
+    d.set_mixer_shown(View, Some(3));
+    assert_eq!(f.surface_mixers().last(), Some(&Some(3)));
+    let n = f.surface_mixers().len();
+    d.set_mixer_shown(View, Some(3));
+    assert_eq!(f.surface_mixers().len(), n, "the same value twice");
+}
+
+#[test]
+fn a_first_strip_that_moved_in_place_reaches_the_core_again() {
+    let (f, mut d) = make();
+    d.set_mixer_shown_at(MixerPlacement::Pane, Some(5), 0);
+    d.set_mixer_shown_at(MixerPlacement::Pane, Some(5), 2);
+    d.set_mixer_shown_at(MixerPlacement::Pane, Some(5), 2);
+    assert_eq!(f.surface_mixers(), [Some(5), Some(5)]);
+}

@@ -199,13 +199,22 @@ fn tempo(m: &Map<String, Value>) -> Result<u32, String> {
 }
 
 fn meter(m: &Map<String, Value>) -> Result<(u8, u8), String> {
+    match m.get("meter") {
+        Some(Value::String(t)) => meter_text(t),
+        _ => meter_text(""),
+    }
+    .map_err(|why| format!("meter {why}"))
+}
+
+/// A meter as text, `"<beats>/<value>"`: 1 to [`MAX_METER_NUM`] beats and
+/// a value in [`METER_DENS`] (the starter's `meter` rule; slice s88 Task
+/// 10b checks `transport.insert_meter`'s `meter` with it too). The refusal
+/// follows the parameter's name: "must be text …".
+pub fn meter_text(t: &str) -> Result<(u8, u8), String> {
     let bad = || {
         format!(
-            "meter must be text \"<beats>/<value>\", with 1 to {MAX_METER_NUM} beats and a value of 1, 2, 4, 8, 16 or 32, such as \"4/4\"."
+            "must be text \"<beats>/<value>\", with 1 to {MAX_METER_NUM} beats and a value of 1, 2, 4, 8, 16 or 32, such as \"4/4\"."
         )
-    };
-    let Some(Value::String(t)) = m.get("meter") else {
-        return Err(bad());
     };
     let number = |s: &str| -> Option<u8> {
         if s.is_empty() || s.len() > 2 || !s.bytes().all(|b| b.is_ascii_digit()) {

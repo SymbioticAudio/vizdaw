@@ -37,7 +37,7 @@ pub struct NoteDrag {
     /// The lowest and highest pitch among them (the transpose limits).
     pub lowest: u8,
     pub highest: u8,
-    /// ⌥ when the drag began (start and middle zones only).
+    /// ⌥ when the drag began (move zone only).
     pub copy: bool,
 }
 
@@ -67,8 +67,7 @@ impl NoteDrag {
         match (self.zone, self.copy) {
             (NoteZone::End, _) => "Resize Notes",
             (_, true) => "Copy Notes",
-            (NoteZone::Start, false) => "Move Notes",
-            (NoteZone::Middle, false) => "Transpose Notes",
+            (NoteZone::Move, false) => "Move Notes",
         }
     }
 
@@ -138,40 +137,28 @@ impl NoteDrag {
     ) -> Option<EditCommand> {
         let events = self.events.clone();
         let edit = match self.zone {
-            NoteZone::Start => {
+            NoteZone::Move => {
                 let d = Self::time_delta(raw_ticks, self.pressed.tick, snap, meter);
-                if d == 0 {
+                let s = self.semitones(Self::raw_semitones(dy, row_height));
+                if d == 0 && s == 0 {
                     return None;
                 }
                 if self.copy {
                     EventEdit::Duplicate {
                         events,
                         ticks: d,
-                        semitones: 0,
+                        semitones: s,
                     }
-                } else {
+                } else if s == 0 {
                     EventEdit::Move {
                         events,
                         delta: d,
                         to_lane: None,
                     }
-                }
-            }
-            NoteZone::Middle => {
-                let s = self.semitones(Self::raw_semitones(dy, row_height));
-                if s == 0 {
-                    return None;
-                }
-                if self.copy {
-                    EventEdit::Duplicate {
-                        events,
-                        ticks: 0,
-                        semitones: s,
-                    }
                 } else {
                     EventEdit::Nudge {
                         events,
-                        ticks: 0,
+                        ticks: d,
                         semitones: s,
                     }
                 }
@@ -187,10 +174,10 @@ impl NoteDrag {
         Some(EditCommand::Event { edit })
     }
 
-    /// The pitch the pressed note sounds at: transposed in the middle
-    /// zone, its own elsewhere.
+    /// The pitch the pressed note sounds at: transposed by the drag's
+    /// vertical part, its own when resizing.
     pub fn sounding_pitch(&self, dy: f32, row_height: f32) -> u8 {
-        if self.zone != NoteZone::Middle {
+        if self.zone != NoteZone::Move {
             return self.pressed.pitch;
         }
         let s = self.semitones(Self::raw_semitones(dy, row_height));
@@ -889,7 +876,7 @@ impl DocumentModel {
             return true;
         }
         if pending {
-            self.status = Some(GESTURE_OPEN.into());
+            self.say(GESTURE_OPEN.into());
         }
         out.audition.push(AuditionRequest::Silence);
         false

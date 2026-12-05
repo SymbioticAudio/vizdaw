@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::BlockRow;
-use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneRef};
+use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneRef, SequenceEdit};
 use vizdaw_ffi::events::{EventRow, SequenceInfo};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, TransportState};
@@ -126,6 +126,9 @@ pub struct DocumentModel {
     /// The selection's events, for `is_selected` per block per frame.
     selected_events: HashSet<u64>,
     pub(crate) status: Option<String>,
+    /// How many times a status text was set: the same text set again is a
+    /// new message, and its clear timer starts over.
+    status_sets: u64,
     /// Tool, saved layout, open drag.
     pub(crate) editor: EditorModel,
     looping: bool,
@@ -378,6 +381,7 @@ impl DocumentModel {
             selected_events: selection.events.iter().copied().collect(),
             selection,
             status: None,
+            status_sets: 0,
             editor,
             looping: false,
             text_editors: BTreeSet::new(),
@@ -467,7 +471,7 @@ impl DocumentModel {
         }
         let moved = s.version != self.snapshot.version;
         if !s.edit_notes.is_empty() {
-            self.status = Some(s.edit_notes.join(" "));
+            self.say(s.edit_notes.join(" "));
         }
         let gone = self
             .selected_seq
@@ -903,6 +907,58 @@ impl DocumentModel {
         }
     }
 
+    /// The shown sequence's loop range, if one is set.
+    pub fn loop_range(&self) -> Option<TickRange> {
+        self.sequence_info(self.selected_seq()?)?.loop_range
+    }
+
+    /// Bar 1 to the shown sequence's length; None for a length of 0 or no
+    /// sequence.
+    pub fn default_loop(&self) -> Option<TickRange> {
+        let seq = self.selected_seq()?;
+        let row = self.snapshot.sequences.iter().find(|q| q.id == seq)?;
+        (row.length_ticks > 0).then_some(TickRange {
+            start: 0,
+            end: row.length_ticks,
+        })
+    }
+
+    /// One undo step "Set Loop Range" on `seq` (`None` clears it); false
+    /// with the status saying why. Loop's switch stays as it is.
+    pub fn set_loop_range(&mut self, seq: u64, range: Option<TickRange>) -> bool {
+        self.edit(EditCommand::Sequence {
+            edit: SequenceEdit::SetLoopRange { seq, range },
+        })
+    }
+
+    /// The range edit as [`DocumentModel::set_loop_range`]; when it
+    /// succeeded, Loop is turned on if it was off (owner: a new brace, Set
+    /// Loop to Selection). Loop's on/off is session state, not an undo
+    /// step, as for the Loop button: a failure to turn it on is the alert
+    /// "Loop Failed", and the range stays set.
+    pub fn set_loop_range_and_loop(&mut self, seq: u64, range: TickRange) -> bool {
+        if !self.set_loop_range(seq, Some(range)) {
+            return false;
+        }
+        if !self.looping {
+            self.toggle_loop();
+        }
+        true
+    }
+
+    /// The time selection as the shown sequence's range, through
+    /// [`DocumentModel::set_loop_range_and_loop`]; [`NEEDS_RANGE`] without
+    /// one.
+    ///
+    /// [`NEEDS_RANGE`]: crate::references::NEEDS_RANGE
+    pub fn loop_to_selection(&mut self) -> bool {
+        let (Some(seq), Some(range)) = (self.selected_seq(), self.selection.time_range) else {
+            self.say(crate::references::NEEDS_RANGE.into());
+            return false;
+        };
+        self.set_loop_range_and_loop(seq, range)
+    }
+
     /// Moves the transport to `tick` (a click in a ruler); a failure is the
     /// alert "Locate Failed".
     pub fn locate(&mut self, tick: i64) {
@@ -1063,8 +1119,22 @@ impl DocumentModel {
         self.status.as_deref()
     }
 
+    /// How many times a status text was set.
+    pub fn status_sets(&self) -> u64 {
+        self.status_sets
+    }
+
     pub fn set_status(&mut self, s: Option<String>) {
+        if s.is_some() {
+            self.status_sets += 1;
+        }
         self.status = s;
+    }
+
+    /// Shows `text` in the status line; setting the same text again counts
+    /// as a new message.
+    pub(crate) fn say(&mut self, text: String) {
+        self.set_status(Some(text));
     }
 
     /// Renames a track of the shown sequence. A blank or unchanged name
@@ -1125,7 +1195,7 @@ impl DocumentModel {
                 self.apply(snapshot);
                 self.refresh_selection();
             }
-            Err(VizError::Busy { message }) => self.status = Some(message),
+            Err(VizError::Busy { message }) => self.say(message),
             Err(e) => self.alert = Some(AlertItem::from_error(&e, title)),
         }
     }
@@ -1231,7 +1301,7 @@ impl DocumentModel {
         body: impl FnOnce(&dyn DocSession) -> Result<DocSnapshot, VizError>,
     ) {
         if self.editor.gesture_open() {
-            self.status = Some(GESTURE_OPEN.into());
+            self.say(GESTURE_OPEN.into());
             return;
         }
         if self.refuse_while_normalizing() {
@@ -1282,7 +1352,7 @@ impl DocumentModel {
             self.refresh_record(true);
             if self.record.is_recording() {
                 let why = crate::record::SAVE_UNTITLED_WHILE_RECORDING.to_owned();
-                self.status = Some(why.clone());
+                self.say(why.clone());
                 return SaveAction::Refused(why);
             }
             return SaveAction::NeedsSaveAs;
@@ -1292,7 +1362,7 @@ impl DocumentModel {
             Ok(snapshot) => {
                 self.apply(snapshot);
                 if self.save_after_pass_pending() {
-                    self.status = Some(crate::record::SAVED_DURING_PASS.into());
+                    self.say(crate::record::SAVED_DURING_PASS.into());
                 }
                 SaveAction::Saved
             }

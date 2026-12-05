@@ -26,7 +26,7 @@ struct Setup {
 
 /// A width the whole standard bar fits (Swift `TransportRowTests`: "at
 /// 1,600 pt nothing folds"; the default window is 1440).
-const WIDE: f32 = 1600.;
+const WIDE: f32 = 1920.;
 
 /// The app with one demo document window over `fake`.
 fn setup(cx: &mut TestAppContext, fake: FakeSession) -> Setup {
@@ -595,6 +595,7 @@ const REPORT: &str = "Song: a note past the end was dropped";
 #[gpui::test]
 fn faults_shows_its_lines_in_a_popover(cx: &mut TestAppContext) {
     let mut s = setup(cx, demo_fake());
+    s.resize(WIDE);
     assert!(!s.has("button", "Faults"), "no lines, no Faults");
     s.fake.set_idle_problems(vec![PROBLEM.into()]);
     s.poll_until("Faults", |s| s.has("button", "Faults"));
@@ -641,6 +642,7 @@ fn faults_shows_its_lines_in_a_popover(cx: &mut TestAppContext) {
 #[gpui::test]
 fn folded_faults_is_an_action_in_more(cx: &mut TestAppContext) {
     let mut s = setup(cx, demo_fake());
+    s.resize(WIDE);
     s.fake.set_idle_problems(vec![PROBLEM.into()]);
     s.poll_until("Faults", |s| s.has("button", "Faults"));
     s.resize(600.);
@@ -662,6 +664,7 @@ fn folded_faults_is_an_action_in_more(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_mixer_window_has_no_faults(cx: &mut TestAppContext) {
     let mut s = setup(cx, demo_fake());
+    s.resize(WIDE);
     s.fake.set_idle_problems(vec![PROBLEM.into()]);
     s.poll_until("Faults", |s| s.has("button", "Faults"));
     let doc = s.doc();
@@ -692,6 +695,7 @@ fn the_mixer_window_has_no_faults(cx: &mut TestAppContext) {
 #[gpui::test]
 fn faults_going_closes_its_popover(cx: &mut TestAppContext) {
     let mut s = setup(cx, demo_fake());
+    s.resize(WIDE);
     s.fake.set_transport(|t| t.report = vec![REPORT.into()]);
     s.click("button", "Play");
     s.poll_until("Faults", |s| s.has("button", "Faults"));
@@ -1423,7 +1427,7 @@ fn the_bar_and_popover_punch_fields_stay_apart(cx: &mut TestAppContext) {
 fn the_field_labels_do_not_clip(cx: &mut TestAppContext) {
     use vizdaw_app::transport_fields::TransportField;
     let mut s = setup(cx, demo_fake());
-    s.set_bar(PUNCH_BAR);
+    s.set_bar("cluster,bar,position_field,edit_fields,loop_fields,punch_fields");
     let fields: Vec<(TransportField, f32, f32)> = TransportField::ALL
         .into_iter()
         .map(|f| {
@@ -1905,8 +1909,12 @@ fn a_double_click_on_tempo_and_sig_edits_them_in_place(cx: &mut TestAppContext) 
     s.keys("7 / 8 enter");
     assert!(!s.focused(sig));
     assert_eq!(s.maps(), ["98.5", "7/8"]);
-    // Tab goes round the position fields only.
+    // Tab goes round the position and loop fields only.
     s.click("textfield", "Edit Out");
+    s.keys("tab");
+    assert!(s.focused("Loop Start"));
+    s.keys("tab");
+    assert!(s.focused("Loop End"));
     s.keys("tab");
     assert!(s.focused("Position"));
 }
@@ -2201,6 +2209,7 @@ fn the_standard_bar_at_1152_keeps_its_items(cx: &mut TestAppContext) {
             s.folded_entries(),
             [
                 "Edit In and Out",
+                "Loop Start and End",
                 "Main View",
                 "Left Pane",
                 "Bottom Pane",
@@ -2352,5 +2361,70 @@ fn each_readout_has_its_own_edge(cx: &mut TestAppContext) {
             vizdaw_gpui::transport_bar::GAP * scale,
             "{id}: the bar's gap"
         );
+    }
+}
+
+/// Slice s88: Loop Start and Loop End on the standard bar, after Edit Out
+/// in the Tab order; a typed value is one Set Loop Range.
+#[gpui::test]
+fn the_loop_fields_edit_from_the_bar(cx: &mut TestAppContext) {
+    use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+    let mut s = setup(cx, demo_fake());
+    s.resize(WIDE);
+    s.click("textfield", "Edit Out");
+    s.keys("tab");
+    assert!(s.focused("Loop Start"), "Tab from Edit Out");
+    s.keys("escape");
+    s.click("textfield", "Loop Start");
+    s.keys("3 enter");
+    let last = s.fake.edits().pop();
+    match last {
+        Some(EditCommand::Sequence {
+            edit: SequenceEdit::SetLoopRange { range: Some(r), .. },
+        }) => assert_eq!(r.start, 2 * BAR),
+        other => panic!("not a loop range edit: {other:?}"),
+    }
+    assert_eq!(s.value("textfield", "Loop Start"), "3.1.0");
+}
+
+/// Final review I2: a Loop field left open commits only to the sequence it
+/// opened on. With another shown by Return (a menu bar's Back does not take
+/// the keyboard), it closes and nothing changes, and the status line says
+/// so.
+#[gpui::test]
+fn a_loop_field_left_open_changes_no_other_sequence(cx: &mut TestAppContext) {
+    use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+    const GONE: &str = "Nothing was changed: what the field was opened on is not shown any more.";
+    let mut s = setup(cx, demo_fake());
+    s.resize(WIDE);
+    let loop_edits = |s: &Setup| {
+        s.fake
+            .edits()
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    EditCommand::Sequence {
+                        edit: SequenceEdit::SetLoopRange { .. }
+                    }
+                )
+            })
+            .count()
+    };
+    for label in ["Loop Start", "Loop End"] {
+        s.update_model(|d| d.select(Some(3)));
+        s.click("textfield", label);
+        assert!(s.focused(label), "{label}");
+        s.keys("3");
+        s.update_model(|d| {
+            d.set_status(None);
+            d.select(Some(1));
+        });
+        assert!(s.focused(label), "{label}: a command doesn't close it");
+        s.keys("enter");
+        assert_eq!(loop_edits(&s), 0, "{label}: {:?}", s.fake.edits());
+        assert!(!s.focused(label), "{label}");
+        assert!(s.keys_enabled());
+        assert_eq!(s.status().as_deref(), Some(GONE), "{label}");
     }
 }

@@ -265,6 +265,10 @@ impl DocumentModel {
         let s = &mut self.select_modify;
         s.task = task;
         s.config = ModifyConfig::preset(task, range);
+        // A task chosen from the menu starts a new job: a template's name
+        // from an earlier one would label the preset (the plain reopen and
+        // Exact Mode keep it). A deliberate change from the Swift app.
+        s.template_name.clear();
         s.filter = filter;
         s.drop_request();
         s.clear_fields();
@@ -423,15 +427,15 @@ impl DocumentModel {
     /// Whether it applied; a refusal is the status.
     pub fn apply_modify(&mut self) -> bool {
         if !self.select_modify.invalid.is_empty() {
-            self.status = Some(FIX_FIELDS.into());
+            self.say(FIX_FIELDS.into());
             return false;
         }
         let Some(cmd) = self.select_modify.config.command() else {
-            self.status = Some(NOTHING_ON.into());
+            self.say(NOTHING_ON.into());
             return false;
         };
         if self.editor.gesture_open() {
-            self.status = Some(GESTURE_OPEN.into());
+            self.say(GESTURE_OPEN.into());
             return false;
         }
         if self.modify_request_is_stale() {
@@ -460,7 +464,7 @@ impl DocumentModel {
             let held: BTreeSet<u64> = self.selection().events.iter().copied().collect();
             if held != events.into_iter().collect() {
                 if self.status == status {
-                    self.status = Some(NOT_SELECTED.into());
+                    self.say(NOT_SELECTED.into());
                 }
                 return false;
             }
@@ -470,7 +474,7 @@ impl DocumentModel {
             && c.select.mode != SelectModeRow::Refine
             && self.selection().lanes.is_empty()
         {
-            self.status = Some(NO_TRACKS.into());
+            self.say(NO_TRACKS.into());
             if pending {
                 self.set_selection(before);
             }
@@ -492,7 +496,7 @@ impl DocumentModel {
     pub fn save_modify_template(&mut self) -> bool {
         let name = self.select_modify.template_name.trim().to_string();
         if name.is_empty() {
-            self.status = Some(NO_NAME.into());
+            self.say(NO_NAME.into());
             return false;
         }
         let template = self.select_modify.config.template(&name);
@@ -800,11 +804,20 @@ impl DocumentModel {
     /// Change Values: the value it changes.
     pub fn set_modify_target(&mut self, t: ValueTargetRow) {
         let s = &mut self.select_modify;
-        if let ModifyRow::Change { op, amount, .. } = &s.config.modify.op {
+        if let ModifyRow::Change { target, op, amount } = &s.config.modify.op {
+            // The amount's units follow the target: an untouched one takes
+            // the new target's default, a typed one stays as it is.
+            let kind = ChangeOpKind::of(op);
+            let amount = if AmountKind::is_untouched(amount, kind, *target) {
+                let n = AmountKind::of(amount).defaults(kind, t);
+                AmountKind::with_numbers(amount, n)
+            } else {
+                *amount
+            };
             s.config.modify.op = ModifyRow::Change {
                 target: t,
-                op: ChangeOpKind::of(op).row(t),
-                amount: *amount,
+                op: kind.row(t),
+                amount,
             };
             s.drafts.clear();
         }
@@ -813,9 +826,15 @@ impl DocumentModel {
     /// Change Values: the operation; Scale starts at 100%.
     pub fn set_modify_op(&mut self, k: ChangeOpKind) {
         let s = &mut self.select_modify;
-        if let ModifyRow::Change { target, amount, .. } = &s.config.modify.op {
-            let amount = if k == ChangeOpKind::Scale {
-                AmountRow::Constant { value: 100 }
+        if let ModifyRow::Change { target, op, amount } = &s.config.modify.op {
+            // An amount nobody typed takes the new operation's default for
+            // its shape; a typed one stays, unless the operation crosses
+            // Scale: a percent and a velocity or length are different
+            // units, so a typed number means nothing across that line.
+            let was = ChangeOpKind::of(op);
+            let crosses = (was == ChangeOpKind::Scale) != (k == ChangeOpKind::Scale);
+            let amount = if crosses || AmountKind::is_untouched(amount, was, *target) {
+                AmountKind::with_numbers(amount, AmountKind::of(amount).defaults(k, *target))
             } else {
                 *amount
             };
@@ -832,11 +851,22 @@ impl DocumentModel {
     pub fn set_modify_amount(&mut self, k: AmountKind) {
         let seed = self.select_modify.next_seed();
         let s = &mut self.select_modify;
-        if let ModifyRow::Change { target, op, .. } = &s.config.modify.op {
+        if let ModifyRow::Change {
+            target, op, amount, ..
+        } = &s.config.modify.op
+        {
+            // An untouched amount starts the new shape at its default for
+            // the operation; typed numbers carry over to the new shape.
+            let kind = ChangeOpKind::of(op);
+            let numbers = if AmountKind::is_untouched(amount, kind, *target) {
+                k.defaults(kind, *target)
+            } else {
+                AmountKind::numbers(amount)
+            };
             s.config.modify.op = ModifyRow::Change {
                 target: *target,
                 op: *op,
-                amount: k.row(seed),
+                amount: AmountKind::with_numbers(&k.row(seed), numbers),
             };
             s.drafts.clear();
         }

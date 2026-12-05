@@ -376,10 +376,12 @@ fn a_file_dropped_past_the_region_goes_to_the_edit_track(cx: &mut TestAppContext
         panic!("first the MIDI import: {jobs:#?}");
     };
     assert_eq!((req.seq, req.lane), (3, Some(edit.lane)));
+    // The edit track is a MIDI track, only selected: the audio file goes
+    // on a new track (slice s88 Task 14a).
     let JobRequest::Import { target, .. } = &jobs[1] else {
         panic!("then the audio: {jobs:#?}");
     };
-    assert_eq!(target.map(|t| t.lane), Some(Some(edit.lane)));
+    assert_eq!(target.map(|t| t.lane), Some(None));
 }
 
 #[gpui::test]

@@ -30,6 +30,7 @@ use core_engine::ports::{PortMatch, match_port, short_name};
 use core_model::automation::AutomationTarget;
 use core_model::ids::StripId;
 use core_model::learn::{LearnKind, LearnMap, LearnMode, LearnSource};
+pub use core_surface::kontrol::is_other_keyboard_port;
 use core_surface::learn::{CommandMap, Learner, Mapper};
 use core_surface::{Bank, Held, MixerView, Surface, SurfaceAction, SurfaceKind, new_surface};
 use ports::Ports;
@@ -137,6 +138,9 @@ pub struct SurfaceRow {
     /// Malformed or unknown messages so far, and actions that did nothing
     /// (spec §12.2).
     pub ignored: u64,
+    /// VizDAW drives it. A keyboard saved on its Main port is not: it is
+    /// listed and keeps its ID, but claims, hears and sends nothing.
+    pub driven: bool,
 }
 
 /// The MIDI ports the surfaces' transport sees.
@@ -178,6 +182,12 @@ pub enum SurfaceEventRow {
     },
     /// Toggle the document's record count-in (plan 5f-4 Ruling 16).
     CountIn,
+    /// A Kontrol's bank moved while the app's mixer shows: scroll it so
+    /// this strip is the first one (slice s88 Task 6b).
+    ScrollMixer {
+        /// Strip ID.
+        strip: u64,
+    },
 }
 
 /// What was last sent to one unit.
@@ -409,6 +419,11 @@ struct Unit {
     meters_sent: u64,
     /// When feedback last went to it.
     fed: Option<Instant>,
+    /// Not driven: a keyboard saved on its Main port (slice s88 Task 2,
+    /// owner). It keeps its ID and ports and is saved as written, but its
+    /// input is not claimed, it is routed nothing, greeted never and never
+    /// due feedback, so the keyboard's keys reach the tracks.
+    disabled: bool,
 }
 
 impl Unit {
@@ -425,6 +440,7 @@ impl Unit {
             log: VecDeque::new(),
             meters_sent: 0,
             fed: None,
+            disabled: false,
         }
     }
 
@@ -438,6 +454,7 @@ impl Unit {
             connected: self.connected,
             online: self.surface.online(),
             ignored: self.surface.ignored().saturating_add(self.refused),
+            driven: !self.disabled,
         }
     }
 
@@ -781,6 +798,14 @@ pub(crate) struct Registry {
     last: Option<String>,
     /// Input messages routed so far (tags for [`Act`]).
     tags: u64,
+    /// The focused session's shown mixer sets the Kontrol banks (set by
+    /// `follow_mixer`'s `Some`, cleared by its `None`): only then do the
+    /// keyboard's own bank moves ask the mixer to scroll (slice s88 Task 6b).
+    following: bool,
+    /// The offsets Kontrol groups moved to by their own Bank and Channel
+    /// actions while `following`, for the session to ask the mixer to
+    /// scroll there (not a `SurfaceAction`: the codecs' API stays).
+    scrolls: Vec<usize>,
 }
 
 impl Registry {
@@ -805,6 +830,8 @@ impl Registry {
             session_maps: BTreeMap::new(),
             last: None,
             tags: 0,
+            following: false,
+            scrolls: Vec::new(),
         }
     }
 
@@ -881,6 +908,9 @@ impl Registry {
             return;
         };
         u.connected = true;
+        if u.disabled {
+            return;
+        }
         u.surface.refresh();
         let hello = u.surface.hello();
         self.send(i, &hello);
@@ -959,6 +989,29 @@ impl Registry {
             .filter(|o| o.group() == g && o.position < u.position)
             .count();
         self.banks.get(&g).map_or(0, |b| b.first(rank))
+    }
+
+    /// Every Kontrol group's offset goes to `first`, clamped to `strips`
+    /// (slice s88 Task 5); the units of a group that moved get a full
+    /// refresh. The MCU and HUI groups keep their banks.
+    fn follow(&mut self, first: usize, strips: usize) {
+        let mut moved = BTreeSet::new();
+        for (g, b) in &mut self.banks {
+            if !matches!(g, Group::Kontrol(_)) {
+                continue;
+            }
+            let was = b.offset;
+            b.offset = first;
+            b.clamp(strips);
+            if b.offset != was {
+                moved.insert(*g);
+            }
+        }
+        for u in &mut self.units {
+            if moved.contains(&u.group()) {
+                u.surface.refresh();
+            }
+        }
     }
 
     /// Clamps every group's offset to the strips there are (pre-flight
@@ -1179,7 +1232,12 @@ impl Registry {
     /// Rewrites the claims (Ruling 17) from the units, the waiting learn,
     /// the command maps and the focused session's maps.
     fn publish(&self) {
-        let names: BTreeSet<String> = self.units.iter().map(|u| u.input.clone()).collect();
+        let names: BTreeSet<String> = self
+            .units
+            .iter()
+            .filter(|u| !u.disabled)
+            .map(|u| u.input.clone())
+            .collect();
         let maps = if self.focus.is_some() {
             self.maps.clone()
         } else {
@@ -1245,12 +1303,14 @@ impl Registry {
         set_claims(claims);
     }
 
-    /// Whether anything listens to MIDI ports: a unit, a learned command,
-    /// the focused session's maps or any open session's (the engine
-    /// holder's are claimed while it is not focused, ruling F-1). The
-    /// transport is made and refreshed only then.
+    /// Whether anything listens to MIDI ports: a driven unit, a learned
+    /// command, the focused session's maps or any open session's (the
+    /// engine holder's are claimed while it is not focused, ruling F-1).
+    /// The transport is made and refreshed only then. A unit that is not
+    /// driven (slice s88 Task 2) hears nothing: its row says "Not driven"
+    /// whatever its ports.
     fn hears_something(&self) -> bool {
-        !self.units.is_empty()
+        self.units.iter().any(|u| !u.disabled)
             || !self.commands.is_empty()
             || !self.maps.is_empty()
             || self.session_maps.values().any(|m| !m.is_empty())
@@ -1360,7 +1420,11 @@ impl Registry {
             match a {
                 SurfaceAction::Bank(_) | SurfaceAction::Channel(_) => {
                     if let Some(b) = self.banks.get_mut(&group) {
+                        let was = b.offset;
                         b.shift(&a, strips);
+                        if b.offset != was && self.following && matches!(group, Group::Kontrol(_)) {
+                            self.scrolls.push(b.offset);
+                        }
                     }
                     for x in &mut self.units {
                         if x.group() == group {
@@ -1402,7 +1466,7 @@ impl Registry {
             let host_ns = (item.host_ns != 0).then_some(item.host_ns);
             let unit = std::iter::once(&item.port)
                 .chain(&item.short)
-                .find_map(|p| self.units.iter().position(|u| u.input == *p));
+                .find_map(|p| self.units.iter().position(|u| !u.disabled && u.input == *p));
             if let Some(i) = unit {
                 let (acts, problem, came_online) = match self.units.get_mut(i) {
                     Some(u) => {
@@ -1500,7 +1564,7 @@ impl Registry {
         for i in 0..self.units.len() {
             let first = self.first(i);
             let Some(u) = self.units.get(i) else { continue };
-            if !u.connected {
+            if !u.connected || u.disabled {
                 continue;
             }
             let main = u.kind == SurfaceKind::Mcu;
@@ -1550,7 +1614,7 @@ impl Registry {
         for (id, first) in &due.units {
             let Some(i) = self.index(*id) else { continue };
             let msgs = match self.units.get_mut(i) {
-                Some(u) if u.connected => {
+                Some(u) if u.connected && !u.disabled => {
                     u.fed = Some(now);
                     u.surface.feedback(view, *first, now)
                 }
@@ -1576,7 +1640,7 @@ impl Registry {
         let empty = MixerView::default();
         for i in 0..self.units.len() {
             let msgs = match self.units.get_mut(i) {
-                Some(u) if u.connected => {
+                Some(u) if u.connected && !u.disabled => {
                     u.surface.refresh();
                     u.fed = Some(now);
                     u.surface.feedback(&empty, 0, now)
@@ -1779,10 +1843,28 @@ impl Registry {
             .collect()
     }
 
+    /// A line for each keyboard saved on one of its other ports (slice s88
+    /// Task 2): it is not driven until it is added again on its DAW port.
+    fn wrong_keyboard_ports(&self) -> Vec<String> {
+        self.units
+            .iter()
+            .filter(|u| u.disabled)
+            .filter_map(|u| {
+                let port = other_keyboard_port(u.kind, &u.input, &u.output)?;
+                Some(format!(
+                    "surface {}: “{port}” is not the keyboard’s “DAW” port, so its keys reach no \
+                     track: remove this surface and add it again with its “DAW” port.",
+                    u.id.get()
+                ))
+            })
+            .collect()
+    }
+
     /// `state.get surfaces`: with feedback rows for a document.
     fn state(&self, feedback: bool) -> SurfaceStateRow {
         let mut problems = self.problems.clone();
         problems.extend(self.shared_names());
+        problems.extend(self.wrong_keyboard_ports());
         let dropped = dropped();
         if dropped > 0 {
             problems.push(format!(
@@ -1884,9 +1966,40 @@ fn check_port(what: &str, name: &str) -> Result<(), VizError> {
     Ok(())
 }
 
-/// Ruling 4's checks for a new unit beside `units`; the position it gets
-/// (`None`: the next free one in its group).
+/// The first of a keyboard's ports, input then output, that is one of its
+/// other ports (Main and the rest), not its DAW port. Only the keyboard type
+/// is checked.
+fn other_keyboard_port<'a>(kind: SurfaceKind, input: &'a str, output: &'a str) -> Option<&'a str> {
+    if kind != SurfaceKind::KontrolMk3 {
+        return None;
+    }
+    [input, output]
+        .into_iter()
+        .find(|p| core_surface::kontrol::is_other_keyboard_port(p))
+}
+
+/// A new unit's checks: a keyboard on its Main port is refused (slice s88
+/// Task 2: that port carries its keys), then [`check_layout`].
 fn check_unit(
+    units: &[Unit],
+    kept: &[Kept],
+    kind: SurfaceKind,
+    input: &str,
+    output: &str,
+    position: Option<u8>,
+) -> Result<u8, VizError> {
+    if let Some(port) = other_keyboard_port(kind, input, output) {
+        return Err(crate::events::bad(&format!(
+            "“{port}” is not the keyboard’s “DAW” port: choose its “DAW” port for input and \
+             output. Its “Main” port stays a MIDI keyboard for your tracks."
+        )));
+    }
+    check_layout(units, kept, kind, input, output, position)
+}
+
+/// Ruling 4's checks for a unit beside `units`; the position it gets
+/// (`None`: the next free one in its group).
+fn check_layout(
     units: &[Unit],
     kept: &[Kept],
     kind: SurfaceKind,
@@ -2057,10 +2170,15 @@ fn parse_file(text: &str) -> Result<Parsed, String> {
         if serde_json::from_value::<SurfaceKind>(serde_json::Value::String(kind.clone())).is_ok() {
             let e: Entry =
                 serde_json::from_value(raw.clone()).map_err(|err| format!("surface {n}: {err}"))?;
-            let position = check_unit(&units, &[], e.kind, &e.input, &e.output, Some(e.position))
+            let position = check_layout(&units, &[], e.kind, &e.input, &e.output, Some(e.position))
                 .map_err(|err| format!("surface {n}: {err}"))?;
+            // A keyboard on its Main port loads, not driven (owner, design
+            // Ruling 3): `wrong_keyboard_ports` says why.
+            let disabled = other_keyboard_port(e.kind, &e.input, &e.output).is_some();
             raws.insert(id.get(), raw);
-            units.push(Unit::new(id, e.kind, e.input, e.output, position));
+            let mut unit = Unit::new(id, e.kind, e.input, e.output, position);
+            unit.disabled = disabled;
+            units.push(unit);
         } else {
             let ports = ["input", "output"]
                 .iter()
@@ -2310,11 +2428,12 @@ fn enqueue(
 
 /// The surface whose saved input is the short name `key`'s source shares
 /// with others: it is not connected, and the source's messages reach no
-/// track ([`takes`]). Its ID and that name.
+/// track ([`takes`]). Its ID and that name. A unit that is not driven
+/// claims nothing, so it is never the one.
 pub(crate) fn shared_input(key: SourceKey) -> Option<(u32, String)> {
     let shared = key.shared?;
     let r = lock();
-    let is = |u: &&Unit| core_engine::input::port_key(&u.input) == shared;
+    let is = |u: &&Unit| !u.disabled && core_engine::input::port_key(&u.input) == shared;
     let u = r.units.iter().find(is)?;
     Some((u.id.get(), u.input.clone()))
 }
@@ -2340,6 +2459,22 @@ fn dropped() -> u64 {
 /// due their refresh from it (final review N1).
 pub(crate) fn focus(id: u64, maps: Vec<LearnMap>) -> bool {
     lock().focus(id, maps)
+}
+
+/// While `id` has the focus: `Some(first)` sets every Kontrol group's
+/// offset to `first` (clamped to `strips`) and refreshes the units of a
+/// group that moved; `None` moves nothing (slice s88 Task 5). False: not
+/// focused, so nothing changed.
+pub(crate) fn follow_mixer(id: u64, first: Option<usize>, strips: usize) -> bool {
+    let mut r = lock();
+    if r.focus != Some(id) {
+        return false;
+    }
+    r.following = first.is_some();
+    if let Some(first) = first {
+        r.follow(first, strips);
+    }
+    true
 }
 
 /// Steps 0–1 for session `id`: when focused, the 2 s port check; then the
@@ -2380,7 +2515,7 @@ pub(crate) fn sync_maps(id: u64, maps: &[LearnMap]) {
 /// document, not from the focused one's claims).
 pub(crate) fn would_listen(id: u64, port: &str) -> bool {
     let r = lock();
-    r.units.iter().any(|u| u.input == port)
+    r.units.iter().any(|u| !u.disabled && u.input == port)
         || r.learn.is_some()
         || r.commands.iter().any(|c| c.source.port == port)
         || r.session_maps
@@ -2401,14 +2536,14 @@ pub(crate) fn route_and_tick(
     now: Instant,
     strips: usize,
     current: &dyn Fn(AutomationTarget) -> Option<f64>,
-) -> Vec<Act> {
+) -> (Vec<Act>, Vec<usize>) {
     let mut r = lock();
     if r.focus != Some(id) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let mut out = r.route(strips, current);
     out.extend(r.tick(now, strips));
-    out
+    (out, std::mem::take(&mut r.scrolls))
 }
 
 /// Counts each refused message once in its unit's `ignored`.
@@ -2468,14 +2603,19 @@ pub(crate) fn learn_target(id: u64, t: AutomationTarget, text: String) {
 
 /// Feeds `bytes` to surface `surface` as if from its input (programmatic).
 /// True when the unit was never fed (it shows no strips yet). `Model` for
-/// an unknown surface, `Busy` when the queue is full.
+/// an unknown surface or one not driven, `Busy` when the queue is full.
 pub(crate) fn inject_unit(surface: u32, bytes: &[u8]) -> Result<bool, VizError> {
-    let (port, unfed) = lock()
+    let (port, unfed, disabled) = lock()
         .units
         .iter()
         .find(|u| u.id.get() == surface)
-        .map(|u| (u.input.clone(), u.fed.is_none()))
+        .map(|u| (u.input.clone(), u.fed.is_none(), u.disabled))
         .ok_or_else(|| crate::events::bad(&format!("there is no surface {surface}")))?;
+    if disabled {
+        return Err(crate::events::bad(&format!(
+            "surface {surface} is not driven"
+        )));
+    }
     if !enqueue(&port, None, bytes, 0, true) {
         return Err(VizError::Busy {
             message: "the surfaces' input queue is full".into(),
@@ -2581,6 +2721,10 @@ pub(crate) struct SessionSurfaces {
     pub events: Vec<SurfaceEventRow>,
     /// The app's selected strips (`set_surface_selection`).
     pub selection: Vec<StripId>,
+    /// The first strip the app's shown mixer shows (`set_surface_mixer`;
+    /// slice s88 Task 5): the Kontrols' banks start there while this
+    /// session has the surfaces.
+    pub mixer_first: Option<StripId>,
     /// Where the last skip or wind went, and when (surfaces clock).
     pub wind: Option<(Instant, i64)>,
     /// The existing automation, by (document version, sequence).
@@ -2962,6 +3106,32 @@ mod tests {
 
     fn fake(r: &mut Registry) -> &mut ports::FakePorts {
         r.ports.as_mut().unwrap().as_fake()
+    }
+
+    /// Slice s88 Task 2: a keyboard loaded on its Main port is connected
+    /// but never greeted and never due feedback; the MCU beside it is.
+    #[test]
+    fn a_keyboard_on_its_main_port_is_never_due() {
+        let main = "KONTROL S88 MK3 Main";
+        let text = serde_json::json!({
+            "version": 1,
+            "surfaces": [
+                {"id": 0, "kind": "mcu", "input": "I", "output": "O", "position": 0},
+                {"id": 1, "kind": "kontrol_mk3", "input": main, "output": main, "position": 0},
+            ],
+            "commands": [],
+        });
+        let (units, _, _) = parse_file(&text.to_string()).unwrap();
+        let mut r = registry();
+        r.units = units;
+        r.rebank();
+        r.refresh_and_check(now());
+        assert!(r.units.iter().all(|u| u.connected));
+        let due = r.due(now(), &[StripId(1)], &[]);
+        let ids: Vec<u32> = due.units.iter().map(|(id, _)| id.get()).collect();
+        assert_eq!(ids, vec![0], "the keyboard is never due");
+        assert!(!due.page);
+        assert!(fake(&mut r).take_sent(main).is_empty(), "never greeted");
     }
 
     #[test]
@@ -3396,6 +3566,38 @@ mod tests {
         let mut r = Registry::new();
         r.load_from(&path, now());
         assert!(r.loaded);
+        r.service(now());
+        r.service(now() + PORT_CHECK);
+        assert!(r.ports.is_none());
+        assert!(r.checked.is_none());
+        set_claims(Claims::default());
+    }
+
+    /// A keyboard saved on its Main port is not driven, so it alone hears
+    /// nothing: no transport is made at launch or by the port check (the
+    /// merge of slice 10r's learned-command transport with slice s88). Its
+    /// port is not claimed, so its keys reach the tracks and step entry's
+    /// played notes (which skip what [`takes`] takes).
+    #[test]
+    fn a_keyboard_not_driven_alone_makes_no_transport() {
+        let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let main = "KONTROL S88 MK3 Main";
+        let text = serde_json::json!({
+            "version": 1,
+            "surfaces": [
+                {"id": 1, "kind": "kontrol_mk3", "input": main, "output": main, "position": 0},
+            ],
+            "commands": [],
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, text.to_string()).unwrap();
+        let mut r = Registry::new();
+        r.load_from(&path, now());
+        assert_eq!(r.units.len(), 1, "the keyboard is kept");
+        assert!(r.units.iter().all(|u| u.disabled), "and not driven");
+        let key = SourceKey::from(core_engine::input::port_key(main));
+        assert!(!takes(key, &[0x90, 60, 100]), "its keys are not taken");
         r.service(now());
         r.service(now() + PORT_CHECK);
         assert!(r.ports.is_none());

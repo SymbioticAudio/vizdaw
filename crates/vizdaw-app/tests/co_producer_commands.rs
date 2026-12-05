@@ -529,3 +529,35 @@ fn the_fake_scripts_what_the_core_answers() {
     );
     assert!(f.co_producer_note("x".into()).is_err());
 }
+
+/// Slice s88 Task 10: a previewed loop range applies as the plan's one
+/// command, `seq` named, through the channel's run: one undo step "Set
+/// Loop Range", with Loop's switch left alone. (Its preview items are the
+/// core's: core-ffi `a_loop_range_previews_as_its_sequences_item`.)
+#[test]
+fn a_loop_range_applies_as_one_step() {
+    use vizdaw_app::DocumentModel;
+    use vizdaw_app::commands::run;
+    use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+    use vizdaw_ffi::selection::TickRange;
+    const BAR: i64 = 61_440;
+    let f = Arc::new(demo_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    f.clear_calls();
+    let args: Args = vec![int("seq", 3), int("start", 2 * BAR), int("end", 4 * BAR)];
+    let ran = run("transport.set_loop_range", &args, &mut m).unwrap();
+    assert_eq!(ran.undo.as_deref(), Some("Set Loop Range"));
+    let range = Some(TickRange {
+        start: 2 * BAR,
+        end: 4 * BAR,
+    });
+    assert_eq!(
+        f.edits(),
+        [EditCommand::Sequence {
+            edit: SequenceEdit::SetLoopRange { seq: 3, range },
+        }]
+    );
+    assert_eq!(f.calls(), ["edit"], "one step, Loop untouched");
+    assert_eq!(f.sequence_info(3).unwrap().loop_range, range);
+    assert!(!m.looping());
+}

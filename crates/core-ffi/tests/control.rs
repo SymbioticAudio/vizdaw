@@ -83,6 +83,7 @@ fn a_state_call_round_trips_as_typed_rows() {
         selected_seq: None,
         lanes: vec![],
         markers: vec![],
+        loop_range: None,
         destinations: vec![],
         alert: Some(AlertRow {
             title: "Play Failed".into(),
@@ -640,6 +641,7 @@ fn lanes_show_takes_input_and_monitor() {
         selected_seq: Some(seq),
         lanes,
         markers: vec![],
+        loop_range: None,
         destinations: vec![],
         alert: None,
     });
@@ -687,6 +689,7 @@ fn document_state_lanes_carry_kind() {
         selected_seq: Some(seq),
         lanes: session.lanes(seq).unwrap(),
         markers: vec![],
+        loop_range: None,
         destinations: vec![],
         alert: None,
     });
@@ -694,6 +697,35 @@ fn document_state_lanes_carry_kind() {
     assert_eq!(l[0]["kind"], json!("audio"));
     assert_eq!(l[1]["kind"], json!("instrument"));
     assert_eq!(l[2]["kind"], json!("midi"));
+}
+
+/// Slice s88 Task 9: `state.get document` carries the shown sequence's
+/// loop range, `{start, end}` in ticks, or `null` when none is set.
+#[test]
+fn document_state_carries_the_loop_range() {
+    let session = Session::new_demo().unwrap();
+    let doc = |loop_range| {
+        result_json(&ControlResult::Document {
+            doc: "D".into(),
+            path: None,
+            snapshot: session.snapshot().unwrap(),
+            selected_seq: None,
+            lanes: vec![],
+            markers: vec![],
+            loop_range,
+            destinations: vec![],
+            alert: None,
+        })
+    };
+    assert_eq!(doc(None)["loop_range"], Value::Null);
+    assert!(doc(None).as_object().unwrap().contains_key("loop_range"));
+    assert_eq!(
+        doc(Some(vizdaw_ffi::TickRange {
+            start: 61_440,
+            end: 122_880
+        }))["loop_range"],
+        json!({"start": 61_440, "end": 122_880})
+    );
 }
 
 /// Plan 5g-1b Task 4: `state.get document` lists the destinations with
@@ -721,6 +753,7 @@ fn document_state_reports_the_midi_mix_per_destination() {
         selected_seq: None,
         lanes: vec![],
         markers: vec![],
+        loop_range: None,
         destinations: vec![
             row(
                 4,
@@ -776,6 +809,7 @@ fn document_state_shows_outputs_and_synth_sounds() {
         selected_seq: Some(seq),
         lanes: lanes.clone(),
         markers: vec![],
+        loop_range: None,
         destinations: vec![row(1, Some(BuiltinSound::Drums)), row(2, None)],
         alert: None,
     });
@@ -882,6 +916,7 @@ fn surfaces_state_answers_in_the_channels_spelling() {
         connected: true,
         online: id == 0,
         ignored: 2,
+        driven: true,
     };
     let state = SurfaceStateRow {
         surfaces: vec![
@@ -1358,6 +1393,7 @@ fn document_state_reports_mpe_per_track_and_destination() {
         selected_seq: Some(seq),
         lanes,
         markers: vec![],
+        loop_range: None,
         destinations: vec![dest(4, Some(setting)), dest(5, None)],
         alert: None,
     });

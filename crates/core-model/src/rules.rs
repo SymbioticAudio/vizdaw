@@ -428,6 +428,9 @@ pub fn validate(doc: &Document) -> Vec<String> {
             push(check_positive("length", t), &ctx);
             push(check_ticks("length", t.0), &ctx);
         }
+        if let Some(r) = &s.loop_range {
+            push(r.check(), &ctx);
+        }
         if let Some(k) = &s.keyboard_slot {
             if !slots.insert(k.clone()) {
                 push(Err(ModelError::invalid("duplicate keyboard slot")), &ctx);

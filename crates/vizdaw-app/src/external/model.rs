@@ -311,7 +311,7 @@ impl DocumentModel {
                 x.retries.insert(region);
             }
             if announce && x.waiting.insert(region) {
-                self.status = Some(WAITING_MESSAGE.into());
+                self.say(WAITING_MESSAGE.into());
             }
             return outcome;
         }

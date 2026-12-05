@@ -6,7 +6,7 @@ mod support;
 
 use std::sync::Arc;
 
-use support::{demo_fake, four_four};
+use support::{FakeSession, demo_fake, four_four};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget};
 use vizdaw_app::list::{ListColumn, ListContext, ListKind, ListText};
@@ -18,6 +18,7 @@ use vizdaw_app::transport_fields::{
 };
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::events::{MeterEntryRow, TempoPointRow};
+use vizdaw_ffi::selection::TickRange;
 
 const BAR: i64 = 61_440;
 
@@ -30,12 +31,22 @@ fn the_fields_are_in_tab_order_with_swifts_titles() {
     use TransportField::*;
     assert_eq!(
         TransportField::ALL,
-        [Position, EditIn, EditOut, PunchIn, PunchOut]
+        [
+            Position, EditIn, EditOut, LoopStart, LoopEnd, PunchIn, PunchOut
+        ]
     );
     let titles: Vec<_> = TransportField::ALL.iter().map(|f| f.title()).collect();
     assert_eq!(
         titles,
-        ["Position", "Edit In", "Edit Out", "Punch In", "Punch Out"]
+        [
+            "Position",
+            "Edit In",
+            "Edit Out",
+            "Loop Start",
+            "Loop End",
+            "Punch In",
+            "Punch Out"
+        ]
     );
 }
 
@@ -114,7 +125,10 @@ fn tab_moves_through_the_shown_fields_with_punch() {
         Some(PunchOut),
         "Tab: Punch Out"
     );
-    assert_eq!(tab_target(&all, EditOut, false), Some(PunchIn));
+    assert_eq!(tab_target(&all, EditOut, false), Some(LoopStart));
+    assert_eq!(tab_target(&all, LoopStart, false), Some(LoopEnd));
+    assert_eq!(tab_target(&all, LoopEnd, false), Some(PunchIn));
+    assert_eq!(tab_target(&all, PunchIn, true), Some(LoopEnd), "Shift-Tab");
     assert_eq!(tab_target(&all, PunchOut, false), Some(Position), "round");
     assert_eq!(tab_target(&all, Position, true), Some(PunchOut));
     // An absent field's own two go round each other.
@@ -442,4 +456,144 @@ fn each_readout_edit_is_one_undo_step_of_the_lists_name() {
         assert_eq!(field_text(&m, f), was, "one step");
         assert!(!m.can_undo());
     }
+}
+
+fn loop_model(length: i64) -> (Arc<FakeSession>, DocumentModel) {
+    let f = Arc::new(demo_fake());
+    f.set_length(3, length);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    (f, m)
+}
+
+fn loop_of(m: &DocumentModel) -> Option<(i64, i64)> {
+    m.loop_range().map(|r| (r.start, r.end))
+}
+
+#[test]
+fn loop_fields_show_the_range_or_nothing() {
+    let (_f, mut m) = loop_model(10 * BAR);
+    assert_eq!(field_text(&m, TransportField::LoopStart), "");
+    assert_eq!(field_text(&m, TransportField::LoopEnd), "");
+    assert!(m.set_loop_range(
+        3,
+        Some(TickRange {
+            start: 2 * BAR,
+            end: 4 * BAR
+        })
+    ));
+    assert_eq!(field_text(&m, TransportField::LoopStart), "3.1.0");
+    assert_eq!(field_text(&m, TransportField::LoopEnd), "5.1.0");
+    assert_eq!(TransportField::LoopStart.title(), "Loop Start");
+    assert_eq!(TransportField::LoopEnd.title(), "Loop End");
+    assert_eq!(
+        item_holding(TransportField::LoopStart),
+        TransportItem::LoopFields
+    );
+    assert_eq!(
+        item_holding(TransportField::LoopEnd),
+        TransportItem::LoopFields
+    );
+}
+
+#[test]
+fn typing_loop_start_with_no_range_keeps_the_songs_end() {
+    let (_f, mut m) = loop_model(10 * BAR);
+    assert!(commit_field(&mut m, TransportField::LoopStart, "5"));
+    assert_eq!(loop_of(&m), Some((4 * BAR, 10 * BAR)));
+    let (_f, mut m) = loop_model(2 * BAR);
+    assert!(commit_field(&mut m, TransportField::LoopStart, "5"));
+    assert_eq!(
+        loop_of(&m),
+        Some((4 * BAR, 5 * BAR)),
+        "a bar when the song ends first"
+    );
+}
+
+#[test]
+fn typing_loop_end_with_no_range_starts_at_bar_one() {
+    let (_f, mut m) = loop_model(10 * BAR);
+    assert!(commit_field(&mut m, TransportField::LoopEnd, "9"));
+    assert_eq!(loop_of(&m), Some((0, 8 * BAR)));
+}
+
+#[test]
+fn loop_end_must_be_after_loop_start() {
+    let (f, mut m) = loop_model(10 * BAR);
+    assert!(m.set_loop_range(
+        3,
+        Some(TickRange {
+            start: 4 * BAR,
+            end: 8 * BAR
+        })
+    ));
+    let before = f.edits().len();
+    assert!(!commit_field(&mut m, TransportField::LoopEnd, "3"));
+    assert_eq!(m.status(), Some("Loop End must be after Loop Start."));
+    assert_eq!(f.edits().len(), before, "nothing is edited");
+    assert_eq!(loop_of(&m), Some((4 * BAR, 8 * BAR)));
+}
+
+#[test]
+fn loop_start_after_the_end_moves_the_end() {
+    let (_f, mut m) = loop_model(10 * BAR);
+    assert!(m.set_loop_range(
+        3,
+        Some(TickRange {
+            start: 4 * BAR,
+            end: 8 * BAR
+        })
+    ));
+    assert!(commit_field(&mut m, TransportField::LoopStart, "10"));
+    assert_eq!(loop_of(&m), Some((9 * BAR, 10 * BAR)));
+}
+
+#[test]
+fn the_loop_fields_leave_loop_alone() {
+    let (f, mut m) = loop_model(10 * BAR);
+    assert!(commit_field(&mut m, TransportField::LoopStart, "2"));
+    assert!(commit_field(&mut m, TransportField::LoopEnd, "6"));
+    assert!(
+        !f.calls().iter().any(|c| c.starts_with("set_loop(")),
+        "{:?}",
+        f.calls()
+    );
+}
+
+/// Final review I2: a Loop Start or Loop End field commits only to the
+/// sequence shown when it opened. With another shown by then (a menu
+/// bar's Back, the channel), it changes nothing, is done, and the status
+/// line says so in the readouts' words.
+#[test]
+fn a_loop_field_commits_only_to_the_sequence_it_opened_on() {
+    use vizdaw_app::transport_fields::commit_field_on;
+    let (f, mut m) = loop_model(10 * BAR);
+    assert!(m.set_loop_range(
+        3,
+        Some(TickRange {
+            start: 4 * BAR,
+            end: 8 * BAR
+        })
+    ));
+    let before = f.edits().len();
+    for field in [TransportField::LoopStart, TransportField::LoopEnd] {
+        m.select(Some(3));
+        let opened_on = m.selected_seq();
+        m.select(Some(1));
+        m.set_status(None);
+        assert!(commit_field_on(&mut m, field, "3", opened_on), "{field:?}");
+        assert_eq!(m.status(), Some(READOUT_GONE), "{field:?}");
+        assert_eq!(f.edits().len(), before, "{field:?}: {:?}", f.edits());
+        assert_eq!(m.loop_range(), None, "{field:?}: sequence 1 untouched");
+    }
+    m.select(Some(3));
+    assert_eq!(loop_of(&m), Some((4 * BAR, 8 * BAR)));
+    // Still shown: as `commit_field`.
+    let opened_on = m.selected_seq();
+    assert!(commit_field_on(
+        &mut m,
+        TransportField::LoopStart,
+        "3",
+        opened_on
+    ));
+    assert_eq!(loop_of(&m), Some((2 * BAR, 8 * BAR)));
 }

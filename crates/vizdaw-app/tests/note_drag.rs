@@ -123,8 +123,7 @@ impl Roll {
         let r = RollGeometry::rect(&self.note(id), &self.frame.axis, &self.frame.pitch);
         let y = r.y + r.height / 2.;
         match zone {
-            NoteZone::Start => Point { x: r.x + 2., y },
-            NoteZone::Middle => Point {
+            NoteZone::Move => Point {
                 x: r.x + r.width / 2.,
                 y,
             },
@@ -182,7 +181,7 @@ fn right_by(p: Point, dx: f32) -> Point {
 #[test]
 fn pressing_a_note_selects_and_sounds_it_until_release() {
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     assert_eq!(v.log(), ["on 60"]);
     assert_eq!(
@@ -204,10 +203,10 @@ fn pressing_a_note_selects_and_sounds_it_until_release() {
 #[test]
 fn shift_clicks_toggle_and_an_empty_click_clears() {
     let mut v = Roll::chords();
-    v.click(v.point(1, NoteZone::Middle), NONE);
-    v.click(v.point(2, NoteZone::Middle), SHIFT);
+    v.click(v.point(1, NoteZone::Move), NONE);
+    v.click(v.point(2, NoteZone::Move), SHIFT);
     assert_eq!(v.m.selection().events, [1, 2]);
-    v.click(v.point(1, NoteZone::Middle), SHIFT);
+    v.click(v.point(1, NoteZone::Move), SHIFT);
     assert_eq!(v.m.selection().events, [2]);
     let empty = Point { x: 700., y: 10. };
     v.click(empty, SHIFT);
@@ -219,7 +218,7 @@ fn shift_clicks_toggle_and_an_empty_click_clears() {
 #[test]
 fn a_rubber_band_selects_notes() {
     let mut v = Roll::chords();
-    let a = v.point(1, NoteZone::Start);
+    let a = v.point(1, NoteZone::Move);
     let b = v.point(2, NoteZone::End);
     // From empty space above E4 to below C4.
     let from = Point {
@@ -245,7 +244,7 @@ fn a_rubber_band_selects_notes() {
 #[test]
 fn an_empty_band_clears_unless_shift_adds() {
     let mut v = Roll::chords();
-    v.click(v.point(1, NoteZone::Middle), NONE);
+    v.click(v.point(1, NoteZone::Move), NONE);
     let (a, b) = (Point { x: 600., y: 5. }, Point { x: 700., y: 30. });
     v.down(a, SHIFT);
     v.drag(b, SHIFT);
@@ -264,7 +263,7 @@ fn the_hit_note_is_the_one_drawn_on_top() {
     f.set_events(3, 30, vec![note_row(4, 0, 40)]);
     let mut v = Roll::on(f, EditorTarget::Sequence { seq: 3 }, Some(vec![30, 31, 32]));
     v.m.roll_set_edit_lane(CHORDS);
-    let p = v.point(3, NoteZone::Middle);
+    let p = v.point(3, NoteZone::Move);
     v.click(p, NONE);
     assert_eq!(
         v.m.selection().events,
@@ -373,7 +372,7 @@ fn a_pencil_click_while_a_gesture_finishes_says_so_and_is_silent() {
 fn an_eraser_click_deletes_the_note() {
     let mut v = Roll::chords();
     v.m.set_tool(Tool::Eraser);
-    v.click(v.point(2, NoteZone::Middle), NONE);
+    v.click(v.point(2, NoteZone::Move), NONE);
     assert_eq!(v.f.edits(), [ev(EventEdit::Delete { events: vec![2] })]);
     assert!(v.begins().is_empty() && !v.m.gesture_open());
     assert!(v.log().is_empty(), "the eraser is silent");
@@ -383,8 +382,8 @@ fn an_eraser_click_deletes_the_note() {
 fn the_eraser_deletes_every_note_it_crosses() {
     let mut v = Roll::chords();
     v.m.set_tool(Tool::Eraser);
-    let a = v.point(1, NoteZone::Middle);
-    let b = v.point(2, NoteZone::Middle);
+    let a = v.point(1, NoteZone::Move);
+    let b = v.point(2, NoteZone::Move);
     v.down(a, NONE);
     v.drag(right_by(a, 10.), NONE);
     assert_eq!(
@@ -410,8 +409,8 @@ fn a_fast_eraser_drag_erases_the_notes_between_samples() {
     v.m.set_tool(Tool::Eraser);
     // A diagonal from below-left of C4 to above-right of E4: neither
     // sample lands on a note, the segment crosses both.
-    let a = v.point(1, NoteZone::Middle);
-    let b = v.point(2, NoteZone::Middle);
+    let a = v.point(1, NoteZone::Move);
+    let b = v.point(2, NoteZone::Move);
     let from = Point {
         x: a.x - (b.x - a.x) / 4.,
         y: a.y - (b.y - a.y) / 4.,
@@ -439,11 +438,11 @@ fn a_fast_eraser_drag_erases_the_notes_between_samples() {
 #[test]
 fn a_middle_drag_transposes_and_resounds_at_the_new_pitch() {
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     let up2 = up_by(p, 2., v.row());
     v.down(p, NONE);
     v.drag(up2, NONE);
-    assert_eq!(v.m.gesture().unwrap().label, "Transpose Notes");
+    assert_eq!(v.m.gesture().unwrap().label, "Move Notes");
     assert_eq!(
         v.f.gesture_edits().last(),
         Some(&ev(EventEdit::Nudge {
@@ -454,17 +453,14 @@ fn a_middle_drag_transposes_and_resounds_at_the_new_pitch() {
     );
     v.up(up2, NONE);
     assert!(!v.m.gesture_open());
-    assert_eq!(
-        v.m.snapshot().undo_label.as_deref(),
-        Some("Transpose Notes")
-    );
+    assert_eq!(v.m.snapshot().undo_label.as_deref(), Some("Move Notes"));
     assert_eq!(v.log(), ["on 60", "off 60", "on 62", "off 62"]);
 }
 
 #[test]
 fn an_option_start_drag_copies_in_time() {
     let mut v = Roll::chords();
-    let p = v.point(2, NoteZone::Start);
+    let p = v.point(2, NoteZone::Move);
     let right = right_by(p, 160.);
     v.down(p, OPTION);
     v.drag(right, OPTION);
@@ -483,7 +479,7 @@ fn an_option_start_drag_copies_in_time() {
 #[test]
 fn a_start_drag_moves_snapped_and_raw() {
     let mut v = Roll::chords();
-    let p = v.point(2, NoteZone::Start);
+    let p = v.point(2, NoteZone::Move);
     // +100 pt is 9 600 ticks: the start (15 360) goes to 24 960, nearest
     // quarter 30 720.
     let right = right_by(p, 100.);
@@ -510,7 +506,7 @@ fn a_start_drag_moves_snapped_and_raw() {
 fn dragging_a_selected_note_moves_the_selection() {
     let mut v = Roll::chords();
     v.m.roll_select(&[(CHORDS, 1), (CHORDS, 2)], false);
-    let p = v.point(2, NoteZone::Start);
+    let p = v.point(2, NoteZone::Move);
     v.down(p, NONE);
     v.drag(right_by(p, 160.), NONE);
     v.up(right_by(p, 160.), NONE);
@@ -525,7 +521,7 @@ fn dragging_a_selected_note_moves_the_selection() {
     );
     // An unselected note is selected alone first and dragged alone.
     v.m.roll_select(&[(CHORDS, 2)], false);
-    let p = v.point(1, NoteZone::Start);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(right_by(p, 160.), NONE);
     v.up(right_by(p, 160.), NONE);
@@ -584,7 +580,7 @@ fn an_end_drag_resizes() {
 fn a_group_transpose_clamps_across_lanes() {
     let mut v = Roll::on(roll_fake(), EditorTarget::Sequence { seq: 3 }, None);
     v.m.roll_select(&[(CHORDS, 1), (BASS, 3)], false);
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     let down50 = up_by(p, -50., v.row());
     v.down(p, NONE);
     v.drag(down50, NONE);
@@ -688,7 +684,7 @@ fn a_command_end_drag_sends_nothing() {
     assert!(v.f.gesture_edits().is_empty() && v.f.edits().is_empty());
     assert_eq!(v.log(), ["on 60", "off 60"]);
     // ⌘ elsewhere on a note is a plain drag.
-    let s = v.point(1, NoteZone::Start);
+    let s = v.point(1, NoteZone::Move);
     v.down(s, COMMAND);
     v.drag(right_by(s, 160.), COMMAND);
     v.up(right_by(s, 160.), COMMAND);
@@ -700,7 +696,7 @@ fn a_command_end_drag_sends_nothing() {
 #[test]
 fn escape_cancels_the_drag_and_silences() {
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(up_by(p, 3., v.row()), NONE);
     v.cancel();
@@ -728,7 +724,7 @@ fn escape_drops_a_rubber_band() {
 #[test]
 fn escape_aborts_a_final_edit_still_pending_on_busy() {
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(up_by(p, 1., v.row()), NONE);
     v.f.fail_next("edit_gesture", busy());
@@ -743,7 +739,7 @@ fn escape_aborts_a_final_edit_still_pending_on_busy() {
 #[test]
 fn a_note_drag_ends_its_sound_even_when_the_final_edit_waits() {
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(up_by(p, 1., v.row()), NONE);
     v.f.fail_next("edit_gesture", busy());
@@ -760,10 +756,7 @@ fn a_note_drag_ends_its_sound_even_when_the_final_edit_waits() {
         })),
         "the final target went through"
     );
-    assert_eq!(
-        v.m.snapshot().undo_label.as_deref(),
-        Some("Transpose Notes")
-    );
+    assert_eq!(v.m.snapshot().undo_label.as_deref(), Some("Move Notes"));
     assert_eq!(v.log(), ["on 60", "off 60", "on 61", "off 61"]);
 }
 
@@ -771,7 +764,7 @@ fn a_note_drag_ends_its_sound_even_when_the_final_edit_waits() {
 fn leaving_the_window_cancels_the_drag_and_silences() {
     // The view removed from its window (pane or document closed).
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(up_by(p, 3., v.row()), NONE);
     let o = v.m.roll_detached(&mut v.pointer, &v.frame);
@@ -784,7 +777,7 @@ fn leaving_the_window_cancels_the_drag_and_silences() {
 /// A transpose released while the final edit waits on Busy.
 fn released_on_busy() -> Roll {
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(up_by(p, 1., v.row()), NONE);
     v.f.fail_next("edit_gesture", busy());
@@ -816,16 +809,13 @@ fn deactivating_leaves_a_released_drag_pending_on_busy_to_the_tick() {
     v.m.tick();
     assert!(!v.m.gesture_open());
     assert_eq!(v.f.calls().last().unwrap(), "end_edit");
-    assert_eq!(
-        v.m.snapshot().undo_label.as_deref(),
-        Some("Transpose Notes")
-    );
+    assert_eq!(v.m.snapshot().undo_label.as_deref(), Some("Move Notes"));
 }
 
 #[test]
 fn deactivating_drops_a_held_press_and_silences() {
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(up_by(p, 3., v.row()), NONE);
     let o = v.m.roll_deactivated(&mut v.pointer, &v.frame);
@@ -848,7 +838,7 @@ fn deactivating_drops_a_held_press_and_silences() {
 #[test]
 fn a_refused_final_cancels_the_drag_and_says_why() {
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(up_by(p, 1., v.row()), NONE);
     v.f.fail_next(
@@ -869,7 +859,7 @@ fn a_refused_final_cancels_the_drag_and_says_why() {
 fn a_note_drag_while_a_gesture_finishes_says_so_and_silences() {
     let mut v = Roll::chords();
     assert!(v.m.begin_gesture("Move Notes", vec![(3, 31)]));
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     assert_eq!(v.log(), ["on 60"]);
     v.drag(up_by(p, 3., v.row()), NONE);
@@ -897,7 +887,7 @@ fn a_refused_begin_is_the_status_and_silences() {
             message: "Locked.".into(),
         },
     );
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(up_by(p, 3., v.row()), NONE);
     assert!(
@@ -914,7 +904,7 @@ fn an_eraser_click_while_a_gesture_finishes_says_so() {
     let mut v = Roll::chords();
     assert!(v.m.begin_gesture("Move Notes", vec![(3, 31)]));
     v.m.set_tool(Tool::Eraser);
-    v.click(v.point(1, NoteZone::Middle), NONE);
+    v.click(v.point(1, NoteZone::Move), NONE);
     assert_eq!(v.m.status(), Some(GESTURE_OPEN));
     assert!(v.f.edits().is_empty());
 }
@@ -922,7 +912,7 @@ fn an_eraser_click_while_a_gesture_finishes_says_so() {
 #[test]
 fn a_drag_whose_track_vanishes_is_cancelled() {
     let mut v = Roll::chords();
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.down(p, NONE);
     v.drag(up_by(p, 1., v.row()), NONE);
     let mut s = v.f.snap();
@@ -943,14 +933,18 @@ fn a_drag_whose_track_vanishes_is_cancelled() {
 #[test]
 fn the_cursor_follows_the_zone_and_is_an_arrow_over_the_ruler() {
     let v = Roll::chords();
-    assert_eq!(
-        v.m.roll_cursor(&v.frame, v.point(1, NoteZone::Start)),
-        CursorKind::OpenHand
-    );
-    assert_eq!(
-        v.m.roll_cursor(&v.frame, v.point(1, NoteZone::Middle)),
-        CursorKind::UpDown
-    );
+    let r = RollGeometry::rect(&v.note(1), &v.frame.axis, &v.frame.pitch);
+    for x in [r.x + 2., r.x + r.width / 2.] {
+        let p = Point {
+            x,
+            y: r.y + r.height / 2.,
+        };
+        assert_eq!(
+            v.m.roll_cursor(&v.frame, p),
+            CursorKind::OpenHand,
+            "the start edge and the middle both move"
+        );
+    }
     assert_eq!(
         v.m.roll_cursor(&v.frame, v.point(1, NoteZone::End)),
         CursorKind::ResizeRight
@@ -984,7 +978,7 @@ fn a_window_rolls_escape_leaves_another_slots_gesture_open() {
     assert!(!v.m.gesture_open());
     assert_eq!(v.f.calls().last().unwrap(), "abort_edit");
     // And a window's own drag is ended by the window's Escape.
-    let p = v.point(1, NoteZone::Middle);
+    let p = v.point(1, NoteZone::Move);
     v.m.roll_mouse_down_in(Window(w), &mut wp, &v.frame, p, 1, NONE);
     v.m.roll_mouse_drag_in(Window(w), &mut wp, &v.frame, up_by(p, 3., v.row()), NONE);
     assert!(v.m.gesture_open());

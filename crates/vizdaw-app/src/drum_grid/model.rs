@@ -121,6 +121,32 @@ impl DocumentModel {
         }
     }
 
+    /// Select All in `slot`'s Drum Grid: every hit of its drum tracks.
+    /// Whether there was anything to select.
+    pub fn drum_select_all_in(&mut self, slot: DetailSlot) -> bool {
+        let Some(seq) = self.drum_seq_in(slot) else {
+            return false;
+        };
+        let mut s = SelectionRow {
+            time_range: None,
+            lanes: vec![],
+            events: vec![],
+        };
+        for l in self.drum_lanes_in(slot).iter() {
+            let before = s.events.len();
+            s.events
+                .extend(l.rows.iter().flat_map(|r| r.hits.iter().map(|h| h.id)));
+            if s.events.len() > before {
+                s.lanes.push(LaneRef { seq, lane: l.lane });
+            }
+        }
+        if s.events.is_empty() {
+            return false;
+        }
+        self.set_selection(s);
+        true
+    }
+
     /// The drum tracks of the pane's sequence.
     pub fn drum_lanes(&self) -> Arc<[DrumLaneRow]> {
         self.drum_lanes_in(DetailSlot::Pane)
@@ -188,7 +214,7 @@ impl DocumentModel {
         let Some(message) = message else {
             return false;
         };
-        self.status = Some(message);
+        self.say(message);
         true
     }
 

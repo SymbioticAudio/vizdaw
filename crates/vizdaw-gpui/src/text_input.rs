@@ -163,10 +163,18 @@ impl TextInput {
         self.is_selecting = true;
         window.request_virtual_keyboard();
 
+        let at = self.index_for_mouse_position(event.position);
         if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.select_to(at, window, cx);
+        } else if event.click_count >= 3 {
+            self.move_to(0, window, cx);
+            self.select_to(self.content.len(), window, cx);
+        } else if event.click_count == 2 {
+            let run = word_range(&self.content, at);
+            self.move_to(run.start, window, cx);
+            self.select_to(run.end, window, cx);
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), window, cx)
+            self.move_to(at, window, cx)
         }
     }
 
@@ -830,6 +838,81 @@ impl TextInput {
     }
 }
 
+/// The run a double-click at byte `offset` selects: a word (letters,
+/// digits, underscore), a number (a decimal point inside it, and a leading
+/// sign when nothing word-like comes before the sign), or else the run of
+/// spaces, or of other characters, under the pointer. `offset` is the
+/// boundary the pointer is nearest to, so the character after it is
+/// tried first and then the one before. An empty text gives an empty run.
+fn word_range(text: &str, offset: usize) -> Range<usize> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    if chars.is_empty() {
+        return 0..0;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let is_sign = |c: char| matches!(c, '+' | '-' | '\u{2212}');
+    let at = |i: usize| chars.get(i).map(|&(_, c)| c);
+    // A point with a digit on a side belongs to the number.
+    let is_point = |i: usize| {
+        at(i) == Some('.')
+            && (at(i + 1).is_some_and(|c| c.is_ascii_digit())
+                || (i > 0 && at(i - 1).is_some_and(|c| c.is_ascii_digit())))
+    };
+    let in_word = |i: usize| at(i).is_some_and(is_word) || is_point(i);
+    // A sign directly before a number's first character.
+    let signs_number = |i: usize| {
+        at(i).is_some_and(is_sign) && in_word(i + 1) && (i == 0 || !at(i - 1).is_some_and(is_word))
+    };
+
+    let after = chars
+        .iter()
+        .position(|&(b, _)| b >= offset)
+        .unwrap_or(chars.len());
+    let mut i = if after < chars.len() {
+        after
+    } else {
+        chars.len() - 1
+    };
+    // At a boundary between a word and a space or sign, the character after
+    // wins only when it is part of a word or a number's sign.
+    if !(in_word(i) || signs_number(i)) && i == after && i > 0 && in_word(i - 1) {
+        i -= 1;
+    }
+    let (mut start, mut end);
+    if in_word(i) || signs_number(i) {
+        start = i;
+        end = i + 1;
+        if signs_number(i) {
+            end = i + 1;
+        } else {
+            while start > 0 && in_word(start - 1) {
+                start -= 1;
+            }
+            if start > 0 && signs_number(start - 1) {
+                start -= 1;
+            }
+        }
+        while end < chars.len() && in_word(end) {
+            end += 1;
+        }
+    } else {
+        let space = at(i).is_some_and(char::is_whitespace);
+        let same = |j: usize| {
+            at(j).is_some_and(|c| !in_word(j) && !signs_number(j) && c.is_whitespace() == space)
+        };
+        start = i;
+        end = i + 1;
+        while start > 0 && same(start - 1) {
+            start -= 1;
+        }
+        while end < chars.len() && same(end) {
+            end += 1;
+        }
+    }
+    let byte = |i: usize| chars.get(i).map_or(text.len(), |&(b, _)| b);
+    byte(start)..byte(end)
+}
+
 /// The field's key bindings, active only while a field has focus.
 pub fn bindings() -> Vec<KeyBinding> {
     let c = Some("TextInput");
@@ -852,4 +935,42 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", BackTab, c),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, c),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_range;
+
+    fn pick(text: &str, offset: usize) -> &str {
+        &text[word_range(text, offset)]
+    }
+
+    #[test]
+    fn a_number_takes_its_sign_and_point() {
+        for text in ["+4", "-12", "0.5", "\u{2212}3", "-0.25"] {
+            for offset in 0..=text.len() {
+                if text.is_char_boundary(offset) {
+                    assert_eq!(pick(text, offset), text, "{text} at {offset}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_is_alone_and_a_sign_after_a_word_is_not_its_own() {
+        assert_eq!(pick("lead synth", 2), "lead");
+        assert_eq!(pick("lead synth", 7), "synth");
+        assert_eq!(pick("lead synth", 10), "synth");
+        assert_eq!(pick("a_b-c", 1), "a_b");
+        assert_eq!(pick("a_b-c", 4), "c");
+        assert_eq!(pick("3 -4", 3), "-4");
+    }
+
+    #[test]
+    fn spaces_and_punctuation_select_their_own_run() {
+        assert_eq!(pick("ab   cd", 3), "   ");
+        assert_eq!(pick("ab, cd", 2), "ab");
+        assert_eq!(pick("ab,, cd", 3), ",,");
+        assert_eq!(pick("", 0), "");
+    }
 }

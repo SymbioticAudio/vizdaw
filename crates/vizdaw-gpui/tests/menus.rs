@@ -489,6 +489,13 @@ fn single_keys_are_off_in_text_fields() {
             assert_eq!(b.predicate().as_deref(), Some(&roll));
             continue;
         }
+        // The arrangement's Delete keys act only inside its canvas.
+        if b.action().name().starts_with("arrangement::") {
+            let canvas =
+                KeyBindingContextPredicate::parse(vizdaw_gpui::arrangement::CONTEXT).unwrap();
+            assert_eq!(b.predicate().as_deref(), Some(&canvas));
+            continue;
+        }
         // The Select and Modify panel's Return (Apply) acts only in it.
         if b.action().name().starts_with("modify_panel::") {
             let panel = KeyBindingContextPredicate::parse(menus::MODIFY_PANEL_CONTEXT).unwrap();
@@ -511,6 +518,10 @@ fn single_keys_are_off_in_text_fields() {
                 format!(
                     "StepEntry > {} && !TextInput",
                     vizdaw_gpui::list_editor::CONTEXT
+                ),
+                format!(
+                    "StepEntry > {} && !TextInput",
+                    vizdaw_gpui::arrangement::CONTEXT
                 ),
             ]
             .map(|c| KeyBindingContextPredicate::parse(&c).unwrap());

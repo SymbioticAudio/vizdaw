@@ -7,7 +7,7 @@ use crate::ids::{AnyId, SeqId};
 use crate::lane::{DrumLayout, Lane, Take};
 use crate::meter::MeterMap;
 use crate::rules::references_to;
-use crate::sequence::{KeySlot, Marker, SeqKind, SeqLength, Sequence};
+use crate::sequence::{KeySlot, LoopRange, Marker, SeqKind, SeqLength, Sequence};
 use crate::tempo::TempoMap;
 use crate::time::Tick;
 use im::Vector;
@@ -96,6 +96,13 @@ pub enum SequenceCmd {
         /// New comment.
         comment: String,
     },
+    /// Set or clear the loop range (`None` clears it).
+    SetLoopRange {
+        /// Target.
+        seq: SeqId,
+        /// New range.
+        range: Option<LoopRange>,
+    },
 }
 
 impl SequenceCmd {
@@ -114,6 +121,7 @@ impl SequenceCmd {
             SequenceCmd::SetStartOffset { .. } => "Set Start Offset",
             SequenceCmd::SetLength { .. } => "Set Sequence Length",
             SequenceCmd::SetComment { .. } => "Set Comment",
+            SequenceCmd::SetLoopRange { .. } => "Set Loop Range",
         }
     }
 }
@@ -252,6 +260,13 @@ pub(crate) fn apply(d: &mut Document, cmd: &SequenceCmd, r: &mut Report) -> Resu
             d.seq_mut(*seq)?.length = *length;
         }
         SequenceCmd::SetComment { seq, comment } => d.seq_mut(*seq)?.comment = comment.clone(),
+        SequenceCmd::SetLoopRange { seq, range } => {
+            d.sequence(*seq)?;
+            if let Some(r) = range {
+                r.check()?;
+            }
+            d.seq_mut(*seq)?.loop_range = *range;
+        }
     }
     Ok(())
 }

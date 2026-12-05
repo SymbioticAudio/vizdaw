@@ -67,7 +67,7 @@ fn presets_make_their_tasks_command() {
     let change = ModifyRow::Change {
         target: ValueTargetRow::Velocity,
         op: ChangeOpRow::Add,
-        amount: AmountRow::Constant { value: 0 },
+        amount: AmountRow::Constant { value: 10 * 512 },
     };
     assert_eq!(
         ModifyConfig::preset(PanelTask::Change, None).modify.op,

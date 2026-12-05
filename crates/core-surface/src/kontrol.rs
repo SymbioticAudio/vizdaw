@@ -187,6 +187,21 @@ pub fn is_daw_port(name: &str) -> bool {
     ["KONTROL", "MK3", "DAW"].iter().all(|w| words.contains(w))
 }
 
+/// Whether a port name is one of a Kontrol S-Series MK3's other ports (Main,
+/// MIDI 2.0, Ext…): its words include `KONTROL`, `MK3` and the keyboard's
+/// size (`S49`, `S61` or `S88`), but not `DAW`. Another MK3 unit of the
+/// line (no size word) is not the keyboard.
+pub fn is_other_keyboard_port(name: &str) -> bool {
+    let up = name.to_uppercase();
+    let words: Vec<&str> = up
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    ["KONTROL", "MK3"].iter().all(|w| words.contains(w))
+        && ["S49", "S61", "S88"].iter().any(|w| words.contains(w))
+        && !words.contains(&"DAW")
+}
+
 /// `x` as a 7-bit value (at most 127).
 fn b7(x: usize) -> u8 {
     u8::try_from(x.min(127)).unwrap_or(127)
@@ -596,8 +611,10 @@ impl Kontrol {
                         if mode == Mode::Mixer {
                             self.page = None;
                         }
-                        self.refresh();
                     }
+                    // The keyboard may have dropped its screens: every report
+                    // is answered with the full state.
+                    self.refresh();
                 }
                 _ => self.ignore(),
             },

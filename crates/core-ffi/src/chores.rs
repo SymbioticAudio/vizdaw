@@ -1,5 +1,6 @@
 //! Co-Producer's note chores and markers (plan 8c Task 2; Rulings 2 and
-//! 4): the core-model command each of [`CHORE_IDS`] builds from its
+//! 4), and Insert Tempo and Meter Change (slice s88 Task 10b): the
+//! core-model command each of [`CHORE_IDS`] builds from its
 //! registry arguments. The preview (`co_producer::preview_items`) and the
 //! apply (`Session::run_chore`) both build through [`command_for`], so
 //! what the composer says yes to is what runs. Every argument is hostile:
@@ -16,12 +17,15 @@ use core_control::request::ExportWhat;
 use core_model::command::{Command, SequenceCmd};
 use core_model::document::Document;
 use core_model::ids::{LaneId, SeqId, StripId};
+use core_model::meter::{Meter, MeterEntry, MeterMap};
 use core_model::modify::{Modify, Quantize, Transpose, ValueOp};
 use core_model::sequence::Marker;
+use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::Tick;
 use std::path::Path;
 
-/// The six chores: three note chores, then the marker commands.
+/// The eight chores: three note chores, the marker commands, then Insert
+/// Tempo Change and Insert Meter Change (slice s88 Task 10b).
 pub const CHORE_IDS: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
@@ -29,6 +33,8 @@ pub const CHORE_IDS: &[&str] = &[
     "marker.add",
     "marker.rename",
     "marker.remove",
+    "transport.insert_tempo",
+    "transport.insert_meter",
 ];
 
 /// The chores a preview can list (all but `marker.add`, which only adds).
@@ -38,6 +44,8 @@ pub const PREVIEWABLE_CHORES: &[&str] = &[
     "modify.velocity_notes",
     "marker.rename",
     "marker.remove",
+    "transport.insert_tempo",
+    "transport.insert_meter",
 ];
 
 fn bad(message: impl Into<String>) -> VizError {
@@ -174,6 +182,104 @@ fn marker_at(
         })
 }
 
+/// An insert's `tick`: given (the app fills it in), and not before bar 1.
+fn insert_tick(id: &str, args: &[(String, ArgValue)]) -> Result<Tick, VizError> {
+    let tick = need_int(id, args, "tick")?;
+    if tick < 0 {
+        return Err(out_of_range(id, "tick"));
+    }
+    Ok(Tick(tick))
+}
+
+/// Insert Tempo Change (slice s88 Task 10b): a point at `tick`, with no
+/// ramp, at `bpm` or else at the tempo of the last point at or before
+/// `tick` (the List's rule). With `bpm`, a point already at `tick` takes
+/// it; without, that is refused.
+fn insert_tempo(
+    id: &str,
+    args: &[(String, ArgValue)],
+    seq: SeqId,
+    map: &TempoMap,
+) -> Result<Command, VizError> {
+    let tick = insert_tick(id, args)?;
+    let bpm = match args.iter().find(|(n, _)| n == "bpm") {
+        None => None,
+        Some((_, ArgValue::Text(t))) => {
+            let v = core_control::registry::stems_tempo(t)
+                .map_err(|m| bad(format!("{id}: `bpm` {m}")))?;
+            // 5 to 999: always a u32.
+            Some(Bpm((v * 1000.0).round() as u32))
+        }
+        Some(_) => return Err(bad(format!("{id}: give `bpm` as text"))),
+    };
+    let mut points: Vec<TempoPoint> = map.points().iter().copied().collect();
+    match (points.iter_mut().find(|p| p.tick == tick), bpm) {
+        (Some(p), Some(bpm)) => p.bpm = bpm,
+        (Some(_), None) => return Err(bad("There is already a tempo change there.")),
+        (None, _) => {
+            let in_force = points
+                .iter()
+                .rev()
+                .find(|p| p.tick <= tick)
+                .map_or(Bpm::whole(120), |p| p.bpm);
+            let at = points.partition_point(|p| p.tick < tick);
+            points.insert(
+                at,
+                TempoPoint {
+                    tick,
+                    bpm: bpm.unwrap_or(in_force),
+                    ramp: false,
+                },
+            );
+        }
+    }
+    Ok(Command::Sequence(SequenceCmd::SetTempo {
+        seq,
+        tempo: TempoMap::new(points)?,
+    }))
+}
+
+/// Insert Meter Change (slice s88 Task 10b): an entry on the barline at
+/// or after `tick`, with `meter` or else the meter in force there, and the
+/// key in force there. A barline that has one already is
+/// [`METER_TAKEN`].
+fn insert_meter(
+    id: &str,
+    args: &[(String, ArgValue)],
+    seq: SeqId,
+    map: &MeterMap,
+) -> Result<Command, VizError> {
+    let tick = insert_tick(id, args)?;
+    let at = map.barline_at_or_after(tick);
+    let in_force = map.entry_at(at);
+    let meter = match args.iter().find(|(n, _)| n == "meter") {
+        None => in_force.meter,
+        Some((_, ArgValue::Text(t))) => {
+            let (num, den) = core_control::starter::meter_text(t)
+                .map_err(|m| bad(format!("{id}: `meter` {m}")))?;
+            Meter { num, den }
+        }
+        Some(_) => return Err(bad(format!("{id}: give `meter` as text"))),
+    };
+    let mut entries: Vec<MeterEntry> = map.entries().iter().copied().collect();
+    if entries.iter().any(|e| e.tick == at) {
+        return Err(bad(METER_TAKEN));
+    }
+    let i = entries.partition_point(|e| e.tick < at);
+    entries.insert(
+        i,
+        MeterEntry {
+            tick: at,
+            meter,
+            key: in_force.key,
+        },
+    );
+    Ok(Command::Sequence(SequenceCmd::SetMeter {
+        seq,
+        meter: MeterMap::new(entries)?,
+    }))
+}
+
 /// The core-model command for one of [`CHORE_IDS`], built from `doc`
 /// (markers need it). `Model` for an unknown ID, a missing or wrong
 /// argument, a sequence `doc` lacks, a marker index past the end, or a
@@ -202,6 +308,11 @@ pub fn command_for(
     let s = doc
         .sequence(seq)
         .map_err(|_| bad(format!("There is no sequence {}.", seq.0)))?;
+    match id {
+        "transport.insert_tempo" => return insert_tempo(id, args, seq, &s.tempo),
+        "transport.insert_meter" => return insert_meter(id, args, seq, &s.meter),
+        _ => {}
+    }
     let mut markers: Vec<Marker> = s.markers.iter().cloned().collect();
     match id {
         "marker.add" => {
@@ -249,9 +360,15 @@ pub fn label(id: &str, cmd: &Command) -> String {
         "marker.add" => "Add Marker".into(),
         "marker.rename" => "Rename Marker".into(),
         "marker.remove" => "Remove Marker".into(),
+        "transport.insert_tempo" => "Insert Tempo Change".into(),
+        "transport.insert_meter" => "Insert Meter Change".into(),
         _ => cmd.name().into(),
     }
 }
+
+/// Insert Meter Change where the barline already has a meter change
+/// (slice s88 Task 10b; the List's own refusal too).
+pub const METER_TAKEN: &str = "There is already a meter change at the next barline.";
 
 /// Stems with no strip that plays audio (Ruling 1).
 pub const NOTHING_TO_BOUNCE: &str = "There is nothing to bounce: no strip plays audio.";

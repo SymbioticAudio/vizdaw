@@ -20,7 +20,8 @@ use vizdaw_ffi::co_producer::{CoProducerApproval, CoProducerRequestRow, PlannedR
 use vizdaw_ffi::control::{ControlArg, ControlValue, ExportWhatRow};
 use vizdaw_ffi::drum::{DrumEdit, DrumHitRow, DrumLaneRow, DrumRowRow};
 use vizdaw_ffi::edit::{
-    EditCommand, LaneEdit, LaneInputRow, LaneRef, MonitorModeRow, ReferenceEdit, ViewFilterRow,
+    EditCommand, LaneEdit, LaneInputRow, LaneRef, MonitorModeRow, ReferenceEdit, SequenceEdit,
+    ViewFilterRow,
 };
 use vizdaw_ffi::events::AutomationTargetRow;
 use vizdaw_ffi::events::{
@@ -88,6 +89,9 @@ struct State {
     span: Option<TickRange>,
     marker_ticks: Vec<i64>,
     infos: HashMap<u64, SequenceInfo>,
+    /// Each loop range edit's sequence and the range it replaced, for
+    /// Undo (the fake keeps no other undo).
+    loop_undo: Vec<(u64, Option<TickRange>)>,
     blocks: HashMap<(u64, u64), Vec<BlockRow>>,
     events: HashMap<(u64, u64), Vec<EventRow>>,
     plays_from: Vec<(u64, i64, Option<i64>)>,
@@ -140,6 +144,7 @@ struct State {
     heard_calls: Vec<Vec<AutomationTargetRow>>,
     mode_calls: Vec<(Vec<u64>, AutomationModeRow)>,
     surface_selections: Vec<Vec<u64>>,
+    surface_mixers: Vec<Option<u64>>,
     /// Every `idle`.
     idle_calls: usize,
     run_mixers: Vec<(String, Vec<ControlArg>)>,
@@ -694,6 +699,7 @@ impl FakeSession {
             span: None,
             marker_ticks: vec![],
             infos: HashMap::new(),
+            loop_undo: vec![],
             blocks: HashMap::new(),
             events: HashMap::new(),
             plays_from: vec![],
@@ -749,6 +755,7 @@ impl FakeSession {
             heard_calls: vec![],
             mode_calls: vec![],
             surface_selections: vec![],
+            surface_mixers: vec![],
             idle_calls: 0,
             run_mixers: vec![],
             holders: vec![],
@@ -1196,6 +1203,7 @@ impl FakeSession {
                 minor: false,
             }],
             markers: vec![],
+            loop_range: None,
             generated: false,
         })
     }
@@ -1229,6 +1237,76 @@ impl FakeSession {
         };
         let at = info.markers.partition_point(|m| m.tick <= tick);
         info.markers.insert(at, MarkerRow { tick, name });
+        s.infos.insert(seq, info);
+    }
+
+    /// Insert Tempo Change or Insert Meter Change, as the core makes it
+    /// (slice s88 Task 10b): a tempo point at `tick` (at `bpm`, else the
+    /// tempo there), or a meter entry on the barline at or after `tick`
+    /// (at `meter`, else the meter there). The fake refuses nothing.
+    fn insert_map_change(s: &mut State, id: &str, args: &[ControlArg]) {
+        let int = |n: &str| {
+            args.iter()
+                .find(|a| a.name == n)
+                .and_then(|a| match a.value {
+                    ControlValue::Int { value } => Some(value),
+                    _ => None,
+                })
+        };
+        let text = |n: &str| {
+            args.iter()
+                .find(|a| a.name == n)
+                .and_then(|a| match &a.value {
+                    ControlValue::Text { value } => Some(value.clone()),
+                    _ => None,
+                })
+        };
+        let (Some(seq), Some(tick)) = (int("seq"), int("tick")) else {
+            return;
+        };
+        let Ok(seq) = u64::try_from(seq) else {
+            return;
+        };
+        let Ok(mut info) = Self::info_of(s, seq) else {
+            return;
+        };
+        if id == "transport.insert_tempo" {
+            let in_force = info
+                .tempo
+                .iter()
+                .rev()
+                .find(|p| p.tick <= tick)
+                .map_or(120., |p| p.bpm);
+            let bpm = text("bpm").and_then(|t| t.parse().ok()).unwrap_or(in_force);
+            info.tempo.retain(|p| p.tick != tick);
+            let at = info.tempo.partition_point(|p| p.tick < tick);
+            info.tempo.insert(
+                at,
+                TempoPointRow {
+                    tick,
+                    bpm,
+                    ramp: false,
+                },
+            );
+        } else {
+            let bar = crate::arrangement::bar_at(tick, &info.meter);
+            let at = if tick == bar.start {
+                tick
+            } else {
+                bar.start + bar.length
+            };
+            let mut entry = MeterEntryRow {
+                tick: at,
+                ..bar.meter
+            };
+            if let Some((num, den)) = text("meter").as_deref().and_then(|t| t.split_once('/')) {
+                entry.num = num.parse().unwrap_or(entry.num);
+                entry.den = den.parse().unwrap_or(entry.den);
+            }
+            info.meter.retain(|e| e.tick != at);
+            let i = info.meter.partition_point(|e| e.tick < at);
+            info.meter.insert(i, entry);
+        }
         s.infos.insert(seq, info);
     }
 
@@ -1468,6 +1546,11 @@ impl FakeSession {
     /// Every `set_surface_selection(strips)`.
     pub fn surface_selections(&self) -> Vec<Vec<u64>> {
         self.st().surface_selections.clone()
+    }
+
+    /// Every `set_surface_mixer(first)`.
+    pub fn surface_mixers(&self) -> Vec<Option<u64>> {
+        self.st().surface_mixers.clone()
     }
 
     /// The holder of every gesture phase the session took, in order.
@@ -2605,13 +2688,32 @@ impl DocSession for FakeSession {
         if let Some(e) = s.step_error.clone() {
             return Err(e);
         }
+        // As the core's: a recording's group undoes only its own steps,
+        // and a loop range step cannot be one of them.
+        if s.rec.pass.is_some() && s.snap.undo_label.as_deref() == Some("Set Loop Range") {
+            return Err(VizError::Model {
+                message: "invalid: nothing to undo".into(),
+            });
+        }
         s.calls.push("undo".into());
+        // Like the core: undoing a loop range step puts the old range back.
+        if s.snap.undo_label.as_deref() == Some("Set Loop Range")
+            && let Some((seq, range)) = s.loop_undo.pop()
+            && let Some(info) = s.infos.get_mut(&seq)
+        {
+            info.loop_range = range;
+        }
         Ok(Self::command_result(&mut s))
     }
     fn redo(&self) -> Result<DocSnapshot, VizError> {
         let mut s = self.st();
         if let Some(e) = s.step_error.clone() {
             return Err(e);
+        }
+        if s.rec.pass.is_some() && s.snap.redo_label.as_deref() == Some("Set Loop Range") {
+            return Err(VizError::Model {
+                message: "invalid: nothing to redo".into(),
+            });
         }
         s.calls.push("redo".into());
         Ok(Self::command_result(&mut s))
@@ -2782,6 +2884,13 @@ impl DocSession for FakeSession {
                 message: vizdaw_ffi::session::RECORDING_LANES.into(),
             });
         }
+        // As the core's: the loop range waits for Stop, with its own words
+        // (slice s88 preflight F8).
+        if s.rec.pass.is_some() && vizdaw_ffi::edit::sets_loop_range(&cmd) {
+            return Err(VizError::Busy {
+                message: vizdaw_ffi::session::RECORDING_LOOP.into(),
+            });
+        }
         // Select and Modify, as the core's: templates by name, the last
         // modification for Modify Again.
         match &cmd {
@@ -2824,6 +2933,9 @@ impl DocSession for FakeSession {
                 ReferenceEdit::Flatten { .. } => "Flatten Reference",
                 ReferenceEdit::SetParams { .. } => "Set Reference Parameters",
             }),
+            EditCommand::Sequence {
+                edit: SequenceEdit::SetLoopRange { .. },
+            } => Some("Set Loop Range"),
             _ => None,
         };
         // Like the core: marking a lane gives it (or takes away) its drum
@@ -2898,6 +3010,32 @@ impl DocSession for FakeSession {
                         .retain(|r| !(r.seq == *seq && r.lane == *lane));
                 }
                 _ => {}
+            }
+        }
+        // As the core's: the tempo, meter and marker maps and the loop
+        // range take the edit, so the next `sequence_info` answers with it.
+        if let EditCommand::Sequence { edit } = &cmd {
+            let seq = match edit {
+                SequenceEdit::SetTempo { seq, .. }
+                | SequenceEdit::SetMeter { seq, .. }
+                | SequenceEdit::SetMarkers { seq, .. }
+                | SequenceEdit::SetLoopRange { seq, .. } => Some(*seq),
+                _ => None,
+            };
+            if let Some(seq) = seq
+                && let Ok(mut info) = Self::info_of(&s, seq)
+            {
+                match edit {
+                    SequenceEdit::SetTempo { tempo, .. } => info.tempo = tempo.clone(),
+                    SequenceEdit::SetMeter { meter, .. } => info.meter = meter.clone(),
+                    SequenceEdit::SetMarkers { markers, .. } => info.markers = markers.clone(),
+                    SequenceEdit::SetLoopRange { range, .. } => {
+                        s.loop_undo.push((seq, info.loop_range));
+                        info.loop_range = *range;
+                    }
+                    _ => {}
+                }
+                s.infos.insert(seq, info);
             }
         }
         s.edits.push(cmd);
@@ -3498,6 +3636,12 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "set_surface_selection")?;
         s.surface_selections.push(strips);
+        Ok(())
+    }
+    fn set_surface_mixer(&self, first: Option<u64>) -> Result<(), VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "set_surface_mixer")?;
+        s.surface_mixers.push(first);
         Ok(())
     }
     fn add_insert(
@@ -4565,15 +4709,34 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "run_chore")?;
         s.calls.push(format!("run_chore({id})"));
-        // The core names a marker chore's undo step (`FFI/session.rs`).
+        // As the core's: a tempo or meter insert waits for Stop (slice s88
+        // final review I1).
+        if s.rec.pass.is_some()
+            && matches!(
+                id.as_str(),
+                "transport.insert_tempo" | "transport.insert_meter"
+            )
+        {
+            return Err(VizError::Busy {
+                message: vizdaw_ffi::session::RECORDING_TEMPO.into(),
+            });
+        }
+        // The core names a marker chore's and an insert's undo step
+        // (`FFI/session.rs`).
         let label = match id.as_str() {
             "marker.add" => Some("Add Marker"),
             "marker.rename" => Some("Rename Marker"),
             "marker.remove" => Some("Remove Marker"),
+            "transport.insert_tempo" => Some("Insert Tempo Change"),
+            "transport.insert_meter" => Some("Insert Meter Change"),
             _ => None,
         };
-        if id == "marker.add" {
-            Self::add_marker(&mut s, &args);
+        match id.as_str() {
+            "marker.add" => Self::add_marker(&mut s, &args),
+            "transport.insert_tempo" | "transport.insert_meter" => {
+                Self::insert_map_change(&mut s, &id, &args);
+            }
+            _ => {}
         }
         s.rec.chores.push((id, args));
         Self::command_result(&mut s);
@@ -5493,6 +5656,7 @@ pub fn four_four(seq: u64) -> SequenceInfo {
             minor: false,
         }],
         markers: vec![],
+        loop_range: None,
         generated: false,
     }
 }
@@ -6602,6 +6766,7 @@ impl CoreCalls for FakeCore {
             connected: true,
             online: false,
             ignored: 0,
+            driven: true,
         };
         let at = s.surfaces.rows.partition_point(|r| r.id < id);
         s.surfaces.rows.insert(at, row);

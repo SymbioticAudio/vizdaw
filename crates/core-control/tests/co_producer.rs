@@ -144,6 +144,9 @@ const CHANGE: &[&str] = &[
     "mixer.assign_vca",
     "mixer.unassign_vca",
     "mixer.set_vca",
+    "transport.set_loop_range",
+    "transport.insert_tempo",
+    "transport.insert_meter",
 ];
 const REMOVE: &[&str] = &[
     "track.delete",
@@ -157,6 +160,7 @@ const REMOVE: &[&str] = &[
     "mixer.remove_bus",
     "mixer.delete_group",
     "mixer.delete_vca",
+    "transport.clear_loop_range",
 ];
 /// Spec §6.5's refused commands (the layout `ui.*` included).
 const SPEC_REFUSED: &[&str] = &[
@@ -172,7 +176,6 @@ const SPEC_REFUSED: &[&str] = &[
     "record.recover",
     "file.close",
     "file.save_as",
-    "plugins.install_multiq",
     "plugins.new_channel_eq",
     "audio.set",
     "ui.theme",
@@ -216,8 +219,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        240,
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems"
+        245 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -231,6 +234,12 @@ fn every_command_has_the_spec_class() {
     for id in SPEC_REFUSED {
         assert_eq!(registry::find(id).unwrap().class, Class::Refused, "{id}");
     }
+    // plugins.install_multiq is refused too, and exists only with the
+    // `multiq-install` feature (hidden until a Developer ID, 2026-12-04).
+    assert_eq!(
+        registry::find("plugins.install_multiq").map(|c| c.class),
+        cfg!(feature = "multiq-install").then_some(Class::Refused)
+    );
     // The families are whole: ten of each locator, eight Modify, six modes.
     let count = |p: &str| COMMANDS.iter().filter(|c| c.id.starts_with(p)).count();
     assert_eq!(count("locator.go_"), 10);
@@ -1711,6 +1720,10 @@ fn chore_commands_have_their_class() {
             "mixer.unassign_vca",
             "mixer.set_vca",
             "mixer.delete_vca",
+            "transport.set_loop_range",
+            "transport.clear_loop_range",
+            "transport.insert_tempo",
+            "transport.insert_meter",
         ]
     );
 }
@@ -2856,8 +2869,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        43,
-        "8e adds automation.write; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument"
+        47,
+        "8e adds automation.write; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]
@@ -3757,5 +3770,237 @@ fn vca_automation_is_refused_plainly() {
     for odd in ["vca:", "vca:x", "vca:1:2", "VCA:1"] {
         let m = registry::automation_target(odd).unwrap_err();
         assert!(m.starts_with("must be fader:"), "{odd}: {m}");
+    }
+}
+
+/// Slice s88 Task 10: the loop range's set and clear preview, each naming
+/// its sequence; Set Loop to Selection is the composer's alone.
+#[test]
+fn loop_range_commands_preview_with_a_sequence() {
+    const SET: &str = "transport.set_loop_range";
+    const CLEAR: &str = "transport.clear_loop_range";
+    for (id, class, title, menu_item) in [
+        (SET, Class::Change, "Set Loop Range", false),
+        (CLEAR, Class::Remove, "Clear Loop Range", true),
+        (
+            "transport.loop_to_selection",
+            Class::Refused,
+            "Set Loop to Selection",
+            true,
+        ),
+    ] {
+        let c = registry::find(id).unwrap();
+        assert_eq!((c.class, c.menu, c.title), (class, "Transport", title));
+        assert_eq!(c.menu_item, menu_item, "{id}");
+        assert!(c.document, "{id}");
+        assert_eq!(c.shortcut, None, "{id}");
+    }
+    // Right after Loop, in this order.
+    let ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).collect();
+    let at = ids.iter().position(|i| *i == "transport.loop").unwrap();
+    assert_eq!(
+        ids[at + 1..at + 4],
+        [SET, CLEAR, "transport.loop_to_selection"]
+    );
+    let names = |id: &str| -> Vec<(&str, bool)> {
+        registry::find(id)
+            .unwrap()
+            .params
+            .iter()
+            .map(|p| (p.name, p.required))
+            .collect()
+    };
+    assert_eq!(names(SET), [("seq", false), ("start", true), ("end", true)]);
+    assert_eq!(names(CLEAR), [("seq", false)]);
+    assert!(names("transport.loop_to_selection").is_empty());
+
+    for id in [SET, CLEAR] {
+        assert!(PREVIEWABLE.contains(&id), "{id}");
+    }
+    assert!(!PREVIEWABLE.contains(&"transport.loop_to_selection"));
+    let set = json!({"seq": 0, "start": 2 * 61_440, "end": 4 * 61_440});
+    let clear = json!({"seq": 0});
+    for (id, params) in [(SET, set.clone()), (CLEAR, clear.clone())] {
+        assert_eq!(
+            preview(json!([{"id": id, "params": params}])),
+            Ok(()),
+            "{id}"
+        );
+        let m = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::NotAllowed,
+        );
+        assert_eq!(
+            m,
+            format!(
+                "{id} changes your work: preview it with co_producer.preview and apply it with the composer's yes."
+            )
+        );
+    }
+    // Without `seq` a plan could land on whichever sequence is shown.
+    for (id, params) in [
+        (SET, json!({"start": 0, "end": 61_440})),
+        (CLEAR, json!({})),
+    ] {
+        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{id}: {}", e.message);
+        assert_eq!(e.message, format!("{id}: name the sequence's `seq`"));
+    }
+    let m = assert_code(
+        "command.run",
+        json!({"id": "transport.loop_to_selection"}),
+        ErrorCode::NotAllowed,
+    );
+    assert_eq!(m, "Co-Producer cannot run transport.loop_to_selection.");
+    let e = preview(json!([{"id": "transport.loop_to_selection"}])).unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotAllowed);
+    assert_eq!(
+        e.message,
+        "Co-Producer cannot run transport.loop_to_selection."
+    );
+    // Hostile ends are refused before the app sees them.
+    let mut cases = Vec::new();
+    for name in ["start", "end"] {
+        cases.push(with(&set, name, Value::Null));
+        for bad in [json!(-1), json!("0"), json!(2.5), json!((1_i64 << 40) + 1)] {
+            cases.push(with(&set, name, bad));
+        }
+    }
+    for bad in [json!(-1), json!("0"), json!(u64::MAX)] {
+        cases.push(with(&set, "seq", bad.clone()));
+        all_invalid(CLEAR, &[with(&clear, "seq", bad)]);
+    }
+    cases.push(with(&set, "on", json!(true)));
+    all_invalid(SET, &cases);
+    all_invalid(CLEAR, &[with(&clear, "start", json!(0))]);
+}
+
+/// Slice s88 Task 10b: Insert Tempo Change and Insert Meter Change
+/// preview, each naming its sequence and its tick; the BPM and the meter
+/// are checked on both sockets.
+#[test]
+fn insert_commands_preview_with_a_sequence_and_a_tick() {
+    const TEMPO: &str = "transport.insert_tempo";
+    const METER: &str = "transport.insert_meter";
+    for (id, title, value) in [
+        (TEMPO, "Insert Tempo Change", "bpm"),
+        (METER, "Insert Meter Change", "meter"),
+    ] {
+        let c = registry::find(id).unwrap();
+        assert_eq!(
+            (c.class, c.menu, c.title),
+            (Class::Change, "Transport", title)
+        );
+        assert!(c.menu_item && c.document, "{id}");
+        assert_eq!(c.shortcut, None, "{id}");
+        let names: Vec<(&str, bool)> = c.params.iter().map(|p| (p.name, p.required)).collect();
+        assert_eq!(names, [("seq", false), ("tick", false), (value, false)]);
+        assert!(PREVIEWABLE.contains(&id), "{id}");
+    }
+    // Right after Clear Loop Range's group, in this order.
+    let ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).collect();
+    let at = ids
+        .iter()
+        .position(|i| *i == "transport.loop_to_selection")
+        .unwrap();
+    assert_eq!(ids[at + 1..at + 3], [TEMPO, METER]);
+
+    let tempo = json!({"seq": 0, "tick": 2 * 61_440, "bpm": "90"});
+    let meter = json!({"seq": 0, "tick": 2 * 61_440 + 100, "meter": "3/4"});
+    for (id, params) in [(TEMPO, &tempo), (METER, &meter)] {
+        assert_eq!(
+            preview(json!([{"id": id, "params": params}])),
+            Ok(()),
+            "{id}"
+        );
+        // The value is the Co-Producer's to give, or the one in force.
+        let (key, _) = params
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| *k != "seq" && *k != "tick")
+            .unwrap();
+        assert_eq!(
+            preview(json!([{"id": id, "params": with(params, key, Value::Null)}])),
+            Ok(()),
+            "{id} without `{key}`"
+        );
+        let m = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::NotAllowed,
+        );
+        assert_eq!(
+            m,
+            format!(
+                "{id} changes your work: preview it with co_producer.preview and apply it with the composer's yes."
+            )
+        );
+        // A plan holds explicit targets.
+        for missing in ["seq", "tick"] {
+            let e = preview(json!([{"id": id, "params": with(params, missing, Value::Null)}]))
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidParams, "{id}: {}", e.message);
+            assert_eq!(
+                e.message,
+                format!("{id}: name the sequence's `seq` and the `tick`")
+            );
+        }
+    }
+    // The BPM and the meter, refused on both sockets, naming the parameter.
+    for (id, params, key, bad) in [
+        (TEMPO, &tempo, "bpm", "abc"),
+        (TEMPO, &tempo, "bpm", "4"),
+        (TEMPO, &tempo, "bpm", "1000"),
+        (METER, &meter, "meter", "5/5"),
+        (METER, &meter, "meter", "x"),
+    ] {
+        let params = with(params, key, json!(bad));
+        let e = validate(&req("command.run", run(id, params.clone()))).unwrap_err();
+        assert_eq!(
+            e.code,
+            ErrorCode::InvalidParams,
+            "{id} {bad}: {}",
+            e.message
+        );
+        assert!(
+            e.message.contains(&format!("`{key}`")),
+            "{id} {bad}: {}",
+            e.message
+        );
+        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
+        assert_eq!(
+            e.code,
+            ErrorCode::InvalidParams,
+            "{id} {bad}: {}",
+            e.message
+        );
+        assert!(
+            e.message.contains(&format!("`{key}`")),
+            "{id} {bad}: {}",
+            e.message
+        );
+    }
+    // A decimal BPM and the edges of the range are good.
+    for bpm in ["5", "999", "133.5"] {
+        assert_eq!(
+            preview(json!([{"id": TEMPO, "params": with(&tempo, "bpm", json!(bpm))}])),
+            Ok(()),
+            "{bpm}"
+        );
+    }
+    // Hostile ticks and sequences are refused before the app sees them.
+    for (id, params) in [(TEMPO, &tempo), (METER, &meter)] {
+        let mut cases = Vec::new();
+        for bad in [json!(-1), json!("0"), json!(2.5), json!((1_i64 << 40) + 1)] {
+            cases.push(with(params, "tick", bad));
+        }
+        for bad in [json!(-1), json!("0"), json!(u64::MAX)] {
+            cases.push(with(params, "seq", bad));
+        }
+        cases.push(with(params, "on", json!(true)));
+        cases.push(with(params, "name", json!("x")));
+        all_invalid(id, &cases);
     }
 }

@@ -18,7 +18,7 @@ use core_model::ids::{DestId, EventId, LaneId, MediaId, OutputPathId, SeqId, Tak
 use core_model::lane::QuantizeSpec;
 use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
 use core_model::selection::ViewFilter;
-use core_model::sequence::{GeneratorParams, KeySlot, Marker, SeqKind, SeqLength};
+use core_model::sequence::{GeneratorParams, KeySlot, LoopRange, Marker, SeqKind, SeqLength};
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::Tick;
 use std::collections::HashMap;
@@ -575,6 +575,25 @@ pub fn waits_for_recording(cmd: &EditCommand) -> bool {
     }
 }
 
+/// Whether `cmd` changes a loop range, which waits while a session
+/// records, finishes a pass or has one to apply (slice s88: the passes
+/// wrap at the range they started with). Its own refusal,
+/// [`crate::session::RECORDING_LOOP`], not [`waits_for_recording`]'s.
+pub fn sets_loop_range(cmd: &EditCommand) -> bool {
+    matches!(
+        cmd,
+        EditCommand::Sequence {
+            edit: SequenceEdit::SetLoopRange { .. }
+        }
+    )
+}
+
+/// [`sets_loop_range`] for the model's command, once converted.
+pub fn sets_loop_range_cmd(cmd: &core_model::command::Command) -> bool {
+    use core_model::command::{Command, SequenceCmd};
+    matches!(cmd, Command::Sequence(SequenceCmd::SetLoopRange { .. }))
+}
+
 /// [`waits_for_recording`] for the model's command, once converted.
 pub fn waits_for_recording_cmd(cmd: &core_model::command::Command) -> bool {
     use core_model::command::{Command, lane::LaneCmd};
@@ -772,6 +791,15 @@ pub enum SequenceEdit {
         seq: u64,
         /// Comment.
         comment: String,
+    },
+    /// Set (`Some`, `0 <= start < end`) or clear the loop range Loop plays
+    /// (slice s88). `Busy` [`crate::session::RECORDING_LOOP`] while
+    /// recording.
+    SetLoopRange {
+        /// Target.
+        seq: u64,
+        /// The range in ticks, `end` exclusive; none: bar 1 to the end.
+        range: Option<crate::selection::TickRange>,
     },
 }
 
@@ -1321,6 +1349,13 @@ fn sequence_cmd(e: &SequenceEdit) -> Result<SequenceCmd, VizError> {
         SequenceEdit::SetComment { seq, comment } => SequenceCmd::SetComment {
             seq: SeqId(*seq),
             comment: comment.clone(),
+        },
+        SequenceEdit::SetLoopRange { seq, range } => SequenceCmd::SetLoopRange {
+            seq: SeqId(*seq),
+            range: range.map(|r| LoopRange {
+                start: Tick(r.start),
+                end: Tick(r.end),
+            }),
         },
     })
 }

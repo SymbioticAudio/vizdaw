@@ -29,6 +29,7 @@ struct App {
 
 /// Whether `app` (a `.app`, or a binary in `X.app/Contents/MacOS/`) bundles
 /// Multi-Q in `Contents/PlugIns`.
+#[cfg(feature = "multiq-install")]
 fn multiq_in_app(app: &std::path::Path) -> bool {
     let contents = if app.extension().is_some_and(|e| e == "app") {
         app.join("Contents")
@@ -1144,6 +1145,46 @@ fn gpui_the_piano_roll_draws_selects_and_deletes() {
     app.quit();
 }
 
+/// The arrangement's Delete and Select All (B-017): a clicked block, Delete
+/// deletes it as one "Delete Events" step and Undo brings it back; Select
+/// All selects every event of the sequence and Delete deletes them all.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_arrangement_deletes_and_selects_all() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let (chords, label) = wait_in_tree(&mut app, &w, "the Chords block", |n| {
+        labelled_like(n, "Block on Chords")
+    });
+    app.call("ui.click", json!({"window": w, "element": chords}));
+    let one = selection(&mut app, &w)["events"].as_array().unwrap().len();
+    assert!(one > 0, "the block's events are selected");
+
+    app.call("ui.key", json!({"window": w, "key": "delete"}));
+    wait_for_undo(&mut app, &w, "Delete Events");
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["undo"].as_str() != Some("Delete Events")
+    });
+    wait_in_tree(&mut app, &w, "the block back", |n| find_node(n, &label));
+
+    // Select All, then Delete: every event of the sequence, one step.
+    app.call(
+        "ui.key",
+        json!({"window": w, "key": "a", "modifiers": [SECONDARY]}),
+    );
+    let all = selection(&mut app, &w)["events"].as_array().unwrap().len();
+    assert!(all > one, "{all} events selected, one block had {one}");
+    app.call("ui.key", json!({"window": w, "key": "forward_delete"}));
+    wait_for_undo(&mut app, &w, "Delete Events");
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["undo"].as_str() != Some("Delete Events")
+    });
+    wait_in_tree(&mut app, &w, "the block back", |n| find_node(n, &label));
+    app.quit();
+}
+
 /// The Pencil chosen in the arrangement's tool bar, a click on the Chords
 /// row opens the track's Piano Roll with its notes; the Pencil stays on.
 #[test]
@@ -2083,6 +2124,7 @@ fn gpui_new_bus_and_sends_over_the_channel() {
 /// `scripts/build-multiq.sh`), named to the app by `VIZDAW_BUNDLED_PLUGINS`;
 /// without either the install is `unavailable`.
 #[test]
+#[cfg(feature = "multiq-install")]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_multiq_install_and_switch_over_the_channel() {
     use core_control::ErrorCode;
@@ -10844,6 +10886,355 @@ fn gpui_draws_the_icons_over_the_channel() {
     app.quit();
 }
 
+/// Slice s88 Task 4: the keyboard is refused on its Main port (the message
+/// names its "DAW" port); added on its DAW port, a track picked in the
+/// arrangement lights its strip's select button (`0x42` with value 1 at the
+/// strip's slot: its place in the mixer's order, master left out).
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_keyboard_follows_the_arrangement_and_refuses_its_main_port() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let main = "KONTROL S88 MK3 Main";
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "surface.add", "window": w,
+               "params": {"type": "kontrol_mk3", "input": main, "output": main}}),
+    );
+    assert!(
+        e.message.contains(main) && e.message.contains("“DAW” port"),
+        "{e}"
+    );
+    let st = app.call("state.get", json!({"target": "surfaces", "window": w}));
+    assert!(
+        st["surfaces"].as_array().is_some_and(|s| s.is_empty()),
+        "nothing was added: {st}"
+    );
+
+    let port = "KONTROL S88 MK3 DAW";
+    app.call(
+        "command.run",
+        json!({"id": "surface.add", "window": w,
+               "params": {"type": "kontrol_mk3", "input": port, "output": port}}),
+    );
+    let st = app.call("state.get", json!({"target": "surfaces", "window": w}));
+    let id = st["surfaces"][0]["id"].as_u64().unwrap();
+    app.call(
+        "command.run",
+        json!({"id": "surface.inject", "window": w,
+               "params": {"surface": id, "bytes": "bf 01 04"}}),
+    );
+    let header = "f0 00 21 09 00 00 44 43 01 00";
+    // The first refresh ends with the last slot's lines (its select off
+    // among them): only then is the log free of the refresh's own lines
+    // (`messages` keeps the last 64).
+    let last_slot = format!("{header} 42 00 07 f7");
+    let st = wait_for_state(&mut app, &w, "surfaces", |s| {
+        s["surfaces"][0]["online"] == true
+            && s["feedback"][0]["messages"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|x| x.as_str() == Some(last_slot.as_str())))
+    });
+    let select_on = format!("{header} 42 01 ");
+    assert!(
+        !st["feedback"][0]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m.as_str().is_some_and(|t| t.starts_with(&select_on))),
+        "no strip is selected yet: {st}"
+    );
+
+    select_chords(&mut app, &w);
+    let l = app.call("state.get", json!({"target": "layout", "window": w}));
+    let strip = l["left_strip"].as_u64().unwrap_or_else(|| panic!("{l}"));
+    let m = mixer_state(&mut app, &w);
+    let slot = m["strips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind_colour"] != "master")
+        .position(|s| s["id"].as_u64() == Some(strip))
+        .unwrap_or_else(|| panic!("no strip {strip} in {m}"));
+    assert!(slot < 8, "Chords' strip is in the first bank: {m}");
+    // `kontrol::sysex(0x42, 1, slot, &[])` as hex.
+    let lit = format!("{header} 42 01 {slot:02x} f7");
+    wait_for_state(&mut app, &w, "surfaces", |s| {
+        s["feedback"][0]["messages"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|x| x.as_str() == Some(lit.as_str())))
+    });
+    app.call(
+        "command.run",
+        json!({"id": "surface.remove", "window": w, "params": {"surface": id}}),
+    );
+    app.quit();
+}
+
+/// Every value of key `key` anywhere in `v`.
+fn values_of<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                if k == key {
+                    out.push(x);
+                }
+                values_of(x, key, out);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| values_of(x, key, out)),
+        _ => {}
+    }
+}
+
+/// Slice s88 Task 10: a loop range set over the channel is one undo step,
+/// Loop plays it (the real core, offline audio), a save keeps it in
+/// format 13, and Undo clears it.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_loops_a_set_range_over_the_channel() {
+    const START: i64 = 61_440;
+    const END: i64 = 122_880;
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let range = json!({"start": START, "end": END});
+    let r = run_in(&mut app, &w, "transport.set_loop_range", range.clone());
+    assert_eq!(r["undo"], "Set Loop Range", "{r}");
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    assert_eq!(d["loop_range"], range, "{d}");
+    assert_eq!(d["undo"], "Set Loop Range", "{d}");
+
+    // Locate to 110000 (2.4.155 in the demo's 4/4) in the Position field.
+    app.call(
+        "command.run",
+        json!({"id": "ui.set_transport_bar", "window": w,
+               "params": {"items": "cluster,position_field"}}),
+    );
+    let n = wait_for_node(&mut app, &w, "Position");
+    app.call("ui.click", json!({"window": w, "element": n["id"]}));
+    app.call("ui.key", json!({"window": w, "text": "2.4.155\n"}));
+    wait_for_tick(&mut app, &w, 110_000);
+
+    run_in(&mut app, &w, "transport.loop", json!({"on": true}));
+    run_in(&mut app, &w, "transport.play", json!({}));
+    app.wait(&w, json!({"condition": "playing"}));
+    // Poll until the playhead wraps (a tick below 70000 after one above
+    // 110000), then until it wraps once more: every tick after the first
+    // wrap is inside the range.
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    let mut seen: Vec<i64> = Vec::new();
+    let mut wraps = 0;
+    while wraps < 2 {
+        let t = app.call("state.get", json!({"target": "transport", "window": w}));
+        assert_eq!(t["playing"], true, "{t} after {seen:?}");
+        let tick = t["tick"].as_i64().unwrap();
+        if let Some(&last) = seen.last() {
+            let wrapped = if wraps == 0 {
+                last > 110_000 && tick < 70_000
+            } else {
+                tick < last
+            };
+            if wrapped {
+                wraps += 1;
+            }
+        }
+        if wraps > 0 {
+            assert!(
+                (START..END).contains(&tick),
+                "tick {tick} left the range after the wrap: {seen:?}"
+            );
+        }
+        seen.push(tick);
+        assert!(
+            Instant::now() < deadline,
+            "no two wraps within {WAIT_MS} ms: {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    run_in(&mut app, &w, "transport.stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+
+    let path = home.path().join("Loop.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": path}));
+    let project: Value =
+        serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap();
+    assert_eq!(project["version"], 13);
+    let mut ranges = Vec::new();
+    values_of(&project, "loop_range", &mut ranges);
+    assert_eq!(ranges, [&range], "the shown sequence's range alone");
+
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    assert!(
+        d.as_object().unwrap().contains_key("loop_range") && d["loop_range"].is_null(),
+        "{d}"
+    );
+    app.quit();
+}
+
+/// Slice s88 Task 10b: Insert Tempo Change and Insert Meter Change at the
+/// playhead over the channel (the real core, offline audio). With no value
+/// the List shows the whole sequence; a given value changes the readouts
+/// at once; a barline that has a meter change refuses another; each
+/// insert is one undo step.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_inserts_tempo_and_meter_changes_at_the_playhead() {
+    use core_control::ErrorCode;
+    const BAR: i64 = 61_440;
+    let home = temp_home();
+    // The demo's Song: 4/4 at 120 BPM over its first ten bars.
+    let (mut app, w) = start_demo(home.path());
+    let song =
+        app.call("state.get", json!({"target": "document", "window": w}))["selected_seq"].clone();
+    app.call(
+        "command.run",
+        json!({"id": "ui.set_transport_bar", "window": w,
+               "params": {"items": "cluster,bar,time,tempo,signature"}}),
+    );
+    wait_for_value(&mut app, &w, "Tempo Readout", "120.00");
+    wait_for_value(&mut app, &w, "Signature Readout", "4/4");
+    for n in 1..=2 {
+        run_in(&mut app, &w, "transport.fast_forward", json!({}));
+        wait_for_tick(&mut app, &w, n * BAR);
+    }
+
+    // No value: one step, and the List on the whole Song.
+    let r = run_in(&mut app, &w, "transport.insert_tempo", json!({}));
+    assert_eq!(r["undo"], "Insert Tempo Change", "{r}");
+    let e = wait_for_editor(&mut app, &w, "the List", |e| e["detail"]["kind"] == "list");
+    let d = &e["detail"];
+    assert_eq!(d["seq"], song, "{e}");
+    for k in ["lane", "start", "end"] {
+        assert!(d[k].is_null(), "the whole sequence ({k}): {e}");
+    }
+
+    // A given BPM on that point: the readout follows at once, and the
+    // third bar takes four seconds.
+    let r = run_in(
+        &mut app,
+        &w,
+        "transport.insert_tempo",
+        json!({"tick": 2 * BAR, "bpm": "60"}),
+    );
+    assert_eq!(r["undo"], "Insert Tempo Change", "{r}");
+    wait_for_value(&mut app, &w, "Tempo Readout", "60.00");
+    run_in(&mut app, &w, "transport.fast_forward", json!({}));
+    wait_for_tick(&mut app, &w, 3 * BAR);
+    wait_for_value(&mut app, &w, "Time Readout", "0:08.000");
+
+    // A meter inside bar 3 goes on bar 4's barline, where the playhead is.
+    let meter = json!({"tick": 2 * BAR + 100, "meter": "3/4"});
+    let r = run_in(&mut app, &w, "transport.insert_meter", meter.clone());
+    assert_eq!(r["undo"], "Insert Meter Change", "{r}");
+    wait_for_value(&mut app, &w, "Signature Readout", "3/4");
+    let e = app.call_err(
+        "command.run",
+        json!({"id": "transport.insert_meter", "window": w, "params": meter}),
+    );
+    assert_eq!(e.code, ErrorCode::Failed, "{e}");
+    assert_eq!(
+        e.message,
+        "There is already a meter change at the next barline."
+    );
+
+    // Three steps back: the Song as it was.
+    for _ in 0..3 {
+        run_in(&mut app, &w, "edit.undo", json!({}));
+    }
+    wait_for_value(&mut app, &w, "Tempo Readout", "120.00");
+    wait_for_value(&mut app, &w, "Signature Readout", "4/4");
+    app.quit();
+}
+
+// ---- Slice s88 Task 14a (owner bug B-002): a region goes only on a track
+// of its kind.
+
+/// Real drags through `ui.drag` on the real core: the demo's Chords block
+/// dragged onto an imported tone's audio track, plain and with ⌥, stays
+/// where it was, and the tone's region dragged onto Chords stays too. No
+/// step is added; the status says why each time.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_a_region_goes_only_on_a_track_of_its_kind() {
+    const MIDI_ON_AUDIO: &str = "A MIDI region goes only on a MIDI or instrument track.";
+    const AUDIO_ON_MIDI: &str = "An audio region goes only on an audio track.";
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    // A tone on a new track; the bottom pane is hidden so that track is on
+    // screen in a small window too.
+    let tone = home.path().join("tone.caf");
+    audio_file(&tone, 96_000);
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = doc["selected_seq"].as_u64().unwrap();
+    let r = app.call(
+        "command.run",
+        json!({"id": "media.import", "params": {"path": tone, "seq": seq, "tick": 0}, "window": w}),
+    );
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    run_in(
+        &mut app,
+        &w,
+        "ui.pane",
+        json!({"pane": "bottom", "shown": false}),
+    );
+    wait_for_state(&mut app, &w, "layout", |l| {
+        layout_pane(l, "arrange", "bottom")["shown"] == false
+    });
+    let region = wait_for_label_like(&mut app, &w, "Region tone on ", "");
+    let block = wait_for_label_like(&mut app, &w, "Block on Chords, ", "");
+    let before = undo_label(&mut app, &w);
+    let in_place = |app: &mut App, prefix: &str, was: &Value| {
+        let x = side(was, "x");
+        let y = side(was, "y");
+        wait_in_tree(app, &w, &format!("{prefix} in place"), |n| {
+            node_like(n, prefix, "")
+                .filter(|b| (side(b, "x") - x).abs() < 1.0 && (side(b, "y") - y).abs() < 1.0)
+        });
+    };
+    // Straight down or up, at the middle of where the two overlap in time:
+    // the Chords block runs past a small window's right edge (1152 points
+    // under a 1280x800 screen), so its own middle may be off screen.
+    let drag = |app: &mut App, from: &Value, onto: &Value, modifiers: Value| {
+        let left = side(from, "x").max(side(onto, "x"));
+        let right =
+            (side(from, "x") + side(from, "width")).min(side(onto, "x") + side(onto, "width"));
+        assert!(left < right, "{from} and {onto} share no time");
+        let (x, y) = ((left + right) / 2.0, centre(from).1);
+        let r = app.call(
+            "ui.drag",
+            json!({
+                "window": w,
+                "from": {"x": x, "y": y},
+                "to": {"x": x, "y": centre(onto).1},
+                "steps": 8,
+                "modifiers": modifiers,
+            }),
+        );
+        assert_eq!(r["events"], 10, "{r}");
+    };
+
+    drag(&mut app, &block, &region, json!([]));
+    wait_for_editor(&mut app, &w, "the MIDI refusal", |e| {
+        e["status"] == MIDI_ON_AUDIO
+    });
+    in_place(&mut app, "Block on Chords, ", &block);
+
+    drag(&mut app, &region, &block, json!([]));
+    wait_for_editor(&mut app, &w, "the audio refusal", |e| {
+        e["status"] == AUDIO_ON_MIDI
+    });
+    in_place(&mut app, "Region tone on ", &region);
+
+    drag(&mut app, &block, &region, json!(["option"]));
+    wait_for_editor(&mut app, &w, "the copy's refusal", |e| {
+        e["status"] == MIDI_ON_AUDIO
+    });
+    in_place(&mut app, "Block on Chords, ", &block);
+    assert_eq!(undo_label(&mut app, &w), before);
+    app.quit();
+}
+
 // Host track H3 Task 12: live audio on Linux, end to end, against a private
 // PipeWire daemon (`platform_linux::testing::Daemon`: null devices only, in a
 // folder of its own), never the user's session. Skipped without
@@ -11624,5 +12015,30 @@ fn gpui_the_left_strip_sets_the_destination() {
     run_in(&mut app, &w, "edit.undo", json!({}));
     wait_for_role_value(&mut app, &w, "text", "Plays", "Rack");
     assert_eq!(destination(&mut app, &w), "Rack");
+    app.quit();
+}
+
+/// Slice s88 Task 12: a drag in the ruler's loop band sets the loop range
+/// as one undo step and turns Loop on (README 85's numbers).
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_loop_brace_drags_on_the_ruler() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let canvas = wait_in_tree(&mut app, &w, "the arrangement", |n| {
+        find_group(n, "Arrangement")
+    });
+    wait_for_role_value(&mut app, &w, "button", "Loop", "off");
+    // 40 to 200 points at the default 384 ticks a point, in the band.
+    let at = (side(&canvas, "x") + 40.0, side(&canvas, "y") + 18.0);
+    drag_by(&mut app, &w, at, (160.0, 0.0));
+    let d = wait_for_state(&mut app, &w, "document", |d| d["loop_range"].is_object());
+    assert_eq!(
+        d["loop_range"],
+        json!({"start": 15_360, "end": 76_800}),
+        "{d}"
+    );
+    assert_eq!(d["undo"], "Set Loop Range", "{d}");
+    wait_for_role_value(&mut app, &w, "button", "Loop", "on");
     app.quit();
 }

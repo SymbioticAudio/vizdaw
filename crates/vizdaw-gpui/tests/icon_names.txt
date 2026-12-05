@@ -16,12 +16,14 @@
 5.14 | textfield | Position | 1.1.0 | enabled | -
 5.15 | textfield | Edit In |  | enabled | -
 5.16 | textfield | Edit Out |  | enabled | -
-5.17 | group | Main View | - | enabled | -
-5.17.0 | button | Arrange | - | enabled | selected
-5.17.1 | button | Mix | - | enabled | -
-5.18 | button | Left Pane | on | enabled | -
-5.19 | button | Bottom Pane | off | enabled | -
-5.20 | button | Right Pane | off | enabled | -
+5.17 | textfield | Loop Start |  | enabled | -
+5.18 | textfield | Loop End |  | enabled | -
+5.19 | group | Main View | - | enabled | -
+5.19.0 | button | Arrange | - | enabled | selected
+5.19.1 | button | Mix | - | enabled | -
+5.20 | button | Left Pane | on | enabled | -
+5.21 | button | Bottom Pane | off | enabled | -
+5.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -76,12 +78,14 @@
 5.14 | textfield | Position | 1.1.0 | enabled | -
 5.15 | textfield | Edit In |  | enabled | -
 5.16 | textfield | Edit Out |  | enabled | -
-5.17 | group | Main View | - | enabled | -
-5.17.0 | button | Arrange | - | enabled | selected
-5.17.1 | button | Mix | - | enabled | -
-5.18 | button | Left Pane | on | enabled | -
-5.19 | button | Bottom Pane | on | enabled | -
-5.20 | button | Right Pane | off | enabled | -
+5.17 | textfield | Loop Start |  | enabled | -
+5.18 | textfield | Loop End |  | enabled | -
+5.19 | group | Main View | - | enabled | -
+5.19.0 | button | Arrange | - | enabled | selected
+5.19.1 | button | Mix | - | enabled | -
+5.20 | button | Left Pane | on | enabled | -
+5.21 | button | Bottom Pane | on | enabled | -
+5.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -124,12 +128,14 @@
 6.14 | textfield | Position | 1.1.0 | enabled | -
 6.15 | textfield | Edit In |  | enabled | -
 6.16 | textfield | Edit Out |  | enabled | -
-6.17 | group | Main View | - | enabled | -
-6.17.0 | button | Arrange | - | enabled | selected
-6.17.1 | button | Mix | - | enabled | -
-6.18 | button | Left Pane | on | enabled | -
-6.19 | button | Bottom Pane | on | enabled | -
-6.20 | button | Right Pane | off | enabled | -
+6.17 | textfield | Loop Start |  | enabled | -
+6.18 | textfield | Loop End |  | enabled | -
+6.19 | group | Main View | - | enabled | -
+6.19.0 | button | Arrange | - | enabled | selected
+6.19.1 | button | Mix | - | enabled | -
+6.20 | button | Left Pane | on | enabled | -
+6.21 | button | Bottom Pane | on | enabled | -
+6.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -205,12 +211,14 @@
 6.14 | textfield | Position | 1.1.0 | enabled | -
 6.15 | textfield | Edit In |  | enabled | -
 6.16 | textfield | Edit Out |  | enabled | -
-6.17 | group | Main View | - | enabled | -
-6.17.0 | button | Arrange | - | enabled | selected
-6.17.1 | button | Mix | - | enabled | -
-6.18 | button | Left Pane | on | enabled | -
-6.19 | button | Bottom Pane | on | enabled | -
-6.20 | button | Right Pane | off | enabled | -
+6.17 | textfield | Loop Start |  | enabled | -
+6.18 | textfield | Loop End |  | enabled | -
+6.19 | group | Main View | - | enabled | -
+6.19.0 | button | Arrange | - | enabled | selected
+6.19.1 | button | Mix | - | enabled | -
+6.20 | button | Left Pane | on | enabled | -
+6.21 | button | Bottom Pane | on | enabled | -
+6.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -297,12 +305,14 @@
 6.14 | textfield | Position | 1.1.0 | enabled | -
 6.15 | textfield | Edit In |  | enabled | -
 6.16 | textfield | Edit Out |  | enabled | -
-6.17 | group | Main View | - | enabled | -
-6.17.0 | button | Arrange | - | enabled | selected
-6.17.1 | button | Mix | - | enabled | -
-6.18 | button | Left Pane | on | enabled | -
-6.19 | button | Bottom Pane | on | enabled | -
-6.20 | button | Right Pane | off | enabled | -
+6.17 | textfield | Loop Start |  | enabled | -
+6.18 | textfield | Loop End |  | enabled | -
+6.19 | group | Main View | - | enabled | -
+6.19.0 | button | Arrange | - | enabled | selected
+6.19.1 | button | Mix | - | enabled | -
+6.20 | button | Left Pane | on | enabled | -
+6.21 | button | Bottom Pane | on | enabled | -
+6.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -371,12 +381,14 @@
 6.14 | textfield | Position | 1.1.0 | enabled | -
 6.15 | textfield | Edit In |  | enabled | -
 6.16 | textfield | Edit Out |  | enabled | -
-6.17 | group | Main View | - | enabled | -
-6.17.0 | button | Arrange | - | enabled | selected
-6.17.1 | button | Mix | - | enabled | -
-6.18 | button | Left Pane | on | enabled | -
-6.19 | button | Bottom Pane | on | enabled | -
-6.20 | button | Right Pane | off | enabled | -
+6.17 | textfield | Loop Start |  | enabled | -
+6.18 | textfield | Loop End |  | enabled | -
+6.19 | group | Main View | - | enabled | -
+6.19.0 | button | Arrange | - | enabled | selected
+6.19.1 | button | Mix | - | enabled | -
+6.20 | button | Left Pane | on | enabled | -
+6.21 | button | Bottom Pane | on | enabled | -
+6.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -605,12 +617,14 @@
 6.14 | textfield | Position | 1.1.0 | enabled | -
 6.15 | textfield | Edit In |  | enabled | -
 6.16 | textfield | Edit Out |  | enabled | -
-6.17 | group | Main View | - | enabled | -
-6.17.0 | button | Arrange | - | enabled | selected
-6.17.1 | button | Mix | - | enabled | -
-6.18 | button | Left Pane | on | enabled | -
-6.19 | button | Bottom Pane | on | enabled | -
-6.20 | button | Right Pane | off | enabled | -
+6.17 | textfield | Loop Start |  | enabled | -
+6.18 | textfield | Loop End |  | enabled | -
+6.19 | group | Main View | - | enabled | -
+6.19.0 | button | Arrange | - | enabled | selected
+6.19.1 | button | Mix | - | enabled | -
+6.20 | button | Left Pane | on | enabled | -
+6.21 | button | Bottom Pane | on | enabled | -
+6.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -660,12 +674,14 @@
 6.14 | textfield | Position | 1.1.0 | enabled | -
 6.15 | textfield | Edit In |  | enabled | -
 6.16 | textfield | Edit Out |  | enabled | -
-6.17 | group | Main View | - | enabled | -
-6.17.0 | button | Arrange | - | enabled | selected
-6.17.1 | button | Mix | - | enabled | -
-6.18 | button | Left Pane | on | enabled | -
-6.19 | button | Bottom Pane | on | enabled | -
-6.20 | button | Right Pane | off | enabled | -
+6.17 | textfield | Loop Start |  | enabled | -
+6.18 | textfield | Loop End |  | enabled | -
+6.19 | group | Main View | - | enabled | -
+6.19.0 | button | Arrange | - | enabled | selected
+6.19.1 | button | Mix | - | enabled | -
+6.20 | button | Left Pane | on | enabled | -
+6.21 | button | Bottom Pane | on | enabled | -
+6.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -736,12 +752,14 @@
 6.14 | textfield | Position | 1.1.0 | enabled | -
 6.15 | textfield | Edit In |  | enabled | -
 6.16 | textfield | Edit Out |  | enabled | -
-6.17 | group | Main View | - | enabled | -
-6.17.0 | button | Arrange | - | enabled | selected
-6.17.1 | button | Mix | - | enabled | -
-6.18 | button | Left Pane | on | enabled | -
-6.19 | button | Bottom Pane | on | enabled | -
-6.20 | button | Right Pane | off | enabled | -
+6.17 | textfield | Loop Start |  | enabled | -
+6.18 | textfield | Loop End |  | enabled | -
+6.19 | group | Main View | - | enabled | -
+6.19.0 | button | Arrange | - | enabled | selected
+6.19.1 | button | Mix | - | enabled | -
+6.20 | button | Left Pane | on | enabled | -
+6.21 | button | Bottom Pane | on | enabled | -
+6.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -794,12 +812,14 @@
 2.14 | textfield | Position | 1.1.0 | enabled | -
 2.15 | textfield | Edit In |  | enabled | -
 2.16 | textfield | Edit Out |  | enabled | -
-2.17 | group | Main View | - | enabled | -
-2.17.0 | button | Arrange | - | enabled | -
-2.17.1 | button | Mix | - | enabled | selected
-2.18 | button | Left Pane | off | enabled | -
-2.19 | button | Bottom Pane | off | enabled | -
-2.20 | button | Right Pane | off | enabled | -
+2.17 | textfield | Loop Start |  | enabled | -
+2.18 | textfield | Loop End |  | enabled | -
+2.19 | group | Main View | - | enabled | -
+2.19.0 | button | Arrange | - | enabled | -
+2.19.1 | button | Mix | - | enabled | selected
+2.20 | button | Left Pane | off | enabled | -
+2.21 | button | Bottom Pane | off | enabled | -
+2.22 | button | Right Pane | off | enabled | -
 0.0.3 | text | DSP 0% · peak 0% | - | enabled | -
 0.0.0 | button | Add Bus | - | enabled | -
 0.0.1 | button | Add Track | - | enabled | -
@@ -913,12 +933,14 @@
 2.14 | textfield | Position | 1.1.0 | enabled | -
 2.15 | textfield | Edit In |  | enabled | -
 2.16 | textfield | Edit Out |  | enabled | -
-2.17 | group | Main View | - | enabled | -
-2.17.0 | button | Arrange | - | enabled | -
-2.17.1 | button | Mix | - | enabled | selected
-2.18 | button | Left Pane | off | enabled | -
-2.19 | button | Bottom Pane | off | enabled | -
-2.20 | button | Right Pane | off | enabled | -
+2.17 | textfield | Loop Start |  | enabled | -
+2.18 | textfield | Loop End |  | enabled | -
+2.19 | group | Main View | - | enabled | -
+2.19.0 | button | Arrange | - | enabled | -
+2.19.1 | button | Mix | - | enabled | selected
+2.20 | button | Left Pane | off | enabled | -
+2.21 | button | Bottom Pane | off | enabled | -
+2.22 | button | Right Pane | off | enabled | -
 0.0.3 | text | DSP 0% · peak 0% | - | enabled | -
 0.0.0 | button | Add Bus | - | enabled | -
 0.0.1 | button | Add Track | - | enabled | -
@@ -998,12 +1020,14 @@
 2.14 | textfield | Position | 1.1.0 | enabled | -
 2.15 | textfield | Edit In |  | enabled | -
 2.16 | textfield | Edit Out |  | enabled | -
-2.17 | group | Main View | - | enabled | -
-2.17.0 | button | Arrange | - | enabled | -
-2.17.1 | button | Mix | - | enabled | selected
-2.18 | button | Left Pane | off | enabled | -
-2.19 | button | Bottom Pane | off | enabled | -
-2.20 | button | Right Pane | off | enabled | -
+2.17 | textfield | Loop Start |  | enabled | -
+2.18 | textfield | Loop End |  | enabled | -
+2.19 | group | Main View | - | enabled | -
+2.19.0 | button | Arrange | - | enabled | -
+2.19.1 | button | Mix | - | enabled | selected
+2.20 | button | Left Pane | off | enabled | -
+2.21 | button | Bottom Pane | off | enabled | -
+2.22 | button | Right Pane | off | enabled | -
 0.0.3 | text | DSP 0% · peak 0% | - | enabled | -
 0.0.0 | button | Add Bus | - | enabled | -
 0.0.1 | button | Add Track | - | enabled | -
@@ -1075,12 +1099,14 @@
 6.14 | textfield | Position | 1.1.0 | enabled | -
 6.15 | textfield | Edit In |  | enabled | -
 6.16 | textfield | Edit Out |  | enabled | -
-6.17 | group | Main View | - | enabled | -
-6.17.0 | button | Arrange | - | enabled | selected
-6.17.1 | button | Mix | - | enabled | -
-6.18 | button | Left Pane | on | enabled | -
-6.19 | button | Bottom Pane | on | enabled | -
-6.20 | button | Right Pane | off | enabled | -
+6.17 | textfield | Loop Start |  | enabled | -
+6.18 | textfield | Loop End |  | enabled | -
+6.19 | group | Main View | - | enabled | -
+6.19.0 | button | Arrange | - | enabled | selected
+6.19.1 | button | Mix | - | enabled | -
+6.20 | button | Left Pane | on | enabled | -
+6.21 | button | Bottom Pane | on | enabled | -
+6.22 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -1139,13 +1165,15 @@
 7.14 | textfield | Position | 1.1.0 | enabled | -
 7.15 | textfield | Edit In |  | enabled | -
 7.16 | textfield | Edit Out |  | enabled | -
-7.17 | button | Faults | error | enabled | -
-7.18 | group | Main View | - | enabled | -
-7.18.0 | button | Arrange | - | enabled | selected
-7.18.1 | button | Mix | - | enabled | -
-7.19 | button | Left Pane | on | enabled | -
-7.20 | button | Bottom Pane | on | enabled | -
-7.21 | button | Right Pane | off | enabled | -
+7.17 | textfield | Loop Start |  | enabled | -
+7.18 | textfield | Loop End |  | enabled | -
+7.19 | button | Faults | error | enabled | -
+7.20 | group | Main View | - | enabled | -
+7.20.0 | button | Arrange | - | enabled | selected
+7.20.1 | button | Mix | - | enabled | -
+7.21 | button | Left Pane | on | enabled | -
+7.22 | button | Bottom Pane | on | enabled | -
+7.23 | button | Right Pane | off | enabled | -
 6.0.0 | text | The audio device runs at 44.1 kHz; this project is 48 kHz. Audio regions are muted. | - | enabled | -
 6.0.1 | button | Change Project Rate to 44.1 kHz | - | enabled | -
 6.1.0 | text | 2 media files are not in the project format (48 kHz, 24-bit) and stay silent. | - | enabled | -

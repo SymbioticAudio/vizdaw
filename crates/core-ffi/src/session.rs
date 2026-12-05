@@ -1681,6 +1681,12 @@ impl Session {
         if crate::edit::waits_for_recording_cmd(&cmd) {
             records_busy(&inner)?;
         }
+        if crate::edit::sets_loop_range_cmd(&cmd) {
+            loop_busy(&inner)?;
+        }
+        // A region goes only on a track of its kind (slice s88 Task 14a):
+        // every edit, gesture step and list step passes here.
+        crate::tracks::check_placement(inner.doc(), &cmd)?;
         let before = inner.doc().clone();
         // New strips get the EQ the switch and the catalog say now (plan 6g
         // Ruling 6).
@@ -2134,11 +2140,17 @@ impl Session {
     /// [`records_busy`] repeats it under the lock the command applies
     /// under, so a pass another thread starts meanwhile is seen (Task 9
     /// review M5).
+    /// A loop range change waits the same way, with its own message
+    /// ([`RECORDING_LOOP`], slice s88 preflight F8), also repeated under
+    /// that lock ([`loop_busy`]).
     fn check_records(&self, cmds: &[crate::edit::EditCommand]) -> Result<(), VizError> {
-        if !cmds.iter().any(crate::edit::waits_for_recording) {
-            return Ok(());
+        if cmds.iter().any(crate::edit::waits_for_recording) {
+            records_busy(&self.lock_inner())?;
         }
-        records_busy(&self.lock_inner())
+        if cmds.iter().any(crate::edit::sets_loop_range) {
+            loop_busy(&self.lock_inner())?;
+        }
+        Ok(())
     }
 
     /// Why Measure or Track Synth cannot start or take its step now:
@@ -2801,7 +2813,8 @@ impl Session {
         })
     }
 
-    /// Loops from bar 1 to the end of the sequence, or stops looping.
+    /// Loops the sequence's loop range, else bar 1 to its end, or stops
+    /// looping.
     pub fn set_loop(&self, on: bool) -> Result<(), VizError> {
         self.transport_call(|| {
             let mut inner = self.lock_inner();
@@ -4620,7 +4633,8 @@ impl Session {
     /// would merge the command into that undo step, or lose it on abort
     /// (plan 5d-1 Ruling 20). `Busy` [`RECORDING_LANES`] for an arm or
     /// input change, or a take choice, rename or delete, while recording
-    /// (Ruling 18; plan 5c-2 takes Task 2).
+    /// (Ruling 18; plan 5c-2 takes Task 2); `Busy` [`RECORDING_LOOP`] for a
+    /// loop range change (slice s88).
     pub fn edit(
         &self,
         cmd: crate::edit::EditCommand,
@@ -4752,9 +4766,11 @@ impl Session {
     /// the registry, the command is built from the present document by
     /// [`crate::chores::command_for`] (as the preview builds it), and it is
     /// one undo step. A marker command's step is "Add Marker", "Rename
-    /// Marker" or "Remove Marker" (Ruling 4). `Model` for an unknown or
+    /// Marker" or "Remove Marker" (Ruling 4); an insert's is "Insert Tempo
+    /// Change" or "Insert Meter Change" (slice s88 Task 10b). `Model` for an unknown or
     /// other ID, a refused argument or a target that is not there; `Busy`
-    /// as `edit` is. Inside a Co-Producer call it is Co-Producer's step.
+    /// as `edit` is, and [`RECORDING_TEMPO`] for an insert while recording.
+    /// Inside a Co-Producer call it is Co-Producer's step.
     pub fn run_chore(
         &self,
         id: String,
@@ -4770,6 +4786,14 @@ impl Session {
                 )));
             }
             let args = crate::co_producer::validated(&id, &args)?;
+            // Slice s88 final review I1: a tempo or meter insert waits for
+            // Stop.
+            if matches!(
+                id.as_str(),
+                "transport.insert_tempo" | "transport.insert_meter"
+            ) {
+                busy_while_recording(&self.lock_inner(), RECORDING_TEMPO)?;
+            }
             let cmd = crate::chores::command_for(self.lock_inner().doc(), &id, &args)?;
             let label = crate::chores::label(&id, &cmd);
             match cmd {
@@ -4783,6 +4807,45 @@ impl Session {
                                 .map(|m| crate::events::MarkerRow {
                                     tick: m.tick.0,
                                     name: m.name.clone(),
+                                })
+                                .collect(),
+                        },
+                    }],
+                    None,
+                ),
+                // Slice s88 Task 10b: one step named after the insert.
+                Command::Sequence(SequenceCmd::SetTempo { seq, tempo }) => self.edit_all(
+                    label,
+                    vec![EditCommand::Sequence {
+                        edit: SequenceEdit::SetTempo {
+                            seq: seq.0,
+                            tempo: tempo
+                                .points()
+                                .iter()
+                                .map(|p| crate::events::TempoPointRow {
+                                    tick: p.tick.0,
+                                    bpm: p.bpm.as_f64(),
+                                    ramp: p.ramp,
+                                })
+                                .collect(),
+                        },
+                    }],
+                    None,
+                ),
+                Command::Sequence(SequenceCmd::SetMeter { seq, meter }) => self.edit_all(
+                    label,
+                    vec![EditCommand::Sequence {
+                        edit: SequenceEdit::SetMeter {
+                            seq: seq.0,
+                            meter: meter
+                                .entries()
+                                .iter()
+                                .map(|e| crate::events::MeterEntryRow {
+                                    tick: e.tick.0,
+                                    num: e.meter.num,
+                                    den: e.meter.den,
+                                    sharps: e.key.sharps,
+                                    minor: e.key.minor,
                                 })
                                 .collect(),
                         },
@@ -5849,6 +5912,7 @@ impl Session {
                 let mut created = Vec::new();
                 for (i, c) in cmds.iter().enumerate() {
                     edit_all_hook(label, i);
+                    crate::tracks::check_placement(inner.history.doc(), c)?;
                     let r = inner.history.execute(c, &ViewFilter::default())?;
                     created.extend(r.created.iter().filter_map(|a| match a {
                         core_model::ids::AnyId::Event(e) => Some(*e),
@@ -6505,6 +6569,19 @@ fn apply_midi_import(
     mut place: core_io::midi_in::Placement,
 ) -> Result<core_io::report::Report, VizError> {
     const LABEL: &str = "Import MIDI File";
+    // A one-track file dropped on a track lands there: only on a MIDI or
+    // instrument track (slice s88 Task 14a).
+    if let (Some(lane), [track]) = (place.lane, imp.tracks.as_slice()) {
+        crate::tracks::check_kinds(
+            inner.doc(),
+            place.seq,
+            lane,
+            track
+                .events
+                .iter()
+                .map(|e| crate::events::kind_row(&e.body)),
+        )?;
+    }
     let s = inner.doc().sequence(place.seq)?;
     place.use_tempo |= s
         .lanes
@@ -6976,7 +7053,18 @@ fn apply_import_as(
             let Some(t) = target else { continue };
             let seq = SeqId(t.seq);
             let lane = match t.lane {
-                Some(l) if single => LaneId(l),
+                // Only onto an audio track (slice s88 Task 14a); a new
+                // track takes it.
+                Some(l) if single => {
+                    let lane = LaneId(l);
+                    crate::tracks::check_kinds(
+                        h.doc(),
+                        seq,
+                        lane,
+                        [crate::events::EventKindRow::AudioRegion],
+                    )?;
+                    lane
+                }
                 _ => {
                     let n = h.doc().sequence(seq)?.lanes.len() + 1;
                     let r = h.execute(
@@ -7513,9 +7601,37 @@ pub const RECORDING_LANES: &str = "Stop recording to change which tracks record.
 /// `Busy` [`RECORDING_LANES`] while `inner` records, finishes a pass or
 /// waits to apply one.
 fn records_busy(inner: &Inner) -> Result<(), VizError> {
+    busy_while_recording(inner, RECORDING_LANES)
+}
+
+/// Why a loop range change waits for Stop (slice s88): loop passes wrap
+/// at the range they started with.
+pub const RECORDING_LOOP: &str = "Stop recording to change the loop range.";
+
+/// Why a looped Record from at or past the loop range's end is refused
+/// (Task 9 review I2): it would play on to the song's end, never wrap, and
+/// keep nothing.
+pub const PAST_THE_LOOP: &str =
+    "The playhead is at or past the end of the loop range. Move it back to record.";
+
+/// Why Insert Tempo Change and Insert Meter Change wait for Stop (slice
+/// s88 final review I1): a pass's frames were fixed when it started, so a
+/// new tempo would clip what it records. The transport bar's Tempo and Sig
+/// readouts say the same.
+pub const RECORDING_TEMPO: &str = "Stop recording to change the tempo or the time signature.";
+
+/// `Busy` [`RECORDING_LOOP`] while `inner` records, finishes a pass or
+/// waits to apply one.
+fn loop_busy(inner: &Inner) -> Result<(), VizError> {
+    busy_while_recording(inner, RECORDING_LOOP)
+}
+
+/// `Busy` `message` while `inner` records, finishes a pass or waits to
+/// apply one.
+fn busy_while_recording(inner: &Inner, message: &str) -> Result<(), VizError> {
     if inner.recording.is_some() || inner.finishing || inner.pending_pass.is_some() {
         return Err(VizError::Busy {
-            message: RECORDING_LANES.into(),
+            message: message.into(),
         });
     }
     Ok(())
@@ -8059,7 +8175,8 @@ impl Session {
     /// word: the Play starts (after the pre-roll) at or past its punch-out;
     /// or the sequence's length is locked, where it ends by itself, and the
     /// take (the Play then starts at bar 1) or the punch would start there.
-    /// `None` also for what `start_recording` refuses.
+    /// A looped pass records nothing from at or past its loop range's end
+    /// ([`PAST_THE_LOOP`]). `None` also for what `start_recording` refuses.
     fn lost_pass(
         &self,
         inner: &Inner,
@@ -8070,7 +8187,14 @@ impl Session {
         let id = seq_id(doc, seq).ok()?;
         let s = doc.sequence(id).ok()?;
         if spec.looped {
-            return None;
+            // From at or past a loop range's end the Play runs on to the
+            // song's end and never wraps: nothing lands (Task 9 review
+            // I2). From before it, it plays into the loop.
+            let at = self.record_position(inner, id);
+            return s
+                .loop_range
+                .filter(|r| pre_rolled(s, at, spec.pre_roll_bars) >= r.end)
+                .map(|_| PAST_THE_LOOP);
         }
         let rate = f64::from(doc.settings().format.sample_rate);
         let tempo =
@@ -8235,9 +8359,14 @@ impl Session {
             }
         });
         let punch = spec.punch.as_ref().map(|p| (frame(p.start), frame(p.end)));
+        // The loop the engine plays (the schedule's): the sequence's loop
+        // range, else bar 1 to the end (slice s88 Task 9).
         let looped = spec.looped.then(|| {
             let end = core_model::query::seq_length(&doc, id).unwrap_or(Tick::ZERO);
-            (frame(0), frame(end.0))
+            match s.loop_range.map(|r| (frame(r.start.0), frame(r.end.0))) {
+                Some((a, b)) if b > a => (a, b),
+                _ => (frame(0), frame(end.0)),
+            }
         });
         let range = match (looped, punch) {
             (Some((a, b)), Some((pa, pb))) => crate::passes::RecordRange {
@@ -13147,6 +13276,22 @@ impl Session {
         })
     }
 
+    /// The first strip the app's shown mixer shows (None: no mixer shows).
+    /// While this session has the surfaces, every Kontrol MK3's bank starts
+    /// there, clamped so that 8 strips show; hidden, the banks stay. An
+    /// unknown strip moves nothing (slice s88 Task 5).
+    pub fn set_surface_mixer(&self, first: Option<u64>) -> Result<(), VizError> {
+        ffi_guard(|| {
+            {
+                let mut inner = self.lock_inner();
+                let order = display_order(inner.doc());
+                inner.surfaces.mixer_first = first.map(StripId).filter(|s| order.contains(s));
+            }
+            self.follow_shown_mixer();
+            Ok(())
+        })
+    }
+
     /// The document's record count-in is on (`RecordModel.countInBars >
     /// 0`): a Kontrol lights its Count-in button by it (plan 5f-4 Ruling
     /// 16).
@@ -13352,10 +13497,28 @@ impl Session {
     }
 
     /// Makes this session the focused one, with its document's maps. True
-    /// when the focus moved here.
+    /// when the focus moved here: the Kontrols' banks then go to this
+    /// session's shown mixer (slice s88 Task 5), before any feed.
     fn focus_here(&self) -> bool {
         let maps = self.lock_inner().doc().settings().learn.clone();
-        crate::surfaces::focus(self.id, maps)
+        let moved = crate::surfaces::focus(self.id, maps);
+        if moved {
+            self.follow_shown_mixer();
+        }
+        moved
+    }
+
+    /// While this session has the surfaces, the Kontrols' banks go to the
+    /// first strip its shown mixer shows; a mixer that is hidden, or whose
+    /// strip is gone, moves nothing (slice s88 Task 5).
+    fn follow_shown_mixer(&self) {
+        let inner = self.lock_inner();
+        let order = display_order(inner.doc());
+        let at = inner
+            .surfaces
+            .mixer_first
+            .and_then(|f| order.iter().position(|s| *s == f));
+        crate::surfaces::follow_mixer(self.id, at, order.len());
     }
 
     /// The surfaces get this document's maps now (a learn edit; Ruling 17).
@@ -13433,12 +13596,19 @@ impl Session {
             crate::surfaces::sync_maps(self.id, &inner.doc().settings().learn);
             if focused {
                 let strips = display_order(inner.doc()).len();
-                let acts = {
+                let (acts, scrolls) = {
                     let shared: &Inner = &inner;
                     let current = |t| Some(self.surface_heard(shared, t, None));
                     crate::surfaces::route_and_tick(self.id, now, strips, &current)
                 };
                 self.apply_surface_acts(&mut inner, acts, now, &mut moved);
+                // A moved bank asks the mixer to start at its first strip.
+                let order = display_order(inner.doc());
+                for at in scrolls {
+                    if let Some(s) = order.get(at) {
+                        self.surface_event(&mut inner, SurfaceEventRow::ScrollMixer { strip: s.0 });
+                    }
+                }
             }
             focused
         };

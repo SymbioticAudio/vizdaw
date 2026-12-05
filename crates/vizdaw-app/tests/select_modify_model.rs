@@ -16,8 +16,8 @@ use vizdaw_app::select_modify::model::{
     NO_TRACKS, NOTHING_ON, SELECTION_TARGET, TEXT_OWNER_PREFIX, text_owner,
 };
 use vizdaw_app::select_modify::{
-    AmountKind, ChangeOpKind, Comparison, ConditionKind, ModifyConfig, ModifyKind, PanelTask,
-    modify_again_title,
+    AmountKind, ChangeOpKind, Comparison, ConditionKind, Edge, FieldKind, ModifyConfig, ModifyKind,
+    PanelTask, field_text, modify_again_title,
 };
 use vizdaw_app::session::DocSession;
 use vizdaw_ffi::VizError;
@@ -187,7 +187,7 @@ fn typed_fields_keep_drafts_and_refuse_bad_text() {
         ModifyRow::Change {
             target: ValueTargetRow::Velocity,
             op: ChangeOpRow::Add,
-            amount: AmountRow::Constant { value: 0 },
+            amount: AmountRow::Constant { value: 10 * 512 },
         }
     );
     assert!(!m.apply_modify());
@@ -232,7 +232,7 @@ fn conditions_and_change_operations_edit() {
         ModifyRow::Change {
             target: ValueTargetRow::Duration,
             op: ChangeOpRow::Scale,
-            amount: AmountRow::Constant { value: 100 },
+            amount: AmountRow::Constant { value: 120 },
         }
     );
     m.set_modify_amount(AmountKind::Line);
@@ -243,8 +243,8 @@ fn conditions_and_change_operations_edit() {
             target: ValueTargetRow::Duration,
             op: ChangeOpRow::Scale,
             amount: AmountRow::Line {
-                from: 0,
-                to: 0,
+                from: 100,
+                to: 130,
                 curve: CurveRow::SCurve
             },
         }
@@ -693,4 +693,185 @@ fn exact_mode_starts_off_and_toggles() {
     assert!(m.exact_mode());
     m.set_exact_mode(false);
     assert!(!m.exact_mode());
+}
+
+// MARK: Change Values' default ranges (B-009 part 2)
+
+fn change_amount(m: &DocumentModel) -> AmountRow {
+    match &m.select_modify().config.modify.op {
+        ModifyRow::Change { amount, .. } => *amount,
+        other => panic!("not Change Values: {other:?}"),
+    }
+}
+
+#[test]
+fn every_operation_and_shape_starts_with_a_range_that_changes_the_notes() {
+    // (operation, field kind, then per shape the numbers its fields show).
+    let table = [
+        (
+            ChangeOpKind::Add,
+            FieldKind::Velocity(Edge::Delta),
+            [(10, 10), (0, 20), (-10, 10), (-10, 10)],
+            "",
+        ),
+        (
+            ChangeOpKind::Set,
+            FieldKind::Velocity(Edge::Exact),
+            [(100, 100), (40, 120), (40, 120), (40, 120)],
+            "",
+        ),
+        (
+            ChangeOpKind::Scale,
+            FieldKind::Percent,
+            [(120, 120), (100, 130), (80, 120), (80, 120)],
+            "%",
+        ),
+    ];
+    for (op, field, want, unit) in table {
+        for (kind, want) in AmountKind::ALL.into_iter().zip(want) {
+            let (_, mut m) = panel();
+            m.open_modify(PanelTask::Change, None);
+            m.set_modify_op(op);
+            m.set_modify_amount(kind);
+            let a = change_amount(&m);
+            assert_eq!(AmountKind::of(&a), kind);
+            let (x, y) = AmountKind::numbers(&a);
+            let shown = (field_text(x, field, &[]), field_text(y, field, &[]));
+            let want = (format!("{}{unit}", want.0), format!("{}{unit}", want.1));
+            assert_eq!(shown, want, "{op:?} {kind:?}");
+        }
+    }
+}
+
+#[test]
+fn a_fresh_change_values_applies_plus_ten() {
+    let (f, mut m) = panel();
+    select_chords(&mut m);
+    m.open_modify(PanelTask::Change, None);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 10 * 512 });
+    assert!(m.apply_modify());
+    assert_eq!(
+        f.edits(),
+        vec![sam(ModifyRow::Change {
+            target: ValueTargetRow::Velocity,
+            op: ChangeOpRow::Add,
+            amount: AmountRow::Constant { value: 10 * 512 },
+        })]
+    );
+}
+
+#[test]
+fn a_shape_chosen_under_the_default_op_sends_its_range() {
+    let (f, mut m) = panel();
+    select_chords(&mut m);
+    m.open_modify(PanelTask::Change, None);
+    m.set_modify_amount(AmountKind::Line);
+    assert!(m.apply_modify());
+    assert_eq!(
+        f.edits(),
+        vec![sam(ModifyRow::Change {
+            target: ValueTargetRow::Velocity,
+            op: ChangeOpRow::Add,
+            amount: AmountRow::Line {
+                from: 0,
+                to: 20 * 512,
+                curve: CurveRow::Straight
+            },
+        })]
+    );
+}
+
+#[test]
+fn a_typed_amount_survives_a_shape_and_an_operation_change() {
+    let (_, mut m) = panel();
+    m.open_modify(PanelTask::Change, None);
+    m.set_modify_amount(AmountKind::Line);
+    m.set_modify_field("m0", "7");
+    m.set_modify_field("m1", "55");
+    // 7 and 55 as an Add's velocity fields store them.
+    let typed = (7 * 512, 55 * 512);
+    assert_eq!(AmountKind::numbers(&change_amount(&m)), typed);
+    // The numbers carry over to the next shape, and past an op change.
+    m.set_modify_amount(AmountKind::Oscillator);
+    assert_eq!(AmountKind::numbers(&change_amount(&m)), typed);
+    m.set_modify_op(ChangeOpKind::Set);
+    assert_eq!(AmountKind::numbers(&change_amount(&m)), typed);
+    m.set_modify_amount(AmountKind::Constant);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: typed.0 });
+}
+
+#[test]
+fn an_untouched_amount_follows_the_operation() {
+    let (_, mut m) = panel();
+    m.open_modify(PanelTask::Change, None);
+    m.set_modify_op(ChangeOpKind::Scale);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 120 });
+    m.set_modify_op(ChangeOpKind::Set);
+    let set = field_text(
+        AmountKind::numbers(&change_amount(&m)).0,
+        FieldKind::Velocity(Edge::Exact),
+        &[],
+    );
+    assert_eq!(set, "100");
+    // The amount's units follow the target.
+    m.set_modify_target(ValueTargetRow::Duration);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 5 * PPQ });
+}
+
+#[test]
+fn opening_a_task_from_the_menu_clears_the_template_name() {
+    let (_, mut m) = panel();
+    m.open_modify(PanelTask::Transpose, None);
+    m.select_modify_mut().template_name = "Bass".into();
+    m.open_modify(PanelTask::Transpose, None);
+    assert_eq!(m.select_modify().template_name, "");
+}
+
+#[test]
+fn an_amount_resets_when_the_operation_crosses_scale() {
+    // Typed Add 55, then Scale: the shape's Scale default, not 28160 %.
+    let (_, mut m) = panel();
+    m.open_modify(PanelTask::Change, None);
+    m.set_modify_field("m0", "55");
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 55 * 512 });
+    m.set_modify_op(ChangeOpKind::Scale);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 120 });
+    // Typed Scale 150 %, then Add: +10.
+    m.set_modify_field("m0", "150");
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 150 });
+    m.set_modify_op(ChangeOpKind::Add);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 10 * 512 });
+    // Typed Add 55, then Set: not across Scale, so the typed number stays
+    // (the Set field shows 55).
+    m.set_modify_field("m0", "55");
+    m.set_modify_op(ChangeOpKind::Set);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 55 * 512 });
+    let shown = field_text(
+        AmountKind::numbers(&change_amount(&m)).0,
+        FieldKind::Velocity(Edge::Exact),
+        &[],
+    );
+    assert_eq!(shown, "55");
+}
+
+#[test]
+fn every_shape_takes_its_own_defaults_across_scale() {
+    for kind in [AmountKind::Line, AmountKind::Oscillator, AmountKind::Random] {
+        let (_, mut m) = panel();
+        m.open_modify(PanelTask::Change, None);
+        m.set_modify_amount(kind);
+        m.set_modify_field("m0", "7");
+        m.set_modify_field("m1", "55");
+        m.set_modify_op(ChangeOpKind::Scale);
+        let a = change_amount(&m);
+        assert_eq!(AmountKind::of(&a), kind);
+        let want = kind.defaults(ChangeOpKind::Scale, ValueTargetRow::Velocity);
+        assert_eq!(AmountKind::numbers(&a), want, "{kind:?} into Scale");
+        m.set_modify_field("m0", "90");
+        m.set_modify_field("m1", "140");
+        m.set_modify_op(ChangeOpKind::Set);
+        let a = change_amount(&m);
+        let want = kind.defaults(ChangeOpKind::Set, ValueTargetRow::Velocity);
+        assert_eq!(AmountKind::numbers(&a), want, "{kind:?} out of Scale");
+    }
 }

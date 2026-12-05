@@ -111,6 +111,62 @@ fn the_list_reopens_the_open_detail_on_its_target() {
     assert_eq!(d.target, block(0, 10));
 }
 
+/// Owner, 2026-12-03: ⌘2 with no track selected shows the whole shown
+/// sequence, even over a track's open detail (Swift kept the open
+/// detail's target).
+#[test]
+fn the_list_with_no_track_selected_shows_the_whole_sequence() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    let track = EditorTarget::Lane { seq: 3, lane: 31 };
+    m.open_detail(track, Some(DetailEditorKind::PianoRoll));
+    assert!(m.selection().lanes.is_empty(), "no track selected");
+    m.show_detail(DetailEditorKind::List);
+    let d = m.layout().detail.clone().unwrap();
+    assert_eq!(d.kind, DetailEditorKind::List);
+    assert_eq!(d.target, EditorTarget::Sequence { seq: 3 });
+    m.open_detail(track, Some(DetailEditorKind::PianoRoll));
+    commands::run("editors.list", &[], &mut m).unwrap();
+    let d = m.layout().detail.clone().unwrap();
+    assert_eq!(d.kind, DetailEditorKind::List);
+    assert_eq!(d.target, EditorTarget::Sequence { seq: 3 });
+}
+
+/// A block the user opened (a double-click) stays when the editor
+/// changes, with no track selected too: only a track's detail gives way
+/// to the whole sequence.
+#[test]
+fn the_list_keeps_a_block_you_opened() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    m.open_detail(block(0, BAR), Some(DetailEditorKind::PianoRoll));
+    assert!(m.selection().lanes.is_empty(), "no track selected");
+    m.show_detail(DetailEditorKind::List);
+    let d = m.layout().detail.clone().unwrap();
+    assert_eq!(d.kind, DetailEditorKind::List);
+    assert_eq!(d.target, block(0, BAR));
+    m.open_detail(block(0, BAR), Some(DetailEditorKind::PianoRoll));
+    commands::run("editors.list", &[], &mut m).unwrap();
+    let d = m.layout().detail.clone().unwrap();
+    assert_eq!(d.kind, DetailEditorKind::List);
+    assert_eq!(d.target, block(0, BAR));
+}
+
+#[test]
+fn the_other_editors_keep_the_open_target() {
+    let f = Arc::new(editor_fake());
+    let mut m = model(&f);
+    let track = EditorTarget::Lane { seq: 3, lane: 31 };
+    m.open_detail(track, Some(DetailEditorKind::List));
+    assert!(m.selection().lanes.is_empty(), "no track selected");
+    m.show_detail(DetailEditorKind::PianoRoll);
+    let d = m.layout().detail.clone().unwrap();
+    assert_eq!(d.kind, DetailEditorKind::PianoRoll);
+    assert_eq!(d.target, track);
+    m.show_detail(DetailEditorKind::StripChart);
+    assert_eq!(m.layout().detail.as_ref().map(|d| d.target), Some(track));
+}
+
 #[test]
 fn the_detail_target_follows_the_selection() {
     let f = Arc::new(editor_fake());
@@ -188,6 +244,7 @@ fn the_title_names_the_sequence_track_and_bars() {
                 minor: false,
             }],
             markers: vec![],
+            loop_range: None,
             generated: false,
         },
     );
@@ -255,6 +312,7 @@ fn another_target_drops_the_piano_roll_lanes_but_keeps_the_rest() {
         r#"{"detail":{"kind":"pianoRoll","target":{"lane":{"seq":3,"lane":31}},"lanes":[30],"stripRows":[1]}}"#,
     ));
     let mut m = model(&f);
+    m.select_track(31, false);
     m.show_detail(DetailEditorKind::List);
     let v = serde_json::to_value(m.layout().detail.clone().unwrap()).unwrap();
     assert_eq!(v["lanes"], serde_json::json!([30]), "same target: kept");

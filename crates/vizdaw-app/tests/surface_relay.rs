@@ -462,3 +462,33 @@ fn focus_follows_the_front_document_and_retries_after_a_refusal() {
     store.follow_surface_focus();
     assert_eq!(c.focus_calls(), 1);
 }
+
+#[test]
+fn the_relay_scrolls_the_mixer_that_counts() {
+    use vizdaw_app::mixer::MixerPlacement as P;
+    let (_f, mut m) = open(mixer_fake());
+    let mut relay = SurfaceRelay::default();
+    let steps = relay.apply(
+        vec![SurfaceEventRow::ScrollMixer { strip: 9 }],
+        Instant::now(),
+    );
+    assert_eq!(steps, vec![RelayStep::ScrollMixer(9)]);
+    // No mixer shown: nothing is kept.
+    apply_all(&mut m, steps.clone());
+    assert_eq!(m.take_mixer_scroll(P::Window), None);
+    m.set_mixer_shown(P::Window, Some(1));
+    m.set_mixer_shown(P::Pane, Some(1));
+    apply_all(&mut m, steps);
+    assert_eq!(m.take_mixer_scroll(P::Pane), None);
+    assert_eq!(m.take_mixer_scroll(P::Window), Some(9));
+    assert_eq!(m.take_mixer_scroll(P::Window), None, "once");
+}
+
+#[test]
+fn a_track_button_selects_the_strip_in_the_mixer() {
+    let (_f, mut m) = open(mixer_fake());
+    let mut relay = SurfaceRelay::default();
+    let steps = relay.apply(vec![SurfaceEventRow::Select { strip: 7 }], Instant::now());
+    apply_all(&mut m, steps);
+    assert_eq!(m.selected_strips(), &BTreeSet::from([7]));
+}

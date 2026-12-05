@@ -1189,6 +1189,33 @@ impl DocumentWindow {
         }
     }
 
+    /// Select All in the table: every row, the last one the cursor.
+    pub(crate) fn list_select_all(&mut self, cx: &mut Context<Self>) {
+        let slot = self.list_editor.slot;
+        self.list_follow(cx);
+        let ids: Vec<String> = {
+            let app = self.app().clone();
+            let s = app.read(cx);
+            let Some(d) = s.store.document(self.doc()) else {
+                return;
+            };
+            d.list_rows_in(slot)
+                .iter()
+                .map(|r| r.id().to_owned())
+                .collect()
+        };
+        let Some(last) = ids.last().cloned() else {
+            return;
+        };
+        self.list_editor.anchor = ids.first().cloned();
+        self.list_editor.set_selected(ids.clone());
+        self.list_editor.seen_cursor = Some(last.clone());
+        self.with_model(cx, |d| {
+            d.list_set_cursor_in(slot, Some(last));
+            d.list_select_in(slot, &ids);
+        });
+    }
+
     /// ⌘↓ in the table: the selected row, if it is a reference, opens its
     /// sequence; on any other row nothing happens (`:438`). Whether it
     /// opened one.

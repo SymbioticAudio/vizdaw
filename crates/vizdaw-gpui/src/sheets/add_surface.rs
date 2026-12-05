@@ -240,10 +240,11 @@ impl Sheet for AddSurfaceSheet {
     fn render(&mut self, scope: &mut RegistryScope, _: &mut Window, cx: &mut App) -> AnyElement {
         let (draft, sources, destinations, note, problem) = {
             let s = &AppState::global(cx).read(cx).surfaces;
+            let ports = s.draft_ports();
             (
                 s.draft().cloned().unwrap_or_default(),
-                s.ports().sources.clone(),
-                s.ports().destinations.clone(),
+                ports.sources,
+                ports.destinations,
                 s.draft_note().map(str::to_owned),
                 s.draft_problem().map(str::to_owned),
             )

@@ -1105,3 +1105,485 @@ fn two_kontrols_turning_the_tempo_make_steps_of_their_own() {
         bpm(&s)
     );
 }
+
+/// The refusal of the keyboard's other ports (slice s88 Task 2).
+fn main_port_refusal(port: &str) -> String {
+    format!(
+        "“{port}” is not the keyboard’s “DAW” port: choose its “DAW” port for input and output. \
+         Its “Main” port stays a MIDI keyboard for your tracks."
+    )
+}
+
+/// The line a saved keyboard on its other port gets (slice s88 Task 2).
+fn main_port_line(id: u32, port: &str) -> String {
+    format!(
+        "surface {id}: “{port}” is not the keyboard’s “DAW” port, so its keys reach no track: \
+         remove this surface and add it again with its “DAW” port."
+    )
+}
+
+/// Slice s88 Task 2: the keyboard's Main port carries its keys, so the
+/// keyboard type refuses it on either side; other types take any port.
+#[test]
+fn the_main_port_is_refused_for_the_keyboard() {
+    let _g = serial();
+    for (input, output) in [(MAIN, DAW), (DAW, MAIN), (MAIN, MAIN)] {
+        let e = surface_add(Kind::KontrolMk3, input.into(), output.into(), None).unwrap_err();
+        match e {
+            vizdaw_ffi::VizError::Model { message } => {
+                assert_eq!(message, main_port_refusal(MAIN), "{input} / {output}");
+            }
+            other => panic!("{input} / {output}: {other:?}"),
+        }
+    }
+    assert!(surface_list().is_empty());
+    // Another MK3 unit of the same line is not the S-Series keyboard.
+    let other = "KONTROL S4 MK3";
+    let k = surface_add(Kind::KontrolMk3, other.into(), other.into(), None).unwrap();
+    surface_remove(k).unwrap();
+    let mcu = surface_add(Kind::Mcu, MAIN.into(), MAIN.into(), None).unwrap();
+    assert_eq!(
+        row(mcu).kind,
+        Kind::Mcu,
+        "only the keyboard type is checked"
+    );
+}
+
+/// Writes a `surfaces.json` with an MCU on `M In`/`M Out` (ID 0) and a
+/// keyboard on its Main port (ID 1), as an earlier build could save it.
+fn write_main_port_file() -> std::path::PathBuf {
+    let f = debug_support_file();
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let text = serde_json::json!({
+        "version": 1,
+        "surfaces": [
+            {"id": 0, "kind": "mcu", "input": "M In", "output": "M Out", "position": 0},
+            {"id": 1, "kind": "kontrol_mk3", "input": MAIN, "output": MAIN, "position": 0},
+        ],
+        "commands": [],
+    });
+    std::fs::write(&f, text.to_string()).unwrap();
+    f
+}
+
+/// Slice s88 Task 2, Review Focus 1 (owner, Ruling 3): the owner's own file
+/// loads; the keyboard on its Main port is listed but not driven, with a
+/// line, and can be removed.
+#[test]
+fn a_saved_keyboard_on_its_main_port_loads_disabled_with_a_line() {
+    let _g = serial();
+    let f = write_main_port_file();
+    surfaces_load().unwrap();
+    let list = surface_list();
+    let kinds: Vec<_> = list.iter().map(|r| (r.id, r.kind)).collect();
+    assert_eq!(kinds, vec![(0, Kind::Mcu), (1, Kind::KontrolMk3)]);
+    assert!(row(0).driven, "the MCU is driven");
+    assert!(!row(1).driven, "the keyboard is not");
+    assert!(
+        !f.with_extension("json.bad").exists(),
+        "nothing is set aside"
+    );
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    for _ in 0..3 {
+        debug_advance(1_000);
+        s.idle().unwrap();
+    }
+    assert!(debug_sent(MAIN).is_empty(), "no hello, no feedback");
+    match s.inject_surface(1, V4.to_vec()) {
+        Err(vizdaw_ffi::VizError::Model { message }) => {
+            assert_eq!(
+                message, "surface 1 is not driven",
+                "nothing is routed to it"
+            );
+        }
+        other => panic!("nothing is routed to it: {other:?}"),
+    }
+    assert!(!row(1).online);
+    let line = main_port_line(1, MAIN);
+    let problems = surfaces_state().problems;
+    assert!(problems.contains(&line), "{problems:?}");
+    let saved = std::fs::read_to_string(&f).unwrap();
+    assert!(saved.contains(MAIN), "kept as written: {saved}");
+    surface_remove(1).unwrap();
+    let problems = surfaces_state().problems;
+    assert!(!problems.contains(&line), "{problems:?}");
+}
+
+/// Slice s88 Task 2, Review Focus 1: a keyboard loaded on its Main port
+/// claims nothing, so its keys reach an armed track at once.
+#[test]
+fn a_disabled_keyboards_port_reaches_an_armed_track() {
+    use vizdaw_ffi::{EditCommand, EventKindRow, LaneEdit, LaneInputRow};
+    let _g = serial();
+    write_main_port_file();
+    surfaces_load().unwrap();
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    let trash = tempfile::tempdir().unwrap();
+    s.debug_set_trash_dir(Some(trash.path().join("Trash").display().to_string()));
+    s.focus_surfaces().unwrap();
+    let seq = song(&s);
+    let chords = s
+        .lanes(seq)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == "Chords")
+        .unwrap()
+        .id;
+    let edit = |e: LaneEdit| s.edit(EditCommand::Lane { edit: e }, None).unwrap();
+    edit(LaneEdit::SetInput {
+        seq,
+        lane: chords,
+        input: Some(LaneInputRow::Midi {
+            port: Some(MAIN.into()),
+            channel: None,
+        }),
+    });
+    edit(LaneEdit::SetFlags {
+        seq,
+        lane: chords,
+        mute: None,
+        solo: None,
+        arm: Some(true),
+    });
+    const PITCH: u8 = 99;
+    let played = |s: &vizdaw_ffi::Session| {
+        s.lane_events(seq, chords)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKindRow::Note && e.pitch == PITCH)
+            .count()
+    };
+    assert_eq!(played(&s), 0);
+    s.record(
+        seq,
+        vizdaw_ffi::record::RecordSpecRow {
+            replace: false,
+            punch: None,
+            looped: false,
+            count_in_bars: 0,
+            pre_roll_bars: 0,
+            passes_as_takes: false,
+        },
+    )
+    .unwrap();
+    wait_until("the pass", || s.record_state().unwrap().recording);
+    let start = s.transport().unwrap().tick;
+    assert!(s.inject_midi(MAIN.into(), vec![0x90, PITCH, 100]).unwrap());
+    wait_until("a little later", || {
+        s.transport().unwrap().tick > start + 60
+    });
+    assert!(s.inject_midi(MAIN.into(), vec![0x80, PITCH, 0]).unwrap());
+    wait_until("the note off to be heard", || {
+        s.idle().unwrap();
+        s.transport().unwrap().tick > start + 240
+    });
+    s.stop().unwrap();
+    assert_eq!(played(&s), 1, "the pass holds the note");
+    assert_eq!(row(1).ignored, 0, "the keyboard heard nothing");
+    drop(trash);
+}
+
+/// A pin: the keyboard on its DAW port is still accepted and driven.
+#[test]
+fn the_daw_port_keyboard_is_still_accepted() {
+    let _g = serial();
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    let id = kontrol(&s);
+    assert!(row(id).driven && row(id).online);
+    assert!(surfaces_state().problems.is_empty());
+}
+
+/// Slice s88 Task 2 (review Minor 3): a command learned on the Main port
+/// runs while the keyboard saved on that port is not driven; its bytes go
+/// to the learn and the mapper, never to the keyboard.
+#[test]
+fn a_command_learned_on_the_main_port_runs_beside_a_keyboard_not_driven() {
+    use vizdaw_ffi::surfaces::{SurfaceEventRow as E, command_maps, learn_command};
+    let _g = serial();
+    write_main_port_file();
+    surfaces_load().unwrap();
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    learn_command("transport.play_stop".into()).unwrap();
+    s.inject_midi(MAIN.into(), vec![0x90, 36, 100]).unwrap();
+    debug_advance(301);
+    s.idle().unwrap();
+    let maps = command_maps();
+    assert_eq!(maps.len(), 1, "learned on the Main port");
+    assert_eq!(maps[0].source.port, MAIN);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_midi(MAIN.into(), vec![0x90, 36, 100]).unwrap();
+    s.idle().unwrap();
+    assert_eq!(
+        s.take_surface_events().unwrap(),
+        vec![E::Command {
+            id: "transport.play_stop".into(),
+            programmatic: true
+        }]
+    );
+    assert_eq!(row(1).ignored, 0, "the keyboard heard nothing");
+}
+
+// ---------------------------------------------------------------------
+// Slice s88 Task 5: the keyboard's bank follows the mixer VizDAW shows.
+
+/// The demo with 12 more buses: more strips than two banks show.
+fn wide_demo() -> std::sync::Arc<vizdaw_ffi::Session> {
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    for i in 0..12 {
+        s.add_bus(format!("Extra {i}")).unwrap();
+    }
+    s
+}
+
+/// The mixer's strips in display order (ID, name), the master left out.
+fn shown(s: &vizdaw_ffi::Session) -> Vec<(u64, String)> {
+    let mut strips = s.mixer().unwrap().strips;
+    strips.pop(); // the master is last
+    strips.into_iter().map(|x| (x.id, x.name)).collect()
+}
+
+/// Slot 0's name message for `name`.
+fn slot_0(name: &str) -> Vec<u8> {
+    sysex(0x48, 0, 0, &core_surface::kontrol::ascii(name))
+}
+
+/// Whether `sent` names any strip in slot 0.
+fn names_slot_0(sent: &[Vec<u8>]) -> bool {
+    let empty = sysex(0x48, 0, 0, &[]);
+    let prefix = &empty[..empty.len() - 1];
+    sent.iter().any(|m| m.starts_with(prefix))
+}
+
+/// The keyboard leaves DAW mode and is pulled back: what its full refresh
+/// sent, which shows where its bank is.
+fn pulled_back(s: &vizdaw_ffi::Session, id: u32) -> Vec<Vec<u8>> {
+    s.inject_surface(id, vec![0xBF, 0x02, 0x00]).unwrap();
+    debug_advance(2_000);
+    s.idle().unwrap();
+    s.inject_surface(id, V4.to_vec()).unwrap();
+    feed(s)
+}
+
+#[test]
+fn the_keyboards_bank_follows_the_shown_mixer() {
+    use vizdaw_ffi::surfaces::SurfaceEventRow as E;
+    let _g = serial();
+    let s = wide_demo();
+    let mcu = surface_add(Kind::Mcu, "M In".into(), "M Out".into(), None).unwrap();
+    let _ = kontrol(&s);
+    let strips = shown(&s);
+    let _ = feed(&s);
+    s.set_surface_mixer(Some(strips[4].0)).unwrap();
+    let sent = feed(&s);
+    has(&sent, &slot_0(&strips[4].1));
+    // A full refresh, as the keyboard's own bank buttons give: slot 0's
+    // mute is off for both strips, and is sent again.
+    has(&sent, &sysex(0x43, 0, 0, &[]));
+    let _ = s.take_surface_events().unwrap();
+    s.inject_surface(mcu, vec![0x90, 0x18, 0x7F]).unwrap();
+    assert_eq!(
+        s.take_surface_events().unwrap(),
+        vec![E::Select { strip: strips[0].0 }],
+        "the MCU group keeps its bank"
+    );
+}
+
+#[test]
+fn the_keyboards_bank_is_clamped_at_the_mixers_end() {
+    let _g = serial();
+    let small = vizdaw_ffi::Session::new_demo().unwrap();
+    for i in 0..5 {
+        small.add_bus(format!("Extra {i}")).unwrap();
+    }
+    let few = shown(&small);
+    assert!((2..8).contains(&few.len()), "{} strips", few.len());
+    let id = kontrol(&small);
+    let _ = feed(&small);
+    small.set_surface_mixer(Some(few[few.len() - 1].0)).unwrap();
+    assert!(
+        !names_slot_0(&feed(&small)),
+        "fewer than 8 strips: the bank stays at the first"
+    );
+    has(&pulled_back(&small, id), &slot_0(&few[0].1));
+    drop(small);
+
+    let s = wide_demo();
+    s.focus_surfaces().unwrap();
+    let strips = shown(&s);
+    let n = strips.len();
+    assert!(n > 8, "{n} strips");
+    let _ = feed(&s);
+    s.set_surface_mixer(Some(strips[n - 1].0)).unwrap();
+    has(&feed(&s), &slot_0(&strips[n - 8].1));
+    s.set_surface_mixer(Some(strips[n - 1].0)).unwrap();
+    assert!(
+        !names_slot_0(&feed(&s)),
+        "the last strip again: the bank is already there"
+    );
+    s.set_surface_mixer(Some(999_999)).unwrap();
+    assert!(!names_slot_0(&feed(&s)), "an unknown strip moves nothing");
+    has(&pulled_back(&s, id), &slot_0(&strips[n - 8].1));
+}
+
+#[test]
+fn a_hidden_mixer_leaves_the_bank() {
+    let _g = serial();
+    let s = wide_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    let _ = feed(&s);
+    s.set_surface_mixer(Some(strips[4].0)).unwrap();
+    has(&feed(&s), &slot_0(&strips[4].1));
+    s.set_surface_mixer(None).unwrap();
+    assert!(!names_slot_0(&feed(&s)), "hidden: nothing moves");
+    has(&pulled_back(&s, id), &slot_0(&strips[4].1));
+}
+
+#[test]
+fn the_keyboards_own_bank_buttons_still_move_it() {
+    let _g = serial();
+    let s = wide_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    let _ = feed(&s);
+    s.set_surface_mixer(Some(strips[4].0)).unwrap();
+    has(&feed(&s), &slot_0(&strips[4].1));
+    s.inject_surface(id, vec![0xBF, 0x31, 0x01]).unwrap();
+    let at = 12.min(strips.len() - 8);
+    assert!(at > 4, "the bank can move right");
+    has(&feed(&s), &slot_0(&strips[at].1));
+}
+
+#[test]
+fn a_background_songs_mixer_moves_no_bank() {
+    let _g = serial();
+    let a = wide_demo();
+    let b = wide_demo();
+    let id = kontrol(&a);
+    let (sa, sb) = (shown(&a), shown(&b));
+    assert_ne!(sa[0].1, sb[4].1);
+    let _ = feed(&a);
+    b.set_surface_mixer(Some(sb[4].0)).unwrap();
+    assert!(!names_slot_0(&feed(&a)), "a has the surfaces");
+    has(&pulled_back(&a, id), &slot_0(&sa[0].1));
+    b.focus_surfaces().unwrap();
+    has(&feed(&b), &slot_0(&sb[4].1));
+}
+
+// ---------------------------------------------------------------------
+// Slice s88 Task 6b: the keyboard's Bank and Track buttons scroll the
+// shown mixer.
+
+/// The demo and 20 buses: 21 strips besides the master, so a bank can
+/// move by 8 twice.
+fn long_demo() -> std::sync::Arc<vizdaw_ffi::Session> {
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    for i in 0..20 {
+        s.add_bus(format!("Extra {i}")).unwrap();
+    }
+    s
+}
+
+#[test]
+fn a_bank_press_asks_the_mixer_to_scroll() {
+    use vizdaw_ffi::surfaces::SurfaceEventRow as E;
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    s.set_surface_mixer(Some(strips[0].0)).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_surface(id, vec![0xBF, 0x31, 0x01]).unwrap();
+    assert_eq!(
+        s.take_surface_events().unwrap(),
+        vec![E::ScrollMixer { strip: strips[8].0 }]
+    );
+    has(&feed(&s), &slot_0(&strips[8].1));
+    s.inject_surface(id, vec![0xBF, 0x31, 0x7F]).unwrap();
+    assert_eq!(
+        s.take_surface_events().unwrap(),
+        vec![E::ScrollMixer { strip: strips[0].0 }]
+    );
+}
+
+#[test]
+fn a_track_press_past_the_bank_scrolls_by_one() {
+    use vizdaw_ffi::surfaces::SurfaceEventRow as E;
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    s.set_surface_mixer(Some(strips[0].0)).unwrap();
+    s.set_surface_selection(vec![strips[7].0]).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_surface(id, vec![0xBF, 0x30, 0x01]).unwrap();
+    assert_eq!(
+        s.take_surface_events().unwrap(),
+        vec![
+            E::Select { strip: strips[8].0 },
+            E::ScrollMixer { strip: strips[1].0 }
+        ]
+    );
+}
+
+#[test]
+fn a_bank_press_at_the_end_asks_nothing() {
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    let last = strips.len() - 8;
+    s.set_surface_mixer(Some(strips[last].0)).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_surface(id, vec![0xBF, 0x31, 0x01]).unwrap();
+    assert!(s.take_surface_events().unwrap().is_empty());
+    // The press still refreshes the keyboard, but the bank stays.
+    has(&feed(&s), &slot_0(&strips[last].1));
+}
+
+#[test]
+fn with_no_mixer_shown_the_bank_moves_alone() {
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    s.set_surface_mixer(None).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_surface(id, vec![0xBF, 0x31, 0x01]).unwrap();
+    assert!(s.take_surface_events().unwrap().is_empty());
+    has(&feed(&s), &slot_0(&strips[8].1));
+}
+
+#[test]
+fn the_mixers_report_never_comes_back_as_a_scroll() {
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    s.set_surface_mixer(Some(strips[0].0)).unwrap();
+    let _ = feed(&s);
+    s.inject_surface(id, vec![0xBF, 0x31, 0x01]).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    // The mixer got there: nothing new, and no refresh.
+    s.set_surface_mixer(Some(strips[8].0)).unwrap();
+    let sent = feed(&s);
+    assert!(s.take_surface_events().unwrap().is_empty());
+    assert!(
+        !names_slot_0(&sent)
+            && !sent
+                .iter()
+                .any(|m| m.starts_with(&sysex(0x43, 0, 0, &[])[..8]))
+    );
+    // The mixer could not reach 8: the bank settles on what it shows.
+    s.set_surface_mixer(Some(strips[6].0)).unwrap();
+    has(&feed(&s), &slot_0(&strips[6].1));
+    assert!(s.take_surface_events().unwrap().is_empty());
+}

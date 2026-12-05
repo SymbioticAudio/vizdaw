@@ -156,7 +156,7 @@ impl DocumentModel {
             let lane = press.region.lane;
             if !self.begin_gesture(press.handle.label(), vec![lane]) {
                 if other {
-                    self.status = Some(GESTURE_OPEN.into());
+                    self.say(GESTURE_OPEN.into());
                 }
                 press.dropped = true;
                 return None;

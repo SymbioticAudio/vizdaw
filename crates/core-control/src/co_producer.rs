@@ -28,7 +28,9 @@ use std::path::{Component, Path, PathBuf};
 /// 8e Task 6b adds the release-fixes fade shape, Built-in Synth sound and
 /// track output; groups-vcas-transport Task 7 adds the fourteen group and
 /// VCA commands, `registry::GROUP_IDS`, whose new group and new VCA preview
-/// only with `strips`; stems-import adds `track.set_instrument`).
+/// only with `strips`; stems-import adds `track.set_instrument`; slice
+/// s88 adds the loop range's set and clear, then Insert Tempo Change and
+/// Insert Meter Change).
 pub const PREVIEWABLE: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -73,6 +75,10 @@ pub const PREVIEWABLE: &[&str] = &[
     "mixer.unassign_vca",
     "mixer.set_vca",
     "mixer.delete_vca",
+    "transport.set_loop_range",
+    "transport.clear_loop_range",
+    "transport.insert_tempo",
+    "transport.insert_meter",
 ];
 
 /// The adds Co-Producer cannot run in any form in 26.0.0 (release gate
@@ -380,6 +386,21 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
             Err(ControlError::params(
                 id,
                 "name the region's `seq`, `lane` and `event`",
+            ))
+        }
+        // Slice s88: not whichever sequence the composer shows.
+        "transport.set_loop_range" | "transport.clear_loop_range"
+            if arg(&p.args, "seq").is_none() =>
+        {
+            Err(ControlError::params(id, "name the sequence's `seq`"))
+        }
+        // Slice s88 Task 10b: not the composer's sequence or playhead.
+        "transport.insert_tempo" | "transport.insert_meter"
+            if arg(&p.args, "seq").is_none() || arg(&p.args, "tick").is_none() =>
+        {
+            Err(ControlError::params(
+                id,
+                "name the sequence's `seq` and the `tick`",
             ))
         }
         "file.save" if arg(&p.args, "path").is_some() => Err(ControlError::not_allowed(

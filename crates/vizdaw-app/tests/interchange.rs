@@ -413,3 +413,30 @@ fn the_sheets_texts() {
     i.kind = MidiFileKindRow::Smf1;
     assert!(mi::describe(&i, "b.mid").starts_with("b.mid: Standard MIDI File, type 1"));
 }
+
+/// Slice s88 Task 14a, fix round 1: Import MIDI File with an audio track
+/// selected puts the file on new tracks; a MIDI track selected keeps it.
+#[test]
+fn a_selected_audio_track_gives_way_to_new_tracks() {
+    let f = Arc::new(busy());
+    let mut lanes = f.lanes_of(3);
+    lanes[1].kind = vizdaw_ffi::TrackKindRow::Audio;
+    lanes[1].audio_out = Some(7);
+    lanes[1].midi_event_count = 0;
+    lanes[1].region_count = 1;
+    f.set_lanes(3, lanes);
+    f.set_midi_file_info("/tmp/a.mid", info(MidiFileKindRow::Smf1, false));
+    let (mut s, _, id) = store_with(&f);
+    for (lane, kept) in [(31, None), (30, Some(30))] {
+        s.with_document(id, |d, _| {
+            d.set_selection(SelectionRow {
+                time_range: None,
+                lanes: vec![LaneRef { seq: 3, lane }],
+                events: vec![],
+            })
+        });
+        read(&mut s, id, "/tmp/a.mid");
+        s.document_mut(id).unwrap().start_midi_import();
+        assert_eq!(imports(&f).last().unwrap().lane, kept, "track {lane}");
+    }
+}

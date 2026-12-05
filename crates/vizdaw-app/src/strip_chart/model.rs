@@ -2,6 +2,11 @@
 //! 62-330`): the track and rows of the bottom pane's chart and of the
 //! right pane's Controllers chart, their values and the write in progress,
 //! and the one automation target cache they share (Ruling 4).
+//!
+//! A deliberate change from the Swift app (owner, B-012): a Draw click on a
+//! note-value row sets the note nearest the pointer among the notes in
+//! view, not only a note starting at the snapped tick; with none in view
+//! it does nothing.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -66,6 +71,15 @@ pub struct StripStroke {
     /// The serial of the gesture it opened: a stroke whose gesture went
     /// (its track removed) never touches another one.
     pub serial: Option<u64>,
+}
+
+/// What a chart's view shows at a release: the ticks in view and the
+/// pointer's tick before the snap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StripView {
+    pub from: i64,
+    pub to: i64,
+    pub pointer: i64,
 }
 
 /// One chart's own state; not saved.
@@ -546,8 +560,22 @@ impl DocumentModel {
     /// The pointer went up at `p`: the stroke's final command closes its
     /// gesture as one undo step. A click in Draw or Erase is a one-tick
     /// gesture; in Modify it does nothing
-    /// (`M/StripChartModel.swift:360-370`).
+    /// (`M/StripChartModel.swift:360-370`). A Draw click on a note-value
+    /// row moves onto the start of the note nearest the pointer (B-012).
     pub fn strip_stroke_ended(&mut self, slot: ChartSlot, p: StripPoint) {
+        self.strip_stroke_ended_in(slot, p, None);
+    }
+
+    /// [`Self::strip_stroke_ended`] with what the view shows at the
+    /// release: a Draw click on a note-value row picks among the notes
+    /// in view by the pointer's unsnapped tick (`None`: every note of the
+    /// track, by `p`'s tick).
+    pub fn strip_stroke_ended_in(
+        &mut self,
+        slot: ChartSlot,
+        p: StripPoint,
+        view: Option<StripView>,
+    ) {
         let Some(mut s) = self.strip_chart_mut(slot).and_then(|c| c.stroke.take()) else {
             return;
         };
@@ -565,11 +593,46 @@ impl DocumentModel {
             if !self.owns(&s) {
                 return;
             }
-        } else if s.mode == StripMode::Modify || !self.open_stroke(slot, &mut s) {
-            return;
+        } else {
+            if s.mode == StripMode::Modify {
+                return;
+            }
+            if s.mode == StripMode::Draw && s.lane.is_note_value() {
+                let Some(tick) = self.nearest_note(slot, &s, view) else {
+                    return;
+                };
+                s.start.tick = tick;
+                s.current.tick = tick;
+                for q in &mut s.points {
+                    q.tick = tick;
+                }
+            }
+            if !self.open_stroke(slot, &mut s) {
+                return;
+            }
         }
         let cmd = self.stroke_command(&s);
         self.end_gesture(cmd);
+    }
+
+    /// The start of the note on `s`'s row nearest the pointer (B-012):
+    /// among the notes starting in view (with ⌥, the selected ones), by
+    /// distance from the pointer's tick, the earlier on a tie; `None` with
+    /// no such note.
+    fn nearest_note(
+        &self,
+        slot: ChartSlot,
+        s: &StripStroke,
+        view: Option<StripView>,
+    ) -> Option<i64> {
+        let at = view.map_or(s.current.tick, |v| v.pointer);
+        let selected = &self.selection().events;
+        self.strip_values(slot, s.lane)
+            .iter()
+            .filter(|v| view.is_none_or(|w| (w.from..=w.to).contains(&v.tick)))
+            .filter(|v| !s.selected_only || v.id.is_some_and(|id| selected.contains(&id)))
+            .map(|v| v.tick)
+            .min_by_key(|&t| (t.abs_diff(at), t))
     }
 
     /// Escape, or the chart went away: no undo step
@@ -637,7 +700,7 @@ impl DocumentModel {
                 s.selected_only,
             )),
             _ => {
-                let line = stroke_line(s.start, s.current, &s.points, &set, s.seed);
+                let line = stroke_line(s.lane, s.start, s.current, &s.points, &set, s.seed);
                 Some(line_command(
                     s.lane,
                     stroke_op(s.lane, &set),
@@ -657,7 +720,7 @@ impl DocumentModel {
             return false;
         };
         if s.mode == StripMode::Erase && s.lane.erase_rule(0, 0).is_none() {
-            self.status = Some(ERASE_NOTES.into());
+            self.say(ERASE_NOTES.into());
             return false;
         }
         let sel = self.selection().clone();
@@ -682,7 +745,7 @@ impl DocumentModel {
         let pending = self.gesture().is_some();
         if !self.begin_gesture_from(label, lanes, GestureOrigin::StripChart) {
             if pending {
-                self.status = Some(GESTURE_OPEN.into());
+                self.say(GESTURE_OPEN.into());
             }
             return false;
         }

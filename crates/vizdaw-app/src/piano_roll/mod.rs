@@ -4,6 +4,12 @@
 //! saved settings, shown tracks, the edit track, notes and selection,
 //! the geometry, and the note drags the canvas feeds in. No GPUI; the
 //! canvas is the GPUI crate's.
+//!
+//! Note drags differ from the Swift app on purpose (owner, 2026-12-04):
+//! a drag from anywhere on a note but its right edge moves it in time
+//! and pitch at once, as an arrangement block moves; Swift moved only
+//! from the start edge and only transposed from the middle. The right
+//! edge still resizes.
 
 mod drag;
 mod expression;

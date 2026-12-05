@@ -18,7 +18,8 @@
 //! Built-in Synth slot's double-click its sound window. "+" and "EQ ＋"
 //! open the plug-in browser (`plugin_browser`, the effects) under them
 //! for the end of the inserts or the EQ, as does the EQ menu's
-//! "Replace…"; a pick goes there and opens no window. A click on an
+//! "Replace…"; a pick goes there, and one that adds an insert opens the
+//! new insert's plug-in window (the EQ's pick opens none). A click on an
 //! instrument strip's own slot, or on the Built-in Synth's, opens the
 //! instrument menu at the pointer; its pick replaces the instrument and
 //! opens the new slot's plug-in window. Esc or a press outside closes the
@@ -405,6 +406,12 @@ pub struct MixerView {
     pub(crate) mixer: MixerRef,
     /// The strips' scroll (x, y), in points.
     scroll: (f64, f64),
+    /// The first audio strip last told to the document (outer `None`:
+    /// never told).
+    reported: Option<Option<(u64, usize)>>,
+    /// A hand scroll (wheel or `scroll_to`) since the last draw: it wins
+    /// over a surface's request that frame.
+    hand: bool,
     /// How far the strips scrolled last frame at most (x, y).
     room: (f64, f64),
     /// The strips' area, as last drawn.
@@ -468,6 +475,13 @@ impl MixerView {
         let p = mixer.placement;
         let gone = mixer.clone();
         cx.on_release(move |v: &mut MixerView, cx| {
+            // A placement that goes (its window closed) shows no strip.
+            if p != MixerPlacement::Strip {
+                gone.app.update(cx, |s, _| {
+                    s.store
+                        .with_document(gone.doc, |d, _| d.set_mixer_shown(p, None))
+                });
+            }
             if let Some(r) = v.rename.take() {
                 let owner = rename_owner(p);
                 let text = r.field.read(cx).text().to_owned();
@@ -517,6 +531,8 @@ impl MixerView {
             _poll: poll,
             mixer,
             scroll: (0., 0.),
+            reported: None,
+            hand: false,
             room: (0., 0.),
             area: Rc::default(),
             boxes: HashMap::new(),
@@ -688,6 +704,7 @@ impl MixerView {
     /// Scrolls the strips to (x, y) (kept inside them at the next draw).
     pub fn scroll_to(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
         self.scroll = (x.max(0.), y.max(0.));
+        self.hand = true;
         cx.notify();
     }
 
@@ -1104,19 +1121,32 @@ impl MixerView {
 
     /// `plugin` picked in the browser: it goes where the browser was
     /// opened (the end of the inserts, or the EQ slot) and the browser
-    /// closes. Swift's browser pick opened no window, so none opens.
+    /// closes. A pick that adds an insert opens the new insert's editor, as
+    /// the instrument menu's pick does (a deliberate change from the Swift
+    /// app, whose browser pick opened no window; owner, 2026-12-04); a
+    /// refused pick, or one for the EQ or an instrument, opens none.
     fn pick_browser(&mut self, plugin: &PluginRefRow, cx: &mut Context<Self>) {
         let Some(b) = self.browser.take() else {
             return;
         };
         let p = self.mixer.placement;
-        self.mixer.with(cx, |m, d| {
-            d.end_text_editing(&browser_owner(p));
-            // Not another placement's browser.
-            if m.shows_browser(p) && m.browser_target() == Some(b.target) {
-                m.pick(d, plugin);
-            }
-        });
+        let doc = self.mixer.doc;
+        let slot = self
+            .mixer
+            .with(cx, |m, d| {
+                d.end_text_editing(&browser_owner(p));
+                // Not another placement's browser.
+                if m.shows_browser(p) && m.browser_target() == Some(b.target) {
+                    m.pick(d, plugin)
+                } else {
+                    None
+                }
+            })
+            .flatten()
+            .filter(|_| matches!(b.target, BrowserTarget::Insert { .. }));
+        if let Some(slot) = slot {
+            plugin_windows::show_later(doc, Subject::Plugin(slot), cx);
+        }
         cx.notify();
     }
 
@@ -1327,6 +1357,7 @@ impl MixerView {
             (self.scroll.0 - f64::from(dx)).max(0.),
             (self.scroll.1 - f64::from(dy)).max(0.),
         );
+        self.hand = true;
         cx.notify();
     }
 
@@ -1553,6 +1584,9 @@ struct Gathered {
     renaming_vca: Option<(u64, MixerPlacement)>,
     /// The column whose control this placement's press holds.
     pressed: Option<ColumnKey>,
+    /// The first audio strip (not master) in view, and its place among the
+    /// audio strips; none in the left pane.
+    first_audio: Option<(u64, usize)>,
 }
 
 /// A column a placement shows: one of the mixer's, or (the left pane) a
@@ -1593,6 +1627,16 @@ fn focused_column<'a>(m: &'a MixerModel, d: &'a DocumentModel) -> Vec<Column<'a>
             .collect(),
         StripFocus::Inspector | StripFocus::Nothing => vec![],
     }
+}
+
+/// The left edge of strip `strip`'s column, in the strips' content.
+fn column_left(m: &MixerModel, strip: u64) -> Option<f64> {
+    let cols = m.columns();
+    let index = cols
+        .iter()
+        .position(|c| matches!(c, MixerColumn::Audio(s) if s.id == strip))?;
+    let divider_before = m.master().map(|_| cols.len());
+    Some(PADDING + StripGrid::x(index, divider_before))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1672,9 +1716,20 @@ fn gather(
         Column::Track { lane, dest: None } => ColumnKey::Track(lane.id),
     };
     let mut strips = vec![];
+    let mut first_audio = None;
+    let mut audio_seen = 0;
     for (index, c) in all.iter().enumerate() {
         let left = PADDING + StripGrid::x(index, divider_before);
         let in_view = left + StripLayout::WIDTH > scroll.0 && left < scroll.0 + view.0;
+        if let Column::Mixer(MixerColumn::Audio(s)) = c
+            && p != MixerPlacement::Strip
+            && divider_before != Some(index)
+        {
+            if first_audio.is_none() && left + StripLayout::WIDTH / 2. >= scroll.0 && in_view {
+                first_audio = Some((s.id, audio_seen));
+            }
+            audio_seen += 1;
+        }
         // A column whose control the mouse holds is drawn wherever it is,
         // so a scroll does not end the drag.
         if !in_view && pressed != Some(key_of(c)) {
@@ -1718,6 +1773,7 @@ fn gather(
         renaming: m.renaming(),
         renaming_vca: m.renaming_vca(),
         pressed,
+        first_audio,
     }
 }
 
@@ -2252,10 +2308,28 @@ fn strips_in(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (mixer, scroll, area) = {
+    let (mixer, mut scroll, area) = {
         let v = view.read(cx);
         (v.mixer.clone(), v.scroll, v.area.clone())
     };
+    // A surface's request to start at a strip (slice s88 Task 6b), taken
+    // before this frame's hand scroll counts: a hand scroll wins, and the
+    // report below goes out once, from this draw.
+    let hand = view.update(cx, |v, _| std::mem::take(&mut v.hand));
+    if mixer.placement != MixerPlacement::Strip {
+        let (p, doc) = (mixer.placement, mixer.doc);
+        let asked = mixer.app.update(cx, |s, _| {
+            s.store
+                .with_document(doc, |d, _| d.take_mixer_scroll(p))
+                .flatten()
+        });
+        if let Some(x) = asked
+            && !hand
+            && let Some(left) = mixer.read(cx, |m, _| column_left(m, x)).flatten()
+        {
+            scroll.0 = (left - PADDING).max(0.);
+        }
+    }
     area.set(bounds);
     let size = (
         f64::from(f32::from(bounds.size.width)),
@@ -2264,6 +2338,23 @@ fn strips_in(
     let Some(g) = mixer.read(cx, |m, d| gather(m, d, &mixer, size, scroll, now)) else {
         return div().into_any_element();
     };
+    // The core hears the first strip in view when it (or its place) changes.
+    if mixer.placement != MixerPlacement::Strip {
+        let first = view.read(cx).reported;
+        if first != Some(g.first_audio) {
+            view.update(cx, |v, _| v.reported = Some(g.first_audio));
+            let (p, doc) = (mixer.placement, mixer.doc);
+            mixer.app.update(cx, |s, _| {
+                s.store.with_document(doc, |d, _| {
+                    d.set_mixer_shown_at(
+                        p,
+                        g.first_audio.map(|f| f.0),
+                        g.first_audio.map_or(0, |f| f.1),
+                    );
+                })
+            });
+        }
+    }
     // The chain of a dragged effect's track, as the document holds it now.
     let fx_chain = view
         .read(cx)

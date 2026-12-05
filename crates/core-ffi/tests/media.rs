@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vizdaw_ffi::{
-    ImportTargetRow, JobKindRow, JobRow, JobStateRow, OfflineReasonRow, Session, VizError,
+    ImportTargetRow, JobKindRow, JobRow, JobStateRow, OfflineReasonRow, Session, TrackKindRow,
+    VizError,
 };
 
 /// A 48 kHz float CAF source of `frames` frames (the importer reads CAF on
@@ -186,7 +187,9 @@ fn importing_into_a_selected_lane_uses_it() {
     let src = source(dir.path(), "v.caf", 1000, 1);
     let s = Session::new_demo().unwrap();
     let seq = s.snapshot().unwrap().sequences[0].id;
-    let lane = s.lanes(seq).unwrap()[0].id;
+    // An audio track (slice s88 Task 14a: a MIDI track takes no region).
+    s.new_track(seq, TrackKindRow::Audio, None).unwrap();
+    let lane = s.lanes(seq).unwrap().last().unwrap().id;
     let before = s.lane_events(seq, lane).unwrap().events.len();
     let j = import(
         &s,

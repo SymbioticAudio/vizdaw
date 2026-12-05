@@ -406,6 +406,7 @@ pub enum Piece {
     Readout(ReadoutBox),
     Position,
     EditFields,
+    LoopFields,
     PunchFields,
     Space,
     MainView,
@@ -589,11 +590,11 @@ fn shaped_width(window: &Window, text: &str, size: gpui::Pixels, font: gpui::Fon
 /// size (`text_xs`) so none clips; the default is a guess for a bar
 /// planned without a window.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LabelWidths([f32; 7]);
+pub struct LabelWidths([f32; 9]);
 
 impl Default for LabelWidths {
     fn default() -> Self {
-        LabelWidths([52., 44., 52., 56., 64., 44., 24.])
+        LabelWidths([52., 44., 52., 62., 54., 56., 64., 44., 24.])
     }
 }
 
@@ -670,6 +671,7 @@ impl Piece {
             TransportItem::Signature => Piece::Readout(ReadoutBox::Signature),
             TransportItem::PositionField => Piece::Position,
             TransportItem::EditFields => Piece::EditFields,
+            TransportItem::LoopFields => Piece::LoopFields,
             TransportItem::PunchFields => Piece::PunchFields,
             TransportItem::Space => Piece::Space,
             TransportItem::MainView => Piece::MainView,
@@ -698,7 +700,7 @@ impl Piece {
             Piece::Cluster => 5. * CLUSTER_BUTTON + 4. * CLUSTER_GAP,
             Piece::Loop => LOOP,
             Piece::Readout(b) => readout_width(b),
-            Piece::Position | Piece::EditFields | Piece::PunchFields => {
+            Piece::Position | Piece::EditFields | Piece::LoopFields | Piece::PunchFields => {
                 let fields = self.fields();
                 fields
                     .iter()
@@ -744,6 +746,7 @@ impl Piece {
             Piece::Readout(ReadoutBox::Signature) => "Time Signature",
             Piece::Position => "Position Field",
             Piece::EditFields => "Edit In and Out",
+            Piece::LoopFields => "Loop Start and End",
             Piece::PunchFields => "Punch In and Out",
             Piece::Space => "Flexible Space",
             Piece::MainView => MAIN_VIEW,
@@ -766,6 +769,7 @@ impl Piece {
         match self {
             Piece::Position => &[TransportField::Position],
             Piece::EditFields => &[TransportField::EditIn, TransportField::EditOut],
+            Piece::LoopFields => &[TransportField::LoopStart, TransportField::LoopEnd],
             Piece::PunchFields => &[TransportField::PunchIn, TransportField::PunchOut],
             Piece::Readout(ReadoutBox::Tempo) => &[TransportField::Tempo],
             Piece::Readout(ReadoutBox::Signature) => &[TransportField::Signature],
@@ -778,6 +782,7 @@ impl Piece {
         match f {
             TransportField::Position => Piece::Position,
             TransportField::EditIn | TransportField::EditOut => Piece::EditFields,
+            TransportField::LoopStart | TransportField::LoopEnd => Piece::LoopFields,
             TransportField::PunchIn | TransportField::PunchOut => Piece::PunchFields,
             TransportField::Tempo => Piece::Readout(ReadoutBox::Tempo),
             TransportField::Signature => Piece::Readout(ReadoutBox::Signature),
@@ -2061,7 +2066,7 @@ fn more_menu(
         let detail = match piece {
             Piece::Loop => if state.looping { "On" } else { "Off" }.to_owned(),
             Piece::Readout(b) => state.readout.texts.text(b).to_owned(),
-            Piece::Position | Piece::EditFields | Piece::PunchFields => piece
+            Piece::Position | Piece::EditFields | Piece::LoopFields | Piece::PunchFields => piece
                 .fields()
                 .iter()
                 .map(|f| state.field_text(*f))
@@ -2091,6 +2096,7 @@ fn more_menu(
             | Piece::RecordOptions
             | Piece::Position
             | Piece::EditFields
+            | Piece::LoopFields
             | Piece::PunchFields
             | Piece::Readout(ReadoutBox::Tempo | ReadoutBox::Signature) => true,
             Piece::Faults => state.faults.is_some(),
@@ -2148,9 +2154,10 @@ fn more_menu(
                     match piece {
                         Piece::Faults => this.toggle_faults(cx),
                         Piece::RecordOptions => this.toggle_record_popover(window, cx),
-                        Piece::Position | Piece::EditFields | Piece::PunchFields => {
-                            this.open_field_popover(piece, window, cx)
-                        }
+                        Piece::Position
+                        | Piece::EditFields
+                        | Piece::LoopFields
+                        | Piece::PunchFields => this.open_field_popover(piece, window, cx),
                         Piece::Readout(_) => this.open_readout(piece, window, cx),
                         Piece::ReplaceOverdub => this.press_record_mode(cx),
                         Piece::CountIn => this.toggle_count_in(cx),
@@ -2209,7 +2216,7 @@ pub fn render(
             Piece::Cluster => cluster(state, fields, scope, cx),
             Piece::Loop => loop_button(state.looping, scope, cx),
             Piece::Readout(b) => readout(b, plan.readout(b), state, fields, scope, window, cx),
-            Piece::Position | Piece::EditFields | Piece::PunchFields => {
+            Piece::Position | Piece::EditFields | Piece::LoopFields | Piece::PunchFields => {
                 field_group(piece, state, fields, &plan.labels, scope, window, cx)
             }
             Piece::Space => div().flex_1().into_any_element(),
