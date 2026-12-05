@@ -1287,12 +1287,14 @@ impl Registry {
         set_claims(claims);
     }
 
-    /// Whether anything listens to MIDI ports: a unit, a learned command,
-    /// the focused session's maps or any open session's (the engine
-    /// holder's are claimed while it is not focused, ruling F-1). The
-    /// transport is made and refreshed only then.
+    /// Whether anything listens to MIDI ports: a driven unit, a learned
+    /// command, the focused session's maps or any open session's (the
+    /// engine holder's are claimed while it is not focused, ruling F-1).
+    /// The transport is made and refreshed only then. A unit that is not
+    /// driven (slice s88 Task 2) hears nothing: its row says "Not driven"
+    /// whatever its ports.
     fn hears_something(&self) -> bool {
-        !self.units.is_empty()
+        self.units.iter().any(|u| !u.disabled)
             || !self.commands.is_empty()
             || !self.maps.is_empty()
             || self.session_maps.values().any(|m| !m.is_empty())
@@ -3540,6 +3542,38 @@ mod tests {
         let mut r = Registry::new();
         r.load_from(&path, now());
         assert!(r.loaded);
+        r.service(now());
+        r.service(now() + PORT_CHECK);
+        assert!(r.ports.is_none());
+        assert!(r.checked.is_none());
+        set_claims(Claims::default());
+    }
+
+    /// A keyboard saved on its Main port is not driven, so it alone hears
+    /// nothing: no transport is made at launch or by the port check (the
+    /// merge of slice 10r's learned-command transport with slice s88). Its
+    /// port is not claimed, so its keys reach the tracks and step entry's
+    /// played notes (which skip what [`takes`] takes).
+    #[test]
+    fn a_keyboard_not_driven_alone_makes_no_transport() {
+        let _g = CLAIMS_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let main = "KONTROL S88 MK3 Main";
+        let text = serde_json::json!({
+            "version": 1,
+            "surfaces": [
+                {"id": 1, "kind": "kontrol_mk3", "input": main, "output": main, "position": 0},
+            ],
+            "commands": [],
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, text.to_string()).unwrap();
+        let mut r = Registry::new();
+        r.load_from(&path, now());
+        assert_eq!(r.units.len(), 1, "the keyboard is kept");
+        assert!(r.units.iter().all(|u| u.disabled), "and not driven");
+        let key = SourceKey::from(core_engine::input::port_key(main));
+        assert!(!takes(key, &[0x90, 60, 100]), "its keys are not taken");
         r.service(now());
         r.service(now() + PORT_CHECK);
         assert!(r.ports.is_none());
