@@ -1941,4 +1941,90 @@ fn a_strip_added_before_the_first_one_reports_again(cx: &mut TestAppContext) {
     s.cx.run_until_parked();
     let sent = s.fake.surface_mixers();
     assert!(sent.len() > n, "the index moved: {sent:?}");
+    // The scroll stayed, so the strip before 15 is first now.
+    assert_eq!(sent.last(), Some(&Some(14)), "{sent:?}");
+}
+
+#[gpui::test]
+fn a_strip_that_moves_in_place_reports_again(cx: &mut TestAppContext) {
+    let mut s = setup(cx, many(12));
+    let view = window_only(&mut s);
+    // Scrolled past the end: clamped to the right end.
+    view.update(&mut s.cx, |v, cx| v.scroll_to(1.0e6, 0., cx));
+    s.cx.run_until_parked();
+    let first = s.fake.surface_mixers().last().copied().flatten().unwrap();
+    assert!(first > 10, "scrolled on");
+    let n = s.fake.surface_mixers().len();
+    // The first strip goes: the scroll clamps by one strip's width, so
+    // the same strip is first, one place earlier.
+    s.fake.edit_mixer(|m| {
+        m.strips.remove(0);
+    });
+    s.update_model(|d| {
+        d.rename_track(30, "Kit");
+    });
+    s.period();
+    s.cx.run_until_parked();
+    let sent = s.fake.surface_mixers();
+    assert_eq!(sent.len(), n + 1, "told again for the new place: {sent:?}");
+    assert_eq!(sent.last(), Some(&Some(first)), "{sent:?}");
+}
+
+/// Strip `i`'s column as the Window's scroll puts it first.
+fn first_at(i: usize) -> f64 {
+    vizdaw_gpui::mixer_view::PADDING + vizdaw_app::mixer::layout::StripGrid::x(i, None)
+        - vizdaw_gpui::mixer_view::PADDING
+}
+
+#[gpui::test]
+fn a_bank_press_scrolls_the_shown_mixer_by_8(cx: &mut TestAppContext) {
+    let mut s = setup(cx, many(20));
+    let view = window_only(&mut s);
+    let n = s.fake.surface_mixers().len();
+    assert_eq!(s.fake.surface_mixers().last(), Some(&Some(10)));
+    s.update_model(|d| {
+        d.apply_surface_step(vizdaw_app::surface_relay::RelayStep::ScrollMixer(18));
+    });
+    s.cx.run_until_parked();
+    let (x, _) = view.read_with(&s.cx, |v, _| v.scroll());
+    assert!((x - first_at(8)).abs() < 1., "{x} vs {}", first_at(8));
+    let sent = s.fake.surface_mixers();
+    assert_eq!(&sent[n..], &[Some(18)], "{sent:?}");
+    for _ in 0..2 {
+        view.update(&mut s.cx, |_, cx| cx.notify());
+        s.cx.run_until_parked();
+    }
+    assert_eq!(s.fake.surface_mixers().len(), n + 1, "nothing more");
+}
+
+#[gpui::test]
+fn a_scroll_moves_the_keyboard(cx: &mut TestAppContext) {
+    let mut s = setup(cx, many(20));
+    let view = window_only(&mut s);
+    let n = s.fake.surface_mixers().len();
+    view.update(&mut s.cx, |v, cx| v.scroll_to(first_at(3), 0., cx));
+    s.cx.run_until_parked();
+    assert_eq!(&s.fake.surface_mixers()[n..], &[Some(13)]);
+}
+
+#[gpui::test]
+fn a_press_and_a_scroll_in_one_frame_settle_once(cx: &mut TestAppContext) {
+    let mut s = setup(cx, many(20));
+    let view = window_only(&mut s);
+    let n = s.fake.surface_mixers().len();
+    // Both before the one draw that takes the request.
+    let doc = s.doc();
+    s.app.update(&mut s.cx, |a, _| {
+        a.store.with_document(doc, |d, _| {
+            d.apply_surface_step(vizdaw_app::surface_relay::RelayStep::ScrollMixer(18));
+        });
+    });
+    view.update(&mut s.cx, |v, cx| v.scroll_to(first_at(3), 0., cx));
+    s.cx.run_until_parked();
+    assert_eq!(&s.fake.surface_mixers()[n..], &[Some(13)]);
+    for _ in 0..2 {
+        view.update(&mut s.cx, |_, cx| cx.notify());
+        s.cx.run_until_parked();
+    }
+    assert_eq!(s.fake.surface_mixers().len(), n + 1);
 }

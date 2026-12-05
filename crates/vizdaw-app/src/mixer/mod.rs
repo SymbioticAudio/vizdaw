@@ -68,6 +68,9 @@ pub(crate) struct DocMixer {
     shown: BTreeMap<MixerPlacement, (Option<u64>, usize)>,
     /// What the core was last told (`None, 0`: no mixer).
     told: (Option<u64>, usize),
+    /// A surface asked the placement that counts to scroll so this strip
+    /// is first (slice s88 Task 6b); that placement takes it once.
+    scroll: Option<(MixerPlacement, u64)>,
     /// Moves each time a plugin tick says the slots changed (Swift
     /// `slotsVersion`): the mixer is read again.
     pub(crate) slots_version: u64,
@@ -188,6 +191,34 @@ impl DocumentModel {
         }
         self.mixer.told = counts;
         let _ = self.session().set_surface_mixer(counts.0);
+    }
+
+    /// A keyboard's Bank or Track button asks the mixer that shows (the
+    /// Window's, else the View's, else the Pane's) to scroll so `strip` is
+    /// its first. With no mixer shown it does nothing.
+    pub fn scroll_mixer_to(&mut self, strip: u64) {
+        let counts = [
+            MixerPlacement::Window,
+            MixerPlacement::View,
+            MixerPlacement::Pane,
+        ]
+        .into_iter()
+        .find(|p| self.mixer.shown.get(p).is_some_and(|(f, _)| f.is_some()));
+        if let Some(p) = counts {
+            self.mixer.scroll = Some((p, strip));
+        }
+    }
+
+    /// The scroll request for `placement`, once (it is the placement the
+    /// request was made for).
+    pub fn take_mixer_scroll(&mut self, placement: MixerPlacement) -> Option<u64> {
+        match self.mixer.scroll {
+            Some((p, strip)) if p == placement => {
+                self.mixer.scroll = None;
+                Some(strip)
+            }
+            _ => None,
+        }
     }
 
     /// The selected strips the mixer still has, in ID order; the others

@@ -182,6 +182,12 @@ pub enum SurfaceEventRow {
     },
     /// Toggle the document's record count-in (plan 5f-4 Ruling 16).
     CountIn,
+    /// A Kontrol's bank moved while the app's mixer shows: scroll it so
+    /// this strip is the first one (slice s88 Task 6b).
+    ScrollMixer {
+        /// Strip ID.
+        strip: u64,
+    },
 }
 
 /// What was last sent to one unit.
@@ -792,6 +798,14 @@ pub(crate) struct Registry {
     last: Option<String>,
     /// Input messages routed so far (tags for [`Act`]).
     tags: u64,
+    /// The focused session's shown mixer sets the Kontrol banks (set by
+    /// `follow_mixer`'s `Some`, cleared by its `None`): only then do the
+    /// keyboard's own bank moves ask the mixer to scroll (slice s88 Task 6b).
+    following: bool,
+    /// The offsets Kontrol groups moved to by their own Bank and Channel
+    /// actions while `following`, for the session to ask the mixer to
+    /// scroll there (not a `SurfaceAction`: the codecs' API stays).
+    scrolls: Vec<usize>,
 }
 
 impl Registry {
@@ -816,6 +830,8 @@ impl Registry {
             session_maps: BTreeMap::new(),
             last: None,
             tags: 0,
+            following: false,
+            scrolls: Vec::new(),
         }
     }
 
@@ -1404,7 +1420,11 @@ impl Registry {
             match a {
                 SurfaceAction::Bank(_) | SurfaceAction::Channel(_) => {
                     if let Some(b) = self.banks.get_mut(&group) {
+                        let was = b.offset;
                         b.shift(&a, strips);
+                        if b.offset != was && self.following && matches!(group, Group::Kontrol(_)) {
+                            self.scrolls.push(b.offset);
+                        }
                     }
                     for x in &mut self.units {
                         if x.group() == group {
@@ -2450,6 +2470,7 @@ pub(crate) fn follow_mixer(id: u64, first: Option<usize>, strips: usize) -> bool
     if r.focus != Some(id) {
         return false;
     }
+    r.following = first.is_some();
     if let Some(first) = first {
         r.follow(first, strips);
     }
@@ -2515,14 +2536,14 @@ pub(crate) fn route_and_tick(
     now: Instant,
     strips: usize,
     current: &dyn Fn(AutomationTarget) -> Option<f64>,
-) -> Vec<Act> {
+) -> (Vec<Act>, Vec<usize>) {
     let mut r = lock();
     if r.focus != Some(id) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let mut out = r.route(strips, current);
     out.extend(r.tick(now, strips));
-    out
+    (out, std::mem::take(&mut r.scrolls))
 }
 
 /// Counts each refused message once in its unit's `ignored`.

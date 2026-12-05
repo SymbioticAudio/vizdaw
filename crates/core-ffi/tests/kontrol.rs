@@ -1472,3 +1472,118 @@ fn a_background_songs_mixer_moves_no_bank() {
     b.focus_surfaces().unwrap();
     has(&feed(&b), &slot_0(&sb[4].1));
 }
+
+// ---------------------------------------------------------------------
+// Slice s88 Task 6b: the keyboard's Bank and Track buttons scroll the
+// shown mixer.
+
+/// The demo and 20 buses: 21 strips besides the master, so a bank can
+/// move by 8 twice.
+fn long_demo() -> std::sync::Arc<vizdaw_ffi::Session> {
+    let s = vizdaw_ffi::Session::new_demo().unwrap();
+    for i in 0..20 {
+        s.add_bus(format!("Extra {i}")).unwrap();
+    }
+    s
+}
+
+#[test]
+fn a_bank_press_asks_the_mixer_to_scroll() {
+    use vizdaw_ffi::surfaces::SurfaceEventRow as E;
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    s.set_surface_mixer(Some(strips[0].0)).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_surface(id, vec![0xBF, 0x31, 0x01]).unwrap();
+    assert_eq!(
+        s.take_surface_events().unwrap(),
+        vec![E::ScrollMixer { strip: strips[8].0 }]
+    );
+    has(&feed(&s), &slot_0(&strips[8].1));
+    s.inject_surface(id, vec![0xBF, 0x31, 0x7F]).unwrap();
+    assert_eq!(
+        s.take_surface_events().unwrap(),
+        vec![E::ScrollMixer { strip: strips[0].0 }]
+    );
+}
+
+#[test]
+fn a_track_press_past_the_bank_scrolls_by_one() {
+    use vizdaw_ffi::surfaces::SurfaceEventRow as E;
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    s.set_surface_mixer(Some(strips[0].0)).unwrap();
+    s.set_surface_selection(vec![strips[7].0]).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_surface(id, vec![0xBF, 0x30, 0x01]).unwrap();
+    assert_eq!(
+        s.take_surface_events().unwrap(),
+        vec![
+            E::Select { strip: strips[8].0 },
+            E::ScrollMixer { strip: strips[1].0 }
+        ]
+    );
+}
+
+#[test]
+fn a_bank_press_at_the_end_asks_nothing() {
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    let last = strips.len() - 8;
+    s.set_surface_mixer(Some(strips[last].0)).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_surface(id, vec![0xBF, 0x31, 0x01]).unwrap();
+    assert!(s.take_surface_events().unwrap().is_empty());
+    // The press still refreshes the keyboard, but the bank stays.
+    has(&feed(&s), &slot_0(&strips[last].1));
+}
+
+#[test]
+fn with_no_mixer_shown_the_bank_moves_alone() {
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    s.set_surface_mixer(None).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    s.inject_surface(id, vec![0xBF, 0x31, 0x01]).unwrap();
+    assert!(s.take_surface_events().unwrap().is_empty());
+    has(&feed(&s), &slot_0(&strips[8].1));
+}
+
+#[test]
+fn the_mixers_report_never_comes_back_as_a_scroll() {
+    let _g = serial();
+    let s = long_demo();
+    let id = kontrol(&s);
+    let strips = shown(&s);
+    s.set_surface_mixer(Some(strips[0].0)).unwrap();
+    let _ = feed(&s);
+    s.inject_surface(id, vec![0xBF, 0x31, 0x01]).unwrap();
+    let _ = feed(&s);
+    let _ = s.take_surface_events().unwrap();
+    // The mixer got there: nothing new, and no refresh.
+    s.set_surface_mixer(Some(strips[8].0)).unwrap();
+    let sent = feed(&s);
+    assert!(s.take_surface_events().unwrap().is_empty());
+    assert!(
+        !names_slot_0(&sent)
+            && !sent
+                .iter()
+                .any(|m| m.starts_with(&sysex(0x43, 0, 0, &[])[..8]))
+    );
+    // The mixer could not reach 8: the bank settles on what it shows.
+    s.set_surface_mixer(Some(strips[6].0)).unwrap();
+    has(&feed(&s), &slot_0(&strips[6].1));
+    assert!(s.take_surface_events().unwrap().is_empty());
+}

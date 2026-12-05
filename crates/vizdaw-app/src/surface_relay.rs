@@ -50,6 +50,9 @@ pub enum RelayStep {
     Arm(Option<u64>),
     /// Toggle the record count-in (plan 5f-4 Ruling 16).
     CountIn,
+    /// Scroll the shown mixer so this strip is its first (slice s88
+    /// Task 6b).
+    ScrollMixer(u64),
     /// Locate by these detents from where the transport stands.
     Locate(i64),
 }
@@ -104,6 +107,7 @@ impl SurfaceRelay {
                 SurfaceEventRow::Select { strip } => steps.push(RelayStep::Select(strip)),
                 SurfaceEventRow::Arm { path, .. } => steps.push(RelayStep::Arm(path)),
                 SurfaceEventRow::CountIn => steps.push(RelayStep::CountIn),
+                SurfaceEventRow::ScrollMixer { strip } => steps.push(RelayStep::ScrollMixer(strip)),
                 SurfaceEventRow::Jog { detents } => {
                     self.since.get_or_insert(now);
                     self.detents += i64::from(detents);
@@ -183,6 +187,7 @@ impl crate::DocumentModel {
             RelayStep::Select(strip) => self.set_selected_strips([strip].into()),
             RelayStep::Arm(path) => self.surface_arm(path),
             RelayStep::CountIn => self.record.toggle_count_in(),
+            RelayStep::ScrollMixer(strip) => self.scroll_mixer_to(strip),
             RelayStep::Locate(detents) => self.surface_locate(detents),
         }
         None

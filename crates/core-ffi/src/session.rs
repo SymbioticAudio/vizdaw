@@ -13581,12 +13581,19 @@ impl Session {
             crate::surfaces::sync_maps(self.id, &inner.doc().settings().learn);
             if focused {
                 let strips = display_order(inner.doc()).len();
-                let acts = {
+                let (acts, scrolls) = {
                     let shared: &Inner = &inner;
                     let current = |t| Some(self.surface_heard(shared, t, None));
                     crate::surfaces::route_and_tick(self.id, now, strips, &current)
                 };
                 self.apply_surface_acts(&mut inner, acts, now, &mut moved);
+                // A moved bank asks the mixer to start at its first strip.
+                let order = display_order(inner.doc());
+                for at in scrolls {
+                    if let Some(s) = order.get(at) {
+                        self.surface_event(&mut inner, SurfaceEventRow::ScrollMixer { strip: s.0 });
+                    }
+                }
             }
             focused
         };

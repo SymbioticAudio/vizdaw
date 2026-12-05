@@ -409,6 +409,9 @@ pub struct MixerView {
     /// The first audio strip last told to the document (outer `None`:
     /// never told).
     reported: Option<Option<(u64, usize)>>,
+    /// A hand scroll (wheel or `scroll_to`) since the last draw: it wins
+    /// over a surface's request that frame.
+    hand: bool,
     /// How far the strips scrolled last frame at most (x, y).
     room: (f64, f64),
     /// The strips' area, as last drawn.
@@ -529,6 +532,7 @@ impl MixerView {
             mixer,
             scroll: (0., 0.),
             reported: None,
+            hand: false,
             room: (0., 0.),
             area: Rc::default(),
             boxes: HashMap::new(),
@@ -700,6 +704,7 @@ impl MixerView {
     /// Scrolls the strips to (x, y) (kept inside them at the next draw).
     pub fn scroll_to(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
         self.scroll = (x.max(0.), y.max(0.));
+        self.hand = true;
         cx.notify();
     }
 
@@ -1352,6 +1357,7 @@ impl MixerView {
             (self.scroll.0 - f64::from(dx)).max(0.),
             (self.scroll.1 - f64::from(dy)).max(0.),
         );
+        self.hand = true;
         cx.notify();
     }
 
@@ -1621,6 +1627,16 @@ fn focused_column<'a>(m: &'a MixerModel, d: &'a DocumentModel) -> Vec<Column<'a>
             .collect(),
         StripFocus::Inspector | StripFocus::Nothing => vec![],
     }
+}
+
+/// The left edge of strip `strip`'s column, in the strips' content.
+fn column_left(m: &MixerModel, strip: u64) -> Option<f64> {
+    let cols = m.columns();
+    let index = cols
+        .iter()
+        .position(|c| matches!(c, MixerColumn::Audio(s) if s.id == strip))?;
+    let divider_before = m.master().map(|_| cols.len());
+    Some(PADDING + StripGrid::x(index, divider_before))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2292,10 +2308,28 @@ fn strips_in(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (mixer, scroll, area) = {
+    let (mixer, mut scroll, area) = {
         let v = view.read(cx);
         (v.mixer.clone(), v.scroll, v.area.clone())
     };
+    // A surface's request to start at a strip (slice s88 Task 6b), taken
+    // before this frame's hand scroll counts: a hand scroll wins, and the
+    // report below goes out once, from this draw.
+    let hand = view.update(cx, |v, _| std::mem::take(&mut v.hand));
+    if mixer.placement != MixerPlacement::Strip {
+        let (p, doc) = (mixer.placement, mixer.doc);
+        let asked = mixer.app.update(cx, |s, _| {
+            s.store
+                .with_document(doc, |d, _| d.take_mixer_scroll(p))
+                .flatten()
+        });
+        if let Some(x) = asked
+            && !hand
+            && let Some(left) = mixer.read(cx, |m, _| column_left(m, x)).flatten()
+        {
+            scroll.0 = (left - PADDING).max(0.);
+        }
+    }
     area.set(bounds);
     let size = (
         f64::from(f32::from(bounds.size.width)),
