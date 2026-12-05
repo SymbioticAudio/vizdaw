@@ -52,13 +52,19 @@ In order, for the owner. Nothing here publishes by itself.
    on Linux) pass, and the PipeWire 0.3.65 declarations are checked by hand in
    a Debian 12 container.
 3. The version in `[workspace.package]` of `Cargo.toml` is 27.1.0.
-4. CI is green on the commit to release.
+4. CI is green on the commit to release. The Mac build, the box build and the
+   tag must all be that same commit: check `git rev-parse HEAD` on each, and
+   put the tag on that commit.
 5. The Mac: `VIZDAW_REQUIRE_BRAND=1 scripts/package-release.sh` (the clean work
-   tree is required). Add `VIZDAW_SIGN_ID` and `VIZDAW_NOTARY_PROFILE` once
+   tree is required). The design checkout is read from `VIZDAW_BRAND_SOURCE`,
+   or from `symbiotic-design` beside the repository. Add `VIZDAW_SIGN_ID` and `VIZDAW_NOTARY_PROFILE` once
    there is a Developer ID; until then the zip is ad hoc sealed.
-6. The Linux box:
+6. The Linux box, in a git clone of the repository at that commit (not a
+   copied tree: `scripts/package-linux.sh` refuses a tree that is not a git
+   checkout):
    `VIZDAW_REQUIRE_BRAND=1 VIZDAW_BRAND_SOURCE=/mnt/ssd250/src/symbiotic-design scripts/package-release.sh --in-container`.
-   The checkout there must be at the pinned tag in `scripts/brand-icons.sh`.
+   The design checkout there must contain the pinned tag, and its commit must
+   match the one pinned in `scripts/brand-icons.sh`.
 7. The SHA-256 of both files, as the scripts print them: put them in the
    release notes.
 8. The install checks: M56 on a Mac that never had VizDAW (the zip) and L65 on

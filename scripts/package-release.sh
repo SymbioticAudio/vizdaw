@@ -31,14 +31,14 @@ version="$(awk '/^\[/{s=($0=="[workspace.package]")} s&&/^version[[:space:]]*=/{
 # An explicit icon choice: neither (or both) must not fall back to the
 # standard icons by default.
 if [ "${VIZDAW_REQUIRE_BRAND:-}" = 1 ] && [ "${VIZDAW_NO_BRAND:-}" = 1 ]; then
-    choice=both
+    choice='both are'
 elif [ "${VIZDAW_REQUIRE_BRAND:-}" = 1 ] || [ "${VIZDAW_NO_BRAND:-}" = 1 ]; then
     choice=one
 else
-    choice=neither
+    choice='neither is'
 fi
 [ "$choice" = one ] || {
-    echo "package-release.sh: set exactly one of VIZDAW_REQUIRE_BRAND=1 (the owner's icons) or VIZDAW_NO_BRAND=1 (the standard icons); $choice is set." >&2
+    echo "package-release.sh: set exactly one of VIZDAW_REQUIRE_BRAND=1 (the owner's icons) or VIZDAW_NO_BRAND=1 (the standard icons); $choice set." >&2
     exit 2
 }
 

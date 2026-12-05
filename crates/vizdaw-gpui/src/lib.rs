@@ -419,10 +419,11 @@ fn platform_application() -> gpui::Application {
     gpui_platform::application()
 }
 
-/// VizDAW › About VizDAW: the version and the licences, as an alert.
+/// VizDAW › About VizDAW: the version and the licences, as a notice (no call
+/// or job raised it, so the control channel never reports it as a failure).
 fn show_about(cx: &mut App) {
     AppState::global(cx).update(cx, |s, cx| {
-        s.store.post_alert(vizdaw_app::alerts::AlertItem::new(
+        s.store.post_notice(vizdaw_app::alerts::AlertItem::new(
             vizdaw_app::about::title(),
             vizdaw_app::about::TEXT.as_str(),
         ));

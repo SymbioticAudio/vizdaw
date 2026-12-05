@@ -206,7 +206,7 @@ and is not covered by the GPL.
 The standard and angular icons in `crates/vizdaw-app/assets/icons/` are
 symbiotic-design's, under the MIT licence.
 
-The release packages carry Dusk Audio Multi-Q (GPL-3.0-only), built with JUCE
+The release packages carry Dusk Audio Multi-Q (GPL-3.0-or-later), built with JUCE
 (AGPLv3) and clap-juce-extensions (MIT), with their licence texts and the
 source offer. They also carry the notices of the other third-party code
 VizDAW uses, written by `scripts/third-party-notices.sh`. VizDAW > Licences
