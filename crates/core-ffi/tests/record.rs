@@ -1812,13 +1812,37 @@ fn a_cleanup_leaves_a_folder_another_vizdaw_owns() {
 fn a_deleted_folder_whose_number_another_song_took_is_left_alone() {
     let g = serial(Some(FakeInput::Signals));
     let scratch = Scratch::new(&g);
+    deleted_folder_reused(&g, &scratch);
+}
+
+/// The same where the new folder gets the deleted one's device and inode
+/// back, as on ext4 (final re-review): the folders are told apart by the
+/// owner file each song made, not by the inode.
+#[test]
+fn a_reused_number_is_told_apart_where_the_inode_comes_back() {
+    struct Reused;
+    impl Drop for Reused {
+        fn drop(&mut self) {
+            vizdaw_ffi::media::set_inode_reused(false);
+        }
+    }
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    vizdaw_ffi::media::set_inode_reused(true);
+    let _reused = Reused;
+    deleted_folder_reused(&g, &scratch);
+}
+
+/// Song A's "Untitled Song 1" is deleted and song B makes it again; A's
+/// recording, close without saving and Save As leave B's folder alone.
+fn deleted_folder_reused(g: &Serial, scratch: &Scratch) {
     let d = doc(8, false, true);
     for step in ["record", "close", "save as"] {
         let first = scratch.0.join("Untitled Song 1");
-        let a = untitled(&g, d.doc.clone());
+        let a = untitled(g, d.doc.clone());
         assert_eq!(take_package(&a, &d), first);
         std::fs::remove_dir_all(&first).unwrap();
-        let b = untitled(&g, d.doc.clone());
+        let b = untitled(g, d.doc.clone());
         assert_eq!(take_package(&b, &d), first);
         let (before, owner) = (tree(&first), owners(&first));
         match step {

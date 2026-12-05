@@ -14,7 +14,7 @@
 
 use crate::durable::{make_dir, place_by_copy, refuse_taken, sync_dir};
 use crate::error::VizError;
-use crate::media::{CLOSED, OWNER_PREFIX, only_vizdaws, own_id, remove_package, this_machine};
+use crate::media::{CLOSED, OWNER_PREFIX, new_owner, only_vizdaws, remove_package, this_machine};
 use crate::record::RECORDED_DIR;
 use core_media::MediaError;
 use core_media::caf::CafReader;
@@ -74,12 +74,12 @@ pub fn rescue_untitled(parent: &Path, into: &Path) -> Option<RescuedRecordingsRo
             );
             continue;
         }
-        let target = match claim(&package) {
+        let (mine, target) = match claim(&package) {
             // Another VizDAW took it, and tells.
-            Ok(false) => continue,
-            Ok(true) if empty => None,
-            Ok(true) => Some(new_folder(into)),
-            Err(e) => Some(Err(e)),
+            Ok(None) => continue,
+            Ok(Some(mine)) if empty => (Some(mine), None),
+            Ok(Some(mine)) => (Some(mine), Some(new_folder(into))),
+            Err(e) => (None, Some(Err(e))),
         };
         let recorded = package.join(RECORDED_DIR);
         match target {
@@ -110,7 +110,9 @@ pub fn rescue_untitled(parent: &Path, into: &Path) -> Option<RescuedRecordingsRo
                 .iter()
                 .map(|(p, why)| told(&package.join(p), why)),
         );
-        remove_package(&package, &|_| false);
+        if let Some(mine) = mine {
+            remove_package(&package, &mine, &|_| false);
+        }
     }
     line(&moved, projects, into, &left).map(|line| RescuedRecordingsRow {
         line,
@@ -282,9 +284,11 @@ fn recordings(package: &Path) -> Found {
 }
 
 /// Takes `package` for this process: its owner file renamed to this
-/// process's ([`own_id`]). False when it is gone: another VizDAW took it.
-fn claim(package: &Path) -> io::Result<bool> {
-    claim_as(package, &format!("{OWNER_PREFIX}{}", own_id()))
+/// process's, a new one ([`new_owner`]), which it returns. `None` when it
+/// is gone: another VizDAW took it.
+fn claim(package: &Path) -> io::Result<Option<String>> {
+    let mine = new_owner();
+    Ok(claim_as(package, &mine)?.then_some(mine))
 }
 
 /// [`claim`] for the owner file `mine`: a rename from the name of a
@@ -413,9 +417,9 @@ mod tests {
     fn only_one_vizdaw_takes_a_lost_package() {
         let dir = tempfile::tempdir().unwrap();
         let package = dir.path().join("Untitled Song 1");
-        assert!(!claim(&package).unwrap(), "gone");
+        assert_eq!(claim(&package).unwrap(), None, "gone");
         fs::create_dir(&package).unwrap();
-        assert!(!claim(&package).unwrap(), "no owner file: the user's");
+        assert_eq!(claim(&package).unwrap(), None, "no owner file: the user's");
         let dead = dead_pid();
         let pid = std::process::id();
         for round in 0..20 {
@@ -450,9 +454,10 @@ mod tests {
             b"",
         )
         .unwrap();
-        assert!(claim(&package).unwrap());
-        assert_eq!(names(&package), [format!("{OWNER_PREFIX}{}", own_id())]);
-        assert!(!claim(&package).unwrap());
+        let mine = claim(&package).unwrap().unwrap();
+        assert!(mine.starts_with(&format!("{OWNER_PREFIX}{}-", crate::media::own_id())));
+        assert_eq!(names(&package), [mine]);
+        assert_eq!(claim(&package).unwrap(), None);
     }
 
     #[test]

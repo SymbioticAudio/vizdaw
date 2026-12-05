@@ -254,18 +254,29 @@ fn default_music_dir() -> PathBuf {
     music_dir(&home, user_dirs.as_deref(), linux)
 }
 
-/// This VizDAW: `<pid>-<start>@<place>`. `<start>` is the clock at the
-/// first use (hex, nanoseconds): pids are reused, and a VizDAW that gets a
-/// dead one's must not take its packages for its own (slice 10r preflight
-/// F1). `<place>` is [`this_machine`]: a pid means something only there.
+/// This VizDAW: `<pid>-<start>`. `<start>` is the clock at the first use
+/// (hex, nanoseconds): pids are reused, and a VizDAW that gets a dead one's
+/// must not take its packages for its own (slice 10r preflight F1).
 pub(crate) fn own_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
         let start = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        format!("{}-{start:x}@{}", std::process::id(), this_machine())
+        format!("{}-{start:x}", std::process::id())
     })
+}
+
+/// A new owner file name of this VizDAW:
+/// `.vizdaw-owner-<pid>-<start>-<n>@<place>` ([`own_id`], [`this_machine`]:
+/// a pid means something only there). `<n>` counts this process's owner
+/// files, so no two packages (or claims) of one VizDAW have the same one:
+/// a folder made again at a deleted one's path is told apart on every file
+/// system, also where the inode comes back (final re-review).
+pub(crate) fn new_owner() -> String {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{OWNER_PREFIX}{}-{n}@{}", own_id(), this_machine())
 }
 
 /// Where this VizDAW's pids mean something (final review C1): the music
@@ -342,8 +353,9 @@ const MAX_SONGS: u32 = 100_000;
 /// name. `create_dir` is exclusive, so an existing folder is never used or
 /// replaced. The [`OWNER_PREFIX`] file is in it, and on disk, before it is
 /// returned: a take recorded there is the launch rescue's after a crash.
-/// The error names the folder that could not be made.
-pub(crate) fn new_package(parent: &Path) -> Result<PathBuf, (PathBuf, std::io::Error)> {
+/// With its owner file's name ([`new_owner`]). The error names the folder
+/// that could not be made.
+pub(crate) fn new_package(parent: &Path) -> Result<(PathBuf, String), (PathBuf, std::io::Error)> {
     make_dir(parent).map_err(|e| (parent.to_path_buf(), e))?;
     for n in 1..=MAX_SONGS {
         let package = parent.join(format!("{UNTITLED_SONG} {n}"));
@@ -352,7 +364,8 @@ pub(crate) fn new_package(parent: &Path) -> Result<PathBuf, (PathBuf, std::io::E
             Err(e) => return Err((package, e)),
             Ok(()) => {}
         }
-        let owned = std::fs::File::create_new(package.join(format!("{OWNER_PREFIX}{}", own_id())))
+        let owner = new_owner();
+        let owned = std::fs::File::create_new(package.join(&owner))
             .and_then(|f| f.sync_all())
             .and_then(|()| sync_dir(&package))
             .and_then(|()| sync_dir(parent));
@@ -361,7 +374,7 @@ pub(crate) fn new_package(parent: &Path) -> Result<PathBuf, (PathBuf, std::io::E
             let _ = std::fs::remove_dir_all(&package);
             return Err((package, e));
         }
-        return Ok(package);
+        return Ok((package, owner));
     }
     Err((
         parent.to_path_buf(),
@@ -395,18 +408,50 @@ fn folder_id(path: &Path) -> Option<FolderId> {
     }
 }
 
-/// The packages untitled sessions made ([`make_scratch_root`]), each with
-/// the [`FolderId`] it had when made.
-static PACKAGES: std::sync::Mutex<BTreeMap<u64, (PathBuf, FolderId)>> =
-    std::sync::Mutex::new(BTreeMap::new());
+/// A new folder may get a deleted one's device and inode back (ext4 does):
+/// the test hook [`set_inode_reused`] makes every folder look so.
+static INODE_REUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn inode_reused() -> bool {
+    INODE_REUSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Makes every existing folder match any stored [`FolderId`], as a file
+/// system that gives a deleted folder's inode to the next one would (test
+/// hook; process-wide).
+#[cfg(feature = "test-hooks")]
+pub fn set_inode_reused(on: bool) {
+    INODE_REUSED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A package an untitled session made ([`make_scratch_root`]).
+struct Made {
+    path: PathBuf,
+    /// Its owner file's name, this package's alone ([`new_owner`]).
+    owner: String,
+    /// What the folder was when made. Kept as a second check: the owner
+    /// file tells a re-made folder apart already, but not one put back
+    /// from the Trash with its files, which is the user's now.
+    id: FolderId,
+}
+
+/// The packages untitled sessions made.
+static PACKAGES: std::sync::Mutex<BTreeMap<u64, Made>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// The package of `session` in `packages` while its path is still the
-/// folder that was made; otherwise the entry goes (the user deleted the
-/// folder, and its name may be another song's now), and `None`.
-fn current(packages: &mut BTreeMap<u64, (PathBuf, FolderId)>, session: u64) -> Option<PathBuf> {
-    let (path, id) = packages.get(&session)?;
-    if folder_id(path) == Some(*id) {
-        return Some(path.clone());
+/// folder that was made: the same [`FolderId`], and its one owner file the
+/// one made with it ([`owns`]). Otherwise the entry goes (the user deleted
+/// the folder, and its name may be another song's now), and `None`.
+fn current(packages: &mut BTreeMap<u64, Made>, session: u64) -> Option<Made> {
+    let m = packages.get(&session)?;
+    if folder_id(&m.path).is_some_and(|now| now == m.id || inode_reused())
+        && owns(&m.path, &m.owner)
+    {
+        return Some(Made {
+            path: m.path.clone(),
+            owner: m.owner.clone(),
+            id: m.id,
+        });
     }
     packages.remove(&session);
     None
@@ -428,7 +473,7 @@ pub fn scratch_root(session: u64) -> PathBuf {
 /// The package of untitled session `session`, when it has one and it is
 /// still the folder it made.
 pub fn made_scratch_root(session: u64) -> Option<PathBuf> {
-    current(&mut crate::guard::lock(&PACKAGES), session)
+    current(&mut crate::guard::lock(&PACKAGES), session).map(|m| m.path)
 }
 
 /// The package of untitled session `session`, made in [`scratch_parent`]
@@ -438,16 +483,23 @@ pub fn made_scratch_root(session: u64) -> Option<PathBuf> {
 /// it cannot be made.
 pub fn make_scratch_root(session: u64) -> Result<PathBuf, VizError> {
     let mut packages = crate::guard::lock(&PACKAGES);
-    if let Some(p) = current(&mut packages, session) {
-        return Ok(p);
+    if let Some(m) = current(&mut packages, session) {
+        return Ok(m.path);
     }
     let failed = |path: &Path, e: std::io::Error| VizError::Io {
         message: format!("{} could not be made ({e}).", path.display()),
     };
-    let package = new_package(&scratch_parent()).map_err(|(path, e)| failed(&path, e))?;
+    let (package, owner) = new_package(&scratch_parent()).map_err(|(path, e)| failed(&path, e))?;
     let id =
         folder_id(&package).ok_or_else(|| failed(&package, std::io::ErrorKind::NotFound.into()))?;
-    packages.insert(session, (package.clone(), id));
+    packages.insert(
+        session,
+        Made {
+            path: package.clone(),
+            owner,
+            id,
+        },
+    );
     Ok(package)
 }
 
@@ -459,18 +511,26 @@ pub(crate) fn forget_scratch(session: u64) {
 /// The package of session `session`, forgotten: the session is done with
 /// it (a Save As, a close). Its number may go to another song after this,
 /// so a later write of the session makes a package of its own (Task 11
-/// review C1). `None` too when its path is no longer the folder it made
-/// (final review C2): what is there now is left as it is.
-pub(crate) fn take_scratch_root(session: u64) -> Option<PathBuf> {
+/// review C1), with its owner file's name, for the cleanup. `None` too
+/// when its path is no longer the folder it made (final review C2): what
+/// is there now is left as it is, with a line on stderr.
+pub(crate) fn take_scratch_root(session: u64) -> Option<(PathBuf, String)> {
     let mut packages = crate::guard::lock(&PACKAGES);
-    let package = current(&mut packages, session);
+    let path = packages.get(&session)?.path.clone();
+    let made = current(&mut packages, session);
     packages.remove(&session);
-    package
+    if made.is_none() && std::fs::symlink_metadata(&path).is_ok() {
+        eprintln!(
+            "VizDAW: {} was left as it is: it is not this song's untitled folder",
+            path.display()
+        );
+    }
+    made.map(|m| (m.path, m.owner))
 }
 
-/// `package`'s one owner file is this VizDAW's ([`own_id`]): what cleans
-/// it up may touch it. Not when it holds another VizDAW's, or none.
-pub(crate) fn owns(package: &Path) -> bool {
+/// `package`'s one owner file is `owner`: what cleans it up may touch it.
+/// Not when it holds another, or none, or more.
+pub(crate) fn owns(package: &Path, owner: &str) -> bool {
     let Ok(rd) = std::fs::read_dir(package) else {
         return false;
     };
@@ -479,36 +539,19 @@ pub(crate) fn owns(package: &Path) -> bool {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.starts_with(OWNER_PREFIX))
         .collect();
-    owners == [format!("{OWNER_PREFIX}{}", own_id())]
+    owners == [owner]
 }
 
-/// A session done with its untitled folder `package` may clean it up: it
-/// is there and this VizDAW owns it ([`owns`]). One that is there but not
-/// ours any more is left as it is, with a line on stderr.
-pub(crate) fn still_ours(package: &Path) -> bool {
-    if std::fs::symlink_metadata(package).is_err() {
-        return false;
-    }
-    let ours = owns(package);
-    if !ours {
-        eprintln!(
-            "VizDAW: {} was left as it is: it is not this VizDAW's untitled folder",
-            package.display()
-        );
-    }
-    ours
-}
-
-/// Removes the untitled song's package `package`, which this VizDAW owns
-/// ([`owns`]), when it holds nothing
+/// Removes the untitled song's package `package`, whose one owner file is
+/// `owner` ([`owns`]), when it holds nothing
 /// but VizDAW's own files ([`vizdaw_own`]) and those `also` takes (a
 /// package-relative path with `/`, such as media the saved project now
 /// has): its marks, its document files, caches and empty `Media` folders.
 /// Anything else, a link or what cannot be read keeps it, untouched. True
 /// when it is gone.
-pub(crate) fn remove_package(package: &Path, also: &dyn Fn(&str) -> bool) -> bool {
+pub(crate) fn remove_package(package: &Path, owner: &str, also: &dyn Fn(&str) -> bool) -> bool {
     let (mut files, mut dirs) = (Vec::new(), Vec::new());
-    if !owns(package) || !own_tree(package, "", also, &mut files, &mut dirs) {
+    if !owns(package, owner) || !own_tree(package, "", also, &mut files, &mut dirs) {
         return false;
     }
     for f in &files {
@@ -893,34 +936,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // Made on the way.
         let parent = dir.path().join("Music/VizDAW");
-        let first = new_package(&parent).unwrap();
+        let (first, owner) = new_package(&parent).unwrap();
         assert_eq!(first, parent.join("Untitled Song 1"));
-        let owner = format!("{OWNER_PREFIX}{}", own_id());
         assert_eq!(names(&first), [owner.as_str()]);
-        let (id, place) = own_id().split_once('@').unwrap();
+        // `.vizdaw-owner-<pid>-<start>-<n>@<place>`.
+        let (id, place) = owner
+            .strip_prefix(OWNER_PREFIX)
+            .unwrap()
+            .split_once('@')
+            .unwrap();
         let id: Vec<&str> = id.split('-').collect();
-        assert_eq!(id.len(), 2);
+        assert_eq!(id.len(), 3);
         assert_eq!(id[0], std::process::id().to_string());
+        assert_eq!(format!("{}-{}", id[0], id[1]), own_id());
         assert_eq!(place, this_machine());
         // The user's: an empty folder, a folder with a file, and a file.
         std::fs::create_dir(parent.join("Untitled Song 2")).unwrap();
         std::fs::create_dir(parent.join("Untitled Song 3")).unwrap();
         std::fs::write(parent.join("Untitled Song 3/take.wav"), b"mine").unwrap();
         std::fs::write(parent.join("Untitled Song 4"), b"a file").unwrap();
-        assert_eq!(
-            new_package(&parent).unwrap(),
-            parent.join("Untitled Song 5")
-        );
+        let (fifth, other) = new_package(&parent).unwrap();
+        assert_eq!(fifth, parent.join("Untitled Song 5"));
+        assert_ne!(other, owner, "an owner file of its own");
         assert_eq!(names(&parent.join("Untitled Song 2")), Vec::<String>::new());
         assert_eq!(names(&parent.join("Untitled Song 3")), ["take.wav"]);
         assert_eq!(
             std::fs::read(parent.join("Untitled Song 4")).unwrap(),
             b"a file"
         );
-        // A free number below is taken again.
+        // A free number below is taken again, with a new owner file.
         std::fs::remove_dir_all(&first).unwrap();
-        assert_eq!(new_package(&parent).unwrap(), first);
-        assert_eq!(names(&first), [owner]);
+        let (again, owner_again) = new_package(&parent).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(names(&first), [owner_again.as_str()]);
+        assert_ne!(owner_again, owner);
     }
 
     /// A folder that cannot be made is an error naming it.
@@ -939,7 +988,7 @@ mod tests {
     fn only_a_folder_of_vizdaws_own_files_is_removed() {
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("VizDAW");
-        let p = new_package(&parent).unwrap();
+        let (p, owner) = new_package(&parent).unwrap();
         for d in [
             "Media/Recorded",
             "Media/Edits",
@@ -961,25 +1010,25 @@ mod tests {
             std::fs::write(p.join(f), b"x").unwrap();
         }
         // `Media/take.caf` is not VizDAW's alone: kept, with everything.
-        assert!(!remove_package(&p, &|_| false));
+        assert!(!remove_package(&p, &owner, &|_| false));
         assert!(p.join("Media/take.caf").is_file());
         assert!(p.join("Media/.overviews/ab.ov").is_file());
         assert!(p.join(CLOSED).is_file());
         // Unless the caller says it is.
-        assert!(remove_package(&p, &|rel| rel == "Media/take.caf"));
+        assert!(remove_package(&p, &owner, &|rel| rel == "Media/take.caf"));
         assert!(!p.exists());
         assert_eq!(names(&parent), Vec::<String>::new());
 
         // A file of the user's, or a folder, keeps the package.
         for extra in ["notes.txt", "Bounces/", "Media/Recorded/x.caf"] {
-            let p = new_package(&parent).unwrap();
+            let (p, owner) = new_package(&parent).unwrap();
             std::fs::create_dir_all(p.join("Media/Recorded")).unwrap();
             if let Some(d) = extra.strip_suffix('/') {
                 std::fs::create_dir(p.join(d)).unwrap();
             } else {
                 std::fs::write(p.join(extra), b"mine").unwrap();
             }
-            assert!(!remove_package(&p, &|_| false), "{extra}");
+            assert!(!remove_package(&p, &owner, &|_| false), "{extra}");
             assert!(std::fs::symlink_metadata(p.join(extra.trim_end_matches('/'))).is_ok());
             assert!(p.join("Media/Recorded").is_dir());
             std::fs::remove_dir_all(&p).unwrap();
@@ -1013,26 +1062,28 @@ mod tests {
     }
 
     /// Task 11 review C1: a package is removed only while its one owner
-    /// file is this VizDAW's.
+    /// file is the one it was made with.
     #[test]
     fn only_a_package_this_vizdaw_owns_is_removed() {
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("VizDAW");
-        let p = new_package(&parent).unwrap();
-        let mine = format!("{OWNER_PREFIX}{}", own_id());
+        let (p, mine) = new_package(&parent).unwrap();
+        let owner = mine.clone();
         let theirs = format!("{OWNER_PREFIX}1-1");
         // Another's beside ours, another's alone, none.
         std::fs::write(p.join(&theirs), b"").unwrap();
-        assert!(!owns(&p));
-        assert!(!remove_package(&p, &|_| true));
+        assert!(!owns(&p, &mine));
+        assert!(!remove_package(&p, &owner, &|_| true));
         std::fs::remove_file(p.join(&mine)).unwrap();
-        assert!(!remove_package(&p, &|_| true));
+        assert!(!remove_package(&p, &owner, &|_| true));
         std::fs::remove_file(p.join(&theirs)).unwrap();
-        assert!(!remove_package(&p, &|_| true));
+        assert!(!remove_package(&p, &owner, &|_| true));
         assert!(p.is_dir());
         std::fs::write(p.join(&mine), b"").unwrap();
-        assert!(owns(&p));
-        assert!(remove_package(&p, &|_| true));
+        assert!(owns(&p, &mine));
+        // Another package's owner file of this same VizDAW is not this one.
+        assert!(!owns(&p, &new_owner()));
+        assert!(remove_package(&p, &owner, &|_| true));
         assert!(!p.exists());
     }
 
@@ -1041,12 +1092,12 @@ mod tests {
     #[test]
     fn a_link_keeps_the_package() {
         let dir = tempfile::tempdir().unwrap();
-        let p = new_package(&dir.path().join("VizDAW")).unwrap();
+        let (p, owner) = new_package(&dir.path().join("VizDAW")).unwrap();
         let outside = dir.path().join("outside.json");
         std::fs::write(&outside, b"{}").unwrap();
         std::fs::create_dir(p.join("Interchange")).unwrap();
         std::os::unix::fs::symlink(&outside, p.join("Interchange/e.json")).unwrap();
-        assert!(!remove_package(&p, &|_| true));
+        assert!(!remove_package(&p, &owner, &|_| true));
         assert!(p.join("Interchange/e.json").is_symlink());
         assert_eq!(std::fs::read(&outside).unwrap(), b"{}");
     }

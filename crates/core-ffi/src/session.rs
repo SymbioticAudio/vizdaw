@@ -2519,8 +2519,8 @@ impl Session {
                 // its first write until a Save As or a close takes it here
                 // (Task 11 review C1): the number may go to another song
                 // after that.
-                if let Some(scratch) = crate::media::take_scratch_root(self.id) {
-                    done_with_scratch(&mut inner, self.id, &scratch);
+                if let Some((scratch, owner)) = crate::media::take_scratch_root(self.id) {
+                    done_with_scratch(&mut inner, self.id, &scratch, &owner);
                 }
                 inner.reload_host(self.id);
                 self.mark(&mut inner);
@@ -4288,8 +4288,7 @@ impl Session {
             // the number may go to another song (Task 11 review C1). Only
             // a folder this VizDAW still owns is cleaned up.
             if inner.path.is_none()
-                && let Some(scratch) = crate::media::take_scratch_root(self.id)
-                && crate::media::still_ours(&scratch)
+                && let Some((scratch, owner)) = crate::media::take_scratch_root(self.id)
             {
                 // Recordings are never unlinked: an untitled project's go
                 // to the Trash before its scratch package is removed
@@ -4320,7 +4319,7 @@ impl Session {
                     .into_keys()
                     .collect();
                 if left == 0 {
-                    if !crate::media::remove_package(&scratch, &|rel| media.contains(rel)) {
+                    if !crate::media::remove_package(&scratch, &owner, &|rel| media.contains(rel)) {
                         eprintln!(
                             "VizDAW: {} was kept: it holds files VizDAW did not make",
                             scratch.display()
@@ -6105,11 +6104,9 @@ impl Drop for Session {
 /// holds that the saved project does not carry goes to the Trash, and
 /// the package goes when what is left is VizDAW's own or in the saved
 /// project ([`crate::media::remove_package`]).
-fn done_with_scratch(inner: &mut Inner, id: u64, scratch: &Path) {
-    // Only a folder this VizDAW still owns (Task 11 review C1).
-    if !crate::media::still_ours(scratch) {
-        return;
-    }
+/// `owner` is its owner file's name: [`crate::media::take_scratch_root`]
+/// gives the package only while it is still the one the session made.
+fn done_with_scratch(inner: &mut Inner, id: u64, scratch: &Path, owner: &str) {
     let root = inner.root(id);
     let trash = crate::retention::trash_dir(inner.trash_dir.as_deref());
     let mut carried: std::collections::BTreeSet<String> = inner
@@ -6145,7 +6142,7 @@ fn done_with_scratch(inner: &mut Inner, id: u64, scratch: &Path) {
             scratch.display()
         ));
     } else {
-        crate::media::remove_package(scratch, &copied);
+        crate::media::remove_package(scratch, owner, &copied);
     }
     // The takes still in it are copies of the saved project's:
     // no later launch offers them as lost. Not when one is only
