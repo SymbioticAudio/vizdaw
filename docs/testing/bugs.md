@@ -65,7 +65,16 @@ Claude tidies each entry into the shape below when it triages them.
   Owner's answers (2026-12-05): two third-party effect Audio Units, from
   two makers, each in an insert slot on an existing audio track. The menu closes with nothing chosen. The song had played;
   Play doesn't make it take effect. A second pick doesn't work either.
-  "No" to the 26.x question (to confirm: it failed in the beta too?).
+  Not tried in 26.x (presets weren't changed there). No keyboard
+  connected. Editing the plug-in's controls works; only loading its
+  presets fails, and it differs by plug-in:
+  - Plug-in A (a channel-strip suite): its previous/next preset arrows in
+    the main window don't load, and neither does its separate preset
+    window: a double-click or Return there loads nothing, though Tab and
+    the arrow keys move through the list.
+  - Plug-in B (a compressor): its previous/next arrows load presets, but
+    picking from its drop-down list of all presets doesn't.
+  - Plug-in C (a compressor with a plain drop-down preset menu): works.
 
 # Session: 2026-12-03, build ac33ca57 (27.1 GPUI, `next`; app built 07:18, after slice-icons merged), owner's manual checks on macOS
 
