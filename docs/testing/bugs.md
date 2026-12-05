@@ -206,6 +206,56 @@ Claude tidies each entry into the shape below when it triages them.
   straight line? Did Step 1/64 against 1/8 make a difference? Any other
   shapes in the list, and do they work?
 
+## B-015 Erase does nothing on the Strip Chart's velocity row
+- Build: ac33ca57
+- Where: Strip Chart (⌘3), Erase tool, Velocity row (manual check M28d)
+- Steps: 1. Select a block, ⌘3. 2. Erase tool. 3. Drag across the
+  Velocity row.
+- Expected: per M28, Erase deletes a row's values, and on a note row it
+  says why it cannot.
+- Actual: nothing happens on the Velocity row. On the controller Volume
+  row Erase works.
+- Screenshot: —
+- Status: open
+- Notes: Velocities belong to notes, so the Velocity row may be the "note
+  row" the check means: then refusing is right and the bug is that it is
+  silent (no message saying why). To confirm against the design. Question:
+  did a status line or alert say anything?
+
+## B-016 The channel strip's fader doesn't follow volume automation on playback
+- Build: ac33ca57
+- Where: Strip Chart volume row → Mixer channel strip fader (manual check M28e)
+- Steps: 1. Set a track to Auto. 2. Draw a volume fade in its Strip Chart
+  row. 3. Play.
+- Expected: the track fades as drawn and its fader moves with it; the
+  List shows the two Automation rows at "0.0%" and about "63%".
+- Actual: the fader on the channel strip doesn't move, though the volume
+  automation is there in the List and the Strip Chart.
+- Screenshot: —
+- Status: open
+- Notes: Questions: does the sound fade (only the fader drawing is
+  wrong), or does it stay at full level? Was the track's mode Auto (or
+  Read) at the time? Did the List show the two rows at "0.0%" and "63%"?
+  Mute, pan and sends automation do play back (M28f passed), so the
+  playback of automation works in general; look at the volume target.
+
+## B-017 Regions and notes can't be selected and deleted in the arrangement or a sequence; ⌘A doesn't help
+- Build: ac33ca57
+- Where: arrangement, and a sequence window (MIDI notes and audio)
+- Steps: 1. Click a region in the arrangement, press Delete. 2. In the
+  arrangement or a sequence window, press ⌘A, then Delete.
+- Expected: the clicked region is deleted; ⌘A selects all the notes or
+  audio, and Delete removes them.
+- Actual: a region can't be selected and deleted; ⌘A doesn't select
+  (or the Delete that follows doesn't delete) notes or audio.
+- Screenshot: —
+- Status: open
+- Notes: Found during M28f. Likely tied to B-003 (Arrow tool can't select
+  a MIDI region). Questions: does ⌘A highlight anything at all? Does
+  Edit › Select All, and Edit › Delete from the menu, behave differently
+  from the keys? Does Backspace (⌫) differ from Forward Delete (⌦)? Does
+  a rubber band select regions that then delete?
+
 # Session: 2026-11-19, build dd36914d (26.0.0), README checks 439–456 run by Claude through the control channel
 
 ## B-001 A VCA's automation track exports to DAWproject as a synth track
