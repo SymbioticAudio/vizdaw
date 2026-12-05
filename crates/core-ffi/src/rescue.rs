@@ -14,7 +14,7 @@
 
 use crate::durable::{make_dir, place_by_copy, refuse_taken, sync_dir};
 use crate::error::VizError;
-use crate::media::{CLOSED, OWNER_PREFIX, only_vizdaws, own_id, remove_package};
+use crate::media::{CLOSED, OWNER_PREFIX, only_vizdaws, own_id, remove_package, this_machine};
 use crate::record::RECORDED_DIR;
 use core_media::MediaError;
 use core_media::caf::CafReader;
@@ -193,7 +193,10 @@ fn gone(pid: Option<u32>) -> bool {
 }
 
 /// The owner files directly in `package` (regular files, not links), by
-/// name, each with the pid its name gives (`None`: not one).
+/// name, each with the pid its name gives: `None` when it gives none, or
+/// when it names another place than [`this_machine`] (final review C1).
+/// There a pid means nothing here, so such a package is never lost: not
+/// claimed, rescued or removed, and not told.
 fn owners(package: &Path) -> Vec<(OsString, Option<u32>)> {
     let Ok(rd) = fs::read_dir(package) else {
         return Vec::new();
@@ -203,12 +206,13 @@ fn owners(package: &Path) -> Vec<(OsString, Option<u32>)> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| {
             let name = e.file_name();
-            let pid = name
-                .to_str()?
-                .strip_prefix(OWNER_PREFIX)?
-                .split('-')
-                .next()
-                .and_then(|p| p.parse::<u32>().ok());
+            let (id, place) = match name.to_str()?.strip_prefix(OWNER_PREFIX)?.split_once('@') {
+                Some((id, place)) => (id, Some(place)),
+                None => ("", None),
+            };
+            let pid = (place == Some(this_machine()))
+                .then(|| id.split('-').next()?.parse::<u32>().ok())
+                .flatten();
             Some((name, pid))
         })
         .collect();
@@ -415,13 +419,18 @@ mod tests {
         let dead = dead_pid();
         let pid = std::process::id();
         for round in 0..20 {
-            fs::write(package.join(format!("{OWNER_PREFIX}{dead}-{round:x}")), b"").unwrap();
+            fs::write(
+                package.join(format!("{OWNER_PREFIX}{dead}-{round:x}@{}", this_machine())),
+                b"",
+            )
+            .unwrap();
             let won: Vec<String> = std::thread::scope(|s| {
                 let claims: Vec<_> = (0..8)
                     .map(|t| {
                         let package = &package;
                         s.spawn(move || {
-                            let mine = format!("{OWNER_PREFIX}{pid}-{round:x}{t}");
+                            let mine =
+                                format!("{OWNER_PREFIX}{pid}-{round:x}{t}@{}", this_machine());
                             claim_as(package, &mine).unwrap().then_some(mine)
                         })
                     })
@@ -436,7 +445,11 @@ mod tests {
             fs::remove_file(package.join(&won[0])).unwrap();
         }
         // This process's own claim; then its owner file is a live one.
-        fs::write(package.join(format!("{OWNER_PREFIX}{dead}-1")), b"").unwrap();
+        fs::write(
+            package.join(format!("{OWNER_PREFIX}{dead}-1@{}", this_machine())),
+            b"",
+        )
+        .unwrap();
         assert!(claim(&package).unwrap());
         assert_eq!(names(&package), [format!("{OWNER_PREFIX}{}", own_id())]);
         assert!(!claim(&package).unwrap());

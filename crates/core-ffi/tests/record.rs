@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vizdaw_ffi::durable::{DiskFault, set_disk_faults};
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input, set_fake_microphone_denied};
-use vizdaw_ffi::media::{CLOSED, OWNER_PREFIX};
+use vizdaw_ffi::media::{CLOSED, OWNER_PREFIX, this_machine};
 use vizdaw_ffi::record::{set_free_bytes, set_hold_finish, set_ring_frames};
 use vizdaw_ffi::rescue::rescue_untitled;
 use vizdaw_ffi::{
@@ -1233,7 +1233,7 @@ fn as_dead(package: &Path) {
     assert_eq!(mine.len(), 1, "{mine:?}");
     std::fs::rename(
         package.join(&mine[0]),
-        package.join(format!("{OWNER_PREFIX}{}-1", c.id())),
+        package.join(format!("{OWNER_PREFIX}{}-1@{}", c.id(), this_machine())),
     )
     .unwrap();
 }
@@ -1629,7 +1629,14 @@ fn a_reused_pid_never_meets_an_old_package() {
     for (n, p) in old.iter().enumerate() {
         std::fs::create_dir_all(p.join("Media/Recorded")).unwrap();
         std::fs::write(p.join("Media/Recorded/lost.caf"), b"lost").unwrap();
-        std::fs::write(p.join(format!("{OWNER_PREFIX}{pid}-18c0ffee{n}")), b"").unwrap();
+        std::fs::write(
+            p.join(format!(
+                "{OWNER_PREFIX}{pid}-18c0ffee{n}@{}",
+                this_machine()
+            )),
+            b"",
+        )
+        .unwrap();
         std::fs::write(p.join(CLOSED), b"").unwrap();
     }
     let d = doc(8, false, true);
@@ -1794,6 +1801,42 @@ fn a_cleanup_leaves_a_folder_another_vizdaw_owns() {
     }
     other.kill().unwrap();
     other.wait().unwrap();
+}
+
+/// Final review C2: the user deletes a live untitled folder, and another
+/// song makes the same number again (same name, same owner file: one
+/// VizDAW). The first song's next recording, its close without saving and
+/// its Save As never touch the other song's folder: a song uses and cleans
+/// up only the very folder it made.
+#[test]
+fn a_deleted_folder_whose_number_another_song_took_is_left_alone() {
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    for step in ["record", "close", "save as"] {
+        let first = scratch.0.join("Untitled Song 1");
+        let a = untitled(&g, d.doc.clone());
+        assert_eq!(take_package(&a, &d), first);
+        std::fs::remove_dir_all(&first).unwrap();
+        let b = untitled(&g, d.doc.clone());
+        assert_eq!(take_package(&b, &d), first);
+        let (before, owner) = (tree(&first), owners(&first));
+        match step {
+            "record" => assert_eq!(take_package(&a, &d), scratch.0.join("Untitled Song 2")),
+            "close" => a.close().unwrap(),
+            _ => {
+                let saved = g.dir.path().join(format!("{step}.vizdaw"));
+                a.save_as(saved.display().to_string()).unwrap();
+            }
+        }
+        assert_eq!(tree(&first), before, "{step}");
+        assert_eq!(owners(&first), owner, "{step}");
+        assert!(!first.join(CLOSED).exists(), "{step}");
+        a.close().unwrap();
+        assert_eq!(tree(&first), before, "{step}");
+        b.close().unwrap();
+        assert_eq!(names(&scratch.0), Vec::<String>::new(), "{step}");
+    }
 }
 
 /// Every file under `dir` with its bytes, but the overview cache, which

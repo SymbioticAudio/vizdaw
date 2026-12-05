@@ -144,9 +144,10 @@ pub const MUSIC_SUBDIR: &str = "VizDAW";
 pub const UNTITLED_SONG: &str = "Untitled Song";
 
 /// The hidden file in an untitled song's package that names the VizDAW
-/// whose session made it: `.vizdaw-owner-<pid>-<start>` ([`own_id`]). The
-/// launch rescue takes only packages with one whose VizDAW is gone
-/// ([`crate::rescue::rescue_untitled`]); a folder without one is the user's.
+/// whose session made it: `.vizdaw-owner-<pid>-<start>@<place>`
+/// ([`own_id`]). The launch rescue takes only packages with one whose
+/// VizDAW is gone from this place ([`crate::rescue::rescue_untitled`]); a
+/// folder without one is the user's.
 pub const OWNER_PREFIX: &str = ".vizdaw-owner-";
 
 /// The file that says a session is done with this package: what it left was
@@ -253,17 +254,84 @@ fn default_music_dir() -> PathBuf {
     music_dir(&home, user_dirs.as_deref(), linux)
 }
 
-/// This VizDAW: `<pid>-<start>`. `<start>` is the clock at the first use
-/// (hex, nanoseconds): pids are reused, and a VizDAW that gets a dead one's
-/// must not take its packages for its own (slice 10r preflight F1).
+/// This VizDAW: `<pid>-<start>@<place>`. `<start>` is the clock at the
+/// first use (hex, nanoseconds): pids are reused, and a VizDAW that gets a
+/// dead one's must not take its packages for its own (slice 10r preflight
+/// F1). `<place>` is [`this_machine`]: a pid means something only there.
 pub(crate) fn own_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
         let start = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        format!("{}-{start:x}", std::process::id())
+        format!("{}-{start:x}@{}", std::process::id(), this_machine())
     })
+}
+
+/// Where this VizDAW's pids mean something (final review C1): the music
+/// folder may be shared or synced between machines, and a sandbox may have
+/// a pid namespace of its own. On Linux `<machine>.<namespace>`: the
+/// machine is `/etc/machine-id` (else the host name), the namespace the
+/// inode of `/proc/self/ns/pid`. On macOS the host's UUID
+/// (`gethostuuid`, which does not change with the network as the host name
+/// does), else the host name. Letters, digits and `-` only, `.` between.
+pub fn this_machine() -> &'static str {
+    static HERE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HERE.get_or_init(|| {
+        let token = |s: &str| -> String {
+            s.trim()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect()
+        };
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let host = std::fs::read_to_string("/etc/machine-id")
+                .ok()
+                .map(|id| token(&id))
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| token(&host_name()));
+            let ns = std::fs::metadata("/proc/self/ns/pid").map_or(0, |m| m.ino());
+            format!("{host}.{ns}")
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut id = [0u8; 16];
+            let wait = libc::timespec {
+                tv_sec: 1,
+                tv_nsec: 0,
+            };
+            // SAFETY: `id` is the 16 bytes `gethostuuid` writes; `wait` is
+            // a valid timespec.
+            if unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) } == 0 {
+                id.iter().map(|b| format!("{b:02x}")).collect()
+            } else {
+                token(&host_name())
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            token(&host_name())
+        }
+    })
+}
+
+/// The host name, or "host" when there is none.
+fn host_name() -> String {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is writable for its whole length.
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
+            let name = buf.split(|b| *b == 0).next().unwrap_or_default();
+            let name = String::from_utf8_lossy(name).into_owned();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    "host".into()
 }
 
 /// How many numbers [`new_package`] tries.
@@ -301,8 +369,48 @@ pub(crate) fn new_package(parent: &Path) -> Result<PathBuf, (PathBuf, std::io::E
     ))
 }
 
-/// The packages untitled sessions made ([`make_scratch_root`]).
-static PACKAGES: std::sync::Mutex<BTreeMap<u64, PathBuf>> = std::sync::Mutex::new(BTreeMap::new());
+/// Which folder a path is (final review C2): on unix its device and inode,
+/// elsewhere its creation time. A folder the user deleted and a new one
+/// of the same name made since are not the same.
+type FolderId = (u64, u128);
+
+/// [`FolderId`] of the folder at `path` (not through a link).
+fn folder_id(path: &Path) -> Option<FolderId> {
+    let m = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_dir())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.dev(), u128::from(m.ino())))
+    }
+    #[cfg(not(unix))]
+    {
+        let made = m
+            .created()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some((0, made.as_nanos()))
+    }
+}
+
+/// The packages untitled sessions made ([`make_scratch_root`]), each with
+/// the [`FolderId`] it had when made.
+static PACKAGES: std::sync::Mutex<BTreeMap<u64, (PathBuf, FolderId)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The package of `session` in `packages` while its path is still the
+/// folder that was made; otherwise the entry goes (the user deleted the
+/// folder, and its name may be another song's now), and `None`.
+fn current(packages: &mut BTreeMap<u64, (PathBuf, FolderId)>, session: u64) -> Option<PathBuf> {
+    let (path, id) = packages.get(&session)?;
+    if folder_id(path) == Some(*id) {
+        return Some(path.clone());
+    }
+    packages.remove(&session);
+    None
+}
 
 /// Where an untitled session keeps its media (Ruling 14): its package once
 /// [`make_scratch_root`] made it. Until then a path that no file system
@@ -317,23 +425,29 @@ pub fn scratch_root(session: u64) -> PathBuf {
         .unwrap_or_else(|| scratch_parent().join(format!("\0no package yet {session}")))
 }
 
-/// The package of untitled session `session`, when it has one.
+/// The package of untitled session `session`, when it has one and it is
+/// still the folder it made.
 pub fn made_scratch_root(session: u64) -> Option<PathBuf> {
-    crate::guard::lock(&PACKAGES).get(&session).cloned()
+    current(&mut crate::guard::lock(&PACKAGES), session)
 }
 
 /// The package of untitled session `session`, made in [`scratch_parent`]
 /// ([`new_package`]) the first time something is written for it, not
-/// when the song opens. `Io` naming the folder when it cannot be made.
+/// when the song opens, and again when the one it made is gone (a new
+/// folder, never the one now at that path). `Io` naming the folder when
+/// it cannot be made.
 pub fn make_scratch_root(session: u64) -> Result<PathBuf, VizError> {
     let mut packages = crate::guard::lock(&PACKAGES);
-    if let Some(p) = packages.get(&session) {
-        return Ok(p.clone());
+    if let Some(p) = current(&mut packages, session) {
+        return Ok(p);
     }
-    let package = new_package(&scratch_parent()).map_err(|(path, e)| VizError::Io {
+    let failed = |path: &Path, e: std::io::Error| VizError::Io {
         message: format!("{} could not be made ({e}).", path.display()),
-    })?;
-    packages.insert(session, package.clone());
+    };
+    let package = new_package(&scratch_parent()).map_err(|(path, e)| failed(&path, e))?;
+    let id =
+        folder_id(&package).ok_or_else(|| failed(&package, std::io::ErrorKind::NotFound.into()))?;
+    packages.insert(session, (package.clone(), id));
     Ok(package)
 }
 
@@ -345,9 +459,13 @@ pub(crate) fn forget_scratch(session: u64) {
 /// The package of session `session`, forgotten: the session is done with
 /// it (a Save As, a close). Its number may go to another song after this,
 /// so a later write of the session makes a package of its own (Task 11
-/// review C1).
+/// review C1). `None` too when its path is no longer the folder it made
+/// (final review C2): what is there now is left as it is.
 pub(crate) fn take_scratch_root(session: u64) -> Option<PathBuf> {
-    crate::guard::lock(&PACKAGES).remove(&session)
+    let mut packages = crate::guard::lock(&PACKAGES);
+    let package = current(&mut packages, session);
+    packages.remove(&session);
+    package
 }
 
 /// `package`'s one owner file is this VizDAW's ([`own_id`]): what cleans
@@ -779,9 +897,11 @@ mod tests {
         assert_eq!(first, parent.join("Untitled Song 1"));
         let owner = format!("{OWNER_PREFIX}{}", own_id());
         assert_eq!(names(&first), [owner.as_str()]);
-        let id: Vec<&str> = own_id().split('-').collect();
+        let (id, place) = own_id().split_once('@').unwrap();
+        let id: Vec<&str> = id.split('-').collect();
         assert_eq!(id.len(), 2);
         assert_eq!(id[0], std::process::id().to_string());
+        assert_eq!(place, this_machine());
         // The user's: an empty folder, a folder with a file, and a file.
         std::fs::create_dir(parent.join("Untitled Song 2")).unwrap();
         std::fs::create_dir(parent.join("Untitled Song 3")).unwrap();
@@ -864,6 +984,32 @@ mod tests {
             assert!(p.join("Media/Recorded").is_dir());
             std::fs::remove_dir_all(&p).unwrap();
         }
+    }
+
+    /// Final review C1: the machine (and on Linux the pid namespace) in
+    /// every owner file: stable, and a plain token.
+    #[test]
+    fn this_machine_names_the_host_and_its_pid_namespace() {
+        let here = this_machine();
+        assert_eq!(here, this_machine());
+        assert!(!here.is_empty());
+        assert!(
+            here.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'),
+            "{here}"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (host, ns) = here.split_once('.').unwrap();
+            if let Ok(id) = std::fs::read_to_string("/etc/machine-id") {
+                assert_eq!(host, id.trim());
+            }
+            let ino = std::fs::metadata("/proc/self/ns/pid").unwrap().ino();
+            assert_eq!(ns, ino.to_string());
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(here.len(), 32, "the host UUID: {here}");
     }
 
     /// Task 11 review C1: a package is removed only while its one owner

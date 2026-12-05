@@ -12,7 +12,9 @@ use core_media::caf::{CafWriter, WriteMode};
 use core_model::format::BitDepth;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use vizdaw_ffi::media::{CLOSED, OWNER_PREFIX, make_scratch_root, scratch_parent, set_scratch_dir};
+use vizdaw_ffi::media::{
+    CLOSED, OWNER_PREFIX, make_scratch_root, scratch_parent, set_scratch_dir, this_machine,
+};
 use vizdaw_ffi::rescue::{RECOVERED_DIR, recover_untitled_recordings, rescue_untitled};
 
 fn recording(path: &Path, frames: usize, mode: WriteMode) {
@@ -37,7 +39,7 @@ fn dead_pid() -> u32 {
 fn owned(parent: &Path, name: &str, owner: &str, files: &[(&str, usize)]) -> PathBuf {
     let package = parent.join(name);
     std::fs::create_dir_all(&package).unwrap();
-    std::fs::write(package.join(format!("{OWNER_PREFIX}{owner}")), b"").unwrap();
+    std::fs::write(package.join(owner_file(owner)), b"").unwrap();
     for (f, frames) in files {
         recording(
             &package.join("Media/Recorded").join(f),
@@ -46,6 +48,16 @@ fn owned(parent: &Path, name: &str, owner: &str, files: &[(&str, usize)]) -> Pat
         );
     }
     package
+}
+
+/// The owner file of the VizDAW `owner` (`<pid>-<start>`) on this machine
+/// (and in this pid namespace), or `owner` as it is when it names a place.
+fn owner_file(owner: &str) -> String {
+    if owner.contains('@') {
+        format!("{OWNER_PREFIX}{owner}")
+    } else {
+        format!("{OWNER_PREFIX}{owner}@{}", this_machine())
+    }
 }
 
 /// A dead VizDAW's package `name` in `parent` ([`owned`]).
@@ -72,7 +84,7 @@ fn unclaim(package: &Path) {
     assert!(claimed(package), "{:?}", owners(package));
     std::fs::rename(
         package.join(&owners(package)[0]),
-        package.join(format!("{OWNER_PREFIX}{}-1", dead_pid())),
+        package.join(owner_file(&format!("{}-1", dead_pid()))),
     )
     .unwrap();
 }
@@ -135,11 +147,7 @@ fn recordings_a_dead_untitled_project_left_are_moved_to_the_folder() {
         // This process's own package, as a session makes it.
         make_scratch_root(1).unwrap(),
     ];
-    std::fs::write(
-        others[2].join(format!("{OWNER_PREFIX}{}-1", live.id())),
-        b"",
-    )
-    .unwrap();
+    std::fs::write(others[2].join(owner_file(&format!("{}-1", live.id()))), b"").unwrap();
     assert_eq!(others[3], parent.join("Untitled Song 5"));
     for p in &others {
         recording(&p.join("Media/Recorded/x.caf"), 10, WriteMode::Recording);
@@ -305,7 +313,7 @@ fn a_claimed_package_is_rescued_when_its_vizdaw_died() {
             &[("x.caf", 10)],
         );
         if second {
-            std::fs::write(package.join(format!("{OWNER_PREFIX}{}-1", dead_pid())), b"").unwrap();
+            std::fs::write(package.join(owner_file(&format!("{}-1", dead_pid()))), b"").unwrap();
         }
         assert!(rescue_untitled(dir.path(), &into).unwrap().folder.is_some());
         assert_eq!(names(&into.join("Untitled")), ["x.caf"]);
@@ -604,4 +612,51 @@ fn a_rescued_package_goes_unless_it_holds_more() {
         names(dir.path()),
         ["Untitled Song 2", "Untitled Song 3", "into"]
     );
+}
+
+/// Final review C1: `~/Music` may be shared or synced between machines,
+/// and a sandbox may have a pid namespace of its own. A folder whose owner
+/// file names another machine, or another pid namespace, is never taken,
+/// whatever its pid: that pid means nothing here. Left alone, untold. The
+/// same folder of this machine and namespace with a dead pid is rescued.
+#[test]
+fn another_machines_or_namespaces_folder_is_never_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("into");
+    let dead = dead_pid();
+    let host = this_machine().split('.').next().unwrap();
+    let elsewhere = [
+        format!("{dead}-1@another-host"),
+        format!("{dead}-1@another-host.4026531836"),
+        // This machine, another namespace.
+        format!("{dead}-1@{host}.1"),
+        // The old name, with no place.
+        format!("{dead}-1"),
+    ];
+    for (k, owner) in elsewhere.iter().enumerate() {
+        let p = dir.path().join(format!("Untitled Song {}", k + 1));
+        recording(&p.join("Media/Recorded/x.caf"), 10, WriteMode::Recording);
+        std::fs::write(p.join(format!("{OWNER_PREFIX}{owner}")), b"").unwrap();
+    }
+    // An empty one too: not removed either.
+    let empty = dir.path().join("Untitled Song 9");
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::write(
+        empty.join(format!("{OWNER_PREFIX}{dead}-1@another-host")),
+        b"",
+    )
+    .unwrap();
+    let before = tree(dir.path());
+    assert_eq!(rescue_untitled(dir.path(), &into), None);
+    assert_eq!(tree(dir.path()), before);
+    assert!(empty.is_dir());
+    assert!(!into.exists());
+    // Here, and dead: rescued.
+    let here = lost(dir.path(), "Untitled Song 5", &[("y.caf", 10)]);
+    let row = rescue_untitled(dir.path(), &into).unwrap();
+    assert!(row.line.ends_with(": Untitled/y.caf."), "{}", row.line);
+    assert!(!here.exists());
+    let mut after = tree(dir.path());
+    after.retain(|p, _| !p.starts_with(&into));
+    assert_eq!(after, before);
 }
