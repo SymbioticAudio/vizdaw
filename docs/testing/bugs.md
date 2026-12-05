@@ -63,7 +63,7 @@ Claude tidies each entry into the shape below when it triages them.
   that track focused? Does a second pick work? Did it work in the 26.x
   beta?
   Owner's answers (2026-12-05): two third-party effect Audio Units, from
-  two makers. The menu closes with nothing chosen. The song had played;
+  two makers, each in an insert slot on an existing audio track. The menu closes with nothing chosen. The song had played;
   Play doesn't make it take effect. A second pick doesn't work either.
   "No" to the 26.x question (to confirm: it failed in the beta too?).
 
