@@ -511,7 +511,8 @@ pub fn open_plugin_manager(cx: &mut App) {
         app.update(cx, |s, _| s.plugin_manager_window = None);
     }
     let bounds = Bounds::centered(None, size(px(MIN_WIDTH), px(OPEN_HEIGHT)), cx);
-    let opened = cx.open_window(
+    let opened = crate::open_app_window(
+        cx,
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),

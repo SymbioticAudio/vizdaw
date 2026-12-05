@@ -449,8 +449,8 @@ fn plist_strings_say_track() {
     }
     plists(&root.join("app"), &mut files);
     assert!(
-        files.iter().any(|f| f.ends_with("make-app.sh")),
-        "make-app.sh was found"
+        files.iter().any(|f| f.ends_with("make-gpui-app.sh")),
+        "make-gpui-app.sh was found"
     );
     let mut hits = Vec::new();
     for f in &files {

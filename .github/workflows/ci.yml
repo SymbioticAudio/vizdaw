@@ -258,8 +258,27 @@ jobs:
       - name: Third-party notices build offline
         run: |
           cargo fetch --locked
-          CARGO_NET_OFFLINE=true scripts/third-party-notices.sh target/third-party/THIRD-PARTY.txt
-          grep -q '^quick-xml ' target/third-party/THIRD-PARTY.txt
-          grep -q '^cfb ' target/third-party/THIRD-PARTY.txt
-          grep -q '^vst3 ' target/third-party/THIRD-PARTY.txt
-          grep -q '^VST 3 SDK 3.8.0 ' target/third-party/THIRD-PARTY.txt
+          # The host's notices (macOS), then the Linux target's, both from
+          # this one runner: cargo metadata reads the fetched sources.
+          for target in host x86_64-unknown-linux-gnu; do
+            out="target/third-party/THIRD-PARTY-$target.txt"
+            if [ "$target" = host ]; then
+              CARGO_NET_OFFLINE=true scripts/third-party-notices.sh "$out"
+            else
+              CARGO_NET_OFFLINE=true scripts/third-party-notices.sh --target "$target" "$out"
+            fi
+            grep -q '^gpui ' "$out"
+            grep -q '^quick-xml ' "$out"
+            grep -q '^cfb ' "$out"
+            grep -q '^vst3 ' "$out"
+            grep -q '^VST 3 SDK 3.8.0 ' "$out"
+            grep -q 'Interface icons' "$out"
+            grep -q '^Interface controls ' "$out"
+            # The MIT texts of the icons and controls say "outside Sources/SymbioticBrand/";
+            # any other line naming the branded glyphs is a leak.
+            if grep -v 'generated source code outside Sources/SymbioticBrand/' "$out" | grep -q 'SymbioticBrand'; then
+              echo "the notices name the branded glyphs" >&2
+              exit 1
+            fi
+          done
+          grep -q '^PipeWire 0.3.65' target/third-party/THIRD-PARTY-x86_64-unknown-linux-gnu.txt

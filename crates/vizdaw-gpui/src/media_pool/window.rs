@@ -651,7 +651,8 @@ pub fn open_media_pool(doc: DocId, cx: &mut App) {
     };
     let state = app.clone();
     let window_title = title.clone();
-    let opened = cx.open_window(
+    let opened = crate::open_app_window(
+        cx,
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),

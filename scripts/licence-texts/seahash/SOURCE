@@ -1,0 +1,5 @@
+# The MIT text of seahash 4.1.0 (the published package has none), copied 2026-12-04.
+# The release commit 94b632ae has no licence file; the text was added by merge 74c02182.
+url=https://gitlab.redox-os.org/redox-os/seahash
+commit=74c02182146d1edd7c91a9e6eddefc7390682a70
+path=LICENSE

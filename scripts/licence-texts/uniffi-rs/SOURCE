@@ -1,0 +1,4 @@
+# MPL-2.0 text of the uniffi crates (the published packages have none), copied 2026-11-18.
+# The commit is the one uniffi 0.32.2 was published from.
+url=https://github.com/mozilla/uniffi-rs
+commit=7bc621ee9d0d15371d792612707ba5ed4111f950

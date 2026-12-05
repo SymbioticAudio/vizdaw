@@ -82,7 +82,8 @@ and MIDI through the ALSA sequencer. Linux reads WAV, AIFF, FLAC, MP3, and M4A
 
 ## Platforms
 
-- **macOS:** 14 or newer, on Arm-based Macs.
+- **macOS:** 14 or newer, on Arm-based Macs (Apple silicon). Intel Macs are not
+  supported at 27.1.0; the package is arm64 only.
 - **Linux:** an X11 or Wayland desktop. On Wayland, plug-in editors use
   XWayland. CI builds and tests on Ubuntu. Some editors use an Alt-press drag; if your
   window manager moves windows on Alt-drag, set its drag key to Super in the
@@ -102,6 +103,8 @@ open target/VizDAW-GPUI.app
 ```
 
 `scripts/make-gpui-app.sh` with no argument makes a debug build.
+`scripts/make-gpui-app.sh package` makes `dist/VizDAW.app`, and
+`scripts/package-release.sh` zips it for a release (see `packaging/README.md`).
 
 **Linux:** first install the libraries the interface needs. On Ubuntu:
 

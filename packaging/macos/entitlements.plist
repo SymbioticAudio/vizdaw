@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- The app's entitlements under the hardened runtime. scripts/sign-macos.sh
+         gives vizdaw-scan the same file without audio-input (the scanner never
+         records). Never get-task-allow: that would let a debugger attach to a
+         release build. -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <!-- Both the app and the scanner load other people's plug-ins, which are
+         signed by other teams (or by nobody). -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <!-- Plug-ins that compile code while they run. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+</dict>
+</plist>

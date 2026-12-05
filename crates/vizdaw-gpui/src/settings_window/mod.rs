@@ -1565,7 +1565,8 @@ pub fn open_settings(tab: Option<SettingsTab>, cx: &mut App) {
         size(px(tab.width()), px(tab.height() + STRIP_HEIGHT)),
         cx,
     );
-    let opened = cx.open_window(
+    let opened = crate::open_app_window(
+        cx,
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {

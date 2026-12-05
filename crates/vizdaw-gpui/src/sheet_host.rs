@@ -832,41 +832,41 @@ impl AskDialog {
         let bounds =
             gpui::Bounds::centered(None, gpui::size(px(DIALOG_SIZE.0), px(DIALOG_SIZE.1)), cx);
         let title = ask.message.clone();
-        let handle = cx
-            .open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                    titlebar: Some(gpui::TitlebarOptions {
-                        title: Some(title.into()),
-                        ..Default::default()
-                    }),
-                    is_resizable: false,
+        let handle = crate::open_app_window(
+            cx,
+            gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(title.into()),
                     ..Default::default()
-                },
-                move |window, cx| {
-                    let focus = cx.focus_handle();
-                    window.focus(&focus, cx);
-                    let weak_ok = cx.new(|_| AskDialog {
-                        ask,
-                        answer: Some(tx),
-                        focus,
-                    });
-                    let weak = weak_ok.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        weak.update(cx, |d, _| {
-                            if let Some(i) = cancel_index(&d.ask.buttons)
-                                && let Some(tx) = d.answer.take()
-                            {
-                                tx.send(i).ok();
-                            }
-                        })
-                        .ok();
-                        true
-                    });
-                    weak_ok
-                },
-            )
-            .ok()?;
+                }),
+                is_resizable: false,
+                ..Default::default()
+            },
+            move |window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                let weak_ok = cx.new(|_| AskDialog {
+                    ask,
+                    answer: Some(tx),
+                    focus,
+                });
+                let weak = weak_ok.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    weak.update(cx, |d, _| {
+                        if let Some(i) = cancel_index(&d.ask.buttons)
+                            && let Some(tx) = d.answer.take()
+                        {
+                            tx.send(i).ok();
+                        }
+                    })
+                    .ok();
+                    true
+                });
+                weak_ok
+            },
+        )
+        .ok()?;
         handle
             .update(cx, |_, window, _| window.activate_window())
             .ok();
@@ -943,42 +943,42 @@ impl SheetDialog {
         let (width, height) = sheet.dialog_size(cx);
         let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(height)), cx);
         let title = sheet.label();
-        let handle = cx
-            .open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                    titlebar: Some(gpui::TitlebarOptions {
-                        title: Some(title.into()),
-                        ..Default::default()
-                    }),
-                    is_resizable: false,
+        let handle = crate::open_app_window(
+            cx,
+            gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(title.into()),
                     ..Default::default()
-                },
-                move |window, cx| {
-                    let mut host = SheetHost::new(cx);
-                    host.put_up(sheet, window, cx);
-                    let dialog = cx.new(|cx| SheetDialog {
-                        host,
-                        registry: Default::default(),
-                        _state: crate::app_state::AppState::try_global(cx)
-                            .map(|s| cx.observe(&s, |_, _, cx| cx.notify())),
-                    });
-                    let weak = dialog.downgrade();
-                    window.on_window_should_close(cx, move |window, cx| {
-                        weak.update(cx, |d, cx| {
-                            if let Some(mut sheet) = d.host.sheet.take()
-                                && let Some(i) = cancel_index(&sheet.buttons(cx))
-                            {
-                                sheet.press(i, window, cx);
-                            }
-                        })
-                        .ok();
-                        true
-                    });
-                    dialog
-                },
-            )
-            .ok()?;
+                }),
+                is_resizable: false,
+                ..Default::default()
+            },
+            move |window, cx| {
+                let mut host = SheetHost::new(cx);
+                host.put_up(sheet, window, cx);
+                let dialog = cx.new(|cx| SheetDialog {
+                    host,
+                    registry: Default::default(),
+                    _state: crate::app_state::AppState::try_global(cx)
+                        .map(|s| cx.observe(&s, |_, _, cx| cx.notify())),
+                });
+                let weak = dialog.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    weak.update(cx, |d, cx| {
+                        if let Some(mut sheet) = d.host.sheet.take()
+                            && let Some(i) = cancel_index(&sheet.buttons(cx))
+                        {
+                            sheet.press(i, window, cx);
+                        }
+                    })
+                    .ok();
+                    true
+                });
+                dialog
+            },
+        )
+        .ok()?;
         handle
             .update(cx, |_, window, _| window.activate_window())
             .ok();

@@ -1,7 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=VizDAW
+Comment=Record, edit and mix MIDI and audio
 Exec=vizdaw-gpui %F
+Icon=org.vizdaw.VizDAW
 Terminal=false
 Categories=AudioVideo;Audio;Music;
 MimeType=audio/midi;application/x-vizdaw-midi-clip;application/x-dawproject;application/x-aaf;
+StartupWMClass=org.vizdaw.VizDAW
