@@ -8,7 +8,9 @@ use crate::arrangement::{
 };
 use crate::editor::Tool;
 use crate::select_modify::GestureOrigin;
+use std::collections::HashSet;
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
+use vizdaw_ffi::tracks::row_refusal;
 
 impl DocumentModel {
     /// Runs the block-drag part of `events` (a begin on a block, moves,
@@ -41,7 +43,11 @@ impl DocumentModel {
                         continue;
                     };
                     if self.drag_goes_on(d) {
-                        let target = self.drag_target(d, frame, *to);
+                        // A track of another kind shows no drop target: the
+                        // blocks stay where they were (slice s88 Task 14a).
+                        let target = self
+                            .drag_target(d, frame, *to)
+                            .filter(|_| self.takes_drop(d, frame, *to));
                         self.update_gesture(target);
                     } else {
                         self.drop_block_drag(drag);
@@ -52,6 +58,8 @@ impl DocumentModel {
                         continue;
                     };
                     if self.drag_goes_on(&d) {
+                        // A release there still sends the drop: the core
+                        // refuses it, and its sentence is the status.
                         let target = self.drag_target(&d, frame, *to);
                         self.end_gesture(target);
                     } else if self.owns_block_gesture(&d) {
@@ -125,15 +133,19 @@ impl DocumentModel {
         let seq = self.selected_seq()?;
         let blocks = self.blocks(lane);
         let pressed = blocks.get(index)?;
+        let events = BlockDrag::events(pressed, &blocks, &self.selected_events);
+        let shown = self.shown_lane_events(lane);
+        let dragged: HashSet<u64> = events.iter().copied().collect();
         let d = BlockDragState {
             source: LaneRef { seq, lane },
             block_start: pressed.start,
-            events: BlockDrag::events(pressed, &blocks, &self.selected_events),
-            rows: if copy {
-                self.shown_lane_events(lane).to_vec()
-            } else {
-                vec![]
-            },
+            kinds: shown
+                .iter()
+                .filter(|e| dragged.contains(&e.id))
+                .map(|e| e.kind)
+                .collect(),
+            events,
+            rows: if copy { shown.to_vec() } else { vec![] },
             copy,
             start_tick: frame.axis.tick_at(from.x),
             serial: None,
@@ -162,6 +174,20 @@ impl DocumentModel {
             .map(|i| i.meter.as_slice())
             .unwrap_or_default();
         d.target(frame, &lanes, to, &snap, meter)
+    }
+
+    /// Whether the track under `to` takes the drag's events: their own
+    /// track does; another when it is blank or of their kind (slice s88
+    /// Task 14a, the rule the core refuses the rest by).
+    fn takes_drop(&self, d: &BlockDragState, frame: &ArrangementFrame, to: Point) -> bool {
+        let target = d.target_lane(frame, &self.lane_ids(), to);
+        if target == d.source {
+            return true;
+        }
+        self.lanes()
+            .iter()
+            .find(|l| l.id == target.lane)
+            .is_none_or(|row| row_refusal(row, d.kinds.iter().copied()).is_none())
     }
 
     fn lane_ids(&self) -> Vec<u64> {

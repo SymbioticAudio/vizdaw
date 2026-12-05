@@ -1038,7 +1038,6 @@ fn cursor_style(c: CursorKind) -> CursorStyle {
     match c {
         CursorKind::Arrow => CursorStyle::Arrow,
         CursorKind::OpenHand => CursorStyle::OpenHand,
-        CursorKind::UpDown => CursorStyle::ResizeUpDown,
         CursorKind::ResizeRight => CursorStyle::ResizeRight,
         CursorKind::Crosshair => CursorStyle::Crosshair,
         CursorKind::Eraser => CursorStyle::OperationNotAllowed,

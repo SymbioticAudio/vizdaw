@@ -10,6 +10,11 @@ publish = false
 core-control = { path = "../core-control" }
 serde_json = "1"
 
+[features]
+# Runs the Multi-Q install end to end checks; the app under test must be
+# built with vizdaw-gpui's feature of the same name.
+multiq-install = ["core-control/multiq-install"]
+
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 core-host = { path = "../core-host" }

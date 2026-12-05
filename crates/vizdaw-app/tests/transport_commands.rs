@@ -7,7 +7,10 @@ use core_control::{ControlError, ErrorCode};
 use support::{FakeSession, demo_fake};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::commands::{FieldFocus, Ran, TRANSPORT_COMMANDS, enabled, perform_from_menu, run};
+use vizdaw_app::editor::{DetailEditorKind, EditorTarget, GESTURE_OPEN};
+use vizdaw_app::list::ListKind;
 use vizdaw_ffi::VizError;
+use vizdaw_ffi::control::ControlValue;
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 
 const BAR: i64 = 61_440;
@@ -473,7 +476,11 @@ fn the_text_editing_owners_gate_the_keys() {
 
 #[test]
 fn every_transport_command_is_in_the_registry() {
-    assert_eq!(TRANSPORT_COMMANDS.len(), 56);
+    assert_eq!(
+        TRANSPORT_COMMANDS.len(),
+        61,
+        "slice s88 adds the three loop range commands, and Task 10b the two inserts"
+    );
     for id in TRANSPORT_COMMANDS {
         assert!(registry::find(id).is_some(), "{id}");
     }
@@ -900,4 +907,690 @@ fn armed_audio(id: u64) -> vizdaw_ffi::snapshot::LaneRow {
         return_of: None,
     });
     l
+}
+
+// ---- The loop range (slice s88 Task 10) ----
+
+fn int(name: &str, v: i64) -> (String, ArgValue) {
+    (name.to_string(), ArgValue::Int(v))
+}
+
+fn ticks(start: i64, end: i64) -> TickRange {
+    TickRange { start, end }
+}
+
+fn set_range(start: i64, end: i64) -> Vec<(String, ArgValue)> {
+    vec![int("start", start), int("end", end)]
+}
+
+/// The loop range edits the session received: (sequence, range).
+fn loop_edits(f: &FakeSession) -> Vec<(u64, Option<TickRange>)> {
+    use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+    f.edits()
+        .into_iter()
+        .filter_map(|e| match e {
+            EditCommand::Sequence {
+                edit: SequenceEdit::SetLoopRange { seq, range },
+            } => Some((seq, range)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The session's Loop switches, in order.
+fn loop_switches(f: &FakeSession) -> Vec<String> {
+    f.calls()
+        .into_iter()
+        .filter(|c| c.starts_with("set_loop("))
+        .collect()
+}
+
+#[test]
+fn set_loop_to_selection_sets_the_shown_sequences_range() {
+    use vizdaw_app::references::NEEDS_RANGE;
+    let (f, mut m) = demo();
+    assert_eq!(m.selected_seq(), Some(3));
+    assert!(!enabled("transport.loop_to_selection", &m));
+    is(
+        &failure(go("transport.loop_to_selection", &mut m)),
+        ErrorCode::Unavailable,
+        NEEDS_RANGE,
+    );
+    let e = perform_from_menu("transport.loop_to_selection", &mut m).unwrap_err();
+    assert_eq!(e.message, NEEDS_RANGE);
+    assert_eq!(m.status(), Some(NEEDS_RANGE));
+    assert!(!m.loop_to_selection());
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+
+    m.set_time_range(ticks(BAR, 3 * BAR));
+    assert!(enabled("transport.loop_to_selection", &m));
+    go("transport.loop_to_selection", &mut m).unwrap();
+    assert_eq!(f.edits().len(), 1, "{:?}", f.edits());
+    assert_eq!(loop_edits(&f), [(3, Some(ticks(BAR, 3 * BAR)))]);
+    assert_eq!(m.loop_range(), Some(ticks(BAR, 3 * BAR)));
+    assert_eq!(m.snapshot().undo_label.as_deref(), Some("Set Loop Range"));
+}
+
+#[test]
+fn set_loop_to_selection_turns_loop_on() {
+    let (f, mut m) = demo();
+    m.set_time_range(ticks(0, BAR));
+    assert!(!m.looping());
+    f.clear_calls();
+    perform_from_menu("transport.loop_to_selection", &mut m).unwrap();
+    assert!(m.looping() && f.looped());
+    let calls = f.calls();
+    let edit = calls.iter().position(|c| c == "edit");
+    let on = calls.iter().position(|c| c == "set_loop(true)");
+    assert!(
+        edit.is_some() && on.is_some() && edit < on,
+        "the range first, then Loop: {calls:?}"
+    );
+
+    // Loop already on: the range alone.
+    f.clear_calls();
+    m.set_time_range(ticks(BAR, 2 * BAR));
+    go("transport.loop_to_selection", &mut m).unwrap();
+    assert_eq!(loop_edits(&f).len(), 2);
+    assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+    assert_eq!(m.loop_range(), Some(ticks(BAR, 2 * BAR)));
+
+    // Undo puts the range back; Loop's switch is not part of the step.
+    go("edit.undo", &mut m).unwrap();
+    assert_eq!(m.loop_range(), Some(ticks(0, BAR)));
+    assert!(m.looping() && f.looped());
+    assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+
+    // A refused edit leaves Loop off.
+    let (f, mut m) = demo();
+    m.set_time_range(ticks(0, BAR));
+    f.set_edit_error(Some(VizError::Model {
+        message: "Not now.".into(),
+    }));
+    f.clear_calls();
+    is(
+        &failure(go("transport.loop_to_selection", &mut m)),
+        ErrorCode::Failed,
+        "Not now.",
+    );
+    assert!(!m.set_loop_range_and_loop(3, ticks(0, BAR)));
+    assert_eq!(m.status(), Some("Not now."));
+    assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+    assert!(!m.looping() && !f.looped());
+}
+
+#[test]
+fn set_and_clear_from_the_channel_leave_loop_alone() {
+    for looping in [false, true] {
+        let (f, mut m) = demo();
+        if looping {
+            go("transport.loop", &mut m).unwrap();
+        }
+        f.clear_calls();
+        run("transport.set_loop_range", &set_range(0, BAR), &mut m).unwrap();
+        assert_eq!(m.loop_range(), Some(ticks(0, BAR)));
+        run("transport.clear_loop_range", &[], &mut m).unwrap();
+        assert_eq!(m.loop_range(), None);
+        assert_eq!(loop_edits(&f), [(3, Some(ticks(0, BAR))), (3, None)]);
+        assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+        assert_eq!((m.looping(), f.looped()), (looping, looping));
+        // The model's own call leaves it too.
+        assert!(m.set_loop_range(3, Some(ticks(BAR, 2 * BAR))));
+        assert!(loop_switches(&f).is_empty(), "{:?}", f.calls());
+        assert_eq!(m.looping(), looping);
+    }
+}
+
+#[test]
+fn clear_loop_range_is_enabled_only_with_a_range() {
+    let (f, mut m) = demo();
+    assert!(!enabled("transport.clear_loop_range", &m));
+    assert!(enabled("transport.set_loop_range", &m));
+    run("transport.set_loop_range", &set_range(BAR, 2 * BAR), &mut m).unwrap();
+    assert!(enabled("transport.clear_loop_range", &m));
+    perform_from_menu("transport.clear_loop_range", &mut m).unwrap();
+    assert_eq!(loop_edits(&f).last(), Some(&(3, None)));
+    assert_eq!(m.loop_range(), None);
+    assert!(!enabled("transport.clear_loop_range", &m));
+    assert_eq!(m.snapshot().undo_label.as_deref(), Some("Set Loop Range"));
+    // A text field holds no key of theirs: they stay enabled.
+    run("transport.set_loop_range", &set_range(BAR, 2 * BAR), &mut m).unwrap();
+    m.set_time_range(ticks(0, BAR));
+    m.begin_text_editing("track-rename");
+    for id in [
+        "transport.set_loop_range",
+        "transport.clear_loop_range",
+        "transport.loop_to_selection",
+    ] {
+        assert!(enabled(id, &m), "{id}");
+    }
+    m.end_text_editing("track-rename");
+    // No sequence shown: none of them.
+    m.select(None);
+    for id in [
+        "transport.set_loop_range",
+        "transport.clear_loop_range",
+        "transport.loop_to_selection",
+    ] {
+        assert!(!enabled(id, &m), "{id}");
+    }
+}
+
+#[test]
+fn the_default_loop_is_bar_1_to_the_end() {
+    let (f, mut m) = demo();
+    assert_eq!(m.default_loop(), Some(ticks(0, BAR)));
+    f.set_length(3, 0);
+    let mut m0 = DocumentModel::new(f.clone()).unwrap();
+    assert_eq!(m0.selected_seq(), Some(3));
+    assert_eq!(m0.default_loop(), None);
+    m0.select(None);
+    assert_eq!(m0.default_loop(), None);
+    m.select(None);
+    assert_eq!(m.loop_range(), None);
+}
+
+#[test]
+fn set_loop_range_over_the_channel_checks_its_ends() {
+    let (f, mut m) = demo();
+    for (start, end) in [(BAR, BAR), (2 * BAR, BAR)] {
+        is(
+            &failure(run(
+                "transport.set_loop_range",
+                &set_range(start, end),
+                &mut m,
+            )),
+            ErrorCode::InvalidParams,
+            "End must be after Start.",
+        );
+    }
+    let only_start = vec![int("start", 0)];
+    assert_eq!(
+        failure(run("transport.set_loop_range", &only_start, &mut m)).code,
+        ErrorCode::InvalidParams
+    );
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+
+    // `seq` defaults to the shown sequence; another is named.
+    run("transport.set_loop_range", &set_range(0, BAR), &mut m).unwrap();
+    let mut other = set_range(BAR, 2 * BAR);
+    other.push(int("seq", 1));
+    run("transport.set_loop_range", &other, &mut m).unwrap();
+    run("transport.clear_loop_range", &[int("seq", 1)], &mut m).unwrap();
+    assert_eq!(
+        loop_edits(&f),
+        [
+            (3, Some(ticks(0, BAR))),
+            (1, Some(ticks(BAR, 2 * BAR))),
+            (1, None),
+        ]
+    );
+    assert_eq!(m.loop_range(), Some(ticks(0, BAR)), "the shown one's");
+
+    let mut unknown = set_range(0, BAR);
+    unknown.push(int("seq", 99));
+    is(
+        &failure(run("transport.set_loop_range", &unknown, &mut m)),
+        ErrorCode::Failed,
+        "There is no sequence 99.",
+    );
+    is(
+        &failure(run("transport.clear_loop_range", &[int("seq", 99)], &mut m)),
+        ErrorCode::Failed,
+        "There is no sequence 99.",
+    );
+    m.select(None);
+    is(
+        &failure(run("transport.set_loop_range", &set_range(0, BAR), &mut m)),
+        ErrorCode::Unavailable,
+        "Select a sequence first.",
+    );
+    assert_eq!(loop_edits(&f).len(), 3);
+}
+
+#[test]
+fn the_fake_refuses_a_loop_range_while_recording() {
+    use vizdaw_app::DocSession;
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneInputRow, SequenceEdit};
+    use vizdaw_ffi::session::{RECORDING_LANES, RECORDING_LOOP};
+    let (f, _) = demo();
+    let mut l = support::lane_row(30, "Vocal", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.toggle_record().unwrap();
+    let set = EditCommand::Sequence {
+        edit: SequenceEdit::SetLoopRange {
+            seq: 3,
+            range: Some(ticks(0, BAR)),
+        },
+    };
+    let busy = |message: &str| VizError::Busy {
+        message: message.into(),
+    };
+    assert_eq!(
+        format!("{:?}", f.edit(set.clone()).unwrap_err()),
+        format!("{:?}", busy(RECORDING_LOOP))
+    );
+    let arm = EditCommand::Lane {
+        edit: LaneEdit::SetFlags {
+            seq: 3,
+            lane: 30,
+            mute: None,
+            solo: None,
+            arm: Some(false),
+        },
+    };
+    assert_eq!(
+        format!("{:?}", f.edit(arm).unwrap_err()),
+        format!("{:?}", busy(RECORDING_LANES)),
+        "a lanes change keeps its own words"
+    );
+    assert!(!m.set_loop_range(3, None));
+    assert_eq!(m.status(), Some(RECORDING_LOOP));
+    m.set_time_range(ticks(0, BAR));
+    for (id, args) in [
+        ("transport.set_loop_range", set_range(0, BAR)),
+        ("transport.clear_loop_range", vec![]),
+        ("transport.loop_to_selection", vec![]),
+    ] {
+        is(
+            &failure(run(id, &args, &mut m)),
+            ErrorCode::Busy,
+            RECORDING_LOOP,
+        );
+    }
+    assert!(loop_edits(&f).is_empty(), "{:?}", f.edits());
+    assert!(!m.looping());
+    // After Stop it goes through.
+    m.toggle_record().unwrap();
+    run("transport.set_loop_range", &set_range(0, BAR), &mut m).unwrap();
+    assert_eq!(loop_edits(&f), [(3, Some(ticks(0, BAR)))]);
+}
+
+/// Task 9 fix round 1 (review Important 1), as the core: while recording,
+/// an undo or redo of a loop range step is refused (the recording's group
+/// holds only its own steps) and changes nothing.
+#[test]
+fn the_fake_refuses_to_undo_or_redo_a_loop_range_while_recording() {
+    use vizdaw_app::DocSession;
+    use vizdaw_ffi::edit::{EditCommand, LaneInputRow, SequenceEdit};
+    let (f, _) = demo();
+    let mut l = support::lane_row(30, "Vocal", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    let set = |range| EditCommand::Sequence {
+        edit: SequenceEdit::SetLoopRange {
+            seq: 3,
+            range: Some(range),
+        },
+    };
+    f.edit(set(ticks(0, BAR))).unwrap();
+    f.edit(set(ticks(BAR, 2 * BAR))).unwrap();
+    // Undo the second: the first is still to undo, the second to redo.
+    let mut next = f.snapshot().unwrap();
+    next.undo_label = Some("Set Loop Range".into());
+    next.redo_label = Some("Set Loop Range".into());
+    f.bump(next);
+    f.undo().unwrap();
+    let range = |f: &FakeSession| f.sequence_info(3).unwrap().loop_range;
+    assert_eq!(range(&f), Some(ticks(0, BAR)));
+    m.toggle_record().unwrap();
+    for (what, r) in [("undo", f.undo()), ("redo", f.redo())] {
+        assert_eq!(
+            format!("{:?}", r.unwrap_err()),
+            format!(
+                "{:?}",
+                VizError::Model {
+                    message: format!("invalid: nothing to {what}")
+                }
+            ),
+            "{what}"
+        );
+    }
+    assert_eq!(range(&f), Some(ticks(0, BAR)));
+}
+
+// ---- Insert Tempo Change and Insert Meter Change (slice s88 Task 10b) ----
+
+const INSERT_TEMPO: &str = "transport.insert_tempo";
+const INSERT_METER: &str = "transport.insert_meter";
+
+/// The demo's Song shown (eight bars at 120 BPM in 4/4), the transport
+/// stopped at `tick` on it, and no detail open.
+fn song_at(tick: i64) -> (Arc<FakeSession>, DocumentModel) {
+    use vizdaw_app::DocSession;
+    let f = Arc::new(demo_fake());
+    f.set_length(3, 8 * BAR);
+    let mut info = f.sequence_info(3).unwrap();
+    info.tempo = vec![vizdaw_ffi::events::TempoPointRow {
+        tick: 0,
+        bpm: 120.,
+        ramp: false,
+    }];
+    f.set_info(3, info);
+    f.set_transport(|t| {
+        t.seq = Some(3);
+        t.tick = tick;
+    });
+    let m = DocumentModel::new(f.clone()).unwrap();
+    assert!(m.layout().detail.is_none());
+    (f, m)
+}
+
+fn text(name: &str, v: &str) -> (String, ArgValue) {
+    (name.to_string(), ArgValue::Text(v.into()))
+}
+
+/// The last chore the session ran, its arguments as (name, value).
+fn last_chore(f: &FakeSession) -> (String, Vec<(String, ControlValue)>) {
+    let (id, args) = f.chores_run().last().cloned().expect("a chore ran");
+    (id, args.into_iter().map(|a| (a.name, a.value)).collect())
+}
+
+fn int_value(name: &str, value: i64) -> (String, ControlValue) {
+    (name.to_string(), ControlValue::Int { value })
+}
+
+fn text_value(name: &str, value: &str) -> (String, ControlValue) {
+    (
+        name.to_string(),
+        ControlValue::Text {
+            value: value.into(),
+        },
+    )
+}
+
+/// The pane's detail: a List on the whole of sequence 3.
+fn shows_the_song_list(m: &DocumentModel) {
+    let d = m.layout().detail.clone().expect("a detail");
+    assert_eq!(
+        (d.kind, d.target),
+        (DetailEditorKind::List, EditorTarget::Sequence { seq: 3 })
+    );
+}
+
+fn cursor(m: &DocumentModel) -> (ListKind, i64) {
+    let r = m.list_cursor_row().expect("a cursor row");
+    (r.kind(), r.tick())
+}
+
+#[test]
+fn insert_tempo_from_the_menu_inserts_at_the_playhead_and_shows_the_row() {
+    let (f, mut m) = song_at(2 * BAR);
+    go(INSERT_TEMPO, &mut m).unwrap();
+    assert_eq!(
+        last_chore(&f),
+        (
+            INSERT_TEMPO.to_string(),
+            vec![int_value("seq", 3), int_value("tick", 2 * BAR)]
+        ),
+        "no `bpm`: the core takes the tempo there"
+    );
+    assert_eq!(
+        m.snapshot().undo_label.as_deref(),
+        Some("Insert Tempo Change")
+    );
+    shows_the_song_list(&m);
+    assert_eq!(cursor(&m), (ListKind::Tempo, 2 * BAR));
+
+    // From the menu, over a List open on one track: the whole sequence.
+    let (f, mut m) = song_at(BAR);
+    m.open_detail(
+        EditorTarget::Lane { seq: 3, lane: 31 },
+        Some(DetailEditorKind::List),
+    );
+    perform_from_menu(INSERT_TEMPO, &mut m).unwrap();
+    assert_eq!(f.chores_run().len(), 1);
+    shows_the_song_list(&m);
+    assert_eq!(cursor(&m), (ListKind::Tempo, BAR));
+
+    // The transport on another sequence: bar 1 of the shown one.
+    let (f, mut m) = song_at(BAR);
+    f.set_transport(|t| t.seq = Some(2));
+    go(INSERT_TEMPO, &mut m).unwrap();
+    assert_eq!(
+        last_chore(&f).1,
+        [int_value("seq", 3), int_value("tick", 0)]
+    );
+}
+
+#[test]
+fn insert_meter_from_the_menu_goes_to_the_next_barline() {
+    use vizdaw_app::DocSession;
+    let (f, mut m) = song_at(2 * BAR + 100);
+    perform_from_menu(INSERT_METER, &mut m).unwrap();
+    assert_eq!(
+        last_chore(&f),
+        (
+            INSERT_METER.to_string(),
+            vec![int_value("seq", 3), int_value("tick", 2 * BAR + 100)]
+        )
+    );
+    assert_eq!(
+        m.snapshot().undo_label.as_deref(),
+        Some("Insert Meter Change")
+    );
+    let ticks: Vec<i64> = f
+        .sequence_info(3)
+        .unwrap()
+        .meter
+        .iter()
+        .map(|e| e.tick)
+        .collect();
+    assert_eq!(ticks, [0, 3 * BAR], "the fake puts it on the next barline");
+    shows_the_song_list(&m);
+    assert_eq!(cursor(&m), (ListKind::Meter, 3 * BAR));
+}
+
+#[test]
+fn a_given_value_opens_no_list() {
+    let (f, mut m) = song_at(2 * BAR);
+    run(INSERT_TEMPO, &[text("bpm", "90")], &mut m).unwrap();
+    assert_eq!(
+        last_chore(&f).1,
+        [
+            int_value("seq", 3),
+            int_value("tick", 2 * BAR),
+            text_value("bpm", "90")
+        ]
+    );
+    assert!(m.layout().detail.is_none(), "{:?}", m.layout().detail);
+    // The arguments as given: another tick, another sequence.
+    run(
+        INSERT_METER,
+        &[int("seq", 2), int("tick", BAR), text("meter", "3/4")],
+        &mut m,
+    )
+    .unwrap();
+    assert_eq!(
+        last_chore(&f),
+        (
+            INSERT_METER.to_string(),
+            vec![
+                int_value("seq", 2),
+                int_value("tick", BAR),
+                text_value("meter", "3/4")
+            ]
+        )
+    );
+    assert!(m.layout().detail.is_none());
+    // An unknown sequence never reaches the core.
+    is(
+        &failure(run(INSERT_TEMPO, &[int("seq", 99)], &mut m)),
+        ErrorCode::Failed,
+        "There is no sequence 99.",
+    );
+    assert_eq!(f.chores_run().len(), 2);
+}
+
+#[test]
+fn a_refused_insert_opens_no_list() {
+    const TAKEN: &str = "There is already a tempo change there.";
+    let (f, mut m) = song_at(2 * BAR);
+    f.fail_next(
+        "run_chore",
+        VizError::Model {
+            message: TAKEN.into(),
+        },
+    );
+    is(&failure(go(INSERT_TEMPO, &mut m)), ErrorCode::Failed, TAKEN);
+    assert_eq!(m.status(), Some(TAKEN));
+    assert!(m.layout().detail.is_none());
+    f.fail_next(
+        "run_chore",
+        VizError::Model {
+            message: vizdaw_ffi::chores::METER_TAKEN.into(),
+        },
+    );
+    let e = perform_from_menu(INSERT_METER, &mut m).unwrap_err();
+    assert_eq!(e.message, vizdaw_ffi::chores::METER_TAKEN);
+    assert_eq!(m.status(), Some(vizdaw_ffi::chores::METER_TAKEN));
+    assert!(m.layout().detail.is_none());
+    // The List's own refusal is the core's sentence.
+    assert_eq!(
+        vizdaw_app::list::INSERT_METER_TAKEN,
+        vizdaw_ffi::chores::METER_TAKEN
+    );
+}
+
+#[test]
+fn insert_needs_a_sequence_and_no_open_drag() {
+    let (f, mut m) = song_at(0);
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(enabled(id, &m), "{id}");
+    }
+    // They have no key: a text field does not hold them.
+    m.begin_text_editing("track-rename");
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(enabled(id, &m), "{id}");
+    }
+    m.end_text_editing("track-rename");
+    assert!(m.begin_gesture("Move Block", vec![(3, 31)]));
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(!enabled(id, &m), "{id}");
+        is(
+            &failure(go(id, &mut m)),
+            ErrorCode::Unavailable,
+            GESTURE_OPEN,
+        );
+    }
+    assert!(f.chores_run().is_empty());
+    m.end_gesture(None);
+    m.select(None);
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(!enabled(id, &m), "{id}");
+        is(
+            &failure(go(id, &mut m)),
+            ErrorCode::Unavailable,
+            "Select a sequence first.",
+        );
+    }
+    assert!(f.chores_run().is_empty());
+}
+
+/// Final review I1: while a pass records or counts in, Insert Tempo Change
+/// and Insert Meter Change are disabled and refused on every path (the
+/// Transport menu, the channel, and the ruler's menu through the model),
+/// `busy` with the Tempo and Sig readouts' sentence in the status line:
+/// a recording's frames were fixed when it started. Nothing reaches the
+/// core, and the fake refuses the chore as the core does.
+#[test]
+fn inserts_wait_while_recording() {
+    use vizdaw_app::DocSession;
+    use vizdaw_app::list::MapChange;
+    use vizdaw_app::transport_fields::READOUT_RECORDING;
+    use vizdaw_ffi::control::ControlArg;
+    use vizdaw_ffi::edit::LaneInputRow;
+    assert_eq!(READOUT_RECORDING, vizdaw_ffi::session::RECORDING_TEMPO);
+    let (f, _) = song_at(2 * BAR);
+    let mut l = support::lane_row(30, "Vocal", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.toggle_record().unwrap();
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(!enabled(id, &m), "{id}");
+        m.set_status(None);
+        is(
+            &perform_from_menu(id, &mut m).unwrap_err(),
+            ErrorCode::Busy,
+            READOUT_RECORDING,
+        );
+        assert_eq!(m.status(), Some(READOUT_RECORDING), "{id}");
+        m.set_status(None);
+        let value = if id == INSERT_TEMPO {
+            text("bpm", "60")
+        } else {
+            text("meter", "3/4")
+        };
+        is(
+            &failure(run(id, &[int("seq", 3), int("tick", BAR), value], &mut m)),
+            ErrorCode::Busy,
+            READOUT_RECORDING,
+        );
+        assert_eq!(m.status(), Some(READOUT_RECORDING), "{id}");
+    }
+    // The ruler's menu inserts through the model.
+    for kind in [MapChange::Tempo, MapChange::Meter] {
+        m.set_status(None);
+        assert!(!m.insert_map_change(kind, 3, BAR, None));
+        assert_eq!(m.status(), Some(READOUT_RECORDING));
+    }
+    assert!(f.chores_run().is_empty(), "{:?}", f.chores_run());
+    assert!(m.layout().detail.is_none(), "no List opens");
+    let args = vec![
+        ControlArg {
+            name: "seq".into(),
+            value: ControlValue::Int { value: 3 },
+        },
+        ControlArg {
+            name: "tick".into(),
+            value: ControlValue::Int { value: BAR },
+        },
+    ];
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert_eq!(
+            format!("{:?}", f.run_chore(id.into(), args.clone()).unwrap_err()),
+            format!(
+                "{:?}",
+                VizError::Busy {
+                    message: READOUT_RECORDING.into()
+                }
+            ),
+            "the fake, as the core"
+        );
+    }
+    assert!(f.chores_run().is_empty());
+    // After Stop they go through; a count-in waits as recording does.
+    m.toggle_record().unwrap();
+    assert!(enabled(INSERT_TEMPO, &m));
+    f.set_transport(|t| t.counting_in = true);
+    m.poll_transport().unwrap();
+    assert!(!enabled(INSERT_TEMPO, &m));
+    is(
+        &failure(go(INSERT_TEMPO, &mut m)),
+        ErrorCode::Busy,
+        READOUT_RECORDING,
+    );
+    f.set_transport(|t| t.counting_in = false);
+    m.poll_transport().unwrap();
+    go(INSERT_TEMPO, &mut m).unwrap();
+    assert_eq!(f.chores_run().len(), 1);
 }

@@ -278,7 +278,7 @@ pub fn condition_with(t: &ConditionTest, n: &[i64]) -> Option<ConditionTest> {
 }
 
 /// What a change of `t` is typed in, at edge `e` (`PanelFields.swift:159-165`).
-fn unit(t: ValueTargetRow, e: Edge) -> FieldKind {
+pub(super) fn unit(t: ValueTargetRow, e: Edge) -> FieldKind {
     match t {
         ValueTargetRow::Velocity | ValueTargetRow::ReleaseVelocity => FieldKind::Velocity(e),
         ValueTargetRow::Duration => FieldKind::Length,

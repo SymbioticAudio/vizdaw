@@ -400,18 +400,20 @@ fn previews_list_exactly_what_changes() {
     let dir = tempfile::tempdir().unwrap();
     let (s, pkg) = saved(dir.path());
     let seq = first_seq(&s);
-    let (vox, old) = lanes(&s)[1].clone();
+    // Notes go on a MIDI track (slice s88 Task 14a): the third.
+    add_track(&s, TrackKindRow::Midi);
+    let (vox, old) = lanes(&s)[2].clone();
     add_notes(&s, vox, 4);
 
     let p = preview(&s, &pkg, vec![rename(seq, vox, "Vox")]);
     assert_eq!(
         p.items,
-        vec![row(&format!("Track 2, {old}"), "renamed to \"Vox\"", true)]
+        vec![row(&format!("Track 3, {old}"), "renamed to \"Vox\"", true)]
     );
     assert!(p.needs_yes);
 
     let p = preview(&s, &pkg, vec![delete(seq, vox)]);
-    assert_eq!(p.items[0].thing, format!("Track 2, {old}"));
+    assert_eq!(p.items[0].thing, format!("Track 3, {old}"));
     assert_eq!(p.items[0].change, "deleted, with 4 notes");
     assert!(p.needs_yes);
 
@@ -1536,6 +1538,7 @@ fn marks_reach_the_rows_and_state() {
         selected_seq: Some(seq),
         lanes: rows.clone(),
         markers: vec![],
+        loop_range: None,
         destinations: vec![],
         alert: None,
     });
@@ -1630,4 +1633,172 @@ fn token_dies_with_save_as() {
         .unwrap();
     assert_eq!(message(take(&u, p.token, plan()).unwrap_err()), USED);
     u.close().unwrap();
+}
+
+fn loop_range_of(s: &Session) -> Option<(i64, i64)> {
+    s.sequence_info(first_seq(s))
+        .unwrap()
+        .loop_range
+        .map(|r| (r.start, r.end))
+}
+
+/// Slice s88 Task 10 (preflight F2): the core previews the loop range's
+/// set and clear on its clone, as the sequence's item, and changes
+/// nothing.
+#[test]
+fn a_loop_range_previews_as_its_sequences_item() {
+    const BAR: u64 = 61_440;
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, pkg) = saved(dir.path());
+    let seq = first_seq(&s);
+    let name = s.snapshot().unwrap().sequences[0].name.clone();
+    let thing = format!("Sequence 1, {name}");
+    let set = |start: u64, end: u64| {
+        planned(
+            "transport.set_loop_range",
+            vec![int("seq", seq), int("start", start), int("end", end)],
+        )
+    };
+    let clear = planned("transport.clear_loop_range", vec![int("seq", seq)]);
+
+    let p = preview(&s, &pkg, vec![set(2 * BAR, 4 * BAR)]);
+    assert_eq!(
+        p.items,
+        vec![row(&thing, "loop set to 3.1.0 to 5.1.0", true)]
+    );
+    assert!(p.needs_yes);
+    assert_eq!(loop_range_of(&s), None, "the preview set nothing");
+
+    // Set then cleared in one plan: both items, worked out in order.
+    let p = preview(&s, &pkg, vec![set(2 * BAR, 4 * BAR), clear.clone()]);
+    assert_eq!(
+        p.items,
+        vec![
+            row(&thing, "loop set to 3.1.0 to 5.1.0", true),
+            row(&thing, "loop range removed", true),
+        ]
+    );
+
+    // With a range set by hand, Clear previews its removal.
+    s.edit(
+        EditCommand::Sequence {
+            edit: vizdaw_ffi::edit::SequenceEdit::SetLoopRange {
+                seq,
+                range: Some(vizdaw_ffi::selection::TickRange {
+                    start: 0,
+                    end: BAR as i64,
+                }),
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let p = preview(&s, &pkg, vec![clear]);
+    assert_eq!(p.items, vec![row(&thing, "loop range removed", true)]);
+    assert_eq!(loop_range_of(&s), Some((0, BAR as i64)));
+
+    // A range that ends before it starts, an unknown sequence and a plan
+    // without `seq` are refused, changing nothing.
+    let before = untouched(&s, &pkg);
+    for plan in [
+        set(4 * BAR, 2 * BAR),
+        set(BAR, BAR),
+        planned(
+            "transport.set_loop_range",
+            vec![int("seq", 999_999), int("start", 0), int("end", BAR)],
+        ),
+        planned(
+            "transport.set_loop_range",
+            vec![int("start", 0), int("end", BAR)],
+        ),
+        planned("transport.clear_loop_range", vec![]),
+    ] {
+        let id = plan.id.clone();
+        let e = s.co_producer_preview(vec![plan]).unwrap_err();
+        assert!(matches!(e, VizError::Model { .. }), "{id}: {e:?}");
+    }
+    let e = s
+        .co_producer_preview(vec![planned("transport.clear_loop_range", vec![])])
+        .unwrap_err();
+    assert_eq!(
+        message(e),
+        "transport.clear_loop_range: name the sequence's `seq`"
+    );
+    assert_eq!(untouched(&s, &pkg), before);
+    s.close().unwrap();
+}
+
+/// Slice s88 Task 10b: the core previews Insert Tempo Change and Insert
+/// Meter Change on its clone through the chore's own command, and the
+/// apply is one undo step.
+#[test]
+fn inserting_tempo_and_meter_previews_what_runs() {
+    const BAR: u64 = 61_440;
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, pkg) = saved(dir.path());
+    let seq = first_seq(&s);
+    s.edit(
+        EditCommand::Sequence {
+            edit: vizdaw_ffi::edit::SequenceEdit::Rename {
+                seq,
+                name: "Song".into(),
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let tempo = planned(
+        "transport.insert_tempo",
+        vec![int("seq", seq), int("tick", 2 * BAR), text("bpm", "90")],
+    );
+    let meter = planned(
+        "transport.insert_meter",
+        vec![
+            int("seq", seq),
+            int("tick", 2 * BAR + 100),
+            text("meter", "3/4"),
+        ],
+    );
+    for (plan, change) in [
+        (tempo, "tempo change added at 3.1.0: 90 BPM"),
+        (meter, "meter change added at 4.1.0: 3/4"),
+    ] {
+        let id = plan.id.clone();
+        let before = s.debug_document_json();
+        s.co_producer_begin("tempo and meter".into()).unwrap();
+        let p = preview(&s, &pkg, vec![plan.clone()]);
+        assert_eq!(p.items, vec![row("Sequence 1, Song", change, true)], "{id}");
+        assert!(p.needs_yes, "{id}");
+        s.co_producer_enter(STAMP.into()).unwrap();
+        let ran = s
+            .co_producer_take(p.token, vec![plan.clone()], CoProducerApproval::Sheet)
+            .and_then(|()| s.run_chore(plan.id.clone(), plan.args.clone()));
+        s.co_producer_leave();
+        ran.unwrap();
+        s.co_producer_end().unwrap();
+        assert_ne!(s.debug_document_json(), before, "{id}");
+        s.undo().unwrap();
+        assert_eq!(s.debug_document_json(), before, "{id}: one undo step");
+    }
+    // A meter where one already is, and a plan without `tick`, are refused.
+    let e = s
+        .co_producer_preview(vec![planned(
+            "transport.insert_meter",
+            vec![int("seq", seq), int("tick", 0)],
+        )])
+        .unwrap_err();
+    assert_eq!(message(e), vizdaw_ffi::chores::METER_TAKEN);
+    let e = s
+        .co_producer_preview(vec![planned(
+            "transport.insert_tempo",
+            vec![int("seq", seq), text("bpm", "90")],
+        )])
+        .unwrap_err();
+    assert_eq!(
+        message(e),
+        "transport.insert_tempo: name the sequence's `seq` and the `tick`"
+    );
+    s.close().unwrap();
 }

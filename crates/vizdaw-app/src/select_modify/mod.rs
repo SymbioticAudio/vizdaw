@@ -2,6 +2,11 @@
 //! its config, the presets, templates, pickers and titles (Swift
 //! `SelectModify.swift`, `ModifyPanel.swift:244-273`). The FFI rows are the
 //! data; this module only names, defaults and assembles them.
+//!
+//! Deliberate changes from the Swift app: Change Values starts with a
+//! non-zero range (Swift's shapes all started at 0 and changed nothing; see
+//! [`AmountKind::defaults`]), and a task chosen from the menu clears the
+//! Template Name (see `DocumentModel::open_modify`).
 
 use serde::{Deserialize, Serialize};
 use vizdaw_ffi::edit::EditCommand;
@@ -557,7 +562,11 @@ impl ModifyKind {
             ModifyKind::Change => ModifyRow::Change {
                 target: ValueTargetRow::Velocity,
                 op: ChangeOpRow::Add,
-                amount: AmountRow::Constant { value: 0 },
+                amount: AmountRow::Constant {
+                    value: AmountKind::Constant
+                        .defaults(ChangeOpKind::Add, ValueTargetRow::Velocity)
+                        .0,
+                },
             },
             ModifyKind::Move => ModifyRow::Move { delta: 0 },
             ModifyKind::ScaleTime => ModifyRow::ScaleTime {
@@ -875,6 +884,75 @@ impl AmountKind {
             AmountRow::Oscillator { .. } => AmountKind::Oscillator,
             AmountRow::Random { .. } => AmountKind::Random,
         }
+    }
+
+    /// This shape's range (its value, or its from/to, or its low/high) that
+    /// a fresh panel offers under `op`, so that Change Values does
+    /// something visible before any field is typed in: the same numbers as
+    /// if they were typed in the fields of `target` (a velocity is stored
+    /// shifted up 9 bits, a percent as itself). A Duration is typed in
+    /// beats, so there each unit is a twentieth of a beat. A deliberate
+    /// change from the Swift app, which started every shape at 0 (and so
+    /// changed nothing). Limit, Compress and Legato read no amount: 0.
+    pub fn defaults(self, op: ChangeOpKind, target: ValueTargetRow) -> (i64, i64) {
+        use AmountKind::{Constant, Line};
+        let (x, y) = match (op, self) {
+            (ChangeOpKind::Add, Constant) => (10, 10),
+            (ChangeOpKind::Add, Line) => (0, 20),
+            (ChangeOpKind::Add, _) => (-10, 10),
+            (ChangeOpKind::Set, Constant) => (100, 100),
+            (ChangeOpKind::Set, _) => (40, 120),
+            (ChangeOpKind::Scale, Constant) => (120, 120),
+            (ChangeOpKind::Scale, Line) => (100, 130),
+            (ChangeOpKind::Scale, _) => (80, 120),
+            _ => return (0, 0),
+        };
+        let raw = |n: i64| match (op, target) {
+            (ChangeOpKind::Scale, _) => n,
+            (_, ValueTargetRow::Duration) => n * PPQ / 20,
+            _ => {
+                let edge = if op == ChangeOpKind::Add {
+                    Edge::Delta
+                } else {
+                    Edge::Exact
+                };
+                parse_field(&n.to_string(), fields::unit(target, edge), &[]).unwrap_or(0)
+            }
+        };
+        (raw(x), raw(y))
+    }
+
+    /// `a`'s two numbers: the value twice, the from and to, or the low and
+    /// high.
+    pub fn numbers(a: &AmountRow) -> (i64, i64) {
+        match *a {
+            AmountRow::Constant { value } => (value, value),
+            AmountRow::Line { from, to, .. } => (from, to),
+            AmountRow::Oscillator { low, high, .. } | AmountRow::Random { low, high, .. } => {
+                (low, high)
+            }
+        }
+    }
+
+    /// `a` with its numbers replaced (a Constant takes the first).
+    pub fn with_numbers(a: &AmountRow, (x, y): (i64, i64)) -> AmountRow {
+        let mut a = *a;
+        match &mut a {
+            AmountRow::Constant { value } => *value = x,
+            AmountRow::Line { from, to, .. } => (*from, *to) = (x, y),
+            AmountRow::Oscillator { low, high, .. } | AmountRow::Random { low, high, .. } => {
+                (*low, *high) = (x, y)
+            }
+        }
+        a
+    }
+
+    /// The amount has not been typed in: its numbers are all 0 or are the
+    /// defaults of its own shape under `op`. Only an untouched amount takes
+    /// a new default when the shape or the operation changes.
+    pub fn is_untouched(a: &AmountRow, op: ChangeOpKind, target: ValueTargetRow) -> bool {
+        let n = AmountKind::numbers(a);
+        n == (0, 0) || n == AmountKind::of(a).defaults(op, target)
     }
 
     pub fn row(self, seed: u64) -> AmountRow {

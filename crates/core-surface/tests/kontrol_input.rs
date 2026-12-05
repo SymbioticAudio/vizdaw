@@ -9,7 +9,8 @@ use core_model::automation::AutomationTarget as T;
 use core_model::ids::{PluginInstanceId, StripId};
 use core_model::mixer::ParamId;
 use core_surface::kontrol::{
-    HELLO_EVERY, KNOB_STEP, Kontrol, Mode, TAP_RESET, TEMPO_RUN, sysex, tempo_bpm, tempo_bytes,
+    HELLO_EVERY, KNOB_STEP, Kontrol, Mode, TAP_RESET, TEMPO_RUN, parse_sysex, sysex, tempo_bpm,
+    tempo_bytes,
 };
 use core_surface::{
     Held, IDLE_RELEASE, MixerView, ParamView, Phase, PluginPageView, Surface, SurfaceAction as A,
@@ -718,4 +719,45 @@ fn going_offline_leaves_plugin_mode() {
         let sent = k.feedback(&v, 0, now);
         assert!(sent.contains(&vec![0xBF, 0x05, 0x00]), "{bye}: {sent:02x?}");
     }
+}
+
+/// The commands of the SysEx messages in `out`.
+fn commands(out: &[Vec<u8>]) -> Vec<u8> {
+    out.iter()
+        .filter_map(|m| parse_sysex(m).map(|(c, ..)| c))
+        .collect()
+}
+
+#[test]
+fn a_mode_report_vizdaw_already_has_resends_everything() {
+    let v = view(3);
+    let (mut k, now) = online(&v, 0);
+    assert_eq!(k.mode(), Mode::Mixer);
+    assert!(k.feedback(&v, 0, now).is_empty(), "nothing changed");
+    assert!(k.input(&[0xBF, 0x05, 0x00], now).is_empty());
+    let again = k.feedback(&v, 0, now);
+    assert!(commands(&again).contains(&0x48), "the slot-0 name again");
+    assert!(
+        again.contains(&vec![0xBF, 0x05, 0x00]),
+        "and the mode again: {again:02x?}"
+    );
+    assert_eq!(k.mode(), Mode::Mixer);
+    assert_eq!(k.ignored(), 0);
+}
+
+#[test]
+fn a_repeated_plugin_report_keeps_the_page_and_resends() {
+    let mut v = view(3);
+    v.page = Some(page(2));
+    let (mut k, now) = online(&v, 0);
+    assert!(k.input(&[0xBF, 0x05, 0x01], now).is_empty());
+    assert_eq!(k.mode(), Mode::Plugin);
+    let _ = k.feedback(&v, 0, now);
+    assert!(k.feedback(&v, 0, now).is_empty());
+    assert!(k.input(&[0xBF, 0x05, 0x01], now).is_empty());
+    assert_eq!(k.mode(), Mode::Plugin);
+    assert!(k.shows_page(), "the page stays");
+    let again = k.feedback(&v, 0, now);
+    assert!(commands(&again).contains(&0x71), "the chain again");
+    assert_eq!(k.ignored(), 0);
 }

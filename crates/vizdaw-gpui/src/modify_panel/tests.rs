@@ -248,8 +248,10 @@ fn one_panel_per_document_and_it_closes_with_its_document(cx: &mut TestAppContex
     assert_eq!(cx.update(|cx| cx.windows().len()), 2);
 }
 
+/// B-010: a task chosen from the menu clears the Template Name; the plain
+/// reopen below keeps it.
 #[gpui::test]
-fn a_reopened_panel_keeps_its_config(cx: &mut TestAppContext) {
+fn choosing_a_task_from_the_menu_clears_the_template_name(cx: &mut TestAppContext) {
     let s = setup(cx);
     let (h, doc) = new_document(cx);
     run_in(&s, cx, "modify.transpose", h);
@@ -267,7 +269,36 @@ fn a_reopened_panel_keeps_its_config(cx: &mut TestAppContext) {
         with_doc(cx, doc, |d| d.select_modify().template_name.clone()),
         "Bass"
     );
-    // The Task picker: Quantize.
+    cx.update(|cx| panel.update(cx, |_, w, _| w.remove_window()).unwrap());
+    cx.run_until_parked();
+    assert!(panels(&s, cx).is_empty());
+    // Modify > Transpose... again.
+    run_in(&s, cx, "modify.transpose", h);
+    cx.run_until_parked();
+    let panel = panel_of(cx, doc).expect("reopened by the menu");
+    let tree = ok(call(
+        &s,
+        cx,
+        "ui.tree",
+        json!({"window": control::number(panel)}),
+    ));
+    assert_eq!(node(&tree, "textfield", "Template name")["value"], "");
+    assert_eq!(
+        with_doc(cx, doc, |d| d.select_modify().template_name.clone()),
+        ""
+    );
+}
+
+#[gpui::test]
+fn a_reopened_panel_keeps_its_config(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let (h, doc) = new_document(cx);
+    run_in(&s, cx, "modify.transpose", h);
+    let panel = panel_of(cx, doc).unwrap();
+    let n = control::number(panel);
+    let tree = ok(call(&s, cx, "ui.tree", json!({"window": n})));
+    // The Task picker: Quantize (choosing a task clears the name, B-010;
+    // the name is typed after it).
     let task = node(&tree, "menu", "Task")["id"].clone();
     ok(call(
         &s,
@@ -286,6 +317,18 @@ fn a_reopened_panel_keeps_its_config(cx: &mut TestAppContext) {
     assert_eq!(
         with_doc(cx, doc, |d| d.select_modify().task),
         PanelTask::Quantize
+    );
+    let tree = ok(call(&s, cx, "ui.tree", json!({"window": n})));
+    let field = node(&tree, "textfield", "Template name")["id"].clone();
+    ok(call(
+        &s,
+        cx,
+        "ui.key",
+        json!({"window": n, "element": field, "text": "Bass"}),
+    ));
+    assert_eq!(
+        with_doc(cx, doc, |d| d.select_modify().template_name.clone()),
+        "Bass"
     );
     let config = with_doc(cx, doc, |d| d.select_modify().config.clone());
     // Closed: the window goes, the model stays.

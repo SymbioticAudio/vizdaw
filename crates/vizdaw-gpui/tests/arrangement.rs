@@ -19,7 +19,7 @@ use vizdaw_app::editor::{DetailEditorKind, EditorTarget, LightMode, Tool};
 use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, editor_fake, lane_row};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{
-    AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, ReferenceEdit,
+    AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, ReferenceEdit, SequenceEdit,
 };
 use vizdaw_ffi::events::{EventKindRow, EventRow, FadeShapeRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
@@ -3095,4 +3095,445 @@ fn a_pick_after_the_fade_changed_kind_edits_nothing(cx: &mut TestAppContext) {
     s.click("menuitem", "Fade In: S-Curve");
     assert_eq!(s.fake.edits().len(), before);
     assert!(s.menu_items().is_empty(), "it closes anyway");
+}
+
+fn delete_of(events: &[u64]) -> EditCommand {
+    EditCommand::Event {
+        edit: EventEdit::Delete {
+            events: events.to_vec(),
+        },
+    }
+}
+
+/// Delete and Forward Delete, while the canvas has the keyboard, delete
+/// the selected regions (the shown tracks' events) as one edit; nothing
+/// selected does nothing; an event the arrangement does not show is left.
+#[gpui::test]
+fn delete_removes_the_selected_regions(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    // Nothing selected: nothing is sent and no undo step is made.
+    s.click_with(EMPTY_CHORDS, Modifiers::none());
+    assert!(s.selection().events.is_empty());
+    s.fake.clear_calls();
+    s.keys("backspace");
+    s.keys("delete");
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    assert_eq!(s.undo_label(), None);
+
+    // A clicked block, then Delete.
+    s.click_with(ON_CHORDS, Modifiers::none());
+    assert_eq!(s.selection().events, [1, 2]);
+    s.keys("backspace");
+    assert_eq!(s.fake.edits(), [delete_of(&[1, 2])]);
+
+    // Forward Delete too; an event that is not in any block stays out.
+    s.click_with(ON_CHORDS, Modifiers::none());
+    s.model_mut(|d| {
+        d.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![],
+            events: vec![3, 77],
+        })
+    });
+    s.keys("delete");
+    assert_eq!(s.fake.edits().last(), Some(&delete_of(&[3])));
+    assert_eq!(s.fake.edits().len(), 2);
+}
+
+/// During step entry, Delete over the arrangement is still Delete Last
+/// Step (the roll's and the List's rule).
+#[gpui::test]
+fn delete_stays_delete_last_step_during_step_entry(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.click_with(ON_CHORDS, Modifiers::none());
+    assert_eq!(s.selection().events, [1, 2]);
+    s.model_mut(|d| {
+        d.start_step_entry().unwrap();
+    });
+    assert!(s.model(|d| d.step_entry_on()));
+    s.fake.clear_calls();
+    s.keys("backspace");
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    assert_eq!(s.fake.step_inputs().len(), 1);
+}
+
+/// Select All (⌘A) with the canvas holding the keyboard selects every
+/// event of every track of the shown sequence; Delete then deletes them
+/// all in one edit.
+#[gpui::test]
+fn select_all_selects_every_event_in_the_arrangement(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.click_with(EMPTY_CHORDS, Modifiers::none());
+    s.keys("secondary-a");
+    let sel = s.selection();
+    let mut events = sel.events.clone();
+    events.sort_unstable();
+    assert_eq!(events, [1, 2, 3, 9]);
+    let mut lanes: Vec<u64> = sel.lanes.iter().map(|l| l.lane).collect();
+    lanes.sort_unstable();
+    assert_eq!(lanes, [30, 31]);
+    s.fake.clear_calls();
+    s.keys("backspace");
+    let edits = s.fake.edits();
+    let [
+        EditCommand::Event {
+            edit: EventEdit::Delete { events },
+        },
+    ] = edits.as_slice()
+    else {
+        panic!("{edits:?}");
+    };
+    let mut events = events.clone();
+    events.sort_unstable();
+    assert_eq!(events, [1, 2, 3, 9]);
+}
+
+/// A text field holding the keyboard keeps ⌘A for its text: the
+/// document's selection is not touched.
+#[gpui::test]
+fn select_all_in_a_text_field_selects_its_text(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.click_with(ON_CHORDS, Modifiers::none());
+    assert_eq!(s.selection().events, [1, 2]);
+    let field = s
+        .elements()
+        .into_iter()
+        .find(|e| e.label == "Position")
+        .expect("the Position field");
+    s.click_at(field.bounds.center());
+    s.fake.clear_calls();
+    s.keys("secondary-a");
+    assert!(
+        !s.fake.calls().iter().any(|c| c == "set_selection"),
+        "{:?}",
+        s.fake.calls()
+    );
+    assert_eq!(s.selection().events, [1, 2]);
+}
+
+/// A refusal set again shows again: its clear timer starts over, so the
+/// first one's does not clear the second early.
+#[gpui::test]
+fn the_same_status_set_again_restarts_its_timer(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let text = "Erase works on controller, program and automation rows.";
+    s.model_mut(|d| d.set_status(Some(text.into())));
+    assert_eq!(s.status().as_deref(), Some(text));
+    s.cx.executor()
+        .advance_clock(vizdaw_gpui::shell::STATUS_TIMEOUT - Duration::from_secs(1));
+    s.cx.run_until_parked();
+    assert_eq!(s.status().as_deref(), Some(text));
+    // Set again 5 s in: the first timer fires 1 s later and leaves it.
+    s.model_mut(|d| d.set_status(Some(text.into())));
+    s.cx.executor().advance_clock(Duration::from_secs(2));
+    s.cx.run_until_parked();
+    assert_eq!(s.status().as_deref(), Some(text), "shown for 6 s again");
+    s.cx.executor()
+        .advance_clock(vizdaw_gpui::shell::STATUS_TIMEOUT);
+    s.cx.run_until_parked();
+    assert_eq!(s.status(), None);
+}
+
+// MARK: The loop brace
+
+/// The loop band's y: below `LoopBrace::BAND_TOP`, inside the ruler.
+const LOOP_BAND: f32 = 18.;
+
+impl Setup {
+    /// The `SetLoopRange` edits sent so far, as (sequence, range).
+    fn loop_edits(&self) -> Vec<(u64, Option<TickRange>)> {
+        self.fake
+            .edits()
+            .into_iter()
+            .filter_map(|e| match e {
+                EditCommand::Sequence {
+                    edit: SequenceEdit::SetLoopRange { seq, range },
+                } => Some((seq, range)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn brace(&mut self) -> Option<(TickRange, bool)> {
+        self.window
+            .read_with(&self.cx, |v, _| v.arrangement().brace())
+            .unwrap()
+    }
+
+    fn set_range(&mut self, range: Option<TickRange>) {
+        self.model_mut(|d| {
+            assert!(d.set_loop_range(3, range));
+        });
+    }
+}
+
+fn bars(from: i64, to: i64) -> TickRange {
+    TickRange {
+        start: from,
+        end: to,
+    }
+}
+
+#[gpui::test]
+fn a_drag_in_the_loop_band_draws_a_range(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., LOOP_BAND), s.at(200., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.loop_edits(), vec![(3, Some(bars(BAR / 4, 5 * BAR / 4)))]);
+    assert_eq!(s.time_range(), None, "the time selection is unchanged");
+    assert!(s.locates().is_empty(), "a drag is not a click");
+}
+
+#[gpui::test]
+fn the_ruler_above_the_band_still_selects_and_a_click_still_locates(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., 10.), s.at(200., 10.));
+    s.drag(from, to);
+    s.release(to);
+    assert!(s.loop_edits().is_empty());
+    assert_eq!(s.time_range(), Some(bars(BAR / 4, 5 * BAR / 4)));
+    let at = s.at(160., LOOP_BAND);
+    s.click_at(at);
+    assert_eq!(s.locates(), vec![format!("locate({BAR})")]);
+    assert!(s.loop_edits().is_empty(), "a click is not a brace");
+}
+
+#[gpui::test]
+fn a_new_brace_turns_loop_on(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., LOOP_BAND), s.at(200., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.fake.count("set_loop(true)"), 1);
+    assert!(s.fake.looped());
+    // Loop on: another new brace makes no set_loop call.
+    let (from, to) = (s.at(400., LOOP_BAND), s.at(600., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.loop_edits().len(), 2);
+    assert_eq!(s.fake.count("set_loop(true)"), 1);
+    assert_eq!(s.fake.count("set_loop(false)"), 0);
+}
+
+#[gpui::test]
+fn dragging_the_braces_end_changes_only_the_end(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.set_range(Some(bars(BAR, 2 * BAR)));
+    // 384 ticks per point: the end is at 320 points.
+    let (from, to) = (s.at(320., LOOP_BAND), s.at(480., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.loop_edits().last(), Some(&(3, Some(bars(BAR, 3 * BAR)))));
+    assert_eq!(s.fake.count("set_loop(true)"), 0, "Loop stays off");
+    // The whole brace, from its middle (x 400 now), a bar earlier.
+    let (from, to) = (s.at(400., LOOP_BAND), s.at(240., LOOP_BAND));
+    s.drag(from, to);
+    s.release(to);
+    assert_eq!(s.loop_edits().last(), Some(&(3, Some(bars(0, 2 * BAR)))));
+    assert_eq!(s.fake.count("set_loop(true)"), 0, "Loop stays off");
+    assert!(s.locates().is_empty());
+}
+
+#[gpui::test]
+fn escape_during_a_brace_drag_changes_nothing(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., LOOP_BAND), s.at(200., LOOP_BAND));
+    s.drag(from, to);
+    s.keys("escape");
+    s.release(to);
+    assert!(s.fake.edits().is_empty());
+    assert_eq!(s.fake.count("set_loop(true)"), 0);
+    assert!(s.locates().is_empty());
+}
+
+#[gpui::test]
+fn a_brace_drag_changes_only_its_own_sequence(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let (from, to) = (s.at(40., LOOP_BAND), s.at(200., LOOP_BAND));
+    s.drag(from, to);
+    s.model_mut(|d| d.select(Some(2)));
+    s.release(to);
+    assert!(
+        s.loop_edits().iter().all(|(seq, _)| *seq != 2),
+        "{:?}",
+        s.loop_edits()
+    );
+    assert!(s.loop_edits().is_empty());
+}
+
+#[gpui::test]
+fn the_brace_draws_in_the_accent_while_looping(cx: &mut TestAppContext) {
+    let f = with_blocks();
+    f.set_length(3, 4 * BAR);
+    let mut s = setup(cx, f);
+    assert_eq!(s.brace(), None, "no range, Loop off");
+    s.set_range(Some(bars(BAR, 2 * BAR)));
+    assert_eq!(
+        s.brace(),
+        Some((bars(BAR, 2 * BAR), false)),
+        "set, Loop off"
+    );
+    s.model_mut(|d| d.toggle_loop());
+    assert_eq!(s.brace(), Some((bars(BAR, 2 * BAR), true)), "set, Loop on");
+    s.set_range(None);
+    assert_eq!(
+        s.brace(),
+        Some((bars(0, 4 * BAR), false)),
+        "default, dimmed"
+    );
+    s.model_mut(|d| d.toggle_loop());
+    assert_eq!(s.brace(), None, "no range, Loop off");
+}
+
+// ---- The ruler's right-click menu (slice s88 Task 12b) ----
+
+const INSERT_TEMPO: &str = "Insert Tempo Change";
+const INSERT_METER: &str = "Insert Meter Change";
+
+impl Setup {
+    /// A right press and release at canvas point `at` (the ruler's `y`
+    /// is within 0..22).
+    fn ruler_right_click(&mut self, at: (f32, f32)) {
+        let position = self.at(at.0, at.1);
+        self.cx
+            .simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        self.cx
+            .simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    /// The last chore run: its id, and its `seq` and `tick` arguments.
+    fn last_chore(&self) -> Option<(String, i64, i64)> {
+        use vizdaw_ffi::control::ControlValue;
+        let (id, args) = self.fake.chores_run().last().cloned()?;
+        let int = |n: &str| {
+            args.iter()
+                .find(|a| a.name == n)
+                .and_then(|a| match a.value {
+                    ControlValue::Int { value } => Some(value),
+                    _ => None,
+                })
+        };
+        Some((id, int("seq")?, int("tick")?))
+    }
+
+    /// The tick a left click at `x` in the ruler locates to.
+    fn click_locates_to(&mut self, x: f32) -> i64 {
+        self.fake.clear_calls();
+        let at = self.at(x, 10.);
+        self.click_at(at);
+        let located = self.locates();
+        let tick = located
+            .last()
+            .and_then(|c| c.strip_prefix("locate(")?.strip_suffix(')')?.parse().ok());
+        tick.unwrap_or_else(|| panic!("no locate in {located:?}"))
+    }
+}
+
+#[gpui::test]
+fn a_right_click_in_the_ruler_offers_tempo_and_meter(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    for y in [10., 18.] {
+        s.fake.clear_calls();
+        s.ruler_right_click((120., y));
+        assert_eq!(menu_items(&mut s), [INSERT_TEMPO, INSERT_METER], "y {y}");
+        assert!(s.locates().is_empty(), "no locate");
+        assert!(s.fake.edits().is_empty(), "no edit");
+        assert!(s.loop_edits().is_empty(), "no loop edit");
+        assert_eq!(s.time_range(), None, "the time selection is unchanged");
+        s.keys("escape");
+    }
+}
+
+#[gpui::test]
+fn the_ruler_menu_inserts_where_it_was_opened(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let tick = s.click_locates_to(120.);
+    for (item, id, y) in [
+        (INSERT_TEMPO, "transport.insert_tempo", 10.),
+        (INSERT_METER, "transport.insert_meter", 18.),
+    ] {
+        s.ruler_right_click((120., y));
+        s.click("menuitem", item);
+        assert_eq!(s.last_chore(), Some((id.to_owned(), 3, tick)), "{item}");
+        assert!(menu_items(&mut s).is_empty(), "it closes");
+        let detail = s.model(|d| d.layout().detail.clone()).expect("a detail");
+        assert_eq!(detail.kind, DetailEditorKind::List);
+        assert_eq!(detail.target, EditorTarget::Sequence { seq: 3 });
+    }
+}
+
+#[gpui::test]
+fn the_ruler_menu_keeps_to_its_sequence(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.ruler_right_click((120., 10.));
+    s.model_mut(|d| d.select(Some(2)));
+    s.click("menuitem", INSERT_TEMPO);
+    assert!(s.fake.chores_run().is_empty());
+}
+
+#[gpui::test]
+fn escape_closes_the_ruler_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.ruler_right_click((120., 10.));
+    assert_eq!(menu_items(&mut s).len(), 2);
+    s.keys("escape");
+    assert!(menu_items(&mut s).is_empty());
+    assert!(s.fake.chores_run().is_empty());
+}
+
+#[gpui::test]
+fn a_right_click_below_the_ruler_still_opens_the_block_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.right_click(ON_CHORDS);
+    let items = menu_items(&mut s);
+    assert!(items.contains(&"Open in List".to_owned()), "{items:?}");
+    assert!(!items.contains(&INSERT_TEMPO.to_owned()));
+}
+
+/// Final review I1: while a pass records, the ruler's menu still opens but
+/// both items are disabled, as Transport's are, and a press on one inserts
+/// nothing.
+#[gpui::test]
+fn the_ruler_menus_items_are_disabled_while_recording(cx: &mut TestAppContext) {
+    use vizdaw_ffi::edit::LaneInputRow;
+    let f = with_blocks();
+    let mut l = lane_row(30, "Groove", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut s = setup(cx, f);
+    s.model_mut(|d| d.toggle_record().unwrap());
+    assert!(s.model(|d| d.record().is_recording()));
+    s.ruler_right_click((120., 10.));
+    let items: Vec<(String, bool)> = s
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "menuitem")
+        .map(|e| (e.label, e.enabled))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (INSERT_TEMPO.to_owned(), false),
+            (INSERT_METER.to_owned(), false)
+        ]
+    );
+    s.click("menuitem", INSERT_TEMPO);
+    assert!(s.fake.chores_run().is_empty());
+    s.keys("escape");
+    // After Stop they are enabled again.
+    s.model_mut(|d| d.toggle_record().unwrap());
+    s.ruler_right_click((120., 10.));
+    assert!(
+        s.elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .all(|e| e.enabled)
+    );
 }

@@ -276,7 +276,7 @@ impl DocumentModel {
             return;
         }
         self.cancel_gesture();
-        self.status = Some(LANE_REMOVED.into());
+        self.say(LANE_REMOVED.into());
     }
 
     /// Stores `g` back, unless applying a snapshot cancelled the gesture.

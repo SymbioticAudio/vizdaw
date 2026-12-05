@@ -465,6 +465,43 @@ fn a_click_in_draw_mode_draws_one_point(cx: &mut TestAppContext) {
     }
 }
 
+/// B-012: a click on the Velocity row between the chords' two notes sets
+/// the nearer one's; with both scrolled out of view it sends nothing.
+#[gpui::test]
+fn a_velocity_click_sets_the_nearest_note_in_view(cx: &mut TestAppContext) {
+    let mut s = chords_chart(cx);
+    s.fake.clear_calls();
+    // Tick 31 680, snapped to 2 quarters, where no note starts; the
+    // nearest note is the second, at Q.
+    let at = s.at(330., 48.);
+    s.down(at, Modifiers::none());
+    s.up(at, Modifiers::none());
+    match s.fake.gesture_edits().last() {
+        Some(EditCommand::SelectAndModify {
+            modify: Some(ModifyRow::Line { line, op, .. }),
+            ..
+        }) => {
+            assert_eq!(*op, LineOpRow::Set);
+            assert_eq!((line.from, line.to), (Q, Q), "the second note");
+        }
+        other => panic!("no line: {other:?}"),
+    }
+    // Two quarters on (320 points at 96 ticks a point): neither note.
+    s.wheel(-320.);
+    s.fake.clear_calls();
+    let at = s.at(330., 48.);
+    s.down(at, Modifiers::none());
+    s.up(at, Modifiers::none());
+    let edits: Vec<_> = s
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.contains("edit"))
+        .collect();
+    assert!(edits.is_empty(), "{edits:?}");
+    assert!(s.model(|d| d.gesture().is_none() && d.strip_stroke(PANE_SLOT).is_none()));
+}
+
 #[gpui::test]
 fn escape_leaves_no_undo_step(cx: &mut TestAppContext) {
     let mut s = chords_chart(cx);
@@ -734,6 +771,9 @@ fn a_stroke_loads_the_automation_targets_once(cx: &mut TestAppContext) {
         );
     });
     assert_eq!(s.model(|d| d.strip_rows(PANE_SLOT).len()), 2);
+    // The stroke's track is selected first: a track picked selects its
+    // strip, reading the mixer once, which is not the chart's read.
+    s.update_model(|d| d.select_track(31, false));
     let before = s.fake.mixer_reads();
     let from = s.at(START_X, 30.);
     s.down(from, Modifiers::none());

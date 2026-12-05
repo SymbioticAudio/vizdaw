@@ -294,7 +294,7 @@ impl DocumentModel {
         let pending = self.gesture().is_some();
         if !self.begin_gesture_from(label, vec![(s.seq, s.lane)], GestureOrigin::Other) {
             if pending {
-                self.status = Some(GESTURE_OPEN.into());
+                self.say(GESTURE_OPEN.into());
             }
             return false;
         }

@@ -57,7 +57,8 @@ pub struct Schedule {
     pub tempo: TempoTable,
     /// Frame of the sequence end.
     pub length_frames: u64,
-    /// Default loop range: bar 1 (tick 0) to the end.
+    /// Default loop range: the sequence's loop range, else bar 1 (tick 0)
+    /// to the end.
     pub loop_range: Option<(u64, u64)>,
     /// Per target, a bitmask of the channels the schedule uses.
     pub used_channels: [u16; MAX_TARGETS],

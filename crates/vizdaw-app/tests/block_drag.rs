@@ -18,6 +18,8 @@ use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
+use vizdaw_ffi::tracks::{AUDIO_ON_MIDI, MIDI_ON_AUDIO};
+use vizdaw_ffi::{LaneInputRow, LaneRow, TrackKindRow};
 
 const Q: i64 = 15_360;
 const BAR: i64 = 4 * Q;
@@ -424,6 +426,200 @@ fn a_drag_from_empty_space_opens_nothing() {
     v.drag(&mut m, p(500., 70.), NONE);
     v.up(&mut m, p(500., 70.), NONE);
     assert!(f.calls().is_empty());
+}
+
+// Slice s88 Task 14a (owner bug B-002): a region goes only on a track of
+// its kind. Over a track of another kind a drag shows no drop target (the
+// blocks stay put); a release there sends the drop, which the core refuses
+// with one sentence, and that sentence is the status.
+
+/// A track row as a routed track of `kind` shows it: an audio track has
+/// an output path, a MIDI or instrument track a MIDI input (not blank).
+fn routed(row: &mut LaneRow, kind: TrackKindRow) {
+    row.kind = kind;
+    if kind == TrackKindRow::Audio {
+        row.audio_out = Some(7);
+    } else {
+        row.input = Some(LaneInputRow::Midi {
+            port: None,
+            channel: None,
+        });
+    }
+}
+
+/// The arrangement with Groove (30) a routed track of kind `groove` and
+/// Chords (31) of kind `chords`, Chords' one event (1) being a `event`
+/// row.
+fn kinds(
+    groove: TrackKindRow,
+    chords: TrackKindRow,
+    event: EventKindRow,
+) -> (Arc<FakeSession>, DocumentModel, Canvas) {
+    with_groove(chords, event, |g| routed(g, groove))
+}
+
+/// [`kinds`] with Groove's row as `groove` makes it.
+fn with_groove(
+    chords: TrackKindRow,
+    event: EventKindRow,
+    groove: impl FnOnce(&mut LaneRow),
+) -> (Arc<FakeSession>, DocumentModel, Canvas) {
+    let f = Arc::new(editor_fake());
+    let mut lanes = f.lanes_of(3);
+    groove(&mut lanes[0]);
+    routed(&mut lanes[1], chords);
+    f.set_lanes(3, lanes);
+    f.set_events(3, 31, vec![EventRow::blank(1, 0, event)]);
+    let m = DocumentModel::new(f.clone()).unwrap();
+    f.clear_calls();
+    (f, m, Canvas::new())
+}
+
+fn to_groove(e: &EditCommand) -> bool {
+    match e {
+        EditCommand::Event {
+            edit: EventEdit::Move { to_lane, .. },
+        } => *to_lane == Some(A),
+        EditCommand::Event {
+            edit: EventEdit::Insert { lane, .. },
+        } => *lane == A.lane,
+        _ => false,
+    }
+}
+
+/// Drags Chords' block onto Groove's row and back, then releases on Groove
+/// with the core refusing `sentence`.
+fn drag_onto_groove_refused(
+    f: &FakeSession,
+    m: &mut DocumentModel,
+    v: &mut Canvas,
+    modifiers: Modifiers,
+    sentence: &str,
+) {
+    v.down(m, ON_CHORDS, modifiers);
+    v.drag(m, p(300., 20.), modifiers);
+    assert!(
+        !f.gesture_edits().iter().any(to_groove),
+        "no drop target on Groove: {:?}",
+        f.gesture_edits()
+    );
+    v.drag(m, p(300., 70.), modifiers);
+    v.drag(m, p(300., 20.), modifiers);
+    assert!(!f.gesture_edits().iter().any(to_groove));
+    f.fail_next(
+        "edit_gesture",
+        VizError::Model {
+            message: sentence.into(),
+        },
+    );
+    let sent = f.calls().len();
+    v.up(m, p(300., 20.), modifiers);
+    assert_eq!(
+        f.calls()[sent..],
+        ["edit_gesture refused", "abort_edit"],
+        "the drop goes to the core, which refuses it"
+    );
+    assert!(!m.gesture_open());
+    assert_eq!(m.status(), Some(sentence));
+    assert_eq!(f.calls().last().unwrap(), "abort_edit");
+    assert!(!f.calls().iter().any(|c| c == "end_edit"));
+}
+
+#[test]
+fn a_midi_block_shows_no_target_on_an_audio_track() {
+    for modifiers in [NONE, OPTION] {
+        let (f, mut m, mut v) = kinds(TrackKindRow::Audio, TrackKindRow::Midi, EventKindRow::Note);
+        drag_onto_groove_refused(&f, &mut m, &mut v, modifiers, MIDI_ON_AUDIO);
+    }
+    // An instrument track takes it.
+    let (f, mut m, mut v) = kinds(
+        TrackKindRow::Instrument,
+        TrackKindRow::Midi,
+        EventKindRow::Note,
+    );
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(50., 20.), NONE);
+    v.up(&mut m, p(50., 20.), NONE);
+    assert_eq!(f.gesture_edits(), [mv(&[1], 0, Some(A))]);
+}
+
+#[test]
+fn an_audio_region_shows_no_target_on_a_midi_or_instrument_track() {
+    for groove in [TrackKindRow::Midi, TrackKindRow::Instrument] {
+        for modifiers in [NONE, OPTION] {
+            let (f, mut m, mut v) = kinds(groove, TrackKindRow::Audio, EventKindRow::AudioRegion);
+            drag_onto_groove_refused(&f, &mut m, &mut v, modifiers, AUDIO_ON_MIDI);
+        }
+    }
+    // An audio track takes it.
+    let (f, mut m, mut v) = kinds(
+        TrackKindRow::Audio,
+        TrackKindRow::Audio,
+        EventKindRow::AudioRegion,
+    );
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(50., 20.), NONE);
+    v.up(&mut m, p(50., 20.), NONE);
+    assert_eq!(f.gesture_edits(), [mv(&[1], 0, Some(A))]);
+}
+
+// Fix round 1.
+
+/// A blank track (no input, destination or output, nothing on it) takes
+/// either kind; one holding notes refuses audio.
+#[test]
+fn a_blank_track_takes_a_block_of_either_kind() {
+    for event in [EventKindRow::AudioRegion, EventKindRow::Note] {
+        let chords = if event == EventKindRow::Note {
+            TrackKindRow::Midi
+        } else {
+            TrackKindRow::Audio
+        };
+        for modifiers in [NONE, OPTION] {
+            let (f, mut m, mut v) = with_groove(chords, event, |_| {});
+            v.down(&mut m, ON_CHORDS, modifiers);
+            v.drag(&mut m, p(50., 20.), modifiers);
+            v.up(&mut m, p(50., 20.), modifiers);
+            assert!(
+                f.gesture_edits().iter().any(to_groove),
+                "{event:?} {modifiers:?}: {:?}",
+                f.gesture_edits()
+            );
+            assert_eq!(f.calls().last().unwrap(), "end_edit");
+        }
+    }
+    let (f, mut m, mut v) = with_groove(TrackKindRow::Audio, EventKindRow::AudioRegion, |g| {
+        g.midi_event_count = 2;
+    });
+    drag_onto_groove_refused(&f, &mut m, &mut v, NONE, AUDIO_ON_MIDI);
+}
+
+/// Minor 1: the kinds are the drag's own, read when it began. Once a move
+/// has taken the events off Chords (as passing over another track does),
+/// an audio track still shows no target.
+#[test]
+fn a_drag_keeps_its_kinds_after_its_events_left_the_source_track() {
+    let (f, mut m, mut v) = kinds(TrackKindRow::Audio, TrackKindRow::Midi, EventKindRow::Note);
+    v.down(&mut m, ON_CHORDS, NONE);
+    v.drag(&mut m, p(300., 70.), NONE);
+    assert_eq!(f.calls().last().unwrap(), "edit_gesture");
+    // The events are elsewhere now: Chords reads empty.
+    f.set_events(3, 31, vec![]);
+    let mut s = f.snap();
+    s.version += 1;
+    for r in &mut s.lane_revs {
+        r.rev += 1;
+    }
+    f.set_idle(Some(s));
+    m.idle();
+    assert!(m.gesture_open());
+    assert!(m.shown_lane_events(31).is_empty());
+    v.drag(&mut m, p(300., 20.), NONE);
+    assert!(
+        !f.gesture_edits().iter().any(to_groove),
+        "{:?}",
+        f.gesture_edits()
+    );
 }
 
 /// Puts another view's gesture in place of the drag's.

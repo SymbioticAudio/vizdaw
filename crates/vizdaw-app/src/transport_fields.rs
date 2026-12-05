@@ -1,4 +1,4 @@
-//! The transport bar's Position, Edit In/Out and Punch In/Out fields
+//! The transport bar's Position, Edit In/Out, Loop Start/End and Punch In/Out fields
 //! (Swift: `TransportFields.swift`): what each shows, what typed text
 //! does, the Tab order and where a field key (P, E, U) takes the keyboard
 //! (Swift `TransportItemEntries.fieldKey`). Also the Tempo and Sig
@@ -25,8 +25,9 @@ pub const TEXT_OWNER: &str = "transport";
 pub const TICK_LIMIT: i64 = crate::editor::TransportMarks::TICK_LIMIT;
 /// Why a punch range was refused: it would pass the last position.
 pub const PUNCH_LIMIT: &str = "The punch range must end by the last position.";
-/// Why the Tempo and Sig readouts take no edit.
-pub const READOUT_RECORDING: &str = "Stop recording to change the tempo or the time signature.";
+/// Why the Tempo and Sig readouts take no edit, and Insert Tempo Change
+/// and Insert Meter Change wait: the core's sentence.
+pub const READOUT_RECORDING: &str = vizdaw_ffi::session::RECORDING_TEMPO;
 pub const READOUT_ELSEWHERE: &str =
     "Another sequence plays. Stop, or show it, to change its tempo or time signature.";
 /// Why a readout's edit did nothing and closed.
@@ -40,6 +41,10 @@ pub enum TransportField {
     EditOut,
     PunchIn,
     PunchOut,
+    /// The shown sequence's loop range start.
+    LoopStart,
+    /// The shown sequence's loop range end.
+    LoopEnd,
     /// The Tempo readout.
     Tempo,
     /// The Sig readout.
@@ -48,18 +53,22 @@ pub enum TransportField {
 
 impl TransportField {
     /// Every position field, in bar (and Tab) order.
-    pub const ALL: [TransportField; 5] = [
+    pub const ALL: [TransportField; 7] = [
         Self::Position,
         Self::EditIn,
         Self::EditOut,
+        Self::LoopStart,
+        Self::LoopEnd,
         Self::PunchIn,
         Self::PunchOut,
     ];
     /// Every field: the position fields and the two readouts.
-    pub const EVERY: [TransportField; 7] = [
+    pub const EVERY: [TransportField; 9] = [
         Self::Position,
         Self::EditIn,
         Self::EditOut,
+        Self::LoopStart,
+        Self::LoopEnd,
         Self::PunchIn,
         Self::PunchOut,
         Self::Tempo,
@@ -78,6 +87,8 @@ impl TransportField {
             Self::Position => "Position",
             Self::EditIn => "Edit In",
             Self::EditOut => "Edit Out",
+            Self::LoopStart => "Loop Start",
+            Self::LoopEnd => "Loop End",
             Self::PunchIn => "Punch In",
             Self::PunchOut => "Punch Out",
             Self::Tempo => ReadoutBox::Tempo.title(),
@@ -91,6 +102,7 @@ pub fn item_holding(f: TransportField) -> TransportItem {
     match f {
         TransportField::Position => TransportItem::PositionField,
         TransportField::EditIn | TransportField::EditOut => TransportItem::EditFields,
+        TransportField::LoopStart | TransportField::LoopEnd => TransportItem::LoopFields,
         TransportField::PunchIn | TransportField::PunchOut => TransportItem::PunchFields,
         TransportField::Tempo => TransportItem::Tempo(Size::Large),
         TransportField::Signature => TransportItem::Signature,
@@ -290,6 +302,8 @@ pub fn field_tick(doc: &DocumentModel, f: TransportField) -> Option<i64> {
         TransportField::Position => Some(doc.last_transport().tick),
         TransportField::EditIn => doc.selection().time_range.map(|r| r.start),
         TransportField::EditOut => doc.selection().time_range.map(|r| r.end),
+        TransportField::LoopStart => doc.loop_range().map(|r| r.start),
+        TransportField::LoopEnd => doc.loop_range().map(|r| r.end),
         TransportField::PunchIn => Some(doc.layout().transport.punch_in),
         TransportField::PunchOut => Some(doc.layout().transport.punch_out),
         TransportField::Tempo | TransportField::Signature => None,
@@ -319,6 +333,24 @@ pub fn field_input(doc: &DocumentModel, f: TransportField, text: &str) -> Option
         .collect();
     let current = Bbu::of(field_tick(doc, f).unwrap_or(0), &meter);
     parse_position(&typed, current).map(|b| b.tick(&meter))
+}
+
+/// [`commit_field`] for a field that opened with `opened_on` the shown
+/// sequence (slice s88 final review I2): a Loop Start or Loop End with
+/// another sequence shown by now changes nothing and is done, the status
+/// line saying so ([`READOUT_GONE`]), as the readouts do.
+pub fn commit_field_on(
+    doc: &mut DocumentModel,
+    f: TransportField,
+    text: &str,
+    opened_on: Option<u64>,
+) -> bool {
+    let is_loop = matches!(f, TransportField::LoopStart | TransportField::LoopEnd);
+    if is_loop && doc.selected_seq() != opened_on {
+        doc.set_status(Some(READOUT_GONE.into()));
+        return true;
+    }
+    commit_field(doc, f, text)
 }
 
 /// Commits typed text to a field. False, with the status line saying why,
@@ -367,6 +399,35 @@ pub fn commit_field(doc: &mut DocumentModel, f: TransportField, text: &str) -> b
                 start: r.start,
                 end: t,
             });
+        }
+        TransportField::LoopStart | TransportField::LoopEnd => {
+            let Some(seq) = doc.selected_seq() else {
+                doc.set_status(Some(NO_SEQUENCE.into()));
+                return false;
+            };
+            let current = doc.loop_range();
+            let new = if f == TransportField::LoopStart {
+                // The end stays when it is still after the start; else the
+                // song's end, or a bar.
+                let keep = match current {
+                    Some(r) => Some(r.end),
+                    None => doc.default_loop().map(|d| d.end),
+                };
+                let end = match keep {
+                    Some(e) if e > t => e,
+                    _ => t.saturating_add(bar_ticks(t, &shown_meter(doc))),
+                };
+                TickRange { start: t, end }
+            } else {
+                let start = current.map_or(0, |r| r.start);
+                if t <= start {
+                    doc.set_status(Some("Loop End must be after Loop Start.".into()));
+                    return false;
+                }
+                TickRange { start, end: t }
+            };
+            // Loop's switch is left as it is.
+            return doc.set_loop_range(seq, Some(new));
         }
         TransportField::PunchIn | TransportField::PunchOut => {
             let mut marks = doc.layout().transport.clone();

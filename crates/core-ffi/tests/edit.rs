@@ -25,6 +25,8 @@ struct Fixture {
     s: SeqId,
     l1: LaneId,
     l2: LaneId,
+    /// An audio track: it takes the region insert (slice s88 Task 14a).
+    l3: LaneId,
     sub2: SeqId,
     sub: SeqId,
     note: EventId,
@@ -106,6 +108,13 @@ fn fixture() -> Fixture {
             },
         )
         .unwrap();
+    let l3 = b.lane(s, "Three", None).unwrap();
+    b.run(Command::Lane(LaneCmd::SetOutput {
+        seq: s,
+        lane: l3,
+        output: Some(out),
+    }))
+    .unwrap();
     let take1 = b.doc().lane(s, l2).unwrap().active_take;
     b.run(Command::Lane(LaneCmd::AddTake {
         seq: s,
@@ -118,6 +127,7 @@ fn fixture() -> Fixture {
         s,
         l1,
         l2,
+        l3,
         sub2,
         sub,
         note,
@@ -459,7 +469,7 @@ fn commands(f: &Fixture) -> Vec<EditCommand> {
         EditCommand::Audio {
             edit: AudioEdit::Insert {
                 seq: s,
-                lane: l2,
+                lane: f.l3.0,
                 tick: 0,
                 media: f.media.0,
                 source_offset: 100,

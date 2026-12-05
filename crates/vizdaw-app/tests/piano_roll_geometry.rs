@@ -93,13 +93,14 @@ fn zones_on_wide_and_narrow_notes() {
         width: 160.,
         height: 10.,
     };
-    assert_eq!(RollGeometry::zone(7., &wide), NoteZone::Start);
-    assert_eq!(RollGeometry::zone(8., &wide), NoteZone::Middle);
-    assert_eq!(RollGeometry::zone(151., &wide), NoteZone::Middle);
+    assert_eq!(RollGeometry::zone(0., &wide), NoteZone::Move);
+    assert_eq!(RollGeometry::zone(7., &wide), NoteZone::Move);
+    assert_eq!(RollGeometry::zone(8., &wide), NoteZone::Move);
+    assert_eq!(RollGeometry::zone(151., &wide), NoteZone::Move);
     assert_eq!(RollGeometry::zone(152., &wide), NoteZone::End);
     let narrow = Rect { width: 12., ..wide };
-    assert_eq!(RollGeometry::zone(3., &narrow), NoteZone::Start);
-    assert_eq!(RollGeometry::zone(6., &narrow), NoteZone::Middle);
+    assert_eq!(RollGeometry::zone(3., &narrow), NoteZone::Move);
+    assert_eq!(RollGeometry::zone(6., &narrow), NoteZone::Move);
     assert_eq!(RollGeometry::zone(9., &narrow), NoteZone::End);
 }
 
@@ -113,7 +114,7 @@ fn the_active_lane_wins_and_the_latest_note_wins() {
     let RollHit::Note(h) = RollGeometry::hit(p, &lanes, Some(LANE_A), &time(), &pitch()) else {
         panic!("no hit");
     };
-    assert!(h.lane == LANE_A && h.row.id == 2 && h.zone == NoteZone::Middle);
+    assert!(h.lane == LANE_A && h.row.id == 2 && h.zone == NoteZone::Move);
     let RollHit::Note(hb) = RollGeometry::hit(p, &lanes, Some(LANE_B), &time(), &pitch()) else {
         panic!("no hit");
     };
@@ -182,12 +183,12 @@ fn plain(zone: NoteZone) -> NoteDrag {
 }
 
 #[test]
-fn start_zone_moves_in_time_snapping_the_pressed_start() {
+fn move_zone_moves_in_time_and_keeps_the_pitch() {
     let s = snap(Division::Quarter);
-    let d = plain(NoteZone::Start);
+    let d = plain(NoteZone::Move);
     assert_eq!(d.label(), "Move Notes");
     assert_eq!(
-        d.command(9_000, -40., 10., &s, &METER),
+        d.command(9_000, 0., 10., &s, &METER),
         ev(EventEdit::Move {
             events: vec![1, 2],
             delta: Q,
@@ -195,7 +196,7 @@ fn start_zone_moves_in_time_snapping_the_pressed_start() {
         })
     );
     assert_eq!(d.command(100, 0., 10., &s, &METER), None);
-    let copy = drag(NoteZone::Start, true, 60, 64);
+    let copy = drag(NoteZone::Move, true, 60, 64);
     assert_eq!(
         copy.command(-Q, 0., 10., &s, &METER),
         ev(EventEdit::Duplicate {
@@ -208,11 +209,10 @@ fn start_zone_moves_in_time_snapping_the_pressed_start() {
 }
 
 #[test]
-fn middle_zone_transposes() {
+fn move_zone_transposes_and_keeps_the_start() {
     let s = Snap::default();
-    assert_eq!(plain(NoteZone::Middle).label(), "Transpose Notes");
     assert_eq!(
-        plain(NoteZone::Middle).command(50_000, -21., 10., &s, &METER),
+        plain(NoteZone::Move).command(0, -21., 10., &s, &METER),
         ev(EventEdit::Nudge {
             events: vec![1, 2],
             ticks: 0,
@@ -220,21 +220,61 @@ fn middle_zone_transposes() {
         })
     );
     assert_eq!(
-        drag(NoteZone::Middle, true, 60, 64).command(0, 30., 10., &s, &METER),
+        drag(NoteZone::Move, true, 60, 64).command(0, 30., 10., &s, &METER),
         ev(EventEdit::Duplicate {
             events: vec![1, 2],
             ticks: 0,
             semitones: -3
         })
     );
-    assert_eq!(drag(NoteZone::Middle, true, 60, 64).label(), "Copy Notes");
-    assert_eq!(plain(NoteZone::Middle).sounding_pitch(-21., 10.), 62);
-    assert_eq!(plain(NoteZone::Start).sounding_pitch(-21., 10.), 60);
+    assert_eq!(plain(NoteZone::Move).sounding_pitch(-21., 10.), 62);
+    assert_eq!(plain(NoteZone::End).sounding_pitch(-21., 10.), 60);
+}
+
+#[test]
+fn a_diagonal_drag_moves_in_time_and_pitch_at_once() {
+    let s = snap(Division::Quarter);
+    assert_eq!(
+        plain(NoteZone::Move).command(9_000, -21., 10., &s, &METER),
+        ev(EventEdit::Nudge {
+            events: vec![1, 2],
+            ticks: Q,
+            semitones: 2
+        })
+    );
+    assert_eq!(
+        drag(NoteZone::Move, true, 60, 64).command(9_000, -21., 10., &s, &METER),
+        ev(EventEdit::Duplicate {
+            events: vec![1, 2],
+            ticks: Q,
+            semitones: 2
+        })
+    );
+    // Time snaps to nothing but the pitch still goes.
+    assert_eq!(
+        plain(NoteZone::Move).command(100, -21., 10., &s, &METER),
+        ev(EventEdit::Nudge {
+            events: vec![1, 2],
+            ticks: 0,
+            semitones: 2
+        })
+    );
+}
+
+#[test]
+fn the_end_zone_ignores_vertical_motion() {
+    let s = snap(Division::Quarter);
+    let d = plain(NoteZone::End);
+    assert_eq!(
+        d.command(0, -50., 10., &s, &METER),
+        None,
+        "no transpose from the end"
+    );
 }
 
 #[test]
 fn transpose_clamps_the_group_at_the_edges() {
-    let d = drag(NoteZone::Middle, false, 60, 125);
+    let d = drag(NoteZone::Move, false, 60, 125);
     assert_eq!(d.semitones(10), 2);
     assert_eq!(d.semitones(-100), -60);
     assert_eq!(
@@ -245,7 +285,7 @@ fn transpose_clamps_the_group_at_the_edges() {
             semitones: 2
         })
     );
-    let top = drag(NoteZone::Middle, false, 127, 127);
+    let top = drag(NoteZone::Move, false, 127, 127);
     assert_eq!(top.command(0, -50., 10., &Snap::default(), &METER), None);
 }
 
@@ -334,7 +374,7 @@ fn the_eraser_collects_each_note_once() {
     let hit = RollHit::Note(Box::new(NoteHit {
         lane: LANE_A,
         row: note(2, 0, 60),
-        zone: NoteZone::Middle,
+        zone: NoteZone::Move,
     }));
     let once = Eraser::adding_hit(&hit, &[1]);
     assert_eq!(once, [1, 2]);
@@ -361,12 +401,12 @@ fn cursors_follow_zones_and_tools() {
     };
     let empty = RollHit::Empty { tick: 0, pitch: 0 };
     assert_eq!(
-        CursorKind::of(&n(NoteZone::Start), Tool::Arrow),
+        CursorKind::of(&n(NoteZone::Move), Tool::Arrow),
         CursorKind::OpenHand
     );
     assert_eq!(
-        CursorKind::of(&n(NoteZone::Middle), Tool::Pencil),
-        CursorKind::UpDown
+        CursorKind::of(&n(NoteZone::Move), Tool::Pencil),
+        CursorKind::OpenHand
     );
     assert_eq!(
         CursorKind::of(&n(NoteZone::End), Tool::Arrow),
@@ -395,7 +435,7 @@ fn extreme_inputs_clamp_instead_of_trapping() {
     assert_eq!(NoteDrag::raw_semitones(f32::INFINITY, 10.), 0);
     assert_eq!(NoteDrag::raw_semitones(-1e30, 10.), 1_000);
     assert_eq!(NoteDrag::raw_semitones(-10., 0.), 0);
-    let bad = drag(NoteZone::Middle, false, 255, 255);
+    let bad = drag(NoteZone::Move, false, 255, 255);
     assert!(bad.semitones(-1_000).unsigned_abs() <= 127);
     let _ = bad.command(0, 1e30, 10., &s, &METER);
     let _ = bad.sounding_pitch(1e30, 10.);

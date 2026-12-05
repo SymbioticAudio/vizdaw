@@ -943,6 +943,8 @@ pub enum ControlResult {
         lanes: Vec<LaneRow>,
         /// That sequence's markers, in order (plan 8c Ruling 4).
         markers: Vec<crate::events::MarkerRow>,
+        /// That sequence's loop range, if set (slice s88).
+        loop_range: Option<crate::selection::TickRange>,
         /// The destinations, with their return latency and MIDI mix.
         destinations: Vec<crate::mixer::DestRow>,
         /// The alert its window would show.
@@ -1939,6 +1941,7 @@ pub fn result_json(r: &ControlResult) -> Value {
             selected_seq,
             lanes,
             markers,
+            loop_range,
             destinations,
             alert,
         } => json!({
@@ -1972,6 +1975,7 @@ pub fn result_json(r: &ControlResult) -> Value {
             "markers": markers.iter().enumerate().map(|(i, m)| json!({
                 "index": i + 1, "tick": m.tick, "name": m.name,
             })).collect::<Vec<_>>(),
+            "loop_range": loop_range.map(|r| json!({"start": r.start, "end": r.end})),
             "destinations": destinations.iter().map(|d| json!({
                 "id": d.id, "name": d.name, "external": d.external,
                 // Thousandths: an f32 printed as f64 would show its rounding.

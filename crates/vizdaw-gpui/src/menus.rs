@@ -333,7 +333,11 @@ pub fn window_context(step_entry: bool, reserve_numbers: bool, us: bool) -> Stri
 /// The views that take Delete while they have the keyboard: during step
 /// entry Delete is Delete Last Step over them too (Swift's key monitor
 /// runs before the views).
-const STEP_OVER: &[&str] = &[crate::piano_roll::CONTEXT, crate::list_editor::CONTEXT];
+const STEP_OVER: &[&str] = &[
+    crate::piano_roll::CONTEXT,
+    crate::list_editor::CONTEXT,
+    crate::arrangement::CONTEXT,
+];
 
 /// ⇧`digit` as macOS and Linux report it on a US layout: the shifted
 /// character with ⇧ folded in (⌥⇧2 arrives as `alt-@`). Bound only where
@@ -1222,6 +1226,14 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
     keys.extend(text_input::bindings());
     keys.extend(crate::list_editor::bindings());
     keys.extend(crate::piano_roll::bindings());
+    keys.extend(crate::arrangement::bindings());
+    // Select All in the window: a field's own binding is deeper and wins
+    // while it has the keyboard; otherwise the focused view's events.
+    keys.push(KeyBinding::new(
+        secondary!("a"),
+        text_input::SelectAll,
+        Some(WINDOW_CONTEXT),
+    ));
     // Rewind and Fast Forward are held keys: the window's key handler
     // steps them per key-down and lands on key-up. Their keypad twins
     // (Keypad- and Keypad+) are not bound: GPUI does not tell the keypad

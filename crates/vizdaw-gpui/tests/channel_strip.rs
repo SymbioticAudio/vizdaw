@@ -692,3 +692,18 @@ fn the_destination_menu_closes_when_another_sequence_is_shown(cx: &mut TestAppCo
     assert_eq!(open, None);
     assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
 }
+
+#[gpui::test]
+fn the_channel_strip_pane_reports_nothing(cx: &mut TestAppContext) {
+    // The setup showed the Mix view first, then left it for Arrange.
+    let mut s = arrange(cx);
+    let before = s.fake.surface_mixers();
+    assert_eq!(before.last().copied().flatten(), None, "no mixer counts");
+    select(&mut s, 40);
+    assert!(strip_view(&mut s).is_some());
+    assert_eq!(
+        s.fake.surface_mixers(),
+        before,
+        "the pane's strip says nothing"
+    );
+}

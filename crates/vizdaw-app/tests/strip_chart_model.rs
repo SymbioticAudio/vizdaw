@@ -15,12 +15,13 @@ use vizdaw_app::editor::GESTURE_OPEN;
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, EditorTarget};
 use vizdaw_app::select_modify::{GestureOrigin, PanelTask};
 use vizdaw_app::strip_chart::{
-    AutomationTargets, ChartSlot, ERASE_NOTES, MAX_ROWS, StripLane, StripMenu, StripMode, StripOp,
-    StripPoint, erase_command, line_command, only_target, opening, v32,
+    AutomationTargets, ChartSlot, ERASE_NOTES, MAX_ROWS, ShapeKind, StripLane, StripMenu,
+    StripMode, StripOp, StripPoint, StripView, erase_command, line_command, only_target, opening,
+    v32,
 };
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::automation::PreviewPointRow;
-use vizdaw_ffi::edit::{EditCommand, LaneRef};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, LaneRef};
 use vizdaw_ffi::events::{AutomationRow, AutomationTargetRow as T, EventKindRow, EventRow};
 use vizdaw_ffi::mixer::{BusRow, MixerSnapshot, StripKindRow, VcaRow};
 use vizdaw_ffi::modify::{ModifyRow, SelectModeRow};
@@ -727,6 +728,33 @@ fn a_click_in_draw_mode_draws_one_point() {
         Some("begin_edit(Draw Controllers)")
     );
     assert_eq!(calls.last().map(String::as_str), Some("end_edit"));
+    // B-012: on the Velocity row a click sets the nearest note (the
+    // chords' second, at Q): its line is that note's one tick.
+    m.set_strip_row(PANE, 0, StripLane::Velocity);
+    f.clear_calls();
+    m.strip_stroke_began(PANE, 0, pt(3 * Q / 4, 5), false);
+    m.strip_stroke_ended(PANE, pt(3 * Q / 4, 5));
+    let line = LineRow {
+        from: Q,
+        to: Q,
+        start: 5,
+        end: 5,
+        step: Q / 8,
+        shape: LineShapeRow::Straight,
+    };
+    assert_eq!(
+        f.gesture_edits().last(),
+        Some(&line_command(
+            StripLane::Velocity,
+            LineOpRow::Set,
+            line,
+            false
+        ))
+    );
+    assert_eq!(
+        f.calls().first().map(String::as_str),
+        Some("begin_edit(Change Velocity)")
+    );
     // A click in Modify mode does nothing.
     m.update_strip_settings(|s| s.mode = StripMode::Modify);
     f.clear_calls();
@@ -1022,4 +1050,254 @@ fn escape_during_an_exact_strip_stroke_opens_nothing() {
     // The release that follows opens nothing either.
     m.strip_stroke_ended(PANE, pt(Q, 2));
     assert!(!m.take_modify_present() && !m.select_modify().is_open());
+}
+
+// MARK: Clicks and shapes on the real core (B-012, B-014)
+
+/// A real session with a new track in its first sequence holding a note
+/// (velocity 0x8000) at each of `ticks`, the pane's Strip Chart on it and
+/// seed 7.
+fn real_chart(ticks: &[i64]) -> (Arc<vizdaw_ffi::Session>, DocumentModel) {
+    use vizdaw_app::DocSession;
+    let session = vizdaw_ffi::Session::new_empty().unwrap();
+    let mut d = DocumentModel::new(session.clone() as Arc<dyn DocSession>).unwrap();
+    let seq = d.snapshot().sequences[0].id;
+    assert!(d.edit(EditCommand::Lane {
+        edit: LaneEdit::Add {
+            seq,
+            name: "Keys".into(),
+            index: None,
+        },
+    }));
+    let lane = d.lane_rows(seq)[0].id;
+    let events = ticks
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| EventRow {
+            pitch: 60 + i as u8,
+            velocity: 0x8000,
+            duration: Q / 4,
+            ..EventRow::blank(0, t, EventKindRow::Note)
+        })
+        .collect();
+    assert!(d.edit(EditCommand::Event {
+        edit: EventEdit::Insert { seq, lane, events },
+    }));
+    d.open_detail(
+        EditorTarget::Lane { seq, lane },
+        Some(DetailEditorKind::StripChart),
+    );
+    d.set_strip_seed_for_test(PANE, 7);
+    assert_eq!(d.strip_values(PANE, StripLane::Velocity).len(), ticks.len());
+    (session, d)
+}
+
+/// The Velocity row's values, in time order.
+fn velocities(d: &DocumentModel) -> Vec<i64> {
+    d.strip_values(PANE, StripLane::Velocity)
+        .iter()
+        .map(|v| v.value)
+        .collect()
+}
+
+fn click(d: &mut DocumentModel, p: StripPoint, view: Option<StripView>) {
+    d.strip_stroke_began(PANE, 0, p, false);
+    d.strip_stroke_ended_in(PANE, p, view);
+}
+
+/// B-012: a click on the Velocity row sets the note nearest the pointer
+/// in time, as one "Change Velocity" step; halfway between two notes it
+/// takes the earlier.
+#[test]
+fn a_click_on_the_velocity_row_sets_the_nearest_note() {
+    let (session, mut d) = real_chart(&[0, Q]);
+    let step = d.snapshot().step;
+    click(&mut d, pt(5 * Q / 8, 0x3000), None);
+    assert!(d.alert.is_none(), "{:?}", d.alert);
+    assert_eq!(velocities(&d), [0x8000, 0x3000], "the nearer, second note");
+    assert_eq!(d.snapshot().undo_label.as_deref(), Some("Change Velocity"));
+    assert_eq!(d.snapshot().step, step + 1, "one undo step");
+    click(&mut d, pt(Q / 2, 0x2000), None);
+    assert_eq!(velocities(&d), [0x2000, 0x3000], "a tie takes the earlier");
+    d.undo();
+    assert_eq!(velocities(&d), [0x8000, 0x3000], "one step each");
+    session.close().unwrap();
+}
+
+/// B-012: the view's pointer before the snap picks the note, among the
+/// notes in view only.
+#[test]
+fn a_click_picks_among_the_notes_in_view_by_the_pointer() {
+    let (session, mut d) = real_chart(&[0, Q]);
+    // Snapped back to 0 (a bar snap), but the pointer is nearer Q.
+    let view = StripView {
+        from: 0,
+        to: 2 * Q,
+        pointer: 9 * Q / 10,
+    };
+    click(&mut d, pt(0, 0x3000), Some(view));
+    assert_eq!(velocities(&d), [0x8000, 0x3000]);
+    // Nearer the first note, which is scrolled out of view.
+    let view = StripView {
+        from: Q / 2,
+        to: 3 * Q,
+        pointer: Q / 2,
+    };
+    click(&mut d, pt(Q / 2, 0x1000), Some(view));
+    assert_eq!(velocities(&d), [0x8000, 0x1000]);
+    session.close().unwrap();
+}
+
+/// B-012: with ⌥ at the press a click picks the nearest selected note.
+#[test]
+fn an_option_click_sets_the_nearest_selected_note() {
+    let (session, mut d) = real_chart(&[0, Q]);
+    let first = d.strip_values(PANE, StripLane::Velocity)[0].id.unwrap();
+    let (seq, lane) = d.strip_lane(PANE).unwrap();
+    d.set_selection(SelectionRow {
+        time_range: None,
+        lanes: vec![LaneRef { seq, lane }],
+        events: vec![first],
+    });
+    d.strip_stroke_began(PANE, 0, pt(Q, 0x1000), true);
+    d.strip_stroke_ended(PANE, pt(Q, 0x1000));
+    assert!(d.alert.is_none(), "{:?}", d.alert);
+    assert_eq!(velocities(&d), [0x1000, 0x8000], "the selected first note");
+    session.close().unwrap();
+}
+
+/// B-012: with no note in view (or none on the track) a click changes
+/// nothing and leaves no undo step.
+#[test]
+fn a_click_with_no_note_in_view_changes_nothing() {
+    let (session, mut d) = real_chart(&[0, Q]);
+    let (step, label) = (d.snapshot().step, d.snapshot().undo_label.clone());
+    let view = StripView {
+        from: 4 * Q,
+        to: 8 * Q,
+        pointer: 5 * Q,
+    };
+    click(&mut d, pt(5 * Q, 0x1000), Some(view));
+    assert_eq!(velocities(&d), [0x8000, 0x8000]);
+    assert_eq!(d.snapshot().step, step);
+    assert_eq!(d.snapshot().undo_label, label);
+    assert!(d.gesture().is_none() && d.strip_stroke(PANE).is_none());
+    session.close().unwrap();
+    let (session, mut d) = real_chart(&[]);
+    let step = d.snapshot().step;
+    click(&mut d, pt(Q, 0x1000), None);
+    assert_eq!(d.snapshot().step, step, "an empty track");
+    assert!(d.gesture().is_none());
+    session.close().unwrap();
+}
+
+/// A click on a controller row still writes one point at the snapped
+/// tick, as one "Draw Controllers" step.
+#[test]
+fn a_controller_row_click_writes_one_point() {
+    let (session, mut d) = real_chart(&[0, Q]);
+    d.set_strip_row(PANE, 0, StripLane::Controller(1));
+    let step = d.snapshot().step;
+    let view = StripView {
+        from: 0,
+        to: 4 * Q,
+        pointer: 3 * Q - 5,
+    };
+    click(&mut d, pt(3 * Q, 0x8000_0000), Some(view));
+    let points: Vec<_> = d
+        .strip_values(PANE, StripLane::Controller(1))
+        .iter()
+        .map(|v| v.tick)
+        .collect();
+    assert_eq!(points, [3 * Q]);
+    assert_eq!(d.snapshot().step, step + 1);
+    assert_eq!(d.snapshot().undo_label.as_deref(), Some("Draw Controllers"));
+    assert_eq!(velocities(&d), [0x8000, 0x8000]);
+    session.close().unwrap();
+}
+
+/// Eight notes on eighths, bar 1.
+fn eighths() -> Vec<i64> {
+    (0..8).map(|i| i * Q / 2).collect()
+}
+
+fn drag(d: &mut DocumentModel, a: StripPoint, b: StripPoint) {
+    d.strip_stroke_began(PANE, 0, a, false);
+    d.strip_stroke_moved(PANE, b);
+    d.strip_stroke_ended(PANE, b);
+    assert!(d.alert.is_none(), "{:?}", d.alert);
+}
+
+/// B-014: a sideways drag with Oscillator, Curved or Random over eight
+/// notes on eighths spreads their velocities over most of the row.
+#[test]
+fn a_sideways_shape_spreads_eighth_notes_over_the_row() {
+    for k in [ShapeKind::Oscillator, ShapeKind::Curved, ShapeKind::Random] {
+        let (session, mut d) = real_chart(&eighths());
+        d.update_strip_settings(|s| s.shape = k);
+        drag(&mut d, pt(0, 0x4000), pt(7 * Q / 2, 0x4000));
+        let v = velocities(&d);
+        let (lo, hi) = (v.iter().min().unwrap(), v.iter().max().unwrap());
+        assert!(hi - lo >= 0xFFFF / 2, "{k:?}: {v:x?}");
+        assert!(v.windows(2).any(|w| w[0] != w[1]), "{k:?}: {v:x?}");
+        session.close().unwrap();
+    }
+}
+
+/// The Length row's values, in time order.
+fn lengths(d: &DocumentModel) -> Vec<i64> {
+    d.strip_values(PANE, StripLane::Duration)
+        .iter()
+        .map(|v| v.value)
+        .collect()
+}
+
+/// Fix round 1: a sideways shape on the Velocity row writes nothing below
+/// velocity 1 (0x200).
+#[test]
+fn a_sideways_shape_writes_no_velocity_below_one() {
+    for k in [ShapeKind::Oscillator, ShapeKind::Curved, ShapeKind::Random] {
+        let (session, mut d) = real_chart(&eighths());
+        d.update_strip_settings(|s| s.shape = k);
+        drag(&mut d, pt(0, 0x4000), pt(7 * Q / 2, 0x4000));
+        let v = velocities(&d);
+        assert!(v.iter().all(|&x| x >= 0x200), "{k:?}: {v:x?}");
+        session.close().unwrap();
+    }
+}
+
+/// Fix round 1: a sideways shape on the Length row leaves no note of
+/// length 0, and still spreads the lengths.
+#[test]
+fn a_sideways_shape_writes_no_zero_length() {
+    for k in [ShapeKind::Oscillator, ShapeKind::Curved, ShapeKind::Random] {
+        let (session, mut d) = real_chart(&eighths());
+        d.set_strip_row(PANE, 0, StripLane::Duration);
+        d.update_strip_settings(|s| s.shape = k);
+        drag(&mut d, pt(0, Q), pt(7 * Q / 2, Q));
+        let l = lengths(&d);
+        assert!(l.iter().all(|&x| x >= 1), "{k:?}: {l:?}");
+        assert!(
+            l.iter().max().unwrap() - l.iter().min().unwrap() >= 2 * Q,
+            "{k:?}: {l:?}"
+        );
+        session.close().unwrap();
+    }
+}
+
+/// B-014: a diagonal Oscillator drag stays within its two ends, and the
+/// notes on eighths alternate between them (the sine starts at its peak,
+/// not on a zero crossing).
+#[test]
+fn a_diagonal_oscillator_alternates_eighth_notes_within_the_drag() {
+    let (session, mut d) = real_chart(&eighths());
+    d.update_strip_settings(|s| s.shape = ShapeKind::Oscillator);
+    drag(&mut d, pt(0, 0x2000), pt(7 * Q / 2, 0x6000));
+    assert_eq!(
+        velocities(&d),
+        [
+            0x6000, 0x2000, 0x6000, 0x2000, 0x6000, 0x2000, 0x6000, 0x2000
+        ]
+    );
+    session.close().unwrap();
 }

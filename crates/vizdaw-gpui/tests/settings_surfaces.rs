@@ -48,6 +48,7 @@ fn unit(id: u32, kind: SurfaceKindRow, position: u8, connected: bool, online: bo
         connected,
         online,
         ignored: 0,
+        driven: true,
     }
 }
 
@@ -789,4 +790,34 @@ fn a_keyboard_that_is_not_found_gets_no_other_devices_ports(cx: &mut TestAppCont
             None
         )]
     );
+}
+
+/// Slice s88 Task 3: the core refuses the keyboard's Main port, and the
+/// sheet shows why and stays open.
+#[gpui::test]
+fn a_refused_main_port_shows_in_the_sheet(cx: &mut TestAppContext) {
+    const MAIN: &str = "KONTROL S88 MK3 Main";
+    const WHY: &str = "\u{201C}KONTROL S88 MK3 Main\u{201D} is not the keyboard\u{2019}s \u{201C}DAW\u{201D} port: choose its \u{201C}DAW\u{201D} port for input and output. Its \u{201C}Main\u{201D} port stays a MIDI keyboard for your tracks.";
+    let mut s = setup(cx, |c, _| {
+        c.set_surface_ports(ports(
+            &["KONTROL S88 MK3 DAW", MAIN],
+            &["KONTROL S88 MK3 DAW", MAIN],
+        ));
+        c.set_kontrol_ports(ports(&["KONTROL S88 MK3 DAW"], &["KONTROL S88 MK3 DAW"]));
+    });
+    s.click("button", ADD);
+    s.pick("Type", "Host-integration keyboard (DAW mode)");
+    // The pickers offer only the DAW port.
+    s.click("menu", "Input");
+    assert!(s.find("menuitem", MAIN).is_none(), "{:#?}", s.texts());
+    s.click("menuitem", "KONTROL S88 MK3 DAW");
+    // A Main port set by hand (a channel command can) is refused.
+    s.app.update(&mut s.cx, |a, _| {
+        a.surfaces.set_draft_input(MAIN.to_owned());
+    });
+    s.core.fail_surface_add(refused(WHY));
+    s.click_last("button", "Add");
+    assert_eq!(s.sheet().as_deref(), Some(SHEET), "it stays open");
+    assert!(s.has_text(WHY), "{:#?}", s.texts());
+    assert!(s.core.surfaces_added().is_empty());
 }

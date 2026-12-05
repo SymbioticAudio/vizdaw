@@ -454,7 +454,7 @@ impl DocumentModel {
         if let Some(r) = self.session.bounce_result(id).ok().flatten()
             && let Some(text) = crate::jobs::bounce_status(&r, &[])
         {
-            self.status = Some(text);
+            self.say(text);
         }
         self.bounce.job = None;
         self.bounce.shown = false;

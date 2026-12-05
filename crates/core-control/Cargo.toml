@@ -6,6 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Brings back "Install Multi-Q for Other Apps" (plugins.install_multiq):
+# off until VizDAW has a Developer ID, because an unsigned copy of the
+# AU is refused by other apps (owner, 2026-12-04, bug B-005). vizdaw-gpui
+# and vizctl forward the same name; the Settings button hangs on it too.
+multiq-install = []
+
 [dependencies]
 serde_json = "1"
 

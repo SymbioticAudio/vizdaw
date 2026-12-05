@@ -160,6 +160,201 @@ fn loop_wraps_to_bar_one() {
     assert!(st.tick < BAR, "did not wrap: {}", st.tick);
 }
 
+/// Sets (`Some`) or clears song's loop range, one undo step.
+fn set_range(
+    s: &Session,
+    song: u64,
+    range: Option<(i64, i64)>,
+) -> Result<vizdaw_ffi::DocSnapshot, vizdaw_ffi::VizError> {
+    s.edit(range_edit(song, range), None)
+}
+
+fn range_edit(song: u64, range: Option<(i64, i64)>) -> vizdaw_ffi::EditCommand {
+    vizdaw_ffi::EditCommand::Sequence {
+        edit: vizdaw_ffi::SequenceEdit::SetLoopRange {
+            seq: song,
+            range: range.map(|(start, end)| vizdaw_ffi::TickRange { start, end }),
+        },
+    }
+}
+
+fn loop_range(s: &Session, song: u64) -> Option<(i64, i64)> {
+    s.sequence_info(song)
+        .unwrap()
+        .loop_range
+        .map(|r| (r.start, r.end))
+}
+
+/// Slice s88 Task 9: Loop plays the sequence's loop range and wraps at
+/// its end.
+#[test]
+fn a_loop_range_wraps_at_its_end() {
+    let _g = serial();
+    let (s, song) = demo();
+    set_range(&s, song, Some((2 * BAR, 3 * BAR))).unwrap();
+    s.set_loop(true).unwrap();
+    s.locate(3 * BAR - PPQ / 4).unwrap();
+    s.play(song).unwrap();
+    ms(400);
+    let st = t(&s);
+    assert!(st.playing);
+    assert!(
+        (2 * BAR..3 * BAR).contains(&st.tick),
+        "did not wrap to the range: {}",
+        st.tick
+    );
+}
+
+/// A range edited while looping moves the loop at once (the edit's reload
+/// sends the new range before the next locate).
+#[test]
+fn a_range_set_while_looping_moves_the_loop() {
+    let _g = serial();
+    let (s, song) = demo();
+    s.set_loop(true).unwrap();
+    s.locate(BAR).unwrap();
+    s.play(song).unwrap();
+    assert!(wait_for(&s, |st| st.playing));
+    set_range(&s, song, Some((BAR, 2 * BAR))).unwrap();
+    s.locate(2 * BAR - PPQ / 4).unwrap();
+    ms(400);
+    let st = t(&s);
+    assert!(st.playing);
+    assert!(
+        (BAR..2 * BAR).contains(&st.tick),
+        "did not wrap to the range: {}",
+        st.tick
+    );
+}
+
+/// With the range cleared, Loop is bar 1 to the end again.
+#[test]
+fn clearing_the_range_loops_to_the_end_again() {
+    let _g = serial();
+    let (s, song) = demo();
+    set_range(&s, song, Some((2 * BAR, 3 * BAR))).unwrap();
+    set_range(&s, song, None).unwrap();
+    let len = 12 * BAR;
+    s.set_loop(true).unwrap();
+    s.locate(len - PPQ / 4).unwrap();
+    s.play(song).unwrap();
+    ms(400);
+    let st = t(&s);
+    assert!(st.playing);
+    assert!(st.tick < BAR, "did not wrap: {}", st.tick);
+}
+
+/// A range past the song's end plays in full, and a Play inside it past
+/// the end starts there instead of at bar 1 (design: Engine).
+#[test]
+fn a_range_past_the_end_plays_from_inside_it() {
+    let _g = serial();
+    let (s, song) = demo();
+    let len = 12 * BAR;
+    set_range(&s, song, Some((len - BAR, len + 2 * BAR))).unwrap();
+    s.set_loop(true).unwrap();
+    s.locate(len + BAR).unwrap();
+    s.play(song).unwrap();
+    ms(400);
+    let st = t(&s);
+    assert!(st.playing);
+    assert!(
+        (len + BAR..len + 2 * BAR).contains(&st.tick),
+        "did not start inside the range: {}",
+        st.tick
+    );
+}
+
+/// Review Focus 4: while a loop pass records, a range edit is `Busy`
+/// [`RECORDING_LOOP`] through every path and changes nothing; the passes
+/// keep wrapping at the range they started with. After Stop it applies.
+#[test]
+fn the_loop_range_waits_for_recording_to_stop() {
+    let _g = serial();
+    let (s, song) = demo();
+    let lane = s.lanes(song).unwrap()[1].id;
+    for edit in [
+        vizdaw_ffi::LaneEdit::SetInput {
+            seq: song,
+            lane,
+            input: Some(vizdaw_ffi::LaneInputRow::Midi {
+                port: Some("Keys".into()),
+                channel: None,
+            }),
+        },
+        vizdaw_ffi::LaneEdit::SetFlags {
+            seq: song,
+            lane,
+            mute: None,
+            solo: None,
+            arm: Some(true),
+        },
+    ] {
+        s.edit(vizdaw_ffi::EditCommand::Lane { edit }, None)
+            .unwrap();
+    }
+    set_range(&s, song, Some((BAR, 2 * BAR))).unwrap();
+    s.locate(BAR).unwrap();
+    s.record(
+        song,
+        vizdaw_ffi::RecordSpecRow {
+            replace: true,
+            punch: None,
+            looped: true,
+            count_in_bars: 0,
+            pre_roll_bars: 0,
+            passes_as_takes: true,
+        },
+    )
+    .unwrap();
+    // The record range is the loop range.
+    assert_eq!(s.record_state().unwrap().range_start_tick, BAR);
+    let loop_busy = |r: Result<vizdaw_ffi::DocSnapshot, vizdaw_ffi::VizError>| {
+        matches!(&r, Err(vizdaw_ffi::VizError::Busy { message })
+            if message == vizdaw_ffi::session::RECORDING_LOOP)
+    };
+    assert!(loop_busy(set_range(&s, song, Some((2 * BAR, 3 * BAR)))));
+    assert!(loop_busy(set_range(&s, song, None)));
+    assert!(loop_busy(s.edit_all(
+        "Set Loop Range".into(),
+        vec![range_edit(song, Some((0, BAR)))],
+        None
+    )));
+    assert_eq!(loop_range(&s, song), Some((BAR, 2 * BAR)));
+    let start = Instant::now();
+    while s.record_state().unwrap().pass < 2 {
+        assert!(start.elapsed() < Duration::from_secs(10), "no second pass");
+        ms(10);
+    }
+    ms(200);
+    let st = t(&s);
+    assert!(
+        (BAR..2 * BAR).contains(&st.tick),
+        "the passes left the range: {}",
+        st.tick
+    );
+    s.stop().unwrap();
+    assert!(wait_for(&s, |st| !st.playing));
+    let start = Instant::now();
+    while s.record_state().unwrap().recording {
+        assert!(start.elapsed() < Duration::from_secs(10), "never landed");
+        ms(10);
+    }
+    set_range(&s, song, Some((2 * BAR, 3 * BAR))).unwrap();
+    assert_eq!(loop_range(&s, song), Some((2 * BAR, 3 * BAR)));
+}
+
+#[test]
+fn sequence_info_has_the_loop_range() {
+    let _g = serial();
+    let (s, song) = demo();
+    assert_eq!(loop_range(&s, song), None);
+    set_range(&s, song, Some((BAR, 3 * BAR))).unwrap();
+    assert_eq!(loop_range(&s, song), Some((BAR, 3 * BAR)));
+    s.undo().unwrap();
+    assert_eq!(loop_range(&s, song), None);
+}
+
 #[test]
 fn playback_ends_after_the_last_bar() {
     let _g = serial();

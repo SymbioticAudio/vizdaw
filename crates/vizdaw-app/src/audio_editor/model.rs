@@ -12,8 +12,9 @@
 use core_control::{ControlError, ErrorCode};
 use vizdaw_ffi::MediaRow;
 use vizdaw_ffi::control::{AudioEditorBoxRow, AudioEditorRegionRow, AudioEditorStateRow};
-use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand};
+use vizdaw_ffi::edit::{AudioEdit, CrossfadeLengthRow, EditCommand, LaneRef};
 use vizdaw_ffi::events::{EventKindRow, EventRow, FadeShapeRow};
+use vizdaw_ffi::selection::SelectionRow;
 
 use super::handles::{self, RegionHandle};
 use super::{AudioBox, AudioEditorEntry, FrameAxis, Unit};
@@ -227,6 +228,21 @@ impl DocumentModel {
             }
         }
         (None, fresh)
+    }
+
+    /// Select All in the Audio Editor: its region (the only event it
+    /// shows). Whether it has one.
+    pub fn audio_select_all(&mut self) -> bool {
+        let Some(r) = self.edited_region() else {
+            return false;
+        };
+        let (seq, lane) = r.lane;
+        self.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![LaneRef { seq, lane }],
+            events: vec![r.row.id],
+        });
+        true
     }
 
     // Reads.
@@ -501,11 +517,11 @@ impl DocumentModel {
     pub fn audio_editor_type(&mut self, b: AudioBox, text: &str) -> bool {
         let (r, fresh) = self.edited_region_read();
         let Some(r) = r else {
-            self.status = Some(EMPTY_MESSAGE.into());
+            self.say(EMPTY_MESSAGE.into());
             return false;
         };
         if b.is_time() && r.rate() == 0 {
-            self.status = Some(AudioEditorEntry::NO_MEDIA_HINT.into());
+            self.say(AudioEditorEntry::NO_MEDIA_HINT.into());
             return false;
         }
         // The box shows a rounded value: its own text back moves nothing.
@@ -516,21 +532,21 @@ impl DocumentModel {
             return true;
         }
         if b == AudioBox::Crossfade && !r.row.crossfade {
-            self.status = Some(AudioEditorEntry::NO_CROSSFADE_HINT.into());
+            self.say(AudioEditorEntry::NO_CROSSFADE_HINT.into());
             return false;
         }
         if b == AudioBox::FadeIn && r.row.crossfade {
-            self.status = Some(AudioEditorEntry::CROSSFADE_IN_HINT.into());
+            self.say(AudioEditorEntry::CROSSFADE_IN_HINT.into());
             return false;
         }
         match self.audio_command(b, text, &r) {
             None => {
-                self.status = Some(b.hint().into());
+                self.say(b.hint().into());
                 false
             }
             Some(None) => true,
             Some(Some(_)) if !fresh => {
-                self.status = Some(REGION_BUSY.into());
+                self.say(REGION_BUSY.into());
                 false
             }
             Some(Some(cmd)) => self.edit(cmd),
@@ -669,7 +685,7 @@ impl DocumentModel {
         };
         let (r, fresh) = self.edited_region_read();
         let Some(r) = r else {
-            self.status = Some(EMPTY_MESSAGE.into());
+            self.say(EMPTY_MESSAGE.into());
             return;
         };
         if b == AudioBox::Crossfade && !r.row.crossfade {
@@ -679,7 +695,7 @@ impl DocumentModel {
             return;
         };
         if !fresh {
-            self.status = Some(REGION_BUSY.into());
+            self.say(REGION_BUSY.into());
             return;
         }
         self.edit(cmd);
@@ -690,13 +706,13 @@ impl DocumentModel {
     /// measured. A refusal is the status line's, never an alert.
     pub fn audio_normalize(&mut self) -> Result<(), String> {
         if self.edited_region().is_none() {
-            self.status = Some(EMPTY_MESSAGE.into());
+            self.say(EMPTY_MESSAGE.into());
             return Err(EMPTY_MESSAGE.into());
         }
         let events = self.selection().events.clone();
         let result = self.normalize_events(&events, self.audio.peak_db);
         if let Err(message) = &result {
-            self.status = Some(message.clone());
+            self.say(message.clone());
         }
         result
     }

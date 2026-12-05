@@ -18,7 +18,7 @@ mod sends;
 mod slots;
 mod vca;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use vizdaw_ffi::VizError;
@@ -63,6 +63,14 @@ pub(crate) struct DocMixer {
     alerted: bool,
     /// The mixer's selected strips; the core hears every change.
     pub(crate) selected: BTreeSet<u64>,
+    /// What each placement shows first: its first audio strip and that
+    /// strip's place among the audio strips.
+    shown: BTreeMap<MixerPlacement, (Option<u64>, usize)>,
+    /// What the core was last told (`None, 0`: no mixer).
+    told: (Option<u64>, usize),
+    /// A surface asked the placement that counts to scroll so this strip
+    /// is first (slice s88 Task 6b); that placement takes it once.
+    scroll: Option<(MixerPlacement, u64)>,
     /// Moves each time a plugin tick says the slots changed (Swift
     /// `slotsVersion`): the mixer is read again.
     pub(crate) slots_version: u64,
@@ -151,6 +159,66 @@ impl DocumentModel {
             .session()
             .set_surface_selection(strips.iter().copied().collect());
         self.mixer.selected = strips;
+    }
+
+    /// A placement shows `first` as its first audio strip (`None`: it shows
+    /// none, or went). The core hears the value that counts (the Window's,
+    /// else the View's, else the Pane's) when it changes; the Strip is
+    /// ignored.
+    pub fn set_mixer_shown(&mut self, placement: MixerPlacement, first: Option<u64>) {
+        self.set_mixer_shown_at(placement, first, 0);
+    }
+
+    /// As [`set_mixer_shown`](Self::set_mixer_shown), with `at`, the first
+    /// strip's place among the audio strips: strips inserted before it
+    /// move it without changing its ID, and the core hears that too.
+    pub fn set_mixer_shown_at(&mut self, placement: MixerPlacement, first: Option<u64>, at: usize) {
+        if placement == MixerPlacement::Strip {
+            return;
+        }
+        self.mixer.shown.insert(placement, (first, at));
+        let counts = [
+            MixerPlacement::Window,
+            MixerPlacement::View,
+            MixerPlacement::Pane,
+        ]
+        .iter()
+        .filter_map(|p| self.mixer.shown.get(p).copied())
+        .find(|(f, _)| f.is_some())
+        .unwrap_or((None, 0));
+        if counts == self.mixer.told {
+            return;
+        }
+        self.mixer.told = counts;
+        let _ = self.session().set_surface_mixer(counts.0);
+    }
+
+    /// A keyboard's Bank or Track button asks the mixer that shows (the
+    /// Window's, else the View's, else the Pane's) to scroll so `strip` is
+    /// its first. With no mixer shown it does nothing.
+    pub fn scroll_mixer_to(&mut self, strip: u64) {
+        let counts = [
+            MixerPlacement::Window,
+            MixerPlacement::View,
+            MixerPlacement::Pane,
+        ]
+        .into_iter()
+        .find(|p| self.mixer.shown.get(p).is_some_and(|(f, _)| f.is_some()));
+        if let Some(p) = counts {
+            self.mixer.scroll = Some((p, strip));
+        }
+    }
+
+    /// The scroll request for `placement`, once (it is the placement the
+    /// request was made for).
+    pub fn take_mixer_scroll(&mut self, placement: MixerPlacement) -> Option<u64> {
+        match self.mixer.scroll {
+            Some((p, strip)) if p == placement => {
+                self.mixer.scroll = None;
+                Some(strip)
+            }
+            _ => None,
+        }
     }
 
     /// The selected strips the mixer still has, in ID order; the others

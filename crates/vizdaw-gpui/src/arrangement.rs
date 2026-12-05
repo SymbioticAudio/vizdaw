@@ -47,9 +47,9 @@ use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
     self as model, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState, Geometry,
-    GridKind, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RulerSelection,
-    TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length, grid_lines_in,
-    hit_test, is_light, label_every, region_a11y_label, region_name, sketch,
+    GridKind, LoopBrace, LoopGrab, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect,
+    RulerSelection, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length,
+    grid_lines_in, hit_test, is_light, label_every, region_a11y_label, region_name, sketch,
 };
 use vizdaw_app::audio_editor::handles;
 use vizdaw_app::drop_import::dropped_files;
@@ -57,6 +57,7 @@ use vizdaw_app::editor::{
     BlockRuleSetting, DetailEditorKind, Division, EditorTarget, LightMode, Snap, Tool,
 };
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
+use vizdaw_app::list::MapChange;
 use vizdaw_app::region_handles::{HandleDrag, RegionHandleHit};
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_app::transport::TransportModel;
@@ -75,6 +76,22 @@ use crate::transport_bar::{self, colors as bar_colors};
 
 /// The canvas's tree label (Swift `ArrangementView.accessibilityName`).
 pub const GROUP: &str = "Arrangement";
+
+gpui::actions!(arrangement, [DeleteBlocks]);
+
+/// The canvas's key context: Delete and Forward Delete delete the selected
+/// regions while it has the keyboard, except Delete during step entry,
+/// which is Delete Last Step (`menus::step_bindings`).
+pub const CONTEXT: &str = "Arrangement";
+
+/// The canvas's keys (only while it has the keyboard).
+pub fn bindings() -> Vec<gpui::KeyBinding> {
+    let c = Some(CONTEXT);
+    vec![
+        gpui::KeyBinding::new("backspace", DeleteBlocks, c),
+        gpui::KeyBinding::new("delete", DeleteBlocks, c),
+    ]
+}
 pub const ZOOM_OUT: &str = "Zoom Out";
 pub const ZOOM_IN: &str = "Zoom In";
 /// The Snap toggle (Swift `Toggle("Snap")`) and the division menu's
@@ -99,6 +116,10 @@ pub const FLATTEN: &str = "Flatten";
 pub const RE_POINT_TO: &str = "Re-point To";
 pub const MAKE_REFERENCE: &str = "Make Reference";
 pub const DELETE: &str = "Delete";
+/// The ruler menu's items: the registry titles of `transport.insert_tempo`
+/// and `transport.insert_meter`.
+pub const INSERT_TEMPO_CHANGE: &str = "Insert Tempo Change";
+pub const INSERT_METER_CHANGE: &str = "Insert Meter Change";
 /// A take being recorded, in the tree (a new label: Swift's view had
 /// none; plan 8c Task 5).
 pub const RECORDING_TAKE: &str = "Recording take";
@@ -147,6 +168,14 @@ pub mod colors {
     }
     pub fn selection() -> u32 {
         current().surface.selection.rgb
+    }
+    /// The loop brace while it is set and Loop is on (`accent.accent`).
+    pub fn brace_bright() -> u32 {
+        current().accent.accent.rgb
+    }
+    /// The loop brace otherwise (`text.disabled`).
+    pub fn brace_dim() -> u32 {
+        current().text.disabled.rgb
     }
     /// The playhead (`state.record`).
     pub fn playhead() -> u32 {
@@ -267,6 +296,8 @@ pub struct Arrangement {
     layout: Rc<Cell<Bounds<Pixels>>>,
     /// The playhead's x in the canvas at the last draw, when shown.
     playhead: Rc<Cell<Option<f32>>>,
+    /// The loop brace the last frame drew, and whether it was bright.
+    brace: Rc<Cell<Option<(TickRange, bool)>>>,
     /// The waveforms the last frame drew: a test seam.
     drawn: Rc<RefCell<Vec<DrawnWave>>>,
     /// Whether frames keep `drawn` (tests only).
@@ -289,6 +320,8 @@ pub struct Arrangement {
     block_menu: Option<BlockMenu>,
     /// The fade-shape menu of a right click in a fade.
     fade_menu: Option<FadeMenu>,
+    /// The ruler's menu of a right click there.
+    ruler_menu: Option<RulerMenu>,
     /// The tool bar's division menu is open.
     division_open: bool,
     /// The tool bar's Blocks menu is open.
@@ -326,6 +359,14 @@ struct BlockMenu {
     targets: Vec<(u64, String)>,
 }
 
+/// A right click in the ruler: where it opened, the shown sequence then,
+/// and the snapped tick under the press.
+struct RulerMenu {
+    at: Point<Pixels>,
+    seq: u64,
+    tick: i64,
+}
+
 /// A press in the ruler: a click until it moves past the dead zone, then
 /// a range drag.
 struct RulerDrag {
@@ -336,6 +377,29 @@ struct RulerDrag {
     x: f32,
     moved: bool,
     preview: Option<TickRange>,
+    /// A press in the loop band: what it grabbed.
+    loop_grab: Option<LoopGrab>,
+    /// The sequence and brace the press found; the drag edits that
+    /// sequence only.
+    brace_seq: u64,
+    shown: Option<TickRange>,
+}
+
+impl RulerDrag {
+    /// The range the drag makes with the pointer where it is.
+    fn range(
+        &self,
+        axis: &TimeAxis,
+        snap: &Snap,
+        meter: &[vizdaw_ffi::events::MeterEntryRow],
+    ) -> Option<TickRange> {
+        match self.loop_grab {
+            Some(grab) => {
+                LoopBrace::dragged(grab, self.shown, self.anchor, self.x, axis, snap, meter)
+            }
+            None => RulerSelection::range(self.anchor, self.x, axis, snap, meter),
+        }
+    }
 }
 
 impl Arrangement {
@@ -347,6 +411,7 @@ impl Arrangement {
             drag: None,
             layout: Rc::default(),
             playhead: Rc::default(),
+            brace: Rc::default(),
             drawn: Rc::default(),
             keep_drawn: Rc::default(),
             rows_built: Cell::new(0),
@@ -358,6 +423,7 @@ impl Arrangement {
             pointer: None,
             block_menu: None,
             fade_menu: None,
+            ruler_menu: None,
             division_open: false,
             blocks_open: false,
             light_open: false,
@@ -454,11 +520,13 @@ impl Arrangement {
     pub(crate) fn close_menus(&mut self) -> bool {
         let open = self.block_menu.is_some()
             || self.fade_menu.is_some()
+            || self.ruler_menu.is_some()
             || self.division_open
             || self.blocks_open
             || self.light_open;
         self.block_menu = None;
         self.fade_menu = None;
+        self.ruler_menu = None;
         self.division_open = false;
         self.blocks_open = false;
         self.light_open = false;
@@ -533,7 +601,24 @@ impl Arrangement {
 
     /// The range a ruler drag is selecting.
     pub fn preview(&self) -> Option<TickRange> {
-        self.drag.as_ref().and_then(|d| d.preview)
+        self.drag
+            .as_ref()
+            .filter(|d| d.loop_grab.is_none())
+            .and_then(|d| d.preview)
+    }
+
+    /// The range a drag on the loop brace is making.
+    fn brace_preview(&self) -> Option<TickRange> {
+        self.drag
+            .as_ref()
+            .filter(|d| d.loop_grab.is_some())
+            .and_then(|d| d.preview)
+    }
+
+    /// The loop brace as the last frame drew it: the range and whether it
+    /// was in the accent (set, and Loop on) rather than dimmed.
+    pub fn brace(&self) -> Option<(TickRange, bool)> {
+        self.brace.get()
     }
 
     fn geometry(&self) -> Geometry {
@@ -587,16 +672,20 @@ impl Arrangement {
         cx: &mut Context<DocumentWindow>,
     ) -> AnyElement {
         self.rows_built.set(state.rows.len());
+        let map_changes = state.map_changes;
         let mut group = scope.container();
         let mut recorder = group.children();
         let view = Scene {
             axis: self.axis,
             geometry: self.geometry(),
             range: self.preview().or(state.selection),
+            // A brace being dragged is in the accent.
+            brace: self.brace_preview().map(|r| (r, true)).or(state.brace),
         };
         let readout = self.readout();
         let layout = self.layout.clone();
         let playhead = self.playhead.clone();
+        let brace = self.brace.clone();
         let drawn = self.drawn.clone();
         let keep_drawn = self.keep_drawn.clone();
         let drew_light = self.drew_light.clone();
@@ -628,6 +717,7 @@ impl Arrangement {
                 }
                 let mut prepared = view.prepare(&state, bounds, &mut recorder);
                 playhead.set(prepared.time.playhead);
+                brace.set(view.brace);
                 drew_light.set(prepared.light);
                 if keep_drawn.get() {
                     *drawn.borrow_mut() = prepared.drawn_waves();
@@ -675,6 +765,7 @@ impl Arrangement {
         .size_full();
         div()
             .id("arrangement")
+            .key_context(CONTEXT)
             .relative()
             .flex_1()
             .min_w_0()
@@ -696,6 +787,9 @@ impl Arrangement {
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.arrangement_drop(paths.paths(), window.mouse_position(), cx);
             }))
+            .on_action(cx.listener(|this, _: &DeleteBlocks, _, cx| {
+                this.with_model(cx, |d: &mut DocumentModel| d.arrangement_delete_selected());
+            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key != "escape" {
                     return;
@@ -705,6 +799,9 @@ impl Arrangement {
                     this.cancel_ruler_drag(cx);
                 } else if this.cancel_block_drag(cx) {
                     cx.stop_propagation();
+                } else if this.arrangement.ruler_menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .child(painter)
@@ -712,6 +809,9 @@ impl Arrangement {
             .child(group.clip())
             .when_some(self.block_menu.as_ref(), |d, menu| {
                 d.children(block_menu(menu, takes, &mut scope.container(), cx))
+            })
+            .when_some(self.ruler_menu.as_ref(), |d, menu| {
+                d.children(ruler_menu(menu, map_changes, &mut scope.container(), cx))
             })
             .when_some(self.fade_menu.as_ref(), |d, menu| {
                 d.children(fade_menu::render(
@@ -876,6 +976,48 @@ fn block_menu(
                     cx.notify();
                 })
                 .ok();
+        }),
+        scope,
+    )
+}
+
+/// The ruler's menu at the press: Insert Tempo Change and Insert Meter
+/// Change, the registry titles of `transport.insert_tempo` and
+/// `transport.insert_meter`, `enabled` as their Transport items are.
+fn ruler_menu(
+    menu: &RulerMenu,
+    enabled: bool,
+    scope: &mut RegistryScope,
+    cx: &mut Context<DocumentWindow>,
+) -> Vec<AnyElement> {
+    let view = cx.entity().downgrade();
+    let choose = |title: &'static str, kind: MapChange| {
+        let view = view.clone();
+        CascadeEntry::Item {
+            title: title.into(),
+            checked: false,
+            enabled,
+            pick: Rc::new(move |_, cx| {
+                view.update(cx, |v, cx| v.ruler_menu_choose(kind, cx)).ok();
+            }),
+        }
+    };
+    let items = vec![
+        choose(INSERT_TEMPO_CHANGE, MapChange::Tempo),
+        choose(INSERT_METER_CHANGE, MapChange::Meter),
+    ];
+    cascade(
+        "ruler-menu",
+        items,
+        &[],
+        Some(menu.at),
+        Rc::new(|_, _, _| {}),
+        Rc::new(move |_, cx| {
+            view.update(cx, |v, cx| {
+                v.arrangement.ruler_menu = None;
+                cx.notify();
+            })
+            .ok();
         }),
         scope,
     )
@@ -1325,6 +1467,9 @@ pub struct ArrangementState {
     /// The shown sequence's meter, its bar table built once a frame.
     pub bars: MeterBars,
     pub selection: Option<TickRange>,
+    /// The loop brace: the range shown, and whether it is in the accent
+    /// (set, with Loop on) rather than dimmed.
+    pub brace: Option<(TickRange, bool)>,
     pub selected_events: Vec<u64>,
     /// The playhead's tick, when the transport is on the shown sequence.
     pub playhead: Option<f64>,
@@ -1341,6 +1486,9 @@ pub struct ArrangementState {
     pub follow: bool,
     /// Regions show their handles with the Arrow only.
     pub tool: Tool,
+    /// Insert Tempo Change and Insert Meter Change can run: the ruler
+    /// menu's items are enabled as Transport's are (not while recording).
+    pub map_changes: bool,
 }
 
 /// A take being recorded on row `index`, with its pieces' rows.
@@ -1390,6 +1538,7 @@ impl ArrangementState {
             rows: vec![],
             bars: MeterBars::new(&[]),
             selection: None,
+            brace: None,
             selected_events: vec![],
             playhead: None,
             playing: false,
@@ -1398,6 +1547,7 @@ impl ArrangementState {
             light_mode: LightMode::Auto,
             follow: true,
             tool: Tool::Arrow,
+            map_changes: false,
         }
     }
 
@@ -1499,6 +1649,8 @@ impl ArrangementState {
             rows,
             bars,
             selection: doc.selection().time_range,
+            brace: LoopBrace::shown(doc.loop_range(), doc.default_loop(), doc.looping())
+                .map(|(r, set)| (r, set && doc.looping())),
             selected_events: doc.selection().events.clone(),
             playhead,
             playing,
@@ -1507,6 +1659,7 @@ impl ArrangementState {
             light_mode: doc.layout().light_mode,
             follow: doc.layout().follow,
             tool: doc.tool(),
+            map_changes: vizdaw_app::commands::enabled(MapChange::Tempo.command_id(), doc),
         }
     }
 }
@@ -1517,6 +1670,8 @@ struct Scene {
     axis: TimeAxis,
     geometry: Geometry,
     range: Option<TickRange>,
+    /// The loop brace in the ruler's band, and whether it is bright.
+    brace: Option<(TickRange, bool)>,
 }
 
 /// One frame, laid out in canvas points (y = 0 is the ruler's top).
@@ -1550,6 +1705,8 @@ pub(crate) struct TimeLayer {
     ruler: Vec<(f32, GridKind)>,
     labels: Vec<(f32, String)>,
     shade: Option<(f32, f32)>,
+    /// The loop brace's x, width and brightness; the arrangement's only.
+    brace: Option<(f32, f32, bool)>,
     /// The playhead's x, when it shows.
     pub(crate) playhead: Option<f32>,
 }
@@ -1604,6 +1761,7 @@ impl TimeLayer {
             ruler,
             labels,
             shade,
+            brace: None,
             playhead,
         }
     }
@@ -1678,6 +1836,21 @@ impl TimeLayer {
                     window,
                     cx,
                 );
+            }
+            if let Some((x, width, bright)) = self.brace {
+                let c = if bright {
+                    colors::brace_bright()
+                } else {
+                    colors::brace_dim()
+                };
+                let (top, h) = (LoopBrace::BAND_TOP, RULER_HEIGHT - 1. - LoopBrace::BAND_TOP);
+                window.paint_quad(fill(
+                    canvas_rect(o, x, top, width, h),
+                    with_alpha(c, colors::RULER_SHADE),
+                ));
+                for edge in [x, x + width - 2.] {
+                    window.paint_quad(fill(canvas_rect(o, edge, top, 2., h), rgb(c)));
+                }
             }
             window.paint_quad(fill(
                 canvas_rect(o, 0., RULER_HEIGHT - 1., w, 1.),
@@ -1799,8 +1972,13 @@ impl Scene {
                 .collect();
             takes.push(TakeDraw { rect, waves });
         }
+        let mut time = TimeLayer::new(axis, &state.bars, w, h, self.range, state.playhead);
+        time.brace = self.brace.map(|(r, bright)| {
+            let x = axis.x(r.start);
+            (x, (axis.x(r.end) - x).max(2.), bright)
+        });
         Prepared {
-            time: TimeLayer::new(axis, &state.bars, w, h, self.range, state.playhead),
+            time,
             separators,
             blocks,
             wants: self.wants(state, bounds),
@@ -2285,12 +2463,28 @@ impl DocumentWindow {
         let x = f32::from(e.position.x - b.origin.x);
         let y = f32::from(e.position.y - b.origin.y);
         if y < RULER_HEIGHT {
+            let axis = self.arrangement.axis;
+            // In the loop band the press grabs the brace of the shown
+            // sequence.
+            let brace = (y >= LoopBrace::BAND_TOP)
+                .then(|| {
+                    self.read_model(cx, |d| {
+                        let shown = LoopBrace::shown(d.loop_range(), d.default_loop(), d.looping())
+                            .map(|(r, _)| r);
+                        d.selected_seq().map(|seq| (seq, shown))
+                    })
+                    .flatten()
+                })
+                .flatten();
             self.arrangement.drag = Some(RulerDrag {
-                anchor: self.arrangement.axis.tick_at(x),
+                anchor: axis.tick_at(x),
                 start_x: x,
                 x,
                 moved: false,
                 preview: None,
+                loop_grab: brace.map(|(_, shown)| LoopBrace::grab(shown, x, &axis)),
+                brace_seq: brace.map_or(0, |(seq, _)| seq),
+                shown: brace.and_then(|(_, shown)| shown),
             });
             cx.notify();
             return;
@@ -2588,7 +2782,19 @@ impl DocumentWindow {
         let at = self.arrangement.body_point(e.position);
         self.arrangement.block_menu = None;
         self.arrangement.fade_menu = None;
+        self.arrangement.ruler_menu = None;
         if at.y < 0. {
+            // The ruler, both bands: it does not locate, select or drag.
+            let (snap, meter) = self.ruler_snap(cx);
+            let tick = snap.apply(self.arrangement.axis.tick_at(at.x), &meter);
+            if let Some(seq) = self.read_model(cx, |d| d.selected_seq()).flatten() {
+                self.arrangement.ruler_menu = Some(RulerMenu {
+                    at: e.position,
+                    seq,
+                    tick,
+                });
+            }
+            cx.notify();
             return;
         }
         if let Some((lane, row, handle)) = self.fade_area(at, cx) {
@@ -2621,6 +2827,20 @@ impl DocumentWindow {
                 targets,
             });
         }
+        cx.notify();
+    }
+
+    /// A ruler menu item: inserts the change where the menu opened, only
+    /// while its sequence is still the one shown.
+    fn ruler_menu_choose(&mut self, kind: MapChange, cx: &mut Context<Self>) {
+        let Some(menu) = self.arrangement.ruler_menu.take() else {
+            return;
+        };
+        self.with_model(cx, |d| {
+            if d.selected_seq() == Some(menu.seq) {
+                d.insert_map_change(kind, menu.seq, menu.tick, None);
+            }
+        });
         cx.notify();
     }
 
@@ -2712,7 +2932,7 @@ impl DocumentWindow {
             }
             d.moved = true;
         }
-        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis, &snap, &meter);
+        d.preview = d.range(&a.axis, &snap, &meter);
         if AutoScroll::speed(d.x, a.width()) != 0. {
             self.start_auto_scroll(cx);
         }
@@ -2751,7 +2971,7 @@ impl DocumentWindow {
             return false;
         }
         a.axis = a.axis.scrolled_by(v / 60.);
-        d.preview = RulerSelection::range(d.anchor, d.x, &a.axis, &snap, &meter);
+        d.preview = d.range(&a.axis, &snap, &meter);
         cx.notify();
         true
     }
@@ -2765,7 +2985,23 @@ impl DocumentWindow {
         self.arrangement._auto_scroll = None;
         if d.moved {
             if let Some(range) = d.preview {
-                self.with_model(cx, |m| m.select_range(range));
+                if let Some(grab) = d.loop_grab {
+                    // Only on the sequence the press found: another shown
+                    // since is not edited.
+                    let seq = d.brace_seq;
+                    self.with_model(cx, |m| {
+                        if m.selected_seq() != Some(seq) {
+                            return;
+                        }
+                        if grab == LoopGrab::New {
+                            m.set_loop_range_and_loop(seq, range);
+                        } else {
+                            m.set_loop_range(seq, Some(range));
+                        }
+                    });
+                } else {
+                    self.with_model(cx, |m| m.select_range(range));
+                }
             }
         } else {
             let (snap, meter) = self.ruler_snap(cx);
@@ -2873,6 +3109,7 @@ impl DocumentWindow {
                 axis: a.axis,
                 geometry: a.geometry(),
                 range: None,
+                brace: None,
             };
             scene.wants(&state, bounds)
         };

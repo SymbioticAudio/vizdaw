@@ -2,11 +2,14 @@
 //! detail parts): the parts of the editor state that need the session or
 //! the selection. The state itself is [`EditorModel`].
 
+use std::collections::BTreeSet;
+
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::BlockRow;
-use vizdaw_ffi::edit::{EditCommand, LaneRef, ViewFilterRow};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, ViewFilterRow};
+use vizdaw_ffi::mixer::{DestRow, StripRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
-use vizdaw_ffi::snapshot::DocSnapshot;
+use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
 
 use super::{DocumentModel, empty_selection};
 use crate::alerts::error_message;
@@ -15,6 +18,7 @@ use crate::editor::{
     DetailEditorKind, EditorLayout, EditorModel, EditorTarget, GESTURE_OPEN, MainView, PaneView,
     SlotStates, Tool,
 };
+use crate::view::StripFocus;
 
 impl DocumentModel {
     pub fn editor(&self) -> &EditorModel {
@@ -49,7 +53,7 @@ impl DocumentModel {
 
     /// A failure of a user action, in the status line.
     pub(crate) fn report(&mut self, e: &VizError) {
-        self.status = Some(error_message(e));
+        self.say(error_message(e));
     }
 
     /// Sends one editor command (one undo step): its snapshot is applied
@@ -83,7 +87,7 @@ impl DocumentModel {
         body: impl FnOnce(&dyn crate::DocSession) -> Result<DocSnapshot, VizError>,
     ) -> bool {
         if self.editor.gesture_open() {
-            self.status = Some(GESTURE_OPEN.into());
+            self.say(GESTURE_OPEN.into());
             return false;
         }
         if self.refuse_while_normalizing() {
@@ -110,12 +114,56 @@ impl DocumentModel {
         let before = self.selection.clone();
         self.hold(s.clone());
         match self.session.set_selection(s) {
-            Ok(()) => self.refresh_selection(),
+            Ok(()) => {
+                self.refresh_selection();
+                let seq = self.selected_seq;
+                let tracks = |s: &SelectionRow| -> Vec<u64> {
+                    s.lanes
+                        .iter()
+                        .filter(|r| Some(r.seq) == seq)
+                        .map(|r| r.lane)
+                        .collect()
+                };
+                let now = tracks(&self.selection);
+                if now != tracks(&before) {
+                    self.select_strips_of(&now);
+                }
+            }
             Err(e) => {
                 self.report(&e);
                 let held = self.session.selection().unwrap_or(before);
                 self.hold(held);
             }
+        }
+    }
+
+    /// The mixer's selected strips become the ones `tracks` (of the shown
+    /// sequence) play through, so the surfaces show them. Tracks with no
+    /// strip (an external destination, none) leave the strips as they are.
+    /// The mixer is read from the session only when none was made.
+    fn select_strips_of(&mut self, tracks: &[u64]) {
+        let lanes: Vec<&LaneRow> = tracks
+            .iter()
+            .filter_map(|id| self.lanes().iter().find(|l| l.id == *id))
+            .collect();
+        if lanes.is_empty() {
+            return;
+        }
+        let strips_of = |dests: &[DestRow], strips: &[StripRow]| -> BTreeSet<u64> {
+            lanes
+                .iter()
+                .filter_map(|l| StripFocus::strip_of(l, dests, strips))
+                .collect()
+        };
+        let strips = match self.mixer() {
+            Some(m) => strips_of(m.destinations(), &m.snapshot().strips),
+            None => match (self.session.mixer(), self.session.destinations()) {
+                (Ok(mixer), Ok(dests)) => strips_of(&dests, &mixer.strips),
+                _ => return,
+            },
+        };
+        if !strips.is_empty() {
+            self.set_selected_strips(strips);
         }
     }
 
@@ -154,6 +202,76 @@ impl DocumentModel {
             _ => range,
         });
         self.set_selection(s);
+    }
+
+    /// Delete in the arrangement: the selected events of the shown
+    /// sequence's blocks go, as one "Delete Events" step (as the Piano
+    /// Roll's Delete); nothing selected there does nothing. Whether an
+    /// edit applied.
+    pub fn arrangement_delete_selected(&mut self) -> bool {
+        let shown: BTreeSet<u64> = self
+            .lanes()
+            .iter()
+            .flat_map(|l| {
+                self.blocks(l.id)
+                    .iter()
+                    .flat_map(|b| b.events.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let ids: Vec<u64> = self
+            .selection()
+            .events
+            .iter()
+            .copied()
+            .filter(|id| shown.contains(id))
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        self.edit(EditCommand::Event {
+            edit: EventEdit::Delete { events: ids },
+        })
+    }
+
+    /// Select All in the arrangement: every event of every track of the
+    /// shown sequence, with the tracks that have events and their whole
+    /// time range. Whether there was anything to select.
+    pub fn arrangement_select_all(&mut self) -> bool {
+        let Some(seq) = self.selected_seq else {
+            return false;
+        };
+        let mut s = empty_selection();
+        for lane in self.lanes().iter().map(|l| l.id).collect::<Vec<_>>() {
+            let mut any = false;
+            for b in self.blocks(lane).iter() {
+                for id in &b.events {
+                    if !s.events.contains(id) {
+                        s.events.push(*id);
+                    }
+                }
+                any |= !b.events.is_empty();
+                let range = TickRange {
+                    start: b.start,
+                    end: b.end.max(b.start + 1),
+                };
+                s.time_range = Some(match s.time_range {
+                    Some(old) => TickRange {
+                        start: old.start.min(range.start),
+                        end: old.end.max(range.end),
+                    },
+                    None => range,
+                });
+            }
+            if any {
+                s.lanes.push(LaneRef { seq, lane });
+            }
+        }
+        if s.events.is_empty() {
+            return false;
+        }
+        self.set_selection(s);
+        true
     }
 
     /// Every event of `block` is selected (an empty block never is).
@@ -220,14 +338,19 @@ impl DocumentModel {
     }
 
     /// ⌘1–⌘4: the detail pane shows `kind`, on its current target or on
-    /// the selection; nothing to show opens nothing.
+    /// the selection; nothing to show opens nothing. ⌘2 (the List) with no
+    /// track selected shows the whole shown sequence over a track's open
+    /// detail: Swift kept the open detail's target
+    /// (`S/AppCommands.swift:194-197`); this is the owner's change
+    /// (2026-12-03). A block the user opened (a sequence's, too) stays.
     pub fn show_detail(&mut self, kind: DetailEditorKind) {
-        let target = self
-            .layout()
-            .detail
-            .as_ref()
-            .map(|d| d.target)
-            .or_else(|| self.detail_target());
+        let open = self.layout().detail.as_ref().map(|d| d.target);
+        let on_track = open.is_none_or(|t| matches!(t, EditorTarget::Lane { .. }));
+        let whole = (kind == DetailEditorKind::List && self.selection.lanes.is_empty() && on_track)
+            .then_some(self.selected_seq)
+            .flatten()
+            .map(|seq| EditorTarget::Sequence { seq });
+        let target = whole.or(open).or_else(|| self.detail_target());
         if let Some(t) = target {
             self.open_detail(t, Some(kind));
         }

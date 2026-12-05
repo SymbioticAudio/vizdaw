@@ -174,7 +174,8 @@ pub struct RecordSpecRow {
     pub replace: bool,
     /// The punch range in ticks, when punch is on.
     pub punch: Option<crate::selection::TickRange>,
-    /// Loop recording over the transport loop (bar 1 to the end).
+    /// Loop recording over the transport loop (the sequence's loop range,
+    /// else bar 1 to the end).
     pub looped: bool,
     /// Bars of count-in, 0–4 (plan 5d-1 Ruling 7: clicks before the roll).
     pub count_in_bars: u8,

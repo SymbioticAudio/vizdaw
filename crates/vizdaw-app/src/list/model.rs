@@ -35,12 +35,43 @@ pub struct ListPrefs {
 
 /// The statuses Insert and Delete leave (Swift's exact strings).
 pub const INSERT_REFERENCE: &str = "References and regions are made in the arrangement.";
-pub const INSERT_MAP_NEEDS_SEQUENCE: &str =
-    "Open the whole sequence to add tempo, meter or marker rows.";
-pub const INSERT_METER_TAKEN: &str = "There is already a meter change at the next barline.";
+pub const INSERT_METER_TAKEN: &str = vizdaw_ffi::chores::METER_TAKEN;
 pub const INSERT_NO_TRACK: &str = "There is no track to insert into.";
 pub const FIRST_TEMPO_STAYS: &str = "The first tempo change stays.";
 pub const FIRST_METER_STAYS: &str = "The first meter change stays.";
+
+/// What Insert Tempo Change and Insert Meter Change insert (slice s88
+/// Task 10b; [`DocumentModel::insert_map_change`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapChange {
+    Tempo,
+    Meter,
+}
+
+impl MapChange {
+    /// The core chore that inserts it.
+    pub fn command_id(self) -> &'static str {
+        match self {
+            MapChange::Tempo => "transport.insert_tempo",
+            MapChange::Meter => "transport.insert_meter",
+        }
+    }
+
+    /// The chore's value parameter: `bpm` or `meter`.
+    pub fn value_name(self) -> &'static str {
+        match self {
+            MapChange::Tempo => "bpm",
+            MapChange::Meter => "meter",
+        }
+    }
+
+    fn list_kind(self) -> ListKind {
+        match self {
+            MapChange::Tempo => ListKind::Tempo,
+            MapChange::Meter => ListKind::Meter,
+        }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 struct RowsKey {
@@ -425,7 +456,7 @@ impl DocumentModel {
         let change = match ListEdit::commit(text, column, &r, &self.list_context_in(slot)) {
             Ok(c) => c,
             Err(e) => {
-                self.status = Some(e.0);
+                self.say(e.0);
                 return false;
             }
         };
@@ -459,15 +490,15 @@ impl DocumentModel {
         self.list_insert_kinds_in(DetailSlot::Pane)
     }
 
-    /// What Insert offers in `slot`: map kinds only for a whole sequence.
+    /// What Insert offers in `slot`: every insertable kind whenever `slot`
+    /// has a list target. Swift offered tempo, meter and marker rows only
+    /// on a whole sequence; offering them at all times is the owner's
+    /// change (2026-12-03).
     pub fn list_insert_kinds_in(&self, slot: DetailSlot) -> Vec<ListKind> {
-        let whole = self
-            .list_target_in(slot)
-            .is_some_and(|t| t.lane().is_none());
-        ListKind::INSERTABLE
-            .into_iter()
-            .filter(|k| whole || k.event_kind().is_some())
-            .collect()
+        if self.list_target_in(slot).is_none() {
+            return vec![];
+        }
+        ListKind::INSERTABLE.to_vec()
     }
 
     pub fn list_insert(&mut self, kind: Option<ListKind>) {
@@ -475,6 +506,10 @@ impl DocumentModel {
     }
 
     /// Inserts `kind`, or `slot`'s last inserted kind, into `slot`'s list.
+    /// A tempo, meter or marker row goes into the target's sequence. Swift
+    /// refused one on a single track's list; the owner's change
+    /// (2026-12-03) inserts it there too, and once the edit succeeds that
+    /// list shows the whole sequence with its cursor on the new row.
     pub fn list_insert_in(&mut self, slot: DetailSlot, kind: Option<ListKind>) {
         let Some(t) = self.list_target_in(slot) else {
             return;
@@ -484,11 +519,7 @@ impl DocumentModel {
         };
         let k = kind.unwrap_or(last);
         if matches!(k, ListKind::Reference | ListKind::AudioRegion) {
-            self.status = Some(INSERT_REFERENCE.into());
-            return;
-        }
-        if !self.list_insert_kinds_in(slot).contains(&k) {
-            self.status = Some(INSERT_MAP_NEEDS_SEQUENCE.into());
+            self.say(INSERT_REFERENCE.into());
             return;
         }
         let tick = self.list_insert_tick(slot);
@@ -527,6 +558,9 @@ impl DocumentModel {
         if let Some(l) = self.editor.lists.get_mut(slot) {
             l.last_insert_kind = k;
         }
+        if k.event_kind().is_none() && t.lane().is_some() {
+            self.list_show_sequence_in(slot, seq);
+        }
         let rows = self.list_rows_in(slot);
         let made = if k.event_kind().is_none() {
             rows.iter().find(|r| r.kind() == k && r.tick() >= tick)
@@ -542,6 +576,99 @@ impl DocumentModel {
                 self.list_select_in(slot, &[id]);
             }
         }
+    }
+
+    /// A pass records or counts in (as last read): Insert Tempo Change and
+    /// Insert Meter Change wait (slice s88 final review I1).
+    pub(crate) fn map_change_waits(&self) -> bool {
+        self.record().is_recording() || self.counting_in()
+    }
+
+    /// [`Self::map_change_waits`] with the record state read fresh: when
+    /// it waits, the status line says [`READOUT_RECORDING`] and this is
+    /// true.
+    ///
+    /// [`READOUT_RECORDING`]: crate::transport_fields::READOUT_RECORDING
+    pub(crate) fn refuse_map_change_while_recording(&mut self) -> bool {
+        self.refresh_record(true);
+        let waits = self.map_change_waits();
+        if waits {
+            self.set_status(Some(crate::transport_fields::READOUT_RECORDING.into()));
+        }
+        waits
+    }
+
+    /// Inserts a tempo (meter) change in `seq` at `tick` through the
+    /// core's chore: one undo step, "Insert Tempo Change" ("Insert Meter
+    /// Change"); a meter change goes on the barline at or after `tick`.
+    /// With `value` None (the value is left to type: the menu and the
+    /// ruler), the pane's detail then shows the List on the whole sequence,
+    /// with its cursor on the new row: the Tempo row at `tick`, or the
+    /// first Meter row at or after it. False, with the status saying why,
+    /// when refused (while recording or counting in too); nothing opens
+    /// then.
+    pub fn insert_map_change(
+        &mut self,
+        kind: MapChange,
+        seq: u64,
+        tick: i64,
+        value: Option<String>,
+    ) -> bool {
+        if self.refuse_map_change_while_recording() {
+            return false;
+        }
+        use vizdaw_ffi::control::{ControlArg, ControlValue};
+        let int = |name: &str, value: i64| ControlArg {
+            name: name.into(),
+            value: ControlValue::Int { value },
+        };
+        let reveal = value.is_none();
+        let mut args = vec![
+            int("seq", i64::try_from(seq).unwrap_or(i64::MAX)),
+            int("tick", tick),
+        ];
+        if let Some(value) = value {
+            args.push(ControlArg {
+                name: kind.value_name().into(),
+                value: ControlValue::Text { value },
+            });
+        }
+        if !self.change(|s| s.run_chore(kind.command_id().into(), args)) {
+            return false;
+        }
+        if reveal {
+            let slot = DetailSlot::Pane;
+            self.open_detail(EditorTarget::Sequence { seq }, Some(DetailEditorKind::List));
+            let k = kind.list_kind();
+            let made = self
+                .list_rows_in(slot)
+                .iter()
+                .find(|r| {
+                    r.kind() == k
+                        && match kind {
+                            MapChange::Tempo => r.tick() == tick,
+                            MapChange::Meter => r.tick() >= tick,
+                        }
+                })
+                .map(|r| r.id().to_owned());
+            if let Some(id) = made {
+                self.list_set_cursor_in(slot, Some(id));
+            }
+        }
+        true
+    }
+
+    /// `slot`'s detail shows the whole of sequence `seq`, with no track
+    /// filter and no cursor (through `update_detail_in`, then
+    /// `slots_changed(before)`).
+    pub(crate) fn list_show_sequence_in(&mut self, slot: DetailSlot, seq: u64) {
+        let before = self.slot_states();
+        self.update_detail_in(slot, |d| {
+            d.target = EditorTarget::Sequence { seq };
+            d.set_lanes(None);
+        });
+        self.list_set_cursor_in(slot, None);
+        self.slots_changed(before);
     }
 
     /// The cursor row's tick, else the stopped transport's when it lies in
@@ -598,7 +725,7 @@ impl DocumentModel {
             return;
         }
         if let Some(first) = first {
-            self.status = Some(first.into());
+            self.say(first.into());
         }
         self.list_set_cursor_in(slot, None);
     }

@@ -8,11 +8,13 @@ use std::sync::Arc;
 use core_control::ErrorCode;
 use support::{FakeSession, four_four, roll_fake};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget};
-use vizdaw_app::list::{ListColumn, ListColumns, ListFilter, ListKind, ListText};
+use vizdaw_app::list::{
+    INSERT_METER_TAKEN, ListColumn, ListColumns, ListFilter, ListKind, ListText,
+};
 use vizdaw_app::{DocumentModel, Prefs, commands};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, SequenceEdit};
-use vizdaw_ffi::events::{EventRow, MarkerRow};
+use vizdaw_ffi::events::{EventRow, MarkerRow, MeterEntryRow};
 
 const Q: i64 = 15_360;
 
@@ -187,16 +189,119 @@ fn insert_repeats_the_last_kind() {
         m.status(),
         Some("References and regions are made in the arrangement.")
     );
-    m.list_insert(Some(ListKind::Tempo));
-    assert_eq!(f.edits().len(), 2, "a lane target lists no tempo rows");
-    assert_eq!(
-        m.status(),
-        Some("Open the whole sequence to add tempo, meter or marker rows.")
-    );
-    assert!(!m.list_insert_kinds().contains(&ListKind::Tempo));
     m.list_set_cursor(Some("e2".into()));
     m.list_insert(Some(ListKind::Note));
     assert_eq!(inserted(&f)[0].tick, Q, "at the cursor row");
+}
+
+/// Owner, 2026-12-03: tempo, meter and marker rows are offered at all
+/// times (Swift offered them only on a whole sequence).
+#[test]
+fn insert_offers_tempo_meter_and_marker_on_a_track() {
+    let (_f, m) = list_model(lane_target());
+    assert_eq!(m.list_insert_kinds(), ListKind::INSERTABLE);
+}
+
+/// The sequence edit the last edit was.
+fn seq_edit(f: &FakeSession) -> SequenceEdit {
+    match f.edits().last() {
+        Some(EditCommand::Sequence { edit }) => edit.clone(),
+        other => panic!("no sequence edit: {other:?}"),
+    }
+}
+
+#[test]
+fn a_tempo_inserted_in_a_track_list_goes_into_the_sequence() {
+    let (f, mut m) = list_model(lane_target());
+    m.list_toggle_kind(ListKind::Cc);
+    let filter = m.list_filter();
+    m.list_set_cursor(Some("e2".into()));
+    m.list_insert(Some(ListKind::Tempo));
+    assert_eq!(f.edits().len(), 1);
+    let SequenceEdit::SetTempo { seq: 3, tempo } = seq_edit(&f) else {
+        panic!("not SetTempo on 3: {:?}", f.edits());
+    };
+    assert_eq!(
+        tempo.iter().map(|p| (p.tick, p.bpm)).collect::<Vec<_>>(),
+        [(0, 120.), (Q, 120.)],
+        "a point at the cursor row's tick"
+    );
+    assert_eq!(m.list_target(), Some(EditorTarget::Sequence { seq: 3 }));
+    let at = m.list_cursor_row().expect("a cursor row");
+    assert_eq!((at.kind(), at.tick()), (ListKind::Tempo, Q), "the new row");
+    assert_eq!(m.list_filter(), filter, "the filter stays");
+}
+
+#[test]
+fn a_meter_inserted_in_a_track_list_goes_to_the_next_barline() {
+    const BAR: i64 = 4 * Q;
+    let (f, mut m) = list_model(lane_target());
+    m.list_set_cursor(Some("e2".into()));
+    m.list_insert(Some(ListKind::Meter));
+    assert_eq!(f.edits().len(), 1);
+    let SequenceEdit::SetMeter { seq: 3, meter } = seq_edit(&f) else {
+        panic!("not SetMeter on 3: {:?}", f.edits());
+    };
+    assert_eq!(
+        meter.iter().map(|e| e.tick).collect::<Vec<_>>(),
+        [0, BAR],
+        "beat 2 of bar 1: at bar 2"
+    );
+    assert_eq!(m.list_target(), Some(EditorTarget::Sequence { seq: 3 }));
+    let at = m.list_cursor_row().expect("a cursor row");
+    assert_eq!((at.kind(), at.tick()), (ListKind::Meter, BAR));
+    m.list_set_cursor(Some("e2".into()));
+    m.list_insert(Some(ListKind::Meter));
+    assert_eq!(f.edits().len(), 1, "the barline has one");
+    assert_eq!(m.status(), Some(INSERT_METER_TAKEN));
+}
+
+#[test]
+fn a_marker_inserted_in_a_track_list_goes_into_the_sequence() {
+    let (f, mut m) = list_model(lane_target());
+    m.list_set_cursor(Some("e2".into()));
+    m.list_insert(Some(ListKind::Marker));
+    assert_eq!(f.edits().len(), 1);
+    assert_eq!(
+        seq_edit(&f),
+        SequenceEdit::SetMarkers {
+            seq: 3,
+            markers: vec![MarkerRow {
+                tick: Q,
+                name: "Marker 1".into()
+            }]
+        }
+    );
+    assert_eq!(m.list_target(), Some(EditorTarget::Sequence { seq: 3 }));
+    let at = m.list_cursor_row().expect("a cursor row");
+    assert_eq!((at.kind(), at.tick()), (ListKind::Marker, Q));
+}
+
+#[test]
+fn a_refused_map_insert_keeps_the_track_list() {
+    let (f, mut m) = list_model(lane_target());
+    m.list_set_cursor(Some("e2".into()));
+    f.set_edit_error(Some(refusal("lane is locked")));
+    m.list_insert(Some(ListKind::Tempo));
+    assert!(f.edits().is_empty());
+    assert_eq!(m.status(), Some("lane is locked"));
+    assert_eq!(m.list_target(), Some(lane_target()));
+    assert_eq!(m.list().cursor(), Some("e2"));
+    // A meter change already at the next barline: refused before any edit.
+    let f = Arc::new(roll_fake());
+    let mut info = four_four(3);
+    info.meter.push(MeterEntryRow {
+        tick: 4 * Q,
+        ..info.meter[0]
+    });
+    f.set_info(3, info);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(lane_target(), Some(DetailEditorKind::List));
+    m.list_set_cursor(Some("e2".into()));
+    m.list_insert(Some(ListKind::Meter));
+    assert!(f.edits().is_empty());
+    assert_eq!(m.status(), Some(INSERT_METER_TAKEN));
+    assert_eq!(m.list_target(), Some(lane_target()));
 }
 
 #[test]

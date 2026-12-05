@@ -8,6 +8,7 @@ use std::time::Duration;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
 use vizdaw_app::testing::{FakeCore, FakeSession, demo_fake};
 use vizdaw_app::{DocumentStore, Prefs};
+#[cfg(feature = "multiq-install")]
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::bundled::DefaultEqRow;
 use vizdaw_ffi::snapshot::PluginFormatTag;
@@ -144,7 +145,13 @@ fn plugins_tab_with_no_bundled_eq_says_so_and_disables(cx: &mut TestAppContext) 
         !s.enabled("checkbox", SWITCH),
         "no EQ at all: the switch is off-limits"
     );
+    #[cfg(feature = "multiq-install")]
     assert!(!s.enabled("button", "Install the bundled EQ for other apps"));
+    #[cfg(not(feature = "multiq-install"))]
+    assert!(
+        s.find("button", "Install the bundled EQ for other apps")
+            .is_none()
+    );
     // The caption names the default.
     assert!(s.has_text(
         "New channels, new buses and the master of new projects start with Multi-Q in their EQ slot. Projects you already have are not changed."
@@ -296,6 +303,7 @@ fn the_choices_are_read_off_the_ui_thread_when_the_tab_shows(cx: &mut TestAppCon
     assert_ne!(threads[0], std::thread::current().id(), "off the UI thread");
 }
 
+#[cfg(feature = "multiq-install")]
 #[gpui::test]
 fn install_with_something_there_asks_replace(cx: &mut TestAppContext) {
     let mut s = setup(cx, |_| {});
@@ -347,6 +355,7 @@ fn install_with_something_there_asks_replace(cx: &mut TestAppContext) {
     );
 }
 
+#[cfg(feature = "multiq-install")]
 #[gpui::test]
 fn install_runs_off_the_ui_thread_and_reports_its_status(cx: &mut TestAppContext) {
     let mut s = setup(cx, |_| {});
@@ -413,5 +422,19 @@ fn the_formats_have_switches(cx: &mut TestAppContext) {
     assert_eq!(
         s.calls("set_plugin_formats_off").last().unwrap(),
         "set_plugin_formats_off()"
+    );
+}
+
+#[cfg(not(feature = "multiq-install"))]
+#[gpui::test]
+fn the_install_button_is_hidden_until_there_is_a_developer_id(cx: &mut TestAppContext) {
+    let mut s = setup(cx, |_| {});
+    assert!(s.find("button", "Install Multi-Q for other apps").is_none());
+    assert!(
+        !s.elements()
+            .iter()
+            .any(|e| e.label.contains("for other apps")),
+        "{:#?}",
+        s.elements()
     );
 }

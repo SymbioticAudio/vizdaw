@@ -1436,35 +1436,53 @@ fn plugins_commands_answer_without_a_document(cx: &mut TestAppContext) {
             .contains(&"set_new_channel_eq(false)".to_string())
     );
 
-    // The install copies off the UI thread, then answers its path.
-    let r = ok(run(&s, cx, "plugins.install_multiq", json!({})));
-    assert_eq!(
-        r["status"],
-        "/Library/Audio/Plug-Ins/Components/Multi-Q.component"
-    );
-    let threads = s.core.read_threads("install_multiq");
-    assert_eq!(threads.len(), 1);
-    // Something in the way: the dialog, then replace answers it.
-    s.core.fail_next(
-        "install_multiq",
-        VizError::Exists {
-            path: "/x/Multi-Q.component".into(),
-        },
-    );
+    // The install copies off the UI thread, then answers its path (only
+    // with feature `multiq-install`).
+    #[cfg(feature = "multiq-install")]
+    {
+        let r = ok(run(&s, cx, "plugins.install_multiq", json!({})));
+        assert_eq!(
+            r["status"],
+            "/Library/Audio/Plug-Ins/Components/Multi-Q.component"
+        );
+        let threads = s.core.read_threads("install_multiq");
+        assert_eq!(threads.len(), 1);
+        // Something in the way: the dialog, then replace answers it.
+        s.core.fail_next(
+            "install_multiq",
+            VizError::Exists {
+                path: "/x/Multi-Q.component".into(),
+            },
+        );
+        let e = run(&s, cx, "plugins.install_multiq", json!({})).unwrap_err();
+        assert_eq!(e.code, ErrorCode::DialogRequired);
+        assert!(e.message.contains("Replace"), "{}", e.message);
+        ok(run(
+            &s,
+            cx,
+            "plugins.install_multiq",
+            json!({"replace": true}),
+        ));
+        assert!(
+            s.core
+                .calls()
+                .contains(&"install_multiq(None,true)".to_string())
+        );
+    }
+}
+
+#[cfg(not(feature = "multiq-install"))]
+#[gpui::test]
+fn plugins_install_is_not_offered_in_this_build(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    load_prefs(cx);
     let e = run(&s, cx, "plugins.install_multiq", json!({})).unwrap_err();
-    assert_eq!(e.code, ErrorCode::DialogRequired);
-    assert!(e.message.contains("Replace"), "{}", e.message);
-    ok(run(
-        &s,
-        cx,
-        "plugins.install_multiq",
-        json!({"replace": true}),
-    ));
-    assert!(
-        s.core
-            .calls()
-            .contains(&"install_multiq(None,true)".to_string())
+    assert_eq!(e.code, ErrorCode::UnknownId);
+    assert_eq!(
+        e.message,
+        "Installing Multi-Q for other apps is not offered in this build."
     );
+    assert!(s.core.read_threads("install_multiq").is_empty());
 }
 
 #[gpui::test]
@@ -1506,6 +1524,7 @@ fn plugins_default_eq_reads_the_catalogue_off_the_ui_thread(cx: &mut TestAppCont
     assert_eq!(e.code, ErrorCode::UnknownId);
 }
 
+#[cfg(feature = "multiq-install")]
 #[gpui::test]
 fn plugins_install_without_multiq_is_unavailable(cx: &mut TestAppContext) {
     let s = setup(cx);

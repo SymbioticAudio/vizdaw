@@ -63,6 +63,9 @@ struct Editing {
     field: TransportField,
     /// What a readout's edit changes.
     entry: Option<ReadoutEntry>,
+    /// The sequence shown as the edit began: a Loop field commits only to
+    /// it (slice s88 final review I2).
+    opened_on: Option<u64>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -160,6 +163,7 @@ impl DocumentWindow {
             })
             .flatten()
             .filter(|_| f.is_readout());
+        let opened_on = self.read_model(cx, |d| d.selected_seq()).flatten();
         let text = self.field_text(f, cx);
         let input = self.transport_fields.input(f).clone();
         input.update(cx, |i, cx| i.set_text(&text, cx));
@@ -194,6 +198,7 @@ impl DocumentWindow {
         self.transport_fields.editing = Some(Editing {
             field: f,
             entry,
+            opened_on,
             _subscriptions: subscriptions,
         });
         cx.notify();
@@ -210,10 +215,15 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editing_field() != Some(f) {
+        // Its subscriptions go now, as the edit ends.
+        let Some(opened_on) = self
+            .transport_fields
+            .editing
+            .take_if(|e| e.field == f)
+            .map(|e| e.opened_on)
+        else {
             return;
-        }
-        self.transport_fields.editing = None;
+        };
         let input = self.transport_fields.input(f).clone();
         let text = input.read(cx).text().to_owned();
         let doc = self.doc();
@@ -225,7 +235,7 @@ impl DocumentWindow {
                 d.bar_punch_ended();
             }
             if changed {
-                transport_fields::commit_field(d, f, &text);
+                transport_fields::commit_field_on(d, f, &text, opened_on);
             }
         });
         if changed {

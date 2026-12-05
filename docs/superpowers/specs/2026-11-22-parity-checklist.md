@@ -11,7 +11,7 @@ cannot pass on Linux at 27.1.0 is listed under "Linux gaps" with its answer.
 Row IDs are registry command IDs, window kinds, and sheet or dialog titles.
 
 Command rows are generated: `cargo run -p core-control --example dump_commands`
-(240 commands). The "Menu item" column says whether the command has a menu
+(245 commands). The "Menu item" column says whether the command has a menu
 item (false: keys, the Keys settings and the control channel only). The Swift
 app had neither `file.import_stems` nor `track.set_instrument`: they are new in
 27.1.
@@ -73,7 +73,7 @@ app had neither `file.import_stems` nor `track.set_instrument`: they are new in
 | ID | Menu | Title | Shortcut | Menu item | Mac | Linux |
 |---|---|---|---|---|---|---|
 | editors.piano_roll | Editors | Piano Roll | ⌘1 | true | S5 | S5 |
-| editors.list | Editors | List | ⌘2 | true | S4 | S4 |
+| editors.list | Editors | List | ⌘2 | true | S4; S88: with no track selected, ⌘2 shows the whole sequence (`gpui_the_list_edits_inserts_and_deletes`, `gpui_blocks_select_and_open_in_the_list`; on screen: M52); the List's Insert ▾ offers tempo, meter and marker rows on any target, a deliberate change from Swift (owner, 2026-12-03) | S4 |
 | editors.strip_chart | Editors | Strip Chart | ⌘3 | true | S10c (`gpui_strip_chart_opens_draws_rows_and_saves_them`) | S10c (CI run 46121632090; on screen: L34) |
 | editors.drum_grid | Editors | Drum Grid | ⌘4 | true | S10d (`gpui_drum_grid_paints_and_erases_by_element`) | S10d (CI run 46143767072; on screen: L35) |
 | editors.audio_editor | Editors | Audio Editor | ⌘5 | true | S10f (`gpui_edits_a_region_in_the_audio_editor`) | S10f (CI run 46571354712) |
@@ -154,6 +154,11 @@ app had neither `file.import_stems` nor `track.set_instrument`: they are new in
 | transport.previous_marker | Transport | Previous Marker | , | true | S3 | S3 |
 | transport.next_marker | Transport | Next Marker | . | true | S3 | S3 |
 | transport.loop | Transport | Loop | L | true | S3 | S3 |
+| transport.set_loop_range | Transport | Set Loop Range |  | false | S88 (new: Swift had none; `loop_range_commands_preview_with_a_sequence`, `set_loop_range_over_the_channel_checks_its_ends`, `a_loop_range_previews_as_its_sequences_item`, `gpui_loops_a_set_range_over_the_channel`; on screen: M52) || S88 (CI run 47550336772) |
+| transport.clear_loop_range | Transport | Clear Loop Range |  | true | S88 (new: Swift had none; `clear_loop_range_is_enabled_only_with_a_range`, `set_and_clear_from_the_channel_leave_loop_alone`; on screen: M52) || S88 (CI run 47550336772) |
+| transport.loop_to_selection | Transport | Set Loop to Selection |  | true | S88 (new: Swift had none; `set_loop_to_selection_sets_the_shown_sequences_range`, `set_loop_to_selection_turns_loop_on`; on screen: M52) || S88 (CI run 47550336772) |
+| transport.insert_tempo | Transport | Insert Tempo Change |  | true | S88 (new: Swift had none; `insert_tempo_from_the_menu_inserts_at_the_playhead_and_shows_the_row`, `a_given_value_opens_no_list`, `insert_tempo_and_meter_build_from_the_song`, `inserting_tempo_and_meter_previews_what_runs`, `gpui_inserts_tempo_and_meter_changes_at_the_playhead`; on screen: M52) || S88 (CI run 47550336772) |
+| transport.insert_meter | Transport | Insert Meter Change |  | true | S88 (new: Swift had none; `insert_meter_from_the_menu_goes_to_the_next_barline`, `insert_tempo_and_meter_build_from_the_song`, `inserting_tempo_and_meter_previews_what_runs`, `gpui_inserts_tempo_and_meter_changes_at_the_playhead`; on screen: M52) || S88 (CI run 47550336772) |
 | transport.overdub | Transport | Overdub | O | true | S8a, S8b (the check mark) | S8a, S8b (the check mark) |
 | transport.punch | Transport | Punch | I | true | S8a, S8b (the check mark) | S8a, S8b (the check mark) |
 | transport.click | Transport | Click |  | true | S8a, S8b (the check mark) | S8a, S8b (the check mark) |
@@ -618,6 +623,10 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | control_close_of_a_dirty_song_does_not_prompt | S2 | S2 |
 | app_quit_refuses_while_a_song_is_unsaved | S2 | S2 |
 | groups_vcas_and_transport_bar_over_the_channel | S6a + S6b (strips, groups and VCAs), S8b (the bar part: `gpui_transport_bar_click_and_command_buttons`) | partial S6a; the bar part S8b |
+| the_keyboard_follows_the_arrangement_and_refuses_its_main_port | S88 (new: Swift had none; `gpui_the_keyboard_follows_the_arrangement_and_refuses_its_main_port`; on screen: M51) || S88 (CI run 47550336772; on screen: L64) |
+| loops_a_set_range_over_the_channel | S88 (new: Swift had none; `gpui_loops_a_set_range_over_the_channel`; on screen: M52) || S88 (CI run 47550336772) |
+| the_loop_brace_drags_on_the_ruler | S88 (new: Swift had none; `gpui_the_loop_brace_drags_on_the_ruler`; on screen: M52) || S88 (CI run 47550336772) |
+| inserts_tempo_and_meter_changes_at_the_playhead | S88 (new: Swift had none; `gpui_inserts_tempo_and_meter_changes_at_the_playhead`; on screen: M52) || S88 (CI run 47550336772) |
 
 ## Found in the owner's first hands-on test (2026-12-02)
 

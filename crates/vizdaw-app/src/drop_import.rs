@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use vizdaw_ffi::events::MeterEntryRow;
+use vizdaw_ffi::events::{EventKindRow, MeterEntryRow};
 use vizdaw_ffi::{ImportTargetRow, JobKindRow, MidiImportRequestRow};
 
 use crate::document::DocumentModel;
@@ -84,15 +84,34 @@ impl DocumentModel {
     /// imports with the defaults at `target`, each its own track(s) and
     /// undo step; the rest are audio.
     pub fn import_dropped(&mut self, paths: Vec<String>, target: ImportTargetRow) {
+        self.import_dropped_to(paths, target, target);
+    }
+
+    /// [`import_dropped`](Self::import_dropped) onto a track that is only
+    /// selected, not aimed at: MIDI files go there only when it takes
+    /// MIDI, audio files only when it takes audio, else on new tracks
+    /// (slice s88 Task 14a).
+    pub fn import_dropped_on_selected(&mut self, paths: Vec<String>, target: ImportTargetRow) {
+        let midi = self.selected_takes(target, EventKindRow::Note);
+        let audio = self.selected_takes(target, EventKindRow::AudioRegion);
+        self.import_dropped_to(paths, midi, audio);
+    }
+
+    fn import_dropped_to(
+        &mut self,
+        paths: Vec<String>,
+        midi_target: ImportTargetRow,
+        audio_target: ImportTargetRow,
+    ) {
         let (midi, audio): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| is_midi(p));
         self.drops
             .waiting
-            .extend(midi.iter().map(|p| drop_request(p, &target)));
+            .extend(midi.iter().map(|p| drop_request(p, &midi_target)));
         if self.drops.job.is_none() {
             self.start_next_drop();
         }
         if !audio.is_empty() {
-            self.import_audio_at(audio, Some(target));
+            self.import_audio_at(audio, Some(audio_target));
         }
     }
 

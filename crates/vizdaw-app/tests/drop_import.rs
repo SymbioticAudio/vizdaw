@@ -416,12 +416,17 @@ fn a_drop_on_the_strip_goes_to_the_regions_track_or_the_edit_track() {
             tick: 15_360
         }
     );
-    // Past the region (it ends at 640): the roll's edit track.
+    // Past the region (it ends at 640): the roll's edit track, a MIDI
+    // track, is only selected, so the audio file goes on a new track
+    // (slice s88 Task 14a; MIDI files go there, see
+    // `off_a_line_a_file_of_another_kind_goes_on_a_new_track`).
     assert!(m.drop_on_strip_in(DetailSlot::Pane, vec!["/a.wav".into()], at(700.), &frame));
     let edit = m
         .roll_edit_lane_in(DetailSlot::Pane)
         .expect("an edit track");
-    assert_eq!(last_target(&f).lane, Some(edit.lane));
+    assert!(m.lanes().iter().any(|l| l.id == edit.lane
+        && vizdaw_ffi::tracks::row_refusal(l, [vizdaw_ffi::EventKindRow::AudioRegion]).is_some()));
+    assert_eq!(last_target(&f).lane, None);
     assert!(!m.drop_on_strip_in(DetailSlot::Pane, vec![], at(160.), &frame));
     assert_eq!(audio_imports(&f).len(), 2, "an empty drop starts nothing");
 }
@@ -487,4 +492,60 @@ fn a_drop_with_no_roll_in_the_slot_does_nothing() {
         &frame
     ));
     assert!(f.jobs_started().is_empty());
+}
+
+// Slice s88 Task 14a, fix round 1: a track that is only selected (the
+// roll's edit track, off a region's line) gives way to a new track for a
+// file of another kind; a file aimed at a track keeps it, for the core to
+// refuse.
+
+/// [`strip_on_song`] with every track but Loop (33) a routed MIDI track.
+fn strip_with_midi_tracks() -> (Arc<FakeSession>, DocumentModel, StripFrame) {
+    let f = Arc::new(region_out_fake());
+    let mut lanes = f.lanes_of(3);
+    for l in lanes.iter_mut().filter(|l| l.id != 33) {
+        l.midi_dest = Some(5);
+    }
+    f.set_lanes(3, lanes);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(
+        EditorTarget::Sequence { seq: 3 },
+        Some(DetailEditorKind::PianoRoll),
+    );
+    let frame = StripFrame {
+        axis: TimeAxis::new(96., 0),
+        lines: m.roll_region_lines_in(DetailSlot::Pane),
+    };
+    (f, m, frame)
+}
+
+#[test]
+fn off_a_line_a_file_of_another_kind_goes_on_a_new_track() {
+    let at = |x: f32| Point {
+        x: SIDE + x,
+        y: 11.,
+    };
+    // Off the line: audio on a new track, MIDI on the edit track.
+    let (f, mut m, frame) = strip_with_midi_tracks();
+    let edit = m.roll_edit_lane_in(DetailSlot::Pane).unwrap();
+    assert_ne!(edit.lane, 33);
+    assert!(m.drop_on_strip_in(
+        DetailSlot::Pane,
+        vec!["/a.wav".into(), "/c.mid".into()],
+        at(700.),
+        &frame
+    ));
+    assert_eq!(last_target(&f).lane, None);
+    assert_eq!(imports(&f).pop().unwrap().lane, Some(edit.lane));
+    // Aimed at Loop's line: both keep Loop (the core refuses the MIDI one
+    // with its sentence).
+    let (f, mut m, frame) = strip_with_midi_tracks();
+    assert!(m.drop_on_strip_in(
+        DetailSlot::Pane,
+        vec!["/b.wav".into(), "/d.mid".into()],
+        at(160.),
+        &frame
+    ));
+    assert_eq!(last_target(&f).lane, Some(33));
+    assert_eq!(imports(&f).pop().unwrap().lane, Some(33));
 }

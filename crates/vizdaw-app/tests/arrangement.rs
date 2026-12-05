@@ -8,9 +8,9 @@ use std::sync::Arc;
 use support::demo_fake;
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
-    AutoScroll, Geometry, GridKind, GridLine, MeterBars, PageFollow, Rect, RulerSelection,
-    TimeAxis, WheelScroll, a11y_label, a11y_label_in, grid_lines, grid_lines_between, label_every,
-    sketch,
+    AutoScroll, Geometry, GridKind, GridLine, LoopBrace, LoopGrab, MeterBars, PageFollow, Rect,
+    RulerSelection, TimeAxis, WheelScroll, a11y_label, a11y_label_in, grid_lines,
+    grid_lines_between, label_every, sketch,
 };
 use vizdaw_app::editor::{Division, Snap};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow, BlockRule};
@@ -427,5 +427,129 @@ fn one_meter_table_answers_every_bar() {
     assert_eq!(
         a11y_label_in(&b, "Chords", &bars),
         a11y_label(&b, "Chords", &m)
+    );
+}
+
+fn tr(start: i64, end: i64) -> TickRange {
+    TickRange { start, end }
+}
+
+fn bars_snap() -> Snap {
+    Snap {
+        division: Division::Bar,
+        enabled: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_brace_shows_the_set_range_or_the_default_while_looping() {
+    let (set, default) = (Some(tr(BAR, 2 * BAR)), Some(tr(0, 4 * BAR)));
+    assert_eq!(
+        LoopBrace::shown(set, default, false),
+        Some((tr(BAR, 2 * BAR), true))
+    );
+    assert_eq!(
+        LoopBrace::shown(set, default, true),
+        Some((tr(BAR, 2 * BAR), true))
+    );
+    assert_eq!(
+        LoopBrace::shown(None, default, true),
+        Some((tr(0, 4 * BAR), false))
+    );
+    assert_eq!(LoopBrace::shown(None, default, false), None);
+    assert_eq!(LoopBrace::shown(None, None, true), None);
+}
+
+#[test]
+fn a_press_near_an_end_grabs_it_and_inside_grabs_the_whole() {
+    // 1 tick per point is clamped; use 384 per point: a bar is 160 points.
+    let a = TimeAxis::default();
+    let shown = Some(tr(BAR, 2 * BAR));
+    let (x0, x1) = (a.x(BAR), a.x(2 * BAR));
+    assert_eq!(LoopBrace::grab(shown, x0 - 4., &a), LoopGrab::Start);
+    assert_eq!(LoopBrace::grab(shown, x0 + 4., &a), LoopGrab::Start);
+    assert_eq!(LoopBrace::grab(shown, x1 + 4., &a), LoopGrab::End);
+    assert_eq!(LoopBrace::grab(shown, x1 - 4., &a), LoopGrab::End);
+    assert_eq!(LoopBrace::grab(shown, (x0 + x1) / 2., &a), LoopGrab::Whole);
+    assert_eq!(LoopBrace::grab(shown, x0 - 5., &a), LoopGrab::New);
+    assert_eq!(LoopBrace::grab(shown, x1 + 5., &a), LoopGrab::New);
+    assert_eq!(LoopBrace::grab(None, x0, &a), LoopGrab::New);
+    // Narrower than 2 * EDGE: the nearer end wins, End a tie.
+    let thin = Some(tr(BAR, BAR + 6 * 384));
+    assert_eq!(LoopBrace::grab(thin, a.x(BAR) + 1., &a), LoopGrab::Start);
+    assert_eq!(LoopBrace::grab(thin, a.x(BAR) + 5., &a), LoopGrab::End);
+    assert_eq!(LoopBrace::grab(thin, a.x(BAR) + 3., &a), LoopGrab::End);
+}
+
+#[test]
+fn dragging_an_end_snaps_and_never_crosses_the_other() {
+    let a = TimeAxis::default();
+    let snap = bars_snap();
+    let shown = Some(tr(BAR, 2 * BAR));
+    let m = four_four();
+    // The end, a bar and a bit later, snaps to bar 3.
+    let x = a.x(3 * BAR) + 10.;
+    assert_eq!(
+        LoopBrace::dragged(LoopGrab::End, shown, 2 * BAR, x, &a, &snap, &m),
+        Some(tr(BAR, 3 * BAR))
+    );
+    let x = a.x(BAR / 4);
+    assert_eq!(
+        LoopBrace::dragged(LoopGrab::Start, shown, BAR, x, &a, &snap, &m),
+        Some(tr(0, 2 * BAR))
+    );
+    // Onto or past the other end: empty.
+    assert_eq!(
+        LoopBrace::dragged(LoopGrab::Start, shown, BAR, a.x(2 * BAR), &a, &snap, &m),
+        None
+    );
+    assert_eq!(
+        LoopBrace::dragged(LoopGrab::End, shown, 2 * BAR, a.x(BAR / 4), &a, &snap, &m),
+        None
+    );
+}
+
+#[test]
+fn dragging_the_whole_keeps_its_length_and_stops_at_bar_one() {
+    let a = TimeAxis::default();
+    let snap = bars_snap();
+    let m = four_four();
+    let shown = Some(tr(BAR, 3 * BAR));
+    let anchor = 2 * BAR;
+    let x = a.x(anchor + BAR);
+    assert_eq!(
+        LoopBrace::dragged(LoopGrab::Whole, shown, anchor, x, &a, &snap, &m),
+        Some(tr(2 * BAR, 4 * BAR))
+    );
+    // Far to the left: stops at 0 with its length.
+    assert_eq!(
+        LoopBrace::dragged(LoopGrab::Whole, shown, anchor, a.x(0), &a, &snap, &m),
+        Some(tr(0, 2 * BAR))
+    );
+}
+
+#[test]
+fn a_new_drag_is_a_ruler_range() {
+    let a = TimeAxis::default();
+    let snap = bars_snap();
+    let m = four_four();
+    let anchor = a.tick_at(10.);
+    let x = a.x(2 * BAR);
+    assert_eq!(
+        LoopBrace::dragged(
+            LoopGrab::New,
+            Some(tr(BAR, 2 * BAR)),
+            anchor,
+            x,
+            &a,
+            &snap,
+            &m
+        ),
+        RulerSelection::range(anchor, x, &a, &snap, &m)
+    );
+    assert_eq!(
+        LoopBrace::dragged(LoopGrab::New, None, anchor, 11., &a, &snap, &m),
+        None
     );
 }

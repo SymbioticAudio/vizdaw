@@ -121,6 +121,7 @@ fn palette_is_what_is_not_on_the_bar() {
             "signature",
             "position_field",
             "edit_fields",
+            "loop_fields",
             "punch_fields",
             "dsp_load",
             "device",

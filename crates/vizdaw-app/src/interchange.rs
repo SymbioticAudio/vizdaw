@@ -307,6 +307,9 @@ impl DocumentModel {
             ));
             return;
         };
+        // A selected track that takes no MIDI gives way to new tracks
+        // (slice s88 Task 14a).
+        let target = self.selected_takes(target, vizdaw_ffi::events::EventKindRow::Note);
         let req = MidiImportRequestRow {
             path: m.read.path.clone(),
             new_project: false,
@@ -362,7 +365,7 @@ impl DocumentModel {
             .flatten()
             .or_else(|| self.last_report.clone());
         let Some(last) = last else {
-            self.status = Some(crate::report_text::NO_REPORT_YET.into());
+            self.say(crate::report_text::NO_REPORT_YET.into());
             return;
         };
         if self.last_report.as_ref() != Some(&last) {

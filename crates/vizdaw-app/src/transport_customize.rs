@@ -17,7 +17,7 @@ pub const LABEL_TOO_LONG: &str = "A label is at most 32 characters.";
 
 /// The built-in items the palette offers, in the bar's order (a readout
 /// comes large).
-fn built_ins() -> [TransportItem; 19] {
+fn built_ins() -> [TransportItem; 20] {
     use TransportItem::*;
     [
         Cluster,
@@ -33,6 +33,7 @@ fn built_ins() -> [TransportItem; 19] {
         Signature,
         PositionField,
         EditFields,
+        LoopFields,
         PunchFields,
         DspLoad,
         Device,
