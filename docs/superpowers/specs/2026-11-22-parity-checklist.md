@@ -347,11 +347,11 @@ app had neither `file.import_stems` nor `track.set_instrument`: they are new in
 
 | ID | Menu | Title | Shortcut | Menu item | Mac | Linux |
 |---|---|---|---|---|---|---|
-| surface.add | Surfaces | Add Surface |  | false | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live`, `live_pipewire`; on screen: L58) |
-| surface.remove | Surfaces | Remove Surface |  | false | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live`, `live_pipewire`; on screen: L58) |
+| surface.add | Surfaces | Add Surface |  | false | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live` and Task 9's live check on the box; on screen: L58) |
+| surface.remove | Surfaces | Remove Surface |  | false | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live` and Task 9's live check on the box; on screen: L58) |
 | surface.inject | Surfaces | Inject Surface Bytes |  | false | S9d | S9d (CI) |
-| surface.learn | Surfaces | MIDI Learn |  | false | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live`, `live_pipewire`; on screen: L58) |
-| surface.unlearn | Surfaces | Remove MIDI Learn |  | false | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live`, `live_pipewire`; on screen: L58) |
+| surface.learn | Surfaces | MIDI Learn |  | false | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live` and Task 9's live check on the box; on screen: L58) |
+| surface.unlearn | Surfaces | Remove MIDI Learn |  | false | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live` and Task 9's live check on the box; on screen: L58) |
 
 ### Settings
 
@@ -402,7 +402,7 @@ editors). The record popover is a popover, not a window.
 | Settings: Audio | Settings tab | S9a | S9a (CI; on screen: L26) |
 | Settings: Recording | Settings tab | S9a | S9a (CI; on screen: L26) |
 | Settings: Automation | Settings tab | S9a | S9a (CI; on screen: L26) |
-| Settings: Surfaces | Settings tab | S9d (on screen: M23, M24) | S9d (CI; offline fake transport; on screen: L30); live ports by the ALSA sequencer: H3 (`seq_live`, `live_pipewire`; on screen: L58) |
+| Settings: Surfaces | Settings tab | S9d (on screen: M23, M24) | S9d (CI; offline fake transport; on screen: L30); live ports by the ALSA sequencer: H3 (`seq_live` and Task 9's live check on the box; on screen: L58) |
 | Settings: Plug-ins | Settings tab | S9c | S9c (CI; no bundled EQ) |
 | Settings: Co-Producer | Settings tab | S10l (`settings_co_producer`; on screen: M37) | S10l (CI run 46851446070; on screen: L43) |
 
@@ -438,7 +438,7 @@ Maps is opened from two places.
 | Comment (`CommentSheet`) | sequence sidebar | S10n (`sheets` tests; never under the channel; on screen: M39) | S10n (CI run 46920014944; on screen: L45) |
 | Key slot (`KeySlotSheet`) | sequence sidebar | S10n (`sheets` tests, `gpui_keyboard_slots_play_and_enter_references`; never under the channel; on screen: M39) | S10n (CI run 46920014944; on screen: L45) |
 | Remove Old Co-Producer Copies? | Media Pool | S10j (`the_copies_offer_after_compact`; never under the channel; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
-| Add Surface | Settings > Surfaces | S9d (on screen: M23, M24) | S9d (CI; offline fake transport; on screen: L30); live ports by the ALSA sequencer: H3 (`seq_live`, `live_pipewire`; on screen: L58) |
+| Add Surface | Settings > Surfaces | S9d (on screen: M23, M24) | S9d (CI; offline fake transport; on screen: L30); live ports by the ALSA sequencer: H3 (`seq_live` and Task 9's live check on the box; on screen: L58) |
 
 ### Alerts and confirmations
 
@@ -448,7 +448,7 @@ Maps is opened from two places.
 | Document alert (its title is set per error) | document | S7b (`alerts` tests; on screen: `controller-checks.md` 7b) | S7b (CI run 47016753646) |
 | Replace question (MIDI import and export) | MidiSheets | S7c (`tests/import_midi.rs`, `tests/export_midi.rs`; on screen: M36) | |
 | MIDI Learn alert (title set per error) | MIDI Learn Maps | S9d (a red line in the sheet when it is open) | S9d (CI; on screen: L31) |
-| Surfaces alert (title set per error) | Settings > Surfaces | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live`, `live_pipewire`; on screen: L58) |
+| Surfaces alert (title set per error) | Settings > Surfaces | S9d | S9d (CI; offline fake transport); live ports by the ALSA sequencer: H3 (`seq_live` and Task 9's live check on the box; on screen: L58) |
 | Delete notes and copies? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | S10l (CI run 46851446070; on screen: L43) |
 | Delete all time records? | Settings > Co-Producer | S10l (`settings_co_producer`; the channel's delete asks nothing; on screen: M37) | S10l (CI run 46851446070; on screen: L43) |
 | Delete this sequence and every reference to it? | sequence sidebar | S10n (`sequences_pane` tests; on screen: M39) | S10n (CI run 46920014944; on screen: L45) |
@@ -539,7 +539,7 @@ a group of by-eye steps the GPUI app must pass.
 | Record UI and monitoring (plans 5d-1 and 5d-2) | 144–154, 158's label, 167 and 172: S8a–S9a (`gpui_arms_meters_counts_in_and_draws_the_take`; `record_popover`, `lane_inputs`, `tracks` and `settings_window` tests); 155–157: S10i; 149 and 159 by hand: M42; 144 and 145 in a new song: fixed in PR #36, as Recording (plan 5c); 147's picker when it is longer than the window: fixed in PR #36 (17148bbf; by hand: M46, L53) | S10i (CI run 46748417401); PR #36 (CI run 47071821533; by hand: L53) |
 | Automation recording, the engine (plan 5e-1) | S6a (`gpui_touch_writes_a_fader_over_the_channel`; `core-ffi/tests/autowrite.rs`; `suspend_automation_runs_from_its_menu_item`; 163–165 by hand: M42) | S6a (CI run 47016753646) |
 | Automation recording, the UI (plan 5e-2) | S6a, S9a, S10c (`the_automation_menu_sets_the_strips_mode`, `selection_reaches_the_core`, `modes_are_set_per_strip_and_for_all`, `rings_follow_the_cores_touched_targets`, `a_fader_drag_is_a_gesture_on_the_core`, `a_key_nudge_is_one_gesture`, `mode_commands_set_the_selected_strips`, `the_automation_tab_shows_swifts_rows`, `a_parameter_drag_is_heard_and_committed_once`, `the_monitor_button_has_its_tooltip`; 168's red preview and fader row: `the_preview_shows_only_while_its_target_is_written`, `an_automation_lane_opens_on_its_target`; by hand: M42) | S6a, S9a, S10c (CI run 47016753646) |
-| Control surfaces and MIDI learn (plan 5f-1) | complete (S9d); S10r: learned commands and controls with no surface listen after a launch (`learned_commands_alone_make_the_transport_at_launch`, `learned_controls_alone_make_the_transport`, `an_unfocused_sessions_controls_make_it_too`; by hand: M47) | S9d (offline transport); H3 (live ports: `seq_live`, `live_pipewire`; on screen: L58) |
+| Control surfaces and MIDI learn (plan 5f-1) | complete (S9d); S10r: learned commands and controls with no surface listen after a launch (`learned_commands_alone_make_the_transport_at_launch`, `learned_controls_alone_make_the_transport`, `an_unfocused_sessions_controls_make_it_too`; by hand: M47) | S9d (offline transport); H3 (live ports: `seq_live` and Task 9's live check on the box; on screen: L58) |
 | Bounce and export (plan 5f-2) | S7a (the sheet: `bounce` tests in vizdaw-gpui and vizdaw-app; `core-ffi/tests/bounce.rs`, `core-engine/tests/bounce.rs`, `core-media/tests/export.rs`; `gpui_bounces_the_demo_and_checks_the_file`; by ear: M42) | S7a (CI run 47016753646) |
 | External sample editor (plan 5f-3) | S10g (watcher, model, menu, chooser, stub e2e; on screen: M32) | S10g (CI run 46977203173; on screen: L38); edits at another rate: H4 (CI run 47241944906) |
 | Host-integration keyboards (plan 5f-4) | S9d (the keyboard over the channel; on screen: M24) | S9d (the keyboard over the channel) |
