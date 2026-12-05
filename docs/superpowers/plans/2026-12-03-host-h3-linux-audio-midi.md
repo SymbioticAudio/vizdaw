@@ -585,7 +585,7 @@ Today, without the box: **1 (all but its last proof), 2, 3, 6**, and Task 5's co
 
 ## Outcome
 
-Filled by Task 13 (2026-12-04). Branch `slice-h3`, merged with `origin/next` (slices 10t, H4, H5, 10r) at 09b89b4f and eb912ea7; the last code commit is f0ddf2a5 (the final review's fix wave; before it 44584bd8, Task 11's review fix, and f1020e01, Task 11). Not pushed when this was written; CI has not run on the slice yet.
+Filled by Task 13 (2026-12-04). Branch `slice-h3`, merged with `origin/next` (slices 10t, H4, H5, 10r) at 09b89b4f and eb912ea7; the last code commit is a2982971 (each untitled folder's own owner token, after the re-review); before it f0ddf2a5 (the final review's fix wave), 44584bd8 (Task 11's review fix) and f1020e01 (Task 11). Not pushed when this was written; CI has not run on the slice yet.
 
 **What was built.** Linux plays, records and monitors through PipeWire (`libpipewire` opened at run time with our own declarations, checked against the real headers by `ffi_headers`), and plays, records and hears MIDI through the ALSA sequencer (`libasound` the same way): tracks, step entry, MIDI learn, external destinations and control surfaces. The render workers are made real time by the audio group's limits or by rtkit. Settings › Audio says why there is no live audio. The Built-in Synth plays live through `core_synth::instrument` (the merge of H5). Untitled songs record to `~/Music/VizDAW/Untitled Song <n>/` (Task 11). The docs: the parity checklist's two Linux gaps and its Surfaces rows, `docs/testing/manual-checks.md` (M48, L55 to L59), the backlog (new rows and "Host track H3: review leftovers"), the README and the design's section 11 and goal 5.
 
