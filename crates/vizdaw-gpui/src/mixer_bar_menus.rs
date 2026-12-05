@@ -19,6 +19,7 @@ use crate::mixer_view::{ADD_BUS, BAR_HEIGHT, MenuEntry, MixerView, browser_popov
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
 use crate::track_headers::ADD_TRACK_ITEMS;
+use vizdaw_app::app_icon::AppIcon;
 
 /// The Add Track menu's button.
 pub const ADD_TRACK: &str = "Add Track";
@@ -190,10 +191,11 @@ fn button(
 fn track_items() -> Vec<MenuEntry> {
     ADD_TRACK_ITEMS
         .into_iter()
-        .map(|(title, id)| {
+        .map(|(title, id, kind)| {
             MenuEntry::item(title, move |window, cx| {
                 window.dispatch_action(Box::new(RunCommand::new(id)), cx);
             })
+            .with_icon(AppIcon::of_track(kind))
         })
         .collect()
 }

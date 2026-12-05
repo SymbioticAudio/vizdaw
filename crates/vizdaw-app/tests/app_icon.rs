@@ -74,12 +74,28 @@ const TABLE: &[(AppIcon, &str, IconSet, &str)] = &[
     (Rewind, "transport.rewind", A, "rewind"),
 ];
 
-/// The last four.
+/// The last twenty.
 const TABLE_TAIL: &[(AppIcon, &str, IconSet, &str)] = &[
     (FastForward, "transport.fast-forward", A, "fast-forward"),
     (AudioTrack, "track.audio", S, "track-audio"),
     (InstrumentTrack, "track.instrument", S, "instrument"),
     (MidiTrack, "track.midi", S, "midi-plug"),
+    (TempoInsert, "tempo.insert", S, "tempo-insert"),
+    (MeterInsert, "meter.insert", S, "meter-insert"),
+    (ShapeStraight, "shape.straight", S, "shape-straight"),
+    (ShapeCurved, "shape.curved", S, "shape-curved"),
+    (ShapeFlat, "shape.flat", S, "shape-flat"),
+    (ShapeFree, "shape.free", S, "shape-free"),
+    (ShapeRandom, "shape.random", S, "shape-random"),
+    (ShapeOscillator, "shape.oscillator", S, "shape-oscillator"),
+    (CurveStraight, "curve.straight", S, "curve-straight"),
+    (CurveEaseIn, "curve.ease-in", S, "curve-ease-in"),
+    (CurveEaseOut, "curve.ease-out", S, "curve-ease-out"),
+    (CurveSCurve, "curve.s-curve", S, "curve-s"),
+    (WaveSine, "wave.sine", S, "wave-sine"),
+    (WaveSquare, "wave.square", S, "wave-square"),
+    (WaveTriangle, "wave.triangle", S, "wave-triangle"),
+    (WaveSaw, "wave.saw", S, "wave-saw"),
 ];
 
 fn all_rows() -> Vec<(AppIcon, &'static str, IconSet, &'static str)> {
@@ -112,8 +128,8 @@ fn widths(svg: &str) -> Vec<f32> {
 #[test]
 fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
     let rows = all_rows();
-    assert_eq!(rows.len(), 52, "the table has one row per case");
-    assert_eq!(AppIcon::ALL.len(), 52);
+    assert_eq!(rows.len(), 68, "the table has one row per case");
+    assert_eq!(AppIcon::ALL.len(), 68);
     let listed: Vec<AppIcon> = rows.iter().map(|r| r.0).collect();
     for &i in AppIcon::ALL {
         assert_eq!(
@@ -267,7 +283,7 @@ fn every_copied_file_is_used_and_is_a_house_svg() {
         }
     }
     assert_eq!(on_disk, used);
-    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 35);
+    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 51);
     assert_eq!(used.iter().filter(|(s, _)| *s == A).count(), 16);
     for &i in AppIcon::ALL {
         let src = i.plain_source();
@@ -316,4 +332,33 @@ fn every_stroke_is_its_source_value_times_the_ratio() {
             assert!((a * 1.25 - b).abs() < 1e-4, "{i:?} at 48: {a} -> {b}");
         }
     }
+}
+
+#[test]
+fn the_menu_pictures_map_every_kind() {
+    use vizdaw_app::select_modify::{CurveKind, WaveKind};
+    use vizdaw_app::strip_chart::{LineCurve, ShapeKind};
+    assert_eq!(
+        ShapeKind::ALL.map(AppIcon::of_shape),
+        [
+            ShapeStraight,
+            ShapeCurved,
+            ShapeFlat,
+            ShapeFree,
+            ShapeRandom,
+            ShapeOscillator
+        ]
+    );
+    assert_eq!(
+        CurveKind::ALL.map(AppIcon::of_curve),
+        [CurveStraight, CurveEaseIn, CurveEaseOut, CurveSCurve]
+    );
+    assert_eq!(
+        LineCurve::ALL.map(AppIcon::of_line_curve),
+        [CurveEaseIn, CurveEaseOut, CurveSCurve]
+    );
+    assert_eq!(
+        WaveKind::ALL.map(AppIcon::of_wave),
+        [WaveSine, WaveSquare, WaveTriangle, WaveSaw]
+    );
 }

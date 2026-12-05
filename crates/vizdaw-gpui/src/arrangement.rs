@@ -991,20 +991,22 @@ fn ruler_menu(
     cx: &mut Context<DocumentWindow>,
 ) -> Vec<AnyElement> {
     let view = cx.entity().downgrade();
-    let choose = |title: &'static str, kind: MapChange| {
+    let choose = |title: &'static str, kind: MapChange, picture: AppIcon| {
         let view = view.clone();
         CascadeEntry::Item {
             title: title.into(),
             checked: false,
             enabled,
+            icon: None,
             pick: Rc::new(move |_, cx| {
                 view.update(cx, |v, cx| v.ruler_menu_choose(kind, cx)).ok();
             }),
         }
+        .with_icon(picture)
     };
     let items = vec![
-        choose(INSERT_TEMPO_CHANGE, MapChange::Tempo),
-        choose(INSERT_METER_CHANGE, MapChange::Meter),
+        choose(INSERT_TEMPO_CHANGE, MapChange::Tempo, AppIcon::TempoInsert),
+        choose(INSERT_METER_CHANGE, MapChange::Meter, AppIcon::MeterInsert),
     ];
     cascade(
         "ruler-menu",

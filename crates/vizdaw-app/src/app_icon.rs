@@ -8,6 +8,8 @@
 use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::editor::Tool;
+use crate::select_modify::{CurveKind, WaveKind};
+use crate::strip_chart::{LineCurve, ShapeKind};
 
 /// Written by `build.rs`.
 mod brand {
@@ -80,6 +82,22 @@ pub enum AppIcon {
     AudioTrack,
     InstrumentTrack,
     MidiTrack,
+    TempoInsert,
+    MeterInsert,
+    ShapeStraight,
+    ShapeCurved,
+    ShapeFlat,
+    ShapeFree,
+    ShapeRandom,
+    ShapeOscillator,
+    CurveStraight,
+    CurveEaseIn,
+    CurveEaseOut,
+    CurveSCurve,
+    WaveSine,
+    WaveSquare,
+    WaveTriangle,
+    WaveSaw,
 }
 
 macro_rules! icon_file {
@@ -146,6 +164,22 @@ impl AppIcon {
         AppIcon::AudioTrack,
         AppIcon::InstrumentTrack,
         AppIcon::MidiTrack,
+        AppIcon::TempoInsert,
+        AppIcon::MeterInsert,
+        AppIcon::ShapeStraight,
+        AppIcon::ShapeCurved,
+        AppIcon::ShapeFlat,
+        AppIcon::ShapeFree,
+        AppIcon::ShapeRandom,
+        AppIcon::ShapeOscillator,
+        AppIcon::CurveStraight,
+        AppIcon::CurveEaseIn,
+        AppIcon::CurveEaseOut,
+        AppIcon::CurveSCurve,
+        AppIcon::WaveSine,
+        AppIcon::WaveSquare,
+        AppIcon::WaveTriangle,
+        AppIcon::WaveSaw,
     ];
 
     /// Role, set and the MIT file's text. No wildcard, so a new case is
@@ -298,6 +332,62 @@ impl AppIcon {
                 icon_file!(Standard, "instrument"),
             ),
             AppIcon::MidiTrack => ("track.midi", Standard, icon_file!(Standard, "midi-plug")),
+            AppIcon::TempoInsert => (
+                "tempo.insert",
+                Standard,
+                icon_file!(Standard, "tempo-insert"),
+            ),
+            AppIcon::MeterInsert => (
+                "meter.insert",
+                Standard,
+                icon_file!(Standard, "meter-insert"),
+            ),
+            AppIcon::ShapeStraight => (
+                "shape.straight",
+                Standard,
+                icon_file!(Standard, "shape-straight"),
+            ),
+            AppIcon::ShapeCurved => (
+                "shape.curved",
+                Standard,
+                icon_file!(Standard, "shape-curved"),
+            ),
+            AppIcon::ShapeFlat => ("shape.flat", Standard, icon_file!(Standard, "shape-flat")),
+            AppIcon::ShapeFree => ("shape.free", Standard, icon_file!(Standard, "shape-free")),
+            AppIcon::ShapeRandom => (
+                "shape.random",
+                Standard,
+                icon_file!(Standard, "shape-random"),
+            ),
+            AppIcon::ShapeOscillator => (
+                "shape.oscillator",
+                Standard,
+                icon_file!(Standard, "shape-oscillator"),
+            ),
+            AppIcon::CurveStraight => (
+                "curve.straight",
+                Standard,
+                icon_file!(Standard, "curve-straight"),
+            ),
+            AppIcon::CurveEaseIn => (
+                "curve.ease-in",
+                Standard,
+                icon_file!(Standard, "curve-ease-in"),
+            ),
+            AppIcon::CurveEaseOut => (
+                "curve.ease-out",
+                Standard,
+                icon_file!(Standard, "curve-ease-out"),
+            ),
+            AppIcon::CurveSCurve => ("curve.s-curve", Standard, icon_file!(Standard, "curve-s")),
+            AppIcon::WaveSine => ("wave.sine", Standard, icon_file!(Standard, "wave-sine")),
+            AppIcon::WaveSquare => ("wave.square", Standard, icon_file!(Standard, "wave-square")),
+            AppIcon::WaveTriangle => (
+                "wave.triangle",
+                Standard,
+                icon_file!(Standard, "wave-triangle"),
+            ),
+            AppIcon::WaveSaw => ("wave.saw", Standard, icon_file!(Standard, "wave-saw")),
         }
     }
 
@@ -332,6 +422,48 @@ impl AppIcon {
             TrackKindRow::Audio => AppIcon::AudioTrack,
             TrackKindRow::Instrument => AppIcon::InstrumentTrack,
             TrackKindRow::Midi => AppIcon::MidiTrack,
+        }
+    }
+
+    /// The picture of a Strip Chart shape.
+    pub fn of_shape(kind: ShapeKind) -> AppIcon {
+        match kind {
+            ShapeKind::Straight => AppIcon::ShapeStraight,
+            ShapeKind::Curved => AppIcon::ShapeCurved,
+            ShapeKind::Flat => AppIcon::ShapeFlat,
+            ShapeKind::Free => AppIcon::ShapeFree,
+            ShapeKind::Random => AppIcon::ShapeRandom,
+            ShapeKind::Oscillator => AppIcon::ShapeOscillator,
+        }
+    }
+
+    /// The picture of a Change Values curve.
+    pub fn of_curve(kind: CurveKind) -> AppIcon {
+        match kind {
+            CurveKind::Straight => AppIcon::CurveStraight,
+            CurveKind::EaseIn => AppIcon::CurveEaseIn,
+            CurveKind::EaseOut => AppIcon::CurveEaseOut,
+            CurveKind::SCurve => AppIcon::CurveSCurve,
+        }
+    }
+
+    /// The picture of a Strip Chart line's curve (a line that is
+    /// straight is the Straight shape).
+    pub fn of_line_curve(curve: LineCurve) -> AppIcon {
+        match curve {
+            LineCurve::EaseIn => AppIcon::CurveEaseIn,
+            LineCurve::EaseOut => AppIcon::CurveEaseOut,
+            LineCurve::SCurve => AppIcon::CurveSCurve,
+        }
+    }
+
+    /// The picture of an oscillator's wave.
+    pub fn of_wave(kind: WaveKind) -> AppIcon {
+        match kind {
+            WaveKind::Sine => AppIcon::WaveSine,
+            WaveKind::Square => AppIcon::WaveSquare,
+            WaveKind::Triangle => AppIcon::WaveTriangle,
+            WaveKind::Saw => AppIcon::WaveSaw,
         }
     }
 

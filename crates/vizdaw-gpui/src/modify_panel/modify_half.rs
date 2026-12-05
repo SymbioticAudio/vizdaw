@@ -7,6 +7,7 @@
 //! [`SelectModifyModel`]: vizdaw_app::select_modify::model::SelectModifyModel
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px, rgb};
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::editing_prefs::{ROOT_NAMES, ScaleKind};
 use vizdaw_app::select_modify::{
     AmountKind, ChangeOpKind, ChangeTarget, CurveKind, GROOVE_HELP, GROOVE_LABEL, LINE_OPS,
@@ -277,11 +278,15 @@ impl ModifyPanel {
                             CURVE,
                             CURVE_WIDTH,
                             c.title(),
-                            Self::choice_rows(
+                            Self::with_icons(
+                                Self::choice_rows(
+                                    &CurveKind::ALL,
+                                    Some(c),
+                                    |k| k.title().to_owned(),
+                                    |d, k| d.set_modify_curve(k.row()),
+                                ),
                                 &CurveKind::ALL,
-                                Some(c),
-                                |k| k.title().to_owned(),
-                                |d, k| d.set_modify_curve(k.row()),
+                                AppIcon::of_curve,
                             ),
                             sc,
                             window,
@@ -295,11 +300,15 @@ impl ModifyPanel {
                             WAVE,
                             WAVE_WIDTH,
                             w.title(),
-                            Self::choice_rows(
+                            Self::with_icons(
+                                Self::choice_rows(
+                                    &WaveKind::ALL,
+                                    Some(w),
+                                    |k| k.title().to_owned(),
+                                    |d, k| d.set_modify_wave(k.row()),
+                                ),
                                 &WaveKind::ALL,
-                                Some(w),
-                                |k| k.title().to_owned(),
-                                |d, k| d.set_modify_wave(k.row()),
+                                AppIcon::of_wave,
                             ),
                             sc,
                             window,
@@ -403,11 +412,15 @@ impl ModifyPanel {
             SHAPE,
             SHAPE_WIDTH,
             shape.title(),
-            Self::choice_rows(
+            Self::with_icons(
+                Self::choice_rows(
+                    &ShapeKind::ALL,
+                    Some(shape),
+                    |k| k.title().to_owned(),
+                    |d, k| d.set_modify_line_shape(k),
+                ),
                 &ShapeKind::ALL,
-                Some(shape),
-                |k| k.title().to_owned(),
-                |d, k| d.set_modify_line_shape(k),
+                AppIcon::of_shape,
             ),
             sc,
             window,
@@ -421,11 +434,15 @@ impl ModifyPanel {
                     CURVE,
                     LINE_CURVE_WIDTH,
                     c.map_or("", LineCurve::title),
-                    Self::choice_rows(
+                    Self::with_icons(
+                        Self::choice_rows(
+                            &LineCurve::ALL,
+                            c,
+                            |k| k.title().to_owned(),
+                            |d, k| d.set_modify_line_curve(k.row()),
+                        ),
                         &LineCurve::ALL,
-                        c,
-                        |k| k.title().to_owned(),
-                        |d, k| d.set_modify_line_curve(k.row()),
+                        AppIcon::of_line_curve,
                     ),
                     sc,
                     window,
@@ -439,11 +456,15 @@ impl ModifyPanel {
                     WAVE,
                     LINE_WAVE_WIDTH,
                     w.title(),
-                    Self::choice_rows(
+                    Self::with_icons(
+                        Self::choice_rows(
+                            &WaveKind::ALL,
+                            Some(w),
+                            |k| k.title().to_owned(),
+                            |d, k| d.set_modify_line_wave(k.row()),
+                        ),
                         &WaveKind::ALL,
-                        Some(w),
-                        |k| k.title().to_owned(),
-                        |d, k| d.set_modify_line_wave(k.row()),
+                        AppIcon::of_wave,
                     ),
                     sc,
                     window,

@@ -28,6 +28,7 @@ use gpui::{
     canvas, deferred, div, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::editor::{DetailSlot, EditorTarget};
 use vizdaw_app::list::{ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte};
 use vizdaw_app::select_modify::PanelTask;
@@ -505,10 +506,15 @@ fn bar(
             .insert_kinds
             .iter()
             .map(|&k| {
-                Entry::item(k.title(), None, false, move |this, cx| {
+                let entry = Entry::item(k.title(), None, false, move |this, cx| {
                     let slot = this.list_editor.slot;
                     this.with_model(cx, |d| d.list_insert_in(slot, Some(k)));
-                })
+                });
+                match k {
+                    ListKind::Tempo => entry.with_icon(AppIcon::TempoInsert),
+                    ListKind::Meter => entry.with_icon(AppIcon::MeterInsert),
+                    _ => entry,
+                }
             })
             .collect();
         kinds = kinds.children(menu(
@@ -646,6 +652,8 @@ pub(crate) enum Entry {
         value: Option<&'static str>,
         selected: bool,
         enabled: bool,
+        /// A picture before the title.
+        icon: Option<AppIcon>,
         act: Act,
     },
     Label(String),
@@ -664,8 +672,18 @@ impl Entry {
             value,
             selected,
             enabled: true,
+            icon: None,
             act: Rc::new(act),
         }
+    }
+
+    /// The same line with `icon` before its title (no effect on a label or
+    /// a separator).
+    pub(crate) fn with_icon(mut self, picture: AppIcon) -> Self {
+        if let Entry::Item { icon, .. } = &mut self {
+            *icon = Some(picture);
+        }
+        self
     }
 
     pub(crate) fn toggle(
@@ -728,6 +746,11 @@ pub(crate) fn bar_menu(
     .with_priority(1)
     .into_any_element();
     let mut list = crate::arrangement::menu_list(id, scope);
+    // A menu with a picture keeps the check's column one width for every
+    // row, so every picture starts at one x.
+    let pictured = entries
+        .iter()
+        .any(|e| matches!(e, Entry::Item { icon: Some(_), .. }));
     for (n, e) in entries.into_iter().enumerate() {
         list = match e {
             Entry::Separator => list.child(div().h(px(1.)).my_1().bg(colors::border())),
@@ -746,21 +769,27 @@ pub(crate) fn bar_menu(
                 value,
                 selected,
                 enabled,
+                icon,
                 act,
             } => {
-                let mark = if selected || value == Some("on") {
-                    "\u{2713} "
+                let checked = selected || value == Some("on");
+                let row = div().id(("list-menu-item", n)).relative().px_3().py_1();
+                let row = if pictured {
+                    row.flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(crate::icons::check_slot(
+                            checked.then(|| "\u{2713}".into_any_element()),
+                        ))
+                        .children(icon.map(|i| crate::icons::menu_icon(scope, i)))
+                        .child(title.clone())
                 } else {
-                    "    "
+                    let mark = if checked { "\u{2713} " } else { "    " };
+                    row.child(format!("{mark}{title}"))
                 };
                 list.row(
-                    div()
-                        .id(("list-menu-item", n))
-                        .relative()
-                        .px_3()
-                        .py_1()
-                        .child(format!("{mark}{title}"))
-                        .child(scope.control_selected("menuitem", &title, enabled, value, selected))
+                    row.child(scope.control_selected("menuitem", &title, enabled, value, selected))
                         .when(!enabled, |d| d.text_color(rgb(colors::dim())))
                         .when(enabled, |d| {
                             d.cursor_pointer()

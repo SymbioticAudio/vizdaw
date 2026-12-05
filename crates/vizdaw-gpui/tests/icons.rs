@@ -18,6 +18,8 @@ use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::editor::{DetailEditorKind, PaneSide, PaneView, Tool};
 use vizdaw_app::mixer::VcaStripLabels;
 use vizdaw_app::select_modify::model::DroppedAxis;
+use vizdaw_app::select_modify::{AmountKind, CurveKind, ModifyKind, PanelTask, WaveKind};
+use vizdaw_app::strip_chart::{LineCurve, ShapeKind};
 use vizdaw_app::testing::{
     FakeCore, FakeSession, JobScript, demo_fake, ext_dest, lane_row, media_fake, mixer_fake,
     strip_row, synth_fake,
@@ -1396,14 +1398,29 @@ fn no_source_file_draws_a_stand_in_glyph() {
     }
 }
 
-/// The cases only `of_track` and `of_tool` (in `app_icon.rs`) name; every
+/// The cases only `of_track`, `of_tool`, `of_shape`, `of_curve` and
+/// `of_wave` (in `app_icon.rs`) name; every
 /// other case is named where it is drawn, `command_icon`,
 /// `SettingsTab::icon` and the Drum Grid's own tools included.
-const DRAWN_THROUGH: [(AppIcon, &str); 4] = [
+const DRAWN_THROUGH: [(AppIcon, &str); 18] = [
     (AppIcon::AudioTrack, "AppIcon::of_track"),
     (AppIcon::InstrumentTrack, "AppIcon::of_track"),
     (AppIcon::MidiTrack, "AppIcon::of_track"),
     (AppIcon::Arrow, "AppIcon::of_tool"),
+    (AppIcon::ShapeStraight, "AppIcon::of_shape"),
+    (AppIcon::ShapeCurved, "AppIcon::of_shape"),
+    (AppIcon::ShapeFlat, "AppIcon::of_shape"),
+    (AppIcon::ShapeFree, "AppIcon::of_shape"),
+    (AppIcon::ShapeRandom, "AppIcon::of_shape"),
+    (AppIcon::ShapeOscillator, "AppIcon::of_shape"),
+    (AppIcon::CurveStraight, "AppIcon::of_curve"),
+    (AppIcon::CurveEaseIn, "AppIcon::of_curve"),
+    (AppIcon::CurveEaseOut, "AppIcon::of_curve"),
+    (AppIcon::CurveSCurve, "AppIcon::of_curve"),
+    (AppIcon::WaveSine, "AppIcon::of_wave"),
+    (AppIcon::WaveSquare, "AppIcon::of_wave"),
+    (AppIcon::WaveTriangle, "AppIcon::of_wave"),
+    (AppIcon::WaveSaw, "AppIcon::of_wave"),
 ];
 
 /// Whether `AppIcon::<name>` stands in the code of the sources outside
@@ -1454,6 +1471,9 @@ fn every_icon_is_drawn_somewhere() {
             ]
             .map(AppIcon::of_track)
             .contains(&icon),
+            "AppIcon::of_shape" => ShapeKind::ALL.map(AppIcon::of_shape).contains(&icon),
+            "AppIcon::of_curve" => CurveKind::ALL.map(AppIcon::of_curve).contains(&icon),
+            "AppIcon::of_wave" => WaveKind::ALL.map(AppIcon::of_wave).contains(&icon),
             _ => [Tool::Arrow, Tool::Pencil, Tool::Eraser]
                 .map(AppIcon::of_tool)
                 .contains(&icon),
@@ -1497,4 +1517,365 @@ fn a_chosen_button_draws_its_icon_in_the_ink(cx: &mut TestAppContext) {
     assert!(s.element("button", "Arrow").selected);
     assert_eq!(colour_of(&mut s, "Arrow", AppIcon::Arrow), ink);
     assert_eq!(colour_of(&mut s, "Pencil", AppIcon::Pencil), text);
+}
+
+/// Every menu row's label, its picture (a 16 point icon whose centre is in
+/// the row, the last drawn: the menu is over what lies behind it) and
+/// that picture's colour.
+fn rows_icons(
+    elements: &[vizdaw_gpui::registry::Element],
+    icons: &[DrawnIcon],
+) -> Vec<(String, Option<AppIcon>, Hsla)> {
+    elements
+        .iter()
+        .filter(|e| e.role == "menuitem")
+        .map(|e| {
+            let pic = scenes::icons_in(icons, e.bounds)
+                .into_iter()
+                .rfind(|i| i.bounds.size == size(px(SIZE), px(SIZE)));
+            (
+                e.label.clone(),
+                pic.as_ref().map(|p| p.icon),
+                pic.map_or(Hsla::default(), |p| p.color),
+            )
+        })
+        .collect()
+}
+
+fn menu_icons(s: &mut scenes::Setup) -> Vec<(String, Option<AppIcon>, Hsla)> {
+    let (elements, icons) = (s.elements(), s.icons());
+    rows_icons(&elements, &icons)
+}
+
+/// The open menu's items, which hold exactly `kinds`' pictures, titled as
+/// they are, with `chosen` the one that is selected.
+fn shows_pictures(
+    s: &mut scenes::Setup,
+    titles: &[&str],
+    pictures: &[AppIcon],
+    chosen: &str,
+    what: &str,
+) {
+    let rows = menu_icons(s);
+    let got: Vec<(&str, Option<AppIcon>)> = rows.iter().map(|r| (&r.0[..], r.1)).collect();
+    let want: Vec<(&str, Option<AppIcon>)> = titles
+        .iter()
+        .zip(pictures)
+        .map(|(t, p)| (*t, Some(*p)))
+        .collect();
+    assert_eq!(got, want, "{what}");
+    let items: Vec<_> = s
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "menuitem")
+        .collect();
+    let selected: Vec<&str> = items
+        .iter()
+        .filter(|e| e.selected)
+        .map(|e| &e.label[..])
+        .collect();
+    assert_eq!(selected, [chosen], "{what}");
+    let icons = s.icons();
+    for item in &items {
+        let pic = scenes::icons_in(&icons, item.bounds)
+            .into_iter()
+            .rfind(|i| i.bounds.size == size(px(SIZE), px(SIZE)))
+            .unwrap();
+        // Right of the check column, left of the title.
+        assert!(
+            pic.bounds.left() >= item.bounds.left() + px(12. + 12.),
+            "{what}"
+        );
+        assert!(pic.bounds.right() <= item.bounds.right(), "{what}");
+    }
+}
+
+#[gpui::test]
+fn the_shape_menus_show_their_pictures(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::StripChart);
+    s.click("button", "Modify");
+    let shapes = ShapeKind::ALL;
+    let titles = shapes.map(ShapeKind::title);
+    let pictures = shapes.map(AppIcon::of_shape);
+    s.click("menu", "Shape");
+    shows_pictures(&mut s, &titles, &pictures, "Straight", "Shape");
+    escape(&mut s);
+    s.update_model(|d| d.update_strip_settings(|v| v.shape = ShapeKind::Curved));
+    let titles = LineCurve::ALL.map(LineCurve::title);
+    let pictures = LineCurve::ALL.map(AppIcon::of_line_curve);
+    s.click("menu", "Curve");
+    let chosen = s.model(|d| d.strip_settings().curve.title());
+    shows_pictures(&mut s, &titles, &pictures, chosen, "Curve");
+    escape(&mut s);
+    s.update_model(|d| d.update_strip_settings(|v| v.shape = ShapeKind::Oscillator));
+    let titles = WaveKind::ALL.map(WaveKind::title);
+    let pictures = WaveKind::ALL.map(AppIcon::of_wave);
+    s.click("menu", "Wave");
+    shows_pictures(&mut s, &titles, &pictures, "Sine", "Wave");
+}
+
+/// The Select and Modify panel's click on `role` `label`.
+fn panel_click(
+    s: &scenes::Setup,
+    panel: &gpui::WindowHandle<vizdaw_gpui::modify_panel::ModifyPanel>,
+    role: &str,
+    label: &str,
+) {
+    let at = panel
+        .read_with(&s.cx, |v, _| {
+            v.registry()
+                .borrow()
+                .elements()
+                .iter()
+                .find(|e| e.role == role && e.label == label)
+                .unwrap_or_else(|| panic!("no {role} {label:?}"))
+                .bounds
+                .center()
+        })
+        .unwrap();
+    let mut pcx = VisualTestContext::from_window((*panel).into(), &s.cx.cx);
+    pcx.simulate_click(at, gpui::Modifiers::none());
+    pcx.run_until_parked();
+}
+
+fn panel_menu(
+    s: &scenes::Setup,
+    panel: &gpui::WindowHandle<vizdaw_gpui::modify_panel::ModifyPanel>,
+) -> (Vec<vizdaw_gpui::registry::Element>, Vec<DrawnIcon>) {
+    panel
+        .read_with(&s.cx, |v, _| {
+            let r = v.registry().borrow();
+            (r.elements().to_vec(), r.icons().to_vec())
+        })
+        .unwrap()
+}
+
+fn open_panel(
+    cx: &mut TestAppContext,
+    set: impl FnOnce(&mut vizdaw_app::DocumentModel),
+) -> (
+    scenes::Setup,
+    gpui::WindowHandle<vizdaw_gpui::modify_panel::ModifyPanel>,
+) {
+    let mut s = scenes::document(cx, vizdaw_app::testing::editor_fake());
+    s.update_model(|d| {
+        d.open_modify(PanelTask::Change, None);
+        set(d);
+    });
+    let doc = s.doc();
+    s.cx.update(|_, cx| vizdaw_gpui::modify_panel::open_modify_panel(doc, cx));
+    s.cx.run_until_parked();
+    let panel = s
+        .app
+        .read_with(&s.cx, |a, _| a.modify_panel_of(doc).map(|w| w.handle))
+        .and_then(|h| h.downcast::<vizdaw_gpui::modify_panel::ModifyPanel>())
+        .expect("the panel");
+    (s, panel)
+}
+
+fn panel_pictures(
+    s: &scenes::Setup,
+    panel: &gpui::WindowHandle<vizdaw_gpui::modify_panel::ModifyPanel>,
+    menu: &str,
+    titles: &[&str],
+    pictures: &[AppIcon],
+    chosen: &str,
+) {
+    panel_click(s, panel, "menu", menu);
+    let (elements, icons) = panel_menu(s, panel);
+    let rows = rows_icons(&elements, &icons);
+    let want: Vec<(String, Option<AppIcon>)> = titles
+        .iter()
+        .zip(pictures)
+        .map(|(t, p)| (t.to_string(), Some(*p)))
+        .collect();
+    let got: Vec<_> = rows.iter().map(|r| (r.0.clone(), r.1)).collect();
+    assert_eq!(got, want, "{menu}");
+    let selected: Vec<&str> = elements
+        .iter()
+        .filter(|e| e.role == "menuitem" && e.selected)
+        .map(|e| &e.label[..])
+        .collect();
+    assert_eq!(selected, [chosen], "{menu}");
+    // Close it again by choosing the one that is chosen.
+    panel_click(s, panel, "menuitem", chosen);
+}
+
+#[gpui::test]
+fn the_modify_panels_menus_show_their_pictures(cx: &mut TestAppContext) {
+    // Change Values with a line amount: its Curve; with an oscillator,
+    // its Wave.
+    let (s, panel) = open_panel(cx, |d| d.set_modify_amount(AmountKind::Line));
+    panel_pictures(
+        &s,
+        &panel,
+        "Curve",
+        &CurveKind::ALL.map(CurveKind::title),
+        &CurveKind::ALL.map(AppIcon::of_curve),
+        "Straight",
+    );
+    let (s, panel) = open_panel(cx, |d| d.set_modify_amount(AmountKind::Oscillator));
+    panel_pictures(
+        &s,
+        &panel,
+        "Wave",
+        &WaveKind::ALL.map(WaveKind::title),
+        &WaveKind::ALL.map(AppIcon::of_wave),
+        "Sine",
+    );
+    // Strip Chart Line: Shape, then Curve (Curved), then Wave.
+    let (s, panel) = open_panel(cx, |d| d.set_modify_kind(ModifyKind::Line));
+    panel_pictures(
+        &s,
+        &panel,
+        "Shape",
+        &ShapeKind::ALL.map(ShapeKind::title),
+        &ShapeKind::ALL.map(AppIcon::of_shape),
+        "Straight",
+    );
+    let (s, panel) = open_panel(cx, |d| {
+        d.set_modify_kind(ModifyKind::Line);
+        d.set_modify_line_shape(ShapeKind::Curved);
+    });
+    panel_pictures(
+        &s,
+        &panel,
+        "Curve",
+        &LineCurve::ALL.map(LineCurve::title),
+        &LineCurve::ALL.map(AppIcon::of_line_curve),
+        "Ease Out",
+    );
+    let (s, panel) = open_panel(cx, |d| {
+        d.set_modify_kind(ModifyKind::Line);
+        d.set_modify_line_shape(ShapeKind::Oscillator);
+    });
+    panel_pictures(
+        &s,
+        &panel,
+        "Wave",
+        &WaveKind::ALL.map(WaveKind::title),
+        &WaveKind::ALL.map(AppIcon::of_wave),
+        "Sine",
+    );
+}
+
+#[gpui::test]
+fn the_ruler_and_list_menus_show_insert_icons(cx: &mut TestAppContext) {
+    let mut s = scenes::arrangement(cx);
+    right_click_ruler(&mut s);
+    let rows = menu_icons(&mut s);
+    let got: Vec<_> = rows.iter().map(|r| (&r.0[..], r.1)).collect();
+    assert_eq!(
+        got,
+        [
+            ("Insert Tempo Change", Some(AppIcon::TempoInsert)),
+            ("Insert Meter Change", Some(AppIcon::MeterInsert))
+        ]
+    );
+    let mut s = scenes::editor(cx, DetailEditorKind::List);
+    s.click("button", "Insert Kind");
+    let rows = menu_icons(&mut s);
+    let held = |t: &str| {
+        rows.iter()
+            .find(|r| r.0 == t)
+            .unwrap_or_else(|| panic!("{t}"))
+            .1
+    };
+    assert_eq!(held("Tempo"), Some(AppIcon::TempoInsert));
+    assert_eq!(held("Meter and Key"), Some(AppIcon::MeterInsert));
+    assert_eq!(held("Note"), None);
+}
+
+/// A right press and release in the ruler, 120 points into the canvas.
+fn right_click_ruler(s: &mut scenes::Setup) {
+    let c = s.element("group", "Arrangement").bounds.origin;
+    let at = point(c.x + px(120.), c.y + px(10.));
+    s.cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    s.cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    s.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_add_track_menus_show_the_track_kinds(cx: &mut TestAppContext) {
+    let kinds = [
+        ("New Audio Track", Some(AppIcon::AudioTrack)),
+        ("New Instrument Track", Some(AppIcon::InstrumentTrack)),
+        ("New MIDI Track", Some(AppIcon::MidiTrack)),
+    ];
+    let mut s = scenes::arrangement(cx);
+    s.click("button", "Add Track");
+    let rows = menu_icons(&mut s);
+    let got: Vec<_> = rows.iter().map(|r| (&r.0[..], r.1)).collect();
+    assert_eq!(got, kinds, "the header row's menu");
+    escape(&mut s);
+    let mut s = scenes::mix(cx);
+    s.click("button", "Add Track");
+    let rows = menu_icons(&mut s);
+    let got: Vec<_> = rows.iter().map(|r| (&r.0[..], r.1)).collect();
+    assert_eq!(got, kinds, "the mixer bar's menu");
+}
+
+#[gpui::test]
+fn a_disabled_menu_row_draws_a_disabled_icon(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, armed_fake());
+    s.update_model(|d| d.toggle_record().unwrap());
+    right_click_ruler(&mut s);
+    let rows = menu_icons(&mut s);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (title, icon, colour) in &rows {
+        assert!(icon.is_some(), "{title}");
+        assert_eq!(*colour, Hsla::from(rgb(colors::disabled())), "{title}");
+    }
+    escape(&mut s);
+    s.update_model(|d| d.toggle_record().unwrap());
+    right_click_ruler(&mut s);
+    for (title, icon, colour) in menu_icons(&mut s) {
+        assert!(icon.is_some(), "{title}");
+        assert_eq!(colour, Hsla::from(rgb(colors::text())), "{title}");
+    }
+}
+
+/// The Operation menu's rows as the app drew them before menu rows could
+/// hold a picture: each starts at x 342 and is 158 wide and 27.5 high.
+/// The title is part of the row's text, so its left edge and the row's
+/// width move together.
+#[gpui::test]
+fn a_menu_row_without_an_icon_is_as_before(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::StripChart);
+    s.click("button", "Modify");
+    s.click("menu", "Operation");
+    let rows = menu_icons(&mut s);
+    assert!(rows.len() > 1);
+    assert!(rows.iter().all(|r| r.1.is_none()), "{rows:?}");
+    for e in s.elements().into_iter().filter(|e| e.role == "menuitem") {
+        assert_eq!(
+            (e.bounds.left(), e.bounds.size),
+            (px(342.), size(px(158.), px(27.5))),
+            "{}",
+            e.label
+        );
+    }
+}
+
+#[gpui::test]
+fn the_pictures_start_at_one_x_whether_checked_or_not(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::StripChart);
+    s.click("button", "Modify");
+    s.click("menu", "Shape");
+    let (elements, icons) = (s.elements(), s.icons());
+    let items: Vec<_> = elements.iter().filter(|e| e.role == "menuitem").collect();
+    assert!(items.iter().any(|e| e.selected) && items.iter().any(|e| !e.selected));
+    let lefts: Vec<_> = items
+        .iter()
+        .map(|e| {
+            scenes::icons_in(&icons, e.bounds)
+                .into_iter()
+                .rfind(|i| i.bounds.size == size(px(SIZE), px(SIZE)))
+                .unwrap()
+                .bounds
+                .left()
+                - e.bounds.left()
+        })
+        .collect();
+    assert!(lefts.iter().all(|l| *l == lefts[0]), "{lefts:?}");
 }

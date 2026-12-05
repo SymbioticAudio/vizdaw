@@ -92,6 +92,7 @@ fn eq_items(p: &PluginPrefs, read: bool) -> Vec<CascadeEntry> {
         title,
         checked,
         enabled: true,
+        icon: None,
         pick: pick_eq(choice),
     };
     let mut items = vec![];

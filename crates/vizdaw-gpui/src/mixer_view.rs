@@ -4099,6 +4099,8 @@ pub(crate) enum MenuEntry {
         enabled: bool,
         /// A colour swatch before the title (Colour ▸).
         swatch: Option<Rgba>,
+        /// A picture before the title.
+        icon: Option<AppIcon>,
         pick: Pick,
     },
     Separator,
@@ -4120,8 +4122,18 @@ impl MenuEntry {
             checked: false,
             enabled: true,
             swatch: None,
+            icon: None,
             pick: Box::new(pick),
         }
+    }
+
+    /// The same item with `icon` before its title (no effect on a
+    /// separator or a submenu).
+    pub(crate) fn with_icon(mut self, picture: AppIcon) -> Self {
+        if let MenuEntry::Item { icon, .. } = &mut self {
+            *icon = Some(picture);
+        }
+        self
     }
 
     fn submenu(title: impl Into<String>, enabled: bool, items: Vec<MenuEntry>) -> Self {
@@ -4518,6 +4530,11 @@ fn menu_rows(
 ) -> PopupList {
     let t = tokens();
     let mut list = crate::arrangement::menu_list(id, scope);
+    // A menu with a picture keeps the check's column one width for every
+    // row, so every picture starts at one x.
+    let pictured = items
+        .iter()
+        .any(|e| matches!(e, MenuEntry::Item { icon: Some(_), .. }));
     let row_div = |row: usize, enabled: bool| {
         div()
             .id(("mixer-menu-item", row))
@@ -4539,14 +4556,18 @@ fn menu_rows(
                 checked,
                 enabled,
                 swatch,
+                icon,
                 pick,
             } => {
                 let closing = view.downgrade();
+                let check = || checked.then(|| icons::icon(scope, AppIcon::Confirm, icons::SMALL));
                 let mut el = row_div(row, enabled)
                     // Empty when not checked: the gap after it stays.
-                    .child(div().flex_none().children(
-                        checked.then(|| icons::icon(scope, AppIcon::Confirm, icons::SMALL)),
-                    ))
+                    .when(!pictured, |d| d.child(div().flex_none().children(check())))
+                    .when(pictured, |d| {
+                        d.child(div().flex_none().w(px(icons::SMALL)).children(check()))
+                    })
+                    .children(icon.map(|i| icons::menu_icon(scope, i)))
                     .children(swatch.map(|c| div().flex_none().size(px(8.)).rounded_full().bg(c)))
                     .child(title.clone())
                     .child(scope.control_selected("menuitem", &title, enabled, None, checked));

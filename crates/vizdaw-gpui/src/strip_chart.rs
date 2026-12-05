@@ -1048,6 +1048,7 @@ fn row_menu(
         title: title.unwrap_or_else(|| lane.title(names)),
         checked: lane == current,
         enabled: true,
+        icon: None,
         pick: Rc::new(act(Rc::new(move |d: &mut DocumentModel| {
             d.set_strip_row(slot, i, lane)
         }))),
@@ -1123,6 +1124,7 @@ fn row_menu(
         title: ADD_ROW.into(),
         checked: false,
         enabled: n < MAX_ROWS,
+        icon: None,
         pick: Rc::new(act(Rc::new(move |d: &mut DocumentModel| {
             d.add_strip_row(slot)
         }))),
@@ -1131,6 +1133,7 @@ fn row_menu(
         title: REMOVE_ROW.into(),
         checked: false,
         enabled: n > 1,
+        icon: None,
         pick: Rc::new(act(Rc::new(move |d: &mut DocumentModel| {
             d.remove_strip_row(slot, i)
         }))),
@@ -1588,14 +1591,29 @@ fn pick<T: Copy + PartialEq + 'static>(
     current: T,
     set: fn(&mut StripChartSettings, T),
 ) -> (String, Vec<Entry>) {
+    pick_with(slot, list, current, set, None)
+}
+
+/// [`pick`] with the picture `of` each choice before its title.
+fn pick_with<T: Copy + PartialEq + 'static>(
+    slot: ChartSlot,
+    list: Vec<(String, T)>,
+    current: T,
+    set: fn(&mut StripChartSettings, T),
+    of: Option<fn(T) -> AppIcon>,
+) -> (String, Vec<Entry>) {
     let title = title_of(&list, current);
     let entries = list
         .into_iter()
         .map(|(title, v)| {
-            Entry::item(&title, None, v == current, move |this, cx| {
+            let entry = Entry::item(&title, None, v == current, move |this, cx| {
                 this.chart_mut(slot).close_menu();
                 this.with_model(cx, |d| d.update_strip_settings(|s| set(s, v)));
-            })
+            });
+            match of {
+                Some(of) => entry.with_icon(of(v)),
+                None => entry,
+            }
         })
         .collect();
     (title, entries)
@@ -1699,16 +1717,34 @@ fn bar(
     }
     if !shapeless(&s) {
         let list = titled(&ShapeKind::ALL, ShapeKind::title);
-        let (t, e) = pick(slot, list, s.shape, |s, v| s.shape = v);
+        let (t, e) = pick_with(
+            slot,
+            list,
+            s.shape,
+            |s, v| s.shape = v,
+            Some(AppIcon::of_shape),
+        );
         row = add(row, ChartMenu::Shape, SHAPE, &t, &t, 110., e, scope);
         if s.shape == ShapeKind::Curved {
             let list = titled(&LineCurve::ALL, LineCurve::title);
-            let (t, e) = pick(slot, list, s.curve, |s, v| s.curve = v);
+            let (t, e) = pick_with(
+                slot,
+                list,
+                s.curve,
+                |s, v| s.curve = v,
+                Some(AppIcon::of_line_curve),
+            );
             row = add(row, ChartMenu::Curve, CURVE, &t, &t, 100., e, scope);
         }
         if s.shape == ShapeKind::Oscillator {
             let list = titled(&WaveKind::ALL, WaveKind::title);
-            let (t, e) = pick(slot, list, s.wave, |s, v| s.wave = v);
+            let (t, e) = pick_with(
+                slot,
+                list,
+                s.wave,
+                |s, v| s.wave = v,
+                Some(AppIcon::of_wave),
+            );
             row = add(row, ChartMenu::Wave, WAVE, &t, &t, 90., e, scope);
             let list = titled(&PeriodKind::ALL, PeriodKind::title);
             let (t, e) = pick(slot, list, s.period, |s, v| s.period = v);
