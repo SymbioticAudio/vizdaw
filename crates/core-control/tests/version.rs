@@ -6,9 +6,9 @@ fn bundle_and_crate_versions_agree() {
 
     let script = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../scripts/make-app.sh"
+        "/../../scripts/make-gpui-app.sh"
     ))
-    .expect("read scripts/make-app.sh");
+    .expect("read scripts/make-gpui-app.sh");
     for line in script
         .lines()
         .filter(|l| l.contains("CFBundleShortVersionString"))
@@ -20,15 +20,19 @@ fn bundle_and_crate_versions_agree() {
     }
     assert!(
         script.contains("CFBundleShortVersionString"),
-        "make-app.sh must write CFBundleShortVersionString"
+        "make-gpui-app.sh must write CFBundleShortVersionString"
     );
     assert!(
         script.contains("[workspace.package]") && script.contains("Cargo.toml"),
-        "make-app.sh must read the version from the workspace Cargo.toml"
+        "make-gpui-app.sh must read the version from the workspace Cargo.toml"
+    );
+    assert!(
+        script.contains("org.vizdaw.VizDAW"),
+        "make-gpui-app.sh must name the packaged bundle org.vizdaw.VizDAW"
     );
     assert!(
         !script.contains("<string>0."),
-        "literal 0.x version in make-app.sh"
+        "literal 0.x version in make-gpui-app.sh"
     );
 
     let root = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"))

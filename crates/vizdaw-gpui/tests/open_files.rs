@@ -305,6 +305,11 @@ fn the_desktop_entry_names_what_arguments_open() {
     assert_eq!(value("Exec"), "vizdaw-gpui %F");
     assert_eq!(value("Terminal"), "false");
     assert_eq!(value("Categories"), "AudioVideo;Audio;Music;");
+    // The menu's icon and the panel's: the window's WM_CLASS (X11) or app id
+    // (Wayland) is APP_ID, which StartupWMClass must name.
+    assert_eq!(value("Icon"), vizdaw_gpui::APP_ID);
+    assert_eq!(value("StartupWMClass"), vizdaw_gpui::APP_ID);
+    assert_eq!(value("Comment"), "Record, edit and mix MIDI and audio");
     let types: Vec<&str> = value("MimeType")
         .strip_suffix(';')
         .expect("a list ends with ;")
@@ -330,4 +335,50 @@ fn the_desktop_entry_names_what_arguments_open() {
             vizdaw_app::open_files::argument_file(std::ffi::OsStr::new(&file), Path::new("/x"));
         assert_eq!(opened, Some(Path::new("/x").join(&file)), "{glob}");
     }
+}
+
+/// Every window the app opens carries APP_ID (H6 Task 4, F8): each
+/// `WindowOptions {` in `src` goes to `open_app_window`, which puts the id in
+/// the options (Wayland reads it) and sets it on the open window (X11's
+/// WM_CLASS). No file opens a window with GPUI's `open_window` directly.
+#[test]
+fn every_window_has_the_app_id() {
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                rust_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    let helper = src.join("app_window.rs");
+    let mut sites = 0;
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        let name = f.strip_prefix(&src).unwrap().display().to_string();
+        if *f == helper {
+            continue;
+        }
+        let options = text.matches("WindowOptions {").count();
+        let opened = text.matches("open_app_window(").count();
+        assert_eq!(
+            options, opened,
+            "{name}: {options} WindowOptions, {opened} open_app_window"
+        );
+        assert!(
+            !text.contains(".open_window("),
+            "{name} opens a window without open_app_window"
+        );
+        sites += options;
+    }
+    assert!(sites >= 11, "only {sites} windows found");
+    let helper = std::fs::read_to_string(&helper).expect("src/app_window.rs");
+    assert!(helper.contains("options.app_id = Some(APP_ID.into());"));
+    assert!(helper.contains("window.set_app_id(APP_ID)"));
+    assert_eq!(vizdaw_gpui::APP_ID, "org.vizdaw.VizDAW");
 }

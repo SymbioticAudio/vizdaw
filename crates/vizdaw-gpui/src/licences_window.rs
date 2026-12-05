@@ -252,7 +252,8 @@ pub fn open_licences(cx: &mut App) {
         cx.set_global(OpenWindow(None));
     }
     let bounds = Bounds::centered(None, size(px(OPEN_WIDTH), px(OPEN_HEIGHT)), cx);
-    let opened = cx.open_window(
+    let opened = crate::open_app_window(
+        cx,
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),

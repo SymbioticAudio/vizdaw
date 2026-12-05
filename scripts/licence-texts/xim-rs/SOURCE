@@ -1,0 +1,4 @@
+# The MIT text of xim-ctext 0.3.0 and xim-parser 0.2.1 (the git checkout the build pins has the file at the repository root), copied 2026-12-04.
+url=https://github.com/Riey/xim-rs
+commit=16f35a2c881b815a2b6cdfd6687988e84f8447d8
+path=LICENSE

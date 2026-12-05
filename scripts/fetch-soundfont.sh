@@ -2,6 +2,8 @@
 # Fetches the General MIDI SoundFont the Built-in Synth plays into
 # target/soundfont/out, with its licence text and SOURCE.txt (host track H5).
 # Usage: scripts/fetch-soundfont.sh   (no arguments; macOS and Linux)
+# VIZDAW_SOUNDFONT_BASE replaces target/soundfont (scripts/package-linux.sh
+# --in-container keeps its own; scripts/third-party-notices.sh reads the same).
 #
 # The archive is Debian's pristine upstream tarball, checked against ARCHIVE_SHA256
 # before anything is unpacked. Only the GM font and the licence file are kept.
@@ -22,7 +24,7 @@ URLS=(
 )
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-base="$root/target/soundfont"
+base="${VIZDAW_SOUNDFONT_BASE:-$root/target/soundfont}"
 out="$base/out"
 archive="$base/$ARCHIVE"
 

@@ -1,0 +1,4 @@
+# MIT text of the MIT-only crates of the objc2 family (the published packages have none), copied 2026-11-18.
+# The commit is the one objc2 0.6.5 was published from.
+url=https://github.com/madsmtm/objc2
+commit=d7d2fa23ceaa5e6096c923b081040e5d81b3b9df
