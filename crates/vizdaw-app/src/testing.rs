@@ -5937,6 +5937,8 @@ struct CoreState {
     audio_settings: Option<AudioSettingsRow>,
     /// What `audio_input_device_list` answers (default none, as off macOS).
     input_devices: Vec<vizdaw_ffi::host::InputDeviceRow>,
+    /// What `audio_unavailable` answers (default `None`: there is audio).
+    audio_unavailable: Option<String>,
     /// What `default_eq_note` answers.
     eq_note: Option<String>,
     /// What `eq_choices` answers.
@@ -6124,6 +6126,11 @@ impl FakeCore {
     /// What `audio_input_device_list` answers from now on.
     pub fn set_input_devices(&self, devices: Vec<vizdaw_ffi::host::InputDeviceRow>) {
         self.st().input_devices = devices;
+    }
+
+    /// What `audio_unavailable` answers from now on.
+    pub fn set_audio_unavailable(&self, why: Option<String>) {
+        self.st().audio_unavailable = why;
     }
 
     /// Makes the next `call` answer `e` (queued).
@@ -6625,6 +6632,9 @@ impl CoreCalls for FakeCore {
     }
     fn audio_input_device_list(&self) -> Vec<vizdaw_ffi::host::InputDeviceRow> {
         self.source("audio_input_device_list", |s| s.input_devices.clone())
+    }
+    fn audio_unavailable(&self) -> Option<String> {
+        self.source("audio_unavailable", |s| s.audio_unavailable.clone())
     }
     fn set_automation_settings(
         &self,

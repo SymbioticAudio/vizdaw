@@ -776,7 +776,15 @@ fn an_untitled_projects_copies_go_to_the_trash() {
     let copy = PathBuf::from(p.s.open_external(p.second).unwrap().path);
     // <scratch package>/Media/Edits/<copy>
     let scratch = copy.ancestors().nth(3).unwrap().to_path_buf();
-    assert!(copy.is_file() && scratch.extension().is_some_and(|e| e == "vizdaw"));
+    assert!(copy.is_file());
+    assert!(
+        scratch
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("Untitled Song "),
+        "{scratch:?}"
+    );
     p.s.close().unwrap();
     assert!(!scratch.exists(), "the scratch package is removed");
     assert!(

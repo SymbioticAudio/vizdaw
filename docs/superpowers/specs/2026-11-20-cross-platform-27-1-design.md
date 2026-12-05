@@ -15,7 +15,7 @@ The original design (2026-10-15) aimed for "a native modern Mac UI" and listed W
 2. **One interface in GPUI** (https://gpui.rs/, Apache-2.0), all in Rust, calling the core directly. **(owner: "let's try with GPUI")**
 3. **Platforms at 27.1.0: macOS and Linux.** (controller's call; owner did not object) Windows follows as soon as both are solid, on the same interface.
 4. **Plug-in formats:** AU on macOS only (existing host in `platform-macos`); CLAP and VST3 on every platform. VST3 is new (backlog row "VST3 hosting"). (controller's call, from the backlog's existing 27.1.0 schedule)
-5. **Linux audio and MIDI through PipeWire; plug-in windows on X11, and in Wayland sessions through XWayland (the app runs as X11 when `DISPLAY` is set); native-Wayland plug-in windows are a 27.x item.** (owner, 2026-11-03, backlog row "Linux app"; amended (owner, 2026-11-24, D2))
+5. **Linux audio through PipeWire, and MIDI through the ALSA sequencer (amended 2026-12-03, host track H3; see section 11); plug-in windows on X11, and in Wayland sessions through XWayland (the app runs as X11 when `DISPLAY` is set); native-Wayland plug-in windows are a 27.x item.** (owner, 2026-11-03, backlog row "Linux app"; amended (owner, 2026-11-24, D2))
 6. **Song format compatibility:** a project saved by the Swift test build opens in 27.1.0 unchanged (format v11 at the time of writing; any bump follows the usual migration rules).
 
 ## 2a. Owner rulings (2026-11-20)
@@ -129,4 +129,4 @@ Built at the start of phase 2 from the Swift app's feature set: every menu comma
 - How core-app is split into modules.
 - Packaging formats on Linux (Flatpak, AppImage, .deb).
 - The order of features within phase 2.
-- Whether PipeWire is used natively or through its JACK interface.
+- Whether PipeWire is used natively or through its JACK interface. **Decided (2026-12-03, host track H3): natively.** VizDAW opens `libpipewire` at run time with its own declarations, and makes its own links. **MIDI goes through the ALSA sequencer, not PipeWire** (the sequencer has kernel timestamps and scheduling outside the audio cycle, works without an audio graph, and PipeWire shows its ports to other programs): goal 5's "through PipeWire" is amended to say so for MIDI.

@@ -8,7 +8,7 @@
 //!   session is owed, the port transport (Ruling 10), the 2 s check, the
 //!   focused session's [`Mapper`], the learned commands and the waiting
 //!   learn.
-//! - The input queue ([`input`]) has its own lock and never waits: CoreMIDI's
+//! - The input queue ([`input`]) has its own lock and never waits: the MIDI
 //!   thread pushes into it.
 //! - The claims ([`takes`], Ruling 17) are a `RwLock` the registry rewrites
 //!   on every surface, map, learn or focus change; the lanes and note input
@@ -722,7 +722,7 @@ fn claims() -> Option<Arc<Claims>> {
 }
 
 /// The set the last swap replaced, kept until the next one (final
-/// re-review N-a): a reader on CoreMIDI's thread that still holds a clone
+/// re-review N-a): a reader on the MIDI thread that still holds a clone
 /// then only lets go of a count, and the set is freed here, by the thread
 /// that publishes.
 static RETIRED: Mutex<Option<Arc<Claims>>> = Mutex::new(None);
@@ -1647,7 +1647,7 @@ impl Registry {
             self.send(i, &bye);
         }
         self.quit = true;
-        // Dropping the CoreMIDI transport joins its sender after its last
+        // Dropping the system's transport joins its sender after its last
         // drain, so the goodbye leaves before the app exits. The fake one
         // stays, so `debug_sent` reads the goodbye.
         #[cfg(not(feature = "test-hooks"))]
@@ -1875,11 +1875,11 @@ fn new_ports() -> Box<dyn Ports> {
         if crate::host::offline_mode() {
             return Box::new(ports::FakePorts::default());
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            Box::new(ports::CoreMidiPorts::new())
+            Box::new(ports::SystemPorts::new())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             Box::new(ports::NoPorts)
         }
@@ -2325,7 +2325,7 @@ static INPUT: Mutex<Queue> = Mutex::new(Queue {
 });
 
 /// Messages lost because a lock was held: the queue being taken, the
-/// claims or the CoreMIDI name map being rewritten (Task 7 review M3).
+/// claims or the system transport's name map being rewritten (Task 7 review M3).
 pub(crate) static INPUT_BUSY: AtomicU64 = AtomicU64::new(0);
 
 /// Whether surfaces or learn take `bytes` from the port with this key
@@ -2338,12 +2338,12 @@ pub(crate) fn takes(port: SourceKey, bytes: &[u8]) -> bool {
     claims().is_some_and(|c| c.takes(port, bytes))
 }
 
-/// Raw input from a port (CoreMIDI's surfaces listener), by its full name
+/// Raw input from a port (the system's surfaces listener), by its full name
 /// and the short one that means it, if any: queued with its host time (0:
 /// now) when a surface, a learn or a map listens to it; never waits. True when one listens.
 #[cfg_attr(
-    any(feature = "test-hooks", not(target_os = "macos")),
-    allow(dead_code) // Only CoreMIDI's sink calls it; tests inject.
+    any(feature = "test-hooks", not(any(target_os = "macos", target_os = "linux"))),
+    allow(dead_code) // Only the system's sink calls it; tests inject.
 )]
 pub(crate) fn input(port: &str, short: Option<&str>, bytes: &[u8], host_ns: u64) -> bool {
     push(port, short, bytes, host_ns, false)
@@ -2816,12 +2816,15 @@ fn ports_row(sources: Vec<MidiPortInfo>, destinations: Vec<MidiPortInfo>) -> Sur
 
 /// The system's ports, before the transport exists.
 fn system_ports() -> SurfacePortsRow {
-    #[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        not(feature = "test-hooks")
+    ))]
     {
         if !crate::host::offline_mode() {
             return ports_row(
-                platform_macos::midi::list_sources(),
-                platform_macos::midi::list_destinations(),
+                crate::platform::midi::list_sources(),
+                crate::platform::midi::list_destinations(),
             );
         }
     }
@@ -3001,7 +3004,7 @@ pub fn debug_sent(port: &str) -> Vec<Vec<u8>> {
     with_fake(|f| f.take_sent(port))
 }
 
-/// Raw input from `port`, as CoreMIDI's surfaces listener gives it (host
+/// Raw input from `port`, as the system's surfaces listener gives it (host
 /// time 0): queued only when something listens (final re-review: the I1
 /// test's hardware stand-in).
 #[cfg(feature = "test-hooks")]

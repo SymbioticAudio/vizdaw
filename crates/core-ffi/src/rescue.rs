@@ -1,16 +1,20 @@
 //! Recordings of untitled projects that were not closed (slice 10r Task
-//! 1): at launch, the takes a crashed VizDAW left in its scratch packages
-//! are moved out of the temporary folder into a folder of their own under
-//! the support folder. Nothing is replaced, nothing goes to the Trash, and
-//! an original goes only once its copy is whole and on disk.
+//! 1): at launch, the takes a crashed VizDAW left in its untitled songs'
+//! packages ("Untitled Song <n>" in the music folder's `VizDAW`,
+//! [`crate::media::scratch_parent`]) are moved into a folder of their own
+//! under the support folder. Nothing is replaced, nothing goes to the
+//! Trash, and an original goes only once its copy is whole and on disk. A
+//! package left with nothing but VizDAW's own files then goes.
 //!
-//! Two VizDAWs may start at once. Renaming the package to a name of this
-//! process is the claim: only one rename can win. A VizDAW that dies after
-//! its claim leaves a dead pid's package again, for the next launch.
+//! Two VizDAWs may start at once. Renaming the package's owner file
+//! ([`crate::media::OWNER_PREFIX`]) to this process's name is the claim:
+//! the dead VizDAW's name is gone after the first rename, so only one can
+//! win. A VizDAW that dies after its claim leaves a dead pid's owner file
+//! again, for the next launch.
 
 use crate::durable::{make_dir, place_by_copy, refuse_taken, sync_dir};
 use crate::error::VizError;
-use crate::media::{CLOSED, UNTITLED_DIR};
+use crate::media::{CLOSED, OWNER_PREFIX, new_owner, only_vizdaws, remove_package, this_machine};
 use crate::record::RECORDED_DIR;
 use core_media::MediaError;
 use core_media::caf::CafReader;
@@ -22,7 +26,7 @@ use std::path::{Path, PathBuf};
 /// The folder under the support folder.
 pub const RECOVERED_DIR: &str = "Recovered Recordings";
 
-/// How many numbered names are tried for a package or a folder.
+/// How many numbered names are tried for a folder.
 const MAX_NAMES: u32 = 100_000;
 
 /// What a launch moved to safety ([`recover_untitled_recordings`]).
@@ -47,48 +51,68 @@ pub fn recover_untitled_recordings() -> Result<Option<RescuedRecordingsRow>, Viz
     })
 }
 
-/// Moves the recordings of every lost package under `parent`
+/// Moves the recordings of every lost package in `parent`
 /// ([`lost_packages`], [`recordings`]) into a new folder of `into` each:
-/// "Untitled", "Untitled 2", …. The rest of a package stays as it is. What
-/// cannot be moved stays where the line says.
+/// "Untitled", "Untitled 2", …. The rest of a package stays as it is, and
+/// a package left with only VizDAW's own files goes
+/// ([`crate::media::remove_package`]). What cannot be moved stays where the
+/// line says.
 pub fn rescue_untitled(parent: &Path, into: &Path) -> Option<RescuedRecordingsRow> {
     let (mut moved, mut left) = (Vec::new(), Vec::new());
     let (mut projects, mut first) = (0, None);
     for package in lost_packages(parent) {
         let found = recordings(&package);
-        let mut at = package.clone();
-        if !found.names.is_empty() {
-            let (claimed, target) = match claim(&package) {
-                // Another VizDAW took it, and tells.
-                Ok(None) => continue,
-                Ok(Some(c)) => (c, new_folder(into)),
-                Err(e) => (package, Err(e)),
-            };
-            at = claimed;
-            let recorded = at.join(RECORDED_DIR);
-            match target {
-                Err(e) => left.extend(found.names.iter().map(|n| told(&recorded.join(n), &e))),
-                Ok(folder) => {
-                    let before = moved.len();
-                    for name in &found.names {
-                        let from = recorded.join(name);
-                        let new = free_name(&folder, name);
-                        match place(&from, &folder.join(&new), |a, b| fs::rename(a, b)) {
-                            Ok(()) => moved.push(format!("{}/{new}", file_name(&folder))),
-                            Err(e) => left.push(told(&from, &e)),
-                        }
+        let empty = found.names.is_empty();
+        // Nothing to move, and something that is not VizDAW's (a file the
+        // system would not read is one): no reason to take it.
+        if empty && !only_vizdaws(&package) {
+            left.extend(
+                found
+                    .unread
+                    .iter()
+                    .map(|(p, why)| told(&package.join(p), why)),
+            );
+            continue;
+        }
+        let (mine, target) = match claim(&package) {
+            // Another VizDAW took it, and tells.
+            Ok(None) => continue,
+            Ok(Some(mine)) if empty => (Some(mine), None),
+            Ok(Some(mine)) => (Some(mine), Some(new_folder(into))),
+            Err(e) => (None, Some(Err(e))),
+        };
+        let recorded = package.join(RECORDED_DIR);
+        match target {
+            None => {}
+            Some(Err(e)) => left.extend(found.names.iter().map(|n| told(&recorded.join(n), &e))),
+            Some(Ok(folder)) => {
+                let before = moved.len();
+                for name in &found.names {
+                    let from = recorded.join(name);
+                    let new = free_name(&folder, name);
+                    match place(&from, &folder.join(&new), |a, b| fs::rename(a, b)) {
+                        Ok(()) => moved.push(format!("{}/{new}", file_name(&folder))),
+                        Err(e) => left.push(told(&from, &e)),
                     }
-                    if moved.len() > before {
-                        projects += 1;
-                        first.get_or_insert_with(|| folder.to_string_lossy().into_owned());
-                    } else {
-                        // Only when empty.
-                        let _ = fs::remove_dir(&folder);
-                    }
+                }
+                if moved.len() > before {
+                    projects += 1;
+                    first.get_or_insert_with(|| folder.to_string_lossy().into_owned());
+                } else {
+                    // Only when empty.
+                    let _ = fs::remove_dir(&folder);
                 }
             }
         }
-        left.extend(found.unread.iter().map(|(p, why)| told(&at.join(p), why)));
+        left.extend(
+            found
+                .unread
+                .iter()
+                .map(|(p, why)| told(&package.join(p), why)),
+        );
+        if let Some(mine) = mine {
+            remove_package(&package, &mine, &|_| false);
+        }
     }
     line(&moved, projects, into, &left).map(|line| RescuedRecordingsRow {
         line,
@@ -143,27 +167,56 @@ fn file_name(path: &Path) -> String {
 }
 
 /// The packages of untitled projects that were not closed: real folders of
-/// this user, `<pid>-….vizdaw`, whose process is not this one and is gone,
-/// and which no session marked [`CLOSED`].
+/// this user in `parent` that hold an owner file ([`owners`]), each of a
+/// VizDAW that is not this one and is gone, and which no session marked
+/// [`CLOSED`]. A folder with no owner file is the user's.
 fn lost_packages(parent: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(parent.join(UNTITLED_DIR)) else {
+    let Ok(rd) = fs::read_dir(parent) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = rd
         .flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            let pid = name
-                .to_str()
-                .and_then(|n| n.strip_suffix(".vizdaw"))
-                .and_then(|n| n.split_once('-'))
-                .and_then(|(pid, _)| pid.parse::<u32>().ok());
-            pid.is_some_and(|p| p != std::process::id() && !core_media::record::process_exists(p))
-        })
         .map(|e| e.path())
-        // Never through a link: `/tmp` is shared on some systems.
+        // Never through a link.
         .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && ours(&m)))
+        .filter(|p| {
+            let owners = owners(p);
+            !owners.is_empty() && owners.iter().all(|(_, pid)| gone(*pid))
+        })
         .filter(|p| !p.join(CLOSED).exists())
+        .collect();
+    out.sort();
+    out
+}
+
+/// The owner file's VizDAW is not this one and is not running.
+fn gone(pid: Option<u32>) -> bool {
+    pid.is_some_and(|p| p != std::process::id() && !core_media::record::process_exists(p))
+}
+
+/// The owner files directly in `package` (regular files, not links), by
+/// name, each with the pid its name gives: `None` when it gives none, or
+/// when it names another place than [`this_machine`] (final review C1).
+/// There a pid means nothing here, so such a package is never lost: not
+/// claimed, rescued or removed, and not told.
+fn owners(package: &Path) -> Vec<(OsString, Option<u32>)> {
+    let Ok(rd) = fs::read_dir(package) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(OsString, Option<u32>)> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let name = e.file_name();
+            let (id, place) = match name.to_str()?.strip_prefix(OWNER_PREFIX)?.split_once('@') {
+                Some((id, place)) => (id, Some(place)),
+                None => ("", None),
+            };
+            let pid = (place == Some(this_machine()))
+                .then(|| id.split('-').next()?.parse::<u32>().ok())
+                .flatten();
+            Some((name, pid))
+        })
         .collect();
     out.sort();
     out
@@ -230,25 +283,26 @@ fn recordings(package: &Path) -> Found {
     out
 }
 
-/// Takes `package` for this process: renamed to the first free
-/// `<pid>-<start>-r<k>.vizdaw` beside it. `None` when it is gone: another
-/// VizDAW took it.
-fn claim(package: &Path) -> io::Result<Option<PathBuf>> {
-    for k in 1..=MAX_NAMES {
-        let to = package.with_file_name(crate::media::own_package(&format!("r{k}")));
-        // A rename replaces an empty folder.
-        if fs::symlink_metadata(&to).is_ok() {
-            continue;
-        }
-        return match fs::rename(package, &to) {
-            Ok(()) => Ok(Some(to)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            // Another thread's claim meanwhile.
-            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => continue,
-            Err(e) => Err(e),
-        };
+/// Takes `package` for this process: its owner file renamed to this
+/// process's, a new one ([`new_owner`]), which it returns. `None` when it
+/// is gone: another VizDAW took it.
+fn claim(package: &Path) -> io::Result<Option<String>> {
+    let mine = new_owner();
+    Ok(claim_as(package, &mine)?.then_some(mine))
+}
+
+/// [`claim`] for the owner file `mine`: a rename from the name of a
+/// VizDAW that is gone. Once one claim renamed it, every other finds it
+/// gone, or finds only the winner's, which is not a dead VizDAW's.
+fn claim_as(package: &Path, mine: &str) -> io::Result<bool> {
+    let Some((dead, _)) = owners(package).into_iter().find(|(_, pid)| gone(*pid)) else {
+        return Ok(false);
+    };
+    match fs::rename(package.join(dead), package.join(mine)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
-    Err(io::Error::other("no free name"))
 }
 
 /// A new folder in `into`: "Untitled", "Untitled 2", …. `create_dir` is
@@ -349,29 +403,61 @@ mod tests {
         v
     }
 
+    /// A pid that has exited.
+    fn dead_pid() -> u32 {
+        let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        c.wait().unwrap();
+        c.id()
+    }
+
+    /// Two VizDAWs (here threads, each with an owner name of its own)
+    /// claim one lost package at once: exactly one wins, and the owner
+    /// file left is the winner's.
     #[test]
-    fn a_package_taken_by_another_vizdaw_is_skipped() {
+    fn only_one_vizdaw_takes_a_lost_package() {
         let dir = tempfile::tempdir().unwrap();
-        let package = |n: u32| dir.path().join(format!("9-{n}.vizdaw"));
-        // Another VizDAW renamed it away first.
-        assert_eq!(claim(&package(1)).unwrap(), None);
-        assert_eq!(names(dir.path()), Vec::<String>::new());
-        let mut taken = Vec::new();
-        for n in 1..=2 {
-            fs::create_dir(package(n)).unwrap();
-            // Empty packages: a rename would replace the first claim.
-            taken.push(claim(&package(n)).unwrap().unwrap());
-            assert!(!package(n).exists());
+        let package = dir.path().join("Untitled Song 1");
+        assert_eq!(claim(&package).unwrap(), None, "gone");
+        fs::create_dir(&package).unwrap();
+        assert_eq!(claim(&package).unwrap(), None, "no owner file: the user's");
+        let dead = dead_pid();
+        let pid = std::process::id();
+        for round in 0..20 {
+            fs::write(
+                package.join(format!("{OWNER_PREFIX}{dead}-{round:x}@{}", this_machine())),
+                b"",
+            )
+            .unwrap();
+            let won: Vec<String> = std::thread::scope(|s| {
+                let claims: Vec<_> = (0..8)
+                    .map(|t| {
+                        let package = &package;
+                        s.spawn(move || {
+                            let mine =
+                                format!("{OWNER_PREFIX}{pid}-{round:x}{t}@{}", this_machine());
+                            claim_as(package, &mine).unwrap().then_some(mine)
+                        })
+                    })
+                    .collect();
+                claims
+                    .into_iter()
+                    .filter_map(|c| c.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(won.len(), 1, "{won:?}");
+            assert_eq!(names(&package), won);
+            fs::remove_file(package.join(&won[0])).unwrap();
         }
-        for (k, p) in taken.iter().enumerate() {
-            assert!(p.is_dir());
-            let name = file_name(p);
-            let parts: Vec<&str> = name.split('-').collect();
-            assert_eq!(parts.len(), 3, "{name}");
-            assert_eq!(parts[0], std::process::id().to_string());
-            assert!(u128::from_str_radix(parts[1], 16).unwrap() > 0, "{name}");
-            assert_eq!(parts[2], format!("r{}.vizdaw", k + 1));
-        }
+        // This process's own claim; then its owner file is a live one.
+        fs::write(
+            package.join(format!("{OWNER_PREFIX}{dead}-1@{}", this_machine())),
+            b"",
+        )
+        .unwrap();
+        let mine = claim(&package).unwrap().unwrap();
+        assert!(mine.starts_with(&format!("{OWNER_PREFIX}{}-", crate::media::own_id())));
+        assert_eq!(names(&package), [mine]);
+        assert_eq!(claim(&package).unwrap(), None);
     }
 
     #[test]
@@ -460,7 +546,8 @@ mod tests {
         assert_eq!(fs::read(&from).unwrap(), b"other");
     }
 
-    /// Another user's packages may be in a shared temporary folder.
+    /// Another user's folder may be in the scratch folder (one the user
+    /// shares, or `VIZDAW_SCRATCH_DIR` in a shared place).
     #[cfg(unix)]
     #[test]
     fn only_this_users_folders_count() {

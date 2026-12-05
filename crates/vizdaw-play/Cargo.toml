@@ -19,5 +19,8 @@ clap = { version = "4", features = ["derive"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 platform-macos = { path = "../platform-macos" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+platform-linux = { path = "../platform-linux" }
+
 [dev-dependencies]
 test-plugins = { path = "../test-plugins" }

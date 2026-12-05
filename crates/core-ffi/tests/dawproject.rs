@@ -373,7 +373,7 @@ fn snapshots_are_kept_and_save_prunes_to_ten() {
         export(&s, req(seq.0, &f));
         files.push(f);
     }
-    let untitled = dir.path().join("scratch/VizDAW-untitled");
+    let untitled = dir.path().join("scratch");
     let roots: Vec<PathBuf> = std::fs::read_dir(&untitled)
         .unwrap()
         .map(|e| e.unwrap().path())

@@ -58,11 +58,7 @@ pub fn note_event(bytes: &[u8]) -> Option<NoteInRow> {
     }
 }
 
-/// Only the macOS listener and the test hooks push.
-#[cfg_attr(
-    not(any(target_os = "macos", feature = "test-hooks")),
-    allow(dead_code)
-)]
+/// The system's listener and the test hooks push.
 fn push(q: &Queue, bytes: &[u8]) {
     if let Some(n) = note_event(bytes) {
         let mut q = lock(q);
@@ -77,11 +73,19 @@ fn push(q: &Queue, bytes: &[u8]) {
 #[derive(uniffi::Object)]
 pub struct NoteInput {
     queue: Queue,
-    #[cfg(target_os = "macos")]
-    listener: Mutex<Option<platform_macos::midi::SourceListener>>,
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(feature = "test-hooks"))
+    ))]
+    listener: Mutex<Option<crate::platform::midi::SourceListener>>,
 }
 
-#[cfg(target_os = "macos")]
+/// Connects a listener of its own to every source. On Linux test builds
+/// connect nothing (preflight F8): there the sequencer is the real one.
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", not(feature = "test-hooks"))
+))]
 fn listen(input: &NoteInput) -> Result<u32, VizError> {
     // Drop the old connection first: one client at a time.
     *lock(&input.listener) = None;
@@ -89,10 +93,10 @@ fn listen(input: &NoteInput) -> Result<u32, VizError> {
     // Through `SourceListener`, which knows each message's port, so what
     // surfaces and learned maps take stays out of note input and step
     // entry (plan 5f-1 Ruling 17).
-    let l = platform_macos::midi::SourceListener::connect_all(
+    let l = crate::platform::midi::SourceListener::connect_all(
         "VizDAW Note Input",
         Box::new(move |port, _: u64, b: &[u8]| {
-            // A panic must not unwind into CoreMIDI.
+            // A panic must not unwind into the system's MIDI thread.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if !crate::surfaces::takes(port, b) {
                     push(&q, b);
@@ -105,17 +109,26 @@ fn listen(input: &NoteInput) -> Result<u32, VizError> {
     Ok(n)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "linux", not(feature = "test-hooks"))
+)))]
 fn listen(_: &NoteInput) -> Result<u32, VizError> {
     Ok(0)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", not(feature = "test-hooks"))
+))]
 fn unlisten(input: &NoteInput) {
     *lock(&input.listener) = None;
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "linux", not(feature = "test-hooks"))
+)))]
 fn unlisten(_: &NoteInput) {}
 
 #[uniffi::export]
@@ -125,13 +138,16 @@ impl NoteInput {
     pub fn new() -> Arc<NoteInput> {
         Arc::new(NoteInput {
             queue: Arc::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(
+                target_os = "macos",
+                all(target_os = "linux", not(feature = "test-hooks"))
+            ))]
             listener: Mutex::new(None),
         })
     }
 
     /// Listens to every MIDI source present now (again: picks up new
-    /// ones); returns how many (0 off macOS).
+    /// ones); returns how many.
     pub fn start(&self) -> Result<u32, VizError> {
         ffi_guard(|| listen(self))
     }

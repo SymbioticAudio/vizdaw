@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use vizdaw_ffi::VizError;
+use vizdaw_ffi::host::InputDeviceRow;
+use vizdaw_ffi::live::InputChannelsRow;
 use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::surfaces::{
     CommandMapRow, LearnStateRow, SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
@@ -42,7 +44,10 @@ type OpenFn = Box<dyn Fn(&str) -> Result<Arc<dyn DocSession>, VizError> + Send +
 
 /// `CoreCalls` from the three makers slices 1–6 build stores with; every
 /// other constructor and file read is refused (`not_scripted`), and the
-/// pure format calls answer as the core does.
+/// pure format calls answer as the core does. The machine's audio and MIDI
+/// devices are never read: no input device, no MIDI port, live audio
+/// available, so what a test sees never depends on the machine it runs on
+/// or reads a user's session (H3 Task 9 fix round 1).
 struct Makers {
     make_empty: Make,
     make_demo: Make,
@@ -106,6 +111,27 @@ impl CoreCalls for Makers {
     fn bounce_settings(&self) -> BounceSettingsRow {
         LiveCore.bounce_settings()
     }
+    fn audio_input_channels(&self) -> Option<InputChannelsRow> {
+        None
+    }
+    fn audio_input_device_list(&self) -> Vec<InputDeviceRow> {
+        vec![]
+    }
+    fn audio_unavailable(&self) -> Option<String> {
+        None
+    }
+    fn midi_source_ports(&self) -> Vec<String> {
+        vec![]
+    }
+    fn midi_source_short_names(&self) -> HashMap<String, String> {
+        HashMap::new()
+    }
+    fn midi_destination_ports(&self) -> Vec<String> {
+        vec![]
+    }
+    fn midi_destination_short_names(&self) -> HashMap<String, String> {
+        HashMap::new()
+    }
     // No port: one source that never plays, so a store of makers hears
     // nothing and has nothing to say about it.
     fn note_input_start(&self) -> Result<u32, VizError> {
@@ -118,7 +144,7 @@ impl CoreCalls for Makers {
         Ok(vec![])
     }
     // The surfaces are the fake's here, as Swift's `FakeSurfaceCore`: no
-    // CoreMIDI client and no `surfaces.json` (slice 9d).
+    // system MIDI client and no `surfaces.json` (slice 9d).
     fn surfaces_load(&self) -> Result<(), VizError> {
         Ok(())
     }
