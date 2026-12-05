@@ -154,11 +154,11 @@ app had neither `file.import_stems` nor `track.set_instrument`: they are new in
 | transport.previous_marker | Transport | Previous Marker | , | true | S3 | S3 |
 | transport.next_marker | Transport | Next Marker | . | true | S3 | S3 |
 | transport.loop | Transport | Loop | L | true | S3 | S3 |
-| transport.set_loop_range | Transport | Set Loop Range |  | false | S88 (new: Swift had none; `loop_range_commands_preview_with_a_sequence`, `set_loop_range_over_the_channel_checks_its_ends`, `a_loop_range_previews_as_its_sequences_item`, `gpui_loops_a_set_range_over_the_channel`; on screen: M52) | |
-| transport.clear_loop_range | Transport | Clear Loop Range |  | true | S88 (new: Swift had none; `clear_loop_range_is_enabled_only_with_a_range`, `set_and_clear_from_the_channel_leave_loop_alone`; on screen: M52) | |
-| transport.loop_to_selection | Transport | Set Loop to Selection |  | true | S88 (new: Swift had none; `set_loop_to_selection_sets_the_shown_sequences_range`, `set_loop_to_selection_turns_loop_on`; on screen: M52) | |
-| transport.insert_tempo | Transport | Insert Tempo Change |  | true | S88 (new: Swift had none; `insert_tempo_from_the_menu_inserts_at_the_playhead_and_shows_the_row`, `a_given_value_opens_no_list`, `insert_tempo_and_meter_build_from_the_song`, `inserting_tempo_and_meter_previews_what_runs`, `gpui_inserts_tempo_and_meter_changes_at_the_playhead`; on screen: M52) | |
-| transport.insert_meter | Transport | Insert Meter Change |  | true | S88 (new: Swift had none; `insert_meter_from_the_menu_goes_to_the_next_barline`, `insert_tempo_and_meter_build_from_the_song`, `inserting_tempo_and_meter_previews_what_runs`, `gpui_inserts_tempo_and_meter_changes_at_the_playhead`; on screen: M52) | |
+| transport.set_loop_range | Transport | Set Loop Range |  | false | S88 (new: Swift had none; `loop_range_commands_preview_with_a_sequence`, `set_loop_range_over_the_channel_checks_its_ends`, `a_loop_range_previews_as_its_sequences_item`, `gpui_loops_a_set_range_over_the_channel`; on screen: M52) || S88 (CI run 47550336772) |
+| transport.clear_loop_range | Transport | Clear Loop Range |  | true | S88 (new: Swift had none; `clear_loop_range_is_enabled_only_with_a_range`, `set_and_clear_from_the_channel_leave_loop_alone`; on screen: M52) || S88 (CI run 47550336772) |
+| transport.loop_to_selection | Transport | Set Loop to Selection |  | true | S88 (new: Swift had none; `set_loop_to_selection_sets_the_shown_sequences_range`, `set_loop_to_selection_turns_loop_on`; on screen: M52) || S88 (CI run 47550336772) |
+| transport.insert_tempo | Transport | Insert Tempo Change |  | true | S88 (new: Swift had none; `insert_tempo_from_the_menu_inserts_at_the_playhead_and_shows_the_row`, `a_given_value_opens_no_list`, `insert_tempo_and_meter_build_from_the_song`, `inserting_tempo_and_meter_previews_what_runs`, `gpui_inserts_tempo_and_meter_changes_at_the_playhead`; on screen: M52) || S88 (CI run 47550336772) |
+| transport.insert_meter | Transport | Insert Meter Change |  | true | S88 (new: Swift had none; `insert_meter_from_the_menu_goes_to_the_next_barline`, `insert_tempo_and_meter_build_from_the_song`, `inserting_tempo_and_meter_previews_what_runs`, `gpui_inserts_tempo_and_meter_changes_at_the_playhead`; on screen: M52) || S88 (CI run 47550336772) |
 | transport.overdub | Transport | Overdub | O | true | S8a, S8b (the check mark) | S8a, S8b (the check mark) |
 | transport.punch | Transport | Punch | I | true | S8a, S8b (the check mark) | S8a, S8b (the check mark) |
 | transport.click | Transport | Click |  | true | S8a, S8b (the check mark) | S8a, S8b (the check mark) |
@@ -623,10 +623,10 @@ app (they need a window server and `VIZDAW_E2E_APP`).
 | control_close_of_a_dirty_song_does_not_prompt | S2 | S2 |
 | app_quit_refuses_while_a_song_is_unsaved | S2 | S2 |
 | groups_vcas_and_transport_bar_over_the_channel | S6a + S6b (strips, groups and VCAs), S8b (the bar part: `gpui_transport_bar_click_and_command_buttons`) | partial S6a; the bar part S8b |
-| the_keyboard_follows_the_arrangement_and_refuses_its_main_port | S88 (new: Swift had none; `gpui_the_keyboard_follows_the_arrangement_and_refuses_its_main_port`; on screen: M51) | |
-| loops_a_set_range_over_the_channel | S88 (new: Swift had none; `gpui_loops_a_set_range_over_the_channel`; on screen: M52) | |
-| the_loop_brace_drags_on_the_ruler | S88 (new: Swift had none; `gpui_the_loop_brace_drags_on_the_ruler`; on screen: M52) | |
-| inserts_tempo_and_meter_changes_at_the_playhead | S88 (new: Swift had none; `gpui_inserts_tempo_and_meter_changes_at_the_playhead`; on screen: M52) | |
+| the_keyboard_follows_the_arrangement_and_refuses_its_main_port | S88 (new: Swift had none; `gpui_the_keyboard_follows_the_arrangement_and_refuses_its_main_port`; on screen: M51) || S88 (CI run 47550336772; on screen: L64) |
+| loops_a_set_range_over_the_channel | S88 (new: Swift had none; `gpui_loops_a_set_range_over_the_channel`; on screen: M52) || S88 (CI run 47550336772) |
+| the_loop_brace_drags_on_the_ruler | S88 (new: Swift had none; `gpui_the_loop_brace_drags_on_the_ruler`; on screen: M52) || S88 (CI run 47550336772) |
+| inserts_tempo_and_meter_changes_at_the_playhead | S88 (new: Swift had none; `gpui_inserts_tempo_and_meter_changes_at_the_playhead`; on screen: M52) || S88 (CI run 47550336772) |
 
 ## Found in the owner's first hands-on test (2026-12-02)
 
