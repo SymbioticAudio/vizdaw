@@ -53,6 +53,11 @@ bindir="${CARGO_TARGET_DIR:-target}/$profile"
 version="$(awk '/^\[/{s=($0=="[workspace.package]")} s&&/^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"");print;exit}' Cargo.toml)"
 [[ -n "$version" ]] || { echo "make-gpui-app: no version in Cargo.toml [workspace.package]" >&2; exit 1; }
 build="$(git rev-list --count HEAD)"
+# A package built from a modified work tree says so (an official build is
+# refused one by scripts/package-release.sh).
+if [[ "$mode" == package && -n "$(git status --porcelain)" ]]; then
+    build="$build (modified)"
+fi
 
 # The notices run before the app folder is wiped: a failure leaves the last
 # good app in place. Build output only, under target/ (it names holders).
@@ -70,9 +75,18 @@ for f in Multi-Q.clap Multi-Q.component licences; do
     [[ -d "$multiq/$f" ]] || { echo "make-gpui-app: $multiq/$f is missing" >&2; exit 1; }
 done
 
+# One command per line: a failure in the first of an && list would not stop
+# set -e, and stale binaries in $bindir would be signed and zipped.
 case "$profile" in
-    debug) cargo build -p vizdaw-gpui --features screenshot && cargo build -p vizdaw-scan -p vizdaw-mcp ;;
-    release) cargo build -p vizdaw-gpui --release --features screenshot && cargo build -p vizdaw-scan -p vizdaw-mcp --release ;;
+    debug)
+        cargo build -p vizdaw-gpui --features screenshot || exit 1
+        cargo build -p vizdaw-scan -p vizdaw-mcp || exit 1
+        ;;
+    release)
+        cargo build -p vizdaw-gpui --release --features screenshot || exit 1
+        cargo build -p vizdaw-scan -p vizdaw-mcp --release || exit 1
+        ;;
+    *) echo "make-gpui-app: no build for profile \"$profile\"" >&2; exit 1 ;;
 esac
 
 rm -rf "$app"

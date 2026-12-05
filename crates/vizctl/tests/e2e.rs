@@ -7360,7 +7360,7 @@ fn co_producer_time_over_mcp() {
     app.quit();
 }
 
-/// Release gate B2 (Task 2): in 26.0.0 Co-Producer writes no MIDI notes,
+/// Release gate B2 (Task 2): in this version Co-Producer writes no MIDI notes,
 /// so `file.import_midi` is refused in every form. Through `vizdaw-mcp` it
 /// is no tool and not on the command list, and the Co-Producer socket
 /// itself refuses it. No track, note or window appears.

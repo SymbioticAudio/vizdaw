@@ -8,7 +8,7 @@ resolver = "3"
 edition = "2024"
 license = "GPL-3.0-only"
 rust-version = "1.86"
-version = "26.0.0"
+version = "27.1.0"
 
 # The SoundFont player with its looped-voice fix (plan H5, Task 1 review
 # C1): vendor/rustysynth/src/lib.rs says what changed.

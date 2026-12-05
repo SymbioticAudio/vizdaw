@@ -33,6 +33,49 @@ Claude tidies each entry into the shape below when it triages them.
 
 # Session: (date, build)
 
+# Session: 2026-12-05, build 9f063d3f (27.1 GPUI, `testbuild-2026-12-04b`), owner's own use on macOS
+
+## B-018 A preset picked in an Audio Unit's own menu often doesn't load
+- Build: 9f063d3f
+- Where: a third-party Audio Unit's editor window, its own preset menu
+- Steps: 1. Load an Audio Unit plug-in on a track. 2. Open its editor.
+  3. Pick a preset from the plug-in's own preset menu.
+- Expected: the preset loads, and the sound and the controls change.
+- Actual: often the preset doesn't load.
+- Screenshot: —
+- Status: open
+- Notes: Claude's diagnosis (read-only, 2026-12-05). Most likely: VizDAW
+  doesn't notice a preset the plug-in loads from its own menu. A test
+  program listening the way VizDAW does got no notice at all when a preset
+  changed on three system Audio Units. VizDAW's record of the plug-in's
+  values keeps the old preset and can write it back later (when the
+  plug-in restarts after a latency change, or on undo or redo). The same
+  gap means a preset change never marks the song edited, so closing
+  without saving loses it with no question. Other candidates: the
+  plug-in isn't rendered until the song first plays or a track is armed
+  or monitoring; the 27.1 window taking the click or focus while the
+  plug-in's menu is open. Questions: which plug-in, and instrument or
+  effect? When it fails, (a) the menu closes with nothing chosen, (b) it
+  shows the new name but the sound stays, or (c) it loads then jumps
+  back (on Play?)? Had the song played since it was opened, and does
+  Play make the preset take effect? Had you turned any of its knobs
+  first, or is there automation for it? Was the keyboard connected with
+  that track focused? Does a second pick work? Did it work in the 26.x
+  beta?
+  Owner's answers (2026-12-05): two third-party effect Audio Units, from
+  two makers, each in an insert slot on an existing audio track. The menu closes with nothing chosen. The song had played;
+  Play doesn't make it take effect. A second pick doesn't work either.
+  Not tried in 26.x (presets weren't changed there). No keyboard
+  connected. Editing the plug-in's controls works; only loading its
+  presets fails, and it differs by plug-in:
+  - Plug-in A (a channel-strip suite): its previous/next preset arrows in
+    the main window don't load, and neither does its separate preset
+    window: a double-click or Return there loads nothing, though Tab and
+    the arrow keys move through the list.
+  - Plug-in B (a compressor): its previous/next arrows load presets, but
+    picking from its drop-down list of all presets doesn't.
+  - Plug-in C (a compressor with a plain drop-down preset menu): works.
+
 # Session: 2026-12-03, build ac33ca57 (27.1 GPUI, `next`; app built 07:18, after slice-icons merged), owner's manual checks on macOS
 
 ## B-002 A MIDI region can be copied onto an audio track
@@ -42,7 +85,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: refused; a MIDI region only goes on a MIDI or instrument track.
 - Actual: the MIDI region lands on the audio track.
 - Screenshot: —
-- Status: open
+- Status: fixed (84b884f2, 5cafe82b) in `main` via PR #45. To verify in the next test build: a region goes only on a track of its kind, by drag, ⌥-drag or paste; a blank track takes either kind; an import onto a selected track of the other kind gets a new track.
 - Notes: Question: was it copy-and-paste (⌘C/⌘V), an Option-drag, or
   both? Does a plain drag (a move) do the same?
 
@@ -79,7 +122,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: the other app loads Multi-Q without a security prompt.
 - Actual: the other app prompts to "lower security settings to proceed".
 - Screenshot: —
-- Status: open (product question)
+- Status: fixed (e91fa427) in `main` via PR #45. To verify in the next test build: the Multi-Q install button is hidden until VizDAW has a Developer ID.
 - Notes: Probably the installed component isn't signed and notarized, so
   macOS blocks it; to confirm. Owner's question: do we need "Install
   Multi-Q for other apps" at all? Revisit before fixing the signing.
@@ -94,7 +137,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: the plug-in's editor window opens.
 - Actual: the plug-in goes on the slot but no window opens.
 - Screenshot: —
-- Status: open
+- Status: fixed (02616c4a) in `main` via PR #45. To verify in the next test build: adding a plug-in to an insert slot opens its editor.
 - Notes: Questions: does the editor open when asked for directly (a click
   or double-click on the slot, or its menu)? Is it every format (AU, CLAP,
   VST3) or only some? Built-in plug-ins (Multi-Q) too?
@@ -106,7 +149,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: the number is selected, so typing replaces it.
 - Actual: the number is not selected.
 - Screenshot: —
-- Status: open
+- Status: fixed (979a913f) in `main` via PR #45. To verify in the next test build (M53).
 - Notes: Questions: does the double-click put the caret in the field at
   all? Does ⌘A in the field select it? Is it the same in other number
   fields (Audio Editor boxes, Settings)?
@@ -131,7 +174,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: each shape shows its picture; Apply changes the values as drawn.
 - Actual: the shapes have no picture; Apply makes no visible change.
 - Screenshot: —
-- Status: open
+- Status: fixed (6c4ad90b, 83ac3b5c) in `main` via PR #45. To verify in the next test build: Change Values starts with useful defaults, and an amount resets when the Operation crosses Scale. The shape pictures are a backlog row.
 - Notes: A plain +4 transpose in place applies correctly, so Apply itself
   works; the failure is in Change Values (and To a Copy, B-008).
 
@@ -145,7 +188,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: Template Name already shows the previous template's name before
   Load Template is chosen.
 - Screenshot: —
-- Status: open
+- Status: fixed (6c4ad90b) in `main` via PR #45. To verify in the next test build: choosing a task clears the Template Name.
 - Notes: The template itself is listed after reopen and loads and runs
   (M27e otherwise passes). Owner saw "some UI bugs"; this is the one
   reported. Question: did the panel's other settings also come back as
@@ -160,7 +203,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: the note selects, but a sideways drag doesn't move it. Changing
   its pitch (transposing it) works.
 - Screenshot: —
-- Status: open
+- Status: fixed (270c42ba) in `main` via PR #45. To verify in the next test build (M55): a note moves from anywhere but its right end, which resizes.
 - Notes: Found during M28. Exact Mode is off. First reported as "can't
   select a note"; corrected: selecting works, only the move in time fails.
   Questions: does the pitch change come from an up/down drag, or from the
@@ -175,7 +218,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: the click sets one value at that spot.
 - Actual: nothing is set.
 - Screenshot: —
-- Status: open
+- Status: fixed (e3e210a4) in `main` via PR #45. To verify in the next test build: a click sets the nearest note's value.
 - Notes: A left-to-right drag draws its line fine. Questions: does a
   right-to-left drag draw? Which row was clicked (velocity, a controller,
   automation)? Possibly the same click handling as B-003 and B-011.
@@ -187,7 +230,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: each tool button shows its icon.
 - Actual: the icons are missing (Draw at least).
 - Screenshot: —
-- Status: open
+- Status: fixed (d17f7e82, 57b613b6) in `main` via PR #45. To verify in the next test build.
 - Notes: The build includes the icons slice (ac33ca57 merged it at 07:14,
   the app was built at 07:18). Questions: are the buttons blank or do they
   show text? Is it every tool, and every theme? Are icons missing anywhere
@@ -201,7 +244,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: each draws its shape (a wave, a curve, random values).
 - Actual: Osc, Curve and Random all fail.
 - Screenshot: —
-- Status: open
+- Status: fixed (e3e210a4, af43e2f8) in `main` via PR #45. To verify in the next test build: a sideways drag fills the row with the shape, in Draw only.
 - Notes: Line works (M28a). Questions: does each draw nothing, or a
   straight line? Did Step 1/64 against 1/8 make a difference? Any other
   shapes in the list, and do they work?
@@ -216,7 +259,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: nothing happens on the Velocity row. On the controller Volume
   row Erase works.
 - Screenshot: —
-- Status: open
+- Status: answered: by design. Erase refuses on the Velocity row and says why in the status line at the window's bottom ("Erase works on controller, program and automation rows."); the line is small and shows for 6 s, so it was likely missed. The status timer now restarts when the same message repeats (97a1c834). Close this if you agree.
 - Notes: Velocities belong to notes, so the Velocity row may be the "note
   row" the check means: then refusing is right and the bug is that it is
   silent (no message saying why). To confirm against the design. Question:
@@ -232,7 +275,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: the fader on the channel strip doesn't move, though the volume
   automation is there in the List and the Strip Chart.
 - Screenshot: —
-- Status: open
+- Status: not reproduced. The fader follows Fader automation the same way as pan and sends, and tests cover it. Likely cause: the row drawn was "Controller 7 (Volume)", which is MIDI CC 7 to the synth (it fades the sound, not the fader). The fader's row is Automation › "Fader · Built-in Synth". Reopen with the row's name if it happens on that row.
 - Notes: Questions: does the sound fade (only the fader drawing is
   wrong), or does it stay at full level? Was the track's mode Auto (or
   Read) at the time? Did the List show the two rows at "0.0%" and "63%"?
@@ -249,7 +292,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: a region can't be selected and deleted; ⌘A doesn't select
   (or the Delete that follows doesn't delete) notes or audio.
 - Screenshot: —
-- Status: open
+- Status: fixed (97a1c834) in `main` via PR #45. To verify in the next test build (M54): Delete removes selected regions in the arrangement, and ⌘A selects every event in the view.
 - Notes: Found during M28f. Likely tied to B-003 (Arrow tool can't select
   a MIDI region). Questions: does ⌘A highlight anything at all? Does
   Edit › Select All, and Edit › Delete from the menu, behave differently

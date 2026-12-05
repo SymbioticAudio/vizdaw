@@ -62,6 +62,7 @@ if [ -z "$id" ]; then
     done
     run codesign --force -s - "$app"
     run codesign --verify --deep --strict "$app"
+    [ -z "$profile" ] || echo "sign-macos: VIZDAW_NOTARY_PROFILE is set but VIZDAW_SIGN_ID is not: the profile was ignored, because there is no signing identity to notarize." >&2
     if [ "$dry" = 1 ]; then
         echo "DRY RUN: nothing was signed or notarized" >&2
         exit 0
@@ -123,13 +124,15 @@ run ditto -c -k --keepParent "$app" "$work/VizDAW.zip"
 if [ "$dry" = 1 ]; then
     run xcrun notarytool submit "$work/VizDAW.zip" --keychain-profile "$profile" --wait
 else
-    out="$(xcrun notarytool submit "$work/VizDAW.zip" --keychain-profile "$profile" --wait 2>&1)" || {
-        echo "$out" >&2
-        echo "sign-macos: the notary service refused the submission" >&2
-        exit 1
-    }
-    echo "$out"
+    status=0
+    out="$(xcrun notarytool submit "$work/VizDAW.zip" --keychain-profile "$profile" --wait 2>&1)" || status=$?
     sub="$(printf '%s\n' "$out" | awk '/^ *id:/{print $2; exit}')"
+    if [ "$status" != 0 ]; then
+        echo "$out" >&2
+        echo "sign-macos: notarytool submit failed (exit $status). The log: xcrun notarytool log ${sub:-<submission-id>} --keychain-profile $profile" >&2
+        exit 1
+    fi
+    echo "$out"
     if ! printf '%s\n' "$out" | grep -q 'status: Accepted'; then
         echo "sign-macos: notarization was not accepted. The log: xcrun notarytool log $sub --keychain-profile $profile" >&2
         exit 1

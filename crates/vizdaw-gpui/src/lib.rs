@@ -128,6 +128,8 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
             .and_then(|exe| vizdaw_app::licences::bundled_folder(&exe, cfg!(target_os = "macos"))),
     ));
     cx.on_action(|_: &licences_window::OpenLicences, cx| cx.defer(licences_window::open_licences));
+    // The alert works with no project open (a store alert).
+    cx.on_action(|_: &menus::OpenAbout, cx| cx.defer(show_about));
     cx.on_action(|_: &OpenPluginManager, cx| {
         cx.defer(plugin_manager_window::open_plugin_manager);
     });
@@ -417,12 +419,30 @@ fn platform_application() -> gpui::Application {
     gpui_platform::application()
 }
 
+/// VizDAW › About VizDAW: the version and the licences, as a notice (no call
+/// or job raised it, so the control channel never reports it as a failure).
+fn show_about(cx: &mut App) {
+    AppState::global(cx).update(cx, |s, cx| {
+        s.store.post_notice(vizdaw_app::alerts::AlertItem::new(
+            vizdaw_app::about::title(),
+            vizdaw_app::about::TEXT.as_str(),
+        ));
+        cx.notify();
+    });
+    alerts::present(cx);
+}
+
 /// Starts the app with the demo (`--demo`) and the files it was asked to
 /// open (its arguments, the file manager's or the Dock's), else with one
 /// new document window, and the control channel with `--control PATH` (or
 /// `VIZDAW_CONTROL`). A control socket that cannot be made exits with
 /// status 2, so a launching agent learns at once.
 pub fn run() {
+    // `--version` opens nothing: no window, no audio.
+    if let Some(line) = vizdaw_app::about::version_line(std::env::args_os().skip(1)) {
+        println!("{line}");
+        return;
+    }
     let options = control::LaunchOptions::from_env();
     let app = platform_application();
     let mut requests = open_files::listen(&app);

@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 
 pub mod aaf;
+pub mod about;
 pub mod alerts;
 pub mod app_icon;
 pub mod appearance_prefs;
