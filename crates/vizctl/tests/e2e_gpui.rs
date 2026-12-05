@@ -11192,8 +11192,15 @@ fn gpui_a_region_goes_only_on_a_track_of_its_kind() {
                 .filter(|b| (side(b, "x") - x).abs() < 1.0 && (side(b, "y") - y).abs() < 1.0)
         });
     };
+    // Straight down or up, at the middle of where the two overlap in time:
+    // the Chords block runs past a small window's right edge (1152 points
+    // under a 1280x800 screen), so its own middle may be off screen.
     let drag = |app: &mut App, from: &Value, onto: &Value, modifiers: Value| {
-        let (x, y) = centre(from);
+        let left = side(from, "x").max(side(onto, "x"));
+        let right =
+            (side(from, "x") + side(from, "width")).min(side(onto, "x") + side(onto, "width"));
+        assert!(left < right, "{from} and {onto} share no time");
+        let (x, y) = ((left + right) / 2.0, centre(from).1);
         let r = app.call(
             "ui.drag",
             json!({
