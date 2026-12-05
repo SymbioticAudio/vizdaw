@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Builds target/VizDAW-GPUI.app: a minimal dev wrapper around the GPUI
-# app's binary. A shell-launched macOS binary cannot take focus; one
-# inside an .app can. Not signed (but for the bundled Multi-Q, ad hoc),
-# not for release. `vizctl launch --app target/VizDAW-GPUI.app` finds the
-# binary through CFBundleExecutable.
+# Usage: scripts/make-gpui-app.sh [debug|release|package]
+#
+# debug, release: target/VizDAW-GPUI.app, a minimal dev wrapper around the
+# GPUI app's binary. A shell-launched macOS binary cannot take focus; one
+# inside an .app can. Signed ad hoc, not for release. `vizctl launch --app
+# target/VizDAW-GPUI.app` finds the binary through CFBundleExecutable.
+#
+# package: dist/VizDAW.app from a release build, for macOS 14 and later, for
+# the host's architecture only (arm64 on the Mac mini; no Intel build at
+# 27.1.0). Bundle id org.vizdaw.VizDAW, the version from the workspace
+# Cargo.toml. scripts/package-release.sh signs and zips it.
 #
 # With a checkout of the owner's symbiotic-design beside this repo (or at
 # VIZDAW_BRAND_SOURCE), the app has the owner's brand glyphs and icon; they
@@ -15,37 +21,54 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 # Before the first cargo build, which reads VIZDAW_BRAND_ICONS.
-brand=""
-unset VIZDAW_BRAND_ICONS
-if [[ "${VIZDAW_NO_BRAND:-}" == "1" ]]; then
-    if [[ "${VIZDAW_REQUIRE_BRAND:-}" == "1" ]]; then
-        echo "make-gpui-app: VIZDAW_NO_BRAND and VIZDAW_REQUIRE_BRAND are both set" >&2
-        exit 2
-    fi
-else
-    status=0
-    scripts/brand-icons.sh target/brand-icons || status=$?
-    if [[ "$status" == 0 ]]; then
-        brand="$(pwd -P)/target/brand-icons"
-        export VIZDAW_BRAND_ICONS="$brand"
-    elif [[ "$status" == 3 && "${VIZDAW_REQUIRE_BRAND:-}" != "1" ]]; then
-        echo "standard icons only: no symbiotic-design checkout" >&2
-    else
-        echo "make-gpui-app: no brand icons (VIZDAW_NO_BRAND=1 builds without them)" >&2
-        exit 1
-    fi
-fi
+source scripts/brand-env.sh
 
 profile="${1:-debug}"
 # `screenshot`: ui.screenshot draws the window offscreen (GPUI's
 # render_to_image, behind its test-support feature at this pin).
 case "$profile" in
+    debug)
+        app="target/VizDAW-GPUI.app"
+        ;;
+    release)
+        app="target/VizDAW-GPUI.app"
+        ;;
+    package)
+        app="dist/VizDAW.app"
+        profile=release
+        mode=package
+        export MACOSX_DEPLOYMENT_TARGET=14.0
+        ;;
+    *) echo "usage: make-gpui-app.sh [debug|release|package]" >&2; exit 2 ;;
+esac
+mode="${mode:-$profile}"
+
+# The version comes from one place: [workspace.package] in the root Cargo.toml.
+version="$(awk '/^\[/{s=($0=="[workspace.package]")} s&&/^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"");print;exit}' Cargo.toml)"
+[[ -n "$version" ]] || { echo "make-gpui-app: no version in Cargo.toml [workspace.package]" >&2; exit 1; }
+build="$(git rev-list --count HEAD)"
+
+# The notices run before the app folder is wiped: a failure leaves the last
+# good app in place. Build output only, under target/ (it names holders).
+if [[ "$mode" != debug ]]; then
+    scripts/third-party-notices.sh target/third-party/THIRD-PARTY.txt
+fi
+# A missing Multi-Q build is made with scripts/build-multiq.sh; if that
+# fails, so does this.
+multiq="target/multiq/out"
+if [[ ! -d "$multiq/Multi-Q.clap" || ! -d "$multiq/Multi-Q.component" || ! -d "$multiq/licences" ]]; then
+    echo "make-gpui-app: $multiq is missing; running scripts/build-multiq.sh" >&2
+    scripts/build-multiq.sh || { echo "make-gpui-app: scripts/build-multiq.sh failed" >&2; exit 1; }
+fi
+for f in Multi-Q.clap Multi-Q.component licences; do
+    [[ -d "$multiq/$f" ]] || { echo "make-gpui-app: $multiq/$f is missing" >&2; exit 1; }
+done
+
+case "$profile" in
     debug) cargo build -p vizdaw-gpui --features screenshot && cargo build -p vizdaw-scan -p vizdaw-mcp ;;
     release) cargo build -p vizdaw-gpui --release --features screenshot && cargo build -p vizdaw-scan -p vizdaw-mcp --release ;;
-    *) echo "usage: make-gpui-app.sh [debug|release]" >&2; exit 2 ;;
 esac
 
-app="target/VizDAW-GPUI.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "target/$profile/vizdaw-gpui" "$app/Contents/MacOS/vizdaw-gpui"
@@ -157,8 +180,19 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# The app's icon, as scripts/make-app.sh made it: glyph-39, drawn by
-# scripts/make-icon.swift. Without the brand, macOS shows its default icon.
+# The version keys, from Cargo.toml and the commit count, in every mode.
+plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+plutil -insert CFBundleVersion -string "$build" "$app/Contents/Info.plist"
+if [[ "$mode" == package ]]; then
+    plutil -replace CFBundleIdentifier -string org.vizdaw.VizDAW "$app/Contents/Info.plist"
+    plutil -replace CFBundleName -string VizDAW "$app/Contents/Info.plist"
+    plutil -insert CFBundleDisplayName -string VizDAW "$app/Contents/Info.plist"
+    plutil -insert LSMinimumSystemVersion -string 14.0 "$app/Contents/Info.plist"
+fi
+
+# The app's icon: glyph-39, drawn by scripts/make-icon.swift. Without the
+# brand, macOS shows its default icon. The glyph's SVG itself is never copied
+# into the bundle.
 if [[ -n "$brand" ]]; then
     mkdir -p target/icon "$app/Contents/Resources"
     swiftc -O scripts/make-icon.swift -o target/icon/make-icon
@@ -168,27 +202,20 @@ if [[ -n "$brand" ]]; then
     plutil -insert CFBundleIconFile -string AppIcon "$app/Contents/Info.plist"
 fi
 
-# The bundled Multi-Q EQ, as scripts/make-app.sh bundles it: both builds in
-# PlugIns, its licence texts and SOURCE.txt in Resources/Licences/Multi-Q,
-# the bundles signed ad hoc. A missing build is made with
-# scripts/build-multiq.sh; if that fails, so does this.
-multiq="target/multiq/out"
-if [[ ! -d "$multiq/Multi-Q.clap" || ! -d "$multiq/Multi-Q.component" || ! -d "$multiq/licences" ]]; then
-    echo "make-gpui-app: $multiq is missing; running scripts/build-multiq.sh" >&2
-    scripts/build-multiq.sh || { echo "make-gpui-app: scripts/build-multiq.sh failed" >&2; exit 1; }
-fi
-for f in Multi-Q.clap Multi-Q.component licences; do
-    [[ -d "$multiq/$f" ]] || { echo "make-gpui-app: $multiq/$f is missing" >&2; exit 1; }
-done
+# The bundled Multi-Q EQ: both builds in PlugIns, its licence texts and
+# SOURCE.txt in Resources/Licences/Multi-Q, the bundles signed ad hoc.
 licences="$app/Contents/Resources/Licences/Multi-Q"
 mkdir -p "$app/Contents/PlugIns" "$licences"
 ditto "$multiq/Multi-Q.clap" "$app/Contents/PlugIns/Multi-Q.clap"
 ditto "$multiq/Multi-Q.component" "$app/Contents/PlugIns/Multi-Q.component"
 ditto "$multiq/licences" "$licences"
-# VizDAW's own licence beside Multi-Q's folder (VizDAW > Licences...), as
-# scripts/make-app.sh did. THIRD-PARTY.txt for this build waits for
-# packaging (docs/feature-backlog.md).
+diff -r "$multiq/licences" "$licences" >/dev/null || { echo "make-gpui-app: Multi-Q's licences were not copied whole" >&2; exit 1; }
+# VizDAW's own licence beside Multi-Q's folder (VizDAW > Licences...), and the
+# third-party notices of this build (a debug build has none).
 cp LICENSE "$app/Contents/Resources/Licences/LICENSE"
+if [[ "$mode" != debug ]]; then
+    cp target/third-party/THIRD-PARTY.txt "$app/Contents/Resources/Licences/THIRD-PARTY.txt"
+fi
 codesign --force -s - "$app/Contents/PlugIns/Multi-Q.clap"
 codesign --force -s - "$app/Contents/PlugIns/Multi-Q.component"
 # Seal the bundle last, after everything inside it is in place: an
