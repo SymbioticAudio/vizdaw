@@ -4232,24 +4232,22 @@ fn gpui_keys_drive_step_entry_and_locators() {
     app.quit();
 }
 
-/// `record.recover` over the channel (slice 8a; Linux gap H4): a take
-/// left in the project's `Media/Recorded` that no region uses is offered
-/// at the next open, without the Recovered Recordings alert while the
-/// channel is on. Trash moves it to the trash folder on macOS (the e2e's
-/// own, never the real Trash); on Linux the file stays, the problem
-/// line is the call's answer, and the Faults popover lists it.
+/// `record.recover` over the channel (slice 8a; Linux since slice 10r): a
+/// take left in the project's `Media/Recorded` that no region uses is
+/// offered at the next open, without the Recovered Recordings alert while
+/// the channel is on. Trash moves it to the trash folder (the e2e's own,
+/// never the desktop's Trash).
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_record_recover_trash_over_the_channel() {
     let home = temp_home();
     let trash = home.path().join("Trash");
     let trash_env = trash.to_string_lossy().into_owned();
-    let mut env = vec![("VIZDAW_AUDIO_INPUT", "fake")];
-    // macOS: never the real Trash. Linux: no folder, so the platform's
-    // (missing) Trash is what answers.
-    if cfg!(target_os = "macos") {
-        env.push(("VIZDAW_TRASH_DIR", &trash_env));
-    }
+    // Never the desktop's Trash: a folder of the throwaway home.
+    let env = [
+        ("VIZDAW_AUDIO_INPUT", "fake"),
+        ("VIZDAW_TRASH_DIR", trash_env.as_str()),
+    ];
     let mut app = App::start_with(home.path(), false, &env);
     let path = home.path().join("Left.vizdaw");
     record_fixture(&path, 1);
@@ -4313,50 +4311,12 @@ fn gpui_record_recover_trash_over_the_channel() {
         json!({"id": "record.recover", "params": {"action": "trash"}, "window": w}),
         Duration::from_millis(WAIT_MS),
     );
-    if cfg!(target_os = "macos") {
-        answer.unwrap_or_else(|e| panic!("record.recover: {e:?}"));
-        assert!(!left.exists(), "moved out of the project");
-        assert!(
-            trash.join("Left Behind.caf").is_file(),
-            "into the trash folder"
-        );
-    } else {
-        match answer {
-            Err(CallError::Reply(e)) => assert_eq!(
-                e.message,
-                "Media/Recorded/Left Behind.caf: not moved to the Trash (this platform has no \
-                 Trash support yet)"
-            ),
-            other => panic!("expected the problem line, got {other:?}"),
-        }
-        assert!(left.is_file(), "the file stays where it was");
-        // The line stays for the user: Faults lists it (slice 8b Task 1).
-        let line = "Media/Recorded/Left Behind.caf: not moved to the Trash (this platform \
-                    has no Trash support yet)";
-        // A short bar keeps Faults on the row whatever the window's width
-        // (the Linux CI window is narrower and folds it into ».)
-        run_in(
-            &mut app,
-            &w,
-            "ui.set_transport_bar",
-            json!({"items": "cluster,faults"}),
-        );
-        let faults = wait_in_tree(&mut app, &w, "Faults button", |nodes| {
-            nodes
-                .as_array()?
-                .iter()
-                .find(|n| n["role"] == "button" && n["label"] == "Faults")
-                .map(|n| n["id"].clone())
-        });
-        app.call("ui.click", json!({"window": w, "element": faults}));
-        wait_in_tree(&mut app, &w, "the not-moved line in Faults", |nodes| {
-            nodes
-                .as_array()?
-                .iter()
-                .find(|n| n["role"] == "text" && n["label"] == line)
-                .map(|_| ())
-        });
-    }
+    answer.unwrap_or_else(|e| panic!("record.recover: {e:?}"));
+    assert!(!left.exists(), "moved out of the project");
+    assert!(
+        trash.join("Left Behind.caf").is_file(),
+        "into the trash folder"
+    );
     let shown = app.call("state.get", json!({"target": "windows"}));
     assert_eq!(shown["alerts"], json!([]), "{shown}");
     app.quit();
@@ -4842,8 +4802,8 @@ fn run_when_running(app: &mut App, w: &Value, id: &str, params: Value) -> Value 
 /// README "Plugins": the strip's "+" opens the plug-in browser and a pick
 /// adds the insert; then over the channel the insert verbs, the EQ, the
 /// core's refusal of an unknown plug-in and a new plug-in instrument
-/// track. The EQ is Multi-Q where it is built (macOS,
-/// `scripts/build-multiq.sh`), else the test plug-in.
+/// track. The EQ is Multi-Q where it is built (`scripts/build-multiq.sh`;
+/// a bundle on macOS, one file on Linux), else the test plug-in.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_plugin_inserts_and_eq_over_the_channel() {
@@ -4851,7 +4811,7 @@ fn gpui_plugin_inserts_and_eq_over_the_channel() {
     let home = temp_home();
     let multiq =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/multiq/out/Multi-Q.clap");
-    let with_multiq = cfg!(target_os = "macos") && multiq.is_dir();
+    let with_multiq = multiq.exists();
     let mut clap = vec![test_plugins::bundle()];
     if with_multiq {
         clap.push(multiq.canonicalize().unwrap());
@@ -4956,7 +4916,7 @@ fn gpui_plugin_inserts_and_eq_over_the_channel() {
         ("multi-q", "multi-q")
     } else {
         eprintln!(
-            "no Multi-Q CLAP at {} (macOS only, built by scripts/build-multiq.sh): mixer.set_eq uses the test plug-in",
+            "no Multi-Q CLAP at {} (built by scripts/build-multiq.sh): mixer.set_eq uses the test plug-in",
             multiq.display()
         );
         ("clap:vizdaw.test.gain", "clap:vizdaw.test.gain")
@@ -11225,5 +11185,422 @@ fn gpui_a_region_goes_only_on_a_track_of_its_kind() {
     });
     in_place(&mut app, "Block on Chords, ", &block);
     assert_eq!(undo_label(&mut app, &w), before);
+    app.quit();
+}
+
+/// Slice 10r Task 2: the app is killed while an untitled song records. The
+/// next launch moves the take to `Recovered Recordings` in its own support
+/// folder, tells it once (an alert, under the channel) and trashes nothing;
+/// the file can be imported. The launch after that has nothing to tell.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_rescues_an_untitled_recording_after_a_crash() {
+    let home = temp_home();
+    let trash = home.path().join("Trash");
+    let trash_env = trash.to_string_lossy().into_owned();
+    let env = [
+        ("VIZDAW_AUDIO_INPUT", "fake"),
+        ("VIZDAW_TRASH_DIR", trash_env.as_str()),
+    ];
+    let recovered = home
+        .path()
+        .join(if cfg!(target_os = "macos") {
+            "Library/Application Support/VizDAW"
+        } else {
+            ".local/share/vizdaw"
+        })
+        .join("Recovered Recordings");
+    let files_in = |dir: &std::path::Path| -> Vec<PathBuf> {
+        let mut v = vec![];
+        if dir.is_dir() {
+            walk(dir, &mut v);
+        }
+        v.retain(|p| p.is_file());
+        v
+    };
+
+    // A second of a recording in a song never saved, and the app dies.
+    let mut app = App::start_with(home.path(), false, &env);
+    let w = app.command("file.new", json!({}))["window"].clone();
+    run_in(&mut app, &w, "track.new_audio", json!({}));
+    run_in(&mut app, &w, "transport.arm_previous", json!({}));
+    run_in(
+        &mut app,
+        &w,
+        "record.set",
+        json!({"replace": true, "loop": false, "pre_roll": 0, "count_in": 0}),
+    );
+    run_in(&mut app, &w, "transport.record", json!({}));
+    let r = wait_for_record(&mut app, &w, |r| r["frames"].as_u64() >= Some(48_000));
+    assert_eq!(r["recording"], true, "{r}");
+    assert!(!recovered.exists());
+    // This test's own child.
+    app.launched.child.kill().unwrap();
+    app.launched.child.wait().unwrap();
+    // Before the next app has its socket: the drop asks it to quit.
+    drop(app);
+
+    let mut app = App::start_with(home.path(), false, &env);
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    let told = loop {
+        let s = app.call("state.get", json!({"target": "windows"}));
+        if s["alerts"][0]["title"] == "Recovered Recordings" {
+            break s;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nothing told within {WAIT_MS} ms: {s}\nlog:\n{}",
+            log_tail(&app.launched.log, 40)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let files = files_in(&recovered);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let take = files[0].clone();
+    assert_eq!(take.parent(), Some(recovered.join("Untitled").as_path()));
+    assert_eq!(take.extension(), Some("caf".as_ref()));
+    // What was moved and where, in full, and the same on stderr.
+    let line = format!(
+        "1 recording from an untitled project that was not closed was moved to \
+         \u{201C}{}\u{201D}: Untitled/{}.",
+        recovered.display(),
+        take.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        told["alerts"],
+        json!([{"title": "Recovered Recordings", "message": line}])
+    );
+    let log = std::fs::read_to_string(&app.launched.log).unwrap();
+    assert!(log.contains(&format!("VizDAW: {line}\n")), "{log}");
+    // Nowhere else: not in the scratch folder, not in the trash.
+    let left = files_in(&home.path().join("scratch"));
+    assert!(
+        left.iter().all(|p| p.extension() != Some("caf".as_ref())),
+        "{left:?}"
+    );
+    assert_eq!(files_in(&trash), Vec::<PathBuf>::new());
+    let frames = core_media::caf::CafReader::open(&take)
+        .unwrap()
+        .info()
+        .frames;
+    assert!(frames >= 24_000, "{frames} frames");
+
+    // The file is usable.
+    let w = told["windows"][0]["number"].clone();
+    let r = run_in(&mut app, &w, "media.import", json!({"path": take}));
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+    let m = app.call("state.get", json!({"target": "media", "window": w}));
+    assert_eq!(m["items"].as_array().unwrap().len(), 1, "{m}");
+    assert_eq!(m["items"][0]["offline"], false, "{m}");
+    assert_eq!(m["items"][0]["frames"], frames, "{m}");
+    app.quit();
+
+    // The third launch finds nothing. The rescue runs beside the launch,
+    // so this may look too soon: core-ffi's `orphaned_untitled` tests have
+    // the claim, this is a plain check.
+    let mut app = App::start_with(home.path(), false, &env);
+    app.call(
+        "wait",
+        json!({"condition": "documents_at_least", "count": 1, "timeout_ms": WAIT_MS}),
+    );
+    let s = app.call("state.get", json!({"target": "windows"}));
+    assert_eq!(s["alerts"], json!([]), "{s}");
+    assert_eq!(files_in(&recovered), [take]);
+    let folders: Vec<_> = std::fs::read_dir(&recovered)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(folders, ["Untitled"], "one folder, no second");
+    app.quit();
+}
+
+// ---- Slice 10t: the themes' drawing styles.
+
+/// Every node of the tree, depth first, as (role, label, value, frame).
+fn tree_rows(nodes: &Value, out: &mut Vec<(Value, Value, Value, Value)>) {
+    for n in nodes.as_array().into_iter().flatten() {
+        out.push((
+            n["role"].clone(),
+            n["label"].clone(),
+            n["value"].clone(),
+            n["frame"].clone(),
+        ));
+        tree_rows(&n["children"], out);
+    }
+}
+
+/// The mixer's own nodes of a tree, from the toolbar's Add Bus on: the
+/// transport bar before it folds items into » by the window's width and
+/// the theme's readouts (Flat's are wider), a product behaviour this test
+/// doesn't judge.
+fn mixer_rows(nodes: &Value) -> Vec<(Value, Value, Value, Value)> {
+    let mut rows = vec![];
+    tree_rows(nodes, &mut rows);
+    let from = rows
+        .iter()
+        .position(|r| r.1 == "Add Bus")
+        .expect("the mixer's Add Bus button");
+    rows.split_off(from)
+}
+
+/// The Mix view's tree as rows.
+fn mix_rows(app: &mut App, w: &Value) -> Vec<(Value, Value, Value, Value)> {
+    mixer_rows(&app.call("ui.tree", json!({"window": w}))["nodes"])
+}
+
+/// The rows without their frames: what a screen reader is told.
+fn spoken(rows: &[(Value, Value, Value, Value)]) -> Vec<(Value, Value, Value)> {
+    rows.iter()
+        .map(|(r, l, v, _)| (r.clone(), l.clone(), v.clone()))
+        .collect()
+}
+
+/// A theme changes how the Mix view is drawn, never what it says: in each
+/// of the six themes the tree has the same roles, labels and values as at
+/// first, Console's Master fader still drags (and undoes), and back in
+/// Classic Light the frames are the first ones.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_every_theme_keeps_the_mixers_names() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    run_in(&mut app, &w, "ui.view_mix", json!({}));
+    wait_for_state(&mut app, &w, "layout", |l| l["main"] == "mix");
+    wait_for_node(&mut app, &w, "Fader of Master");
+    // The tree as it settles: two snapshots a moment apart agree.
+    let first = {
+        let mut a = mix_rows(&mut app, &w);
+        let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let b = mix_rows(&mut app, &w);
+            if a == b {
+                break a;
+            }
+            assert!(Instant::now() < deadline, "the Mix view never settled");
+            a = b;
+        }
+    };
+    assert!(first.len() > 20, "the Mix view has strips: {}", first.len());
+
+    for theme in [
+        "classic-light",
+        "studio-dark",
+        "flat",
+        "console",
+        "symbiotic",
+        "eg13",
+    ] {
+        let r = run_in(&mut app, &w, "ui.theme", json!({"theme": theme}));
+        assert_eq!(r["status"], format!("theme {theme}"), "{r}");
+        wait_for_state(&mut app, &w, "windows", |s| s["theme"] == theme);
+        let now = wait_in_tree(&mut app, &w, theme, |n| {
+            let rows = mixer_rows(n);
+            (spoken(&rows) == spoken(&first)).then_some(rows)
+        });
+        assert_eq!(spoken(&now), spoken(&first), "{theme}");
+
+        if theme == "console" {
+            let fader = wait_for_node(&mut app, &w, "Fader of Master");
+            let value = fader["value"].clone();
+            let before = undo_label(&mut app, &w);
+            let from = centre(&fader);
+            assert!(
+                from.1 + 40.0 < 700.0,
+                "the drag stays in the window: {fader}"
+            );
+            drag_by(&mut app, &w, from, (0.0, 40.0));
+            wait_in_tree(&mut app, &w, "the dragged fader", |n| {
+                find_node(n, "Fader of Master").filter(|f| f["value"] != value)
+            });
+            undo_one_step(&mut app, &w, "Set Fader", &before);
+            wait_for_value(
+                &mut app,
+                &w,
+                "Fader of Master",
+                value.as_str().expect("the fader's value is text"),
+            );
+        }
+    }
+    // Back where it began: after the six, Classic Light is chosen again
+    // and the very frames of the first look return (none of Console's or
+    // EG13's stays).
+    let r = run_in(&mut app, &w, "ui.theme", json!({"theme": "classic-light"}));
+    assert_eq!(r["status"], "theme classic-light", "{r}");
+    wait_for_state(&mut app, &w, "windows", |s| s["theme"] == "classic-light");
+    wait_in_tree(&mut app, &w, "the first frames", |n| {
+        (mixer_rows(n) == first).then_some(())
+    });
+    app.quit();
+}
+
+// ---- Slice 10r Task 10: dragging a MIDI effect's slot.
+
+/// A MIDI effect's slot dragged onto another's place (Swift `MidiFxSlot`'s
+/// drag and drop): the chain Transpose, Chord becomes Chord, Transpose in
+/// one "Set Input Effects" step, the saved project keeps it, and Undo puts
+/// it back.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_reorders_midi_effects_by_a_drag() {
+    use core_engine::fixtures::Builder;
+    use core_model::input_fx::InputFxKind;
+    let home = temp_home();
+    let mut app = App::start_with(home.path(), false, &[("VIZDAW_FAKE_SYNTH", "25")]);
+    let mut b = Builder::new();
+    let rack = b.dest("Rack", "Fake Synth", 3).unwrap();
+    let (seq, keys) = b.sequence("Song", "Keys", Some(rack)).unwrap();
+    b.notes(seq, keys, &[(0, 60, 0x8000, core_engine::fixtures::Q)])
+        .unwrap();
+    let path = home.path().join("Rack.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+
+    // 1. The Keys block focuses the track: its strip is in the left pane.
+    let block = wait_in_tree(&mut app, &w, "the Keys block", |n| block_on(n, "Keys"));
+    app.call("ui.click", json!({"window": w, "element": block}));
+    wait_in_tree(&mut app, &w, "MIDI FX of Keys", |n| {
+        let p = in_pane(n, "Left Pane")?;
+        find_role(&p, "group", "MIDI FX of Keys")
+    });
+
+    // 2. The channel sets Transpose, Chord.
+    let chain = json!([
+        {"kind": {"transpose": {"semitones": 12}}},
+        {"kind": {"chord": {"intervals": [4, 7]}}},
+    ])
+    .to_string();
+    run_in(
+        &mut app,
+        &w,
+        "lane.set_input_fx",
+        json!({"seq": seq.0, "lane": keys.0, "chain": chain}),
+    );
+    let kinds = |app: &mut App, w: &Value| -> Vec<String> {
+        lane_named(app, w, "Keys")["input_fx"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["kind"].as_object()?.keys().next().cloned())
+            .collect()
+    };
+    let (transpose, chord) = wait_in_tree(&mut app, &w, "the two slots", |n| {
+        let p = in_pane(n, "Left Pane")?;
+        Some((
+            find_role(&p, "button", "Transpose, +12")?,
+            find_role(&p, "button", "Chord, +4 +7")?,
+        ))
+    });
+    assert_eq!(kinds(&mut app, &w), ["transpose", "chord"]);
+
+    // 3. Chord dragged onto Transpose's place: one step.
+    let to = centre(&transpose);
+    let r = app.call(
+        "ui.drag",
+        json!({"window": w, "from": chord["id"], "to": {"x": to.0, "y": to.1}, "steps": 8}),
+    );
+    assert_eq!(r["events"], 10, "{r}");
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"].as_array().is_some_and(|ls| {
+            ls.iter()
+                .any(|l| l["name"] == "Keys" && l["input_fx"][0]["kind"].get("chord").is_some())
+        })
+    });
+    assert_eq!(kinds(&mut app, &w), ["chord", "transpose"]);
+    wait_for_undo(&mut app, &w, "Set Input Effects");
+
+    // 4. The saved project's chain is Chord, Transpose.
+    app.call("command.run", json!({"id": "file.save", "window": w}));
+    let doc = core_model::file::load(&path).unwrap();
+    let l = doc
+        .sequence(seq)
+        .unwrap()
+        .lanes
+        .iter()
+        .find(|l| l.id == keys)
+        .unwrap();
+    let saved: Vec<&InputFxKind> = l.input_fx.iter().map(|f| &f.kind).collect();
+    assert!(
+        matches!(
+            saved.as_slice(),
+            [
+                InputFxKind::Chord { .. },
+                InputFxKind::Transpose { semitones: 12 }
+            ]
+        ),
+        "{saved:?}"
+    );
+
+    // 5. Undo puts it back.
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"].as_array().is_some_and(|ls| {
+            ls.iter()
+                .any(|l| l["name"] == "Keys" && l["input_fx"][0]["kind"].get("transpose").is_some())
+        })
+    });
+    assert_eq!(kinds(&mut app, &w), ["transpose", "chord"]);
+    app.quit();
+}
+
+/// The left strip's name is the focused track's destination menu: a click
+/// opens it, the second destination's item sets it as one undo step, and
+/// the strip's name and the Inspector's "Plays" follow.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_left_strip_sets_the_destination() {
+    use core_engine::fixtures::Builder;
+    let home = temp_home();
+    let mut app = App::start_with(home.path(), false, &[("VIZDAW_FAKE_SYNTH", "25")]);
+    let mut b = Builder::new();
+    let rack = b.dest("Rack", "Fake Synth", 3).unwrap();
+    b.dest("Stack", "Fake Synth", 4).unwrap();
+    let (seq, keys) = b.sequence("Song", "Keys", Some(rack)).unwrap();
+    b.notes(seq, keys, &[(0, 60, 0x8000, core_engine::fixtures::Q)])
+        .unwrap();
+    let path = home.path().join("Rack.vizdaw");
+    core_model::file::save(&b.finish(), &path).unwrap();
+    let w = app.call("app.open", json!({"path": path}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    let destination = |app: &mut App, w: &Value| lane_named(app, w, "Keys")["destination"].clone();
+
+    // 1. The Keys block focuses the track: the Left Pane's name is the
+    // menu (the track header has one of the same name, outside the pane).
+    let block = wait_in_tree(&mut app, &w, "the Keys block", |n| block_on(n, "Keys"));
+    app.call("ui.click", json!({"window": w, "element": block}));
+    let menu = |n: &Value| {
+        let p = in_pane(n, "Left Pane")?;
+        find_role_value(&p, "menu", "Destination of Keys", "Rack")
+    };
+    let strip = wait_in_tree(&mut app, &w, "the strip's destination menu", menu);
+    assert_eq!(destination(&mut app, &w), "Rack");
+
+    // 2. A click opens it, under the channel too; Stack is its item.
+    app.call("ui.click", json!({"window": w, "element": strip["id"]}));
+    click_role(&mut app, &w, "menuitem", "Stack");
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["lanes"]
+            .as_array()
+            .is_some_and(|ls| ls.iter().any(|l| l["destination"] == "Stack"))
+    });
+    wait_in_tree(&mut app, &w, "the strip's name follows", |n| {
+        let p = in_pane(n, "Left Pane")?;
+        find_role_value(&p, "menu", "Destination of Keys", "Stack")
+    });
+
+    // 3. The Inspector's "Plays" follows.
+    run_in(
+        &mut app,
+        &w,
+        "ui.pane",
+        json!({"pane": "left", "view": "inspector"}),
+    );
+    wait_for_role_value(&mut app, &w, "text", "Plays", "Stack");
+
+    // 4. One undo step puts it back.
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    wait_for_role_value(&mut app, &w, "text", "Plays", "Rack");
+    assert_eq!(destination(&mut app, &w), "Rack");
     app.quit();
 }

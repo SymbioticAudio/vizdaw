@@ -48,6 +48,7 @@ pub mod merge;
 pub mod mixer;
 pub mod modify_commands;
 pub mod normalize;
+pub mod note_input_hub;
 pub mod open_files;
 pub mod panels;
 pub mod piano_roll;

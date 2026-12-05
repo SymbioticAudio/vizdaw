@@ -279,6 +279,20 @@ impl DocumentModel {
         })
     }
 
+    /// Played notes are wanted: step entry is on (Swift
+    /// `listensForNotes`; the list editor's MIDI In is not built).
+    pub fn listens_for_notes(&self) -> bool {
+        self.step_entry_on()
+    }
+
+    /// Forgets the MIDI keys held and the chord being played: the notes
+    /// went to another document, so their key-ups never arrive here.
+    pub fn let_go_of_step_notes(&mut self) {
+        if let Some(s) = self.step.state.as_mut() {
+            let_go(s);
+        }
+    }
+
     /// Notes played on a MIDI source: each key down and up in order.
     pub fn receive_step_notes(&mut self, notes: &[NoteInRow]) {
         for n in notes {

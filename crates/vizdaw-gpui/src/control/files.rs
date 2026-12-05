@@ -23,7 +23,6 @@ use core_control::request::{CrashAnswer, RecoveryAnswers};
 use core_control::{ControlError, ErrorCode};
 use gpui::{App, Global};
 use serde_json::Value;
-use vizdaw_app::alerts::AlertItem;
 use vizdaw_app::interchange_commands::{
     self as ic, DawprojectNext, DawprojectRead, FileCheck, InterchangeRequest, MidiIntoNewProject,
 };
@@ -871,25 +870,28 @@ pub(super) fn run_app(
     match id {
         "file.new" => {
             let f = formats::new_project_format(args, app.read(cx).store.default_format())?;
+            let before = super::alert_id(cx);
             let doc = app.update(cx, |s, cx| {
                 cx.notify();
                 s.store.new_project(f)
             });
-            made(id, doc, cx)
+            made(id, doc, before, cx)
         }
         "file.create_demo" => {
+            let before = super::alert_id(cx);
             let doc = app.update(cx, |s, cx| {
                 cx.notify();
                 s.store.new_demo()
             });
-            made(id, doc, cx)
+            made(id, doc, before, cx)
         }
         "file.create_demo_audio" => {
+            let before = super::alert_id(cx);
             let doc = app.update(cx, |s, cx| {
                 cx.notify();
                 s.store.new_demo_audio()
             });
-            made(id, doc, cx)
+            made(id, doc, before, cx)
         }
         "file.open" => {
             let Some(path) = formats::text(id, args, "path")? else {
@@ -911,7 +913,7 @@ pub(super) fn run_app(
             match opened {
                 Ok(doc) => shown(id, doc, cx),
                 Err(m) => {
-                    let raised = take_new_alert(before, cx);
+                    let raised = super::take_new_alert(before, cx);
                     Err(ControlError::new(
                         ErrorCode::Failed,
                         raised.map_or(m, |a| a.message),
@@ -941,12 +943,13 @@ pub(super) fn open_answered(
 
 /// `app.new_demo {audio: true}`: the demo with audio, in a window.
 pub(super) fn new_demo_audio(cx: &mut App) -> Result<Value, ControlError> {
+    let before = super::alert_id(cx);
     let doc = AppState::global(cx).update(cx, |s, cx| {
         cx.notify();
         s.store.new_demo_audio()
     });
     let Some(doc) = doc else {
-        return Err(made_nothing("app.new_demo", cx));
+        return Err(made_nothing("app.new_demo", before, cx));
     };
     let h = show(doc, cx)?;
     super::opened(h, cx)
@@ -977,19 +980,22 @@ fn recovery_answers(
 
 /// Swift `ControlCommands.made`: the window of `doc`, or the store's
 /// alert ("title: message"), or "<id> made no document.".
-fn made(id: &str, doc: Option<DocId>, cx: &mut App) -> Result<Value, ControlError> {
+fn made(
+    id: &str,
+    doc: Option<DocId>,
+    before: Option<u64>,
+    cx: &mut App,
+) -> Result<Value, ControlError> {
     match doc {
         Some(doc) => shown(id, doc, cx),
-        None => Err(made_nothing(id, cx)),
+        None => Err(made_nothing(id, before, cx)),
     }
 }
 
-fn made_nothing(id: &str, cx: &mut App) -> ControlError {
-    let a = AppState::global(cx).update(cx, |s, cx| {
-        cx.notify();
-        s.store.take_alert()
-    });
-    match a {
+/// The alert the call raised since `before` ([`super::alert_id`]), or
+/// "<id> made no document.". Never an older one.
+fn made_nothing(id: &str, before: Option<u64>, cx: &mut App) -> ControlError {
+    match super::take_new_alert(before, cx) {
         Some(a) => ControlError::new(ErrorCode::Failed, format!("{}: {}", a.title, a.message)),
         None => ControlError::new(ErrorCode::Failed, format!("{id} made no document.")),
     }
@@ -1020,18 +1026,8 @@ fn show(doc: DocId, cx: &mut App) -> Result<gpui::WindowHandle<DocumentWindow>, 
     }
     let before = super::alert_id(cx);
     DocumentWindow::open(&app, doc, cx).map_err(|m| {
-        let a = take_new_alert(before, cx);
+        let a = super::take_new_alert(before, cx);
         ControlError::new(ErrorCode::Failed, a.map_or(m, |a| a.message))
-    })
-}
-
-fn take_new_alert(before: Option<u64>, cx: &mut App) -> Option<AlertItem> {
-    AppState::global(cx).update(cx, |s, cx| {
-        if s.store.alert().map(|a| a.id) == before {
-            return None;
-        }
-        cx.notify();
-        s.store.take_alert()
     })
 }
 

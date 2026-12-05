@@ -963,11 +963,12 @@ fn a_vpot_in_plugin_mode_moves_the_plugin() {
     debug_advance(30);
     s.idle().unwrap();
     s.inject_surface(id, vec![0xB0, 0x10, 0x05]).unwrap();
+    // The running plugin has the value once its processor ran a block:
+    // the offline renderer's next one, which a loaded machine can delay.
+    wait_until("V-pot 1 to move the Test Gain's first parameter", || {
+        gain(&s) > before
+    });
     s.stop().unwrap();
-    assert!(
-        gain(&s) > before,
-        "V-pot 1 moved the Test Gain's first parameter"
-    );
 }
 
 /// Plan 7b B2 review M1: the plug-in page shows the EQ first (Ruling 7):
@@ -1020,11 +1021,11 @@ fn a_vpot_in_plugin_mode_moves_the_eq_before_the_inserts() {
     debug_advance(30);
     s.idle().unwrap();
     s.inject_surface(id, vec![0xB0, 0x10, 0x05]).unwrap();
+    // Once the processors ran a block (as above).
+    wait_until("V-pot 1 to move the EQ's first parameter", || {
+        gain(eq) > eq_before
+    });
     s.stop().unwrap();
-    assert!(
-        gain(eq) > eq_before,
-        "V-pot 1 moved the EQ's first parameter"
-    );
     assert_eq!(gain(insert), insert_before, "and not the first insert's");
 }
 

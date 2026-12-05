@@ -156,3 +156,18 @@ fn no_chrome_file_keeps_a_colour_literal() {
     }
     assert!(hits.is_empty(), "colour literals: {hits:#?}");
 }
+
+/// A chosen tool or an on bar button is the accent with its ink: it stands
+/// out from a button that is not chosen, and its text and icons read.
+#[test]
+fn a_chosen_button_stands_out_in_every_theme() {
+    use vizdaw_gpui::appearance::contrast;
+    for t in vizdaw_app::theme::themes() {
+        let (fill, ink) = colors::chosen_of(t);
+        assert_eq!((fill, ink), (t.accent.accent.rgb, t.accent.on_accent.rgb));
+        let apart = contrast(fill, t.surface.raised.rgb);
+        assert!(apart >= 3.0, "{}: chosen against not {apart}", t.id);
+        let reads = contrast(ink, fill);
+        assert!(reads >= 4.5, "{}: ink {reads}", t.id);
+    }
+}

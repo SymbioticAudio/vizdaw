@@ -447,7 +447,7 @@ fn panel(
         .w(px(WIDTH))
         .bg(rgb(colors::list()))
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()))

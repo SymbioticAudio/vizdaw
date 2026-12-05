@@ -78,7 +78,7 @@ pub(crate) fn render(
 
 /// The 1-point line between two parts.
 pub(crate) fn divider() -> impl IntoElement {
-    div().flex_none().h(px(DIVIDER)).bg(rgb(colors::border()))
+    div().flex_none().h(px(DIVIDER)).bg(colors::border())
 }
 
 /// The open detail (Swift `DetailPane`): its title and close button, a

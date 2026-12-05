@@ -58,14 +58,17 @@ fn two_copies(user_status: ScanStatus) -> (Catalog, PathBuf, PathBuf, PathBuf) {
 #[test]
 fn dir_prefers_the_environment() {
     let d = temp("env");
-    assert_eq!(dir_from(Some(d.clone().into()), None), Some(d.clone()));
     assert_eq!(
-        dir_from(Some(OsString::new()), None),
+        dir_from(Some(d.clone().into()), None, true),
+        Some(d.clone())
+    );
+    assert_eq!(
+        dir_from(Some(OsString::new()), None, true),
         None,
         "empty is unset"
     );
     assert_eq!(
-        dir_from(Some(d.join("nope").into()), None),
+        dir_from(Some(d.join("nope").into()), None, true),
         None,
         "a missing folder is unset"
     );
@@ -74,7 +77,7 @@ fn dir_prefers_the_environment() {
     let exe = root.join("A.app/Contents/MacOS/VizDAW");
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     std::fs::create_dir_all(root.join("A.app/Contents/PlugIns")).unwrap();
-    assert_eq!(dir_from(Some(d.clone().into()), Some(&exe)), Some(d));
+    assert_eq!(dir_from(Some(d.clone().into()), Some(&exe), true), Some(d));
 }
 
 #[test]
@@ -83,10 +86,14 @@ fn dir_finds_the_app_plugins_folder() {
     let exe = root.join("A.app/Contents/MacOS/VizDAW");
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     std::fs::write(&exe, b"").unwrap();
-    assert_eq!(dir_from(None, Some(&exe)), None, "no PlugIns folder yet");
+    assert_eq!(
+        dir_from(None, Some(&exe), true),
+        None,
+        "no PlugIns folder yet"
+    );
     let plugins = root.join("A.app/Contents/PlugIns");
     std::fs::create_dir_all(&plugins).unwrap();
-    let found = dir_from(None, Some(&exe)).expect("the app's PlugIns folder");
+    let found = dir_from(None, Some(&exe), true).expect("the app's PlugIns folder");
     assert_eq!(
         found.canonicalize().unwrap(),
         plugins.canonicalize().unwrap()
@@ -96,11 +103,56 @@ fn dir_finds_the_app_plugins_folder() {
     let loose = root.join("bin/VizDAW");
     std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
     std::fs::create_dir_all(root.join("PlugIns")).unwrap();
-    assert_eq!(dir_from(None, Some(&loose)), None);
+    assert_eq!(dir_from(None, Some(&loose), true), None);
     let not_app = root.join("B/Contents/MacOS/VizDAW");
     std::fs::create_dir_all(not_app.parent().unwrap()).unwrap();
     std::fs::create_dir_all(root.join("B/Contents/PlugIns")).unwrap();
-    assert_eq!(dir_from(None, Some(&not_app)), None, "B is not an .app");
+    assert_eq!(
+        dir_from(None, Some(&not_app), true),
+        None,
+        "B is not an .app"
+    );
+    assert_eq!(
+        dir_from(None, Some(&exe), false),
+        None,
+        "an app's PlugIns folder is a macOS layout"
+    );
+}
+
+/// H5 Ruling 7: off macOS, an executable in `<prefix>/bin/` finds
+/// `<prefix>/lib/vizdaw/plugins`.
+#[test]
+fn the_linux_prefix_is_found() {
+    let root = temp("prefix");
+    let exe = root.join("usr/bin/vizdaw-gpui");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"").unwrap();
+    assert_eq!(
+        dir_from(None, Some(&exe), false),
+        None,
+        "no lib/vizdaw/plugins folder yet"
+    );
+    let plugins = root.join("usr/lib/vizdaw/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let found = dir_from(None, Some(&exe), false).expect("the prefix's plug-in folder");
+    assert_eq!(
+        found.canonicalize().unwrap(),
+        plugins.canonicalize().unwrap()
+    );
+    assert_eq!(
+        dir_from(None, Some(&exe), true),
+        None,
+        "macOS looks only inside its app"
+    );
+
+    // The executable's folder must be called `bin`.
+    let other = root.join("usr/libexec/vizdaw-gpui");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    assert_eq!(dir_from(None, Some(&other), false), None, "not in bin/");
+
+    // The environment still wins.
+    let d = temp("prefix-env");
+    assert_eq!(dir_from(Some(d.clone().into()), Some(&exe), false), Some(d));
 }
 
 #[test]

@@ -15,7 +15,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
@@ -356,13 +356,16 @@ pub fn set_revealer(reveal: Reveal, cx: &mut App) {
 /// the file manager; `reveal_path` shows one, so each folder written into
 /// shows once, with its first file selected.
 fn show_files(written: &[String], cx: &mut App) {
-    let reveal = cx.try_global::<Revealer>().map(|r| r.0.clone());
     for path in report_text::reveal_paths(written) {
-        let path = PathBuf::from(path);
-        match &reveal {
-            Some(r) => r(&path, cx),
-            None => cx.reveal_path(&path),
-        }
+        reveal(Path::new(&path), cx);
+    }
+}
+
+/// Shows `path` in the file manager (in a test, its [`set_revealer`]'s).
+pub(crate) fn reveal(path: &Path, cx: &mut App) {
+    match cx.try_global::<Revealer>().map(|r| r.0.clone()) {
+        Some(r) => r(path, cx),
+        None => cx.reveal_path(path),
     }
 }
 

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use vizdaw_ffi::edit::LaneRef;
+use vizdaw_ffi::events::EventKindRow;
 use vizdaw_ffi::mixer::DestRow;
 use vizdaw_ffi::selection::SelectionRow;
 
@@ -733,6 +734,34 @@ impl DocumentModel {
             lanes,
             events,
         });
+    }
+
+    /// A reference row opens its sequence in `slot`'s list (Swift
+    /// `ListEditorModel.openReference`): the parent goes on the Back trail,
+    /// the sequence is shown, and the list shows it with no track filter
+    /// and no cursor. False for another kind of row, or a sequence that is
+    /// gone.
+    pub fn list_open_reference_in(&mut self, slot: DetailSlot, id: &str) -> bool {
+        let Some(seq) = self.list_row_in(slot, id).and_then(|r| {
+            r.event()
+                .filter(|e| e.kind == EventKindRow::Reference)?
+                .ref_seq
+        }) else {
+            return false;
+        };
+        if !self.snapshot().sequences.iter().any(|q| q.id == seq) {
+            return false;
+        }
+        if let Some(current) = self.selected_seq() {
+            self.navigation.push(current);
+        }
+        self.select(Some(seq));
+        self.update_detail_in(slot, |d| {
+            d.target = EditorTarget::Sequence { seq };
+            d.set_lanes(None);
+        });
+        self.list_set_cursor_in(slot, None);
+        true
     }
 
     pub fn list_set_filter(&mut self, filter: ListFilter) {

@@ -277,6 +277,8 @@ fn prepare(
                     selected,
                     handles: state.tool == Tool::Arrow,
                     wave: wave_of(look, r, axis),
+                    // Untinted, as Swift's strip.
+                    tint: None,
                 },
                 label: look.label.clone(),
             });
@@ -312,10 +314,7 @@ impl Prepared {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, rgb(colors::ruler())));
-            window.paint_quad(fill(
-                canvas_rect(o, 0., 0., w, 1.),
-                rgb(colors::separator()),
-            ));
+            window.paint_quad(fill(canvas_rect(o, 0., 0., w, 1.), colors::separator()));
             let t = tokens();
             for line in self.lines {
                 if let Some((mute, solo)) = line.buttons {
@@ -390,7 +389,7 @@ fn paint_button(
         radius,
         gpui::transparent_black(),
         px(1.),
-        rgb(t.surface_separator),
+        t.separator,
         BorderStyle::Solid,
     ));
     let ink = if on {

@@ -1,9 +1,10 @@
-//! A typed-value box (Swift `NumberBox`, `NumberBoxModel`): the level or
-//! pan as text; a click (or Return or Space when it has the keyboard)
-//! edits it in a [`TextInput`] with all the text selected. Return commits
-//! through the strict grammar (`StripEntry`): refused text sends nothing,
-//! the status line shows the hint and the box's edge turns the error
-//! colour until the next edit. Escape, or the field losing the keyboard,
+//! A typed-value box (Swift `NumberBox`, `NumberBoxModel`; ported from
+//! symbiotic-design 0.2.3, MIT): the level or pan as text, lit as the
+//! theme's readouts are, also while it is typed in; a click (or Return or
+//! Space when it has the keyboard) edits it in a [`TextInput`] with all the
+//! text selected. Return commits through the strict grammar (`StripEntry`):
+//! refused text sends nothing, the status line shows the hint and the box's
+//! edge turns the error colour until the next edit. Escape, or the field losing the keyboard,
 //! cancels and shows the value in use again. After Return or Escape the
 //! box takes the keyboard back; after losing it, it does not. While it
 //! edits, the bare transport keys wait.
@@ -11,14 +12,16 @@
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled, Subscription, Window,
-    div, px, rgb,
+    div, px,
 };
 
 use super::MixerRef;
+use crate::appearance::current;
+use crate::arrangement::colors;
+use crate::legend::Typed;
 use crate::registry::RegistryScope;
-use crate::strip_palette::tokens;
 use crate::text_input::{TextInput, TextInputEvent};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::audio_editor::{AudioBox, REGION_BUSY};
@@ -28,6 +31,19 @@ use vizdaw_app::mixer::{MidiStripLabels, MidiStripMath, MixerModel, StripEntry, 
 pub const SIZE: (f64, f64) = (56., 22.);
 /// Its hit height (the 24-point minimum).
 pub const HIT_HEIGHT: f64 = 24.;
+
+/// The box's edge in the current theme, its colour and width: the
+/// readout's, the error colour after a refusal, else the focus ring.
+pub fn edge(refused: bool, focused: bool) -> (Hsla, f32) {
+    let t = current();
+    if refused {
+        (colors::paint(t.state.error), 1.)
+    } else if focused {
+        (colors::paint(t.surface.focus_ring), 2.)
+    } else {
+        (colors::paint(t.readout.text).opacity(0.35), 1.)
+    }
+}
 
 /// What a box types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,18 +381,31 @@ impl NumberBox {
 
 impl Render for NumberBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let k = tokens();
+        let t = current();
         let (w, h) = SIZE;
+        let radius = px(t.radius.s);
         let shell = div()
             .w(px(w as f32))
             .h(px(h as f32))
             .flex_none()
-            .rounded(px(k.radius))
-            .overflow_hidden();
+            .rounded(radius)
+            .overflow_hidden()
+            .bg(colors::paint(t.readout.background));
         if self.editing {
+            let lit = (t.readout.background.rgb, t.readout.text.rgb);
+            self.input.update(cx, |i, _| i.set_colours(Some(lit)));
+            let (colour, width) = edge(self.refused, false);
+            // Over the field, which fills the box.
+            let over = div()
+                .absolute()
+                .inset_0()
+                .rounded(radius)
+                .border(px(width))
+                .border_color(colour);
             return shell
-                .bg(rgb(k.surface_raised))
+                .relative()
                 .child(self.input.clone())
+                .child(over)
                 .into_any_element();
         }
         let enabled = self.binding.as_ref().is_some_and(|b| b.enabled);
@@ -385,24 +414,17 @@ impl Render for NumberBox {
             .as_ref()
             .map(|b| b.value.clone())
             .unwrap_or_default();
-        let focused = self.focus.is_focused(window);
-        let (edge, width) = if self.refused {
-            (k.state_error, 1.)
-        } else if focused {
-            (k.focus_ring, 2.)
-        } else {
-            (k.readout_text, 1.)
-        };
+        let (colour, width) = edge(self.refused, self.focus.is_focused(window));
         shell
             .track_focus(&self.focus)
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(k.readout_background))
             .border(px(width))
-            .border_color(rgb(edge))
-            .text_size(px(11.))
-            .text_color(rgb(k.readout_text))
+            .border_color(colour)
+            .text_size(px(t.type_scale.label.size))
+            .digits()
+            .text_color(colors::paint(t.readout.text))
             .whitespace_nowrap()
             .opacity(if enabled { 1. } else { 0.45 })
             .child(text)

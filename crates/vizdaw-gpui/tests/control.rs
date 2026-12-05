@@ -2833,8 +2833,7 @@ fn record_recover_answers_without_the_alert(cx: &mut TestAppContext) {
     no_alert(&s, cx);
     // A file left in place: its problem line is the answer.
     s.fake.set_recovered_files(vec![file]);
-    let line =
-        "Media/Recorded/a.caf: not moved to the Trash (this platform has no Trash support yet)";
+    let line = "Media/Recorded/a.caf: not moved to the Trash (Permission denied (os error 13))";
     s.fake.set_idle_problems(vec![line.into()]);
     assert_eq!(
         refusal(run_id(&s, cx, "record.recover", json!({"action": "trash"}))),
@@ -3840,4 +3839,19 @@ fn media_commands_answer_on_the_channel(cx: &mut TestAppContext) {
     assert_eq!(e.code, ErrorCode::DialogRequired);
     assert_eq!(e.dialog.as_deref(), Some("Rename Media"));
     no_sheet(cx);
+}
+
+/// No test in this crate reaches the desktop's Trash (slice 10r Task 13
+/// review M9): the core is built with its test hooks, as under `cargo test
+/// --workspace`, so a real session's platform Trash refuses. The path does
+/// not exist, so a build without the hooks fails here before any Trash is
+/// touched.
+#[test]
+fn no_test_reaches_the_desktops_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("never-made.caf");
+    assert_eq!(
+        vizdaw_ffi::retention::trash(None, &missing),
+        Err("no trash folder in tests".to_string())
+    );
 }
