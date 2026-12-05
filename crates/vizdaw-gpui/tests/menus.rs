@@ -2292,7 +2292,7 @@ fn the_window_menu_lists_the_pool_and_the_notes() {
 }
 
 #[test]
-fn the_app_menu_starts_with_licences() {
+fn the_app_menu_starts_with_about_then_licences() {
     let keymap = Keymap::default();
     let m = menu_model(None, &keymap);
     let app = &m.menus[0];
@@ -2306,12 +2306,17 @@ fn the_app_menu_starts_with_licences() {
             _ => "?".into(),
         })
         .collect();
-    assert_eq!(shape.len(), 5, "{shape:?}");
-    assert_eq!(shape[0], "Licences…");
-    assert_eq!(shape[1], "-");
-    assert_eq!(shape[2], "Settings…");
-    assert_eq!(shape[3], "-");
-    assert!(shape[4].starts_with("Quit"), "{shape:?}");
+    assert_eq!(shape.len(), 6, "{shape:?}");
+    assert_eq!(shape[0], "About VizDAW");
+    assert_eq!(shape[1], "Licences…");
+    assert_eq!(shape[2], "-");
+    assert_eq!(shape[3], "Settings…");
+    assert_eq!(shape[4], "-");
+    assert!(shape[5].starts_with("Quit"), "{shape:?}");
+    let (id, _, keys, enabled) = item(&m, "VizDAW", "About VizDAW");
+    assert_eq!(id, "app.about");
+    assert!(enabled);
+    assert_eq!(keys, None);
     // Enabled with no document.
     let (id, _, keys, enabled) = item(&m, "VizDAW", "Licences…");
     assert_eq!(id, "app.licences");

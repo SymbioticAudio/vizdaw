@@ -1,6 +1,6 @@
 //! Co-Producer's command rules in the app (slice 10l Task 3; Swift
 //! `CoProducerCommandsTests`, the tests that need no window): the stamp,
-//! the three settings on the developer channel, the 26.0.0 refusals, what
+//! the three settings on the developer channel, this version's refusals, what
 //! changes the composer's work, and the session seams.
 
 use std::collections::HashMap;

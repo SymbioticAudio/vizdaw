@@ -49,6 +49,7 @@ actions!(
         CloseWindow,
         Quit,
         OpenSettings,
+        OpenAbout,
         OpenPluginManager,
         PlayStop,
         StopAndReturn,
@@ -429,6 +430,8 @@ const APP_QUIT: &str = "app.quit";
 /// VizDAW › Settings… (menu-local: Swift's was the app menu's built-in
 /// item, never a registry command).
 const APP_SETTINGS: &str = "app.settings";
+/// VizDAW › About VizDAW (menu-local; [`OpenAbout`]).
+const APP_ABOUT: &str = "app.about";
 /// VizDAW › Licences… (menu-local: Swift's was a command of the app
 /// menu, never a registry command).
 const APP_LICENCES: &str = "app.licences";
@@ -481,6 +484,7 @@ pub fn action_for(id: &str) -> Box<dyn Action> {
     match id {
         APP_QUIT => Box::new(Quit),
         APP_SETTINGS => Box::new(OpenSettings),
+        APP_ABOUT => Box::new(OpenAbout),
         APP_LICENCES => Box::new(crate::licences_window::OpenLicences),
         WINDOW_PLUGIN_MANAGER => Box::new(OpenPluginManager),
         FILE_NEW => Box::new(NewDocument),
@@ -774,6 +778,7 @@ pub fn menu_model_in(
             menu(
                 "VizDAW",
                 vec![
+                    slice1(APP_ABOUT, vizdaw_app::about::MENU_ITEM, None, keymap),
                     slice1(APP_LICENCES, vizdaw_app::licences::MENU_ITEM, None, keymap),
                     ItemSpec::Separator,
                     slice1(APP_SETTINGS, "Settings…", Some(","), keymap),

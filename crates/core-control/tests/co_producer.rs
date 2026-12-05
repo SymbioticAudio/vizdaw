@@ -291,7 +291,7 @@ fn import_files() -> (tempfile::TempDir, String, String) {
 
 #[test]
 fn import_midi_is_refused_in_every_form() {
-    // Release gate B2: Co-Producer writes no notes in 26.0.0, and an
+    // Release gate B2: Co-Producer writes no notes in this version, and an
     // import lands notes on the composer's track.
     let spec = registry::find("file.import_midi").unwrap();
     let path = ("path".to_string(), ArgValue::Text("/tmp/a.mid".into()));
@@ -3764,7 +3764,7 @@ fn vca_automation_is_refused_plainly() {
     assert!(e.message.contains(&sentence), "{}", e.message);
     assert_eq!(
         registry::VCA_AUTOMATION_REFUSED,
-        "names a VCA's fader, and VCA automation cannot be read or written this way in 26.0.0: move the VCA with mixer.set_vca instead"
+        "names a VCA's fader, and VCA automation cannot be read or written this way in this version: move the VCA with mixer.set_vca instead"
     );
     // A malformed VCA spelling gets the grammar's own sentence.
     for odd in ["vca:", "vca:x", "vca:1:2", "VCA:1"] {
