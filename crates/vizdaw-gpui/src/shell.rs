@@ -207,7 +207,8 @@ impl DocumentWindow {
         let visible = cx.primary_display().map(|d| d.visible_bounds());
         let bounds = Bounds::centered(None, default_window_size(visible), cx);
         let state = app.clone();
-        let opened = cx.open_window(
+        let opened = crate::open_app_window(
+            cx,
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
@@ -282,7 +283,8 @@ impl DocumentWindow {
         let visible = cx.primary_display().map(|d| d.visible_bounds());
         let bounds = Bounds::centered(None, mixer_window_size(visible), cx);
         let state = app.clone();
-        let opened = cx.open_window(
+        let opened = crate::open_app_window(
+            cx,
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()

@@ -1,0 +1,22 @@
+# The image scripts/package-linux.sh --in-container builds the .deb in:
+# Ubuntu 24.04 (glibc 2.39), so the package runs there and on every later
+# release, whatever the host is (H6 Ruling 1). Built by podman or docker
+# with packaging/linux as the context. The repository is mounted at run
+# time; nothing of it is copied in.
+FROM docker.io/library/ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+COPY build-deps.sh /usr/local/bin/vizdaw-build-deps.sh
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git curl python3 dpkg-dev librsvg2-bin \
+    && /usr/local/bin/vizdaw-build-deps.sh \
+    && rm -rf /var/lib/apt/lists/*
+
+# The stable Rust toolchain, readable by any user: docker runs the build as
+# the host's uid (--user), podman rootless as root mapped to it. CARGO_HOME
+# is set per run to a folder under the mounted target/.
+ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable \
+    && chmod -R a+rX /opt/rust \
+    && rustc --version && cargo --version

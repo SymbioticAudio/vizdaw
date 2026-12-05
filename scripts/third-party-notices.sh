@@ -28,7 +28,8 @@
 #     repository and commit), else the script fails and names it;
 #   - the toolkit's fonts, when a non-test include_bytes! in the gpui crates
 #     compiles one into the binary (none does at the pinned revision);
-#   - on a Linux target, the sound font's licences (target/soundfont/out/licences);
+#   - on a Linux target, the sound font's licences (target/soundfont/out/licences,
+#     or out/licences under VIZDAW_SOUNDFONT_BASE, as scripts/fetch-soundfont.sh);
 #   - the vendored DAWproject XSDs, the AAF MetaDictionary tables, the MIT
 #     interface icons (crates/vizdaw-app/assets/icons/LICENSE) and the MIT
 #     controls (crates/vizdaw-gpui/src/controls/LICENSE);
@@ -97,10 +98,11 @@ else
     cargo metadata --format-version 1 --locked --offline --filter-platform "$target" >"$tmp/metadata.json"
 fi
 
-python3 -I - "$tmp/metadata.json" "$root" "$target" "${VIZDAW_REQUIRE_SOUNDFONT:-}" "$tmp/out.txt" <<'PY'
+python3 -I - "$tmp/metadata.json" "$root" "$target" "${VIZDAW_REQUIRE_SOUNDFONT:-}" "$tmp/out.txt" \
+    "${VIZDAW_SOUNDFONT_BASE:-$root/target/soundfont}" <<'PY'
 import hashlib, json, os, re, sys
 
-meta_path, root, target, require_soundfont, out_path = sys.argv[1:6]
+meta_path, root, target, require_soundfont, out_path, soundfont_base = sys.argv[1:7]
 is_linux = "linux" in target
 
 # The binaries a build ships.
@@ -541,7 +543,7 @@ if is_linux:
     lines.append("Sounds")
     rule("=")
     lines.append("")
-    sf = os.path.join(root, "target", "soundfont", "out", "licences")
+    sf = os.path.join(soundfont_base, "out", "licences")
     sf_files = sorted(os.path.join(sf, n) for n in os.listdir(sf)) if os.path.isdir(sf) else []
     sf_files = [p for p in sf_files if os.path.isfile(p)]
     if sf_files:

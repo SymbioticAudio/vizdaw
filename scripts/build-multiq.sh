@@ -2,6 +2,9 @@
 # Builds Dusk Audio Multi-Q (CLAP and AU on macOS, CLAP on Linux) from pinned
 # sources into target/multiq/out, with its licence texts and SOURCE.txt.
 # Usage: scripts/build-multiq.sh   (no arguments; macOS and Linux only)
+# VIZDAW_MULTIQ_BASE replaces target/multiq (out/ and work/ go under it): a
+# container build keeps its own, as a build for another glibc must not
+# count as up to date (scripts/package-linux.sh --in-container).
 #
 # Nothing is installed: CMake runs with HOME set to target/multiq/work/home
 # and DUSK_COPY_AFTER_BUILD=OFF, so no copy-after-build can reach
@@ -36,7 +39,7 @@ mac=0
 [[ "$system" == Darwin ]] && mac=1
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-base="$root/target/multiq"
+base="${VIZDAW_MULTIQ_BASE:-$root/target/multiq}"
 work="$base/work"
 out="$base/out"
 src="$work/dusk-audio-plugins"

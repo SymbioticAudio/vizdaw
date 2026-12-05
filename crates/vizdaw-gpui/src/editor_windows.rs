@@ -74,7 +74,8 @@ pub fn open_editor_window(
     };
     let bounds = clamped(bounds, visible);
     let state = app.clone();
-    let opened = cx.open_window(
+    let opened = crate::open_app_window(
+        cx,
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {

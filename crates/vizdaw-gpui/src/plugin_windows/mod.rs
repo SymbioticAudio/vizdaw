@@ -692,7 +692,8 @@ fn show(doc: DocId, subject: Subject, cx: &mut App) -> Option<AnyWindowHandle> {
     };
     let bounds = Bounds::centered(None, size(px(initial.0 as f32), px(initial.1 as f32)), cx);
     let state = app.clone();
-    let opened = cx.open_window(
+    let opened = crate::open_app_window(
+        cx,
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {

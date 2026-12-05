@@ -2,6 +2,7 @@
 
 pub mod alerts;
 pub mod app_state;
+pub mod app_window;
 pub mod appearance;
 pub mod arrangement;
 pub mod audio_editor;
@@ -76,6 +77,7 @@ use vizdaw_app::store::Opened;
 use vizdaw_app::{DocId, DocumentStore};
 
 pub use app_state::{AppState, WindowKind};
+pub use app_window::{APP_ID, open_app_window};
 pub use appearance::current_theme;
 pub use menus::{
     AppFileCommand, CloseWindow, FileCommand, NewDemo, NewDocument, OpenDocument,
