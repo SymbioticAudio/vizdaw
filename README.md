@@ -57,6 +57,11 @@ being ported from it in stages ("slices").
 - **Customize Transport Bar** (View menu): drag items onto, along and off the
   bar, size them, and add command buttons.
 
+**Untitled songs** record into `~/Music/VizDAW/Untitled Song <n>` (on Linux
+the music folder of your desktop, as set in `~/.config/user-dirs.dirs`). The
+folder goes when you save the song elsewhere or close it without saving, unless
+you put a file of your own in it.
+
 **Recovered recordings:** if VizDAW quits or crashes while an untitled song is
 recording, the next launch moves the takes to the Recovered Recordings folder
 and tells you once: `~/Library/Application Support/VizDAW/Recovered Recordings`

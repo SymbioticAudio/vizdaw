@@ -136,9 +136,18 @@ fn used_percent(spans: Option<&Vec<(u64, u64)>>, len: u64) -> f32 {
     (total as f64 / len as f64 * 100.0) as f32
 }
 
-/// The folder under [`scratch_parent`] holding untitled sessions'
-/// packages, `<pid>-<start>-<session>.vizdaw` each ([`own_package`]).
-pub const UNTITLED_DIR: &str = "VizDAW-untitled";
+/// The folder of the music folder ([`music_dir`]) that holds untitled
+/// songs' packages, when nothing overrides it ([`scratch_parent`]).
+pub const MUSIC_SUBDIR: &str = "VizDAW";
+
+/// An untitled song's package is "Untitled Song <n>" ([`new_package`]).
+pub const UNTITLED_SONG: &str = "Untitled Song";
+
+/// The hidden file in an untitled song's package that names the VizDAW
+/// whose session made it: `.vizdaw-owner-<pid>-<start>` ([`own_id`]). The
+/// launch rescue takes only packages with one whose VizDAW is gone
+/// ([`crate::rescue::rescue_untitled`]); a folder without one is the user's.
+pub const OWNER_PREFIX: &str = ".vizdaw-owner-";
 
 /// The file that says a session is done with this package: what it left was
 /// discarded, or is in the project it was saved as.
@@ -166,11 +175,15 @@ pub(crate) fn unmark_closed(package: &Path) -> std::io::Result<()> {
 /// The scratch folder's test override ([`set_scratch_dir`]).
 static SCRATCH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
-/// Where untitled sessions' packages go (plan 5c Task 10, pre-flight I5):
-/// the test override, else in test builds (`test-hooks`) a per-process
-/// temporary folder, so tests never touch the real `$TMPDIR`'s
-/// `VizDAW-untitled`; else `$VIZDAW_SCRATCH_DIR` when absolute (`vizctl
-/// launch`, the Swift tests), else `$TMPDIR`.
+/// The folder that holds untitled songs' packages, "Untitled Song <n>"
+/// each (owner 2026-12-04): `<music>/VizDAW` ([`music_dir`]), on a disk
+/// and not in a memory `/tmp`, so a long take neither fills the RAM nor
+/// goes in a power cut. Overridden by, in order: the test override; in
+/// test builds (`test-hooks`) a per-process temporary folder, so tests
+/// never touch the real music folder; `$VIZDAW_SCRATCH_DIR` when absolute
+/// (`vizctl launch`, the end-to-end tests). Packages that earlier builds
+/// left in `$TMPDIR/VizDAW-untitled` are not looked for: 27.1 is the
+/// first release.
 pub fn scratch_parent() -> PathBuf {
     if let Some(p) = crate::guard::lock(&SCRATCH).clone() {
         return p;
@@ -184,7 +197,7 @@ pub fn scratch_parent() -> PathBuf {
         std::env::var_os("VIZDAW_SCRATCH_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
-            .unwrap_or_else(std::env::temp_dir)
+            .unwrap_or_else(|| default_music_dir().join(MUSIC_SUBDIR))
     }
 }
 
@@ -195,25 +208,239 @@ pub fn set_scratch_dir(dir: Option<PathBuf>) {
     *crate::guard::lock(&SCRATCH) = dir;
 }
 
-/// The name of a package of this process: `<pid>-<start>-<what>.vizdaw`.
-/// `<start>` is the clock at the first use (hex, nanoseconds): pids are
-/// reused, and a VizDAW that gets a dead one's must not use its packages
-/// (slice 10r preflight F1).
-pub(crate) fn own_package(what: &str) -> String {
-    static START: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
-    let start = START.get_or_init(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    });
-    format!("{}-{start:x}-{what}.vizdaw", std::process::id())
+/// The user's music folder under `home`: on Linux the desktop's
+/// (`XDG_MUSIC_DIR` in `user_dirs`, the text of `user-dirs.dirs`, quoted,
+/// `$HOME/…` or absolute), else `home/Music`; on macOS `home/Music`.
+pub fn music_dir(home: &Path, user_dirs: Option<&str>, linux: bool) -> PathBuf {
+    let xdg = || {
+        let value = user_dirs?
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("XDG_MUSIC_DIR="))
+            .next_back()?
+            .strip_prefix('"')?
+            .strip_suffix('"')?;
+        match value.strip_prefix("$HOME/") {
+            Some(rel) => {
+                let rel = rel.trim_end_matches('/');
+                (!rel.is_empty()).then(|| home.join(rel))
+            }
+            None => Some(PathBuf::from(value)).filter(|p| p.is_absolute()),
+        }
+    };
+    linux
+        .then(xdg)
+        .flatten()
+        .unwrap_or_else(|| home.join("Music"))
 }
 
-/// Where an untitled session keeps its media (Ruling 14).
+/// [`music_dir`] of this user: `$HOME`, and on Linux
+/// `$XDG_CONFIG_HOME/user-dirs.dirs` (else `~/.config/user-dirs.dirs`).
+#[cfg(not(feature = "test-hooks"))]
+fn default_music_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let linux = cfg!(target_os = "linux");
+    let user_dirs = linux
+        .then(|| {
+            let config = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| home.join(".config"));
+            std::fs::read_to_string(config.join("user-dirs.dirs")).ok()
+        })
+        .flatten();
+    music_dir(&home, user_dirs.as_deref(), linux)
+}
+
+/// This VizDAW: `<pid>-<start>`. `<start>` is the clock at the first use
+/// (hex, nanoseconds): pids are reused, and a VizDAW that gets a dead one's
+/// must not take its packages for its own (slice 10r preflight F1).
+pub(crate) fn own_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let start = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        format!("{}-{start:x}", std::process::id())
+    })
+}
+
+/// How many numbers [`new_package`] tries.
+const MAX_SONGS: u32 = 100_000;
+
+/// Makes a new untitled song's package in `parent` (made too when
+/// missing): "Untitled Song <n>", the lowest `n` with no entry of that
+/// name. `create_dir` is exclusive, so an existing folder is never used or
+/// replaced. The [`OWNER_PREFIX`] file is in it, and on disk, before it is
+/// returned: a take recorded there is the launch rescue's after a crash.
+/// The error names the folder that could not be made.
+pub(crate) fn new_package(parent: &Path) -> Result<PathBuf, (PathBuf, std::io::Error)> {
+    make_dir(parent).map_err(|e| (parent.to_path_buf(), e))?;
+    for n in 1..=MAX_SONGS {
+        let package = parent.join(format!("{UNTITLED_SONG} {n}"));
+        match std::fs::create_dir(&package) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err((package, e)),
+            Ok(()) => {}
+        }
+        let owned = std::fs::File::create_new(package.join(format!("{OWNER_PREFIX}{}", own_id())))
+            .and_then(|f| f.sync_all())
+            .and_then(|()| sync_dir(&package))
+            .and_then(|()| sync_dir(parent));
+        if let Err(e) = owned {
+            // Without its owner file nothing would ever rescue its takes.
+            let _ = std::fs::remove_dir_all(&package);
+            return Err((package, e));
+        }
+        return Ok(package);
+    }
+    Err((
+        parent.to_path_buf(),
+        std::io::Error::other("no free “Untitled Song” number"),
+    ))
+}
+
+/// The packages untitled sessions made ([`make_scratch_root`]).
+static PACKAGES: std::sync::Mutex<BTreeMap<u64, PathBuf>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Where an untitled session keeps its media (Ruling 14): its package once
+/// [`make_scratch_root`] made it. Until then a path that no file system
+/// call takes (it holds a NUL): nothing is in it, and nothing can be
+/// written there by mistake. A path and not an `Option`: some forty
+/// readers (media checks, overviews, exports, free space) join media paths
+/// to the root and already treat a missing file as missing; a write that
+/// skipped [`make_scratch_root`] fails here instead of making a folder
+/// with no owner file, which no rescue would ever find.
 pub fn scratch_root(session: u64) -> PathBuf {
-    scratch_parent()
-        .join(UNTITLED_DIR)
-        .join(own_package(&session.to_string()))
+    made_scratch_root(session)
+        .unwrap_or_else(|| scratch_parent().join(format!("\0no package yet {session}")))
+}
+
+/// The package of untitled session `session`, when it has one.
+pub fn made_scratch_root(session: u64) -> Option<PathBuf> {
+    crate::guard::lock(&PACKAGES).get(&session).cloned()
+}
+
+/// The package of untitled session `session`, made in [`scratch_parent`]
+/// ([`new_package`]) the first time something is written for it, not
+/// when the song opens. `Io` naming the folder when it cannot be made.
+pub fn make_scratch_root(session: u64) -> Result<PathBuf, VizError> {
+    let mut packages = crate::guard::lock(&PACKAGES);
+    if let Some(p) = packages.get(&session) {
+        return Ok(p.clone());
+    }
+    let package = new_package(&scratch_parent()).map_err(|(path, e)| VizError::Io {
+        message: format!("{} could not be made ({e}).", path.display()),
+    })?;
+    packages.insert(session, package.clone());
+    Ok(package)
+}
+
+/// Forgets the package of session `session` (the session is gone).
+pub(crate) fn forget_scratch(session: u64) {
+    crate::guard::lock(&PACKAGES).remove(&session);
+}
+
+/// Removes the untitled song's package `package` when it holds nothing
+/// but VizDAW's own files ([`vizdaw_own`]) and those `also` takes (a
+/// package-relative path with `/`, such as media the saved project now
+/// has): its marks, its document files, caches and empty `Media` folders.
+/// Anything else, a link or what cannot be read keeps it, untouched. True
+/// when it is gone.
+pub(crate) fn remove_package(package: &Path, also: &dyn Fn(&str) -> bool) -> bool {
+    let (mut files, mut dirs) = (Vec::new(), Vec::new());
+    if !own_tree(package, "", also, &mut files, &mut dirs) {
+        return false;
+    }
+    for f in &files {
+        if let Err(e) = std::fs::remove_file(package.join(f))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("VizDAW: {}: not removed ({e})", package.join(f).display());
+        }
+    }
+    // The deepest first; one that is not empty (a file came meanwhile)
+    // stays, and the package with it.
+    dirs.sort_by_key(|d: &String| std::cmp::Reverse(d.matches('/').count()));
+    for d in &dirs {
+        let _ = std::fs::remove_dir(package.join(d));
+    }
+    std::fs::remove_dir(package).is_ok()
+}
+
+/// `package` holds nothing but VizDAW's own files: [`remove_package`]
+/// would remove it.
+pub(crate) fn only_vizdaws(package: &Path) -> bool {
+    own_tree(package, "", &|_| false, &mut Vec::new(), &mut Vec::new())
+}
+
+/// Lists `package/rel`'s files and folders into `files` and `dirs`; false
+/// at the first entry that is not VizDAW's ([`remove_package`]).
+fn own_tree(
+    package: &Path,
+    rel: &str,
+    also: &dyn Fn(&str) -> bool,
+    files: &mut Vec<String>,
+    dirs: &mut Vec<String>,
+) -> bool {
+    let Ok(rd) = std::fs::read_dir(package.join(rel)) else {
+        return false;
+    };
+    for e in rd {
+        let Ok(e) = e else { return false };
+        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+            return false;
+        };
+        let path = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else {
+            return false;
+        };
+        if m.is_dir() && vizdaw_own(&path, true) {
+            if !own_tree(package, &path, also, files, dirs) {
+                return false;
+            }
+            dirs.push(path);
+        } else if m.is_file() && (vizdaw_own(&path, false) || also(&path)) {
+            files.push(path);
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// `rel` (package-relative, with `/`) is one of VizDAW's own entries of an
+/// untitled song's package: the [`OWNER_PREFIX`] file, the [`CLOSED`] mark,
+/// the document files, the DAWproject snapshots and plug-in states, the
+/// overview cache, the partial imports, and `Media`'s folders.
+fn vizdaw_own(rel: &str, dir: bool) -> bool {
+    let under = |top: &str| {
+        rel.strip_prefix(top)
+            .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    };
+    let data = [
+        core_io::dawproject::record::SNAPSHOT_DIR,
+        core_model::state::STATE_DIR,
+    ];
+    if dir {
+        return under(core_media::import::MEDIA_DIR) || data.iter().any(|d| under(d));
+    }
+    if !rel.contains('/') {
+        return rel == CLOSED
+            || rel.starts_with(OWNER_PREFIX)
+            || rel == core_model::file::PROJECT_FILE
+            || rel == crate::session::UI_FILE
+            || rel == crate::record::KEEP_FILE;
+    }
+    [core_media::overview::DIR, core_media::import::INCOMING_DIR]
+        .iter()
+        .chain(&data)
+        .any(|d| rel.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
 }
 
 /// The offline items of `doc` under `root`, with why (Ruling 22; the
@@ -448,4 +675,169 @@ pub fn importer() -> Box<dyn MediaImporter> {
 /// The CAF importer, for depth-only conversions on any platform.
 pub fn caf_importer() -> Box<dyn MediaImporter> {
     Box::new(CafImporter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names directly in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_music_folder_is_the_desktops_on_linux() {
+        let home = Path::new("/home/u");
+        let linux = |s: &str| music_dir(home, Some(s), true);
+        assert_eq!(linux("XDG_MUSIC_DIR=\"$HOME/Musik\"\n"), home.join("Musik"));
+        assert_eq!(
+            linux(
+                "# xdg-user-dirs\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_MUSIC_DIR=\"$HOME/My Music/\"\n"
+            ),
+            home.join("My Music")
+        );
+        assert_eq!(
+            linux("XDG_MUSIC_DIR=\"/data/Music\""),
+            PathBuf::from("/data/Music")
+        );
+        for other in [
+            "",
+            "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n",
+            "XDG_MUSIC_DIR=$HOME/Musik\n",
+            "XDG_MUSIC_DIR=\"Musik\"\n",
+            "XDG_MUSIC_DIR=\"$HOME\"\n",
+            "XDG_MUSIC_DIR=\"$HOME/\"\n",
+            "XDG_MUSIC_DIR=\"${HOME}/Musik\"\n",
+            "# XDG_MUSIC_DIR=\"$HOME/Musik\"\n",
+        ] {
+            assert_eq!(linux(other), home.join("Music"), "{other:?}");
+        }
+        assert_eq!(music_dir(home, None, true), home.join("Music"));
+        // macOS has no such file.
+        assert_eq!(
+            music_dir(home, Some("XDG_MUSIC_DIR=\"$HOME/Musik\""), false),
+            home.join("Music")
+        );
+        assert_eq!(music_dir(home, None, false), home.join("Music"));
+    }
+
+    #[test]
+    fn untitled_songs_take_the_lowest_free_number_and_never_reuse_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        // Made on the way.
+        let parent = dir.path().join("Music/VizDAW");
+        let first = new_package(&parent).unwrap();
+        assert_eq!(first, parent.join("Untitled Song 1"));
+        let owner = format!("{OWNER_PREFIX}{}", own_id());
+        assert_eq!(names(&first), [owner.as_str()]);
+        let id: Vec<&str> = own_id().split('-').collect();
+        assert_eq!(id.len(), 2);
+        assert_eq!(id[0], std::process::id().to_string());
+        // The user's: an empty folder, a folder with a file, and a file.
+        std::fs::create_dir(parent.join("Untitled Song 2")).unwrap();
+        std::fs::create_dir(parent.join("Untitled Song 3")).unwrap();
+        std::fs::write(parent.join("Untitled Song 3/take.wav"), b"mine").unwrap();
+        std::fs::write(parent.join("Untitled Song 4"), b"a file").unwrap();
+        assert_eq!(
+            new_package(&parent).unwrap(),
+            parent.join("Untitled Song 5")
+        );
+        assert_eq!(names(&parent.join("Untitled Song 2")), Vec::<String>::new());
+        assert_eq!(names(&parent.join("Untitled Song 3")), ["take.wav"]);
+        assert_eq!(
+            std::fs::read(parent.join("Untitled Song 4")).unwrap(),
+            b"a file"
+        );
+        // A free number below is taken again.
+        std::fs::remove_dir_all(&first).unwrap();
+        assert_eq!(new_package(&parent).unwrap(), first);
+        assert_eq!(names(&first), [owner]);
+    }
+
+    /// A folder that cannot be made is an error naming it.
+    #[cfg(unix)]
+    #[test]
+    fn a_package_that_cannot_be_made_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("VizDAW");
+        std::fs::write(&parent, b"a file").unwrap();
+        let (path, _) = new_package(&parent).unwrap_err();
+        assert_eq!(path, parent);
+        assert_eq!(std::fs::read(&parent).unwrap(), b"a file");
+    }
+
+    #[test]
+    fn only_a_folder_of_vizdaws_own_files_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("VizDAW");
+        let p = new_package(&parent).unwrap();
+        for d in [
+            "Media/Recorded",
+            "Media/Edits",
+            "Media/.overviews",
+            "Media/.incoming",
+        ] {
+            std::fs::create_dir_all(p.join(d)).unwrap();
+        }
+        for f in [
+            "Media/.overviews/ab.ov",
+            "Media/.incoming/x.caf",
+            "Interchange/e.json",
+            "PluginState/s.bin",
+            "project.json",
+            CLOSED,
+            "Media/take.caf",
+        ] {
+            std::fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            std::fs::write(p.join(f), b"x").unwrap();
+        }
+        // `Media/take.caf` is not VizDAW's alone: kept, with everything.
+        assert!(!remove_package(&p, &|_| false));
+        assert!(p.join("Media/take.caf").is_file());
+        assert!(p.join("Media/.overviews/ab.ov").is_file());
+        assert!(p.join(CLOSED).is_file());
+        // Unless the caller says it is.
+        assert!(remove_package(&p, &|rel| rel == "Media/take.caf"));
+        assert!(!p.exists());
+        assert_eq!(names(&parent), Vec::<String>::new());
+
+        // A file of the user's, or a folder, keeps the package.
+        for extra in ["notes.txt", "Bounces/", "Media/Recorded/x.caf"] {
+            let p = new_package(&parent).unwrap();
+            std::fs::create_dir_all(p.join("Media/Recorded")).unwrap();
+            if let Some(d) = extra.strip_suffix('/') {
+                std::fs::create_dir(p.join(d)).unwrap();
+            } else {
+                std::fs::write(p.join(extra), b"mine").unwrap();
+            }
+            assert!(!remove_package(&p, &|_| false), "{extra}");
+            assert!(std::fs::symlink_metadata(p.join(extra.trim_end_matches('/'))).is_ok());
+            assert!(p.join("Media/Recorded").is_dir());
+            std::fs::remove_dir_all(&p).unwrap();
+        }
+    }
+
+    /// A link is never VizDAW's, wherever it points.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_keeps_the_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = new_package(&dir.path().join("VizDAW")).unwrap();
+        let outside = dir.path().join("outside.json");
+        std::fs::write(&outside, b"{}").unwrap();
+        std::fs::create_dir(p.join("Interchange")).unwrap();
+        std::os::unix::fs::symlink(&outside, p.join("Interchange/e.json")).unwrap();
+        assert!(!remove_package(&p, &|_| true));
+        assert!(p.join("Interchange/e.json").is_symlink());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"{}");
+    }
 }
