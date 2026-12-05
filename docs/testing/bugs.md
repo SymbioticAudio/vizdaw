@@ -33,6 +33,22 @@ Claude tidies each entry into the shape below when it triages them.
 
 # Session: (date, build)
 
+# Session: 2026-12-05, build 9f063d3f (27.1 GPUI, `testbuild-2026-12-04b`), owner's own use on macOS
+
+## B-018 A preset picked in an Audio Unit's own menu often doesn't load
+- Build: 9f063d3f
+- Where: a third-party Audio Unit's editor window, its own preset menu
+- Steps: 1. Load an Audio Unit plug-in on a track. 2. Open its editor.
+  3. Pick a preset from the plug-in's own preset menu.
+- Expected: the preset loads, and the sound and the controls change.
+- Actual: often the preset doesn't load.
+- Screenshot: —
+- Status: open
+- Notes: Questions: which plug-in(s), and is it an instrument or an
+  effect? Does the menu show the new preset's name while the sound and
+  controls stay as they were, or does it snap back to the old one? Was
+  the song playing or stopped? Does picking it a second time work?
+
 # Session: 2026-12-03, build ac33ca57 (27.1 GPUI, `next`; app built 07:18, after slice-icons merged), owner's manual checks on macOS
 
 ## B-002 A MIDI region can be copied onto an audio track
