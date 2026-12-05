@@ -395,32 +395,36 @@ for pkg in crates:
         rule()
         texts(section, licences + notices)
         continue
-    # No licence text in the package (a NOTICE file alone is not one).
+    # No licence text in the package (a NOTICE file alone is not one). Every
+    # licence the choice uses (AND joins them) needs a text: Apache-2.0 has the
+    # shared one; anything else needs its project's text, or the build stops.
+    parts = []
+    rest = used - APACHE
+    if pkg.get("authors"):
+        lines.append("Authors: " + ", ".join(a.split("<")[0].strip() for a in pkg["authors"]))
     if used & APACHE:
         lines.append("Used under Apache-2.0 (the package carries no licence text).")
-        rule()
         apache = os.path.join(VENDORED, "apache-2.0")
         if not read_pins(apache).get("url"):
             die(f"{apache}/SOURCE lacks url")
-        texts(section, [("Apache-2.0 LICENSE", need(os.path.join(apache, "LICENSE")))] + notices)
-        continue
-    entry = project_of(pkg["name"])
-    if entry is None:
-        failures.append(section)
+        parts.append(("Apache-2.0 LICENSE", need(os.path.join(apache, "LICENSE"))))
+    entry = project_of(pkg["name"]) if (rest or not parts) else None
+    if (rest or not parts) and entry is None:
+        failures.append(section + (f" (no text for {', '.join(sorted(rest))})" if parts else ""))
         rule()
         continue
-    project, names = entry
-    pins = read_pins(os.path.join(VENDORED, project))
-    if not pins.get("url") or not pins.get("commit"):
-        die(f"{section}: scripts/licence-texts/{project}/SOURCE lacks url or commit")
-    if pkg.get("authors"):
-        lines.append("Authors: " + ", ".join(a.split("<")[0].strip() for a in pkg["authors"]))
-    lines.append(f"Licence text: {pins['url']} (commit {pins['commit']})")
+    if entry is not None:
+        project, names = entry
+        pins = read_pins(os.path.join(VENDORED, project))
+        if not pins.get("url") or not pins.get("commit"):
+            die(f"{section}: scripts/licence-texts/{project}/SOURCE lacks url or commit")
+        lines.append(f"Licence text: {pins['url']} (commit {pins['commit']})")
+        for n in names:
+            if not os.path.isfile(os.path.join(VENDORED, project, n)):
+                die(f"{section}: missing its licence text scripts/licence-texts/{project}/{n}")
+        parts += [(f"{project} {n}", os.path.join(VENDORED, project, n)) for n in names]
     rule()
-    for n in names:
-        if not os.path.isfile(os.path.join(VENDORED, project, n)):
-            die(f"{section}: missing its licence text scripts/licence-texts/{project}/{n}")
-    texts(section, [(f"{project} {n}", os.path.join(VENDORED, project, n)) for n in names] + notices)
+    texts(section, parts + notices)
 if failures:
     die("no licence text in " + ", ".join(failures)
         + " (add the project's text and SOURCE under scripts/licence-texts and an entry to project_of in scripts/third-party-notices.sh)")
