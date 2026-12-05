@@ -33,7 +33,7 @@ fn standard_pieces() -> Vec<Piece> {
                 "tempo" => 70.0,
                 "signature" => 50.0,
                 "position_field" => 160.0,
-                "edit_fields" => 300.0,
+                "edit_fields" | "loop_fields" => 300.0,
                 "main_view" => 120.0,
                 "panes" => 100.0,
                 _ => 0.0,
@@ -51,7 +51,7 @@ fn used(shown: &[usize], p: &[Piece], spacing: f32) -> f32 {
 fn nothing_is_cut() {
     let pieces = standard_pieces();
     assert_eq!(pieces.len(), 17);
-    let content_set: Vec<usize> = (0..16)
+    let content_set: Vec<usize> = (0..17)
         .filter(|&i| !pieces[i].1 && pieces[i].2 == ItemKind::Content)
         .collect();
     let (spacing, chevron) = (12.0, 28.0);
@@ -184,7 +184,7 @@ fn the_default_layout_is_todays_bar() {
     );
     let std = TransportLayout::standard();
     assert!(std.items_for(false).iter().all(|i| !i.document_only()));
-    assert_eq!(std.items_for(true).len(), 16);
+    assert_eq!(std.items_for(true).len(), 17);
     assert_eq!(std.items_for(false).len(), 14);
     assert_eq!(I::ReplaceOverdub.token(), "replace_overdub");
 }

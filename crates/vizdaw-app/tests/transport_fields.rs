@@ -125,7 +125,10 @@ fn tab_moves_through_the_shown_fields_with_punch() {
         Some(PunchOut),
         "Tab: Punch Out"
     );
-    assert_eq!(tab_target(&all, EditOut, false), Some(PunchIn));
+    assert_eq!(tab_target(&all, EditOut, false), Some(LoopStart));
+    assert_eq!(tab_target(&all, LoopStart, false), Some(LoopEnd));
+    assert_eq!(tab_target(&all, LoopEnd, false), Some(PunchIn));
+    assert_eq!(tab_target(&all, PunchIn, true), Some(LoopEnd), "Shift-Tab");
     assert_eq!(tab_target(&all, PunchOut, false), Some(Position), "round");
     assert_eq!(tab_target(&all, Position, true), Some(PunchOut));
     // An absent field's own two go round each other.
