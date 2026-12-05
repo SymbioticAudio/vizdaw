@@ -4212,3 +4212,63 @@ fn a_note_recorded_in_a_loop_range_lands_in_it() {
     assert_eq!(takes(&s, d.seq.0, d.keys.0).0, 3, "two passes, two takes");
     s.close().unwrap();
 }
+
+/// Slice s88 final review I1: while a loop pass records, Insert Tempo
+/// Change and Insert Meter Change over the channel (`run_chore`) are
+/// `Busy` [`RECORDING_TEMPO`]: the pass's frames were fixed when it
+/// started, so a new tempo would clip what is recorded after it. Nothing
+/// changes; after Stop they apply.
+///
+/// [`RECORDING_TEMPO`]: vizdaw_ffi::session::RECORDING_TEMPO
+#[test]
+fn tempo_and_meter_inserts_wait_while_recording() {
+    use vizdaw_ffi::control::{ControlArg, ControlValue};
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let args = |extra: (&str, &str)| {
+        vec![
+            ControlArg {
+                name: "seq".into(),
+                value: ControlValue::Int {
+                    value: d.seq.0 as i64,
+                },
+            },
+            ControlArg {
+                name: "tick".into(),
+                value: ControlValue::Int { value: 4 * Q },
+            },
+            ControlArg {
+                name: extra.0.into(),
+                value: ControlValue::Text {
+                    value: extra.1.into(),
+                },
+            },
+        ]
+    };
+    let maps = |s: &Session| {
+        let i = s.sequence_info(d.seq.0).unwrap();
+        format!("{:?} {:?}", i.tempo, i.meter)
+    };
+    let before = maps(&s);
+    s.record(d.seq.0, looped()).unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    for (id, extra) in [
+        ("transport.insert_tempo", ("bpm", "60")),
+        ("transport.insert_meter", ("meter", "3/4")),
+    ] {
+        match s.run_chore(id.into(), args(extra)) {
+            Err(VizError::Busy { message }) => {
+                assert_eq!(message, vizdaw_ffi::session::RECORDING_TEMPO, "{id}")
+            }
+            other => panic!("{id}: {:?}", other.map(|_| ())),
+        }
+    }
+    assert_eq!(maps(&s), before, "nothing changed");
+    s.stop().unwrap();
+    assert_eq!(regions(&s, d.seq.0, d.mic.0).len(), 1, "the take is whole");
+    s.run_chore("transport.insert_tempo".into(), args(("bpm", "60")))
+        .unwrap();
+    assert_ne!(maps(&s), before);
+    s.close().unwrap();
+}

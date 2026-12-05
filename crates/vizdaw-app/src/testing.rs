@@ -4709,6 +4709,18 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "run_chore")?;
         s.calls.push(format!("run_chore({id})"));
+        // As the core's: a tempo or meter insert waits for Stop (slice s88
+        // final review I1).
+        if s.rec.pass.is_some()
+            && matches!(
+                id.as_str(),
+                "transport.insert_tempo" | "transport.insert_meter"
+            )
+        {
+            return Err(VizError::Busy {
+                message: vizdaw_ffi::session::RECORDING_TEMPO.into(),
+            });
+        }
         // The core names a marker chore's and an insert's undo step
         // (`FFI/session.rs`).
         let label = match id.as_str() {

@@ -35,7 +35,7 @@ use crate::step_entry::STEP_COMMANDS;
 pub use crate::take_commands::TAKE_COMMANDS;
 pub use crate::track_routing::ROUTING_COMMANDS;
 use crate::transport_bar::TransportLayout;
-use crate::transport_fields::TransportField;
+use crate::transport_fields::{READOUT_RECORDING, TransportField};
 
 /// The registry IDs `run` handles.
 pub const DOCUMENT_COMMANDS: &[&str] = &[
@@ -1202,7 +1202,9 @@ fn transport_enabled(id: &str, doc: &DocumentModel) -> bool {
         "transport.overdub" | "transport.punch" => true,
         "transport.clear_loop_range" => doc.loop_range().is_some(),
         "transport.loop_to_selection" => seq && doc.selection().time_range.is_some(),
-        _ if MAP_CHANGE_COMMANDS.contains(&id) => seq && !doc.gesture_open(),
+        _ if MAP_CHANGE_COMMANDS.contains(&id) => {
+            seq && !doc.gesture_open() && !doc.map_change_waits()
+        }
         // Locators need no sequence, as in `run`.
         _ if locator(id).is_some() => true,
         _ => seq,
@@ -1404,8 +1406,10 @@ fn run_loop_range(
 /// [`DocumentModel::insert_map_change`]: `seq` defaults to the shown
 /// sequence, `tick` to the transport's when it stands on that sequence
 /// (else bar 1), and the value is the core's to check. With no value the
-/// List shows the new row. An open drag is `unavailable`; the core's
-/// refusal is `failed` with its words (the status line says them too).
+/// List shows the new row. An open drag is `unavailable`; a recording or
+/// count-in, read fresh, is `busy` [`READOUT_RECORDING`] with the status
+/// line saying so (slice s88 final review I1); the core's refusal is
+/// `failed` with its words (the status line says them too).
 fn run_map_change(
     id: &str,
     args: &[(String, ArgValue)],
@@ -1434,6 +1438,9 @@ fn run_map_change(
     };
     if doc.gesture_open() {
         return Err(unavailable(GESTURE_OPEN));
+    }
+    if doc.refuse_map_change_while_recording() {
+        return Err(ControlError::new(ErrorCode::Busy, READOUT_RECORDING));
     }
     let tick = match number(id, args, "tick")? {
         Some(t) => {

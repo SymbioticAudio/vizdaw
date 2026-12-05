@@ -25,8 +25,9 @@ pub const TEXT_OWNER: &str = "transport";
 pub const TICK_LIMIT: i64 = crate::editor::TransportMarks::TICK_LIMIT;
 /// Why a punch range was refused: it would pass the last position.
 pub const PUNCH_LIMIT: &str = "The punch range must end by the last position.";
-/// Why the Tempo and Sig readouts take no edit.
-pub const READOUT_RECORDING: &str = "Stop recording to change the tempo or the time signature.";
+/// Why the Tempo and Sig readouts take no edit, and Insert Tempo Change
+/// and Insert Meter Change wait: the core's sentence.
+pub const READOUT_RECORDING: &str = vizdaw_ffi::session::RECORDING_TEMPO;
 pub const READOUT_ELSEWHERE: &str =
     "Another sequence plays. Stop, or show it, to change its tempo or time signature.";
 /// Why a readout's edit did nothing and closed.
@@ -332,6 +333,24 @@ pub fn field_input(doc: &DocumentModel, f: TransportField, text: &str) -> Option
         .collect();
     let current = Bbu::of(field_tick(doc, f).unwrap_or(0), &meter);
     parse_position(&typed, current).map(|b| b.tick(&meter))
+}
+
+/// [`commit_field`] for a field that opened with `opened_on` the shown
+/// sequence (slice s88 final review I2): a Loop Start or Loop End with
+/// another sequence shown by now changes nothing and is done, the status
+/// line saying so ([`READOUT_GONE`]), as the readouts do.
+pub fn commit_field_on(
+    doc: &mut DocumentModel,
+    f: TransportField,
+    text: &str,
+    opened_on: Option<u64>,
+) -> bool {
+    let is_loop = matches!(f, TransportField::LoopStart | TransportField::LoopEnd);
+    if is_loop && doc.selected_seq() != opened_on {
+        doc.set_status(Some(READOUT_GONE.into()));
+        return true;
+    }
+    commit_field(doc, f, text)
 }
 
 /// Commits typed text to a field. False, with the status line saying why,

@@ -3491,3 +3491,49 @@ fn a_right_click_below_the_ruler_still_opens_the_block_menu(cx: &mut TestAppCont
     assert!(items.contains(&"Open in List".to_owned()), "{items:?}");
     assert!(!items.contains(&INSERT_TEMPO.to_owned()));
 }
+
+/// Final review I1: while a pass records, the ruler's menu still opens but
+/// both items are disabled, as Transport's are, and a press on one inserts
+/// nothing.
+#[gpui::test]
+fn the_ruler_menus_items_are_disabled_while_recording(cx: &mut TestAppContext) {
+    use vizdaw_ffi::edit::LaneInputRow;
+    let f = with_blocks();
+    let mut l = lane_row(30, "Groove", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut s = setup(cx, f);
+    s.model_mut(|d| d.toggle_record().unwrap());
+    assert!(s.model(|d| d.record().is_recording()));
+    s.ruler_right_click((120., 10.));
+    let items: Vec<(String, bool)> = s
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "menuitem")
+        .map(|e| (e.label, e.enabled))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (INSERT_TEMPO.to_owned(), false),
+            (INSERT_METER.to_owned(), false)
+        ]
+    );
+    s.click("menuitem", INSERT_TEMPO);
+    assert!(s.fake.chores_run().is_empty());
+    s.keys("escape");
+    // After Stop they are enabled again.
+    s.model_mut(|d| d.toggle_record().unwrap());
+    s.ruler_right_click((120., 10.));
+    assert!(
+        s.elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .all(|e| e.enabled)
+    );
+}

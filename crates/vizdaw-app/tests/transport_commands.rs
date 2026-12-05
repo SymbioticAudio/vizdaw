@@ -1499,3 +1499,98 @@ fn insert_needs_a_sequence_and_no_open_drag() {
     }
     assert!(f.chores_run().is_empty());
 }
+
+/// Final review I1: while a pass records or counts in, Insert Tempo Change
+/// and Insert Meter Change are disabled and refused on every path (the
+/// Transport menu, the channel, and the ruler's menu through the model),
+/// `busy` with the Tempo and Sig readouts' sentence in the status line:
+/// a recording's frames were fixed when it started. Nothing reaches the
+/// core, and the fake refuses the chore as the core does.
+#[test]
+fn inserts_wait_while_recording() {
+    use vizdaw_app::DocSession;
+    use vizdaw_app::list::MapChange;
+    use vizdaw_app::transport_fields::READOUT_RECORDING;
+    use vizdaw_ffi::control::ControlArg;
+    use vizdaw_ffi::edit::LaneInputRow;
+    assert_eq!(READOUT_RECORDING, vizdaw_ffi::session::RECORDING_TEMPO);
+    let (f, _) = song_at(2 * BAR);
+    let mut l = support::lane_row(30, "Vocal", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.toggle_record().unwrap();
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert!(!enabled(id, &m), "{id}");
+        m.set_status(None);
+        is(
+            &perform_from_menu(id, &mut m).unwrap_err(),
+            ErrorCode::Busy,
+            READOUT_RECORDING,
+        );
+        assert_eq!(m.status(), Some(READOUT_RECORDING), "{id}");
+        m.set_status(None);
+        let value = if id == INSERT_TEMPO {
+            text("bpm", "60")
+        } else {
+            text("meter", "3/4")
+        };
+        is(
+            &failure(run(id, &[int("seq", 3), int("tick", BAR), value], &mut m)),
+            ErrorCode::Busy,
+            READOUT_RECORDING,
+        );
+        assert_eq!(m.status(), Some(READOUT_RECORDING), "{id}");
+    }
+    // The ruler's menu inserts through the model.
+    for kind in [MapChange::Tempo, MapChange::Meter] {
+        m.set_status(None);
+        assert!(!m.insert_map_change(kind, 3, BAR, None));
+        assert_eq!(m.status(), Some(READOUT_RECORDING));
+    }
+    assert!(f.chores_run().is_empty(), "{:?}", f.chores_run());
+    assert!(m.layout().detail.is_none(), "no List opens");
+    let args = vec![
+        ControlArg {
+            name: "seq".into(),
+            value: ControlValue::Int { value: 3 },
+        },
+        ControlArg {
+            name: "tick".into(),
+            value: ControlValue::Int { value: BAR },
+        },
+    ];
+    for id in [INSERT_TEMPO, INSERT_METER] {
+        assert_eq!(
+            format!("{:?}", f.run_chore(id.into(), args.clone()).unwrap_err()),
+            format!(
+                "{:?}",
+                VizError::Busy {
+                    message: READOUT_RECORDING.into()
+                }
+            ),
+            "the fake, as the core"
+        );
+    }
+    assert!(f.chores_run().is_empty());
+    // After Stop they go through; a count-in waits as recording does.
+    m.toggle_record().unwrap();
+    assert!(enabled(INSERT_TEMPO, &m));
+    f.set_transport(|t| t.counting_in = true);
+    m.poll_transport().unwrap();
+    assert!(!enabled(INSERT_TEMPO, &m));
+    is(
+        &failure(go(INSERT_TEMPO, &mut m)),
+        ErrorCode::Busy,
+        READOUT_RECORDING,
+    );
+    f.set_transport(|t| t.counting_in = false);
+    m.poll_transport().unwrap();
+    go(INSERT_TEMPO, &mut m).unwrap();
+    assert_eq!(f.chores_run().len(), 1);
+}

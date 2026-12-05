@@ -2386,3 +2386,45 @@ fn the_loop_fields_edit_from_the_bar(cx: &mut TestAppContext) {
     }
     assert_eq!(s.value("textfield", "Loop Start"), "3.1.0");
 }
+
+/// Final review I2: a Loop field left open commits only to the sequence it
+/// opened on. With another shown by Return (a menu bar's Back does not take
+/// the keyboard), it closes and nothing changes, and the status line says
+/// so.
+#[gpui::test]
+fn a_loop_field_left_open_changes_no_other_sequence(cx: &mut TestAppContext) {
+    use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+    const GONE: &str = "Nothing was changed: what the field was opened on is not shown any more.";
+    let mut s = setup(cx, demo_fake());
+    s.resize(WIDE);
+    let loop_edits = |s: &Setup| {
+        s.fake
+            .edits()
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    EditCommand::Sequence {
+                        edit: SequenceEdit::SetLoopRange { .. }
+                    }
+                )
+            })
+            .count()
+    };
+    for label in ["Loop Start", "Loop End"] {
+        s.update_model(|d| d.select(Some(3)));
+        s.click("textfield", label);
+        assert!(s.focused(label), "{label}");
+        s.keys("3");
+        s.update_model(|d| {
+            d.set_status(None);
+            d.select(Some(1));
+        });
+        assert!(s.focused(label), "{label}: a command doesn't close it");
+        s.keys("enter");
+        assert_eq!(loop_edits(&s), 0, "{label}: {:?}", s.fake.edits());
+        assert!(!s.focused(label), "{label}");
+        assert!(s.keys_enabled());
+        assert_eq!(s.status().as_deref(), Some(GONE), "{label}");
+    }
+}

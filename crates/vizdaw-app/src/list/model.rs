@@ -578,6 +578,26 @@ impl DocumentModel {
         }
     }
 
+    /// A pass records or counts in (as last read): Insert Tempo Change and
+    /// Insert Meter Change wait (slice s88 final review I1).
+    pub(crate) fn map_change_waits(&self) -> bool {
+        self.record().is_recording() || self.counting_in()
+    }
+
+    /// [`Self::map_change_waits`] with the record state read fresh: when
+    /// it waits, the status line says [`READOUT_RECORDING`] and this is
+    /// true.
+    ///
+    /// [`READOUT_RECORDING`]: crate::transport_fields::READOUT_RECORDING
+    pub(crate) fn refuse_map_change_while_recording(&mut self) -> bool {
+        self.refresh_record(true);
+        let waits = self.map_change_waits();
+        if waits {
+            self.set_status(Some(crate::transport_fields::READOUT_RECORDING.into()));
+        }
+        waits
+    }
+
     /// Inserts a tempo (meter) change in `seq` at `tick` through the
     /// core's chore: one undo step, "Insert Tempo Change" ("Insert Meter
     /// Change"); a meter change goes on the barline at or after `tick`.
@@ -585,7 +605,8 @@ impl DocumentModel {
     /// ruler), the pane's detail then shows the List on the whole sequence,
     /// with its cursor on the new row: the Tempo row at `tick`, or the
     /// first Meter row at or after it. False, with the status saying why,
-    /// when refused; nothing opens then.
+    /// when refused (while recording or counting in too); nothing opens
+    /// then.
     pub fn insert_map_change(
         &mut self,
         kind: MapChange,
@@ -593,6 +614,9 @@ impl DocumentModel {
         tick: i64,
         value: Option<String>,
     ) -> bool {
+        if self.refuse_map_change_while_recording() {
+            return false;
+        }
         use vizdaw_ffi::control::{ControlArg, ControlValue};
         let int = |name: &str, value: i64| ControlArg {
             name: name.into(),

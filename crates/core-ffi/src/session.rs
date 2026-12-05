@@ -4769,7 +4769,8 @@ impl Session {
     /// Marker" or "Remove Marker" (Ruling 4); an insert's is "Insert Tempo
     /// Change" or "Insert Meter Change" (slice s88 Task 10b). `Model` for an unknown or
     /// other ID, a refused argument or a target that is not there; `Busy`
-    /// as `edit` is. Inside a Co-Producer call it is Co-Producer's step.
+    /// as `edit` is, and [`RECORDING_TEMPO`] for an insert while recording.
+    /// Inside a Co-Producer call it is Co-Producer's step.
     pub fn run_chore(
         &self,
         id: String,
@@ -4785,6 +4786,14 @@ impl Session {
                 )));
             }
             let args = crate::co_producer::validated(&id, &args)?;
+            // Slice s88 final review I1: a tempo or meter insert waits for
+            // Stop.
+            if matches!(
+                id.as_str(),
+                "transport.insert_tempo" | "transport.insert_meter"
+            ) {
+                busy_while_recording(&self.lock_inner(), RECORDING_TEMPO)?;
+            }
             let cmd = crate::chores::command_for(self.lock_inner().doc(), &id, &args)?;
             let label = crate::chores::label(&id, &cmd);
             match cmd {
@@ -7604,6 +7613,12 @@ pub const RECORDING_LOOP: &str = "Stop recording to change the loop range.";
 /// keep nothing.
 pub const PAST_THE_LOOP: &str =
     "The playhead is at or past the end of the loop range. Move it back to record.";
+
+/// Why Insert Tempo Change and Insert Meter Change wait for Stop (slice
+/// s88 final review I1): a pass's frames were fixed when it started, so a
+/// new tempo would clip what it records. The transport bar's Tempo and Sig
+/// readouts say the same.
+pub const RECORDING_TEMPO: &str = "Stop recording to change the tempo or the time signature.";
 
 /// `Busy` [`RECORDING_LOOP`] while `inner` records, finishes a pass or
 /// waits to apply one.

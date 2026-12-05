@@ -558,3 +558,42 @@ fn the_loop_fields_leave_loop_alone() {
         f.calls()
     );
 }
+
+/// Final review I2: a Loop Start or Loop End field commits only to the
+/// sequence shown when it opened. With another shown by then (a menu
+/// bar's Back, the channel), it changes nothing, is done, and the status
+/// line says so in the readouts' words.
+#[test]
+fn a_loop_field_commits_only_to_the_sequence_it_opened_on() {
+    use vizdaw_app::transport_fields::commit_field_on;
+    let (f, mut m) = loop_model(10 * BAR);
+    assert!(m.set_loop_range(
+        3,
+        Some(TickRange {
+            start: 4 * BAR,
+            end: 8 * BAR
+        })
+    ));
+    let before = f.edits().len();
+    for field in [TransportField::LoopStart, TransportField::LoopEnd] {
+        m.select(Some(3));
+        let opened_on = m.selected_seq();
+        m.select(Some(1));
+        m.set_status(None);
+        assert!(commit_field_on(&mut m, field, "3", opened_on), "{field:?}");
+        assert_eq!(m.status(), Some(READOUT_GONE), "{field:?}");
+        assert_eq!(f.edits().len(), before, "{field:?}: {:?}", f.edits());
+        assert_eq!(m.loop_range(), None, "{field:?}: sequence 1 untouched");
+    }
+    m.select(Some(3));
+    assert_eq!(loop_of(&m), Some((4 * BAR, 8 * BAR)));
+    // Still shown: as `commit_field`.
+    let opened_on = m.selected_seq();
+    assert!(commit_field_on(
+        &mut m,
+        TransportField::LoopStart,
+        "3",
+        opened_on
+    ));
+    assert_eq!(loop_of(&m), Some((2 * BAR, 8 * BAR)));
+}

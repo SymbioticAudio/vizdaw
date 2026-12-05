@@ -672,6 +672,7 @@ impl Arrangement {
         cx: &mut Context<DocumentWindow>,
     ) -> AnyElement {
         self.rows_built.set(state.rows.len());
+        let map_changes = state.map_changes;
         let mut group = scope.container();
         let mut recorder = group.children();
         let view = Scene {
@@ -810,7 +811,7 @@ impl Arrangement {
                 d.children(block_menu(menu, takes, &mut scope.container(), cx))
             })
             .when_some(self.ruler_menu.as_ref(), |d, menu| {
-                d.children(ruler_menu(menu, &mut scope.container(), cx))
+                d.children(ruler_menu(menu, map_changes, &mut scope.container(), cx))
             })
             .when_some(self.fade_menu.as_ref(), |d, menu| {
                 d.children(fade_menu::render(
@@ -982,18 +983,24 @@ fn block_menu(
 
 /// The ruler's menu at the press: Insert Tempo Change and Insert Meter
 /// Change, the registry titles of `transport.insert_tempo` and
-/// `transport.insert_meter`.
+/// `transport.insert_meter`, `enabled` as their Transport items are.
 fn ruler_menu(
     menu: &RulerMenu,
+    enabled: bool,
     scope: &mut RegistryScope,
     cx: &mut Context<DocumentWindow>,
 ) -> Vec<AnyElement> {
     let view = cx.entity().downgrade();
     let choose = |title: &'static str, kind: MapChange| {
         let view = view.clone();
-        CascadeEntry::item(title, move |_, cx| {
-            view.update(cx, |v, cx| v.ruler_menu_choose(kind, cx)).ok();
-        })
+        CascadeEntry::Item {
+            title: title.into(),
+            checked: false,
+            enabled,
+            pick: Rc::new(move |_, cx| {
+                view.update(cx, |v, cx| v.ruler_menu_choose(kind, cx)).ok();
+            }),
+        }
     };
     let items = vec![
         choose(INSERT_TEMPO_CHANGE, MapChange::Tempo),
@@ -1479,6 +1486,9 @@ pub struct ArrangementState {
     pub follow: bool,
     /// Regions show their handles with the Arrow only.
     pub tool: Tool,
+    /// Insert Tempo Change and Insert Meter Change can run: the ruler
+    /// menu's items are enabled as Transport's are (not while recording).
+    pub map_changes: bool,
 }
 
 /// A take being recorded on row `index`, with its pieces' rows.
@@ -1537,6 +1547,7 @@ impl ArrangementState {
             light_mode: LightMode::Auto,
             follow: true,
             tool: Tool::Arrow,
+            map_changes: false,
         }
     }
 
@@ -1648,6 +1659,7 @@ impl ArrangementState {
             light_mode: doc.layout().light_mode,
             follow: doc.layout().follow,
             tool: doc.tool(),
+            map_changes: vizdaw_app::commands::enabled(MapChange::Tempo.command_id(), doc),
         }
     }
 }
