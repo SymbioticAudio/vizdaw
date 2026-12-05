@@ -44,10 +44,24 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: often the preset doesn't load.
 - Screenshot: —
 - Status: open
-- Notes: Questions: which plug-in(s), and is it an instrument or an
-  effect? Does the menu show the new preset's name while the sound and
-  controls stay as they were, or does it snap back to the old one? Was
-  the song playing or stopped? Does picking it a second time work?
+- Notes: Claude's diagnosis (read-only, 2026-12-05). Most likely: VizDAW
+  doesn't notice a preset the plug-in loads from its own menu. A test
+  program listening the way VizDAW does got no notice at all when a preset
+  changed on three system Audio Units. VizDAW's record of the plug-in's
+  values keeps the old preset and can write it back later (when the
+  plug-in restarts after a latency change, or on undo or redo). The same
+  gap means a preset change never marks the song edited, so closing
+  without saving loses it with no question. Other candidates: the
+  plug-in isn't rendered until the song first plays or a track is armed
+  or monitoring; the 27.1 window taking the click or focus while the
+  plug-in's menu is open. Questions: which plug-in, and instrument or
+  effect? When it fails, (a) the menu closes with nothing chosen, (b) it
+  shows the new name but the sound stays, or (c) it loads then jumps
+  back (on Play?)? Had the song played since it was opened, and does
+  Play make the preset take effect? Had you turned any of its knobs
+  first, or is there automation for it? Was the keyboard connected with
+  that track focused? Does a second pick work? Did it work in the 26.x
+  beta?
 
 # Session: 2026-12-03, build ac33ca57 (27.1 GPUI, `next`; app built 07:18, after slice-icons merged), owner's manual checks on macOS
 
