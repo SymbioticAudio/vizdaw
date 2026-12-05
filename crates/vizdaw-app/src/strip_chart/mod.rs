@@ -22,7 +22,9 @@ pub use line::{
     stroke_line, stroke_op,
 };
 pub(crate) use model::StripCharts;
-pub use model::{ChartSlot, ERASE_NOTES, StripChartModel, StripStroke, only_target, opening};
+pub use model::{
+    ChartSlot, ERASE_NOTES, StripChartModel, StripStroke, StripView, only_target, opening,
+};
 pub use scale::{StripMode, StripOp, StripScale};
 pub use settings::{
     LineCurve, MAX_ROWS, PeriodKind, ShapeKind, StripBarChoices, StripChartSettings,

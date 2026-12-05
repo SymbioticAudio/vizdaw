@@ -8,8 +8,8 @@ use vizdaw_app::editor::{DetailEditorKind, DetailState, EditorLayout, EditorTarg
 use vizdaw_app::select_modify::WaveKind;
 use vizdaw_app::strip_chart::{
     LineCurve, MAX_ROWS, PeriodKind, ShapeKind, StripBarChoices, StripChartSettings, StripLane,
-    StripMode, StripOp, StripPoint, compress_command, controllers_key, erase_command, line_command,
-    stroke_label, stroke_line, stroke_op,
+    StripMode, StripOp, StripPoint, StripScale, compress_command, controllers_key, erase_command,
+    line_command, stroke_label, stroke_line, stroke_op,
 };
 use vizdaw_ffi::edit::EditCommand;
 use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow};
@@ -44,7 +44,14 @@ fn settings(json: &str) -> StripChartSettings {
 #[test]
 fn a_backward_drag_is_turned_around() {
     let s = StripChartSettings::default();
-    let l = stroke_line(pt(2 * Q, 10), pt(0, 50), &[], &s, 1);
+    let l = stroke_line(
+        StripLane::Controller(7),
+        pt(2 * Q, 10),
+        pt(0, 50),
+        &[],
+        &s,
+        1,
+    );
     assert_eq!(
         l,
         LineRow {
@@ -60,7 +67,14 @@ fn a_backward_drag_is_turned_around() {
 
 #[test]
 fn a_click_draws_one_point() {
-    let l = stroke_line(pt(Q, 7), pt(Q, 7), &[], &StripChartSettings::default(), 1);
+    let l = stroke_line(
+        StripLane::Controller(7),
+        pt(Q, 7),
+        pt(Q, 7),
+        &[],
+        &StripChartSettings::default(),
+        1,
+    );
     assert!(l.from == Q && l.to == Q && l.start == 7);
     let cmd = line_command(StripLane::Controller(7), LineOpRow::Draw, l.clone(), false);
     assert_eq!(
@@ -86,7 +100,14 @@ fn shapes_come_from_the_settings() {
         shape: ShapeKind::Flat,
         ..StripChartSettings::default()
     };
-    let flat = stroke_line(pt(Q, 30), pt(2 * Q, 90), &[], &s, 1);
+    let flat = stroke_line(
+        StripLane::Controller(7),
+        pt(Q, 30),
+        pt(2 * Q, 90),
+        &[],
+        &s,
+        1,
+    );
     assert!(
         flat.start == 30 && flat.end == 30 && flat.shape == LineShapeRow::Flat,
         "flat holds the pressed value"
@@ -94,14 +115,14 @@ fn shapes_come_from_the_settings() {
     s.shape = ShapeKind::Curved;
     s.curve = LineCurve::SCurve;
     assert_eq!(
-        stroke_line(pt(0, 0), pt(Q, 1), &[], &s, 1).shape,
+        stroke_line(StripLane::Controller(7), pt(0, 0), pt(Q, 1), &[], &s, 1).shape,
         LineShapeRow::Curved {
             curve: CurveRow::SCurve
         }
     );
     s.shape = ShapeKind::Random;
     assert_eq!(
-        stroke_line(pt(0, 0), pt(Q, 1), &[], &s, 42).shape,
+        stroke_line(StripLane::Controller(7), pt(0, 0), pt(Q, 1), &[], &s, 42).shape,
         LineShapeRow::Random { seed: 42 }
     );
     s.shape = ShapeKind::Oscillator;
@@ -110,7 +131,7 @@ fn shapes_come_from_the_settings() {
     s.period_ms = 250;
     s.phase = 5000;
     assert_eq!(
-        stroke_line(pt(0, 0), pt(Q, 1), &[], &s, 1).shape,
+        stroke_line(StripLane::Controller(7), pt(0, 0), pt(Q, 1), &[], &s, 1).shape,
         LineShapeRow::Oscillator {
             wave: WaveRow::Triangle,
             period: PeriodRow::Millis { ms: 250 },
@@ -126,6 +147,7 @@ fn shapes_come_from_the_settings() {
     );
     s.shape = ShapeKind::Free;
     let free = stroke_line(
+        StripLane::Controller(7),
         pt(0, 5),
         pt(3 * Q, 9),
         &[pt(0, 5), pt(2 * Q, 7), pt(Q, 1), pt(Q, 2), pt(3 * Q, 9)],
@@ -147,7 +169,7 @@ fn shapes_come_from_the_settings() {
         }
     );
     // A free click with no stroke goes through its two ends.
-    let click = stroke_line(pt(Q, 4), pt(Q, 4), &[], &s, 1);
+    let click = stroke_line(StripLane::Controller(7), pt(Q, 4), pt(Q, 4), &[], &s, 1);
     assert_eq!(
         click.shape,
         LineShapeRow::Free {
@@ -337,7 +359,14 @@ fn a_flat_line_drawn_right_to_left_holds_the_pressed_value() {
         shape: ShapeKind::Flat,
         ..StripChartSettings::default()
     };
-    let l = stroke_line(pt(2 * Q, 30), pt(Q, 90), &[], &s, 1);
+    let l = stroke_line(
+        StripLane::Controller(7),
+        pt(2 * Q, 30),
+        pt(Q, 90),
+        &[],
+        &s,
+        1,
+    );
     assert_eq!(
         l,
         LineRow {
@@ -349,6 +378,124 @@ fn a_flat_line_drawn_right_to_left_holds_the_pressed_value() {
             shape: LineShapeRow::Flat,
         }
     );
+}
+
+/// B-014: the shapes that take their range from the drag.
+const FILLING: [ShapeKind; 3] = [ShapeKind::Oscillator, ShapeKind::Curved, ShapeKind::Random];
+
+fn shaped(shape: ShapeKind) -> StripChartSettings {
+    StripChartSettings {
+        shape,
+        ..StripChartSettings::default()
+    }
+}
+
+/// Row 0's scale on the default 96-point row.
+fn row_scale(lane: StripLane) -> StripScale {
+    StripScale::new(lane.range(), 0., 96.)
+}
+
+/// B-014: a drag whose ends are within 4 points in height draws Oscillator,
+/// Curved and Random over the row's whole range, in either direction, on
+/// note-value, controller and automation rows; in Modify, over the
+/// operation's amounts.
+#[test]
+fn a_sideways_drag_with_a_shape_fills_the_row() {
+    let sc = row_scale(StripLane::Velocity);
+    let (a, b) = (pt(0, sc.value_at(50.)), pt(4 * Q, sc.value_at(54.)));
+    let fader = StripLane::Automation(AutomationTargetRow::StripFader { strip: 1 });
+    for k in FILLING {
+        let s = shaped(k);
+        let l = stroke_line(StripLane::Velocity, a, b, &[], &s, 1);
+        assert_eq!((l.from, l.to), (0, 4 * Q), "{k:?}");
+        assert_eq!((l.start, l.end), (0, 0xFFFF), "{k:?}: the row's range");
+        let back = stroke_line(StripLane::Velocity, b, a, &[], &s, 1);
+        assert_eq!((back.start, back.end), (0, 0xFFFF), "{k:?} right to left");
+        for lane in [StripLane::Controller(1), fader, StripLane::Duration] {
+            let v = row_scale(lane).value_at(40.);
+            let l = stroke_line(lane, pt(0, v), pt(Q, v), &[], &s, 1);
+            assert_eq!((l.start, l.end), lane.range(), "{k:?} on {lane:?}");
+        }
+    }
+    let mut s = StripChartSettings {
+        mode: StripMode::Modify,
+        op: StripOp::Add,
+        ..shaped(ShapeKind::Oscillator)
+    };
+    let l = stroke_line(StripLane::Velocity, pt(0, 10), pt(Q, 12), &[], &s, 1);
+    assert_eq!(
+        (l.start, l.end),
+        (
+            sc.amount_at(93., StripOp::Add),
+            sc.amount_at(3., StripOp::Add)
+        ),
+        "Add: minus to plus half the range"
+    );
+    s.op = StripOp::Scale;
+    let l = stroke_line(StripLane::Velocity, pt(0, 100), pt(Q, 101), &[], &s, 1);
+    assert_eq!((l.start, l.end), (0, 200), "Scale: 0 to 200 %");
+}
+
+/// B-014: 5 points of height is a diagonal drag; its two ends are the
+/// range, as before.
+#[test]
+fn a_diagonal_drag_keeps_its_range() {
+    let sc = row_scale(StripLane::Velocity);
+    let (a, b) = (pt(0, sc.value_at(50.)), pt(4 * Q, sc.value_at(55.)));
+    for k in FILLING {
+        let l = stroke_line(StripLane::Velocity, a, b, &[], &shaped(k), 1);
+        assert_eq!((l.start, l.end), (a.value, b.value), "{k:?}");
+    }
+    let l = stroke_line(
+        StripLane::Controller(1),
+        pt(0, 10),
+        pt(Q, 3_000_000_000),
+        &[],
+        &shaped(ShapeKind::Curved),
+        1,
+    );
+    assert_eq!((l.start, l.end), (10, 3_000_000_000));
+}
+
+/// B-014: Straight, Flat and Free draw a sideways drag as they did, and a
+/// click (one tick) keeps the pointer's value whatever the shape.
+#[test]
+fn a_sideways_drag_keeps_straight_flat_and_free_and_a_click_its_value() {
+    let (a, b) = (pt(0, 30_000), pt(4 * Q, 30_000));
+    for k in [ShapeKind::Straight, ShapeKind::Flat, ShapeKind::Free] {
+        let l = stroke_line(StripLane::Velocity, a, b, &[], &shaped(k), 1);
+        assert_eq!((l.start, l.end), (30_000, 30_000), "{k:?}");
+    }
+    for k in ShapeKind::ALL {
+        let l = stroke_line(StripLane::Velocity, pt(Q, 7), pt(Q, 7), &[], &shaped(k), 1);
+        assert_eq!((l.from, l.to, l.start, l.end), (Q, Q, 7, 7), "{k:?}");
+    }
+}
+
+/// B-014: on a note-value row the oscillator starts a quarter period in
+/// (a sine's peak), so notes on the grid don't all land on its zero
+/// crossings; on a series row it starts where the bar says.
+#[test]
+fn an_oscillator_on_a_note_row_starts_at_its_peak() {
+    let mut s = shaped(ShapeKind::Oscillator);
+    let phase =
+        |lane, s: &StripChartSettings| match stroke_line(lane, pt(0, 0), pt(Q, 0xFFFF), &[], s, 1)
+            .shape
+        {
+            LineShapeRow::Oscillator { phase, .. } => phase,
+            other => panic!("{other:?}"),
+        };
+    for lane in [
+        StripLane::Velocity,
+        StripLane::ReleaseVelocity,
+        StripLane::Duration,
+    ] {
+        assert_eq!(phase(lane, &s), 250, "{lane:?}");
+    }
+    assert_eq!(phase(StripLane::Controller(1), &s), 0);
+    s.phase = 900;
+    assert_eq!(phase(StripLane::Velocity, &s), 150, "wrapped");
+    assert_eq!(phase(StripLane::Controller(1), &s), 900);
 }
 
 #[test]

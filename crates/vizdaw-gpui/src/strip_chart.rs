@@ -50,7 +50,7 @@ use vizdaw_app::select_modify::WaveKind;
 use vizdaw_app::strip_chart::{
     AutomationTargets, ChartSlot, LineCurve, MAX_ROWS, PeriodKind, ShapeKind, StripBarChoices,
     StripChartSettings, StripFrame, StripLane, StripMode, StripOp, StripPoint, StripStyle,
-    StripValue,
+    StripValue, StripView,
 };
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::edit::LaneRef;
@@ -1461,9 +1461,16 @@ impl DocumentWindow {
         c.path.clear();
         let frame = c.frame();
         let p = c.content_point(at);
+        // A click on a note row picks among the notes in view (B-012).
+        let shown = frame.axis.visible_range(c.width());
+        let view = StripView {
+            from: *shown.start(),
+            to: *shown.end(),
+            pointer: frame.axis.tick_at(p.0).max(0),
+        };
         self.with_model(cx, |d| {
             let pt = strip_point(d, slot, &frame, press.row, p);
-            d.strip_stroke_ended(slot, pt);
+            d.strip_stroke_ended_in(slot, pt, Some(view));
         });
         // An Exact Mode stroke opens the panel with its line.
         self.present_modify_if_wanted(cx);

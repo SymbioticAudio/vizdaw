@@ -1,6 +1,13 @@
 //! Strip Chart strokes as lines and editor commands (Swift
 //! `StripLineBuilder` and `StripCommands`, `M/StripChart.swift:149-232`;
 //! Plan 4d Rulings 15, 17, 22).
+//!
+//! Two deliberate changes from the Swift app (owner, B-014): a sideways
+//! drag (its ends within [`FLAT_DRAG`] points in height) draws Oscillator,
+//! Curved and Random over the row's whole range instead of the drag's
+//! near-zero span, and on a note-value row the oscillator starts a quarter
+//! period in ([`NOTE_PHASE`]), so notes on the grid don't all fall on a
+//! sine's zero crossings.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +16,7 @@ use vizdaw_ffi::modify::{ConditionRow, ConditionTest, ModifyRow, RuleRow, Select
 use vizdaw_ffi::strip::{LineOpRow, LinePointRow, LineRow, LineShapeRow};
 
 use super::lane::{StripLane, after};
-use super::scale::StripMode;
+use super::scale::{StripMode, StripScale};
 use super::settings::{ShapeKind, StripChartSettings};
 use crate::select_modify::line_title;
 
@@ -30,11 +37,53 @@ pub fn free_points(stroke: &[StripPoint]) -> Vec<LinePointRow> {
         .collect()
 }
 
-/// The line a drag from `a` to `b` draws (`M/StripChart.swift:168-187`):
-/// its ends in time order (a right-to-left drag is turned around), Flat
-/// holding `a`'s value, a Free line through `stroke` (`[a, b]` when it is
-/// empty).
+/// A drag whose ends are at most this many points apart in height is
+/// sideways (B-014).
+pub const FLAT_DRAG: f32 = 4.;
+
+/// Thousandths of a period an oscillator on a note-value row starts
+/// later than the bar's phase: a quarter, a sine's peak (B-014).
+pub const NOTE_PHASE: u16 = 250;
+
+/// The values the bottom and top of `lane`'s row stand for under `s`: the
+/// row's range, or in Modify the operation's amounts (Scale 0 to 200 %,
+/// Add minus to plus half the range).
+fn row_ends(lane: StripLane, s: &StripChartSettings) -> (i64, i64) {
+    let range = lane.range();
+    if s.mode != StripMode::Modify {
+        return range;
+    }
+    let sc = StripScale::new(range, 0., s.row_height as f32);
+    (
+        sc.amount_at(sc.y(range.0), s.op),
+        sc.amount_at(sc.y(range.1), s.op),
+    )
+}
+
+/// Values `a` and `b` are within [`FLAT_DRAG`] points of each other on
+/// `lane`'s row at the bar's row height. One unit is allowed for the
+/// rounding of each pointer value.
+fn sideways(lane: StripLane, s: &StripChartSettings, a: i64, b: i64) -> bool {
+    let (lo, hi) = row_ends(lane, s);
+    let units = (i128::from(hi) - i128::from(lo)).unsigned_abs() as f64;
+    if units == 0. {
+        return true;
+    }
+    let range = lane.range();
+    let sc = StripScale::new(range, 0., s.row_height as f32);
+    let points = f64::from(sc.y(range.0) - sc.y(range.1));
+    let apart = a.abs_diff(b).saturating_sub(1) as f64;
+    apart / units * points <= f64::from(FLAT_DRAG)
+}
+
+/// The line a drag from `a` to `b` on `lane`'s row draws
+/// (`M/StripChart.swift:168-187`): its ends in time order (a right-to-left
+/// drag is turned around), Flat holding `a`'s value, a Free line through
+/// `stroke` (`[a, b]` when it is empty). A sideways drag with Oscillator,
+/// Curved or Random spans the whole row (bottom to top); a note-value
+/// row's oscillator starts [`NOTE_PHASE`] later.
 pub fn stroke_line(
+    lane: StripLane,
     a: StripPoint,
     b: StripPoint,
     stroke: &[StripPoint],
@@ -70,13 +119,34 @@ pub fn stroke_line(
             shape: LineShapeRow::Flat,
         };
     }
+    let fills = matches!(
+        s.shape,
+        ShapeKind::Oscillator | ShapeKind::Curved | ShapeKind::Random
+    );
+    let (start, end) = if fills && lo.tick < hi.tick && sideways(lane, s, a.value, b.value) {
+        row_ends(lane, s)
+    } else {
+        (lo.value, hi.value)
+    };
+    let shape = match s.shape_row(seed) {
+        LineShapeRow::Oscillator {
+            wave,
+            period,
+            phase,
+        } if lane.is_note_value() => LineShapeRow::Oscillator {
+            wave,
+            period,
+            phase: (phase + NOTE_PHASE) % 1000,
+        },
+        other => other,
+    };
     LineRow {
         from: lo.tick,
         to: hi.tick,
-        start: lo.value,
-        end: hi.value,
+        start,
+        end,
         step,
-        shape: s.shape_row(seed),
+        shape,
     }
 }
 
