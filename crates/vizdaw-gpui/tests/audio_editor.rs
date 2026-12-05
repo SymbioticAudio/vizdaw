@@ -1214,3 +1214,34 @@ fn a_shape_pick_while_busy_sends_nothing(cx: &mut TestAppContext) {
     assert!(s.edits().is_empty(), "{:?}", s.edits());
     assert_eq!(s.status().as_deref(), Some(REGION_BUSY));
 }
+
+/// Select All (⌘A) with the canvas holding the keyboard selects the
+/// shown region; with none shown it does nothing.
+#[gpui::test]
+fn select_all_selects_the_region(cx: &mut TestAppContext) {
+    let mut s = editing(cx, audio_fake(), &[72]);
+    let c = s.canvas().bounds.center();
+    s.click_at(c);
+    s.model(|d| assert!(d.edited_region().is_some()));
+    s.keys("secondary-a");
+    let sel = s.model(|d| d.selection().clone());
+    assert_eq!(sel.events, [72]);
+    assert_eq!(sel.lanes.len(), 1, "{sel:?}");
+
+    // Several events selected: no single region, nothing to select.
+    s.select(&[71, 72]);
+    let n = s
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| *c == "set_selection")
+        .count();
+    s.keys("secondary-a");
+    let after = s
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| *c == "set_selection")
+        .count();
+    assert_eq!(n, after);
+}

@@ -889,7 +889,7 @@ impl DocumentModel {
             return true;
         }
         if pending {
-            self.status = Some(GESTURE_OPEN.into());
+            self.say(GESTURE_OPEN.into());
         }
         out.audition.push(AuditionRequest::Silence);
         false

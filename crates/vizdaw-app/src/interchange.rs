@@ -365,7 +365,7 @@ impl DocumentModel {
             .flatten()
             .or_else(|| self.last_report.clone());
         let Some(last) = last else {
-            self.status = Some(crate::report_text::NO_REPORT_YET.into());
+            self.say(crate::report_text::NO_REPORT_YET.into());
             return;
         };
         if self.last_report.as_ref() != Some(&last) {

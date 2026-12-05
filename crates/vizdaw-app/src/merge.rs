@@ -258,7 +258,7 @@ impl DocumentModel {
         let g = &mut self.merge;
         if g.job.is_some() || g.waiting() || g.shown {
             if g.next.is_some() {
-                self.status = Some(ANOTHER_WAITING.into());
+                self.say(ANOTHER_WAITING.into());
             } else {
                 g.next = Some((path.to_owned(), info));
             }

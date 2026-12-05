@@ -848,3 +848,26 @@ fn the_list_bars_modify_opens_change_values_with_the_lists_filter(cx: &mut TestA
     assert_eq!(task, vizdaw_app::select_modify::PanelTask::Change);
     assert_eq!(got, filter);
 }
+
+/// Select All (⌘A) in the table selects every row, and Delete then
+/// deletes the events among them.
+#[gpui::test]
+fn select_all_selects_every_row(cx: &mut TestAppContext) {
+    let mut s = list_view(cx);
+    s.click_row(FIRST);
+    assert_eq!(s.selected(), ["e1"]);
+    s.keys(&secondary("a"));
+    let rows: Vec<String> = s.model(|d| d.list_rows().iter().map(|r| r.id().to_owned()).collect());
+    assert!(rows.len() > 1, "{rows:?}");
+    assert_eq!(s.selected(), rows);
+    let mut want: Vec<u64> = s.model(|d| {
+        d.list_rows()
+            .iter()
+            .filter_map(|r| r.event().map(|e| e.id))
+            .collect()
+    });
+    want.sort_unstable();
+    let mut got = s.model(|d| d.selection().events.clone());
+    got.sort_unstable();
+    assert_eq!(got, want);
+}

@@ -181,6 +181,11 @@ impl DrumGridView {
         &self.focus
     }
 
+    /// The grid or its row headers have the keyboard.
+    pub fn has_keyboard(&self, window: &Window) -> bool {
+        self.focus.is_focused(window) || self.headers.focus.is_focused(window)
+    }
+
     /// The canvas's bounds at the last draw.
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.layout.get()

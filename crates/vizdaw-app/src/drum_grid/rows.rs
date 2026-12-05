@@ -43,7 +43,7 @@ impl DocumentModel {
         match (self.drum_seq_in(slot), self.drum_selected_in(slot)) {
             (Some(seq), Some((lane, row))) => Some((seq, lane, row)),
             _ => {
-                self.status = Some(NO_ROW.into());
+                self.say(NO_ROW.into());
                 None
             }
         }
@@ -58,12 +58,12 @@ impl DocumentModel {
     pub fn drum_add_row_in(&mut self, slot: DetailSlot) -> bool {
         let (Some(seq), Some(lane)) = (self.drum_seq_in(slot), self.drum_current_lane_in(slot))
         else {
-            self.status = Some(NO_TRACK_TO_ADD.into());
+            self.say(NO_TRACK_TO_ADD.into());
             return false;
         };
         let used = lane.rows.iter().map(|r| r.note).collect();
         let Some(new) = vizdaw_ffi::drum::drum_next_row(used).ok().flatten() else {
-            self.status = Some(every_note_taken(&lane.name));
+            self.say(every_note_taken(&lane.name));
             return false;
         };
         let note = new.note;

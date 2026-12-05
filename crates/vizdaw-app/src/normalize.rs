@@ -106,7 +106,7 @@ impl crate::DocumentModel {
             return false;
         }
         if self.status.as_deref() != Some(NORMALIZE_RUNNING) {
-            self.status = Some(NORMALIZE_RUNNING.into());
+            self.say(NORMALIZE_RUNNING.into());
         }
         true
     }
@@ -115,7 +115,7 @@ impl crate::DocumentModel {
     /// [`NORMALIZING`] (the caller checked the selection, drag and level).
     pub(crate) fn queue_normalize(&mut self, events: &[u64], peak_db: f32) {
         self.normalize.waiting = Some((events.to_vec(), peak_db));
-        self.status = Some(NORMALIZING.into());
+        self.say(NORMALIZING.into());
     }
 
     /// The Normalize waiting, taken (the store runs it).
@@ -155,7 +155,7 @@ impl crate::DocumentModel {
                     self.status = None;
                 }
             }
-            Err(VizError::Busy { message }) => self.status = Some(message),
+            Err(VizError::Busy { message }) => self.say(message),
             Err(e) => self.report(&e),
         }
         true

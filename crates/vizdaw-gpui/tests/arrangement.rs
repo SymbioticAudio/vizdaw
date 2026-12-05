@@ -2950,3 +2950,140 @@ fn a_pick_after_the_fade_changed_kind_edits_nothing(cx: &mut TestAppContext) {
     assert_eq!(s.fake.edits().len(), before);
     assert!(s.menu_items().is_empty(), "it closes anyway");
 }
+
+fn delete_of(events: &[u64]) -> EditCommand {
+    EditCommand::Event {
+        edit: EventEdit::Delete {
+            events: events.to_vec(),
+        },
+    }
+}
+
+/// Delete and Forward Delete, while the canvas has the keyboard, delete
+/// the selected regions (the shown tracks' events) as one edit; nothing
+/// selected does nothing; an event the arrangement does not show is left.
+#[gpui::test]
+fn delete_removes_the_selected_regions(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    // Nothing selected: nothing is sent and no undo step is made.
+    s.click_with(EMPTY_CHORDS, Modifiers::none());
+    assert!(s.selection().events.is_empty());
+    s.fake.clear_calls();
+    s.keys("backspace");
+    s.keys("delete");
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    assert_eq!(s.undo_label(), None);
+
+    // A clicked block, then Delete.
+    s.click_with(ON_CHORDS, Modifiers::none());
+    assert_eq!(s.selection().events, [1, 2]);
+    s.keys("backspace");
+    assert_eq!(s.fake.edits(), [delete_of(&[1, 2])]);
+
+    // Forward Delete too; an event that is not in any block stays out.
+    s.click_with(ON_CHORDS, Modifiers::none());
+    s.model_mut(|d| {
+        d.set_selection(SelectionRow {
+            time_range: None,
+            lanes: vec![],
+            events: vec![3, 77],
+        })
+    });
+    s.keys("delete");
+    assert_eq!(s.fake.edits().last(), Some(&delete_of(&[3])));
+    assert_eq!(s.fake.edits().len(), 2);
+}
+
+/// During step entry, Delete over the arrangement is still Delete Last
+/// Step (the roll's and the List's rule).
+#[gpui::test]
+fn delete_stays_delete_last_step_during_step_entry(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.click_with(ON_CHORDS, Modifiers::none());
+    assert_eq!(s.selection().events, [1, 2]);
+    s.model_mut(|d| {
+        d.start_step_entry().unwrap();
+    });
+    assert!(s.model(|d| d.step_entry_on()));
+    s.fake.clear_calls();
+    s.keys("backspace");
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    assert_eq!(s.fake.step_inputs().len(), 1);
+}
+
+/// Select All (⌘A) with the canvas holding the keyboard selects every
+/// event of every track of the shown sequence; Delete then deletes them
+/// all in one edit.
+#[gpui::test]
+fn select_all_selects_every_event_in_the_arrangement(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.click_with(EMPTY_CHORDS, Modifiers::none());
+    s.keys("secondary-a");
+    let sel = s.selection();
+    let mut events = sel.events.clone();
+    events.sort_unstable();
+    assert_eq!(events, [1, 2, 3, 9]);
+    let mut lanes: Vec<u64> = sel.lanes.iter().map(|l| l.lane).collect();
+    lanes.sort_unstable();
+    assert_eq!(lanes, [30, 31]);
+    s.fake.clear_calls();
+    s.keys("backspace");
+    let edits = s.fake.edits();
+    let [
+        EditCommand::Event {
+            edit: EventEdit::Delete { events },
+        },
+    ] = edits.as_slice()
+    else {
+        panic!("{edits:?}");
+    };
+    let mut events = events.clone();
+    events.sort_unstable();
+    assert_eq!(events, [1, 2, 3, 9]);
+}
+
+/// A text field holding the keyboard keeps ⌘A for its text: the
+/// document's selection is not touched.
+#[gpui::test]
+fn select_all_in_a_text_field_selects_its_text(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.click_with(ON_CHORDS, Modifiers::none());
+    assert_eq!(s.selection().events, [1, 2]);
+    let field = s
+        .elements()
+        .into_iter()
+        .find(|e| e.label == "Position")
+        .expect("the Position field");
+    s.click_at(field.bounds.center());
+    s.fake.clear_calls();
+    s.keys("secondary-a");
+    assert!(
+        !s.fake.calls().iter().any(|c| c == "set_selection"),
+        "{:?}",
+        s.fake.calls()
+    );
+    assert_eq!(s.selection().events, [1, 2]);
+}
+
+/// A refusal set again shows again: its clear timer starts over, so the
+/// first one's does not clear the second early.
+#[gpui::test]
+fn the_same_status_set_again_restarts_its_timer(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let text = "Erase works on controller, program and automation rows.";
+    s.model_mut(|d| d.set_status(Some(text.into())));
+    assert_eq!(s.status().as_deref(), Some(text));
+    s.cx.executor()
+        .advance_clock(vizdaw_gpui::shell::STATUS_TIMEOUT - Duration::from_secs(1));
+    s.cx.run_until_parked();
+    assert_eq!(s.status().as_deref(), Some(text));
+    // Set again 5 s in: the first timer fires 1 s later and leaves it.
+    s.model_mut(|d| d.set_status(Some(text.into())));
+    s.cx.executor().advance_clock(Duration::from_secs(2));
+    s.cx.run_until_parked();
+    assert_eq!(s.status().as_deref(), Some(text), "shown for 6 s again");
+    s.cx.executor()
+        .advance_clock(vizdaw_gpui::shell::STATUS_TIMEOUT);
+    s.cx.run_until_parked();
+    assert_eq!(s.status(), None);
+}

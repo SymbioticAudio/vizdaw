@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::blocks::BlockRow;
-use vizdaw_ffi::edit::{EditCommand, LaneRef, ViewFilterRow};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, ViewFilterRow};
 use vizdaw_ffi::mixer::{DestRow, StripRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow};
@@ -53,7 +53,7 @@ impl DocumentModel {
 
     /// A failure of a user action, in the status line.
     pub(crate) fn report(&mut self, e: &VizError) {
-        self.status = Some(error_message(e));
+        self.say(error_message(e));
     }
 
     /// Sends one editor command (one undo step): its snapshot is applied
@@ -87,7 +87,7 @@ impl DocumentModel {
         body: impl FnOnce(&dyn crate::DocSession) -> Result<DocSnapshot, VizError>,
     ) -> bool {
         if self.editor.gesture_open() {
-            self.status = Some(GESTURE_OPEN.into());
+            self.say(GESTURE_OPEN.into());
             return false;
         }
         if self.refuse_while_normalizing() {
@@ -202,6 +202,76 @@ impl DocumentModel {
             _ => range,
         });
         self.set_selection(s);
+    }
+
+    /// Delete in the arrangement: the selected events of the shown
+    /// sequence's blocks go, as one "Delete Events" step (as the Piano
+    /// Roll's Delete); nothing selected there does nothing. Whether an
+    /// edit applied.
+    pub fn arrangement_delete_selected(&mut self) -> bool {
+        let shown: BTreeSet<u64> = self
+            .lanes()
+            .iter()
+            .flat_map(|l| {
+                self.blocks(l.id)
+                    .iter()
+                    .flat_map(|b| b.events.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let ids: Vec<u64> = self
+            .selection()
+            .events
+            .iter()
+            .copied()
+            .filter(|id| shown.contains(id))
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        self.edit(EditCommand::Event {
+            edit: EventEdit::Delete { events: ids },
+        })
+    }
+
+    /// Select All in the arrangement: every event of every track of the
+    /// shown sequence, with the tracks that have events and their whole
+    /// time range. Whether there was anything to select.
+    pub fn arrangement_select_all(&mut self) -> bool {
+        let Some(seq) = self.selected_seq else {
+            return false;
+        };
+        let mut s = empty_selection();
+        for lane in self.lanes().iter().map(|l| l.id).collect::<Vec<_>>() {
+            let mut any = false;
+            for b in self.blocks(lane).iter() {
+                for id in &b.events {
+                    if !s.events.contains(id) {
+                        s.events.push(*id);
+                    }
+                }
+                any |= !b.events.is_empty();
+                let range = TickRange {
+                    start: b.start,
+                    end: b.end.max(b.start + 1),
+                };
+                s.time_range = Some(match s.time_range {
+                    Some(old) => TickRange {
+                        start: old.start.min(range.start),
+                        end: old.end.max(range.end),
+                    },
+                    None => range,
+                });
+            }
+            if any {
+                s.lanes.push(LaneRef { seq, lane });
+            }
+        }
+        if s.events.is_empty() {
+            return false;
+        }
+        self.set_selection(s);
+        true
     }
 
     /// Every event of `block` is selected (an empty block never is).

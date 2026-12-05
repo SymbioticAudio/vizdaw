@@ -73,6 +73,22 @@ use crate::transport_bar::{self, colors as bar_colors};
 
 /// The canvas's tree label (Swift `ArrangementView.accessibilityName`).
 pub const GROUP: &str = "Arrangement";
+
+gpui::actions!(arrangement, [DeleteBlocks]);
+
+/// The canvas's key context: Delete and Forward Delete delete the selected
+/// regions while it has the keyboard, except Delete during step entry,
+/// which is Delete Last Step (`menus::step_bindings`).
+pub const CONTEXT: &str = "Arrangement";
+
+/// The canvas's keys (only while it has the keyboard).
+pub fn bindings() -> Vec<gpui::KeyBinding> {
+    let c = Some(CONTEXT);
+    vec![
+        gpui::KeyBinding::new("backspace", DeleteBlocks, c),
+        gpui::KeyBinding::new("delete", DeleteBlocks, c),
+    ]
+}
 pub const ZOOM_OUT: &str = "Zoom Out";
 pub const ZOOM_IN: &str = "Zoom In";
 /// The Snap toggle (Swift `Toggle("Snap")`) and the division menu's
@@ -648,6 +664,7 @@ impl Arrangement {
         .size_full();
         div()
             .id("arrangement")
+            .key_context(CONTEXT)
             .relative()
             .flex_1()
             .min_w_0()
@@ -668,6 +685,9 @@ impl Arrangement {
             // the files were let go.
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.arrangement_drop(paths.paths(), window.mouse_position(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteBlocks, _, cx| {
+                this.with_model(cx, |d: &mut DocumentModel| d.arrangement_delete_selected());
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key != "escape" {

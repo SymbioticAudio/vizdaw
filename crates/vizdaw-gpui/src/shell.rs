@@ -105,6 +105,8 @@ pub struct DocumentWindow {
     pub(crate) arrangement: Arrangement,
     /// The status text last drawn, and the timer that clears it.
     status_shown: Option<String>,
+    /// How many times the document had set a status when it was last drawn.
+    status_sets_seen: u64,
     _status_timer: Option<Task<()>>,
     /// The transport bar's Position and Edit In/Out fields.
     pub(crate) transport_fields: TransportFields,
@@ -548,6 +550,7 @@ impl DocumentWindow {
             track_headers: TrackHeaders::default(),
             arrangement: Arrangement::new(cx),
             status_shown: None,
+            status_sets_seen: 0,
             _status_timer: None,
             transport_fields: TransportFields::new(cx),
             record_popover,
@@ -1440,11 +1443,20 @@ impl DocumentWindow {
 
     /// A status text newly drawn clears itself `STATUS_TIMEOUT` later
     /// unless another has replaced it (Swift `StatusLine`: the timer is
-    /// keyed on the text, so a new message starts it again).
+    /// keyed on the text, so a new message starts it again, and so does
+    /// the same text set again).
     fn follow_status(&mut self, status: &Option<String>, window: &Window, cx: &mut Context<Self>) {
-        if *status == self.status_shown {
+        // The same text set again is a new message: its timer starts over.
+        let sets = self
+            .app
+            .read(cx)
+            .store
+            .document(self.doc)
+            .map_or(0, |d| d.status_sets());
+        if *status == self.status_shown && sets == self.status_sets_seen {
             return;
         }
+        self.status_sets_seen = sets;
         self.status_shown = status.clone();
         self._status_timer = status.clone().map(|text| {
             cx.spawn_in(window, async move |this, cx| {
@@ -1798,6 +1810,34 @@ impl DocumentWindow {
         // Any key up ends a hold (a landing only if a key step happened):
         // the held keys are whatever the keymap says.
         self.with_shuttle(cx, |sh, d| sh.key_up(d));
+    }
+
+    /// Edit > Select All (⌘A) with no text field holding the keyboard (a
+    /// field handles it first, deeper in the tree): every event of the
+    /// view that has the keyboard. The main window's arrangement takes it
+    /// too when the window itself has it; a view with nothing to select
+    /// does nothing.
+    fn select_all_events(
+        &mut self,
+        _: &crate::text_input::SelectAll,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.piano_roll.focus.is_focused(window) {
+            let slot = self.piano_roll.slot;
+            self.with_model(cx, |d| d.roll_select_all_in(slot));
+        } else if self.list_editor.focus_handle().is_focused(window) {
+            self.list_select_all(cx);
+        } else if self.drum_grid.has_keyboard(window) {
+            let slot = self.drum_grid.slot;
+            self.with_model(cx, |d| d.drum_select_all_in(slot));
+        } else if self.audio_editor.focus_handle().is_focused(window) {
+            self.with_model(cx, |d| d.audio_select_all());
+        } else if self.arrangement.focus_handle().is_focused(window)
+            || self.focus.is_focused(window)
+        {
+            self.with_model(cx, |d| d.arrangement_select_all());
+        }
     }
 
     pub fn play_stop(&mut self, _: &PlayStop, window: &mut Window, cx: &mut Context<Self>) {
@@ -2376,6 +2416,7 @@ impl DocumentWindow {
             .on_action(cx.listener(Self::region_command))
             .on_action(cx.listener(Self::run_mixer_item))
             .on_action(cx.listener(Self::run_modify_template))
+            .on_action(cx.listener(Self::select_all_events))
             .on_action(cx.listener(Self::play_stop))
             .on_action(cx.listener(Self::stop_and_return))
             .on_action(cx.listener(Self::save))

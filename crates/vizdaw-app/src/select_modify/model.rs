@@ -423,15 +423,15 @@ impl DocumentModel {
     /// Whether it applied; a refusal is the status.
     pub fn apply_modify(&mut self) -> bool {
         if !self.select_modify.invalid.is_empty() {
-            self.status = Some(FIX_FIELDS.into());
+            self.say(FIX_FIELDS.into());
             return false;
         }
         let Some(cmd) = self.select_modify.config.command() else {
-            self.status = Some(NOTHING_ON.into());
+            self.say(NOTHING_ON.into());
             return false;
         };
         if self.editor.gesture_open() {
-            self.status = Some(GESTURE_OPEN.into());
+            self.say(GESTURE_OPEN.into());
             return false;
         }
         if self.modify_request_is_stale() {
@@ -460,7 +460,7 @@ impl DocumentModel {
             let held: BTreeSet<u64> = self.selection().events.iter().copied().collect();
             if held != events.into_iter().collect() {
                 if self.status == status {
-                    self.status = Some(NOT_SELECTED.into());
+                    self.say(NOT_SELECTED.into());
                 }
                 return false;
             }
@@ -470,7 +470,7 @@ impl DocumentModel {
             && c.select.mode != SelectModeRow::Refine
             && self.selection().lanes.is_empty()
         {
-            self.status = Some(NO_TRACKS.into());
+            self.say(NO_TRACKS.into());
             if pending {
                 self.set_selection(before);
             }
@@ -492,7 +492,7 @@ impl DocumentModel {
     pub fn save_modify_template(&mut self) -> bool {
         let name = self.select_modify.template_name.trim().to_string();
         if name.is_empty() {
-            self.status = Some(NO_NAME.into());
+            self.say(NO_NAME.into());
             return false;
         }
         let template = self.select_modify.config.template(&name);

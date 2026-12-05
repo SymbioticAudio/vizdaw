@@ -1247,3 +1247,49 @@ fn a_drop_and_the_row_menu_act_on_the_row_pressed_after_the_rows_reorder(cx: &mu
     s.choose("Remove Row");
     assert_eq!(s.edits().len(), n, "{:?}", s.edits());
 }
+
+/// Select All (⌘A) with the grid holding the keyboard selects every hit
+/// of its drum tracks (not another track's events); a grid with no hits
+/// does nothing.
+#[gpui::test]
+fn select_all_selects_every_hit(cx: &mut TestAppContext) {
+    let mut s = drums_grid(cx);
+    // The ruler's click takes the keyboard and paints nothing.
+    let ruler = s.at(85., -10.);
+    s.click_at(ruler, 1);
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    s.keys("secondary-a");
+    let sel = s.model(|d| d.selection().clone());
+    let mut events = sel.events.clone();
+    events.sort_unstable();
+    assert_eq!(events, [11, 12, 13]);
+    let lanes: Vec<u64> = sel.lanes.iter().map(|l| l.lane).collect();
+    assert_eq!(lanes, [40], "Perc has no hits");
+    assert!(s.fake.edits().is_empty(), "selecting edits nothing");
+}
+
+/// A grid whose tracks have no hits: Select All does nothing.
+#[gpui::test]
+fn select_all_with_no_hits_does_nothing(cx: &mut TestAppContext) {
+    let f = drum_fake();
+    let mut lanes = f.drum_lanes(3).expect("the drum lanes");
+    for l in &mut lanes {
+        for r in &mut l.rows {
+            r.hits.clear();
+        }
+    }
+    f.set_drum_lanes(3, lanes);
+    let mut s = setup(cx, f);
+    s.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Lane { seq: 3, lane: 40 },
+            Some(DetailEditorKind::DrumGrid),
+        )
+    });
+    s.fake.clear_calls();
+    let ruler = s.at(85., -10.);
+    s.click_at(ruler, 1);
+    s.keys("secondary-a");
+    assert!(s.model(|d| d.selection().events.is_empty()));
+    assert!(!s.fake.calls().iter().any(|c| c == "set_selection"));
+}

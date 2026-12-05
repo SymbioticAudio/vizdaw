@@ -2249,3 +2249,40 @@ fn the_strips_menu_closes_with_the_roll(cx: &mut TestAppContext) {
     });
     assert!(s.menu_items().is_empty(), "and it does not come back");
 }
+
+/// Select All (⌘A) with the canvas holding the keyboard selects every
+/// note of the shown track; Delete then deletes them all in one edit.
+#[gpui::test]
+fn select_all_selects_every_note(cx: &mut TestAppContext) {
+    let mut s = chords_roll(cx);
+    let p = s.at(240., 64);
+    s.click_with(p, Modifiers::none());
+    assert_eq!(s.selected(), [2]);
+    let all: Vec<u64> = s.model(|d| {
+        d.roll_lane_notes()
+            .iter()
+            .flat_map(|l| l.notes().iter().map(|n| n.id))
+            .collect()
+    });
+    assert!(all.len() > 1, "{all:?}");
+    s.keys(&secondary("a"));
+    let mut got = s.selected();
+    got.sort_unstable();
+    let mut want = all.clone();
+    want.sort_unstable();
+    assert_eq!(got, want);
+    s.fake.clear_calls();
+    s.keys("backspace");
+    let edits = s.fake.edits();
+    let [
+        EditCommand::Event {
+            edit: EventEdit::Delete { events },
+        },
+    ] = edits.as_slice()
+    else {
+        panic!("{edits:?}");
+    };
+    let mut events = events.clone();
+    events.sort_unstable();
+    assert_eq!(events, want);
+}

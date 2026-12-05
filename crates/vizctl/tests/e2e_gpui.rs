@@ -1145,6 +1145,46 @@ fn gpui_the_piano_roll_draws_selects_and_deletes() {
     app.quit();
 }
 
+/// The arrangement's Delete and Select All (B-017): a clicked block, Delete
+/// deletes it as one "Delete Events" step and Undo brings it back; Select
+/// All selects every event of the sequence and Delete deletes them all.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn gpui_the_arrangement_deletes_and_selects_all() {
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let (chords, label) = wait_in_tree(&mut app, &w, "the Chords block", |n| {
+        labelled_like(n, "Block on Chords")
+    });
+    app.call("ui.click", json!({"window": w, "element": chords}));
+    let one = selection(&mut app, &w)["events"].as_array().unwrap().len();
+    assert!(one > 0, "the block's events are selected");
+
+    app.call("ui.key", json!({"window": w, "key": "delete"}));
+    wait_for_undo(&mut app, &w, "Delete Events");
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["undo"].as_str() != Some("Delete Events")
+    });
+    wait_in_tree(&mut app, &w, "the block back", |n| find_node(n, &label));
+
+    // Select All, then Delete: every event of the sequence, one step.
+    app.call(
+        "ui.key",
+        json!({"window": w, "key": "a", "modifiers": [SECONDARY]}),
+    );
+    let all = selection(&mut app, &w)["events"].as_array().unwrap().len();
+    assert!(all > one, "{all} events selected, one block had {one}");
+    app.call("ui.key", json!({"window": w, "key": "forward_delete"}));
+    wait_for_undo(&mut app, &w, "Delete Events");
+    app.call("command.run", json!({"id": "edit.undo", "window": w}));
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["undo"].as_str() != Some("Delete Events")
+    });
+    wait_in_tree(&mut app, &w, "the block back", |n| find_node(n, &label));
+    app.quit();
+}
+
 /// The Pencil chosen in the arrangement's tool bar, a click on the Chords
 /// row opens the track's Piano Roll with its notes; the Pencil stays on.
 #[test]

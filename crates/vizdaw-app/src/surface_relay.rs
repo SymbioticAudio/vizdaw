@@ -204,7 +204,7 @@ impl crate::DocumentModel {
         };
         let target = (tick + detents * crate::arrangement::PPQ / 4).max(0);
         if let Err(e) = self.move_to(target) {
-            self.status = Some(crate::AlertItem::from_error(&e, "Locate Failed").message);
+            self.say(crate::AlertItem::from_error(&e, "Locate Failed").message);
         }
     }
 

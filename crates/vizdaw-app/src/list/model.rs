@@ -455,7 +455,7 @@ impl DocumentModel {
         let change = match ListEdit::commit(text, column, &r, &self.list_context_in(slot)) {
             Ok(c) => c,
             Err(e) => {
-                self.status = Some(e.0);
+                self.say(e.0);
                 return false;
             }
         };
@@ -518,7 +518,7 @@ impl DocumentModel {
         };
         let k = kind.unwrap_or(last);
         if matches!(k, ListKind::Reference | ListKind::AudioRegion) {
-            self.status = Some(INSERT_REFERENCE.into());
+            self.say(INSERT_REFERENCE.into());
             return;
         }
         let tick = self.list_insert_tick(slot);
@@ -700,7 +700,7 @@ impl DocumentModel {
             return;
         }
         if let Some(first) = first {
-            self.status = Some(first.into());
+            self.say(first.into());
         }
         self.list_set_cursor_in(slot, None);
     }

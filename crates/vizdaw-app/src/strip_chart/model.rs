@@ -657,7 +657,7 @@ impl DocumentModel {
             return false;
         };
         if s.mode == StripMode::Erase && s.lane.erase_rule(0, 0).is_none() {
-            self.status = Some(ERASE_NOTES.into());
+            self.say(ERASE_NOTES.into());
             return false;
         }
         let sel = self.selection().clone();
@@ -682,7 +682,7 @@ impl DocumentModel {
         let pending = self.gesture().is_some();
         if !self.begin_gesture_from(label, lanes, GestureOrigin::StripChart) {
             if pending {
-                self.status = Some(GESTURE_OPEN.into());
+                self.say(GESTURE_OPEN.into());
             }
             return false;
         }

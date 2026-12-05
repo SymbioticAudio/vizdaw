@@ -126,6 +126,9 @@ pub struct DocumentModel {
     /// The selection's events, for `is_selected` per block per frame.
     selected_events: HashSet<u64>,
     pub(crate) status: Option<String>,
+    /// How many times a status text was set: the same text set again is a
+    /// new message, and its clear timer starts over.
+    status_sets: u64,
     /// Tool, saved layout, open drag.
     pub(crate) editor: EditorModel,
     looping: bool,
@@ -378,6 +381,7 @@ impl DocumentModel {
             selected_events: selection.events.iter().copied().collect(),
             selection,
             status: None,
+            status_sets: 0,
             editor,
             looping: false,
             text_editors: BTreeSet::new(),
@@ -467,7 +471,7 @@ impl DocumentModel {
         }
         let moved = s.version != self.snapshot.version;
         if !s.edit_notes.is_empty() {
-            self.status = Some(s.edit_notes.join(" "));
+            self.say(s.edit_notes.join(" "));
         }
         let gone = self
             .selected_seq
@@ -947,7 +951,7 @@ impl DocumentModel {
     /// [`NEEDS_RANGE`]: crate::references::NEEDS_RANGE
     pub fn loop_to_selection(&mut self) -> bool {
         let (Some(seq), Some(range)) = (self.selected_seq(), self.selection.time_range) else {
-            self.status = Some(crate::references::NEEDS_RANGE.into());
+            self.say(crate::references::NEEDS_RANGE.into());
             return false;
         };
         self.set_loop_range_and_loop(seq, range)
@@ -1113,8 +1117,22 @@ impl DocumentModel {
         self.status.as_deref()
     }
 
+    /// How many times a status text was set.
+    pub fn status_sets(&self) -> u64 {
+        self.status_sets
+    }
+
     pub fn set_status(&mut self, s: Option<String>) {
+        if s.is_some() {
+            self.status_sets += 1;
+        }
         self.status = s;
+    }
+
+    /// Shows `text` in the status line; setting the same text again counts
+    /// as a new message.
+    pub(crate) fn say(&mut self, text: String) {
+        self.set_status(Some(text));
     }
 
     /// Renames a track of the shown sequence. A blank or unchanged name
@@ -1175,7 +1193,7 @@ impl DocumentModel {
                 self.apply(snapshot);
                 self.refresh_selection();
             }
-            Err(VizError::Busy { message }) => self.status = Some(message),
+            Err(VizError::Busy { message }) => self.say(message),
             Err(e) => self.alert = Some(AlertItem::from_error(&e, title)),
         }
     }
@@ -1281,7 +1299,7 @@ impl DocumentModel {
         body: impl FnOnce(&dyn DocSession) -> Result<DocSnapshot, VizError>,
     ) {
         if self.editor.gesture_open() {
-            self.status = Some(GESTURE_OPEN.into());
+            self.say(GESTURE_OPEN.into());
             return;
         }
         if self.refuse_while_normalizing() {
@@ -1332,7 +1350,7 @@ impl DocumentModel {
             self.refresh_record(true);
             if self.record.is_recording() {
                 let why = crate::record::SAVE_UNTITLED_WHILE_RECORDING.to_owned();
-                self.status = Some(why.clone());
+                self.say(why.clone());
                 return SaveAction::Refused(why);
             }
             return SaveAction::NeedsSaveAs;
@@ -1342,7 +1360,7 @@ impl DocumentModel {
             Ok(snapshot) => {
                 self.apply(snapshot);
                 if self.save_after_pass_pending() {
-                    self.status = Some(crate::record::SAVED_DURING_PASS.into());
+                    self.say(crate::record::SAVED_DURING_PASS.into());
                 }
                 SaveAction::Saved
             }

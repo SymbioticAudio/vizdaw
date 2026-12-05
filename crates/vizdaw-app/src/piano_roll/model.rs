@@ -607,6 +607,28 @@ impl DocumentModel {
         })
     }
 
+    /// Select All in `slot`'s Piano Roll: every note of its shown tracks.
+    /// Whether there was anything to select.
+    pub fn roll_select_all_in(&mut self, slot: DetailSlot) -> bool {
+        let mut s = SelectionRow {
+            time_range: None,
+            lanes: vec![],
+            events: vec![],
+        };
+        for l in self.roll_lane_notes_in(slot).iter() {
+            if l.notes.is_empty() {
+                continue;
+            }
+            s.lanes.push(l.lane);
+            s.events.extend(l.notes.iter().map(|n| n.id));
+        }
+        if s.events.is_empty() {
+            return false;
+        }
+        self.set_selection(s);
+        true
+    }
+
     /// A Pencil click in the arrangement on track `lane` of `seq` at
     /// `tick`: a MIDI or instrument track is selected and its piano roll
     /// opens with the Pencil, asked to show the clicked bar. An audio or
