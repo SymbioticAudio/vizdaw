@@ -1,4 +1,4 @@
-//! The transport bar's Position, Edit In/Out and Punch In/Out fields
+//! The transport bar's Position, Edit In/Out, Loop Start/End and Punch In/Out fields
 //! (Swift: `TransportFields.swift`): what each shows, what typed text
 //! does, the Tab order and where a field key (P, E, U) takes the keyboard
 //! (Swift `TransportItemEntries.fieldKey`). Also the Tempo and Sig
@@ -40,6 +40,10 @@ pub enum TransportField {
     EditOut,
     PunchIn,
     PunchOut,
+    /// The shown sequence's loop range start.
+    LoopStart,
+    /// The shown sequence's loop range end.
+    LoopEnd,
     /// The Tempo readout.
     Tempo,
     /// The Sig readout.
@@ -48,18 +52,22 @@ pub enum TransportField {
 
 impl TransportField {
     /// Every position field, in bar (and Tab) order.
-    pub const ALL: [TransportField; 5] = [
+    pub const ALL: [TransportField; 7] = [
         Self::Position,
         Self::EditIn,
         Self::EditOut,
+        Self::LoopStart,
+        Self::LoopEnd,
         Self::PunchIn,
         Self::PunchOut,
     ];
     /// Every field: the position fields and the two readouts.
-    pub const EVERY: [TransportField; 7] = [
+    pub const EVERY: [TransportField; 9] = [
         Self::Position,
         Self::EditIn,
         Self::EditOut,
+        Self::LoopStart,
+        Self::LoopEnd,
         Self::PunchIn,
         Self::PunchOut,
         Self::Tempo,
@@ -78,6 +86,8 @@ impl TransportField {
             Self::Position => "Position",
             Self::EditIn => "Edit In",
             Self::EditOut => "Edit Out",
+            Self::LoopStart => "Loop Start",
+            Self::LoopEnd => "Loop End",
             Self::PunchIn => "Punch In",
             Self::PunchOut => "Punch Out",
             Self::Tempo => ReadoutBox::Tempo.title(),
@@ -91,6 +101,7 @@ pub fn item_holding(f: TransportField) -> TransportItem {
     match f {
         TransportField::Position => TransportItem::PositionField,
         TransportField::EditIn | TransportField::EditOut => TransportItem::EditFields,
+        TransportField::LoopStart | TransportField::LoopEnd => TransportItem::LoopFields,
         TransportField::PunchIn | TransportField::PunchOut => TransportItem::PunchFields,
         TransportField::Tempo => TransportItem::Tempo(Size::Large),
         TransportField::Signature => TransportItem::Signature,
@@ -290,6 +301,8 @@ pub fn field_tick(doc: &DocumentModel, f: TransportField) -> Option<i64> {
         TransportField::Position => Some(doc.last_transport().tick),
         TransportField::EditIn => doc.selection().time_range.map(|r| r.start),
         TransportField::EditOut => doc.selection().time_range.map(|r| r.end),
+        TransportField::LoopStart => doc.loop_range().map(|r| r.start),
+        TransportField::LoopEnd => doc.loop_range().map(|r| r.end),
         TransportField::PunchIn => Some(doc.layout().transport.punch_in),
         TransportField::PunchOut => Some(doc.layout().transport.punch_out),
         TransportField::Tempo | TransportField::Signature => None,
@@ -367,6 +380,35 @@ pub fn commit_field(doc: &mut DocumentModel, f: TransportField, text: &str) -> b
                 start: r.start,
                 end: t,
             });
+        }
+        TransportField::LoopStart | TransportField::LoopEnd => {
+            let Some(seq) = doc.selected_seq() else {
+                doc.set_status(Some(NO_SEQUENCE.into()));
+                return false;
+            };
+            let current = doc.loop_range();
+            let new = if f == TransportField::LoopStart {
+                // The end stays when it is still after the start; else the
+                // song's end, or a bar.
+                let keep = match current {
+                    Some(r) => Some(r.end),
+                    None => doc.default_loop().map(|d| d.end),
+                };
+                let end = match keep {
+                    Some(e) if e > t => e,
+                    _ => t.saturating_add(bar_ticks(t, &shown_meter(doc))),
+                };
+                TickRange { start: t, end }
+            } else {
+                let start = current.map_or(0, |r| r.start);
+                if t <= start {
+                    doc.set_status(Some("Loop End must be after Loop Start.".into()));
+                    return false;
+                }
+                TickRange { start, end: t }
+            };
+            // Loop's switch is left as it is.
+            return doc.set_loop_range(seq, Some(new));
         }
         TransportField::PunchIn | TransportField::PunchOut => {
             let mut marks = doc.layout().transport.clone();
