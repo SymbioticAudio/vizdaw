@@ -1,7 +1,8 @@
-//! The strip's MIDI FX section (Swift `MidiFxSectionTests`, minus the
-//! drag and the draft): which strips have it, which track it edits when
-//! one strip serves several, and that a control-channel click opens
-//! nothing.
+//! The strip's MIDI FX section (Swift `MidiFxSectionTests`): which strips
+//! have it, which track it edits when one strip serves several, that a
+//! control-channel click opens nothing, that a slot moves within its own
+//! track's chain, and that a slider's draft shows in the slot and is
+//! committed once when the popover closes.
 
 mod support;
 
@@ -241,6 +242,95 @@ fn a_users_click_shows_the_slots_settings_where_it_was_clicked() {
     d.midi_fx_click_slot(0, 31, 1, P::View, false);
     d.select(Some(2));
     assert_eq!(d.input_fx().settings(), None);
+}
+
+/// Song's Keys B (31) with `[+12, −5]`, slot 0's settings open in the
+/// Mix view, and a slider's draft of `−3` on it.
+fn drafted() -> (Arc<FakeSession>, DocumentModel) {
+    let f = editor_fake();
+    let mut lanes = f.lanes_of(3);
+    lanes[1].input_fx = vec![transpose(12), transpose(-5)];
+    f.set_lanes(3, lanes);
+    let f = Arc::new(f);
+    let mut d = DocumentModel::new(f.clone()).unwrap();
+    d.select(Some(3));
+    d.midi_fx_click_slot(0, 31, 1, P::View, false);
+    d.midi_fx_begin_draft();
+    d.midi_fx_set_draft(InputFxKindRow::Transpose { semitones: -3 });
+    (f, d)
+}
+
+#[test]
+fn a_slot_moves_within_its_own_tracks_chain() {
+    let f = editor_fake();
+    let mut lanes = f.lanes_of(3);
+    lanes[1].input_fx = vec![transpose(12), transpose(-5)];
+    f.set_lanes(3, lanes);
+    let f = Arc::new(f);
+    let mut d = DocumentModel::new(f.clone()).unwrap();
+    d.select(Some(3));
+    assert!(d.midi_fx_click_empty(31, false));
+    let before = f.edits().len();
+    assert!(!d.midi_fx_reorder(77, 1, 0), "a track not shown");
+    assert_eq!(f.edits().len(), before);
+    assert!(d.midi_fx_reorder(31, 1, 0));
+    let Some(EditCommand::Lane {
+        edit:
+            LaneEdit::SetInputFx {
+                seq: 3,
+                lane: 31,
+                chain,
+            },
+    }) = f.edits().last().cloned()
+    else {
+        panic!("no chain edit: {:?}", f.edits());
+    };
+    assert_eq!(chain, vec![transpose(-5), transpose(12)]);
+}
+
+#[test]
+fn the_slot_shows_the_draft() {
+    let (f, d) = drafted();
+    let before = f.edits().len();
+    assert_eq!(
+        d.midi_fx_chain(&d.lanes()[1])
+            .first()
+            .map(|r| r.kind.clone()),
+        Some(InputFxKindRow::Transpose { semitones: -3 }),
+        "the slot shows the draft"
+    );
+    assert!(
+        d.midi_fx_chain(&d.lanes()[0]).is_empty(),
+        "another track shows its own chain"
+    );
+    assert_eq!(f.edits().len(), before, "a draft edits nothing");
+}
+
+#[test]
+fn closing_the_settings_commits_the_draft() {
+    let (f, mut d) = drafted();
+    let before = f.edits().len();
+    d.midi_fx_close_settings();
+    assert_eq!(d.input_fx().settings(), None);
+    assert!(d.input_fx().draft().is_none());
+    assert_eq!(f.edits().len(), before + 1);
+    let Some(EditCommand::Lane {
+        edit: LaneEdit::SetInputFx { chain, .. },
+    }) = f.edits().last().cloned()
+    else {
+        panic!("no chain edit: {:?}", f.edits());
+    };
+    assert_eq!(chain, vec![transpose(-3), transpose(-5)]);
+    d.midi_fx_close_settings();
+    assert_eq!(f.edits().len(), before + 1, "once");
+    // Another sequence closes the popover with the editor, and drops the
+    // draft unsent.
+    let (f, mut d) = drafted();
+    let before = f.edits().len();
+    d.select(Some(2));
+    assert_eq!(d.input_fx().settings(), None);
+    assert!(d.input_fx().draft().is_none());
+    assert_eq!(f.edits().len(), before);
 }
 
 #[test]

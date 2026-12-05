@@ -185,6 +185,13 @@ pub(crate) struct PaneState {
     menu: Option<OpenMenu>,
 }
 
+impl PaneState {
+    /// Closes the open menu. Whether one was open.
+    pub(crate) fn close_menu(&mut self) -> bool {
+        self.menu.take().is_some()
+    }
+}
+
 /// The "New from Template" submenu (`:58-70`): `sequences` are the
 /// document's, in snapshot order.
 fn template_entries(sequences: &[(u64, String)], me: &WeakEntity<DocumentWindow>) -> CascadeEntry {
@@ -505,7 +512,13 @@ pub(crate) fn render(
                     if e.click_count() >= 2 {
                         this.begin_sequence_rename(id, window, cx);
                     } else {
-                        this.with_model(cx, |d| d.choose(Some(id)));
+                        // Showing the sequence already shown keeps the
+                        // Back trail (`choose` starts it over).
+                        this.with_model(cx, |d| {
+                            if d.selected_seq() != Some(id) {
+                                d.choose(Some(id));
+                            }
+                        });
                     }
                 }));
             list = list.child(line);

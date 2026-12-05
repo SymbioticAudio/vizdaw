@@ -118,7 +118,7 @@ fn row(
         .py_1()
         .bg(rgb(colors::bar()))
         .border_b_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .child(lead)
         .child(label)
         .child(button)

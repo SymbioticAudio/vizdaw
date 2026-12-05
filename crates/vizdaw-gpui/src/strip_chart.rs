@@ -123,6 +123,11 @@ const LINE_ALPHA: f32 = 0.8;
 const LINE_WIDTH: f32 = 1.5;
 const DOT: f32 = 4.;
 const CENTRE_ALPHA: f32 = 0.6;
+/// A row's centre line: the separator's colour at 0.6, replacing the
+/// token's own alpha as Swift's `withAlphaComponent` does.
+pub fn centre_line() -> Hsla {
+    colors::separator().alpha(CENTRE_ALPHA)
+}
 /// The Compress rectangle's fill alpha (`E/StripChartView.swift:288`).
 const OVERLAY_FILL: f32 = 0.12;
 /// Values just outside the view still draw (their segments cross its
@@ -953,13 +958,10 @@ impl Prepared {
             for row in &self.rows {
                 window.paint_quad(fill(
                     rect(0., r + row.top + row.height - 1., w, 1.),
-                    rgb(colors::separator()),
+                    colors::separator(),
                 ));
                 if let Some(c) = row.centre {
-                    window.paint_quad(fill(
-                        rect(0., r + c, w, 0.5),
-                        with_alpha(colors::separator(), CENTRE_ALPHA),
-                    ));
+                    window.paint_quad(fill(rect(0., r + c, w, 0.5), centre_line()));
                 }
                 for &(x, y, h, sel) in &row.bars {
                     let c = if sel {

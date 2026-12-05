@@ -390,10 +390,18 @@ fn the_transport_bar_draws_its_icons(cx: &mut TestAppContext) {
             AppIcon::MenuDown,
             rgb(colors::disabled()).into(),
         ),
-        ("Left Pane", AppIcon::LeftPane, text),
-        ("Bottom Pane", AppIcon::BottomPane, text),
-        ("Right Pane", AppIcon::RightPane, text),
     ] {
+        assert_eq!(colour_of(&mut s, button, icon), colour, "{button}");
+    }
+    // A shown pane's toggle is chosen: its icon in the ink on the accent.
+    let ink = Hsla::from(rgb(current().accent.on_accent.rgb));
+    for (button, icon) in [
+        ("Left Pane", AppIcon::LeftPane),
+        ("Bottom Pane", AppIcon::BottomPane),
+        ("Right Pane", AppIcon::RightPane),
+    ] {
+        let shown = s.element("button", button).value.as_deref() == Some("on");
+        let colour = if shown { ink } else { text };
         assert_eq!(colour_of(&mut s, button, icon), colour, "{button}");
     }
     let click = s.element("button", "Click");
@@ -1402,4 +1410,41 @@ fn every_icon_is_drawn_somewhere() {
         };
         assert!(drawn, "{icon:?} is not drawn by {by}");
     }
+}
+
+/// A chosen tool, an on Loop and a shown pane's toggle draw their icon in
+/// the ink on the accent (`accent.onAccent`); the others in the text
+/// colour, in every theme.
+#[gpui::test]
+fn a_chosen_button_draws_its_icon_in_the_ink(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, demo_fake());
+    s.set_bar("cluster,loop,panes");
+    for t in themes() {
+        s.app.update(&mut s.cx, |a, cx| a.set_theme(&t.id, cx));
+        s.cx.run_until_parked();
+        let ink = Hsla::from(rgb(t.accent.on_accent.rgb));
+        let text = Hsla::from(rgb(t.text.primary.rgb));
+        assert_eq!(colour_of(&mut s, "Loop", AppIcon::Loop), text, "{}", t.id);
+        s.click("button", "Loop");
+        assert_eq!(colour_of(&mut s, "Loop", AppIcon::Loop), ink, "{}", t.id);
+        s.click("button", "Loop");
+        for (label, icon) in [
+            ("Left Pane", AppIcon::LeftPane),
+            ("Bottom Pane", AppIcon::BottomPane),
+            ("Right Pane", AppIcon::RightPane),
+        ] {
+            let shown = s.element("button", label).value.as_deref() == Some("on");
+            let want = if shown { ink } else { text };
+            assert_eq!(colour_of(&mut s, label, icon), want, "{} {label}", t.id);
+        }
+    }
+    let mut s = scenes::arrangement(cx);
+    s.app.update(&mut s.cx, |a, cx| a.set_theme("console", cx));
+    s.cx.run_until_parked();
+    let t = current();
+    let ink = Hsla::from(rgb(t.accent.on_accent.rgb));
+    let text = Hsla::from(rgb(t.text.primary.rgb));
+    assert!(s.element("button", "Arrow").selected);
+    assert_eq!(colour_of(&mut s, "Arrow", AppIcon::Arrow), ink);
+    assert_eq!(colour_of(&mut s, "Pencil", AppIcon::Pencil), text);
 }

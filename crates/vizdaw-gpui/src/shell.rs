@@ -1411,9 +1411,9 @@ impl DocumentWindow {
         self.with_model(cx, |d| d.set_status(Some(text.to_owned())));
     }
 
-    /// Escape: closes a mixer strip's open input picker, instrument menu
-    /// or plug-in browser in this window.
-    fn close_strip_input_pickers(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Escape: each mixer in this window closes one thing: a menu, the
+    /// plug-in browser or the MIDI FX popover.
+    fn escape_strips(&mut self, cx: &mut Context<Self>) -> bool {
         let views: Vec<_> = [
             &self.mix_view,
             &self.pane_mixer,
@@ -1629,6 +1629,8 @@ impl DocumentWindow {
             return;
         };
         self.end_rename(true, window, cx);
+        self.end_sequence_rename(true, window, cx);
+        self.sequences.close_menu();
         self.pane_menu = None;
         // The dragged pane changed under the drag (the main view went, or
         // its key, the channel or a picker set it): the drag was seeded
@@ -1770,7 +1772,7 @@ impl DocumentWindow {
             | self.track_headers.input_picker.take().is_some()
             | self.track_headers.routing_picker.take().is_some()
             | self.track_headers.menu.take().is_some()
-            | self.close_strip_input_pickers(cx);
+            | self.escape_strips(cx);
         let more = std::mem::take(&mut self.more_open);
         self.more_click = None;
         let click_menu = self.click_menu.take().is_some();
@@ -1779,6 +1781,7 @@ impl DocumentWindow {
         let record = self.escape_record_popover(window, cx);
         let arrangement = self.arrangement.close_menus();
         let detail = self.pane_menu.take().is_some();
+        let sequences = self.sequences.close_menu();
         let list = self.list_editor.close_menu();
         let roll = self.piano_roll.close_menu();
         let charts = self.strip_chart.close_menu()
@@ -1794,6 +1797,7 @@ impl DocumentWindow {
             || record
             || arrangement
             || detail
+            || sequences
             || list
             || roll
             || charts
@@ -2403,6 +2407,20 @@ impl DocumentWindow {
         crate::co_producer::probe::watch_input(div())
             .key_context(self.key_context(cx).as_str())
             .track_focus(&self.focus)
+            // A held Escape acts once: the repeats stop here, before any
+            // canvas, header or menu handler below sees them. macOS and
+            // Wayland report repeats; X11 (and XWayland) reports none at
+            // this GPUI pin, where the block drag's own rules (an abort
+            // that finds nothing to abort does nothing) make the extra
+            // presses harmless. GPUI runs keystroke interceptors and bound
+            // actions before the capture phase, so a waiting MIDI learn,
+            // the sheets and a text field's bound keys still see a repeat;
+            // those are not in this slice.
+            .capture_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && e.is_held {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             // A held Rewind or Fast Forward released anywhere else (the
@@ -2565,7 +2583,7 @@ impl DocumentWindow {
             .root(cx)
             .children(menu_bar)
             .children(bar)
-            .child(div().h(px(1.)).flex_none().bg(rgb(colors::border())))
+            .child(div().h(px(1.)).flex_none().bg(colors::border()))
             .child(
                 div()
                     .flex()

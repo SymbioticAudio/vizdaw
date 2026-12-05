@@ -25,6 +25,7 @@ use vizdaw_ffi::mixer::{
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow};
 use vizdaw_ffi::record::{RecordSpecRow, RecordStateRow, RecoveredFileRow};
+use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 use vizdaw_ffi::session::CopiesSizeRow;
 use vizdaw_ffi::session::NotesRow;
@@ -50,7 +51,7 @@ use vizdaw_ffi::{
     SnapshotRow, SongInfoRow, StemsImportRequestRow, StemsInfoRow,
 };
 use vizdaw_ffi::{BuiltinSound, CatalogRowFfi, EditorResize, EditorSize};
-use vizdaw_ffi::{ClickRow, InputInfoRow, OverviewRows};
+use vizdaw_ffi::{ClickRow, InputInfoRow, NoteInRow, OverviewRows};
 
 /// What a plugin timer tick brought (the core's `IdleUpdate`, the parts
 /// the app reads).
@@ -1516,6 +1517,20 @@ pub trait CoreCalls: Send + Sync {
     fn stems_info(&self, path: &str) -> Result<StemsInfoRow, VizError>;
     /// What to ask before opening `path` (a crash, a newer autosave).
     fn recovery_check(&self, path: &str) -> Result<RecoveryInfo, VizError>;
+    /// Moves the recordings of untitled projects that were not closed out
+    /// of the temporary folder, and answers what to tell (slow: a copy
+    /// across disks; call it off the UI thread, once at launch). No default
+    /// body: no fake may reach the user's own folders.
+    fn recover_untitled_recordings(&self) -> Result<Option<RescuedRecordingsRow>, VizError>;
+    /// Listens for notes played on every MIDI source present now (again:
+    /// picks up new ones), beside playing and recording, which keep their
+    /// own; answers how many sources. Opens ports: call it off the UI
+    /// thread. No default body: no fake may open a port.
+    fn note_input_start(&self) -> Result<u32, VizError>;
+    /// Stops listening for played notes; the notes queued stay until taken.
+    fn note_input_stop(&self) -> Result<(), VizError>;
+    /// The notes played since the last take, oldest first.
+    fn note_input_take(&self) -> Result<Vec<NoteInRow>, VizError>;
     /// The allowed project rates.
     fn project_rates(&self) -> Vec<u32>;
     /// Display text, e.g. "44.1 kHz, 16-bit".
@@ -1752,6 +1767,22 @@ impl CoreCalls for LiveCore {
     fn recovery_check(&self, path: &str) -> Result<RecoveryInfo, VizError> {
         vizdaw_ffi::recovery::recovery_check(path.to_owned())
     }
+    fn recover_untitled_recordings(&self) -> Result<Option<RescuedRecordingsRow>, VizError> {
+        vizdaw_ffi::rescue::recover_untitled_recordings()
+    }
+    /// The offline build opens no port: it has no source.
+    fn note_input_start(&self) -> Result<u32, VizError> {
+        if vizdaw_ffi::host::offline_mode() {
+            return Ok(0);
+        }
+        note_input().start()
+    }
+    fn note_input_stop(&self) -> Result<(), VizError> {
+        note_input().stop()
+    }
+    fn note_input_take(&self) -> Result<Vec<NoteInRow>, VizError> {
+        note_input().take()
+    }
     fn project_rates(&self) -> Vec<u32> {
         vizdaw_ffi::project_rates()
     }
@@ -1768,6 +1799,13 @@ impl CoreCalls for LiveCore {
         }
         Ok(())
     }
+}
+
+/// The app's one note input (Swift's `NoteInput()` in `VizDAWApp.swift`),
+/// made when first asked: it opens nothing until started.
+fn note_input() -> &'static Arc<vizdaw_ffi::NoteInput> {
+    static INPUT: std::sync::OnceLock<Arc<vizdaw_ffi::NoteInput>> = std::sync::OnceLock::new();
+    INPUT.get_or_init(vizdaw_ffi::NoteInput::new)
 }
 
 /// The app's plug-in catalog (`plugins.json` in the support folder),

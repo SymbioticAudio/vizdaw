@@ -8,7 +8,6 @@
 #![recursion_limit = "256"]
 
 mod common;
-#[cfg(target_os = "macos")]
 #[path = "../../core-host/tests/support/temp_home.rs"]
 mod temp_home;
 
@@ -373,7 +372,6 @@ fn imports_get_it_unless_they_fill_it() {
 // ---- the built plug-in ----
 
 /// The folder holding the bundled plug-ins (`VIZDAW_BUNDLED_PLUGINS`).
-#[cfg(target_os = "macos")]
 fn bundled_dir() -> std::path::PathBuf {
     match std::env::var_os("VIZDAW_BUNDLED_PLUGINS") {
         Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir),
@@ -381,14 +379,13 @@ fn bundled_dir() -> std::path::PathBuf {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs scripts/build-multiq.sh and VIZDAW_BUNDLED_PLUGINS"]
 fn bundled_multiq_loads_in_a_new_track() {
     use common::dawproject::idle_until;
     use vizdaw_ffi::SlotStatus;
-    // Multi-Q writes its crash-log folder under `NSHomeDirectory()` on
-    // load: the test runs again in a child whose home is a temp folder.
+    // Multi-Q writes its crash-log folder under the home on load: the
+    // test runs again in a child whose home is a temp folder.
     if !temp_home::in_temp_home("bundled_multiq_loads_in_a_new_track") {
         return;
     }

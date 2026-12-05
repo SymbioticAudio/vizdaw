@@ -916,10 +916,7 @@ fn paint_keyboard(bounds: Bounds<Pixels>, pitch: &PitchAxis, window: &mut Window
                         with_alpha(colors::black_key(), colors::BLACK_KEY_ALPHA),
                     ));
                 }
-                window.paint_quad(fill(
-                    rect(0., y + rh - 0.5, w, 0.5),
-                    rgb(colors::separator()),
-                ));
+                window.paint_quad(fill(rect(0., y + rh - 0.5, w, 0.5), colors::separator()));
                 if rh >= LABEL_ROW_HEIGHT
                     && let Some(label) = key_label(p)
                 {
@@ -935,7 +932,7 @@ fn paint_keyboard(bounds: Bounds<Pixels>, pitch: &PitchAxis, window: &mut Window
             }
         });
     }
-    window.paint_quad(fill(rect(w - 1., 0., 1., h), rgb(colors::separator())));
+    window.paint_quad(fill(rect(w - 1., 0., 1., h), colors::separator()));
 }
 
 /// The note canvas, recorded in `scope` (the group and its notes).
@@ -1179,10 +1176,7 @@ impl Prepared {
                     ));
                 }
                 if c {
-                    window.paint_quad(fill(
-                        rect(0., y + rh - 0.5, w, 1.),
-                        rgb(colors::separator()),
-                    ));
+                    window.paint_quad(fill(rect(0., y + rh - 0.5, w, 1.), colors::separator()));
                 }
             }
             for n in &self.notes {

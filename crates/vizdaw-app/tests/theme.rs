@@ -1,5 +1,7 @@
 use core_control::registry::THEME_IDS;
-use vizdaw_app::theme::{Appearance, Corners, theme, theme_or_default, themes};
+use vizdaw_app::theme::{
+    Appearance, Corners, KnobFinish, TypeWeight, theme, theme_or_default, themes,
+};
 
 #[test]
 fn the_table_is_the_channels_six_in_order() {
@@ -123,4 +125,66 @@ fn an_unknown_id_falls_back_to_classic_light() {
     assert!(theme("user.mine").is_none());
     assert_eq!(theme_or_default("neon").id, "classic-light");
     assert_eq!(theme_or_default("flat").id, "flat");
+}
+
+#[test]
+fn the_labels_follow_the_theme() {
+    let say = |id: &str| theme(id).unwrap().legend("Lead Vox").into_owned();
+    assert_eq!(
+        (say("classic-light"), say("studio-dark")),
+        ("Lead Vox".into(), "Lead Vox".into())
+    );
+    assert_eq!(say("flat"), "lead vox");
+    for id in ["console", "symbiotic", "eg13"] {
+        assert_eq!(say(id), "LEAD VOX", "{id}");
+    }
+    assert_eq!(theme("flat").unwrap().heading("Inserts"), "inserts");
+    assert_eq!(
+        theme("classic-light").unwrap().heading("Inserts"),
+        "INSERTS"
+    );
+    assert_eq!(theme("console").unwrap().heading("Inserts"), "INSERTS");
+}
+
+#[test]
+fn a_plain_label_is_borrowed() {
+    use std::borrow::Cow;
+    assert!(matches!(
+        theme("classic-light").unwrap().legend("Lead"),
+        Cow::Borrowed(_)
+    ));
+}
+
+#[test]
+fn the_type_scale_is_the_tokens() {
+    let t = &theme("flat").unwrap().type_scale;
+    assert_eq!((t.title.size, t.title.weight), (20., TypeWeight::Light));
+    assert_eq!((t.display.size, t.display.weight), (42., TypeWeight::Light));
+    assert_eq!(t.label.weight, TypeWeight::Semibold);
+    assert_eq!(
+        theme("symbiotic").unwrap().type_scale.label.weight,
+        TypeWeight::Bold
+    );
+    let c = &theme("classic-light").unwrap().type_scale;
+    assert_eq!(
+        (c.caption.size, c.caption.weight),
+        (10., TypeWeight::Regular)
+    );
+    assert_eq!((c.body.size, c.body.weight), (13., TypeWeight::Regular));
+    assert_eq!((c.label.size, c.label.weight), (11., TypeWeight::Medium));
+    assert_eq!((c.title.size, c.title.weight), (15., TypeWeight::Semibold));
+    assert_eq!((c.display.size, c.display.weight), (24., TypeWeight::Bold));
+}
+
+#[test]
+fn only_console_has_a_relief() {
+    for t in themes() {
+        assert_eq!(t.has_relief(), t.id == "console", "{}", t.id);
+        let want = if t.id == "console" {
+            KnobFinish::Shaded
+        } else {
+            KnobFinish::Flat
+        };
+        assert_eq!(t.knob_finish, want, "{}", t.id);
+    }
 }

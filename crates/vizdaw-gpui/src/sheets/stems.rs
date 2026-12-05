@@ -237,7 +237,7 @@ impl Sheet for StemsImportSheet {
                     &list,
                 )
                 .border_1()
-                .border_color(rgb(colors::border()))
+                .border_color(colors::border())
                 .round_md()
                 .px_2(),
             );

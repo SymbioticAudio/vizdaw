@@ -1999,3 +1999,67 @@ fn an_old_servers_answers_are_dropped_by_epoch(cx: &mut TestAppContext) {
     );
     assert!(r.sheet_open(cx, doc), "the new apply asks on its own sheet");
 }
+
+/// Slice 10r Task 2 review I-1: the launch's Recovered Recordings, posted
+/// while a Co-Producer job runs, is never the job's answer and is never
+/// taken by it: it waits for the user. Once for a job that ends well, once
+/// for one that fails, each with the job's own alert as well.
+#[gpui::test]
+fn the_rescue_message_is_no_jobs_answer(cx: &mut TestAppContext) {
+    use vizdaw_app::alerts::AlertItem;
+    use vizdaw_app::document::RECOVERY_TITLE;
+    let r = rig(cx);
+    r.f.set_export_plan(Some(stems_plan("/tmp/Song — Stems — 2026-11-14")));
+    let titles = |cx: &mut TestAppContext| -> Vec<String> {
+        cx.update(|cx| {
+            AppState::global(cx)
+                .read(cx)
+                .store
+                .alerts()
+                .map(|(_, a)| a.title.clone())
+                .collect()
+        })
+    };
+    let post = |cx: &mut TestAppContext, notice: bool, title: &str| {
+        cx.update(|cx| {
+            AppState::global(cx).update(cx, |s, _| {
+                let a = AlertItem::new(title, "1 recording … was moved");
+                if notice {
+                    s.store.post_notice(a);
+                } else {
+                    s.store.post_alert(a);
+                }
+            })
+        })
+    };
+    // Ends well: its answer is its own.
+    r.f.script_job(JobScript::done().steps(&[0.5]));
+    let t = r.send(cx, "co_producer.export", json!({ "what": "stems" }));
+    post(cx, true, RECOVERY_TITLE);
+    for _ in 0..3 {
+        r.pump(cx);
+    }
+    ok(r.co.reply_to(t).expect("answered"));
+    assert_eq!(titles(cx), [RECOVERY_TITLE]);
+    // Fails: its own message, and only its own alert is taken.
+    r.f.script_job(JobScript::failed("disk full").steps(&[0.5]));
+    let t = r.send(cx, "co_producer.export", json!({ "what": "stems" }));
+    post(cx, true, RECOVERY_TITLE);
+    post(cx, false, "Bounce Failed");
+    for _ in 0..3 {
+        r.pump(cx);
+    }
+    let e = err(r.co.reply_to(t).expect("answered"));
+    assert!(e.message.starts_with("disk full"), "{}", e.message);
+    assert_eq!(titles(cx), [RECOVERY_TITLE, RECOVERY_TITLE]);
+    // A job that ends well behind it still answers its own alert.
+    r.f.script_job(JobScript::done().steps(&[0.5]));
+    let t = r.send(cx, "co_producer.export", json!({ "what": "stems" }));
+    post(cx, false, "Export Failed");
+    for _ in 0..3 {
+        r.pump(cx);
+    }
+    let e = err(r.co.reply_to(t).expect("answered"));
+    assert_eq!(e.message, "Export Failed: 1 recording … was moved");
+    assert_eq!(titles(cx), [RECOVERY_TITLE, RECOVERY_TITLE]);
+}

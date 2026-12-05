@@ -185,7 +185,7 @@ fn picker(
         .gap_2()
         .round_md()
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .bg(rgb(colors::button()))
         .text_color(rgb(if enabled {
             colors::text()
@@ -234,7 +234,7 @@ fn picker(
                             .py_1()
                             .bg(rgb(colors::list()))
                             .border_1()
-                            .border_color(rgb(colors::border()))
+                            .border_color(colors::border())
                             .round_md()
                             .children(rows),
                     ),

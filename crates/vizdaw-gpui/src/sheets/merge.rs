@@ -187,7 +187,7 @@ fn snapshot_list(
                 .max_h(px(LIST_MAX_HEIGHT))
                 .overflow_y_scroll()
                 .border_1()
-                .border_color(rgb(colors::border()))
+                .border_color(colors::border())
                 .round_md()
                 .bg(rgb(colors::list()))
                 .children(items)

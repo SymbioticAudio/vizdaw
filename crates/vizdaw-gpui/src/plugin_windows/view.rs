@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, InteractiveElement,
+    AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, px,
     relative, rgb,
@@ -56,6 +56,7 @@ const MONO: &str = "DejaVu Sans Mono";
 mod colors {
     use crate::appearance::current;
     use crate::transport_bar::colors as bar;
+    use gpui::Hsla;
 
     /// The window (`surface.window`).
     pub fn background() -> u32 {
@@ -65,8 +66,8 @@ mod colors {
     pub fn header() -> u32 {
         current().surface.panel.rgb
     }
-    pub fn divider() -> u32 {
-        current().surface.separator.rgb
+    pub fn divider() -> Hsla {
+        crate::arrangement::colors::paint(current().surface.separator)
     }
     pub fn text() -> u32 {
         current().text.primary.rgb
@@ -82,8 +83,8 @@ mod colors {
         bar::on()
     }
     /// A slider's track and its filled part.
-    pub fn track() -> u32 {
-        current().surface.separator.rgb
+    pub fn track() -> Hsla {
+        crate::arrangement::colors::paint(current().surface.separator)
     }
     pub fn fill() -> u32 {
         current().accent.accent.rgb
@@ -94,16 +95,16 @@ mod colors {
 }
 
 /// The plug-in window's colours (the test seam of what render draws).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowColours {
     pub background: u32,
     pub header: u32,
-    pub divider: u32,
+    pub divider: Hsla,
     pub text: u32,
     pub dim: u32,
     pub button: u32,
     pub on: u32,
-    pub track: u32,
+    pub track: Hsla,
     pub fill: u32,
     pub thumb: u32,
 }
@@ -514,7 +515,7 @@ fn header_view(
         .px(px(8.))
         .bg(rgb(colors::header()))
         .border_b_1()
-        .border_color(rgb(colors::divider()))
+        .border_color(colors::divider())
         .child(bypass)
         .child(learn)
         .children(trailing)
@@ -618,7 +619,7 @@ fn slider(view: &WeakEntity<PluginWindowView>, l: &Line, scope: &mut RegistrySco
                 .top(px(9.))
                 .h(px(2.))
                 .rounded(px(1.))
-                .bg(rgb(colors::track())),
+                .bg(colors::track()),
         )
         .child(
             div()

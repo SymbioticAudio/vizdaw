@@ -296,7 +296,7 @@ impl Sheet for ForDawSheet {
                 .h(px(STEMS_HEIGHT))
                 .overflow_y_scroll()
                 .border_1()
-                .border_color(rgb(colors::border()))
+                .border_color(colors::border())
                 .round_md()
                 .px_2()
                 .py_1()

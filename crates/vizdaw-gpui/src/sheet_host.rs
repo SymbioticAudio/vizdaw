@@ -52,7 +52,7 @@ const CARD_WIDTH: f32 = 460.;
 pub struct CardColours {
     pub background: u32,
     pub text: u32,
-    pub border: u32,
+    pub border: gpui::Hsla,
     pub default_button: u32,
     pub default_button_text: u32,
     /// A destructive button's text (Swift `role: .destructive`: red text,
@@ -67,7 +67,7 @@ pub fn card_colours() -> CardColours {
     CardColours {
         background: t.surface.window.rgb,
         text: t.text.primary.rgb,
-        border: t.surface.separator.rgb,
+        border: crate::arrangement::colors::paint(t.surface.separator),
         default_button: t.accent.accent.rgb,
         default_button_text: t.accent.on_accent.rgb,
         destructive_text: t.state.error.rgb,
@@ -518,7 +518,7 @@ fn card() -> Div {
         .p_4()
         .round_lg()
         .border_1()
-        .border_color(rgb(card_colours().border))
+        .border_color(card_colours().border)
         .bg(rgb(card_colours().background))
         .text_color(rgb(card_colours().text))
         .text_sm()
@@ -601,7 +601,7 @@ impl Render for HelpTip {
             .py_1()
             .round_md()
             .border_1()
-            .border_color(rgb(colors::border()))
+            .border_color(colors::border())
             .bg(rgb(card_colours().background))
             .text_color(rgb(colors::text()))
             .text_xs()

@@ -537,3 +537,52 @@ fn reset_to_default(cx: &mut TestAppContext) {
         Some(Value::String("standard".into()))
     );
 }
+
+/// A selected chip's accent ring is told apart from its fill in every
+/// theme, and an unselected chip has no ring (Flat's readout fill is the
+/// accent, so the ring used to vanish into it).
+#[gpui::test]
+fn a_selected_chip_shows_its_ring_in_every_theme(cx: &mut TestAppContext) {
+    use vizdaw_app::transport_bar::{Size, TransportItem};
+    use vizdaw_gpui::appearance::contrast;
+    use vizdaw_gpui::sheets::customize_transport::chip_paint;
+    let store = DocumentStore::with_core(Arc::new(vizdaw_app::testing::FakeCore::new()));
+    cx.update(|cx| vizdaw_gpui::install(store, cx));
+    let items = [
+        TransportItem::Bar(Size::Large),
+        TransportItem::Time(Size::Small),
+        TransportItem::Tempo(Size::Large),
+        TransportItem::Signature,
+        TransportItem::Loop,
+        TransportItem::Space,
+    ];
+    for id in [
+        "classic-light",
+        "studio-dark",
+        "flat",
+        "console",
+        "symbiotic",
+        "eg13",
+    ] {
+        cx.update(|cx| {
+            let state = AppState::global(cx);
+            state.update(cx, |s, _| {
+                let mut prefs = Prefs::in_memory();
+                prefs
+                    .set_raw("appearance", serde_json::json!({"theme": id}))
+                    .unwrap();
+                s.set_prefs(prefs);
+            });
+        });
+        for item in &items {
+            let on = chip_paint(item, true);
+            let ring = on.ring.unwrap_or_else(|| panic!("{id} {item:?}: no ring"));
+            assert!(
+                contrast(ring, on.fill) >= 1.5,
+                "{id} {item:?}: ring {ring:06X} on fill {:06X}",
+                on.fill
+            );
+            assert_eq!(chip_paint(item, false).ring, None, "{id} {item:?}");
+        }
+    }
+}

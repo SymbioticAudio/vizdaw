@@ -146,7 +146,7 @@ pub(crate) fn picker(
         .justify_between()
         .gap_2()
         .border_1()
-        .border_color(rgb(colors::border()))
+        .border_color(colors::border())
         .bg(rgb(colors::button()))
         .text_color(rgb(colors::text()))
         .child(chosen.to_owned())
@@ -166,7 +166,7 @@ pub(crate) fn picker(
             .py_1()
             .bg(rgb(colors::list()))
             .border_1()
-            .border_color(rgb(colors::border()));
+            .border_color(colors::border());
         let mut list = popup_list(frame, scope).key(("destination-list", which));
         for (i, title) in titles.iter().enumerate() {
             let (open, on_pick) = (open.clone(), on_pick.clone());

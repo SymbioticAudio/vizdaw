@@ -609,7 +609,7 @@ impl Render for MediaPoolWindow {
         );
         root.child(table)
             .children(report)
-            .child(div().flex_none().h(px(1.)).bg(rgb(t.surface_separator)))
+            .child(div().flex_none().h(px(1.)).bg(t.separator))
             .child(buttons)
             .children(menu.into_iter().flatten())
             .children(sheet)

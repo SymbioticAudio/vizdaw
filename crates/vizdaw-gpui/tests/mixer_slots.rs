@@ -1581,6 +1581,65 @@ fn the_plugins_pane_browses_and_a_pick_goes_on_the_target_strip(cx: &mut TestApp
     assert_eq!(s.fake.add_inserts()[1].2.id, "x.Delay");
 }
 
+/// Every menu of a strip: opened, then Escape leaves none of them (and no
+/// submenu) and edits nothing.
+fn escape_leaves_no_menu(s: &mut Setup, what: &str) {
+    assert!(!s.titles().is_empty(), "{what}: the menu is open");
+    let before = (s.fake.calls(), s.fake.edits());
+    s.cx.simulate_keystrokes("escape");
+    s.cx.run_until_parked();
+    assert!(s.titles().is_empty(), "{what}: items left");
+    let view = s.view();
+    let (menu, submenu) = view.read_with(&s.cx, |v, _| (v.menu(), v.submenu().to_vec()));
+    assert_eq!(menu, None, "{what}");
+    assert!(submenu.is_empty(), "{what}: submenu left");
+    assert_eq!((s.fake.calls(), s.fake.edits()), before, "{what}: edited");
+}
+
+#[gpui::test]
+fn escape_closes_every_strip_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    s.click("menu", "Automation of Audio 1");
+    escape_leaves_no_menu(&mut s, "automation mode");
+    s.click("menu", "Output of Audio 1");
+    escape_leaves_no_menu(&mut s, "output");
+    s.right_click("text", "Audio 1");
+    s.click("menuitem", "Colour");
+    let view = s.view();
+    assert!(
+        !view
+            .read_with(&s.cx, |v, _| v.submenu().to_vec())
+            .is_empty()
+    );
+    escape_leaves_no_menu(&mut s, "name with a submenu");
+    s.right_click("button", "Comp");
+    escape_leaves_no_menu(&mut s, "slot");
+    s.right_click("slider", "Send knob 1 of Audio 1");
+    escape_leaves_no_menu(&mut s, "send");
+    s.click("menu", "Add a send to Audio 2");
+    escape_leaves_no_menu(&mut s, "send plus");
+    s.right_click("button", "Mute Audio 1");
+    escape_leaves_no_menu(&mut s, "mute");
+}
+
+#[gpui::test]
+fn escape_closes_the_group_tag_and_vca_menus(cx: &mut TestAppContext) {
+    let mut s = setup(
+        cx,
+        vizdaw_app::testing::groups_fake(
+            vec![vizdaw_app::testing::vca_row(9, "Drums", &[2, 3], -3.0)],
+            vec![vizdaw_app::testing::group_row(1, "Drums", &[2, 3])],
+        ),
+    );
+    let tag = s.element("menu", "Group Drums").bounds.center();
+    s.click_at(tag);
+    escape_leaves_no_menu(&mut s, "group tag");
+    s.right_click("text", "VCA Drums");
+    escape_leaves_no_menu(&mut s, "vca name");
+    s.click("menu", vizdaw_app::mixer::VcaStripLabels::MODE);
+    escape_leaves_no_menu(&mut s, "vca mode");
+}
+
 impl Setup {
     fn model_mut(&mut self, f: impl FnOnce(&mut vizdaw_app::DocumentModel)) {
         let doc = self.window.read_with(&self.cx, |v, _| v.doc()).unwrap();
