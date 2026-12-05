@@ -19,8 +19,15 @@ cd "$root"
 version="$(awk '/^\[/{s=($0=="[workspace.package]")} s&&/^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"");print;exit}' Cargo.toml)"
 [ -n "$version" ] || { echo "package-release.sh: no version in Cargo.toml [workspace.package]" >&2; exit 1; }
 
+[ -z "${VIZDAW_SIGN_DRY_RUN:-}" ] || {
+    echo "package-release.sh: VIZDAW_SIGN_DRY_RUN is set; a dry run signs nothing, so it can't make a release. Unset it." >&2
+    exit 2
+}
+
 case "$(uname -s)" in
     Linux)
+        # No stale package from an earlier run may outlive a failed one.
+        rm -f "dist/linux/vizdaw_${version}_amd64.deb"
         scripts/package-linux.sh "$@"
         deb="dist/linux/vizdaw_${version}_amd64.deb"
         [ -f "$deb" ] || { echo "package-release.sh: $deb was not made" >&2; exit 1; }
@@ -43,6 +50,8 @@ case "$(uname -s)" in
         ;;
 esac
 
+# No stale zip from an earlier run may outlive a failed one.
+rm -f "dist/VizDAW-$version.zip"
 scripts/make-gpui-app.sh package
 # Signs (ad hoc without VIZDAW_SIGN_ID, and says so on stderr); with the profile
 # too it notarizes and staples, so the zip below holds the stapled app.

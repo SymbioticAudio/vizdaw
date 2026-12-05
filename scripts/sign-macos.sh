@@ -62,6 +62,10 @@ if [ -z "$id" ]; then
     done
     run codesign --force -s - "$app"
     run codesign --verify --deep --strict "$app"
+    if [ "$dry" = 1 ]; then
+        echo "DRY RUN: nothing was signed or notarized" >&2
+        exit 0
+    fi
     echo "NOT NOTARIZED: no Developer ID (VIZDAW_SIGN_ID is not set). macOS will ask people to allow VizDAW in System Settings › Privacy & Security." >&2
     exit 0
 fi
@@ -91,7 +95,26 @@ run "${sign[@]}" "$app/Contents/MacOS/vizdaw-mcp"
 run "${sign[@]}" --entitlements "$entitlements" "$app"
 run codesign --verify --deep --strict "$app"
 
+if [ "$dry" != 1 ]; then
+    # The seal must carry this identity, not a stale ad hoc one.
+    details="$(codesign -dvv "$app" 2>&1)"
+    # An identity given as a SHA-1 hash is not in the Authority lines: then any
+    # Authority line (an ad hoc seal has none) is the check.
+    authority="$(printf '%s\n' "$details" | grep '^Authority=' || true)"
+    [ -n "$authority" ] || { echo "sign-macos: $app has no signing Authority (still ad hoc?)" >&2; exit 1; }
+    if ! printf '%s' "$id" | grep -Eq '^[0-9A-Fa-f]{40}$'; then
+        printf '%s\n' "$authority" | grep -qF -- "$id" || {
+            echo "sign-macos: the signature on $app does not name $id as its Authority" >&2
+            exit 1
+        }
+    fi
+fi
+
 if [ -z "$profile" ]; then
+    if [ "$dry" = 1 ]; then
+        echo "DRY RUN: nothing was signed or notarized" >&2
+        exit 0
+    fi
     echo "SIGNED, NOT NOTARIZED: signed with the Developer ID, but VIZDAW_NOTARY_PROFILE is not set. macOS will still ask people to allow VizDAW in System Settings › Privacy & Security." >&2
     exit 0
 fi
@@ -114,4 +137,9 @@ else
 fi
 run xcrun stapler staple "$app"
 run spctl -a -vv "$app"
+if [ "$dry" = 1 ]; then
+    echo "DRY RUN: nothing was signed or notarized" >&2
+    exit 0
+fi
+xcrun stapler validate "$app" || { echo "sign-macos: the ticket on $app does not validate" >&2; exit 1; }
 echo "Notarized and stapled: $app" >&2

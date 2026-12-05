@@ -224,6 +224,11 @@ if [[ "$mode" != debug ]]; then
 fi
 codesign --force -s - "$app/Contents/PlugIns/Multi-Q.clap"
 codesign --force -s - "$app/Contents/PlugIns/Multi-Q.component"
+# No glyph SVG may ride along (the icon is only inside AppIcon.icns).
+if [[ -n "$(find "$app" -name '*.svg' -print -quit)" ]]; then
+    echo "make-gpui-app: an SVG is in $app" >&2
+    exit 1
+fi
 # Seal the bundle last, after everything inside it is in place: an
 # unsealed bundle opened from Finder reads as "damaged".
 codesign --force -s - "$app"

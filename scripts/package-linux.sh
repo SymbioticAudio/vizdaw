@@ -282,6 +282,9 @@ recommends="$recommends, xdg-desktop-portal"
 # The copyright file: the licence, where the source is, where the notices are.
 holder="$(grep -m1 '^Copyright (C) ' LICENSE | sed 's/^Copyright (C) //')"
 [[ -n "$holder" ]] || die "LICENSE names no copyright holder"
+# The sound font's holder, as its own licence file names it.
+sf_holder="$(grep -m1 '^Copyright ' "$soundfont/licences/COPYING.txt" | sed -E 's/^Copyright (\([cC]\) )?//')"
+[[ -n "$sf_holder" ]] || die "the sound font's COPYING.txt names no copyright holder"
 {
     echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
     echo "Upstream-Name: VizDAW"
@@ -296,6 +299,20 @@ holder="$(grep -m1 '^Copyright (C) ' LICENSE | sed 's/^Copyright (C) //')"
     echo "Copyright: $holder"
     echo "License: GPL-3.0-only"
     sed -e 's/^$/./' -e 's/^/ /' LICENSE
+    echo
+    echo "Files: usr/share/vizdaw/sounds/*"
+    echo "Copyright: $sf_holder"
+    echo "License: MIT"
+    echo " The text is in /usr/share/vizdaw/Licences/THIRD-PARTY.txt, under Sounds."
+    echo
+    echo "Files: usr/lib/vizdaw/plugins/*"
+    echo "Copyright: the authors of Multi-Q and of JUCE; see"
+    echo " /usr/share/vizdaw/Licences/Multi-Q/SOURCE.txt"
+    echo "License: GPL-3.0-only and AGPL-3.0-only"
+    echo " Multi-Q's own licence is in /usr/share/vizdaw/Licences/Multi-Q/Multi-Q-LICENSE."
+    echo " JUCE is used under the AGPLv3; its text is in"
+    echo " /usr/share/vizdaw/Licences/Multi-Q/AGPL-3.0.txt, and the notices of the"
+    echo " code JUCE compiles in are in /usr/share/vizdaw/Licences/Multi-Q/JUCE-deps/."
 } >"$tree/usr/share/doc/vizdaw/copyright"
 
 installed="$(du -sk --apparent-size "$tree/usr" | cut -f1)"
@@ -324,9 +341,7 @@ chmod 0755 "${programs[@]/#/$tree/usr/bin/}"
 (cd "$tree" && find usr -type f | LC_ALL=C sort | xargs -d '\n' md5sum) >"$tree/DEBIAN/md5sums"
 chmod 0644 "$tree/DEBIAN/md5sums"
 find "$tree" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
-if find "$tree" -name '*.svg' | grep -q .; then
-    die "an SVG is in the tree"
-fi
+[[ -z "$(find "$tree" -name '*.svg' -print -quit)" ]] || die "an SVG is in the tree"
 
 deb="$dist/vizdaw_${version}_amd64.deb"
 dpkg-deb --build --root-owner-group "$tree" "$deb"
