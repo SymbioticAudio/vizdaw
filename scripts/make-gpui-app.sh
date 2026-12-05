@@ -9,7 +9,8 @@
 # package: dist/VizDAW.app from a release build, for macOS 14 and later, for
 # the host's architecture only (arm64 on the Mac mini; no Intel build at
 # 27.1.0). Bundle id org.vizdaw.VizDAW, the version from the workspace
-# Cargo.toml. scripts/package-release.sh signs and zips it.
+# Cargo.toml, built in target/package (its own cargo target dir).
+# scripts/package-release.sh then signs (scripts/sign-macos.sh) and zips it.
 #
 # With a checkout of the owner's symbiotic-design beside this repo (or at
 # VIZDAW_BRAND_SOURCE), the app has the owner's brand glyphs and icon; they
@@ -38,10 +39,15 @@ case "$profile" in
         profile=release
         mode=package
         export MACOSX_DEPLOYMENT_TARGET=14.0
+        # Cargo does not fingerprint MACOSX_DEPLOYMENT_TARGET: a package built in
+        # target/release could reuse binaries made for a newer macOS. Its own
+        # target dir keeps the minos 14.0 binaries apart.
+        export CARGO_TARGET_DIR="$root/target/package"
         ;;
     *) echo "usage: make-gpui-app.sh [debug|release|package]" >&2; exit 2 ;;
 esac
 mode="${mode:-$profile}"
+bindir="${CARGO_TARGET_DIR:-target}/$profile"
 
 # The version comes from one place: [workspace.package] in the root Cargo.toml.
 version="$(awk '/^\[/{s=($0=="[workspace.package]")} s&&/^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"");print;exit}' Cargo.toml)"
@@ -71,14 +77,14 @@ esac
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
-cp "target/$profile/vizdaw-gpui" "$app/Contents/MacOS/vizdaw-gpui"
+cp "$bindir/vizdaw-gpui" "$app/Contents/MacOS/vizdaw-gpui"
 # The plug-in scanner the catalog runs, next to the app binary
 # (vizdaw-app session.rs `live_catalog`).
-cp "target/$profile/vizdaw-scan" "$app/Contents/MacOS/vizdaw-scan"
+cp "$bindir/vizdaw-scan" "$app/Contents/MacOS/vizdaw-scan"
 # Co-Producer's server, next to the app binary, where Settings ›
 # Co-Producer points to it and the app checks its signature
 # (vizdaw-gpui co_producer/live.rs `server_path`).
-cp "target/$profile/vizdaw-mcp" "$app/Contents/MacOS/vizdaw-mcp"
+cp "$bindir/vizdaw-mcp" "$app/Contents/MacOS/vizdaw-mcp"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
