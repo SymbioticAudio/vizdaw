@@ -521,17 +521,17 @@ On Debian 13, Fedora and others `/tmp` is in memory. A long take of an untitled 
 
 **Files:** the checklist, `docs/testing/manual-checks.md`, `docs/feature-backlog.md`, `README.md`, the design (§11), this plan's Outcome.
 
-- [ ] **Step 1: Checklist.** The two "Linux gaps" rows for H3 get their status with the test names. The Surfaces rows (`surface.*`, "Settings: Surfaces", "Add Surface", plan 5f-1) lose "no MIDI ports until H3". Linux cells only after CI. The "Built-in Synth" gap stays H4's: it is silent in live playback until then.
-- [ ] **Step 2: README.** Drop "wait for the PipeWire and ALSA work"; live audio needs PipeWire 0.3.65 or later; drop `VIZDAW_AUDIO=offline` from the run line and say what it is for. The design's §11: PipeWire natively, MIDI by the ALSA sequencer, with a date.
-- [ ] **Step 3: Manual checks.** First check that `grep -nE "\| (M48|L55|L56|L57|L58|L59) \|" docs/testing/manual-checks.md` prints nothing. L25 becomes "open", pointing at L55–L59; L40 and L50 lose "until H3".
+- [x] **Step 1: Checklist.** The two "Linux gaps" rows for H3 get their status with the test names. The Surfaces rows (`surface.*`, "Settings: Surfaces", "Add Surface", plan 5f-1) lose "no MIDI ports until H3". Linux cells only after CI. The "Built-in Synth" gap stays H4's: it is silent in live playback until then.
+- [x] **Step 2: README.** Drop "wait for the PipeWire and ALSA work"; live audio needs PipeWire 0.3.65 or later; drop `VIZDAW_AUDIO=offline` from the run line and say what it is for. The design's §11: PipeWire natively, MIDI by the ALSA sequencer, with a date.
+- [x] **Step 3: Manual checks.** First check that `grep -nE "\| (M48|L55|L56|L57|L58|L59) \|" docs/testing/manual-checks.md` prints nothing. L25 becomes "open", pointing at L55–L59; L40 and L50 lose "until H3".
   - **M48 (Mac, regression):** play a song with audio and a hardware synth; record audio and a keyboard; change the buffer size and the input device while playing; unplug the interface while recording, plug it in; step entry from the keyboard; a control surface connects. As before this slice.
   - **L55 (Linux, the device):** Settings › Audio: the devices and their names; Same as output; each buffer size with the round trip shown; "No live audio…" after `systemctl --user stop pipewire.socket pipewire` with VizDAW closed, then started (the owner starts PipeWire again). A 44.1 kHz and a 48 kHz project. Another program plays at the same time. Unplug a USB or HDMI output while playing; change the system's output. Expected: clean sound, the right pitch, playback goes on at the new output, no crash.
   - **L56 (recording, by ear and eye):** a cable from the output to the input: record the metronome; the clicks are within 1 ms of the grid, or the Latency trim that makes them so is noted. Monitor an input at 64 and 128 frames. Record 30 minutes on eight tracks if an interface has them. No click, and no xrun in Faults at 128.
   - **L57 (MIDI):** a keyboard with several ports: full names in the pickers; record it; two equal keyboards; unplug it while a note is held, plug it in, arm again; step entry; a learned control and command; a hardware synth as a destination with Measure; a 1 ms-tight hi-hat.
   - **L58 (surfaces):** an MCU or HUI unit and the host-integration keyboard. Its "DAW" port's name on Linux (the filter wants the words of `core_surface::kontrol::is_daw_port`): write down what `aconnect -l` prints. Faders, displays, unplug and replug.
   - **L59 (real time):** the DSP load with a large song; Faults has no "thread policy" line in a desktop session; the same from a user not in the audio group, if there is one.
-- [ ] **Step 4: Backlog.** New rows for "Not in this slice" items that have none, and "Host track H3: review leftovers".
-- [ ] **Step 5: Fill the Outcome** (with Task 4's measured loopback difference). **Step 6: Commit** `docs: host track H3 checklist, manual checks and backlog`.
+- [x] **Step 4: Backlog.** New rows for "Not in this slice" items that have none, and "Host track H3: review leftovers".
+- [x] **Step 5: Fill the Outcome** (with Task 4's measured loopback difference). **Step 6: Commit** `docs: host track H3 checklist, manual checks and backlog`.
 
 ## Order
 
@@ -572,17 +572,31 @@ Today, without the box: **1 (all but its last proof), 2, 3, 6**, and Task 5's co
 8. **"Same as output" never falls back to another card.** On the box with HDMI as the default output it means no input, until one is chosen. Cost if wrong: one branch in `input_for`.
 9. **Ports have no short names on Linux.** Cost if wrong: one line in `port_info`.
 10. **The floor is PipeWire 0.3.65 and glibc 2.36** (Debian 12). Cost if wrong: `MIN_VERSION`, and another header check.
-11. **Built-in Synth is silent live on Linux until H4,** rather than an error on every track. Cost if wrong: one arm in `LinuxSinks`.
-12. **Untitled songs move to the data folder on Linux (Task 11).** Cost if wrong: one line; packages that a refused Trash left behind are no longer cleaned at a restart.
+11. (Superseded: H5 merged first and the synth plays live; see the Outcome.) **Built-in Synth is silent live on Linux until H4,** rather than an error on every track. Cost if wrong: one arm in `LinuxSinks`.
+12. (Superseded by the owner, 2026-12-04: `~/Music/VizDAW/Untitled Song <n>/` on both systems; see the Outcome.) **Untitled songs move to the data folder on Linux (Task 11).** Cost if wrong: one line; packages that a refused Trash left behind are no longer cleaned at a restart.
 13. **CI's sequencer is not relied on.** Cost if wrong: one `modprobe` line and `VIZDAW_LIVE_SEQ=1`.
 
 ## Owner questions (no task waits)
 
 1. **Ruling 6:** may VizDAW set the whole system's rate and buffer while it has the device? Default: yes, as on the Mac.
-2. **Ruling 12:** untitled songs in `~/.local/share/vizdaw` on Linux? Default: yes.
+2. **Ruling 12:** untitled songs in `~/.local/share/vizdaw` on Linux? Default: yes. **Answered (owner, 2026-12-04):** `~/Music/VizDAW/Untitled Song <n>/` on both systems.
 3. **Is live audio without PipeWire wanted for 27.1.0?** Default: no.
 4. **A real interface, a keyboard and a surface on the Linux box** for L55–L58: which, and when? Default: the release waits for L55–L57; L58 may stay open as a known gap.
 
 ## Outcome
 
-To be filled by Task 13.
+Filled by Task 13 (2026-12-04). Branch `slice-h3`, merged with `origin/next` (slices 10t, H4, H5, 10r) at 09b89b4f and eb912ea7; the last code commit is f1020e01 (Task 11). Not pushed when this was written; CI has not run on the slice yet.
+
+**What was built.** Linux plays, records and monitors through PipeWire (`libpipewire` opened at run time with our own declarations, checked against the real headers by `ffi_headers`), and plays, records and hears MIDI through the ALSA sequencer (`libasound` the same way): tracks, step entry, MIDI learn, external destinations and control surfaces. The render workers are made real time by the audio group's limits or by rtkit. Settings › Audio says why there is no live audio. The Built-in Synth plays live through `core_synth::instrument` (the merge of H5). Untitled songs record to `~/Music/VizDAW/Untitled Song <n>/` (Task 11). The docs: the parity checklist's two Linux gaps and its Surfaces rows, `docs/testing/manual-checks.md` (M48, L55 to L59), the backlog (new rows and "Host track H3: review leftovers"), the README and the design's section 11 and goal 5.
+
+**Task 4's measured loopback difference.** On the box, against the private daemon with null devices, `the_loopback_delay_matches_what_is_reported` gives, every run (20 runs in a row): block 1024, the impulse found 1024 frames after it was sent, 0 reported; block 256, found 256, 0 reported. So the difference between the found delay and the reported `delay_frames` is one block, the feedback link's. Task 4's report says the same: a real device's offset is proved only by L56's cable check.
+
+**Proofs run** (the merge report and the task reports): on the Mac, `cargo test -p core-ffi -p core-engine -p core-synth -p vizdaw-app` 4087 passed after the merge, and 3542 after Task 11; on the Linux box, `core-ffi`, `core-engine`, `core-synth` and `platform-linux` 2125 passed after the merge, the GPUI and app tests under Xvfb 3642, and 5078 passed after Task 11 (clippy clean on both). Live, against a private PipeWire daemon and VizDAW's own sequencer ports: `pipewire_live` 9 of 9, `seq_live` 15 of 15, `rt_live` 13 of 13, core-ffi `live_pipewire` 4 of 4, and the three live end-to-end tests (`gpui_live_plays_records_and_lists_devices`, `gpui_live_survives_the_daemon_going`, `gpui_starts_without_pipewire`). The user's session was compared before and after each run: the same. Not proved here: the declarations against PipeWire 0.3.65 (by hand in a Debian 12 container before the release), and anything with a real device (L55 to L59).
+
+**The rulings.** Rulings 1 to 10 and 13 stood. **Ruling 11 (the Built-in Synth is silent live until H4) is superseded:** H5 merged first and the synth plays live. **Ruling 12 (untitled songs in the data folder) is superseded** by the owner's answer of 2026-12-04: `~/Music/VizDAW/Untitled Song <n>/` on both systems (on Linux the XDG music folder, else `~/Music`). The preflight's F1 to F20 rulings overrode the plan where they differed (F17: MIDI by the ALSA sequencer, goal 5 amended in the design).
+
+**Owner questions.** 1 (the system's rate and buffer set while VizDAW has the device): the default stands, yes, as on the Mac; not yet confirmed by the owner. 2 (untitled songs): **answered**, see above. 3 (live audio without PipeWire in 27.1.0): the default stands, no. 4 (a real interface, keyboard and surface on the box): open; the release waits for L55 to L57, and L58 may stay a known gap.
+
+**Notes for the owner's checks.** On the owner's Ubuntu Studio setup the system forces `clock.force-quantum 1024` and `clock.force-rate 48000` at login (its `ubuntustudio-pwconfig-start.service`), so every program runs at them; VizDAW reports what the cycles say, and mutes a 44.1 kHz song's regions there, as on the Mac (L55). rtkit refuses over ssh (polkit), so its test is L59's, in the desktop session. A worker that runs 200 ms without sleeping ends VizDAW when real time came through rtkit; a heavy song gives dropouts only (measured on the box).
+
+**Left.** The "Not in this slice" items and the review leftovers are in `docs/feature-backlog.md` ("Host track H3: review leftovers" and the rows above it). The Linux cells of the checklist are ticked after the PR's CI run.
