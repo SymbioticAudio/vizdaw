@@ -75,6 +75,27 @@ Claude tidies each entry into the shape below when it triages them.
   - Plug-in B (a compressor): its previous/next arrows load presets, but
     picking from its drop-down list of all presets doesn't.
   - Plug-in C (a compressor with a plain drop-down preset menu): works.
+  Owner's screen recording (2026-12-05, 2:17 PM, 69 s), read by Claude:
+  in plug-in A's own preset window a preset is chosen, and the plug-in's
+  header then shows that preset's name in its highlight colour, which in
+  that plug-in usually marks a preset changed after loading. That fits
+  VizDAW writing its old values back over the new preset. Plug-in B's
+  full list is three menu levels deep; a pick there changes nothing, while
+  its arrows change the preset.
+
+## B-019 A plug-in's editor reopens as a black window
+- Build: 9f063d3f
+- Where: an Audio Unit in an insert slot (plug-in A of B-018), its editor
+  window
+- Steps: 1. Open the plug-in's editor from the insert slot. 2. Close it
+  with the window's close button. 3. Open it again from the insert slot.
+- Expected: the plug-in's editor is drawn again.
+- Actual: the window opens with its Bypass and Learn bar, but the
+  plug-in's area is black.
+- Screenshot: the owner's screen recording of 2026-12-05, 2:17 PM
+- Status: open
+- Notes: Seen once, after the B-018 preset attempts. Question: does it
+  happen every time with that plug-in, and with others?
 
 # Session: 2026-12-03, build ac33ca57 (27.1 GPUI, `next`; app built 07:18, after slice-icons merged), owner's manual checks on macOS
 
