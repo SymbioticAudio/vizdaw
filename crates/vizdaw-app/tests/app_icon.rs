@@ -47,20 +47,20 @@ const TABLE: &[(AppIcon, &str, IconSet, &str)] = &[
     (Arrow, "tool.arrow", S, "pointer"),
     (Pencil, "tool.pencil", S, "pencil"),
     (Eraser, "tool.eraser", S, "eraser"),
-    (Modify, "tool.modify", S, "envelope"),
+    (Modify, "tool.modify", S, "modify"),
     (LeftPane, "view.left-pane", S, "left-pane"),
     (BottomPane, "view.bottom-pane", S, "bottom-pane"),
     (RightPane, "view.right-pane", S, "right-pane"),
-    (SettingsEditing, "tool.pencil", S, "pencil"),
+    (SettingsEditing, "settings.editing", S, "editing"),
     (SettingsKeys, "settings.keys", A, "settings-keys"),
     (SettingsAudio, "settings.audio", A, "settings-audio"),
-    (SettingsRecording, "transport.record", A, "record"),
-    (SettingsAutomation, "editor.envelope", S, "envelope"),
+    (SettingsRecording, "settings.recording", S, "recording"),
+    (SettingsAutomation, "settings.automation", S, "automation"),
     (SettingsSurfaces, "settings.surfaces", S, "surfaces"),
     (SettingsAppearance, "settings.appearance", S, "appearance"),
-    (SettingsPlugins, "mixer.eq", S, "eq"),
-    (SettingsCoProducer, "control.link", S, "link"),
-    (CoProducerBadge, "control.link", S, "link"),
+    (SettingsPlugins, "settings.plugins", S, "plug"),
+    (SettingsCoProducer, "app.co-producer", S, "co-producer"),
+    (CoProducerBadge, "app.co-producer", S, "co-producer"),
     (Eq, "mixer.eq", S, "eq"),
     (Play, "transport.play", A, "play"),
     (Stop, "transport.stop", A, "stop"),
@@ -77,9 +77,9 @@ const TABLE: &[(AppIcon, &str, IconSet, &str)] = &[
 /// The last four.
 const TABLE_TAIL: &[(AppIcon, &str, IconSet, &str)] = &[
     (FastForward, "transport.fast-forward", A, "fast-forward"),
-    (AudioTrack, "input.audio", A, "audio"),
-    (InstrumentTrack, "slot.source", S, "oscillator"),
-    (MidiTrack, "control.midi-learn", S, "midi-learn"),
+    (AudioTrack, "track.audio", S, "track-audio"),
+    (InstrumentTrack, "track.instrument", S, "instrument"),
+    (MidiTrack, "track.midi", S, "midi-plug"),
 ];
 
 fn all_rows() -> Vec<(AppIcon, &'static str, IconSet, &'static str)> {
@@ -146,7 +146,8 @@ fn a_plain_build_has_the_mit_icons() {
         assert_eq!(i.source(), i.plain_source(), "{i:?}");
     }
     assert_eq!(Loop.source(), file(S, "loop"));
-    assert_eq!(CoProducerBadge.source(), file(S, "link"));
+    assert_eq!(CoProducerBadge.source(), file(S, "co-producer"));
+    assert_eq!(SettingsAutomation.source(), file(S, "automation"));
 }
 
 /// No assertion here prints an icon's text: the glyphs are all rights
@@ -184,13 +185,11 @@ fn the_sets_are_the_owners() {
         Recording,
         SettingsKeys,
         SettingsAudio,
-        SettingsRecording,
         Play,
         Stop,
         ReturnToStart,
         Rewind,
         FastForward,
-        AudioTrack,
     ];
     for &i in AppIcon::ALL {
         let want = if angular.contains(&i) { A } else { S };
@@ -205,14 +204,48 @@ fn the_sets_are_the_owners() {
     assert_eq!(AppIcon::of_track(TrackKindRow::Audio), AudioTrack);
     assert_eq!(AppIcon::of_track(TrackKindRow::Instrument), InstrumentTrack);
     assert_eq!(AppIcon::of_track(TrackKindRow::Midi), MidiTrack);
-    assert_eq!(MidiTrack.role(), "control.midi-learn");
-    assert_eq!(SettingsCoProducer.role(), "control.link");
-    assert_eq!(InstrumentTrack.role(), "slot.source");
-    // Modify has a role of its own, so a build that swaps the glyph of
-    // Automation's role leaves it alone.
+    assert_eq!(MidiTrack.role(), "track.midi");
+    assert_eq!(SettingsCoProducer.role(), "app.co-producer");
+    assert_eq!(InstrumentTrack.role(), "track.instrument");
     assert_eq!(Modify.role(), "tool.modify");
-    for &i in AppIcon::ALL {
-        assert!(i == Modify || i.role() != "tool.modify", "{i:?}");
+}
+
+/// A role is held by one case, so a build that swaps the glyph of one
+/// role leaves the rest alone; Co-Producer's tab and badge share theirs.
+#[test]
+fn each_case_has_a_role_of_its_own() {
+    let mut roles: Vec<&str> = AppIcon::ALL.iter().map(|i| i.role()).collect();
+    roles.sort_unstable();
+    for role in roles.clone() {
+        let held: Vec<AppIcon> = AppIcon::ALL
+            .iter()
+            .copied()
+            .filter(|i| i.role() == role)
+            .collect();
+        if role == "app.co-producer" {
+            assert_eq!(held, [SettingsCoProducer, CoProducerBadge]);
+        } else {
+            assert_eq!(held.len(), 1, "{role}: {held:?}");
+        }
+    }
+}
+
+#[test]
+fn the_icon_pins_agree() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let brand = read("../../scripts/brand-icons.sh");
+    assert!(brand.contains(r#"tag="0.2.4""#));
+    assert!(brand.contains(r#"commit="e6855b94026b6e1018a0e938293e159123effac4""#));
+    let readme = read("assets/icons/README.md");
+    assert!(readme.contains("symbiotic-design 0.2.4 (commit e6855b9)"));
+    let notices = read("../../scripts/third-party-notices.sh");
+    assert!(notices.contains("symbiotic-design 0.2.4, icons/standard and icons/angular"));
+    assert!(notices.contains("ported from symbiotic-design 0.2.3"));
+    for (name, text) in [("brand", brand), ("readme", readme), ("notices", notices)] {
+        assert!(!text.contains("fe1e8fe"), "{name}");
+        let old = text.matches("0.2.3").count();
+        assert_eq!(old, usize::from(name == "notices"), "{name}");
     }
 }
 
@@ -234,7 +267,7 @@ fn every_copied_file_is_used_and_is_a_house_svg() {
         }
     }
     assert_eq!(on_disk, used);
-    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 29);
+    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 35);
     assert_eq!(used.iter().filter(|(s, _)| *s == A).count(), 16);
     for &i in AppIcon::ALL {
         let src = i.plain_source();

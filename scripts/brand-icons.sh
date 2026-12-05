@@ -11,8 +11,8 @@
 # Exit 3: there is no checkout. Forks have none and need none.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-tag="0.2.3"
-commit="fe1e8fe8b6e1cf047695fa0a9b6bbb350e904a22"
+tag="0.2.4"
+commit="e6855b94026b6e1018a0e938293e159123effac4"
 # 05, 10 and 40 are in the app (vizdaw-app build.rs); 39 is the app's icon.
 glyphs=(05 10 39 40)
 

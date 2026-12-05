@@ -740,6 +740,56 @@ fn a_track_header_shows_its_kind(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn the_borrowed_roles_have_their_own_drawing(cx: &mut TestAppContext) {
+    // The three track kinds on a header.
+    let mut s = scenes::arrangement(cx);
+    let icons = s.icons();
+    let rows = s.elements();
+    for (start, role) in [
+        ("Audio track, Vocals", "track.audio"),
+        ("Instrument track, Pad", "track.instrument"),
+        ("MIDI track, Chords", "track.midi"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|e| e.role == "button" && e.label.starts_with(start))
+            .unwrap_or_else(|| panic!("no row {start:?}"));
+        let held = scenes::icons_in(&icons, row.bounds);
+        assert_eq!(held.len(), 1, "{start}");
+        assert_eq!(held[0].icon.role(), role, "{start}");
+    }
+    // The Strip Chart's Modify.
+    let mut s = scenes::editor(cx, DetailEditorKind::StripChart);
+    let modify = s.element("button", "Modify");
+    let held = scenes::icons_in(&s.icons(), modify.bounds);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].icon.role(), "tool.modify");
+    // The Settings tabs.
+    let (s, window) = scenes::settings(cx, SettingsTab::Appearance);
+    let (elements, icons) = window
+        .read_with(&s.cx, |v, _| {
+            let r = v.registry().borrow();
+            (r.elements().to_vec(), r.icons().to_vec())
+        })
+        .unwrap();
+    for (tab, role) in [
+        (SettingsTab::Editing, "settings.editing"),
+        (SettingsTab::Recording, "settings.recording"),
+        (SettingsTab::Automation, "settings.automation"),
+        (SettingsTab::Plugins, "settings.plugins"),
+        (SettingsTab::CoProducer, "app.co-producer"),
+    ] {
+        let el = elements
+            .iter()
+            .find(|e| e.role == "tab" && e.label == tab.label())
+            .unwrap_or_else(|| panic!("no tab {tab:?}"));
+        let held = scenes::icons_in(&icons, el.bounds);
+        assert_eq!(held.len(), 1, "{tab:?}");
+        assert_eq!(held[0].icon.role(), role, "{tab:?}");
+    }
+}
+
 /// The one icon `button` holds, which is `icon`, `side` points square.
 fn only(s: &mut scenes::Setup, role: &str, label: &str, icon: AppIcon, side: f32) -> DrawnIcon {
     let bounds = s.element(role, label).bounds;

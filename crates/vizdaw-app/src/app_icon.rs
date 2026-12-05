@@ -1,9 +1,9 @@
 //! The icon table: every icon VizDAW draws, the role it has in
 //! symbiotic-design, and the MIT file (a copy, under `assets/icons/`) that
-//! draws it. Several cases may share a file (a Settings tab and the tool
-//! it shows, a track kind and a control). An official build draws three of
-//! them from the owner's brand glyphs instead, which are all rights
-//! reserved and never in this repo (`build.rs`).
+//! draws it. Cases may share a file (Co-Producer's tab and its badge). An
+//! official build draws three of them from the owner's brand glyphs
+//! instead, which are all rights reserved and never in this repo
+//! (`build.rs`).
 
 use vizdaw_ffi::tracks::TrackKindRow;
 
@@ -213,7 +213,7 @@ impl AppIcon {
             AppIcon::Arrow => ("tool.arrow", Standard, icon_file!(Standard, "pointer")),
             AppIcon::Pencil => ("tool.pencil", Standard, icon_file!(Standard, "pencil")),
             AppIcon::Eraser => ("tool.eraser", Standard, icon_file!(Standard, "eraser")),
-            AppIcon::Modify => ("tool.modify", Standard, icon_file!(Standard, "envelope")),
+            AppIcon::Modify => ("tool.modify", Standard, icon_file!(Standard, "modify")),
             AppIcon::LeftPane => (
                 "view.left-pane",
                 Standard,
@@ -229,7 +229,11 @@ impl AppIcon {
                 Standard,
                 icon_file!(Standard, "right-pane"),
             ),
-            AppIcon::SettingsEditing => ("tool.pencil", Standard, icon_file!(Standard, "pencil")),
+            AppIcon::SettingsEditing => (
+                "settings.editing",
+                Standard,
+                icon_file!(Standard, "editing"),
+            ),
             AppIcon::SettingsKeys => (
                 "settings.keys",
                 Angular,
@@ -240,13 +244,15 @@ impl AppIcon {
                 Angular,
                 icon_file!(Angular, "settings-audio"),
             ),
-            AppIcon::SettingsRecording => {
-                ("transport.record", Angular, icon_file!(Angular, "record"))
-            }
-            AppIcon::SettingsAutomation => (
-                "editor.envelope",
+            AppIcon::SettingsRecording => (
+                "settings.recording",
                 Standard,
-                icon_file!(Standard, "envelope"),
+                icon_file!(Standard, "recording"),
+            ),
+            AppIcon::SettingsAutomation => (
+                "settings.automation",
+                Standard,
+                icon_file!(Standard, "automation"),
             ),
             AppIcon::SettingsSurfaces => (
                 "settings.surfaces",
@@ -258,9 +264,14 @@ impl AppIcon {
                 Standard,
                 icon_file!(Standard, "appearance"),
             ),
-            AppIcon::SettingsPlugins => ("mixer.eq", Standard, icon_file!(Standard, "eq")),
-            AppIcon::SettingsCoProducer => ("control.link", Standard, icon_file!(Standard, "link")),
-            AppIcon::CoProducerBadge => ("control.link", Standard, icon_file!(Standard, "link")),
+            AppIcon::SettingsPlugins => {
+                ("settings.plugins", Standard, icon_file!(Standard, "plug"))
+            }
+            AppIcon::SettingsCoProducer | AppIcon::CoProducerBadge => (
+                "app.co-producer",
+                Standard,
+                icon_file!(Standard, "co-producer"),
+            ),
             AppIcon::Eq => ("mixer.eq", Standard, icon_file!(Standard, "eq")),
             AppIcon::Play => ("transport.play", Angular, icon_file!(Angular, "play")),
             AppIcon::Stop => ("transport.stop", Angular, icon_file!(Angular, "stop")),
@@ -280,15 +291,13 @@ impl AppIcon {
                 Angular,
                 icon_file!(Angular, "fast-forward"),
             ),
-            AppIcon::AudioTrack => ("input.audio", Angular, icon_file!(Angular, "audio")),
-            AppIcon::InstrumentTrack => {
-                ("slot.source", Standard, icon_file!(Standard, "oscillator"))
-            }
-            AppIcon::MidiTrack => (
-                "control.midi-learn",
+            AppIcon::AudioTrack => ("track.audio", Standard, icon_file!(Standard, "track-audio")),
+            AppIcon::InstrumentTrack => (
+                "track.instrument",
                 Standard,
-                icon_file!(Standard, "midi-learn"),
+                icon_file!(Standard, "instrument"),
             ),
+            AppIcon::MidiTrack => ("track.midi", Standard, icon_file!(Standard, "midi-plug")),
         }
     }
 
