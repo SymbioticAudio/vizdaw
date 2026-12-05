@@ -11,6 +11,8 @@
 # is built there, so it installs on 24.04 and later whatever the host is. The
 # repository is mounted; the build keeps its own cargo target, Multi-Q build
 # and sound font under target/release-container/, apart from the host's.
+# VIZDAW_CONTAINER_ENGINE=podman or docker picks one (the release workflow
+# uses docker).
 #
 # The brand: as scripts/make-gpui-app.sh (scripts/brand-env.sh). With the
 # owner's symbiotic-design checkout (VIZDAW_BRAND_SOURCE, or beside this repo)
@@ -56,13 +58,12 @@ source scripts/brand-env.sh
 # ---------------------------------------------------------------------------
 # --in-container: build the image, then run this script in it.
 if ((in_container)); then
-    if command -v podman >/dev/null; then
-        engine=podman
-    elif command -v docker >/dev/null; then
-        engine=docker
-    else
-        die "--in-container needs podman or docker"
-    fi
+    case "${VIZDAW_CONTAINER_ENGINE:-}" in
+        podman|docker) engine="$VIZDAW_CONTAINER_ENGINE" ;;
+        "") if command -v podman >/dev/null; then engine=podman; else engine=docker; fi ;;
+        *) die "VIZDAW_CONTAINER_ENGINE must be podman or docker (it is \"$VIZDAW_CONTAINER_ENGINE\")" 2 ;;
+    esac
+    command -v "$engine" >/dev/null || die "--in-container needs ${VIZDAW_CONTAINER_ENGINE:-podman or docker}"
     image="vizdaw-deb-build:ubuntu-24.04"
     "$engine" build -t "$image" -f packaging/linux/Containerfile packaging/linux
 
@@ -92,6 +93,7 @@ if ((in_container)); then
         source_dir="$(cd "${VIZDAW_BRAND_SOURCE:-$root/../symbiotic-design}" && pwd -P)"
         run+=(-v "$source_dir:/brand:ro" -e VIZDAW_BRAND_SOURCE=/brand)
     fi
+    echo "package-linux: $engine ${run[*]} $image scripts/package-linux.sh" >&2
     "$engine" "${run[@]}" "$image" scripts/package-linux.sh
     exit 0
 fi

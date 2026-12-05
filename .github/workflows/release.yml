@@ -1,0 +1,144 @@
+name: Release packages
+
+# Builds both packages from one commit: the Linux .deb (in the Ubuntu 24.04
+# image, H6 Ruling 1) and the Mac zip. Both have the standard icons and no
+# Developer ID: the artifacts say "standard-icons-unsigned", so nobody takes
+# them for the official packages. It never publishes, tags or signs, and it
+# holds no secrets: the official build (the owner's brand icons, signed and
+# notarized) is the owner's, and so is the GitHub release.
+#
+# Only people with write access start it, by a dispatch or by pushing a v*
+# tag. It never runs for a pull request: the macOS job runs on the owner's
+# Mac mini, which must never run code from a fork.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: /Cargo.toml
+          sparse-checkout-cone-mode: false
+      - name: The tag is v and the version in Cargo.toml
+        id: version
+        # The same read of [workspace.package] as scripts/package-release.sh.
+        run: |
+          version="$(awk '/^\[/{s=($0=="[workspace.package]")} s&&/^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"");print;exit}' Cargo.toml)"
+          if [ -z "$version" ]; then
+            echo "::error::no version in Cargo.toml [workspace.package]"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml says $version: the tag must be v$version"
+            exit 1
+          fi
+          echo "version $version (${GITHUB_REF_TYPE} ${GITHUB_REF_NAME})"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux .deb
+    needs: version
+    # The host runner, not a container job: the build runs in the image with
+    # docker (scripts/package-linux.sh --in-container, the box's code path),
+    # and the install checks start fresh containers of their own (H6 F10).
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      VIZDAW_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The package names its commit and dates its files by it.
+          fetch-depth: 0
+      - name: Free disk space (Linux)
+        # As in ci.yml: the build outgrows the hosted runner's free space
+        # ("No space left on device", PR #43).
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/share/powershell /usr/share/swift || true
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+      # The image's own Multi-Q and sound font (H6 F6), under keys of their
+      # own: never ci.yml's host-built ones. The image's files are in the
+      # Multi-Q key, as its glibc and compiler make the build.
+      - name: Multi-Q for the image (cached)
+        uses: actions/cache@v4
+        with:
+          path: target/release-container/multiq/out
+          key: release-multiq-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-multiq.sh', 'packaging/linux/Containerfile', 'packaging/linux/build-deps.sh') }}
+      - name: SoundFont for the image (cached)
+        uses: actions/cache@v4
+        with:
+          path: target/release-container/soundfont/out
+          key: release-soundfont-${{ hashFiles('scripts/fetch-soundfont.sh') }}
+      - name: Build the .deb in the Ubuntu 24.04 image
+        run: VIZDAW_NO_BRAND=1 scripts/package-release.sh --in-container
+      - name: vizctl for the install checks
+        # Built in the same image, with the package build's cargo home and
+        # target, so it runs on 24.04 and later (scripts/package-linux.sh
+        # names the image and the folders).
+        run: |
+          docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD:/src" -w /src \
+            -e CARGO_HOME=/src/target/release-container/cargo-home \
+            -e CARGO_TARGET_DIR=/src/target/release-container/cargo \
+            vizdaw-deb-build:ubuntu-24.04 cargo build --release --locked -p vizctl
+          ls -l target/release-container/cargo/release/vizctl
+      - name: Install checks on a clean Ubuntu 24.04
+        timeout-minutes: 30
+        run: packaging/linux/install-check.sh "dist/linux/vizdaw_${VERSION}_amd64.deb" target/release-container/cargo/release/vizctl docker.io/library/ubuntu:24.04
+      - name: Install checks on a clean Ubuntu 26.04
+        timeout-minutes: 30
+        run: packaging/linux/install-check.sh "dist/linux/vizdaw_${VERSION}_amd64.deb" target/release-container/cargo/release/vizctl docker.io/library/ubuntu:26.04
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vizdaw-${{ needs.version.outputs.version }}-linux-amd64-standard-icons-unsigned
+          path: dist/linux/vizdaw_${{ needs.version.outputs.version }}_amd64.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS zip
+    needs: version
+    # The owner's Mac mini, as in ci.yml (self-hosted, label vizdaw-mac).
+    # A fork's copy of this workflow never asks for it.
+    if: ${{ !github.event.repository.fork }}
+    runs-on: [self-hosted, macOS, ARM64, vizdaw-mac]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # CFBundleVersion is the commit count (git rev-list --count).
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the app and zip it
+        # Ad hoc signatures, and the "NOT NOTARIZED" notice on stderr, are
+        # expected: the identity and the notary profile are set empty, so a
+        # Developer ID on the Mac mini is never used from here.
+        run: scripts/package-release.sh
+        env:
+          VIZDAW_NO_BRAND: "1"
+          VIZDAW_SIGN_ID: ""
+          VIZDAW_NOTARY_PROFILE: ""
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vizdaw-${{ needs.version.outputs.version }}-macos-arm64-standard-icons-unsigned
+          path: dist/VizDAW-${{ needs.version.outputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 7
