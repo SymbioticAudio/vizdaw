@@ -144,6 +144,7 @@ struct State {
     heard_calls: Vec<Vec<AutomationTargetRow>>,
     mode_calls: Vec<(Vec<u64>, AutomationModeRow)>,
     surface_selections: Vec<Vec<u64>>,
+    surface_mixers: Vec<Option<u64>>,
     /// Every `idle`.
     idle_calls: usize,
     run_mixers: Vec<(String, Vec<ControlArg>)>,
@@ -754,6 +755,7 @@ impl FakeSession {
             heard_calls: vec![],
             mode_calls: vec![],
             surface_selections: vec![],
+            surface_mixers: vec![],
             idle_calls: 0,
             run_mixers: vec![],
             holders: vec![],
@@ -1544,6 +1546,11 @@ impl FakeSession {
     /// Every `set_surface_selection(strips)`.
     pub fn surface_selections(&self) -> Vec<Vec<u64>> {
         self.st().surface_selections.clone()
+    }
+
+    /// Every `set_surface_mixer(first)`.
+    pub fn surface_mixers(&self) -> Vec<Option<u64>> {
+        self.st().surface_mixers.clone()
     }
 
     /// The holder of every gesture phase the session took, in order.
@@ -3629,6 +3636,12 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "set_surface_selection")?;
         s.surface_selections.push(strips);
+        Ok(())
+    }
+    fn set_surface_mixer(&self, first: Option<u64>) -> Result<(), VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "set_surface_mixer")?;
+        s.surface_mixers.push(first);
         Ok(())
     }
     fn add_insert(

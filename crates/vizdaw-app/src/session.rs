@@ -240,6 +240,9 @@ pub trait DocSession: Send + Sync {
     fn release_channel_touches(&self) -> Result<u32, VizError>;
     /// The app's selected strips, for the control surfaces.
     fn set_surface_selection(&self, strips: Vec<u64>) -> Result<(), VizError>;
+    /// The first strip the app's shown mixer shows (`None`: no mixer
+    /// shows), for the keyboards' banks.
+    fn set_surface_mixer(&self, first: Option<u64>) -> Result<(), VizError>;
 
     // Slots and MIDI strips (slice 6b).
 
@@ -957,6 +960,9 @@ impl DocSession for Session {
     }
     fn set_surface_selection(&self, strips: Vec<u64>) -> Result<(), VizError> {
         Session::set_surface_selection(self, strips)
+    }
+    fn set_surface_mixer(&self, first: Option<u64>) -> Result<(), VizError> {
+        Session::set_surface_mixer(self, first)
     }
     fn add_insert(
         &self,

@@ -406,6 +406,9 @@ pub struct MixerView {
     pub(crate) mixer: MixerRef,
     /// The strips' scroll (x, y), in points.
     scroll: (f64, f64),
+    /// The first audio strip last told to the document (outer `None`:
+    /// never told).
+    reported: Option<Option<(u64, usize)>>,
     /// How far the strips scrolled last frame at most (x, y).
     room: (f64, f64),
     /// The strips' area, as last drawn.
@@ -469,6 +472,13 @@ impl MixerView {
         let p = mixer.placement;
         let gone = mixer.clone();
         cx.on_release(move |v: &mut MixerView, cx| {
+            // A placement that goes (its window closed) shows no strip.
+            if p != MixerPlacement::Strip {
+                gone.app.update(cx, |s, _| {
+                    s.store
+                        .with_document(gone.doc, |d, _| d.set_mixer_shown(p, None))
+                });
+            }
             if let Some(r) = v.rename.take() {
                 let owner = rename_owner(p);
                 let text = r.field.read(cx).text().to_owned();
@@ -518,6 +528,7 @@ impl MixerView {
             _poll: poll,
             mixer,
             scroll: (0., 0.),
+            reported: None,
             room: (0., 0.),
             area: Rc::default(),
             boxes: HashMap::new(),
@@ -1567,6 +1578,9 @@ struct Gathered {
     renaming_vca: Option<(u64, MixerPlacement)>,
     /// The column whose control this placement's press holds.
     pressed: Option<ColumnKey>,
+    /// The first audio strip (not master) in view, and its place among the
+    /// audio strips; none in the left pane.
+    first_audio: Option<(u64, usize)>,
 }
 
 /// A column a placement shows: one of the mixer's, or (the left pane) a
@@ -1686,9 +1700,20 @@ fn gather(
         Column::Track { lane, dest: None } => ColumnKey::Track(lane.id),
     };
     let mut strips = vec![];
+    let mut first_audio = None;
+    let mut audio_seen = 0;
     for (index, c) in all.iter().enumerate() {
         let left = PADDING + StripGrid::x(index, divider_before);
         let in_view = left + StripLayout::WIDTH > scroll.0 && left < scroll.0 + view.0;
+        if let Column::Mixer(MixerColumn::Audio(s)) = c
+            && p != MixerPlacement::Strip
+            && divider_before != Some(index)
+        {
+            if first_audio.is_none() && left + StripLayout::WIDTH / 2. >= scroll.0 && in_view {
+                first_audio = Some((s.id, audio_seen));
+            }
+            audio_seen += 1;
+        }
         // A column whose control the mouse holds is drawn wherever it is,
         // so a scroll does not end the drag.
         if !in_view && pressed != Some(key_of(c)) {
@@ -1732,6 +1757,7 @@ fn gather(
         renaming: m.renaming(),
         renaming_vca: m.renaming_vca(),
         pressed,
+        first_audio,
     }
 }
 
@@ -2278,6 +2304,23 @@ fn strips_in(
     let Some(g) = mixer.read(cx, |m, d| gather(m, d, &mixer, size, scroll, now)) else {
         return div().into_any_element();
     };
+    // The core hears the first strip in view when it (or its place) changes.
+    if mixer.placement != MixerPlacement::Strip {
+        let first = view.read(cx).reported;
+        if first != Some(g.first_audio) {
+            view.update(cx, |v, _| v.reported = Some(g.first_audio));
+            let (p, doc) = (mixer.placement, mixer.doc);
+            mixer.app.update(cx, |s, _| {
+                s.store.with_document(doc, |d, _| {
+                    d.set_mixer_shown_at(
+                        p,
+                        g.first_audio.map(|f| f.0),
+                        g.first_audio.map_or(0, |f| f.1),
+                    );
+                })
+            });
+        }
+    }
     // The chain of a dragged effect's track, as the document holds it now.
     let fx_chain = view
         .read(cx)

@@ -779,7 +779,13 @@ impl DocumentWindow {
             MixerPlacement::Strip => &mut self.strip_mixer,
         };
         if !wanted {
-            *slot = None;
+            if slot.take().is_some() {
+                let doc = self.doc;
+                self.app.update(cx, |s, _| {
+                    s.store
+                        .with_document(doc, |d, _| d.set_mixer_shown(p, None))
+                });
+            }
             return None;
         }
         if slot.is_none() {

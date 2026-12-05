@@ -1885,3 +1885,60 @@ fn every_strip_control_is_reachable_in_every_theme(cx: &mut TestAppContext) {
     // than a 900-point window has room for, so they scroll there.
     assert!(scrolled.contains(&("console", px(900.))), "{scrolled:?}");
 }
+
+/// The Mixer window alone, over `n` strips (IDs 10..): returns its view.
+fn window_only(s: &mut Setup) -> Entity<MixerView> {
+    s.run_menu("window.mixer");
+    s.run_menu("ui.view_arrange");
+    assert_eq!(s.placements(), [MixerPlacement::Window]);
+    let w = s.mixer_window().unwrap();
+    w.read_with(&s.cx, |v, _| v.mixer_view(MixerPlacement::Window).unwrap())
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_scrolled_mixer_reports_its_first_strip(cx: &mut TestAppContext) {
+    let mut s = setup(cx, many(12));
+    s.fake.clear_calls();
+    let view = window_only(&mut s);
+    let last = |s: &Setup| s.fake.surface_mixers().last().copied();
+    assert_eq!(last(&s), Some(Some(10)), "after the first draw");
+    let left = vizdaw_gpui::mixer_view::PADDING + vizdaw_app::mixer::layout::StripGrid::x(5, None);
+    view.update(&mut s.cx, |v, cx| v.scroll_to(left, 0., cx));
+    s.cx.run_until_parked();
+    assert_eq!(last(&s), Some(Some(15)));
+    let n = s.fake.surface_mixers().len();
+    view.update(&mut s.cx, |_, cx| cx.notify());
+    s.cx.run_until_parked();
+    assert_eq!(s.fake.surface_mixers().len(), n, "no scroll: nothing new");
+    // Closing the window reports None.
+    drop(view);
+    let w = s.mixer_window().unwrap();
+    w.update(&mut s.cx, |_, window, _| window.remove_window())
+        .unwrap();
+    s.cx.run_until_parked();
+    assert_eq!(last(&s), Some(None));
+}
+
+#[gpui::test]
+fn a_strip_added_before_the_first_one_reports_again(cx: &mut TestAppContext) {
+    let mut s = setup(cx, many(12));
+    let view = window_only(&mut s);
+    let left = vizdaw_gpui::mixer_view::PADDING + vizdaw_app::mixer::layout::StripGrid::x(5, None);
+    view.update(&mut s.cx, |v, cx| v.scroll_to(left, 0., cx));
+    s.cx.run_until_parked();
+    assert_eq!(s.fake.surface_mixers().last(), Some(&Some(15)));
+    let n = s.fake.surface_mixers().len();
+    // A strip before strip 15: strip 15 keeps its ID but moves one on.
+    s.fake.edit_mixer(|m| {
+        let row = strip_row(99, "New", StripKindRow::AudioPath { path: 99 });
+        m.strips.insert(0, row);
+    });
+    s.update_model(|d| {
+        d.rename_track(30, "Kit");
+    });
+    s.period();
+    s.cx.run_until_parked();
+    let sent = s.fake.surface_mixers();
+    assert!(sent.len() > n, "the index moved: {sent:?}");
+}
