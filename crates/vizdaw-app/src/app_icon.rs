@@ -213,11 +213,7 @@ impl AppIcon {
             AppIcon::Arrow => ("tool.arrow", Standard, icon_file!(Standard, "pointer")),
             AppIcon::Pencil => ("tool.pencil", Standard, icon_file!(Standard, "pencil")),
             AppIcon::Eraser => ("tool.eraser", Standard, icon_file!(Standard, "eraser")),
-            AppIcon::Modify => (
-                "editor.envelope",
-                Standard,
-                icon_file!(Standard, "envelope"),
-            ),
+            AppIcon::Modify => ("tool.modify", Standard, icon_file!(Standard, "envelope")),
             AppIcon::LeftPane => (
                 "view.left-pane",
                 Standard,

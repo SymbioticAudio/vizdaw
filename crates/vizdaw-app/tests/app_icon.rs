@@ -47,7 +47,7 @@ const TABLE: &[(AppIcon, &str, IconSet, &str)] = &[
     (Arrow, "tool.arrow", S, "pointer"),
     (Pencil, "tool.pencil", S, "pencil"),
     (Eraser, "tool.eraser", S, "eraser"),
-    (Modify, "editor.envelope", S, "envelope"),
+    (Modify, "tool.modify", S, "envelope"),
     (LeftPane, "view.left-pane", S, "left-pane"),
     (BottomPane, "view.bottom-pane", S, "bottom-pane"),
     (RightPane, "view.right-pane", S, "right-pane"),
@@ -208,6 +208,12 @@ fn the_sets_are_the_owners() {
     assert_eq!(MidiTrack.role(), "control.midi-learn");
     assert_eq!(SettingsCoProducer.role(), "control.link");
     assert_eq!(InstrumentTrack.role(), "slot.source");
+    // Modify has a role of its own, so a build that swaps the glyph of
+    // Automation's role leaves it alone.
+    assert_eq!(Modify.role(), "tool.modify");
+    for &i in AppIcon::ALL {
+        assert!(i == Modify || i.role() != "tool.modify", "{i:?}");
+    }
 }
 
 #[test]
