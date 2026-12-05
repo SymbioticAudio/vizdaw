@@ -4,8 +4,7 @@ VizDAW (pronounced "Vista") is a MIDI-first, open-source digital audio
 workstation for macOS and Linux, inspired by the classic integrated
 MIDI-and-audio sequencers of the 1990s.
 
-**Status:** VizDAW is in development and not yet released. The first
-release will be **27.1.0**: one app, written in Rust with the GPUI
+**Status:** the first release is **27.1.0**: one app, written in Rust with the GPUI
 interface toolkit, for macOS and Linux. It replaces an earlier SwiftUI app
 for macOS, which was never released and is now retired. The new app is
 being ported from it in stages ("slices").
@@ -84,12 +83,33 @@ and MIDI through the ALSA sequencer. Linux reads WAV, AIFF, FLAC, MP3, and M4A
 
 - **macOS:** 14 or newer, on Arm-based Macs (Apple silicon). Intel Macs are not
   supported at 27.1.0; the package is arm64 only.
-- **Linux:** an X11 or Wayland desktop. On Wayland, plug-in editors use
+- **Linux:** x86_64, with glibc 2.39 or newer (Ubuntu 24.04 or newer), and an
+  X11 or Wayland desktop. On Wayland, plug-in editors use
   XWayland. CI builds and tests on Ubuntu. Some editors use an Alt-press drag; if your
   window manager moves windows on Alt-drag, set its drag key to Super in the
   desktop's window settings.
 
 Windows may come later.
+
+## Installing
+
+Packages are made by `scripts/package-release.sh` and attached to the GitHub
+release (see `packaging/README.md`).
+
+- **macOS:** unzip `VizDAW-27.1.0.zip` and drag `VizDAW.app` to Applications.
+  The package is arm64 only (Apple silicon); Intel Macs can't run it. While
+  there is no Developer ID the app is not notarized, so macOS refuses the
+  first launch: open System Settings > Privacy & Security, scroll to the
+  message about VizDAW and choose Open Anyway.
+- **Linux:** install the `.deb` on Ubuntu 24.04 or newer (x86_64):
+
+  ```bash
+  sudo apt install ./vizdaw_27.1.0_amd64.deb
+  ```
+
+  It brings the Built-in Synth, the default EQ, the menu entry and the MIDI
+  file association. `sudo apt remove vizdaw` removes the program; your songs
+  and settings stay.
 
 ## Building from source
 
@@ -186,10 +206,11 @@ and is not covered by the GPL.
 The standard and angular icons in `crates/vizdaw-app/assets/icons/` are
 symbiotic-design's, under the MIT licence.
 
-Release builds will carry Dusk Audio Multi-Q (GPL-3.0-only), built with JUCE
+The release packages carry Dusk Audio Multi-Q (GPL-3.0-only), built with JUCE
 (AGPLv3) and clap-juce-extensions (MIT), with their licence texts and the
-source offer. They will also carry the notices of the other third-party code
-VizDAW uses, written by `scripts/third-party-notices.sh`.
+source offer. They also carry the notices of the other third-party code
+VizDAW uses, written by `scripts/third-party-notices.sh`. VizDAW > Licences
+shows them.
 
 ## Disclaimer
 

@@ -41,3 +41,46 @@ Ubuntu 24.04 image, so it needs no newer glibc than 2.39. Without
 the host (the package may then need a newer glibc). `scripts/package-linux.sh`
 checks every shipped program and `Multi-Q.clap` against the fixed ceiling
 GLIBC_2.39 (`scripts/check-glibc.sh`).
+
+## The 27.1.0 release list
+
+In order, for the owner. Nothing here publishes by itself.
+
+1. The parity checklist and the open manual checks (`docs/testing/manual-checks.md`):
+   nothing open that blocks the release, on either platform.
+2. Linux, before the release: L55 to L57 (live audio device, recording and MIDI
+   on Linux) pass, and the PipeWire 0.3.65 declarations are checked by hand in
+   a Debian 12 container.
+3. The version in `[workspace.package]` of `Cargo.toml` is 27.1.0.
+4. CI is green on the commit to release.
+5. The Mac: `VIZDAW_REQUIRE_BRAND=1 scripts/package-release.sh` (the clean work
+   tree is required). Add `VIZDAW_SIGN_ID` and `VIZDAW_NOTARY_PROFILE` once
+   there is a Developer ID; until then the zip is ad hoc sealed.
+6. The Linux box:
+   `VIZDAW_REQUIRE_BRAND=1 VIZDAW_BRAND_SOURCE=/mnt/ssd250/src/symbiotic-design scripts/package-release.sh --in-container`.
+   The checkout there must be at the pinned tag in `scripts/brand-icons.sh`.
+7. The SHA-256 of both files, as the scripts print them: put them in the
+   release notes.
+8. The install checks: M56 on a Mac that never had VizDAW (the zip) and L65 on
+   the desktop (the .deb).
+9. The owner tags `v27.1.0` and makes the GitHub release. The release workflow
+   (`.github/workflows/release.yml`) builds standard-icon packages for a tag
+   but never publishes them.
+
+The package builds keep the `multiq-install` feature off, signed or not.
+
+## Source
+
+The licence (GPL-3.0-only) asks that the source be available to whoever gets a
+package. Each package offers:
+
+- VizDAW's own source: the tag it is built from (the .deb's copyright file
+  names the commit and the repository).
+- Multi-Q's: `Licences/Multi-Q/SOURCE.txt` in the app, and
+  `/usr/share/vizdaw/Licences/Multi-Q/SOURCE.txt` in the .deb, say where the
+  source is (Multi-Q and its JUCE are under the GNU AGPLv3).
+- The Built-in Synth's sound font (in the .deb): its licence text is in
+  `THIRD-PARTY.txt` under Sounds, and `scripts/fetch-soundfont.sh` writes the
+  `SOURCE.txt` that says where the font comes from.
+- The other third-party code: `THIRD-PARTY.txt` in the same Licences folder,
+  shown by VizDAW > Licences.
