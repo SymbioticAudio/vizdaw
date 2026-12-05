@@ -974,4 +974,25 @@ Branch `slice-s88`, from `origin/next` 3163a1ea. Slices 10r, 10t, H3 and H4 are 
 
 ## Outcome
 
-To be filled by Task 13.
+Tasks 0, 1, 2, 3, 4, 4b, 5, 6, 6b, 8, 9, 10, 10b, 11, 12 and 12b, the owner-bug Tasks 14a–14i, and this docs task (b41b7fa6 plan commit; implementation 47a4e6f7..056a7975, with `next` merged in at b2788291, 3669bd36, 7ca01045 and 85e0c85a, then this docs commit). Every task had a review by a subagent, and the controller read the diffs where a review flagged something. Fix rounds followed Important findings in Tasks 4b, 9, 11, 14a, 14f, 14g and 14h. Task 7 did not run. Controller rulings, with their cost if wrong:
+
+1. Preflight findings F1–F8 each take the preflight's recommended ruling (`preflight.md`). Cost if wrong: rework in the named task.
+2. **Task 7 (the keyboard's Plug-in mode) was not built.** It needs the owner's M50 capture, and no mode byte changes before it. The backlog row "Kontrol MK3: Plug-in mode bytes" holds the steps. Cost if wrong: the keyboard's Plug-in mode shows nothing of the track's instrument until the capture.
+3. The ruler's right-click inserts a tempo or meter change where it was clicked (owner, 2026-12-03). The List's Insert ▾ offers tempo, meter and marker rows on any target, and ⌘2 with no track selected shows the whole sequence, a deliberate change from Swift. ⌘1–4 keep a block target.
+4. Copying a sequence (Duplicate, Make Private Copy) copies its loop range, as the brief says (Task 8). Cost if wrong: the user clears it on the copy.
+5. A loop range has a minimum of 1920 ticks; Play at exactly the loop end starts at the loop start; a looped Record with the playhead outside the range is refused with a sentence (Task 9).
+6. The keyboard's bank may stay ahead of a mixer that cannot scroll further, so the last strips stay reachable (Task 6b). Owner question open. Cost if wrong: one dedupe change.
+7. Task 6b ran with no mutation runs for the missing RED, and Task 11's first "all green" ran without `--features test-support`, so its fix round re-pinned four tests. Cost if wrong: a weak test found at the final review.
+8. At the default 1152-wide window the standard transport bar folds "Loop Start and End" into » (Task 11). A Start or New brace drag left of bar 1 is refused by the core, not clamped (Task 12).
+9. The owner's bugs ride on this slice (owner, 2026-12-04): the PR is named "S88 keyboard and loop range, plus the owner's bugs B-002–B-017". Rulings among them: a blank track takes a region of either kind, and an import onto a selected wrong-kind track goes to a new track (B-002); B-006 is the insert slot, so the EQ slot's pick and the Instruments button's pick still open no window; the start zone and the middle of a note become one move zone, and the end resizes (B-011); the Strip Chart's flat-drag fill applies in Draw mode only, with the smallest playable value as its floor (B-012, B-014); crossing the Scale boundary resets the Transpose amount to the new Operation's default (B-009); Delete and ⌘A for events are added against Swift parity (B-017). Cost if wrong: one rule each. `docs/testing/bugs.md` is marked by the controller at merge.
+
+**The owner's bugs.**
+- **Fixed in this slice:** B-002 (a region goes only on a track of its kind, both ways), B-005 (the "Install Multi-Q for other apps" button is hidden until a Developer ID; the code stays behind the `multiq-install` feature), B-006 (adding a plug-in opens its editor), B-007 (double-click selects the word or number, triple-click all, in every text field), B-009 and B-010 (the Transpose panel's defaults, and the Template Name clears when a task is chosen), B-011 (a note drags from anywhere), B-012 (a Strip Chart click sets the nearest note), B-013 (the Strip Chart's tool icons), B-014 (the shapes fill a flat drag), B-017 (Delete and ⌘A for events, and the status line restarts its timer for a repeated message).
+- **Still open:** B-003 and B-004 await the owner's answers (B-003: was the Pencil the active tool, and does the Arrow fail too? B-004: did the "⌘W is the key of “Close”. Replace it?" line appear?), and so does B-008 (did the originals move up 4, and was "To a Copy" still highlighted at Apply?).
+- **Not a defect:** B-015 is by design (the refusal shows in the status line, which is easy to miss; the status timer now restarts for a repeated message). B-016 was not reproduced (the line was likely drawn on the MIDI CC7 row).
+
+**The checklist.** The five new transport commands (`transport.set_loop_range`, `clear_loop_range`, `loop_to_selection`, `insert_tempo`, `insert_meter`) and the four new e2e tests have rows, and the `editors.list` row says what changed. The command count is 245. The Linux cells are the controller's, after CI.
+
+**Manual checks.** M50 (the capture for Task 7), M51 (the keyboard follows), M52 (the loop range, tempo and meter changes) and L64 (Linux). M53–M55 are the owner bugs' checks. Nobody has seen the brace or the keyboard's follow on screen yet.
+
+**Left out, with backlog rows:** the keyboard's Plug-in mode bytes, MCU and HUI banks following the mixer, the loop brace in the other editors' rulers, a heard log per surface, a loop shortened under the playhead, the Mac CI's scan test timing out, and the app job's test-plugins rebuild. The reviews' minors are in the "Slice s88: review leftovers" row.
