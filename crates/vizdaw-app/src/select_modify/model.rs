@@ -265,6 +265,10 @@ impl DocumentModel {
         let s = &mut self.select_modify;
         s.task = task;
         s.config = ModifyConfig::preset(task, range);
+        // A task chosen from the menu starts a new job: a template's name
+        // from an earlier one would label the preset (the plain reopen and
+        // Exact Mode keep it). A deliberate change from the Swift app.
+        s.template_name.clear();
         s.filter = filter;
         s.drop_request();
         s.clear_fields();
@@ -800,11 +804,20 @@ impl DocumentModel {
     /// Change Values: the value it changes.
     pub fn set_modify_target(&mut self, t: ValueTargetRow) {
         let s = &mut self.select_modify;
-        if let ModifyRow::Change { op, amount, .. } = &s.config.modify.op {
+        if let ModifyRow::Change { target, op, amount } = &s.config.modify.op {
+            // The amount's units follow the target: an untouched one takes
+            // the new target's default, a typed one stays as it is.
+            let kind = ChangeOpKind::of(op);
+            let amount = if AmountKind::is_untouched(amount, kind, *target) {
+                let n = AmountKind::of(amount).defaults(kind, t);
+                AmountKind::with_numbers(amount, n)
+            } else {
+                *amount
+            };
             s.config.modify.op = ModifyRow::Change {
                 target: t,
-                op: ChangeOpKind::of(op).row(t),
-                amount: *amount,
+                op: kind.row(t),
+                amount,
             };
             s.drafts.clear();
         }
@@ -813,9 +826,12 @@ impl DocumentModel {
     /// Change Values: the operation; Scale starts at 100%.
     pub fn set_modify_op(&mut self, k: ChangeOpKind) {
         let s = &mut self.select_modify;
-        if let ModifyRow::Change { target, amount, .. } = &s.config.modify.op {
-            let amount = if k == ChangeOpKind::Scale {
-                AmountRow::Constant { value: 100 }
+        if let ModifyRow::Change { target, op, amount } = &s.config.modify.op {
+            // An amount nobody typed takes the new operation's default for
+            // its shape; a typed one stays.
+            let was = ChangeOpKind::of(op);
+            let amount = if AmountKind::is_untouched(amount, was, *target) {
+                AmountKind::with_numbers(amount, AmountKind::of(amount).defaults(k, *target))
             } else {
                 *amount
             };
@@ -832,11 +848,22 @@ impl DocumentModel {
     pub fn set_modify_amount(&mut self, k: AmountKind) {
         let seed = self.select_modify.next_seed();
         let s = &mut self.select_modify;
-        if let ModifyRow::Change { target, op, .. } = &s.config.modify.op {
+        if let ModifyRow::Change {
+            target, op, amount, ..
+        } = &s.config.modify.op
+        {
+            // An untouched amount starts the new shape at its default for
+            // the operation; typed numbers carry over to the new shape.
+            let kind = ChangeOpKind::of(op);
+            let numbers = if AmountKind::is_untouched(amount, kind, *target) {
+                k.defaults(kind, *target)
+            } else {
+                AmountKind::numbers(amount)
+            };
             s.config.modify.op = ModifyRow::Change {
                 target: *target,
                 op: *op,
-                amount: k.row(seed),
+                amount: AmountKind::with_numbers(&k.row(seed), numbers),
             };
             s.drafts.clear();
         }
