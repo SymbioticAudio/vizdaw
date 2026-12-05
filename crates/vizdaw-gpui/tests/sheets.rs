@@ -15,8 +15,8 @@ use core_control::server::Call;
 use futures::FutureExt;
 use gpui::{
     AnyElement, App, AppContext, Entity, FocusHandle, Focusable, IntoElement, Modifiers,
-    ParentElement, PromptLevel, Styled, TestAppContext, VisualTestContext, Window, WindowHandle,
-    div,
+    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, PromptLevel, Styled, TestAppContext,
+    VisualTestContext, Window, WindowHandle, div,
 };
 use serde_json::Value;
 use vizdaw_app::DocumentStore;
@@ -513,4 +513,73 @@ fn two_windows_sheet_fields_hold_the_keys_each(cx: &mut TestAppContext) {
     wcx.simulate_keystrokes("escape");
     wcx.run_until_parked();
     assert!(keys_on(&mut s));
+}
+
+/// Presses the field `label` `count` times in a row at `dx` points from its
+/// left edge (a press with that click count, as the platform sends it).
+fn press_field(s: &mut Setup, label: &str, dx: f32, count: usize) {
+    let id = node(s, "field", label).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let b = s
+        .window
+        .read_with(&s.cx, |v, _| {
+            v.registry().borrow().resolve(&id).unwrap().bounds
+        })
+        .unwrap();
+    let position = gpui::point(b.left() + gpui::px(dx), b.center().y);
+    for click_count in 1..=count {
+        s.cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        s.cx.simulate_event(MouseUpEvent {
+            position,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+        });
+    }
+    s.cx.run_until_parked();
+}
+
+/// Types `value` into the sheet's first field, then presses it `count` times
+/// at `dx` and types "X": what is left shows what was selected.
+fn after_presses(value: &str, dx: f32, count: usize, cx: &mut TestAppContext) -> String {
+    let mut s = setup(cx);
+    let d = show_dummy(&mut s, true);
+    d.fields[0].update(&mut s.cx, |f, cx| f.set_text(value, cx));
+    s.cx.run_until_parked();
+    press_field(&mut s, "Name", dx, count);
+    s.cx.simulate_input("X");
+    s.cx.run_until_parked();
+    text(&mut s, &d.fields[0])
+}
+
+#[gpui::test]
+fn a_double_click_selects_the_number_under_it(cx: &mut TestAppContext) {
+    assert_eq!(after_presses("+4", 3.0, 2, cx), "X");
+    assert_eq!(after_presses("-12", 12.0, 2, cx), "X");
+    assert_eq!(after_presses("0.5", 12.0, 2, cx), "X");
+}
+
+#[gpui::test]
+fn a_triple_click_selects_all(cx: &mut TestAppContext) {
+    assert_eq!(after_presses("lead synth 2", 3.0, 3, cx), "X");
+}
+
+#[gpui::test]
+fn a_single_click_puts_the_caret_and_selects_nothing(cx: &mut TestAppContext) {
+    assert_eq!(after_presses("-12", 3.0, 1, cx), "X-12");
+}
+
+#[gpui::test]
+fn a_double_click_on_a_word_selects_only_that_word(cx: &mut TestAppContext) {
+    assert_eq!(after_presses("lead synth", 3.0, 2, cx), "X synth");
+    // Far right of the text: the last word.
+    assert_eq!(after_presses("lead synth", 150.0, 2, cx), "lead X");
 }
