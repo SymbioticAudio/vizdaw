@@ -3385,3 +3385,109 @@ fn the_brace_draws_in_the_accent_while_looping(cx: &mut TestAppContext) {
     s.model_mut(|d| d.toggle_loop());
     assert_eq!(s.brace(), None, "no range, Loop off");
 }
+
+// ---- The ruler's right-click menu (slice s88 Task 12b) ----
+
+const INSERT_TEMPO: &str = "Insert Tempo Change";
+const INSERT_METER: &str = "Insert Meter Change";
+
+impl Setup {
+    /// A right press and release at canvas point `at` (the ruler's `y`
+    /// is within 0..22).
+    fn ruler_right_click(&mut self, at: (f32, f32)) {
+        let position = self.at(at.0, at.1);
+        self.cx
+            .simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        self.cx
+            .simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    /// The last chore run: its id, and its `seq` and `tick` arguments.
+    fn last_chore(&self) -> Option<(String, i64, i64)> {
+        use vizdaw_ffi::control::ControlValue;
+        let (id, args) = self.fake.chores_run().last().cloned()?;
+        let int = |n: &str| {
+            args.iter()
+                .find(|a| a.name == n)
+                .and_then(|a| match a.value {
+                    ControlValue::Int { value } => Some(value),
+                    _ => None,
+                })
+        };
+        Some((id, int("seq")?, int("tick")?))
+    }
+
+    /// The tick a left click at `x` in the ruler locates to.
+    fn click_locates_to(&mut self, x: f32) -> i64 {
+        self.fake.clear_calls();
+        let at = self.at(x, 10.);
+        self.click_at(at);
+        let located = self.locates();
+        let tick = located
+            .last()
+            .and_then(|c| c.strip_prefix("locate(")?.strip_suffix(')')?.parse().ok());
+        tick.unwrap_or_else(|| panic!("no locate in {located:?}"))
+    }
+}
+
+#[gpui::test]
+fn a_right_click_in_the_ruler_offers_tempo_and_meter(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    for y in [10., 18.] {
+        s.fake.clear_calls();
+        s.ruler_right_click((120., y));
+        assert_eq!(menu_items(&mut s), [INSERT_TEMPO, INSERT_METER], "y {y}");
+        assert!(s.locates().is_empty(), "no locate");
+        assert!(s.fake.edits().is_empty(), "no edit");
+        assert!(s.loop_edits().is_empty(), "no loop edit");
+        assert_eq!(s.time_range(), None, "the time selection is unchanged");
+        s.keys("escape");
+    }
+}
+
+#[gpui::test]
+fn the_ruler_menu_inserts_where_it_was_opened(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    let tick = s.click_locates_to(120.);
+    for (item, id, y) in [
+        (INSERT_TEMPO, "transport.insert_tempo", 10.),
+        (INSERT_METER, "transport.insert_meter", 18.),
+    ] {
+        s.ruler_right_click((120., y));
+        s.click("menuitem", item);
+        assert_eq!(s.last_chore(), Some((id.to_owned(), 3, tick)), "{item}");
+        assert!(menu_items(&mut s).is_empty(), "it closes");
+        let detail = s.model(|d| d.layout().detail.clone()).expect("a detail");
+        assert_eq!(detail.kind, DetailEditorKind::List);
+        assert_eq!(detail.target, EditorTarget::Sequence { seq: 3 });
+    }
+}
+
+#[gpui::test]
+fn the_ruler_menu_keeps_to_its_sequence(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.ruler_right_click((120., 10.));
+    s.model_mut(|d| d.select(Some(2)));
+    s.click("menuitem", INSERT_TEMPO);
+    assert!(s.fake.chores_run().is_empty());
+}
+
+#[gpui::test]
+fn escape_closes_the_ruler_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.ruler_right_click((120., 10.));
+    assert_eq!(menu_items(&mut s).len(), 2);
+    s.keys("escape");
+    assert!(menu_items(&mut s).is_empty());
+    assert!(s.fake.chores_run().is_empty());
+}
+
+#[gpui::test]
+fn a_right_click_below_the_ruler_still_opens_the_block_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_blocks());
+    s.right_click(ON_CHORDS);
+    let items = menu_items(&mut s);
+    assert!(items.contains(&"Open in List".to_owned()), "{items:?}");
+    assert!(!items.contains(&INSERT_TEMPO.to_owned()));
+}

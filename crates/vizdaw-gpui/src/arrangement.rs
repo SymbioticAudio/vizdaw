@@ -57,6 +57,7 @@ use vizdaw_app::editor::{
     BlockRuleSetting, DetailEditorKind, Division, EditorTarget, LightMode, Snap, Tool,
 };
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
+use vizdaw_app::list::MapChange;
 use vizdaw_app::region_handles::{HandleDrag, RegionHandleHit};
 use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_app::transport::TransportModel;
@@ -115,6 +116,10 @@ pub const FLATTEN: &str = "Flatten";
 pub const RE_POINT_TO: &str = "Re-point To";
 pub const MAKE_REFERENCE: &str = "Make Reference";
 pub const DELETE: &str = "Delete";
+/// The ruler menu's items: the registry titles of `transport.insert_tempo`
+/// and `transport.insert_meter`.
+pub const INSERT_TEMPO_CHANGE: &str = "Insert Tempo Change";
+pub const INSERT_METER_CHANGE: &str = "Insert Meter Change";
 /// A take being recorded, in the tree (a new label: Swift's view had
 /// none; plan 8c Task 5).
 pub const RECORDING_TAKE: &str = "Recording take";
@@ -315,6 +320,8 @@ pub struct Arrangement {
     block_menu: Option<BlockMenu>,
     /// The fade-shape menu of a right click in a fade.
     fade_menu: Option<FadeMenu>,
+    /// The ruler's menu of a right click there.
+    ruler_menu: Option<RulerMenu>,
     /// The tool bar's division menu is open.
     division_open: bool,
     /// The tool bar's Blocks menu is open.
@@ -350,6 +357,14 @@ struct BlockMenu {
     open: Vec<usize>,
     /// A reference's Re-point To targets: (sequence, name).
     targets: Vec<(u64, String)>,
+}
+
+/// A right click in the ruler: where it opened, the shown sequence then,
+/// and the snapped tick under the press.
+struct RulerMenu {
+    at: Point<Pixels>,
+    seq: u64,
+    tick: i64,
 }
 
 /// A press in the ruler: a click until it moves past the dead zone, then
@@ -408,6 +423,7 @@ impl Arrangement {
             pointer: None,
             block_menu: None,
             fade_menu: None,
+            ruler_menu: None,
             division_open: false,
             blocks_open: false,
             light_open: false,
@@ -504,11 +520,13 @@ impl Arrangement {
     pub(crate) fn close_menus(&mut self) -> bool {
         let open = self.block_menu.is_some()
             || self.fade_menu.is_some()
+            || self.ruler_menu.is_some()
             || self.division_open
             || self.blocks_open
             || self.light_open;
         self.block_menu = None;
         self.fade_menu = None;
+        self.ruler_menu = None;
         self.division_open = false;
         self.blocks_open = false;
         self.light_open = false;
@@ -780,6 +798,9 @@ impl Arrangement {
                     this.cancel_ruler_drag(cx);
                 } else if this.cancel_block_drag(cx) {
                     cx.stop_propagation();
+                } else if this.arrangement.ruler_menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .child(painter)
@@ -787,6 +808,9 @@ impl Arrangement {
             .child(group.clip())
             .when_some(self.block_menu.as_ref(), |d, menu| {
                 d.children(block_menu(menu, takes, &mut scope.container(), cx))
+            })
+            .when_some(self.ruler_menu.as_ref(), |d, menu| {
+                d.children(ruler_menu(menu, &mut scope.container(), cx))
             })
             .when_some(self.fade_menu.as_ref(), |d, menu| {
                 d.children(fade_menu::render(
@@ -951,6 +975,42 @@ fn block_menu(
                     cx.notify();
                 })
                 .ok();
+        }),
+        scope,
+    )
+}
+
+/// The ruler's menu at the press: Insert Tempo Change and Insert Meter
+/// Change, the registry titles of `transport.insert_tempo` and
+/// `transport.insert_meter`.
+fn ruler_menu(
+    menu: &RulerMenu,
+    scope: &mut RegistryScope,
+    cx: &mut Context<DocumentWindow>,
+) -> Vec<AnyElement> {
+    let view = cx.entity().downgrade();
+    let choose = |title: &'static str, kind: MapChange| {
+        let view = view.clone();
+        CascadeEntry::item(title, move |_, cx| {
+            view.update(cx, |v, cx| v.ruler_menu_choose(kind, cx)).ok();
+        })
+    };
+    let items = vec![
+        choose(INSERT_TEMPO_CHANGE, MapChange::Tempo),
+        choose(INSERT_METER_CHANGE, MapChange::Meter),
+    ];
+    cascade(
+        "ruler-menu",
+        items,
+        &[],
+        Some(menu.at),
+        Rc::new(|_, _, _| {}),
+        Rc::new(move |_, cx| {
+            view.update(cx, |v, cx| {
+                v.arrangement.ruler_menu = None;
+                cx.notify();
+            })
+            .ok();
         }),
         scope,
     )
@@ -2710,7 +2770,19 @@ impl DocumentWindow {
         let at = self.arrangement.body_point(e.position);
         self.arrangement.block_menu = None;
         self.arrangement.fade_menu = None;
+        self.arrangement.ruler_menu = None;
         if at.y < 0. {
+            // The ruler, both bands: it does not locate, select or drag.
+            let (snap, meter) = self.ruler_snap(cx);
+            let tick = snap.apply(self.arrangement.axis.tick_at(at.x), &meter);
+            if let Some(seq) = self.read_model(cx, |d| d.selected_seq()).flatten() {
+                self.arrangement.ruler_menu = Some(RulerMenu {
+                    at: e.position,
+                    seq,
+                    tick,
+                });
+            }
+            cx.notify();
             return;
         }
         if let Some((lane, row, handle)) = self.fade_area(at, cx) {
@@ -2743,6 +2815,20 @@ impl DocumentWindow {
                 targets,
             });
         }
+        cx.notify();
+    }
+
+    /// A ruler menu item: inserts the change where the menu opened, only
+    /// while its sequence is still the one shown.
+    fn ruler_menu_choose(&mut self, kind: MapChange, cx: &mut Context<Self>) {
+        let Some(menu) = self.arrangement.ruler_menu.take() else {
+            return;
+        };
+        self.with_model(cx, |d| {
+            if d.selected_seq() == Some(menu.seq) {
+                d.insert_map_change(kind, menu.seq, menu.tick, None);
+            }
+        });
         cx.notify();
     }
 
