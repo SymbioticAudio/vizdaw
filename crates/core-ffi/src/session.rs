@@ -2515,9 +2515,11 @@ impl Session {
                 // does not carry them, so their next apply says they are
                 // gone. So do its recordings the project did not carry
                 // (ruling F-1; spec §6.5): those it carried were copied
-                // into the new package. A titled session has no scratch
-                // package, nor has an untitled one that never wrote a file.
-                if let Some(scratch) = crate::media::made_scratch_root(self.id) {
+                // into the new package. A session has a package only from
+                // its first write until a Save As or a close takes it here
+                // (Task 11 review C1): the number may go to another song
+                // after that.
+                if let Some(scratch) = crate::media::take_scratch_root(self.id) {
                     done_with_scratch(&mut inner, self.id, &scratch);
                 }
                 inner.reload_host(self.id);
@@ -4282,8 +4284,12 @@ impl Session {
             }
             host::forget_media(self.id);
             // An untitled session that never wrote a file has no package.
+            // Forgotten: a recording after the close makes a new one, and
+            // the number may go to another song (Task 11 review C1). Only
+            // a folder this VizDAW still owns is cleaned up.
             if inner.path.is_none()
-                && let Some(scratch) = crate::media::made_scratch_root(self.id)
+                && let Some(scratch) = crate::media::take_scratch_root(self.id)
+                && crate::media::still_ours(&scratch)
             {
                 // Recordings are never unlinked: an untitled project's go
                 // to the Trash before its scratch package is removed
@@ -6100,6 +6106,10 @@ impl Drop for Session {
 /// the package goes when what is left is VizDAW's own or in the saved
 /// project ([`crate::media::remove_package`]).
 fn done_with_scratch(inner: &mut Inner, id: u64, scratch: &Path) {
+    // Only a folder this VizDAW still owns (Task 11 review C1).
+    if !crate::media::still_ours(scratch) {
+        return;
+    }
     let root = inner.root(id);
     let trash = crate::retention::trash_dir(inner.trash_dir.as_deref());
     let mut carried: std::collections::BTreeSet<String> = inner

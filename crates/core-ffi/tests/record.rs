@@ -1189,14 +1189,23 @@ fn an_untitled_close_that_cannot_trash_keeps_the_recordings() {
     );
     // What the session left was discarded: no launch offers it again.
     let marked = package.join(CLOSED).is_file();
-    // A closed session that records after all has takes to lose again.
+    // A closed session that records after all has takes to lose again:
+    // into a package of its own (Task 11 review C1).
     s.record(d.seq.0, spec()).unwrap();
     wait_until("audio", || frames(&s) >= 4800);
-    let open = !package.join(CLOSED).exists();
+    let rel = s.record_state().unwrap().lanes[0].path.clone().unwrap();
+    let second = std::fs::read_dir(package.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != package && p.join(&rel).is_file())
+        .expect("a package of its own");
+    let open = !second.join(CLOSED).exists();
     s.stop().unwrap();
     s.close().unwrap();
-    let again = package.join(CLOSED).is_file();
+    let again = second.join(CLOSED).is_file() && package.join(CLOSED).is_file();
     let _ = std::fs::remove_dir_all(&package);
+    let _ = std::fs::remove_dir_all(&second);
     assert!(kept, "never unlinked");
     assert!(marked, "marked closed");
     assert!(open, "not closed while it records");
@@ -1706,6 +1715,102 @@ fn a_closed_untitled_song_leaves_no_empty_folder() {
         }
         assert_eq!(names(&scratch.0), Vec::<String>::new(), "{case}");
     }
+}
+
+/// Task 11 review C1: a song done with its "Untitled Song <n>" (Save As,
+/// or a close without saving) forgets it. The number may go to another
+/// song meanwhile; a later Save As, close or recording of the first song
+/// never touches that song's folder, takes or owner file.
+#[test]
+fn a_song_done_with_its_folder_never_touches_the_next_one_of_that_number() {
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    for save_as in [true, false] {
+        let first = scratch.0.join("Untitled Song 1");
+        let a = untitled(&g, d.doc.clone());
+        assert_eq!(take_package(&a, &d), first);
+        if save_as {
+            a.save_as(g.dir.path().join("A1.vizdaw").display().to_string())
+                .unwrap();
+        } else {
+            a.close().unwrap();
+        }
+        assert!(!first.exists());
+        // Another song gets the number.
+        let b = untitled(&g, d.doc.clone());
+        assert_eq!(take_package(&b, &d), first);
+        let before = tree(&first);
+        let owner = owners(&first);
+        if save_as {
+            a.save_as(g.dir.path().join("A2.vizdaw").display().to_string())
+                .unwrap();
+        } else {
+            // A closed song records again: into a folder of its own.
+            assert_eq!(take_package(&a, &d), scratch.0.join("Untitled Song 2"));
+            a.close().unwrap();
+        }
+        let case = format!("save as {save_as}");
+        assert_eq!(tree(&first), before, "{case}");
+        assert_eq!(owners(&first), owner, "{case}");
+        assert!(!first.join(CLOSED).exists(), "{case}");
+        b.close().unwrap();
+        a.close().unwrap();
+        assert!(!first.exists(), "{case}");
+    }
+}
+
+/// Task 11 review C1, defence in depth: a close or a Save As cleans up its
+/// untitled folder only while that folder's one owner file is this
+/// VizDAW's. Here another VizDAW's owner file stands in it: nothing in it
+/// is trashed, removed or marked.
+#[test]
+fn a_cleanup_leaves_a_folder_another_vizdaw_owns() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let mut other = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    for save_as in [false, true] {
+        let a = untitled(&g, d.doc.clone());
+        let package = take_package(&a, &d);
+        let mine = owners(&package);
+        std::fs::rename(
+            package.join(&mine[0]),
+            package.join(format!("{OWNER_PREFIX}{}-1", other.id())),
+        )
+        .unwrap();
+        let before = tree(&package);
+        if save_as {
+            a.save_as(g.dir.path().join("A.vizdaw").display().to_string())
+                .unwrap();
+        }
+        a.close().unwrap();
+        assert_eq!(tree(&package), before, "save as {save_as}");
+        assert!(!package.join(CLOSED).exists());
+        std::fs::remove_dir_all(&package).unwrap();
+    }
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+/// Every file under `dir` with its bytes, but the overview cache, which
+/// the song's own overview worker fills when it gets to it.
+fn tree(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name() == ".overviews" {
+            continue;
+        }
+        if e.file_type().unwrap().is_dir() {
+            out.extend(tree(&e.path()));
+        } else {
+            out.insert(e.path(), std::fs::read(e.path()).unwrap());
+        }
+    }
+    out
 }
 
 /// The package of a new take of lane "Mic" in untitled `s` (two sessions'

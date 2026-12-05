@@ -342,7 +342,47 @@ pub(crate) fn forget_scratch(session: u64) {
     crate::guard::lock(&PACKAGES).remove(&session);
 }
 
-/// Removes the untitled song's package `package` when it holds nothing
+/// The package of session `session`, forgotten: the session is done with
+/// it (a Save As, a close). Its number may go to another song after this,
+/// so a later write of the session makes a package of its own (Task 11
+/// review C1).
+pub(crate) fn take_scratch_root(session: u64) -> Option<PathBuf> {
+    crate::guard::lock(&PACKAGES).remove(&session)
+}
+
+/// `package`'s one owner file is this VizDAW's ([`own_id`]): what cleans
+/// it up may touch it. Not when it holds another VizDAW's, or none.
+pub(crate) fn owns(package: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(package) else {
+        return false;
+    };
+    let owners: Vec<String> = rd
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(OWNER_PREFIX))
+        .collect();
+    owners == [format!("{OWNER_PREFIX}{}", own_id())]
+}
+
+/// A session done with its untitled folder `package` may clean it up: it
+/// is there and this VizDAW owns it ([`owns`]). One that is there but not
+/// ours any more is left as it is, with a line on stderr.
+pub(crate) fn still_ours(package: &Path) -> bool {
+    if std::fs::symlink_metadata(package).is_err() {
+        return false;
+    }
+    let ours = owns(package);
+    if !ours {
+        eprintln!(
+            "VizDAW: {} was left as it is: it is not this VizDAW's untitled folder",
+            package.display()
+        );
+    }
+    ours
+}
+
+/// Removes the untitled song's package `package`, which this VizDAW owns
+/// ([`owns`]), when it holds nothing
 /// but VizDAW's own files ([`vizdaw_own`]) and those `also` takes (a
 /// package-relative path with `/`, such as media the saved project now
 /// has): its marks, its document files, caches and empty `Media` folders.
@@ -350,7 +390,7 @@ pub(crate) fn forget_scratch(session: u64) {
 /// when it is gone.
 pub(crate) fn remove_package(package: &Path, also: &dyn Fn(&str) -> bool) -> bool {
     let (mut files, mut dirs) = (Vec::new(), Vec::new());
-    if !own_tree(package, "", also, &mut files, &mut dirs) {
+    if !owns(package) || !own_tree(package, "", also, &mut files, &mut dirs) {
         return false;
     }
     for f in &files {
@@ -824,6 +864,30 @@ mod tests {
             assert!(p.join("Media/Recorded").is_dir());
             std::fs::remove_dir_all(&p).unwrap();
         }
+    }
+
+    /// Task 11 review C1: a package is removed only while its one owner
+    /// file is this VizDAW's.
+    #[test]
+    fn only_a_package_this_vizdaw_owns_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("VizDAW");
+        let p = new_package(&parent).unwrap();
+        let mine = format!("{OWNER_PREFIX}{}", own_id());
+        let theirs = format!("{OWNER_PREFIX}1-1");
+        // Another's beside ours, another's alone, none.
+        std::fs::write(p.join(&theirs), b"").unwrap();
+        assert!(!owns(&p));
+        assert!(!remove_package(&p, &|_| true));
+        std::fs::remove_file(p.join(&mine)).unwrap();
+        assert!(!remove_package(&p, &|_| true));
+        std::fs::remove_file(p.join(&theirs)).unwrap();
+        assert!(!remove_package(&p, &|_| true));
+        assert!(p.is_dir());
+        std::fs::write(p.join(&mine), b"").unwrap();
+        assert!(owns(&p));
+        assert!(remove_package(&p, &|_| true));
+        assert!(!p.exists());
     }
 
     /// A link is never VizDAW's, wherever it points.
