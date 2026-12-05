@@ -62,6 +62,10 @@ Claude tidies each entry into the shape below when it triages them.
   first, or is there automation for it? Was the keyboard connected with
   that track focused? Does a second pick work? Did it work in the 26.x
   beta?
+  Owner's answers (2026-12-05): two third-party effect Audio Units, from
+  two makers. The menu closes with nothing chosen. The song had played;
+  Play doesn't make it take effect. A second pick doesn't work either.
+  "No" to the 26.x question (to confirm: it failed in the beta too?).
 
 # Session: 2026-12-03, build ac33ca57 (27.1 GPUI, `next`; app built 07:18, after slice-icons merged), owner's manual checks on macOS
 
