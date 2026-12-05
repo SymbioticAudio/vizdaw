@@ -854,13 +854,14 @@ fn a_note_click_selects_and_shift_toggles(cx: &mut TestAppContext) {
     assert!(s.selected().is_empty());
     assert!(s.fake.edits().is_empty() && s.begins().is_empty());
 
-    // Cursors: start, middle and end zones, empty space, the ruler.
+    // Cursors: the move zone (start and middle), the end, empty space,
+    // the ruler.
     let p = s.at(162., 64);
     s.hover(p);
     assert_eq!(s.cursor(), CursorKind::OpenHand);
     let p = s.at(240., 64);
     s.hover(p);
-    assert_eq!(s.cursor(), CursorKind::UpDown);
+    assert_eq!(s.cursor(), CursorKind::OpenHand);
     let p = s.at(318., 64);
     s.hover(p);
     assert_eq!(s.cursor(), CursorKind::ResizeRight);
@@ -981,15 +982,17 @@ fn the_eraser_swipes(cx: &mut TestAppContext) {
     assert!(s.sounds().is_empty());
 }
 
-/// Swift's note drags: the start zone moves (⌥ copies), the middle
-/// transposes (and sounds the new pitch), the end resizes; one undo step
-/// each, named for what it did.
+/// Note drags (a deliberate change from the Swift app, whose start edge
+/// moved and whose middle only transposed): a drag from anywhere but the
+/// end moves the note in time and pitch (⌥ copies), the end resizes; one
+/// undo step each, named for what it did.
 #[gpui::test]
 fn dragging_moves_copies_transposes_and_resizes(cx: &mut TestAppContext) {
     let mut s = chords_roll(cx);
     let (snap, meter) = s.snap_and_meter();
     let rh = s.pitch().row_height();
 
+    // From the left edge: time only.
     s.fake.clear_calls();
     let (from, to) = (s.at(162., 64), s.at(322., 64));
     s.drag(from, to, Modifiers::none());
@@ -1005,6 +1008,21 @@ fn dragging_moves_copies_transposes_and_resizes(cx: &mut TestAppContext) {
     assert_eq!(s.undo_label().as_deref(), Some("Move Notes"));
     assert_eq!(s.selected(), [2], "the pressed note is selected first");
 
+    // From the middle to the right: the start moves, the pitch stays.
+    s.fake.clear_calls();
+    let (from, to) = (s.at(240., 64), s.at(400., 64));
+    s.drag(from, to, Modifiers::none());
+    assert_eq!(s.begins(), ["begin_edit(Move Notes)"]);
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&ev(EventEdit::Move {
+            events: vec![2],
+            delta: 15_360,
+            to_lane: None
+        }))
+    );
+
+    // ⌥ from the middle copies.
     s.fake.clear_calls();
     s.drag(from, to, Modifiers::alt());
     assert_eq!(s.begins(), ["begin_edit(Copy Notes)"]);
@@ -1018,12 +1036,13 @@ fn dragging_moves_copies_transposes_and_resizes(cx: &mut TestAppContext) {
     );
     assert_eq!(s.undo_label().as_deref(), Some("Copy Notes"));
 
+    // From the middle upward: transposes, the start stays.
     s.fake.clear_calls();
     let heard = s.sounds().len();
     let from = s.at(240., 64);
     let to = s.at_dy(240., 64, -2. * rh);
     s.drag(from, to, Modifiers::none());
-    assert_eq!(s.begins(), ["begin_edit(Transpose Notes)"]);
+    assert_eq!(s.begins(), ["begin_edit(Move Notes)"]);
     assert_eq!(
         s.fake.gesture_edits().last(),
         Some(&ev(EventEdit::Nudge {
@@ -1032,15 +1051,41 @@ fn dragging_moves_copies_transposes_and_resizes(cx: &mut TestAppContext) {
             semitones: 2
         }))
     );
-    assert_eq!(s.undo_label().as_deref(), Some("Transpose Notes"));
     assert_eq!(
         s.sounds()[heard..],
         ["on 64", "off 64", "on 66", "off 66"],
         "the new pitch sounds as it moves"
     );
 
+    // Diagonal from the middle: both at once.
     s.fake.clear_calls();
-    let (from, to) = (s.at(318., 64), s.at(398., 64));
+    let to = s.at_dy(400., 64, -2. * rh);
+    s.drag(from, to, Modifiers::none());
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&ev(EventEdit::Nudge {
+            events: vec![2],
+            ticks: 15_360,
+            semitones: 2
+        }))
+    );
+
+    // From the left edge, diagonally: both axes too.
+    s.fake.clear_calls();
+    let (from, to) = (s.at(162., 64), s.at_dy(322., 64, -2. * rh));
+    s.drag(from, to, Modifiers::none());
+    assert_eq!(
+        s.fake.gesture_edits().last(),
+        Some(&ev(EventEdit::Nudge {
+            events: vec![2],
+            ticks: 15_360,
+            semitones: 2
+        }))
+    );
+
+    // From the end: resizes only, whatever the vertical motion.
+    s.fake.clear_calls();
+    let (from, to) = (s.at(318., 64), s.at_dy(398., 64, -2. * rh));
     s.drag(from, to, Modifiers::none());
     assert_eq!(s.begins(), ["begin_edit(Resize Notes)"]);
     let end = 30_720;

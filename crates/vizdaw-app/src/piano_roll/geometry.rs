@@ -148,8 +148,9 @@ pub fn key_label(pitch: u8) -> Option<String> {
 /// Where over a note the pointer is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NoteZone {
-    Start,
-    Middle,
+    /// Anywhere but the end: a drag moves the note in time and pitch.
+    Move,
+    /// The right edge: a drag resizes.
     End,
 }
 
@@ -177,7 +178,7 @@ pub struct RollGeometry;
 
 impl RollGeometry {
     pub const MIN_NOTE_WIDTH: f32 = 3.;
-    /// The widest a start or end zone gets.
+    /// The widest the end zone gets.
     pub const MAX_EDGE: f32 = 8.;
 
     pub fn rect(n: &EventRow, time: &TimeAxis, pitch: &PitchAxis) -> Rect {
@@ -189,15 +190,13 @@ impl RollGeometry {
         }
     }
 
-    /// Edge zones are `min(MAX_EDGE, width / 3)` wide.
+    /// The end zone is `min(MAX_EDGE, width / 3)` wide; the rest moves.
     pub fn zone(x: f32, r: &Rect) -> NoteZone {
         let edge = Self::MAX_EDGE.min(r.width / 3.);
-        if x < r.x + edge {
-            NoteZone::Start
-        } else if x >= r.max_x() - edge {
+        if x >= r.max_x() - edge {
             NoteZone::End
         } else {
-            NoteZone::Middle
+            NoteZone::Move
         }
     }
 
@@ -363,7 +362,6 @@ pub fn band_rect(a: Point, b: Point) -> Rect {
 pub enum CursorKind {
     Arrow,
     OpenHand,
-    UpDown,
     ResizeRight,
     Crosshair,
     Eraser,
@@ -377,8 +375,7 @@ impl CursorKind {
         }
         match hit {
             RollHit::Note(n) => match n.zone {
-                NoteZone::Start => CursorKind::OpenHand,
-                NoteZone::Middle => CursorKind::UpDown,
+                NoteZone::Move => CursorKind::OpenHand,
                 NoteZone::End => CursorKind::ResizeRight,
             },
             RollHit::Empty { .. } if tool == Tool::Pencil => CursorKind::Crosshair,

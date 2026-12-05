@@ -96,7 +96,7 @@ Editors respect the sub-project 3 re-entrancy rules: `edit` may return `VizError
 
 ### 4b — Piano roll
 - Note drawing over a pitch axis; several lanes at once with per-lane colour; audio regions in their own strip between notes and the controller pane, with mute/solo per audio output path; optional keyboard beside it (click auditions).
-- Cursor zones by position over a note: start moves, middle transposes, end resizes; ⌥ copies. Pencil inserts at the default length or paints a length by dragging; eraser deletes. Notes sound while dragged (audition).
+- Cursor zones by position over a note: anywhere but the end moves in time and pitch at once (a deliberate change from the Swift app, 2026-12-04: its start edge moved and its middle only transposed), the end resizes; ⌥ copies. Pencil inserts at the default length or paints a length by dragging; eraser deletes. Notes sound while dragged (audition).
 - Per-note expression lanes for the MIDI 2.0 per-note data.
 - Nudge: time and pitch steps (pitch can follow a key and scale), steps set on one Settings page.
 
