@@ -176,7 +176,6 @@ const SPEC_REFUSED: &[&str] = &[
     "record.recover",
     "file.close",
     "file.save_as",
-    "plugins.install_multiq",
     "plugins.new_channel_eq",
     "audio.set",
     "ui.theme",
@@ -220,7 +219,7 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        245,
+        245 - usize::from(!cfg!(feature = "multiq-install")),
         "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
@@ -235,6 +234,12 @@ fn every_command_has_the_spec_class() {
     for id in SPEC_REFUSED {
         assert_eq!(registry::find(id).unwrap().class, Class::Refused, "{id}");
     }
+    // plugins.install_multiq is refused too, and exists only with the
+    // `multiq-install` feature (hidden until a Developer ID, 2026-12-04).
+    assert_eq!(
+        registry::find("plugins.install_multiq").map(|c| c.class),
+        cfg!(feature = "multiq-install").then_some(Class::Refused)
+    );
     // The families are whole: ten of each locator, eight Modify, six modes.
     let count = |p: &str| COMMANDS.iter().filter(|c| c.id.starts_with(p)).count();
     assert_eq!(count("locator.go_"), 10);

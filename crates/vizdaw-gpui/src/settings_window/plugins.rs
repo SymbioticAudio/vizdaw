@@ -124,6 +124,12 @@ fn eq_items(p: &PluginPrefs, read: bool) -> Vec<CascadeEntry> {
     items
 }
 
+/// Whether Settings › Plug-ins offers "Install Multi-Q for other apps".
+/// Off until VizDAW has a Developer ID (owner, 2026-12-04, bug B-005): the
+/// cargo feature `multiq-install` brings it back, and the command
+/// `plugins.install_multiq` with it.
+pub const MULTIQ_INSTALL_OFFERED: bool = cfg!(feature = "multiq-install");
+
 impl SettingsWindow {
     /// The tab shows: the installed effects are read again, off the UI
     /// thread; only the newest read lands.
@@ -300,18 +306,6 @@ impl SettingsWindow {
         );
         let picker = self.eq_picker(&face, items, on, scope, cx);
 
-        let me = cx.entity().downgrade();
-        let handle = window.window_handle();
-        let install = button(
-            &format!("Install {eq_name} for other apps"),
-            can_install && !self.installing,
-            scope,
-            move |_, cx| {
-                me.update(cx, |t, cx| t.install_multiq(false, handle, cx))
-                    .ok();
-            },
-        );
-
         let mut body = div().flex().flex_col().gap(px(6.)).p_4();
         for &format in platform_formats() {
             let on = AppState::global(cx).read(cx).plugins.format_on(format);
@@ -341,13 +335,27 @@ impl SettingsWindow {
                     .child(text(&n, scope)),
             );
         }
-        body = body
-            .child(caption(&caption_text, scope))
-            .child(div().flex().flex_row().child(install))
-            .child(caption(
-                "Copies the Audio Unit to your Components folder, so projects you take to other apps keep their EQ settings.",
+        body = body.child(caption(&caption_text, scope));
+        if MULTIQ_INSTALL_OFFERED {
+            let me = cx.entity().downgrade();
+            let handle = window.window_handle();
+            let install = button(
+                &format!("Install {eq_name} for other apps"),
+                can_install && !self.installing,
                 scope,
-            ));
+                move |_, cx| {
+                    me.update(cx, |t, cx| t.install_multiq(false, handle, cx))
+                        .ok();
+                },
+            );
+
+            body = body
+                .child(div().flex().flex_row().child(install))
+                .child(caption(
+                    "Copies the Audio Unit to your Components folder, so projects you take to other apps keep their EQ settings.",
+                    scope,
+                ));
+        }
         if bundled.is_none() {
             body = body.child(
                 div()

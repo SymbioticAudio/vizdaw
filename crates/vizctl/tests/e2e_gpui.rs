@@ -29,6 +29,7 @@ struct App {
 
 /// Whether `app` (a `.app`, or a binary in `X.app/Contents/MacOS/`) bundles
 /// Multi-Q in `Contents/PlugIns`.
+#[cfg(feature = "multiq-install")]
 fn multiq_in_app(app: &std::path::Path) -> bool {
     let contents = if app.extension().is_some_and(|e| e == "app") {
         app.join("Contents")
@@ -2083,6 +2084,7 @@ fn gpui_new_bus_and_sends_over_the_channel() {
 /// `scripts/build-multiq.sh`), named to the app by `VIZDAW_BUNDLED_PLUGINS`;
 /// without either the install is `unavailable`.
 #[test]
+#[cfg(feature = "multiq-install")]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_multiq_install_and_switch_over_the_channel() {
     use core_control::ErrorCode;

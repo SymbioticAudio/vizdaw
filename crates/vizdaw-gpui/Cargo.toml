@@ -58,6 +58,10 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 libc = "0.2"
 
 [features]
+# "Install Multi-Q for other apps" (Settings › Plug-ins button and the
+# plugins.install_multiq command): hidden until VizDAW has a Developer ID
+# (owner, 2026-12-04, bug B-005). Turn on when signing lands.
+multiq-install = ["core-control/multiq-install"]
 # ui.screenshot on macOS: GPUI's `Window::render_to_image` exists at this
 # pin only with its `test-support` feature, which adds test helpers and no
 # behaviour to a real-platform build. scripts/make-gpui-app.sh and the

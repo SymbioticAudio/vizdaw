@@ -47,7 +47,7 @@ judge only the icons and what can be read and used until then.
 | M19 | Settings › Audio with your interface plugged in, then unplugged | Its name is in the Input device list; after unplugging, "<name> (not connected)" stays chosen | open |
 | M20 | Change I/O Buffer Size while playing | The new size is heard without a glitch or a stop | open |
 | M21 | Settings › Keys: record ⌘W for Go to Locator 2, then ⌘Q for another command | Each key is recorded on its row (no window closes, the app does not quit); the menus show the new keys; Reset All puts them back | open |
-| M22 | Settings › Plug-ins › Install Multi-Q for other apps, then install again | It lands in ~/Library/Audio/Plug-Ins/Components and another app sees it; the second time asks to replace | open |
+| M22 | Settings › Plug-ins › Install Multi-Q for other apps, then install again | It lands in ~/Library/Audio/Plug-Ins/Components and another app sees it; the second time asks to replace | **withdrawn** Withdrawn 2026-12-04: hidden until VizDAW has a Developer ID (owner). Comes back with signing. |
 | M23 | Settings › Surfaces: add a real MCU-compatible unit, move fader 1 and press Mute 1, then unplug it | The strip follows, the LEDs light, and unplugging reads "Disconnected" within a second | open |
 | M24 | Plug in a host-integration keyboard and choose it in Add Surface | Both ports fill with its "DAW" port; its transport, knob and tempo work | open |
 | M25 | Learn a knob to a fader from the mixer's menu, and a pad to Undo from Settings › Keys | The banner shows, then goes; the knob rides the fader; the pad undoes; the MIDI Learn Maps sheet lists the knob, changes its mode, and Undo reverts it | open |

@@ -4686,6 +4686,7 @@ fn dawproject_merge_over_the_channel() {
 /// launches with `--no-scan`, so the new-track default is covered by
 /// core-ffi's tests and README step 311, not here.
 #[test]
+#[cfg(feature = "multiq-install")]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn multiq_install_and_switch_over_the_channel() {
     use core_control::ErrorCode;

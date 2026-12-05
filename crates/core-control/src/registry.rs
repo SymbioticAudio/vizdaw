@@ -335,6 +335,7 @@ const NEW_CHANNEL_EQ_PARAMS: &[ParamSpec] = &[ParamSpec {
 }];
 
 /// `plugins.install_multiq`'s parameter (plan 6g Task 4).
+#[cfg(feature = "multiq-install")]
 const INSTALL_MULTIQ_PARAMS: &[ParamSpec] = &[ParamSpec {
     name: "replace",
     kind: ParamKind::Flag,
@@ -3979,6 +3980,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             false,
         ))
     },
+    #[cfg(feature = "multiq-install")]
     CommandSpec {
         params: INSTALL_MULTIQ_PARAMS,
         dialogs: &[DialogSpec {
@@ -4662,8 +4664,17 @@ fn group_rules(p: &Params<'_>, id: &str, out: &[(String, ArgValue)]) -> Result<(
     Ok(())
 }
 
+/// The hidden install command's ID (feature `multiq-install`).
+const INSTALL_MULTIQ_ID: &str = "plugins.install_multiq";
+
 /// `unknown_id` for a `command.run` id.
 pub fn unknown(id: &str) -> ControlError {
+    if id == INSTALL_MULTIQ_ID && !cfg!(feature = "multiq-install") {
+        return ControlError::new(
+            ErrorCode::UnknownId,
+            "Installing Multi-Q for other apps is not offered in this build.",
+        );
+    }
     ControlError::new(
         ErrorCode::UnknownId,
         format!(
