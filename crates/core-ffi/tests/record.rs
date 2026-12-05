@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vizdaw_ffi::durable::{DiskFault, set_disk_faults};
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input, set_fake_microphone_denied};
-use vizdaw_ffi::media::CLOSED;
+use vizdaw_ffi::media::{CLOSED, OWNER_PREFIX, this_machine};
 use vizdaw_ffi::record::{set_free_bytes, set_hold_finish, set_ring_frames};
 use vizdaw_ffi::rescue::rescue_untitled;
 use vizdaw_ffi::{
@@ -331,6 +331,8 @@ fn a_looped_back_click_lands_within_two_frames_of_where_it_played() {
     )
     .unwrap();
     let s = untitled(&g, b.finish());
+    // The file goes where the document names it, in the package.
+    s.debug_make_scratch().unwrap();
     click(Path::new(&s.media_file(media.0).unwrap()), 48_000, 12_000);
     s.recheck_media().unwrap();
     assert_eq!(s.media().unwrap()[0].offline, None);
@@ -377,6 +379,8 @@ fn a_latency_change_mid_pass_keeps_what_follows_aligned() {
     .unwrap();
     let s = untitled(&g, b.finish());
     {
+        // The file goes where the document names it, in the package.
+        s.debug_make_scratch().unwrap();
         let path = s.media_file(media.0).unwrap();
         let path = Path::new(&path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -703,8 +707,9 @@ fn bad_requests_are_refused_and_recording_holds_the_transport() {
 /// state: the real permission is never read), Record refuses with why, not
 /// with a channel count, every time: the reason outlives the faults Play
 /// clears.
-// Microphone permission (TCC) and its fake denial exist on macOS only.
-#[cfg(target_os = "macos")]
+// The fake denial goes through the platform's permission, which exists
+// where live audio does (macOS asks; Linux never refuses).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_refused_microphone_is_why_record_refuses() {
     let g = serial(None);
@@ -955,7 +960,7 @@ fn closing_an_untitled_recording_moves_it_to_the_trash() {
 
 /// The scratch package holding `rel` (a take of an untitled session).
 fn scratch_of(rel: &str) -> std::path::PathBuf {
-    let dir = vizdaw_ffi::media::scratch_parent().join(vizdaw_ffi::media::UNTITLED_DIR);
+    let dir = vizdaw_ffi::media::scratch_parent();
     std::fs::read_dir(&dir)
         .unwrap()
         .flatten()
@@ -1175,32 +1180,68 @@ fn an_untitled_close_that_cannot_trash_keeps_the_recordings() {
     // Media/Recorded/<file> in the scratch package.
     let package = file.ancestors().nth(3).unwrap().to_path_buf();
     assert!(
-        package.extension().is_some_and(|e| e == "vizdaw"),
+        package
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("Untitled Song "),
         "{package:?}"
     );
     // What the session left was discarded: no launch offers it again.
     let marked = package.join(CLOSED).is_file();
-    // A closed session that records after all has takes to lose again.
+    // A closed session that records after all has takes to lose again:
+    // into a package of its own (Task 11 review C1).
     s.record(d.seq.0, spec()).unwrap();
     wait_until("audio", || frames(&s) >= 4800);
-    let open = !package.join(CLOSED).exists();
+    let rel = s.record_state().unwrap().lanes[0].path.clone().unwrap();
+    let second = std::fs::read_dir(package.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != package && p.join(&rel).is_file())
+        .expect("a package of its own");
+    let open = !second.join(CLOSED).exists();
     s.stop().unwrap();
     s.close().unwrap();
-    let again = package.join(CLOSED).is_file();
+    let again = second.join(CLOSED).is_file() && package.join(CLOSED).is_file();
     let _ = std::fs::remove_dir_all(&package);
+    let _ = std::fs::remove_dir_all(&second);
     assert!(kept, "never unlinked");
     assert!(marked, "marked closed");
     assert!(open, "not closed while it records");
     assert!(again, "marked closed again");
 }
 
+/// The owner files in `package`.
+fn owners(package: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(package)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(OWNER_PREFIX))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Makes `package` look as the next launch sees it, with this VizDAW
+/// dead: its owner file names a pid that has exited.
+fn as_dead(package: &Path) {
+    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    c.wait().unwrap();
+    let mine = owners(package);
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    std::fs::rename(
+        package.join(&mine[0]),
+        package.join(format!("{OWNER_PREFIX}{}-1@{}", c.id(), this_machine())),
+    )
+    .unwrap();
+}
+
 /// Runs the rescue on `package` as the next launch would, with this VizDAW
 /// dead.
 fn rescue_as_dead(package: &Path, parent: &Path, into: &Path) {
-    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
-    c.wait().unwrap();
-    let dead = package.with_file_name(format!("{}-1.vizdaw", c.id()));
-    std::fs::rename(package, &dead).unwrap();
+    as_dead(package);
     assert!(rescue_untitled(parent, into).is_some());
 }
 
@@ -1234,10 +1275,8 @@ fn an_untitled_close_that_kept_a_take_leaves_it_to_the_next_launch() {
     assert!(package.join(&rel).is_file(), "never unlinked");
     assert!(!package.join(CLOSED).exists(), "kept, so not closed");
     // The next launch, with this VizDAW dead.
-    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
-    c.wait().unwrap();
-    let dead = package.with_file_name(format!("{}-1.vizdaw", c.id()));
-    std::fs::rename(&package, &dead).unwrap();
+    as_dead(&package);
+    let dead = package;
     let into = g.dir.path().join("into");
     std::fs::write(dead.join(CLOSED), b"").unwrap();
     assert_eq!(rescue_untitled(&scratch.0, &into), None);
@@ -1576,39 +1615,40 @@ fn a_take_that_cannot_be_read_is_linked_and_not_copied() {
 }
 
 /// Preflight F1: a VizDAW that got a dead VizDAW's pid never uses its
-/// packages, nor the marks in them, whatever its session numbers are.
+/// packages, nor the marks in them, whatever its session numbers are: a
+/// session's package is always one it made itself.
 #[test]
 fn a_reused_pid_never_meets_an_old_package() {
     let g = serial(Some(FakeInput::Signals));
     let scratch = Scratch::new(&g);
-    let packages = scratch.0.join(vizdaw_ffi::media::UNTITLED_DIR);
     let pid = std::process::id();
-    // More than the sessions this binary makes; another process's start
-    // value too.
-    let old: Vec<_> = (1..=2000u32)
-        .flat_map(|n| [format!("{pid}-{n}"), format!("{pid}-18c0ffee-{n}")])
-        .map(|n| packages.join(format!("{n}.vizdaw")))
+    // This pid's, with another process's start value, and closed.
+    let old: Vec<_> = (1..=40u32)
+        .map(|n| scratch.0.join(format!("Untitled Song {n}")))
         .collect();
-    for p in &old {
+    for (n, p) in old.iter().enumerate() {
         std::fs::create_dir_all(p.join("Media/Recorded")).unwrap();
         std::fs::write(p.join("Media/Recorded/lost.caf"), b"lost").unwrap();
+        std::fs::write(
+            p.join(format!(
+                "{OWNER_PREFIX}{pid}-18c0ffee{n}@{}",
+                this_machine()
+            )),
+            b"",
+        )
+        .unwrap();
         std::fs::write(p.join(CLOSED), b"").unwrap();
     }
     let d = doc(8, false, true);
     let s = untitled(&g, d.doc.clone());
     let rel = one_take(&s, &d);
     let package = scratch_of(&rel);
-    assert!(!old.contains(&package), "{package:?}");
-    assert_eq!(
-        package
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .split('-')
-            .next(),
-        Some(pid.to_string().as_str()),
-        "the rescue reads the pid"
+    assert_eq!(package, scratch.0.join("Untitled Song 41"));
+    let mine = owners(&package);
+    assert_eq!(mine.len(), 1);
+    assert!(
+        mine[0].starts_with(&format!("{OWNER_PREFIX}{pid}-")),
+        "the rescue reads the pid: {mine:?}"
     );
     assert!(!package.join(CLOSED).exists());
     s.close().unwrap();
@@ -1617,12 +1657,254 @@ fn a_reused_pid_never_meets_an_old_package() {
         assert!(p.join("Media/Recorded/lost.caf").is_file(), "{p:?}");
         assert!(p.join(CLOSED).is_file());
     }
-    let trash = trash_names(&g.dir.path().join("Trash"));
-    assert!(!trash.iter().any(|n| n.contains("lost")), "{trash:?}");
 }
 
-/// Pre-flight I3: a take whose lane was removed while recording is kept
-/// (and said so), never trashed by the next save.
+/// The owner's answer (2026-12-04): an untitled song records into
+/// "Untitled Song <n>" of the scratch folder (the music folder's `VizDAW`
+/// in the app), the lowest free number, made when a take needs it and
+/// never one that is there already, whatever is in it.
+#[test]
+fn untitled_songs_record_into_numbered_folders_of_their_own() {
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    // Opened and closed with nothing written: no folder.
+    let s = untitled(&g, d.doc.clone());
+    s.close().unwrap();
+    assert!(!scratch.0.exists() || names(&scratch.0).is_empty());
+    let a = untitled(&g, d.doc.clone());
+    let first = take_package(&a, &d);
+    assert_eq!(first, scratch.0.join("Untitled Song 1"));
+    // The user's, empty.
+    std::fs::create_dir(scratch.0.join("Untitled Song 2")).unwrap();
+    let b = untitled(&g, d.doc.clone());
+    let second = take_package(&b, &d);
+    assert_eq!(second, scratch.0.join("Untitled Song 3"));
+    assert!(names(&scratch.0.join("Untitled Song 2")).is_empty());
+    // A second take goes into the same folder.
+    assert_eq!(take_package(&b, &d), second);
+    a.close().unwrap();
+    b.close().unwrap();
+    assert_eq!(names(&scratch.0), ["Untitled Song 2"]);
+}
+
+/// Don't Save and Save As leave no empty "Untitled Song <n>" behind; a
+/// folder holding a file of the user's stays, with that file, marked
+/// closed.
+#[test]
+fn a_closed_untitled_song_leaves_no_empty_folder() {
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    for (save_as, extra) in [(false, false), (true, false), (false, true), (true, true)] {
+        let s = untitled(&g, d.doc.clone());
+        let rel = one_take(&s, &d);
+        let package = scratch_of(&rel);
+        if extra {
+            std::fs::write(package.join("notes.txt"), b"mine").unwrap();
+        }
+        let saved = g.dir.path().join(format!("P {save_as} {extra}.vizdaw"));
+        if save_as {
+            s.save_as(saved.display().to_string()).unwrap();
+            assert!(saved.join(&rel).is_file());
+        }
+        s.close().unwrap();
+        let case = format!("save as {save_as}, extra {extra}");
+        if extra {
+            assert_eq!(std::fs::read(package.join("notes.txt")).unwrap(), b"mine");
+            assert!(package.join(CLOSED).is_file(), "{case}");
+            // Untouched: the take is in the Trash, or a copy of the saved
+            // project's.
+            assert_eq!(package.join(&rel).exists(), save_as, "{case}");
+            std::fs::remove_dir_all(&package).unwrap();
+        } else {
+            assert!(!package.exists(), "{case}");
+        }
+        assert_eq!(names(&scratch.0), Vec::<String>::new(), "{case}");
+    }
+}
+
+/// Task 11 review C1: a song done with its "Untitled Song <n>" (Save As,
+/// or a close without saving) forgets it. The number may go to another
+/// song meanwhile; a later Save As, close or recording of the first song
+/// never touches that song's folder, takes or owner file.
+#[test]
+fn a_song_done_with_its_folder_never_touches_the_next_one_of_that_number() {
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    for save_as in [true, false] {
+        let first = scratch.0.join("Untitled Song 1");
+        let a = untitled(&g, d.doc.clone());
+        assert_eq!(take_package(&a, &d), first);
+        if save_as {
+            a.save_as(g.dir.path().join("A1.vizdaw").display().to_string())
+                .unwrap();
+        } else {
+            a.close().unwrap();
+        }
+        assert!(!first.exists());
+        // Another song gets the number.
+        let b = untitled(&g, d.doc.clone());
+        assert_eq!(take_package(&b, &d), first);
+        let before = tree(&first);
+        let owner = owners(&first);
+        if save_as {
+            a.save_as(g.dir.path().join("A2.vizdaw").display().to_string())
+                .unwrap();
+        } else {
+            // A closed song records again: into a folder of its own.
+            assert_eq!(take_package(&a, &d), scratch.0.join("Untitled Song 2"));
+            a.close().unwrap();
+        }
+        let case = format!("save as {save_as}");
+        assert_eq!(tree(&first), before, "{case}");
+        assert_eq!(owners(&first), owner, "{case}");
+        assert!(!first.join(CLOSED).exists(), "{case}");
+        b.close().unwrap();
+        a.close().unwrap();
+        assert!(!first.exists(), "{case}");
+    }
+}
+
+/// Task 11 review C1, defence in depth: a close or a Save As cleans up its
+/// untitled folder only while that folder's one owner file is this
+/// VizDAW's. Here another VizDAW's owner file stands in it: nothing in it
+/// is trashed, removed or marked.
+#[test]
+fn a_cleanup_leaves_a_folder_another_vizdaw_owns() {
+    let g = serial(Some(FakeInput::Signals));
+    let _scratch = Scratch::new(&g);
+    let d = doc(8, false, true);
+    let mut other = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    for save_as in [false, true] {
+        let a = untitled(&g, d.doc.clone());
+        let package = take_package(&a, &d);
+        let mine = owners(&package);
+        std::fs::rename(
+            package.join(&mine[0]),
+            package.join(format!("{OWNER_PREFIX}{}-1", other.id())),
+        )
+        .unwrap();
+        let before = tree(&package);
+        if save_as {
+            a.save_as(g.dir.path().join("A.vizdaw").display().to_string())
+                .unwrap();
+        }
+        a.close().unwrap();
+        assert_eq!(tree(&package), before, "save as {save_as}");
+        assert!(!package.join(CLOSED).exists());
+        std::fs::remove_dir_all(&package).unwrap();
+    }
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+/// Final review C2: the user deletes a live untitled folder, and another
+/// song makes the same number again (same name, same owner file: one
+/// VizDAW). The first song's next recording, its close without saving and
+/// its Save As never touch the other song's folder: a song uses and cleans
+/// up only the very folder it made.
+#[test]
+fn a_deleted_folder_whose_number_another_song_took_is_left_alone() {
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    deleted_folder_reused(&g, &scratch);
+}
+
+/// The same where the new folder gets the deleted one's device and inode
+/// back, as on ext4 (final re-review): the folders are told apart by the
+/// owner file each song made, not by the inode.
+#[test]
+fn a_reused_number_is_told_apart_where_the_inode_comes_back() {
+    struct Reused;
+    impl Drop for Reused {
+        fn drop(&mut self) {
+            vizdaw_ffi::media::set_inode_reused(false);
+        }
+    }
+    let g = serial(Some(FakeInput::Signals));
+    let scratch = Scratch::new(&g);
+    vizdaw_ffi::media::set_inode_reused(true);
+    let _reused = Reused;
+    deleted_folder_reused(&g, &scratch);
+}
+
+/// Song A's "Untitled Song 1" is deleted and song B makes it again; A's
+/// recording, close without saving and Save As leave B's folder alone.
+fn deleted_folder_reused(g: &Serial, scratch: &Scratch) {
+    let d = doc(8, false, true);
+    for step in ["record", "close", "save as"] {
+        let first = scratch.0.join("Untitled Song 1");
+        let a = untitled(g, d.doc.clone());
+        assert_eq!(take_package(&a, &d), first);
+        std::fs::remove_dir_all(&first).unwrap();
+        let b = untitled(g, d.doc.clone());
+        assert_eq!(take_package(&b, &d), first);
+        let (before, owner) = (tree(&first), owners(&first));
+        match step {
+            "record" => assert_eq!(take_package(&a, &d), scratch.0.join("Untitled Song 2")),
+            "close" => a.close().unwrap(),
+            _ => {
+                let saved = g.dir.path().join(format!("{step}.vizdaw"));
+                a.save_as(saved.display().to_string()).unwrap();
+            }
+        }
+        assert_eq!(tree(&first), before, "{step}");
+        assert_eq!(owners(&first), owner, "{step}");
+        assert!(!first.join(CLOSED).exists(), "{step}");
+        a.close().unwrap();
+        assert_eq!(tree(&first), before, "{step}");
+        b.close().unwrap();
+        assert_eq!(names(&scratch.0), Vec::<String>::new(), "{step}");
+    }
+}
+
+/// Every file under `dir` with its bytes, but the overview cache, which
+/// the song's own overview worker fills when it gets to it.
+fn tree(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name() == ".overviews" {
+            continue;
+        }
+        if e.file_type().unwrap().is_dir() {
+            out.extend(tree(&e.path()));
+        } else {
+            out.insert(e.path(), std::fs::read(e.path()).unwrap());
+        }
+    }
+    out
+}
+
+/// The package of a new take of lane "Mic" in untitled `s` (two sessions'
+/// takes may have the same name).
+fn take_package(s: &Session, d: &Doc) -> std::path::PathBuf {
+    let rel = one_take(s, d);
+    let m = s
+        .media()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.path == rel)
+        .unwrap();
+    let file = std::path::PathBuf::from(s.media_file(m.id).unwrap());
+    file.ancestors().nth(3).unwrap().to_path_buf()
+}
+
+/// The names directly in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
 #[test]
 fn a_take_whose_lane_was_removed_is_kept_and_reported() {
     use vizdaw_ffi::edit::{EditCommand, LaneEdit};
@@ -1754,6 +2036,8 @@ fn stream_misses_while_recording_are_counted() {
     )
     .unwrap();
     let s = untitled(&g, b.finish());
+    // The file goes where the document names it, in the package.
+    s.debug_make_scratch().unwrap();
     click(Path::new(&s.media_file(media.0).unwrap()), 480_000, 12_000);
     s.recheck_media().unwrap();
     let st = s.record_state().unwrap();

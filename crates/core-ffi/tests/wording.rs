@@ -272,6 +272,7 @@ fn no_refusal_or_undo_text_says_lane() {
         "core-control",
         "core-engine",
         "core-io",
+        "platform-linux",
         "platform-macos",
     ] {
         rust_files(&root.join(d).join("src"), &mut files);

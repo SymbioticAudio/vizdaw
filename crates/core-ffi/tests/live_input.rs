@@ -26,6 +26,8 @@ fn serial(input: Option<FakeInput>) -> MutexGuard<'static, ()> {
     force_offline();
     set_fake_input(input);
     vizdaw_ffi::host::set_midi_connect_failure(None);
+    vizdaw_ffi::host::set_fake_input_rate(0.0);
+    vizdaw_ffi::host::debug_input_open_delay(None);
     reset_host();
     g
 }
@@ -681,5 +683,117 @@ fn input_levels_clear_on_read_and_end_with_the_input() {
         assert!(Instant::now() < until, "levels outlived the input");
         std::thread::sleep(Duration::from_millis(20));
     }
+    s.close().unwrap();
+}
+
+/// The 48 kHz demo with audio, "Loop" on audio input 1, the engine
+/// taken: the session, its song and that track.
+fn loop_on_input() -> (Arc<Session>, u64, u64) {
+    let s = Session::new_demo_audio().unwrap();
+    let seq = song(&s);
+    let lp = lane(&s, seq, "Loop").id;
+    edit(
+        &s,
+        LaneEdit::SetInput {
+            seq,
+            lane: lp,
+            input: Some(LaneInputRow::Audio {
+                first: 0,
+                stereo: false,
+                return_of: None,
+            }),
+        },
+    )
+    .unwrap();
+    take_engine(&s, seq);
+    assert_eq!(s.transport().unwrap().sample_rate, 48_000.0);
+    (s, seq, lp)
+}
+
+/// Polls the transport 20 times, 10 ms apart (each poll handles the
+/// device's events).
+fn poll(s: &Session) {
+    for _ in 0..20 {
+        s.transport().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Arms `lane` and polls: how many hosts were made meanwhile. Then
+/// disarms it and polls again.
+fn rebuilds_while_armed(s: &Session, seq: u64, lane: u64) -> u64 {
+    let created = vizdaw_ffi::host::hosts_created();
+    arm(s, seq, lane);
+    settle(s);
+    let made = vizdaw_ffi::host::hosts_created() - created;
+    disarm(s, seq, lane);
+    settle(s);
+    made
+}
+
+/// Polls until no input thread is at work, then polls once more.
+fn settle(s: &Session) {
+    let until = Instant::now() + common::wait_limit();
+    poll(s);
+    while vizdaw_ffi::host::debug_input_job() {
+        assert!(Instant::now() < until, "the input thread never finished");
+        poll(s);
+    }
+    poll(s);
+}
+
+/// H3 Task 9 review I1: an input open that lands on another rate than the
+/// host runs at (an input device that drives the graph at its own rate)
+/// is reported, and the host is rebuilt. The rebuilt host opens
+/// output-only at the old rate again and its input open lands on the same
+/// pair: that is not reported again, so it is one rebuild, not one per
+/// poll while the track stays armed.
+#[test]
+fn an_input_open_at_another_rate_rebuilds_once() {
+    let _g = serial(Some(FakeInput::Signals));
+    let (s, seq, lp) = loop_on_input();
+    vizdaw_ffi::host::set_fake_input_rate(44_100.0);
+    let rebuilds = rebuilds_while_armed(&s, seq, lp);
+    assert_eq!(rebuilds, 1, "one rebuild for the one change");
+    assert_eq!(s.transport().unwrap().sample_rate, 48_000.0);
+    vizdaw_ffi::host::set_fake_input_rate(0.0);
+    s.close().unwrap();
+}
+
+/// H3 Task 9 re-review I1: the pair a rebuild carries holds back only
+/// its own input open. The same change coming back later (the track
+/// armed again) is reported again, and again rebuilds once.
+#[test]
+fn the_same_rate_change_coming_back_is_reported_again() {
+    let _g = serial(Some(FakeInput::Signals));
+    let (s, seq, lp) = loop_on_input();
+    vizdaw_ffi::host::set_fake_input_rate(44_100.0);
+    assert_eq!(rebuilds_while_armed(&s, seq, lp), 1, "the first time");
+    assert_eq!(
+        rebuilds_while_armed(&s, seq, lp),
+        1,
+        "and once more when it comes back"
+    );
+    vizdaw_ffi::host::set_fake_input_rate(0.0);
+    s.close().unwrap();
+}
+
+/// H3 Task 9 re-review m3: the same through the input thread (an input
+/// open that takes time, finished by `finish_job`): one rebuild, whose
+/// own input open is held back, each time the change comes.
+#[test]
+fn an_input_thread_open_at_another_rate_rebuilds_once() {
+    let _g = serial(Some(FakeInput::Signals));
+    let (s, seq, lp) = loop_on_input();
+    vizdaw_ffi::host::set_fake_input_rate(44_100.0);
+    vizdaw_ffi::host::debug_input_open_delay(Some(Duration::from_millis(30)));
+    assert_eq!(rebuilds_while_armed(&s, seq, lp), 1, "the first time");
+    assert_eq!(
+        rebuilds_while_armed(&s, seq, lp),
+        1,
+        "and when it comes back"
+    );
+    vizdaw_ffi::host::debug_input_open_delay(None);
+    vizdaw_ffi::host::set_fake_input_rate(0.0);
     s.close().unwrap();
 }

@@ -1321,6 +1321,7 @@ dependencies = [
  "core-surface",
  "core-synth",
  "libc",
+ "platform-linux",
  "platform-macos",
  "proptest",
  "serde",
@@ -4493,6 +4494,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "platform-linux"
+version = "26.0.0"
+dependencies = [
+ "core-engine",
+ "core-synth",
+ "libc",
+ "libloading",
+ "rtrb",
+ "serde_json",
+ "tempfile",
+ "zbus",
+]
+
+[[package]]
 name = "platform-macos"
 version = "26.0.0"
 dependencies = [
@@ -6627,6 +6642,7 @@ dependencies = [
  "core-media",
  "core-model",
  "image",
+ "platform-linux",
  "serde_json",
  "tempfile",
  "test-plugins",
@@ -6697,6 +6713,7 @@ dependencies = [
  "core-host",
  "core-media",
  "core-model",
+ "platform-linux",
  "platform-macos",
  "test-plugins",
 ]

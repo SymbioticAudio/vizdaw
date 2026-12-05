@@ -1,5 +1,6 @@
 //! The surfaces' port transport (plan 5f-1 Ruling 10): the fake one in
-//! test builds and offline, CoreMIDI on macOS live builds, none elsewhere.
+//! test builds and offline, the system's MIDI (CoreMIDI on macOS, the ALSA
+//! sequencer on Linux) in live builds, none elsewhere.
 
 use core_engine::backend::MidiPortInfo;
 use core_engine::ports::match_port;
@@ -15,10 +16,11 @@ pub(crate) trait Ports: Send {
     /// Sends one message to destination `port`; false when it could not
     /// (the port is gone or its queue is full).
     fn send(&mut self, port: &str, bytes: &[u8]) -> bool;
-    /// The sources present (as of the last [`Ports::refresh`] for
-    /// CoreMIDI).
+    /// The sources present (as of the last [`Ports::refresh`] for the
+    /// system's MIDI).
     fn sources(&self) -> Vec<MidiPortInfo>;
-    /// The destinations present (as of the last refresh for CoreMIDI).
+    /// The destinations present (as of the last refresh for the system's
+    /// MIDI).
     fn destinations(&self) -> Vec<MidiPortInfo>;
     /// Looks at the system again: connects new sources, forgets gone ones,
     /// reopens outputs.
@@ -34,7 +36,7 @@ pub(crate) trait Ports: Send {
 /// The fake transport (Ruling 10): every port the surfaces use is present
 /// unless [`FakePorts::set_missing`] says otherwise; sends are recorded.
 /// With stale lists on, `sources()` and `destinations()` answer what the
-/// last `refresh()` saw, as CoreMIDI's listener does.
+/// last `refresh()` saw, as the system's listener does.
 #[derive(Debug, Default)]
 pub(crate) struct FakePorts {
     /// The names the surfaces use.
@@ -156,11 +158,17 @@ impl Ports for FakePorts {
 
 /// No MIDI on this platform: no sources, no destinations, so every
 /// surface reads Disconnected.
-#[cfg(all(not(target_os = "macos"), not(feature = "test-hooks")))]
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "linux")),
+    not(feature = "test-hooks")
+))]
 #[derive(Debug, Default)]
 pub(crate) struct NoPorts;
 
-#[cfg(all(not(target_os = "macos"), not(feature = "test-hooks")))]
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "linux")),
+    not(feature = "test-hooks")
+))]
 impl Ports for NoPorts {
     fn send(&mut self, _port: &str, _bytes: &[u8]) -> bool {
         false
@@ -177,16 +185,22 @@ impl Ports for NoPorts {
     fn refresh(&mut self) {}
 }
 
-#[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
-pub(crate) use live::CoreMidiPorts;
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    not(feature = "test-hooks")
+))]
+pub(crate) use live::SystemPorts;
 
-#[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    not(feature = "test-hooks")
+))]
 mod live {
     use super::Ports;
+    use crate::platform::midi::{MidiSystem, SourceListener, list_destination_refs};
     use core_engine::backend::{MidiBackend, MidiOut, MidiPortInfo};
     use core_engine::input::SourceKey;
     use core_engine::ports::match_port;
-    use platform_macos::midi::{MidiSystem, SourceListener, list_destination_refs};
     use std::collections::BTreeMap;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::Ordering;
@@ -198,27 +212,30 @@ mod live {
     /// Each source's full name, and its short one while that means it too.
     type Names = BTreeMap<SourceKey, (String, Option<String>)>;
 
-    /// CoreMIDI (Ruling 10): a [`SourceListener`] for input, whose sink
+    /// The system's MIDI (Ruling 10): a [`SourceListener`] for input, whose sink
     /// queues each message under its source's name, and a [`MidiSystem`]
     /// whose destinations are opened on first send. Either half that could
     /// not be created is retried at the next refresh.
-    pub(crate) struct CoreMidiPorts {
+    pub(crate) struct SystemPorts {
         listener: Option<SourceListener>,
         system: Option<MidiSystem>,
         /// Source key → names, for the sink (`try_read`: it never waits).
         names: Arc<RwLock<Names>>,
-        /// The destinations the last refresh saw, with their endpoint refs.
+        /// The destinations the last refresh saw, with their endpoint refs
+        /// (on Linux the port's address).
         dests: Vec<(u32, MidiPortInfo)>,
         /// The outputs opened, by the name asked for, with the endpoint ref and the
         /// destination they opened (review M1: keyed on the ref, which a
-        /// re-created endpoint changes).
+        /// re-created endpoint changes on macOS; on Linux a device plugged
+        /// in again keeps its address, and its output subscribes to it
+        /// again by itself, preflight F4).
         outs: BTreeMap<String, (u32, MidiPortInfo, Box<dyn MidiOut>)>,
     }
 
-    impl CoreMidiPorts {
+    impl SystemPorts {
         /// Creates the client and connects every source present now.
-        pub(crate) fn new() -> CoreMidiPorts {
-            let mut p = CoreMidiPorts {
+        pub(crate) fn new() -> SystemPorts {
+            let mut p = SystemPorts {
                 listener: None,
                 system: None,
                 names: Arc::new(RwLock::new(BTreeMap::new())),
@@ -229,10 +246,10 @@ mod live {
             p
         }
 
-        /// The sink: CoreMIDI's thread; looks up and pushes, never waits,
-        /// never unwinds into CoreMIDI. A message lost to a name-map rewrite
+        /// The sink: the system's MIDI thread; looks up and pushes, never
+        /// waits, never unwinds into it. A message lost to a name-map rewrite
         /// is counted (review M3).
-        fn sink(names: Arc<RwLock<Names>>) -> platform_macos::midi::SourceSink {
+        fn sink(names: Arc<RwLock<Names>>) -> crate::platform::midi::SourceSink {
             Box::new(move |key, host_ns, bytes| {
                 let _ = catch_unwind(AssertUnwindSafe(|| match names.try_read() {
                     Ok(n) => {
@@ -248,7 +265,7 @@ mod live {
         }
     }
 
-    impl Ports for CoreMidiPorts {
+    impl Ports for SystemPorts {
         fn send(&mut self, port: &str, bytes: &[u8]) -> bool {
             if !self.outs.contains_key(port) {
                 let found = match_port(port, &self.destinations()).index();

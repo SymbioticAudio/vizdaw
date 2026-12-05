@@ -7,13 +7,12 @@
 //! stand in for the device's slowness, the prompt and a busy interface:
 //! no device is opened and no microphone asked.
 
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 #![recursion_limit = "256"]
 
 mod common;
 
 use core_engine::offline::FakeInput;
-use platform_macos::permission::DENIED_MESSAGE;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vizdaw_ffi::host::{
@@ -21,6 +20,7 @@ use vizdaw_ffi::host::{
     debug_microphone_prompt_limit, force_offline, reset_host, set_fake_input,
     set_fake_microphone_denied, set_fake_microphone_prompt,
 };
+use vizdaw_ffi::platform::permission::DENIED_MESSAGE;
 use vizdaw_ffi::{EditCommand, LaneEdit, LaneInputRow, LaneRow, RecordSpecRow, Session, VizError};
 
 static SERIAL: Mutex<()> = Mutex::new(());

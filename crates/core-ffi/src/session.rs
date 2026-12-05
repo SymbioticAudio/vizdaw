@@ -655,11 +655,22 @@ impl Inner {
         Ok(())
     }
 
-    /// The media root: the package, or the untitled scratch package.
+    /// The media root: the package, or the untitled scratch package (a
+    /// path nothing is written to until [`Inner::made_root`] made it).
     fn root(&self, id: u64) -> std::path::PathBuf {
         self.path
             .clone()
             .unwrap_or_else(|| crate::media::scratch_root(id))
+    }
+
+    /// [`Inner::root`] for what writes into it: an untitled session's
+    /// package is made now, when it has none yet
+    /// ([`crate::media::make_scratch_root`]).
+    fn made_root(&self, id: u64) -> Result<std::path::PathBuf, VizError> {
+        match &self.path {
+            Some(p) => Ok(p.clone()),
+            None => crate::media::make_scratch_root(id),
+        }
     }
 
     /// Where this document's Co-Producer copies go (plan 8a Ruling 9,
@@ -2303,7 +2314,7 @@ impl Session {
                 )
             }));
             let s = Session::with(doc, None, false)?;
-            let root = crate::media::scratch_root(s.id);
+            let root = crate::media::make_scratch_root(s.id)?;
             let mut problems = left_out;
             for rel in files {
                 let to = root.join(&rel);
@@ -2504,50 +2515,12 @@ impl Session {
                 // does not carry them, so their next apply says they are
                 // gone. So do its recordings the project did not carry
                 // (ruling F-1; spec §6.5): those it carried were copied
-                // into the new package. A titled session has no scratch
-                // package.
-                let scratch = crate::media::scratch_root(self.id);
-                let root = inner.root(self.id);
-                let trash = crate::retention::trash_dir(inner.trash_dir.as_deref());
-                let mut carried: std::collections::BTreeSet<String> = inner
-                    .history
-                    .referenced_media_anywhere()
-                    .into_keys()
-                    .collect();
-                carried.extend(inner.recorded_keep());
-                let recorded = crate::record::RECORDED_DIR;
-                let edits = crate::external::trash_files_in(
-                    &scratch.join(crate::external::EDITS_DIR),
-                    trash.as_deref(),
-                    &crate::external::partial,
-                );
-                // Media only the scratch package holds: recordings the Trash
-                // refused, and files the project names that the save could
-                // not read (slice 10r).
-                let only_here = crate::external::trash_files_in(
-                    &scratch.join(recorded),
-                    trash.as_deref(),
-                    &|name| carried.contains(&format!("{recorded}/{name}")),
-                ) + carried
-                    .iter()
-                    .filter(|rel| !root.join(rel).is_file() && !gone(&scratch.join(rel)))
-                    .count();
-                let left = edits + only_here;
-                if left > 0 {
-                    inner.news.problems.push(format!(
-                        "{left} recordings or edit copies were left in {}.",
-                        scratch.display()
-                    ));
-                } else if let Err(e) = std::fs::remove_dir_all(&scratch)
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    eprintln!("VizDAW: {}: not removed ({e})", scratch.display());
-                }
-                // The takes still in it are copies of the saved project's:
-                // no later launch offers them as lost. Not when one is only
-                // here: nothing else would move it to safety.
-                if only_here == 0 && scratch.is_dir() {
-                    crate::media::mark_closed(&scratch);
+                // into the new package. A session has a package only from
+                // its first write until a Save As or a close takes it here
+                // (Task 11 review C1): the number may go to another song
+                // after that.
+                if let Some((scratch, owner)) = crate::media::take_scratch_root(self.id) {
+                    done_with_scratch(&mut inner, self.id, &scratch, &owner);
                 }
                 inner.reload_host(self.id);
                 self.mark(&mut inner);
@@ -3605,7 +3578,7 @@ impl Session {
     }
 
     /// "New MIDI Destination…" (plan 5d-1 Ruling 25): a destination named
-    /// `name` playing CoreMIDI destination `port` on `channel` (0–15), one
+    /// `name` playing MIDI destination `port` on `channel` (0–15), one
     /// undo step "Add Destination". `Model` for an empty or over-long name
     /// or port (1–255 characters, no control characters), a port
     /// [`crate::host::midi_destination_ports`] does not list (matched as
@@ -4310,8 +4283,13 @@ impl Session {
                 }
             }
             host::forget_media(self.id);
-            if inner.path.is_none() {
-                let scratch = crate::media::scratch_root(self.id);
+            // An untitled session that never wrote a file has no package.
+            // Forgotten: a recording after the close makes a new one, and
+            // the number may go to another song (Task 11 review C1). Only
+            // a folder this VizDAW still owns is cleaned up.
+            if inner.path.is_none()
+                && let Some((scratch, owner)) = crate::media::take_scratch_root(self.id)
+            {
                 // Recordings are never unlinked: an untitled project's go
                 // to the Trash before its scratch package is removed
                 // (plan 5c Ruling 15).
@@ -4330,8 +4308,24 @@ impl Session {
                 ] {
                     left += crate::external::trash_files_in(&scratch.join(d), dir.as_deref(), skip);
                 }
+                // The media the song's history names is VizDAW's to remove
+                // with the package (imports, bounces, conversions). The
+                // package is in the music folder: anything else in it, a
+                // file of the user's, keeps it, untouched (owner
+                // 2026-12-04).
+                let media: std::collections::BTreeSet<String> = inner
+                    .history
+                    .referenced_media_anywhere()
+                    .into_keys()
+                    .collect();
                 if left == 0 {
-                    let _ = std::fs::remove_dir_all(scratch);
+                    if !crate::media::remove_package(&scratch, &owner, &|rel| media.contains(rel)) {
+                        eprintln!(
+                            "VizDAW: {} was kept: it holds files VizDAW did not make",
+                            scratch.display()
+                        );
+                        crate::media::mark_closed(&scratch);
+                    }
                 } else {
                     // Never unlinked (pre-flight I2): the package stays.
                     eprintln!(
@@ -4516,6 +4510,13 @@ impl Session {
     /// the Trash (test hook; `None`: back to the default).
     pub fn debug_set_trash_dir(&self, dir: Option<String>) {
         self.lock_inner().trash_dir = dir.map(PathBuf::from);
+    }
+
+    /// Makes this untitled session's package now, as its first write would
+    /// (test hook: a test that puts a file where the document names it).
+    pub fn debug_make_scratch(&self) -> Result<String, VizError> {
+        let root = self.lock_inner().made_root(self.id)?;
+        Ok(root.to_string_lossy().into_owned())
     }
 
     /// Makes the overview worker's next task panic (test hook, preflight
@@ -6087,12 +6088,67 @@ impl Drop for Session {
             drop_held_merge(&mut inner, self.id);
         }
         release_packages(self.id);
+        // An untitled package left here (no `close`) keeps its owner file:
+        // the next launch's rescue looks at it.
+        crate::media::forget_scratch(self.id);
         if let Some(k) = key {
             recovery::closed(&k, self.id);
         }
         // The engine goes first when this session's plugin host feeds it;
         // queued if a plugin call is running (re-entrancy, plugins.rs).
         plugins::close_session(self.id);
+    }
+}
+
+/// After a Save As of an untitled session: what its package `scratch`
+/// holds that the saved project does not carry goes to the Trash, and
+/// the package goes when what is left is VizDAW's own or in the saved
+/// project ([`crate::media::remove_package`]).
+/// `owner` is its owner file's name: [`crate::media::take_scratch_root`]
+/// gives the package only while it is still the one the session made.
+fn done_with_scratch(inner: &mut Inner, id: u64, scratch: &Path, owner: &str) {
+    let root = inner.root(id);
+    let trash = crate::retention::trash_dir(inner.trash_dir.as_deref());
+    let mut carried: std::collections::BTreeSet<String> = inner
+        .history
+        .referenced_media_anywhere()
+        .into_keys()
+        .collect();
+    carried.extend(inner.recorded_keep());
+    let recorded = crate::record::RECORDED_DIR;
+    let edits = crate::external::trash_files_in(
+        &scratch.join(crate::external::EDITS_DIR),
+        trash.as_deref(),
+        &crate::external::partial,
+    );
+    // Media only the scratch package holds: recordings the Trash
+    // refused, and files the project names that the save could
+    // not read (slice 10r).
+    let only_here =
+        crate::external::trash_files_in(&scratch.join(recorded), trash.as_deref(), &|name| {
+            carried.contains(&format!("{recorded}/{name}"))
+        }) + carried
+            .iter()
+            .filter(|rel| !root.join(rel).is_file() && !gone(&scratch.join(rel)))
+            .count();
+    let left = edits + only_here;
+    // What the saved project has a copy of is VizDAW's to
+    // remove; anything else, a file of the user's, keeps the
+    // package (owner 2026-12-04).
+    let copied = |rel: &str| carried.contains(rel) && root.join(rel).is_file();
+    if left > 0 {
+        inner.news.problems.push(format!(
+            "{left} recordings or edit copies were left in {}.",
+            scratch.display()
+        ));
+    } else {
+        crate::media::remove_package(scratch, owner, &copied);
+    }
+    // The takes still in it are copies of the saved project's:
+    // no later launch offers them as lost. Not when one is only
+    // here: nothing else would move it to safety.
+    if only_here == 0 && scratch.is_dir() {
+        crate::media::mark_closed(scratch);
     }
 }
 
@@ -8137,7 +8193,12 @@ impl Session {
                 "arm a track that has an input to record",
             ));
         }
-        let root = inner.root(self.id);
+        // Takes are files: an untitled song's package is made for them.
+        let root = if audio.is_empty() {
+            inner.root(self.id)
+        } else {
+            inner.made_root(self.id)?
+        };
         if !audio.is_empty() {
             match crate::record::free_bytes(&root) {
                 Some(f) if f < LOW_DISK_STOP => {
@@ -11258,7 +11319,7 @@ impl Session {
                     doc.lane(SeqId(t.seq), LaneId(l))?;
                 }
             }
-            let root = inner.root(self.id);
+            let root = inner.made_root(self.id)?;
             let format = inner.doc().settings().format;
             let reserved = inner.reserved_names();
             inner.spawn_job(crate::jobs::JobKindRow::Import, move |progress, cancel| {
@@ -11388,7 +11449,12 @@ impl Session {
                 .map(|m| m.name.clone())
                 .collect();
             let items = convert_list(&inner, self.id, |_| true);
-            let root = inner.root(self.id);
+            // Converted files are written only when there is media.
+            let root = if items.is_empty() {
+                inner.root(self.id)
+            } else {
+                inner.made_root(self.id)?
+            };
             let reserved = inner.reserved_names();
             inner.spawn_job(crate::jobs::JobKindRow::Format, move |progress, cancel| {
                 if !blocked.is_empty() {
@@ -11437,7 +11503,11 @@ impl Session {
                 )
             });
             let f = inner.doc().settings().format;
-            let root = inner.root(self.id);
+            let root = if items.is_empty() {
+                inner.root(self.id)
+            } else {
+                inner.made_root(self.id)?
+            };
             let reserved = inner.reserved_names();
             inner.spawn_job(crate::jobs::JobKindRow::Convert, move |progress, cancel| {
                 convert_files(
@@ -11804,7 +11874,8 @@ impl Session {
                 opts,
                 dest,
                 replace: req.replace,
-                root: inner.root(self.id),
+                // The job keeps a snapshot there (`Interchange/`).
+                root: inner.made_root(self.id)?,
                 project_id,
                 export_id: crate::project_id::fresh(),
                 exported_at,
@@ -11892,7 +11963,7 @@ impl Session {
             let (cancel_at, free) = (None, None);
             let job = crate::dawproject::ImportJob {
                 path,
-                root: inner.root(self.id),
+                root: inner.made_root(self.id)?,
                 format: inner.doc().settings().format,
                 reserved: inner.reserved_names(),
                 installed,
@@ -12027,7 +12098,7 @@ impl Session {
             let job = crate::aaf::AafImportJob {
                 io: crate::dawproject::ImportJob {
                     path,
-                    root: inner.root(self.id),
+                    root: inner.made_root(self.id)?,
                     format: inner.doc().settings().format,
                     reserved: inner.reserved_names(),
                     installed: Default::default(),
@@ -12071,7 +12142,7 @@ impl Session {
             let (cancel_at, free) = (None, None);
             let job = crate::dawproject::ImportJob {
                 path,
-                root: inner.root(self.id),
+                root: inner.made_root(self.id)?,
                 format: inner.doc().settings().format,
                 reserved: inner.reserved_names(),
                 installed: Default::default(),
@@ -12129,7 +12200,7 @@ impl Session {
             let job = crate::dawproject::MergeJob {
                 io: crate::dawproject::ImportJob {
                     path,
-                    root: inner.root(self.id),
+                    root: inner.made_root(self.id)?,
                     format: inner.doc().settings().format,
                     reserved: inner.reserved_names(),
                     installed,
@@ -12357,7 +12428,8 @@ impl Session {
                     return Err(crate::events::bad(crate::external::OFFLINE));
                 }
                 let format = inner.doc().settings().format;
-                let root = inner.root(self.id);
+                // The edit copy goes into `Media/Edits`.
+                let root = inner.made_root(self.id)?;
                 let item = inner
                     .doc()
                     .media()
@@ -12526,7 +12598,7 @@ impl Session {
             // Imported under the core's spelling.
             let p = copy.abs.clone();
             inner.media_jobs_idle()?;
-            let root = inner.root(self.id);
+            let root = inner.made_root(self.id)?;
             let format = inner.doc().settings().format;
             let reserved = inner.reserved_names();
             let stem = p
@@ -12736,7 +12808,8 @@ impl Session {
         })?;
         self.capture_all(inner)?;
         let doc = with_params(inner.doc().clone(), sent);
-        let root = inner.root(self.id);
+        // The bounce's files are imported into the root.
+        let root = inner.made_root(self.id)?;
         let format = doc.settings().format;
         // MIDI files only render nothing: no copies.
         let copies = if mixer::slot_ids(&doc).is_empty() || plan.sources() == 0 {
@@ -12940,7 +13013,8 @@ impl Session {
             let mut inner = self.lock_inner();
             self.apply_jobs_after_edit(&mut inner);
             inner.media_jobs_idle()?;
-            let root = inner.root(self.id);
+            // A relinked file is imported into the root.
+            let root = inner.made_root(self.id)?;
             let format = inner.doc().settings().format;
             let named = inner.named_media();
             let unapplied = inner.jobs.unapplied();
@@ -13012,6 +13086,8 @@ impl Session {
             if lost.is_empty() {
                 return Err(crate::events::bad("no media item is missing"));
             }
+            // What is found is imported into the root.
+            let root = inner.made_root(self.id)?;
             let format = inner.doc().settings().format;
             let named = inner.named_media();
             let unapplied = inner.jobs.unapplied();

@@ -54,6 +54,52 @@ fn same_rate(a: f64, b: f64) -> bool {
     (a - b).abs() <= 0.5
 }
 
+/// Reports a reopen that landed on another rate than the engine runs at
+/// (`running`; the system forced a new one meanwhile) into the host's
+/// `injected` events: the stream that would have reported it went with the
+/// reopen, and the new one starts from the new rate. The next poll
+/// rebuilds the host at it, with the regions muted when it is not the
+/// project's (H3 Task 8 review Minor 1).
+///
+/// A report sets `reported`, the pair the rebuild carries. A rebuild
+/// opens output-only and its input open comes after; when the two shapes
+/// land on different rates (an input device that drives the graph at its
+/// own rate) every input open would report the same change and every
+/// report rebuild (H3 Task 9 review I1). So the rebuilt host holds the
+/// carried pair back for its own input open only (`held`, taken by the
+/// first open, dropped when that open is done): that open lands on it and
+/// is not reported, and the host runs at the output's rate as it did
+/// before reopens were reported. The same change coming back later is
+/// reported again, and again rebuilds once (re-review I1).
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-hooks"))]
+fn note_reopened_rate(
+    injected: &mut Vec<BackendEvent>,
+    reported: &mut Option<(f64, f64)>,
+    held: &mut Option<(f64, f64)>,
+    running: f64,
+    opened: f64,
+) {
+    let known = |(r, o): (f64, f64)| same_rate(r, running) && same_rate(o, opened);
+    if same_rate(opened, running) || held.take().is_some_and(known) {
+        return;
+    }
+    *reported = Some((running, opened));
+    injected.push(BackendEvent::SampleRateChanged(opened));
+}
+
+/// The rate offline input opens land on (test hook, 0: the host's): an
+/// input device that drives the graph at its own rate (H3 Task 9 review
+/// I1).
+#[cfg(feature = "test-hooks")]
+static FAKE_INPUT_RATE_BITS: AtomicU64 = AtomicU64::new(0);
+
+/// Makes offline input opens from now on land at `rate` (test hook), at
+/// once or on the input thread; 0: at the host's rate.
+#[cfg(feature = "test-hooks")]
+pub fn set_fake_input_rate(rate: f64) {
+    FAKE_INPUT_RATE_BITS.store(rate.to_bits(), Ordering::Relaxed);
+}
+
 /// The rate a host for `doc` asks the device for: the project rate.
 fn project_rate(doc: &Document) -> f64 {
     f64::from(doc.settings().format.sample_rate)
@@ -79,7 +125,7 @@ fn measuring_busy() -> VizError {
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 
 /// The session holding the engine (0: none), copied from the host slot
-/// each time its lock is let go, so CoreMIDI's thread reads it without a
+/// each time its lock is let go, so the MIDI thread reads it without a
 /// lock (plan 5f-1 ruling F-1: the claims take the holder's learned
 /// messages out of its lanes).
 static HOLDER: AtomicU64 = AtomicU64::new(0);
@@ -113,7 +159,7 @@ fn lock_host() -> HostGuard {
 }
 
 /// The session holding the engine now, without a lock (0: none): for
-/// CoreMIDI's thread (ruling F-1).
+/// the system's MIDI thread (ruling F-1).
 pub(crate) fn holder_now() -> u64 {
     HOLDER.load(Ordering::Relaxed)
 }
@@ -236,7 +282,7 @@ fn offline_input(
     }
 }
 
-/// Where the CoreMIDI sources' messages go: the installed host's engine
+/// Where the MIDI sources' messages go: the installed host's engine
 /// (spec §6.6; set by `install`, Task 12 review M1).
 static MIDI_TO: Mutex<Option<MidiSender>> = Mutex::new(None);
 
@@ -248,26 +294,26 @@ static HELD: HeldKeys = HeldKeys::new();
 static REMATCH: AtomicBool = AtomicBool::new(false);
 
 /// Source messages dropped because `MIDI_TO` was busy (pre-flight M8:
-/// CoreMIDI's thread never waits for it).
+/// the system's MIDI thread never waits for it).
 static MIDI_SOURCE_DROPS: AtomicU64 = AtomicU64::new(0);
 
-/// The record listener on the CoreMIDI sources (plan 5c Task 12): one
+/// The record listener on the MIDI sources (plan 5c Task 12): one
 /// client and port per process, reconnected, never recreated (pre-flight
 /// M7). Live builds only.
-#[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
-static SOURCES: Mutex<Option<platform_macos::midi::SourceListener>> = Mutex::new(None);
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    not(feature = "test-hooks")
+))]
+static SOURCES: Mutex<Option<crate::platform::midi::SourceListener>> = Mutex::new(None);
 
-/// A message from CoreMIDI source `port` at `host_ns` for the engine. It
-/// runs on CoreMIDI's high-priority thread, so it never blocks or
-/// allocates: a busy `MIDI_TO` drops the message and counts it
-/// (pre-flight M8), and the sender itself only tries its lock.
-#[cfg_attr(
-    all(not(target_os = "macos"), not(feature = "test-hooks")),
-    allow(dead_code)
-)]
+/// A message from MIDI source `port` at `host_ns` for the engine. It runs
+/// on the system's high-priority MIDI thread (CoreMIDI's; the sequencer
+/// listener's on Linux), so it never blocks or allocates: a busy
+/// `MIDI_TO` drops the message and counts it (pre-flight M8), and the
+/// sender itself only tries its lock.
 fn midi_from_source(port: SourceKey, host_ns: u64, bytes: &[u8]) {
-    // A panic must not unwind into CoreMIDI (final review T8 m4: this now
-    // runs the surfaces' claims).
+    // A panic must not unwind into the system's MIDI thread (final review
+    // T8 m4: this now runs the surfaces' claims).
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Surface ports and learned messages stay out of the lanes (plan
         // 5f-1 Ruling 17).
@@ -304,20 +350,26 @@ pub fn midi_source_drops() -> u64 {
 
 /// SysEx the record listener dropped for being over its bound (Task 12
 /// review M4).
-#[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    not(feature = "test-hooks")
+))]
 fn listener_drops() -> u64 {
     lock(&SOURCES)
         .as_ref()
-        .map_or(0, platform_macos::midi::SourceListener::dropped)
+        .map_or(0, crate::platform::midi::SourceListener::dropped)
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "test-hooks"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "linux")),
+    feature = "test-hooks"
+))]
 fn listener_drops() -> u64 {
     0
 }
 
-/// Hands `bytes` to the engine as if CoreMIDI source `name` sent them at
-/// `host_ns` (test hook: tests connect no CoreMIDI listener). A connected
+/// Hands `bytes` to the engine as if MIDI source `name` sent them at
+/// `host_ns` (test hook: tests connect no system listener). A connected
 /// fake source's message carries its key.
 #[cfg(feature = "test-hooks")]
 pub fn debug_midi_from_source(name: &str, host_ns: u64, bytes: &[u8]) {
@@ -329,7 +381,7 @@ pub fn debug_midi_from_source(name: &str, host_ns: u64, bytes: &[u8]) {
 }
 
 /// The sources [`set_fake_midi_sources`] makes, and those connected with
-/// their keys, as CoreMIDI's listener has them.
+/// their keys, as the system's listener has them.
 #[cfg(feature = "test-hooks")]
 struct FakeSources {
     present: Vec<MidiPortInfo>,
@@ -434,13 +486,16 @@ fn try_connect_midi_sources() -> Result<(), String> {
     if let Some(f) = lock(&FAKE_SOURCES).as_mut() {
         connect_sources(|keep| f.reconnect(keep));
     }
-    #[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        not(feature = "test-hooks")
+    ))]
     {
         let mut slot = lock(&SOURCES);
         match slot.as_mut() {
             Some(l) => connect_sources(|keep| l.reconnect_keeping(keep)),
             None => {
-                let l = platform_macos::midi::SourceListener::connect_all(
+                let l = crate::platform::midi::SourceListener::connect_all(
                     "VizDAW Record Input",
                     Box::new(midi_from_source),
                 )
@@ -456,10 +511,6 @@ fn try_connect_midi_sources() -> Result<(), String> {
 /// already their keys while a pass runs or a key is held (it takes whether
 /// to): a port that appears then must not cut a track off or hang a note
 /// played thru.
-#[cfg_attr(
-    all(not(target_os = "macos"), not(feature = "test-hooks")),
-    allow(dead_code)
-)]
 fn connect_sources(mut reconnect: impl FnMut(bool) -> Rematch) {
     let pass = lock_host().as_ref().is_some_and(|h| h.record_hold);
     let mut found = reconnect(pass || HELD.any());
@@ -698,15 +749,19 @@ pub fn wants_audio_input(doc: &Document, seq: SeqId) -> bool {
 
 /// Whether a live host may open audio input now. Never in test builds
 /// (plan 5c Global Constraints: tests open no device and never ask for
-/// the microphone); otherwise unless macOS refused it, which is reported.
-#[cfg(all(feature = "test-hooks", target_os = "macos"))]
+/// the microphone); otherwise unless the system refused it, which is
+/// reported (macOS may; Linux never does).
+#[cfg(all(feature = "test-hooks", any(target_os = "macos", target_os = "linux")))]
 fn live_input_allowed(_faults: &mut Vec<String>) -> bool {
     false
 }
 
-#[cfg(all(not(feature = "test-hooks"), target_os = "macos"))]
+#[cfg(all(
+    not(feature = "test-hooks"),
+    any(target_os = "macos", target_os = "linux")
+))]
 fn live_input_allowed(faults: &mut Vec<String>) -> bool {
-    admit_input(platform_macos::permission::microphone(), faults)
+    admit_input(crate::platform::permission::microphone(), faults)
 }
 
 /// What the microphone permission lets input do (spec §6.1): open unless
@@ -714,12 +769,12 @@ fn live_input_allowed(faults: &mut Vec<String>) -> bool {
 /// `DENIED_MESSAGE`, which Record then refuses with (pre-flight M6;
 /// `record::channel_refusal` looks for its start). Undetermined opens:
 /// the first open is what asks.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn admit_input(
-    access: platform_macos::permission::MicAccess,
+    access: crate::platform::permission::MicAccess,
     faults: &mut Vec<String>,
 ) -> bool {
-    use platform_macos::permission::{DENIED_MESSAGE, MicAccess};
+    use crate::platform::permission::{DENIED_MESSAGE, MicAccess};
     if access == MicAccess::Denied {
         if !faults.iter().any(|f| f == DENIED_MESSAGE) {
             faults.push(DENIED_MESSAGE.to_string());
@@ -751,7 +806,10 @@ pub const INPUT_OPENING: &str = "The audio input is still opening; try again in 
 
 /// How long the input thread waits for the answer to the first
 /// microphone prompt (Ruling 14).
-#[cfg(all(target_os = "macos", not(feature = "test-hooks")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    not(feature = "test-hooks")
+))]
 const PROMPT_WAIT: Duration = Duration::from_secs(120);
 
 /// Hands out [`Host::generation`] values.
@@ -1215,10 +1273,10 @@ fn offline_choice() -> (Option<FakeInput>, Option<f64>) {
 
 /// The MIDI destinations a new destination may play (plan 5d-1 Ruling
 /// 25; "New MIDI Destination…"): the running host's (what its loads
-/// resolve ports against) when there is one; else the system's CoreMIDI
+/// resolve ports against) when there is one; else the system's MIDI
 /// destinations, or offline the fake synth's port when an offline host
 /// would have it (Task 11 review m3). Infallible: the whole body runs
-/// inside `catch_unwind`, so a panic in either CoreMIDI listing (a live
+/// inside `catch_unwind`, so a panic in either system listing (a live
 /// host's ports are one too) answers no ports rather than crossing the
 /// FFI (pre-flight M5; Task 12 review I1). [`lock`] recovers a poisoned
 /// `HOST`, so later callers are unaffected.
@@ -1247,11 +1305,11 @@ fn destination_ports() -> Vec<MidiPortInfo> {
             _ => Vec::new(),
         };
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        platform_macos::midi::list_destinations()
+        crate::platform::midi::list_destinations()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
     }
@@ -1294,11 +1352,11 @@ fn audio_input_devices_body() -> Vec<String> {
     if offline_mode() {
         return Vec::new();
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        platform_macos::hal::input_devices()
+        crate::platform::hal::input_devices()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
     }
@@ -1329,9 +1387,9 @@ fn audio_input_device_list_body() -> Vec<InputDeviceRow> {
     if offline_mode() {
         return Vec::new();
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        platform_macos::hal::input_device_list()
+        crate::platform::hal::input_device_list()
             .into_iter()
             .map(|d| InputDeviceRow {
                 name: d.name,
@@ -1339,9 +1397,33 @@ fn audio_input_device_list_body() -> Vec<InputDeviceRow> {
             })
             .collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
+    }
+}
+
+/// Why there is no live audio now, in the words the user is shown: `None`
+/// offline, on a system that has it, and on the Mac. Linux: the audio
+/// server's answer (PipeWire missing or not running). Infallible: a panic
+/// answers `None` rather than crossing the FFI.
+#[uniffi::export]
+pub fn audio_unavailable() -> Option<String> {
+    std::panic::catch_unwind(audio_unavailable_body).unwrap_or_default()
+}
+
+/// [`audio_unavailable`]'s body, which may panic.
+fn audio_unavailable_body() -> Option<String> {
+    if offline_mode() {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::hal::unavailable()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
     }
 }
 
@@ -1372,11 +1454,11 @@ fn audio_input_channels_body() -> Option<crate::live::InputChannelsRow> {
         let n = core_engine::offline::FAKE_INPUT_CHANNELS as u32;
         (n, (1..=n).map(|k| format!("Fake In {k}")).collect())
     } else {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            platform_macos::hal::input_channels_of(device.as_deref())?
+            crate::platform::hal::input_channels_of(device.as_deref())?
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             return None;
         }
@@ -1387,7 +1469,7 @@ fn audio_input_channels_body() -> Option<crate::live::InputChannelsRow> {
 /// The MIDI sources a MIDI lane's input picker offers (plan 5d-2 Task 1):
 /// the system's sources but VizDAW's own on a live host; none offline.
 /// Infallible: the body runs inside `catch_unwind`, so a panic in the
-/// CoreMIDI listing answers no sources rather than crossing the FFI (5d-2
+/// system's listing answers no sources rather than crossing the FFI (5d-2
 /// pre-flight M1).
 #[uniffi::export]
 pub fn midi_source_ports() -> Vec<String> {
@@ -1411,11 +1493,11 @@ pub(crate) fn source_ports() -> Vec<MidiPortInfo> {
     if offline_mode() {
         return Vec::new();
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        platform_macos::midi::list_sources()
+        crate::platform::midi::list_sources()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
     }
@@ -1441,7 +1523,7 @@ pub fn engine_active() -> bool {
         .is_some_and(|h| h.engine.state() != PlayState::Stopped)
 }
 
-/// Puts `h` in the host slot and points the CoreMIDI sources at its
+/// Puts `h` in the host slot and points the MIDI sources at its
 /// engine. Only an installed host gets them: a rebuild's host that lost
 /// the slot to a Play is dropped without ever taking them (Task 12
 /// review M1).
@@ -1660,8 +1742,8 @@ enum Output {
     Offline(#[allow(dead_code)] OfflineDriver),
     /// The device, shared with the input thread while it reopens it
     /// without the host lock (plan 5d-1 Ruling 13).
-    #[cfg(target_os = "macos")]
-    Hal(Arc<Mutex<platform_macos::hal::CoreAudioBackend>>),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Hal(Arc<Mutex<crate::platform::LiveBackend>>),
 }
 
 /// What a host and its input thread share (plan 5d-1 Ruling 13;
@@ -1682,7 +1764,7 @@ impl JobFlags {
     /// [`Drop for Host`](Host)'s store of `cancel` before its load of
     /// `asked` (both `SeqCst`), either the thread sees the cancel or the
     /// host sees `asked` and waits for it.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     fn past_prompt(&self) -> bool {
         self.asked.store(true, Ordering::SeqCst);
         !self.cancel.load(Ordering::SeqCst)
@@ -1707,11 +1789,12 @@ struct InputJob {
 /// What an input thread does without the host lock.
 enum Opener {
     /// Reopens a live device with `cfg`, asking for the microphone first
-    /// when macOS never asked (Ruling 14). The device is held weakly: a
-    /// host that goes while the prompt is open takes its device with it.
-    #[cfg(target_os = "macos")]
+    /// when macOS never asked (Ruling 14; Linux asks nothing). The device
+    /// is held weakly: a host that goes while the prompt is open takes its
+    /// device with it.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Hal {
-        backend: std::sync::Weak<Mutex<platform_macos::hal::CoreAudioBackend>>,
+        backend: std::sync::Weak<Mutex<crate::platform::LiveBackend>>,
         cfg: core_engine::backend::AudioConfig,
     },
     /// The offline device under the test hooks: waits `delay`, the fake
@@ -1724,18 +1807,18 @@ enum Opener {
 }
 
 /// What an input thread found.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 enum Opened {
     /// The device reopened: what it offers, the workers' environment, and
     /// why its input failed to open (it then reopened without input).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Device {
         info: core_engine::backend::StreamInfo,
         env: core_engine::pool::RtEnv,
         failed: Option<String>,
     },
     /// The device could not reopen at all.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Broken(String),
     /// macOS (or the fake user) refused the microphone.
     Denied,
@@ -1751,12 +1834,15 @@ enum Opened {
 /// closed). Runs on the input thread, with no lock but the device's.
 /// `None` when the host went meanwhile (pre-flight I1: checked right
 /// after the prompt, before the device is touched).
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    allow(unused_variables)
+)]
 fn open_input(opener: Opener, want: bool, flags: &JobFlags) -> Option<Opened> {
     match opener {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         Opener::Hal { backend, cfg } => {
-            use platform_macos::permission::{MicAccess, microphone};
+            use crate::platform::permission::{MicAccess, microphone};
             // The first open asks, here, off the caller's thread; a denial
             // is known before anything records (Ruling 14). Test builds
             // never ask (they never open a live device either).
@@ -1767,7 +1853,7 @@ fn open_input(opener: Opener, want: bool, flags: &JobFlags) -> Option<Opened> {
                 if flags.cancelled() {
                     return None;
                 }
-                platform_macos::permission::request_microphone(PROMPT_WAIT)
+                crate::platform::permission::request_microphone(PROMPT_WAIT)
             } else {
                 microphone()
             };
@@ -1841,9 +1927,9 @@ fn open_input(opener: Opener, want: bool, flags: &JobFlags) -> Option<Opened> {
 /// own buffer size when it refuses the one asked for, Task 6 review I2)
 /// and restarts it with the same renderer; what it offers and the
 /// workers' environment.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn reopen_backend(
-    b: &mut platform_macos::hal::CoreAudioBackend,
+    b: &mut crate::platform::LiveBackend,
     cfg: &core_engine::backend::AudioConfig,
 ) -> Result<
     (
@@ -1955,9 +2041,23 @@ struct Host {
     /// Read only by the `drain_offline_log` test hook.
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     log: Option<EventLog>,
-    /// Events queued by the `simulate_event` test hook.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    /// Events queued by the `simulate_event` test hook, and the new rate
+    /// a reopen landed on ([`note_reopened_rate`]).
     injected: Vec<BackendEvent>,
+    /// The (running, opened) rate pair a reopen of this host reported: a
+    /// rebuild carries it ([`note_reopened_rate`]).
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux", feature = "test-hooks")),
+        allow(dead_code)
+    )]
+    reported_rates: Option<(f64, f64)>,
+    /// The pair the host this one was rebuilt from reported, held back for
+    /// the rebuild's own input open only ([`note_reopened_rate`]).
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux", feature = "test-hooks")),
+        allow(dead_code)
+    )]
+    held_rates: Option<(f64, f64)>,
     /// What the output's input offers.
     inputs: InputInfo,
     /// A live output has its input open (an offline one: the input it
@@ -1978,7 +2078,7 @@ struct Host {
     opened_device: Option<String>,
     /// Why a live output's input could not open: not tried again (each
     /// try restarts the device) until no lane wants input any more.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     input_failed: Option<String>,
     /// The return-latency measurement installed, if any (plan 5c-2
     /// Ruling 9): Play, Record and another Measure are `Busy` until it
@@ -2030,7 +2130,7 @@ impl Host {
     fn is_live(&self) -> bool {
         match self.output {
             Output::Offline(_) => false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Output::Hal(_) => true,
         }
     }
@@ -2063,19 +2163,16 @@ impl Host {
         Host::create_live(project)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn create_live(project: f64) -> Result<Host, VizError> {
-        use platform_macos::hal::CoreAudioBackend;
-        use platform_macos::rt::MacRtPlatform;
-        use platform_macos::sinks::MacSinks;
-        use std::sync::Arc;
-        let mut backend = CoreAudioBackend::new();
+        use crate::platform::{LiveBackend, LivePlatform, LiveSinks};
+        let mut backend = LiveBackend::new();
         // Output only: `ensure_input` opens input once a lane needs it.
         let info = open_or_default(live_audio_config(project, false), |c| backend.open(c))?;
         let (engine, renderer) = Engine::with_platform(
             live_config(info.sample_rate),
-            Box::new(MacSinks::new()),
-            Arc::new(MacRtPlatform),
+            Box::new(LiveSinks::new()),
+            Arc::new(LivePlatform),
         )?;
         engine.set_rt_env(rt_env(&backend, info.buffer_frames, info.sample_rate));
         backend.start(renderer)?;
@@ -2092,10 +2189,11 @@ impl Host {
         Ok(h)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     fn create_live(_project: f64) -> Result<Host, VizError> {
         Err(VizError::NoDevice {
-            message: "live audio is macOS-only; set VIZDAW_AUDIO=offline".into(),
+            message: "live audio is not available on this platform; set VIZDAW_AUDIO=offline"
+                .into(),
         })
     }
 
@@ -2128,6 +2226,8 @@ impl Host {
             faulted: std::collections::BTreeSet::new(),
             log,
             injected: Vec::new(),
+            reported_rates: None,
+            held_rates: None,
             inputs: InputInfo::default(),
             input_open: false,
             input_changes: 0,
@@ -2228,7 +2328,7 @@ impl Host {
     }
 
     fn apply_input(&mut self, want: bool) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Output::Hal(b) = &self.output {
             let backend = Arc::downgrade(b);
             let want = want && live_input_allowed(&mut self.faults);
@@ -2241,10 +2341,10 @@ impl Host {
             self.start_job(Opener::Hal { backend, cfg }, want, device);
             return;
         }
-        #[cfg(all(feature = "test-hooks", target_os = "macos"))]
+        #[cfg(all(feature = "test-hooks", any(target_os = "macos", target_os = "linux")))]
         if want && FAKE_MIC_DENIED.load(Ordering::Relaxed) {
             admit_input(
-                platform_macos::permission::MicAccess::Denied,
+                crate::platform::permission::MicAccess::Denied,
                 &mut self.faults,
             );
         }
@@ -2280,6 +2380,10 @@ impl Host {
             if want {
                 self.opened_device = lock(&INPUT_DEVICE).clone();
             }
+            #[cfg(feature = "test-hooks")]
+            if want {
+                self.note_fake_input_rate();
+            }
         }
         self.input_open = want;
     }
@@ -2307,7 +2411,7 @@ impl Host {
     /// Starts the input thread on `opener` for an input that should end
     /// `want` (Ruling 13), opening `device`.
     #[cfg_attr(
-        not(any(target_os = "macos", feature = "test-hooks")),
+        not(any(target_os = "macos", target_os = "linux", feature = "test-hooks")),
         allow(dead_code)
     )]
     fn start_job(&mut self, opener: Opener, want: bool, device: Option<String>) {
@@ -2346,6 +2450,22 @@ impl Host {
         }
     }
 
+    /// An offline input open landing at the test hook's rate, as a device
+    /// open does ([`set_fake_input_rate`]).
+    #[cfg(feature = "test-hooks")]
+    fn note_fake_input_rate(&mut self) {
+        let rate = f64::from_bits(FAKE_INPUT_RATE_BITS.load(Ordering::Relaxed));
+        if rate > 0.0 {
+            note_reopened_rate(
+                &mut self.injected,
+                &mut self.reported_rates,
+                &mut self.held_rates,
+                self.sample_rate,
+                rate,
+            );
+        }
+    }
+
     /// Takes what the input thread found (under the host lock), then
     /// applies what was asked meanwhile.
     fn finish_job(&mut self, want: bool, done: Opened) {
@@ -2353,12 +2473,19 @@ impl Host {
         let was = self.input_open;
         // A reopened device's peaks were cleared between its stop and
         // start (Task 4 parked item); clearing now would wipe fresh ones.
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_mut))]
         let mut cleared = false;
         match done {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Opened::Device { info, env, failed } => {
                 self.engine.set_rt_env(env);
+                note_reopened_rate(
+                    &mut self.injected,
+                    &mut self.reported_rates,
+                    &mut self.held_rates,
+                    self.sample_rate,
+                    info.sample_rate,
+                );
                 self.input_open = info.input_channels > 0;
                 self.inputs = InputInfo::of(&info);
                 cleared = true;
@@ -2369,7 +2496,7 @@ impl Host {
                     self.input_failed = Some(f);
                 }
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Opened::Broken(why) => {
                 let f = format!("the audio device could not reopen: {why}");
                 if !self.faults.contains(&f) {
@@ -2380,9 +2507,9 @@ impl Host {
                 self.broken = true;
             }
             Opened::Denied => {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 admit_input(
-                    platform_macos::permission::MicAccess::Denied,
+                    crate::platform::permission::MicAccess::Denied,
                     &mut self.faults,
                 );
                 // The fake user said no: macOS reads denied from now on.
@@ -2400,9 +2527,16 @@ impl Host {
                 self.input_open = false;
             }
             #[cfg(feature = "test-hooks")]
-            Opened::Fake => self.input_open = want,
+            Opened::Fake => {
+                self.input_open = want;
+                if want {
+                    self.note_fake_input_rate();
+                }
+            }
         }
         let _ = want;
+        // The rebuild's own input open is done (re-review I1).
+        self.held_rates = None;
         if let Some(j) = job.as_ref().filter(|j| j.want && self.input_open) {
             self.opened_device = j.device.clone();
         }
@@ -2527,7 +2661,7 @@ impl Host {
             Output::Offline(_) => {}
             // Not while the input thread reopens it: the next poll reads
             // them (plan 5d-1 Ruling 13).
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Output::Hal(b) => match b.try_lock() {
                 Ok(mut b) => events.extend(b.take_events()),
                 Err(std::sync::TryLockError::Poisoned(p)) => {
@@ -2543,7 +2677,9 @@ impl Host {
     /// buffer size now asked for (plan 5d-1 Ruling 9; review I1). If the
     /// device refuses it, it is reopened at `old` and the refusal comes
     /// back as [`Reopened::Kept`]; if that fails too, [`Reopened::Lost`].
-    /// Offline outputs keep their blocks.
+    /// PipeWire refuses none: it opens at what the graph runs at, which
+    /// `StreamInfo` says (H3 pre-flight F16). Offline outputs keep their
+    /// blocks.
     fn reopen(&mut self, old: u32) -> Reopened {
         match &mut self.output {
             Output::Offline(_) => {
@@ -2565,7 +2701,7 @@ impl Host {
                 let _ = old;
                 Reopened::Done
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Output::Hal(b) => {
                 // `set_buffer_frames` waited for the input thread: the
                 // device is free.
@@ -2605,6 +2741,13 @@ impl Host {
                 }
                 self.engine
                     .set_rt_env(rt_env(b, info.buffer_frames, info.sample_rate));
+                note_reopened_rate(
+                    &mut self.injected,
+                    &mut self.reported_rates,
+                    &mut self.held_rates,
+                    self.sample_rate,
+                    info.sample_rate,
+                );
                 self.input_open = info.input_channels > 0;
                 self.inputs = InputInfo::of(&info);
                 match refused {
@@ -2624,9 +2767,9 @@ impl Host {
                 Ok(())
             }
             // The input thread's reopen takes the new size anyway.
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Output::Hal(_) if self.job.is_some() => Ok(()),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Output::Hal(b) => {
                 let mut b = lock(b);
                 let mut r = b.stop()?;
@@ -2643,7 +2786,7 @@ impl Host {
 }
 
 /// How a buffer-size reopen ended (review I1).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 enum Reopened {
     /// The device runs at the new size.
     Done,
@@ -2656,7 +2799,7 @@ enum Reopened {
 /// Opens with `cfg`; if the device refuses the buffer size asked for,
 /// once more with the device's own (review I2: a refused size must not
 /// stop the device opening at all).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn open_or_default<T, E>(
     cfg: core_engine::backend::AudioConfig,
     mut open: impl FnMut(&core_engine::backend::AudioConfig) -> Result<T, E>,
@@ -2672,7 +2815,7 @@ fn open_or_default<T, E>(
 
 /// A live output's configuration: the project rate, input when `input`
 /// (from the chosen input device).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn live_audio_config(project: f64, input: bool) -> core_engine::backend::AudioConfig {
     core_engine::backend::AudioConfig {
         sample_rate: Some(project),
@@ -2689,19 +2832,20 @@ pub const DEADLINE: f64 = 0.8;
 /// The live engine's settings: the spec's default worker count
 /// `min(performance cores − 1, 7)` (3a Plan Ruling 20) and the deadline.
 /// The offline backend keeps 0 workers and no deadline.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn live_config(sample_rate: f64) -> EngineConfig {
     let mut cfg = EngineConfig::new(sample_rate);
-    cfg.workers = platform_macos::rt::default_workers();
+    cfg.workers = crate::platform::rt::default_workers();
     cfg.deadline = Some(DEADLINE);
     cfg.stream = crate::audio::stream_config();
     cfg
 }
 
-/// The device's block period and workgroup, for the workers.
-#[cfg(target_os = "macos")]
+/// The device's block period and workgroup (none on Linux), for the
+/// workers.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn rt_env(
-    backend: &platform_macos::hal::CoreAudioBackend,
+    backend: &crate::platform::LiveBackend,
     frames: u32,
     sample_rate: f64,
 ) -> core_engine::pool::RtEnv {
@@ -2723,6 +2867,8 @@ struct Rebuild {
     count_in: Option<(CountIn, u32)>,
     /// The device still renders: its note-offs get `DRAIN` to play.
     drain: bool,
+    /// The rate pair the old host reported ([`note_reopened_rate`]).
+    reported_rates: Option<(f64, f64)>,
 }
 
 /// Handles device events for the owner (mirrors `vizdaw-play`'s live
@@ -2769,6 +2915,7 @@ fn handle_events(slot: &mut Option<Host>) -> Result<Option<Rebuild>, VizError> {
                 }
                 // The rebuilt host replaces any later queued events.
                 return Ok(Some(Rebuild {
+                    reported_rates: old.reported_rates,
                     old,
                     at,
                     playing,
@@ -2802,6 +2949,7 @@ fn rebuild(
         playing,
         count_in,
         drain,
+        reported_rates,
     } = r;
     let (owner, seq, looped, end) = (old.owner, old.seq, old.looped, old.end);
     if drain && !park {
@@ -2821,6 +2969,10 @@ fn rebuild(
         let _ = release.recv_timeout(Duration::from_secs(30));
     }
     let mut new = Host::create(project_rate(doc))?;
+    // Held back for its own input open below, which may land on the pair
+    // that brought this rebuild (Task 9 review I1), and for nothing later
+    // (re-review I1).
+    new.held_rates = reported_rates;
     // Without the host lock (a cold CoreMIDI server is slow; M7: live
     // hosts only). Parked: once the new host is in, off this thread.
     if new.is_live() && !park {
@@ -2829,6 +2981,11 @@ fn rebuild(
     }
     new.attach(owner, plugins);
     new.ensure_input(wants_audio_input(doc, seq));
+    // Opened already, or no input open at all: nothing to hold back.
+    // Opening on the input thread: `finish_job` drops it.
+    if new.job.is_none() {
+        new.held_rates = None;
+    }
     // Automated values held while stopped survive the rebuild (Plan 4d
     // Ruling 13, final review Minor 1).
     if let Some(o) = overrides {
@@ -4155,10 +4312,10 @@ pub fn debug_inputs(owner: u64) -> Option<InputSpec> {
         .map(|h| h.engine.inputs().clone())
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
-    use platform_macos::permission::{DENIED_MESSAGE, MicAccess};
+    use crate::platform::permission::{DENIED_MESSAGE, MicAccess};
 
     /// Review carry (B1 M1): a document whose only plug-in is an EQ has
     /// slots, so the engine-reuse guard counts it.
@@ -4208,7 +4365,7 @@ mod tests {
         assert_eq!((r, tries), (Err(()), 1));
     }
 
-    /// Pre-flight M8: CoreMIDI's thread never waits for the engine's MIDI
+    /// Pre-flight M8: the MIDI thread never waits for the engine's MIDI
     /// input. With its lock held elsewhere a source's message is dropped
     /// and counted, and the call returns at once.
     #[test]

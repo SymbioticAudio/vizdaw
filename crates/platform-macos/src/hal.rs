@@ -9,6 +9,8 @@ use core_engine::backend::{
     AudioBackend, AudioConfig, BackendEvent, BlockTime, InputBlock, MAX_FRAMES, MAX_INPUT_CHANNELS,
     StreamInfo,
 };
+use core_engine::devices::pick_index;
+pub use core_engine::devices::{InputDevice, audible_ns, pick};
 use core_engine::pool::RtWorkgroup;
 use core_engine::render::{Faults, Renderer};
 use objc2_core_audio::{
@@ -479,14 +481,6 @@ fn create_aggregate(
     Ok(id)
 }
 
-/// When a block's first frame is heard: the output time CoreAudio gives
-/// plus the output latency (spec §6.3), so MIDI scheduled against it
-/// leaves at audible time.
-pub fn audible_ns(out_ns: u64, output_latency: u32, rate: f64) -> u64 {
-    let lat = (f64::from(output_latency) * 1e9 / rate.max(1.0)).round() as u64;
-    out_ns.saturating_add(lat)
-}
-
 /// How much earlier than the output buffer's first frame is heard the
 /// input buffer's first frame was captured (spec §6.3): their sample-time
 /// difference plus both latencies.
@@ -570,16 +564,6 @@ pub fn input_devices() -> Vec<String> {
     input_device_list().into_iter().map(|d| d.name).collect()
 }
 
-/// A device with input channels: its display name, which two devices may
-/// share, and its persistent UID, which tells them apart.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InputDevice {
-    /// The display name.
-    pub name: String,
-    /// The persistent UID ("" when the device gives none).
-    pub uid: String,
-}
-
 /// Every device with input channels, in the system's order.
 pub fn input_device_list() -> Vec<InputDevice> {
     input_device_ids()
@@ -604,31 +588,6 @@ fn input_device_ids() -> Result<Vec<(AudioObjectID, InputDevice)>, BackendError>
         Some((d, InputDevice { name, uid }))
     })
     .collect())
-}
-
-/// The device whose uid is `key`, else the only device named `key`.
-/// Two devices with that name and no uid match is None.
-pub fn pick<'a>(list: &'a [InputDevice], key: &str) -> Option<&'a InputDevice> {
-    pick_index(list, key).and_then(|k| list.get(k))
-}
-
-/// [`pick`]'s position in `list`.
-fn pick_index(list: &[InputDevice], key: &str) -> Option<usize> {
-    if key.is_empty() {
-        return None;
-    }
-    if let Some(k) = list.iter().position(|d| d.uid == key) {
-        return Some(k);
-    }
-    let mut named = list
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| d.name == key)
-        .map(|(k, _)| k);
-    match (named.next(), named.next()) {
-        (Some(k), None) => Some(k),
-        _ => None,
-    }
 }
 
 /// The input channels of the device `key` names, by UID or a unique name
@@ -1482,23 +1441,6 @@ fn settle_rate<E>(
 mod tests {
     use super::*;
 
-    /// Release fixes Task 2: a device is found by its UID first, then by
-    /// a name no other device has; two devices with one name are never
-    /// guessed between.
-    #[test]
-    fn pick_prefers_the_uid_and_refuses_an_ambiguous_name() {
-        let dev = |name: &str, uid: &str| InputDevice {
-            name: name.into(),
-            uid: uid.into(),
-        };
-        let list = [dev("A", "u1"), dev("A", "u2"), dev("B", "u3")];
-        assert_eq!(pick(&list, "u2"), list.get(1));
-        assert_eq!(pick(&list, "B").map(|d| d.uid.as_str()), Some("u3"));
-        assert_eq!(pick(&list, "A"), None, "two devices are named A");
-        assert_eq!(pick(&list, ""), None);
-        assert_eq!(pick(&list, "a\u{0}"), None);
-    }
-
     /// An `AudioBufferList` with two trailing buffers, laid out as
     /// CoreAudio does.
     #[repr(C)]
@@ -1525,15 +1467,6 @@ mod tests {
         unsafe { silence(p) };
         assert_eq!(a, [0.0; 8]);
         assert_eq!(b, [0.0; 8]);
-    }
-
-    /// Plan 5c Task 11 (spec §6.3): MIDI leaves at the time a block is
-    /// heard, the output latency after CoreAudio's output time.
-    #[test]
-    fn a_block_is_heard_one_output_latency_later() {
-        assert_eq!(audible_ns(1_000_000, 0, 48_000.0), 1_000_000);
-        assert_eq!(audible_ns(1_000_000, 480, 48_000.0), 11_000_000);
-        assert_eq!(audible_ns(u64::MAX - 1, 480, 48_000.0), u64::MAX);
     }
 
     /// Spec §6.3: the input buffer's first frame was captured the

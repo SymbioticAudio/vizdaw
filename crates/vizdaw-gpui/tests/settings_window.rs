@@ -414,6 +414,53 @@ fn an_absent_device_shows_not_connected(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_audio_tab_says_why_there_is_no_audio(cx: &mut TestAppContext) {
+    let mut s = setup(cx, true);
+    let why = "PipeWire is not running. VizDAW's live audio on Linux needs it.";
+    s.core.set_audio_unavailable(Some(why.into()));
+    s.open(Some(SettingsTab::Audio));
+    s.wait_for("the reason", |s| {
+        s.find("text", &format!("No live audio: {why}")).is_some()
+    });
+    s.core.set_audio_unavailable(None);
+    s.click("menu", "Input device");
+    s.wait_for("the reason gone", |s| {
+        s.find("text", &format!("No live audio: {why}")).is_none()
+    });
+}
+
+#[gpui::test]
+fn the_no_audio_line_follows_the_system_while_settings_stays_open(cx: &mut TestAppContext) {
+    let mut s = setup(cx, true);
+    let why = "PipeWire is not running. VizDAW's live audio on Linux needs it.";
+    let line = format!("No live audio: {why}");
+    s.open(Some(SettingsTab::Audio));
+    s.cx.run_until_parked();
+    assert!(s.find("text", &line).is_none());
+    // PipeWire dies while the window stays open: the poll finds it.
+    s.core.set_audio_unavailable(Some(why.into()));
+    s.cx.executor().advance_clock(Duration::from_secs(4));
+    s.wait_for("the reason appears", |s| s.find("text", &line).is_some());
+    // And starts again.
+    s.core.set_audio_unavailable(None);
+    s.cx.executor().advance_clock(Duration::from_secs(4));
+    s.wait_for("the reason goes", |s| s.find("text", &line).is_none());
+    // Not a read every frame: a few seconds hold only a few reads.
+    let reads = |s: &Setup| {
+        s.core
+            .calls()
+            .iter()
+            .filter(|c| *c == "audio_unavailable")
+            .count()
+    };
+    let before = reads(&s);
+    s.cx.executor().advance_clock(Duration::from_secs(1));
+    s.cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(reads(&s) <= before + 1);
+}
+
+#[gpui::test]
 fn reset_trim_is_off_at_zero(cx: &mut TestAppContext) {
     let mut s = setup(cx, true);
     s.open(Some(SettingsTab::Audio));

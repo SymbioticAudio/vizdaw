@@ -1,9 +1,9 @@
 //! Recordings an untitled project lost in a crash (slice 10r Task 1):
-//! recording-mode files left under
-//! `VizDAW-untitled/<pid>-….vizdaw/Media/Recorded/` by a VizDAW that is no
-//! longer running are moved to a folder of their own, never to the Trash
-//! and never over another file; a running VizDAW's packages and those a
-//! session closed itself are left alone.
+//! recording-mode files left under `Untitled Song <n>/Media/Recorded/` of
+//! the scratch folder by a VizDAW that is no longer running (its owner
+//! file says which) are moved to a folder of their own, never to the Trash
+//! and never over another file; a running VizDAW's packages, those a
+//! session closed itself and folders with no owner file are left alone.
 //!
 //! One test per binary uses the scratch folder override, which is
 //! process-wide; every other test gives the call its folders.
@@ -12,7 +12,9 @@ use core_media::caf::{CafWriter, WriteMode};
 use core_model::format::BitDepth;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use vizdaw_ffi::media::{CLOSED, UNTITLED_DIR, scratch_parent, scratch_root, set_scratch_dir};
+use vizdaw_ffi::media::{
+    CLOSED, OWNER_PREFIX, make_scratch_root, scratch_parent, set_scratch_dir, this_machine,
+};
 use vizdaw_ffi::rescue::{RECOVERED_DIR, recover_untitled_recordings, rescue_untitled};
 
 fn recording(path: &Path, frames: usize, mode: WriteMode) {
@@ -31,10 +33,13 @@ fn dead_pid() -> u32 {
     c.id()
 }
 
-/// A dead VizDAW's package under `parent`, holding `files` in
-/// `Media/Recorded`, each with so many frames.
-fn lost(parent: &Path, name: &str, files: &[(&str, usize)]) -> PathBuf {
-    let package = parent.join(UNTITLED_DIR).join(name);
+/// A package `name` in `parent` whose owner file names `owner`
+/// (`<pid>-<start>`), holding `files` in `Media/Recorded`, each with so
+/// many frames.
+fn owned(parent: &Path, name: &str, owner: &str, files: &[(&str, usize)]) -> PathBuf {
+    let package = parent.join(name);
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join(owner_file(owner)), b"").unwrap();
     for (f, frames) in files {
         recording(
             &package.join("Media/Recorded").join(f),
@@ -43,6 +48,45 @@ fn lost(parent: &Path, name: &str, files: &[(&str, usize)]) -> PathBuf {
         );
     }
     package
+}
+
+/// The owner file of the VizDAW `owner` (`<pid>-<start>`) on this machine
+/// (and in this pid namespace), or `owner` as it is when it names a place.
+fn owner_file(owner: &str) -> String {
+    if owner.contains('@') {
+        format!("{OWNER_PREFIX}{owner}")
+    } else {
+        format!("{OWNER_PREFIX}{owner}@{}", this_machine())
+    }
+}
+
+/// A dead VizDAW's package `name` in `parent` ([`owned`]).
+fn lost(parent: &Path, name: &str, files: &[(&str, usize)]) -> PathBuf {
+    owned(parent, name, &format!("{}-1", dead_pid()), files)
+}
+
+/// The owner files in `package`.
+fn owners(package: &Path) -> Vec<String> {
+    names(package)
+        .into_iter()
+        .filter(|n| n.starts_with(OWNER_PREFIX))
+        .collect()
+}
+
+/// `package` was claimed by this process: its one owner file is ours.
+fn claimed(package: &Path) -> bool {
+    let o = owners(package);
+    o.len() == 1 && o[0].starts_with(&format!("{OWNER_PREFIX}{}-", std::process::id()))
+}
+
+/// The claiming VizDAW died: its owner file names a dead pid again.
+fn unclaim(package: &Path) {
+    assert!(claimed(package), "{:?}", owners(package));
+    std::fs::rename(
+        package.join(&owners(package)[0]),
+        package.join(owner_file(&format!("{}-1", dead_pid()))),
+    )
+    .unwrap();
 }
 
 /// The file names directly in `dir`.
@@ -71,26 +115,14 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
-/// The one package this process claimed under `parent`.
-fn claimed(parent: &Path) -> PathBuf {
-    let mine = format!("{}-", std::process::id());
-    let all: Vec<String> = names(&parent.join(UNTITLED_DIR))
-        .into_iter()
-        .filter(|n| n.starts_with(&mine) && n.contains("-r"))
-        .collect();
-    assert_eq!(all.len(), 1, "{all:?}");
-    parent.join(UNTITLED_DIR).join(&all[0])
-}
-
 #[test]
 fn recordings_a_dead_untitled_project_left_are_moved_to_the_folder() {
     let dir = tempfile::tempdir().unwrap();
-    // The overrides: nothing here looks at the real `$TMPDIR` or support
+    // The overrides: nothing here looks at the real music or support
     // folder.
     set_scratch_dir(Some(dir.path().join("scratch")));
     let parent = scratch_parent();
     assert_eq!(parent, dir.path().join("scratch"));
-    let untitled = parent.join(UNTITLED_DIR);
     let into = dir.path().join("Recovered");
     // A pid that has exited, one that runs (a child), pid 1 (running, not
     // ours to signal) and this process.
@@ -99,7 +131,7 @@ fn recordings_a_dead_untitled_project_left_are_moved_to_the_folder() {
         .arg("30")
         .spawn()
         .unwrap();
-    let package = lost(&parent, &format!("{dead}-1.vizdaw"), &[("y.caf", 10)]);
+    let package = lost(&parent, "Untitled Song 1", &[("y.caf", 10)]);
     let take = |name: &str| package.join("Media/Recorded").join(name);
     recording(&take("x.caf"), 12, WriteMode::Recording);
     // Not recordings, or empty: left.
@@ -108,15 +140,19 @@ fn recordings_a_dead_untitled_project_left_are_moved_to_the_folder() {
     let bytes = |n: &str| std::fs::read(take(n)).unwrap();
     let (x, y) = (bytes("x.caf"), bytes("y.caf"));
     let others = [
-        untitled.join(format!("{}-1.vizdaw", live.id())),
-        untitled.join("1-1.vizdaw"),
-        // This process's own package, by its real name.
-        scratch_root(1),
+        owned(&parent, "Untitled Song 2", &format!("{}-1", live.id()), &[]),
+        owned(&parent, "Untitled Song 3", "1-1", &[]),
+        // A package with a dead VizDAW's owner file and a live one's.
+        owned(&parent, "Untitled Song 4", &format!("{dead}-2"), &[]),
+        // This process's own package, as a session makes it.
+        make_scratch_root(1).unwrap(),
     ];
+    std::fs::write(others[2].join(owner_file(&format!("{}-1", live.id()))), b"").unwrap();
+    assert_eq!(others[3], parent.join("Untitled Song 5"));
     for p in &others {
         recording(&p.join("Media/Recorded/x.caf"), 10, WriteMode::Recording);
     }
-    std::fs::create_dir_all(untitled.join("junk.vizdaw")).unwrap();
+    std::fs::create_dir_all(parent.join("junk.vizdaw")).unwrap();
 
     let row = rescue_untitled(&parent, &into).unwrap();
     assert_eq!(
@@ -135,17 +171,20 @@ fn recordings_a_dead_untitled_project_left_are_moved_to_the_folder() {
     assert_eq!(std::fs::read(into.join("Untitled/x.caf")).unwrap(), x);
     assert_eq!(std::fs::read(into.join("Untitled/y.caf")).unwrap(), y);
     // What is not a recording stays, in the claimed package.
-    let c = claimed(&parent);
-    assert_eq!(names(&c.join("Media/Recorded")), ["empty.caf", "plain.caf"]);
-    assert!(!package.exists());
+    assert!(claimed(&package));
+    assert_eq!(
+        names(&package.join("Media/Recorded")),
+        ["empty.caf", "plain.caf"]
+    );
     for p in &others {
         assert!(p.join("Media/Recorded/x.caf").is_file(), "{p:?} untouched");
     }
+    assert!(!claimed(&others[0]) && !claimed(&others[2]));
     // A later launch finds nothing more, also once the claiming VizDAW is
     // dead: no line, no second folder.
-    std::fs::rename(&c, &package).unwrap();
+    unclaim(&package);
     assert_eq!(rescue_untitled(&parent, &into), None);
-    assert!(package.is_dir(), "nothing to move: not claimed");
+    assert!(!claimed(&package), "nothing to move: not claimed");
     assert_eq!(names(&into), ["Untitled"]);
 
     // The app's call: the scratch folder and the support folder.
@@ -173,18 +212,10 @@ fn recordings_a_dead_untitled_project_left_are_moved_to_the_folder() {
 fn a_second_rescue_never_replaces_the_first() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("into");
-    lost(
-        dir.path(),
-        &format!("{}-1.vizdaw", dead_pid()),
-        &[("x.caf", 10)],
-    );
+    lost(dir.path(), "Untitled Song 1", &[("x.caf", 10)]);
     rescue_untitled(dir.path(), &into).unwrap();
     let first = std::fs::read(into.join("Untitled/x.caf")).unwrap();
-    lost(
-        dir.path(),
-        &format!("{}-1.vizdaw", dead_pid()),
-        &[("x.caf", 999)],
-    );
+    lost(dir.path(), "Untitled Song 1", &[("x.caf", 999)]);
     let row = rescue_untitled(dir.path(), &into).unwrap();
     assert_eq!(
         row.folder,
@@ -202,14 +233,16 @@ fn two_lost_projects_go_to_a_folder_each() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("into");
     let dead = dead_pid();
-    lost(
+    owned(
         dir.path(),
-        &format!("{dead}-18c0-1.vizdaw"),
+        "Untitled Song 1",
+        &format!("{dead}-18c0"),
         &[("x.caf", 10)],
     );
-    lost(
+    owned(
         dir.path(),
-        &format!("{dead}-18c0-2.vizdaw"),
+        "Untitled Song 2",
+        &format!("{dead}-18c0"),
         &[("x.caf", 20)],
     );
     let row = rescue_untitled(dir.path(), &into).unwrap();
@@ -233,15 +266,16 @@ fn a_rescue_that_fails_leaves_the_originals() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("into");
     std::fs::write(&into, b"a file").unwrap();
-    lost(
+    let package = lost(
         dir.path(),
-        &format!("{}-1.vizdaw", dead_pid()),
+        "Untitled Song 1",
         &[("x.caf", 10), ("y.caf", 20)],
     );
     let before: Vec<Vec<u8>> = tree(dir.path()).into_values().collect();
     let row = rescue_untitled(dir.path(), &into).unwrap();
     assert_eq!(row.folder, None);
-    let c = claimed(dir.path()).join("Media/Recorded");
+    assert!(claimed(&package));
+    let c = package.join("Media/Recorded");
     assert_eq!(names(&c), ["x.caf", "y.caf"]);
     assert!(
         row.line.starts_with(&format!(
@@ -256,30 +290,31 @@ fn a_rescue_that_fails_leaves_the_originals() {
     for b in &before {
         assert!(after.contains(b));
     }
-    // The next launch, where the folder can be made, moves them.
+    // The next launch, where the folder can be made, moves them, and the
+    // package, left with nothing else, goes.
     std::fs::remove_file(&into).unwrap();
-    std::fs::rename(
-        claimed(dir.path()),
-        dir.path()
-            .join(UNTITLED_DIR)
-            .join(format!("{}-1.vizdaw", dead_pid())),
-    )
-    .unwrap();
+    unclaim(&package);
     rescue_untitled(dir.path(), &into).unwrap();
     assert_eq!(names(&into.join("Untitled")), ["x.caf", "y.caf"]);
+    assert!(!package.exists());
 }
 
-/// A VizDAW that died between its claim and its move: its pid is dead now.
+/// A VizDAW that died between its claim and its move: its pid is dead
+/// now, and so are both of a package's owner files.
 #[test]
 fn a_claimed_package_is_rescued_when_its_vizdaw_died() {
-    for tail in ["r1", "18c0ffee-r1"] {
+    for second in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let into = dir.path().join("into");
-        lost(
+        let package = owned(
             dir.path(),
-            &format!("{}-{tail}.vizdaw", dead_pid()),
+            "Untitled Song 1",
+            &format!("{}-18c0ffee", dead_pid()),
             &[("x.caf", 10)],
         );
+        if second {
+            std::fs::write(package.join(owner_file(&format!("{}-1", dead_pid()))), b"").unwrap();
+        }
         assert!(rescue_untitled(dir.path(), &into).unwrap().folder.is_some());
         assert_eq!(names(&into.join("Untitled")), ["x.caf"]);
     }
@@ -289,11 +324,7 @@ fn a_claimed_package_is_rescued_when_its_vizdaw_died() {
 fn a_package_its_session_closed_is_left() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("into");
-    let package = lost(
-        dir.path(),
-        &format!("{}-1.vizdaw", dead_pid()),
-        &[("x.caf", 10)],
-    );
+    let package = lost(dir.path(), "Untitled Song 1", &[("x.caf", 10)]);
     std::fs::write(package.join(CLOSED), b"").unwrap();
     let before = tree(dir.path());
     assert_eq!(rescue_untitled(dir.path(), &into), None);
@@ -307,9 +338,9 @@ fn a_package_its_session_closed_is_left() {
 fn a_dot_named_recording_gets_a_name_that_shows() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("into");
-    lost(
+    let package = lost(
         dir.path(),
-        &format!("{}-1.vizdaw", dead_pid()),
+        "Untitled Song 1",
         &[
             (".caf", 5),
             (".Vox.caf", 10),
@@ -317,7 +348,8 @@ fn a_dot_named_recording_gets_a_name_that_shows() {
             (". .Vox.caf", 30),
         ],
     );
-    let before = tree(&dir.path().join(UNTITLED_DIR));
+    let mut before = tree(&package);
+    before.retain(|p, _| p.extension().is_some_and(|e| e == "caf"));
     rescue_untitled(dir.path(), &into).unwrap();
     assert_eq!(
         names(&into.join("Untitled")),
@@ -343,24 +375,26 @@ fn links_are_left() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("into");
     let dead = dead_pid();
-    let elsewhere = dir.path().join("elsewhere.vizdaw");
-    recording(
-        &elsewhere.join("Media/Recorded/x.caf"),
-        10,
-        WriteMode::Recording,
+    let elsewhere = owned(
+        &dir.path().join("elsewhere"),
+        "Untitled Song 1",
+        &format!("{dead}-1"),
+        &[("x.caf", 10)],
     );
-    let untitled = dir.path().join(UNTITLED_DIR);
-    let recorded = untitled.join(format!("{dead}-2.vizdaw/Media/Recorded"));
+    let parent = dir.path().join("VizDAW");
+    let recorded =
+        owned(&parent, "Untitled Song 2", &format!("{dead}-1"), &[]).join("Media/Recorded");
     std::fs::create_dir_all(&recorded).unwrap();
-    symlink(&elsewhere, untitled.join(format!("{dead}-1.vizdaw"))).unwrap();
+    symlink(&elsewhere, parent.join("Untitled Song 1")).unwrap();
     symlink(
         elsewhere.join("Media/Recorded/x.caf"),
         recorded.join("x.caf"),
     )
     .unwrap();
-    assert_eq!(rescue_untitled(dir.path(), &into), None);
+    assert_eq!(rescue_untitled(&parent, &into), None);
     assert!(elsewhere.join("Media/Recorded/x.caf").is_file());
     assert!(recorded.join("x.caf").is_symlink());
+    assert!(!claimed(&elsewhere) && !claimed(recorded.parent().unwrap().parent().unwrap()));
 }
 
 /// Preflight F6: a crash inside Save As leaves takes whose data the saved
@@ -370,11 +404,7 @@ fn links_are_left() {
 fn a_hard_linked_recording_is_copied_not_moved() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("into");
-    let package = lost(
-        dir.path(),
-        &format!("{}-1.vizdaw", dead_pid()),
-        &[("x.caf", 10)],
-    );
+    let package = lost(dir.path(), "Untitled Song 1", &[("x.caf", 10)]);
     let saved = dir.path().join("saved.caf");
     std::fs::hard_link(package.join("Media/Recorded/x.caf"), &saved).unwrap();
     let bytes = std::fs::read(&saved).unwrap();
@@ -382,7 +412,7 @@ fn a_hard_linked_recording_is_copied_not_moved() {
     assert!(row.line.starts_with("1 recording from"), "{}", row.line);
     let moved = into.join("Untitled/x.caf");
     assert_eq!(std::fs::read(&moved).unwrap(), bytes);
-    assert_eq!(names(&claimed(dir.path()).join("Media/Recorded")).len(), 0);
+    assert!(!package.exists(), "nothing else was in it");
     // Written in place, as an editor does.
     std::fs::write(&moved, b"edited").unwrap();
     assert_eq!(std::fs::read(&saved).unwrap(), bytes);
@@ -419,13 +449,9 @@ impl Drop for Shut {
 fn a_refused_claim_moves_nothing_and_is_told() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("into");
-    let package = lost(
-        dir.path(),
-        &format!("{}-1.vizdaw", dead_pid()),
-        &[("x.caf", 10)],
-    );
+    let package = lost(dir.path(), "Untitled Song 1", &[("x.caf", 10)]);
     let before = tree(dir.path());
-    let Some(shut) = Shut::new(&dir.path().join(UNTITLED_DIR), 0o555) else {
+    let Some(shut) = Shut::new(&package, 0o555) else {
         return;
     };
     let row = rescue_untitled(dir.path(), &into).unwrap();
@@ -451,11 +477,7 @@ fn recordings_that_cannot_leave_their_folder_are_told_and_not_copied() {
     for linked in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let into = dir.path().join("into");
-        let package = lost(
-            dir.path(),
-            &format!("{}-1.vizdaw", dead_pid()),
-            &[("x.caf", 10)],
-        );
+        let package = lost(dir.path(), "Untitled Song 1", &[("x.caf", 10)]);
         if linked {
             // This one goes by copy.
             std::fs::hard_link(
@@ -464,12 +486,12 @@ fn recordings_that_cannot_leave_their_folder_are_told_and_not_copied() {
             )
             .unwrap();
         }
-        let Some(mut shut) = Shut::new(&package.join("Media/Recorded"), 0o555) else {
+        let Some(shut) = Shut::new(&package.join("Media/Recorded"), 0o555) else {
             return;
         };
         let row = rescue_untitled(dir.path(), &into).unwrap();
-        let c = claimed(dir.path()).join("Media/Recorded");
-        shut.0 = c.clone();
+        let c = package.join("Media/Recorded");
+        assert!(claimed(&package));
         assert_eq!(row.folder, None);
         assert!(
             row.line.contains(&c.join("x.caf").display().to_string()),
@@ -478,6 +500,7 @@ fn recordings_that_cannot_leave_their_folder_are_told_and_not_copied() {
         );
         assert!(c.join("x.caf").is_file());
         assert_eq!(names(&into), Vec::<String>::new());
+        drop(shut);
     }
 }
 
@@ -491,7 +514,7 @@ fn a_recording_that_cannot_be_read_is_told() {
     let into = dir.path().join("into");
     let package = lost(
         dir.path(),
-        &format!("{}-1.vizdaw", dead_pid()),
+        "Untitled Song 1",
         &[("x.caf", 10), ("y.caf", 10)],
     );
     let y = package.join("Media/Recorded/y.caf");
@@ -500,7 +523,8 @@ fn a_recording_that_cannot_be_read_is_told() {
         return; // root
     }
     let row = rescue_untitled(dir.path(), &into).unwrap();
-    let left = claimed(dir.path()).join("Media/Recorded/y.caf");
+    assert!(claimed(&package));
+    let left = package.join("Media/Recorded/y.caf");
     assert!(
         row.line.contains(&format!(
             "Untitled/x.caf. 1 recording could not be moved and is still in place: {} (",
@@ -511,18 +535,128 @@ fn a_recording_that_cannot_be_read_is_told() {
     );
     assert!(left.is_file());
     // Alone, it is no reason to touch the package.
-    let again = dir
-        .path()
-        .join(UNTITLED_DIR)
-        .join(format!("{}-1.vizdaw", dead_pid()));
-    std::fs::rename(claimed(dir.path()), &again).unwrap();
+    unclaim(&package);
     let row = rescue_untitled(dir.path(), &into).unwrap();
     assert_eq!(row.folder, None);
     assert!(
-        row.line
-            .contains(&again.join("Media/Recorded/y.caf").display().to_string()),
+        row.line.contains(&left.display().to_string()),
         "{}",
         row.line
     );
+    assert!(!claimed(&package), "not claimed");
     assert_eq!(names(&into), ["Untitled"]);
+}
+
+/// The owner's answer (2026-12-04): a folder in the scratch folder with no
+/// owner file is the user's, whatever its name and whatever it holds; it is
+/// never claimed, rescued or removed. Nor is one whose owner file names no
+/// pid.
+#[test]
+fn a_folder_without_an_owner_file_is_never_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("into");
+    let mine = dir.path().join("Untitled Song 3");
+    recording(&mine.join("Media/Recorded/x.caf"), 10, WriteMode::Recording);
+    std::fs::create_dir_all(dir.path().join("Untitled Song 4/Media/Recorded")).unwrap();
+    let odd = owned(dir.path(), "Untitled Song 5", "x-1", &[("x.caf", 10)]);
+    let before = tree(dir.path());
+    assert_eq!(rescue_untitled(dir.path(), &into), None);
+    assert_eq!(tree(dir.path()), before);
+    assert!(dir.path().join("Untitled Song 4/Media/Recorded").is_dir());
+    assert!(!claimed(&odd));
+    assert!(!into.exists());
+}
+
+/// After the takes are moved, a package left with nothing but VizDAW's own
+/// files goes (its marks, caches, document files, empty `Media` folders);
+/// one with anything else stays as it is. A lost package with nothing to
+/// move and nothing else goes too, untold.
+#[test]
+fn a_rescued_package_goes_unless_it_holds_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("into");
+    let bare = lost(dir.path(), "Untitled Song 1", &[("x.caf", 10)]);
+    for f in [
+        "Media/.overviews/ab.ov",
+        "Interchange/e.json",
+        "project.json",
+    ] {
+        std::fs::create_dir_all(bare.join(f).parent().unwrap()).unwrap();
+        std::fs::write(bare.join(f), b"x").unwrap();
+    }
+    std::fs::create_dir_all(bare.join("Media/Edits")).unwrap();
+    let kept = lost(dir.path(), "Untitled Song 2", &[("x.caf", 10)]);
+    std::fs::write(kept.join("notes.txt"), b"mine").unwrap();
+    let imported = lost(dir.path(), "Untitled Song 3", &[]);
+    std::fs::create_dir(imported.join("Media")).unwrap();
+    std::fs::write(imported.join("Media/beat.caf"), b"an import").unwrap();
+    let empty = lost(dir.path(), "Untitled Song 4", &[]);
+    std::fs::create_dir_all(empty.join("Media/Recorded")).unwrap();
+    let row = rescue_untitled(dir.path(), &into).unwrap();
+    assert!(
+        row.line.ends_with(": Untitled/x.caf, Untitled 2/x.caf."),
+        "{}",
+        row.line
+    );
+    assert!(!bare.exists());
+    assert!(!empty.exists());
+    assert_eq!(std::fs::read(kept.join("notes.txt")).unwrap(), b"mine");
+    assert!(kept.join("Media/Recorded").is_dir());
+    assert!(claimed(&kept));
+    assert_eq!(
+        std::fs::read(imported.join("Media/beat.caf")).unwrap(),
+        b"an import"
+    );
+    assert!(!claimed(&imported), "nothing to move: not taken");
+    assert_eq!(
+        names(dir.path()),
+        ["Untitled Song 2", "Untitled Song 3", "into"]
+    );
+}
+
+/// Final review C1: `~/Music` may be shared or synced between machines,
+/// and a sandbox may have a pid namespace of its own. A folder whose owner
+/// file names another machine, or another pid namespace, is never taken,
+/// whatever its pid: that pid means nothing here. Left alone, untold. The
+/// same folder of this machine and namespace with a dead pid is rescued.
+#[test]
+fn another_machines_or_namespaces_folder_is_never_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("into");
+    let dead = dead_pid();
+    let host = this_machine().split('.').next().unwrap();
+    let elsewhere = [
+        format!("{dead}-1@another-host"),
+        format!("{dead}-1@another-host.4026531836"),
+        // This machine, another namespace.
+        format!("{dead}-1@{host}.1"),
+        // The old name, with no place.
+        format!("{dead}-1"),
+    ];
+    for (k, owner) in elsewhere.iter().enumerate() {
+        let p = dir.path().join(format!("Untitled Song {}", k + 1));
+        recording(&p.join("Media/Recorded/x.caf"), 10, WriteMode::Recording);
+        std::fs::write(p.join(format!("{OWNER_PREFIX}{owner}")), b"").unwrap();
+    }
+    // An empty one too: not removed either.
+    let empty = dir.path().join("Untitled Song 9");
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::write(
+        empty.join(format!("{OWNER_PREFIX}{dead}-1@another-host")),
+        b"",
+    )
+    .unwrap();
+    let before = tree(dir.path());
+    assert_eq!(rescue_untitled(dir.path(), &into), None);
+    assert_eq!(tree(dir.path()), before);
+    assert!(empty.is_dir());
+    assert!(!into.exists());
+    // Here, and dead: rescued.
+    let here = lost(dir.path(), "Untitled Song 5", &[("y.caf", 10)]);
+    let row = rescue_untitled(dir.path(), &into).unwrap();
+    assert!(row.line.ends_with(": Untitled/y.caf."), "{}", row.line);
+    assert!(!here.exists());
+    let mut after = tree(dir.path());
+    after.retain(|p, _| !p.starts_with(&into));
+    assert_eq!(after, before);
 }

@@ -1,7 +1,8 @@
 //! Plugin editors in the app's windows (spec §9): the app hands over the
 //! view a plugin's own view goes into, as an address (an `NSView *` on
-//! macOS, an X11 window id on Linux). The only `unsafe` of core-ffi is here
-//! (and `rescue`'s `geteuid`).
+//! macOS, an X11 window id on Linux). The only `unsafe` of core-ffi's
+//! library is here (and `rescue`'s `geteuid`; a unit test of `clock.rs`
+//! reads the clock itself).
 //!
 //! The plug-ins' main-thread run loop (CLAP timers and descriptors, VST3
 //! `Linux::IRunLoop`; `core_host::run_loop`) is driven from here too: the

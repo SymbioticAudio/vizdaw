@@ -57,6 +57,11 @@ being ported from it in stages ("slices").
 - **Customize Transport Bar** (View menu): drag items onto, along and off the
   bar, size them, and add command buttons.
 
+**Untitled songs** record into `~/Music/VizDAW/Untitled Song <n>` (on Linux
+the music folder of your desktop, as set in `~/.config/user-dirs.dirs`). The
+folder goes when you save the song elsewhere or close it without saving, unless
+you put a file of your own in it.
+
 **Recovered recordings:** if VizDAW quits or crashes while an untitled song is
 recording, the next launch moves the takes to the Recovered Recordings folder
 and tells you once: `~/Library/Application Support/VizDAW/Recovered Recordings`
@@ -69,9 +74,11 @@ These worked in the retired Swift app and are still to be ported:
 
 - User themes.
 
-On Linux, live audio and MIDI input and output wait for the PipeWire and
-ALSA work (host track H3); until then the Linux app runs on an offline
-device. Control surfaces need H3's MIDI ports. Linux reads WAV, AIFF, FLAC, MP3, and M4A (AAC-LC or ALAC) files, and converts sample rates.
+On Linux, live audio goes through PipeWire (0.3.65 or later, opened at run
+time: without it the app starts and says "No live audio" in Settings › Audio),
+and MIDI through the ALSA sequencer. Linux reads WAV, AIFF, FLAC, MP3, and M4A
+(AAC-LC or ALAC) files, and converts sample rates. Live audio without PipeWire
+(ALSA directly, or a plain JACK server) is not in 27.1.0.
 
 ## Platforms
 
@@ -101,10 +108,13 @@ open target/VizDAW-GPUI.app
 ```bash
 sudo apt-get install libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
   libxcb1-dev libvulkan-dev libfontconfig-dev libfreetype-dev
-VIZDAW_AUDIO=offline cargo run -p vizdaw-gpui --release
+cargo run -p vizdaw-gpui --release
 ```
 
-`VIZDAW_AUDIO=offline` is needed until host track H3 adds live audio.
+Building needs no PipeWire or ALSA headers. For live audio the app opens
+`libpipewire-0.3.so.0` (PipeWire 0.3.65 or later) when it runs, and for MIDI
+`libasound.so.2`; the PipeWire daemon must be running. Without them the app
+still starts, and says why live sound is not there.
 
 On Linux the Built-in Synth and the default EQ are built or fetched first,
 into `target/` (the font is about 140 MB; the EQ needs `cmake`, `ninja-build`,
@@ -125,11 +135,11 @@ cargo run -p vizdaw-gpui --release
 the default EQ. Without them a Linux build has no Built-in Synth sound (a
 bounce says so) and new channels get no EQ.
 
-Hear the Built-in Synth on Linux by bouncing, and without
-`VIZDAW_AUDIO=offline`: until host track H3, Play then answers that live
-audio is macOS-only. With `VIZDAW_AUDIO=offline` Play works, but offline
-mode keeps its recording sinks, which never make the synth, so its bounces
-are silent.
+Run as above to hear the Built-in Synth, live or in a bounce. Setting
+`VIZDAW_AUDIO=offline` runs the app on an offline device instead (no sound
+card, no MIDI ports): it is for tests, and for a machine with no PipeWire.
+Play works there, but offline mode keeps its recording sinks, which never
+make the synth, so its bounces are silent.
 
 **Icons:** a plain `cargo build` has the standard icons, which are in this
 repo under the MIT licence. Official builds draw three of them, and the

@@ -30,6 +30,10 @@ pub enum BackendError {
     /// come from the plugin factory).
     #[error("{0} is not made by this sink factory")]
     NotSupported(String),
+    /// The platform's audio or MIDI service cannot be used right now; the
+    /// text says why, in the words the user is shown.
+    #[error("{0}")]
+    Unavailable(String),
     /// The Built-in Synth's sounds can't be played off macOS (no font, a
     /// broken one, or a rate the player refuses), in words (plan H5,
     /// Rulings 4 and 6).

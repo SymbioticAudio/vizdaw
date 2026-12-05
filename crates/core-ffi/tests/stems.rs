@@ -1538,11 +1538,7 @@ fn a_failed_import_leaves_no_scratch_package() {
     let dir = tempfile::tempdir().unwrap();
     let scratch = dir.path().join("scratch");
     set_scratch_dir(Some(scratch.clone()));
-    let files = || {
-        let mut all = listing(&scratch);
-        all.retain(|f| f != "VizDAW-untitled/");
-        all
-    };
+    let files = || listing(&scratch);
     for stage in [5, 7, 8] {
         let s = new_session(dir.path(), 48_000);
         s.debug_stems_cancel_at(Some(stage)).unwrap();

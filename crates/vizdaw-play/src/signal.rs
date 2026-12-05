@@ -17,7 +17,8 @@ const SIGINT: i32 = 2;
 /// Installs the handler.
 pub fn install() {
     // SAFETY: `on_sigint` is async-signal-safe (one relaxed atomic store);
-    // `signal(2)` installs it with BSD (sigaction) semantics on macOS.
+    // `signal(2)` installs it with BSD (sigaction) semantics on macOS and
+    // with glibc, and `SIGINT` is 2 on both.
     unsafe {
         signal(SIGINT, on_sigint);
     }
