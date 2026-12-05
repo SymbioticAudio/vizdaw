@@ -84,7 +84,8 @@ package. Each package offers:
   names the commit and the repository).
 - Multi-Q's: `Licences/Multi-Q/SOURCE.txt` in the app, and
   `/usr/share/vizdaw/Licences/Multi-Q/SOURCE.txt` in the .deb, say where the
-  source is (Multi-Q and its JUCE are under the GNU AGPLv3).
+  source is (Multi-Q is under the GNU GPL, version 3 or later; the JUCE in it
+  is under the GNU AGPLv3).
 - The Built-in Synth's sound font (in the .deb): its licence text is in
   `THIRD-PARTY.txt` under Sounds, and `scripts/fetch-soundfont.sh` writes the
   `SOURCE.txt` that says where the font comes from.
