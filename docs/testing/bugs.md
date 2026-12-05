@@ -33,6 +33,40 @@ Claude tidies each entry into the shape below when it triages them.
 
 # Session: (date, build)
 
+# Session: 2026-12-05, build 9f063d3f (27.1 GPUI, `testbuild-2026-12-04b`), owner's own use on macOS
+
+## B-018 A preset picked in an Audio Unit's own menu often doesn't load
+- Build: 9f063d3f
+- Where: a third-party Audio Unit's editor window, its own preset menu
+- Steps: 1. Load an Audio Unit plug-in on a track. 2. Open its editor.
+  3. Pick a preset from the plug-in's own preset menu.
+- Expected: the preset loads, and the sound and the controls change.
+- Actual: often the preset doesn't load.
+- Screenshot: —
+- Status: open
+- Notes: Claude's diagnosis (read-only, 2026-12-05). Most likely: VizDAW
+  doesn't notice a preset the plug-in loads from its own menu. A test
+  program listening the way VizDAW does got no notice at all when a preset
+  changed on three system Audio Units. VizDAW's record of the plug-in's
+  values keeps the old preset and can write it back later (when the
+  plug-in restarts after a latency change, or on undo or redo). The same
+  gap means a preset change never marks the song edited, so closing
+  without saving loses it with no question. Other candidates: the
+  plug-in isn't rendered until the song first plays or a track is armed
+  or monitoring; the 27.1 window taking the click or focus while the
+  plug-in's menu is open. Questions: which plug-in, and instrument or
+  effect? When it fails, (a) the menu closes with nothing chosen, (b) it
+  shows the new name but the sound stays, or (c) it loads then jumps
+  back (on Play?)? Had the song played since it was opened, and does
+  Play make the preset take effect? Had you turned any of its knobs
+  first, or is there automation for it? Was the keyboard connected with
+  that track focused? Does a second pick work? Did it work in the 26.x
+  beta?
+  Owner's answers (2026-12-05): two third-party effect Audio Units, from
+  two makers, each in an insert slot on an existing audio track. The menu closes with nothing chosen. The song had played;
+  Play doesn't make it take effect. A second pick doesn't work either.
+  "No" to the 26.x question (to confirm: it failed in the beta too?).
+
 # Session: 2026-12-03, build ac33ca57 (27.1 GPUI, `next`; app built 07:18, after slice-icons merged), owner's manual checks on macOS
 
 ## B-002 A MIDI region can be copied onto an audio track
