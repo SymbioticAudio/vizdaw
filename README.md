@@ -104,7 +104,9 @@ open target/VizDAW-GPUI.app
 
 `scripts/make-gpui-app.sh` with no argument makes a debug build.
 `scripts/make-gpui-app.sh package` makes `dist/VizDAW.app`, and
-`scripts/package-release.sh` zips it for a release (see `packaging/README.md`).
+`VIZDAW_NO_BRAND=1 scripts/package-release.sh` zips it for a release (see
+`packaging/README.md`: the script needs one of `VIZDAW_NO_BRAND=1` or
+`VIZDAW_REQUIRE_BRAND=1`).
 
 **Linux:** first install the libraries the interface needs. On Ubuntu:
 

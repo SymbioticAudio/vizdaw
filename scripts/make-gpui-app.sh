@@ -53,6 +53,11 @@ bindir="${CARGO_TARGET_DIR:-target}/$profile"
 version="$(awk '/^\[/{s=($0=="[workspace.package]")} s&&/^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"");print;exit}' Cargo.toml)"
 [[ -n "$version" ]] || { echo "make-gpui-app: no version in Cargo.toml [workspace.package]" >&2; exit 1; }
 build="$(git rev-list --count HEAD)"
+# A package built from a modified work tree says so (an official build is
+# refused one by scripts/package-release.sh).
+if [[ "$mode" == package && -n "$(git status --porcelain)" ]]; then
+    build="$build (modified)"
+fi
 
 # The notices run before the app folder is wiped: a failure leaves the last
 # good app in place. Build output only, under target/ (it names holders).
