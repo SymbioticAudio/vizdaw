@@ -305,6 +305,46 @@ fn the_drum_tools_are_icons(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn the_strip_chart_modes_are_icons(cx: &mut TestAppContext) {
+    use vizdaw_app::strip_chart::StripMode;
+    let mut s = scenes::editor(cx, DetailEditorKind::StripChart);
+    // The arrangement's own tool buttons, to compare with.
+    let tool_width = s.element("button", "Pencil").bounds.size.width;
+    for theme in themes() {
+        scenes::use_theme(cx, &theme.id);
+        s.cx.update(|w, _| w.refresh());
+        s.cx.run_until_parked();
+        let icons = s.icons();
+        for (label, icon) in [
+            ("Draw", AppIcon::Pencil),
+            ("Modify", AppIcon::Modify),
+            ("Erase", AppIcon::Eraser),
+        ] {
+            let button = s.element("button", label);
+            assert_eq!(
+                holds(&icons, &button),
+                vec![icon],
+                "{label} in {}",
+                theme.id
+            );
+            assert_eq!(button.bounds.size.width, tool_width, "{label}");
+            assert_eq!(button.bounds.size.width, px(TOOL_SEGMENT), "{label}");
+        }
+        assert!(s.element("button", "Draw").selected, "{}", theme.id);
+    }
+    // A click on each switches the mode.
+    for (label, mode) in [
+        ("Modify", StripMode::Modify),
+        ("Erase", StripMode::Erase),
+        ("Draw", StripMode::Draw),
+    ] {
+        s.click("button", label);
+        assert_eq!(s.model(|d| d.strip_settings().mode), mode, "{label}");
+        assert!(s.element("button", label).selected, "{label}");
+    }
+}
+
 /// The colour `button`'s `icon` is drawn in.
 fn colour_of(s: &mut scenes::Setup, button: &str, icon: AppIcon) -> Hsla {
     let bounds = s.element("button", button).bounds;

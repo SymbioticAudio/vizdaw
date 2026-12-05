@@ -47,6 +47,7 @@ const TABLE: &[(AppIcon, &str, IconSet, &str)] = &[
     (Arrow, "tool.arrow", S, "pointer"),
     (Pencil, "tool.pencil", S, "pencil"),
     (Eraser, "tool.eraser", S, "eraser"),
+    (Modify, "editor.envelope", S, "envelope"),
     (LeftPane, "view.left-pane", S, "left-pane"),
     (BottomPane, "view.bottom-pane", S, "bottom-pane"),
     (RightPane, "view.right-pane", S, "right-pane"),
@@ -111,8 +112,8 @@ fn widths(svg: &str) -> Vec<f32> {
 #[test]
 fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
     let rows = all_rows();
-    assert_eq!(rows.len(), 51, "the table has one row per case");
-    assert_eq!(AppIcon::ALL.len(), 51);
+    assert_eq!(rows.len(), 52, "the table has one row per case");
+    assert_eq!(AppIcon::ALL.len(), 52);
     let listed: Vec<AppIcon> = rows.iter().map(|r| r.0).collect();
     for &i in AppIcon::ALL {
         assert_eq!(

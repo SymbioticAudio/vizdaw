@@ -39,6 +39,7 @@ use gpui::{
     fill, point, px, quad, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
     DEAD_ZONE, MeterBars, PageFollow, RULER_HEIGHT, TimeAxis, WheelScroll,
 };
@@ -57,7 +58,9 @@ use vizdaw_ffi::events::{AutomationTargetRow, MeterEntryRow};
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
 
 use crate::appearance::ThemedCorners as _;
-use crate::arrangement::{TimeLayer, bar_button, canvas_rect, colors, paint_text, with_alpha};
+use crate::arrangement::{
+    TOOL_SEGMENT, TimeLayer, bar_icon_button, canvas_rect, colors, paint_text, with_alpha,
+};
 use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::detail_pane;
 use crate::icons::Face;
@@ -83,8 +86,16 @@ pub const STEP_HELP: &str = "Distance between drawn points; the spacing of Thin 
 pub const TRACK: &str = "Track";
 pub const DECREASE_ROWS: &str = "Decrease Rows";
 pub const INCREASE_ROWS: &str = "Increase Rows";
-/// The Mode picker's width (`S/StripChartPane.swift:84`).
-const MODE_WIDTH: f32 = 190.;
+
+/// The icon of a Mode segment: Draw and Erase wear the arrangement's
+/// Pencil and Eraser.
+fn mode_icon(m: StripMode) -> AppIcon {
+    match m {
+        StripMode::Draw => AppIcon::Pencil,
+        StripMode::Modify => AppIcon::Modify,
+        StripMode::Erase => AppIcon::Eraser,
+    }
+}
 
 /// The row menu (`E/StripChartView.swift:313-381`).
 pub const CONTROLLER: &str = "Controller";
@@ -1618,18 +1629,16 @@ fn bar(
         .py(px(4.))
         .bg(rgb(bar_colors::bar()));
 
-    // Mode: three segments, 190 in all.
+    // Mode: three icon segments, as the arrangement's tools.
     let mut mode = div().flex().flex_row().flex_none().gap(px(1.));
-    let segment = (MODE_WIDTH - 2.) / 3.;
     for m in StripMode::ALL {
         mode = mode.child(
-            bar_button(
+            bar_icon_button(
                 ("strip-mode", m as usize),
+                mode_icon(m),
                 m.title(),
-                m.title(),
-                segment,
+                TOOL_SEGMENT,
                 s.mode == m,
-                None,
                 scope,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
