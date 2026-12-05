@@ -1244,6 +1244,47 @@ fn a_sideways_shape_spreads_eighth_notes_over_the_row() {
     }
 }
 
+/// The Length row's values, in time order.
+fn lengths(d: &DocumentModel) -> Vec<i64> {
+    d.strip_values(PANE, StripLane::Duration)
+        .iter()
+        .map(|v| v.value)
+        .collect()
+}
+
+/// Fix round 1: a sideways shape on the Velocity row writes nothing below
+/// velocity 1 (0x200).
+#[test]
+fn a_sideways_shape_writes_no_velocity_below_one() {
+    for k in [ShapeKind::Oscillator, ShapeKind::Curved, ShapeKind::Random] {
+        let (session, mut d) = real_chart(&eighths());
+        d.update_strip_settings(|s| s.shape = k);
+        drag(&mut d, pt(0, 0x4000), pt(7 * Q / 2, 0x4000));
+        let v = velocities(&d);
+        assert!(v.iter().all(|&x| x >= 0x200), "{k:?}: {v:x?}");
+        session.close().unwrap();
+    }
+}
+
+/// Fix round 1: a sideways shape on the Length row leaves no note of
+/// length 0, and still spreads the lengths.
+#[test]
+fn a_sideways_shape_writes_no_zero_length() {
+    for k in [ShapeKind::Oscillator, ShapeKind::Curved, ShapeKind::Random] {
+        let (session, mut d) = real_chart(&eighths());
+        d.set_strip_row(PANE, 0, StripLane::Duration);
+        d.update_strip_settings(|s| s.shape = k);
+        drag(&mut d, pt(0, Q), pt(7 * Q / 2, Q));
+        let l = lengths(&d);
+        assert!(l.iter().all(|&x| x >= 1), "{k:?}: {l:?}");
+        assert!(
+            l.iter().max().unwrap() - l.iter().min().unwrap() >= 2 * Q,
+            "{k:?}: {l:?}"
+        );
+        session.close().unwrap();
+    }
+}
+
 /// B-014: a diagonal Oscillator drag stays within its two ends, and the
 /// notes on eighths alternate between them (the sine starts at its peak,
 /// not on a zero crossing).

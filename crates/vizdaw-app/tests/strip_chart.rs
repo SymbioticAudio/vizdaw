@@ -395,10 +395,11 @@ fn row_scale(lane: StripLane) -> StripScale {
     StripScale::new(lane.range(), 0., 96.)
 }
 
-/// B-014: a drag whose ends are within 4 points in height draws Oscillator,
-/// Curved and Random over the row's whole range, in either direction, on
-/// note-value, controller and automation rows; in Modify, over the
-/// operation's amounts.
+/// B-014: a Draw drag whose ends are within 4 points in height draws
+/// Oscillator, Curved and Random over the row's whole range, in either
+/// direction, on note-value, controller and automation rows. On note rows
+/// the bottom is the least playable value (fix round 1): velocity 1
+/// (0x200), a length of one tick; release velocity keeps 0.
 #[test]
 fn a_sideways_drag_with_a_shape_fills_the_row() {
     let sc = row_scale(StripLane::Velocity);
@@ -408,32 +409,46 @@ fn a_sideways_drag_with_a_shape_fills_the_row() {
         let s = shaped(k);
         let l = stroke_line(StripLane::Velocity, a, b, &[], &s, 1);
         assert_eq!((l.from, l.to), (0, 4 * Q), "{k:?}");
-        assert_eq!((l.start, l.end), (0, 0xFFFF), "{k:?}: the row's range");
+        assert_eq!((l.start, l.end), (0x200, 0xFFFF), "{k:?}: velocity 1 up");
         let back = stroke_line(StripLane::Velocity, b, a, &[], &s, 1);
-        assert_eq!((back.start, back.end), (0, 0xFFFF), "{k:?} right to left");
-        for lane in [StripLane::Controller(1), fader, StripLane::Duration] {
+        assert_eq!(
+            (back.start, back.end),
+            (0x200, 0xFFFF),
+            "{k:?} right to left"
+        );
+        for (lane, ends) in [
+            (StripLane::Controller(1), StripLane::Controller(1).range()),
+            (fader, fader.range()),
+            (StripLane::Duration, (1, 4 * Q)),
+            (StripLane::ReleaseVelocity, (0, 0xFFFF)),
+        ] {
             let v = row_scale(lane).value_at(40.);
             let l = stroke_line(lane, pt(0, v), pt(Q, v), &[], &s, 1);
-            assert_eq!((l.start, l.end), lane.range(), "{k:?} on {lane:?}");
+            assert_eq!((l.start, l.end), ends, "{k:?} on {lane:?}");
         }
     }
-    let mut s = StripChartSettings {
-        mode: StripMode::Modify,
-        op: StripOp::Add,
-        ..shaped(ShapeKind::Oscillator)
-    };
-    let l = stroke_line(StripLane::Velocity, pt(0, 10), pt(Q, 12), &[], &s, 1);
-    assert_eq!(
-        (l.start, l.end),
-        (
-            sc.amount_at(93., StripOp::Add),
-            sc.amount_at(3., StripOp::Add)
-        ),
-        "Add: minus to plus half the range"
-    );
-    s.op = StripOp::Scale;
-    let l = stroke_line(StripLane::Velocity, pt(0, 100), pt(Q, 101), &[], &s, 1);
-    assert_eq!((l.start, l.end), (0, 200), "Scale: 0 to 200 %");
+}
+
+/// Fix round 1: in Modify a sideways drag keeps the drag's own range,
+/// whatever the operation.
+#[test]
+fn a_sideways_modify_drag_keeps_its_range() {
+    for op in [
+        StripOp::Scale,
+        StripOp::Add,
+        StripOp::Set,
+        StripOp::LimitMax,
+    ] {
+        for k in FILLING {
+            let s = StripChartSettings {
+                mode: StripMode::Modify,
+                op,
+                ..shaped(k)
+            };
+            let l = stroke_line(StripLane::Velocity, pt(0, 100), pt(Q, 101), &[], &s, 1);
+            assert_eq!((l.start, l.end), (100, 101), "{op:?} {k:?}");
+        }
+    }
 }
 
 /// B-014: 5 points of height is a diagonal drag; its two ends are the
