@@ -828,9 +828,12 @@ impl DocumentModel {
         let s = &mut self.select_modify;
         if let ModifyRow::Change { target, op, amount } = &s.config.modify.op {
             // An amount nobody typed takes the new operation's default for
-            // its shape; a typed one stays.
+            // its shape; a typed one stays, unless the operation crosses
+            // Scale: a percent and a velocity or length are different
+            // units, so a typed number means nothing across that line.
             let was = ChangeOpKind::of(op);
-            let amount = if AmountKind::is_untouched(amount, was, *target) {
+            let crosses = (was == ChangeOpKind::Scale) != (k == ChangeOpKind::Scale);
+            let amount = if crosses || AmountKind::is_untouched(amount, was, *target) {
                 AmountKind::with_numbers(amount, AmountKind::of(amount).defaults(k, *target))
             } else {
                 *amount

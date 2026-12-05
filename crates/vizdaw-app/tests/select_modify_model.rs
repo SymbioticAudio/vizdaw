@@ -826,3 +826,52 @@ fn opening_a_task_from_the_menu_clears_the_template_name() {
     m.open_modify(PanelTask::Transpose, None);
     assert_eq!(m.select_modify().template_name, "");
 }
+
+#[test]
+fn an_amount_resets_when_the_operation_crosses_scale() {
+    // Typed Add 55, then Scale: the shape's Scale default, not 28160 %.
+    let (_, mut m) = panel();
+    m.open_modify(PanelTask::Change, None);
+    m.set_modify_field("m0", "55");
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 55 * 512 });
+    m.set_modify_op(ChangeOpKind::Scale);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 120 });
+    // Typed Scale 150 %, then Add: +10.
+    m.set_modify_field("m0", "150");
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 150 });
+    m.set_modify_op(ChangeOpKind::Add);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 10 * 512 });
+    // Typed Add 55, then Set: not across Scale, so the typed number stays
+    // (the Set field shows 55).
+    m.set_modify_field("m0", "55");
+    m.set_modify_op(ChangeOpKind::Set);
+    assert_eq!(change_amount(&m), AmountRow::Constant { value: 55 * 512 });
+    let shown = field_text(
+        AmountKind::numbers(&change_amount(&m)).0,
+        FieldKind::Velocity(Edge::Exact),
+        &[],
+    );
+    assert_eq!(shown, "55");
+}
+
+#[test]
+fn every_shape_takes_its_own_defaults_across_scale() {
+    for kind in [AmountKind::Line, AmountKind::Oscillator, AmountKind::Random] {
+        let (_, mut m) = panel();
+        m.open_modify(PanelTask::Change, None);
+        m.set_modify_amount(kind);
+        m.set_modify_field("m0", "7");
+        m.set_modify_field("m1", "55");
+        m.set_modify_op(ChangeOpKind::Scale);
+        let a = change_amount(&m);
+        assert_eq!(AmountKind::of(&a), kind);
+        let want = kind.defaults(ChangeOpKind::Scale, ValueTargetRow::Velocity);
+        assert_eq!(AmountKind::numbers(&a), want, "{kind:?} into Scale");
+        m.set_modify_field("m0", "90");
+        m.set_modify_field("m1", "140");
+        m.set_modify_op(ChangeOpKind::Set);
+        let a = change_amount(&m);
+        let want = kind.defaults(ChangeOpKind::Set, ValueTargetRow::Velocity);
+        assert_eq!(AmountKind::numbers(&a), want, "{kind:?} out of Scale");
+    }
+}
