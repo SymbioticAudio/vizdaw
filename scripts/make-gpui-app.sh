@@ -75,9 +75,18 @@ for f in Multi-Q.clap Multi-Q.component licences; do
     [[ -d "$multiq/$f" ]] || { echo "make-gpui-app: $multiq/$f is missing" >&2; exit 1; }
 done
 
+# One command per line: a failure in the first of an && list would not stop
+# set -e, and stale binaries in $bindir would be signed and zipped.
 case "$profile" in
-    debug) cargo build -p vizdaw-gpui --features screenshot && cargo build -p vizdaw-scan -p vizdaw-mcp ;;
-    release) cargo build -p vizdaw-gpui --release --features screenshot && cargo build -p vizdaw-scan -p vizdaw-mcp --release ;;
+    debug)
+        cargo build -p vizdaw-gpui --features screenshot || exit 1
+        cargo build -p vizdaw-scan -p vizdaw-mcp || exit 1
+        ;;
+    release)
+        cargo build -p vizdaw-gpui --release --features screenshot || exit 1
+        cargo build -p vizdaw-scan -p vizdaw-mcp --release || exit 1
+        ;;
+    *) echo "make-gpui-app: no build for profile \"$profile\"" >&2; exit 1 ;;
 esac
 
 rm -rf "$app"
