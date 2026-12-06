@@ -47,7 +47,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: plug-in A loads nothing. Plug-in D's values change, but its
   editor shows no change.
 - Screenshot: —
-- Status: cause found 2026-12-06; the fix is in its own slice. VizDAW
+- Status: fixed in `main` via PR #49 (e4b65dec); the spike passed for plug-in A on the owner's machine. To verify on the release build with M59. VizDAW
   made and initialised Audio Unit v2 plug-ins on its loader thread, and
   frameworks that take the creating thread as their message thread never
   ran their deferred work (loading modules, redrawing). Spike 4179babe
