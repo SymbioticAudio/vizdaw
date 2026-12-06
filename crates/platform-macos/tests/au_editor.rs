@@ -2,8 +2,9 @@
 //! thread as AppKit requires (this test has its own `main`): AUDelay brings
 //! its own Cocoa view, AUMatrixReverb gets CoreAudioKit's generic view, a
 //! closed or dropped editor leaves the window, a reopen in a new parent is
-//! shown there at the first open's size (B-019), and another thread cannot
-//! open one.
+//! shown there at the first open's size, the view keeps its size when the
+//! plug-in window's container is laid out around it (B-019), and another
+//! thread cannot open one.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -90,6 +91,39 @@ fn main() {
     delay.editor().unwrap().close();
     assert_eq!(subviews(&parent_b), 0);
     println!("au_editor: reopen ok");
+
+    // The plug-in window's container is 0×0 when the editor attaches; GPUI
+    // then lays it out at the editor's size. The editor's view stays at its
+    // own size in points, at the container's origin.
+    let container = platform_macos::editor::container().unwrap();
+    let raw_c = Retained::as_ptr(&container).cast_mut().cast();
+    // SAFETY: `container` lives until the end of `main`, after every editor.
+    let in_container = || unsafe { ParentView::new(raw_c) };
+    assert_eq!(frame_size(&container), (0.0, 0.0));
+    assert_eq!(
+        delay.editor().unwrap().open(in_container()).unwrap(),
+        (w, h)
+    );
+    let laid_out = CGRect {
+        origin: CGPoint { x: 0.0, y: 0.0 },
+        size: CGSize {
+            width: f64::from(w),
+            height: f64::from(h),
+        },
+    };
+    // SAFETY: `setFrame:` of a live NSView, as GPUI's layout does.
+    let _: () = unsafe { msg_send![&container, setFrame: laid_out] };
+    let top = first_subview(&container);
+    // SAFETY: `frame` of a live NSView.
+    let f: CGRect = unsafe { msg_send![&top, frame] };
+    assert_eq!(
+        (f.origin.x, f.origin.y, f.size.width, f.size.height),
+        (0.0, 0.0, f64::from(w), f64::from(h)),
+        "the editor's view keeps its size in the laid-out container"
+    );
+    delay.editor().unwrap().close();
+    assert_eq!(subviews(&container), 0);
+    println!("au_editor: container layout keeps the view's size ok");
 
     let mut reverb = au::load("aufx/mrev/appl", 48_000.0, 512).unwrap();
     let (w, h) = reverb.editor().unwrap().open(view()).unwrap();

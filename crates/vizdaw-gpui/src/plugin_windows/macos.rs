@@ -3,6 +3,9 @@
 //! editor's points. The plug-in attaches its own view inside the container,
 //! never into GPUI's view: GPUI owns the `NativeView`'s frame, and the
 //! container must outlive the window for a close that meets `Busy`.
+//! GPUI lays the container out from 0×0 to the editor's size after the
+//! plug-in's view attaches, so the container never resizes that view
+//! ([`platform_macos::editor::container`], B-019).
 //!
 //! The editor has the keyboard while it is open (B-018): the window gives
 //! the `NativeView` GPUI's focus after each open, then makes the
@@ -69,9 +72,10 @@ impl EditorHost {
             Err(HostError::Unsupported) => return Self::stand_in(window, cx),
             Err(e) => return Err(e),
         }
-        let mtm = MainThreadMarker::new()
-            .ok_or_else(|| HostError::Failed("not on the main thread".into()))?;
-        let container = NSView::new(mtm);
+        let container = platform_macos::editor::container()
+            .ok_or_else(|| HostError::Failed("not on the main thread".into()))?
+            .downcast::<NSView>()
+            .map_err(|_| HostError::Failed("the container is not a view".into()))?;
         let ptr = NonNull::from(&*container).cast::<c_void>();
         // SAFETY: `container` is a live `NSView` in no view hierarchy; it is
         // retained by `self` for as long as GPUI shows it, and nothing but

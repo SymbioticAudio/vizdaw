@@ -3,8 +3,8 @@
 //! and the Audio Unit plugin host (`au`).
 //!
 //! All `unsafe` lives in `hal.rs`, `dls.rs`, `midi.rs`, `rt.rs`,
-//! `media.rs`, `trash.rs`, `permission.rs`, `plist.rs`, `peer.rs` and `au/ffi.rs`, with a
-//! `// SAFETY:` comment per block.
+//! `media.rs`, `trash.rs`, `permission.rs`, `plist.rs`, `peer.rs`,
+//! `editor.rs` and `au/ffi.rs`, with a `// SAFETY:` comment per block.
 #![cfg(target_os = "macos")]
 #![deny(missing_docs)]
 #![cfg_attr(
@@ -19,6 +19,7 @@
 
 pub mod au;
 pub mod dls;
+pub mod editor;
 pub mod hal;
 pub mod media;
 pub mod midi;
