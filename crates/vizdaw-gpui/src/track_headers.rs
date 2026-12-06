@@ -135,11 +135,16 @@ pub fn lane_bars(
 pub const ADD_TRACK_ON_CHANNEL: &str = "Add Track opens a menu: use track.new_audio, \
      track.new_instrument or track.new_midi over the control channel.";
 
-/// The Add Track menu: title and registry command.
-pub const ADD_TRACK_ITEMS: [(&str, &str); 3] = [
-    ("New Audio Track", "track.new_audio"),
-    ("New Instrument Track", "track.new_instrument"),
-    ("New MIDI Track", "track.new_midi"),
+/// The Add Track menu: title, registry command and the kind of track
+/// (whose icon the row shows).
+pub const ADD_TRACK_ITEMS: [(&str, &str, TrackKindRow); 3] = [
+    ("New Audio Track", "track.new_audio", TrackKindRow::Audio),
+    (
+        "New Instrument Track",
+        "track.new_instrument",
+        TrackKindRow::Instrument,
+    ),
+    ("New MIDI Track", "track.new_midi", TrackKindRow::Midi),
 ];
 
 /// The header column's state, owned by the document window.
@@ -458,6 +463,7 @@ pub(crate) fn cascade_entries(
                     title,
                     checked,
                     enabled,
+                    icon: None,
                     pick: Rc::new(move |window, cx| {
                         view.update(cx, |v, cx| {
                             close(v);
@@ -1281,15 +1287,20 @@ fn add_menu(scope: &mut RegistryScope, cx: &mut Context<DocumentWindow>) -> AnyE
         .round_md()
         .shadow_md()
         .text_color(rgb(colors::text()));
-    for (row, (title, id)) in ADD_TRACK_ITEMS.into_iter().enumerate() {
+    for (row, (title, id, kind)) in ADD_TRACK_ITEMS.into_iter().enumerate() {
         list = list.child(
             div()
                 .id(("add-track-item", row))
                 .relative()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
                 .px_3()
                 .py_1()
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(colors::button())))
+                .child(crate::icons::menu_icon(scope, AppIcon::of_track(kind)))
                 .child(title)
                 .child(scope.control("menuitem", title, true))
                 .on_click(cx.listener(move |this, _, window, cx| {

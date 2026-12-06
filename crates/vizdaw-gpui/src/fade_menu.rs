@@ -59,6 +59,7 @@ pub(crate) fn render(
                 title: title.clone(),
                 checked: *checked,
                 enabled: true,
+                icon: None,
                 pick: Rc::new(move |_, cx| {
                     view.update(cx, |v, cx| {
                         close(v);

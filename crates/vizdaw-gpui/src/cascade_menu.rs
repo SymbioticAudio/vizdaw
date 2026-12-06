@@ -14,6 +14,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, rgb,
 };
 
+use vizdaw_app::app_icon::AppIcon;
+
 use crate::popup_list::{PopupList, popup_anchor};
 use crate::registry::RegistryScope;
 use crate::transport_bar::colors;
@@ -33,6 +35,8 @@ pub(crate) enum CascadeEntry {
         title: String,
         checked: bool,
         enabled: bool,
+        /// A picture before the title.
+        icon: Option<AppIcon>,
         pick: Pick,
     },
     Separator,
@@ -55,8 +59,18 @@ impl CascadeEntry {
             title: title.into(),
             checked: false,
             enabled: true,
+            icon: None,
             pick: Rc::new(pick),
         }
+    }
+
+    /// The same item with `icon` before its title (no effect on any other
+    /// line).
+    pub(crate) fn with_icon(mut self, picture: AppIcon) -> Self {
+        if let CascadeEntry::Item { icon, .. } = &mut self {
+            *icon = Some(picture);
+        }
+        self
     }
 
     /// An enabled submenu.
@@ -166,6 +180,11 @@ fn rows(
     scope: &mut RegistryScope,
 ) -> PopupList {
     let mut list = crate::arrangement::menu_list(id, scope);
+    // A menu with a picture keeps the check's column the same for every
+    // row, so every picture starts at one x.
+    let pictured = entries
+        .iter()
+        .any(|e| matches!(e, CascadeEntry::Item { icon: Some(_), .. }));
     let row_div = |row: usize, enabled: bool| {
         div()
             .id(("cascade-menu-item", row))
@@ -189,10 +208,18 @@ fn rows(
                 title,
                 checked,
                 enabled,
+                icon,
                 pick,
             } => {
+                let mark = if checked { "\u{2713}" } else { "" }.to_owned();
                 let mut el = row_div(row, enabled)
-                    .child(if checked { "\u{2713}" } else { "" }.to_owned())
+                    .when(!pictured, |d| d.child(mark.clone()))
+                    .when(pictured, |d| {
+                        d.child(crate::icons::check_slot(
+                            checked.then(|| mark.clone().into_any_element()),
+                        ))
+                    })
+                    .children(icon.map(|i| crate::icons::menu_icon(scope, i)))
                     .child(title.clone())
                     .child(scope.control_selected("menuitem", &title, enabled, None, checked));
                 if enabled {
@@ -405,6 +432,7 @@ mod tests {
                                     title: p,
                                     checked: i == 33,
                                     enabled: true,
+                                    icon: None,
                                     pick: Rc::new(move |_, _| {
                                         picked.borrow_mut().push(title.clone())
                                     }),

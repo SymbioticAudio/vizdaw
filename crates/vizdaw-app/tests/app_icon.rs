@@ -47,20 +47,20 @@ const TABLE: &[(AppIcon, &str, IconSet, &str)] = &[
     (Arrow, "tool.arrow", S, "pointer"),
     (Pencil, "tool.pencil", S, "pencil"),
     (Eraser, "tool.eraser", S, "eraser"),
-    (Modify, "tool.modify", S, "envelope"),
+    (Modify, "tool.modify", S, "modify"),
     (LeftPane, "view.left-pane", S, "left-pane"),
     (BottomPane, "view.bottom-pane", S, "bottom-pane"),
     (RightPane, "view.right-pane", S, "right-pane"),
-    (SettingsEditing, "tool.pencil", S, "pencil"),
+    (SettingsEditing, "settings.editing", S, "editing"),
     (SettingsKeys, "settings.keys", A, "settings-keys"),
     (SettingsAudio, "settings.audio", A, "settings-audio"),
-    (SettingsRecording, "transport.record", A, "record"),
-    (SettingsAutomation, "editor.envelope", S, "envelope"),
+    (SettingsRecording, "settings.recording", S, "recording"),
+    (SettingsAutomation, "settings.automation", S, "automation"),
     (SettingsSurfaces, "settings.surfaces", S, "surfaces"),
     (SettingsAppearance, "settings.appearance", S, "appearance"),
-    (SettingsPlugins, "mixer.eq", S, "eq"),
-    (SettingsCoProducer, "control.link", S, "link"),
-    (CoProducerBadge, "control.link", S, "link"),
+    (SettingsPlugins, "settings.plugins", S, "plug"),
+    (SettingsCoProducer, "app.co-producer", S, "co-producer"),
+    (CoProducerBadge, "app.co-producer", S, "co-producer"),
     (Eq, "mixer.eq", S, "eq"),
     (Play, "transport.play", A, "play"),
     (Stop, "transport.stop", A, "stop"),
@@ -74,12 +74,48 @@ const TABLE: &[(AppIcon, &str, IconSet, &str)] = &[
     (Rewind, "transport.rewind", A, "rewind"),
 ];
 
-/// The last four.
+/// The last twenty.
 const TABLE_TAIL: &[(AppIcon, &str, IconSet, &str)] = &[
     (FastForward, "transport.fast-forward", A, "fast-forward"),
-    (AudioTrack, "input.audio", A, "audio"),
-    (InstrumentTrack, "slot.source", S, "oscillator"),
-    (MidiTrack, "control.midi-learn", S, "midi-learn"),
+    (AudioTrack, "track.audio", S, "track-audio"),
+    (InstrumentTrack, "track.instrument", S, "instrument"),
+    (MidiTrack, "track.midi", S, "midi-plug"),
+    (TempoInsert, "tempo.insert", S, "tempo-insert"),
+    (MeterInsert, "meter.insert", S, "meter-insert"),
+    (ShapeStraight, "shape.straight", S, "shape-straight"),
+    (ShapeCurved, "shape.curved", S, "shape-curved"),
+    (ShapeFlat, "shape.flat", S, "shape-flat"),
+    (ShapeFree, "shape.free", S, "shape-free"),
+    (ShapeRandom, "shape.random", S, "shape-random"),
+    (ShapeOscillator, "shape.oscillator", S, "shape-oscillator"),
+    (CurveStraight, "curve.straight", S, "curve-straight"),
+    (CurveEaseIn, "curve.ease-in", S, "curve-ease-in"),
+    (CurveEaseOut, "curve.ease-out", S, "curve-ease-out"),
+    (CurveSCurve, "curve.s-curve", S, "curve-s"),
+    (WaveSine, "wave.sine", S, "wave-sine"),
+    (WaveSquare, "wave.square", S, "wave-square"),
+    (WaveTriangle, "wave.triangle", S, "wave-triangle"),
+    (WaveSaw, "wave.saw", S, "wave-saw"),
+    (RecordOverdub, "record.overdub", S, "overdub"),
+    (RecordReplace, "record.replace", S, "replace"),
+    (Follow, "view.follow", S, "follow"),
+    (LoopRange, "transport.loop-range", S, "loop-range"),
+    (Exact, "editor.exact", S, "exact"),
+    (LaneBend, "lane.bend", S, "bend"),
+    (LaneExpression, "lane.expression", S, "expression"),
+    (LaneKeyboard, "lane.keyboard", S, "keyboard-vertical"),
+    (LaneTracks, "lane.tracks", S, "tracks"),
+    (OpenWindow, "view.open-window", S, "open-window"),
+    (Fit, "view.fit", S, "fit"),
+    (ListColumns, "list.columns", S, "columns"),
+    (ListInsert, "list.insert", S, "list-insert"),
+    (Select, "tool.select", S, "select"),
+    (SequenceNew, "sequence.new", S, "sequence-new"),
+    (AddBus, "mixer.add-bus", S, "bus-add"),
+    (Instruments, "mixer.instruments", S, "instrument"),
+    (MonitorAuto, "monitor.auto", S, "monitor-auto"),
+    (MonitorInput, "monitor.input", S, "monitor"),
+    (MonitorOff, "monitor.off", S, "monitor-off"),
 ];
 
 fn all_rows() -> Vec<(AppIcon, &'static str, IconSet, &'static str)> {
@@ -112,8 +148,8 @@ fn widths(svg: &str) -> Vec<f32> {
 #[test]
 fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
     let rows = all_rows();
-    assert_eq!(rows.len(), 52, "the table has one row per case");
-    assert_eq!(AppIcon::ALL.len(), 52);
+    assert_eq!(rows.len(), 88, "the table has one row per case");
+    assert_eq!(AppIcon::ALL.len(), 88);
     let listed: Vec<AppIcon> = rows.iter().map(|r| r.0).collect();
     for &i in AppIcon::ALL {
         assert_eq!(
@@ -146,7 +182,8 @@ fn a_plain_build_has_the_mit_icons() {
         assert_eq!(i.source(), i.plain_source(), "{i:?}");
     }
     assert_eq!(Loop.source(), file(S, "loop"));
-    assert_eq!(CoProducerBadge.source(), file(S, "link"));
+    assert_eq!(CoProducerBadge.source(), file(S, "co-producer"));
+    assert_eq!(SettingsAutomation.source(), file(S, "automation"));
 }
 
 /// No assertion here prints an icon's text: the glyphs are all rights
@@ -184,13 +221,11 @@ fn the_sets_are_the_owners() {
         Recording,
         SettingsKeys,
         SettingsAudio,
-        SettingsRecording,
         Play,
         Stop,
         ReturnToStart,
         Rewind,
         FastForward,
-        AudioTrack,
     ];
     for &i in AppIcon::ALL {
         let want = if angular.contains(&i) { A } else { S };
@@ -205,14 +240,48 @@ fn the_sets_are_the_owners() {
     assert_eq!(AppIcon::of_track(TrackKindRow::Audio), AudioTrack);
     assert_eq!(AppIcon::of_track(TrackKindRow::Instrument), InstrumentTrack);
     assert_eq!(AppIcon::of_track(TrackKindRow::Midi), MidiTrack);
-    assert_eq!(MidiTrack.role(), "control.midi-learn");
-    assert_eq!(SettingsCoProducer.role(), "control.link");
-    assert_eq!(InstrumentTrack.role(), "slot.source");
-    // Modify has a role of its own, so a build that swaps the glyph of
-    // Automation's role leaves it alone.
+    assert_eq!(MidiTrack.role(), "track.midi");
+    assert_eq!(SettingsCoProducer.role(), "app.co-producer");
+    assert_eq!(InstrumentTrack.role(), "track.instrument");
     assert_eq!(Modify.role(), "tool.modify");
-    for &i in AppIcon::ALL {
-        assert!(i == Modify || i.role() != "tool.modify", "{i:?}");
+}
+
+/// A role is held by one case, so a build that swaps the glyph of one
+/// role leaves the rest alone; Co-Producer's tab and badge share theirs.
+#[test]
+fn each_case_has_a_role_of_its_own() {
+    let mut roles: Vec<&str> = AppIcon::ALL.iter().map(|i| i.role()).collect();
+    roles.sort_unstable();
+    for role in roles.clone() {
+        let held: Vec<AppIcon> = AppIcon::ALL
+            .iter()
+            .copied()
+            .filter(|i| i.role() == role)
+            .collect();
+        if role == "app.co-producer" {
+            assert_eq!(held, [SettingsCoProducer, CoProducerBadge]);
+        } else {
+            assert_eq!(held.len(), 1, "{role}: {held:?}");
+        }
+    }
+}
+
+#[test]
+fn the_icon_pins_agree() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let brand = read("../../scripts/brand-icons.sh");
+    assert!(brand.contains(r#"tag="0.2.4""#));
+    assert!(brand.contains(r#"commit="e6855b94026b6e1018a0e938293e159123effac4""#));
+    let readme = read("assets/icons/README.md");
+    assert!(readme.contains("symbiotic-design 0.2.4 (commit e6855b9)"));
+    let notices = read("../../scripts/third-party-notices.sh");
+    assert!(notices.contains("symbiotic-design 0.2.4, icons/standard and icons/angular"));
+    assert!(notices.contains("ported from symbiotic-design 0.2.3"));
+    for (name, text) in [("brand", brand), ("readme", readme), ("notices", notices)] {
+        assert!(!text.contains("fe1e8fe"), "{name}");
+        let old = text.matches("0.2.3").count();
+        assert_eq!(old, usize::from(name == "notices"), "{name}");
     }
 }
 
@@ -234,7 +303,7 @@ fn every_copied_file_is_used_and_is_a_house_svg() {
         }
     }
     assert_eq!(on_disk, used);
-    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 29);
+    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 70);
     assert_eq!(used.iter().filter(|(s, _)| *s == A).count(), 16);
     for &i in AppIcon::ALL {
         let src = i.plain_source();
@@ -283,4 +352,40 @@ fn every_stroke_is_its_source_value_times_the_ratio() {
             assert!((a * 1.25 - b).abs() < 1e-4, "{i:?} at 48: {a} -> {b}");
         }
     }
+}
+
+#[test]
+fn the_menu_pictures_map_every_kind() {
+    use vizdaw_app::select_modify::{CurveKind, WaveKind};
+    use vizdaw_app::strip_chart::{LineCurve, ShapeKind};
+    assert_eq!(
+        ShapeKind::ALL.map(AppIcon::of_shape),
+        [
+            ShapeStraight,
+            ShapeCurved,
+            ShapeFlat,
+            ShapeFree,
+            ShapeRandom,
+            ShapeOscillator
+        ]
+    );
+    assert_eq!(
+        CurveKind::ALL.map(AppIcon::of_curve),
+        [CurveStraight, CurveEaseIn, CurveEaseOut, CurveSCurve]
+    );
+    assert_eq!(
+        LineCurve::ALL.map(AppIcon::of_line_curve),
+        [CurveEaseIn, CurveEaseOut, CurveSCurve]
+    );
+    assert_eq!(
+        WaveKind::ALL.map(AppIcon::of_wave),
+        [WaveSine, WaveSquare, WaveTriangle, WaveSaw]
+    );
+    assert_eq!(AppIcon::of_record_mode(false), RecordOverdub);
+    assert_eq!(AppIcon::of_record_mode(true), RecordReplace);
+    use vizdaw_ffi::edit::MonitorModeRow as M;
+    assert_eq!(
+        [M::Auto, M::Input, M::Off].map(AppIcon::of_monitor),
+        [MonitorAuto, MonitorInput, MonitorOff]
+    );
 }
