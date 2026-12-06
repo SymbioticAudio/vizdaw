@@ -25,6 +25,7 @@ use vizdaw_app::testing::{
     strip_row, synth_fake,
 };
 use vizdaw_app::theme::themes;
+use vizdaw_app::transport_bar::{TransportItem, TransportLayout};
 use vizdaw_ffi::edit::LaneInputRow;
 use vizdaw_ffi::input_fx::{InputFxKindRow, InputFxRow};
 use vizdaw_ffi::mixer::{MidiMixRow, MixerSnapshot, StripKindRow};
@@ -34,11 +35,13 @@ use vizdaw_ffi::{
 };
 use vizdaw_gpui::FileCommand;
 use vizdaw_gpui::appearance::current;
+use vizdaw_gpui::arrangement::bar_icon_title;
 use vizdaw_gpui::icons::{PLACEHOLDER, SIZE, SMALL, icon, svg_for};
 use vizdaw_gpui::registry::{DrawnIcon, RegistryScope, SharedRegistry};
 use vizdaw_gpui::settings_window::SettingsTab;
 use vizdaw_gpui::transport_bar::{
-    MORE, PADDING, PLAY_HELP, STOP_HELP, colors, hold_help, pane_help,
+    LabelWidths, MORE, PADDING, PLAY_HELP, Piece, Plan, STOP_HELP, Shows, colors, hold_help,
+    pane_help,
 };
 
 /// The icon's tile, as the window's atlas rasterises it on a 1× display.
@@ -506,6 +509,145 @@ fn a_folded_loop_stays_text(cx: &mut TestAppContext) {
     assert!(s.find("menuitem", "Loop").is_some());
     let icons = s.icons();
     assert!(icons.iter().all(|i| i.icon != AppIcon::Loop), "{icons:?}");
+}
+
+/// The items the standard bar folds into » at `width`, its texts measured
+/// in the window's font as the bar itself measures them.
+fn folded_at(s: &mut scenes::Setup, width: f32) -> Vec<TransportItem> {
+    s.cx.simulate_resize(size(px(width), px(720.)));
+    s.cx.run_until_parked();
+    let layout = TransportLayout::standard();
+    let shows = s.cx.update(|window, _| Shows::measured(None, window));
+    Plan::new(&layout, width, shows).folded_items()
+}
+
+/// The bar of a window 1152 points wide (the e2e's and the Linux CI's)
+/// folds what it folded before Record mode and the loop fields changed
+/// their width; at the names scenes' 2400 nothing folds.
+#[gpui::test]
+fn the_bar_folds_as_before_at_1152(cx: &mut TestAppContext) {
+    use TransportItem::*;
+    let mut s = scenes::document(cx, demo_fake());
+    assert_eq!(
+        folded_at(&mut s, 1152.),
+        vec![EditFields, LoopFields, MainView, Panes]
+    );
+    assert_eq!(folded_at(&mut s, 2400.), vec![]);
+}
+
+/// A Record mode button's width, and Follow's.
+const CLUSTER_BUTTON: f32 = 32.;
+
+#[gpui::test]
+fn the_record_mode_and_follow_are_icons(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, armed_fake());
+    s.set_bar("cluster,replace_overdub");
+    let mode = s.element("button", "Record mode: Overdub");
+    assert_eq!(holds(&s.icons(), &mode), vec![AppIcon::RecordOverdub]);
+    assert_eq!(mode.bounds.size.width, px(CLUSTER_BUTTON));
+    assert_eq!(mode.value.as_deref(), Some("on"));
+    assert!(!mode.selected);
+    // While recording and in overdub, the chosen button's ink, dimmed.
+    s.click("button", "Record");
+    let (_, ink) = colors::chosen_disabled();
+    assert_eq!(
+        colour_of(&mut s, "Record mode: Overdub", AppIcon::RecordOverdub),
+        ink
+    );
+    s.click("button", "Stop Recording");
+
+    s.click("button", "Record mode: Overdub");
+    let mode = s.element("button", "Record mode: Replace");
+    assert_eq!(holds(&s.icons(), &mode), vec![AppIcon::RecordReplace]);
+    assert_eq!(mode.bounds.size.width, px(CLUSTER_BUTTON));
+    assert_eq!(mode.value.as_deref(), Some("off"));
+    assert!(!mode.selected);
+    let text = Hsla::from(rgb(colors::text()));
+    assert_eq!(
+        colour_of(&mut s, "Record mode: Replace", AppIcon::RecordReplace),
+        text
+    );
+    s.click("button", "Record");
+    assert!(!s.element("button", "Record mode: Replace").enabled);
+    assert_eq!(
+        colour_of(&mut s, "Record mode: Replace", AppIcon::RecordReplace),
+        Hsla::from(rgb(colors::disabled()))
+    );
+    s.click("button", "Stop Recording");
+
+    let mut s = scenes::arrangement(cx);
+    let follow = s.element("button", "Follow");
+    assert_eq!(holds(&s.icons(), &follow), vec![AppIcon::Follow]);
+    assert_eq!(follow.bounds.size.width, px(TOOL_SEGMENT));
+    assert_eq!(follow.value.as_deref(), Some("on"));
+    assert!(!follow.selected);
+    s.click("button", "Follow");
+    let follow = s.element("button", "Follow");
+    assert_eq!(follow.value.as_deref(), Some("off"));
+    assert!(!follow.selected);
+    assert_eq!(holds(&s.icons(), &follow), vec![AppIcon::Follow]);
+}
+
+/// What the icon-only bar buttons say under the pointer.
+#[test]
+fn an_icon_only_bar_button_is_titled_by_its_help_else_its_name() {
+    assert_eq!(bar_icon_title("Follow", None), "Follow");
+    assert_eq!(
+        bar_icon_title("Follow", Some("Scroll with it")),
+        "Scroll with it"
+    );
+}
+
+/// The line the fields of `button` ("Loop Start") are on, and their icon.
+fn loop_range_icon(s: &mut scenes::Setup) -> DrawnIcon {
+    let icons: Vec<DrawnIcon> = s
+        .icons()
+        .into_iter()
+        .filter(|i| i.icon == AppIcon::LoopRange)
+        .collect();
+    assert_eq!(icons.len(), 1, "{icons:?}");
+    icons[0].clone()
+}
+
+fn led_the_fields(s: &mut scenes::Setup) {
+    let icon = loop_range_icon(s);
+    let start = s.element("textfield", "Loop Start").bounds;
+    let end = s.element("textfield", "Loop End").bounds;
+    assert_eq!(icon.bounds.size, size(px(SIZE), px(SIZE)));
+    // Left of the "Loop Start" label, which is left of its field.
+    assert!(icon.bounds.right() < start.left() - px(24.), "{icon:?}");
+    assert!(start.right() < end.left());
+    let line = start.center().y;
+    assert!((icon.bounds.center().y - line).abs() <= px(1.), "{icon:?}");
+}
+
+#[gpui::test]
+fn the_loop_fields_lead_with_their_icon(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, demo_fake());
+    s.set_bar("cluster,loop_fields");
+    led_the_fields(&mut s);
+    // What the bar plans is what it draws, from the icon to the last field.
+    let labels = s.cx.update(|window, _| LabelWidths::measure(window));
+    let icon = loop_range_icon(&mut s).bounds;
+    let end = s.element("textfield", "Loop End").bounds;
+    let drawn = f32::from(end.right() - icon.left());
+    let planned = Piece::LoopFields.width(&labels);
+    assert!(
+        (drawn - planned).abs() <= 1.,
+        "{drawn} drawn, {planned} planned"
+    );
+    // The Position and Edit fields have none.
+    s.set_bar("cluster,position_field,edit_fields");
+    assert!(s.icons().iter().all(|i| i.icon != AppIcon::LoopRange));
+
+    // Folded, the » popover has it too.
+    s.set_bar("cluster,loop_fields");
+    s.cx.simulate_resize(size(px(400.), px(scenes::HEIGHT)));
+    s.cx.run_until_parked();
+    assert!(s.find("textfield", "Loop Start").is_none());
+    s.click("button", MORE);
+    s.click("menuitem", "Loop Start and End");
+    led_the_fields(&mut s);
 }
 
 /// What the buttons say under the pointer (GPUI's test platform doesn't
@@ -1402,7 +1544,7 @@ fn no_source_file_draws_a_stand_in_glyph() {
 /// `of_wave` (in `app_icon.rs`) name; every
 /// other case is named where it is drawn, `command_icon`,
 /// `SettingsTab::icon` and the Drum Grid's own tools included.
-const DRAWN_THROUGH: [(AppIcon, &str); 18] = [
+const DRAWN_THROUGH: [(AppIcon, &str); 20] = [
     (AppIcon::AudioTrack, "AppIcon::of_track"),
     (AppIcon::InstrumentTrack, "AppIcon::of_track"),
     (AppIcon::MidiTrack, "AppIcon::of_track"),
@@ -1421,6 +1563,8 @@ const DRAWN_THROUGH: [(AppIcon, &str); 18] = [
     (AppIcon::WaveSquare, "AppIcon::of_wave"),
     (AppIcon::WaveTriangle, "AppIcon::of_wave"),
     (AppIcon::WaveSaw, "AppIcon::of_wave"),
+    (AppIcon::RecordOverdub, "AppIcon::of_record_mode"),
+    (AppIcon::RecordReplace, "AppIcon::of_record_mode"),
 ];
 
 /// Whether `AppIcon::<name>` stands in the code of the sources outside
@@ -1474,6 +1618,7 @@ fn every_icon_is_drawn_somewhere() {
             "AppIcon::of_shape" => ShapeKind::ALL.map(AppIcon::of_shape).contains(&icon),
             "AppIcon::of_curve" => CurveKind::ALL.map(AppIcon::of_curve).contains(&icon),
             "AppIcon::of_wave" => WaveKind::ALL.map(AppIcon::of_wave).contains(&icon),
+            "AppIcon::of_record_mode" => [false, true].map(AppIcon::of_record_mode).contains(&icon),
             _ => [Tool::Arrow, Tool::Pencil, Tool::Eraser]
                 .map(AppIcon::of_tool)
                 .contains(&icon),

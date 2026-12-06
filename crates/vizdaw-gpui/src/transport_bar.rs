@@ -342,8 +342,7 @@ const READOUT_PADDING: f32 = 8.;
 pub const READOUT_LABEL_LINE: f32 = 12.;
 /// A Main View segment's width.
 const SEGMENT: f32 = 60.;
-/// Replace/Overdub's and Count-in's widths.
-const MODE: f32 = 72.;
+/// Count-in's width.
 const COUNT_IN: f32 = 72.;
 /// The summary pill's widest ("Step Entry · <a long track name> · 1/16
 /// dotted triplet" in the caption size).
@@ -702,17 +701,24 @@ impl Piece {
             Piece::Readout(b) => readout_width(b),
             Piece::Position | Piece::EditFields | Piece::LoopFields | Piece::PunchFields => {
                 let fields = self.fields();
+                let lead = if self == Piece::LoopFields {
+                    // The icon, then the group's gap.
+                    icons::SIZE + GAP
+                } else {
+                    0.
+                };
                 fields
                     .iter()
                     .map(|f| labels.of(*f) + LABEL_GAP + FIELD)
                     .sum::<f32>()
                     + GAP * (fields.len() - 1) as f32
+                    + lead
             }
             Piece::Space => 0.,
             Piece::MainView => 2. * SEGMENT + 1.,
             Piece::Panes => 3. * CLUSTER_BUTTON + 2. * CLUSTER_GAP,
             Piece::Faults => CLUSTER_BUTTON,
-            Piece::ReplaceOverdub => MODE,
+            Piece::ReplaceOverdub => CLUSTER_BUTTON,
             Piece::CountIn => COUNT_IN,
             Piece::Summary => SUMMARY,
             Piece::RecordOptions => CHEVRON,
@@ -1242,9 +1248,11 @@ fn replace_overdub(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let enabled = !r.recording;
-    let button = face("replace-overdub", r.mode_title, enabled, colors::button())
+    let picture = icons::icon(scope, AppIcon::of_record_mode(!r.overdub), icons::SIZE);
+    let button = face_frame("replace-overdub", enabled, colors::button())
+        .child(picture)
         .when(r.overdub, |b| on_face(b, enabled))
-        .w(px(MODE))
+        .w(px(CLUSTER_BUTTON))
         .child(scope.control_with(
             "button",
             &r.mode_label(),
@@ -1759,7 +1767,20 @@ fn field_group(
     window: &Window,
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
-    let mut group = div().flex().flex_row().flex_none().gap(px(GAP));
+    let mut group = div()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(px(GAP));
+    if piece == Piece::LoopFields {
+        // One icon leads the pair; the labels say which end.
+        group = group.child(div().text_color(rgb(colors::dim())).child(icons::icon(
+            scope,
+            AppIcon::LoopRange,
+            icons::SIZE,
+        )));
+    }
     for f in piece.fields() {
         group = group.child(field(*f, state, fields, labels, scope, window, cx));
     }

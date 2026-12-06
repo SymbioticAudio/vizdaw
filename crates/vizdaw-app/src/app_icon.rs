@@ -98,6 +98,10 @@ pub enum AppIcon {
     WaveSquare,
     WaveTriangle,
     WaveSaw,
+    RecordOverdub,
+    RecordReplace,
+    Follow,
+    LoopRange,
 }
 
 macro_rules! icon_file {
@@ -180,6 +184,10 @@ impl AppIcon {
         AppIcon::WaveSquare,
         AppIcon::WaveTriangle,
         AppIcon::WaveSaw,
+        AppIcon::RecordOverdub,
+        AppIcon::RecordReplace,
+        AppIcon::Follow,
+        AppIcon::LoopRange,
     ];
 
     /// Role, set and the MIT file's text. No wildcard, so a new case is
@@ -388,6 +396,14 @@ impl AppIcon {
                 icon_file!(Standard, "wave-triangle"),
             ),
             AppIcon::WaveSaw => ("wave.saw", Standard, icon_file!(Standard, "wave-saw")),
+            AppIcon::RecordOverdub => ("record.overdub", Standard, icon_file!(Standard, "overdub")),
+            AppIcon::RecordReplace => ("record.replace", Standard, icon_file!(Standard, "replace")),
+            AppIcon::Follow => ("view.follow", Standard, icon_file!(Standard, "follow")),
+            AppIcon::LoopRange => (
+                "transport.loop-range",
+                Standard,
+                icon_file!(Standard, "loop-range"),
+            ),
         }
     }
 
@@ -464,6 +480,15 @@ impl AppIcon {
             WaveKind::Square => AppIcon::WaveSquare,
             WaveKind::Triangle => AppIcon::WaveTriangle,
             WaveKind::Saw => AppIcon::WaveSaw,
+        }
+    }
+
+    /// The picture of the Record mode button: the mode it is in.
+    pub fn of_record_mode(replaces: bool) -> AppIcon {
+        if replaces {
+            AppIcon::RecordReplace
+        } else {
+            AppIcon::RecordOverdub
         }
     }
 

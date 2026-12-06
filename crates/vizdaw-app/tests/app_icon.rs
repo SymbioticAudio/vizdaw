@@ -96,6 +96,10 @@ const TABLE_TAIL: &[(AppIcon, &str, IconSet, &str)] = &[
     (WaveSquare, "wave.square", S, "wave-square"),
     (WaveTriangle, "wave.triangle", S, "wave-triangle"),
     (WaveSaw, "wave.saw", S, "wave-saw"),
+    (RecordOverdub, "record.overdub", S, "overdub"),
+    (RecordReplace, "record.replace", S, "replace"),
+    (Follow, "view.follow", S, "follow"),
+    (LoopRange, "transport.loop-range", S, "loop-range"),
 ];
 
 fn all_rows() -> Vec<(AppIcon, &'static str, IconSet, &'static str)> {
@@ -128,8 +132,8 @@ fn widths(svg: &str) -> Vec<f32> {
 #[test]
 fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
     let rows = all_rows();
-    assert_eq!(rows.len(), 68, "the table has one row per case");
-    assert_eq!(AppIcon::ALL.len(), 68);
+    assert_eq!(rows.len(), 72, "the table has one row per case");
+    assert_eq!(AppIcon::ALL.len(), 72);
     let listed: Vec<AppIcon> = rows.iter().map(|r| r.0).collect();
     for &i in AppIcon::ALL {
         assert_eq!(
@@ -283,7 +287,7 @@ fn every_copied_file_is_used_and_is_a_house_svg() {
         }
     }
     assert_eq!(on_disk, used);
-    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 51);
+    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 55);
     assert_eq!(used.iter().filter(|(s, _)| *s == A).count(), 16);
     for &i in AppIcon::ALL {
         let src = i.plain_source();
@@ -361,4 +365,6 @@ fn the_menu_pictures_map_every_kind() {
         WaveKind::ALL.map(AppIcon::of_wave),
         [WaveSine, WaveSquare, WaveTriangle, WaveSaw]
     );
+    assert_eq!(AppIcon::of_record_mode(false), RecordOverdub);
+    assert_eq!(AppIcon::of_record_mode(true), RecordReplace);
 }
