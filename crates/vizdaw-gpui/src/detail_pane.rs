@@ -151,24 +151,30 @@ fn open_in_window(
     cx: &mut Context<DocumentWindow>,
 ) -> impl IntoElement {
     let id = crate::editor_windows::window_command(kind);
-    let help = crate::app_state::try_global(cx)
+    let key = crate::app_state::try_global(cx)
         .and_then(|app| menus::key_text(id, app.read(cx).keys.keymap(), cfg!(target_os = "macos")));
-    let button = crate::arrangement::bar_button(
+    crate::arrangement::bar_icon_toggle(
         "open-in-window",
+        AppIcon::OpenWindow,
         crate::editor_windows::OPEN_IN_WINDOW,
-        crate::editor_windows::OPEN_IN_WINDOW,
-        110.,
+        crate::arrangement::TOOL_SEGMENT,
         false,
         None,
+        Some(&open_in_window_help(key.as_deref())),
         scope,
     )
     .on_click(cx.listener(move |this, _, window, cx| {
         this.run_command(&menus::RunCommand::new(id), window, cx);
         this.with_model(cx, DocumentModel::close_detail);
-    }));
-    match help {
-        Some(help) => crate::sheet_host::with_help(button, help),
-        None => button,
+    }))
+}
+
+/// What Open in Window says under the pointer: its name, then the
+/// command's `key` when it has one.
+pub fn open_in_window_help(key: Option<&str>) -> String {
+    match key {
+        Some(key) => format!("{} ({key})", crate::editor_windows::OPEN_IN_WINDOW),
+        None => crate::editor_windows::OPEN_IN_WINDOW.to_owned(),
     }
 }
 

@@ -1148,6 +1148,26 @@ pub(crate) fn bar_icon_toggle(
         .child(scope.control_selected("button", label, true, value, on && value.is_none()))
 }
 
+/// As [`bar_button`], with `icon` and 4 points before `text`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bar_icon_text_button(
+    id: impl Into<gpui::ElementId>,
+    icon: AppIcon,
+    text: &str,
+    label: &str,
+    width: f32,
+    on: bool,
+    value: Option<&str>,
+    scope: &mut RegistryScope,
+) -> gpui::Stateful<gpui::Div> {
+    let face = icons::icon(scope, icon, icons::SIZE);
+    bar_button_frame(id, width, on)
+        .gap(px(4.))
+        .child(face)
+        .child(text.to_owned())
+        .child(scope.control_selected("button", label, true, value, on && value.is_none()))
+}
+
 /// The segmented tool picker (Swift `Picker("Tool")`, labels hidden, 104
 /// points wide): one icon button per tool, the current one selected. The
 /// arrangement's tool bar and the piano roll's bar share the tool.

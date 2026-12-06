@@ -490,6 +490,27 @@ fn text_button(
     )
 }
 
+/// An icon-only button named `label`, recorded with `value` and titled by
+/// it (Fit Region: its help is its value).
+pub(crate) fn icon_value_button(
+    id: &'static str,
+    icon: AppIcon,
+    label: &str,
+    value: &'static str,
+    scope: &mut RegistryScope,
+) -> gpui::Stateful<gpui::Div> {
+    crate::arrangement::bar_icon_toggle(
+        id,
+        icon,
+        label,
+        crate::arrangement::TOOL_SEGMENT,
+        false,
+        Some(value),
+        Some(value),
+        scope,
+    )
+}
+
 /// An icon button whose label is its help.
 fn icon_button(
     id: &'static str,
@@ -607,12 +628,17 @@ fn bar(
         )));
     }
     zoom = zoom.child(
-        text_button("audio-editor-fit", FIT_REGION, FIT_REGION_HELP, scope).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.audio_editor.close_menu();
-                this.with_model(cx, DocumentModel::audio_fit);
-            },
-        )),
+        icon_value_button(
+            "audio-editor-fit",
+            AppIcon::Fit,
+            FIT_REGION,
+            FIT_REGION_HELP,
+            scope,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.audio_editor.close_menu();
+            this.with_model(cx, DocumentModel::audio_fit);
+        })),
     );
     let mut height = group();
     let buttons: [(&'static str, AppIcon, &'static str, Act); 2] = [

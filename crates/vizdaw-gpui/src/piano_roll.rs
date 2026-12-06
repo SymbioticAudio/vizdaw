@@ -57,8 +57,8 @@ use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::selection::TickRange;
 
 use crate::arrangement::{
-    TimeLayer, bar_button, canvas_rect, colors, machine_modifiers, paint_text, tool_picker,
-    with_alpha,
+    TOOL_SEGMENT, TimeLayer, bar_button, bar_icon_text_button, bar_icon_toggle, canvas_rect,
+    colors, machine_modifiers, paint_text, tool_picker, with_alpha,
 };
 use crate::detail_pane;
 use crate::expression_pane::{self, ExpressionState};
@@ -84,7 +84,7 @@ pub const EXACT: &str = "Exact";
 /// `S/PianoRollPane.swift:70`).
 pub const AUDIO_TOGGLE: &str = "Audio";
 const AUDIO_HELP: &str = "Show the audio regions under the notes";
-const EXACT_HELP: &str = "Exact mode: a drag opens Select and Modify with its amounts (⌃⌘E)";
+pub const EXACT_HELP: &str = "Exact mode: a drag opens Select and Modify with its amounts (⌃⌘E)";
 pub const SHORTER_ROWS: &str = "Shorter Rows";
 pub const TALLER_ROWS: &str = "Taller Rows";
 pub const ZOOM_OUT: &str = "Zoom Out";
@@ -666,13 +666,14 @@ fn bar(
 ) -> AnyElement {
     let picker = tool_picker("roll-tool", state.tool, scope, cx);
     let on = state.show_keyboard;
-    let keyboard = bar_button(
+    let keyboard = bar_icon_toggle(
         "roll-keyboard",
+        AppIcon::LaneKeyboard,
         KEYBOARD,
-        KEYBOARD,
-        80.,
+        TOOL_SEGMENT,
         on,
         Some(if on { "on" } else { "off" }),
+        None,
         scope,
     )
     .on_click(cx.listener(|this, _, _, cx| {
@@ -681,8 +682,9 @@ fn bar(
             d.update_layout(|l| l.piano_roll.show_keyboard = !l.piano_roll.show_keyboard)
         });
     }));
-    let mut tracks = bar_button(
+    let mut tracks = bar_icon_text_button(
         "roll-tracks",
+        AppIcon::LaneTracks,
         &format!("{TRACKS} \u{25be}"),
         TRACKS,
         80.,
@@ -759,17 +761,15 @@ fn bar(
     }
     // Swift `S/PianoRollPane.swift:68-69`: the editor's Exact Mode, as
     // Modify › Exact Mode and ⌃⌘E.
-    let exact = crate::sheet_host::with_help(
-        bar_button(
-            "roll-exact",
-            EXACT,
-            EXACT,
-            60.,
-            state.exact,
-            Some(if state.exact { "on" } else { "off" }),
-            scope,
-        ),
-        EXACT_HELP,
+    let exact = bar_icon_toggle(
+        "roll-exact",
+        AppIcon::Exact,
+        EXACT,
+        TOOL_SEGMENT,
+        state.exact,
+        Some(if state.exact { "on" } else { "off" }),
+        Some(EXACT_HELP),
+        scope,
     )
     .on_click(cx.listener(|this, _, _, cx| {
         this.piano_roll.menu = None;
@@ -794,13 +794,14 @@ fn bar(
         });
     }));
     // Swift `S/PianoRollPane.swift:70-71`; no help text there.
-    let expression = bar_button(
+    let expression = bar_icon_toggle(
         "roll-expression",
+        AppIcon::LaneExpression,
         EXPRESSION,
-        EXPRESSION,
-        80.,
+        TOOL_SEGMENT,
         state.show_expression,
         Some(if state.show_expression { "on" } else { "off" }),
+        None,
         scope,
     )
     .on_click(cx.listener(|this, _, _, cx| {

@@ -736,6 +736,173 @@ fn the_editor_bars_draw_their_icons(cx: &mut TestAppContext) {
     all_draw(&mut s, NEW_SEQUENCE, AppIcon::Add, 1);
 }
 
+/// One editor bar button: its scene's label, what it draws and its width.
+struct BarCase {
+    label: &'static str,
+    icon: AppIcon,
+    width: Option<f32>,
+    value: Option<&'static str>,
+}
+
+fn bar_case_holds(s: &mut scenes::Setup, c: &BarCase) {
+    let b = s.element("button", c.label);
+    assert_eq!(holds(&s.icons(), &b), vec![c.icon], "{}", c.label);
+    if let Some(w) = c.width {
+        assert_eq!(b.bounds.size.width, px(w), "{}", c.label);
+    }
+    assert_eq!(b.value.as_deref(), c.value, "{}", c.label);
+    assert!(!b.selected, "{}", c.label);
+}
+
+/// The icon of a button drawn beside its text: inside the button, at its
+/// left, with the text's room after it.
+fn leads(s: &mut scenes::Setup, label: &str, icon: AppIcon) {
+    let b = s.element("button", label);
+    let pic = scenes::icons_in(&s.icons(), b.bounds)
+        .into_iter()
+        .find(|i| i.icon == icon)
+        .unwrap_or_else(|| panic!("{label}: no {icon:?}"));
+    assert_eq!(pic.bounds.size, size(px(SIZE), px(SIZE)), "{label}");
+    assert!(pic.bounds.left() - b.bounds.left() < px(12.), "{label}");
+    assert!(b.bounds.right() - pic.bounds.right() > px(30.), "{label}");
+}
+
+#[gpui::test]
+fn the_editor_bars_draw_their_new_icons(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::PianoRoll);
+    for c in [
+        BarCase {
+            label: "Keyboard",
+            icon: AppIcon::LaneKeyboard,
+            width: Some(TOOL_SEGMENT),
+            value: Some("on"),
+        },
+        BarCase {
+            label: "Exact",
+            icon: AppIcon::Exact,
+            width: Some(TOOL_SEGMENT),
+            value: Some("off"),
+        },
+        BarCase {
+            label: "Expression",
+            icon: AppIcon::LaneExpression,
+            width: Some(TOOL_SEGMENT),
+            value: Some("on"),
+        },
+        BarCase {
+            label: "Open in Window",
+            icon: AppIcon::OpenWindow,
+            width: Some(TOOL_SEGMENT),
+            value: None,
+        },
+    ] {
+        bar_case_holds(&mut s, &c);
+    }
+    let tracks = s.element("button", "Tracks");
+    assert_eq!(tracks.bounds.size.width, px(80.));
+    assert_eq!(tracks.value, None);
+    assert!(!tracks.selected);
+    leads(&mut s, "Tracks", AppIcon::LaneTracks);
+
+    // A click still does what it did, and the value follows.
+    s.click("button", "Exact");
+    assert!(s.model(|d| d.exact_mode()));
+    let exact = s.element("button", "Exact");
+    assert_eq!(exact.value.as_deref(), Some("on"));
+    assert!(!exact.selected);
+    s.click("button", "Keyboard");
+    assert!(!s.model(|d| d.layout().piano_roll.show_keyboard));
+    assert_eq!(
+        s.element("button", "Keyboard").value.as_deref(),
+        Some("off")
+    );
+
+    let mut s = scenes::audio_editor(cx, true);
+    bar_case_holds(
+        &mut s,
+        &BarCase {
+            label: "Fit Region",
+            icon: AppIcon::Fit,
+            width: None,
+            value: Some("Fit the region to the pane"),
+        },
+    );
+
+    let mut s = scenes::editor(cx, DetailEditorKind::List);
+    let insert = s.element("button", "Insert Note");
+    assert_eq!(insert.bounds.size.width, px(166.));
+    assert_eq!(insert.value, None);
+    leads(&mut s, "Insert Note", AppIcon::ListInsert);
+    let columns = s.element("button", "Columns");
+    assert_eq!(columns.bounds.size.width, px(100.));
+    assert!(!columns.selected);
+    leads(&mut s, "Columns", AppIcon::ListColumns);
+}
+
+#[gpui::test]
+fn the_select_and_modify_headings_lead_with_icons(cx: &mut TestAppContext) {
+    let (s, panel) = scenes::modify_panel(cx);
+    let (elements, icons) = panel_menu(&s, &panel);
+    for (title, pic) in [("Select", AppIcon::Select), ("Modify", AppIcon::Modify)] {
+        let b = elements
+            .iter()
+            .find(|e| e.role == "checkbox" && e.label == title)
+            .unwrap_or_else(|| panic!("{title}"));
+        let held: Vec<DrawnIcon> = scenes::icons_in(&icons, b.bounds);
+        assert_eq!(
+            held.iter().map(|i| i.icon).collect::<Vec<_>>(),
+            vec![pic],
+            "{title}"
+        );
+        let at = held[0].bounds;
+        assert_eq!(at.size, size(px(SIZE), px(SIZE)), "{title}");
+        // After the box, before the title.
+        assert!(at.left() - b.bounds.left() > px(10.), "{title}");
+        assert!(b.bounds.right() - at.right() > px(30.), "{title}");
+    }
+    let select = elements
+        .iter()
+        .find(|e| e.role == "checkbox" && e.label == "Select")
+        .unwrap();
+    assert!(select.selected, "Select is on");
+}
+
+#[gpui::test]
+fn the_expression_menu_marks_pitch_bend(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::PianoRoll);
+    s.cx.simulate_resize(gpui::size(px(1152.), px(720.)));
+    s.cx.run_until_parked();
+    let side = s.element("button", "Bend");
+    assert!(
+        scenes::icons_in(&s.icons(), side.bounds).is_empty(),
+        "the side column stays text"
+    );
+    s.click("button", "Bend");
+    let rows = menu_icons(&mut s);
+    assert_eq!(rows.len(), 11, "{rows:?}");
+    assert_eq!(rows[0].0, "Per-Note Pitch Bend");
+    assert_eq!(rows[0].1, Some(AppIcon::LaneBend));
+    assert!(rows[1..].iter().all(|r| r.1.is_none()), "{rows:?}");
+}
+
+#[test]
+fn the_icon_toggles_say_their_name_on_hover() {
+    use vizdaw_app::piano_roll::EXPRESSION;
+    use vizdaw_gpui::detail_pane::open_in_window_help;
+    use vizdaw_gpui::piano_roll::{EXACT_HELP, KEYBOARD};
+    assert_eq!(bar_icon_title(KEYBOARD, None), "Keyboard");
+    assert_eq!(bar_icon_title(EXPRESSION, None), "Expression");
+    assert_eq!(
+        bar_icon_title("Exact", Some(EXACT_HELP)),
+        "Exact mode: a drag opens Select and Modify with its amounts (\u{2303}\u{2318}E)"
+    );
+    assert_eq!(open_in_window_help(None), "Open in Window");
+    assert_eq!(
+        open_in_window_help(Some("\u{2303}\u{2318}L")),
+        "Open in Window (\u{2303}\u{2318}L)"
+    );
+}
+
 /// The icons of `icon` that are `side` points square, in paint order.
 fn sized(icons: &[DrawnIcon], icon: AppIcon, side: f32) -> Vec<DrawnIcon> {
     icons

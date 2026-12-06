@@ -102,6 +102,16 @@ pub enum AppIcon {
     RecordReplace,
     Follow,
     LoopRange,
+    Exact,
+    LaneBend,
+    LaneExpression,
+    LaneKeyboard,
+    LaneTracks,
+    OpenWindow,
+    Fit,
+    ListColumns,
+    ListInsert,
+    Select,
 }
 
 macro_rules! icon_file {
@@ -188,6 +198,16 @@ impl AppIcon {
         AppIcon::RecordReplace,
         AppIcon::Follow,
         AppIcon::LoopRange,
+        AppIcon::Exact,
+        AppIcon::LaneBend,
+        AppIcon::LaneExpression,
+        AppIcon::LaneKeyboard,
+        AppIcon::LaneTracks,
+        AppIcon::OpenWindow,
+        AppIcon::Fit,
+        AppIcon::ListColumns,
+        AppIcon::ListInsert,
+        AppIcon::Select,
     ];
 
     /// Role, set and the MIT file's text. No wildcard, so a new case is
@@ -404,6 +424,28 @@ impl AppIcon {
                 Standard,
                 icon_file!(Standard, "loop-range"),
             ),
+            AppIcon::Exact => ("editor.exact", Standard, icon_file!(Standard, "exact")),
+            AppIcon::LaneBend => ("lane.bend", Standard, icon_file!(Standard, "bend")),
+            AppIcon::LaneExpression => (
+                "lane.expression",
+                Standard,
+                icon_file!(Standard, "expression"),
+            ),
+            AppIcon::LaneKeyboard => (
+                "lane.keyboard",
+                Standard,
+                icon_file!(Standard, "keyboard-vertical"),
+            ),
+            AppIcon::LaneTracks => ("lane.tracks", Standard, icon_file!(Standard, "tracks")),
+            AppIcon::OpenWindow => (
+                "view.open-window",
+                Standard,
+                icon_file!(Standard, "open-window"),
+            ),
+            AppIcon::Fit => ("view.fit", Standard, icon_file!(Standard, "fit")),
+            AppIcon::ListColumns => ("list.columns", Standard, icon_file!(Standard, "columns")),
+            AppIcon::ListInsert => ("list.insert", Standard, icon_file!(Standard, "list-insert")),
+            AppIcon::Select => ("tool.select", Standard, icon_file!(Standard, "select")),
         }
     }
 

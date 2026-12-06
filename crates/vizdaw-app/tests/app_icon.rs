@@ -100,6 +100,16 @@ const TABLE_TAIL: &[(AppIcon, &str, IconSet, &str)] = &[
     (RecordReplace, "record.replace", S, "replace"),
     (Follow, "view.follow", S, "follow"),
     (LoopRange, "transport.loop-range", S, "loop-range"),
+    (Exact, "editor.exact", S, "exact"),
+    (LaneBend, "lane.bend", S, "bend"),
+    (LaneExpression, "lane.expression", S, "expression"),
+    (LaneKeyboard, "lane.keyboard", S, "keyboard-vertical"),
+    (LaneTracks, "lane.tracks", S, "tracks"),
+    (OpenWindow, "view.open-window", S, "open-window"),
+    (Fit, "view.fit", S, "fit"),
+    (ListColumns, "list.columns", S, "columns"),
+    (ListInsert, "list.insert", S, "list-insert"),
+    (Select, "tool.select", S, "select"),
 ];
 
 fn all_rows() -> Vec<(AppIcon, &'static str, IconSet, &'static str)> {
@@ -132,8 +142,8 @@ fn widths(svg: &str) -> Vec<f32> {
 #[test]
 fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
     let rows = all_rows();
-    assert_eq!(rows.len(), 72, "the table has one row per case");
-    assert_eq!(AppIcon::ALL.len(), 72);
+    assert_eq!(rows.len(), 82, "the table has one row per case");
+    assert_eq!(AppIcon::ALL.len(), 82);
     let listed: Vec<AppIcon> = rows.iter().map(|r| r.0).collect();
     for &i in AppIcon::ALL {
         assert_eq!(
@@ -287,7 +297,7 @@ fn every_copied_file_is_used_and_is_a_house_svg() {
         }
     }
     assert_eq!(on_disk, used);
-    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 55);
+    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 65);
     assert_eq!(used.iter().filter(|(s, _)| *s == A).count(), 16);
     for &i in AppIcon::ALL {
         let src = i.plain_source();

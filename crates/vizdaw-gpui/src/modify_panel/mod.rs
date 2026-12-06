@@ -926,11 +926,13 @@ impl ModifyPanel {
     fn checkbox(
         id: &'static str,
         title: &'static str,
+        picture: AppIcon,
         on: bool,
         scope: &mut RegistryScope,
         cx: &mut Context<Self>,
         flip: impl Fn(&mut DocumentModel) + 'static,
     ) -> AnyElement {
+        let face = icon(scope, picture, SIZE);
         div()
             .id(id)
             .relative()
@@ -943,6 +945,7 @@ impl ModifyPanel {
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .cursor_pointer()
             .child(if on { "\u{2611}" } else { "\u{2610}" })
+            .child(face)
             .child(title)
             .child(scope.control_selected("checkbox", title, true, None, on))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1193,6 +1196,7 @@ impl Render for ModifyPanel {
         let select_toggle = Self::checkbox(
             "modify-select-toggle",
             SELECT,
+            AppIcon::Select,
             select_on,
             &mut body_scope,
             cx,
@@ -1212,6 +1216,7 @@ impl Render for ModifyPanel {
         let modify_toggle = Self::checkbox(
             "modify-modify-toggle",
             MODIFY,
+            AppIcon::Modify,
             modify_on,
             &mut body_scope,
             cx,

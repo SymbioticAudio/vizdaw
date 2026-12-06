@@ -481,6 +481,38 @@ fn bar_button(
         .child(scope.control("button", label, true))
 }
 
+/// As [`bar_button`], with `icon` and 4 points before `text`.
+fn bar_icon_text_button(
+    id: &'static str,
+    icon: AppIcon,
+    text: &str,
+    label: &str,
+    width: f32,
+    scope: &mut RegistryScope,
+) -> gpui::Stateful<gpui::Div> {
+    let face = crate::icons::icon(scope, icon, crate::icons::SIZE);
+    div()
+        .id(id)
+        .relative()
+        .h(px(22.))
+        .w(px(width))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .px_2()
+        .round_md()
+        .cursor_pointer()
+        .text_xs()
+        .bg(rgb(colors::button()))
+        .text_color(rgb(colors::text()))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(face)
+        .child(text.to_owned())
+        .child(scope.control("button", label, true))
+}
+
 /// The bar (Swift `ListBar`): Insert, Columns, Show, then the row count.
 fn bar(
     editor: &ListEditor,
@@ -490,13 +522,19 @@ fn bar(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let title = format!("Insert {}", state.last_kind.title());
-    let insert = bar_button("list-insert", &title, &title, 166., scope).on_click(cx.listener(
-        |this, _, _, cx| {
-            let slot = this.list_editor.slot;
-            this.list_editor.menu = None;
-            this.with_model(cx, |d| d.list_insert_in(slot, None));
-        },
-    ));
+    let insert = bar_icon_text_button(
+        "list-insert",
+        AppIcon::ListInsert,
+        &title,
+        &title,
+        166.,
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        let slot = this.list_editor.slot;
+        this.list_editor.menu = None;
+        this.with_model(cx, |d| d.list_insert_in(slot, None));
+    }));
     let mut kinds = bar_button("list-insert-kind", "\u{25be}", INSERT_KIND, 24., scope)
         .justify_center()
         .px_0()
@@ -525,8 +563,15 @@ fn bar(
             cx,
         ));
     }
-    let mut columns = bar_button("list-columns", COLUMNS, COLUMNS, 100., scope)
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_list_menu(BarMenu::Columns, cx)));
+    let mut columns = bar_icon_text_button(
+        "list-columns",
+        AppIcon::ListColumns,
+        COLUMNS,
+        COLUMNS,
+        100.,
+        scope,
+    )
+    .on_click(cx.listener(|this, _, _, cx| this.toggle_list_menu(BarMenu::Columns, cx)));
     if editor.menu == Some(BarMenu::Columns) {
         let mut prefs = state.prefs;
         let mut items: Vec<Entry> = ColumnToggle::ALL
