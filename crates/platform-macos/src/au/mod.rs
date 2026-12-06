@@ -1014,6 +1014,17 @@ impl AuEditor {
         let size = view
             .attach(parent.as_ptr())
             .map_err(HostError::EditorUnavailable)?;
+        self.opened(&view, size);
+        self.view = Some(view);
+        Ok(size)
+    }
+
+    /// The trace's part of an open. With the trace off it does nothing: no
+    /// view is remembered and no weak reference is formed.
+    fn opened(&mut self, view: &ffi::View, size: (u32, u32)) {
+        if !trace::enabled() {
+            return;
+        }
         plugin_trace!(
             "au",
             "slot={} editor open kind={} view=0x{:x} class={} frame={}x{} same-view-as-last={}",
@@ -1023,15 +1034,13 @@ impl AuEditor {
             view.class_name(),
             size.0,
             size.1,
-            if self.last_view.is(&view) {
-                "yes"
-            } else {
-                "no"
+            match self.last_view.same(view) {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "unknown",
             }
         );
-        self.last_view.remember(&view);
-        self.view = Some(view);
-        Ok(size)
+        self.last_view.remember(view);
     }
 }
 
@@ -1273,6 +1282,17 @@ pub fn scan_timeout(v3: bool) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task 1 fix round 2: with the trace off (as in this test binary), an
+    /// editor open remembers no view, so no weak reference is ever formed.
+    #[test]
+    fn with_the_trace_off_an_open_remembers_no_view() {
+        assert!(!trace::enabled());
+        let mut d = load("aufx/dist/appl", 48_000.0, 512).unwrap();
+        let view = ffi::View::stand_in();
+        d.editor.opened(&view, (1, 1));
+        assert_eq!(d.editor.last_view.same(&view), Some(false));
+    }
 
     #[test]
     fn au_flags_give_automatable_read_only_and_hidden() {

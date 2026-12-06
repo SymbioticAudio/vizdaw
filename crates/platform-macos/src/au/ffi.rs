@@ -1905,6 +1905,20 @@ impl View {
         Retained::as_ptr(&self.view).addr()
     }
 
+    /// A view for tests that never attach it: a plain `NSObject` (its
+    /// drop removes nothing off the main thread, where unit tests run).
+    #[cfg(test)]
+    pub(crate) fn stand_in() -> View {
+        let cls = AnyClass::get(c"NSObject").expect("NSObject exists");
+        // SAFETY: `+new` of NSObject returns an owned object.
+        let view: Retained<AnyObject> = unsafe { msg_send![cls, new] };
+        View {
+            view,
+            _controller: None,
+            kind: ViewKind::Generic,
+        }
+    }
+
     /// The view's Objective-C class name.
     pub(crate) fn class_name(&self) -> String {
         self.view.class().name().to_string_lossy().into_owned()
@@ -1921,34 +1935,70 @@ impl View {
     }
 }
 
-/// The last view an editor showed, for the trace's `same-view-as-last`:
-/// held weakly, so it never keeps a closed view alive, and a freed view
-/// reads as gone. A plug-in that makes a fresh view per open is never
-/// taken for one that hands back its cached view, even when the new view
-/// lands on the freed one's address. Main thread only.
+/// The last view an editor showed, for the trace's `same-view-as-last`
+/// (kept only while the trace is on): held weakly, so it never keeps a
+/// closed view alive, and a freed view reads as gone. A plug-in that makes
+/// a fresh view per open is never taken for one that hands back its cached
+/// view, even when the new view lands on the freed one's address.
+///
+/// A weak reference to an object whose class refuses them
+/// (`allowsWeakReference` NO) is a fatal runtime error, and a plug-in's
+/// view may be any class: such a view is never held, and the answer is
+/// unknown. Main thread only.
 #[derive(Debug, Default)]
-pub(crate) struct LastView(Option<Weak<AnyObject>>);
+pub(crate) enum LastView {
+    /// No view shown yet.
+    #[default]
+    None,
+    /// The view shown last.
+    Shown(Weak<AnyObject>),
+    /// The view shown last refused weak references.
+    Unknown,
+}
 
 impl LastView {
-    /// Whether `v` is the view shown last.
-    pub(crate) fn is(&self, v: &View) -> bool {
-        self.is_object(&v.view)
+    /// Whether `v` is the view shown last; `None` when that cannot be
+    /// told (either view refuses weak references).
+    pub(crate) fn same(&self, v: &View) -> Option<bool> {
+        self.same_object(&v.view)
     }
 
-    /// Remembers `v` as the view shown last.
+    /// Remembers `v` as the view shown last (weakly, when it allows it).
     pub(crate) fn remember(&mut self, v: &View) {
         self.remember_object(&v.view);
     }
 
-    fn is_object(&self, o: &AnyObject) -> bool {
-        self.0
-            .as_ref()
-            .and_then(Weak::load)
-            .is_some_and(|last| ptr::eq(&*last, o))
+    fn same_object(&self, o: &AnyObject) -> Option<bool> {
+        if !allows_weak(o) {
+            return None;
+        }
+        match self {
+            LastView::None => Some(false),
+            LastView::Unknown => None,
+            LastView::Shown(w) => Some(w.load().is_some_and(|last| ptr::eq(&*last, o))),
+        }
     }
 
     fn remember_object(&mut self, o: &Retained<AnyObject>) {
-        self.0 = Some(Weak::from_retained(o));
+        *self = if allows_weak(o) {
+            LastView::Shown(Weak::from_retained(o))
+        } else {
+            LastView::Unknown
+        };
+    }
+}
+
+/// Whether a weak reference to `o` may be formed: its class answers
+/// `allowsWeakReference`, and answers YES. The runtime aborts the process
+/// on a weak reference to an object that answers NO.
+fn allows_weak(o: &AnyObject) -> bool {
+    // SAFETY: `respondsToSelector:` is NSObject protocol, which every
+    // object VizDAW gets here (an NSView or a test object) implements;
+    // `allowsWeakReference` is sent only when the object responds to it,
+    // and both return a BOOL.
+    unsafe {
+        let responds: bool = msg_send![o, respondsToSelector: objc2::sel!(allowsWeakReference)];
+        responds && msg_send![o, allowsWeakReference]
     }
 }
 
@@ -1997,7 +2047,7 @@ mod tests {
         let mut last = LastView::default();
         let a = new();
         last.remember_object(&a);
-        assert!(last.is_object(&a), "the live view shown last");
+        assert_eq!(last.same_object(&a), Some(true), "the live view shown last");
         let addr = Retained::as_ptr(&a).addr();
         drop(a);
         // New objects, all kept, until one lands on the freed address.
@@ -2013,10 +2063,46 @@ mod tests {
         }
         let was_reused = reused.is_some();
         let b = reused.unwrap_or_else(new);
-        assert!(
-            !last.is_object(&b),
+        assert_eq!(
+            last.same_object(&b),
+            Some(false),
             "a new view is not the freed one (address reused: {was_reused})"
         );
+    }
+
+    /// Task 1 fix round 2: a weak reference to an object whose class
+    /// refuses them (`allowsWeakReference` NO) is a fatal runtime error,
+    /// and a plug-in's view may be such a class. It is never remembered,
+    /// and the answer is unknown, whichever side refused.
+    #[test]
+    fn a_view_that_refuses_weak_references_is_not_remembered_and_reads_unknown() {
+        objc2::define_class!(
+            // SAFETY: NSObject has no subclassing requirements, and the
+            // class does not implement `Drop`.
+            #[unsafe(super(objc2::runtime::NSObject))]
+            #[name = "VizDAWTestRefusesWeakReferences"]
+            struct RefusesWeak;
+
+            impl RefusesWeak {
+                #[unsafe(method(allowsWeakReference))]
+                fn allows_weak_reference(&self) -> bool {
+                    false
+                }
+            }
+        );
+        let refusing = <RefusesWeak as objc2::ClassType>::class();
+        let plain = AnyClass::get(c"NSObject").unwrap();
+        // SAFETY: `+new` returns an owned object of each class.
+        let new = |cls: &AnyClass| -> Retained<AnyObject> { unsafe { msg_send![cls, new] } };
+        let r = new(refusing);
+        let mut last = LastView::default();
+        last.remember_object(&r);
+        assert_eq!(last.same_object(&r), None, "a refusing view last: unknown");
+        let p = new(plain);
+        assert_eq!(last.same_object(&p), None, "after a refusing view: unknown");
+        last.remember_object(&p);
+        assert_eq!(last.same_object(&p), Some(true));
+        assert_eq!(last.same_object(&r), None, "a refusing view now: unknown");
     }
 
     /// The AU v3 view-controller request (D3): nothing waits; the reply is
