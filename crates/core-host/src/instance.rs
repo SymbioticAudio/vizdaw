@@ -232,7 +232,8 @@ pub trait PluginFormat {
     /// Which format.
     fn format(&self) -> core_model::mixer::PluginFormat;
     /// The part of loading that may run off the main thread (AU v2:
-    /// instantiate and allocate; AU v3: the asynchronous instantiation;
+    /// nothing, as the unit is made on the main thread, B-020; AU v3: the
+    /// asynchronous instantiation;
     /// CLAP: nothing, Plan Ruling 2).
     fn prepare(&self, req: &LoadRequest) -> PrepareJob;
     /// Finishes on the main thread.

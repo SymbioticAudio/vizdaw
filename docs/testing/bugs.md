@@ -33,6 +33,84 @@ Claude tidies each entry into the shape below when it triages them.
 
 # Session: (date, build)
 
+# Session: 2026-12-06, build f2a8194f (27.1 GPUI, `testbuild-2026-12-06b`), owner's own use on macOS, with the plug-in trace
+
+## B-020 Audio Unit presets still don't load, or load without the editor showing them
+- Build: f2a8194f
+- Where: Audio Unit editors: plug-in A (B-018's) and plug-in D (a MIDI
+  effect), on the Built-in Synth's strip
+- Steps: 1. Open the plug-in's editor. 2. Plug-in A: open its own preset
+  window, double-click a preset or press Return on one. Plug-in D: step
+  through presets with its arrows or menu.
+- Expected: the preset loads and the editor shows it, as in another host
+  on the same Mac, where both work.
+- Actual: plug-in A loads nothing. Plug-in D's values change, but its
+  editor shows no change.
+- Screenshot: —
+- Status: cause found 2026-12-06; the fix is in its own slice. VizDAW
+  made and initialised Audio Unit v2 plug-ins on its loader thread, and
+  frameworks that take the creating thread as their message thread never
+  ran their deferred work (loading modules, redrawing). Spike 4179babe
+  makes them on the main thread: the owner confirmed plug-in A's presets
+  load ("fixed").
+- Ruled out on the way: VizDAW's GPUI window (the same failure in a plain
+  AppKit window), attaching the view while hidden, the engine not
+  rendering the insert (it renders whether stopped or playing; a minimal
+  reference host on the same Mac loads the presets).
+- Notes: The owner's two trace logs from the other Mac (2026-12-06), and
+  one from a throwaway home on this Mac:
+  - Plug-in A: with its preset window key for 4.6 s, it sent no notice
+    at all: no parameter, no preset. VizDAW wrote nothing.
+  - Plug-in D: every preset step sent its new values (begin, value,
+    end), and VizDAW took them as the owner's change. VizDAW wrote
+    nothing back, yet the editor didn't redraw.
+  - Common to both: the plug-in's own interface doesn't act on, or show,
+    its own change inside VizDAW's editor window. Suspects: event
+    delivery to the plug-in's own windows (the vendored-GPUI
+    first-responder patch in the backlog), or the run loop or display of
+    the plug-in's view under GPUI's window. First test: the same view in
+    a plain AppKit window inside VizDAW.
+
+## B-021 Plug-in Manager should open from Settings › Plug-ins
+- Build: f2a8194f
+- Where: Settings › Plug-ins; the Window menu
+- Expected: Settings › Plug-ins has a link that opens the Plug-in
+  Manager. The owner: it makes no sense for it to live in Window on its
+  own.
+- Actual: the Plug-in Manager opens only from the Window menu.
+- Status: open (request).
+
+## B-022 The left pane's Channel Strip shows the Inspector, with "Plays: Nothing", on a Built-in Synth track
+- Build: f2a8194f
+- Where: the main window's left pane, set to Channel Strip; a new song
+  with the instrument track "Inst 1" on Built-in Synth
+- Expected: the Built-in Synth's channel strip (fader, inserts, sends).
+- Actual: the Inspector's rows (Name, Plays, Input, Monitor, Takes,
+  Armed), with Plays "Nothing", though the track header says Built-in
+  Synth.
+- Screenshot: the owner's screenshot, 2026-12-06 morning
+- Status: open; not reproduced. A throwaway home with the owner's
+  plug-in list, offline and live audio, shows the strip.
+- Notes: The Inspector shows when the focused track's Built-in Synth
+  destination isn't found among the mixer's destinations
+  (`StripFocus::strip_of`). Settings had been opened, with nothing
+  changed. Question: what came just before it?
+
+## B-023 Plug-in B crashed while its editor was loading
+- Build: f2a8194f
+- Where: a throwaway home on the Mac mini; plug-in B (B-018's) added to
+  the Built-in Synth's strip after plug-in A
+- Actual: VizDAW quit (SIGSEGV) about 18 s after plug-in B's editor
+  window opened showing "Loading…"; the host had not yet traced its load.
+- Status: open; seen once.
+- Notes: The crash is on the main thread, inside plug-in B's own
+  interface code: an asynchronous slider update on a freed slider, called
+  from its message queue's run-loop source. Report:
+  `~/Library/Logs/DiagnosticReports/vizdaw-gpui-2026-12-06-090515.ips`.
+  Which format (AU or VST3) is to be asked. Likely the same cause as
+  B-020 (the plug-in's message queue ran on the wrong thread): to check
+  with the fix.
+
 # Session: 2026-12-05, build 9f063d3f (27.1 GPUI, `testbuild-2026-12-04b`), owner's own use on macOS
 
 ## B-018 A preset picked in an Audio Unit's own menu often doesn't load
@@ -43,7 +121,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: the preset loads, and the sound and the controls change.
 - Actual: often the preset doesn't load.
 - Screenshot: —
-- Status: open
+- Status: fixed in `main` via PR #48 (stale write-back, one "Change Plugin Settings" undo step, Close asks, editor focus). To verify in the next test build with M58 and a trace run; a pick from plug-in B's three-level list may still need the window patch that waits for that trace.
 - Notes: Claude's diagnosis (read-only, 2026-12-05). Most likely: VizDAW
   doesn't notice a preset the plug-in loads from its own menu. A test
   program listening the way VizDAW does got no notice at all when a preset
@@ -93,7 +171,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: the window opens with its Bypass and Learn bar, but the
   plug-in's area is black.
 - Screenshot: the owner's screen recording of 2026-12-05, 2:17 PM
-- Status: open
+- Status: likely cause fixed in `main` via PR #48: the editor's view grew to twice its container (only its lower-left quarter showed). To confirm with M58's reopen step; stays open until then.
 - Notes: Seen once, after the B-018 preset attempts. Question: does it
   happen every time with that plug-in, and with others?
 
