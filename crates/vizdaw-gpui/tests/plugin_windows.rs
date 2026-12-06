@@ -486,6 +486,32 @@ fn the_keyboard_goes_back_to_the_window_when_the_editor_closes(cx: &mut TestAppC
     assert!(!root_focused(&mut s, h));
 }
 
+/// B-019: a window closed with its close button and shown again from the
+/// slot is a new window with a new editor, shown at the editor's size,
+/// with the keyboard. VizDAW keeps nothing of the old one.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_reopened_window_opens_a_new_editor_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    let doc = s.doc();
+    let h1 = show(&mut s, 10).unwrap();
+    tick(&mut s);
+    let mut pcx = VisualTestContext::from_window(h1, &s.cx.cx);
+    assert!(!pcx.simulate_close());
+    pcx.run_until_parked();
+    let h2 = show(&mut s, 10).unwrap();
+    tick(&mut s);
+    assert_ne!(h1.window_id(), h2.window_id());
+    assert_eq!(s.fake.closed_editors(), vec![10]);
+    assert_eq!(opened_slots(&s.fake).len(), 2);
+    assert_eq!(
+        s.app
+            .read_with(&s.cx, |a, _| a.plugin_windows().container_shown(doc, 10)),
+        Some((300.0, 200.0))
+    );
+    assert_eq!(editor_focused(&mut s, h2, 10), Some(true));
+}
+
 #[test]
 fn the_cap_leaves_a_margin_and_never_goes_under_the_least_size() {
     assert_eq!(
