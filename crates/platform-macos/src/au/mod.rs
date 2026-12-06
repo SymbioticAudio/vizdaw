@@ -163,10 +163,10 @@ fn open(c: &ComponentInfo) -> Result<Unit, HostError> {
         .map_err(HostError::LoadFailed)
 }
 
-/// What the loader made: an open, configured, initialized unit whose input
-/// callbacks already read `feed` (so the first activation at the same
-/// configuration does not initialize it again on the main thread, Plan
-/// Ruling 2).
+/// An open, configured, initialized unit whose input callbacks already
+/// read `feed` (so the first activation at the same configuration does not
+/// initialize it again, Plan Ruling 2): made on the main thread for a v2
+/// unit (B-020), on the loader thread for a v3 one.
 struct Opened {
     unit: Unit,
     desc: AuComponent,
