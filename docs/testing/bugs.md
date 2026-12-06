@@ -47,8 +47,16 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: plug-in A loads nothing. Plug-in D's values change, but its
   editor shows no change.
 - Screenshot: —
-- Status: open. The trace rules out B-018's cause: VizDAW wrote nothing
-  back to either plug-in.
+- Status: cause found 2026-12-06; the fix is in its own slice. VizDAW
+  made and initialised Audio Unit v2 plug-ins on its loader thread, and
+  frameworks that take the creating thread as their message thread never
+  ran their deferred work (loading modules, redrawing). Spike 4179babe
+  makes them on the main thread: the owner confirmed plug-in A's presets
+  load ("fixed").
+- Ruled out on the way: VizDAW's GPUI window (the same failure in a plain
+  AppKit window), attaching the view while hidden, the engine not
+  rendering the insert (it renders whether stopped or playing; a minimal
+  reference host on the same Mac loads the presets).
 - Notes: The owner's two trace logs from the other Mac (2026-12-06), and
   one from a throwaway home on this Mac:
   - Plug-in A: with its preset window key for 4.6 s, it sent no notice
@@ -99,7 +107,9 @@ Claude tidies each entry into the shape below when it triages them.
   interface code: an asynchronous slider update on a freed slider, called
   from its message queue's run-loop source. Report:
   `~/Library/Logs/DiagnosticReports/vizdaw-gpui-2026-12-06-090515.ips`.
-  Which format (AU or VST3) is to be asked.
+  Which format (AU or VST3) is to be asked. Likely the same cause as
+  B-020 (the plug-in's message queue ran on the wrong thread): to check
+  with the fix.
 
 # Session: 2026-12-05, build 9f063d3f (27.1 GPUI, `testbuild-2026-12-04b`), owner's own use on macOS
 
