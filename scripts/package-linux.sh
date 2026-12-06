@@ -25,6 +25,8 @@
 # MIME and icon caches, so installing, upgrading or removing it touches
 # nothing in a home (~/.local/share/vizdaw, ~/.config/vizdaw, ~/Music/VizDAW).
 set -euo pipefail
+# The newest glibc the package may need: Ubuntu 24.04's, the image's.
+GLIBC_CEILING=2.39
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root"
 
@@ -107,6 +109,9 @@ if [[ -n "$brand" ]]; then
     command -v rsvg-convert >/dev/null || die "rsvg-convert is missing (librsvg2-bin)"
 fi
 commit="$(git rev-parse HEAD)"
+# A modified work tree says so in the copyright file (an official build is
+# refused one by scripts/package-release.sh).
+[[ -z "$(git status --porcelain)" ]] || commit="$commit (modified)"
 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)"
 export SOURCE_DATE_EPOCH
 tgt="${CARGO_TARGET_DIR:-$root/target}"
@@ -190,15 +195,9 @@ PY
     done
 fi
 
-# ELF checks. No packaged program or plug-in may need a newer glibc than the
-# one it is built against (the image's: 2.39 on Ubuntu 24.04).
-glibc="$(getconf GNU_LIBC_VERSION | awk '{print $2}')"
-for elf in "${elfs[@]}"; do
-    need="$( (objdump -T "$elf" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//'; echo 0) | sort -V | tail -1)"
-    if [[ "$(printf '%s\n%s\n' "$need" "$glibc" | sort -V | tail -1)" != "$glibc" ]]; then
-        die "${elf#"$tree"/} needs glibc $need; this build's is $glibc (build it --in-container)"
-    fi
-done
+# ELF checks. No packaged program or plug-in may need a glibc newer than the
+# fixed ceiling (not this machine's: a host build must not raise it).
+scripts/check-glibc.sh "$GLIBC_CEILING" "${elfs[@]}" || die "a program needs a newer glibc than $GLIBC_CEILING (build it --in-container)"
 
 # What the programs link: dpkg-shlibdeps, in a folder of its own with the
 # stub control file it reads.

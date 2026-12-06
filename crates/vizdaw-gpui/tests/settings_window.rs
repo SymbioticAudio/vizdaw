@@ -209,8 +209,8 @@ fn the_vizdaw_menu_lists_settings_with_its_key() {
     let keymap = Keymap::default();
     {
         let m = menu_model(None, &keymap);
-        // Licences… and its separator come first (slice 10k).
-        let items = &m.menus[0].items[2..];
+        // About, Licences… and a separator come first.
+        let items = &m.menus[0].items[3..];
         assert_eq!(m.menus[0].title, "VizDAW");
         assert!(matches!(
             &items[0],

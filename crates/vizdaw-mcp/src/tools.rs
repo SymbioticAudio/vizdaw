@@ -2144,7 +2144,7 @@ mod tests {
 
     #[test]
     fn refused_imports_are_not_offered_as_tools() {
-        // Release gate B2: Co-Producer writes no notes in 26.0.0.
+        // Release gate B2: Co-Producer writes no notes in this version.
         let list = list_json();
         let ids: Vec<&str> = list["commands"]
             .as_array()

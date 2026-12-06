@@ -400,7 +400,8 @@ editors). The record popover is a popover, not a window.
 | Media Pool | `media-pool` | S10j (window and right pane; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
 | Plugin Manager | `plugins` | S10a (`gpui_plugin_manager_lists_toggles_and_rescans`; on screen: M26) | S10a (CI run 46060100604; on screen: L32) |
 | Song Notes | `window.song_notes` (opens the notes file in the system's editor, not a window of its own) | S10j (`song_notes` tests; the channel answers the path; on screen: M35) | S10j (CI run 46766261639; on screen: L41) |
-| Licences | `licences` | S10k (`licences` tests in vizdaw-app and `licences_window` tests in vizdaw-gpui; on screen: M36) | S10k (CI run 46800483293; on screen: L42) |
+| Licences | `licences` | S10k (`licences` tests in vizdaw-app and `licences_window` tests in vizdaw-gpui; on screen: M36); `THIRD-PARTY.txt` in the package: release slice (on screen: M56) | S10k (CI run 46800483293; on screen: L42); `THIRD-PARTY.txt` in the .deb: release slice (on screen: L65) |
+| About | `app.about` (VizDAW menu, first item; `--version` prints the version) | Release slice (`about` tests in vizdaw-app and vizdaw-gpui; on screen: M56) | Release slice (same tests; on screen: L65) |
 | Settings: Appearance | Settings tab | S9b (user themes: deferred by the owner, 2026-12-01; the themes' drawing styles: S10t, rows under "Themes and the channel strip") | S9b (CI; on screen: L27) |
 | Settings: Editing | Settings tab | S9c (no consumers yet: backlog) | S9c (CI; on screen: owner check) |
 | Settings: Keys | Settings tab | S9c, S9d (Learn MIDI) | S9c, S9d (CI 45941286835; Learn MIDI; on screen: L28) |

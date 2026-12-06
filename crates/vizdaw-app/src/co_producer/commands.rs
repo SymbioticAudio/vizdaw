@@ -3,7 +3,7 @@
 //! Co-Producer may not run, what changes the composer's work, the stamp of
 //! a saved copy, and the three settings of the developer channel.
 //!
-//! The registry's lists are core-control's (one source): the 26.0.0
+//! The registry's lists are core-control's (one source): this version's
 //! refusals are its `REFUSED_IN_26` through `effective_class`, and the
 //! chores, mixer edits, group and VCA commands, fixes and `automation.write`
 //! are the commands its registry classes Change or Remove.
@@ -59,7 +59,7 @@ fn spec(id: &str) -> Option<&'static registry::CommandSpec> {
     registry::find(id)
 }
 
-/// Whether Co-Producer may not run `id` with `args` at all in 26.0.0
+/// Whether Co-Producer may not run `id` with `args` at all in this version
 /// (release gate B2): a MIDI import, a track duplicate, or an audio import
 /// onto a track (`lane`), whose region would play over what is there
 /// (`:251-260`).

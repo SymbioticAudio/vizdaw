@@ -3100,7 +3100,7 @@ mod groups_vcas {
         s.close().unwrap();
     }
 
-    /// Carry (c): in 26.0.0 Co-Producer neither writes nor reads VCA
+    /// Carry (c): in this version Co-Producer neither writes nor reads VCA
     /// automation, and the app says so plainly, as the gate does.
     #[test]
     fn vca_automation_stays_refused() {

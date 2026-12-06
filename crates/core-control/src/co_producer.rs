@@ -81,7 +81,7 @@ pub const PREVIEWABLE: &[&str] = &[
     "transport.insert_meter",
 ];
 
-/// The adds Co-Producer cannot run in any form in 26.0.0 (release gate
+/// The adds Co-Producer cannot run in any form in this version (release gate
 /// B2): each writes notes, and Co-Producer writes none. `file.import_midi`
 /// lands a file's notes on a track and `track.duplicate` copies a track's
 /// notes. The developer channel keeps their registry class; the
