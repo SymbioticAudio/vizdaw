@@ -733,7 +733,7 @@ fn the_editor_bars_draw_their_icons(cx: &mut TestAppContext) {
     all_draw(&mut s, ADD_ROW, AppIcon::Add, 1);
 
     let mut s = scenes::sequences(cx);
-    all_draw(&mut s, NEW_SEQUENCE, AppIcon::Add, 1);
+    all_draw(&mut s, NEW_SEQUENCE, AppIcon::SequenceNew, 1);
 }
 
 /// One editor bar button: its scene's label, what it draws and its width.
@@ -1138,8 +1138,93 @@ fn the_strip_draws_its_icons(cx: &mut TestAppContext) {
     }
     // Only a strip without sends has the plus.
     assert!(s.find("button", "New bus fed by Kick").is_none());
-    let plus = only(&mut s, "button", "New bus fed by Snare", AppIcon::Add, SIZE);
+    let plus = only(
+        &mut s,
+        "button",
+        "New bus fed by Snare",
+        AppIcon::AddBus,
+        SIZE,
+    );
     assert_eq!(plus.color, Hsla::from(rgb(k().text_secondary)));
+}
+
+#[gpui::test]
+fn new_sequence_draws_its_icon(cx: &mut TestAppContext) {
+    let mut s = scenes::sequences(cx);
+    all_draw(
+        &mut s,
+        vizdaw_app::sequences::NEW_SEQUENCE,
+        AppIcon::SequenceNew,
+        1,
+    );
+    let b = s.element("button", vizdaw_app::sequences::NEW_SEQUENCE);
+    assert_eq!(holds(&s.icons(), &b), vec![AppIcon::SequenceNew]);
+}
+
+#[gpui::test]
+fn the_mixer_bar_and_sends_draw_their_icons(cx: &mut TestAppContext) {
+    use vizdaw_gpui::mixer_bar_menus::{ADD_TRACK, INSTRUMENTS};
+    use vizdaw_gpui::mixer_view::ADD_BUS;
+    let mut s = scenes::mix(cx);
+    leads(&mut s, ADD_BUS, AppIcon::AddBus);
+    leads(&mut s, INSTRUMENTS, AppIcon::Instruments);
+    // The Instruments menu's chevron is still a character after the text.
+    assert_eq!(
+        holds(&s.icons(), &s.element("button", INSTRUMENTS)),
+        vec![AppIcon::Instruments]
+    );
+    assert_eq!(
+        holds(&s.icons(), &s.element("button", ADD_BUS)),
+        vec![AppIcon::AddBus]
+    );
+    assert!(
+        holds(&s.icons(), &s.element("button", ADD_TRACK)).is_empty(),
+        "+ Add Track stays text"
+    );
+    // Every strip without a send has its "New bus fed by" button.
+    let mut fed = 0;
+    for strip in ["Kick", "Snare", "Bass", "Synth"] {
+        let label = format!("New bus fed by {strip}");
+        if let Some(b) = s.find("button", &label) {
+            fed += 1;
+            let icons = s.icons();
+            assert_eq!(holds(&icons, &b), vec![AppIcon::AddBus], "{label}");
+        }
+    }
+    assert!(fed >= 1, "at least one strip offers a new bus");
+}
+
+/// The input row's monitor button is its mode's icon, read from the lane.
+#[gpui::test]
+fn the_input_row_monitor_shows_its_mode(cx: &mut TestAppContext) {
+    use vizdaw_app::lane_inputs::monitor_help;
+    use vizdaw_ffi::edit::MonitorModeRow as M;
+    let f = mixer_fake();
+    let mut groove = lane_row(30, "Groove", false);
+    groove.audio_out = Some(1);
+    f.set_lanes(3, vec![groove]);
+    f.edit_mixer(|m| {
+        let mut a1 = strip_row(5, "Audio 1", StripKindRow::AudioPath { path: 1 });
+        a1.kind_label = "Audio: Out 1".into();
+        m.strips.insert(0, a1);
+    });
+    let mut s = scenes::document(cx, f);
+    s.run_menu("ui.view_mix");
+    let label = |mode| format!("Groove: {}", monitor_help(mode));
+    for (mode, icon, value) in [
+        (M::Auto, AppIcon::MonitorAuto, "on"),
+        (M::Input, AppIcon::MonitorInput, "on"),
+        (M::Off, AppIcon::MonitorOff, "off"),
+    ] {
+        let b = s.element("button", &label(mode));
+        assert_eq!(holds(&s.icons(), &b), vec![icon], "{mode:?}");
+        assert_eq!(b.value.as_deref(), Some(value), "{mode:?}");
+        assert_eq!(b.bounds.size.width, px(24.), "{mode:?}");
+        s.click("button", &label(mode));
+    }
+    // The strip's "Input monitor" keeps its letter and draws no icon.
+    let i = s.element("button", "Input monitor Audio 1");
+    assert!(holds(&s.icons(), &i).is_empty());
 }
 
 /// The titles of the open menu's items that hold a check mark, which are
@@ -1707,11 +1792,11 @@ fn no_source_file_draws_a_stand_in_glyph() {
     }
 }
 
-/// The cases only `of_track`, `of_tool`, `of_shape`, `of_curve` and
-/// `of_wave` (in `app_icon.rs`) name; every
+/// The cases only `of_track`, `of_tool`, `of_shape`, `of_curve`,
+/// `of_wave`, `of_record_mode` and `of_monitor` (in `app_icon.rs`) name; every
 /// other case is named where it is drawn, `command_icon`,
 /// `SettingsTab::icon` and the Drum Grid's own tools included.
-const DRAWN_THROUGH: [(AppIcon, &str); 20] = [
+const DRAWN_THROUGH: [(AppIcon, &str); 23] = [
     (AppIcon::AudioTrack, "AppIcon::of_track"),
     (AppIcon::InstrumentTrack, "AppIcon::of_track"),
     (AppIcon::MidiTrack, "AppIcon::of_track"),
@@ -1732,6 +1817,9 @@ const DRAWN_THROUGH: [(AppIcon, &str); 20] = [
     (AppIcon::WaveSaw, "AppIcon::of_wave"),
     (AppIcon::RecordOverdub, "AppIcon::of_record_mode"),
     (AppIcon::RecordReplace, "AppIcon::of_record_mode"),
+    (AppIcon::MonitorAuto, "AppIcon::of_monitor"),
+    (AppIcon::MonitorInput, "AppIcon::of_monitor"),
+    (AppIcon::MonitorOff, "AppIcon::of_monitor"),
 ];
 
 /// Whether `AppIcon::<name>` stands in the code of the sources outside
@@ -1786,6 +1874,12 @@ fn every_icon_is_drawn_somewhere() {
             "AppIcon::of_curve" => CurveKind::ALL.map(AppIcon::of_curve).contains(&icon),
             "AppIcon::of_wave" => WaveKind::ALL.map(AppIcon::of_wave).contains(&icon),
             "AppIcon::of_record_mode" => [false, true].map(AppIcon::of_record_mode).contains(&icon),
+            "AppIcon::of_monitor" => {
+                use vizdaw_ffi::edit::MonitorModeRow as M;
+                [M::Auto, M::Input, M::Off]
+                    .map(AppIcon::of_monitor)
+                    .contains(&icon)
+            }
             _ => [Tool::Arrow, Tool::Pencil, Tool::Eraser]
                 .map(AppIcon::of_tool)
                 .contains(&icon),

@@ -5,6 +5,7 @@
 //! instead, which are all rights reserved and never in this repo
 //! (`build.rs`).
 
+use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::editor::Tool;
@@ -112,6 +113,12 @@ pub enum AppIcon {
     ListColumns,
     ListInsert,
     Select,
+    SequenceNew,
+    AddBus,
+    Instruments,
+    MonitorAuto,
+    MonitorInput,
+    MonitorOff,
 }
 
 macro_rules! icon_file {
@@ -208,6 +215,12 @@ impl AppIcon {
         AppIcon::ListColumns,
         AppIcon::ListInsert,
         AppIcon::Select,
+        AppIcon::SequenceNew,
+        AppIcon::AddBus,
+        AppIcon::Instruments,
+        AppIcon::MonitorAuto,
+        AppIcon::MonitorInput,
+        AppIcon::MonitorOff,
     ];
 
     /// Role, set and the MIT file's text. No wildcard, so a new case is
@@ -446,6 +459,24 @@ impl AppIcon {
             AppIcon::ListColumns => ("list.columns", Standard, icon_file!(Standard, "columns")),
             AppIcon::ListInsert => ("list.insert", Standard, icon_file!(Standard, "list-insert")),
             AppIcon::Select => ("tool.select", Standard, icon_file!(Standard, "select")),
+            AppIcon::SequenceNew => (
+                "sequence.new",
+                Standard,
+                icon_file!(Standard, "sequence-new"),
+            ),
+            AppIcon::AddBus => ("mixer.add-bus", Standard, icon_file!(Standard, "bus-add")),
+            AppIcon::Instruments => (
+                "mixer.instruments",
+                Standard,
+                icon_file!(Standard, "instrument"),
+            ),
+            AppIcon::MonitorAuto => (
+                "monitor.auto",
+                Standard,
+                icon_file!(Standard, "monitor-auto"),
+            ),
+            AppIcon::MonitorInput => ("monitor.input", Standard, icon_file!(Standard, "monitor")),
+            AppIcon::MonitorOff => ("monitor.off", Standard, icon_file!(Standard, "monitor-off")),
         }
     }
 
@@ -531,6 +562,15 @@ impl AppIcon {
             AppIcon::RecordReplace
         } else {
             AppIcon::RecordOverdub
+        }
+    }
+
+    /// The picture of an input monitor mode.
+    pub fn of_monitor(mode: MonitorModeRow) -> AppIcon {
+        match mode {
+            MonitorModeRow::Auto => AppIcon::MonitorAuto,
+            MonitorModeRow::Input => AppIcon::MonitorInput,
+            MonitorModeRow::Off => AppIcon::MonitorOff,
         }
     }
 

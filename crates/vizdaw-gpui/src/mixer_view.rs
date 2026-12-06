@@ -3951,7 +3951,7 @@ fn sends_row(
             .justify_center()
             .cursor_pointer()
             .text_color(rgb(t.text_secondary))
-            .child(icons::icon(scope, AppIcon::Add, icons::SIZE))
+            .child(icons::icon(scope, AppIcon::AddBus, icons::SIZE))
             .child(scope.control("button", &SendLabels::new_bus_plus(&s.name), true))
             .on_click(move |_, _, cx| {
                 mx.with(cx, |m, d| m.new_bus(d, strip));
@@ -4059,8 +4059,9 @@ fn input_row(
         div()
             .id(("strip-input-monitor", strip))
             .flex_none()
-            .child(controls::toggle(
+            .child(controls::icon_toggle(
                 part.monitor.clone(),
+                AppIcon::of_monitor(part.lane.monitor),
                 scope,
                 move |_, cx| {
                     let doc = cycler.doc;

@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::mixer::MixerModel;
 use vizdaw_ffi::events::AutomationTargetRow as Target;
 
@@ -84,6 +85,26 @@ pub fn toggle(
     scope: &mut RegistryScope,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    face(t, None, scope, on_press)
+}
+
+/// [`toggle`] with `icon` (16 points) in place of the letter; the same
+/// record, value and colours.
+pub fn icon_toggle(
+    t: Toggle,
+    icon: AppIcon,
+    scope: &mut RegistryScope,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    face(t, Some(icon), scope, on_press)
+}
+
+fn face(
+    t: Toggle,
+    icon: Option<AppIcon>,
+    scope: &mut RegistryScope,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
     let k = tokens();
     let fill = if t.on { t.colour } else { k.surface_inset };
     let legend = if t.on {
@@ -104,8 +125,11 @@ pub fn toggle(
         .text_size(px(11.))
         .font_weight(FontWeight::BOLD)
         .text_color(legend)
-        .opacity(if t.enabled { 1. } else { 0.45 })
-        .child(t.letter);
+        .opacity(if t.enabled { 1. } else { 0.45 });
+    face = match icon {
+        Some(i) => face.child(crate::icons::icon(scope, i, crate::icons::SIZE)),
+        None => face.child(t.letter),
+    };
     if t.touched {
         face = face.border_2().border_color(rgb(k.focus_ring));
     }

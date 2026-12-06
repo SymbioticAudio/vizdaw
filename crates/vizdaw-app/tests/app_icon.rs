@@ -110,6 +110,12 @@ const TABLE_TAIL: &[(AppIcon, &str, IconSet, &str)] = &[
     (ListColumns, "list.columns", S, "columns"),
     (ListInsert, "list.insert", S, "list-insert"),
     (Select, "tool.select", S, "select"),
+    (SequenceNew, "sequence.new", S, "sequence-new"),
+    (AddBus, "mixer.add-bus", S, "bus-add"),
+    (Instruments, "mixer.instruments", S, "instrument"),
+    (MonitorAuto, "monitor.auto", S, "monitor-auto"),
+    (MonitorInput, "monitor.input", S, "monitor"),
+    (MonitorOff, "monitor.off", S, "monitor-off"),
 ];
 
 fn all_rows() -> Vec<(AppIcon, &'static str, IconSet, &'static str)> {
@@ -142,8 +148,8 @@ fn widths(svg: &str) -> Vec<f32> {
 #[test]
 fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
     let rows = all_rows();
-    assert_eq!(rows.len(), 82, "the table has one row per case");
-    assert_eq!(AppIcon::ALL.len(), 82);
+    assert_eq!(rows.len(), 88, "the table has one row per case");
+    assert_eq!(AppIcon::ALL.len(), 88);
     let listed: Vec<AppIcon> = rows.iter().map(|r| r.0).collect();
     for &i in AppIcon::ALL {
         assert_eq!(
@@ -297,7 +303,7 @@ fn every_copied_file_is_used_and_is_a_house_svg() {
         }
     }
     assert_eq!(on_disk, used);
-    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 65);
+    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 70);
     assert_eq!(used.iter().filter(|(s, _)| *s == A).count(), 16);
     for &i in AppIcon::ALL {
         let src = i.plain_source();
@@ -377,4 +383,9 @@ fn the_menu_pictures_map_every_kind() {
     );
     assert_eq!(AppIcon::of_record_mode(false), RecordOverdub);
     assert_eq!(AppIcon::of_record_mode(true), RecordReplace);
+    use vizdaw_ffi::edit::MonitorModeRow as M;
+    assert_eq!(
+        [M::Auto, M::Input, M::Off].map(AppIcon::of_monitor),
+        [MonitorAuto, MonitorInput, MonitorOff]
+    );
 }
