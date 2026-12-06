@@ -19,6 +19,7 @@ use gpui::{App, NativeView, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::HostError;
+use super::trace::FocusFacts;
 use super::x11;
 
 /// The X11 id of a GPUI window; `Unsupported` without one (the test
@@ -79,6 +80,16 @@ impl EditorHost {
 
     /// No GPUI element: the container is an X child over the window.
     pub fn native_view(&self) -> Option<&NativeView> {
+        None
+    }
+
+    /// The trace's focus facts: only macOS reads any.
+    pub(crate) fn focus_facts(&self, _window: &Window) -> Option<FocusFacts> {
+        None
+    }
+
+    /// The trace's view health line: only macOS has one.
+    pub(crate) fn describe_view(&self) -> Option<String> {
         None
     }
 
@@ -166,3 +177,12 @@ pub fn set_transient_for(window: &Window, owner: u64) {
         eprintln!("plug-in window: WM_TRANSIENT_FOR could not be set: {e}");
     }
 }
+
+/// The trace's app-wide observers: only macOS has any.
+pub(crate) fn watch_app_focus() {}
+
+/// The trace's window registry: only macOS keeps one.
+pub(crate) fn note_window(_window: &Window, _slot: u64) {}
+
+/// The trace's window registry: only macOS keeps one.
+pub(crate) fn forget_window(_slot: u64) {}

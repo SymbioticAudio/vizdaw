@@ -153,7 +153,7 @@ impl PluginWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe_in(&app, window, move |_, app, window, cx| {
                 // Its entry went (its document closed, quit, its slot
                 // went): the window goes; its editor is already closed.
@@ -184,7 +184,7 @@ impl PluginWindowView {
                     .entry(token)
                     .is_some()
                 {
-                    close(token, cx);
+                    close(token, "release", cx);
                 }
             }),
         ];
@@ -192,10 +192,18 @@ impl PluginWindowView {
             // The close runs later, outside this window's update and the
             // platform's close callback; the window goes once its editor
             // and container have.
-            later(cx, move |cx| close(token, cx));
+            later(cx, move |cx| close(token, "button", cx));
             false
         });
         let focus = cx.focus_handle();
+        if core_host::trace::enabled()
+            && let Subject::Plugin(slot) = subject
+        {
+            subscriptions.extend(trace_focus_listeners(slot, "root", &focus, window, cx));
+            // GPUI's own focus-in event for this first focus comes before
+            // the listeners above are active, so the call is logged here.
+            core_host::plugin_trace!("window", "slot={slot} gpui-focus in=root initial");
+        }
         // ⌘W reaches the window's root through its focus.
         window.focus(&focus, cx);
         PluginWindowView {
@@ -207,6 +215,12 @@ impl PluginWindowView {
             drag: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The root's focus handle: what the plug-in trace's tick compares
+    /// GPUI's focus with.
+    pub(super) fn root_focus(&self) -> &FocusHandle {
+        &self.focus
     }
 
     /// What this window shows.
@@ -334,6 +348,36 @@ enum Body {
     Empty(String),
 }
 
+/// The plug-in trace's GPUI focus listeners on `handle` (named `which`:
+/// `root` or `editor`): one line when focus comes in, one when it goes
+/// out. Made only while the trace is on.
+fn trace_focus_listeners(
+    slot: u64,
+    which: &'static str,
+    handle: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<Subscription> {
+    vec![
+        window.on_focus_in(handle, cx, move |_, _| {
+            core_host::plugin_trace!("window", "slot={slot} gpui-focus in={which}");
+        }),
+        window.on_focus_out(handle, cx, move |_, _, _| {
+            core_host::plugin_trace!("window", "slot={slot} gpui-focus out={which}");
+        }),
+    ]
+}
+
+/// The same for the editor's `NativeView` handle.
+pub(super) fn trace_editor_focus(
+    slot: u64,
+    handle: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<Subscription> {
+    trace_focus_listeners(slot, "editor", handle, window, cx)
+}
+
 impl Render for PluginWindowView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut scope = RegistryScope::root(&self.registry);
@@ -343,7 +387,7 @@ impl Render for PluginWindowView {
             .id("plugin-window")
             .track_focus(&self.focus)
             .key_context(PLUGIN_WINDOW_CONTEXT)
-            .on_action(move |_: &CloseWindow, _, cx| later(cx, move |cx| close(token, cx)))
+            .on_action(move |_: &CloseWindow, _, cx| later(cx, move |cx| close(token, "cmd-w", cx)))
             .size_full()
             .flex()
             .flex_col()

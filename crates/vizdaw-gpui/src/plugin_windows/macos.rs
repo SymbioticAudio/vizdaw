@@ -10,14 +10,24 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
+use block2::RcBlock;
 use gpui::{App, NativeView, Window};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSView, NSWindowStyleMask};
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{
+    NSApplication, NSMenu, NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification,
+    NSView, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
+    NSWindowStyleMask,
+};
+use objc2_foundation::{NSNotification, NSNotificationCenter};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::HostError;
+use super::trace::FocusFacts;
 
 /// An open plug-in window's container view.
 pub struct EditorHost {
@@ -90,6 +100,211 @@ impl EditorHost {
 
     /// The editor is closed: the container goes.
     pub fn destroy(self) {}
+
+    /// What AppKit says about this window's focus, for the trace: key
+    /// window, first responder (against the container and GPUI's view),
+    /// child windows, the application's key window and whether it is
+    /// active. Main thread only; plug-in objects are read, never kept.
+    pub(crate) fn focus_facts(&self, window: &Window) -> Option<FocusFacts> {
+        let mtm = MainThreadMarker::new()?;
+        let view = gpui_view(window).ok()?;
+        // SAFETY: GPUI's own live view of this window, on the main thread.
+        let view = unsafe { view.cast::<NSView>().as_ref() };
+        let w = view.window()?;
+        let first_responder = match w.firstResponder() {
+            None => "none".to_owned(),
+            Some(r) => {
+                let obj: &AnyObject = r.as_ref();
+                if same(obj, &self.container) {
+                    "container".to_owned()
+                } else if same(obj, view) {
+                    "gpui".to_owned()
+                } else if same(obj, &w) {
+                    "window".to_owned()
+                } else if obj
+                    .downcast_ref::<NSView>()
+                    .is_some_and(|v| v.isDescendantOf(&self.container))
+                {
+                    format!("editor:{}", class_name(obj))
+                } else {
+                    format!("other:{}", class_name(obj))
+                }
+            }
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let key_window = match app.keyWindow() {
+            None => "none".to_owned(),
+            Some(k) if same(k.as_ref(), &w) => "self".to_owned(),
+            Some(k) => {
+                let is_child = k.parentWindow().is_some_and(|p| same(p.as_ref(), &w));
+                let class = class_name(k.as_ref());
+                if is_child {
+                    format!("child:{class}")
+                } else {
+                    format!("other:{class}")
+                }
+            }
+        };
+        Some(FocusFacts {
+            key: w.isKeyWindow(),
+            first_responder,
+            children: w.childWindows().map_or(0, |c| c.count()),
+            key_window,
+            app_active: app.isActive(),
+        })
+    }
+
+    /// The container's first subview, for the trace's "view health" line
+    /// (B-019): its address, class, frame, whether it or an ancestor is
+    /// hidden, whether it is in a window, its layer's class and the
+    /// container's own size. Main thread only.
+    pub(crate) fn describe_view(&self) -> Option<String> {
+        MainThreadMarker::new()?;
+        let c = &self.container;
+        let v = c.subviews().firstObject()?;
+        let f = v.frame();
+        let cf = c.frame();
+        let layer: Option<Retained<AnyObject>> = unsafe { objc2::msg_send![&*v, layer] };
+        let yes_no = |b: bool| if b { "yes" } else { "no" };
+        Some(format!(
+            "view=0x{:x} class={} frame={}x{}@{},{} hidden={} hidden-ancestor={} in-window={} \
+             layer={} container={}x{} container-hidden={}",
+            Retained::as_ptr(&v) as usize,
+            class_name(v.as_ref()),
+            f.size.width,
+            f.size.height,
+            f.origin.x,
+            f.origin.y,
+            yes_no(v.isHidden()),
+            yes_no(v.isHiddenOrHasHiddenAncestor()),
+            yes_no(v.window().is_some()),
+            layer.map_or_else(|| "none".to_owned(), |l| class_name(&l)),
+            cf.size.width,
+            cf.size.height,
+            yes_no(c.isHidden()),
+        ))
+    }
+}
+
+fn same(a: &AnyObject, b: &AnyObject) -> bool {
+    std::ptr::eq(a, b)
+}
+
+fn class_name(o: &AnyObject) -> String {
+    o.class().name().to_string_lossy().into_owned()
+}
+
+/// The addresses of the open plug-in windows' `NSWindow`s and their slots,
+/// kept only while the trace is on (the trace's "ours=" answer).
+static TRACED_WINDOWS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+
+/// Notes `window` as plug-in slot `slot`'s, for the trace's app-wide key
+/// window lines. An address only: nothing of the window is kept.
+pub(crate) fn note_window(window: &Window, slot: u64) {
+    let Ok(view) = gpui_view(window) else {
+        return;
+    };
+    // SAFETY: GPUI's own live view of this window.
+    let view = unsafe { view.cast::<NSView>().as_ref() };
+    if let Some(w) = view.window() {
+        let addr = Retained::as_ptr(&w) as usize;
+        TRACED_WINDOWS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((addr, slot));
+    }
+}
+
+/// Forgets slot `slot`'s window.
+pub(crate) fn forget_window(slot: u64) {
+    TRACED_WINDOWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|(_, s)| *s != slot);
+}
+
+/// Who owns the window at `addr`, for the trace.
+fn ours(addr: usize, class: &str) -> String {
+    let slot = TRACED_WINDOWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(a, _)| *a == addr)
+        .map(|(_, s)| *s);
+    match slot {
+        Some(s) => format!("plug-in slot {s}"),
+        None if class.starts_with("GPUI") => "document".to_owned(),
+        None => "no".to_owned(),
+    }
+}
+
+/// "Class title=... ours=... parent=..." for the window a key-window
+/// notice names.
+fn window_facts(note: &NSNotification) -> Option<String> {
+    let obj = note.object()?;
+    let w: &NSWindow = obj.downcast_ref()?;
+    let addr = std::ptr::from_ref(w) as usize;
+    let class = class_name(w.as_ref());
+    let parent = w
+        .parentWindow()
+        .map_or_else(|| "none".to_owned(), |p| class_name(p.as_ref()));
+    Some(format!(
+        "{class} title={:?} ours={} parent={parent}",
+        w.title().to_string(),
+        ours(addr, &class),
+    ))
+}
+
+/// Installs, once and only when the trace is on, the app-wide observers
+/// the trace's "app" lines come from: a window becoming or resigning key,
+/// a menu beginning or ending tracking. The blocks run on the posting
+/// (main) thread, write a line and keep nothing; they live as long as the
+/// process, as the trace cannot be switched off.
+pub(crate) fn watch_app_focus() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !core_host::trace::enabled() || MainThreadMarker::new().is_none() {
+        return;
+    }
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let center = NSNotificationCenter::defaultCenter();
+    let add = |name: &'static objc2_foundation::NSNotificationName, say: fn(&NSNotification)| {
+        let block = RcBlock::new(move |note: NonNull<NSNotification>| {
+            // SAFETY: AppKit passes a live notification for the call.
+            say(unsafe { note.as_ref() });
+        });
+        // SAFETY: the block holds nothing and runs on the posting thread,
+        // the main one. The observer token is leaked on purpose.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        };
+        std::mem::forget(token);
+    };
+    add(unsafe { NSWindowDidBecomeKeyNotification }, |n| {
+        core_host::plugin_trace!(
+            "window",
+            "app key-window {}",
+            window_facts(n).unwrap_or_default()
+        );
+    });
+    add(unsafe { NSWindowDidResignKeyNotification }, |n| {
+        core_host::plugin_trace!(
+            "window",
+            "app resign-key {}",
+            window_facts(n).unwrap_or_default()
+        );
+    });
+    add(unsafe { NSMenuDidBeginTrackingNotification }, |n| {
+        let title = n
+            .object()
+            .and_then(|o| o.downcast_ref::<NSMenu>().map(|m| m.title().to_string()))
+            .unwrap_or_default();
+        core_host::plugin_trace!("window", "app menu begin title={title:?}");
+    });
+    add(unsafe { NSMenuDidEndTrackingNotification }, |_| {
+        core_host::plugin_trace!("window", "app menu end");
+    });
 }
 
 impl Parked {

@@ -514,7 +514,8 @@ impl AppState {
         self.store.with_document(doc, |d, _| d.audio_end_drag());
         self.windows
             .retain(|w| !(w.doc == doc && w.kind == WindowKind::ModifyPanel));
-        self.plugin_windows.close_document(doc, &mut self.store);
+        self.plugin_windows
+            .close_document(doc, "document", &mut self.store);
         self.windows.retain(|w| w.doc != doc);
         self.transports.remove(&doc);
         self.store.close(doc);
@@ -526,7 +527,8 @@ impl AppState {
     pub fn close_plugin_windows(&mut self) {
         let docs = self.plugin_windows.documents();
         for doc in docs {
-            self.plugin_windows.close_document(doc, &mut self.store);
+            self.plugin_windows
+                .close_document(doc, "quit", &mut self.store);
         }
         let windows = &mut self.windows;
         windows.retain(|w| w.kind.is_document_window());

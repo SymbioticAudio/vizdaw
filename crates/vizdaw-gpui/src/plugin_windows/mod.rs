@@ -55,6 +55,7 @@ mod linux;
 mod macos;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod other;
+mod trace;
 mod view;
 #[cfg(target_os = "linux")]
 mod x11;
@@ -72,8 +73,8 @@ pub use view::{PluginWindowView, WindowColours, colours as window_colours};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Focusable, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, px, size,
 };
 use vizdaw_app::alerts::AlertItem;
 use vizdaw_app::builtin_synth_window::{self, BuiltinSynthWindowModel};
@@ -150,6 +151,14 @@ struct Entry {
     /// while it is hidden (no editor open).
     shown: Option<(f64, f64)>,
     title: String,
+    /// The plug-in trace's last focus line (idle while the trace is off).
+    focus_log: trace::FocusLog,
+    /// When the editor last opened and its "view health" line at 1 s is
+    /// still owed (set only while the trace is on).
+    describe_at: Option<Instant>,
+    /// The trace's GPUI focus listeners on the editor's view (made only
+    /// while the trace is on).
+    trace_subs: Vec<gpui::Subscription>,
 }
 
 impl Entry {
@@ -371,6 +380,9 @@ impl PluginWindows {
             applied: None,
             shown: None,
             title,
+            focus_log: trace::FocusLog::default(),
+            describe_at: None,
+            trace_subs: vec![],
         });
         true
     }
@@ -379,9 +391,20 @@ impl PluginWindows {
     /// editor detaches (one try), then its container goes; on `Busy` the
     /// container is kept and the close retried on the tick. Returns the
     /// GPUI window, for the caller to remove last.
-    fn close(&mut self, token: WindowToken, store: &mut DocumentStore) -> Option<AnyWindowHandle> {
+    fn close(
+        &mut self,
+        token: WindowToken,
+        cause: &'static str,
+        store: &mut DocumentStore,
+    ) -> Option<AnyWindowHandle> {
         let i = self.entries.iter().position(|e| e.token == token)?;
         let e = self.entries.remove(i);
+        if let Subject::Plugin(slot) = e.subject {
+            core_host::plugin_trace!("window", "slot={slot} close cause={cause}");
+            if core_host::trace::enabled() {
+                platform::forget_window(slot);
+            }
+        }
         let handle = e.handle;
         let Model::Plugin(mut model) = e.model else {
             return handle;
@@ -391,6 +414,12 @@ impl PluginWindows {
             // No session: nothing can detach the editor now.
             None => false,
         };
+        core_host::plugin_trace!(
+            "window",
+            "slot={} closed editor={}",
+            model.slot(),
+            if done { "done" } else { "busy-parked" }
+        );
         match (done, e.host) {
             (true, Some(host)) => host.destroy(),
             (true, None) => {}
@@ -419,6 +448,7 @@ impl PluginWindows {
     pub(crate) fn close_document(
         &mut self,
         doc: DocId,
+        cause: &'static str,
         store: &mut DocumentStore,
     ) -> Vec<AnyWindowHandle> {
         let tokens: Vec<WindowToken> = self
@@ -429,7 +459,7 @@ impl PluginWindows {
             .collect();
         let mut windows = vec![];
         for t in tokens {
-            windows.extend(self.close(t, store));
+            windows.extend(self.close(t, cause, store));
         }
         let (gone, kept): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending)
             .into_iter()
@@ -448,7 +478,14 @@ impl PluginWindows {
         for mut p in std::mem::take(&mut self.pending) {
             match store.document(p.doc) {
                 Some(d) => {
-                    if p.model.retry_close(d) {
+                    let done = p.model.retry_close(d);
+                    core_host::plugin_trace!(
+                        "window",
+                        "slot={} close retried editor={}",
+                        p.slot,
+                        if done { "done" } else { "busy" }
+                    );
+                    if done {
                         if let Some(h) = p.host {
                             h.destroy();
                         }
@@ -671,6 +708,9 @@ pub fn show_later(doc: DocId, subject: Subject, cx: &App) {
 fn show(doc: DocId, subject: Subject, cx: &mut App) -> Option<AnyWindowHandle> {
     let app = AppState::global(cx);
     if let Some(h) = app.read(cx).plugin_windows.window(doc, subject) {
+        if let Subject::Plugin(slot) = subject {
+            core_host::plugin_trace!("window", "slot={slot} show window=front");
+        }
         h.update(cx, |_, window, _| window.activate_window()).ok();
         return Some(h);
     }
@@ -684,6 +724,9 @@ fn show(doc: DocId, subject: Subject, cx: &mut App) -> Option<AnyWindowHandle> {
     });
     if !registered {
         return None;
+    }
+    if let Subject::Plugin(slot) = subject {
+        core_host::plugin_trace!("window", "slot={slot} show window=new");
     }
     let title = app.read(cx).plugin_windows.title(token).unwrap_or_default();
     let initial = match subject {
@@ -714,7 +757,7 @@ fn show(doc: DocId, subject: Subject, cx: &mut App) -> Option<AnyWindowHandle> {
         Ok(h) => h.into(),
         Err(e) => {
             app.update(cx, |s, cx| {
-                s.plugin_windows.close(token, &mut s.store);
+                s.plugin_windows.close(token, "api", &mut s.store);
                 s.store
                     .post_alert(AlertItem::new("Window Failed", e.to_string()));
                 cx.notify();
@@ -783,18 +826,47 @@ fn attach(token: WindowToken, cx: &mut App) {
                 .ok()
         })
         .flatten();
+    let slot = match app.read(cx).plugin_windows.entry(token).map(|e| e.subject) {
+        Some(Subject::Plugin(slot)) => Some(slot),
+        _ => None,
+    };
     let host = handle.update(cx, |_, window, cx| {
         if let Some(owner) = owner {
             platform::set_transient_for(window, owner);
         }
-        EditorHost::create(window, cx)
+        let host = EditorHost::create(window, cx);
+        let mut subs = vec![];
+        if let (Some(slot), Ok(h)) = (slot, &host)
+            && core_host::trace::enabled()
+        {
+            platform::note_window(window, slot);
+            if let Some(native) = h.native_view() {
+                subs = view::trace_editor_focus(slot, &native.focus_handle(cx), window, cx);
+            }
+        }
+        (host, subs)
     });
-    let host = match host {
-        Ok(Ok(h)) => Some(h),
-        Ok(Err(HostError::Unsupported)) => None,
-        Ok(Err(HostError::Failed(why))) => {
+    let (host, subs) = match host {
+        Ok((Ok(h), subs)) => {
+            core_host::plugin_trace!("window", "slot={} container made", slot.unwrap_or_default());
+            (Some(h), subs)
+        }
+        Ok((Err(HostError::Unsupported), _)) => {
+            core_host::plugin_trace!(
+                "window",
+                "slot={} container none reason=unsupported",
+                slot.unwrap_or_default()
+            );
+            (None, vec![])
+        }
+        Ok((Err(HostError::Failed(why)), _)) => {
+            core_host::plugin_trace!(
+                "window",
+                "slot={} container none reason={why}",
+                slot.unwrap_or_default()
+            );
             eprintln!("plug-in window: no editor container: {why}");
-            None
+            (None, vec![])
         }
         Err(_) => return,
     };
@@ -802,6 +874,7 @@ fn attach(token: WindowToken, cx: &mut App) {
         if let Some(e) = s.plugin_windows.entry_mut(token) {
             e.host = host;
             e.attached = true;
+            e.trace_subs = subs;
         }
     });
     open_now(token, cx);
@@ -822,13 +895,118 @@ fn open_now(token: WindowToken, cx: &mut App) {
     let Ok(scale) = handle.update(cx, |_, window, _| f64::from(window.scale_factor())) else {
         return;
     };
-    app.update(cx, |s, cx| {
-        s.plugin_windows.open_editor(token, scale, &mut s.store);
+    let opened = app.update(cx, |s, cx| {
+        let opened = s.plugin_windows.open_editor(token, scale, &mut s.store);
         cx.notify();
+        opened
     });
+    if core_host::trace::enabled() {
+        trace_open(token, opened, cx);
+    }
     handle
         .update(cx, |_, window, cx| apply_size(token, window, cx))
         .ok();
+}
+
+/// The trace's lines for an editor open that was tried: the size, or the
+/// problem, and the view's health now (the tick adds it again 1 s later).
+fn trace_open(token: WindowToken, opened: bool, cx: &mut App) {
+    let app = AppState::global(cx);
+    let Some(slot) = app.update(cx, |s, _| {
+        let e = s.plugin_windows.entry_mut(token)?;
+        let Subject::Plugin(slot) = e.subject else {
+            return None;
+        };
+        if opened {
+            e.describe_at = Some(Instant::now());
+        }
+        Some(slot)
+    }) else {
+        return;
+    };
+    let s = app.read(cx);
+    let Some(entry) = s.plugin_windows.entry(token) else {
+        return;
+    };
+    let Model::Plugin(m) = &entry.model else {
+        return;
+    };
+    match (opened, m.editor_size()) {
+        (true, Some(ed)) => {
+            core_host::plugin_trace!(
+                "window",
+                "slot={slot} editor opened size={}x{}",
+                ed.width,
+                ed.height
+            );
+            if let Some(d) = entry.host.as_ref().and_then(EditorHost::describe_view) {
+                core_host::plugin_trace!("window", "slot={slot} view at-open {d}");
+            }
+        }
+        _ => core_host::plugin_trace!(
+            "window",
+            "slot={slot} editor not opened problem={}",
+            m.editor_problem().unwrap_or("none")
+        ),
+    }
+}
+
+/// The trace's focus line for window `token` when it changed, and its
+/// "view health" line once the editor has been open 1 s. Main thread,
+/// from the tick, only while the trace is on.
+fn trace_focus(token: WindowToken, handle: AnyWindowHandle, cx: &mut App) {
+    let app = AppState::global(cx);
+    let Some(Subject::Plugin(slot)) = app.read(cx).plugin_windows.entry(token).map(|e| e.subject)
+    else {
+        return;
+    };
+    let root = handle
+        .downcast::<PluginWindowView>()
+        .and_then(|h| h.read(cx).ok().map(|v| v.root_focus().clone()));
+    let seen = handle.update(cx, |_, window, cx| {
+        let app = AppState::global(cx);
+        let e = app.read(cx).plugin_windows.entry(token)?;
+        let native = e.host.as_ref().and_then(EditorHost::native_view);
+        let gpui = if native.is_some_and(|v| v.focus_handle(cx).is_focused(window)) {
+            "editor"
+        } else if root.as_ref().is_some_and(|r| r.is_focused(window)) {
+            "root"
+        } else {
+            "none"
+        };
+        Some((gpui, e.host.as_ref().and_then(|h| h.focus_facts(window))))
+    });
+    if let Ok(Some((gpui, facts))) = seen {
+        let line = app.update(cx, |s, _| {
+            let e = s.plugin_windows.entry_mut(token)?;
+            e.focus_log.line(gpui, facts.as_ref())
+        });
+        if let Some(line) = line {
+            core_host::plugin_trace!("window", "slot={slot} {line}");
+        }
+    }
+    let due = app.update(cx, |s, _| {
+        let Some(e) = s.plugin_windows.entry_mut(token) else {
+            return false;
+        };
+        let due = e
+            .describe_at
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(1));
+        if due {
+            e.describe_at = None;
+        }
+        due
+    });
+    if due
+        && let Some(d) = app
+            .read(cx)
+            .plugin_windows
+            .entry(token)
+            .and_then(|e| e.host.as_ref())
+            .and_then(EditorHost::describe_view)
+    {
+        core_host::plugin_trace!("window", "slot={slot} view at-1s {d}");
+    }
 }
 
 /// Gives window `token` the content size its model wants, capped to the
@@ -880,10 +1058,10 @@ fn apply_size(token: WindowToken, window: &mut Window, cx: &mut App) {
 
 /// Closes window `token`: the editor detaches (or its close is kept
 /// pending), its container goes, then the GPUI window.
-pub(crate) fn close(token: WindowToken, cx: &mut App) {
+pub(crate) fn close(token: WindowToken, cause: &'static str, cx: &mut App) {
     let app = AppState::global(cx);
     let handle = app.update(cx, |s, cx| {
-        let h = s.plugin_windows.close(token, &mut s.store);
+        let h = s.plugin_windows.close(token, cause, &mut s.store);
         s.remove_window(token);
         cx.notify();
         h
@@ -903,7 +1081,7 @@ pub fn close_window(doc: DocId, subject: Subject, cx: &mut App) -> bool {
         .map(|e| e.token);
     match token {
         Some(t) => {
-            close(t, cx);
+            close(t, "api", cx);
             true
         }
         None => false,
@@ -950,7 +1128,7 @@ pub fn tick(cx: &mut App) -> bool {
             step
         });
         if step.close {
-            close(token, cx);
+            close(token, "slot-gone", cx);
             continue;
         }
         let Some(handle) = app
@@ -961,6 +1139,9 @@ pub fn tick(cx: &mut App) -> bool {
         else {
             continue;
         };
+        if core_host::trace::enabled() {
+            trace_focus(token, handle, cx);
+        }
         if let Some(title) = &step.title {
             handle
                 .update(cx, |_, window, _| window.set_window_title(title))
@@ -995,6 +1176,9 @@ pub fn tick(cx: &mut App) -> bool {
 /// Quitting by any path (the app menu, the system) closes every editor
 /// first, before any session drops.
 pub(crate) fn install(cx: &mut App) {
+    if core_host::trace::enabled() {
+        platform::watch_app_focus();
+    }
     cx.on_app_quit(|cx| {
         if let Some(app) = crate::app_state::try_global(cx) {
             app.update(cx, |s, cx| {
