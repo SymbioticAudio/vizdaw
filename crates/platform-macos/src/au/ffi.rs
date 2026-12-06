@@ -5,7 +5,7 @@
 
 use block2::RcBlock;
 use core_host::OfflineRender;
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::{Allocated, Retained, Weak};
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{MainThreadMarker, msg_send};
 use objc2_audio_toolbox::{
@@ -1921,6 +1921,37 @@ impl View {
     }
 }
 
+/// The last view an editor showed, for the trace's `same-view-as-last`:
+/// held weakly, so it never keeps a closed view alive, and a freed view
+/// reads as gone. A plug-in that makes a fresh view per open is never
+/// taken for one that hands back its cached view, even when the new view
+/// lands on the freed one's address. Main thread only.
+#[derive(Debug, Default)]
+pub(crate) struct LastView(Option<Weak<AnyObject>>);
+
+impl LastView {
+    /// Whether `v` is the view shown last.
+    pub(crate) fn is(&self, v: &View) -> bool {
+        self.is_object(&v.view)
+    }
+
+    /// Remembers `v` as the view shown last.
+    pub(crate) fn remember(&mut self, v: &View) {
+        self.remember_object(&v.view);
+    }
+
+    fn is_object(&self, o: &AnyObject) -> bool {
+        self.0
+            .as_ref()
+            .and_then(Weak::load)
+            .is_some_and(|last| ptr::eq(&*last, o))
+    }
+
+    fn remember_object(&mut self, o: &Retained<AnyObject>) {
+        self.0 = Some(Weak::from_retained(o));
+    }
+}
+
 impl Drop for View {
     fn drop(&mut self) {
         if MainThreadMarker::new().is_some() {
@@ -1954,6 +1985,39 @@ fn offline_answer(status: i32) -> OfflineRender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `same-view-as-last` (Task 1 fix round 1): the view shown last, still
+    /// alive, is the same view; once it is freed, a new view is never it,
+    /// even when the allocator gives the new one the freed address.
+    #[test]
+    fn a_freed_last_view_is_not_the_same_view_even_at_its_address() {
+        let cls = AnyClass::get(c"NSObject").unwrap();
+        // SAFETY: `+new` of NSObject returns an owned object.
+        let new = || -> Retained<AnyObject> { unsafe { msg_send![cls, new] } };
+        let mut last = LastView::default();
+        let a = new();
+        last.remember_object(&a);
+        assert!(last.is_object(&a), "the live view shown last");
+        let addr = Retained::as_ptr(&a).addr();
+        drop(a);
+        // New objects, all kept, until one lands on the freed address.
+        let mut held = Vec::new();
+        let mut reused = None;
+        for _ in 0..10_000 {
+            let o = new();
+            if Retained::as_ptr(&o).addr() == addr {
+                reused = Some(o);
+                break;
+            }
+            held.push(o);
+        }
+        let was_reused = reused.is_some();
+        let b = reused.unwrap_or_else(new);
+        assert!(
+            !last.is_object(&b),
+            "a new view is not the freed one (address reused: {was_reused})"
+        );
+    }
 
     /// The AU v3 view-controller request (D3): nothing waits; the reply is
     /// polled until answered or out of time, and a late controller is not

@@ -1,7 +1,7 @@
-//! The plug-in trace in the AU layer (plan b018 Task 1), against Apple's
-//! AUDistortion: the host's writes, a state save and load, a preset load,
-//! a parameter notice from the unit's "UI" and how it was taken, and the
-//! editor's open and close. Its own process (the trace is process-wide),
+//! The plug-in trace in the AU layer (plan b018 Task 1), against the
+//! system's distortion unit: the host's writes, a state save and load, a
+//! preset load, a parameter notice from the unit's "UI" and how it was
+//! taken, and the editor's opens and closes. Its own process (the trace is process-wide),
 //! with its own `main` on the process main thread, as AppKit requires for
 //! the editor (bare `NSView`, no window, as `au_editor.rs` does).
 
@@ -68,8 +68,15 @@ fn the_au_layer_traces_writes_notices_and_the_editor() {
     // SAFETY: `parent` lives until the end of this function, after the
     // editor closed.
     let view = unsafe { ParentView::new(raw) };
-    d.editor().unwrap().open(view).unwrap();
-    d.editor().unwrap().close();
+    // Opened twice. The unit makes a fresh view per open, and the pool
+    // drained after each close frees the old one, so the second view may
+    // get the first one's address: it is still not the same view.
+    for _ in 0..2 {
+        objc2::rc::autoreleasepool(|_| {
+            d.editor().unwrap().open(view).unwrap();
+            d.editor().unwrap().close();
+        });
+    }
 
     let text = std::fs::read_to_string(&path).unwrap();
     let has = |want: &str| text.lines().any(|l| l.contains(want));
@@ -88,19 +95,33 @@ fn the_au_layer_traces_writes_notices_and_the_editor() {
             .any(|l| l.contains("au slot=7 write ClassInfo bytes=") && l.ends_with(" result=ok")),
         "no ClassInfo write with result=ok in:\n{text}"
     );
-    // The open line names the view the close line names, and the first
-    // open of this editor is no earlier view.
-    let open = text
+    // Each open line names the view its close line names. Neither open is
+    // the earlier view: the first has none, and the second view is a new
+    // one (the first was freed), even at a reused address.
+    let opens: Vec<&str> = text
         .lines()
-        .find(|l| l.contains("au slot=7 editor open kind="))
-        .unwrap();
-    assert!(open.ends_with(" same-view-as-last=no"), "{open}");
-    let addr = open
-        .split(' ')
-        .find_map(|w| w.strip_prefix("view=0x"))
-        .unwrap();
-    assert!(
-        has(&format!("au slot=7 editor close view=0x{addr}")),
-        "no close of view 0x{addr} in:\n{text}"
+        .filter(|l| l.contains("au slot=7 editor open kind="))
+        .collect();
+    assert_eq!(opens.len(), 2, "{text}");
+    let mut addrs = Vec::new();
+    for open in &opens {
+        assert!(open.ends_with(" same-view-as-last=no"), "{open}");
+        let addr = open
+            .split(' ')
+            .find_map(|w| w.strip_prefix("view=0x"))
+            .unwrap();
+        assert!(
+            has(&format!("au slot=7 editor close view=0x{addr}")),
+            "no close of view 0x{addr} in:\n{text}"
+        );
+        addrs.push(addr);
+    }
+    println!(
+        "au_trace: second view {} the first one's address",
+        if addrs[0] == addrs[1] {
+            "reused"
+        } else {
+            "did not reuse"
+        }
     );
 }

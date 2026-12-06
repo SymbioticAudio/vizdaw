@@ -519,7 +519,7 @@ impl AuInstance {
                 view: None,
                 pending: None,
                 notices: Arc::clone(&notices),
-                last_view: 0,
+                last_view: ffi::LastView::default(),
             },
             unit,
             kind: o.kind,
@@ -989,9 +989,9 @@ pub struct AuEditor {
     pending: Option<ffi::ViewRequest>,
     /// The unit's notices, for the trace slot.
     notices: Arc<Notices>,
-    /// The address of the last view attached (0: none yet), so the trace
-    /// can say whether the unit handed back the same view.
-    last_view: usize,
+    /// The last view attached, held weakly, so the trace can say whether
+    /// the unit handed back the same view.
+    last_view: ffi::LastView,
 }
 
 impl std::fmt::Debug for AuEditor {
@@ -1014,18 +1014,22 @@ impl AuEditor {
         let size = view
             .attach(parent.as_ptr())
             .map_err(HostError::EditorUnavailable)?;
-        let addr = view.addr();
         plugin_trace!(
             "au",
-            "slot={} editor open kind={} view=0x{addr:x} class={} frame={}x{} same-view-as-last={}",
+            "slot={} editor open kind={} view=0x{:x} class={} frame={}x{} same-view-as-last={}",
             self.notices.slot(),
             view_kind_name(view.kind),
+            view.addr(),
             view.class_name(),
             size.0,
             size.1,
-            if addr == self.last_view { "yes" } else { "no" }
+            if self.last_view.is(&view) {
+                "yes"
+            } else {
+                "no"
+            }
         );
-        self.last_view = addr;
+        self.last_view.remember(&view);
         self.view = Some(view);
         Ok(size)
     }
