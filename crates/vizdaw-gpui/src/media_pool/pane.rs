@@ -86,6 +86,7 @@ impl MediaPoolPane {
                 title: title.to_owned(),
                 checked: false,
                 enabled,
+                icon: None,
                 pick: Rc::new(move |window, cx| {
                     me.update(cx, |this, cx| {
                         this.actions_open = false;

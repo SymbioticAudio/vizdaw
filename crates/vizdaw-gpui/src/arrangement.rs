@@ -991,20 +991,22 @@ fn ruler_menu(
     cx: &mut Context<DocumentWindow>,
 ) -> Vec<AnyElement> {
     let view = cx.entity().downgrade();
-    let choose = |title: &'static str, kind: MapChange| {
+    let choose = |title: &'static str, kind: MapChange, picture: AppIcon| {
         let view = view.clone();
         CascadeEntry::Item {
             title: title.into(),
             checked: false,
             enabled,
+            icon: None,
             pick: Rc::new(move |_, cx| {
                 view.update(cx, |v, cx| v.ruler_menu_choose(kind, cx)).ok();
             }),
         }
+        .with_icon(picture)
     };
     let items = vec![
-        choose(INSERT_TEMPO_CHANGE, MapChange::Tempo),
-        choose(INSERT_METER_CHANGE, MapChange::Meter),
+        choose(INSERT_TEMPO_CHANGE, MapChange::Tempo, AppIcon::TempoInsert),
+        choose(INSERT_METER_CHANGE, MapChange::Meter, AppIcon::MeterInsert),
     ];
     cascade(
         "ruler-menu",
@@ -1116,10 +1118,54 @@ pub(crate) fn bar_icon_button(
     on: bool,
     scope: &mut RegistryScope,
 ) -> gpui::Stateful<gpui::Div> {
+    bar_icon_toggle(id, icon, label, width, on, None, None, scope)
+}
+
+/// What an icon-only bar button says under the pointer: its `help`, else
+/// its `label`.
+pub fn bar_icon_title(label: &str, help: Option<&str>) -> String {
+    help.unwrap_or(label).to_owned()
+}
+
+/// As [`bar_button`] (`on` and `value`), showing `icon` alone; the hover
+/// title is `help`, else `label`. Records exactly what `bar_button`
+/// records: a `button` named `label`, with `value` and, without a value,
+/// `selected` as `on`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bar_icon_toggle(
+    id: impl Into<gpui::ElementId>,
+    icon: AppIcon,
+    label: &str,
+    width: f32,
+    on: bool,
+    value: Option<&str>,
+    help: Option<&str>,
+    scope: &mut RegistryScope,
+) -> gpui::Stateful<gpui::Div> {
     let face = icons::icon(scope, icon, icons::SIZE);
-    crate::sheet_host::with_help(bar_button_frame(id, width, on), label.to_owned())
+    crate::sheet_host::with_help(bar_button_frame(id, width, on), bar_icon_title(label, help))
         .child(face)
-        .child(scope.control_selected("button", label, true, None, on))
+        .child(scope.control_selected("button", label, true, value, on && value.is_none()))
+}
+
+/// As [`bar_button`], with `icon` and 4 points before `text`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bar_icon_text_button(
+    id: impl Into<gpui::ElementId>,
+    icon: AppIcon,
+    text: &str,
+    label: &str,
+    width: f32,
+    on: bool,
+    value: Option<&str>,
+    scope: &mut RegistryScope,
+) -> gpui::Stateful<gpui::Div> {
+    let face = icons::icon(scope, icon, icons::SIZE);
+    bar_button_frame(id, width, on)
+        .gap(px(4.))
+        .child(face)
+        .child(text.to_owned())
+        .child(scope.control_selected("button", label, true, value, on && value.is_none()))
 }
 
 /// The segmented tool picker (Swift `Picker("Tool")`, labels hidden, 104
@@ -1247,13 +1293,14 @@ pub(crate) fn toolbar(
             cx,
         ));
     }
-    let follow = bar_button(
+    let follow = bar_icon_toggle(
         "follow",
+        AppIcon::Follow,
         FOLLOW,
-        FOLLOW,
-        62.,
+        TOOL_SEGMENT,
         state.follow,
         Some(if state.follow { "on" } else { "off" }),
+        None,
         scope,
     )
     .on_click(cx.listener(|this, _, _, cx| {

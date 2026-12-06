@@ -36,7 +36,7 @@ use vizdaw_ffi::modify::{ConditionTest, ModifyRow};
 
 use crate::app_state::{AppState, WindowKind, modify_panel_title};
 use crate::cascade_menu::{CascadeEntry, cascade};
-use crate::icons::{SIZE, icon};
+use crate::icons::{self, SIZE, icon};
 use crate::menus::{
     CloseWindow, FileCommand, MODIFY_PANEL_CONTEXT, MixerMenuItem, PlayStop, RegionCommand,
     RunCommand, RunModifyTemplate, Save, SaveAs, StepKey, StopAndReturn,
@@ -144,6 +144,8 @@ enum MenuRow {
         title: String,
         enabled: bool,
         checked: bool,
+        /// A picture before the title.
+        icon: Option<AppIcon>,
         pick: Pick,
     },
     Separator,
@@ -158,8 +160,18 @@ impl MenuRow {
             title: title.into(),
             enabled: true,
             checked: false,
+            icon: None,
             pick: Rc::new(pick),
         }
+    }
+
+    /// The same row with `icon` before its title (no effect on a
+    /// separator).
+    fn with_icon(mut self, picture: AppIcon) -> Self {
+        if let MenuRow::Item { icon, .. } = &mut self {
+            *icon = Some(picture);
+        }
+        self
     }
 }
 
@@ -455,6 +467,7 @@ impl ModifyPanel {
                 title: NO_TEMPLATES.into(),
                 enabled: false,
                 checked: false,
+                icon: None,
                 pick: Rc::new(|_, _, _| {}),
             }];
         }
@@ -518,6 +531,11 @@ impl ModifyPanel {
         .with_priority(1)
         .into_any_element();
         let mut list = crate::arrangement::menu_list(id, scope);
+        // A menu with a picture keeps the check's column one width for
+        // every row, so every picture starts at one x.
+        let pictured = rows
+            .iter()
+            .any(|r| matches!(r, MenuRow::Item { icon: Some(_), .. }));
         for (n, row) in rows.into_iter().enumerate() {
             match row {
                 MenuRow::Separator => list = list.child(crate::arrangement::menu_separator()),
@@ -525,6 +543,7 @@ impl ModifyPanel {
                     title,
                     enabled,
                     checked,
+                    icon: picture,
                     pick,
                 } => {
                     let mut el = div()
@@ -539,9 +558,11 @@ impl ModifyPanel {
                         .text_xs()
                         .child(
                             div()
-                                .w(px(10.))
+                                .w(px(if pictured { icons::SMALL } else { 10. }))
+                                .when(pictured, |d| d.flex_none())
                                 .child(if checked { "\u{2713}" } else { "" }),
                         )
+                        .children(picture.map(|i| icons::menu_icon(scope, i)))
                         .child(title.clone())
                         .child(scope.control_selected("menuitem", &title, enabled, None, checked));
                     if enabled {
@@ -734,11 +755,25 @@ impl ModifyPanel {
                     title: title(item),
                     enabled: true,
                     checked: current == Some(item),
+                    icon: None,
                     pick: Rc::new(move |this, _, cx| {
                         this.with_doc(cx, |d| pick(d, item));
                     }),
                 }
             })
+            .collect()
+    }
+
+    /// `rows` (from [`Self::choice_rows`] over `items`) each with the
+    /// picture `of` its item.
+    fn with_icons<T: Copy>(
+        rows: Vec<MenuRow>,
+        items: &[T],
+        of: impl Fn(T) -> AppIcon,
+    ) -> Vec<MenuRow> {
+        rows.into_iter()
+            .zip(items)
+            .map(|(row, &item)| row.with_icon(of(item)))
             .collect()
     }
 
@@ -891,11 +926,13 @@ impl ModifyPanel {
     fn checkbox(
         id: &'static str,
         title: &'static str,
+        picture: AppIcon,
         on: bool,
         scope: &mut RegistryScope,
         cx: &mut Context<Self>,
         flip: impl Fn(&mut DocumentModel) + 'static,
     ) -> AnyElement {
+        let face = icon(scope, picture, SIZE);
         div()
             .id(id)
             .relative()
@@ -908,6 +945,7 @@ impl ModifyPanel {
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .cursor_pointer()
             .child(if on { "\u{2611}" } else { "\u{2610}" })
+            .child(face)
             .child(title)
             .child(scope.control_selected("checkbox", title, true, None, on))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1158,6 +1196,7 @@ impl Render for ModifyPanel {
         let select_toggle = Self::checkbox(
             "modify-select-toggle",
             SELECT,
+            AppIcon::Select,
             select_on,
             &mut body_scope,
             cx,
@@ -1177,6 +1216,7 @@ impl Render for ModifyPanel {
         let modify_toggle = Self::checkbox(
             "modify-modify-toggle",
             MODIFY,
+            AppIcon::Modify,
             modify_on,
             &mut body_scope,
             cx,

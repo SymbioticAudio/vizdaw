@@ -1,13 +1,16 @@
 //! The icon table: every icon VizDAW draws, the role it has in
 //! symbiotic-design, and the MIT file (a copy, under `assets/icons/`) that
-//! draws it. Several cases may share a file (a Settings tab and the tool
-//! it shows, a track kind and a control). An official build draws three of
-//! them from the owner's brand glyphs instead, which are all rights
-//! reserved and never in this repo (`build.rs`).
+//! draws it. Cases may share a file (Co-Producer's tab and its badge). An
+//! official build draws three of them from the owner's brand glyphs
+//! instead, which are all rights reserved and never in this repo
+//! (`build.rs`).
 
+use vizdaw_ffi::edit::MonitorModeRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 
 use crate::editor::Tool;
+use crate::select_modify::{CurveKind, WaveKind};
+use crate::strip_chart::{LineCurve, ShapeKind};
 
 /// Written by `build.rs`.
 mod brand {
@@ -80,6 +83,42 @@ pub enum AppIcon {
     AudioTrack,
     InstrumentTrack,
     MidiTrack,
+    TempoInsert,
+    MeterInsert,
+    ShapeStraight,
+    ShapeCurved,
+    ShapeFlat,
+    ShapeFree,
+    ShapeRandom,
+    ShapeOscillator,
+    CurveStraight,
+    CurveEaseIn,
+    CurveEaseOut,
+    CurveSCurve,
+    WaveSine,
+    WaveSquare,
+    WaveTriangle,
+    WaveSaw,
+    RecordOverdub,
+    RecordReplace,
+    Follow,
+    LoopRange,
+    Exact,
+    LaneBend,
+    LaneExpression,
+    LaneKeyboard,
+    LaneTracks,
+    OpenWindow,
+    Fit,
+    ListColumns,
+    ListInsert,
+    Select,
+    SequenceNew,
+    AddBus,
+    Instruments,
+    MonitorAuto,
+    MonitorInput,
+    MonitorOff,
 }
 
 macro_rules! icon_file {
@@ -146,6 +185,42 @@ impl AppIcon {
         AppIcon::AudioTrack,
         AppIcon::InstrumentTrack,
         AppIcon::MidiTrack,
+        AppIcon::TempoInsert,
+        AppIcon::MeterInsert,
+        AppIcon::ShapeStraight,
+        AppIcon::ShapeCurved,
+        AppIcon::ShapeFlat,
+        AppIcon::ShapeFree,
+        AppIcon::ShapeRandom,
+        AppIcon::ShapeOscillator,
+        AppIcon::CurveStraight,
+        AppIcon::CurveEaseIn,
+        AppIcon::CurveEaseOut,
+        AppIcon::CurveSCurve,
+        AppIcon::WaveSine,
+        AppIcon::WaveSquare,
+        AppIcon::WaveTriangle,
+        AppIcon::WaveSaw,
+        AppIcon::RecordOverdub,
+        AppIcon::RecordReplace,
+        AppIcon::Follow,
+        AppIcon::LoopRange,
+        AppIcon::Exact,
+        AppIcon::LaneBend,
+        AppIcon::LaneExpression,
+        AppIcon::LaneKeyboard,
+        AppIcon::LaneTracks,
+        AppIcon::OpenWindow,
+        AppIcon::Fit,
+        AppIcon::ListColumns,
+        AppIcon::ListInsert,
+        AppIcon::Select,
+        AppIcon::SequenceNew,
+        AppIcon::AddBus,
+        AppIcon::Instruments,
+        AppIcon::MonitorAuto,
+        AppIcon::MonitorInput,
+        AppIcon::MonitorOff,
     ];
 
     /// Role, set and the MIT file's text. No wildcard, so a new case is
@@ -213,7 +288,7 @@ impl AppIcon {
             AppIcon::Arrow => ("tool.arrow", Standard, icon_file!(Standard, "pointer")),
             AppIcon::Pencil => ("tool.pencil", Standard, icon_file!(Standard, "pencil")),
             AppIcon::Eraser => ("tool.eraser", Standard, icon_file!(Standard, "eraser")),
-            AppIcon::Modify => ("tool.modify", Standard, icon_file!(Standard, "envelope")),
+            AppIcon::Modify => ("tool.modify", Standard, icon_file!(Standard, "modify")),
             AppIcon::LeftPane => (
                 "view.left-pane",
                 Standard,
@@ -229,7 +304,11 @@ impl AppIcon {
                 Standard,
                 icon_file!(Standard, "right-pane"),
             ),
-            AppIcon::SettingsEditing => ("tool.pencil", Standard, icon_file!(Standard, "pencil")),
+            AppIcon::SettingsEditing => (
+                "settings.editing",
+                Standard,
+                icon_file!(Standard, "editing"),
+            ),
             AppIcon::SettingsKeys => (
                 "settings.keys",
                 Angular,
@@ -240,13 +319,15 @@ impl AppIcon {
                 Angular,
                 icon_file!(Angular, "settings-audio"),
             ),
-            AppIcon::SettingsRecording => {
-                ("transport.record", Angular, icon_file!(Angular, "record"))
-            }
-            AppIcon::SettingsAutomation => (
-                "editor.envelope",
+            AppIcon::SettingsRecording => (
+                "settings.recording",
                 Standard,
-                icon_file!(Standard, "envelope"),
+                icon_file!(Standard, "recording"),
+            ),
+            AppIcon::SettingsAutomation => (
+                "settings.automation",
+                Standard,
+                icon_file!(Standard, "automation"),
             ),
             AppIcon::SettingsSurfaces => (
                 "settings.surfaces",
@@ -258,9 +339,14 @@ impl AppIcon {
                 Standard,
                 icon_file!(Standard, "appearance"),
             ),
-            AppIcon::SettingsPlugins => ("mixer.eq", Standard, icon_file!(Standard, "eq")),
-            AppIcon::SettingsCoProducer => ("control.link", Standard, icon_file!(Standard, "link")),
-            AppIcon::CoProducerBadge => ("control.link", Standard, icon_file!(Standard, "link")),
+            AppIcon::SettingsPlugins => {
+                ("settings.plugins", Standard, icon_file!(Standard, "plug"))
+            }
+            AppIcon::SettingsCoProducer | AppIcon::CoProducerBadge => (
+                "app.co-producer",
+                Standard,
+                icon_file!(Standard, "co-producer"),
+            ),
             AppIcon::Eq => ("mixer.eq", Standard, icon_file!(Standard, "eq")),
             AppIcon::Play => ("transport.play", Angular, icon_file!(Angular, "play")),
             AppIcon::Stop => ("transport.stop", Angular, icon_file!(Angular, "stop")),
@@ -280,15 +366,117 @@ impl AppIcon {
                 Angular,
                 icon_file!(Angular, "fast-forward"),
             ),
-            AppIcon::AudioTrack => ("input.audio", Angular, icon_file!(Angular, "audio")),
-            AppIcon::InstrumentTrack => {
-                ("slot.source", Standard, icon_file!(Standard, "oscillator"))
-            }
-            AppIcon::MidiTrack => (
-                "control.midi-learn",
+            AppIcon::AudioTrack => ("track.audio", Standard, icon_file!(Standard, "track-audio")),
+            AppIcon::InstrumentTrack => (
+                "track.instrument",
                 Standard,
-                icon_file!(Standard, "midi-learn"),
+                icon_file!(Standard, "instrument"),
             ),
+            AppIcon::MidiTrack => ("track.midi", Standard, icon_file!(Standard, "midi-plug")),
+            AppIcon::TempoInsert => (
+                "tempo.insert",
+                Standard,
+                icon_file!(Standard, "tempo-insert"),
+            ),
+            AppIcon::MeterInsert => (
+                "meter.insert",
+                Standard,
+                icon_file!(Standard, "meter-insert"),
+            ),
+            AppIcon::ShapeStraight => (
+                "shape.straight",
+                Standard,
+                icon_file!(Standard, "shape-straight"),
+            ),
+            AppIcon::ShapeCurved => (
+                "shape.curved",
+                Standard,
+                icon_file!(Standard, "shape-curved"),
+            ),
+            AppIcon::ShapeFlat => ("shape.flat", Standard, icon_file!(Standard, "shape-flat")),
+            AppIcon::ShapeFree => ("shape.free", Standard, icon_file!(Standard, "shape-free")),
+            AppIcon::ShapeRandom => (
+                "shape.random",
+                Standard,
+                icon_file!(Standard, "shape-random"),
+            ),
+            AppIcon::ShapeOscillator => (
+                "shape.oscillator",
+                Standard,
+                icon_file!(Standard, "shape-oscillator"),
+            ),
+            AppIcon::CurveStraight => (
+                "curve.straight",
+                Standard,
+                icon_file!(Standard, "curve-straight"),
+            ),
+            AppIcon::CurveEaseIn => (
+                "curve.ease-in",
+                Standard,
+                icon_file!(Standard, "curve-ease-in"),
+            ),
+            AppIcon::CurveEaseOut => (
+                "curve.ease-out",
+                Standard,
+                icon_file!(Standard, "curve-ease-out"),
+            ),
+            AppIcon::CurveSCurve => ("curve.s-curve", Standard, icon_file!(Standard, "curve-s")),
+            AppIcon::WaveSine => ("wave.sine", Standard, icon_file!(Standard, "wave-sine")),
+            AppIcon::WaveSquare => ("wave.square", Standard, icon_file!(Standard, "wave-square")),
+            AppIcon::WaveTriangle => (
+                "wave.triangle",
+                Standard,
+                icon_file!(Standard, "wave-triangle"),
+            ),
+            AppIcon::WaveSaw => ("wave.saw", Standard, icon_file!(Standard, "wave-saw")),
+            AppIcon::RecordOverdub => ("record.overdub", Standard, icon_file!(Standard, "overdub")),
+            AppIcon::RecordReplace => ("record.replace", Standard, icon_file!(Standard, "replace")),
+            AppIcon::Follow => ("view.follow", Standard, icon_file!(Standard, "follow")),
+            AppIcon::LoopRange => (
+                "transport.loop-range",
+                Standard,
+                icon_file!(Standard, "loop-range"),
+            ),
+            AppIcon::Exact => ("editor.exact", Standard, icon_file!(Standard, "exact")),
+            AppIcon::LaneBend => ("lane.bend", Standard, icon_file!(Standard, "bend")),
+            AppIcon::LaneExpression => (
+                "lane.expression",
+                Standard,
+                icon_file!(Standard, "expression"),
+            ),
+            AppIcon::LaneKeyboard => (
+                "lane.keyboard",
+                Standard,
+                icon_file!(Standard, "keyboard-vertical"),
+            ),
+            AppIcon::LaneTracks => ("lane.tracks", Standard, icon_file!(Standard, "tracks")),
+            AppIcon::OpenWindow => (
+                "view.open-window",
+                Standard,
+                icon_file!(Standard, "open-window"),
+            ),
+            AppIcon::Fit => ("view.fit", Standard, icon_file!(Standard, "fit")),
+            AppIcon::ListColumns => ("list.columns", Standard, icon_file!(Standard, "columns")),
+            AppIcon::ListInsert => ("list.insert", Standard, icon_file!(Standard, "list-insert")),
+            AppIcon::Select => ("tool.select", Standard, icon_file!(Standard, "select")),
+            AppIcon::SequenceNew => (
+                "sequence.new",
+                Standard,
+                icon_file!(Standard, "sequence-new"),
+            ),
+            AppIcon::AddBus => ("mixer.add-bus", Standard, icon_file!(Standard, "bus-add")),
+            AppIcon::Instruments => (
+                "mixer.instruments",
+                Standard,
+                icon_file!(Standard, "instrument"),
+            ),
+            AppIcon::MonitorAuto => (
+                "monitor.auto",
+                Standard,
+                icon_file!(Standard, "monitor-auto"),
+            ),
+            AppIcon::MonitorInput => ("monitor.input", Standard, icon_file!(Standard, "monitor")),
+            AppIcon::MonitorOff => ("monitor.off", Standard, icon_file!(Standard, "monitor-off")),
         }
     }
 
@@ -323,6 +511,66 @@ impl AppIcon {
             TrackKindRow::Audio => AppIcon::AudioTrack,
             TrackKindRow::Instrument => AppIcon::InstrumentTrack,
             TrackKindRow::Midi => AppIcon::MidiTrack,
+        }
+    }
+
+    /// The picture of a Strip Chart shape.
+    pub fn of_shape(kind: ShapeKind) -> AppIcon {
+        match kind {
+            ShapeKind::Straight => AppIcon::ShapeStraight,
+            ShapeKind::Curved => AppIcon::ShapeCurved,
+            ShapeKind::Flat => AppIcon::ShapeFlat,
+            ShapeKind::Free => AppIcon::ShapeFree,
+            ShapeKind::Random => AppIcon::ShapeRandom,
+            ShapeKind::Oscillator => AppIcon::ShapeOscillator,
+        }
+    }
+
+    /// The picture of a Change Values curve.
+    pub fn of_curve(kind: CurveKind) -> AppIcon {
+        match kind {
+            CurveKind::Straight => AppIcon::CurveStraight,
+            CurveKind::EaseIn => AppIcon::CurveEaseIn,
+            CurveKind::EaseOut => AppIcon::CurveEaseOut,
+            CurveKind::SCurve => AppIcon::CurveSCurve,
+        }
+    }
+
+    /// The picture of a Strip Chart line's curve (a line that is
+    /// straight is the Straight shape).
+    pub fn of_line_curve(curve: LineCurve) -> AppIcon {
+        match curve {
+            LineCurve::EaseIn => AppIcon::CurveEaseIn,
+            LineCurve::EaseOut => AppIcon::CurveEaseOut,
+            LineCurve::SCurve => AppIcon::CurveSCurve,
+        }
+    }
+
+    /// The picture of an oscillator's wave.
+    pub fn of_wave(kind: WaveKind) -> AppIcon {
+        match kind {
+            WaveKind::Sine => AppIcon::WaveSine,
+            WaveKind::Square => AppIcon::WaveSquare,
+            WaveKind::Triangle => AppIcon::WaveTriangle,
+            WaveKind::Saw => AppIcon::WaveSaw,
+        }
+    }
+
+    /// The picture of the Record mode button: the mode it is in.
+    pub fn of_record_mode(replaces: bool) -> AppIcon {
+        if replaces {
+            AppIcon::RecordReplace
+        } else {
+            AppIcon::RecordOverdub
+        }
+    }
+
+    /// The picture of an input monitor mode.
+    pub fn of_monitor(mode: MonitorModeRow) -> AppIcon {
+        match mode {
+            MonitorModeRow::Auto => AppIcon::MonitorAuto,
+            MonitorModeRow::Input => AppIcon::MonitorInput,
+            MonitorModeRow::Off => AppIcon::MonitorOff,
         }
     }
 

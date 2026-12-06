@@ -10840,7 +10840,7 @@ fn gpui_draws_the_icons_over_the_channel() {
         &mut app,
         &w,
         "ui.set_transport_bar",
-        json!({"items": "cluster,loop,record_options,panes"}),
+        json!({"items": "cluster,loop,replace_overdub,record_options,panes"}),
     );
     // 1. The tools and the buttons, each with its icon.
     wait_in_tree(&mut app, &w, "the Pencil", |n| {
@@ -10883,6 +10883,28 @@ fn gpui_draws_the_icons_over_the_channel() {
         let pencil = find_node_outside(&tree["nodes"], "Pencil", "Bottom Pane").unwrap();
         assert_eq!(pencil["selected"], true, "{theme}: {pencil}");
     }
+
+    // 4. Record mode and Follow: their own drawings; the command flips the
+    // mode and its label and icon follow.
+    let wait_icon = |app: &mut App, label: &str, role: &str| {
+        let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+        loop {
+            let tree = app.call("ui.tree", json!({"window": w}));
+            let seen = icon_at(&tree, label);
+            if seen.as_deref() == Some(role) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label}: after {WAIT_MS} ms the icon is {seen:?}, not {role}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    wait_icon(&mut app, "Record mode: Overdub", "record.overdub");
+    wait_icon(&mut app, "Follow", "view.follow");
+    run_in(&mut app, &w, "transport.overdub", json!({}));
+    wait_icon(&mut app, "Record mode: Replace", "record.replace");
     app.quit();
 }
 

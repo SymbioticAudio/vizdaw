@@ -106,3 +106,16 @@ pub fn icon(scope: &RegistryScope, icon: AppIcon, size: f32) -> impl IntoElement
     .flex_none()
     .size(px(size))
 }
+
+/// A menu row's picture, `SIZE` square and drawn in the row's text colour
+/// (so a disabled row's is disabled too).
+pub(crate) fn menu_icon(scope: &RegistryScope, picture: AppIcon) -> impl IntoElement + use<> {
+    div().flex_none().child(icon(scope, picture, SIZE))
+}
+
+/// The check mark's column in a menu where some row has a picture: `SMALL`
+/// wide whether or not the row is checked, so every picture starts at one
+/// x. `mark` is what draws the mark, if the row is checked.
+pub(crate) fn check_slot(mark: Option<AnyElement>) -> impl IntoElement {
+    div().flex_none().w(px(SMALL)).children(mark)
+}

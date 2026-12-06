@@ -19,6 +19,7 @@ use gpui::{
     Point, Styled, Window, canvas, div, fill, point, px, rgb,
 };
 use vizdaw_app::DocumentModel;
+use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{self, TimeAxis};
 use vizdaw_app::editor::DetailSlot;
 use vizdaw_app::piano_roll::{
@@ -192,9 +193,14 @@ pub(crate) fn render(
         let entries = ExpressionKind::CHOICES
             .iter()
             .map(|&k| {
-                Entry::toggle(&k.title(), k == kind, move |this, cx| {
+                let entry = Entry::toggle(&k.title(), k == kind, move |this, cx| {
                     this.with_model(cx, |d| d.set_roll_expression_kind(k));
-                })
+                });
+                if k == ExpressionKind::PitchBend {
+                    entry.with_icon(AppIcon::LaneBend)
+                } else {
+                    entry
+                }
             })
             .collect();
         bar_menu(

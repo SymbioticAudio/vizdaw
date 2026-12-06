@@ -197,6 +197,7 @@ fn holds_its_icon(icons: &[DrawnIcon], badge: &Element) {
         .collect();
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0].icon, AppIcon::CoProducerBadge);
+    assert_eq!(held[0].icon.role(), "app.co-producer");
     assert_eq!(held[0].bounds, badge.bounds);
     assert_eq!(held[0].bounds.size, size(px(12.), px(12.)));
     let accent = strip_palette::tokens().accent;

@@ -19,6 +19,7 @@ use crate::mixer_view::{ADD_BUS, BAR_HEIGHT, MenuEntry, MixerView, browser_popov
 use crate::registry::RegistryScope;
 use crate::strip_palette::tokens;
 use crate::track_headers::ADD_TRACK_ITEMS;
+use vizdaw_app::app_icon::AppIcon;
 
 /// The Add Track menu's button.
 pub const ADD_TRACK: &str = "Add Track";
@@ -73,19 +74,34 @@ pub(crate) fn bar(
         })
         .unwrap_or_default();
     let adding = mixer.clone();
-    let add_bus = button("mixer-add-bus", ADD_BUS, false, true, scope).on_click(move |_, _, cx| {
+    let add_bus = button(
+        "mixer-add-bus",
+        ADD_BUS,
+        Some(AppIcon::AddBus),
+        false,
+        true,
+        scope,
+    )
+    .on_click(move |_, _, cx| {
         adding.with(cx, |m, d| m.add_bus(d));
     });
     let add_bus = crate::sheet_host::with_help(add_bus, ADD_BUS_HELP);
 
     let weak = view.downgrade();
-    let add_track =
-        button("mixer-add-track", ADD_TRACK, true, has_sequence, scope).when(has_sequence, |b| {
-            b.on_click(move |_, _, cx| {
-                weak.update(cx, |v, cx| v.toggle_bar_menu(BarMenu::AddTrack, cx))
-                    .ok();
-            })
-        });
+    let add_track = button(
+        "mixer-add-track",
+        ADD_TRACK,
+        None,
+        true,
+        has_sequence,
+        scope,
+    )
+    .when(has_sequence, |b| {
+        b.on_click(move |_, _, cx| {
+            weak.update(cx, |v, cx| v.toggle_bar_menu(BarMenu::AddTrack, cx))
+                .ok();
+        })
+    });
     let add_track = crate::sheet_host::with_help(add_track, add_track_help(has_sequence));
     let mut add_track = div().relative().child(add_track);
     if has_sequence && open == Some(BarMenu::AddTrack) {
@@ -100,18 +116,25 @@ pub(crate) fn bar(
     }
 
     let weak = view.downgrade();
-    let instruments =
-        button("mixer-instruments", INSTRUMENTS, true, true, scope).on_click(move |_, _, cx| {
-            weak.update(cx, |v, cx| {
-                // Its browser open: the button closes it.
-                if v.browser_target().is_some_and(|t| t.wants_instrument()) {
-                    v.close_browser(cx);
-                } else {
-                    v.toggle_bar_menu(BarMenu::Instruments, cx);
-                }
-            })
-            .ok();
-        });
+    let instruments = button(
+        "mixer-instruments",
+        INSTRUMENTS,
+        Some(AppIcon::Instruments),
+        true,
+        true,
+        scope,
+    )
+    .on_click(move |_, _, cx| {
+        weak.update(cx, |v, cx| {
+            // Its browser open: the button closes it.
+            if v.browser_target().is_some_and(|t| t.wants_instrument()) {
+                v.close_browser(cx);
+            } else {
+                v.toggle_bar_menu(BarMenu::Instruments, cx);
+            }
+        })
+        .ok();
+    });
     let instrument_browser = v.browser_target().filter(BrowserTarget::wants_instrument);
     let mut instruments = div().relative().child(instruments);
     if open == Some(BarMenu::Instruments) {
@@ -152,11 +175,12 @@ pub(crate) fn bar(
         .into_any_element()
 }
 
-/// A bar button: `label`, a menu's chevron after it when `menu`, dimmed
-/// when not `enabled`.
+/// A bar button: `label` with its `icon` before it, a menu's chevron
+/// after it when `menu`, dimmed when not `enabled`.
 fn button(
     id: &'static str,
-    label: &'static str,
+    label: &str,
+    icon: Option<AppIcon>,
     menu: bool,
     enabled: bool,
     scope: &mut RegistryScope,
@@ -178,7 +202,8 @@ fn button(
         .whitespace_nowrap()
         .when(enabled, |d| d.cursor_pointer())
         .when(!enabled, |d| d.opacity(0.45))
-        .child(label)
+        .children(icon.map(|i| crate::icons::icon(scope, i, crate::icons::SIZE)))
+        .child(label.to_owned())
         .when(menu, |d| {
             d.child(div().text_color(rgb(t.text_secondary)).child("\u{25BE}"))
         })
@@ -190,10 +215,11 @@ fn button(
 fn track_items() -> Vec<MenuEntry> {
     ADD_TRACK_ITEMS
         .into_iter()
-        .map(|(title, id)| {
+        .map(|(title, id, kind)| {
             MenuEntry::item(title, move |window, cx| {
                 window.dispatch_action(Box::new(RunCommand::new(id)), cx);
             })
+            .with_icon(AppIcon::of_track(kind))
         })
         .collect()
 }

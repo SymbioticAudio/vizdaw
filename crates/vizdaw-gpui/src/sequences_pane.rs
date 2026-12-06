@@ -527,7 +527,7 @@ pub(crate) fn render(
     // The foot: the "+" with its menu under it (`:30-42`).
     let face = button(
         ("sequences-new", 0),
-        Face::Icon(AppIcon::Add),
+        Face::Icon(AppIcon::SequenceNew),
         NEW_SEQUENCE,
         true,
         Some(NEW_SEQUENCE),

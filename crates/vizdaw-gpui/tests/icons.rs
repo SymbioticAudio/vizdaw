@@ -18,11 +18,14 @@ use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::editor::{DetailEditorKind, PaneSide, PaneView, Tool};
 use vizdaw_app::mixer::VcaStripLabels;
 use vizdaw_app::select_modify::model::DroppedAxis;
+use vizdaw_app::select_modify::{AmountKind, CurveKind, ModifyKind, PanelTask, WaveKind};
+use vizdaw_app::strip_chart::{LineCurve, ShapeKind};
 use vizdaw_app::testing::{
     FakeCore, FakeSession, JobScript, demo_fake, ext_dest, lane_row, media_fake, mixer_fake,
     strip_row, synth_fake,
 };
 use vizdaw_app::theme::themes;
+use vizdaw_app::transport_bar::{TransportItem, TransportLayout};
 use vizdaw_ffi::edit::LaneInputRow;
 use vizdaw_ffi::input_fx::{InputFxKindRow, InputFxRow};
 use vizdaw_ffi::mixer::{MidiMixRow, MixerSnapshot, StripKindRow};
@@ -32,11 +35,13 @@ use vizdaw_ffi::{
 };
 use vizdaw_gpui::FileCommand;
 use vizdaw_gpui::appearance::current;
+use vizdaw_gpui::arrangement::bar_icon_title;
 use vizdaw_gpui::icons::{PLACEHOLDER, SIZE, SMALL, icon, svg_for};
 use vizdaw_gpui::registry::{DrawnIcon, RegistryScope, SharedRegistry};
 use vizdaw_gpui::settings_window::SettingsTab;
 use vizdaw_gpui::transport_bar::{
-    MORE, PADDING, PLAY_HELP, STOP_HELP, colors, hold_help, pane_help,
+    LabelWidths, MORE, PADDING, PLAY_HELP, Piece, Plan, STOP_HELP, Shows, colors, hold_help,
+    pane_help,
 };
 
 /// The icon's tile, as the window's atlas rasterises it on a 1× display.
@@ -506,6 +511,145 @@ fn a_folded_loop_stays_text(cx: &mut TestAppContext) {
     assert!(icons.iter().all(|i| i.icon != AppIcon::Loop), "{icons:?}");
 }
 
+/// The items the standard bar folds into » at `width`, its texts measured
+/// in the window's font as the bar itself measures them.
+fn folded_at(s: &mut scenes::Setup, width: f32) -> Vec<TransportItem> {
+    s.cx.simulate_resize(size(px(width), px(720.)));
+    s.cx.run_until_parked();
+    let layout = TransportLayout::standard();
+    let shows = s.cx.update(|window, _| Shows::measured(None, window));
+    Plan::new(&layout, width, shows).folded_items()
+}
+
+/// The bar of a window 1152 points wide (the e2e's and the Linux CI's)
+/// folds what it folded before Record mode and the loop fields changed
+/// their width; at the names scenes' 2400 nothing folds.
+#[gpui::test]
+fn the_bar_folds_as_before_at_1152(cx: &mut TestAppContext) {
+    use TransportItem::*;
+    let mut s = scenes::document(cx, demo_fake());
+    assert_eq!(
+        folded_at(&mut s, 1152.),
+        vec![EditFields, LoopFields, MainView, Panes]
+    );
+    assert_eq!(folded_at(&mut s, 2400.), vec![]);
+}
+
+/// A Record mode button's width, and Follow's.
+const CLUSTER_BUTTON: f32 = 32.;
+
+#[gpui::test]
+fn the_record_mode_and_follow_are_icons(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, armed_fake());
+    s.set_bar("cluster,replace_overdub");
+    let mode = s.element("button", "Record mode: Overdub");
+    assert_eq!(holds(&s.icons(), &mode), vec![AppIcon::RecordOverdub]);
+    assert_eq!(mode.bounds.size.width, px(CLUSTER_BUTTON));
+    assert_eq!(mode.value.as_deref(), Some("on"));
+    assert!(!mode.selected);
+    // While recording and in overdub, the chosen button's ink, dimmed.
+    s.click("button", "Record");
+    let (_, ink) = colors::chosen_disabled();
+    assert_eq!(
+        colour_of(&mut s, "Record mode: Overdub", AppIcon::RecordOverdub),
+        ink
+    );
+    s.click("button", "Stop Recording");
+
+    s.click("button", "Record mode: Overdub");
+    let mode = s.element("button", "Record mode: Replace");
+    assert_eq!(holds(&s.icons(), &mode), vec![AppIcon::RecordReplace]);
+    assert_eq!(mode.bounds.size.width, px(CLUSTER_BUTTON));
+    assert_eq!(mode.value.as_deref(), Some("off"));
+    assert!(!mode.selected);
+    let text = Hsla::from(rgb(colors::text()));
+    assert_eq!(
+        colour_of(&mut s, "Record mode: Replace", AppIcon::RecordReplace),
+        text
+    );
+    s.click("button", "Record");
+    assert!(!s.element("button", "Record mode: Replace").enabled);
+    assert_eq!(
+        colour_of(&mut s, "Record mode: Replace", AppIcon::RecordReplace),
+        Hsla::from(rgb(colors::disabled()))
+    );
+    s.click("button", "Stop Recording");
+
+    let mut s = scenes::arrangement(cx);
+    let follow = s.element("button", "Follow");
+    assert_eq!(holds(&s.icons(), &follow), vec![AppIcon::Follow]);
+    assert_eq!(follow.bounds.size.width, px(TOOL_SEGMENT));
+    assert_eq!(follow.value.as_deref(), Some("on"));
+    assert!(!follow.selected);
+    s.click("button", "Follow");
+    let follow = s.element("button", "Follow");
+    assert_eq!(follow.value.as_deref(), Some("off"));
+    assert!(!follow.selected);
+    assert_eq!(holds(&s.icons(), &follow), vec![AppIcon::Follow]);
+}
+
+/// What the icon-only bar buttons say under the pointer.
+#[test]
+fn an_icon_only_bar_button_is_titled_by_its_help_else_its_name() {
+    assert_eq!(bar_icon_title("Follow", None), "Follow");
+    assert_eq!(
+        bar_icon_title("Follow", Some("Scroll with it")),
+        "Scroll with it"
+    );
+}
+
+/// The line the fields of `button` ("Loop Start") are on, and their icon.
+fn loop_range_icon(s: &mut scenes::Setup) -> DrawnIcon {
+    let icons: Vec<DrawnIcon> = s
+        .icons()
+        .into_iter()
+        .filter(|i| i.icon == AppIcon::LoopRange)
+        .collect();
+    assert_eq!(icons.len(), 1, "{icons:?}");
+    icons[0].clone()
+}
+
+fn led_the_fields(s: &mut scenes::Setup) {
+    let icon = loop_range_icon(s);
+    let start = s.element("textfield", "Loop Start").bounds;
+    let end = s.element("textfield", "Loop End").bounds;
+    assert_eq!(icon.bounds.size, size(px(SIZE), px(SIZE)));
+    // Left of the "Loop Start" label, which is left of its field.
+    assert!(icon.bounds.right() < start.left() - px(24.), "{icon:?}");
+    assert!(start.right() < end.left());
+    let line = start.center().y;
+    assert!((icon.bounds.center().y - line).abs() <= px(1.), "{icon:?}");
+}
+
+#[gpui::test]
+fn the_loop_fields_lead_with_their_icon(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, demo_fake());
+    s.set_bar("cluster,loop_fields");
+    led_the_fields(&mut s);
+    // What the bar plans is what it draws, from the icon to the last field.
+    let labels = s.cx.update(|window, _| LabelWidths::measure(window));
+    let icon = loop_range_icon(&mut s).bounds;
+    let end = s.element("textfield", "Loop End").bounds;
+    let drawn = f32::from(end.right() - icon.left());
+    let planned = Piece::LoopFields.width(&labels);
+    assert!(
+        (drawn - planned).abs() <= 1.,
+        "{drawn} drawn, {planned} planned"
+    );
+    // The Position and Edit fields have none.
+    s.set_bar("cluster,position_field,edit_fields");
+    assert!(s.icons().iter().all(|i| i.icon != AppIcon::LoopRange));
+
+    // Folded, the » popover has it too.
+    s.set_bar("cluster,loop_fields");
+    s.cx.simulate_resize(size(px(400.), px(scenes::HEIGHT)));
+    s.cx.run_until_parked();
+    assert!(s.find("textfield", "Loop Start").is_none());
+    s.click("button", MORE);
+    s.click("menuitem", "Loop Start and End");
+    led_the_fields(&mut s);
+}
+
 /// What the buttons say under the pointer (GPUI's test platform doesn't
 /// expose a shown tooltip).
 #[test]
@@ -589,7 +733,174 @@ fn the_editor_bars_draw_their_icons(cx: &mut TestAppContext) {
     all_draw(&mut s, ADD_ROW, AppIcon::Add, 1);
 
     let mut s = scenes::sequences(cx);
-    all_draw(&mut s, NEW_SEQUENCE, AppIcon::Add, 1);
+    all_draw(&mut s, NEW_SEQUENCE, AppIcon::SequenceNew, 1);
+}
+
+/// One editor bar button: its scene's label, what it draws and its width.
+struct BarCase {
+    label: &'static str,
+    icon: AppIcon,
+    width: Option<f32>,
+    value: Option<&'static str>,
+}
+
+fn bar_case_holds(s: &mut scenes::Setup, c: &BarCase) {
+    let b = s.element("button", c.label);
+    assert_eq!(holds(&s.icons(), &b), vec![c.icon], "{}", c.label);
+    if let Some(w) = c.width {
+        assert_eq!(b.bounds.size.width, px(w), "{}", c.label);
+    }
+    assert_eq!(b.value.as_deref(), c.value, "{}", c.label);
+    assert!(!b.selected, "{}", c.label);
+}
+
+/// The icon of a button drawn beside its text: inside the button, at its
+/// left, with the text's room after it.
+fn leads(s: &mut scenes::Setup, label: &str, icon: AppIcon) {
+    let b = s.element("button", label);
+    let pic = scenes::icons_in(&s.icons(), b.bounds)
+        .into_iter()
+        .find(|i| i.icon == icon)
+        .unwrap_or_else(|| panic!("{label}: no {icon:?}"));
+    assert_eq!(pic.bounds.size, size(px(SIZE), px(SIZE)), "{label}");
+    assert!(pic.bounds.left() - b.bounds.left() < px(12.), "{label}");
+    assert!(b.bounds.right() - pic.bounds.right() > px(30.), "{label}");
+}
+
+#[gpui::test]
+fn the_editor_bars_draw_their_new_icons(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::PianoRoll);
+    for c in [
+        BarCase {
+            label: "Keyboard",
+            icon: AppIcon::LaneKeyboard,
+            width: Some(TOOL_SEGMENT),
+            value: Some("on"),
+        },
+        BarCase {
+            label: "Exact",
+            icon: AppIcon::Exact,
+            width: Some(TOOL_SEGMENT),
+            value: Some("off"),
+        },
+        BarCase {
+            label: "Expression",
+            icon: AppIcon::LaneExpression,
+            width: Some(TOOL_SEGMENT),
+            value: Some("on"),
+        },
+        BarCase {
+            label: "Open in Window",
+            icon: AppIcon::OpenWindow,
+            width: Some(TOOL_SEGMENT),
+            value: None,
+        },
+    ] {
+        bar_case_holds(&mut s, &c);
+    }
+    let tracks = s.element("button", "Tracks");
+    assert_eq!(tracks.bounds.size.width, px(80.));
+    assert_eq!(tracks.value, None);
+    assert!(!tracks.selected);
+    leads(&mut s, "Tracks", AppIcon::LaneTracks);
+
+    // A click still does what it did, and the value follows.
+    s.click("button", "Exact");
+    assert!(s.model(|d| d.exact_mode()));
+    let exact = s.element("button", "Exact");
+    assert_eq!(exact.value.as_deref(), Some("on"));
+    assert!(!exact.selected);
+    s.click("button", "Keyboard");
+    assert!(!s.model(|d| d.layout().piano_roll.show_keyboard));
+    assert_eq!(
+        s.element("button", "Keyboard").value.as_deref(),
+        Some("off")
+    );
+
+    let mut s = scenes::audio_editor(cx, true);
+    bar_case_holds(
+        &mut s,
+        &BarCase {
+            label: "Fit Region",
+            icon: AppIcon::Fit,
+            width: None,
+            value: Some("Fit the region to the pane"),
+        },
+    );
+
+    let mut s = scenes::editor(cx, DetailEditorKind::List);
+    let insert = s.element("button", "Insert Note");
+    assert_eq!(insert.bounds.size.width, px(166.));
+    assert_eq!(insert.value, None);
+    leads(&mut s, "Insert Note", AppIcon::ListInsert);
+    let columns = s.element("button", "Columns");
+    assert_eq!(columns.bounds.size.width, px(100.));
+    assert!(!columns.selected);
+    leads(&mut s, "Columns", AppIcon::ListColumns);
+}
+
+#[gpui::test]
+fn the_select_and_modify_headings_lead_with_icons(cx: &mut TestAppContext) {
+    let (s, panel) = scenes::modify_panel(cx);
+    let (elements, icons) = panel_menu(&s, &panel);
+    for (title, pic) in [("Select", AppIcon::Select), ("Modify", AppIcon::Modify)] {
+        let b = elements
+            .iter()
+            .find(|e| e.role == "checkbox" && e.label == title)
+            .unwrap_or_else(|| panic!("{title}"));
+        let held: Vec<DrawnIcon> = scenes::icons_in(&icons, b.bounds);
+        assert_eq!(
+            held.iter().map(|i| i.icon).collect::<Vec<_>>(),
+            vec![pic],
+            "{title}"
+        );
+        let at = held[0].bounds;
+        assert_eq!(at.size, size(px(SIZE), px(SIZE)), "{title}");
+        // After the box, before the title.
+        assert!(at.left() - b.bounds.left() > px(10.), "{title}");
+        assert!(b.bounds.right() - at.right() > px(30.), "{title}");
+    }
+    let select = elements
+        .iter()
+        .find(|e| e.role == "checkbox" && e.label == "Select")
+        .unwrap();
+    assert!(select.selected, "Select is on");
+}
+
+#[gpui::test]
+fn the_expression_menu_marks_pitch_bend(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::PianoRoll);
+    s.cx.simulate_resize(gpui::size(px(1152.), px(720.)));
+    s.cx.run_until_parked();
+    let side = s.element("button", "Bend");
+    assert!(
+        scenes::icons_in(&s.icons(), side.bounds).is_empty(),
+        "the side column stays text"
+    );
+    s.click("button", "Bend");
+    let rows = menu_icons(&mut s);
+    assert_eq!(rows.len(), 11, "{rows:?}");
+    assert_eq!(rows[0].0, "Per-Note Pitch Bend");
+    assert_eq!(rows[0].1, Some(AppIcon::LaneBend));
+    assert!(rows[1..].iter().all(|r| r.1.is_none()), "{rows:?}");
+}
+
+#[test]
+fn the_icon_toggles_say_their_name_on_hover() {
+    use vizdaw_app::piano_roll::EXPRESSION;
+    use vizdaw_gpui::detail_pane::open_in_window_help;
+    use vizdaw_gpui::piano_roll::{EXACT_HELP, KEYBOARD};
+    assert_eq!(bar_icon_title(KEYBOARD, None), "Keyboard");
+    assert_eq!(bar_icon_title(EXPRESSION, None), "Expression");
+    assert_eq!(
+        bar_icon_title("Exact", Some(EXACT_HELP)),
+        "Exact mode: a drag opens Select and Modify with its amounts (\u{2303}\u{2318}E)"
+    );
+    assert_eq!(open_in_window_help(None), "Open in Window");
+    assert_eq!(
+        open_in_window_help(Some("\u{2303}\u{2318}L")),
+        "Open in Window (\u{2303}\u{2318}L)"
+    );
 }
 
 /// The icons of `icon` that are `side` points square, in paint order.
@@ -740,6 +1051,56 @@ fn a_track_header_shows_its_kind(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn the_borrowed_roles_have_their_own_drawing(cx: &mut TestAppContext) {
+    // The three track kinds on a header.
+    let mut s = scenes::arrangement(cx);
+    let icons = s.icons();
+    let rows = s.elements();
+    for (start, role) in [
+        ("Audio track, Vocals", "track.audio"),
+        ("Instrument track, Pad", "track.instrument"),
+        ("MIDI track, Chords", "track.midi"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|e| e.role == "button" && e.label.starts_with(start))
+            .unwrap_or_else(|| panic!("no row {start:?}"));
+        let held = scenes::icons_in(&icons, row.bounds);
+        assert_eq!(held.len(), 1, "{start}");
+        assert_eq!(held[0].icon.role(), role, "{start}");
+    }
+    // The Strip Chart's Modify.
+    let mut s = scenes::editor(cx, DetailEditorKind::StripChart);
+    let modify = s.element("button", "Modify");
+    let held = scenes::icons_in(&s.icons(), modify.bounds);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].icon.role(), "tool.modify");
+    // The Settings tabs.
+    let (s, window) = scenes::settings(cx, SettingsTab::Appearance);
+    let (elements, icons) = window
+        .read_with(&s.cx, |v, _| {
+            let r = v.registry().borrow();
+            (r.elements().to_vec(), r.icons().to_vec())
+        })
+        .unwrap();
+    for (tab, role) in [
+        (SettingsTab::Editing, "settings.editing"),
+        (SettingsTab::Recording, "settings.recording"),
+        (SettingsTab::Automation, "settings.automation"),
+        (SettingsTab::Plugins, "settings.plugins"),
+        (SettingsTab::CoProducer, "app.co-producer"),
+    ] {
+        let el = elements
+            .iter()
+            .find(|e| e.role == "tab" && e.label == tab.label())
+            .unwrap_or_else(|| panic!("no tab {tab:?}"));
+        let held = scenes::icons_in(&icons, el.bounds);
+        assert_eq!(held.len(), 1, "{tab:?}");
+        assert_eq!(held[0].icon.role(), role, "{tab:?}");
+    }
+}
+
 /// The one icon `button` holds, which is `icon`, `side` points square.
 fn only(s: &mut scenes::Setup, role: &str, label: &str, icon: AppIcon, side: f32) -> DrawnIcon {
     let bounds = s.element(role, label).bounds;
@@ -777,8 +1138,93 @@ fn the_strip_draws_its_icons(cx: &mut TestAppContext) {
     }
     // Only a strip without sends has the plus.
     assert!(s.find("button", "New bus fed by Kick").is_none());
-    let plus = only(&mut s, "button", "New bus fed by Snare", AppIcon::Add, SIZE);
+    let plus = only(
+        &mut s,
+        "button",
+        "New bus fed by Snare",
+        AppIcon::AddBus,
+        SIZE,
+    );
     assert_eq!(plus.color, Hsla::from(rgb(k().text_secondary)));
+}
+
+#[gpui::test]
+fn new_sequence_draws_its_icon(cx: &mut TestAppContext) {
+    let mut s = scenes::sequences(cx);
+    all_draw(
+        &mut s,
+        vizdaw_app::sequences::NEW_SEQUENCE,
+        AppIcon::SequenceNew,
+        1,
+    );
+    let b = s.element("button", vizdaw_app::sequences::NEW_SEQUENCE);
+    assert_eq!(holds(&s.icons(), &b), vec![AppIcon::SequenceNew]);
+}
+
+#[gpui::test]
+fn the_mixer_bar_and_sends_draw_their_icons(cx: &mut TestAppContext) {
+    use vizdaw_gpui::mixer_bar_menus::{ADD_TRACK, INSTRUMENTS};
+    use vizdaw_gpui::mixer_view::ADD_BUS;
+    let mut s = scenes::mix(cx);
+    leads(&mut s, ADD_BUS, AppIcon::AddBus);
+    leads(&mut s, INSTRUMENTS, AppIcon::Instruments);
+    // The Instruments menu's chevron is still a character after the text.
+    assert_eq!(
+        holds(&s.icons(), &s.element("button", INSTRUMENTS)),
+        vec![AppIcon::Instruments]
+    );
+    assert_eq!(
+        holds(&s.icons(), &s.element("button", ADD_BUS)),
+        vec![AppIcon::AddBus]
+    );
+    assert!(
+        holds(&s.icons(), &s.element("button", ADD_TRACK)).is_empty(),
+        "+ Add Track stays text"
+    );
+    // Every strip without a send has its "New bus fed by" button.
+    let mut fed = 0;
+    for strip in ["Kick", "Snare", "Bass", "Synth"] {
+        let label = format!("New bus fed by {strip}");
+        if let Some(b) = s.find("button", &label) {
+            fed += 1;
+            let icons = s.icons();
+            assert_eq!(holds(&icons, &b), vec![AppIcon::AddBus], "{label}");
+        }
+    }
+    assert!(fed >= 1, "at least one strip offers a new bus");
+}
+
+/// The input row's monitor button is its mode's icon, read from the lane.
+#[gpui::test]
+fn the_input_row_monitor_shows_its_mode(cx: &mut TestAppContext) {
+    use vizdaw_app::lane_inputs::monitor_help;
+    use vizdaw_ffi::edit::MonitorModeRow as M;
+    let f = mixer_fake();
+    let mut groove = lane_row(30, "Groove", false);
+    groove.audio_out = Some(1);
+    f.set_lanes(3, vec![groove]);
+    f.edit_mixer(|m| {
+        let mut a1 = strip_row(5, "Audio 1", StripKindRow::AudioPath { path: 1 });
+        a1.kind_label = "Audio: Out 1".into();
+        m.strips.insert(0, a1);
+    });
+    let mut s = scenes::document(cx, f);
+    s.run_menu("ui.view_mix");
+    let label = |mode| format!("Groove: {}", monitor_help(mode));
+    for (mode, icon, value) in [
+        (M::Auto, AppIcon::MonitorAuto, "on"),
+        (M::Input, AppIcon::MonitorInput, "on"),
+        (M::Off, AppIcon::MonitorOff, "off"),
+    ] {
+        let b = s.element("button", &label(mode));
+        assert_eq!(holds(&s.icons(), &b), vec![icon], "{mode:?}");
+        assert_eq!(b.value.as_deref(), Some(value), "{mode:?}");
+        assert_eq!(b.bounds.size.width, px(24.), "{mode:?}");
+        s.click("button", &label(mode));
+    }
+    // The strip's "Input monitor" keeps its letter and draws no icon.
+    let i = s.element("button", "Input monitor Audio 1");
+    assert!(holds(&s.icons(), &i).is_empty());
 }
 
 /// The titles of the open menu's items that hold a check mark, which are
@@ -1346,14 +1792,34 @@ fn no_source_file_draws_a_stand_in_glyph() {
     }
 }
 
-/// The cases only `of_track` and `of_tool` (in `app_icon.rs`) name; every
+/// The cases only `of_track`, `of_tool`, `of_shape`, `of_curve`,
+/// `of_wave`, `of_record_mode` and `of_monitor` (in `app_icon.rs`) name; every
 /// other case is named where it is drawn, `command_icon`,
 /// `SettingsTab::icon` and the Drum Grid's own tools included.
-const DRAWN_THROUGH: [(AppIcon, &str); 4] = [
+const DRAWN_THROUGH: [(AppIcon, &str); 23] = [
     (AppIcon::AudioTrack, "AppIcon::of_track"),
     (AppIcon::InstrumentTrack, "AppIcon::of_track"),
     (AppIcon::MidiTrack, "AppIcon::of_track"),
     (AppIcon::Arrow, "AppIcon::of_tool"),
+    (AppIcon::ShapeStraight, "AppIcon::of_shape"),
+    (AppIcon::ShapeCurved, "AppIcon::of_shape"),
+    (AppIcon::ShapeFlat, "AppIcon::of_shape"),
+    (AppIcon::ShapeFree, "AppIcon::of_shape"),
+    (AppIcon::ShapeRandom, "AppIcon::of_shape"),
+    (AppIcon::ShapeOscillator, "AppIcon::of_shape"),
+    (AppIcon::CurveStraight, "AppIcon::of_curve"),
+    (AppIcon::CurveEaseIn, "AppIcon::of_curve"),
+    (AppIcon::CurveEaseOut, "AppIcon::of_curve"),
+    (AppIcon::CurveSCurve, "AppIcon::of_curve"),
+    (AppIcon::WaveSine, "AppIcon::of_wave"),
+    (AppIcon::WaveSquare, "AppIcon::of_wave"),
+    (AppIcon::WaveTriangle, "AppIcon::of_wave"),
+    (AppIcon::WaveSaw, "AppIcon::of_wave"),
+    (AppIcon::RecordOverdub, "AppIcon::of_record_mode"),
+    (AppIcon::RecordReplace, "AppIcon::of_record_mode"),
+    (AppIcon::MonitorAuto, "AppIcon::of_monitor"),
+    (AppIcon::MonitorInput, "AppIcon::of_monitor"),
+    (AppIcon::MonitorOff, "AppIcon::of_monitor"),
 ];
 
 /// Whether `AppIcon::<name>` stands in the code of the sources outside
@@ -1404,6 +1870,16 @@ fn every_icon_is_drawn_somewhere() {
             ]
             .map(AppIcon::of_track)
             .contains(&icon),
+            "AppIcon::of_shape" => ShapeKind::ALL.map(AppIcon::of_shape).contains(&icon),
+            "AppIcon::of_curve" => CurveKind::ALL.map(AppIcon::of_curve).contains(&icon),
+            "AppIcon::of_wave" => WaveKind::ALL.map(AppIcon::of_wave).contains(&icon),
+            "AppIcon::of_record_mode" => [false, true].map(AppIcon::of_record_mode).contains(&icon),
+            "AppIcon::of_monitor" => {
+                use vizdaw_ffi::edit::MonitorModeRow as M;
+                [M::Auto, M::Input, M::Off]
+                    .map(AppIcon::of_monitor)
+                    .contains(&icon)
+            }
             _ => [Tool::Arrow, Tool::Pencil, Tool::Eraser]
                 .map(AppIcon::of_tool)
                 .contains(&icon),
@@ -1447,4 +1923,365 @@ fn a_chosen_button_draws_its_icon_in_the_ink(cx: &mut TestAppContext) {
     assert!(s.element("button", "Arrow").selected);
     assert_eq!(colour_of(&mut s, "Arrow", AppIcon::Arrow), ink);
     assert_eq!(colour_of(&mut s, "Pencil", AppIcon::Pencil), text);
+}
+
+/// Every menu row's label, its picture (a 16 point icon whose centre is in
+/// the row, the last drawn: the menu is over what lies behind it) and
+/// that picture's colour.
+fn rows_icons(
+    elements: &[vizdaw_gpui::registry::Element],
+    icons: &[DrawnIcon],
+) -> Vec<(String, Option<AppIcon>, Hsla)> {
+    elements
+        .iter()
+        .filter(|e| e.role == "menuitem")
+        .map(|e| {
+            let pic = scenes::icons_in(icons, e.bounds)
+                .into_iter()
+                .rfind(|i| i.bounds.size == size(px(SIZE), px(SIZE)));
+            (
+                e.label.clone(),
+                pic.as_ref().map(|p| p.icon),
+                pic.map_or(Hsla::default(), |p| p.color),
+            )
+        })
+        .collect()
+}
+
+fn menu_icons(s: &mut scenes::Setup) -> Vec<(String, Option<AppIcon>, Hsla)> {
+    let (elements, icons) = (s.elements(), s.icons());
+    rows_icons(&elements, &icons)
+}
+
+/// The open menu's items, which hold exactly `kinds`' pictures, titled as
+/// they are, with `chosen` the one that is selected.
+fn shows_pictures(
+    s: &mut scenes::Setup,
+    titles: &[&str],
+    pictures: &[AppIcon],
+    chosen: &str,
+    what: &str,
+) {
+    let rows = menu_icons(s);
+    let got: Vec<(&str, Option<AppIcon>)> = rows.iter().map(|r| (&r.0[..], r.1)).collect();
+    let want: Vec<(&str, Option<AppIcon>)> = titles
+        .iter()
+        .zip(pictures)
+        .map(|(t, p)| (*t, Some(*p)))
+        .collect();
+    assert_eq!(got, want, "{what}");
+    let items: Vec<_> = s
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "menuitem")
+        .collect();
+    let selected: Vec<&str> = items
+        .iter()
+        .filter(|e| e.selected)
+        .map(|e| &e.label[..])
+        .collect();
+    assert_eq!(selected, [chosen], "{what}");
+    let icons = s.icons();
+    for item in &items {
+        let pic = scenes::icons_in(&icons, item.bounds)
+            .into_iter()
+            .rfind(|i| i.bounds.size == size(px(SIZE), px(SIZE)))
+            .unwrap();
+        // Right of the check column, left of the title.
+        assert!(
+            pic.bounds.left() >= item.bounds.left() + px(12. + 12.),
+            "{what}"
+        );
+        assert!(pic.bounds.right() <= item.bounds.right(), "{what}");
+    }
+}
+
+#[gpui::test]
+fn the_shape_menus_show_their_pictures(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::StripChart);
+    s.click("button", "Modify");
+    let shapes = ShapeKind::ALL;
+    let titles = shapes.map(ShapeKind::title);
+    let pictures = shapes.map(AppIcon::of_shape);
+    s.click("menu", "Shape");
+    shows_pictures(&mut s, &titles, &pictures, "Straight", "Shape");
+    escape(&mut s);
+    s.update_model(|d| d.update_strip_settings(|v| v.shape = ShapeKind::Curved));
+    let titles = LineCurve::ALL.map(LineCurve::title);
+    let pictures = LineCurve::ALL.map(AppIcon::of_line_curve);
+    s.click("menu", "Curve");
+    let chosen = s.model(|d| d.strip_settings().curve.title());
+    shows_pictures(&mut s, &titles, &pictures, chosen, "Curve");
+    escape(&mut s);
+    s.update_model(|d| d.update_strip_settings(|v| v.shape = ShapeKind::Oscillator));
+    let titles = WaveKind::ALL.map(WaveKind::title);
+    let pictures = WaveKind::ALL.map(AppIcon::of_wave);
+    s.click("menu", "Wave");
+    shows_pictures(&mut s, &titles, &pictures, "Sine", "Wave");
+}
+
+/// The Select and Modify panel's click on `role` `label`.
+fn panel_click(
+    s: &scenes::Setup,
+    panel: &gpui::WindowHandle<vizdaw_gpui::modify_panel::ModifyPanel>,
+    role: &str,
+    label: &str,
+) {
+    let at = panel
+        .read_with(&s.cx, |v, _| {
+            v.registry()
+                .borrow()
+                .elements()
+                .iter()
+                .find(|e| e.role == role && e.label == label)
+                .unwrap_or_else(|| panic!("no {role} {label:?}"))
+                .bounds
+                .center()
+        })
+        .unwrap();
+    let mut pcx = VisualTestContext::from_window((*panel).into(), &s.cx.cx);
+    pcx.simulate_click(at, gpui::Modifiers::none());
+    pcx.run_until_parked();
+}
+
+fn panel_menu(
+    s: &scenes::Setup,
+    panel: &gpui::WindowHandle<vizdaw_gpui::modify_panel::ModifyPanel>,
+) -> (Vec<vizdaw_gpui::registry::Element>, Vec<DrawnIcon>) {
+    panel
+        .read_with(&s.cx, |v, _| {
+            let r = v.registry().borrow();
+            (r.elements().to_vec(), r.icons().to_vec())
+        })
+        .unwrap()
+}
+
+fn open_panel(
+    cx: &mut TestAppContext,
+    set: impl FnOnce(&mut vizdaw_app::DocumentModel),
+) -> (
+    scenes::Setup,
+    gpui::WindowHandle<vizdaw_gpui::modify_panel::ModifyPanel>,
+) {
+    let mut s = scenes::document(cx, vizdaw_app::testing::editor_fake());
+    s.update_model(|d| {
+        d.open_modify(PanelTask::Change, None);
+        set(d);
+    });
+    let doc = s.doc();
+    s.cx.update(|_, cx| vizdaw_gpui::modify_panel::open_modify_panel(doc, cx));
+    s.cx.run_until_parked();
+    let panel = s
+        .app
+        .read_with(&s.cx, |a, _| a.modify_panel_of(doc).map(|w| w.handle))
+        .and_then(|h| h.downcast::<vizdaw_gpui::modify_panel::ModifyPanel>())
+        .expect("the panel");
+    (s, panel)
+}
+
+fn panel_pictures(
+    s: &scenes::Setup,
+    panel: &gpui::WindowHandle<vizdaw_gpui::modify_panel::ModifyPanel>,
+    menu: &str,
+    titles: &[&str],
+    pictures: &[AppIcon],
+    chosen: &str,
+) {
+    panel_click(s, panel, "menu", menu);
+    let (elements, icons) = panel_menu(s, panel);
+    let rows = rows_icons(&elements, &icons);
+    let want: Vec<(String, Option<AppIcon>)> = titles
+        .iter()
+        .zip(pictures)
+        .map(|(t, p)| (t.to_string(), Some(*p)))
+        .collect();
+    let got: Vec<_> = rows.iter().map(|r| (r.0.clone(), r.1)).collect();
+    assert_eq!(got, want, "{menu}");
+    let selected: Vec<&str> = elements
+        .iter()
+        .filter(|e| e.role == "menuitem" && e.selected)
+        .map(|e| &e.label[..])
+        .collect();
+    assert_eq!(selected, [chosen], "{menu}");
+    // Close it again by choosing the one that is chosen.
+    panel_click(s, panel, "menuitem", chosen);
+}
+
+#[gpui::test]
+fn the_modify_panels_menus_show_their_pictures(cx: &mut TestAppContext) {
+    // Change Values with a line amount: its Curve; with an oscillator,
+    // its Wave.
+    let (s, panel) = open_panel(cx, |d| d.set_modify_amount(AmountKind::Line));
+    panel_pictures(
+        &s,
+        &panel,
+        "Curve",
+        &CurveKind::ALL.map(CurveKind::title),
+        &CurveKind::ALL.map(AppIcon::of_curve),
+        "Straight",
+    );
+    let (s, panel) = open_panel(cx, |d| d.set_modify_amount(AmountKind::Oscillator));
+    panel_pictures(
+        &s,
+        &panel,
+        "Wave",
+        &WaveKind::ALL.map(WaveKind::title),
+        &WaveKind::ALL.map(AppIcon::of_wave),
+        "Sine",
+    );
+    // Strip Chart Line: Shape, then Curve (Curved), then Wave.
+    let (s, panel) = open_panel(cx, |d| d.set_modify_kind(ModifyKind::Line));
+    panel_pictures(
+        &s,
+        &panel,
+        "Shape",
+        &ShapeKind::ALL.map(ShapeKind::title),
+        &ShapeKind::ALL.map(AppIcon::of_shape),
+        "Straight",
+    );
+    let (s, panel) = open_panel(cx, |d| {
+        d.set_modify_kind(ModifyKind::Line);
+        d.set_modify_line_shape(ShapeKind::Curved);
+    });
+    panel_pictures(
+        &s,
+        &panel,
+        "Curve",
+        &LineCurve::ALL.map(LineCurve::title),
+        &LineCurve::ALL.map(AppIcon::of_line_curve),
+        "Ease Out",
+    );
+    let (s, panel) = open_panel(cx, |d| {
+        d.set_modify_kind(ModifyKind::Line);
+        d.set_modify_line_shape(ShapeKind::Oscillator);
+    });
+    panel_pictures(
+        &s,
+        &panel,
+        "Wave",
+        &WaveKind::ALL.map(WaveKind::title),
+        &WaveKind::ALL.map(AppIcon::of_wave),
+        "Sine",
+    );
+}
+
+#[gpui::test]
+fn the_ruler_and_list_menus_show_insert_icons(cx: &mut TestAppContext) {
+    let mut s = scenes::arrangement(cx);
+    right_click_ruler(&mut s);
+    let rows = menu_icons(&mut s);
+    let got: Vec<_> = rows.iter().map(|r| (&r.0[..], r.1)).collect();
+    assert_eq!(
+        got,
+        [
+            ("Insert Tempo Change", Some(AppIcon::TempoInsert)),
+            ("Insert Meter Change", Some(AppIcon::MeterInsert))
+        ]
+    );
+    let mut s = scenes::editor(cx, DetailEditorKind::List);
+    s.click("button", "Insert Kind");
+    let rows = menu_icons(&mut s);
+    let held = |t: &str| {
+        rows.iter()
+            .find(|r| r.0 == t)
+            .unwrap_or_else(|| panic!("{t}"))
+            .1
+    };
+    assert_eq!(held("Tempo"), Some(AppIcon::TempoInsert));
+    assert_eq!(held("Meter and Key"), Some(AppIcon::MeterInsert));
+    assert_eq!(held("Note"), None);
+}
+
+/// A right press and release in the ruler, 120 points into the canvas.
+fn right_click_ruler(s: &mut scenes::Setup) {
+    let c = s.element("group", "Arrangement").bounds.origin;
+    let at = point(c.x + px(120.), c.y + px(10.));
+    s.cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    s.cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    s.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_add_track_menus_show_the_track_kinds(cx: &mut TestAppContext) {
+    let kinds = [
+        ("New Audio Track", Some(AppIcon::AudioTrack)),
+        ("New Instrument Track", Some(AppIcon::InstrumentTrack)),
+        ("New MIDI Track", Some(AppIcon::MidiTrack)),
+    ];
+    let mut s = scenes::arrangement(cx);
+    s.click("button", "Add Track");
+    let rows = menu_icons(&mut s);
+    let got: Vec<_> = rows.iter().map(|r| (&r.0[..], r.1)).collect();
+    assert_eq!(got, kinds, "the header row's menu");
+    escape(&mut s);
+    let mut s = scenes::mix(cx);
+    s.click("button", "Add Track");
+    let rows = menu_icons(&mut s);
+    let got: Vec<_> = rows.iter().map(|r| (&r.0[..], r.1)).collect();
+    assert_eq!(got, kinds, "the mixer bar's menu");
+}
+
+#[gpui::test]
+fn a_disabled_menu_row_draws_a_disabled_icon(cx: &mut TestAppContext) {
+    let mut s = scenes::document(cx, armed_fake());
+    s.update_model(|d| d.toggle_record().unwrap());
+    right_click_ruler(&mut s);
+    let rows = menu_icons(&mut s);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (title, icon, colour) in &rows {
+        assert!(icon.is_some(), "{title}");
+        assert_eq!(*colour, Hsla::from(rgb(colors::disabled())), "{title}");
+    }
+    escape(&mut s);
+    s.update_model(|d| d.toggle_record().unwrap());
+    right_click_ruler(&mut s);
+    for (title, icon, colour) in menu_icons(&mut s) {
+        assert!(icon.is_some(), "{title}");
+        assert_eq!(colour, Hsla::from(rgb(colors::text())), "{title}");
+    }
+}
+
+/// The Operation menu's rows as the app drew them before menu rows could
+/// hold a picture: each starts at x 342 and is 158 wide and 27.5 high.
+/// The title is part of the row's text, so its left edge and the row's
+/// width move together.
+#[gpui::test]
+fn a_menu_row_without_an_icon_is_as_before(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::StripChart);
+    s.click("button", "Modify");
+    s.click("menu", "Operation");
+    let rows = menu_icons(&mut s);
+    assert!(rows.len() > 1);
+    assert!(rows.iter().all(|r| r.1.is_none()), "{rows:?}");
+    for e in s.elements().into_iter().filter(|e| e.role == "menuitem") {
+        assert_eq!(
+            (e.bounds.left(), e.bounds.size),
+            (px(342.), size(px(158.), px(27.5))),
+            "{}",
+            e.label
+        );
+    }
+}
+
+#[gpui::test]
+fn the_pictures_start_at_one_x_whether_checked_or_not(cx: &mut TestAppContext) {
+    let mut s = scenes::editor(cx, DetailEditorKind::StripChart);
+    s.click("button", "Modify");
+    s.click("menu", "Shape");
+    let (elements, icons) = (s.elements(), s.icons());
+    let items: Vec<_> = elements.iter().filter(|e| e.role == "menuitem").collect();
+    assert!(items.iter().any(|e| e.selected) && items.iter().any(|e| !e.selected));
+    let lefts: Vec<_> = items
+        .iter()
+        .map(|e| {
+            scenes::icons_in(&icons, e.bounds)
+                .into_iter()
+                .rfind(|i| i.bounds.size == size(px(SIZE), px(SIZE)))
+                .unwrap()
+                .bounds
+                .left()
+                - e.bounds.left()
+        })
+        .collect();
+    assert!(lefts.iter().all(|l| *l == lefts[0]), "{lefts:?}");
 }
