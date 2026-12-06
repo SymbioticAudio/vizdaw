@@ -33,6 +33,7 @@ pub mod queue;
 pub mod run_loop;
 pub mod scan;
 pub mod shelf;
+pub mod trace;
 pub mod vst3;
 
 pub use error::HostError;

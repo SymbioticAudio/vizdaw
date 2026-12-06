@@ -19,13 +19,16 @@ use objc2_audio_toolbox::{
     AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitPropertyID, AudioUnitRender,
     AudioUnitRenderActionFlags, AudioUnitReset, AudioUnitScope, AudioUnitSetParameter,
     AudioUnitSetProperty, AudioUnitUninitialize, HostCallbackInfo, MusicDeviceMIDIEvent,
-    kAudioUnitErr_InvalidProperty, kAudioUnitErr_PropertyNotWritable, kAudioUnitProperty_ClassInfo,
-    kAudioUnitProperty_CocoaUI, kAudioUnitProperty_ElementCount, kAudioUnitProperty_FactoryPresets,
-    kAudioUnitProperty_HostCallbacks, kAudioUnitProperty_Latency,
+    kAudioUnitErr_InvalidProperty, kAudioUnitErr_PropertyNotWritable,
+    kAudioUnitProperty_BypassEffect, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI,
+    kAudioUnitProperty_CurrentPreset, kAudioUnitProperty_ElementCount,
+    kAudioUnitProperty_FactoryPresets, kAudioUnitProperty_HostCallbacks,
+    kAudioUnitProperty_LastRenderError, kAudioUnitProperty_Latency,
     kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_OfflineRender,
     kAudioUnitProperty_ParameterInfo, kAudioUnitProperty_ParameterList,
-    kAudioUnitProperty_PresentPreset, kAudioUnitProperty_RequestViewController,
-    kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat,
+    kAudioUnitProperty_ParameterValueStrings, kAudioUnitProperty_PresentPreset,
+    kAudioUnitProperty_RequestViewController, kAudioUnitProperty_SetRenderCallback,
+    kAudioUnitProperty_StreamFormat, kAudioUnitProperty_SupportedNumChannels,
     kAudioUnitProperty_TailTime, kAudioUnitScope_Global,
 };
 use objc2_core_audio_types::{
@@ -41,7 +44,7 @@ use objc2_core_foundation::{
 use std::ffi::CString;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -142,8 +145,57 @@ pub(crate) fn find(kind: u32, subtype: u32, manufacturer: u32) -> Option<Compone
 /// An open AudioUnit instance; disposed on drop.
 pub(crate) struct Unit {
     unit: AudioUnit,
-    /// Latency-change flag the property listener sets (its refcon).
-    latency_flag: Option<Arc<AtomicBool>>,
+    /// What the property listener sets (its refcon), kept alive until the
+    /// unit is disposed, which removes the listener.
+    notices: Option<Arc<Notices>>,
+}
+
+/// The properties the listener watches, by AudioToolbox constant, with the
+/// names the plug-in trace gives them. Latency is watched always (it
+/// restarts the unit); the rest only while the trace is on at load.
+pub(crate) const WATCHED: [(AudioUnitPropertyID, &str); 14] = [
+    (kAudioUnitProperty_ClassInfo, "ClassInfo"),
+    (kAudioUnitProperty_ParameterList, "ParameterList"),
+    (kAudioUnitProperty_ParameterInfo, "ParameterInfo"),
+    (kAudioUnitProperty_StreamFormat, "StreamFormat"),
+    (kAudioUnitProperty_ElementCount, "ElementCount"),
+    (kAudioUnitProperty_Latency, "Latency"),
+    (
+        kAudioUnitProperty_SupportedNumChannels,
+        "SupportedNumChannels",
+    ),
+    (
+        kAudioUnitProperty_ParameterValueStrings,
+        "ParameterValueStrings",
+    ),
+    (kAudioUnitProperty_TailTime, "TailTime"),
+    (kAudioUnitProperty_BypassEffect, "BypassEffect"),
+    (kAudioUnitProperty_LastRenderError, "LastRenderError"),
+    (kAudioUnitProperty_CurrentPreset, "CurrentPreset"),
+    (kAudioUnitProperty_PresentPreset, "PresentPreset"),
+    (kAudioUnitProperty_OfflineRender, "OfflineRender"),
+];
+
+/// What a unit's notices leave for the main thread: shared by the property
+/// listener, the parameter listener and the editor. Atomics only, so the
+/// property listener can touch it on the audio thread.
+#[derive(Debug, Default)]
+pub(crate) struct Notices {
+    /// The slot the trace names the unit by
+    /// ([`core_host::PluginInstance::set_trace_slot`]).
+    pub(crate) slot: AtomicU64,
+    /// The unit reported a latency change.
+    pub(crate) latency: AtomicBool,
+    /// Notices of each [`WATCHED`] property that arrived off the main
+    /// thread, not traced yet (`AuInstance::idle` traces and clears them).
+    pub(crate) counts: [AtomicU32; WATCHED.len()],
+}
+
+impl Notices {
+    /// The trace slot.
+    pub(crate) fn slot(&self) -> u64 {
+        self.slot.load(Ordering::Relaxed)
+    }
 }
 
 // SAFETY: an AudioUnit may be used from several threads: the render thread
@@ -173,7 +225,7 @@ pub(crate) fn instantiate_v2(c: Component) -> Result<Unit, String> {
     })?;
     Ok(Unit {
         unit,
-        latency_flag: None,
+        notices: None,
     })
 }
 
@@ -237,7 +289,7 @@ pub(crate) fn instantiate_async(
     }
     Ok(Unit {
         unit: unit as AudioUnit,
-        latency_flag: None,
+        notices: None,
     })
 }
 
@@ -529,22 +581,32 @@ impl Unit {
         .unwrap_or(0.0)
     }
 
-    /// Sets `flag` whenever the unit reports a latency change.
-    pub(crate) fn watch_latency(&mut self, flag: Arc<AtomicBool>) -> Result<(), String> {
-        let refcon = Arc::as_ptr(&flag).cast_mut().cast::<c_void>();
-        // SAFETY: `refcon` points at the flag, which `self` keeps alive
-        // (`latency_flag`) until the unit is disposed, which removes the
-        // listener.
-        os("AudioUnitAddPropertyListener", unsafe {
-            AudioUnitAddPropertyListener(
-                self.unit,
-                kAudioUnitProperty_Latency,
-                Some(latency_changed),
-                refcon,
-            )
-        })?;
-        self.latency_flag = Some(flag);
-        Ok(())
+    /// Listens for the unit's property notices into `notices`: Latency
+    /// always (it sets `notices.latency`); the other [`WATCHED`] properties
+    /// only while the plug-in trace is on, so with the trace off nothing
+    /// is added. A property the unit refuses to report is skipped; the
+    /// error is Latency's.
+    pub(crate) fn watch_properties(&mut self, notices: Arc<Notices>) -> Result<(), String> {
+        let refcon = Arc::as_ptr(&notices).cast_mut().cast::<c_void>();
+        // Kept before any registration: `refcon` must outlive them all.
+        self.notices = Some(notices);
+        let add = |id: AudioUnitPropertyID| {
+            // SAFETY: `refcon` points at the notices, which `self` keeps
+            // alive (`notices`) until the unit is disposed, which removes
+            // the listener.
+            os("AudioUnitAddPropertyListener", unsafe {
+                AudioUnitAddPropertyListener(self.unit, id, Some(property_changed), refcon)
+            })
+        };
+        let latency = add(kAudioUnitProperty_Latency);
+        if core_host::trace::enabled() {
+            for (id, _) in WATCHED {
+                if id != kAudioUnitProperty_Latency {
+                    let _ = add(id);
+                }
+            }
+        }
+        latency
     }
 
     /// Global parameter addresses.
@@ -976,17 +1038,54 @@ unsafe extern "C-unwind" fn render_input(
     0
 }
 
-/// The latency property listener. // any thread
-unsafe extern "C-unwind" fn latency_changed(
+unsafe extern "C" {
+    /// Non-zero on the process's main thread. Reads the calling thread's
+    /// own flag: no lock, no allocation (real-time safe).
+    fn pthread_main_np() -> std::ffi::c_int;
+}
+
+/// The property listener for every [`WATCHED`] property. // any thread
+///
+/// AudioToolbox may call it on the audio thread (LastRenderError is posted
+/// from render, and a unit may post others there), so it must stay
+/// real-time safe up to the main-thread check: before that check it only
+/// sets the latency flag and finds the property in a fixed table. Off the
+/// main thread it never traces: it bumps the property's atomic count
+/// (only while the trace is on), and `AuInstance::idle` traces the count
+/// later on the main thread. No formatting, allocation, lock or file I/O
+/// happens before the check, and none at all off the main thread.
+unsafe extern "C-unwind" fn property_changed(
     refcon: NonNull<c_void>,
     _unit: AudioUnit,
-    _id: AudioUnitPropertyID,
-    _scope: AudioUnitScope,
-    _element: u32,
+    id: AudioUnitPropertyID,
+    scope: AudioUnitScope,
+    element: u32,
 ) {
-    // SAFETY: `refcon` is the `AtomicBool` the unit's owner keeps alive.
-    let flag = unsafe { refcon.cast::<AtomicBool>().as_ref() };
-    flag.store(true, Ordering::Release);
+    // SAFETY: `refcon` is the `Notices` the unit keeps alive while it is
+    // registered.
+    let notices = unsafe { refcon.cast::<Notices>().as_ref() };
+    if id == kAudioUnitProperty_Latency {
+        notices.latency.store(true, Ordering::Release);
+    }
+    let Some(i) = WATCHED.iter().position(|(p, _)| *p == id) else {
+        return;
+    };
+    // SAFETY: no arguments; reads the calling thread's flag.
+    if unsafe { pthread_main_np() } == 0 {
+        if core_host::trace::enabled() {
+            if let Some(c) = notices.counts.get(i) {
+                c.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        return;
+    }
+    // The main thread from here on: tracing is allowed.
+    let name = WATCHED.get(i).map_or("", |w| w.1);
+    core_host::plugin_trace!(
+        "au",
+        "slot={} notice property={name} scope={scope} element={element}",
+        notices.slot()
+    );
 }
 
 /// `AudioUnitEvent` (not in the generated bindings: it holds a union).
@@ -1038,10 +1137,17 @@ pub(crate) struct GestureListener {
 unsafe impl Send for GestureListener {}
 
 impl GestureListener {
-    /// Listens to every parameter in `ids` of `unit`.
-    pub(crate) fn new(unit: &Unit, ids: &[u32]) -> Result<GestureListener, String> {
+    /// Listens to every parameter in `ids` of `unit`; the trace names the
+    /// unit by `notices`' slot.
+    pub(crate) fn new(
+        unit: &Unit,
+        ids: &[u32],
+        notices: Arc<Notices>,
+    ) -> Result<GestureListener, String> {
         let events: Arc<Mutex<Vec<UiEvent>>> = Arc::default();
         let sink = Arc::clone(&events);
+        // Runs on `queue` below (a private serial dispatch queue), never on
+        // the audio thread: it may lock and trace.
         let block = RcBlock::new(
             move |_obj: *mut c_void, ev: *const c_void, _t: u64, value: f32| {
                 // SAFETY: the system passes a valid `AudioUnitEvent` for the
@@ -1049,6 +1155,20 @@ impl GestureListener {
                 let Some(ev) = (unsafe { ev.cast::<AudioUnitEvent>().as_ref() }) else {
                     return;
                 };
+                // Traced before the event reaches the sink, so a reader that
+                // saw the event finds its line (pre-flight F11).
+                core_host::plugin_trace!(
+                    "au",
+                    "slot={} notice param id={} value={value} kind={}",
+                    notices.slot(),
+                    ev.argument.mParameterID,
+                    match ev.event_type {
+                        AudioUnitEventType::ParameterValueChange => "value",
+                        AudioUnitEventType::BeginParameterChangeGesture => "begin",
+                        AudioUnitEventType::EndParameterChangeGesture => "end",
+                        _ => "other",
+                    }
+                );
                 if let Ok(mut v) = sink.lock() {
                     v.push((ev.event_type.0, ev.argument.mParameterID, value));
                 }
@@ -1777,6 +1897,17 @@ impl View {
             let _: () = msg_send![&*self.view, setFrameOrigin: CGPoint { x: 0.0, y: 0.0 }];
         }
         Ok(self.size())
+    }
+
+    /// The view's address, which tells one view from another in the
+    /// plug-in trace.
+    pub(crate) fn addr(&self) -> usize {
+        Retained::as_ptr(&self.view).addr()
+    }
+
+    /// The view's Objective-C class name.
+    pub(crate) fn class_name(&self) -> String {
+        self.view.class().name().to_string_lossy().into_owned()
     }
 
     /// The view's size in points.

@@ -14,6 +14,7 @@ use crate::instance::{
 use crate::process::ParamEvent;
 use crate::queue::{GestureReceiver, ParamSender, param_queues};
 use crate::shelf::{Ready, Shelf, ShelfFactory};
+use crate::trace;
 use crate::vst3::Vst3Format;
 use core_engine::EngineError;
 use core_engine::engine::Engine;
@@ -155,7 +156,7 @@ struct Pending {
 /// not come back flat (plan 6g Task 5 and final fixes; a state save and
 /// load did not revive them reliably). Every other plug-in is left as
 /// before.
-fn refresh_values(live: &mut Live) {
+fn refresh_values(id: PluginInstanceId, live: &mut Live) {
     if live.inst.is_active() {
         return;
     }
@@ -188,6 +189,12 @@ fn refresh_values(live: &mut Live) {
         return;
     }
     away.extend(back);
+    crate::plugin_trace!(
+        "host",
+        "slot={} write cause=refresh params={}",
+        id.0,
+        trace::values(&away)
+    );
     let _ = live.inst.set_params(&away);
 }
 
@@ -648,6 +655,12 @@ impl PluginHost {
             return;
         };
         if let State::Live(l) = state {
+            crate::plugin_trace!(
+                "host",
+                "slot={} write cause=mixer params={}",
+                id.0,
+                trace::values(&[(param, value)])
+            );
             if push(l, param, value) {
                 l.sent.insert(param, value);
                 l.pending.insert(
@@ -693,6 +706,17 @@ impl PluginHost {
             return;
         };
         l.pending.remove(&param);
+        crate::plugin_trace!(
+            "host",
+            "slot={} write cause={} params={}",
+            id.0,
+            if overlay.is_some() {
+                "overlay"
+            } else {
+                "overlay-removed"
+            },
+            trace::values(&[(param, v)])
+        );
         if push(l, param, v) {
             match overlay {
                 Some(v) => {
@@ -742,7 +766,7 @@ impl PluginHost {
                 Some(s) => {
                     s.want = want;
                     match &mut s.state {
-                        State::Live(l) => apply_want(l, &s.want),
+                        State::Live(l) => apply_want(id, l, &s.want),
                         State::Failed(w) if w.is_empty() => {
                             self.start_load(id);
                         }
@@ -754,7 +778,7 @@ impl PluginHost {
                     // removed instance back (an undo): the engine still
                     // plays it, so keep using it.
                     if let Some(mut live) = self.revive(id, &want) {
-                        apply_want(&mut live, &want);
+                        apply_want(id, &mut live, &want);
                         self.slots.insert(
                             id,
                             Slot {
@@ -1000,7 +1024,7 @@ impl PluginHost {
             Some(f) => f.finish(&req, prepared),
             None => Err(HostError::NotFound(want.plugin.id.clone())),
         };
-        let inst = match made {
+        let mut inst = match made {
             Ok(i) => i,
             Err(e) => {
                 let why = format!("failed: {e}");
@@ -1009,6 +1033,17 @@ impl PluginHost {
                 return;
             }
         };
+        inst.set_trace_slot(id.0);
+        crate::plugin_trace!(
+            "host",
+            "slot={} load plugin={} state={} overlay={}",
+            id.0,
+            want.plugin.id,
+            want.state
+                .as_ref()
+                .map_or_else(|| "none".to_string(), |(_, b)| b.len().to_string()),
+            map_values(&want.params)
+        );
         let ((params, gestures), _) = param_queues();
         let mut live = Box::new(Live {
             inst,
@@ -1120,11 +1155,23 @@ impl PluginHost {
         // activation): an unchanged value turns its pass filters flat
         // (plan 6g Task 5). Every other plug-in gets them all, as before.
         let skip_held = !live.inst.values_to_refresh().is_empty();
-        let sent: Vec<(ParamId, f64)> = live.sent.iter().map(|(k, v)| (*k, *v)).collect();
+        let sent: Vec<(ParamId, f64)> = live
+            .sent
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .filter(|(k, v)| {
+                !(skip_held && live.inst.param_value(*k).is_some_and(|h| holds(h, *v)))
+            })
+            .collect();
+        if !sent.is_empty() {
+            crate::plugin_trace!(
+                "host",
+                "slot={} write cause=restart-resend params={}",
+                id.0,
+                trace::values(&sent)
+            );
+        }
         for (k, v) in sent {
-            if skip_held && live.inst.param_value(k).is_some_and(|h| holds(h, v)) {
-                continue;
-            }
             if lost.contains(&k) {
                 live.params.send(k, v);
             } else {
@@ -1139,6 +1186,14 @@ impl PluginHost {
             .filter(|p| !live.sent.contains_key(p))
             .filter_map(|p| live.base.get(p).map(|v| (*p, *v)))
             .collect();
+        if !back.is_empty() {
+            crate::plugin_trace!(
+                "host",
+                "slot={} write cause=restart-lost params={}",
+                id.0,
+                trace::values(&back)
+            );
+        }
         for (k, v) in back {
             live.params.send(k, v);
         }
@@ -1187,9 +1242,10 @@ impl PluginHost {
         }
         // A processor comes back only when the engine dropped it: a
         // restart or a new configuration. Activate it again.
-        refresh_values(&mut live);
+        refresh_values(id, &mut live);
         match self.activate(id, &mut live, instrument) {
             Ok(()) => {
+                crate::plugin_trace!("host", "slot={} reactivated", id.0);
                 r.reload = true;
                 self.owed_load = true;
                 if let Some(s) = self.slots.get_mut(&id) {
@@ -1232,6 +1288,16 @@ impl PluginHost {
             r.editor_resize.push((id, size));
         }
         if ev.restart || ev.latency_changed {
+            crate::plugin_trace!(
+                "host",
+                "slot={} restart reason={}",
+                id.0,
+                if ev.latency_changed {
+                    "latency"
+                } else {
+                    "plug-in"
+                }
+            );
             self.shelf.set_reason(id, "restarting");
             // Still on the shelf: restart it here; otherwise the engine
             // must give it back first.
@@ -1251,6 +1317,11 @@ impl PluginHost {
     /// The app calls it on a sample-rate change; `service` calls it only
     /// for a grown block size.
     pub fn reconfigure(&mut self, sample_rate: f64, max_frames: u32) -> Vec<PluginInstanceId> {
+        let reason = if sample_rate == self.sample_rate {
+            "block"
+        } else {
+            "rate"
+        };
         self.sample_rate = sample_rate;
         self.max_frames = max_frames.max(1);
         // A new configuration ends a refusal (parked instances are
@@ -1265,6 +1336,7 @@ impl PluginHost {
             if !live.active {
                 continue;
             }
+            crate::plugin_trace!("host", "slot={} restart reason={reason}", id.0);
             self.shelf.set_reason(id, "restarting");
             let shelved = self.shelf.take_unwanted(|k| k != id);
             if shelved.is_empty() {
@@ -1386,7 +1458,8 @@ impl PluginHost {
             else {
                 continue;
             };
-            refresh_values(&mut live);
+            crate::plugin_trace!("host", "slot={} restart reason=unpark", id.0);
+            refresh_values(id, &mut live);
             match self.activate(id, &mut live, instrument) {
                 Ok(()) => {
                     self.owed_load = true;
@@ -1510,6 +1583,13 @@ impl PluginHost {
                 keep.insert(p, v);
             }
         }
+        crate::plugin_trace!(
+            "host",
+            "slot={} capture bytes={} keep={}",
+            id.0,
+            bytes.len(),
+            map_values(&keep)
+        );
         let blob = history
             .capture_state_keeping(id, &bytes, &keep)
             .map_err(|e| HostError::StateRejected(e.to_string()))?;
@@ -1770,11 +1850,17 @@ fn same_bytes(want: &Want, l: &mut Live) -> bool {
 /// 16) until it has them or a newer edit of that parameter replaces them.
 /// What did not fit the queue is sent again by the next call (Plan Ruling
 /// 15).
-fn apply_want(l: &mut Live, want: &Want) {
-    let want_state = want.state.as_ref().map(|(id, _)| *id);
+fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
+    let want_state = want.state.as_ref().map(|(sid, _)| *sid);
     if want_state != l.applied_state || !same_bytes(want, l) {
         match &want.state {
             Some((sid, bytes)) => {
+                crate::plugin_trace!(
+                    "host",
+                    "slot={} write cause=state-restore bytes={}",
+                    id.0,
+                    bytes.len()
+                );
                 if l.inst.load_state(bytes).is_ok() {
                     l.applied_state = Some(*sid);
                     l.applied_bytes = Some(bytes.clone());
@@ -1790,6 +1876,14 @@ fn apply_want(l: &mut Live, want: &Want) {
                         .filter(|(p, v)| l.base.get(p) != Some(v))
                         .map(|(p, v)| (*p, *v))
                         .collect();
+                    if !changed.is_empty() {
+                        crate::plugin_trace!(
+                            "host",
+                            "slot={} write cause=defaults params={}",
+                            id.0,
+                            trace::values(&changed)
+                        );
+                    }
                     let mut all = true;
                     for (p, v) in changed {
                         all &= push(l, p, v);
@@ -1808,14 +1902,27 @@ fn apply_want(l: &mut Live, want: &Want) {
         let doc = want.params.get(p).copied();
         doc == pend.doc && doc != Some(pend.value)
     });
-    let removed: Vec<ParamId> = l
+    let removed: Vec<(ParamId, Option<f64>)> = l
         .sent
         .keys()
         .filter(|k| !want.params.contains_key(k) && !l.pending.contains_key(k))
-        .copied()
+        .map(|k| (*k, l.base.get(k).copied()))
         .collect();
-    for p in removed {
-        let done = match l.base.get(&p).copied() {
+    if removed.iter().any(|(_, v)| v.is_some()) {
+        crate::plugin_trace!(
+            "host",
+            "slot={} write cause=overlay-removed params={}",
+            id.0,
+            trace::values(
+                &removed
+                    .iter()
+                    .filter_map(|(p, v)| v.map(|v| (*p, v)))
+                    .collect::<Vec<_>>()
+            )
+        );
+    }
+    for (p, base) in removed {
+        let done = match base {
             Some(v) => push(l, p, v),
             None => true,
         };
@@ -1823,11 +1930,33 @@ fn apply_want(l: &mut Live, want: &Want) {
             l.sent.remove(&p);
         }
     }
-    for (p, v) in &want.params {
-        if !l.pending.contains_key(p) && l.sent.get(p) != Some(v) && push(l, *p, *v) {
-            l.sent.insert(*p, *v);
+    // Decided before any is sent: a push changes neither `pending` nor
+    // another parameter's `sent`.
+    let overlay: Vec<(ParamId, f64)> = want
+        .params
+        .iter()
+        .filter(|(p, v)| !l.pending.contains_key(p) && l.sent.get(p) != Some(v))
+        .map(|(p, v)| (*p, *v))
+        .collect();
+    if !overlay.is_empty() {
+        crate::plugin_trace!(
+            "host",
+            "slot={} write cause=overlay params={}",
+            id.0,
+            trace::values(&overlay)
+        );
+    }
+    for (p, v) in overlay {
+        if push(l, p, v) {
+            l.sent.insert(p, v);
         }
     }
+}
+
+/// An overlay as trace values (only built inside `plugin_trace!`).
+fn map_values(m: &BTreeMap<ParamId, f64>) -> String {
+    let v: Vec<(ParamId, f64)> = m.iter().map(|(k, v)| (*k, *v)).collect();
+    trace::values(&v)
 }
 
 /// The document's automated plugin parameters plus `riding` (by slot).

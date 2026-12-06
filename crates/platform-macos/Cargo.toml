@@ -27,3 +27,8 @@ tempfile = "3"
 [[test]]
 name = "au_editor"
 harness = false
+
+# The trace test opens an editor too: AppKit needs the process main thread.
+[[test]]
+name = "au_trace"
+harness = false

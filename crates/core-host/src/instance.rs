@@ -198,6 +198,13 @@ pub trait PluginInstance {
         let _ = on;
         OfflineRender::NoOfflineMode
     }
+
+    /// The slot the plug-in trace ([`crate::trace`]) names this instance
+    /// by. The host calls it right after the format made the instance,
+    /// before it loads any state; the default does nothing.
+    fn set_trace_slot(&mut self, slot: u64) {
+        let _ = slot;
+    }
 }
 
 /// What to load.

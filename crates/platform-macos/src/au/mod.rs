@@ -10,21 +10,24 @@ mod ffi;
 use core_engine::backend::BlockInfo;
 use core_engine::graph::ProcessStatus;
 use core_host::catalog::Source;
+use core_host::plugin_trace;
+use core_host::trace;
 use core_host::{
     AudioPortInfo, AudioProcessor, HostError, InstanceEvents, LoadRequest, OfflineRender,
     ParamEvent, ParamInfo, ParentView, PluginEditor, PluginFormat, PluginInfo, PluginInstance,
     PluginKind, PortRole, PrepareJob, Prepared, Presets, ProcessCtx, Tail,
 };
 use core_model::mixer::{ParamId, PluginFormat as Format, PluginRef};
-use ffi::{ComponentInfo, Feed, GestureListener, HostTransport, Unit};
+use ffi::{ComponentInfo, Feed, GestureListener, HostTransport, Notices, Unit, WATCHED};
 use objc2_audio_toolbox::{
     AudioUnitParameterOptions, kAudioUnitScope_Input, kAudioUnitScope_Output,
     kAudioUnitType_Effect, kAudioUnitType_MusicDevice, kAudioUnitType_MusicEffect,
 };
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 /// Component types VizDAW hosts: effects, instruments and MIDI-driven
 /// effects.
@@ -469,7 +472,9 @@ pub struct AuInstance {
     info: PluginInfo,
     config: Option<(f64, u32)>,
     active: bool,
-    latency: Arc<AtomicBool>,
+    /// What the unit's notices leave (the latency flag, off-main counts)
+    /// and the trace slot.
+    notices: Arc<Notices>,
     writes: Arc<HostWrites>,
     /// While inactive: the feed the unit's input callbacks read, the unit
     /// being initialized for `config` (set by the loader). The next
@@ -482,6 +487,13 @@ pub struct AuInstance {
     /// The parameters the host refreshes before a second activation
     /// ([`PluginInstance::values_to_refresh`]): only the bundled Multi-Q's.
     refresh: Vec<ParamId>,
+    /// Parameter reads (`param_value`) since `reads_since`, counted only
+    /// while the trace is on.
+    param_reads: Cell<u32>,
+    /// Preset list reads (`presets`) since `reads_since`, likewise.
+    preset_reads: Cell<u32>,
+    /// When the read counts were last traced.
+    reads_since: Instant,
     /// Initializations done by `activate` (on the main thread).
     #[cfg(test)]
     main_inits: u32,
@@ -497,15 +509,17 @@ impl std::fmt::Debug for AuInstance {
 
 impl AuInstance {
     fn new(mut o: Opened) -> Result<AuInstance, HostError> {
-        let latency = Arc::new(AtomicBool::new(false));
+        let notices = Arc::new(Notices::default());
         // A unit that cannot report latency changes still works.
-        let _ = o.unit.watch_latency(Arc::clone(&latency));
+        let _ = o.unit.watch_properties(Arc::clone(&notices));
         let unit = Arc::new(o.unit);
         let mut me = AuInstance {
             editor: AuEditor {
                 unit: Arc::clone(&unit),
                 view: None,
                 pending: None,
+                notices: Arc::clone(&notices),
+                last_view: 0,
             },
             unit,
             kind: o.kind,
@@ -521,13 +535,16 @@ impl AuInstance {
             },
             config: Some(o.config),
             active: false,
-            latency,
+            notices,
             listener: None,
             writes: Arc::new(HostWrites::new(Vec::new())),
             ready: Some(o.feed),
             transport: o.transport,
             callbacks: o.callbacks,
             refresh: Vec::new(),
+            param_reads: Cell::new(0),
+            preset_reads: Cell::new(0),
+            reads_since: Instant::now(),
             #[cfg(test)]
             main_inits: 0,
         };
@@ -545,7 +562,7 @@ impl AuInstance {
                 })
             })
             .collect();
-        me.listener = GestureListener::new(&me.unit, &ids).ok();
+        me.listener = GestureListener::new(&me.unit, &ids, Arc::clone(&me.notices)).ok();
         me.writes = Arc::new(HostWrites::new(ids));
         me.refresh = me.refresh_ids();
         Ok(me)
@@ -670,6 +687,34 @@ impl AuInstance {
             ffi::ui_gesture(&self.unit, id, value as f32);
         }
     }
+
+    /// The trace's part of `idle` (main thread, trace on): the property
+    /// notices that arrived off the main thread, by count, and once a
+    /// second the parameter and preset reads, when there were any.
+    fn trace_idle(&mut self) {
+        let slot = self.notices.slot();
+        for ((_, name), count) in WATCHED.iter().zip(&self.notices.counts) {
+            let n = count.swap(0, Ordering::Relaxed);
+            if n > 0 {
+                plugin_trace!(
+                    "au",
+                    "slot={slot} notice property={name} count={n} off-main"
+                );
+            }
+        }
+        let now = Instant::now();
+        if now.duration_since(self.reads_since) >= Duration::from_secs(1) {
+            let params = self.param_reads.replace(0);
+            let presets = self.preset_reads.replace(0);
+            if params > 0 || presets > 0 {
+                plugin_trace!(
+                    "au",
+                    "slot={slot} reads params={params} presets={presets} last-1s"
+                );
+            }
+            self.reads_since = now;
+        }
+    }
 }
 
 impl PluginInstance for AuInstance {
@@ -708,7 +753,7 @@ impl PluginInstance for AuInstance {
         };
         // Initializing may itself post a latency notification: what matters
         // is a change after this point (`read_info` reads the latency next).
-        self.latency.store(false, Ordering::Release);
+        self.notices.latency.store(false, Ordering::Release);
         self.config = Some((sample_rate, max_frames));
         self.transport.set_rate(sample_rate);
         self.read_info();
@@ -744,14 +789,38 @@ impl PluginInstance for AuInstance {
     }
 
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
-        self.unit.save_state().map_err(HostError::StateRejected)
+        let bytes = self.unit.save_state().map_err(HostError::StateRejected)?;
+        plugin_trace!(
+            "au",
+            "slot={} read ClassInfo bytes={}",
+            self.notices.slot(),
+            bytes.len()
+        );
+        Ok(bytes)
     }
 
     fn load_state(&mut self, data: &[u8]) -> Result<(), HostError> {
-        self.unit.load_state(data).map_err(HostError::StateRejected)
+        let r = self.unit.load_state(data);
+        plugin_trace!(
+            "au",
+            "slot={} write ClassInfo bytes={} result={}",
+            self.notices.slot(),
+            data.len(),
+            match &r {
+                Ok(()) => "ok".to_string(),
+                Err(e) => format!("err: {e}"),
+            }
+        );
+        r.map_err(HostError::StateRejected)
     }
 
     fn set_params(&mut self, values: &[(ParamId, f64)]) -> Result<(), HostError> {
+        plugin_trace!(
+            "au",
+            "slot={} write params={}",
+            self.notices.slot(),
+            trace::values(values)
+        );
         for (id, v) in values {
             if let Ok(id) = u32::try_from(id.0) {
                 self.writes.note(id, *v as f32);
@@ -766,6 +835,10 @@ impl PluginInstance for AuInstance {
     }
 
     fn param_value(&mut self, id: ParamId) -> Option<f64> {
+        if trace::enabled() {
+            self.param_reads
+                .set(self.param_reads.get().saturating_add(1));
+        }
         self.unit
             .get_param(u32::try_from(id.0).ok()?)
             .map(f64::from)
@@ -777,9 +850,12 @@ impl PluginInstance for AuInstance {
     }
 
     fn idle(&mut self) -> InstanceEvents {
+        if trace::enabled() {
+            self.trace_idle();
+        }
         // Units post the notification freely (on initialization, on any
         // reconfiguration): only a different latency is a change.
-        let notified = self.latency.swap(false, Ordering::AcqRel);
+        let notified = self.notices.latency.swap(false, Ordering::AcqRel);
         let latency_changed = notified && {
             let sr = self.config.map_or(48_000.0, |c| c.0);
             let now = (self.unit.latency() * sr).round().max(0.0) as u32;
@@ -792,6 +868,10 @@ impl PluginInstance for AuInstance {
     }
 
     fn presets(&mut self) -> Presets {
+        if trace::enabled() {
+            self.preset_reads
+                .set(self.preset_reads.get().saturating_add(1));
+        }
         let list = self.unit.factory_presets();
         let current = self
             .unit
@@ -819,6 +899,11 @@ impl PluginInstance for AuInstance {
                 .collect()
         };
         let before = read();
+        plugin_trace!(
+            "au",
+            "slot={} write PresentPreset number={number} name={name}",
+            self.notices.slot()
+        );
         self.unit
             .set_present_preset(*number, name)
             .map_err(HostError::StateRejected)?;
@@ -842,11 +927,16 @@ impl PluginInstance for AuInstance {
         self.unit.set_offline_render(on)
     }
 
+    fn set_trace_slot(&mut self, slot: u64) {
+        self.notices.slot.store(slot, Ordering::Relaxed);
+    }
+
     fn gestures(&mut self) -> Vec<ParamEvent> {
         let Some(l) = &self.listener else {
             return Vec::new();
         };
         let writes = &self.writes;
+        let slot = || self.notices.slot();
         l.take()
             .into_iter()
             .filter(|(_, id, _)| writes.watches(*id))
@@ -854,8 +944,22 @@ impl PluginInstance for AuInstance {
                 let id = ParamId(u64::from(raw));
                 match kind {
                     // An echo of the host's own write is not the user.
-                    0 if writes.take_echo(raw, value) => None,
-                    0 => Some(ParamEvent::Value(id, f64::from(value))),
+                    0 if writes.take_echo(raw, value) => {
+                        plugin_trace!(
+                            "au",
+                            "slot={} param id={raw} value={value} taken-as=echo",
+                            slot()
+                        );
+                        None
+                    }
+                    0 => {
+                        plugin_trace!(
+                            "au",
+                            "slot={} param id={raw} value={value} taken-as=user",
+                            slot()
+                        );
+                        Some(ParamEvent::Value(id, f64::from(value)))
+                    }
                     1 => Some(ParamEvent::Begin(id)),
                     2 => Some(ParamEvent::End(id)),
                     _ => None,
@@ -883,6 +987,11 @@ pub struct AuEditor {
     unit: Arc<Unit>,
     view: Option<ffi::View>,
     pending: Option<ffi::ViewRequest>,
+    /// The unit's notices, for the trace slot.
+    notices: Arc<Notices>,
+    /// The address of the last view attached (0: none yet), so the trace
+    /// can say whether the unit handed back the same view.
+    last_view: usize,
 }
 
 impl std::fmt::Debug for AuEditor {
@@ -898,19 +1007,36 @@ impl AuEditor {
     /// Where the open view came from: `"cocoa"`, `"controller"` or
     /// `"generic"` (`None` while closed).
     pub fn view_kind(&self) -> Option<&'static str> {
-        self.view.as_ref().map(|v| match v.kind {
-            ffi::ViewKind::Cocoa => "cocoa",
-            ffi::ViewKind::Controller => "controller",
-            ffi::ViewKind::Generic => "generic",
-        })
+        self.view.as_ref().map(|v| view_kind_name(v.kind))
     }
 
     fn attach(&mut self, view: ffi::View, parent: ParentView) -> Result<(u32, u32), HostError> {
         let size = view
             .attach(parent.as_ptr())
             .map_err(HostError::EditorUnavailable)?;
+        let addr = view.addr();
+        plugin_trace!(
+            "au",
+            "slot={} editor open kind={} view=0x{addr:x} class={} frame={}x{} same-view-as-last={}",
+            self.notices.slot(),
+            view_kind_name(view.kind),
+            view.class_name(),
+            size.0,
+            size.1,
+            if addr == self.last_view { "yes" } else { "no" }
+        );
+        self.last_view = addr;
         self.view = Some(view);
         Ok(size)
+    }
+}
+
+/// The trace's and [`AuEditor::view_kind`]'s name for a view's source.
+fn view_kind_name(kind: ffi::ViewKind) -> &'static str {
+    match kind {
+        ffi::ViewKind::Cocoa => "cocoa",
+        ffi::ViewKind::Controller => "controller",
+        ffi::ViewKind::Generic => "generic",
     }
 }
 
@@ -953,6 +1079,14 @@ impl PluginEditor for AuEditor {
     }
 
     fn close(&mut self) {
+        if let Some(v) = &self.view {
+            plugin_trace!(
+                "au",
+                "slot={} editor close view=0x{:x}",
+                self.notices.slot(),
+                v.addr()
+            );
+        }
         self.view = None;
         self.pending = None;
     }

@@ -6671,6 +6671,7 @@ dependencies = [
  "block2 0.6.2",
  "core-control",
  "core-ffi",
+ "core-host",
  "futures",
  "gpui",
  "gpui_platform",
