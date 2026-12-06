@@ -135,6 +135,11 @@ impl EditorHost {
             eprintln!("plug-in window: the container could not be destroyed: {e}");
         }
     }
+
+    /// Only macOS moves the keyboard to the plug-in's view.
+    pub fn give_keyboard(&self, _window: &Window) -> bool {
+        true
+    }
 }
 
 impl Parked {

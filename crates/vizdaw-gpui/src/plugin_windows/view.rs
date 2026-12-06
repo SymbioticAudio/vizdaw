@@ -225,9 +225,10 @@ impl PluginWindowView {
         }
     }
 
-    /// The root's focus handle: what the plug-in trace's tick compares
-    /// GPUI's focus with.
-    pub(super) fn root_focus(&self) -> &FocusHandle {
+    /// The root's focus handle, where ⌘W is handled: what the window
+    /// focuses when its editor goes, and what the plug-in trace's tick
+    /// compares GPUI's focus with.
+    pub fn root_focus(&self) -> &FocusHandle {
         &self.focus
     }
 

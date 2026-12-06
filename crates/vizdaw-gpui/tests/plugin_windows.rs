@@ -1,7 +1,9 @@
 //! The plug-in windows' registry and lifecycle through GPUI's test
 //! platform with the scripted session. The test platform has no native
 //! window, so no container is made: the editor opens with no parent view
-//! (parent 0), which the scripted session takes.
+//! (parent 0), which the scripted session takes. On macOS the host is the
+//! `test-support` stand-in, a `NativeView` with no container, so the
+//! editor's GPUI focus is tested; AppKit's first responder is not.
 
 mod mixer_support;
 
@@ -17,6 +19,8 @@ use vizdaw_app::testing::{FakeSession, dest_row, mixer_fake, slot_row};
 use vizdaw_ffi::mixer::DestRow;
 use vizdaw_ffi::snapshot::SlotStatus;
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize, VizError};
+#[cfg(target_os = "macos")]
+use vizdaw_gpui::plugin_windows::PluginWindowView;
 use vizdaw_gpui::plugin_windows::{self, Subject, capped};
 use vizdaw_gpui::{AppState, WindowKind, control};
 
@@ -392,6 +396,94 @@ fn a_user_resize_asks_the_editor_and_snaps_to_its_answer(cx: &mut TestAppContext
     s.cx.run_until_parked();
     assert_eq!(s.fake.resized_editors(), vec![(10, 400, 300)], "asked once");
     assert_eq!(content(&mut s, h), (320.0, 240.0 + HEADER_HEIGHT as f32));
+}
+
+/// Whether slot `slot`'s editor has GPUI's focus in window `h`; `None`
+/// with no editor host.
+#[cfg(target_os = "macos")]
+fn editor_focused(s: &mut Setup, h: AnyWindowHandle, slot: u64) -> Option<bool> {
+    let doc = s.doc();
+    s.cx.update(|_, cx| {
+        h.update(cx, |_, window, cx| {
+            AppState::global(cx)
+                .read(cx)
+                .plugin_windows()
+                .editor_focused(doc, slot, window, cx)
+        })
+    })
+    .unwrap()
+}
+
+/// Whether window `h`'s root has GPUI's focus (where ⌘W is handled).
+#[cfg(target_os = "macos")]
+fn root_focused(s: &mut Setup, h: AnyWindowHandle) -> bool {
+    let view = h.downcast::<PluginWindowView>().unwrap();
+    s.cx.update(|_, cx| view.update(cx, |v, window, _| v.root_focus().is_focused(window)))
+        .unwrap()
+}
+
+/// B-018: the plug-in's editor takes the keyboard once it opens, so a
+/// plug-in that closes its menus when it loses the keyboard keeps them.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_editor_has_the_keyboard_once_it_opens(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    // An open that meets Busy gives the keyboard when the retry opens it.
+    s.fake.fail_next("open_editor", busy());
+    let h = show(&mut s, 10).unwrap();
+    assert_eq!(editor_focused(&mut s, h, 10), Some(false));
+    tick(&mut s);
+    assert_eq!(editor_focused(&mut s, h, 10), Some(true));
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn secondary_w_closes_the_window_while_the_editor_has_the_keyboard(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    let h = show(&mut s, 10).unwrap();
+    tick(&mut s);
+    assert_eq!(editor_focused(&mut s, h, 10), Some(true));
+    let mut pcx = VisualTestContext::from_window(h, &s.cx.cx);
+    pcx.simulate_keystrokes("secondary-w");
+    pcx.run_until_parked();
+    assert_eq!(s.fake.closed_editors(), vec![10]);
+    assert_eq!(kinds(&mut s, WindowKind::Plugin), 0);
+}
+
+/// As `the_container_shows_only_while_an_editor_is_open`: the editor
+/// goes with its plug-in, and the window's root takes the keyboard back
+/// (⌘W keeps working); the editor takes it again when it reopens.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_keyboard_goes_back_to_the_window_when_the_editor_closes(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    let h = show(&mut s, 10).unwrap();
+    tick(&mut s);
+    assert_eq!(editor_focused(&mut s, h, 10), Some(true));
+    assert!(!root_focused(&mut s, h));
+    // The plug-in was turned off: the editor goes, the root has the keys.
+    s.fake.edit_mixer(|m| {
+        m.strips[0].inserts[0].status = SlotStatus::Placeholder {
+            reason: "Off".into(),
+        }
+    });
+    s.fake.set_idle_slots_changed();
+    idle_tick(&mut s);
+    let doc = s.doc();
+    assert_eq!(
+        s.app
+            .read_with(&s.cx, |a, _| a.plugin_windows().container_shown(doc, 10)),
+        None
+    );
+    assert_eq!(editor_focused(&mut s, h, 10), Some(false));
+    assert!(root_focused(&mut s, h));
+    // Back on: the editor opens again and takes the keyboard.
+    s.fake
+        .edit_mixer(|m| m.strips[0].inserts[0].status = SlotStatus::Live);
+    s.fake.set_idle_slots_changed();
+    idle_tick(&mut s);
+    assert_eq!(editor_focused(&mut s, h, 10), Some(true));
+    assert!(!root_focused(&mut s, h));
 }
 
 #[test]

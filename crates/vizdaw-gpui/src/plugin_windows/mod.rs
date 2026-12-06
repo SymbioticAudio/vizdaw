@@ -29,6 +29,12 @@
 //!   meets `Busy` keeps the container alive ([`EditorHost::park`]) and is
 //!   retried on the tick until it succeeds; one whose document closed
 //!   meanwhile keeps its container until the process ends.
+//! - **The editor has the keyboard (B-018).** After every open that
+//!   succeeds, the window gives the editor's `NativeView` GPUI's focus,
+//!   then (on macOS, once GPUI shows it) makes the plug-in's own view
+//!   first responder ([`EditorHost::give_keyboard`]). When the editor
+//!   goes, the window's root takes GPUI's focus back, so ⌘W keeps
+//!   working; ⌘W is reserved on the `NativeView` while the editor has it.
 //! - **Sizes are points.** The window's content is the editor plus the
 //!   37-point header ([`HEADER_HEIGHT`]), or the parameter list plus the
 //!   header, capped to the display's visible area less [`SCREEN_MARGIN`]
@@ -44,7 +50,9 @@
 //!   open, as an X child hides and takes the clicks of what GPUI draws
 //!   under it. The GPUI test platform has no native window:
 //!   there the editor opens with no parent view (the scripted session
-//!   takes it; the real core refuses it as "no parent view").
+//!   takes it; the real core refuses it as "no parent view"). On macOS,
+//!   built with `test-support`, the host there is a stand-in: a
+//!   `NativeView` with no container, so the editor's focus is tested.
 //!
 //! The windows' drawing (the header, the parameter list, the Built-in
 //! Synth window's sounds) is `view.rs`'s.
@@ -87,6 +95,11 @@ use crate::registry::SharedRegistry;
 
 /// How often the windows' tick runs (Swift's 60 Hz tick).
 pub const TICK_EVERY: Duration = FAST_POLL;
+
+/// How many frames the window waits for GPUI to show a newly opened
+/// editor before it stops trying to make the plug-in's view first
+/// responder ([`EditorHost::give_keyboard`]).
+const KEYBOARD_FRAMES: u32 = 10;
 
 /// What a window's content leaves free of the display's visible area
 /// (the title bar and a little room).
@@ -270,6 +283,16 @@ impl PluginWindows {
     /// window, so it shows only while an editor is open).
     pub fn container_shown(&self, doc: DocId, slot: u64) -> Option<(f64, f64)> {
         self.find(doc, Subject::Plugin(slot))?.shown
+    }
+
+    /// Whether (`doc`, `slot`)'s editor has GPUI's focus in `window` (its
+    /// own window); `None` while the window has no editor host.
+    pub fn editor_focused(&self, doc: DocId, slot: u64, window: &Window, cx: &App) -> Option<bool> {
+        let host = self.find(doc, Subject::Plugin(slot))?.host.as_ref()?;
+        Some(
+            host.native_view()
+                .is_some_and(|v| v.focus_handle(cx).is_focused(window)),
+        )
     }
 
     /// The closes still retried.
@@ -907,8 +930,64 @@ fn open_now(token: WindowToken, cx: &mut App) {
         trace_open(token, opened, cx);
     }
     handle
-        .update(cx, |_, window, cx| apply_size(token, window, cx))
+        .update(cx, |_, window, cx| {
+            apply_size(token, window, cx);
+            if opened {
+                focus_editor(token, window, cx);
+            }
+        })
         .ok();
+}
+
+/// Gives window `token`'s newly opened editor the keyboard: its
+/// `NativeView` takes GPUI's focus now, and on the next turn (outside this
+/// update, once GPUI has the focus) the plug-in's own view becomes first
+/// responder. Main thread.
+fn focus_editor(token: WindowToken, window: &mut Window, cx: &mut App) {
+    let focus = AppState::global(cx)
+        .read(cx)
+        .plugin_windows
+        .entry(token)
+        .and_then(|e| e.host.as_ref())
+        .and_then(EditorHost::native_view)
+        .map(|v| v.focus_handle(cx));
+    let Some(focus) = focus else {
+        return;
+    };
+    window.focus(&focus, cx);
+    let handle = window.window_handle();
+    later(cx, move |cx| {
+        handle
+            .update(cx, |_, window, cx| {
+                give_keyboard(token, KEYBOARD_FRAMES, window, cx)
+            })
+            .ok();
+    });
+}
+
+/// Makes window `token`'s plug-in view first responder while its editor
+/// still has GPUI's focus; until GPUI shows the editor, tried again after
+/// each frame, `frames` times at most.
+fn give_keyboard(token: WindowToken, frames: u32, window: &mut Window, cx: &mut App) {
+    let app = AppState::global(cx);
+    let Some(host) = app
+        .read(cx)
+        .plugin_windows
+        .entry(token)
+        .and_then(|e| e.host.as_ref())
+    else {
+        return;
+    };
+    // The focus moved on meanwhile (a click in the window): left alone.
+    if !host
+        .native_view()
+        .is_some_and(|v| v.focus_handle(cx).is_focused(window))
+    {
+        return;
+    }
+    if !host.give_keyboard(window) && frames > 0 {
+        window.on_next_frame(move |window, cx| give_keyboard(token, frames - 1, window, cx));
+    }
 }
 
 /// The trace's lines for an editor open that was tried: the size, or the
@@ -1039,23 +1118,31 @@ fn apply_size(token: WindowToken, window: &mut Window, cx: &mut App) {
         )
     });
     let shown = capped(content, visible);
-    app.update(cx, |s, _| {
-        if let Some(e) = s.plugin_windows.entry_mut(token) {
-            e.content = Some(content);
-            e.applied = Some(shown);
-            // The container shows only while an editor is open: on Linux
-            // it is an X child that would hide the parameter list and the
-            // loading or problem text, and take their clicks.
-            let area = e.editor_area();
-            if let Some(host) = &e.host {
-                match area {
-                    Some(ed) => host.show(window, HEADER_HEIGHT, ed),
-                    None => host.hide(),
-                }
+    let editor_went = app.update(cx, |s, _| {
+        let Some(e) = s.plugin_windows.entry_mut(token) else {
+            return false;
+        };
+        e.content = Some(content);
+        e.applied = Some(shown);
+        // The container shows only while an editor is open: on Linux it is
+        // an X child that would hide the parameter list and the loading or
+        // problem text, and take their clicks.
+        let area = e.editor_area();
+        if let Some(host) = &e.host {
+            match area {
+                Some(ed) => host.show(window, HEADER_HEIGHT, ed),
+                None => host.hide(),
             }
-            e.shown = area;
         }
+        let went = e.shown.is_some() && area.is_none();
+        e.shown = area;
+        went
     });
+    if editor_went && let Some(Some(view)) = window.root::<PluginWindowView>() {
+        // ⌘W and the window's other keys are handled at the root.
+        let root = view.read(cx).root_focus().clone();
+        window.focus(&root, cx);
+    }
     platform::set_resizable(window, resizable, shown);
     if !near(
         (

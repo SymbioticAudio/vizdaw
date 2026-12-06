@@ -69,8 +69,14 @@ multiq-install = ["core-control/multiq-install"]
 # behaviour to a real-platform build. scripts/make-gpui-app.sh and the
 # Linux CI build turn it on.
 screenshot = ["gpui/test-support", "gpui_platform/test-support"]
+# This crate's own tests: on GPUI's test platform (no AppKit window) the
+# macOS plug-in window still makes its editor host, a stand-in with no
+# container, so the editor's focus can be tested. Never in an app build.
+test-support = []
 
 [dev-dependencies]
+# This crate with its test stand-ins, as core-ffi does for `test-hooks`.
+vizdaw-gpui = { path = ".", features = ["test-support"] }
 # The core's test hooks, as under `cargo test --workspace`: no test of this
 # crate reaches the desktop's Trash, support folder or scratch folder.
 core-ffi = { path = "../core-ffi", features = ["test-hooks"] }

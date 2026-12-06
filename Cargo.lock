@@ -6691,6 +6691,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "vizdaw-app",
+ "vizdaw-gpui",
  "x11rb",
  "zbus",
 ]

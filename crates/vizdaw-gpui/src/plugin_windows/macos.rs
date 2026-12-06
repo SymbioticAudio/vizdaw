@@ -4,9 +4,15 @@
 //! never into GPUI's view: GPUI owns the `NativeView`'s frame, and the
 //! container must outlive the window for a close that meets `Busy`.
 //!
-//! No action is reserved on the `NativeView`: while it has the keyboard,
-//! plain keys go to the plug-in and ⌘-keys reach the menu as key
-//! equivalents (README "In a plugin window plain keys go to the plugin").
+//! The editor has the keyboard while it is open (B-018): the window gives
+//! the `NativeView` GPUI's focus after each open, then makes the
+//! plug-in's own top view first responder ([`EditorHost::give_keyboard`]),
+//! as a plug-in that closes its menus when it loses the keyboard needs.
+//! Plain keys go to the plug-in, and ⌘-keys are offered to it as key
+//! equivalents before the menu (README "In a plugin window plain keys go
+//! to the plugin"). One action is reserved on the `NativeView`:
+//! `CloseWindow`, so ⌘W closes the window whatever the plug-in does with
+//! keys.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -20,18 +26,20 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSApplication, NSMenu, NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification,
-    NSView, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
-    NSWindowStyleMask,
+    NSResponder, NSView, NSWindow, NSWindowDidBecomeKeyNotification,
+    NSWindowDidResignKeyNotification, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::HostError;
 use super::trace::FocusFacts;
+use crate::menus::CloseWindow;
 
 /// An open plug-in window's container view.
 pub struct EditorHost {
-    container: Retained<NSView>,
+    /// `None` only for the test platform's stand-in (`test-support`).
+    container: Option<Retained<NSView>>,
     /// GPUI's hold on the container; dropping it takes the container out
     /// of the window.
     native: Option<NativeView>,
@@ -40,7 +48,7 @@ pub struct EditorHost {
 /// A container whose editor could not detach yet (`Busy`): out of every
 /// window, alive until the retried close succeeds.
 pub struct Parked {
-    _container: Retained<NSView>,
+    _container: Option<Retained<NSView>>,
 }
 
 /// The `NSView` GPUI draws into; the test platform has none.
@@ -55,7 +63,12 @@ fn gpui_view(window: &Window) -> Result<NonNull<c_void>, HostError> {
 impl EditorHost {
     /// A container in `window` (main thread only).
     pub fn create(window: &mut Window, cx: &mut App) -> Result<EditorHost, HostError> {
-        gpui_view(window)?;
+        match gpui_view(window) {
+            Ok(_) => {}
+            #[cfg(feature = "test-support")]
+            Err(HostError::Unsupported) => return Self::stand_in(window, cx),
+            Err(e) => return Err(e),
+        }
         let mtm = MainThreadMarker::new()
             .ok_or_else(|| HostError::Failed("not on the main thread".into()))?;
         let container = NSView::new(mtm);
@@ -65,15 +78,37 @@ impl EditorHost {
         // GPUI sets its frame, visibility or superview.
         let native = unsafe { NativeView::new(ptr, window, cx) }
             .map_err(|e| HostError::Failed(e.to_string()))?;
+        native.reserve_action::<CloseWindow>();
         Ok(EditorHost {
-            container,
+            container: Some(container),
             native: Some(native),
         })
     }
 
-    /// The address the plug-in's view attaches to.
+    /// The test platform's host (`test-support` only): GPUI's window there
+    /// has no AppKit handle, so there is no container, only a `NativeView`
+    /// GPUI can focus. The editor opens with parent 0, which the scripted
+    /// session takes.
+    #[cfg(feature = "test-support")]
+    fn stand_in(window: &mut Window, cx: &mut App) -> Result<EditorHost, HostError> {
+        // SAFETY: reached only when the window has no AppKit handle, which
+        // on macOS is GPUI's test platform (a real window always has one);
+        // the test platform's `attach_native_view` counts the view and
+        // never reads the pointer.
+        let native = unsafe { NativeView::new(NonNull::dangling(), window, cx) }
+            .map_err(|e| HostError::Failed(e.to_string()))?;
+        native.reserve_action::<CloseWindow>();
+        Ok(EditorHost {
+            container: None,
+            native: Some(native),
+        })
+    }
+
+    /// The address the plug-in's view attaches to (0 for the stand-in).
     pub fn parent(&self) -> u64 {
-        Retained::as_ptr(&self.container) as usize as u64
+        self.container
+            .as_ref()
+            .map_or(0, |c| Retained::as_ptr(c) as usize as u64)
     }
 
     /// The element that shows the container.
@@ -101,12 +136,58 @@ impl EditorHost {
     /// The editor is closed: the container goes.
     pub fn destroy(self) {}
 
+    /// Makes the plug-in's own top view (the container's first subview)
+    /// first responder, once GPUI's focus is on the `NativeView` (GPUI
+    /// refuses a native view the keyboard otherwise). Main thread only.
+    ///
+    /// False only while GPUI has not shown the container yet: GPUI would
+    /// take first responder back from a hidden view, so the caller tries
+    /// again after a frame. Nothing changes, and the answer is true, with
+    /// no container or no subview, when first responder is inside the
+    /// editor already (the plug-in chose it), or when the view refuses
+    /// first responder (AppKit would give it to the window instead). The
+    /// view is retained for this call only.
+    pub fn give_keyboard(&self, window: &Window) -> bool {
+        let Some(container) = self.container.as_ref() else {
+            return true;
+        };
+        if MainThreadMarker::new().is_none() {
+            return true;
+        }
+        let Ok(view) = gpui_view(window) else {
+            return true;
+        };
+        // SAFETY: GPUI's own live view of this window, on the main thread.
+        let view = unsafe { view.cast::<NSView>().as_ref() };
+        let Some(w) = view.window() else {
+            return true;
+        };
+        if container.window().is_none() || container.isHiddenOrHasHiddenAncestor() {
+            return false;
+        }
+        let Some(top) = container.subviews().firstObject() else {
+            return true;
+        };
+        let inside = w.firstResponder().is_some_and(|r| {
+            let obj: &AnyObject = r.as_ref();
+            obj.downcast_ref::<NSView>()
+                .is_some_and(|v| !same(obj, container) && v.isDescendantOf(container))
+        });
+        if inside || !top.acceptsFirstResponder() {
+            return true;
+        }
+        let responder: &NSResponder = &top;
+        w.makeFirstResponder(Some(responder));
+        true
+    }
+
     /// What AppKit says about this window's focus, for the trace: key
     /// window, first responder (against the container and GPUI's view),
     /// child windows, the application's key window and whether it is
     /// active. Main thread only; plug-in objects are read, never kept.
     pub(crate) fn focus_facts(&self, window: &Window) -> Option<FocusFacts> {
         let mtm = MainThreadMarker::new()?;
+        let container = self.container.as_ref()?;
         let view = gpui_view(window).ok()?;
         // SAFETY: GPUI's own live view of this window, on the main thread.
         let view = unsafe { view.cast::<NSView>().as_ref() };
@@ -115,7 +196,7 @@ impl EditorHost {
             None => "none".to_owned(),
             Some(r) => {
                 let obj: &AnyObject = r.as_ref();
-                if same(obj, &self.container) {
+                if same(obj, container) {
                     "container".to_owned()
                 } else if same(obj, view) {
                     "gpui".to_owned()
@@ -123,7 +204,7 @@ impl EditorHost {
                     "window".to_owned()
                 } else if obj
                     .downcast_ref::<NSView>()
-                    .is_some_and(|v| v.isDescendantOf(&self.container))
+                    .is_some_and(|v| v.isDescendantOf(container))
                 {
                     format!("editor:{}", class_name(obj))
                 } else {
@@ -160,7 +241,7 @@ impl EditorHost {
     /// container's own size. Main thread only.
     pub(crate) fn describe_view(&self) -> Option<String> {
         MainThreadMarker::new()?;
-        let c = &self.container;
+        let c = self.container.as_ref()?;
         let yes_no = |b: bool| if b { "yes" } else { "no" };
         let subviews = c.subviews();
         let cf = c.frame();
