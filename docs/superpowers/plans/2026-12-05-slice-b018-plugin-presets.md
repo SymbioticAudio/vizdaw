@@ -27,7 +27,7 @@
 
 **B-019:** after the editor is closed with the window's close button and reopened from the slot, the window shows its Bypass and Learn bar, but the plug-in area is black. Seen once, with plug-in A, after the preset attempts.
 
-**The known defect, confirmed with a probe.** A C probe registered an AU event listener the way `GestureListener` does: per parameter id, value plus begin plus end, on a dispatch queue, interval 0. It ran against Apple's AUDistortion, AUMatrixReverb and AUReverb2:
+**The known defect, confirmed with a probe.** A C probe registered an AU event listener the way `GestureListener` does: per parameter id, value plus begin plus end, on a dispatch queue, interval 0. It ran against the system's distortion unit and two of its reverb units:
 
 | What happened | Parameters changed | Listener events |
 |---|---|---|
@@ -49,7 +49,7 @@
 - In the GPUI checkout `~/.cargo/git/checkouts/zed-a70e2ad075855582/f4fe0be/crates/gpui_macos/src/window/native_views.rs`:
   - `may_take_input` (~568–596) lets a native view become first responder only during a press GPUI delivers (`clicked`), or while GPUI's focus is already on it. A plug-in that asks from mouseUp or a deferred call is refused.
   - `reconcile_first_responder` (~608–640) moves first responder to GPUI's view whenever GPUI's focus isn't the native view. It runs on every focus change and every layout change (`apply_layout` ~373–470).
-- Plug-ins built with JUCE close their pop-up menu about 10 ms after none of their views holds keyboard focus, which fits plug-in B's nested list. Plug-in A's native menus send nil-targeted actions up the responder chain.
+- Plug-ins built with a common plug-in framework close their pop-up menu about 10 ms after none of their views holds keyboard focus, which fits plug-in B's nested list. Plug-in A's native menus send nil-targeted actions up the responder chain.
 - Other leads, not fixed here: AU v2 instances are created on the loader thread; main-thread reads (60 Hz parameter reads, autosave `ClassInfo` reads) run while a plug-in menu is open. The trace records the reads (Task 1) so the owner's run can rule them in or out.
 
 **B-019, what the code does on reopen (read for this plan):** VizDAW caches nothing.
@@ -71,9 +71,9 @@
   - Exit 142 is a hang to diagnose, never a pass.
   - Run in the foreground, and never kill a process you did not start.
 - **Before every commit:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and the tests the task names. No `#[allow(dead_code)]`, and no item left unused for a later task.
-- **No vendor, DAW, plug-in or brand names in repo or UI text.** In code, comments, tests, docs and commits the owner's plug-ins are "plug-in A/B/C". Test plug-ins and Apple's system units go by their existing constants (`DISTORTION`, `aufx/dely/appl`). Licence notices are exempt. The trace file is written on the owner's Mac and may contain the plug-in IDs found there. It is not repo text.
+- **No vendor, DAW, plug-in or brand names in repo or UI text.** In code, comments, tests, docs and commits the owner's plug-ins are "plug-in A/B/C". Test plug-ins and the system's built-in units go by their existing constants (`DISTORTION`, `aufx/dely/appl`). Licence notices are exempt. The trace file is written on the owner's Mac and may contain the plug-in IDs found there. It is not repo text.
 - **Subagents never launch the GUI, never run `auval`, and never use `git stash`.** No screen tools. Tests that touch AppKit use bare `NSView`s, as `platform-macos/tests/au_editor.rs` does, and never show a window.
-- **Never read `~/workspace/Suno2Logic`.**
+- **Never read the owner's stems-script folder in `~/workspace`.**
 - **Tests use temp homes** (`temp_home()`, `tempfile::tempdir()`). No test calls `trace::start_from_env` or sets `HOME`. Trace tests write to a temp path.
 - **Review pace (owner):** review loops fix only crashes, data loss, wrong overwrites and wrong results. Everything else goes to the backlog (Task 6).
 - **Linux:** this slice changes shared code (`core-host`, `core-ffi`, `test-plugins`). After Tasks 1, 3 and 4, the Linux box runs `cargo test -p core-host -p core-ffi -p test-plugins` under Xvfb, through the controller's `box.sh`, on `/mnt/ssd250` or `/mnt/hdd3tb`, never the main SSD. `vizdaw-gpui` changes are checked by Linux CI.
@@ -284,7 +284,7 @@ Assert that the file has lines ending in these (`contains`, not equality):
 - `au slot=7 notice param id=0 value=0.6 kind=value`
 - `au slot=7 param id=0 value=0.6 taken-as=user`
 
-Don't assert property-notice lines here: whether Apple's units post them is Task 4's check.
+Don't assert property-notice lines here: whether the system's units post them is Task 4's check.
 
 - [ ] **Step 2: Run the tests and see them fail**
 
@@ -643,7 +643,7 @@ fn a_preset_the_host_loads_is_not_the_units_own() {
     }
 }
 ```
-**Stop condition:** if `a_preset_the_unit_loads_itself_is_reported` still fails once implemented, for DISTORTION, `REVERB` and `DYNAMICS` alike, then Apple's units post no property notice for an outside PresentPreset set. Stop and report to the controller with the trace lines. Don't add polling. The controller decides with the owner's trace.
+**Stop condition:** if `a_preset_the_unit_loads_itself_is_reported` still fails once implemented, for DISTORTION, `REVERB` and `DYNAMICS` alike, then the system's units post no property notice for an outside PresentPreset set. Stop and report to the controller with the trace lines. Don't add polling. The controller decides with the owner's trace.
 
 `core-ffi/tests/plugins.rs`:
 ```rust
@@ -853,8 +853,8 @@ fn a_reopened_window_opens_a_new_editor_with_the_keyboard(cx: &mut TestAppContex
 }
 ```
 
-`platform-macos/tests/au_editor.rs` `main`, after the AUDelay block. It works on a second bare `NSView` parent B, the same way:
-- open AUDelay's editor in the first parent, close it, then open it in parent B;
+`platform-macos/tests/au_editor.rs` `main`, after the system delay unit's block. It works on a second bare `NSView` parent B, the same way:
+- open the system delay unit's editor in the first parent, close it, then open it in parent B;
 - assert:
   - `subviews(&parent) == 0` and `subviews(&parent_b) == 1`;
   - the view's `superview` is parent B (`msg_send![view, superview]` compared by pointer, reading the view as `parent_b.subviews[0]`);
