@@ -83,6 +83,10 @@ pub(crate) struct Inner {
     claim_owed: Option<SeqId>,
     /// Plugin gestures waiting for an open edit to end.
     held: Vec<core_host::Gesture>,
+    /// Plug-ins whose own change (a preset they loaded) was reported and
+    /// waits, like `held`, for an open edit to end before it becomes its
+    /// "Change Plugin Settings" step (plan b018 Ruling 5).
+    held_own: std::collections::BTreeSet<PluginInstanceId>,
     /// Slots whose plugin window is open (saved with the project, spec §9).
     windows: std::collections::BTreeSet<u64>,
     /// What plugin timer steps found since the last `idle`.
@@ -387,6 +391,7 @@ impl Inner {
             reload_owed: false,
             claim_owed: None,
             held: Vec::new(),
+            held_own: std::collections::BTreeSet::new(),
             windows: std::collections::BTreeSet::new(),
             news: News::default(),
             marked: Vec::new(),
@@ -1301,6 +1306,7 @@ impl Session {
                 message: "plugin host is busy".into(),
             });
         }
+        self.adopt_quiet_own(inner)?;
         let riding = inner.riding_params();
         let history = &mut inner.history;
         let failed = plugins::with(self.id, |p| {
@@ -1394,6 +1400,7 @@ impl Session {
         &self,
         inner: &mut Inner,
     ) -> Result<crate::dawproject::Uncaptured, VizError> {
+        self.adopt_quiet_own(inner)?;
         let riding = inner.riding_params();
         let all = crate::dawproject::all_slots(inner.doc());
         let cached = inner.live_slots.clone();
@@ -1576,6 +1583,9 @@ impl Session {
                 g.values.retain(|(p, _)| !written.contains(&(slot, *p)));
                 (!g.values.is_empty()).then_some(g)
             }));
+        // A plug-in's own change, quiet for long enough: its step lands
+        // after the gestures, or waits with them for an open edit.
+        inner.held_own.extend(r.own_changes.iter().copied());
         let changed = self.commit_held(inner);
         self.mark(inner);
         self.maybe_autosave(inner);
@@ -1589,7 +1599,82 @@ impl Session {
             return false;
         }
         let gestures = std::mem::take(&mut inner.held);
-        self.commit_gestures(inner, &gestures)
+        let committed = self.commit_gestures(inner, &gestures);
+        let adopted = self.adopt_held_own(inner);
+        committed || adopted
+    }
+
+    /// Adopts the plug-ins' own changes in `held_own` (plan b018 Ruling
+    /// 5), one "Change Plugin Settings" step each
+    /// (`PluginHost::adopt_own_change`). They stay held while an edit is
+    /// open (a step there would merge into the edit's, and the host
+    /// refuses it) and while Co-Producer acts (the change is the
+    /// composer's, not its request's), and while the plug-in host is busy.
+    /// A change that leaves the document as it is makes no step and says
+    /// nothing; a refused one leaves the song unsaved with one problem
+    /// line. Returns true when the document changed.
+    fn adopt_held_own(&self, inner: &mut Inner) -> bool {
+        if inner.held_own.is_empty() || inner.history.in_transaction() || inner.history.acting() {
+            return false;
+        }
+        let mut changed = false;
+        for id in std::mem::take(&mut inner.held_own) {
+            let riding: std::collections::BTreeSet<ParamId> = inner
+                .riding_params()
+                .into_iter()
+                .filter(|(slot, _)| *slot == id)
+                .map(|(_, p)| p)
+                .collect();
+            let history = &mut inner.history;
+            let r = plugins::with(self.id, |p| {
+                p.map(|p| p.adopt_own_change(history, id, &riding, true))
+            });
+            match r {
+                Ok(Some(Ok(true))) => {
+                    inner.version += 1;
+                    inner.reload_host(self.id);
+                    inner.news.doc_changed = true;
+                    inner.news.params_changed.insert(id.0);
+                    inner.autosave_soon = true;
+                    changed = true;
+                }
+                // Nothing changed, or the slot is gone (an edit removed
+                // it, and captured it first): nothing to record.
+                Ok(Some(Ok(false) | Err(core_host::HostError::NotFound(_)))) | Ok(None) => {}
+                Ok(Some(Err(e))) => {
+                    inner.plugin_dirty = true;
+                    inner.news.doc_changed = true;
+                    let line = format!(
+                        "{}: plug-in settings not recorded ({e})",
+                        slot_name(inner.doc(), id)
+                    );
+                    inner.news.problems.push(line);
+                }
+                // Busy: the next timer step tries again.
+                Err(_) => {
+                    inner.held_own.insert(id);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Before a capture (save, autosave, a copy, an export) and an undo or
+    /// redo: the plug-ins' own changes still in their quiet time become
+    /// their steps now (Task 3 review b), so the saved song and the undo
+    /// history agree, and an undo takes back the change just made. Inside
+    /// an open edit they wait for its end as reported ones do. `Busy`
+    /// when a plug-in call is on the stack. Returns true when the
+    /// document changed.
+    fn adopt_quiet_own(&self, inner: &mut Inner) -> Result<bool, VizError> {
+        if inner.history.in_transaction() || inner.history.acting() {
+            return Ok(false);
+        }
+        let quiet = plugins::with(self.id, |p| {
+            p.map(|p| p.pending_own_changes()).unwrap_or_default()
+        })?;
+        inner.held_own.extend(quiet);
+        Ok(self.adopt_held_own(inner))
     }
 
     /// Commits plugin-UI gestures as undo steps (spec §4), then lets the
@@ -1858,6 +1943,9 @@ impl Session {
             if self.pump(&mut inner) {
                 inner.news.doc_changed = true;
             }
+            // A plug-in's own change still in its quiet time is the
+            // newest step too: undo takes it back first (b018).
+            let _ = self.adopt_quiet_own(&mut inner);
             if acting {
                 inner.sync_acting();
                 if (inner.version, inner.history.present_serial()) != was {
@@ -14304,6 +14392,30 @@ impl Session {
         }
         match plugins::load_preset(self.id, id, to) {
             Ok(()) => {
+                // VizDAW's own load makes no step (Ruling 7 of plan 5f-4),
+                // but the new state is folded in now, as a save does, so
+                // nothing stale is written back over it (plan b018).
+                let riding: std::collections::BTreeSet<ParamId> = inner
+                    .riding_params()
+                    .into_iter()
+                    .filter(|(slot, _)| *slot == id)
+                    .map(|(_, p)| p)
+                    .collect();
+                let history = &mut inner.history;
+                let folded = plugins::with(self.id, |p| {
+                    p.map(|p| p.adopt_own_change(history, id, &riding, false))
+                });
+                match folded {
+                    Ok(Some(Ok(true))) => inner.version += 1,
+                    Ok(Some(Err(e))) if !matches!(e, core_host::HostError::NotFound(_)) => {
+                        let line = format!(
+                            "{}: plug-in settings not recorded ({e})",
+                            slot_name(inner.doc(), id)
+                        );
+                        inner.news.problems.push(line);
+                    }
+                    _ => {}
+                }
                 inner.plugin_dirty = true;
                 inner.news.doc_changed = true;
                 inner.news.params_changed.insert(id.0);

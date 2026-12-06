@@ -151,8 +151,9 @@ pub(crate) struct Unit {
 }
 
 /// The properties the listener watches, by AudioToolbox constant, with the
-/// names the plug-in trace gives them. Latency is watched always (it
-/// restarts the unit); the rest only while the trace is on at load.
+/// names the plug-in trace gives them. Latency (it restarts the unit) and
+/// the [`STATE_NOTICES`] are watched always; the rest only while the trace
+/// is on at load.
 pub(crate) const WATCHED: [(AudioUnitPropertyID, &str); 14] = [
     (kAudioUnitProperty_ClassInfo, "ClassInfo"),
     (kAudioUnitProperty_ParameterList, "ParameterList"),
@@ -176,6 +177,16 @@ pub(crate) const WATCHED: [(AudioUnitPropertyID, &str); 14] = [
     (kAudioUnitProperty_OfflineRender, "OfflineRender"),
 ];
 
+/// The properties a unit posts when its state changed outside the host's
+/// own writes (a preset it loaded itself, from its view or its own preset
+/// code): its "values changed" signal (plan b018). Watched always.
+pub(crate) const STATE_NOTICES: [AudioUnitPropertyID; 4] = [
+    kAudioUnitProperty_PresentPreset,
+    kAudioUnitProperty_CurrentPreset,
+    kAudioUnitProperty_ClassInfo,
+    kAudioUnitProperty_ParameterList,
+];
+
 /// What a unit's notices leave for the main thread: shared by the property
 /// listener, the parameter listener and the editor. Atomics only, so the
 /// property listener can touch it on the audio thread.
@@ -186,6 +197,10 @@ pub(crate) struct Notices {
     pub(crate) slot: AtomicU64,
     /// The unit reported a latency change.
     pub(crate) latency: AtomicBool,
+    /// The unit posted one of the [`STATE_NOTICES`]: its values may have
+    /// changed (`AuInstance::idle` reports and clears it; the host's own
+    /// state and preset loads clear it after their call).
+    pub(crate) state: AtomicBool,
     /// Notices of each [`WATCHED`] property that arrived off the main
     /// thread, not traced yet (`AuInstance::idle` traces and clears them).
     pub(crate) counts: [AtomicU32; WATCHED.len()],
@@ -582,10 +597,11 @@ impl Unit {
     }
 
     /// Listens for the unit's property notices into `notices`: Latency
-    /// always (it sets `notices.latency`); the other [`WATCHED`] properties
-    /// only while the plug-in trace is on, so with the trace off nothing
-    /// is added. A property the unit refuses to report is skipped; the
-    /// error is Latency's.
+    /// (it sets `notices.latency`) and the [`STATE_NOTICES`] (they set
+    /// `notices.state`) always; the other [`WATCHED`] properties only while
+    /// the plug-in trace is on, so with the trace off nothing else is
+    /// added. A property the unit refuses to report is skipped; the error
+    /// is Latency's.
     pub(crate) fn watch_properties(&mut self, notices: Arc<Notices>) -> Result<(), String> {
         let refcon = Arc::as_ptr(&notices).cast_mut().cast::<c_void>();
         // Kept before any registration: `refcon` must outlive them all.
@@ -599,9 +615,12 @@ impl Unit {
             })
         };
         let latency = add(kAudioUnitProperty_Latency);
+        for id in STATE_NOTICES {
+            let _ = add(id);
+        }
         if core_host::trace::enabled() {
             for (id, _) in WATCHED {
-                if id != kAudioUnitProperty_Latency {
+                if id != kAudioUnitProperty_Latency && !STATE_NOTICES.contains(&id) {
                     let _ = add(id);
                 }
             }
@@ -1049,10 +1068,10 @@ unsafe extern "C" {
 /// AudioToolbox may call it on the audio thread (LastRenderError is posted
 /// from render, and a unit may post others there), so it must stay
 /// real-time safe up to the main-thread check: before that check it only
-/// sets the latency flag and finds the property in a fixed table. Off the
-/// main thread it never traces: it bumps the property's atomic count
-/// (only while the trace is on), and `AuInstance::idle` traces the count
-/// later on the main thread. No formatting, allocation, lock or file I/O
+/// sets the latency or state flag and finds the property in fixed tables.
+/// Off the main thread it never traces: it bumps the property's atomic
+/// count (only while the trace is on), and `AuInstance::idle` traces the
+/// count later on the main thread. No formatting, allocation, lock or file I/O
 /// happens before the check, and none at all off the main thread.
 unsafe extern "C-unwind" fn property_changed(
     refcon: NonNull<c_void>,
@@ -1066,6 +1085,9 @@ unsafe extern "C-unwind" fn property_changed(
     let notices = unsafe { refcon.cast::<Notices>().as_ref() };
     if id == kAudioUnitProperty_Latency {
         notices.latency.store(true, Ordering::Release);
+    }
+    if STATE_NOTICES.contains(&id) {
+        notices.state.store(true, Ordering::Release);
     }
     let Some(i) = WATCHED.iter().position(|(p, _)| *p == id) else {
         return;

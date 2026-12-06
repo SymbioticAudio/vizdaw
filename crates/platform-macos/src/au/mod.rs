@@ -688,6 +688,18 @@ impl AuInstance {
         }
     }
 
+    /// Acts like the unit's own view loading factory preset `index`: the
+    /// preset is set through `PresentPreset`, as a unit's view or its own
+    /// preset code does, and none of the host's bookkeeping for its own
+    /// loads runs, so the unit's notice stands (plan b018). For tests:
+    /// Apple's built-in units have no scriptable UI. An index past the
+    /// list does nothing.
+    pub fn simulate_own_preset(&self, index: usize) {
+        if let Some((number, name)) = self.unit.factory_presets().get(index) {
+            let _ = self.unit.set_present_preset(*number, name);
+        }
+    }
+
     /// The trace's part of `idle` (main thread, trace on): the property
     /// notices that arrived off the main thread, by count, and once a
     /// second the parameter and preset reads, when there were any.
@@ -801,6 +813,10 @@ impl PluginInstance for AuInstance {
 
     fn load_state(&mut self, data: &[u8]) -> Result<(), HostError> {
         let r = self.unit.load_state(data);
+        // The notices the restore caused are the host's own, not the
+        // unit's own change (plan b018 Ruling 7). Late ones (a bridged
+        // unit) find the values the host just read and make no step.
+        self.notices.state.store(false, Ordering::Release);
         plugin_trace!(
             "au",
             "slot={} write ClassInfo bytes={} result={}",
@@ -863,6 +879,9 @@ impl PluginInstance for AuInstance {
         };
         InstanceEvents {
             latency_changed,
+            // A state notice (a preset the unit loaded itself): the host
+            // reads its values and adopts what differs (plan b018).
+            params_changed: self.notices.state.swap(false, Ordering::AcqRel),
             ..InstanceEvents::default()
         }
     }
@@ -904,9 +923,10 @@ impl PluginInstance for AuInstance {
             "slot={} write PresentPreset number={number} name={name}",
             self.notices.slot()
         );
-        self.unit
-            .set_present_preset(*number, name)
-            .map_err(HostError::StateRejected)?;
+        let set = self.unit.set_present_preset(*number, name);
+        // As for `load_state`: the host's own load (plan b018 Ruling 7).
+        self.notices.state.store(false, Ordering::Release);
+        set.map_err(HostError::StateRejected)?;
         // The notices the load causes are the host's own (pre-flight I2):
         // note each watched value the load changed as written, so they are
         // echoes; an unchanged value posts no notice, so it is not noted.

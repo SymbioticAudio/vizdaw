@@ -395,3 +395,34 @@ fn a_preset_load_is_not_a_gesture() {
     }
     assert_eq!(got, Vec::new(), "a preset load is the host's write");
 }
+
+/// B-018: a preset the unit loads itself (as its own view does) is reported, so the
+/// host can read its values; probe (1) showed no parameter notice for it.
+#[test]
+fn a_preset_the_unit_loads_itself_is_reported() {
+    let mut inst = load(DISTORTION);
+    let _ = inst.idle();
+    inst.simulate_own_preset(1);
+    let until = Instant::now() + Duration::from_millis(300);
+    let mut seen = false;
+    while Instant::now() < until && !seen {
+        seen = inst.idle().params_changed;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(seen, "no state notice from the unit");
+}
+
+/// Ruling 7: the host's own preset load and state restore are not the unit's own change.
+#[test]
+fn a_preset_the_host_loads_is_not_the_units_own() {
+    let mut inst = load(DISTORTION);
+    let bytes = inst.save_state().unwrap();
+    let _ = inst.idle();
+    inst.load_preset(1).unwrap();
+    inst.load_state(&bytes).unwrap();
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        assert!(!inst.idle().params_changed);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

@@ -711,6 +711,51 @@ fn a_preset_load_refreshes_the_parameters_and_is_no_undo_step() {
     s.stop().unwrap();
 }
 
+/// Plan b018 Rulings 6 and 7 (pre-flight F1): VizDAW's own preset load
+/// from the keyboard is no undo step, but the plug-in's new state is
+/// folded into the song at once, as a save does, so nothing stale is
+/// written back over it: the slot's overlay is emptied (no parameter is
+/// automated here) and the song is edited.
+#[test]
+fn a_surface_preset_load_is_no_undo_step_and_keeps_the_new_values() {
+    use vizdaw_ffi::ParamValue;
+    use vizdaw_ffi::plugins::debug_set_presets;
+    let _g = serial();
+    let (s, id, _, slots) = plugin_mode(&[("vizdaw.test.gain", "Test Gain")]);
+    let slot = slots[0];
+    // An overlay value from before the preset.
+    s.commit_params(slot, vec![ParamValue { id: 0, value: 0.5 }])
+        .unwrap();
+    wait_until("the plug-in to hold 0.5", || {
+        s.idle().unwrap();
+        s.params(slot)
+            .unwrap()
+            .iter()
+            .any(|p| p.id == 0 && (p.value - 0.5).abs() < 1e-6)
+    });
+    let overlay = |s: &vizdaw_ffi::Session| {
+        let doc = core_model::file::from_json(&s.debug_document_json()).unwrap();
+        doc.plugin_slot(core_model::ids::PluginInstanceId(slot))
+            .unwrap()
+            .params
+            .clone()
+    };
+    assert!(!overlay(&s).is_empty(), "the overlay holds Gain");
+    let undo = s.snapshot().unwrap().undo_label;
+    debug_set_presets(slot, vec!["Init".into(), "Warm".into()], None);
+    s.inject_surface(id, vec![0xBF, 0x36, 0x01]).unwrap();
+    let news = s.idle().unwrap();
+    assert_eq!(s.snapshot().unwrap().undo_label, undo, "not an undo step");
+    assert!(news.snapshot.is_some(), "the title hears Edited");
+    assert!(s.has_unsaved_changes().unwrap());
+    assert!(
+        overlay(&s).is_empty(),
+        "the new state is folded in: {:?}",
+        overlay(&s)
+    );
+    s.stop().unwrap();
+}
+
 #[test]
 fn a_plugin_without_presets_ignores_the_preset_buttons() {
     let _g = serial();

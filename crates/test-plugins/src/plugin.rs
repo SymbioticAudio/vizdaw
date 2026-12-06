@@ -3,7 +3,7 @@
 
 use crate::{
     BANK_PARAMS, Kind, PARAM_BANK_FIRST, PARAM_GAIN, PARAM_HARD_REALTIME, PARAM_LATENCY,
-    PARAM_RENDER_OFFLINE, PARAM_WIGGLE,
+    PARAM_RENDER_OFFLINE, PARAM_SELF_PRESET, PARAM_WIGGLE,
 };
 use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts,
@@ -15,8 +15,8 @@ use clack_extensions::note_ports::{
     PluginNotePortsImpl,
 };
 use clack_extensions::params::{
-    ParamDisplayWriter, ParamInfo, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams,
-    PluginMainThreadParams, PluginParams,
+    HostParams, ParamDisplayWriter, ParamInfo, ParamInfoFlags, ParamInfoWriter, ParamRescanFlags,
+    PluginAudioProcessorParams, PluginMainThreadParams, PluginParams,
 };
 use clack_extensions::render::{PluginRender, PluginRenderImpl, RenderMode};
 use clack_extensions::state::{PluginState, PluginStateImpl};
@@ -97,6 +97,11 @@ pub struct Shared<'a> {
     offline: AtomicBool,
     /// It declares a hard real-time requirement ([`PARAM_HARD_REALTIME`]).
     hard_realtime: AtomicBool,
+    /// The last [`PARAM_SELF_PRESET`] value written (f64 bits).
+    self_preset: AtomicU64,
+    /// It set its own Gain ([`PARAM_SELF_PRESET`]) and has not told the
+    /// host yet: its main-thread callback does.
+    self_preset_pending: AtomicBool,
 }
 
 /// The bank slot of parameter `id`.
@@ -124,6 +129,8 @@ impl<'a> Shared<'a> {
             bank: std::array::from_fn(|_| AtomicU64::new(0)),
             offline: AtomicBool::new(false),
             hard_realtime: AtomicBool::new(false),
+            self_preset: AtomicU64::new(0),
+            self_preset_pending: AtomicBool::new(false),
         }
     }
 
@@ -155,6 +162,14 @@ impl<'a> Shared<'a> {
                 self.wiggle_pending.store(true, Ordering::Release);
             }
             PARAM_HARD_REALTIME => self.hard_realtime.store(value >= 0.5, Ordering::Relaxed),
+            PARAM_SELF_PRESET => {
+                // A preset it loads itself: Gain changes outside any
+                // gesture, and the host hears of it from the main thread.
+                self.self_preset.store(value.to_bits(), Ordering::Relaxed);
+                self.set_gain(value);
+                self.self_preset_pending.store(true, Ordering::Release);
+                self.host.request_callback();
+            }
             id => {
                 if let Some(slot) = bank_index(id).and_then(|i| self.bank.get(i)) {
                     slot.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
@@ -172,6 +187,7 @@ impl<'a> Shared<'a> {
             PARAM_HARD_REALTIME => Some(f64::from(u8::from(
                 self.hard_realtime.load(Ordering::Relaxed),
             ))),
+            PARAM_SELF_PRESET => Some(f64::from_bits(self.self_preset.load(Ordering::Relaxed))),
             id => bank_index(id)
                 .and_then(|i| self.bank.get(i))
                 .map(|v| f64::from_bits(v.load(Ordering::Relaxed))),
@@ -248,7 +264,20 @@ impl Drop for MainThread<'_> {
     }
 }
 
-impl<'a> PluginMainThread<'a, Shared<'a>> for MainThread<'a> {}
+impl<'a> PluginMainThread<'a, Shared<'a>> for MainThread<'a> {
+    fn on_main_thread(&self) {
+        // [`PARAM_SELF_PRESET`]: its values changed outside a gesture.
+        if self
+            .shared
+            .self_preset_pending
+            .swap(false, Ordering::Acquire)
+        {
+            if let Some(params) = self.host.get_extension::<HostParams>() {
+                params.rescan(&self.host, ParamRescanFlags::VALUES);
+            }
+        }
+    }
+}
 
 fn port(id: u32, name: &[u8], main: bool) -> AudioPortInfo<'_> {
     AudioPortInfo {

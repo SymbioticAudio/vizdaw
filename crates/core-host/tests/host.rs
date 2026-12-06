@@ -2351,6 +2351,34 @@ fn adopting_without_undo_captures_as_a_save_does() {
     drop(engine);
 }
 
+/// An own change read and still in its quiet time is pending (a save
+/// adopts it first); once reported, or once adopted, it is not.
+#[test]
+fn an_own_change_in_its_quiet_time_is_pending_until_reported_or_adopted() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = overlaid();
+    host.set_own_change_quiet(Duration::from_secs(60));
+    assert!(host.pending_own_changes().is_empty(), "nothing yet");
+    own(&script, GAIN, 0.8);
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    assert_eq!(host.pending_own_changes(), vec![id], "read, still quiet");
+    let none = std::collections::BTreeSet::new();
+    assert!(matches!(
+        host.adopt_own_change(&mut hist, id, &none, true),
+        Ok(true)
+    ));
+    assert!(host.pending_own_changes().is_empty(), "adopted");
+    host.set_own_change_quiet(QUIET);
+    own(&script, GAIN, 0.6);
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    assert_eq!(host.pending_own_changes(), vec![id]);
+    assert_eq!(
+        until_own_report(&mut host, &mut engine, &mut be, &hist, song),
+        vec![id]
+    );
+    assert!(host.pending_own_changes().is_empty(), "reported");
+    drop(engine);
+}
+
 #[test]
 fn a_spurious_notice_reports_nothing() {
     let (hist, song, _id, mut host, script) = with_fake();

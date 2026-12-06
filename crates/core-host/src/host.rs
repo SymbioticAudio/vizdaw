@@ -773,6 +773,21 @@ impl PluginHost {
         Ok(changed)
     }
 
+    /// The running instances whose own change (a preset they loaded) was
+    /// read and is still in its quiet time, with no gesture of theirs
+    /// open: what [`IdleReport::own_changes`] will report once they have
+    /// been quiet. A save adopts them first, as their undo step, so the
+    /// saved song and the undo history agree.
+    pub fn pending_own_changes(&self) -> Vec<PluginInstanceId> {
+        self.slots
+            .iter()
+            .filter(|(_, s)| {
+                matches!(&s.state, State::Live(l) if l.own_at.is_some() && l.open.is_empty())
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// Closes instance `id`'s open gesture (its editor window closed): what
     /// it changed so far is reported by the next `idle` or `service`.
     pub fn end_gestures(&mut self, id: PluginInstanceId) {

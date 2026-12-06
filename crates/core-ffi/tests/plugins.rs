@@ -533,3 +533,191 @@ fn a_refused_capture_on_removal_is_reported() {
     assert!(s.plugin_slots().unwrap().iter().all(|r| r.id != first.0));
     s.close().unwrap();
 }
+
+/// Gain (param 0) as the running plug-in reports it.
+fn gain(s: &Session, slot: u64) -> f64 {
+    s.params(slot)
+        .unwrap()
+        .iter()
+        .find(|p| p.id == 0)
+        .unwrap()
+        .value
+}
+
+/// Runs the plugin timer for `ms`.
+fn settle(s: &Session, ms: u64) {
+    let until = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < until {
+        s.idle().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The gain project open and playing, Gain 0.5 committed to its overlay
+/// and saved: (folder, session, slot).
+fn playing_saved_gain() -> (tempfile::TempDir, Arc<Session>, u64) {
+    use vizdaw_ffi::ParamValue;
+    let (dir, path, song, slot_id) = project("vizdaw.test.gain");
+    let s = open(&path);
+    idle_until(&s, |s| slot(s, slot_id).status == SlotStatus::Live);
+    s.play(song).unwrap();
+    idle_until(&s, |s| placeholder_lines(s).is_empty() && playing(s));
+    // An earlier overlay value the plug-in's preset will replace.
+    s.commit_params(slot_id, vec![ParamValue { id: 0, value: 0.5 }])
+        .unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 0.5).abs() < 1e-6);
+    s.save().unwrap();
+    assert!(!s.has_unsaved_changes().unwrap());
+    (dir, s, slot_id)
+}
+
+fn undo_label(s: &Session) -> Option<String> {
+    s.snapshot().unwrap().undo_label
+}
+
+/// B-018: a preset the plug-in loads itself is one undo step, marks the
+/// song edited, is never written back over by a restart, and its undo
+/// brings the old value back.
+#[test]
+fn a_preset_the_plugin_loads_itself_is_one_undo_step_and_never_written_back() {
+    let _g = serial();
+    let (_dir, s, slot_id) = playing_saved_gain();
+    // No undo step and no document change: what the plug-in's own preset does.
+    s.set_param(slot_id, u64::from(test_plugins::PARAM_SELF_PRESET), 1.5)
+        .unwrap();
+    idle_until(&s, |s| {
+        undo_label(s).as_deref() == Some(core_host::OWN_CHANGE_LABEL)
+    });
+    assert!(s.has_unsaved_changes().unwrap(), "Close must ask");
+    assert!((gain(&s, slot_id) - 1.5).abs() < 1e-6);
+    // A restart (latency) never sends 0.5 back.
+    s.set_param(slot_id, u64::from(test_plugins::PARAM_LATENCY), 64.0)
+        .unwrap();
+    for _ in 0..50 {
+        s.idle().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!((gain(&s, slot_id) - 1.5).abs() < 1e-6);
+    // The latency write was not a step: this undoes the preset.
+    s.undo().unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 0.5).abs() < 1e-6);
+    s.redo().unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 1.5).abs() < 1e-6);
+}
+
+/// Task 3 review (a): an own change reported while an edit is open (a
+/// fader drag held past the quiet time) is not lost: it lands as its own
+/// step once the edit ends, after the edit's step.
+#[test]
+fn an_own_change_reported_during_an_open_edit_lands_when_it_ends() {
+    let _g = serial();
+    let (_dir, s, slot_id) = playing_saved_gain();
+    let synth = s.mixer().unwrap().strips[0].id;
+    s.begin_edit("Fader".into()).unwrap();
+    s.set_gain(synth, -9.0).unwrap();
+    s.set_param(slot_id, u64::from(test_plugins::PARAM_SELF_PRESET), 1.5)
+        .unwrap();
+    // Well past the quiet time, the edit still open.
+    let mut problems = Vec::new();
+    let until = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < until {
+        problems.extend(s.idle().unwrap().problems);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!((gain(&s, slot_id) - 1.5).abs() < 1e-6);
+    s.end_edit().unwrap();
+    assert_eq!(
+        undo_label(&s).as_deref(),
+        Some(core_host::OWN_CHANGE_LABEL),
+        "held, then adopted when the edit ended"
+    );
+    problems.extend(s.idle().unwrap().problems);
+    assert!(
+        !problems.iter().any(|p| p.contains("not recorded")),
+        "{problems:?}"
+    );
+    s.undo().unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 0.5).abs() < 1e-6);
+    assert_eq!(undo_label(&s).as_deref(), Some("Fader"), "the edit's step");
+}
+
+/// Task 3 review (b): a save inside the quiet time records the plug-in's
+/// own change as its step first, so the saved song and the undo history
+/// agree; the report that follows makes no second step.
+#[test]
+fn a_save_right_after_a_plugins_own_preset_records_it_and_its_undo_step() {
+    let _g = serial();
+    let (_dir, s, slot_id) = playing_saved_gain();
+    let before = undo_label(&s);
+    s.set_param(slot_id, u64::from(test_plugins::PARAM_SELF_PRESET), 1.5)
+        .unwrap();
+    // The plug-in's notice is read; its quiet time is still running.
+    idle_until(&s, |s| (gain(s, slot_id) - 1.5).abs() < 1e-6);
+    for _ in 0..3 {
+        s.idle().unwrap();
+    }
+    assert_eq!(undo_label(&s), before, "still in its quiet time");
+    s.save().unwrap();
+    assert_eq!(
+        undo_label(&s).as_deref(),
+        Some(core_host::OWN_CHANGE_LABEL),
+        "the save recorded it as a step"
+    );
+    assert!(!s.has_unsaved_changes().unwrap(), "and saved it");
+    // The quiet time ends: nothing more to record.
+    settle(&s, 800);
+    assert!(!s.has_unsaved_changes().unwrap());
+    s.undo().unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 0.5).abs() < 1e-6);
+    assert_eq!(undo_label(&s), before, "one step, undone");
+    assert!(s.has_unsaved_changes().unwrap());
+}
+
+/// An undo inside the quiet time undoes the plug-in's own change, not the
+/// step before it: the change is recorded first, as a save does.
+#[test]
+fn an_undo_right_after_a_plugins_own_preset_undoes_that_preset() {
+    let _g = serial();
+    let (_dir, s, slot_id) = playing_saved_gain();
+    s.set_param(slot_id, u64::from(test_plugins::PARAM_SELF_PRESET), 1.5)
+        .unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 1.5).abs() < 1e-6);
+    for _ in 0..3 {
+        s.idle().unwrap();
+    }
+    s.undo().unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 0.5).abs() < 1e-6);
+    s.redo().unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 1.5).abs() < 1e-6);
+    assert_eq!(undo_label(&s).as_deref(), Some(core_host::OWN_CHANGE_LABEL));
+    // Its quiet time is over: no second step.
+    settle(&s, 800);
+    assert_eq!(undo_label(&s).as_deref(), Some(core_host::OWN_CHANGE_LABEL));
+    s.undo().unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 0.5).abs() < 1e-6);
+}
+
+/// Task 3 review (c): a plug-in that changes its values and back before
+/// its quiet time ends changed nothing: no step, no problem line, and the
+/// song is not edited.
+#[test]
+fn an_own_change_that_changes_nothing_makes_no_step_and_no_problem() {
+    let _g = serial();
+    let (_dir, s, slot_id) = playing_saved_gain();
+    let before = undo_label(&s);
+    let self_preset = u64::from(test_plugins::PARAM_SELF_PRESET);
+    s.set_param(slot_id, self_preset, 1.5).unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 1.5).abs() < 1e-6);
+    s.idle().unwrap();
+    s.set_param(slot_id, self_preset, 0.5).unwrap();
+    idle_until(&s, |s| (gain(s, slot_id) - 0.5).abs() < 1e-6);
+    let mut problems = Vec::new();
+    let until = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < until {
+        problems.extend(s.idle().unwrap().problems);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(undo_label(&s), before, "no step");
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(!s.has_unsaved_changes().unwrap());
+}
