@@ -181,6 +181,8 @@ struct Pending {
     slot: u64,
     model: Box<PluginWindowModel>,
     host: Option<Parked>,
+    /// The trace has said the retry is busy (it says so once).
+    busy_logged: bool,
 }
 
 /// The open plug-in and Built-in Synth windows, and the closes still
@@ -401,9 +403,6 @@ impl PluginWindows {
         let e = self.entries.remove(i);
         if let Subject::Plugin(slot) = e.subject {
             core_host::plugin_trace!("window", "slot={slot} close cause={cause}");
-            if core_host::trace::enabled() {
-                platform::forget_window(slot);
-            }
         }
         let handle = e.handle;
         let Model::Plugin(mut model) = e.model else {
@@ -431,6 +430,7 @@ impl PluginWindows {
                         slot: model.slot(),
                         model,
                         host,
+                        busy_logged: false,
                     });
                 } else {
                     self.kept.extend(host);
@@ -479,12 +479,16 @@ impl PluginWindows {
             match store.document(p.doc) {
                 Some(d) => {
                     let done = p.model.retry_close(d);
-                    core_host::plugin_trace!(
-                        "window",
-                        "slot={} close retried editor={}",
-                        p.slot,
-                        if done { "done" } else { "busy" }
-                    );
+                    // The first busy answer and the final one are traced.
+                    if done || !p.busy_logged {
+                        core_host::plugin_trace!(
+                            "window",
+                            "slot={} close retried editor={}",
+                            p.slot,
+                            if done { "done" } else { "busy" }
+                        );
+                    }
+                    p.busy_logged = true;
                     if done {
                         if let Some(h) = p.host {
                             h.destroy();
@@ -839,7 +843,6 @@ fn attach(token: WindowToken, cx: &mut App) {
         if let (Some(slot), Ok(h)) = (slot, &host)
             && core_host::trace::enabled()
         {
-            platform::note_window(window, slot);
             if let Some(native) = h.native_view() {
                 subs = view::trace_editor_focus(slot, &native.focus_handle(cx), window, cx);
             }
@@ -983,6 +986,16 @@ fn trace_focus(token: WindowToken, handle: AnyWindowHandle, cx: &mut App) {
         });
         if let Some(line) = line {
             core_host::plugin_trace!("window", "slot={slot} {line}");
+            // Focus moved: a view that went blank after it is sampled now.
+            if let Some(d) = app
+                .read(cx)
+                .plugin_windows
+                .entry(token)
+                .and_then(|e| e.host.as_ref())
+                .and_then(EditorHost::describe_view)
+            {
+                core_host::plugin_trace!("window", "slot={slot} view at-focus {d}");
+            }
         }
     }
     let due = app.update(cx, |s, _| {

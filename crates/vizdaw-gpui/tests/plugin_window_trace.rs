@@ -10,8 +10,8 @@ use std::time::Duration;
 use gpui::{TestAppContext, VisualTestContext};
 use mixer_support::{Setup, setup};
 use vizdaw_app::testing::{FakeSession, mixer_fake, slot_row};
-use vizdaw_ffi::EditorSize;
-use vizdaw_gpui::plugin_windows;
+use vizdaw_ffi::{EditorSize, VizError};
+use vizdaw_gpui::plugin_windows::{self, Subject};
 
 /// Insert Gain (10) on the Synth strip, whose editor is 300 x 200 and fixed.
 fn fake() -> FakeSession {
@@ -26,6 +26,12 @@ fn fake() -> FakeSession {
         }),
     );
     f
+}
+
+fn busy() -> VizError {
+    VizError::Busy {
+        message: "busy".into(),
+    }
 }
 
 fn show(s: &mut Setup, slot: u64) -> Option<gpui::AnyWindowHandle> {
@@ -73,4 +79,16 @@ fn the_window_trace_records_open_focus_and_close(cx: &mut TestAppContext) {
     let closed_by = find(opened.max(focus), "window slot=10 close cause=button");
     let closed = find(closed_by, "window slot=10 closed editor=done");
     find(closed, "window slot=10 show window=new");
+
+    // A close that stays busy for many ticks says so once, then its end.
+    let doc = s.doc();
+    s.fake.fail_next("close_editor", busy());
+    s.fake.fail_next("close_editor", busy());
+    s.cx.update(|_, cx| plugin_windows::close_window(doc, Subject::Plugin(10), cx));
+    s.cx.run_until_parked();
+    tick(&mut s);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let count = |needle: &str| text.lines().filter(|l| l.contains(needle)).count();
+    assert_eq!(count("slot=10 close retried editor=busy"), 1, "{text}");
+    assert_eq!(count("slot=10 close retried editor=done"), 1, "{text}");
 }

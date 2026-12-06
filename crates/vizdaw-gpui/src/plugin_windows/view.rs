@@ -186,6 +186,11 @@ impl PluginWindowView {
                 {
                     close(token, "release", cx);
                 }
+                if core_host::trace::enabled()
+                    && let Subject::Plugin(slot) = subject
+                {
+                    super::platform::forget_window(slot);
+                }
             }),
         ];
         window.on_window_should_close(cx, move |_, cx| {
@@ -199,6 +204,9 @@ impl PluginWindowView {
         if core_host::trace::enabled()
             && let Subject::Plugin(slot) = subject
         {
+            // Before the window can become key: its "app key-window" line
+            // says it is ours, and the registry keeps it until release.
+            super::platform::note_window(window, slot);
             subscriptions.extend(trace_focus_listeners(slot, "root", &focus, window, cx));
             // GPUI's own focus-in event for this first focus comes before
             // the listeners above are active, so the call is logged here.

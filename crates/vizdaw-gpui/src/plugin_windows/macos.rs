@@ -161,14 +161,32 @@ impl EditorHost {
     pub(crate) fn describe_view(&self) -> Option<String> {
         MainThreadMarker::new()?;
         let c = &self.container;
-        let v = c.subviews().firstObject()?;
-        let f = v.frame();
-        let cf = c.frame();
-        let layer: Option<Retained<AnyObject>> = unsafe { objc2::msg_send![&*v, layer] };
         let yes_no = |b: bool| if b { "yes" } else { "no" };
+        let subviews = c.subviews();
+        let cf = c.frame();
+        // Sizes are in points (AppKit's), not pixels: the window's scale is
+        // given so the two can be told apart.
+        let scale = c.window().map_or_else(
+            || "none".to_owned(),
+            |w| format!("{}", w.backingScaleFactor()),
+        );
+        let container = format!(
+            "container-pt={}x{}@{},{} container-hidden={} container-in-window={} scale={scale}",
+            cf.size.width,
+            cf.size.height,
+            cf.origin.x,
+            cf.origin.y,
+            yes_no(c.isHidden()),
+            yes_no(c.window().is_some()),
+        );
+        let Some(v) = subviews.firstObject() else {
+            return Some(format!("view none subviews=0 {container}"));
+        };
+        let f = v.frame();
+        let layer: Option<Retained<AnyObject>> = unsafe { objc2::msg_send![&*v, layer] };
         Some(format!(
-            "view=0x{:x} class={} frame={}x{}@{},{} hidden={} hidden-ancestor={} in-window={} \
-             layer={} container={}x{} container-hidden={}",
+            "view=0x{:x} class={} frame-pt={}x{}@{},{} hidden={} hidden-ancestor={} in-window={} \
+             alpha={} layer={} subviews={} {container}",
             Retained::as_ptr(&v) as usize,
             class_name(v.as_ref()),
             f.size.width,
@@ -178,10 +196,9 @@ impl EditorHost {
             yes_no(v.isHidden()),
             yes_no(v.isHiddenOrHasHiddenAncestor()),
             yes_no(v.window().is_some()),
+            v.alphaValue(),
             layer.map_or_else(|| "none".to_owned(), |l| class_name(&l)),
-            cf.size.width,
-            cf.size.height,
-            yes_no(c.isHidden()),
+            subviews.count(),
         ))
     }
 }
