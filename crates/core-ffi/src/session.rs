@@ -2483,11 +2483,30 @@ impl Session {
 
     /// Whether the song has changes a close would lose: the document
     /// differs from the one last opened or saved, a plugin changed its
-    /// own state, or a recording pass is running or still to land (release
-    /// gate B1; next small fixes Task 6). The close and quit prompts ask on
-    /// it; autosave and the snapshot's `dirty` read the document only.
+    /// own state, a recording pass is running or still to land (release
+    /// gate B1; next small fixes Task 6), or a plug-in's own change is not
+    /// a step yet: still in its quiet time, or held for an open edit
+    /// (slice b018 final review Important 2). The close and quit prompts
+    /// ask on it; autosave and the snapshot's `dirty` read the document
+    /// only.
+    ///
+    /// A query only: it adopts nothing. The app polls it, and adopting
+    /// here would end each quiet time early and split a plug-in's burst
+    /// into several steps; a Save from the prompt adopts first.
     pub fn has_unsaved_changes(&self) -> Result<bool, VizError> {
-        ffi_guard(|| Ok(self.lock_inner().asks_before_close()))
+        ffi_guard(|| {
+            let inner = self.lock_inner();
+            if inner.asks_before_close() || !inner.held_own.is_empty() {
+                return Ok(true);
+            }
+            // Busy (a plug-in call on the stack): the own changes can't
+            // be read now; the next poll reads them.
+            let quiet = plugins::with(self.id, |p| {
+                p.is_some_and(|p| !p.pending_own_changes().is_empty())
+            })
+            .unwrap_or(false);
+            Ok(quiet)
+        })
     }
 
     /// Don't Save on a song that is recording (next small fixes Task 6):

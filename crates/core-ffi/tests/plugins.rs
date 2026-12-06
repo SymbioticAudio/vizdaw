@@ -721,3 +721,48 @@ fn an_own_change_that_changes_nothing_makes_no_step_and_no_problem() {
     assert!(problems.is_empty(), "{problems:?}");
     assert!(!s.has_unsaved_changes().unwrap());
 }
+
+/// Final review Important 2: Close or quit right after a plug-in's own
+/// change, inside its quiet time, asks; asking adopts nothing (the app
+/// polls it, and adopting there would split the plug-in's burst).
+#[test]
+fn close_asks_inside_a_plugins_own_change_quiet_time() {
+    let _g = serial();
+    let (_dir, s, slot_id) = playing_saved_gain();
+    let before = undo_label(&s);
+    s.set_param(slot_id, u64::from(test_plugins::PARAM_SELF_PRESET), 1.5)
+        .unwrap();
+    // The plug-in's notice is read; its quiet time is still running.
+    idle_until(&s, |s| (gain(s, slot_id) - 1.5).abs() < 1e-6);
+    for _ in 0..3 {
+        s.idle().unwrap();
+    }
+    assert_eq!(undo_label(&s), before, "still in its quiet time");
+    assert!(s.has_unsaved_changes().unwrap(), "Close must ask");
+    assert_eq!(undo_label(&s), before, "asking adopts nothing");
+    // The quiet time ends: its step lands, still unsaved.
+    idle_until(&s, |s| {
+        undo_label(s).as_deref() == Some(core_host::OWN_CHANGE_LABEL)
+    });
+    assert!(s.has_unsaved_changes().unwrap());
+}
+
+/// Final review Important 2: an own change held while an edit is open
+/// (reported, waiting for the edit's end) makes Close ask.
+#[test]
+fn close_asks_while_a_plugins_own_change_waits_for_an_open_edit() {
+    let _g = serial();
+    let (_dir, s, slot_id) = playing_saved_gain();
+    let before = undo_label(&s);
+    s.begin_edit("Fader".into()).unwrap();
+    s.set_param(slot_id, u64::from(test_plugins::PARAM_SELF_PRESET), 1.5)
+        .unwrap();
+    // Well past the quiet time, the edit still open: reported and held.
+    settle(&s, 900);
+    assert!((gain(&s, slot_id) - 1.5).abs() < 1e-6);
+    assert_eq!(undo_label(&s), before, "held, no step yet");
+    assert!(s.has_unsaved_changes().unwrap(), "Close must ask");
+    s.end_edit().unwrap();
+    assert_eq!(undo_label(&s).as_deref(), Some(core_host::OWN_CHANGE_LABEL));
+    assert!(s.has_unsaved_changes().unwrap());
+}
