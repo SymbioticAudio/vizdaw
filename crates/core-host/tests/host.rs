@@ -17,7 +17,7 @@ use core_model::history::History;
 use core_model::ids::{PluginInstanceId, SeqId};
 use core_model::mixer::{ParamId, PluginFormat, StripKind};
 use core_model::selection::ViewFilter;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SR: f64 = 48_000.0;
 const WAIT: Duration = Duration::from_secs(10);
@@ -505,11 +505,13 @@ use core_host::{
 };
 use core_model::mixer::PluginRef;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const GAIN: ParamId = ParamId(0);
 const OTHER: ParamId = ParamId(1);
+/// The own-change quiet time of the scripted plug-in's hosts.
+const QUIET: Duration = Duration::from_millis(30);
 
 #[derive(Default)]
 struct Script {
@@ -529,6 +531,19 @@ struct Script {
     refresh: AtomicBool,
     /// Every value its processors received, in order.
     received: Mutex<Vec<(ParamId, f64)>>,
+    /// The plug-in posted a "values changed" notice: reported by the next
+    /// `idle` as `params_changed` (B-018).
+    own: AtomicBool,
+    /// It posts that notice for the host's writes too (`set_params`,
+    /// `load_state` and values its processor receives), as some plug-ins
+    /// do.
+    notice_on_write: AtomicBool,
+    /// `save_state` answers empty bytes.
+    empty_state: AtomicBool,
+    /// `Other` is a stepped parameter.
+    stepped_other: AtomicBool,
+    /// Notices `idle` reported.
+    notices: AtomicUsize,
 }
 
 impl Script {
@@ -538,6 +553,18 @@ impl Script {
     fn emit(&self, events: &[ParamEvent]) {
         self.events.lock().unwrap().extend(events.iter().copied());
     }
+    fn notice_for_write(&self) {
+        if self.notice_on_write.load(Ordering::Relaxed) {
+            self.own.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The plug-in changes `p` to `v` itself (a preset it loads): no gesture,
+/// only its "values changed" notice.
+fn own(s: &Script, p: ParamId, v: f64) {
+    s.held.lock().unwrap().insert(p, v);
+    s.own.store(true, Ordering::Relaxed);
 }
 
 fn fake_ref() -> PluginRef {
@@ -595,9 +622,15 @@ impl HostFormat for FakeFormat {
         _prepared: Prepared,
     ) -> Result<Box<dyn PluginInstance>, HostError> {
         *self.0.held.lock().unwrap() = BTreeMap::from([(GAIN, 1.0), (OTHER, 0.0)]);
+        let mut info = fake_info();
+        if self.0.stepped_other.load(Ordering::Relaxed) {
+            for p in info.params.iter_mut().filter(|p| p.id == OTHER) {
+                p.stepped = true;
+            }
+        }
         Ok(Box::new(FakeInstance {
             script: self.0.clone(),
-            info: fake_info(),
+            info,
             active: false,
         }))
     }
@@ -623,6 +656,9 @@ impl AudioProcessor for FakeProcessor {
                 held.insert(c.id, c.value);
                 self.script.received.lock().unwrap().push((c.id, c.value));
             }
+            if !ctx.params_in.is_empty() {
+                self.script.notice_for_write();
+            }
         }
         // The user moves the plugin's own controls.
         while let Some(e) = self.script.events.lock().unwrap().pop_front() {
@@ -638,6 +674,17 @@ impl AudioProcessor for FakeProcessor {
         ProcessStatus::Ok
     }
     fn reset(&mut self) {}
+}
+
+impl FakeInstance {
+    /// Takes the plug-in's "values changed" notice, counting it.
+    fn notice(&self) -> bool {
+        let n = self.script.own.swap(false, Ordering::Relaxed);
+        if n {
+            self.script.notices.fetch_add(1, Ordering::Relaxed);
+        }
+        n
+    }
 }
 
 impl PluginInstance for FakeInstance {
@@ -660,6 +707,9 @@ impl PluginInstance for FakeInstance {
         self.active
     }
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        if self.script.empty_state.load(Ordering::Relaxed) {
+            return Ok(Vec::new());
+        }
         let held = self.script.held.lock().unwrap();
         Ok(held
             .iter()
@@ -674,6 +724,8 @@ impl PluginInstance for FakeInstance {
             let (k, v) = kv.split_once('=').unwrap();
             held.insert(ParamId(k.parse().unwrap()), v.parse().unwrap());
         }
+        drop(held);
+        self.script.notice_for_write();
         Ok(())
     }
     fn set_params(&mut self, values: &[(ParamId, f64)]) -> Result<(), HostError> {
@@ -682,6 +734,8 @@ impl PluginInstance for FakeInstance {
         for (k, v) in values {
             held.insert(*k, *v);
         }
+        drop(held);
+        self.script.notice_for_write();
         Ok(())
     }
     fn param_value(&mut self, id: ParamId) -> Option<f64> {
@@ -700,6 +754,7 @@ impl PluginInstance for FakeInstance {
     fn idle(&mut self) -> InstanceEvents {
         InstanceEvents {
             restart: self.script.restart.swap(false, Ordering::Relaxed),
+            params_changed: self.notice(),
             ..InstanceEvents::default()
         }
     }
@@ -717,14 +772,19 @@ impl PluginInstance for FakeInstance {
 /// The demo with the scripted plugin as an insert on the synth's strip,
 /// loaded (its processor on the shelf, no engine yet).
 fn with_fake() -> (History, SeqId, PluginInstanceId, PluginHost, Arc<Script>) {
+    with_script(Arc::new(Script::default()))
+}
+
+/// [`with_fake`] with a script set up before the plug-in loads.
+fn with_script(script: Arc<Script>) -> (History, SeqId, PluginInstanceId, PluginHost, Arc<Script>) {
     let doc = demo_document().unwrap();
     let song = find_sequence(&doc, "Song").unwrap();
     let mut b = Builder::from_doc(doc);
     let synth = b.strip_of(StripKind::BuiltinSynth).unwrap();
     let id = b.insert(synth, fake_ref()).unwrap();
     let hist = History::new(b.finish());
-    let script = Arc::new(Script::default());
     let mut h = host(4096);
+    h.set_own_change_quiet(QUIET);
     h.add_format(Box::new(FakeFormat(script.clone())));
     h.sync(hist.doc());
     let r = h.wait_ready(WAIT);
@@ -1789,6 +1849,7 @@ fn with_fake_automated(
     }
     let script = Arc::new(Script::default());
     let mut h = host(4096);
+    h.set_own_change_quiet(QUIET);
     h.add_format(Box::new(FakeFormat(script.clone())));
     h.sync(hist.doc());
     let r = h.wait_ready(WAIT);
@@ -2001,4 +2062,446 @@ fn a_bounce_host_renders_its_copies_offline() {
     live.sync(&doc);
     live.wait_ready(WAIT);
     assert_eq!(live.offline_state(gain), None, "a live host never asks");
+}
+
+// B-018: the plug-in's own value changes (a preset it loads itself) are
+// never written back by the host, and are reported for one undo step.
+
+/// Ticks for `span` of real time, 2 ms apart: every own change reported.
+fn own_reports_for(
+    host: &mut PluginHost,
+    engine: &mut Engine,
+    be: &mut OfflineBackend,
+    hist: &History,
+    song: SeqId,
+    span: Duration,
+) -> Vec<PluginInstanceId> {
+    let start = Instant::now();
+    let mut out = Vec::new();
+    while start.elapsed() < span {
+        out.extend(tick(host, engine, be, hist, song).own_changes);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    out
+}
+
+/// Ticks until an own change is reported, 2 s at most: what was reported.
+fn until_own_report(
+    host: &mut PluginHost,
+    engine: &mut Engine,
+    be: &mut OfflineBackend,
+    hist: &History,
+    song: SeqId,
+) -> Vec<PluginInstanceId> {
+    let start = Instant::now();
+    let mut out = Vec::new();
+    while out.is_empty() && start.elapsed() < Duration::from_secs(2) {
+        out.extend(tick(host, engine, be, hist, song).own_changes);
+        if out.is_empty() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    out
+}
+
+/// Ticks until a restarted plug-in is active again and in the engine's
+/// graph, 2 s at most. The tick that finds it ends with the new processor
+/// on the engine's side and no block run since.
+fn until_reloaded(
+    host: &mut PluginHost,
+    engine: &mut Engine,
+    be: &mut OfflineBackend,
+    hist: &History,
+    song: SeqId,
+) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        let r = tick(host, engine, be, hist, song);
+        if r.compiled.is_some_and(|c| c.graph.placeholders.is_empty()) && r.restart.is_empty() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+/// The scripted plug-in with an overlay Gain of 0.5 it holds, playing.
+fn overlaid() -> (
+    History,
+    SeqId,
+    PluginInstanceId,
+    PluginHost,
+    Arc<Script>,
+    Engine,
+    OfflineBackend,
+) {
+    let (mut hist, song, id, mut host, script) = with_fake();
+    let (mut engine, mut be) = engine(&host, 4096);
+    run(
+        &mut hist,
+        MixerCmd::SetPluginParams {
+            slot: id,
+            params: vec![(GAIN, 0.5)],
+        },
+    );
+    host.sync(hist.doc());
+    engine.load(hist.doc(), song).unwrap();
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!(script.held(GAIN), 0.5);
+    (hist, song, id, host, script, engine, be)
+}
+
+#[test]
+fn a_preset_the_plugin_loads_itself_is_never_written_back_on_restart() {
+    let (hist, song, _id, mut host, script, mut engine, mut be) = overlaid();
+    own(&script, GAIN, 0.8);
+    script.received.lock().unwrap().clear();
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    script.restart.store(true, Ordering::Relaxed);
+    assert!(
+        until_reloaded(&mut host, &mut engine, &mut be, &hist, song),
+        "restarted and loaded again"
+    );
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    let received = script.received.lock().unwrap().clone();
+    assert!(
+        !received.contains(&(GAIN, 0.5)),
+        "stale value re-sent: {received:?}"
+    );
+    assert_eq!(script.held(GAIN), 0.8);
+    drop(engine);
+}
+
+#[test]
+fn a_restart_before_the_notice_still_ends_at_the_plugins_value() {
+    let (hist, song, _id, mut host, script, mut engine, mut be) = overlaid();
+    script.received.lock().unwrap().clear();
+    script.restart.store(true, Ordering::Relaxed);
+    assert!(
+        until_reloaded(&mut host, &mut engine, &mut be, &hist, song),
+        "restarted and loaded again"
+    );
+    // The new processor has the host's 0.5 queued and has run no block:
+    // now the plug-in loads its preset and posts its notice.
+    own(&script, GAIN, 0.8);
+    host.service(&mut engine, hist.doc(), song).unwrap();
+    for _ in 0..8 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!(script.held(GAIN), 0.8);
+    let received = script.received.lock().unwrap().clone();
+    assert_eq!(
+        received.iter().rev().find(|(p, _)| *p == GAIN),
+        Some(&(GAIN, 0.8)),
+        "the plug-in's value follows the stale one: {received:?}"
+    );
+    drop(engine);
+}
+
+/// [`overlaid`], then the plug-in loads a preset holding Gain 0.8 itself:
+/// reported once after the quiet time and adopted as one undo step.
+fn adopted() -> (
+    History,
+    SeqId,
+    PluginInstanceId,
+    PluginHost,
+    Arc<Script>,
+    Engine,
+    OfflineBackend,
+) {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = overlaid();
+    script.received.lock().unwrap().clear();
+    own(&script, GAIN, 0.8);
+    let r = tick(&mut host, &mut engine, &mut be, &hist, song);
+    assert!(r.own_changes.is_empty(), "not before the quiet time");
+    assert_eq!(
+        until_own_report(&mut host, &mut engine, &mut be, &hist, song),
+        vec![id]
+    );
+    let received = script.received.lock().unwrap().clone();
+    assert!(
+        received.is_empty(),
+        "nothing queued: its own value is not sent back to it: {received:?}"
+    );
+    assert!(
+        own_reports_for(
+            &mut host,
+            &mut engine,
+            &mut be,
+            &hist,
+            song,
+            Duration::from_millis(100)
+        )
+        .is_empty(),
+        "reported once"
+    );
+    let depth = hist.undo_depth();
+    let none = std::collections::BTreeSet::new();
+    assert!(matches!(
+        host.adopt_own_change(&mut hist, id, &none, true),
+        Ok(true)
+    ));
+    assert_eq!(hist.undo_depth(), depth + 1);
+    assert_eq!(hist.undo_label(), Some(core_host::OWN_CHANGE_LABEL));
+    assert!(gain_params(&hist, id).is_empty());
+    let slot = hist.doc().plugin_slot(id).unwrap();
+    let text =
+        String::from_utf8(hist.doc().state_blob(slot.state.unwrap()).unwrap().to_vec()).unwrap();
+    assert!(text.contains("0=0.8"), "{text}");
+    // Nothing more to adopt: no second step.
+    assert!(matches!(
+        host.adopt_own_change(&mut hist, id, &none, true),
+        Ok(false)
+    ));
+    assert_eq!(hist.undo_depth(), depth + 1);
+    script.sets.lock().unwrap().clear();
+    script.received.lock().unwrap().clear();
+    host.sync(hist.doc());
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!(script.held(GAIN), 0.8);
+    let sets = script.sets.lock().unwrap().clone();
+    assert!(
+        !sets.iter().flatten().any(|(p, _)| *p == GAIN),
+        "no set_params of Gain: {sets:?}"
+    );
+    let received = script.received.lock().unwrap().clone();
+    assert!(
+        !received.iter().any(|(p, _)| *p == GAIN),
+        "nothing sent to Gain: {received:?}"
+    );
+    (hist, song, id, host, script, engine, be)
+}
+
+#[test]
+fn an_own_change_is_reported_once_after_the_quiet_and_adopted_as_one_undo_step() {
+    let (_hist, _song, _id, _host, _script, engine, _be) = adopted();
+    drop(engine);
+}
+
+#[test]
+fn undo_brings_the_old_values_back_and_makes_no_new_step() {
+    let (mut hist, song, _id, mut host, script, mut engine, mut be) = adopted();
+    script.notice_on_write.store(true, Ordering::Relaxed);
+    let depth = hist.undo_depth();
+    let notices = script.notices.load(Ordering::Relaxed);
+    hist.undo().unwrap();
+    host.sync(hist.doc());
+    let span = QUIET * 4;
+    let reports = own_reports_for(&mut host, &mut engine, &mut be, &hist, song, span);
+    assert_eq!(script.held(GAIN), 0.5, "the old value is back");
+    assert!(
+        reports.is_empty(),
+        "no own change after an undo: {reports:?}"
+    );
+    let after_undo = script.notices.load(Ordering::Relaxed);
+    assert!(after_undo > notices, "the plug-in posted notices");
+    hist.redo().unwrap();
+    host.sync(hist.doc());
+    let reports = own_reports_for(&mut host, &mut engine, &mut be, &hist, song, span);
+    assert_eq!(script.held(GAIN), 0.8, "the preset's value is back");
+    assert!(
+        reports.is_empty(),
+        "no own change after a redo: {reports:?}"
+    );
+    assert!(
+        script.notices.load(Ordering::Relaxed) > after_undo,
+        "the plug-in posted notices"
+    );
+    assert_eq!(hist.undo_depth(), depth);
+    drop(engine);
+}
+
+#[test]
+fn adopting_without_undo_captures_as_a_save_does() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = overlaid();
+    own(&script, GAIN, 0.8);
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    let depth = hist.undo_depth();
+    let none = std::collections::BTreeSet::new();
+    assert!(matches!(
+        host.adopt_own_change(&mut hist, id, &none, false),
+        Ok(true)
+    ));
+    assert_eq!(hist.undo_depth(), depth, "no undo step");
+    assert!(gain_params(&hist, id).is_empty());
+    assert_eq!(blob_values(&hist, id).get(&0), Some(&0.8));
+    // Adopted: never reported afterwards.
+    let reports = own_reports_for(&mut host, &mut engine, &mut be, &hist, song, QUIET * 4);
+    assert!(reports.is_empty(), "{reports:?}");
+    assert_eq!(script.held(GAIN), 0.8);
+    drop(engine);
+}
+
+#[test]
+fn a_spurious_notice_reports_nothing() {
+    let (hist, song, _id, mut host, script) = with_fake();
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    let depth = hist.undo_depth();
+    let notices = script.notices.load(Ordering::Relaxed);
+    script.own.store(true, Ordering::Relaxed);
+    let reports = own_reports_for(&mut host, &mut engine, &mut be, &hist, song, QUIET * 4);
+    assert!(reports.is_empty(), "{reports:?}");
+    assert_eq!(script.notices.load(Ordering::Relaxed), notices + 1);
+    assert_eq!(hist.undo_depth(), depth);
+    drop(engine);
+}
+
+#[test]
+fn a_burst_of_own_changes_is_one_report_after_the_quiet() {
+    let (hist, song, id, mut host, script) = with_fake();
+    host.set_own_change_quiet(Duration::from_millis(250));
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    let notices = script.notices.load(Ordering::Relaxed);
+    let mut reports = Vec::new();
+    for k in 1..=10 {
+        own(&script, GAIN, 0.1 * f64::from(k));
+        reports.extend(tick(&mut host, &mut engine, &mut be, &hist, song).own_changes);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(script.notices.load(Ordering::Relaxed), notices + 10);
+    let start = Instant::now();
+    let mut first: Option<Instant> = None;
+    while start.elapsed() < Duration::from_secs(2) {
+        reports.extend(tick(&mut host, &mut engine, &mut be, &hist, song).own_changes);
+        if first.is_none() && !reports.is_empty() {
+            first = Some(Instant::now());
+        }
+        if first.is_some_and(|t| t.elapsed() > Duration::from_millis(300)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(reports, vec![id], "one report for the whole burst");
+    drop(engine);
+}
+
+#[test]
+fn an_automated_parameter_is_never_the_plugins_own_change() {
+    let (hist, song, id, mut host, script) = with_fake_automated(&[GAIN], &[]);
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    // Automation playback moves Gain: no notice of its own, then one.
+    script.held.lock().unwrap().insert(GAIN, 0.4);
+    script.own.store(true, Ordering::Relaxed);
+    let reports = own_reports_for(&mut host, &mut engine, &mut be, &hist, song, QUIET * 4);
+    assert!(reports.is_empty(), "{reports:?}");
+    own(&script, OTHER, 7.0);
+    assert_eq!(
+        until_own_report(&mut host, &mut engine, &mut be, &hist, song),
+        vec![id]
+    );
+    assert_eq!(script.held(GAIN), 0.4, "automation's value is left alone");
+    drop(engine);
+}
+
+#[test]
+fn a_notice_during_an_open_gesture_waits_for_its_end() {
+    let (hist, song, id, mut host, script) = with_fake();
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    script
+        .ui
+        .lock()
+        .unwrap()
+        .extend([ParamEvent::Begin(GAIN), ParamEvent::Value(GAIN, 0.3)]);
+    own(&script, OTHER, 4.0);
+    let start = Instant::now();
+    while start.elapsed() < QUIET * 4 {
+        let r = tick(&mut host, &mut engine, &mut be, &hist, song);
+        assert!(r.gestures.is_empty(), "still open: {:?}", r.gestures);
+        assert!(r.own_changes.is_empty(), "waits for the gesture's end");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    script.ui.lock().unwrap().push_back(ParamEvent::End(GAIN));
+    let mut gestures = Vec::new();
+    let mut owns = Vec::new();
+    let start = Instant::now();
+    let mut n = 0usize;
+    while start.elapsed() < Duration::from_secs(2) {
+        let r = tick(&mut host, &mut engine, &mut be, &hist, song);
+        gestures.extend(r.gestures.into_iter().map(|g| (n, g.values)));
+        owns.extend(r.own_changes.into_iter().map(|o| (n, o)));
+        if owns.first().is_some_and(|(i, _)| n > *i + 20) {
+            break;
+        }
+        n += 1;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(gestures.len(), 1, "{gestures:?}");
+    assert_eq!(gestures[0].1, vec![(GAIN, 0.3)]);
+    assert_eq!(owns.len(), 1, "once: {owns:?}");
+    assert_eq!(owns[0].1, id);
+    assert!(owns[0].0 > gestures[0].0, "{owns:?} {gestures:?}");
+    drop(engine);
+}
+
+#[test]
+fn a_quantised_value_is_not_an_own_change() {
+    let script = Arc::new(Script::default());
+    script.stepped_other.store(true, Ordering::Relaxed);
+    let (mut hist, song, id, mut host, script) = with_script(script);
+    let (mut engine, mut be) = engine(&host, 4096);
+    run(
+        &mut hist,
+        MixerCmd::SetPluginParams {
+            slot: id,
+            params: vec![(OTHER, 2.3)],
+        },
+    );
+    host.sync(hist.doc());
+    engine.load(hist.doc(), song).unwrap();
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!(script.held(OTHER), 2.3);
+    // It rounds the stepped value, and keeps Gain to a few decimals.
+    script.held.lock().unwrap().insert(OTHER, 2.0);
+    script.held.lock().unwrap().insert(GAIN, 1.0005);
+    script.own.store(true, Ordering::Relaxed);
+    let reports = own_reports_for(&mut host, &mut engine, &mut be, &hist, song, QUIET * 4);
+    assert!(reports.is_empty(), "{reports:?}");
+    // A real step is one.
+    own(&script, OTHER, 3.0);
+    assert_eq!(
+        until_own_report(&mut host, &mut engine, &mut be, &hist, song),
+        vec![id]
+    );
+    drop(engine);
+}
+
+#[test]
+fn a_refused_state_makes_no_step_and_changes_nothing() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = overlaid();
+    own(&script, GAIN, 0.8);
+    assert_eq!(
+        until_own_report(&mut host, &mut engine, &mut be, &hist, song),
+        vec![id]
+    );
+    script.empty_state.store(true, Ordering::Relaxed);
+    let depth = hist.undo_depth();
+    let before = hist.doc().clone();
+    let r = host.adopt_own_change(&mut hist, id, &std::collections::BTreeSet::new(), true);
+    assert!(matches!(r, Err(HostError::StateRejected(_))), "{r:?}");
+    assert_eq!(hist.undo_depth(), depth);
+    assert!(!hist.in_transaction());
+    assert_eq!(hist.doc(), &before);
+    // Not recorded, and still not written back.
+    host.sync(hist.doc());
+    for _ in 0..3 {
+        tick(&mut host, &mut engine, &mut be, &hist, song);
+    }
+    assert_eq!(script.held(GAIN), 0.8);
+    drop(engine);
 }

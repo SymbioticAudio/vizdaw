@@ -37,7 +37,9 @@ pub mod trace;
 pub mod vst3;
 
 pub use error::HostError;
-pub use host::{GESTURE_TIMEOUT, Gesture, IdleReport, PluginHost, SlotState};
+pub use host::{
+    GESTURE_TIMEOUT, Gesture, IdleReport, OWN_CHANGE_LABEL, OWN_CHANGE_QUIET, PluginHost, SlotState,
+};
 pub use info::{AudioPortInfo, ParamInfo, PluginInfo, PluginKind, PortRole, Tail};
 pub use instance::{
     AudioProcessor, InstanceEvents, LoadRequest, OfflineRender, ParentView, PluginEditor,

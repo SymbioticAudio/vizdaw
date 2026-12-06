@@ -19,12 +19,14 @@ use crate::vst3::Vst3Format;
 use core_engine::EngineError;
 use core_engine::engine::Engine;
 use core_engine::schedule::CompileReport;
+use core_model::arc_map::ArcMap;
 use core_model::command::{Command, MixerCmd};
 use core_model::document::{DestKind, Document};
 use core_model::history::History;
 use core_model::ids::{PluginInstanceId, SeqId, StateBlobId};
 use core_model::mixer::{ParamId, PluginFormat as Format, PluginRef, PluginSlot};
 use core_model::selection::ViewFilter;
+use core_model::sequence::Sequence;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,6 +80,10 @@ pub struct IdleReport {
     pub reload: bool,
     /// The engine load `PluginHost::service` ran, if any.
     pub compiled: Option<CompileReport>,
+    /// Instances that changed their own values outside a gesture (a preset
+    /// the plug-in loaded) and have been quiet for the quiet time: adopt
+    /// them with `PluginHost::adopt_own_change`.
+    pub own_changes: Vec<PluginInstanceId>,
 }
 
 impl IdleReport {
@@ -91,6 +97,7 @@ impl IdleReport {
         self.params_changed.extend(o.params_changed);
         self.state_dirty.extend(o.state_dirty);
         self.editor_resize.extend(o.editor_resize);
+        self.own_changes.extend(o.own_changes);
         self.reload |= o.reload;
         if o.compiled.is_some() {
             self.compiled = o.compiled;
@@ -114,6 +121,15 @@ pub enum SlotState {
 /// the host closes it (its `End` was lost).
 pub const GESTURE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a plug-in must be quiet after changing its own values before
+/// the change is reported ([`IdleReport::own_changes`]): a burst of changes
+/// is one report (plan b018 Ruling 5).
+pub const OWN_CHANGE_QUIET: Duration = Duration::from_millis(500);
+
+/// The undo step a plug-in's own change becomes
+/// ([`PluginHost::adopt_own_change`]).
+pub const OWN_CHANGE_LABEL: &str = "Change Plugin Settings";
+
 /// What the document wants of a slot.
 #[derive(Clone)]
 struct Want {
@@ -121,15 +137,26 @@ struct Want {
     instrument: bool,
     state: Option<(StateBlobId, Arc<[u8]>)>,
     params: BTreeMap<ParamId, f64>,
+    /// Its parameters some lane of the document automates: never the
+    /// plug-in's own change (plan b018 Ruling 4).
+    automated: BTreeSet<ParamId>,
 }
 
 impl Want {
-    fn of(doc: &Document, slot: &PluginSlot, instrument: bool) -> Want {
+    /// `automated` is the document's automated parameters of every slot
+    /// (one scan per `sync`).
+    fn of(
+        doc: &Document,
+        slot: &PluginSlot,
+        instrument: bool,
+        automated: &BTreeSet<(PluginInstanceId, ParamId)>,
+    ) -> Want {
         Want {
             plugin: slot.plugin.clone(),
             instrument,
             state: slot.state.and_then(|id| doc.state_arc(id).map(|b| (id, b))),
             params: slot.params.iter().map(|(k, v)| (*k, *v)).collect(),
+            automated: core_model::automation::slot_params(automated, slot.id),
         }
     }
 }
@@ -237,6 +264,12 @@ struct Live {
     open: BTreeSet<ParamId>,
     /// When the plugin last reported a parameter event.
     last_event: Option<Instant>,
+    /// The plug-in said its values changed outside a gesture: they are
+    /// read once no gesture of it is open.
+    own_pending: bool,
+    /// When it last changed its own values, until the change is reported
+    /// ([`IdleReport::own_changes`], after the quiet time).
+    own_at: Option<Instant>,
 }
 
 /// A removed instance whose processor is still out.
@@ -267,6 +300,9 @@ struct Refused {
     seq: SeqId,
     block: u32,
 }
+
+/// Every automated plug-in parameter of a document, by slot.
+type Automated = Arc<BTreeSet<(PluginInstanceId, ParamId)>>;
 
 /// A job for the loader thread.
 type Job = (PluginInstanceId, u64, crate::instance::PrepareJob);
@@ -340,6 +376,11 @@ pub struct PluginHost {
     /// `idle` or `service` as `param_events`.
     raw: Vec<(PluginInstanceId, ParamEvent)>,
     gesture_timeout: Duration,
+    own_change_quiet: Duration,
+    /// The document's automated plug-in parameters, with the sequences
+    /// they were read from: `sync` (60 Hz from `service`) scans the events
+    /// again only when the sequences changed.
+    automated: Option<(ArcMap<SeqId, Sequence>, Automated)>,
     shelf: Shelf,
     back_tx: Sender<Returned>,
     back_rx: Receiver<Returned>,
@@ -403,6 +444,8 @@ impl PluginHost {
             ended: Vec::new(),
             raw: Vec::new(),
             gesture_timeout: GESTURE_TIMEOUT,
+            own_change_quiet: OWN_CHANGE_QUIET,
+            automated: None,
             shelf: Shelf::new(),
             back_tx,
             back_rx,
@@ -631,6 +674,105 @@ impl PluginHost {
         self.gesture_timeout = timeout;
     }
 
+    /// How long a plug-in must be quiet after changing its own values
+    /// before the change is reported ([`OWN_CHANGE_QUIET`] by default).
+    pub fn set_own_change_quiet(&mut self, quiet: Duration) {
+        self.own_change_quiet = quiet;
+    }
+
+    /// Takes running instance `id`'s own change (a preset it loaded, a
+    /// reported [`IdleReport::own_changes`]) into the document. Its values
+    /// are read first, as on its notice. With `undo`, one undo step
+    /// [`OWN_CHANGE_LABEL`]: `SetPluginState` with its state, plus
+    /// `SetPluginParams` with the static values of its automated
+    /// parameters and those in `riding`, and of values it does not hold
+    /// yet (the overlay a capture keeps, see [`PluginHost::capture_with`]).
+    /// Without `undo`, a capture, as a save does (no step). Either way the
+    /// host then counts the new state as loaded and the kept values as
+    /// sent: the next `sync` loads and sends nothing.
+    ///
+    /// Returns whether the document changed (with `undo`, no step is made
+    /// when it would not). A command the document refuses (empty or
+    /// too large state) is `HostError::StateRejected`, with the
+    /// transaction aborted and the document unchanged.
+    pub fn adopt_own_change(
+        &mut self,
+        history: &mut History,
+        id: PluginInstanceId,
+        riding: &BTreeSet<ParamId>,
+        undo: bool,
+    ) -> Result<bool, HostError> {
+        let mut automated = core_model::automation::automated_params(history.doc(), id);
+        automated.extend(riding.iter().copied());
+        let Some(Slot { want, state }) = self.slots.get_mut(&id) else {
+            return Err(HostError::NotFound(format!("instance {id} is not loaded")));
+        };
+        let State::Live(live) = state else {
+            return Err(HostError::NotFound(format!("instance {id} is not loaded")));
+        };
+        note_own_values(id, live, &want.params, &automated);
+        // Adopted now: nothing left to report.
+        live.own_pending = false;
+        live.own_at = None;
+        let before = slot_settings(history.doc(), id);
+        if !undo {
+            self.capture_kept(history, id, &automated)?;
+            let changed = slot_settings(history.doc(), id) != before;
+            crate::plugin_trace!(
+                "host",
+                "slot={} own-change adopted undo=false changed={changed}",
+                id.0
+            );
+            return Ok(changed);
+        }
+        let overlay = overlay_of(history.doc(), id);
+        let keep = keep_for(live, overlay.as_ref(), &automated);
+        let bytes = live.inst.save_state()?;
+        let rejected = |e: core_model::ModelError| HostError::StateRejected(e.to_string());
+        history.begin(OWN_CHANGE_LABEL).map_err(rejected)?;
+        let filter = ViewFilter::default();
+        let mut step = history.execute(
+            &Command::Mixer(MixerCmd::SetPluginState {
+                slot: id,
+                bytes: Arc::from(bytes),
+            }),
+            &filter,
+        );
+        if step.is_ok() && !keep.is_empty() {
+            step = history.execute(
+                &Command::Mixer(MixerCmd::SetPluginParams {
+                    slot: id,
+                    params: keep.iter().map(|(p, v)| (*p, *v)).collect(),
+                }),
+                &filter,
+            );
+        }
+        if let Err(e) = step {
+            let _ = history.abort();
+            crate::plugin_trace!("host", "slot={} own-change refused: {e}", id.0);
+            return Err(rejected(e));
+        }
+        let changed = slot_settings(history.doc(), id) != before;
+        if changed {
+            history.commit().map_err(rejected)?;
+        } else {
+            // The document already has it (a save took it): no empty step.
+            history.abort().map_err(rejected)?;
+        }
+        let Some(blob) = history.doc().plugin_slot(id).and_then(|s| s.state) else {
+            return Err(HostError::StateRejected("no state stored".into()));
+        };
+        crate::plugin_trace!(
+            "host",
+            "slot={} own-change adopted undo=true changed={changed} bytes={} keep={}",
+            id.0,
+            history.doc().state_arc(blob).map_or(0, |b| b.len()),
+            map_values(&keep)
+        );
+        adopt_blob(live, want, history, blob, keep);
+        Ok(changed)
+    }
+
     /// Closes instance `id`'s open gesture (its editor window closed): what
     /// it changed so far is reported by the next `idle` or `service`.
     pub fn end_gestures(&mut self, id: PluginInstanceId) {
@@ -734,14 +876,15 @@ impl PluginHost {
     /// state changes to running instances. Returns true when no load is in
     /// progress, i.e. the engine may load `doc` now.
     pub fn sync(&mut self, doc: &Document) -> bool {
+        let automated = self.automated_of(doc);
         let mut wanted: BTreeMap<PluginInstanceId, Want> = BTreeMap::new();
         for d in doc.instruments().values() {
             if let DestKind::PluginInstrument { slot } = &d.kind {
-                wanted.insert(slot.id, Want::of(doc, slot, true));
+                wanted.insert(slot.id, Want::of(doc, slot, true, &automated));
             }
         }
         for (_, slot) in doc.mixer().slots() {
-            wanted.insert(slot.id, Want::of(doc, slot, false));
+            wanted.insert(slot.id, Want::of(doc, slot, false, &automated));
         }
         // Slots that went, or now hold another plugin.
         let gone: Vec<PluginInstanceId> = self
@@ -809,6 +952,19 @@ impl PluginHost {
             self.owed_load = true;
         }
         ready
+    }
+
+    /// The document's automated plug-in parameters (every slot): scanned
+    /// again only when its sequences changed since the last call.
+    fn automated_of(&mut self, doc: &Document) -> Automated {
+        if let Some((seqs, all)) = &self.automated {
+            if seqs.ptr_eq(doc.sequences()) {
+                return all.clone();
+            }
+        }
+        let all = Arc::new(automated_and(doc, &BTreeSet::new()));
+        self.automated = Some((doc.sequences().clone(), all.clone()));
+        all
     }
 
     fn fail(&mut self, id: PluginInstanceId, why: String) {
@@ -1060,6 +1216,8 @@ impl PluginHost {
             gesture: Vec::new(),
             open: BTreeSet::new(),
             last_event: None,
+            own_pending: false,
+            own_at: None,
         });
         // State first, then the overlay (spec §4).
         if let Some((sid, bytes)) = &want.state {
@@ -1206,11 +1364,13 @@ impl PluginHost {
             r.live.inst.deactivate(processor);
             return;
         }
-        let Some((instrument, doc)) = self
-            .slots
-            .get(&id)
-            .map(|s| (s.want.instrument, s.want.params.clone()))
-        else {
+        let Some((instrument, doc, automated)) = self.slots.get(&id).map(|s| {
+            (
+                s.want.instrument,
+                s.want.params.clone(),
+                s.want.automated.clone(),
+            )
+        }) else {
             drop(processor);
             return;
         };
@@ -1241,7 +1401,13 @@ impl PluginHost {
             return;
         }
         // A processor comes back only when the engine dropped it: a
-        // restart or a new configuration. Activate it again.
+        // restart or a new configuration. Activate it again, after reading
+        // what the plug-in holds: a value it changed itself is not sent
+        // back to it stale (plan b018 Ruling 4).
+        if note_own_values(id, &mut live, &doc, &automated) {
+            live.own_at = Some(Instant::now());
+        }
+        live.own_pending = false;
         refresh_values(id, &mut live);
         match self.activate(id, &mut live, instrument) {
             Ok(()) => {
@@ -1280,6 +1446,25 @@ impl PluginHost {
         }
         if ev.params_changed {
             r.params_changed.push(id);
+            live.own_pending = true;
+        }
+        // Its own change (a preset it loaded): read once no gesture of it
+        // is open, and reported once it has been quiet (plan b018 Rulings
+        // 4 and 5). Before a restart below re-sends what the host holds.
+        if live.open.is_empty() && live.own_pending {
+            live.own_pending = false;
+            if note_own_values(id, live, &want.params, &want.automated) {
+                live.own_at = Some(Instant::now());
+            }
+        }
+        if live.open.is_empty()
+            && live
+                .own_at
+                .is_some_and(|t| t.elapsed() >= self.own_change_quiet)
+        {
+            live.own_at = None;
+            crate::plugin_trace!("host", "slot={} own-change reported", id.0);
+            r.own_changes.push(id);
         }
         if ev.state_dirty {
             r.state_dirty.push(id);
@@ -1443,11 +1628,17 @@ impl PluginHost {
     /// Activates the instances parked while a load was refused.
     fn unpark(&mut self, r: &mut IdleReport) {
         for id in std::mem::take(&mut self.parked) {
-            let Some(instrument) = self
+            let Some((instrument, doc, automated)) = self
                 .slots
                 .get(&id)
                 .filter(|s| matches!(&s.state, State::Live(l) if !l.active))
-                .map(|s| s.want.instrument)
+                .map(|s| {
+                    (
+                        s.want.instrument,
+                        s.want.params.clone(),
+                        s.want.automated.clone(),
+                    )
+                })
             else {
                 continue;
             };
@@ -1459,6 +1650,11 @@ impl PluginHost {
                 continue;
             };
             crate::plugin_trace!("host", "slot={} restart reason=unpark", id.0);
+            // A re-activation too: what it changed itself is not sent back.
+            if note_own_values(id, &mut live, &doc, &automated) {
+                live.own_at = Some(Instant::now());
+            }
+            live.own_pending = false;
             refresh_values(id, &mut live);
             match self.activate(id, &mut live, instrument) {
                 Ok(()) => {
@@ -1548,41 +1744,9 @@ impl PluginHost {
         let State::Live(live) = state else {
             return Err(HostError::NotFound(format!("instance {id} is not loaded")));
         };
-        // Asked before the state is taken: what it will not hold. That is
-        // what the instance says (a VST3's values before its first block)
-        // and what the host queued to a processor that no processed block
-        // has carried (the engine stopped, no device, a quick save). Also
-        // while inactive: an instance parked after a refused load still
-        // has the queue its last processor never drained; while inactive,
-        // values go through `set_params` and never touch it.
-        let mut unsaved: BTreeSet<ParamId> = live.inst.unsaved_params().into_iter().collect();
-        unsaved.extend(live.params.undelivered());
+        let overlay = overlay_of(history.doc(), id);
+        let keep = keep_for(live, overlay.as_ref(), automated);
         let bytes = live.inst.save_state()?;
-        let overlay = history.doc().plugin_slot(id).map(|s| &s.params);
-        let mut keep: BTreeMap<ParamId, f64> = automated
-            .iter()
-            .copied()
-            .filter_map(|p| {
-                let before = live.base.get(&p).copied()?;
-                let static_value = overlay.and_then(|o| o.get(&p)).copied();
-                Some((p, static_value.unwrap_or(before)))
-            })
-            .filter(|(_, v)| v.is_finite())
-            .collect();
-        // A value the plugin was given but its state does not hold yet
-        // stays in the overlay too: the value the host sent (overlay,
-        // `set_param` or gesture values are in `sent`), else the base it
-        // went back to when an overlay entry went away. Never the
-        // plugin's own reading, which may be a value since removed.
-        for p in unsaved {
-            if keep.contains_key(&p) {
-                continue;
-            }
-            let v = live.sent.get(&p).or_else(|| live.base.get(&p)).copied();
-            if let Some(v) = v.filter(|v| v.is_finite()) {
-                keep.insert(p, v);
-            }
-        }
         crate::plugin_trace!(
             "host",
             "slot={} capture bytes={} keep={}",
@@ -1593,19 +1757,7 @@ impl PluginHost {
         let blob = history
             .capture_state_keeping(id, &bytes, &keep)
             .map_err(|e| HostError::StateRejected(e.to_string()))?;
-        live.applied_state = Some(blob);
-        live.applied_bytes = history.doc().state_arc(blob);
-        // The overlay, and values the document had not caught up with, are
-        // now part of the state; a kept parameter's are not.
-        let sent = std::mem::take(&mut live.sent);
-        live.base
-            .extend(sent.into_iter().filter(|(p, _)| !keep.contains_key(p)));
-        live.pending.clear();
-        // The document's overlay; as sent, so `apply_want` leaves what the
-        // plugin plays alone.
-        live.sent.clone_from(&keep);
-        want.state = history.doc().state_arc(blob).map(|b| (blob, b));
-        want.params = keep;
+        adopt_blob(live, want, history, blob, keep);
         Ok(blob)
     }
 
@@ -1745,6 +1897,211 @@ fn push(l: &mut Live, param: ParamId, value: f64) -> bool {
     } else {
         l.inst.set_params(&[(param, value)]).is_ok()
     }
+}
+
+/// What a capture keeps in the overlay of `live` (spec §7, plan 5e-1
+/// Ruling 15, Task 9b; see [`PluginHost::capture_with`]): each parameter
+/// in `automated` it lists, at its static value (its `overlay` entry, else
+/// its value before the overlay), and each value it does not hold yet.
+/// Call it before its state is taken.
+fn keep_for(
+    live: &mut Live,
+    overlay: Option<&BTreeMap<ParamId, f64>>,
+    automated: &BTreeSet<ParamId>,
+) -> BTreeMap<ParamId, f64> {
+    // Asked before the state is taken: what it will not hold. That is
+    // what the instance says (a VST3's values before its first block)
+    // and what the host queued to a processor that no processed block
+    // has carried (the engine stopped, no device, a quick save). Also
+    // while inactive: an instance parked after a refused load still
+    // has the queue its last processor never drained; while inactive,
+    // values go through `set_params` and never touch it.
+    let mut unsaved: BTreeSet<ParamId> = live.inst.unsaved_params().into_iter().collect();
+    unsaved.extend(live.params.undelivered());
+    let mut keep: BTreeMap<ParamId, f64> = automated
+        .iter()
+        .copied()
+        .filter_map(|p| {
+            let before = live.base.get(&p).copied()?;
+            let static_value = overlay.and_then(|o| o.get(&p)).copied();
+            Some((p, static_value.unwrap_or(before)))
+        })
+        .filter(|(_, v)| v.is_finite())
+        .collect();
+    // A value the plugin was given but its state does not hold yet
+    // stays in the overlay too: the value the host sent (overlay,
+    // `set_param` or gesture values are in `sent`), else the base it
+    // went back to when an overlay entry went away. Never the
+    // plugin's own reading, which may be a value since removed.
+    for p in unsaved {
+        if keep.contains_key(&p) {
+            continue;
+        }
+        let v = live.sent.get(&p).or_else(|| live.base.get(&p)).copied();
+        if let Some(v) = v.filter(|v| v.is_finite()) {
+            keep.insert(p, v);
+        }
+    }
+    keep
+}
+
+/// After state blob `blob` holding `live`'s state, with overlay `keep`,
+/// went into the document: the host counts it as loaded, and `keep` as
+/// sent, so `apply_want` neither loads it again nor sends anything.
+fn adopt_blob(
+    live: &mut Live,
+    want: &mut Want,
+    history: &History,
+    blob: StateBlobId,
+    keep: BTreeMap<ParamId, f64>,
+) {
+    live.applied_state = Some(blob);
+    live.applied_bytes = history.doc().state_arc(blob);
+    // The overlay, and values the document had not caught up with, are
+    // now part of the state; a kept parameter's are not.
+    let sent = std::mem::take(&mut live.sent);
+    live.base
+        .extend(sent.into_iter().filter(|(p, _)| !keep.contains_key(p)));
+    live.pending.clear();
+    // The document's overlay; as sent, so `apply_want` leaves what the
+    // plugin plays alone.
+    live.sent.clone_from(&keep);
+    want.state = history.doc().state_arc(blob).map(|b| (blob, b));
+    want.params = keep;
+}
+
+/// Slot `id`'s overlay in `doc`.
+fn overlay_of(doc: &Document, id: PluginInstanceId) -> Option<BTreeMap<ParamId, f64>> {
+    doc.plugin_slot(id)
+        .map(|s| s.params.iter().map(|(k, v)| (*k, *v)).collect())
+}
+
+/// Slot `id`'s saved settings in `doc`: its state blob and its overlay.
+type Settings = (Option<StateBlobId>, Vec<(ParamId, f64)>);
+
+fn slot_settings(doc: &Document, id: PluginInstanceId) -> Option<Settings> {
+    doc.plugin_slot(id)
+        .map(|s| (s.state, s.params.iter().map(|(k, v)| (*k, *v)).collect()))
+}
+
+/// Whether a plug-in holding `held` holds `v` (plan b018 Ruling 4): for a
+/// stepped parameter, rounded; for any other, within 1e-4 of its range
+/// (`range`), or equal to single precision.
+fn same_value(held: f64, v: f64, stepped: bool, range: f64) -> bool {
+    if stepped {
+        return held.round() == v.round();
+    }
+    holds(held, v) || (held - v).abs() <= 1e-4 * range.abs()
+}
+
+/// Reads what `l`'s plug-in holds and takes any difference from what the
+/// host believes it holds (its overlay value in `sent`, else its `base`
+/// value) as the plug-in's own change (plan b018 Ruling 4): a preset it
+/// loaded itself. Parameters in `automated`, values queued and not yet
+/// delivered, and values it says it does not hold yet are never read. An
+/// overlay parameter's value becomes sent, and pending until the document
+/// (`doc`, its overlay) has a newer edit of it, so `apply_want` and a
+/// re-activation leave it alone. While active and while the queue still
+/// carries a value, it is also queued (as a value the plug-in holds), so a
+/// stale value in the queue is followed by it; otherwise the plug-in is
+/// not sent its own value back. Any other parameter's becomes its base.
+/// Main thread only, on its notice or before a re-activation; never
+/// polled. True when it found a difference.
+fn note_own_values(
+    id: PluginInstanceId,
+    l: &mut Live,
+    doc: &BTreeMap<ParamId, f64>,
+    automated: &BTreeSet<ParamId>,
+) -> bool {
+    let mut skip: BTreeSet<ParamId> = l.inst.unsaved_params().into_iter().collect();
+    skip.extend(l.params.undelivered());
+    skip.extend(automated.iter().copied());
+    let params: Vec<(ParamId, bool, f64)> = l
+        .inst
+        .info()
+        .params
+        .iter()
+        .filter(|p| !skip.contains(&p.id))
+        .map(|p| (p.id, p.stepped, p.max - p.min))
+        .collect();
+    // (parameter, what the host believed, what it holds, in the overlay)
+    let mut changes: Vec<(ParamId, f64, f64, bool)> = Vec::new();
+    for (p, stepped, range) in params {
+        let Some(believed) = l.sent.get(&p).or_else(|| l.base.get(&p)).copied() else {
+            continue;
+        };
+        let Some(held) = l.inst.param_value(p).filter(|v| v.is_finite()) else {
+            continue;
+        };
+        if !believed.is_finite() || same_value(held, believed, stepped, range) {
+            continue;
+        }
+        let overlay = l.sent.contains_key(&p) || doc.contains_key(&p);
+        changes.push((p, believed, held, overlay));
+    }
+    if changes.is_empty() {
+        return false;
+    }
+    crate::plugin_trace!(
+        "host",
+        "slot={} own-change values={}",
+        id.0,
+        own_values(&changes)
+    );
+    // Only a value still in the queue can be stale: with none, the plug-in
+    // is never sent its own value (it may be moving it).
+    let follow = l.active && l.params.carrying();
+    let mut queue = Vec::new();
+    for &(p, _, held, overlay) in &changes {
+        if overlay {
+            l.sent.insert(p, held);
+            l.pending.insert(
+                p,
+                Pending {
+                    value: held,
+                    doc: doc.get(&p).copied(),
+                },
+            );
+            if follow {
+                queue.push((p, held));
+            }
+        } else {
+            l.base.insert(p, held);
+        }
+    }
+    if !queue.is_empty() {
+        crate::plugin_trace!(
+            "host",
+            "slot={} write cause=own-change params={}",
+            id.0,
+            trace::values(&queue)
+        );
+        // Queued as held: the plug-in holds it already, it only has to
+        // follow a stale value the queue may still carry.
+        for (p, v) in queue {
+            l.params.send_held(p, v);
+        }
+    }
+    true
+}
+
+/// Own changes as trace values: `[3:0.5->0.8]`, at most 32 (only built
+/// inside `plugin_trace!`).
+fn own_values(c: &[(ParamId, f64, f64, bool)]) -> String {
+    use std::fmt::Write as _;
+    const MAX: usize = 32;
+    let mut s = String::from("[");
+    for (i, (p, old, new, _)) in c.iter().take(MAX).enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "{}:{old}->{new}", p.0);
+    }
+    s.push(']');
+    if c.len() > MAX {
+        let _ = write!(s, " +{} more", c.len() - MAX);
+    }
+    s
 }
 
 /// The address of a processor, which identifies it while it is out.

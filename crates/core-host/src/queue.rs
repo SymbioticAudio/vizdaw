@@ -98,6 +98,12 @@ impl ParamSender {
         self.latest.retain(|_, n| *n > delivered);
         self.latest.keys().copied().collect()
     }
+
+    /// Whether any value sent here (either way) has not reached the
+    /// processor yet: the queue may still carry it.
+    pub fn carrying(&self) -> bool {
+        self.delivered.load(Ordering::Acquire) < self.sent
+    }
 }
 
 impl ParamReceiver {
