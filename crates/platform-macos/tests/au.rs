@@ -426,3 +426,40 @@ fn a_preset_the_host_loads_is_not_the_units_own() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// Final review Important 1: a preset the unit loads itself marks its
+/// state for saving even when it changes no parameter value (a name, or
+/// state outside its parameters), so Close asks; the host's own preset
+/// load and state restore mark nothing.
+#[test]
+fn a_preset_the_unit_loads_itself_marks_its_state_even_with_no_value_change() {
+    let mut inst = load(DISTORTION);
+    let bytes = inst.save_state().unwrap();
+    let _ = inst.idle();
+    // The host's own loads: nothing to mark.
+    inst.load_preset(1).unwrap();
+    inst.load_state(&bytes).unwrap();
+    inst.load_preset(1).unwrap();
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        assert!(!inst.idle().state_dirty, "the host's own load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ids: Vec<ParamId> = inst.info().params.iter().map(|p| p.id).collect();
+    let values = |inst: &mut AuInstance| -> Vec<Option<f64>> {
+        ids.iter().map(|id| inst.param_value(*id)).collect()
+    };
+    let before = values(&mut inst);
+    // The same preset again, from outside the host's load path: no value
+    // changes.
+    inst.simulate_own_preset(1);
+    let until = Instant::now() + Duration::from_millis(300);
+    let mut dirty = false;
+    while Instant::now() < until && !dirty {
+        dirty = inst.idle().state_dirty;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(values(&mut inst), before, "no value changed");
+    assert!(dirty, "the unit's own preset marks its state");
+    assert!(!inst.idle().state_dirty, "reported once");
+}

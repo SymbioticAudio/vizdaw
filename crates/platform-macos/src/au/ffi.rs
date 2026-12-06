@@ -201,6 +201,13 @@ pub(crate) struct Notices {
     /// changed (`AuInstance::idle` reports and clears it; the host's own
     /// state and preset loads clear it after their call).
     pub(crate) state: AtomicBool,
+    /// The unit posted `PresentPreset` or `CurrentPreset`: a preset it
+    /// loaded itself, which may change state no parameter value shows (a
+    /// name, or state outside its parameters), so its state is to be saved
+    /// (`AuInstance::idle` reports it as `state_dirty` and clears it; the
+    /// host's own state and preset loads, and its activation, clear it
+    /// after their call). Final review Important 1, slice b018.
+    pub(crate) preset: AtomicBool,
     /// Notices of each [`WATCHED`] property that arrived off the main
     /// thread, not traced yet (`AuInstance::idle` traces and clears them).
     pub(crate) counts: [AtomicU32; WATCHED.len()],
@@ -1068,7 +1075,8 @@ unsafe extern "C" {
 /// AudioToolbox may call it on the audio thread (LastRenderError is posted
 /// from render, and a unit may post others there), so it must stay
 /// real-time safe up to the main-thread check: before that check it only
-/// sets the latency or state flag and finds the property in fixed tables.
+/// sets the latency, state or preset flag and finds the property in fixed
+/// tables.
 /// Off the main thread it never traces: it bumps the property's atomic
 /// count (only while the trace is on), and `AuInstance::idle` traces the
 /// count later on the main thread. No formatting, allocation, lock or file I/O
@@ -1088,6 +1096,9 @@ unsafe extern "C-unwind" fn property_changed(
     }
     if STATE_NOTICES.contains(&id) {
         notices.state.store(true, Ordering::Release);
+    }
+    if id == kAudioUnitProperty_PresentPreset || id == kAudioUnitProperty_CurrentPreset {
+        notices.preset.store(true, Ordering::Release);
     }
     let Some(i) = WATCHED.iter().position(|(p, _)| *p == id) else {
         return;

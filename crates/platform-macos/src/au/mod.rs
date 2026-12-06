@@ -680,8 +680,8 @@ impl AuInstance {
     }
 
     /// Acts like the plugin's own UI changing parameter `id` (begin
-    /// gesture, value, end gesture). For tests: Apple's built-in units have
-    /// no scriptable UI.
+    /// gesture, value, end gesture). For tests: the system's built-in units
+    /// have no scriptable UI.
     pub fn simulate_ui_gesture(&self, id: ParamId, value: f64) {
         if let Ok(id) = u32::try_from(id.0) {
             ffi::ui_gesture(&self.unit, id, value as f32);
@@ -692,8 +692,8 @@ impl AuInstance {
     /// preset is set through `PresentPreset`, as a unit's view or its own
     /// preset code does, and none of the host's bookkeeping for its own
     /// loads runs, so the unit's notice stands (plan b018). For tests:
-    /// Apple's built-in units have no scriptable UI. An index past the
-    /// list does nothing.
+    /// the system's built-in units have no scriptable UI. An index past
+    /// the list does nothing.
     pub fn simulate_own_preset(&self, index: usize) {
         if let Some((number, name)) = self.unit.factory_presets().get(index) {
             let _ = self.unit.set_present_preset(*number, name);
@@ -766,6 +766,10 @@ impl PluginInstance for AuInstance {
         // Initializing may itself post a latency notification: what matters
         // is a change after this point (`read_info` reads the latency next).
         self.notices.latency.store(false, Ordering::Release);
+        // As for latency: a preset notice the initialization posted is the
+        // host's own, not a preset the unit loaded (it would mark a song
+        // just opened as edited).
+        self.notices.preset.store(false, Ordering::Release);
         self.config = Some((sample_rate, max_frames));
         self.transport.set_rate(sample_rate);
         self.read_info();
@@ -817,6 +821,7 @@ impl PluginInstance for AuInstance {
         // unit's own change (plan b018 Ruling 7). Late ones (a bridged
         // unit) find the values the host just read and make no step.
         self.notices.state.store(false, Ordering::Release);
+        self.notices.preset.store(false, Ordering::Release);
         plugin_trace!(
             "au",
             "slot={} write ClassInfo bytes={} result={}",
@@ -882,6 +887,10 @@ impl PluginInstance for AuInstance {
             // A state notice (a preset the unit loaded itself): the host
             // reads its values and adopts what differs (plan b018).
             params_changed: self.notices.state.swap(false, Ordering::AcqRel),
+            // A preset it loaded itself is to be saved even when it
+            // changed no value the host can read (a name, or state outside
+            // its parameters), so Close asks (final review Important 1).
+            state_dirty: self.notices.preset.swap(false, Ordering::AcqRel),
             ..InstanceEvents::default()
         }
     }
@@ -926,6 +935,7 @@ impl PluginInstance for AuInstance {
         let set = self.unit.set_present_preset(*number, name);
         // As for `load_state`: the host's own load (plan b018 Ruling 7).
         self.notices.state.store(false, Ordering::Release);
+        self.notices.preset.store(false, Ordering::Release);
         set.map_err(HostError::StateRejected)?;
         // The notices the load causes are the host's own (pre-flight I2):
         // note each watched value the load changed as written, so they are
