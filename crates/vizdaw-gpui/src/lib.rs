@@ -443,6 +443,9 @@ pub fn run() {
         println!("{line}");
         return;
     }
+    // The plug-in trace, only with `VIZDAW_TRACE_PLUGINS=1` (plan b018
+    // Ruling 1): before anything loads a plug-in.
+    core_host::trace::start_from_env(&vizdaw_app::about::title());
     let options = control::LaunchOptions::from_env();
     let app = platform_application();
     let mut requests = open_files::listen(&app);

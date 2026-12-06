@@ -3,7 +3,7 @@
 //!
 //! | id | what it does |
 //! |---|---|
-//! | `vizdaw.test.gain` | stereo gain (param 0) with a configurable latency (param 1, restarts); param 2 "Wiggle" makes it perform a UI-style gesture setting Gain; state round-trips both values; CLAP `render`, with unlisted test switches 3 (reads the offline mode) and 4 (declares a hard real-time requirement) |
+//! | `vizdaw.test.gain` | stereo gain (param 0) with a configurable latency (param 1, restarts); param 2 "Wiggle" makes it perform a UI-style gesture setting Gain; state round-trips both values; CLAP `render`, with unlisted test switches 3 (reads the offline mode), 4 (declares a hard real-time requirement) and 5 (sets its own Gain outside a gesture, as a preset it loads itself, and tells the host through `params.rescan(VALUES)`) |
 //! | `vizdaw.test.ducker` | main × (1 − min(1, peak(sidechain))) per block; sidechain on input port 1 |
 //! | `vizdaw.test.synth4` | instrument with 4 stereo outputs: notes on MIDI channel k sound on output k |
 //! | `vizdaw.test.nan` | writes NaN into every block |
@@ -139,6 +139,13 @@ pub const PARAM_RENDER_OFFLINE: u32 = 3;
 /// Test switch, not in the gain plugin's parameter list: set it to 1 (while
 /// inactive) and the gain plugin declares a hard real-time requirement.
 pub const PARAM_HARD_REALTIME: u32 = 4;
+/// Test switch, not in the gain plugin's parameter list: a write of `v`
+/// makes the gain plugin set its own Gain to `v`, outside any gesture, as
+/// a preset it loads itself does, then tell the host its values changed
+/// (CLAP `params.rescan(VALUES)`, from its main thread through
+/// `request_callback` when the write arrives on the audio thread). Reads
+/// the last `v` written.
+pub const PARAM_SELF_PRESET: u32 = 5;
 /// The bank plugin's first parameter id (0 … 1, default 0).
 pub const PARAM_BANK_FIRST: u32 = 100;
 /// How many parameters the bank plugin has (ids `PARAM_BANK_FIRST..+24`).

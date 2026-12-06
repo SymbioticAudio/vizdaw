@@ -5,7 +5,7 @@
 
 use block2::RcBlock;
 use core_host::OfflineRender;
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::{Allocated, Retained, Weak};
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{MainThreadMarker, msg_send};
 use objc2_audio_toolbox::{
@@ -19,13 +19,16 @@ use objc2_audio_toolbox::{
     AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitPropertyID, AudioUnitRender,
     AudioUnitRenderActionFlags, AudioUnitReset, AudioUnitScope, AudioUnitSetParameter,
     AudioUnitSetProperty, AudioUnitUninitialize, HostCallbackInfo, MusicDeviceMIDIEvent,
-    kAudioUnitErr_InvalidProperty, kAudioUnitErr_PropertyNotWritable, kAudioUnitProperty_ClassInfo,
-    kAudioUnitProperty_CocoaUI, kAudioUnitProperty_ElementCount, kAudioUnitProperty_FactoryPresets,
-    kAudioUnitProperty_HostCallbacks, kAudioUnitProperty_Latency,
+    kAudioUnitErr_InvalidProperty, kAudioUnitErr_PropertyNotWritable,
+    kAudioUnitProperty_BypassEffect, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI,
+    kAudioUnitProperty_CurrentPreset, kAudioUnitProperty_ElementCount,
+    kAudioUnitProperty_FactoryPresets, kAudioUnitProperty_HostCallbacks,
+    kAudioUnitProperty_LastRenderError, kAudioUnitProperty_Latency,
     kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_OfflineRender,
     kAudioUnitProperty_ParameterInfo, kAudioUnitProperty_ParameterList,
-    kAudioUnitProperty_PresentPreset, kAudioUnitProperty_RequestViewController,
-    kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat,
+    kAudioUnitProperty_ParameterValueStrings, kAudioUnitProperty_PresentPreset,
+    kAudioUnitProperty_RequestViewController, kAudioUnitProperty_SetRenderCallback,
+    kAudioUnitProperty_StreamFormat, kAudioUnitProperty_SupportedNumChannels,
     kAudioUnitProperty_TailTime, kAudioUnitScope_Global,
 };
 use objc2_core_audio_types::{
@@ -41,7 +44,7 @@ use objc2_core_foundation::{
 use std::ffi::CString;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -142,8 +145,79 @@ pub(crate) fn find(kind: u32, subtype: u32, manufacturer: u32) -> Option<Compone
 /// An open AudioUnit instance; disposed on drop.
 pub(crate) struct Unit {
     unit: AudioUnit,
-    /// Latency-change flag the property listener sets (its refcon).
-    latency_flag: Option<Arc<AtomicBool>>,
+    /// What the property listener sets (its refcon), kept alive until the
+    /// unit is disposed, which removes the listener.
+    notices: Option<Arc<Notices>>,
+}
+
+/// The properties the listener watches, by AudioToolbox constant, with the
+/// names the plug-in trace gives them. Latency (it restarts the unit) and
+/// the [`STATE_NOTICES`] are watched always; the rest only while the trace
+/// is on at load.
+pub(crate) const WATCHED: [(AudioUnitPropertyID, &str); 14] = [
+    (kAudioUnitProperty_ClassInfo, "ClassInfo"),
+    (kAudioUnitProperty_ParameterList, "ParameterList"),
+    (kAudioUnitProperty_ParameterInfo, "ParameterInfo"),
+    (kAudioUnitProperty_StreamFormat, "StreamFormat"),
+    (kAudioUnitProperty_ElementCount, "ElementCount"),
+    (kAudioUnitProperty_Latency, "Latency"),
+    (
+        kAudioUnitProperty_SupportedNumChannels,
+        "SupportedNumChannels",
+    ),
+    (
+        kAudioUnitProperty_ParameterValueStrings,
+        "ParameterValueStrings",
+    ),
+    (kAudioUnitProperty_TailTime, "TailTime"),
+    (kAudioUnitProperty_BypassEffect, "BypassEffect"),
+    (kAudioUnitProperty_LastRenderError, "LastRenderError"),
+    (kAudioUnitProperty_CurrentPreset, "CurrentPreset"),
+    (kAudioUnitProperty_PresentPreset, "PresentPreset"),
+    (kAudioUnitProperty_OfflineRender, "OfflineRender"),
+];
+
+/// The properties a unit posts when its state changed outside the host's
+/// own writes (a preset it loaded itself, from its view or its own preset
+/// code): its "values changed" signal (plan b018). Watched always.
+pub(crate) const STATE_NOTICES: [AudioUnitPropertyID; 4] = [
+    kAudioUnitProperty_PresentPreset,
+    kAudioUnitProperty_CurrentPreset,
+    kAudioUnitProperty_ClassInfo,
+    kAudioUnitProperty_ParameterList,
+];
+
+/// What a unit's notices leave for the main thread: shared by the property
+/// listener, the parameter listener and the editor. Atomics only, so the
+/// property listener can touch it on the audio thread.
+#[derive(Debug, Default)]
+pub(crate) struct Notices {
+    /// The slot the trace names the unit by
+    /// ([`core_host::PluginInstance::set_trace_slot`]).
+    pub(crate) slot: AtomicU64,
+    /// The unit reported a latency change.
+    pub(crate) latency: AtomicBool,
+    /// The unit posted one of the [`STATE_NOTICES`]: its values may have
+    /// changed (`AuInstance::idle` reports and clears it; the host's own
+    /// state and preset loads clear it after their call).
+    pub(crate) state: AtomicBool,
+    /// The unit posted `PresentPreset` or `CurrentPreset`: a preset it
+    /// loaded itself, which may change state no parameter value shows (a
+    /// name, or state outside its parameters), so its state is to be saved
+    /// (`AuInstance::idle` reports it as `state_dirty` and clears it; the
+    /// host's own state and preset loads, and its activation, clear it
+    /// after their call). Final review Important 1, slice b018.
+    pub(crate) preset: AtomicBool,
+    /// Notices of each [`WATCHED`] property that arrived off the main
+    /// thread, not traced yet (`AuInstance::idle` traces and clears them).
+    pub(crate) counts: [AtomicU32; WATCHED.len()],
+}
+
+impl Notices {
+    /// The trace slot.
+    pub(crate) fn slot(&self) -> u64 {
+        self.slot.load(Ordering::Relaxed)
+    }
 }
 
 // SAFETY: an AudioUnit may be used from several threads: the render thread
@@ -173,7 +247,7 @@ pub(crate) fn instantiate_v2(c: Component) -> Result<Unit, String> {
     })?;
     Ok(Unit {
         unit,
-        latency_flag: None,
+        notices: None,
     })
 }
 
@@ -237,7 +311,7 @@ pub(crate) fn instantiate_async(
     }
     Ok(Unit {
         unit: unit as AudioUnit,
-        latency_flag: None,
+        notices: None,
     })
 }
 
@@ -529,22 +603,36 @@ impl Unit {
         .unwrap_or(0.0)
     }
 
-    /// Sets `flag` whenever the unit reports a latency change.
-    pub(crate) fn watch_latency(&mut self, flag: Arc<AtomicBool>) -> Result<(), String> {
-        let refcon = Arc::as_ptr(&flag).cast_mut().cast::<c_void>();
-        // SAFETY: `refcon` points at the flag, which `self` keeps alive
-        // (`latency_flag`) until the unit is disposed, which removes the
-        // listener.
-        os("AudioUnitAddPropertyListener", unsafe {
-            AudioUnitAddPropertyListener(
-                self.unit,
-                kAudioUnitProperty_Latency,
-                Some(latency_changed),
-                refcon,
-            )
-        })?;
-        self.latency_flag = Some(flag);
-        Ok(())
+    /// Listens for the unit's property notices into `notices`: Latency
+    /// (it sets `notices.latency`) and the [`STATE_NOTICES`] (they set
+    /// `notices.state`) always; the other [`WATCHED`] properties only while
+    /// the plug-in trace is on, so with the trace off nothing else is
+    /// added. A property the unit refuses to report is skipped; the error
+    /// is Latency's.
+    pub(crate) fn watch_properties(&mut self, notices: Arc<Notices>) -> Result<(), String> {
+        let refcon = Arc::as_ptr(&notices).cast_mut().cast::<c_void>();
+        // Kept before any registration: `refcon` must outlive them all.
+        self.notices = Some(notices);
+        let add = |id: AudioUnitPropertyID| {
+            // SAFETY: `refcon` points at the notices, which `self` keeps
+            // alive (`notices`) until the unit is disposed, which removes
+            // the listener.
+            os("AudioUnitAddPropertyListener", unsafe {
+                AudioUnitAddPropertyListener(self.unit, id, Some(property_changed), refcon)
+            })
+        };
+        let latency = add(kAudioUnitProperty_Latency);
+        for id in STATE_NOTICES {
+            let _ = add(id);
+        }
+        if core_host::trace::enabled() {
+            for (id, _) in WATCHED {
+                if id != kAudioUnitProperty_Latency && !STATE_NOTICES.contains(&id) {
+                    let _ = add(id);
+                }
+            }
+        }
+        latency
     }
 
     /// Global parameter addresses.
@@ -976,17 +1064,61 @@ unsafe extern "C-unwind" fn render_input(
     0
 }
 
-/// The latency property listener. // any thread
-unsafe extern "C-unwind" fn latency_changed(
+unsafe extern "C" {
+    /// Non-zero on the process's main thread. Reads the calling thread's
+    /// own flag: no lock, no allocation (real-time safe).
+    fn pthread_main_np() -> std::ffi::c_int;
+}
+
+/// The property listener for every [`WATCHED`] property. // any thread
+///
+/// AudioToolbox may call it on the audio thread (LastRenderError is posted
+/// from render, and a unit may post others there), so it must stay
+/// real-time safe up to the main-thread check: before that check it only
+/// sets the latency, state or preset flag and finds the property in fixed
+/// tables.
+/// Off the main thread it never traces: it bumps the property's atomic
+/// count (only while the trace is on), and `AuInstance::idle` traces the
+/// count later on the main thread. No formatting, allocation, lock or file I/O
+/// happens before the check, and none at all off the main thread.
+unsafe extern "C-unwind" fn property_changed(
     refcon: NonNull<c_void>,
     _unit: AudioUnit,
-    _id: AudioUnitPropertyID,
-    _scope: AudioUnitScope,
-    _element: u32,
+    id: AudioUnitPropertyID,
+    scope: AudioUnitScope,
+    element: u32,
 ) {
-    // SAFETY: `refcon` is the `AtomicBool` the unit's owner keeps alive.
-    let flag = unsafe { refcon.cast::<AtomicBool>().as_ref() };
-    flag.store(true, Ordering::Release);
+    // SAFETY: `refcon` is the `Notices` the unit keeps alive while it is
+    // registered.
+    let notices = unsafe { refcon.cast::<Notices>().as_ref() };
+    if id == kAudioUnitProperty_Latency {
+        notices.latency.store(true, Ordering::Release);
+    }
+    if STATE_NOTICES.contains(&id) {
+        notices.state.store(true, Ordering::Release);
+    }
+    if id == kAudioUnitProperty_PresentPreset || id == kAudioUnitProperty_CurrentPreset {
+        notices.preset.store(true, Ordering::Release);
+    }
+    let Some(i) = WATCHED.iter().position(|(p, _)| *p == id) else {
+        return;
+    };
+    // SAFETY: no arguments; reads the calling thread's flag.
+    if unsafe { pthread_main_np() } == 0 {
+        if core_host::trace::enabled() {
+            if let Some(c) = notices.counts.get(i) {
+                c.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        return;
+    }
+    // The main thread from here on: tracing is allowed.
+    let name = WATCHED.get(i).map_or("", |w| w.1);
+    core_host::plugin_trace!(
+        "au",
+        "slot={} notice property={name} scope={scope} element={element}",
+        notices.slot()
+    );
 }
 
 /// `AudioUnitEvent` (not in the generated bindings: it holds a union).
@@ -1038,10 +1170,17 @@ pub(crate) struct GestureListener {
 unsafe impl Send for GestureListener {}
 
 impl GestureListener {
-    /// Listens to every parameter in `ids` of `unit`.
-    pub(crate) fn new(unit: &Unit, ids: &[u32]) -> Result<GestureListener, String> {
+    /// Listens to every parameter in `ids` of `unit`; the trace names the
+    /// unit by `notices`' slot.
+    pub(crate) fn new(
+        unit: &Unit,
+        ids: &[u32],
+        notices: Arc<Notices>,
+    ) -> Result<GestureListener, String> {
         let events: Arc<Mutex<Vec<UiEvent>>> = Arc::default();
         let sink = Arc::clone(&events);
+        // Runs on `queue` below (a private serial dispatch queue), never on
+        // the audio thread: it may lock and trace.
         let block = RcBlock::new(
             move |_obj: *mut c_void, ev: *const c_void, _t: u64, value: f32| {
                 // SAFETY: the system passes a valid `AudioUnitEvent` for the
@@ -1049,6 +1188,20 @@ impl GestureListener {
                 let Some(ev) = (unsafe { ev.cast::<AudioUnitEvent>().as_ref() }) else {
                     return;
                 };
+                // Traced before the event reaches the sink, so a reader that
+                // saw the event finds its line (pre-flight F11).
+                core_host::plugin_trace!(
+                    "au",
+                    "slot={} notice param id={} value={value} kind={}",
+                    notices.slot(),
+                    ev.argument.mParameterID,
+                    match ev.event_type {
+                        AudioUnitEventType::ParameterValueChange => "value",
+                        AudioUnitEventType::BeginParameterChangeGesture => "begin",
+                        AudioUnitEventType::EndParameterChangeGesture => "end",
+                        _ => "other",
+                    }
+                );
                 if let Ok(mut v) = sink.lock() {
                     v.push((ev.event_type.0, ev.argument.mParameterID, value));
                 }
@@ -1779,6 +1932,31 @@ impl View {
         Ok(self.size())
     }
 
+    /// The view's address, which tells one view from another in the
+    /// plug-in trace.
+    pub(crate) fn addr(&self) -> usize {
+        Retained::as_ptr(&self.view).addr()
+    }
+
+    /// A view for tests that never attach it: a plain `NSObject` (its
+    /// drop removes nothing off the main thread, where unit tests run).
+    #[cfg(test)]
+    pub(crate) fn stand_in() -> View {
+        let cls = AnyClass::get(c"NSObject").expect("NSObject exists");
+        // SAFETY: `+new` of NSObject returns an owned object.
+        let view: Retained<AnyObject> = unsafe { msg_send![cls, new] };
+        View {
+            view,
+            _controller: None,
+            kind: ViewKind::Generic,
+        }
+    }
+
+    /// The view's Objective-C class name.
+    pub(crate) fn class_name(&self) -> String {
+        self.view.class().name().to_string_lossy().into_owned()
+    }
+
     /// The view's size in points.
     pub(crate) fn size(&self) -> (u32, u32) {
         // SAFETY: `frame` of a live view.
@@ -1787,6 +1965,73 @@ impl View {
             f.size.width.round().max(1.0) as u32,
             f.size.height.round().max(1.0) as u32,
         )
+    }
+}
+
+/// The last view an editor showed, for the trace's `same-view-as-last`
+/// (kept only while the trace is on): held weakly, so it never keeps a
+/// closed view alive, and a freed view reads as gone. A plug-in that makes
+/// a fresh view per open is never taken for one that hands back its cached
+/// view, even when the new view lands on the freed one's address.
+///
+/// A weak reference to an object whose class refuses them
+/// (`allowsWeakReference` NO) is a fatal runtime error, and a plug-in's
+/// view may be any class: such a view is never held, and the answer is
+/// unknown. Main thread only.
+#[derive(Debug, Default)]
+pub(crate) enum LastView {
+    /// No view shown yet.
+    #[default]
+    None,
+    /// The view shown last.
+    Shown(Weak<AnyObject>),
+    /// The view shown last refused weak references.
+    Unknown,
+}
+
+impl LastView {
+    /// Whether `v` is the view shown last; `None` when that cannot be
+    /// told (either view refuses weak references).
+    pub(crate) fn same(&self, v: &View) -> Option<bool> {
+        self.same_object(&v.view)
+    }
+
+    /// Remembers `v` as the view shown last (weakly, when it allows it).
+    pub(crate) fn remember(&mut self, v: &View) {
+        self.remember_object(&v.view);
+    }
+
+    fn same_object(&self, o: &AnyObject) -> Option<bool> {
+        if !allows_weak(o) {
+            return None;
+        }
+        match self {
+            LastView::None => Some(false),
+            LastView::Unknown => None,
+            LastView::Shown(w) => Some(w.load().is_some_and(|last| ptr::eq(&*last, o))),
+        }
+    }
+
+    fn remember_object(&mut self, o: &Retained<AnyObject>) {
+        *self = if allows_weak(o) {
+            LastView::Shown(Weak::from_retained(o))
+        } else {
+            LastView::Unknown
+        };
+    }
+}
+
+/// Whether a weak reference to `o` may be formed: its class answers
+/// `allowsWeakReference`, and answers YES. The runtime aborts the process
+/// on a weak reference to an object that answers NO.
+fn allows_weak(o: &AnyObject) -> bool {
+    // SAFETY: `respondsToSelector:` is NSObject protocol, which every
+    // object VizDAW gets here (an NSView or a test object) implements;
+    // `allowsWeakReference` is sent only when the object responds to it,
+    // and both return a BOOL.
+    unsafe {
+        let responds: bool = msg_send![o, respondsToSelector: objc2::sel!(allowsWeakReference)];
+        responds && msg_send![o, allowsWeakReference]
     }
 }
 
@@ -1823,6 +2068,75 @@ fn offline_answer(status: i32) -> OfflineRender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `same-view-as-last` (Task 1 fix round 1): the view shown last, still
+    /// alive, is the same view; once it is freed, a new view is never it,
+    /// even when the allocator gives the new one the freed address.
+    #[test]
+    fn a_freed_last_view_is_not_the_same_view_even_at_its_address() {
+        let cls = AnyClass::get(c"NSObject").unwrap();
+        // SAFETY: `+new` of NSObject returns an owned object.
+        let new = || -> Retained<AnyObject> { unsafe { msg_send![cls, new] } };
+        let mut last = LastView::default();
+        let a = new();
+        last.remember_object(&a);
+        assert_eq!(last.same_object(&a), Some(true), "the live view shown last");
+        let addr = Retained::as_ptr(&a).addr();
+        drop(a);
+        // New objects, all kept, until one lands on the freed address.
+        let mut held = Vec::new();
+        let mut reused = None;
+        for _ in 0..10_000 {
+            let o = new();
+            if Retained::as_ptr(&o).addr() == addr {
+                reused = Some(o);
+                break;
+            }
+            held.push(o);
+        }
+        let was_reused = reused.is_some();
+        let b = reused.unwrap_or_else(new);
+        assert_eq!(
+            last.same_object(&b),
+            Some(false),
+            "a new view is not the freed one (address reused: {was_reused})"
+        );
+    }
+
+    /// Task 1 fix round 2: a weak reference to an object whose class
+    /// refuses them (`allowsWeakReference` NO) is a fatal runtime error,
+    /// and a plug-in's view may be such a class. It is never remembered,
+    /// and the answer is unknown, whichever side refused.
+    #[test]
+    fn a_view_that_refuses_weak_references_is_not_remembered_and_reads_unknown() {
+        objc2::define_class!(
+            // SAFETY: NSObject has no subclassing requirements, and the
+            // class does not implement `Drop`.
+            #[unsafe(super(objc2::runtime::NSObject))]
+            #[name = "VizDAWTestRefusesWeakReferences"]
+            struct RefusesWeak;
+
+            impl RefusesWeak {
+                #[unsafe(method(allowsWeakReference))]
+                fn allows_weak_reference(&self) -> bool {
+                    false
+                }
+            }
+        );
+        let refusing = <RefusesWeak as objc2::ClassType>::class();
+        let plain = AnyClass::get(c"NSObject").unwrap();
+        // SAFETY: `+new` returns an owned object of each class.
+        let new = |cls: &AnyClass| -> Retained<AnyObject> { unsafe { msg_send![cls, new] } };
+        let r = new(refusing);
+        let mut last = LastView::default();
+        last.remember_object(&r);
+        assert_eq!(last.same_object(&r), None, "a refusing view last: unknown");
+        let p = new(plain);
+        assert_eq!(last.same_object(&p), None, "after a refusing view: unknown");
+        last.remember_object(&p);
+        assert_eq!(last.same_object(&p), Some(true));
+        assert_eq!(last.same_object(&r), None, "a refusing view now: unknown");
+    }
 
     /// The AU v3 view-controller request (D3): nothing waits; the reply is
     /// polled until answered or out of time, and a late controller is not
