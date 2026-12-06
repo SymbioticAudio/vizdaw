@@ -510,6 +510,8 @@ use std::sync::{Arc, Mutex};
 
 const GAIN: ParamId = ParamId(0);
 const OTHER: ParamId = ParamId(1);
+/// A read-only meter (with the `meter` switch).
+const METER: ParamId = ParamId(2);
 /// The own-change quiet time of the scripted plug-in's hosts.
 const QUIET: Duration = Duration::from_millis(30);
 
@@ -542,6 +544,8 @@ struct Script {
     empty_state: AtomicBool,
     /// `Other` is a stepped parameter.
     stepped_other: AtomicBool,
+    /// It also lists a read-only meter, `METER`.
+    meter: AtomicBool,
     /// Notices `idle` reported.
     notices: AtomicUsize,
 }
@@ -627,6 +631,15 @@ impl HostFormat for FakeFormat {
             for p in info.params.iter_mut().filter(|p| p.id == OTHER) {
                 p.stepped = true;
             }
+        }
+        if self.0.meter.load(Ordering::Relaxed) {
+            let mut meter = info.params[0].clone();
+            meter.id = METER;
+            meter.name = "Meter".into();
+            meter.default = 0.0;
+            meter.read_only = true;
+            info.params.push(meter);
+            self.0.held.lock().unwrap().insert(METER, 0.0);
         }
         Ok(Box::new(FakeInstance {
             script: self.0.clone(),
@@ -2503,5 +2516,102 @@ fn a_refused_state_makes_no_step_and_changes_nothing() {
         tick(&mut host, &mut engine, &mut be, &hist, song);
     }
     assert_eq!(script.held(GAIN), 0.8);
+    drop(engine);
+}
+
+/// Fix round 1 (review Minor 3): an own change still in its quiet time
+/// when an undo or a redo restores the slot's state is replaced by that
+/// state. It is never reported, so no phantom step throws the redo away.
+#[test]
+fn a_restored_state_drops_an_own_change_still_in_its_quiet_time() {
+    let (mut hist, song, id, mut host, script, mut engine, mut be) = adopted();
+    let none = std::collections::BTreeSet::new();
+    // As the session does: every report is adopted as a step.
+    let window = |host: &mut PluginHost,
+                  hist: &mut History,
+                  engine: &mut Engine,
+                  be: &mut OfflineBackend| {
+        let start = Instant::now();
+        while start.elapsed() < QUIET * 4 {
+            for o in tick(host, engine, be, hist, song).own_changes {
+                let _ = host.adopt_own_change(hist, o, &none, true);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let depth = hist.undo_depth();
+    // Another preset, then an undo (the defaults restore) inside its
+    // quiet time.
+    own(&script, GAIN, 0.3);
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    hist.undo().unwrap();
+    host.sync(hist.doc());
+    window(&mut host, &mut hist, &mut engine, &mut be);
+    assert_eq!(
+        hist.undo_depth(),
+        depth - 1,
+        "no phantom step after the undo"
+    );
+    assert_eq!(script.held(GAIN), 0.5, "the undone values");
+    // Another preset, then a redo (a state load) inside its quiet time.
+    own(&script, GAIN, 0.6);
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    hist.redo().unwrap();
+    host.sync(hist.doc());
+    window(&mut host, &mut hist, &mut engine, &mut be);
+    assert_eq!(hist.undo_depth(), depth, "no phantom step after the redo");
+    assert_eq!(hist.undo_label(), Some(core_host::OWN_CHANGE_LABEL));
+    assert_eq!(script.held(GAIN), 0.8, "the redone preset");
+    // The redo stack survived the undo's window: undo and redo again.
+    hist.undo().unwrap();
+    hist.redo().unwrap();
+    assert_eq!(gain_params(&hist, id), vec![]);
+    drop(engine);
+}
+
+/// Fix round 1 (review Minor 5): a read-only meter moving on every notice
+/// is never the plug-in's own change, and does not hold back the report
+/// of a real one.
+#[test]
+fn a_moving_meter_is_not_an_own_change() {
+    let script = Arc::new(Script::default());
+    script.meter.store(true, Ordering::Relaxed);
+    let (hist, song, id, mut host, script) = with_script(script);
+    let (mut engine, mut be) = engine(&host, 4096);
+    engine.load(hist.doc(), song).unwrap();
+    tick(&mut host, &mut engine, &mut be, &hist, song);
+    let mut level = 0.0;
+    let mut meter_ticks = |host: &mut PluginHost,
+                           engine: &mut Engine,
+                           be: &mut OfflineBackend,
+                           until_report: bool| {
+        let start = Instant::now();
+        let mut out = Vec::new();
+        while start.elapsed()
+            < if until_report {
+                Duration::from_secs(2)
+            } else {
+                QUIET * 4
+            }
+        {
+            level += 0.5;
+            own(&script, METER, level);
+            out.extend(tick(host, engine, be, &hist, song).own_changes);
+            if until_report && !out.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        out
+    };
+    let reports = meter_ticks(&mut host, &mut engine, &mut be, false);
+    assert!(
+        reports.is_empty(),
+        "a meter is not an own change: {reports:?}"
+    );
+    // A real change while the meter keeps moving is reported.
+    own(&script, OTHER, 4.0);
+    let reports = meter_ticks(&mut host, &mut engine, &mut be, true);
+    assert_eq!(reports, vec![id], "the meter does not hold the report back");
     drop(engine);
 }

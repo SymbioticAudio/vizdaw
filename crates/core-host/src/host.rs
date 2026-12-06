@@ -1997,8 +1997,9 @@ fn same_value(held: f64, v: f64, stepped: bool, range: f64) -> bool {
 /// Reads what `l`'s plug-in holds and takes any difference from what the
 /// host believes it holds (its overlay value in `sent`, else its `base`
 /// value) as the plug-in's own change (plan b018 Ruling 4): a preset it
-/// loaded itself. Parameters in `automated`, values queued and not yet
-/// delivered, and values it says it does not hold yet are never read. An
+/// loaded itself. Read-only parameters, parameters in `automated`, values
+/// queued and not yet delivered, and values it says it does not hold yet
+/// are never read. An
 /// overlay parameter's value becomes sent, and pending until the document
 /// (`doc`, its overlay) has a newer edit of it, so `apply_want` and a
 /// re-activation leave it alone. While active and while the queue still
@@ -2021,7 +2022,8 @@ fn note_own_values(
         .info()
         .params
         .iter()
-        .filter(|p| !skip.contains(&p.id))
+        // A read-only parameter (a meter) moves on its own by nature.
+        .filter(|p| !p.read_only && !skip.contains(&p.id))
         .map(|p| (p.id, p.stepped, p.max - p.min))
         .collect();
     // (parameter, what the host believed, what it holds, in the overlay)
@@ -2083,6 +2085,21 @@ fn note_own_values(
         }
     }
     true
+}
+
+/// A state the document restored (an undo, a redo, its defaults) replaces
+/// an own change of `l` not yet reported: it is never reported, so it can
+/// make no step (that would throw the redo stack away).
+fn forget_own_change(id: PluginInstanceId, l: &mut Live) {
+    if l.own_at.is_some() || l.own_pending {
+        crate::plugin_trace!(
+            "host",
+            "slot={} own-change dropped by a state restore",
+            id.0
+        );
+    }
+    l.own_at = None;
+    l.own_pending = false;
 }
 
 /// Own changes as trace values: `[3:0.5->0.8]`, at most 32 (only built
@@ -2224,6 +2241,7 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
                     l.base = current_values(l.inst.as_mut());
                     l.sent.clear();
                     l.pending.clear();
+                    forget_own_change(id, l);
                 }
             }
             None => {
@@ -2250,6 +2268,7 @@ fn apply_want(id: PluginInstanceId, l: &mut Live, want: &Want) {
                         l.applied_bytes = None;
                         l.base = defaults;
                         l.pending.clear();
+                        forget_own_change(id, l);
                     }
                 }
             }
