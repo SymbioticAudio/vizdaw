@@ -1239,8 +1239,8 @@ fn record_readouts(r: &RecordBar, mut row: Div, scope: &mut RegistryScope) -> Di
     row
 }
 
-/// Replace/Overdub (Swift `ReplaceOverdubButton`): `Replace` or
-/// `Overdub`, on for overdub; disabled while recording; a press runs
+/// Replace/Overdub (Swift `ReplaceOverdubButton`): an icon that follows
+/// the mode (record.replace or record.overdub), on for overdub; disabled while recording; a press runs
 /// `transport.overdub` (a refusal in the status line).
 fn replace_overdub(
     r: &RecordBar,
