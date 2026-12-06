@@ -199,36 +199,14 @@ impl PluginFormat for AuFormat {
         let (sr, max) = (req.sample_rate, req.max_frames);
         Box::new(move || {
             let c = locate(&id)?;
-            let unit = open(&c)?;
-            configure(&unit, c.kind, sr, max)?;
-            // The input callbacks are set while uninitialized: some units
-            // take their connections only at initialization.
-            let feed = Feed::new(max);
-            // On a failure below, the unit is disposed explicitly before
-            // `feed` and `transport` drop: it must never hold their
-            // addresses (input-callback and host-callback contexts) after
-            // they are freed. Locals would drop the other way round.
-            if let Err(e) = connect(&unit, &feed) {
-                drop(unit);
-                return Err(e);
+            // A v2 unit is made and initialised in `finish`, on the main
+            // thread (B-020): plug-in frameworks take the thread that makes
+            // them as their message thread, and the loader thread never
+            // runs their deferred work (a preset's modules, a redraw).
+            if !c.v3 {
+                return Ok(Prepared(Box::new(OnMain { id, sr, max })));
             }
-            // Tempo and position for tempo-synced units (spec §5); a unit
-            // that refuses the callbacks still plays.
-            let transport = Arc::new(HostTransport::new(sr));
-            let callbacks = unit.set_host_callbacks(&transport).is_ok();
-            if let Err(e) = unit.initialize() {
-                drop(unit);
-                return Err(HostError::ActivateFailed(e));
-            }
-            Ok(Prepared(Box::new(Opened {
-                desc: describe(&c),
-                kind: c.kind,
-                unit,
-                config: (sr, max),
-                feed,
-                transport,
-                callbacks,
-            })))
+            open_and_init(&c, sr, max).map(|o| Prepared(Box::new(o)))
         })
     }
 
@@ -237,11 +215,61 @@ impl PluginFormat for AuFormat {
         _req: &LoadRequest,
         prepared: Prepared,
     ) -> Result<Box<dyn PluginInstance>, HostError> {
-        let o = prepared
-            .0
-            .downcast::<Opened>()
-            .map_err(|_| HostError::LoadFailed("not an AU load".into()))?;
+        let o = match prepared.0.downcast::<OnMain>() {
+            Ok(m) => {
+                let c = locate(&m.id)?;
+                Box::new(open_and_init(&c, m.sr, m.max)?)
+            }
+            Err(other) => other
+                .downcast::<Opened>()
+                .map_err(|_| HostError::LoadFailed("not an AU load".into()))?,
+        };
         Ok(Box::new(AuInstance::new(*o)?))
+    }
+}
+
+/// A v2 load left for [`PluginFormat::finish`] on the main thread (B-020).
+struct OnMain {
+    id: String,
+    sr: f64,
+    max: u32,
+}
+
+/// Opens, configures, connects and initialises `c`: on the main thread for
+/// a v2 unit, on the loader thread for a v3 one (its instantiation is
+/// asynchronous).
+fn open_and_init(c: &ComponentInfo, sr: f64, max: u32) -> Result<Opened, HostError> {
+    {
+        let unit = open(c)?;
+        configure(&unit, c.kind, sr, max)?;
+        // The input callbacks are set while uninitialized: some units
+        // take their connections only at initialization.
+        let feed = Feed::new(max);
+        // On a failure below, the unit is disposed explicitly before
+        // `feed` and `transport` drop: it must never hold their
+        // addresses (input-callback and host-callback contexts) after
+        // they are freed. Locals would drop the other way round.
+        if let Err(e) = connect(&unit, &feed) {
+            drop(unit);
+            return Err(e);
+        }
+        // Tempo and position for tempo-synced units (spec §5); a unit
+        // that refuses the callbacks still plays.
+        let transport = Arc::new(HostTransport::new(sr));
+        let callbacks = unit.set_host_callbacks(&transport).is_ok();
+        if let Err(e) = unit.initialize() {
+            drop(unit);
+            return Err(HostError::ActivateFailed(e));
+        }
+        Ok(Opened {
+            desc: describe(c),
+            kind: c.kind,
+            unit,
+            config: (sr, max),
+            feed,
+            transport,
+            callbacks,
+        })
     }
 }
 
@@ -1293,10 +1321,12 @@ pub fn load(id: &str, sample_rate: f64, max_frames: u32) -> Result<AuInstance, H
         max_frames,
     };
     let prepared = (f.prepare(&req))()?;
-    let o = prepared
-        .0
-        .downcast::<Opened>()
-        .map_err(|_| HostError::LoadFailed("not an AU load".into()))?;
+    let o = match prepared.0.downcast::<OnMain>() {
+        Ok(m) => Box::new(open_and_init(&locate(&m.id)?, m.sr, m.max)?),
+        Err(other) => other
+            .downcast::<Opened>()
+            .map_err(|_| HostError::LoadFailed("not an AU load".into()))?,
+    };
     AuInstance::new(*o)
 }
 
@@ -1312,6 +1342,23 @@ pub fn scan_timeout(v3: bool) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B-020: the loader step of a v2 unit makes nothing; `finish` (the
+    /// main thread) makes and initialises it.
+    #[test]
+    fn a_v2_unit_is_made_in_finish_not_on_the_loader_thread() {
+        let mut f = AuFormat::new();
+        let req = LoadRequest {
+            plugin: component("aufx/dely/appl").unwrap().plugin,
+            path: None,
+            sample_rate: 48_000.0,
+            max_frames: 512,
+        };
+        let prepared = (f.prepare(&req))().unwrap();
+        assert!(prepared.0.is::<OnMain>());
+        let inst = f.finish(&req, prepared).unwrap();
+        assert!(!inst.info().params.is_empty());
+    }
 
     /// Task 1 fix round 2: with the trace off (as in this test binary), an
     /// editor open remembers no view, so no weak reference is ever formed.
@@ -1338,10 +1385,10 @@ mod tests {
     }
 
     #[test]
-    fn the_first_activation_does_not_initialize_on_the_main_thread() {
+    fn the_first_activation_does_not_initialize_again() {
         let mut inst = load("aufx/dely/appl", 48_000.0, 512).unwrap();
         let p = inst.activate(48_000.0, 512).unwrap();
-        assert_eq!(inst.main_inits, 0, "the loader already initialized it");
+        assert_eq!(inst.main_inits, 0, "the load already initialized it");
         inst.deactivate(p);
         let p = inst.activate(48_000.0, 512).unwrap();
         assert_eq!(inst.main_inits, 1, "deactivation uninitialized it");
