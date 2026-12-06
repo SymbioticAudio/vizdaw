@@ -43,7 +43,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Expected: the preset loads, and the sound and the controls change.
 - Actual: often the preset doesn't load.
 - Screenshot: —
-- Status: open
+- Status: fixed in `main` via PR #48 (stale write-back, one "Change Plugin Settings" undo step, Close asks, editor focus). To verify in the next test build with M58 and a trace run; a pick from plug-in B's three-level list may still need the window patch that waits for that trace.
 - Notes: Claude's diagnosis (read-only, 2026-12-05). Most likely: VizDAW
   doesn't notice a preset the plug-in loads from its own menu. A test
   program listening the way VizDAW does got no notice at all when a preset
@@ -93,7 +93,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: the window opens with its Bypass and Learn bar, but the
   plug-in's area is black.
 - Screenshot: the owner's screen recording of 2026-12-05, 2:17 PM
-- Status: open
+- Status: likely cause fixed in `main` via PR #48: the editor's view grew to twice its container (only its lower-left quarter showed). To confirm with M58's reopen step; stays open until then.
 - Notes: Seen once, after the B-018 preset attempts. Question: does it
   happen every time with that plug-in, and with others?
 
