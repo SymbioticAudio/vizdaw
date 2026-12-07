@@ -114,17 +114,43 @@ impl App {
         }
     }
 
+    /// The folder the socket and VizDAW's screenshots are in: the support
+    /// folder.
+    #[cfg(unix)]
+    pub fn socket_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(self.support.clone())
+    }
+
+    /// The folder the socket and VizDAW's screenshots are in: on Windows
+    /// the private control folder under `%LOCALAPPDATA%`
+    /// (`core_control::co_producer_socket_path`, which makes it if
+    /// missing and checks it), not the support folder.
+    #[cfg(windows)]
+    pub fn socket_dir(&self) -> Result<PathBuf, AppError> {
+        let path = self.socket_path()?;
+        path.parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| AppError::Unsafe(format!("{} has no folder", path.display())))
+    }
+
+    /// The socket (`core_control::co_producer_socket_path`): on Unix
+    /// `<support>/co-producer.sock`.
+    fn socket_path(&self) -> Result<PathBuf, AppError> {
+        core_control::co_producer_socket_path(&self.support)
+            .map_err(|e| AppError::Unsafe(e.to_string()))
+    }
+
     /// Why the socket's folder is not safe to connect in; Ok(false) when
     /// it does not exist (VizDAW never ran with Co-Producer on).
     fn folder_is_safe(&self) -> Result<bool, AppError> {
-        support_is_safe(&self.support)
+        support_is_safe(&self.socket_dir()?)
     }
 
     fn connect(&self) -> Result<Client, AppError> {
         if !self.folder_is_safe()? {
             return Err(AppError::Unreachable);
         }
-        Client::connect(&self.support.join(SOCKET_NAME)).map_err(|_| AppError::Unreachable)
+        Client::connect(&self.socket_path()?).map_err(|_| AppError::Unreachable)
     }
 
     /// Sends `cmd` with `params` and waits for its result.

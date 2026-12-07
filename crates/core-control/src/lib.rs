@@ -40,4 +40,4 @@ pub mod wait;
 pub use error::{ControlError, ErrorCode};
 pub use protocol::{RawRequest, RequestId};
 pub use request::{Command, validate};
-pub use server::{Call, Config, Role, Server, StartError};
+pub use server::{Call, Config, Role, Server, StartError, co_producer_socket_path};

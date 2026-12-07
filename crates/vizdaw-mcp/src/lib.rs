@@ -1150,7 +1150,13 @@ impl Server {
         let Some(path) = result.get("path").and_then(Value::as_str) else {
             return tool_error("VizDAW's screenshot answer named no file.");
         };
-        match take_screenshot(self.app.support(), Path::new(path)) {
+        // The socket's folder, where VizDAW writes its screenshots: the
+        // support folder, on Windows the private control folder.
+        let dir = match self.app.socket_dir() {
+            Ok(d) => d,
+            Err(e) => return self.failed(&e),
+        };
+        match take_screenshot(&dir, Path::new(path)) {
             Ok(bytes) => json!({
                 "content": [{ "type": "image", "mimeType": "image/png", "data": base64::encode(&bytes) }],
                 "isError": false,

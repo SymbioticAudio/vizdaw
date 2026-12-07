@@ -584,6 +584,34 @@ fn the_control_folder_admits_only_this_user() {
     assert_eq!(pong, json!({"pong": true}));
 }
 
+/// On Unix the Co-Producer socket is `co-producer.sock` in the support
+/// folder, as always.
+#[cfg(unix)]
+#[test]
+fn the_co_producer_socket_lives_in_the_support_folder() {
+    let support = Path::new("/somewhere/VizDAW");
+    assert_eq!(
+        core_control::co_producer_socket_path(support).unwrap(),
+        support.join("co-producer.sock")
+    );
+}
+
+/// On Windows the Co-Producer socket is in a private folder under
+/// `%LOCALAPPDATA%`, whatever the (perhaps roaming) support folder is.
+#[cfg(windows)]
+#[test]
+fn the_co_producer_socket_lives_in_a_private_local_folder() {
+    let support = private_dir();
+    let path = core_control::co_producer_socket_path(support.path()).unwrap();
+    assert!(
+        path.ends_with(Path::new("VizDAW").join("control").join("co-producer.sock")),
+        "{}",
+        path.display()
+    );
+    assert!(path.starts_with(core_fsafe::local_app_data().unwrap()));
+    core_fsafe::verify_private_dir(path.parent().unwrap()).unwrap();
+}
+
 /// Reads a file's access list (Windows).
 #[cfg(windows)]
 mod acl {

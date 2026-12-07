@@ -207,3 +207,11 @@ pub struct UserId(pub String);
 pub fn current_user() -> io::Result<UserId> {
     imp::current_user()
 }
+
+/// The current user's local (not roaming) application-data folder,
+/// `%LOCALAPPDATA%` (`SHGetKnownFolderPath(FOLDERID_LocalAppData)`).
+/// Windows only.
+#[cfg(windows)]
+pub fn local_app_data() -> io::Result<std::path::PathBuf> {
+    imp::local_app_data()
+}

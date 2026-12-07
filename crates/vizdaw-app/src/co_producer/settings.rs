@@ -1,8 +1,11 @@
 //! Settings › Co-Producer's switch (Swift `CoProducerSettings.swift`,
 //! `SupportFolder.swift`): off unless the composer turned it on, a
 //! preference of this computer. On, the app listens on
-//! `<support>/co-producer.sock` for `vizdaw-mcp`; off, there is no socket,
-//! and `<support>/co-producer.off` tells `vizdaw-mcp` why it cannot connect.
+//! `<support>/co-producer.sock` (on Windows
+//! `%LOCALAPPDATA%\VizDAW\control\co-producer.sock`, see
+//! `core_control::co_producer_socket_path`) for `vizdaw-mcp`; off, there
+//! is no socket, and `<support>/co-producer.off` tells `vizdaw-mcp` why it
+//! cannot connect.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -132,9 +135,11 @@ impl CoProducerSettings {
         &self.support_dir
     }
 
-    /// The socket's path.
-    pub fn socket_path(&self) -> PathBuf {
-        self.support_dir.join(SOCKET_NAME)
+    /// The socket's path (`core_control::co_producer_socket_path`):
+    /// `<support>/co-producer.sock`, on Windows a private folder under
+    /// `%LOCALAPPDATA%`, which this makes if missing.
+    pub fn socket_path(&self) -> std::io::Result<PathBuf> {
+        core_control::co_producer_socket_path(&self.support_dir)
     }
 
     /// The sentence for the switch as it is.
@@ -179,8 +184,11 @@ impl CoProducerSettings {
     fn turn_on(&mut self, prefs: &mut Prefs) {
         self.identities.clear();
         self.sink.mark_off(false);
-        let path = self.socket_path();
-        if let Some(why) = self.sink.start(&path) {
+        let started = match self.socket_path() {
+            Ok(path) => self.sink.start(&path),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = started {
             self.problem = Some(format!("Co-Producer could not start: {why}"));
             self.on = false;
             self.sink.mark_off(true);

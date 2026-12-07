@@ -289,6 +289,50 @@ fn is_socket(m: &fs::Metadata) -> bool {
         && !m.file_type().is_symlink()
 }
 
+/// The Co-Producer socket's file name.
+pub const CO_PRODUCER_SOCKET: &str = "co-producer.sock";
+
+/// Where the Co-Producer socket is, for the app and for `vizdaw-mcp`
+/// alike.
+///
+/// - **Unix:** `support_dir/co-producer.sock`, as always.
+/// - **Windows:** `%LOCALAPPDATA%\VizDAW\control\co-producer.sock`,
+///   whatever `support_dir` is: the support folder may roam or be
+///   redirected to a network share, where an AF_UNIX socket can fail.
+///   `%LOCALAPPDATA%\VizDAW` is made normally if missing, `control` with
+///   `core_fsafe::create_private_dir`, and `control` must then pass
+///   `core_fsafe::verify_private_dir`.
+#[cfg(unix)]
+pub fn co_producer_socket_path(support_dir: &Path) -> io::Result<PathBuf> {
+    Ok(support_dir.join(CO_PRODUCER_SOCKET))
+}
+
+/// Where the Co-Producer socket is, for the app and for `vizdaw-mcp`
+/// alike.
+///
+/// - **Unix:** `support_dir/co-producer.sock`, as always.
+/// - **Windows:** `%LOCALAPPDATA%\VizDAW\control\co-producer.sock`,
+///   whatever `support_dir` is: the support folder may roam or be
+///   redirected to a network share, where an AF_UNIX socket can fail.
+///   `%LOCALAPPDATA%\VizDAW` is made normally if missing, `control` with
+///   `core_fsafe::create_private_dir`, and `control` must then pass
+///   `core_fsafe::verify_private_dir`.
+#[cfg(windows)]
+pub fn co_producer_socket_path(_support_dir: &Path) -> io::Result<PathBuf> {
+    let base = core_fsafe::local_app_data()?.join("VizDAW");
+    fs::create_dir_all(&base)?;
+    let dir = base.join("control");
+    core_fsafe::create_private_dir(&dir)?;
+    core_fsafe::verify_private_dir(&dir).map_err(|e| {
+        let kind = match &e {
+            core_fsafe::PrivateError::Io(e) => e.kind(),
+            _ => io::ErrorKind::PermissionDenied,
+        };
+        io::Error::new(kind, format!("{} {e}", dir.display()))
+    })?;
+    Ok(dir.join(CO_PRODUCER_SOCKET))
+}
+
 /// Which directory `prepare` checked (device and inode).
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

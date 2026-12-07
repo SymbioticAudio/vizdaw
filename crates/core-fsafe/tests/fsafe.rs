@@ -481,3 +481,12 @@ fn make_private_dir_refuses_a_link() {
         Err(PrivateError::NotADir)
     ));
 }
+
+/// `%LOCALAPPDATA%` is an absolute folder that exists.
+#[cfg(windows)]
+#[test]
+fn local_app_data_is_an_absolute_folder() {
+    let p = core_fsafe::local_app_data().unwrap();
+    assert!(p.is_absolute(), "{}", p.display());
+    assert!(p.is_dir(), "{}", p.display());
+}

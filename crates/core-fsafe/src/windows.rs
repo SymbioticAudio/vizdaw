@@ -673,3 +673,27 @@ pub(crate) fn owned_by_current_user(path: &Path) -> io::Result<bool> {
     }
     Ok(false)
 }
+
+pub(crate) fn local_app_data() -> io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+    let mut p: PWSTR = ptr::null_mut();
+    // SAFETY: `p` receives a `CoTaskMemAlloc` string (freed below, also
+    // on failure, as the documentation asks); no token is passed.
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, ptr::null_mut(), &mut p) };
+    let path = if hr >= 0 && !p.is_null() {
+        // SAFETY: on success `p` is NUL-terminated.
+        let len = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
+        // SAFETY: `p` has `len` readable wide characters.
+        let wide = unsafe { std::slice::from_raw_parts(p, len) };
+        Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+            wide,
+        )))
+    } else {
+        Err(io::Error::from_raw_os_error(hr))
+    };
+    // SAFETY: `p` is null or came from the call above; freed once.
+    unsafe { CoTaskMemFree(p.cast::<c_void>().cast_const()) };
+    path
+}
