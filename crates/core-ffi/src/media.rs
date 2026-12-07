@@ -236,8 +236,28 @@ pub fn music_dir(home: &Path, user_dirs: Option<&str>, linux: bool) -> PathBuf {
 
 /// [`music_dir`] of this user: `$HOME`, and on Linux
 /// `$XDG_CONFIG_HOME/user-dirs.dirs` (else `~/.config/user-dirs.dirs`).
-#[cfg(not(feature = "test-hooks"))]
-fn default_music_dir() -> PathBuf {
+/// On Windows the music folder (`FOLDERID_Music`, or `VIZDAW_MUSIC`),
+/// looked up once per process; when it cannot be found this panics with
+/// a message naming it (never a fallback to `HOME` or the current
+/// folder).
+pub fn default_music_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            crate::recovery::known_folder("the music folder", core_fsafe::music_folder())
+        })
+        .clone()
+    }
+    #[cfg(not(windows))]
+    {
+        unix_music_dir()
+    }
+}
+
+/// [`default_music_dir`] on macOS and Linux.
+#[cfg(not(windows))]
+fn unix_music_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();

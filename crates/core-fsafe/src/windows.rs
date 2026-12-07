@@ -682,15 +682,36 @@ pub(crate) fn owned_by_current_user(path: &Path) -> io::Result<bool> {
 }
 
 pub(crate) fn local_app_data() -> io::Result<std::path::PathBuf> {
-    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+    known_folder(
+        &windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData,
+        "FOLDERID_LocalAppData",
+    )
+}
+
+pub(crate) fn roaming_app_data() -> io::Result<std::path::PathBuf> {
+    known_folder(
+        &windows_sys::Win32::UI::Shell::FOLDERID_RoamingAppData,
+        "FOLDERID_RoamingAppData",
+    )
+}
+
+pub(crate) fn music_folder() -> io::Result<std::path::PathBuf> {
+    known_folder(
+        &windows_sys::Win32::UI::Shell::FOLDERID_Music,
+        "FOLDERID_Music",
+    )
 }
 
 pub(crate) fn program_files_common() -> io::Result<std::path::PathBuf> {
-    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFilesCommon)
+    known_folder(
+        &windows_sys::Win32::UI::Shell::FOLDERID_ProgramFilesCommon,
+        "FOLDERID_ProgramFilesCommon",
+    )
 }
 
-/// The path of the known folder `id` (`SHGetKnownFolderPath`).
-fn known_folder(id: &windows_sys::core::GUID) -> io::Result<std::path::PathBuf> {
+/// The path of the known folder `id` (`SHGetKnownFolderPath`); a failure
+/// names the folder (`name`).
+fn known_folder(id: &windows_sys::core::GUID, name: &str) -> io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
@@ -707,7 +728,11 @@ fn known_folder(id: &windows_sys::core::GUID) -> io::Result<std::path::PathBuf> 
             wide,
         )))
     } else {
-        Err(io::Error::from_raw_os_error(hr))
+        let e = io::Error::from_raw_os_error(hr);
+        Err(io::Error::new(
+            e.kind(),
+            format!("the known folder {name} could not be found: {e}"),
+        ))
     };
     // SAFETY: `p` is null or came from the call above; freed once.
     unsafe { CoTaskMemFree(p.cast::<c_void>().cast_const()) };

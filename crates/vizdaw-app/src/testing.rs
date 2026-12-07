@@ -7043,7 +7043,7 @@ pub fn catalog_row(
 /// `FakeCoProducerSink`); never opens a socket or writes a file. Clones
 /// share one record, so a test keeps a handle after boxing one.
 ///
-/// Making one calls [`isolate_local_app_data`]: on Windows, turning
+/// Making one calls [`isolate_user_folders`]: on Windows, turning
 /// Co-Producer on finds its socket folder under the local application-data
 /// folder, which must not be the user's.
 #[derive(Debug, Clone)]
@@ -7054,7 +7054,7 @@ pub struct FakeSink {
 
 impl Default for FakeSink {
     fn default() -> Self {
-        isolate_local_app_data();
+        isolate_user_folders();
         Self {
             calls: Default::default(),
             start_problem: Default::default(),
@@ -7062,22 +7062,29 @@ impl Default for FakeSink {
     }
 }
 
-/// Windows: points `VIZDAW_LOCAL_APP_DATA` (`core_fsafe::local_app_data`'s
-/// override) at this test process's own folder under the temporary
-/// folder, once per process and always to the same value, so a
-/// Co-Producer turned on in a test never makes its socket folder in the
+/// Windows: points the per-user folders' overrides
+/// (`VIZDAW_LOCAL_APP_DATA`, `VIZDAW_ROAMING_APP_DATA` and `VIZDAW_MUSIC`,
+/// read by `core_fsafe`) at this test process's own folders under the
+/// temporary folder, once per process and always to the same values, so a
+/// test never makes a socket folder, preferences or support folder in the
 /// user's profile. Unix: nothing (the socket is in the support folder the
 /// test gives).
-pub fn isolate_local_app_data() {
+pub fn isolate_user_folders() {
     #[cfg(windows)]
     {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            let p = std::env::temp_dir().join(format!("vizdaw-test-local-{}", std::process::id()));
-            // SAFETY: set once per process, before the first Co-Producer
-            // settings of a test read it, and never changed after; std
-            // serialises its own environment access on Windows.
-            unsafe { std::env::set_var(core_fsafe::LOCAL_APP_DATA_VAR, &p) };
+            let root = std::env::temp_dir().join(format!("vizdaw-test-{}", std::process::id()));
+            for (var, sub) in [
+                (core_fsafe::LOCAL_APP_DATA_VAR, "local"),
+                (core_fsafe::ROAMING_APP_DATA_VAR, "roaming"),
+                (core_fsafe::MUSIC_VAR, "music"),
+            ] {
+                // SAFETY: set once per process, before the first test
+                // reads it, and never changed after; std serialises its
+                // own environment access on Windows.
+                unsafe { std::env::set_var(var, root.join(sub)) };
+            }
         });
     }
 }

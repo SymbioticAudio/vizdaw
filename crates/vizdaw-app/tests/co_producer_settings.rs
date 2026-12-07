@@ -152,6 +152,10 @@ fn a_damaged_setting_reads_as_off() {
 /// The socket folder is the one vizdaw-mcp derives, or screenshots are
 /// refused.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "macOS and Linux folders under HOME; Windows: tests/user_folders.rs"
+)]
 fn the_support_folder_is_vizdaw_mcps() {
     let default = if cfg!(target_os = "macos") {
         "/Users/x/Library/Application Support/VizDAW"

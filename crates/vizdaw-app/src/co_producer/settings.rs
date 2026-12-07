@@ -320,21 +320,37 @@ impl CoProducerSettings {
 /// The support folder as `vizdaw-mcp` finds it, so the socket and the
 /// screenshots it reads are where it looks: `VIZDAW_SUPPORT_DIR` when set
 /// (None unless absolute), else `$HOME/Library/Application Support/VizDAW`
-/// on macOS and `$HOME/.local/share/vizdaw` elsewhere (None unless `HOME`
-/// is absolute).
+/// on macOS, `%APPDATA%\VizDAW` on Windows (`core_fsafe::roaming_app_data`;
+/// None, with a line on stderr, when it cannot be found) and
+/// `$HOME/.local/share/vizdaw` elsewhere (None unless `HOME` is absolute).
 pub fn support_path(env: &HashMap<String, String>) -> Option<PathBuf> {
     if let Some(d) = env.get("VIZDAW_SUPPORT_DIR") {
         return Path::new(d).is_absolute().then(|| PathBuf::from(d));
     }
-    let home = Path::new(env.get("HOME")?);
-    if !home.is_absolute() {
-        return None;
+    #[cfg(windows)]
+    {
+        // Roaming: the Co-Producer's settings and approvals follow the
+        // user. Its socket is not here (the local `control` folder).
+        match core_fsafe::roaming_app_data() {
+            Ok(d) => Some(d.join("VizDAW")),
+            Err(e) => {
+                eprintln!("VizDAW: no Co-Producer support folder: {e}");
+                None
+            }
+        }
     }
-    Some(if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/VizDAW")
-    } else {
-        home.join(".local/share/vizdaw")
-    })
+    #[cfg(not(windows))]
+    {
+        let home = Path::new(env.get("HOME")?);
+        if !home.is_absolute() {
+            return None;
+        }
+        Some(if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/VizDAW")
+        } else {
+            home.join(".local/share/vizdaw")
+        })
+    }
 }
 
 /// Makes `dir` (creating it) mode 0700 when this user owns it; else the

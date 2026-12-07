@@ -22,7 +22,7 @@ static OPEN: Mutex<BTreeMap<PathBuf, BTreeMap<u64, Vec<PluginRef>>>> = Mutex::ne
 static INTERVAL_MS: AtomicU64 = AtomicU64::new(120_000);
 
 /// Where VizDAW keeps its own files: set by the app, else
-/// `~/Library/Application Support/VizDAW`. Test builds (`test-hooks`)
+/// [`default_support_dir`]. Test builds (`test-hooks`)
 /// default to a per-process temporary folder, so tests never touch the
 /// user's; it starts empty.
 pub fn support_dir() -> PathBuf {
@@ -50,17 +50,47 @@ pub fn support_dir() -> PathBuf {
     }
 }
 
-/// `~/Library/Application Support/VizDAW` (macOS), `~/.local/share/vizdaw`
-/// elsewhere.
+/// `~/Library/Application Support/VizDAW` (macOS),
+/// `%LOCALAPPDATA%\VizDAW` (Windows), `~/.local/share/vizdaw` elsewhere.
+///
+/// On Windows the folder is looked up once per process; when it cannot be
+/// found this panics with a message naming it (never a fallback to `HOME`
+/// or the current folder), so the failure shows at the first call and not
+/// part-way through a save.
 pub fn default_support_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/VizDAW")
-    } else {
-        home.join(".local/share/vizdaw")
+    #[cfg(windows)]
+    {
+        // Local, not roaming: crash markers, recovered files and the
+        // Co-Producer's stand-ins (copies of media, possibly large) are
+        // this machine's, and so are the plug-in catalog (this machine's
+        // plug-in files) and surfaces.json (its MIDI port names).
+        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            known_folder("VizDAW's support folder", core_fsafe::local_app_data()).join("VizDAW")
+        })
+        .clone()
     }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/VizDAW")
+        } else {
+            home.join(".local/share/vizdaw")
+        }
+    }
+}
+
+/// The Windows known folder `found`, or a panic naming `what` and the
+/// folder (coordinator ruling, Task 6b: the callers return a plain path,
+/// and a fallback to `HOME` or the current folder is never right; at FFI
+/// entry points `ffi_guard` turns the panic into an error).
+#[cfg(windows)]
+#[allow(clippy::panic)]
+pub(crate) fn known_folder(what: &str, found: std::io::Result<PathBuf>) -> PathBuf {
+    found.unwrap_or_else(|e| panic!("{what}: {e}"))
 }
 
 /// Makes `path` the folder for crash markers (and, in the app, the plugin

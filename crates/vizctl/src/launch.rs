@@ -1,7 +1,8 @@
 //! `vizctl launch`: starts VizDAW with the control channel on, in a
 //! throwaway home (control spec §12): its own `HOME`,
 //! `CFFIXED_USER_HOME` and `XDG_DATA_HOME` (on Windows also
-//! `VIZDAW_LOCAL_APP_DATA`), support folder (`VIZDAW_SUPPORT_DIR`), private
+//! `VIZDAW_LOCAL_APP_DATA`, `VIZDAW_ROAMING_APP_DATA` and `VIZDAW_MUSIC`:
+//! [`windows_folders`]), support folder (`VIZDAW_SUPPORT_DIR`), private
 //! socket directory and log, no plugin scan. Waits until the channel
 //! answers.
 
@@ -370,6 +371,24 @@ pub fn log_tail(log: &Path, n: usize) -> String {
         .join("\n")
 }
 
+/// The per-user folders' overrides for a launch in `home` on Windows:
+/// `home\AppData\Local`, `home\AppData\Roaming` and `home\Music`, the
+/// folders' places in a real profile.
+#[cfg(any(windows, test))]
+fn windows_folders(home: &Path) -> [(&'static str, PathBuf); 3] {
+    [
+        (
+            core_fsafe::LOCAL_APP_DATA_VAR,
+            home.join("AppData").join("Local"),
+        ),
+        (
+            core_fsafe::ROAMING_APP_DATA_VAR,
+            home.join("AppData").join("Roaming"),
+        ),
+        (core_fsafe::MUSIC_VAR, home.join("Music")),
+    ]
+}
+
 /// Launches VizDAW and waits until its channel answers `ping`.
 pub fn launch(o: &LaunchOptions) -> Result<Launched, String> {
     let exe = executable(&o.app);
@@ -437,12 +456,11 @@ pub fn launch(o: &LaunchOptions) -> Result<Launched, String> {
         .stdout(out)
         .stderr(err);
     // Windows: the local application-data folder (the Co-Producer
-    // socket's private folder is under it) stays in this home too.
+    // socket's private folder, caches, logs and the support folder are
+    // under it), the roaming one (preferences, the Co-Producer's settings)
+    // and the music folder stay in this home too.
     #[cfg(windows)]
-    cmd.env(
-        core_fsafe::LOCAL_APP_DATA_VAR,
-        home.join("AppData").join("Local"),
-    );
+    cmd.envs(windows_folders(&home));
     if o.demo {
         cmd.arg("--demo");
     }
@@ -482,6 +500,25 @@ pub fn launch(o: &LaunchOptions) -> Result<Launched, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Windows launch keeps the local, roaming and music folders in its
+    /// home (checked on every platform: it only builds paths).
+    #[test]
+    fn windows_folders_are_in_the_home() {
+        let home = Path::new("H");
+        let got = windows_folders(home);
+        assert_eq!(
+            got,
+            [
+                ("VIZDAW_LOCAL_APP_DATA", home.join("AppData").join("Local")),
+                (
+                    "VIZDAW_ROAMING_APP_DATA",
+                    home.join("AppData").join("Roaming")
+                ),
+                ("VIZDAW_MUSIC", home.join("Music")),
+            ]
+        );
+    }
 
     // Unix modes and links; the Windows twins are below.
     #[cfg(unix)]

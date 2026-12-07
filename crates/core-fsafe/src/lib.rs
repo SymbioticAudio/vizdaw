@@ -254,7 +254,38 @@ pub fn current_user() -> io::Result<UserId> {
 /// socket's `VizDAW\control` is verified private), not its parents.
 #[cfg(windows)]
 pub fn local_app_data() -> io::Result<std::path::PathBuf> {
-    match std::env::var_os(LOCAL_APP_DATA_VAR).filter(|v| !v.is_empty()) {
+    overridden(LOCAL_APP_DATA_VAR, imp::local_app_data)
+}
+
+/// The current user's roaming application-data folder, `%APPDATA%`
+/// (`SHGetKnownFolderPath(FOLDERID_RoamingAppData)`): settings that follow
+/// the user to other machines. Windows only.
+///
+/// **Test and automation override:** a non-empty `VIZDAW_ROAMING_APP_DATA`
+/// ([`ROAMING_APP_DATA_VAR`]), as for [`local_app_data`].
+#[cfg(windows)]
+pub fn roaming_app_data() -> io::Result<std::path::PathBuf> {
+    overridden(ROAMING_APP_DATA_VAR, imp::roaming_app_data)
+}
+
+/// The current user's music folder (`SHGetKnownFolderPath(FOLDERID_Music)`).
+/// Windows only.
+///
+/// **Test and automation override:** a non-empty `VIZDAW_MUSIC`
+/// ([`MUSIC_VAR`]), as for [`local_app_data`].
+#[cfg(windows)]
+pub fn music_folder() -> io::Result<std::path::PathBuf> {
+    overridden(MUSIC_VAR, imp::music_folder)
+}
+
+/// `var` when it is set and not empty (it must be absolute, else
+/// `InvalidInput`), else the known folder `known`.
+#[cfg(windows)]
+fn overridden(
+    var: &str,
+    known: fn() -> io::Result<std::path::PathBuf>,
+) -> io::Result<std::path::PathBuf> {
+    match std::env::var_os(var).filter(|v| !v.is_empty()) {
         Some(v) => {
             let p = std::path::PathBuf::from(v);
             if p.is_absolute() {
@@ -262,11 +293,11 @@ pub fn local_app_data() -> io::Result<std::path::PathBuf> {
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!("{LOCAL_APP_DATA_VAR} must be an absolute path"),
+                    format!("{var} must be an absolute path"),
                 ))
             }
         }
-        None => imp::local_app_data(),
+        None => known(),
     }
 }
 
@@ -281,3 +312,9 @@ pub fn program_files_common() -> io::Result<std::path::PathBuf> {
 
 /// The environment variable that overrides [`local_app_data`] (Windows).
 pub const LOCAL_APP_DATA_VAR: &str = "VIZDAW_LOCAL_APP_DATA";
+
+/// The environment variable that overrides [`roaming_app_data`] (Windows).
+pub const ROAMING_APP_DATA_VAR: &str = "VIZDAW_ROAMING_APP_DATA";
+
+/// The environment variable that overrides [`music_folder`] (Windows).
+pub const MUSIC_VAR: &str = "VIZDAW_MUSIC";

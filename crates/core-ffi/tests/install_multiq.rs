@@ -218,6 +218,10 @@ fn install_through_the_export_with_a_bundled_au() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the real Library is a macOS folder; Windows has no default (see below)"
+)]
 fn install_never_targets_the_real_library_in_tests() {
     let _g = serial();
     // The bundled folder is empty: the guard must refuse before it looks
@@ -251,4 +255,18 @@ fn install_never_targets_the_real_library_in_tests() {
         before
     );
     assert_eq!(fs::symlink_metadata(&real).is_ok(), before_dir);
+}
+
+/// Windows: with no folder given there is nowhere to install an AU, and
+/// `HOME` is not read.
+#[cfg(windows)]
+#[test]
+fn install_without_a_folder_is_unavailable_on_windows() {
+    let _g = serial();
+    let e = install_multiq(None, false).unwrap_err();
+    assert!(matches!(e, VizError::Io { .. }), "{e:?}");
+    assert_eq!(
+        e.to_string(),
+        "Multi-Q could not be installed: installing an AU is not available on Windows yet."
+    );
 }

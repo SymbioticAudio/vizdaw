@@ -276,10 +276,19 @@ fn bundled_au() -> Option<PathBuf> {
 #[uniffi::export]
 pub fn install_multiq(dest: Option<String>, replace: bool) -> Result<String, VizError> {
     crate::guard::ffi_guard(|| {
+        // Windows has no Components folder and never reads `HOME`.
+        #[cfg(windows)]
+        let home: Option<PathBuf> = None;
+        #[cfg(not(windows))]
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let dest = match (dest, &home) {
             (Some(d), _) => PathBuf::from(d),
             (None, Some(h)) => h.join("Library/Audio/Plug-Ins/Components"),
+            (None, None) if cfg!(windows) => {
+                return Err(io_failed(
+                    "installing an AU is not available on Windows yet",
+                ));
+            }
             (None, None) => {
                 return Err(io_failed("no home folder"));
             }

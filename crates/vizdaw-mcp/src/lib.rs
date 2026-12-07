@@ -59,14 +59,16 @@ const MAX_SCREENSHOT: u64 = 64 << 20;
 
 /// Where VizDAW keeps its files, found as the app finds it (Ruling 10):
 /// `VIZDAW_SUPPORT_DIR`, else `$HOME/Library/Application Support/VizDAW`
-/// on macOS and `$HOME/.local/share/vizdaw` elsewhere. Err, a sentence for stderr, when the one used is missing or not
+/// on macOS, `%APPDATA%\VizDAW` on Windows and `$HOME/.local/share/vizdaw`
+/// elsewhere. Err, a sentence for stderr, when the one used is missing or not
 /// absolute: there is no fallback to a folder other users may write.
 pub fn support_dir_from_env() -> Result<PathBuf, String> {
     support_dir_from(|k| std::env::var_os(k))
 }
 
 /// [`support_dir_from_env`] over `var`, the environment's reader: the
-/// default is `$HOME/Library/Application Support/VizDAW` on macOS and
+/// default is `$HOME/Library/Application Support/VizDAW` on macOS,
+/// `core_fsafe::roaming_app_data()\VizDAW` on Windows and
 /// `$HOME/.local/share/vizdaw` elsewhere, the folder the app's
 /// Co-Producer uses.
 pub fn support_dir_from(
@@ -85,6 +87,15 @@ pub fn support_dir_from(
         }
         return Ok(d);
     }
+    #[cfg(windows)]
+    {
+        // Roaming, as the app's Co-Producer folder (settings, approvals);
+        // `HOME` is not read.
+        core_fsafe::roaming_app_data()
+            .map(|d| d.join("VizDAW"))
+            .map_err(|e| format!("vizdaw-mcp: VizDAW's folder cannot be found: {e}."))
+    }
+    #[cfg(not(windows))]
     match var("HOME").map(PathBuf::from) {
         Some(home) if home.is_absolute() => Ok(if cfg!(target_os = "macos") {
             home.join("Library")
@@ -1387,6 +1398,10 @@ mod tests {
     /// The default folder is the app's Co-Producer folder on each
     /// platform; `VIZDAW_SUPPORT_DIR` wins when set (Ruling 3).
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "macOS and Linux folders under HOME; Windows: tests/support_dir.rs"
+    )]
     fn support_dir_follows_the_platform() {
         let home = |k: &str| (k == "HOME").then(|| std::ffi::OsString::from("/h"));
         let want = if cfg!(target_os = "macos") {
