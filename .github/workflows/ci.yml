@@ -253,7 +253,7 @@ jobs:
         run: |
           cargo test -p core-fsafe
           cargo test -p core-control --lib --test server
-          cargo test -p core-host -p test-plugins
+          cargo test --no-fail-fast -p core-host -p test-plugins
       - name: Check the in-scope crates
         shell: bash
         run: |
