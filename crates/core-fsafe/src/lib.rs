@@ -111,7 +111,8 @@ pub fn verify_private_dir(path: &Path) -> Result<(), PrivateError> {
 pub enum PrivateError {
     /// It is not a folder.
     NotADir,
-    /// It is a link (on Windows, any reparse point).
+    /// It is a link (on Windows, a reparse point whose tag is a name
+    /// surrogate: a symbolic link, junction or mount point).
     Link,
     /// Another user owns it.
     WrongOwner,
@@ -164,7 +165,12 @@ pub fn create_private_file(path: &Path) -> io::Result<File> {
 ///
 /// - **Unix:** `lstat`'s uid against the effective uid.
 /// - **Windows:** the owner SID of `path` opened with
-///   `FILE_FLAG_OPEN_REPARSE_POINT`, against the current user's SID.
+///   `FILE_FLAG_OPEN_REPARSE_POINT`, against the process token's user SID
+///   *or* its default owner SID. In an elevated administrator's process
+///   new files are owned by the Administrators group (the token's default
+///   owner), not by the user, and they are still this process's own.
+///   (The private folders and files of this crate set the user as owner
+///   explicitly, and [`verify_private_dir`] accepts only the user.)
 pub fn owned_by_current_user(path: &Path) -> io::Result<bool> {
     imp::owned_by_current_user(path)
 }

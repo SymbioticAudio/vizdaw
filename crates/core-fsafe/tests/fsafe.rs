@@ -143,6 +143,23 @@ fn a_private_dir_verifies() {
     // Making it again leaves it as it is.
     create_private_dir(&dir).unwrap();
     verify_private_dir(&dir).unwrap();
+    // Read independently, from the folder's own handle: one entry, for
+    // this user.
+    #[cfg(windows)]
+    assert_eq!(acl::dir_entries(&dir), vec![current_user().unwrap().0]);
+}
+
+#[cfg(windows)]
+#[test]
+fn verify_private_dir_refuses_an_extra_ace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("private");
+    create_private_dir(&dir).unwrap();
+    verify_private_dir(&dir).unwrap();
+    acl::allow_everyone(&dir);
+    assert_eq!(acl::dir_entries(&dir).len(), 2);
+    let e = verify_private_dir(&dir).unwrap_err();
+    assert!(matches!(e, PrivateError::TooOpen), "{e:?}");
 }
 
 #[test]
@@ -231,27 +248,131 @@ fn current_user_is_stable() {
 #[cfg(windows)]
 mod acl {
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+        ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
+        GetSecurityInfo, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SetEntriesInAclW,
+        SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
-        DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, PSECURITY_DESCRIPTOR,
+        CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, NO_INHERITANCE,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, WinWorldSid,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, READ_CONTROL,
     };
 
-    /// The SID string of each entry of `path`'s access list, in order.
-    /// Each must be a plain allow entry.
-    pub fn entries(path: &Path) -> Vec<String> {
-        let wide: Vec<u16> = std::path::absolute(path)
+    fn wide(path: &Path) -> Vec<u16> {
+        std::path::absolute(path)
             .unwrap()
             .as_os_str()
             .encode_wide()
             .chain([0])
-            .collect();
+            .collect()
+    }
+
+    /// The SID string of each entry of the folder `dir`'s access list,
+    /// read with `GetSecurityInfo` from the folder's own handle.
+    pub fn dir_entries(dir: &Path) -> Vec<String> {
+        let f = std::fs::OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir)
+            .unwrap();
+        let mut dacl: *mut ACL = ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        // SAFETY: the handle is open with `READ_CONTROL`; `sd` is freed in
+        // `sids`.
+        let e = unsafe {
+            GetSecurityInfo(
+                f.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut dacl,
+                ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        assert_eq!(e, ERROR_SUCCESS);
+        sids(dacl, sd)
+    }
+
+    /// Adds an allow entry for Everyone to `path`'s list and keeps the
+    /// list protected.
+    pub fn allow_everyone(path: &Path) {
+        let wide = wide(path);
+        let mut everyone = [0u32; 17];
+        let mut len = size_of_val(&everyone) as u32;
+        // SAFETY: `everyone` has `len` bytes; every pointer is valid for
+        // its call; the old descriptor and the new list are freed.
+        unsafe {
+            assert_ne!(
+                CreateWellKnownSid(
+                    WinWorldSid,
+                    ptr::null_mut(),
+                    everyone.as_mut_ptr().cast(),
+                    &mut len
+                ),
+                0
+            );
+            let mut old: *mut ACL = ptr::null_mut();
+            let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            assert_eq!(
+                GetNamedSecurityInfoW(
+                    wide.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut old,
+                    ptr::null_mut(),
+                    &mut sd,
+                ),
+                ERROR_SUCCESS
+            );
+            let ea = EXPLICIT_ACCESS_W {
+                grfAccessPermissions: FILE_GENERIC_READ,
+                grfAccessMode: GRANT_ACCESS,
+                grfInheritance: NO_INHERITANCE,
+                Trustee: TRUSTEE_W {
+                    pMultipleTrustee: ptr::null_mut(),
+                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                    ptstrName: everyone.as_mut_ptr().cast(),
+                },
+            };
+            let mut new: *mut ACL = ptr::null_mut();
+            assert_eq!(SetEntriesInAclW(1, &ea, old, &mut new), ERROR_SUCCESS);
+            assert_eq!(
+                SetNamedSecurityInfoW(
+                    wide.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    new,
+                    ptr::null(),
+                ),
+                ERROR_SUCCESS
+            );
+            LocalFree(new.cast());
+            LocalFree(sd);
+        }
+    }
+
+    /// The SID string of each entry of `path`'s access list, in order.
+    /// Each must be a plain allow entry.
+    pub fn entries(path: &Path) -> Vec<String> {
+        let wide = wide(path);
         let mut dacl: *mut ACL = ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: `wide` is NUL-terminated; the outputs are freed below.
@@ -268,6 +389,12 @@ mod acl {
             )
         };
         assert_eq!(e, ERROR_SUCCESS);
+        sids(dacl, sd)
+    }
+
+    /// The SID strings of `dacl`'s entries (each a plain allow entry);
+    /// frees `sd`, the descriptor `dacl` points into.
+    fn sids(dacl: *mut ACL, sd: PSECURITY_DESCRIPTOR) -> Vec<String> {
         assert!(!dacl.is_null(), "a missing list lets everyone in");
         let mut info = ACL_SIZE_INFORMATION::default();
         let mut out = Vec::new();

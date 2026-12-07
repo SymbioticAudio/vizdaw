@@ -29,7 +29,7 @@ use windows_sys::Win32::Security::{
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
     SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
     SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
-    TOKEN_QUERY, TOKEN_USER, TokenUser,
+    TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS,
@@ -277,8 +277,30 @@ impl Sid {
     }
 }
 
-/// The process token's user SID.
+/// The process token's user SID (`TokenUser`).
 fn current_sid() -> io::Result<Sid> {
+    // SAFETY: a `TOKEN_USER` buffer starts with its `SID_AND_ATTRIBUTES`.
+    token_sid(TokenUser, |buf| unsafe {
+        (*buf.cast::<TOKEN_USER>()).User.Sid
+    })
+}
+
+/// The process token's default owner for new objects (`TokenOwner`). In
+/// an elevated administrator's process this is the Administrators group,
+/// not the user.
+fn default_owner_sid() -> io::Result<Sid> {
+    // SAFETY: a `TOKEN_OWNER` buffer starts with its owner SID pointer.
+    token_sid(TokenOwner, |buf| unsafe {
+        (*buf.cast::<TOKEN_OWNER>()).Owner
+    })
+}
+
+/// A copy of the SID that `class`'s token information points to; `sid`
+/// reads that pointer from the buffer.
+fn token_sid(
+    class: TOKEN_INFORMATION_CLASS,
+    sid: impl FnOnce(*const u64) -> PSID,
+) -> io::Result<Sid> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: the pseudo-handle needs no closing; `token` receives a new
     // handle on success.
@@ -287,33 +309,25 @@ fn current_sid() -> io::Result<Sid> {
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
     let mut len = 0u32;
     // SAFETY: a size query: no buffer, `len` receives the size needed.
-    unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            ptr::null_mut(),
-            0,
-            &mut len,
-        )
-    };
+    unsafe { GetTokenInformation(token.as_raw_handle(), class, ptr::null_mut(), 0, &mut len) };
     if len == 0 {
         return Err(io::Error::last_os_error());
     }
-    // `TOKEN_USER` holds a pointer: an 8-byte-aligned buffer.
+    // The information holds a pointer: an 8-byte-aligned buffer.
     let mut buf = vec![0u64; (len as usize).div_ceil(8)];
     // SAFETY: `buf` has at least `len` bytes.
     check(unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
-            TokenUser,
+            class,
             buf.as_mut_ptr().cast(),
             len,
             &mut len,
         )
     })?;
-    // SAFETY: on success `buf` starts with a `TOKEN_USER` whose SID points
-    // into `buf`, which is alive until the copy below.
-    let sid = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    // On success the SID points into `buf`, which is alive until the copy
+    // below.
+    let sid = sid(buf.as_ptr());
     // SAFETY: `sid` is a valid SID.
     let n = unsafe { GetLengthSid(sid) };
     let mut out = vec![0u32; (n as usize).div_ceil(4)];
@@ -573,10 +587,20 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     })
 }
 
+/// The owner may be the token's user or the token's default owner: in an
+/// elevated administrator's process, what the process makes is owned by
+/// the Administrators group, and is still ours.
 pub(crate) fn owned_by_current_user(path: &Path) -> io::Result<bool> {
     let file = open_itself(path, READ_CONTROL)?;
     let (owner, _dacl, _sd) = security(&file)?;
-    let me = current_sid()?;
-    // SAFETY: both are valid SIDs (`owner` points into `_sd`).
-    Ok(!owner.is_null() && unsafe { EqualSid(owner, me.ptr()) } != 0)
+    if owner.is_null() {
+        return Ok(false);
+    }
+    for me in [current_sid()?, default_owner_sid()?] {
+        // SAFETY: both are valid SIDs (`owner` points into `_sd`).
+        if unsafe { EqualSid(owner, me.ptr()) } != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
