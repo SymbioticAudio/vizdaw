@@ -58,12 +58,39 @@ pub struct Stamp {
 impl Stamp {
     /// The stamp of the file at `path`.
     pub fn of(path: &Path) -> Result<Stamp, MediaError> {
-        use std::os::unix::fs::MetadataExt;
         let m = std::fs::metadata(path)?;
+        #[cfg(unix)]
+        let (mtime_s, mtime_ns) = {
+            use std::os::unix::fs::MetadataExt;
+            (m.mtime(), u32::try_from(m.mtime_nsec()).unwrap_or(0))
+        };
+        #[cfg(windows)]
+        let (mtime_s, mtime_ns) = {
+            use std::time::UNIX_EPOCH;
+            match m.modified()?.duration_since(UNIX_EPOCH) {
+                Ok(d) => (
+                    i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                    d.subsec_nanos(),
+                ),
+                // Before the epoch: whole seconds back, nanoseconds forward.
+                Err(e) => {
+                    let d = e.duration();
+                    let (s, n) = (
+                        i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                        d.subsec_nanos(),
+                    );
+                    if n == 0 {
+                        (-s, 0)
+                    } else {
+                        (-s - 1, 1_000_000_000 - n)
+                    }
+                }
+            }
+        };
         Ok(Stamp {
             len: m.len(),
-            mtime_s: m.mtime(),
-            mtime_ns: u32::try_from(m.mtime_nsec()).unwrap_or(0),
+            mtime_s,
+            mtime_ns,
         })
     }
 }

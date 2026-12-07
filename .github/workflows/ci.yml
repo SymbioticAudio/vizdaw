@@ -232,6 +232,27 @@ jobs:
       - name: Benchmarks compile
         run: cargo bench --workspace --no-run
 
+  windows:
+    # Check only for now: Task 8 of the Windows plan makes it gating.
+    name: windows-latest
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the in-scope crates
+        shell: bash
+        run: |
+          args=()
+          for c in core-model core-editor core-media core-engine core-io core-synth core-surface core-control core-host core-ffi vizdaw-app vizdaw-mcp vizctl vizdaw-play test-plugins; do
+            args+=(-p "$c")
+          done
+          cargo check --target x86_64-pc-windows-msvc --all-targets "${args[@]}"
+
   app:
     # The Swift app is retired: 27.1.0 is the first release (one Rust/GPUI
     # codebase), so this job keeps the FFI, Multi-Q and notices checks only.

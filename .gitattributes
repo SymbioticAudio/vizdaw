@@ -1,0 +1,25 @@
+# Source and text fixtures are LF in the repository and in every checkout,
+# so the Windows job sees the same bytes as the Mac and Linux jobs.
+* text=auto eol=lf
+
+# Fixtures whose bytes matter.
+*.wav binary
+*.aif binary
+*.aiff binary
+*.caf binary
+*.mid binary
+*.midi binary
+*.midi2 binary
+*.vizdaw binary
+*.zip binary
+*.omf binary
+*.aaf binary
+*.sf2 binary
+*.png binary
+*.mp4 binary
+*.m4a binary
+*.flac binary
+*.mp3 binary
+
+# Vendored sources keep their upstream bytes (rustysynth is CRLF).
+vendor/rustysynth/** -text
