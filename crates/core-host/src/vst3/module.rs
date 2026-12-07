@@ -33,14 +33,19 @@ pub(crate) struct ClassInfo {
     pub version: String,
 }
 
-/// The class ID as 32 upper-case hex digits (the SDK's `FUID::toString`
-/// spelling on macOS and Linux; what `core_model::mixer::vst3_class_id`
-/// keeps).
+/// The class ID as 32 upper-case hex digits: the SDK's `FUID::toString`
+/// spelling, the same on every platform (what
+/// `core_model::mixer::vst3_class_id` keeps). On macOS and Linux that is
+/// the bytes in order; on Windows see [`spelling_order`].
 pub fn class_id_hex(cid: &[u8; 16]) -> String {
-    cid.iter().map(|b| format!("{b:02X}")).collect()
+    spelling_order(*cid)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect()
 }
 
-/// The class ID spelled by `text` (32 hex digits, either case).
+/// The class ID spelled by `text` (32 hex digits, either case), in this
+/// platform's byte layout (the inverse of [`class_id_hex`]).
 pub fn parse_class_id(text: &str) -> Option<[u8; 16]> {
     let text = core_model::mixer::vst3_class_id(text)?;
     let mut cid = [0u8; 16];
@@ -48,7 +53,28 @@ pub fn parse_class_id(text: &str) -> Option<[u8; 16]> {
         let pair = text.get(2 * i..2 * i + 2)?;
         *b = u8::from_str_radix(pair, 16).ok()?;
     }
-    Some(cid)
+    Some(spelling_order(cid))
+}
+
+/// A class ID's bytes in the order its text spells them. On Windows the
+/// SDK lays a `TUID` out as a COM GUID (`COM_COMPATIBLE`: `Data1` as a
+/// little-endian `u32`, `Data2` and `Data3` as little-endian `u16`s, then
+/// eight bytes), and `FUID::toString` prints those fields as numbers, so
+/// the first 4, next 2 and next 2 bytes are reversed (the same swap both
+/// ways). Elsewhere the layout is the text's order.
+fn spelling_order(cid: [u8; 16]) -> [u8; 16] {
+    #[cfg(windows)]
+    {
+        let mut out = cid;
+        out[..4].reverse();
+        out[4..6].reverse();
+        out[6..8].reverse();
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        cid
+    }
 }
 
 /// The text of a fixed-size `char8` field, up to its first NUL.
