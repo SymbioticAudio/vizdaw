@@ -749,6 +749,11 @@ fn bus_count(all: &'static [Bus], media: MediaType, dir: BusDirection) -> int32 
     buses(all, media, dir).count() as int32
 }
 
+/// `BusFlags_::kDefaultActive` as the `u32` of `BusInfo::flags`: the
+/// constant is `i32` on Windows and `u32` elsewhere.
+#[allow(clippy::unnecessary_cast)]
+const BUS_DEFAULT_ACTIVE: u32 = BusFlags_::kDefaultActive as u32;
+
 fn bus_info(
     all: &'static [Bus],
     media: MediaType,
@@ -1087,10 +1092,6 @@ fn channel_ptr(buses: *mut AudioBusBuffers, count: int32, b: usize, ch: usize) -
 }
 
 /// `Event::type` values (the SDK's `EventTypes`).
-/// `BusFlags_::kDefaultActive` as the `u32` of `BusInfo::flags`: the
-/// constant is `i32` on Windows and `u32` elsewhere.
-#[allow(clippy::unnecessary_cast)]
-const BUS_DEFAULT_ACTIVE: u32 = BusFlags_::kDefaultActive as u32;
 const NOTE_ON: u16 = EventTypes_::kNoteOnEvent as u16;
 const NOTE_OFF: u16 = EventTypes_::kNoteOffEvent as u16;
 const POLY_PRESSURE: u16 = EventTypes_::kPolyPressureEvent as u16;

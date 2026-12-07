@@ -49,12 +49,12 @@ use sdk::{
     kNotImplemented, kResultFalse, kResultOk, tresult, uint32,
 };
 
-/// Most classes read from one factory (a guard against a bogus count).
 /// `BusFlags_::kDefaultActive` as the `u32` of `BusInfo::flags`: the
 /// constant is `i32` on Windows and `u32` elsewhere.
 #[allow(clippy::unnecessary_cast)]
 const BUS_DEFAULT_ACTIVE: u32 = BusFlags_::kDefaultActive as u32;
 
+/// Most classes read from one factory (a guard against a bogus count).
 const MAX_CLASSES: i32 = 4096;
 
 type GetFactory = unsafe extern "system" fn() -> *mut IPluginFactory;
