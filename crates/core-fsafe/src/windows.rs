@@ -697,3 +697,23 @@ pub(crate) fn local_app_data() -> io::Result<std::path::PathBuf> {
     unsafe { CoTaskMemFree(p.cast::<c_void>().cast_const()) };
     path
 }
+
+/// `IO_REPARSE_TAG_AF_UNIX`: the reparse tag of an AF_UNIX socket file.
+const IO_REPARSE_TAG_AF_UNIX: u32 = 0x8000_0023;
+
+pub(crate) fn is_af_unix_socket(path: &Path) -> io::Result<bool> {
+    let file = open_itself(path, FILE_READ_ATTRIBUTES)?;
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: `info` is a `FILE_ATTRIBUTE_TAG_INFO` of the size passed.
+    check(unsafe {
+        GetFileInformationByHandleEx(
+            raw(&file),
+            FileAttributeTagInfo,
+            (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast::<c_void>(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    })?;
+    Ok(info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && !is_dir(info.FileAttributes)
+        && info.ReparseTag == IO_REPARSE_TAG_AF_UNIX)
+}

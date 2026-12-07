@@ -191,6 +191,22 @@ pub fn owned_by_current_user(path: &Path) -> io::Result<bool> {
     imp::owned_by_current_user(path)
 }
 
+/// Whether `path` itself (a final link is not followed) is a Unix domain
+/// socket.
+///
+/// - **Unix:** `lstat`'s file type is a socket.
+/// - **Windows:** an AF_UNIX socket file is a reparse point with the tag
+///   `IO_REPARSE_TAG_AF_UNIX` (`0x8000_0023`). `path` is opened with
+///   `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS` and its
+///   attribute and tag are read from the handle
+///   (`GetFileInformationByHandleEx(FileAttributeTagInfo)`). A regular
+///   file, a folder, a link or any other reparse point is not a socket.
+///
+/// A missing `path` is an error (`NotFound`).
+pub fn is_af_unix_socket(path: &Path) -> io::Result<bool> {
+    imp::is_af_unix_socket(path)
+}
+
 /// The current user: the effective uid on Unix.
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1451,7 +1451,9 @@ fn private_tmp() -> tempfile::TempDir {
 /// make; the server makes its socket's directory private in it.
 #[cfg(windows)]
 fn private_tmp() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("vzc").tempdir().unwrap()
+    let d = tempfile::Builder::new().prefix("vzc").tempdir().unwrap();
+    core_fsafe::make_private_dir(d.path()).unwrap();
+    d
 }
 
 /// Sends one `co_producer.status` on `stream` and answers it from

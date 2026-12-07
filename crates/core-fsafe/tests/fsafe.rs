@@ -490,3 +490,16 @@ fn local_app_data_is_an_absolute_folder() {
     assert!(p.is_absolute(), "{}", p.display());
     assert!(p.is_dir(), "{}", p.display());
 }
+
+/// A regular file and a folder are not sockets; a missing path is an
+/// error. (A real socket is checked in core-control's server tests.)
+#[test]
+fn is_af_unix_socket_refuses_a_file_and_a_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("f.sock");
+    std::fs::write(&file, b"").unwrap();
+    assert!(!core_fsafe::is_af_unix_socket(&file).unwrap());
+    assert!(!core_fsafe::is_af_unix_socket(d.path()).unwrap());
+    let e = core_fsafe::is_af_unix_socket(&d.path().join("missing")).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+}

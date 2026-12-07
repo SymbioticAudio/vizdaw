@@ -181,8 +181,10 @@ fn prepare(path: &Path) -> Result<(PathBuf, DirIdentity), StartError> {
         return fail(format!("{} has no directory", path.display()));
     };
     let identity = private_dir(dir)?;
+    // Only a stale socket is removed; anything else at the path is left
+    // alone and refused.
     match fs::symlink_metadata(path) {
-        Ok(m) if is_socket(&m) => {
+        Ok(m) if is_socket(path, &m).map_err(StartError)? => {
             if Stream::connect(path).is_ok() {
                 return fail(format!("another VizDAW is listening on {}", path.display()));
             }
@@ -269,24 +271,19 @@ fn private_dir(dir: &Path) -> Result<DirIdentity, StartError> {
     dir_identity(dir).map_err(|e| StartError(format!("cannot read {}: {e}", dir.display())))
 }
 
-/// Whether `m` (read without following a link) is a socket.
+/// Whether `path`, whose `m` was read without following a link, is a
+/// socket.
 #[cfg(unix)]
-fn is_socket(m: &fs::Metadata) -> bool {
-    m.file_type().is_socket()
+fn is_socket(_path: &Path, m: &fs::Metadata) -> Result<bool, String> {
+    Ok(m.file_type().is_socket())
 }
 
-/// Whether `m` (read without following a link) may be a socket. Windows
-/// gives an AF_UNIX socket file a reparse point of its own tag; std does
-/// not show the tag, so this is "a reparse point that is neither a
-/// folder nor a link". Only this user can make one in the private
-/// directory.
+/// Whether `path` (not followed) is an AF_UNIX socket file: a reparse
+/// point tagged `IO_REPARSE_TAG_AF_UNIX` (`core_fsafe::is_af_unix_socket`).
+/// A regular file or any other reparse point is not.
 #[cfg(windows)]
-fn is_socket(m: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        && !m.is_dir()
-        && !m.file_type().is_symlink()
+fn is_socket(path: &Path, _m: &fs::Metadata) -> Result<bool, String> {
+    core_fsafe::is_af_unix_socket(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
 /// The Co-Producer socket's file name.
@@ -369,16 +366,16 @@ fn dir_identity(dir: &Path) -> io::Result<DirIdentity> {
     core_fsafe::file_id(&open_itself(dir)?).map(DirIdentity)
 }
 
-/// The socket file at `path` just after `bind`: a socket (as far as
-/// [`is_socket`] can tell) whose identity is returned, to be compared once
-/// the directory is checked again.
+/// The socket file at `path` just after `bind`: an AF_UNIX socket file
+/// ([`is_socket`]) whose identity is returned, to be compared once the
+/// directory is checked again.
 #[cfg(windows)]
 fn socket_identity(path: &Path) -> Result<core_fsafe::FileId, String> {
     let file = open_itself(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let m = file
         .metadata()
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    if !is_socket(&m) {
+    if !is_socket(path, &m)? {
         return Err(format!("{} is not the socket just made", path.display()));
     }
     core_fsafe::file_id(&file).map_err(|e| format!("cannot read {}: {e}", path.display()))
@@ -471,9 +468,9 @@ impl Server {
         // Windows: the socket file inherits the private directory's
         // access list (only this user; Windows asks for write access to
         // the file to connect), so there is no mode to set. What is
-        // checked: right after `bind` the path holds a socket (a reparse
-        // point that is neither a folder nor a link; std does not show
-        // the reparse tag itself), the directory is still the one
+        // checked: right after `bind` the path holds an AF_UNIX socket
+        // file (its reparse tag, `core_fsafe::is_af_unix_socket`), the
+        // directory is still the one
         // `prepare` checked and still private, and then the path still
         // holds that same file (`core_fsafe::file_id`). What is not: that
         // the file is the one this listener made. Windows gives no way
@@ -953,7 +950,9 @@ mod tests {
     /// socket's own directory is made private inside it.
     #[cfg(windows)]
     fn private_tmp() -> tempfile::TempDir {
-        tempfile::Builder::new().prefix("vzu").tempdir().unwrap()
+        let d = tempfile::Builder::new().prefix("vzu").tempdir().unwrap();
+        core_fsafe::make_private_dir(d.path()).unwrap();
+        d
     }
 
     // The Unix `verify_dir` (mode bits, uid) is tested on Unix only; the

@@ -106,3 +106,8 @@ fn euid() -> u32 {
     // SAFETY: `geteuid` takes no arguments and cannot fail.
     unsafe { libc::geteuid() }
 }
+
+pub(crate) fn is_af_unix_socket(path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::FileTypeExt;
+    Ok(fs::symlink_metadata(path)?.file_type().is_socket())
+}

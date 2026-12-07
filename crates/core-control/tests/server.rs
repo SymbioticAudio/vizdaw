@@ -29,11 +29,13 @@ fn private_dir() -> tempfile::TempDir {
     d
 }
 
-/// A short directory (socket paths are limited to 103 bytes) under the
-/// temporary folder; the server makes its own directory private in it.
+/// A short private directory (socket paths are limited to 103 bytes)
+/// under the temporary folder: the counterpart of `chmod 700`.
 #[cfg(windows)]
 fn private_dir() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("vzc").tempdir().unwrap()
+    let d = tempfile::Builder::new().prefix("vzc").tempdir().unwrap();
+    core_fsafe::make_private_dir(d.path()).unwrap();
+    d
 }
 
 /// Makes `dir` (and its parents) a private directory.
@@ -56,8 +58,9 @@ fn make_open(dir: &Path) {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Makes `dir`, a directory other users can use: a plain new folder
-/// inherits the temporary folder's access list.
+/// Makes `dir`, a directory other users can use: a plain new folder's
+/// access list is inherited, not protected, which
+/// `core_fsafe::verify_private_dir` refuses.
 #[cfg(windows)]
 fn make_open(dir: &Path) {
     std::fs::create_dir(dir).unwrap();
@@ -140,13 +143,9 @@ fn unsafe_places_are_refused() {
     );
     let file = d.path().join("f.sock");
     std::fs::write(&file, b"").unwrap();
-    assert!(
-        Server::start(&file, Config::default())
-            .err()
-            .unwrap()
-            .0
-            .contains("not a socket")
-    );
+    let e = Server::start(&file, Config::default()).err().unwrap();
+    assert!(e.0.contains("not a socket"), "{e}");
+    assert!(file.exists(), "a file that is not a socket is left alone");
 }
 
 #[test]
@@ -574,6 +573,7 @@ fn the_control_folder_admits_only_this_user() {
     let path = sock(&d);
     let s = Server::start(&path, Config::default()).unwrap();
     core_fsafe::verify_private_dir(s.dir()).unwrap();
+    assert!(core_fsafe::is_af_unix_socket(&path).unwrap(), "a socket");
     #[cfg(windows)]
     {
         let me = core_fsafe::current_user().unwrap().0;
