@@ -254,6 +254,7 @@ jobs:
           cargo test -p core-fsafe
           cargo test -p core-control --lib --test server
           cargo test --no-fail-fast -p core-host -p test-plugins
+          cargo test -p platform-windows
       - name: Check the in-scope crates
         shell: bash
         run: |
