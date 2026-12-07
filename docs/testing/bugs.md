@@ -106,7 +106,14 @@ Claude tidies each entry into the shape below when it triages them.
   (owner, 2026-12-07).
 - Expected: the default input records from the system's input, or VizDAW
   says why it can't; recording never stops on its own without a message.
-- Status: open; cause being looked for.
+- Status: open; likely cause found by reading (not yet reproduced).
+- Likely cause: a new audio track records "In 1" of the engine's input
+  device. With no input device chosen in Settings, the Mac uses the
+  output device's own inputs, which on a Mac mini's speakers or HDMI is
+  none. Record is then refused with a status-line message ("…the audio
+  input has 0 channel(s)") that is easy to miss, and Play runs as a plain
+  play that stops at the song's end. Choosing the microphone gives the
+  input channels, so it records.
 - Notes: When the microphone permission is missing VizDAW should ask macOS,
   or show "VizDAW may not use audio input…". To ask: which Mac and build,
   the input hardware (the Mac mini has no built-in microphone), whether
