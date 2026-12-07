@@ -211,7 +211,29 @@ pub fn current_user() -> io::Result<UserId> {
 /// The current user's local (not roaming) application-data folder,
 /// `%LOCALAPPDATA%` (`SHGetKnownFolderPath(FOLDERID_LocalAppData)`).
 /// Windows only.
+///
+/// **Test and automation override:** a non-empty `VIZDAW_LOCAL_APP_DATA`
+/// is used instead, and must be an absolute path (otherwise this fails
+/// with `InvalidInput`). It is the Windows counterpart of the throwaway
+/// `HOME` that Unix tests and `vizctl launch` use, so isolated runs never
+/// touch the user's profile.
 #[cfg(windows)]
 pub fn local_app_data() -> io::Result<std::path::PathBuf> {
-    imp::local_app_data()
+    match std::env::var_os(LOCAL_APP_DATA_VAR).filter(|v| !v.is_empty()) {
+        Some(v) => {
+            let p = std::path::PathBuf::from(v);
+            if p.is_absolute() {
+                Ok(p)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{LOCAL_APP_DATA_VAR} must be an absolute path"),
+                ))
+            }
+        }
+        None => imp::local_app_data(),
+    }
 }
+
+/// The environment variable that overrides [`local_app_data`] (Windows).
+pub const LOCAL_APP_DATA_VAR: &str = "VIZDAW_LOCAL_APP_DATA";

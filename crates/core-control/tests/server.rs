@@ -598,9 +598,15 @@ fn the_co_producer_socket_lives_in_the_support_folder() {
 
 /// On Windows the Co-Producer socket is in a private folder under
 /// `%LOCALAPPDATA%`, whatever the (perhaps roaming) support folder is.
+/// `VIZDAW_LOCAL_APP_DATA` points it at a temporary folder, so the
+/// user's profile is not touched.
 #[cfg(windows)]
 #[test]
 fn the_co_producer_socket_lives_in_a_private_local_folder() {
+    let local = private_dir();
+    // SAFETY: no other test in this file reads or writes the environment
+    // (std serialises its own environment access on Windows).
+    unsafe { std::env::set_var(core_fsafe::LOCAL_APP_DATA_VAR, local.path()) };
     let support = private_dir();
     let path = core_control::co_producer_socket_path(support.path()).unwrap();
     assert!(
@@ -608,7 +614,8 @@ fn the_co_producer_socket_lives_in_a_private_local_folder() {
         "{}",
         path.display()
     );
-    assert!(path.starts_with(core_fsafe::local_app_data().unwrap()));
+    assert!(path.starts_with(local.path()), "{}", path.display());
+    assert_eq!(core_fsafe::local_app_data().unwrap(), local.path());
     core_fsafe::verify_private_dir(path.parent().unwrap()).unwrap();
 }
 

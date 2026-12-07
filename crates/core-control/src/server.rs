@@ -319,7 +319,17 @@ pub fn co_producer_socket_path(support_dir: &Path) -> io::Result<PathBuf> {
 ///   `core_fsafe::verify_private_dir`.
 #[cfg(windows)]
 pub fn co_producer_socket_path(_support_dir: &Path) -> io::Result<PathBuf> {
-    let base = core_fsafe::local_app_data()?.join("VizDAW");
+    co_producer_socket_path_in(&core_fsafe::local_app_data()?)
+}
+
+/// [`co_producer_socket_path`] under the local application-data folder
+/// `local_app_data` (Windows): `local_app_data\VizDAW\control\co-producer.sock`,
+/// its folders made and checked the same way. Tests that run a socket of
+/// their own give their temporary folder, as a child given
+/// `VIZDAW_LOCAL_APP_DATA` would find it.
+#[cfg(windows)]
+pub fn co_producer_socket_path_in(local_app_data: &Path) -> io::Result<PathBuf> {
+    let base = local_app_data.join("VizDAW");
     fs::create_dir_all(&base)?;
     let dir = base.join("control");
     core_fsafe::create_private_dir(&dir)?;

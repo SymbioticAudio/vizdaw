@@ -7031,10 +7031,44 @@ pub fn catalog_row(
 /// Records what Settings › Co-Producer asked of the app (Swift
 /// `FakeCoProducerSink`); never opens a socket or writes a file. Clones
 /// share one record, so a test keeps a handle after boxing one.
-#[derive(Debug, Clone, Default)]
+///
+/// Making one calls [`isolate_local_app_data`]: on Windows, turning
+/// Co-Producer on finds its socket folder under the local application-data
+/// folder, which must not be the user's.
+#[derive(Debug, Clone)]
 pub struct FakeSink {
     calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     start_problem: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl Default for FakeSink {
+    fn default() -> Self {
+        isolate_local_app_data();
+        Self {
+            calls: Default::default(),
+            start_problem: Default::default(),
+        }
+    }
+}
+
+/// Windows: points `VIZDAW_LOCAL_APP_DATA` (`core_fsafe::local_app_data`'s
+/// override) at this test process's own folder under the temporary
+/// folder, once per process and always to the same value, so a
+/// Co-Producer turned on in a test never makes its socket folder in the
+/// user's profile. Unix: nothing (the socket is in the support folder the
+/// test gives).
+pub fn isolate_local_app_data() {
+    #[cfg(windows)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let p = std::env::temp_dir().join(format!("vizdaw-test-local-{}", std::process::id()));
+            // SAFETY: set once per process, before the first Co-Producer
+            // settings of a test read it, and never changed after; std
+            // serialises its own environment access on Windows.
+            unsafe { std::env::set_var(core_fsafe::LOCAL_APP_DATA_VAR, &p) };
+        });
+    }
 }
 
 impl FakeSink {

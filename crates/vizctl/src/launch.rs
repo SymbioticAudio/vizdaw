@@ -1,6 +1,7 @@
 //! `vizctl launch`: starts VizDAW with the control channel on, in a
 //! throwaway home (control spec §12): its own `HOME`,
-//! `CFFIXED_USER_HOME` and `XDG_DATA_HOME`, support folder (`VIZDAW_SUPPORT_DIR`), private
+//! `CFFIXED_USER_HOME` and `XDG_DATA_HOME` (on Windows also
+//! `VIZDAW_LOCAL_APP_DATA`), support folder (`VIZDAW_SUPPORT_DIR`), private
 //! socket directory and log, no plugin scan. Waits until the channel
 //! answers.
 
@@ -380,11 +381,7 @@ pub fn launch(o: &LaunchOptions) -> Result<Launched, String> {
     }
     let (home, uid) = match &o.home {
         Some(h) => (h.clone(), own_home(h)?),
-        None => {
-            let h = fresh_home()?;
-            let uid = fresh_owner(&h)?;
-            (h, uid)
-        }
+        None => fresh_home().and_then(|h| fresh_owner(&h).map(|owner| (h, owner)))?,
     };
     let ctl = home.join("ctl");
     private_dir(&ctl, uid)?;
@@ -439,6 +436,13 @@ pub fn launch(o: &LaunchOptions) -> Result<Launched, String> {
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err);
+    // Windows: the local application-data folder (the Co-Producer
+    // socket's private folder is under it) stays in this home too.
+    #[cfg(windows)]
+    cmd.env(
+        core_fsafe::LOCAL_APP_DATA_VAR,
+        home.join("AppData").join("Local"),
+    );
     if o.demo {
         cmd.arg("--demo");
     }

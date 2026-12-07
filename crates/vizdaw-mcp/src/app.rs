@@ -52,6 +52,11 @@ pub enum AppError {
 /// The connection.
 pub struct App {
     support: PathBuf,
+    /// Tests on Windows: the local application-data folder to find the
+    /// socket under, instead of `core_fsafe::local_app_data()` (the
+    /// environment is shared by a test process's threads).
+    #[cfg(windows)]
+    local_app_data: Option<PathBuf>,
     conn: Option<Client>,
     next: i64,
     timeout: Duration,
@@ -62,6 +67,8 @@ impl App {
     pub fn new(support: &Path) -> App {
         App {
             support: support.to_path_buf(),
+            #[cfg(windows)]
+            local_app_data: None,
             conn: None,
             next: 1,
             timeout: CALL_TIMEOUT,
@@ -136,6 +143,11 @@ impl App {
     /// The socket (`core_control::co_producer_socket_path`): on Unix
     /// `<support>/co-producer.sock`.
     fn socket_path(&self) -> Result<PathBuf, AppError> {
+        #[cfg(windows)]
+        if let Some(local) = &self.local_app_data {
+            return core_control::co_producer_socket_path_in(local)
+                .map_err(|e| AppError::Unsafe(e.to_string()));
+        }
         core_control::co_producer_socket_path(&self.support)
             .map_err(|e| AppError::Unsafe(e.to_string()))
     }
@@ -330,6 +342,35 @@ mod tests {
         d
     }
 
+    /// The Co-Producer socket of a test whose support folder is `d`.
+    #[cfg(unix)]
+    fn test_socket(d: &Path) -> PathBuf {
+        d.join(SOCKET_NAME)
+    }
+
+    /// The Co-Producer socket of a test whose support folder is `d`: on
+    /// Windows under `d` as the local application-data folder.
+    #[cfg(windows)]
+    fn test_socket(d: &Path) -> PathBuf {
+        core_control::co_producer_socket_path_in(d).unwrap()
+    }
+
+    /// The app of a test whose support folder is `d`.
+    #[cfg(unix)]
+    fn test_app(d: &Path) -> App {
+        App::new(d)
+    }
+
+    /// The app of a test whose support folder is `d`, finding its socket
+    /// under `d` as the local application-data folder (Windows).
+    #[cfg(windows)]
+    fn test_app(d: &Path) -> App {
+        App {
+            local_app_data: Some(d.to_path_buf()),
+            ..App::new(d)
+        }
+    }
+
     #[test]
     fn only_a_closed_peer_with_nothing_written_is_resent() {
         let e = |kind, written| SendError {
@@ -351,7 +392,7 @@ mod tests {
     #[test]
     fn a_call_that_failed_mid_write_is_not_sent_again() {
         let d = private_tmp();
-        let listener = Listener::bind(d.path().join(SOCKET_NAME)).unwrap();
+        let listener = Listener::bind(test_socket(d.path())).unwrap();
         listener.set_nonblocking(true).unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
@@ -372,7 +413,7 @@ mod tests {
                 }
             })
         };
-        let mut app = App::new(d.path());
+        let mut app = test_app(d.path());
         let big = "x".repeat(8 << 20);
         let r = app.call(
             "command.run",

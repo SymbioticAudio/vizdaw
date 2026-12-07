@@ -27,7 +27,12 @@ struct Mcp {
 
 impl Mcp {
     fn spawn(support: &Path) -> Mcp {
-        let mut child = Process::new(env!("CARGO_BIN_EXE_vizdaw-mcp"))
+        let mut cmd = Process::new(env!("CARGO_BIN_EXE_vizdaw-mcp"));
+        // Windows: the socket's folder is under the local application-data
+        // folder, here the test's own (`fake_app::socket`).
+        #[cfg(windows)]
+        cmd.env("VIZDAW_LOCAL_APP_DATA", support);
+        let mut child = cmd
             .env("VIZDAW_SUPPORT_DIR", support)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

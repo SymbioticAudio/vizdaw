@@ -39,8 +39,17 @@ pub fn support_dir() -> tempfile::TempDir {
 }
 
 /// The Co-Producer socket in `support`.
+#[cfg(unix)]
 pub fn socket(support: &Path) -> PathBuf {
     support.join("co-producer.sock")
+}
+
+/// The Co-Producer socket of the test whose support folder is `support`:
+/// on Windows under `support` as the local application-data folder, which
+/// the child `vizdaw-mcp` is given as `VIZDAW_LOCAL_APP_DATA`.
+#[cfg(windows)]
+pub fn socket(support: &Path) -> PathBuf {
+    core_control::co_producer_socket_path_in(support).unwrap()
 }
 
 /// What the fake answers the next call with, instead of its canned result.
