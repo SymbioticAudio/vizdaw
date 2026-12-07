@@ -219,6 +219,13 @@ pub(crate) fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) ->
     Ok(())
 }
 
+pub(crate) fn link_count(file: &File) -> io::Result<u64> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `info` is a `BY_HANDLE_FILE_INFORMATION`, written by the call.
+    check(unsafe { GetFileInformationByHandle(raw(file), &mut info) })?;
+    Ok(u64::from(info.nNumberOfLinks))
+}
+
 pub(crate) fn file_id(file: &File) -> io::Result<FileId> {
     let mut info = FILE_ID_INFO::default();
     // SAFETY: `info` is a `FILE_ID_INFO` of the size passed.

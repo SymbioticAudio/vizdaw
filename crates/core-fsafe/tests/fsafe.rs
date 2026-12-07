@@ -5,8 +5,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use core_fsafe::{
-    PrivateError, create_private_dir, create_private_file, current_user, file_id, make_private_dir,
-    open_regular, owned_by_current_user, read_exact_at, verify_private_dir,
+    PrivateError, create_private_dir, create_private_file, current_user, file_id, link_count,
+    make_private_dir, open_regular, owned_by_current_user, read_exact_at, verify_private_dir,
 };
 
 /// Makes a link at `link` to the file or folder `target`. `None` when
@@ -117,6 +117,16 @@ fn read_exact_at_reads_at_an_offset() {
 
     let e = read_exact_at(&f, &mut buf, 254).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn link_count_counts_hard_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a");
+    fs::write(&a, b"a").unwrap();
+    assert_eq!(link_count(&open_regular(&a).unwrap()).unwrap(), 1);
+    fs::hard_link(&a, tmp.path().join("b")).unwrap();
+    assert_eq!(link_count(&open_regular(&a).unwrap()).unwrap(), 2);
 }
 
 #[test]

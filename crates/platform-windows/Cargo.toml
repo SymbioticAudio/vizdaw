@@ -10,4 +10,8 @@ rust-version.workspace = true
 # every system so the workspace does; only the main-thread check (plain
 # Rust) is there off Windows.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+] }

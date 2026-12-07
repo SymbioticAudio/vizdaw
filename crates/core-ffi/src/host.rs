@@ -1449,14 +1449,11 @@ pub const AUDIO_NOT_ON_WINDOWS: &str = "audio is not available on Windows yet";
 /// line says why ([`midi_unavailable`]).
 pub const MIDI_NOT_ON_WINDOWS: &str = "MIDI is not available on Windows yet";
 
-/// Why no MIDI devices are listed, in the words the user is shown: `None`
-/// offline and on a system that has MIDI; [`MIDI_NOT_ON_WINDOWS`] on
-/// Windows. Infallible.
+/// Why no MIDI devices are listed, in the words the user is shown:
+/// [`MIDI_NOT_ON_WINDOWS`] on Windows (offline too: there is no MIDI there
+/// either way); `None` on a system that has MIDI. Infallible.
 #[uniffi::export]
 pub fn midi_unavailable() -> Option<String> {
-    if offline_mode() {
-        return None;
-    }
     #[cfg(windows)]
     {
         Some(MIDI_NOT_ON_WINDOWS.into())

@@ -81,6 +81,16 @@ impl InputChoice {
 pub struct InputGroup {
     pub title: &'static str,
     pub choices: Vec<InputChoice>,
+    /// Shown after the choices, not chosen: why the section lists no ports
+    /// (Windows: "MIDI is not available on Windows yet").
+    pub note: Option<String>,
+}
+
+/// A MIDI port list's empty text: why the system has no MIDI
+/// (`unavailable`, from [`CoreCalls::midi_unavailable`]) when it has
+/// none, else `none` (the list's own empty words).
+pub fn empty_ports(none: &str, unavailable: Option<&str>) -> String {
+    unavailable.unwrap_or(none).to_owned()
 }
 
 /// The MIDI sources and the chosen device's channels as last read.
@@ -90,6 +100,8 @@ pub struct InputSources {
     /// The short names that mean one of them, each with its full name.
     pub midi_short: HashMap<String, String>,
     pub device: Option<InputChannelsRow>,
+    /// Why there are no MIDI sources to list ([`CoreCalls::midi_unavailable`]).
+    pub midi_unavailable: Option<String>,
 }
 
 /// A read of the picker's sources, to run off the UI thread.
@@ -109,6 +121,7 @@ pub struct SourcesRead {
     pub(crate) midi_short: HashMap<String, String>,
     /// `None`: the device was not read (the engine's input is open).
     pub(crate) device: Option<Option<InputChannelsRow>>,
+    pub(crate) midi_unavailable: Option<String>,
 }
 
 impl SourceRead {
@@ -133,6 +146,7 @@ impl SourceRead {
             midi,
             midi_short,
             device,
+            midi_unavailable: self.core.midi_unavailable(),
         }
     }
 }
@@ -149,6 +163,8 @@ pub struct LaneInputs {
     /// The short names an older build saved that mean one of them, each
     /// with its full name.
     midi_short: HashMap<String, String>,
+    /// Why there are no MIDI sources, as the last refresh read it.
+    midi_unavailable: Option<String>,
     /// The surfaces' input ports, which reach no track (plan 5f-1 Ruling
     /// 17), from the store.
     claimed: Vec<String>,
@@ -191,6 +207,7 @@ impl LaneInputs {
             device: None,
             midi_sources: vec![],
             midi_short: HashMap::new(),
+            midi_unavailable: None,
             claimed: vec![],
             started: 0,
             applied: 0,
@@ -212,6 +229,7 @@ impl LaneInputs {
         self.core = core;
         self.midi_sources = last.midi.clone();
         self.midi_short = last.midi_short.clone();
+        self.midi_unavailable = last.midi_unavailable.clone();
         self.device = last.device.clone();
         self.refresh_monitoring();
     }
@@ -283,6 +301,7 @@ impl LaneInputs {
         let mut out = vec![InputGroup {
             title: "",
             choices: vec![InputChoice::new("No Input", None)],
+            note: None,
         }];
         let (audio, midi) = Self::kinds(lane);
         if audio {
@@ -310,6 +329,7 @@ impl LaneInputs {
             out.push(InputGroup {
                 title: "Audio",
                 choices,
+                note: None,
             });
         }
         if midi {
@@ -346,6 +366,12 @@ impl LaneInputs {
             out.push(InputGroup {
                 title: "MIDI Input",
                 choices: ports,
+                // No sources because the system has no MIDI: say so.
+                note: self
+                    .midi_sources
+                    .is_empty()
+                    .then(|| self.midi_unavailable.clone())
+                    .flatten(),
             });
             let mut channels = vec![InputChoice::new(
                 "Any Channel",
@@ -366,6 +392,7 @@ impl LaneInputs {
             out.push(InputGroup {
                 title: "MIDI Channel",
                 choices: channels,
+                note: None,
             });
         }
         out
@@ -523,6 +550,7 @@ impl LaneInputs {
         self.applied = mine;
         self.midi_sources = read.midi.clone();
         self.midi_short = read.midi_short.clone();
+        self.midi_unavailable = read.midi_unavailable.clone();
         if let Some(device) = &read.device {
             self.device = device.clone();
         }
@@ -951,4 +979,36 @@ pub fn run_lane_input(
     let result = doc.session().edit(EditCommand::Lane { edit });
     doc.apply_result(result).map_err(|e| thrown(&e, title))?;
     Ok(ran(doc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{CoreCalls, LiveCore};
+
+    /// On Windows the live core says there is no MIDI, and an empty MIDI
+    /// list's text carries it.
+    #[cfg(windows)]
+    #[test]
+    fn the_empty_midi_list_says_midi_is_not_available_on_windows() {
+        let why = LiveCore.midi_unavailable();
+        assert_eq!(why.as_deref(), Some("MIDI is not available on Windows yet"));
+        assert_eq!(
+            empty_ports("No MIDI sources", why.as_deref()),
+            "MIDI is not available on Windows yet"
+        );
+    }
+
+    /// On macOS and Linux nothing changes: the live core has MIDI, and an
+    /// empty list keeps its own words.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_empty_midi_list_keeps_its_words_where_there_is_midi() {
+        let why = LiveCore.midi_unavailable();
+        assert_eq!(why, None);
+        assert_eq!(
+            empty_ports("No MIDI sources", why.as_deref()),
+            "No MIDI sources"
+        );
+    }
 }

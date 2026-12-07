@@ -125,8 +125,21 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether `a` and `b` are one regular file: their volume serials and
+/// file ids, each opened without following a link in the last place
+/// ([`core_fsafe::open_regular`]).
+#[cfg(windows)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| {
+        core_fsafe::open_regular(p)
+            .and_then(|f| core_fsafe::file_id(&f))
+            .ok()
+    };
+    matches!((id(a), id(b)), (Some(x), Some(y)) if x == y)
+}
+
 /// Whether `a` and `b` are one regular file (their canonical paths).
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn same_file(a: &Path, b: &Path) -> bool {
     let file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     file(a) && file(b) && matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)

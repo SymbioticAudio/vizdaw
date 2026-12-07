@@ -127,7 +127,7 @@ pub fn run(
         .map(String::as_str)
         .chain(disk_paths.iter().map(String::as_str))
         .collect();
-    let keep_ids: BTreeSet<(u64, u64)> = keep
+    let keep_ids: BTreeSet<(u64, u128)> = keep
         .iter()
         .filter_map(|p| file_id(&package.join(p)))
         .collect();
@@ -197,15 +197,25 @@ fn stale_tmp(name: &str, path: &Path) -> bool {
 /// The `(device, inode)` of the file at `path` (following links), `None`
 /// when it cannot be read.
 #[cfg(unix)]
-pub(crate) fn file_id(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn file_id(path: &Path) -> Option<(u64, u128)> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.dev(), u128::from(m.ino())))
 }
 
-/// Without inode numbers a file cannot be matched safely: every
-/// candidate counts as unreadable and is kept (nothing is trashed).
-#[cfg(not(unix))]
-pub(crate) fn file_id(_path: &Path) -> Option<(u64, u64)> {
+/// The volume serial and 128-bit file id of the file at `path` (following
+/// links, as `metadata` does), `None` when it cannot be opened.
+#[cfg(windows)]
+pub(crate) fn file_id(path: &Path) -> Option<(u64, u128)> {
+    let f = std::fs::File::open(path).ok()?;
+    core_fsafe::file_id(&f).ok().map(core_fsafe::FileId::parts)
+}
+
+/// Without file ids a file cannot be matched safely: every candidate
+/// counts as unreadable and is kept (nothing is trashed).
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn file_id(_path: &Path) -> Option<(u64, u128)> {
     None
 }
 

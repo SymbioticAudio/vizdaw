@@ -361,6 +361,39 @@ fn the_badge_reads_the_names_with_the_snapshot_not_when_drawn() {
     assert_eq!(fake.destination_reads(), before);
 }
 
+/// A system without MIDI (Windows) says why its MIDI Input section lists
+/// no ports, as a note under the choices; with ports, or with MIDI, there
+/// is no note (macOS and Linux lists are as before).
+#[test]
+fn no_midi_on_the_system_is_said_in_the_midi_input_section() {
+    let mut d = Doc::new(vec![keys(None)]);
+    d.refresh();
+    let l = d.lane(31);
+    let midi = |d: &mut Doc| d.m().inputs().groups(&l)[1].clone();
+    assert_eq!(midi(&mut d).title, "MIDI Input");
+    assert_eq!(midi(&mut d).note, None, "a system with MIDI");
+
+    d.core
+        .set_midi_unavailable(Some("MIDI is not available on Windows yet".into()));
+    d.refresh();
+    let g = midi(&mut d);
+    assert_eq!(
+        g.note.as_deref(),
+        Some("MIDI is not available on Windows yet")
+    );
+    assert_eq!(
+        g.choices
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect::<Vec<_>>(),
+        ["All MIDI Inputs"]
+    );
+
+    d.core.set_midi_sources(strings(&["Keystation"]));
+    d.refresh();
+    assert_eq!(midi(&mut d).note, None, "ports listed need no reason");
+}
+
 #[test]
 fn midi_choices_are_sources_and_channels() {
     let pads = Some(LaneInputRow::Midi {

@@ -5964,6 +5964,8 @@ struct CoreState {
     input_devices: Vec<vizdaw_ffi::host::InputDeviceRow>,
     /// What `audio_unavailable` answers (default `None`: there is audio).
     audio_unavailable: Option<String>,
+    /// What `midi_unavailable` answers (default `None`: there is MIDI).
+    midi_unavailable: Option<String>,
     /// What `default_eq_note` answers.
     eq_note: Option<String>,
     /// What `eq_choices` answers.
@@ -6215,6 +6217,11 @@ impl FakeCore {
     /// What `midi_source_ports` answers from now on.
     pub fn set_midi_sources(&self, ports: Vec<String>) {
         self.st().midi_sources = ports;
+    }
+
+    /// What `midi_unavailable` answers from now on.
+    pub fn set_midi_unavailable(&self, why: Option<String>) {
+        self.st().midi_unavailable = why;
     }
 
     /// What `midi_destination_ports` answers from now on.
@@ -6620,6 +6627,10 @@ impl CoreCalls for FakeCore {
     }
     fn midi_destination_short_names(&self) -> HashMap<String, String> {
         self.st().midi_short_names.clone()
+    }
+    // Not a recorded source read: a platform fact, read with the sources.
+    fn midi_unavailable(&self) -> Option<String> {
+        self.st().midi_unavailable.clone()
     }
     fn set_software_monitoring(&self, on: bool) {
         self.st()

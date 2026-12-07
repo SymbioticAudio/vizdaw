@@ -992,7 +992,13 @@ pub fn local_offset(unix_secs: i64) -> i64 {
     if ok { tm.tm_gmtoff as i64 } else { 0 }
 }
 
-#[cfg(not(unix))]
+/// The local zone's offset east of UTC at `unix_secs` (0 when unknown).
+#[cfg(windows)]
+pub fn local_offset(unix_secs: i64) -> i64 {
+    platform_windows::utc_offset_at(unix_secs).unwrap_or(0)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn local_offset(_unix_secs: i64) -> i64 {
     0
 }

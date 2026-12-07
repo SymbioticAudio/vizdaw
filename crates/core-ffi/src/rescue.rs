@@ -178,7 +178,7 @@ fn lost_packages(parent: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         // Never through a link.
-        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && ours(&m)))
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && ours_at(p, &m)))
         .filter(|p| {
             let owners = owners(p);
             !owners.is_empty() && owners.iter().all(|(_, pid)| gone(*pid))
@@ -230,9 +230,22 @@ fn ours(m: &fs::Metadata) -> bool {
     m.uid() == unsafe { libc::geteuid() }
 }
 
-#[cfg(not(unix))]
-fn ours(_m: &fs::Metadata) -> bool {
-    true
+#[cfg(unix)]
+fn ours_at(_path: &Path, m: &fs::Metadata) -> bool {
+    ours(m)
+}
+
+/// This user owns it (or its token's default owner does, as for an
+/// elevated process). Unreadable: not ours, so it is never rescued.
+#[cfg(windows)]
+fn ours_at(path: &Path, _m: &fs::Metadata) -> bool {
+    core_fsafe::owned_by_current_user(path).unwrap_or(false)
+}
+
+/// No owner check on this system: nothing counts as ours.
+#[cfg(not(any(unix, windows)))]
+fn ours_at(_path: &Path, _m: &fs::Metadata) -> bool {
+    false
 }
 
 /// What a package's `Media/Recorded` holds.
@@ -367,7 +380,7 @@ fn place(
     to: &Path,
     rename: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    if linked(&fs::symlink_metadata(from)?) {
+    if linked_at(from, &fs::symlink_metadata(from)?) {
         return place_by_copy(from, to);
     }
     refuse_taken(to)?;
@@ -384,9 +397,25 @@ fn linked(m: &fs::Metadata) -> bool {
     m.nlink() > 1
 }
 
-#[cfg(not(unix))]
-fn linked(_m: &fs::Metadata) -> bool {
-    false
+#[cfg(unix)]
+fn linked_at(_path: &Path, m: &fs::Metadata) -> bool {
+    linked(m)
+}
+
+/// The file has more names than this one. When that cannot be read it
+/// counts as linked: the file is copied, never renamed away from its other
+/// names.
+#[cfg(windows)]
+fn linked_at(path: &Path, _m: &fs::Metadata) -> bool {
+    !fs::File::open(path)
+        .and_then(|f| core_fsafe::link_count(&f))
+        .is_ok_and(|n| n <= 1)
+}
+
+/// No link count on this system: every file is copied.
+#[cfg(not(any(unix, windows)))]
+fn linked_at(_path: &Path, _m: &fs::Metadata) -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -544,6 +573,30 @@ mod tests {
         assert!(place(&from, &to, |a, b| fs::rename(a, b)).is_err());
         assert_eq!(fs::read(&to).unwrap(), b"take");
         assert_eq!(fs::read(&from).unwrap(), b"other");
+    }
+
+    /// On Windows a file's other names are counted and this user's folder
+    /// is its own (core-fsafe's link count and owner check).
+    #[cfg(windows)]
+    #[test]
+    fn windows_counts_names_and_owners() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.caf");
+        fs::write(&a, b"take").unwrap();
+        let m = fs::symlink_metadata(&a).unwrap();
+        assert!(!linked_at(&a, &m));
+        fs::hard_link(&a, dir.path().join("b.caf")).unwrap();
+        assert!(linked_at(&a, &m));
+        assert!(
+            linked_at(&dir.path().join("gone.caf"), &m),
+            "unreadable counts as linked"
+        );
+        let d = fs::symlink_metadata(dir.path()).unwrap();
+        assert!(ours_at(dir.path(), &d));
+        assert!(
+            !ours_at(&dir.path().join("gone"), &d),
+            "unreadable is not ours"
+        );
     }
 
     /// Another user's folder may be in the scratch folder (one the user

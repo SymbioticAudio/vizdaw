@@ -69,9 +69,24 @@ pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()>
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId(u64, u128);
 
+impl FileId {
+    /// The volume (device) and the file's number on it.
+    pub fn parts(self) -> (u64, u128) {
+        (self.0, self.1)
+    }
+}
+
 /// The identity of the open `file` ([`FileId`]).
 pub fn file_id(file: &File) -> io::Result<FileId> {
     imp::file_id(file)
+}
+
+/// How many names (hard links) the open `file` has.
+///
+/// - **Unix:** the metadata's `nlink`.
+/// - **Windows:** `GetFileInformationByHandle`'s `nNumberOfLinks`.
+pub fn link_count(file: &File) -> io::Result<u64> {
+    imp::link_count(file)
 }
 
 /// Creates the folder `path`, and any missing parents, private to the

@@ -31,6 +31,10 @@ pub(crate) fn file_id(file: &File) -> io::Result<FileId> {
     Ok(FileId(m.dev(), u128::from(m.ino())))
 }
 
+pub(crate) fn link_count(file: &File) -> io::Result<u64> {
+    Ok(file.metadata()?.nlink())
+}
+
 /// `core-control`'s `prepare`: a missing folder is made, with its
 /// parents, mode `0o700`.
 pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
