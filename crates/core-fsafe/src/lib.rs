@@ -1,0 +1,183 @@
+//! The file-safety idiom in one place: opening only regular files,
+//! positioned reads, file identity, private folders and files, and owner
+//! checks.
+//!
+//! Every function has a Unix arm and a Windows arm. The Unix arms are
+//! today's checks moved from `core-model` (`open_regular`) and
+//! `core-control` (the control socket's private folder: `prepare` and
+//! `verify_dir`), with the same behaviour and error texts. The Windows
+//! arms give the same guarantees with handles and access lists: a private
+//! folder or file has a protected access list (nothing inherited) whose
+//! only entries are for the current user, and that user owns it.
+
+use std::fmt;
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as imp;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as imp;
+
+/// Opens `path` for reading only when it is a regular file.
+///
+/// A final link is not followed, a FIFO or device is not waited on, and
+/// the open file itself is checked, so nothing can be swapped in between
+/// the check and the read.
+///
+/// - **Unix:** `O_NOFOLLOW | O_NONBLOCK`, then the open file must be a
+///   regular file.
+/// - **Windows:** `CreateFileW` with `FILE_FLAG_OPEN_REPARSE_POINT` (and
+///   without backup semantics, so a folder does not open), sharing read,
+///   write and delete. The open handle must be a disk file, not a reparse
+///   point (link, junction or any other), and not a folder.
+///
+/// The error for anything else is `"it is not a regular file"`.
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    imp::open_regular(path)
+}
+
+/// Fills `buf` from `file` starting at byte `offset`.
+///
+/// - **Unix:** `pread` (`FileExt::read_exact_at`); the file cursor does
+///   not move.
+/// - **Windows:** a `seek_read` loop. **It moves the file cursor**: the
+///   cursor ends after the last byte read. Don't mix it with cursor reads
+///   on the same handle.
+///
+/// Running out of file before `buf` is full is `UnexpectedEof`.
+pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    imp::read_exact_at(file, buf, offset)
+}
+
+/// Which file an open handle refers to: equal for two opens of one file,
+/// different for two files.
+///
+/// - **Unix:** device and inode.
+/// - **Windows:** volume serial number and the 128-bit file id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileId(u64, u128);
+
+/// The identity of the open `file` ([`FileId`]).
+pub fn file_id(file: &File) -> io::Result<FileId> {
+    imp::file_id(file)
+}
+
+/// Creates the folder `path`, and any missing parents, private to the
+/// current user. A folder already there is left as it is (check it with
+/// [`verify_private_dir`]).
+///
+/// - **Unix:** `DirBuilder`, recursive, mode `0o700` (the parents it
+///   makes are `0o700` too).
+/// - **Windows:** the parents get the usual inherited access; the folder
+///   itself is created with a protected access list whose one entry gives
+///   the current user full control (inherited by what goes inside), and
+///   the current user as owner. The list is set again on the new folder's
+///   handle (`SetSecurityInfo`).
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    imp::create_private_dir(path)
+}
+
+/// Checks, without following a link, that `path` is a folder that only
+/// the current user can use.
+///
+/// - **Unix:** not a link, a folder, `mode & 0o077 == 0`, and owned by the
+///   effective uid.
+/// - **Windows:** not a reparse point, a folder, its access list is
+///   protected (nothing inherited) and every entry is for the current
+///   user, and the current user owns it.
+pub fn verify_private_dir(path: &Path) -> Result<(), PrivateError> {
+    imp::verify_private_dir(path)
+}
+
+/// Why [`verify_private_dir`] refused a folder.
+///
+/// The texts are the endings of the control channel's messages; put the
+/// folder's path in front: `format!("{} {e}", dir.display())`. A link
+/// reads like any other non-folder ("is not a directory"), as today.
+#[derive(Debug)]
+pub enum PrivateError {
+    /// It is not a folder.
+    NotADir,
+    /// It is a link (on Windows, any reparse point).
+    Link,
+    /// Another user owns it.
+    WrongOwner,
+    /// Other users can use it.
+    TooOpen,
+    /// It could not be read.
+    Io(io::Error),
+}
+
+impl fmt::Display for PrivateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PrivateError::NotADir => f.write_str("is not a directory"),
+            PrivateError::Link => f.write_str("is not a directory"),
+            PrivateError::WrongOwner => f.write_str("belongs to another user"),
+            PrivateError::TooOpen => f.write_str("is open to other users"),
+            PrivateError::Io(e) => write!(f, "cannot be read: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for PrivateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            PrivateError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for PrivateError {
+    fn from(e: io::Error) -> Self {
+        PrivateError::Io(e)
+    }
+}
+
+/// Creates the new file `path` (it must not exist; a link there is not
+/// followed) private to the current user, open for reading and writing.
+///
+/// - **Unix:** `create_new`, mode `0o600`.
+/// - **Windows:** `CreateFileW` with `CREATE_NEW` and a protected access
+///   list whose one entry gives the current user full control, with the
+///   current user as owner; the list is set again on the handle.
+pub fn create_private_file(path: &Path) -> io::Result<File> {
+    imp::create_private_file(path)
+}
+
+/// Whether the current user owns `path`. A final link is not followed:
+/// the link itself is checked.
+///
+/// - **Unix:** `lstat`'s uid against the effective uid.
+/// - **Windows:** the owner SID of `path` opened with
+///   `FILE_FLAG_OPEN_REPARSE_POINT`, against the current user's SID.
+pub fn owned_by_current_user(path: &Path) -> io::Result<bool> {
+    imp::owned_by_current_user(path)
+}
+
+/// The current user: the effective uid on Unix.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserId(pub u32);
+
+/// The current user: the process token's user SID as a string
+/// (`S-1-5-21-…`) on Windows.
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserId(pub String);
+
+/// Who this process runs as ([`UserId`]).
+///
+/// On Windows this panics if the process token's user cannot be read,
+/// which only happens when the process is badly broken.
+pub fn current_user() -> UserId {
+    imp::current_user()
+}
