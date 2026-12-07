@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 core-control = { path = "../core-control" }
 core-ffi = { path = "../core-ffi" }
+core-fsafe = { path = "../core-fsafe" }
 core-model = { path = "../core-model" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

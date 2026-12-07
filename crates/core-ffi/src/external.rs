@@ -169,8 +169,10 @@ pub(crate) fn region_span(doc: &Document, event: EventId) -> Result<(MediaId, u6
 }
 
 /// `abs` as a package-relative, `/`-joined path when it lies under
-/// `package` (retention compares those; pre-flight I1).
-pub(crate) fn package_relative(abs: &Path, package: &Path) -> Option<String> {
+/// `package` (retention compares those; pre-flight I1). Every platform
+/// joins with `/`, so a project saved on Windows opens on the Mac and
+/// Linux.
+pub fn package_relative(abs: &Path, package: &Path) -> Option<String> {
     let rel = abs.strip_prefix(package).ok()?;
     let parts: Option<Vec<&str>> = rel
         .components()

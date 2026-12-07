@@ -430,16 +430,57 @@ pub fn editor_app(
     ))
 }
 
-/// An absolute `path` names an application (Ruling 6).
+/// An absolute `path` names an application (Ruling 6): on macOS an `.app`
+/// folder, on Windows a file ending `.exe`, `.bat` or `.cmd` (any case),
+/// elsewhere a file with an execute bit.
 fn is_application(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
         meta.is_dir() && path.extension().is_some_and(|e| e == "app")
-    } else {
+    }
+    #[cfg(windows)]
+    {
+        meta.is_file()
+            && path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                ["exe", "bat", "cmd"]
+                    .iter()
+                    .any(|a| e.eq_ignore_ascii_case(a))
+            })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
         use std::os::unix::fs::PermissionsExt;
         meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::is_application;
+
+    /// On Windows an application is a file ending `.exe`, `.bat` or
+    /// `.cmd`, in any case; a folder with that ending is not.
+    #[test]
+    fn an_application_is_an_exe_bat_or_cmd_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, app) in [
+            ("editor.exe", true),
+            ("editor.BAT", true),
+            ("editor.Cmd", true),
+            ("editor.txt", false),
+            ("editor", false),
+        ] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"").unwrap();
+            assert_eq!(is_application(&p), app, "{name}");
+        }
+        let folder = dir.path().join("folder.exe");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(!is_application(&folder));
+        assert!(!is_application(&dir.path().join("missing.exe")));
     }
 }
 

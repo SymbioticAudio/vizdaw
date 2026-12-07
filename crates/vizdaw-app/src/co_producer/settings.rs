@@ -330,13 +330,32 @@ pub fn support_path(env: &HashMap<String, String>) -> Option<PathBuf> {
 }
 
 /// Makes `dir` (creating it) mode 0700 when this user owns it; else the
-/// reason.
+/// reason. On Windows a folder it makes gets a protected access list for
+/// this user only ([`core_fsafe::create_private_dir`]); one that was
+/// there must be this user's, and keeps its access list.
 pub fn make_private(dir: &Path) -> Option<String> {
     let io = |e: std::io::Error| {
         error_message(&VizError::Io {
             message: e.to_string(),
         })
     };
+    #[cfg(windows)]
+    {
+        if let Err(e) = core_fsafe::create_private_dir(dir) {
+            return Some(io(e));
+        }
+        match core_fsafe::owned_by_current_user(dir) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Some(format!(
+                    "the folder {} belongs to another user",
+                    dir.display()
+                ));
+            }
+            Err(e) => return Some(io(e)),
+        }
+    }
+    #[cfg(not(windows))]
     if let Err(e) = std::fs::create_dir_all(dir) {
         return Some(io(e));
     }

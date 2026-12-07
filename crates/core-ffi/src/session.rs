@@ -999,12 +999,26 @@ fn copy_regular(package: &Path, rel: &str, to: &Path) -> std::io::Result<u64> {
             .map_err(|e| std::io::Error::other(e.to_string()))?;
     }
     let from = file::open_regular(&package.join(rel))?;
-    // Through the checked descriptor (`/dev/fd/N` opens that same file),
-    // so the copy still clones on APFS as `std::fs::copy` does.
+    copy_from_checked(from, to)
+}
+
+/// Copies the checked open file `from` to `to`, made or replaced.
+/// Unix: through the checked descriptor (`/dev/fd/N` opens that same
+/// file), so the copy still clones on APFS as `std::fs::copy` does.
+#[cfg(unix)]
+fn copy_from_checked(from: std::fs::File, to: &Path) -> std::io::Result<u64> {
     let fd = std::os::fd::AsRawFd::as_raw_fd(&from);
     let copied = std::fs::copy(format!("/dev/fd/{fd}"), to);
     drop(from);
     copied
+}
+
+/// Copies the checked open file `from` to `to`, made or replaced.
+/// Windows: read from the checked handle itself (`io::copy`).
+#[cfg(windows)]
+fn copy_from_checked(mut from: std::fs::File, to: &Path) -> std::io::Result<u64> {
+    let mut out = std::fs::File::create(to)?;
+    std::io::copy(&mut from, &mut out)
 }
 
 /// True when `p`, as given or as its real place, is a Co-Producer copy.

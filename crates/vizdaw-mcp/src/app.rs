@@ -14,6 +14,7 @@ use core_control::client::{CallError, Client, SendError};
 use core_control::protocol::{RequestId, request_line};
 use serde_json::Value;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -175,6 +176,7 @@ impl App {
 /// Why `support` is not safe to connect in or read a screenshot from:
 /// it must be a folder (not a link) of this user's, writable by no one
 /// else, whoever made it. Ok(false) when it does not exist.
+#[cfg(unix)]
 pub(crate) fn support_is_safe(support: &Path) -> Result<bool, AppError> {
     match my_uid() {
         Ok(uid) => folder_check(support, uid),
@@ -184,7 +186,41 @@ pub(crate) fn support_is_safe(support: &Path) -> Result<bool, AppError> {
     }
 }
 
+/// Why `support` is not safe to connect in or read a screenshot from:
+/// it must be a folder (not a link) of this user's that only this user
+/// can use (`core_fsafe::verify_private_dir`: a protected access list for
+/// this user only), whoever made it. Ok(false) when it does not exist.
+#[cfg(windows)]
+pub(crate) fn support_is_safe(support: &Path) -> Result<bool, AppError> {
+    use core_fsafe::PrivateError;
+    // A final separator or `.` part would have a final link followed.
+    if !core_control::co_producer::is_normal(support) {
+        return Err(AppError::Unsafe(format!(
+            "{} is not in normal form (no `.` part, no doubled separator, no separator at the end)",
+            support.display()
+        )));
+    }
+    let shown = support.display();
+    match core_fsafe::verify_private_dir(support) {
+        Ok(()) => Ok(true),
+        Err(PrivateError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(PrivateError::Io(e)) => {
+            Err(AppError::Unsafe(format!("its folder cannot be read ({e})")))
+        }
+        Err(PrivateError::NotADir | PrivateError::Link) => {
+            Err(AppError::Unsafe(format!("{shown} is not a folder")))
+        }
+        Err(PrivateError::WrongOwner) => {
+            Err(AppError::Unsafe(format!("{shown} belongs to another user")))
+        }
+        Err(PrivateError::TooOpen) => {
+            Err(AppError::Unsafe(format!("{shown} is open to other users")))
+        }
+    }
+}
+
 /// [`support_is_safe`] for the user `uid`.
+#[cfg(unix)]
 pub(crate) fn folder_check(support: &Path, uid: u32) -> Result<bool, AppError> {
     // A final `/` or `/.` makes the system follow a final link, which
     // `symlink_metadata` would not see.
@@ -229,6 +265,7 @@ pub fn may_resend(e: &SendError) -> bool {
 
 /// This process's user, from a file it makes (std has no `getuid`, and
 /// unsafe code is forbidden). Read once.
+#[cfg(unix)]
 pub(crate) fn my_uid() -> io::Result<u32> {
     static UID: std::sync::OnceLock<Result<u32, String>> = std::sync::OnceLock::new();
     UID.get_or_init(|| {

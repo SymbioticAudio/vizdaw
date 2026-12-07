@@ -27,7 +27,6 @@
 use crate::MediaError;
 use std::cell::Cell;
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 
 /// The most box headers read in one walk.
 const MAX_BOXES: u32 = 4096;
@@ -203,7 +202,7 @@ impl Walk<'_> {
         let mut got = 0;
         while got < buf.len() {
             let pos = at.checked_add(got as u64)?;
-            match self.file.read_at(buf.get_mut(got..)?, pos) {
+            match crate::pread::read_at(self.file, buf.get_mut(got..)?, pos) {
                 Ok(0) => break,
                 Ok(n) => got += n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}

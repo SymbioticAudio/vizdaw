@@ -1275,6 +1275,7 @@ fn is_screenshot_name(name: &str) -> bool {
 /// blocking on a FIFO (`O_NOFOLLOW | O_NONBLOCK`), then requires, on the
 /// open file, a regular file of this user's: nothing can be swapped in
 /// between the check and the read.
+#[cfg(unix)]
 fn open_screenshot(path: &Path) -> Result<std::fs::File, String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let f = std::fs::OpenOptions::new()
@@ -1291,6 +1292,22 @@ fn open_screenshot(path: &Path) -> Result<std::fs::File, String> {
     match app::my_uid() {
         Ok(uid) if uid == m.uid() => Ok(f),
         Ok(_) => Err("it belongs to another user".into()),
+        Err(e) => Err(format!("this user cannot be told from others ({e})")),
+    }
+}
+
+/// Opens `path` for reading only when it is a regular file, not a link
+/// (`core_fsafe::open_regular`, which checks the open handle), of this
+/// user's. The owner is read from the path, not the handle: the support
+/// folder it is in has passed [`app::support_is_safe`], so only this user
+/// can put another file there.
+#[cfg(windows)]
+fn open_screenshot(path: &Path) -> Result<std::fs::File, String> {
+    let f = core_fsafe::open_regular(path)
+        .map_err(|e| format!("it cannot be opened as a file ({e})"))?;
+    match core_fsafe::owned_by_current_user(path) {
+        Ok(true) => Ok(f),
+        Ok(false) => Err("it belongs to another user".into()),
         Err(e) => Err(format!("this user cannot be told from others ({e})")),
     }
 }

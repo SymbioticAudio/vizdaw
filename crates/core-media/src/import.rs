@@ -173,13 +173,12 @@ pub(crate) fn head<const N: usize>(
     file: &std::fs::File,
     at: u64,
 ) -> std::io::Result<([u8; N], usize)> {
-    use std::os::unix::fs::FileExt;
     let mut buf = [0; N];
     let mut got = 0;
     while let Some(rest) = buf.get_mut(got..)
         && !rest.is_empty()
     {
-        match file.read_at(rest, at + got as u64) {
+        match crate::pread::read_at(file, rest, at + got as u64) {
             Ok(0) => break,
             Ok(n) => got += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -220,18 +219,23 @@ pub(crate) fn past_id3(file: &std::fs::File, len: u64) -> std::io::Result<Option
 
 /// Opens `path` for reading if it is a regular file: checked before opening
 /// it, as opening a device can act on it, and again on the open file, which
-/// may have been swapped in between (hence `O_NONBLOCK`: a FIFO never
-/// blocks, and a regular file doesn't mind).
+/// may have been swapped in between (hence `O_NONBLOCK` on Unix: a FIFO
+/// never blocks, and a regular file doesn't mind). A link to a regular
+/// file is followed, unlike `core_fsafe::open_regular`: a library of
+/// linked audio files imports as it always has.
 pub(crate) fn open_regular(path: &Path) -> Result<std::fs::File, MediaError> {
-    use std::os::unix::fs::OpenOptionsExt;
     let not_regular = || MediaError::Unsupported(format!("{}: not a regular file", path.display()));
     if !std::fs::metadata(path)?.is_file() {
         return Err(not_regular());
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(not_regular());
     }

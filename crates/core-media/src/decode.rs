@@ -16,7 +16,6 @@ use crate::import::{KIND_MESSAGE, SourceInfo, open_regular, past_id3};
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -110,7 +109,7 @@ impl Read for Source<'_> {
         let Some(buf) = buf.get_mut(..n) else {
             return Ok(0);
         };
-        let n = self.file.read_at(buf, at)?;
+        let n = crate::pread::read_at(&self.file, buf, at)?;
         self.pos += n as u64;
         Ok(n)
     }

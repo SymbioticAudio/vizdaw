@@ -493,7 +493,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         f.sync_all()?;
     }
     fs::rename(&tmp, path)?;
+    // A folder can't be opened to be synced on Windows; its rename is
+    // journaled there (as in core-ffi's `durable::sync_dir`).
+    #[cfg(unix)]
     fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
@@ -879,19 +884,11 @@ pub fn copy_parent(path: &Path) -> Option<PathBuf> {
 }
 
 /// Opens `path` for reading only when it is a regular file: a final link
-/// is not followed and a FIFO is not waited on (`O_NOFOLLOW |
-/// `O_NONBLOCK`), and the open file itself is checked, so nothing can be
-/// swapped in between the check and the read (release gate Task 5).
+/// is not followed and a FIFO is not waited on, and the open file itself
+/// is checked, so nothing can be swapped in between the check and the read
+/// (release gate Task 5). The checks are [`core_fsafe::open_regular`]'s.
 pub fn open_regular(path: &Path) -> std::io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !f.metadata()?.file_type().is_file() {
-        return Err(std::io::Error::other("it is not a regular file"));
-    }
-    Ok(f)
+    core_fsafe::open_regular(path)
 }
 
 /// The bytes of the regular file `path` ([`open_regular`]).

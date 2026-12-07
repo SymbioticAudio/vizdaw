@@ -9,6 +9,7 @@ use core_control::server::MAX_SOCKET_PATH;
 use serde_json::json;
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -129,15 +130,32 @@ fn fresh_home() -> Result<PathBuf, String> {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
-        PathBuf::from(format!(
-            "/tmp/vizctl-{}-{nanos}-{attempt}",
-            std::process::id()
-        ))
+        fresh_home_name(&format!("vizctl-{}-{nanos}-{attempt}", std::process::id()))
     })
 }
 
+/// `/tmp/<name>`.
+#[cfg(unix)]
+fn fresh_home_name(name: &str) -> PathBuf {
+    PathBuf::from(format!("/tmp/{name}"))
+}
+
+/// `<the user's temp folder>\<name>`.
+#[cfg(windows)]
+fn fresh_home_name(name: &str) -> PathBuf {
+    std::env::temp_dir().join(name)
+}
+
+/// Who must own the home's folders: a uid on Unix. On Windows it is the
+/// current user, which `core_fsafe` checks itself.
+#[cfg(unix)]
+type Owner = u32;
+#[cfg(windows)]
+type Owner = ();
+
 /// Makes the first of `name(0)`, `name(1)`, … that does not exist yet,
 /// 0700; never reuses an existing one.
+#[cfg(unix)]
 fn fresh_dir(name: impl Fn(u32) -> PathBuf) -> Result<PathBuf, String> {
     let mut last = String::new();
     for attempt in 0..100u32 {
@@ -153,8 +171,35 @@ fn fresh_dir(name: impl Fn(u32) -> PathBuf) -> Result<PathBuf, String> {
     Err(format!("cannot make a new home ({last})"))
 }
 
+/// Makes the first of `name(0)`, `name(1)`, … that does not exist yet,
+/// private to this user (`core_fsafe::create_private_dir`); never reuses
+/// an existing one. Windows has no exclusive private `mkdir`: a name
+/// taken between the look and the make is used only when
+/// `core_fsafe::verify_private_dir` accepts what is there, else skipped.
+#[cfg(windows)]
+fn fresh_dir(name: impl Fn(u32) -> PathBuf) -> Result<PathBuf, String> {
+    let mut last = String::new();
+    for attempt in 0..100u32 {
+        let p = name(attempt);
+        match fs::symlink_metadata(&p) {
+            Ok(_) => last = format!("{} exists", p.display()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                core_fsafe::create_private_dir(&p)
+                    .map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+                if core_fsafe::verify_private_dir(&p).is_ok() {
+                    return Ok(p);
+                }
+                last = format!("{} exists", p.display());
+            }
+            Err(e) => return Err(format!("cannot create {}: {e}", p.display())),
+        }
+    }
+    Err(format!("cannot make a new home ({last})"))
+}
+
 /// This user's id, read from a directory made in `dir` for the purpose
 /// (std has no `getuid`; the crate has no unsafe code).
+#[cfg(unix)]
 fn my_uid(dir: &Path) -> Result<u32, String> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -172,6 +217,7 @@ fn my_uid(dir: &Path) -> Result<u32, String> {
 
 /// Checks that an existing `p` is a real directory (not a link) owned by
 /// `uid` that nobody else can write to.
+#[cfg(unix)]
 fn check_owned(p: &Path, m: &fs::Metadata, uid: u32) -> Result<(), String> {
     if m.file_type().is_symlink() || !m.is_dir() {
         return Err(format!("{} is not a directory", p.display()));
@@ -190,10 +236,31 @@ fn check_owned(p: &Path, m: &fs::Metadata, uid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that an existing `p` is a real directory (not a link) that is
+/// this user's and private to it (`core_fsafe::verify_private_dir`: a
+/// protected access list for this user only).
+#[cfg(windows)]
+fn check_owned(p: &Path, _m: &fs::Metadata, _owner: Owner) -> Result<(), String> {
+    use core_fsafe::PrivateError;
+    match core_fsafe::verify_private_dir(p) {
+        Ok(()) => Ok(()),
+        Err(PrivateError::NotADir | PrivateError::Link) => {
+            Err(format!("{} is not a directory", p.display()))
+        }
+        Err(PrivateError::WrongOwner) => Err(format!("{} belongs to another user", p.display())),
+        Err(PrivateError::TooOpen) => Err(format!(
+            "{} is open to other users; use a private --home",
+            p.display()
+        )),
+        Err(PrivateError::Io(e)) => Err(format!("cannot read {}: {e}", p.display())),
+    }
+}
+
 /// The caller's `--home`: made 0700 when missing (its parents as
 /// needed); when it exists it must be this user's own directory, not
 /// writable by others. Returns this user's id.
-fn own_home(p: &Path) -> Result<u32, String> {
+#[cfg(unix)]
+fn own_home(p: &Path) -> Result<Owner, String> {
     match fs::symlink_metadata(p) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -220,9 +287,28 @@ fn own_home(p: &Path) -> Result<u32, String> {
     }
 }
 
+/// The caller's `--home`: made private to this user when missing (its
+/// parents as needed, with their usual access); when it exists it must be
+/// this user's own directory, private to it.
+#[cfg(windows)]
+fn own_home(p: &Path) -> Result<Owner, String> {
+    match fs::symlink_metadata(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            core_fsafe::create_private_dir(p)
+                .map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+            let m =
+                fs::symlink_metadata(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+            check_owned(p, &m, ())
+        }
+        Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+        Ok(m) => check_owned(p, &m, ()),
+    }
+}
+
 /// A folder inside the home: made 0700, or an existing one of `uid`'s
 /// that nobody else can write to.
-fn private_dir(p: &Path, uid: u32) -> Result<(), String> {
+#[cfg(unix)]
+fn private_dir(p: &Path, uid: Owner) -> Result<(), String> {
     match fs::symlink_metadata(p) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => fs::DirBuilder::new()
             .mode(0o700)
@@ -231,6 +317,37 @@ fn private_dir(p: &Path, uid: u32) -> Result<(), String> {
         Err(e) => Err(format!("cannot read {}: {e}", p.display())),
         Ok(m) => check_owned(p, &m, uid),
     }
+}
+
+/// A folder inside the home: made private to this user, or an existing
+/// one of this user's that is private to it.
+#[cfg(windows)]
+fn private_dir(p: &Path, owner: Owner) -> Result<(), String> {
+    match fs::symlink_metadata(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            core_fsafe::create_private_dir(p)
+                .map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+            let m =
+                fs::symlink_metadata(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+            check_owned(p, &m, owner)
+        }
+        Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+        Ok(m) => check_owned(p, &m, owner),
+    }
+}
+
+/// The owner of the fresh home `h`, which this process made.
+#[cfg(unix)]
+fn fresh_owner(h: &Path) -> Result<Owner, String> {
+    fs::symlink_metadata(h)
+        .map(|m| m.uid())
+        .map_err(|e| format!("cannot read {}: {e}", h.display()))
+}
+
+/// The fresh home `h` is this user's: `fresh_dir` checked it.
+#[cfg(windows)]
+fn fresh_owner(_h: &Path) -> Result<Owner, String> {
+    Ok(())
 }
 
 /// Whether a VizDAW answers on `socket` already.
@@ -265,9 +382,7 @@ pub fn launch(o: &LaunchOptions) -> Result<Launched, String> {
         Some(h) => (h.clone(), own_home(h)?),
         None => {
             let h = fresh_home()?;
-            let uid = fs::symlink_metadata(&h)
-                .map(|m| m.uid())
-                .map_err(|e| format!("cannot read {}: {e}", h.display()))?;
+            let uid = fresh_owner(&h)?;
             (h, uid)
         }
     };
@@ -364,6 +479,8 @@ pub fn launch(o: &LaunchOptions) -> Result<Launched, String> {
 mod tests {
     use super::*;
 
+    // Unix modes and links; the Windows twins are below.
+    #[cfg(unix)]
     #[test]
     fn a_fresh_home_never_reuses_a_planted_directory() {
         let d = tempfile::Builder::new()
@@ -383,6 +500,7 @@ mod tests {
         assert_eq!(home, d.path().join("link-1"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fresh_home_is_in_tmp_and_private() {
         let home = fresh_home().unwrap();
@@ -390,6 +508,29 @@ mod tests {
         assert!(home.starts_with("/tmp"));
         assert!(m.is_dir() && !m.file_type().is_symlink());
         assert_eq!(m.permissions().mode() & 0o777, 0o700);
+        fs::remove_dir(&home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_fresh_home_never_reuses_a_planted_directory_on_windows() {
+        let d = tempfile::tempdir().unwrap();
+        let planted = d.path().join("home-0");
+        fs::create_dir(&planted).unwrap();
+        let home = fresh_dir(|n| d.path().join(format!("home-{n}"))).unwrap();
+        assert_eq!(home, d.path().join("home-1"), "the planted one is skipped");
+        core_fsafe::verify_private_dir(&home).unwrap();
+        // The planted one, with its inherited access list, is refused.
+        let m = fs::symlink_metadata(&planted).unwrap();
+        assert!(check_owned(&planted, &m, ()).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_fresh_home_is_in_temp_and_private() {
+        let home = fresh_home().unwrap();
+        assert!(home.starts_with(std::env::temp_dir()));
+        core_fsafe::verify_private_dir(&home).unwrap();
         fs::remove_dir(&home).unwrap();
     }
 
