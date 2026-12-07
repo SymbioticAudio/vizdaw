@@ -72,8 +72,8 @@ pub(crate) fn owned_by_current_user(path: &Path) -> io::Result<bool> {
     Ok(fs::symlink_metadata(path)?.uid() == euid())
 }
 
-pub(crate) fn current_user() -> UserId {
-    UserId(euid())
+pub(crate) fn current_user() -> io::Result<UserId> {
+    Ok(UserId(euid()))
 }
 
 fn euid() -> u32 {

@@ -40,6 +40,11 @@ fn symlink(target: &Path, link: &Path) -> Option<()> {
     }
 }
 
+/// A link is refused, as `O_NOFOLLOW` refuses it on Unix. On Windows a
+/// "link" is a reparse point whose tag is a name surrogate (symbolic link,
+/// junction, mount point); other reparse points (cloud-sync placeholders,
+/// deduplicated files) open as regular files, provided the normal reopen
+/// is the same file.
 #[test]
 fn open_regular_refuses_a_link_and_a_dir() {
     let tmp = tempfile::tempdir().unwrap();
@@ -213,12 +218,12 @@ fn a_private_file_is_private() {
         assert_eq!(mode & 0o777, 0o600);
     }
     #[cfg(windows)]
-    assert_eq!(acl::entries(&path), vec![current_user().0]);
+    assert_eq!(acl::entries(&path), vec![current_user().unwrap().0]);
 }
 
 #[test]
 fn current_user_is_stable() {
-    assert_eq!(current_user(), current_user());
+    assert_eq!(current_user().unwrap(), current_user().unwrap());
 }
 
 /// Reads a file's access list with Win32 itself, so the test does not

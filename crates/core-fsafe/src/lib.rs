@@ -35,8 +35,13 @@ use windows as imp;
 ///   regular file.
 /// - **Windows:** `CreateFileW` with `FILE_FLAG_OPEN_REPARSE_POINT` (and
 ///   without backup semantics, so a folder does not open), sharing read,
-///   write and delete. The open handle must be a disk file, not a reparse
-///   point (link, junction or any other), and not a folder.
+///   write and delete. The open handle must be a disk file, not a folder,
+///   and not a link: a reparse point whose tag is a name surrogate
+///   (symbolic link, junction, mount point). Other reparse points
+///   (cloud-sync placeholders, deduplicated files) are regular files: the
+///   path is opened again normally so the file system can supply the
+///   data, and the second handle must be the same file ([`file_id`]) as
+///   the first.
 ///
 /// The error for anything else is `"it is not a regular file"`.
 pub fn open_regular(path: &Path) -> io::Result<File> {
@@ -89,7 +94,8 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
 ///
 /// - **Unix:** not a link, a folder, `mode & 0o077 == 0`, and owned by the
 ///   effective uid.
-/// - **Windows:** not a reparse point, a folder, its access list is
+/// - **Windows:** not a link (a name-surrogate reparse point), a folder,
+///   its access list is
 ///   protected (nothing inherited) and every entry is for the current
 ///   user, and the current user owns it.
 pub fn verify_private_dir(path: &Path) -> Result<(), PrivateError> {
@@ -174,10 +180,8 @@ pub struct UserId(pub u32);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserId(pub String);
 
-/// Who this process runs as ([`UserId`]).
-///
-/// On Windows this panics if the process token's user cannot be read,
-/// which only happens when the process is badly broken.
-pub fn current_user() -> UserId {
+/// Who this process runs as ([`UserId`]). On Windows it fails if the
+/// process token's user cannot be read; on Unix it cannot fail.
+pub fn current_user() -> io::Result<UserId> {
     imp::current_user()
 }

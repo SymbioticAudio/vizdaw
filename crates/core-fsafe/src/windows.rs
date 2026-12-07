@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::{FileExt, MetadataExt};
+use std::os::windows::fs::FileExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, Prefix};
 use std::ptr;
@@ -33,9 +33,10 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TYPE_DISK, FileIdInfo, GetFileInformationByHandle,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_TYPE_DISK, FileAttributeTagInfo, FileIdInfo, GetFileInformationByHandle,
     GetFileInformationByHandleEx, GetFileType, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -132,6 +133,45 @@ fn raw(file: &File) -> HANDLE {
     file.as_raw_handle()
 }
 
+/// `IsReparseTagNameSurrogate`: the reparse point names another file or
+/// folder (a symbolic link, junction or mount point). Only these count as
+/// links, which is what `O_NOFOLLOW` refuses on Unix.
+const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
+
+/// The open `file`'s attributes and, when it is a reparse point, whether
+/// that reparse point is a link (a name surrogate).
+fn attributes(file: &File) -> io::Result<(u32, bool)> {
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: `info` is a `FILE_ATTRIBUTE_TAG_INFO` of the size passed.
+    check(unsafe {
+        GetFileInformationByHandleEx(
+            raw(file),
+            FileAttributeTagInfo,
+            (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast::<c_void>(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    })?;
+    let link = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && info.ReparseTag & REPARSE_TAG_NAME_SURROGATE != 0;
+    Ok((info.FileAttributes, link))
+}
+
+fn is_dir(attrs: u32) -> bool {
+    attrs & FILE_ATTRIBUTE_DIRECTORY != 0
+}
+
+/// A disk file that is not a folder.
+fn disk_file(file: &File, attrs: u32) -> bool {
+    // SAFETY: the handle is open for the duration of the call.
+    let disk = unsafe { GetFileType(raw(file)) } == FILE_TYPE_DISK;
+    disk && !is_dir(attrs)
+}
+
+/// Links (name surrogates) are refused, as `O_NOFOLLOW` refuses them on
+/// Unix. Any other reparse point (a cloud-sync placeholder, a
+/// deduplicated file) is a regular file whose data a file-system filter
+/// supplies: the path is opened again normally, so the filter can, and
+/// that handle must be the same file as the first one.
 pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     let file = match open_handle(path, GENERIC_READ, FILE_FLAG_OPEN_REPARSE_POINT) {
         Ok(h) => File::from(h),
@@ -144,15 +184,19 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
             return Err(e);
         }
     };
-    // SAFETY: the handle is open for the duration of the call.
-    if unsafe { GetFileType(raw(&file)) } != FILE_TYPE_DISK {
+    let (attrs, link) = attributes(&file)?;
+    if link || !disk_file(&file, attrs) {
         return Err(not_regular());
     }
-    let m = file.metadata()?;
-    if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !m.is_file() {
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return Ok(file);
+    }
+    let again = File::from(open_handle(path, GENERIC_READ, 0)?);
+    let (attrs, _) = attributes(&again)?;
+    if !disk_file(&again, attrs) || file_id(&again)? != file_id(&file)? {
         return Err(not_regular());
     }
-    Ok(file)
+    Ok(again)
 }
 
 pub(crate) fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
@@ -291,11 +335,9 @@ fn sid_string(sid: PSID) -> io::Result<String> {
     Ok(String::from_utf16_lossy(wide))
 }
 
-pub(crate) fn current_user() -> UserId {
-    let s = current_sid()
-        .and_then(|sid| sid_string(sid.ptr()))
-        .expect("the current user's SID can be read");
-    UserId(s)
+pub(crate) fn current_user() -> io::Result<UserId> {
+    let sid = current_sid()?;
+    Ok(UserId(sid_string(sid.ptr())?))
 }
 
 /// An access list with one entry: `sid` has full control, inherited as
@@ -395,17 +437,17 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
             // there is left alone, and `verify_private_dir` judges it. A
             // link or junction there is an error.
             if e.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32)
-                && fs::symlink_metadata(path).is_ok_and(|m| {
-                    m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-                })
+                && open_itself(path, FILE_READ_ATTRIBUTES)
+                    .and_then(|f| attributes(&f))
+                    .is_ok_and(|(attrs, link)| is_dir(attrs) && !link)
             {
                 return Ok(());
             }
             return Err(e);
         }
         let dir = open_itself(path, READ_CONTROL | WRITE_DAC | WRITE_OWNER)?;
-        let m = dir.metadata()?;
-        if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        let (attrs, link) = attributes(&dir)?;
+        if !is_dir(attrs) || link {
             return Err(io::Error::other(
                 "the new private folder was replaced while it was made",
             ));
@@ -438,21 +480,15 @@ fn security(file: &File) -> io::Result<(PSID, *mut ACL, Local)> {
 }
 
 pub(crate) fn verify_private_dir(path: &Path) -> Result<(), PrivateError> {
-    let m = fs::symlink_metadata(path)?;
-    if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(PrivateError::Link);
-    }
-    if !m.is_dir() {
-        return Err(PrivateError::NotADir);
-    }
-    // The checks below are on the open folder itself, so a folder swapped
-    // for a link after the look above is caught too.
+    // Every check is on the folder itself, opened without following a
+    // final reparse point. Only a link (a name surrogate) is refused as
+    // one; another kind of reparse point is checked like any folder.
     let dir = open_itself(path, READ_CONTROL)?;
-    let m = dir.metadata()?;
-    if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    let (attrs, link) = attributes(&dir)?;
+    if link {
         return Err(PrivateError::Link);
     }
-    if !m.is_dir() {
+    if !is_dir(attrs) {
         return Err(PrivateError::NotADir);
     }
     let (owner, dacl, sd) = security(&dir)?;
