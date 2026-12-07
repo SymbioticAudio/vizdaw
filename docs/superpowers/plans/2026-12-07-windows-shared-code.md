@@ -255,6 +255,31 @@
   - `cargo check --target x86_64-pc-windows-msvc --all-targets -p core-ffi -p vizdaw-app -p vizdaw-play` shows no errors.
 - [ ] **Step 5: Commit** with the message `feat(platform-windows): trash, reveal and main-thread services; Linux-only arms say so`.
 
+### Task 6b: Per-user folders on Windows
+
+*(Added during execution, 2026-12-07: the spec's decision 3 had no task.)*
+
+**Files:** the shared code that builds per-user paths from `HOME` with Mac or Linux layouts: `crates/core-host/src/catalog.rs` and `scan.rs`; `crates/core-ffi/src/recovery.rs`, `bundled.rs` and `media.rs`; `crates/vizdaw-app/src/prefs.rs`; and the Co-Producer support folder (vizdaw-app `co_producer/settings.rs`, vizdaw-mcp `app.rs`). Grep for `HOME` in the in-scope crates for any others. `trash_xdg.rs` is Linux-only and stays.
+
+**Interfaces:**
+- Produces, in `core_fsafe` (Windows only, next to `local_app_data()`):
+  - `pub fn roaming_app_data() -> io::Result<PathBuf>`: `FOLDERID_RoamingAppData`, honouring a `VIZDAW_ROAMING_APP_DATA` override the same way `local_app_data()` honours `VIZDAW_LOCAL_APP_DATA`.
+  - `pub fn music_folder() -> io::Result<PathBuf>`: `FOLDERID_Music`, honouring `VIZDAW_MUSIC` the same way.
+- On Windows:
+  - settings, preferences, catalogs and the Co-Producer support folder are under `roaming_app_data()\VizDAW`;
+  - caches, logs, recovery and the plug-in trace are under `local_app_data()\VizDAW`;
+  - the user's music or projects folder comes from `music_folder()`.
+- Mac and Linux paths are unchanged.
+- `vizctl launch --home H` sets `VIZDAW_ROAMING_APP_DATA=H\AppData\Roaming` and `VIZDAW_MUSIC=H\Music` on Windows, beside the local one.
+
+- [ ] **Step 1:** For each site, write a test. On Windows, with the overrides pointing at a temp folder, the path is under the right base. On Mac and Linux, the path is today's.
+- [ ] **Step 2:** Add a Windows arm per site. Nothing on Windows may read `HOME`.
+- [ ] **Step 3: Verify.**
+  - The Mac tests of the touched crates pass.
+  - Windows-target clippy is clean for their libs.
+  - Mac, Linux and Windows CI pass.
+- [ ] **Step 4: Commit** with the message `feat: per-user folders on Windows (roaming settings, local caches, the music folder)`.
+
 ### Task 7: The tests run on Windows
 
 **Files:** the 25 test files the sizing spike gated with `#![cfg(unix)]`. Their list is in the sizing report under core-control, core-ffi, core-io, core-model, vizdaw-app, vizdaw-mcp and vizctl.
