@@ -96,6 +96,20 @@ Claude tidies each entry into the shape below when it triages them.
   (`StripFocus::strip_of`). Settings had been opened, with nothing
   changed. Question: what came just before it?
 
+## B-024 Recording an armed audio track does nothing
+- Build: to be asked (beta 1 release or the test app)
+- Where: an audio track, armed; reported 2026-12-06
+- Steps: 1. Arm an audio track. 2. Press Record. 3. Press Play.
+- Actual: nothing records and the transport stops. "Microphone" can't be
+  chosen as an input.
+- Status: open; waiting on the owner's details.
+- Notes: When the microphone permission is missing VizDAW should ask macOS,
+  or show "VizDAW may not use audio input…". To ask: which Mac and build,
+  the input hardware (the Mac mini has no built-in microphone), whether
+  VizDAW is listed and on in Privacy & Security › Microphone (each new
+  test build is a new app to that list), any status-line message, and
+  where the input is being chosen (Settings › Audio or the track's Input).
+
 ## B-023 Plug-in B crashed while its editor was loading
 - Build: f2a8194f
 - Where: a throwaway home on the Mac mini; plug-in B (B-018's) added to
