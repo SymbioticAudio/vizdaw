@@ -1,16 +1,20 @@
 # Windows, step 1: the shared code builds and tests on Windows
 
-Date: 2026-12-07. Status: draft for the owner's approval.
+Date: 2026-12-07. Status: **approved by the owner, 2026-12-07.** Target: **27.2**, on the `next-27.2` branch (see below).
 Parent: `2026-11-20-cross-platform-27-1-design.md` (Windows follows Mac and Linux on the same interface).
 
 ## Intent
 
 The owner has a Windows PC in the lab (Lenovo M720t: i5-9600, 40 GB RAM, 256 GB SSD). Windows ships after 27.1, and **a running Windows app isn't needed for a while** (owner, 2026-12-07). What is wanted now is that the **shared code builds and its tests pass on Windows, and stays that way** while 27.1 is finished on Mac and Linux. Then the later Windows app (audio, MIDI, interface, installer) starts from code that is known to be portable, not from months of drift.
 
+## Where the work lands
+
+**(owner, 2026-12-07: "on a new branch or targeted for 27.2")** This work and the MIDI 2.0 work are for **27.2**. They are made on a long-lived branch, `next-27.2`, cut from `next`. Slice PRs target `next-27.2`, so 27.1's `next` and `main` are untouched. `next` is merged forward into `next-27.2` at each 27.1 merge, so the Windows job sees 27.1's changes as they come. After 27.1.0 ships, `next-27.2` becomes `next`. (Branch flow: controller's call.)
+
 ## Goals
 
 1. Every **platform-neutral crate** in the workspace builds for `x86_64-pc-windows-msvc`, passes `cargo clippy -D warnings`, and passes its tests on Windows.
-2. A **Windows job in CI** (GitHub-hosted `windows-latest`) runs those builds and tests on every PR, alongside the Mac and Linux jobs. Once it is first green, it gates merges like the others.
+2. A **Windows job in CI** (GitHub-hosted `windows-latest`) runs those builds and tests on every PR to `next-27.2`, alongside the Mac and Linux jobs. Once it is first green, it gates merges like the others.
 3. The **lab PC** reproduces the CI job, so Windows failures can be debugged by hand.
 4. Every test that can't run on Windows yet is skipped **by name**, with its reason and a backlog row. No crate's tests are skipped wholesale.
 
