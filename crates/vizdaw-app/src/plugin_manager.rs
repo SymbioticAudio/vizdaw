@@ -222,11 +222,20 @@ pub trait Revealer: Send + Sync {
     fn reveal(&self, path: &str);
 }
 
-/// `open -R <path>` on macOS (Finder selects the bundle), `xdg-open
-/// <parent folder>` elsewhere, as a process on its own thread.
+/// `open -R <path>` on macOS (Finder selects the bundle), Explorer with
+/// the bundle selected on Windows, `xdg-open <parent folder>` on Linux, as
+/// a process on its own thread.
 pub struct SystemRevealer;
 
 impl Revealer for SystemRevealer {
+    #[cfg(windows)]
+    fn reveal(&self, path: &str) {
+        // Explorer is started, not waited for. Nothing to tell when it
+        // does not come.
+        let _ = platform_windows::reveal(std::path::Path::new(path));
+    }
+
+    #[cfg(not(windows))]
     fn reveal(&self, path: &str) {
         let (program, args) = reveal_command_for(path, cfg!(target_os = "macos"));
         std::thread::spawn(move || {
@@ -236,7 +245,7 @@ impl Revealer for SystemRevealer {
     }
 }
 
-/// The command that shows `path` (`mac`: macOS).
+/// The command that shows `path` on macOS (`mac`) or Linux.
 pub fn reveal_command_for(path: &str, mac: bool) -> (&'static str, Vec<String>) {
     if mac {
         ("open", vec!["-R".to_owned(), path.to_owned()])

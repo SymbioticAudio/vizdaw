@@ -10,10 +10,9 @@ use core_engine::backend::{AudioBackend, BackendEvent, MidiPortInfo};
 use core_engine::count_in::CountIn;
 use core_engine::engine::{Engine, EngineConfig, PendingPlay};
 use core_engine::graph::NoInserts;
-use core_engine::input::{
-    HeldKeys, InputSpec, MidiIn, MidiInputSpec, MidiSender, MonitorRoute, Rematch, SourceKey,
-    port_key,
-};
+use core_engine::input::{HeldKeys, InputSpec, MidiInputSpec, MidiSender, MonitorRoute, port_key};
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-hooks"))]
+use core_engine::input::{MidiIn, Rematch, SourceKey};
 use core_engine::measure::MeasureStatus;
 use core_engine::offline::{EventLog, FakeInput, FakeSynth, OfflineBackend, OfflineSinks};
 use core_engine::record::{RecordHandles, RecordRequest};
@@ -310,7 +309,9 @@ static SOURCES: Mutex<Option<crate::platform::midi::SourceListener>> = Mutex::ne
 /// on the system's high-priority MIDI thread (CoreMIDI's; the sequencer
 /// listener's on Linux), so it never blocks or allocates: a busy
 /// `MIDI_TO` drops the message and counts it (pre-flight M8), and the
-/// sender itself only tries its lock.
+/// sender itself only tries its lock. Systems without live MIDI have no
+/// listener: there only the test hooks call it.
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-hooks"))]
 fn midi_from_source(port: SourceKey, host_ns: u64, bytes: &[u8]) {
     // A panic must not unwind into the system's MIDI thread (final review
     // T8 m4: this now runs the surfaces' claims).
@@ -504,13 +505,21 @@ fn try_connect_midi_sources() -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    #[cfg(all(windows, not(feature = "test-hooks")))]
+    {
+        Err(MIDI_NOT_ON_WINDOWS.into())
+    }
+    #[cfg(not(all(windows, not(feature = "test-hooks"))))]
+    {
+        Ok(())
+    }
 }
 
 /// Connects the sources with `reconnect`, which leaves the ones connected
 /// already their keys while a pass runs or a key is held (it takes whether
 /// to): a port that appears then must not cut a track off or hang a note
 /// played thru.
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-hooks"))]
 fn connect_sources(mut reconnect: impl FnMut(bool) -> Rematch) {
     let pass = lock_host().as_ref().is_some_and(|h| h.record_hold);
     let mut found = reconnect(pass || HELD.any());
@@ -1405,8 +1414,9 @@ fn audio_input_device_list_body() -> Vec<InputDeviceRow> {
 
 /// Why there is no live audio now, in the words the user is shown: `None`
 /// offline, on a system that has it, and on the Mac. Linux: the audio
-/// server's answer (PipeWire missing or not running). Infallible: a panic
-/// answers `None` rather than crossing the FFI.
+/// server's answer (PipeWire missing or not running). Windows: that it has
+/// none yet ([`AUDIO_NOT_ON_WINDOWS`]). Infallible: a panic answers `None`
+/// rather than crossing the FFI.
 #[uniffi::export]
 pub fn audio_unavailable() -> Option<String> {
     std::panic::catch_unwind(audio_unavailable_body).unwrap_or_default()
@@ -1421,7 +1431,37 @@ fn audio_unavailable_body() -> Option<String> {
     {
         crate::platform::hal::unavailable()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        Some(AUDIO_NOT_ON_WINDOWS.into())
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        None
+    }
+}
+
+/// What Windows says instead of live audio: no devices, this line in the
+/// status and the host's fault. `VIZDAW_AUDIO=offline` still plays.
+pub const AUDIO_NOT_ON_WINDOWS: &str = "audio is not available on Windows yet";
+
+/// What Windows says instead of MIDI devices: none are listed, and this
+/// line says why ([`midi_unavailable`]).
+pub const MIDI_NOT_ON_WINDOWS: &str = "MIDI is not available on Windows yet";
+
+/// Why no MIDI devices are listed, in the words the user is shown: `None`
+/// offline and on a system that has MIDI; [`MIDI_NOT_ON_WINDOWS`] on
+/// Windows. Infallible.
+#[uniffi::export]
+pub fn midi_unavailable() -> Option<String> {
+    if offline_mode() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        Some(MIDI_NOT_ON_WINDOWS.into())
+    }
+    #[cfg(not(windows))]
     {
         None
     }
@@ -2189,7 +2229,14 @@ impl Host {
         Ok(h)
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    fn create_live(_project: f64) -> Result<Host, VizError> {
+        Err(VizError::NoDevice {
+            message: format!("{AUDIO_NOT_ON_WINDOWS}; set VIZDAW_AUDIO=offline"),
+        })
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     fn create_live(_project: f64) -> Result<Host, VizError> {
         Err(VizError::NoDevice {
             message: "live audio is not available on this platform; set VIZDAW_AUDIO=offline"
@@ -4495,5 +4542,29 @@ mod tests {
         );
         // Plan 5d-1 Ruling 9: both latencies and a buffer each way.
         assert_eq!(InputInfo::of(&info).round_trip_frames(), 40 + 60 + 2 * 256);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// Windows has no live audio yet: opening the host live says so in
+    /// words (and how to play offline), never a silent nothing.
+    #[test]
+    fn audio_on_windows_says_it_is_not_available() {
+        match Host::create_live(48_000.0) {
+            Err(VizError::NoDevice { message }) => {
+                assert!(message.contains(AUDIO_NOT_ON_WINDOWS), "{message}");
+                assert!(message.contains("VIZDAW_AUDIO=offline"), "{message}");
+            }
+            Err(other) => panic!("not the no-audio answer: {other:?}"),
+            Ok(_) => panic!("a live host opened on Windows"),
+        }
+        assert_eq!(
+            AUDIO_NOT_ON_WINDOWS,
+            "audio is not available on Windows yet"
+        );
+        assert_eq!(MIDI_NOT_ON_WINDOWS, "MIDI is not available on Windows yet");
     }
 }

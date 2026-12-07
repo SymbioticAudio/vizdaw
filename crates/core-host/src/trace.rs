@@ -44,15 +44,27 @@ pub fn enabled() -> bool {
 }
 
 /// Where the trace goes (Ruling 2): `~/Library/Logs/VizDAW` on macOS;
-/// elsewhere `$XDG_STATE_HOME/VizDAW` (`xdg_state`), else
-/// `~/.local/state/VizDAW`.
+/// `%LOCALAPPDATA%\VizDAW\Logs` on Windows (`home` only when the known
+/// folder cannot be read: `AppData\Local` in it); elsewhere
+/// `$XDG_STATE_HOME/VizDAW` (`xdg_state`), else `~/.local/state/VizDAW`.
 pub fn default_path(home: &Path, xdg_state: Option<&Path>) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         let _ = xdg_state;
         home.join("Library/Logs/VizDAW").join(FILE_NAME)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let _ = xdg_state;
+        windows_path().unwrap_or_else(|_| {
+            home.join("AppData")
+                .join("Local")
+                .join("VizDAW")
+                .join("Logs")
+                .join(FILE_NAME)
+        })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         xdg_state
             .map_or_else(|| home.join(".local/state"), Path::to_path_buf)
@@ -90,22 +102,43 @@ pub fn start(path: &Path, header: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `%LOCALAPPDATA%\VizDAW\Logs\plugin-trace.log`.
+#[cfg(windows)]
+fn windows_path() -> std::io::Result<PathBuf> {
+    Ok(core_fsafe::local_app_data()?
+        .join("VizDAW")
+        .join("Logs")
+        .join(FILE_NAME))
+}
+
 /// Starts the trace at [`default_path`] when [`ENV`] is `"1"`, reading
-/// `HOME` and `XDG_STATE_HOME`; returns where it goes. A trace that cannot
-/// start prints one line to stderr, and the app runs without it.
+/// `HOME` and `XDG_STATE_HOME` (on Windows the local app-data folder);
+/// returns where it goes. A trace that cannot start prints one line to
+/// stderr, and the app runs without it.
 pub fn start_from_env(header: &str) -> Option<PathBuf> {
     if std::env::var_os(ENV).is_none_or(|v| v != "1") {
         return None;
     }
-    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
-        eprintln!("{ENV}: no HOME, so no plug-in trace");
-        return None;
+    #[cfg(windows)]
+    let path = match windows_path() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{ENV}: no local app-data folder ({e}), so no plug-in trace");
+            return None;
+        }
     };
-    // The XDG rule: an empty or relative value is ignored.
-    let xdg = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute());
-    let path = default_path(Path::new(&home), xdg.as_deref());
+    #[cfg(not(windows))]
+    let path = {
+        let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+            eprintln!("{ENV}: no HOME, so no plug-in trace");
+            return None;
+        };
+        // The XDG rule: an empty or relative value is ignored.
+        let xdg = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
+        default_path(Path::new(&home), xdg.as_deref())
+    };
     match start(&path, header) {
         Ok(()) => Some(path),
         Err(e) => {

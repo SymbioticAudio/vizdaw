@@ -267,13 +267,22 @@ fn platform(path: &Path) -> Result<(), String> {
 }
 
 /// The desktop's Trash (freedesktop.org), slice 10r Task 13.
-#[cfg(all(not(feature = "test-hooks"), unix, not(target_os = "macos")))]
+#[cfg(all(not(feature = "test-hooks"), target_os = "linux"))]
 fn platform(path: &Path) -> Result<(), String> {
     use crate::trash_xdg::{TrashPlaces, move_to_trash};
     move_to_trash(&TrashPlaces::of_this_user()?, path)
 }
 
-#[cfg(all(not(feature = "test-hooks"), not(unix)))]
+/// The Recycle Bin.
+#[cfg(all(not(feature = "test-hooks"), windows))]
+fn platform(path: &Path) -> Result<(), String> {
+    platform_windows::move_to_trash(path).map_err(|e| e.to_string())
+}
+
+#[cfg(all(
+    not(feature = "test-hooks"),
+    not(any(target_os = "macos", target_os = "linux", windows))
+))]
 fn platform(_path: &Path) -> Result<(), String> {
     Err("this platform has no Trash support yet".into())
 }
