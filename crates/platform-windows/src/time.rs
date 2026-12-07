@@ -3,7 +3,8 @@
 use std::io;
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::System::Time::{
-    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+    DYNAMIC_TIME_ZONE_INFORMATION, FileTimeToSystemTime, GetDynamicTimeZoneInformation,
+    SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx, TIME_ZONE_ID_INVALID,
 };
 
 /// Seconds from 1601-01-01 (the `FILETIME` epoch) to 1970-01-01.
@@ -12,7 +13,8 @@ const EPOCH_GAP: i64 = 11_644_473_600;
 const TICKS: i64 = 10_000_000;
 
 /// The local time zone's offset east of UTC, in seconds, at `unix_secs`,
-/// by the zone's rules for that date (summer time included).
+/// by the zone's rules for that date's year (summer time included; the
+/// dynamic zone information keeps past years' rules).
 pub fn utc_offset_at(unix_secs: i64) -> io::Result<i64> {
     let ticks = unix_secs
         .checked_add(EPOCH_GAP)
@@ -23,11 +25,13 @@ pub fn utc_offset_at(unix_secs: i64) -> io::Result<i64> {
     let mut utc = SYSTEMTIME::default();
     let mut local = SYSTEMTIME::default();
     let mut local_ft = FILETIME::default();
+    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
     // SAFETY: each call reads and writes only the locals passed, which
-    // outlive it; a null zone means the current one.
+    // outlive it.
     let ok = unsafe {
-        FileTimeToSystemTime(&utc_ft, &mut utc) != 0
-            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+        GetDynamicTimeZoneInformation(&mut zone) != TIME_ZONE_ID_INVALID
+            && FileTimeToSystemTime(&utc_ft, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTimeEx(&zone, &utc, &mut local) != 0
             && SystemTimeToFileTime(&local, &mut local_ft) != 0
     };
     if !ok {

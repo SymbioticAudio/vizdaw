@@ -402,12 +402,13 @@ fn linked_at(_path: &Path, m: &fs::Metadata) -> bool {
     linked(m)
 }
 
-/// The file has more names than this one. When that cannot be read it
-/// counts as linked: the file is copied, never renamed away from its other
-/// names.
+/// The file has more names than this one (a link in the last place is
+/// not followed, as `symlink_metadata` on Unix). When that cannot be read
+/// it counts as linked: the file is copied, never renamed away from its
+/// other names.
 #[cfg(windows)]
 fn linked_at(path: &Path, _m: &fs::Metadata) -> bool {
-    !fs::File::open(path)
+    !core_fsafe::open_regular(path)
         .and_then(|f| core_fsafe::link_count(&f))
         .is_ok_and(|n| n <= 1)
 }
