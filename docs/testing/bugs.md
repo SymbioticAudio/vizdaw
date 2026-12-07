@@ -99,10 +99,14 @@ Claude tidies each entry into the shape below when it triages them.
 ## B-024 Recording an armed audio track does nothing
 - Build: to be asked (beta 1 release or the test app)
 - Where: an audio track, armed; reported 2026-12-06
-- Steps: 1. Arm an audio track. 2. Press Record. 3. Press Play.
-- Actual: nothing records and the transport stops. "Microphone" can't be
-  chosen as an input.
-- Status: open; waiting on the owner's details.
+- Steps: 1. Arm an audio track, leaving its input at the default.
+  2. Press Record. 3. Press Play.
+- Actual: the transport stopped after four bars and nothing was recorded.
+  With the track's input changed to the microphone, recording worked
+  (owner, 2026-12-07).
+- Expected: the default input records from the system's input, or VizDAW
+  says why it can't; recording never stops on its own without a message.
+- Status: open; cause being looked for.
 - Notes: When the microphone permission is missing VizDAW should ask macOS,
   or show "VizDAW may not use audio input…". To ask: which Mac and build,
   the input hardware (the Mac mini has no built-in microphone), whether
