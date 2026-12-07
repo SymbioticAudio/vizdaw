@@ -247,7 +247,9 @@ jobs:
       # The crates already ported run their tests first, so the check
       # below, which fails until the port is done, doesn't hide them.
       - name: Test the ported crates
-        run: cargo test -p core-fsafe
+        run: |
+          cargo test -p core-fsafe
+          cargo test -p core-control --lib --test server
       - name: Check the in-scope crates
         shell: bash
         run: |
