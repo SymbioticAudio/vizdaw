@@ -323,6 +323,9 @@ impl CoProducerSettings {
 /// on macOS, `%APPDATA%\VizDAW` on Windows (`core_fsafe::roaming_app_data`;
 /// None, with a line on stderr, when it cannot be found) and
 /// `$HOME/.local/share/vizdaw` elsewhere (None unless `HOME` is absolute).
+/// On Windows only `VIZDAW_SUPPORT_DIR` comes from `env`: the default comes
+/// from the process environment through `core_fsafe` (its
+/// `VIZDAW_ROAMING_APP_DATA` override or the known folder), not from `env`.
 pub fn support_path(env: &HashMap<String, String>) -> Option<PathBuf> {
     if let Some(d) = env.get("VIZDAW_SUPPORT_DIR") {
         return Path::new(d).is_absolute().then(|| PathBuf::from(d));

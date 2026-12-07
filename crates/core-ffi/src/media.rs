@@ -240,6 +240,9 @@ pub fn music_dir(home: &Path, user_dirs: Option<&str>, linux: bool) -> PathBuf {
 /// looked up once per process; when it cannot be found this panics with
 /// a message naming it (never a fallback to `HOME` or the current
 /// folder).
+///
+/// Tests must not call it unless they have set `HOME` (Unix) or
+/// `VIZDAW_MUSIC` (Windows) first: it reads the real music folder.
 pub fn default_music_dir() -> PathBuf {
     #[cfg(windows)]
     {

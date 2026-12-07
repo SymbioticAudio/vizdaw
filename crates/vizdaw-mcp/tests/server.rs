@@ -32,6 +32,10 @@ impl Mcp {
         // folder, here the test's own (`fake_app::socket`).
         #[cfg(windows)]
         cmd.env("VIZDAW_LOCAL_APP_DATA", support);
+        // Windows: never the user's roaming folder either (unused while
+        // `VIZDAW_SUPPORT_DIR` is set, which it always is here).
+        #[cfg(windows)]
+        cmd.env("VIZDAW_ROAMING_APP_DATA", support);
         let mut child = cmd
             .env("VIZDAW_SUPPORT_DIR", support)
             .stdin(Stdio::piped())
@@ -563,6 +567,10 @@ fn a_flood_while_a_call_waits_stays_bounded() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no HOME; see it_will_not_start_without_an_absolute_roaming_folder"
+)]
 fn it_will_not_start_without_an_absolute_home() {
     for home in [None, Some("relative/home")] {
         let mut p = Process::new(env!("CARGO_BIN_EXE_vizdaw-mcp"));
@@ -581,6 +589,30 @@ fn it_will_not_start_without_an_absolute_home() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("HOME is not set to an absolute path"), "{err}");
     }
+}
+
+/// Windows: the default folder is `%APPDATA%\VizDAW`; a relative roaming
+/// override is refused, naming it, and never falls back (nor reads `HOME`).
+#[cfg(windows)]
+#[test]
+fn it_will_not_start_without_an_absolute_roaming_folder() {
+    let out = Process::new(env!("CARGO_BIN_EXE_vizdaw-mcp"))
+        .env_remove("VIZDAW_SUPPORT_DIR")
+        .env("VIZDAW_ROAMING_APP_DATA", "relative")
+        .env("HOME", "C:\\home")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("VizDAW's folder cannot be found"), "{err}");
+    assert!(
+        err.contains("VIZDAW_ROAMING_APP_DATA must be an absolute path"),
+        "{err}"
+    );
 }
 
 #[test]
