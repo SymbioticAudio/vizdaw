@@ -244,6 +244,10 @@ jobs:
           components: clippy, rustfmt
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
+      # The crates already ported run their tests first, so the check
+      # below, which fails until the port is done, doesn't hide them.
+      - name: Test the ported crates
+        run: cargo test -p core-fsafe
       - name: Check the in-scope crates
         shell: bash
         run: |
