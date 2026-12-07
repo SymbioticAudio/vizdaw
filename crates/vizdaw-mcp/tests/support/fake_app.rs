@@ -7,12 +7,12 @@
 #![allow(dead_code)]
 
 use core_control::server::{Config, Role, Server};
+use core_control::transport::Listener;
 use core_control::{Command, ControlError};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -255,7 +255,7 @@ impl DroppingApp {
     pub fn start(support: &Path) -> DroppingApp {
         let path = socket(support);
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let lines = Arc::new(Mutex::new(Vec::new()));

@@ -1277,9 +1277,12 @@ dependencies = [
 name = "core-control"
 version = "27.1.0"
 dependencies = [
+ "core-fsafe",
  "proptest",
  "serde_json",
  "tempfile",
+ "uds_windows",
+ "windows-sys",
 ]
 
 [[package]]

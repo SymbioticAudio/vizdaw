@@ -1409,12 +1409,7 @@ fn new_calls_refuse_hostile_input() {
 fn new_calls_only_on_the_co_producer_socket() {
     use core_control::client::{CallError, Client};
     use core_control::server::{Config, Server};
-    use std::os::unix::fs::PermissionsExt;
-    let d = tempfile::Builder::new()
-        .prefix("vzc")
-        .tempdir_in("/tmp")
-        .unwrap();
-    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let d = private_tmp();
     let sock = d.path().join("ctl").join("s.sock");
     let dev = Server::start(&sock, Config::default()).unwrap();
     let mut c = Client::connect(&sock).unwrap();
@@ -1436,11 +1431,12 @@ fn new_calls_only_on_the_co_producer_socket() {
 }
 
 /// Plan 8b Task 6 (Ruling 11): a fake peer hook for the server.
-fn fake_peer(_fd: std::os::fd::RawFd) -> Option<[u32; 8]> {
+fn fake_peer(_fd: core_control::transport::RawPeer) -> Option<[u32; 8]> {
     Some([1, 2, 3, 4, 5, 6, 7, 8])
 }
 
 /// A private socket folder under `/tmp`, as `server.rs`'s tests make.
+#[cfg(unix)]
 fn private_tmp() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let d = tempfile::Builder::new()
@@ -1451,11 +1447,18 @@ fn private_tmp() -> tempfile::TempDir {
     d
 }
 
+/// A short folder under the temporary folder, as `server.rs`'s tests
+/// make; the server makes its socket's directory private in it.
+#[cfg(windows)]
+fn private_tmp() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("vzc").tempdir().unwrap()
+}
+
 /// Sends one `co_producer.status` on `stream` and answers it from
 /// `server`; returns the call the app saw.
 fn one_call(
     server: &core_control::server::Server,
-    stream: &mut std::os::unix::net::UnixStream,
+    stream: &mut core_control::transport::Stream,
 ) -> core_control::server::Call {
     use std::io::{BufRead, BufReader, Write};
     let line =
@@ -1484,7 +1487,7 @@ fn one_call(
 #[test]
 fn the_peer_reaches_every_call() {
     use core_control::server::{Config, Role, Server};
-    use std::os::unix::net::UnixStream;
+    use core_control::transport::Stream;
     let d = private_tmp();
     let sock = d.path().join("ctl").join("s.sock");
     let server = Server::start(
@@ -1496,13 +1499,13 @@ fn the_peer_reaches_every_call() {
         },
     )
     .unwrap();
-    let mut first = UnixStream::connect(&sock).unwrap();
+    let mut first = Stream::connect(&sock).unwrap();
     let a = one_call(&server, &mut first);
     let b = one_call(&server, &mut first);
     assert_eq!(a.audit_token, Some([1, 2, 3, 4, 5, 6, 7, 8]));
     assert_eq!(b.audit_token, a.audit_token);
     assert_eq!(a.conn, b.conn, "one connection, one number");
-    let mut second = UnixStream::connect(&sock).unwrap();
+    let mut second = Stream::connect(&sock).unwrap();
     let c = one_call(&server, &mut second);
     assert_ne!(c.conn, a.conn, "a new connection, a new number");
     assert_eq!(c.audit_token, a.audit_token);
@@ -1520,7 +1523,7 @@ fn the_peer_reaches_every_call() {
     )
     .unwrap();
     assert!(Config::default().peer.is_none());
-    let mut s = UnixStream::connect(&sock).unwrap();
+    let mut s = Stream::connect(&sock).unwrap();
     assert_eq!(one_call(&server, &mut s).audit_token, None);
 }
 
@@ -3404,7 +3407,7 @@ fn fixes_commands_refuse_hostile_input() {
 /// returns the call the app saw.
 fn app_sees(
     server: &core_control::server::Server,
-    stream: &mut std::os::unix::net::UnixStream,
+    stream: &mut core_control::transport::Stream,
     cmd: &str,
     params: Value,
 ) -> core_control::server::Call {
@@ -3437,7 +3440,7 @@ fn app_sees(
 fn time_settings_are_never_co_producers() {
     use core_control::client::{CallError, Client};
     use core_control::server::{Config, Role, Server};
-    use std::os::unix::net::UnixStream;
+    use core_control::transport::Stream;
     assert_eq!(registry::METRICS_SETTING, "settings.co_producer_metrics");
     assert_eq!(
         registry::DELETE_TIME_RECORDS,
@@ -3492,7 +3495,7 @@ fn time_settings_are_never_co_producers() {
     let d = private_tmp();
     let sock = d.path().join("ctl").join("s.sock");
     let dev = Server::start(&sock, Config::default()).unwrap();
-    let mut s = UnixStream::connect(&sock).unwrap();
+    let mut s = Stream::connect(&sock).unwrap();
     for (id, params) in &cases {
         let call = app_sees(&dev, &mut s, "command.run", run(id, params.clone()));
         match call.command {

@@ -289,9 +289,9 @@ pub(crate) fn my_uid() -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_control::transport::Listener;
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn a_call_that_failed_mid_write_is_not_sent_again() {
         let d = private_tmp();
-        let listener = UnixListener::bind(d.path().join(SOCKET_NAME)).unwrap();
+        let listener = Listener::bind(d.path().join(SOCKET_NAME)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));

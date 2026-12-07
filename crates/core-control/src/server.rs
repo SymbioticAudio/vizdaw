@@ -1,5 +1,6 @@
-//! The control socket (spec §4.2, §8): a Unix domain socket in a private
-//! directory, one thread accepting and one thread per connection. A
+//! The control socket (spec §4.2, §8): a Unix domain socket (an AF_UNIX
+//! socket on Windows, see [`crate::transport`]) in a private directory,
+//! one thread accepting and one thread per connection. A
 //! connection reads a line, validates it, answers `commands.list` and
 //! `ping` itself and queues anything else as a [`Call`] for the app,
 //! which takes calls with [`Server::next_call`] on its main thread and
@@ -20,12 +21,13 @@ use crate::error::{ControlError, ErrorCode};
 use crate::protocol::{MAX_LINE, RequestId, read_request, reply_line};
 use crate::registry;
 use crate::request::{Command, validate};
+use crate::transport::{Listener, RawPeer, Stream};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -52,8 +54,9 @@ pub enum Role {
 }
 
 /// Reads a connected peer's audit token (plan 8b Ruling 11):
-/// `platform_macos::peer::audit_token` on macOS, a fake in tests.
-pub type PeerHook = fn(std::os::fd::RawFd) -> Option<[u32; 8]>;
+/// `platform_macos::peer::audit_token` on macOS, a fake in tests. None on
+/// Windows for now.
+pub type PeerHook = fn(RawPeer) -> Option<[u32; 8]>;
 
 /// The shortest time between two Co-Producer screenshots.
 pub const SCREENSHOT_INTERVAL: Duration = Duration::from_secs(1);
@@ -124,7 +127,7 @@ struct Shared {
     waiting: Mutex<HashMap<u64, Sender<Outcome>>>,
     /// Calls the app gave more time (a job): token to the new deadline.
     extended: Mutex<HashMap<u64, Instant>>,
-    streams: Mutex<HashMap<u64, UnixStream>>,
+    streams: Mutex<HashMap<u64, Stream>>,
     next_token: AtomicU64,
     next_conn: AtomicU64,
     shots: AtomicU64,
@@ -177,6 +180,27 @@ fn prepare(path: &Path) -> Result<(PathBuf, DirIdentity), StartError> {
     let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) else {
         return fail(format!("{} has no directory", path.display()));
     };
+    let identity = private_dir(dir)?;
+    match fs::symlink_metadata(path) {
+        Ok(m) if is_socket(&m) => {
+            if Stream::connect(path).is_ok() {
+                return fail(format!("another VizDAW is listening on {}", path.display()));
+            }
+            fs::remove_file(path).map_err(|e| {
+                StartError(format!("cannot remove the stale {}: {e}", path.display()))
+            })?;
+        }
+        Ok(_) => return fail(format!("{} exists and is not a socket", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return fail(format!("cannot read {}: {e}", path.display())),
+    }
+    Ok((dir.to_path_buf(), identity))
+}
+
+/// Checks (or makes, 0700) the socket's directory; returns its identity.
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> Result<DirIdentity, StartError> {
+    let fail = |m: String| Err(StartError(m));
     match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::DirBuilder::new()
@@ -206,37 +230,119 @@ fn prepare(path: &Path) -> Result<(PathBuf, DirIdentity), StartError> {
             mode & 0o777
         ));
     }
-    let identity = DirIdentity {
+    Ok(DirIdentity {
         dev: meta.dev(),
         ino: meta.ino(),
-    };
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_socket() => {
-            if UnixStream::connect(path).is_ok() {
-                return fail(format!("another VizDAW is listening on {}", path.display()));
-            }
-            fs::remove_file(path).map_err(|e| {
-                StartError(format!("cannot remove the stale {}: {e}", path.display()))
-            })?;
+    })
+}
+
+/// Checks (or makes) the socket's directory on Windows; returns its
+/// identity. A new directory is made by `core_fsafe::create_private_dir`
+/// (a protected access list for this user only, the user as owner; its
+/// parents are made normally); new or not, it must then pass
+/// `core_fsafe::verify_private_dir`. The socket file bound in it inherits
+/// that access list, which is what keeps other users from connecting.
+#[cfg(windows)]
+fn private_dir(dir: &Path) -> Result<DirIdentity, StartError> {
+    let fail = |m: String| Err(StartError(m));
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            core_fsafe::create_private_dir(dir)
+                .map_err(|e| StartError(format!("cannot create {}: {e}", dir.display())))?;
         }
-        Ok(_) => return fail(format!("{} exists and is not a socket", path.display())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return fail(format!("cannot read {}: {e}", path.display())),
+        Err(e) => return fail(format!("cannot read {}: {e}", dir.display())),
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+            return fail(format!("{} is not a directory", dir.display()));
+        }
+        Ok(_) => {}
     }
-    Ok((dir.to_path_buf(), identity))
+    match core_fsafe::verify_private_dir(dir) {
+        Ok(()) => {}
+        Err(e @ core_fsafe::PrivateError::TooOpen) => {
+            return fail(format!(
+                "{} {e}; the socket needs a private directory",
+                dir.display()
+            ));
+        }
+        Err(e) => return fail(format!("{} {e}", dir.display())),
+    }
+    dir_identity(dir).map_err(|e| StartError(format!("cannot read {}: {e}", dir.display())))
+}
+
+/// Whether `m` (read without following a link) is a socket.
+#[cfg(unix)]
+fn is_socket(m: &fs::Metadata) -> bool {
+    m.file_type().is_socket()
+}
+
+/// Whether `m` (read without following a link) may be a socket. Windows
+/// gives an AF_UNIX socket file a reparse point of its own tag; std does
+/// not show the tag, so this is "a reparse point that is neither a
+/// folder nor a link". Only this user can make one in the private
+/// directory.
+#[cfg(windows)]
+fn is_socket(m: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && !m.is_dir()
+        && !m.file_type().is_symlink()
 }
 
 /// Which directory `prepare` checked (device and inode).
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DirIdentity {
     dev: u64,
     ino: u64,
 }
 
+/// Which directory `prepare` checked (`core_fsafe::file_id`: volume and
+/// file id).
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirIdentity(core_fsafe::FileId);
+
+/// Opens `path` itself, never what a reparse point there names, for its
+/// attributes only: a folder or a socket file.
+#[cfg(windows)]
+fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+/// The identity of the directory `dir`, opened without following a link.
+#[cfg(windows)]
+fn dir_identity(dir: &Path) -> io::Result<DirIdentity> {
+    core_fsafe::file_id(&open_itself(dir)?).map(DirIdentity)
+}
+
+/// The socket file at `path` just after `bind`: a socket (as far as
+/// [`is_socket`] can tell) whose identity is returned, to be compared once
+/// the directory is checked again.
+#[cfg(windows)]
+fn socket_identity(path: &Path) -> Result<core_fsafe::FileId, String> {
+    let file = open_itself(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let m = file
+        .metadata()
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if !is_socket(&m) {
+        return Err(format!("{} is not the socket just made", path.display()));
+    }
+    core_fsafe::file_id(&file).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
 /// Re-checks the socket's directory once the socket is bound (spec §8):
 /// without following links it must still be the directory `prepare`
 /// checked, private, and owned by the socket's owner (this user). A
 /// directory swapped for a link, or loosened, between the checks fails.
+#[cfg(unix)]
 fn verify_dir(dir: &Path, expected: DirIdentity, socket_uid: u32) -> Result<(), String> {
     let m = fs::symlink_metadata(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     if m.file_type().is_symlink() || !m.is_dir() {
@@ -266,30 +372,81 @@ fn verify_dir(dir: &Path, expected: DirIdentity, socket_uid: u32) -> Result<(), 
     Ok(())
 }
 
+/// Windows' [`verify_dir`]: without following a link, the directory must
+/// still be the one `prepare` checked, and `core_fsafe::verify_private_dir`
+/// must accept it (protected access list for this user only, owned by
+/// this user, who made the socket).
+#[cfg(windows)]
+fn verify_dir(dir: &Path, expected: DirIdentity) -> Result<(), String> {
+    let m = fs::symlink_metadata(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    if m.file_type().is_symlink() || !m.is_dir() {
+        return Err(format!("{} is no longer a directory", dir.display()));
+    }
+    let id = dir_identity(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    if id != expected {
+        return Err(format!(
+            "{} was replaced while the socket was made",
+            dir.display()
+        ));
+    }
+    core_fsafe::verify_private_dir(dir).map_err(|e| format!("{} {e}", dir.display()))
+}
+
 impl Server {
     /// Listens on `path` (spec §8): the directory is created 0700 or must
     /// already be private and owned by this user, and is checked again,
     /// without following links, once the socket is bound; a stale socket
-    /// is removed; the socket is made 0600.
+    /// is removed; the socket is made 0600. On Windows the directory is
+    /// made and checked with `core-fsafe`, and the socket inherits its
+    /// access list.
     pub fn start(path: &Path, config: Config) -> Result<Server, StartError> {
         let (dir, identity) = prepare(path)?;
-        let listener = UnixListener::bind(path)
+        let listener = Listener::bind(path)
             .map_err(|e| StartError(format!("cannot listen on {}: {e}", path.display())))?;
         let fail = |m: String| {
             let _ = fs::remove_file(path);
             Err(StartError(m))
         };
-        if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
-            return fail(format!("cannot make {} private: {e}", path.display()));
+        #[cfg(unix)]
+        {
+            if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+                return fail(format!("cannot make {} private: {e}", path.display()));
+            }
+            // The socket was made by this process: its owner is this user.
+            let socket_uid = match fs::symlink_metadata(path) {
+                Ok(m) if m.file_type().is_socket() => m.uid(),
+                Ok(_) => return fail(format!("{} is not the socket just made", path.display())),
+                Err(e) => return fail(format!("cannot read {}: {e}", path.display())),
+            };
+            if let Err(m) = verify_dir(&dir, identity, socket_uid) {
+                return fail(m);
+            }
         }
-        // The socket was made by this process: its owner is this user.
-        let socket_uid = match fs::symlink_metadata(path) {
-            Ok(m) if m.file_type().is_socket() => m.uid(),
-            Ok(_) => return fail(format!("{} is not the socket just made", path.display())),
-            Err(e) => return fail(format!("cannot read {}: {e}", path.display())),
-        };
-        if let Err(m) = verify_dir(&dir, identity, socket_uid) {
-            return fail(m);
+        // Windows: the socket file inherits the private directory's
+        // access list (only this user; Windows asks for write access to
+        // the file to connect), so there is no mode to set. What is
+        // checked: right after `bind` the path holds a socket (a reparse
+        // point that is neither a folder nor a link; std does not show
+        // the reparse tag itself), the directory is still the one
+        // `prepare` checked and still private, and then the path still
+        // holds that same file (`core_fsafe::file_id`). What is not: that
+        // the file is the one this listener made. Windows gives no way
+        // from a listening socket to its file, so this rests on the
+        // directory, where only this user can make or swap a file.
+        #[cfg(windows)]
+        {
+            let socket = match socket_identity(path) {
+                Ok(id) => id,
+                Err(m) => return fail(m),
+            };
+            if let Err(m) = verify_dir(&dir, identity) {
+                return fail(m);
+            }
+            match socket_identity(path) {
+                Ok(id) if id == socket => {}
+                Ok(_) => return fail(format!("{} is not the socket just made", path.display())),
+                Err(m) => return fail(m),
+            }
         }
         let shared = Arc::new(Shared {
             config,
@@ -411,7 +568,7 @@ impl Drop for Server {
     }
 }
 
-fn accept(s: &Arc<Shared>, listener: &UnixListener) {
+fn accept(s: &Arc<Shared>, listener: &Listener) {
     // Non-blocking so `stop` never depends on the socket path to wake us.
     if listener.set_nonblocking(true).is_err() {
         return;
@@ -454,7 +611,7 @@ fn accept(s: &Arc<Shared>, listener: &UnixListener) {
         let audit_token = s
             .config
             .peer
-            .and_then(|read| read(std::os::fd::AsRawFd::as_raw_fd(&stream)));
+            .and_then(|read| read(crate::transport::raw_peer(&stream)));
         let peer = Peer { conn, audit_token };
         if let Ok(c) = stream.try_clone() {
             lock(&s.streams).insert(conn, c);
@@ -536,7 +693,7 @@ fn read_line_capped(r: &mut impl BufRead, max: usize) -> io::Result<Option<Line>
     }
 }
 
-fn serve(s: &Arc<Shared>, stream: UnixStream, peer: Peer) {
+fn serve(s: &Arc<Shared>, stream: Stream, peer: Peer) {
     let _ = stream.set_read_timeout(Some(s.config.idle_timeout));
     let _ = stream.set_write_timeout(Some(s.config.write_timeout));
     let Ok(read_half) = stream.try_clone() else {
@@ -736,6 +893,7 @@ mod tests {
     use crate::protocol::request_line;
     use std::io::Read;
 
+    #[cfg(unix)]
     fn private_tmp() -> tempfile::TempDir {
         let d = tempfile::Builder::new()
             .prefix("vzu")
@@ -745,6 +903,16 @@ mod tests {
         d
     }
 
+    /// A short folder (socket paths are limited to 103 bytes); the
+    /// socket's own directory is made private inside it.
+    #[cfg(windows)]
+    fn private_tmp() -> tempfile::TempDir {
+        tempfile::Builder::new().prefix("vzu").tempdir().unwrap()
+    }
+
+    // The Unix `verify_dir` (mode bits, uid) is tested on Unix only; the
+    // Windows one has its own test below.
+    #[cfg(unix)]
     fn identity(p: &Path) -> DirIdentity {
         let m = fs::symlink_metadata(p).unwrap();
         DirIdentity {
@@ -753,10 +921,12 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn my_uid(d: &Path) -> u32 {
         fs::symlink_metadata(d).unwrap().uid()
     }
 
+    #[cfg(unix)]
     #[test]
     fn verify_dir_accepts_the_checked_private_directory() {
         let d = private_tmp();
@@ -766,6 +936,7 @@ mod tests {
         assert_eq!(verify_dir(&dir, identity(&dir), uid), Ok(()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn verify_dir_refuses_a_directory_swapped_for_a_symlink() {
         let d = private_tmp();
@@ -787,6 +958,7 @@ mod tests {
         assert!(e.contains("replaced"), "{e}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn verify_dir_refuses_a_directory_opened_to_others() {
         let d = private_tmp();
@@ -802,6 +974,25 @@ mod tests {
         assert!(e.contains("another user"), "{e}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn verify_dir_refuses_another_or_an_open_directory_on_windows() {
+        let d = private_tmp();
+        let dir = d.path().join("ctl");
+        core_fsafe::create_private_dir(&dir).unwrap();
+        let checked = dir_identity(&dir).unwrap();
+        assert_eq!(verify_dir(&dir, checked), Ok(()));
+        let other = d.path().join("other");
+        core_fsafe::create_private_dir(&other).unwrap();
+        let e = verify_dir(&other, checked).unwrap_err();
+        assert!(e.contains("replaced"), "{e}");
+        // A folder made normally inherits the temporary folder's list.
+        let open = d.path().join("open");
+        fs::create_dir(&open).unwrap();
+        let e = verify_dir(&open, dir_identity(&open).unwrap()).unwrap_err();
+        assert!(e.contains("open to other users"), "{e}");
+    }
+
     #[test]
     fn stop_returns_only_after_the_last_replies_are_written() {
         let d = private_tmp();
@@ -809,7 +1000,7 @@ mod tests {
         let mut s = Server::start(&path, Config::default()).unwrap();
         // A connection thread that is slow to write at quit.
         s.shared.stop_reply_delay_ms.store(200, Ordering::SeqCst);
-        let mut c = UnixStream::connect(&path).unwrap();
+        let mut c = Stream::connect(&path).unwrap();
         let line = request_line(&RequestId::Num(1), "app.quit", &json!({}));
         c.write_all(format!("{line}\n").as_bytes()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
