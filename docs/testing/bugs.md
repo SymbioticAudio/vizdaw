@@ -98,7 +98,7 @@ Claude tidies each entry into the shape below when it triages them.
 
 ## B-024 Recording an armed audio track does nothing
 - Build: to be asked (beta 1 release or the test app)
-- Where: an audio track, armed; reported 2026-12-06
+- Where: a MacBook Pro; an audio track, armed; reported 2026-12-06
 - Steps: 1. Arm an audio track, leaving its input at the default.
   2. Press Record. 3. Press Play.
 - Actual: the transport stopped after four bars and nothing was recorded.
@@ -109,8 +109,8 @@ Claude tidies each entry into the shape below when it triages them.
 - Status: open; likely cause found by reading (not yet reproduced).
 - Likely cause: a new audio track records "In 1" of the engine's input
   device. With no input device chosen in Settings, the Mac uses the
-  output device's own inputs, which on a Mac mini's speakers or HDMI is
-  none. Record is then refused with a status-line message ("…the audio
+  output device's own inputs. On a MacBook Pro the speakers and the
+  microphone are separate devices, so the speakers have none. Record is then refused with a status-line message ("…the audio
   input has 0 channel(s)") that is easy to miss, and Play runs as a plain
   play that stops at the song's end. Choosing the microphone gives the
   input channels, so it records.
