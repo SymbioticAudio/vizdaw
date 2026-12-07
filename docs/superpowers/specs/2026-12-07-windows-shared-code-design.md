@@ -64,11 +64,10 @@ Decided by the owner:
 The rest are my calls, which the owner can correct:
 
 1. **Toolchain:** MSVC (`x86_64-pc-windows-msvc`), the standard one for Windows audio software and for the VST3 SDK.
-2. **The control channel on Windows:** a **named pipe**, carrying the same messages as today.
-   - It must refuse other users: the pipe's security descriptor allows only the current user, and the first instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so nobody can claim the name first.
-   - The pipe's name holds the user and session, the same way the socket's path does.
-   - Clients (`vizctl`, `vizdaw-mcp`) find the pipe by the same rules they use to find the socket today. The session comes from `ProcessIdToSessionId`.
-   - Its tests run on Windows. "Another user is refused" is tested by checking the pipe's security descriptor: its access list grants only the current user's SID. That needs no second account on the runner.
+2. **The control channel on Windows:** an **AF_UNIX socket**, as on Mac and Linux (Windows 10 1803 and later have them), in a private folder under `%LOCALAPPDATA%\VizDAW`. *(Revised during planning, 2026-12-07, controller's call: the first draft said a named pipe. The sizing run showed the server and client lean on socket timeouts, `try_clone` and non-blocking accept; AF_UNIX keeps one code path where a pipe would need a second one built on overlapped I/O.)*
+   - It must refuse other users: the folder's access list is protected and grants only the current user's SID, so no one else can reach the socket file. `verify_private_dir` refuses a folder with any other entry.
+   - Clients (`vizctl`, `vizdaw-mcp`) find the socket by the same rules as today.
+   - "Another user is refused" is tested by checking the folder's and the socket file's access lists, which needs no second account on the runner.
 3. **Per-user folders:**
    - settings and catalogs go in `%APPDATA%\VizDAW`;
    - caches, logs and the plug-in trace go in `%LOCALAPPDATA%\VizDAW`.
