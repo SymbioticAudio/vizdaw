@@ -102,6 +102,22 @@ pub fn verify_private_dir(path: &Path) -> Result<(), PrivateError> {
     imp::verify_private_dir(path)
 }
 
+/// Makes the existing folder `path`, which the current user owns, private
+/// to that user: the counterpart of `chmod 700`. A final link is not
+/// followed (`Link`), and a folder of another user's is left alone
+/// (`WrongOwner`). Afterwards [`verify_private_dir`] accepts it.
+///
+/// - **Unix:** the folder, opened with `O_NOFOLLOW`, must be owned by the
+///   effective uid; its mode is set to `0o700` on the open folder.
+/// - **Windows:** the folder, opened without following a final reparse
+///   point, must be owned by the process token's user or its default
+///   owner (as [`owned_by_current_user`]); it gets the protected access
+///   list [`create_private_dir`] gives a new folder, and the user as
+///   owner, both set on the open handle.
+pub fn make_private_dir(path: &Path) -> Result<(), PrivateError> {
+    imp::make_private_dir(path)
+}
+
 /// Why [`verify_private_dir`] refused a folder.
 ///
 /// The texts are the endings of the control channel's messages; put the

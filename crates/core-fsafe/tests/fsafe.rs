@@ -5,8 +5,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use core_fsafe::{
-    PrivateError, create_private_dir, create_private_file, current_user, file_id, open_regular,
-    owned_by_current_user, read_exact_at, verify_private_dir,
+    PrivateError, create_private_dir, create_private_file, current_user, file_id, make_private_dir,
+    open_regular, owned_by_current_user, read_exact_at, verify_private_dir,
 };
 
 /// Makes a link at `link` to the file or folder `target`. `None` when
@@ -425,4 +425,59 @@ mod acl {
         }
         out
     }
+}
+
+/// An existing folder of this user's that others may use is narrowed to
+/// this user only (the `chmod 700` fix): Unix 0o755 becomes 0o700; on
+/// Windows a plain folder's inherited access list becomes the private one.
+#[test]
+fn make_private_dir_narrows_an_open_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("open");
+    fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(matches!(
+        verify_private_dir(&dir),
+        Err(PrivateError::TooOpen)
+    ));
+    make_private_dir(&dir).unwrap();
+    verify_private_dir(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::symlink_metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}
+
+/// A link to a folder is refused, and the folder it names is unchanged;
+/// a file is not a folder.
+#[test]
+fn make_private_dir_refuses_a_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("open");
+    fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let link = tmp.path().join("link");
+    if symlink(&dir, &link).is_some() {
+        assert!(matches!(make_private_dir(&link), Err(PrivateError::Link)));
+        assert!(matches!(
+            verify_private_dir(&dir),
+            Err(PrivateError::TooOpen)
+        ));
+    }
+    let file = tmp.path().join("file");
+    fs::write(&file, b"").unwrap();
+    assert!(matches!(
+        make_private_dir(&file),
+        Err(PrivateError::NotADir)
+    ));
 }

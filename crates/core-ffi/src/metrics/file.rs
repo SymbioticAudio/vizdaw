@@ -111,16 +111,28 @@ fn check_owner_and_fix(
 }
 
 /// The folder `dir` (not a link) must belong to the current user
-/// ([`core_fsafe::owned_by_current_user`]). `fix` changes nothing here:
-/// the folder VizDAW makes is private from the start, and `core_fsafe`
-/// has no call that narrows an existing folder's access list.
+/// ([`core_fsafe::owned_by_current_user`]); with `fix`, it is made private
+/// to that user ([`core_fsafe::make_private_dir`], the counterpart of
+/// 0700).
 #[cfg(windows)]
 fn check_owner_and_fix(
     _support: &Path,
     dir: &Path,
     _m: &fs::Metadata,
-    _fix: bool,
+    fix: bool,
 ) -> Result<(), VizError> {
+    use core_fsafe::PrivateError;
+    if fix {
+        return match core_fsafe::make_private_dir(dir) {
+            Ok(()) => Ok(()),
+            Err(PrivateError::WrongOwner) => Err(not_ours("another user's")),
+            Err(PrivateError::Link) => Err(not_ours("a link")),
+            Err(PrivateError::NotADir) => Err(not_ours("not a folder")),
+            Err(e) => Err(io(format!(
+                "The Metrics folder could not be made private: {e}."
+            ))),
+        };
+    }
     match core_fsafe::owned_by_current_user(dir) {
         Ok(true) => Ok(()),
         Ok(false) => Err(not_ours("another user's")),

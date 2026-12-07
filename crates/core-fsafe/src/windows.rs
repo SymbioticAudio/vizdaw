@@ -517,6 +517,75 @@ pub(crate) fn verify_private_dir(path: &Path) -> Result<(), PrivateError> {
     Ok(())
 }
 
+/// The open folder's owner is the token's user or its default owner; then
+/// it gets [`create_private_dir`]'s protected one-entry list. The owner
+/// becomes the user too: when it was the default owner (an elevated
+/// process), through a second handle opened for `WRITE_OWNER`, which the
+/// new list grants, and which must be the same folder.
+pub(crate) fn make_private_dir(path: &Path) -> Result<(), PrivateError> {
+    let dir = open_itself(path, FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC)?;
+    let (attrs, link) = attributes(&dir)?;
+    if link {
+        return Err(PrivateError::Link);
+    }
+    if !is_dir(attrs) {
+        return Err(PrivateError::NotADir);
+    }
+    let me = current_sid()?;
+    let owner_is_me = {
+        let (owner, _dacl, _sd) = security(&dir)?;
+        if owner.is_null() {
+            return Err(PrivateError::WrongOwner);
+        }
+        let default_owner = default_owner_sid()?;
+        // SAFETY: all are valid SIDs (`owner` points into `_sd`).
+        let (is_me, is_default) = unsafe {
+            (
+                EqualSid(owner, me.ptr()) != 0,
+                EqualSid(owner, default_owner.ptr()) != 0,
+            )
+        };
+        if !is_me && !is_default {
+            return Err(PrivateError::WrongOwner);
+        }
+        is_me
+    };
+    let acl = private_acl(&me, SUB_CONTAINERS_AND_OBJECTS_INHERIT)?;
+    // SAFETY: `dir` is open with `WRITE_DAC`; `acl` is a valid list.
+    win32(unsafe {
+        SetSecurityInfo(
+            raw(&dir),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            acl.0.cast(),
+            ptr::null(),
+        )
+    })?;
+    if !owner_is_me {
+        let again = open_itself(path, FILE_READ_ATTRIBUTES | WRITE_OWNER)?;
+        if file_id(&again)? != file_id(&dir)? {
+            return Err(PrivateError::Io(io::Error::other(
+                "the folder was replaced while it was made private",
+            )));
+        }
+        // SAFETY: `again` is open with `WRITE_OWNER`; `me` is a valid SID.
+        win32(unsafe {
+            SetSecurityInfo(
+                raw(&again),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                me.ptr(),
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Whether the descriptor `sd`'s list `dacl` is protected (nothing
 /// inherited from the parent) and every entry is a plain allow or deny
 /// for `me`. A missing list (everyone may do anything) is not private.

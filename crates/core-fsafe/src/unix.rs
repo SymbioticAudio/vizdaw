@@ -59,6 +59,32 @@ pub(crate) fn verify_private_dir(path: &Path) -> Result<(), PrivateError> {
     Ok(())
 }
 
+/// `chmod 700` on the folder itself: opened without following a final
+/// link, checked, and changed through the open descriptor.
+pub(crate) fn make_private_dir(path: &Path) -> Result<(), PrivateError> {
+    if fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(PrivateError::Link);
+    }
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => PrivateError::Link,
+            Some(libc::ENOTDIR) => PrivateError::NotADir,
+            _ => PrivateError::Io(e),
+        })?;
+    let m = dir.metadata()?;
+    if !m.is_dir() {
+        return Err(PrivateError::NotADir);
+    }
+    if m.uid() != euid() {
+        return Err(PrivateError::WrongOwner);
+    }
+    dir.set_permissions(fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
 pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     fs::OpenOptions::new()
         .read(true)
