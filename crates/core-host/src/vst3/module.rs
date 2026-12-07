@@ -102,7 +102,7 @@ pub(crate) fn bundle_version(bundle: &Path) -> String {
 
 /// The folder name of this machine's Linux binaries (`x86_64-linux`,
 /// `aarch64-linux`, …; the SDK uses the `uname` machine name).
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn linux_arch_dir() -> String {
     let arch = match std::env::consts::ARCH {
         "x86" => "i386",
@@ -112,12 +112,43 @@ fn linux_arch_dir() -> String {
     format!("{arch}-linux")
 }
 
+/// The folder name of this machine's Windows binaries (the SDK's
+/// `x86_64-win`, `x86-win`, `arm64-win`).
+#[cfg(windows)]
+fn windows_arch_dir() -> String {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        a => a,
+    };
+    format!("{arch}-win")
+}
+
+/// The folder inside a VST3 bundle's `Contents` that holds this machine's
+/// binary: `MacOS` on macOS, `<arch>-linux` on Linux (`x86_64-linux`,
+/// `aarch64-linux`, …) and `<arch>-win` on Windows (`x86_64-win` on x64).
+pub fn vst3_arch_folder() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "MacOS"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        #[cfg(windows)]
+        let dir = DIR.get_or_init(windows_arch_dir);
+        #[cfg(not(windows))]
+        let dir = DIR.get_or_init(linux_arch_dir);
+        dir.as_str()
+    }
+}
+
 /// The binary of the VST3 (or CLAP) bundle at `bundle`: on macOS the
 /// executable CoreFoundation resolves (`CFBundleCopyExecutableURL`, which
 /// reads any plist format), else `Contents/MacOS/<name>` with `<name>`
 /// from `CFBundleExecutable` or the bundle's name; and
-/// `Contents/<arch>-linux/<name>.so` on Linux. A `.vst3` that is a file is
-/// its own binary.
+/// `Contents/<arch>-linux/<name>.so` on Linux, and
+/// `Contents/<arch>-win/<name>.vst3` on Windows ([`vst3_arch_folder`]). A
+/// `.vst3` that is a file is its own binary.
 pub fn binary_path(bundle: &Path) -> Result<PathBuf, HostError> {
     if bundle.is_file() {
         return Ok(bundle.to_path_buf());
@@ -132,8 +163,12 @@ pub fn binary_path(bundle: &Path) -> Result<PathBuf, HostError> {
         let name = plist_value(bundle, "CFBundleExecutable").unwrap_or(stem);
         contents.join("MacOS").join(name)
     });
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let path = contents.join(linux_arch_dir()).join(format!("{stem}.so"));
+    #[cfg(windows)]
+    let path = contents
+        .join(vst3_arch_folder())
+        .join(format!("{stem}.vst3"));
     if path.is_file() {
         Ok(path)
     } else {

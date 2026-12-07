@@ -321,3 +321,35 @@ fn a_hard_realtime_plugin_is_not_switched() {
         "never told to go offline"
     );
 }
+
+/// Without unix descriptors (Windows) the host offers timers alone: the
+/// timer kind's timers tick through the app's pump, and it has no posix-fd
+/// extension to register a descriptor with.
+#[cfg(not(unix))]
+#[test]
+fn without_descriptors_timers_tick_through_the_pump() {
+    use test_plugins::{
+        PARAM_FD_REGISTER, PARAM_LAST_RESULT, PARAM_TIMER_FIRES, PARAM_TIMER_REGISTER,
+    };
+    let mut p = load("vizdaw.test.timer");
+    let p = p.as_mut();
+    let cmd = |p: &mut dyn core_host::PluginInstance, id: u32, value: f64| {
+        p.set_params(&[(ParamId(u64::from(id)), value)]).unwrap();
+        p.param_value(ParamId(u64::from(PARAM_LAST_RESULT)))
+            .unwrap()
+    };
+    let t = cmd(p, PARAM_TIMER_REGISTER, 0.0);
+    assert!(t >= 0.0, "a timer id");
+    assert_eq!(
+        cmd(p, PARAM_FD_REGISTER, 5.0 * 8.0 + 1.0),
+        0.0,
+        "no posix-fd"
+    );
+    for _ in 0..3 {
+        core_host::run_loop_pump();
+    }
+    let fires = p
+        .param_value(ParamId(u64::from(PARAM_TIMER_FIRES) + t as u64))
+        .unwrap();
+    assert_eq!(fires, 3.0, "a period-0 timer fires once per pump");
+}

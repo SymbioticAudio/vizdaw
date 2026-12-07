@@ -6,7 +6,13 @@
 //! and `module_linux.cpp`: on macOS `bundleEntry(CFBundleRef)` (or the
 //! older `BundleEntry`) runs before `GetPluginFactory` and `bundleExit`
 //! after the factory is released; on Linux `ModuleEntry(handle)` and
-//! `ModuleExit`. A plug-in is set up as the SDK's `plugprovider.cpp` does.
+//! `ModuleExit`; on Windows (`module_win32.cpp`) the optional `InitDll()`
+//! and `ExitDll()`. A plug-in is set up as the SDK's `plugprovider.cpp`
+//! does.
+
+// The SDK's enum constants are `i32` on Windows and `u32` elsewhere, so
+// their `as i32` casts are needed only off Windows.
+#![cfg_attr(windows, allow(clippy::unnecessary_cast))]
 
 #[cfg(unix)]
 use super::editor::{RunLoopHost, run_loop_host};
@@ -249,7 +255,7 @@ impl Module {
             let entered = unsafe { entry(cf_bundle.0) };
             (library, entered, cf_bundle)
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(unix, not(target_os = "macos")))]
         let (library, entered) = {
             use libloading::os::unix::{Library, RTLD_LAZY, RTLD_LOCAL};
             // SAFETY: as above (macOS).
@@ -273,12 +279,30 @@ impl Module {
                 entered,
             )
         };
+        #[cfg(windows)]
+        let (library, entered) = {
+            // SAFETY: as above (macOS).
+            let library = ManuallyDrop::new(
+                unsafe { libloading::Library::new(&binary) }.map_err(|e| load_failed(bundle, e))?,
+            );
+            type Entry = unsafe extern "system" fn() -> bool;
+            // SAFETY: the SDK declares `bool InitDll()`; a module may leave
+            // it out, and then there is nothing to enter.
+            let entry = unsafe { library.get::<Entry>(b"InitDll\0") }
+                .ok()
+                .map(|s| *s);
+            // SAFETY: the library is open; the entry takes nothing.
+            let entered = entry.is_none_or(|entry| unsafe { entry() });
+            (library, entered)
+        };
         if !entered {
             return Err(load_failed(bundle, "the module entry failed"));
         }
         // SAFETY: as the entry above: names the SDK defines.
         let exit_name: &[u8] = if cfg!(target_os = "macos") {
             b"bundleExit\0"
+        } else if cfg!(windows) {
+            b"ExitDll\0"
         } else {
             b"ModuleExit\0"
         };

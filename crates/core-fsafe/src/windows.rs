@@ -675,13 +675,22 @@ pub(crate) fn owned_by_current_user(path: &Path) -> io::Result<bool> {
 }
 
 pub(crate) fn local_app_data() -> io::Result<std::path::PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+}
+
+pub(crate) fn program_files_common() -> io::Result<std::path::PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFilesCommon)
+}
+
+/// The path of the known folder `id` (`SHGetKnownFolderPath`).
+fn known_folder(id: &windows_sys::core::GUID) -> io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut p: PWSTR = ptr::null_mut();
     // SAFETY: `p` receives a `CoTaskMemAlloc` string (freed below, also
     // on failure, as the documentation asks); no token is passed.
-    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, ptr::null_mut(), &mut p) };
+    let hr = unsafe { SHGetKnownFolderPath(id, 0, ptr::null_mut(), &mut p) };
     let path = if hr >= 0 && !p.is_null() {
         // SAFETY: on success `p` is NUL-terminated.
         let len = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();

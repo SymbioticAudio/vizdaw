@@ -255,5 +255,14 @@ pub fn local_app_data() -> io::Result<std::path::PathBuf> {
     }
 }
 
+/// The folder of files shared by all programs,
+/// `%COMMONPROGRAMFILES%` (`SHGetKnownFolderPath(FOLDERID_ProgramFilesCommon)`;
+/// the plug-in folders `VST3` and `CLAP` are in it). Windows only; no
+/// override.
+#[cfg(windows)]
+pub fn program_files_common() -> io::Result<std::path::PathBuf> {
+    imp::program_files_common()
+}
+
 /// The environment variable that overrides [`local_app_data`] (Windows).
 pub const LOCAL_APP_DATA_VAR: &str = "VIZDAW_LOCAL_APP_DATA";

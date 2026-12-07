@@ -366,6 +366,91 @@ pub fn scan_all(
     n
 }
 
+/// The standard folders of plug-ins in `format`, in search order (the
+/// app's bundled folder, which comes first, is not among them):
+/// - macOS: `~/Library/Audio/Plug-Ins/<VST3|CLAP>`, then
+///   `/Library/Audio/Plug-Ins/<VST3|CLAP>`;
+/// - Linux: `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` (VST3) and
+///   `~/.clap`, `/usr/lib/clap` (CLAP);
+/// - Windows: `%COMMONPROGRAMFILES%\VST3` (VST3); each entry of `CLAP_PATH`
+///   (split on `;`), `%COMMONPROGRAMFILES%\CLAP` and
+///   `%LOCALAPPDATA%\Programs\Common\CLAP` (CLAP). The two folders come
+///   from `FOLDERID_ProgramFilesCommon` and `FOLDERID_LocalAppData`; one
+///   that cannot be read is left out.
+///
+/// AU has no folder list (the system finds AUs): it is always empty.
+pub fn default_plugin_folders(format: PluginFormat) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        windows_plugin_folders(
+            format,
+            std::env::var_os("CLAP_PATH"),
+            core_fsafe::program_files_common().ok(),
+            core_fsafe::local_app_data().ok(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut v = Vec::new();
+        match format {
+            PluginFormat::Vst3 => {
+                if cfg!(target_os = "macos") {
+                    v.extend(home.map(|h| h.join("Library/Audio/Plug-Ins/VST3")));
+                    v.push(PathBuf::from("/Library/Audio/Plug-Ins/VST3"));
+                } else {
+                    v.extend(home.map(|h| h.join(".vst3")));
+                    v.push(PathBuf::from("/usr/lib/vst3"));
+                    v.push(PathBuf::from("/usr/local/lib/vst3"));
+                }
+            }
+            PluginFormat::Clap => {
+                if cfg!(target_os = "macos") {
+                    v.extend(home.map(|h| h.join("Library/Audio/Plug-Ins/CLAP")));
+                    v.push(PathBuf::from("/Library/Audio/Plug-Ins/CLAP"));
+                } else {
+                    v.extend(home.map(|h| h.join(".clap")));
+                    v.push(PathBuf::from("/usr/lib/clap"));
+                }
+            }
+            PluginFormat::Au => {}
+        }
+        v
+    }
+}
+
+/// [`default_plugin_folders`] on Windows, from explicit inputs: the
+/// `CLAP_PATH` value, `%COMMONPROGRAMFILES%` and `%LOCALAPPDATA%` (`None`:
+/// unknown, so its folder is left out). Empty `CLAP_PATH` entries are
+/// skipped; the others are kept as they are (not trimmed).
+#[cfg(windows)]
+fn windows_plugin_folders(
+    format: PluginFormat,
+    clap_path: Option<std::ffi::OsString>,
+    common: Option<PathBuf>,
+    local: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    match format {
+        PluginFormat::Vst3 => v.extend(common.map(|c| c.join("VST3"))),
+        PluginFormat::Clap => {
+            if let Some(list) = clap_path {
+                use std::os::windows::ffi::{OsStrExt, OsStringExt};
+                let wide: Vec<u16> = list.encode_wide().collect();
+                v.extend(
+                    wide.split(|&c| c == u16::from(b';'))
+                        .filter(|e| !e.is_empty())
+                        .map(|e| PathBuf::from(std::ffi::OsString::from_wide(e))),
+                );
+            }
+            v.extend(common.map(|c| c.join("CLAP")));
+            v.extend(local.map(|l| l.join("Programs").join("Common").join("CLAP")));
+        }
+        PluginFormat::Au => {}
+    }
+    v
+}
+
 /// Every CLAP bundle in the standard folders, as sources.
 pub fn discover_clap() -> Vec<Source> {
     crate::clap::find_bundles(&crate::clap::search_paths())
@@ -445,6 +530,33 @@ mod tests {
         assert_eq!(
             run_command(cmd, Duration::from_secs(5)),
             ScanOutcome::Done(ScanReply::NotValidated("x".into()))
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn empty_clap_path_entries_and_unknown_folders_are_left_out() {
+        let got = windows_plugin_folders(
+            PluginFormat::Clap,
+            Some(r"C:\a;;C:\b;".into()),
+            None,
+            Some(r"C:\Local".into()),
+        );
+        assert_eq!(
+            got,
+            vec![
+                PathBuf::from(r"C:\a"),
+                PathBuf::from(r"C:\b"),
+                PathBuf::from(r"C:\Local\Programs\Common\CLAP"),
+            ]
+        );
+        assert!(windows_plugin_folders(PluginFormat::Vst3, None, None, None).is_empty());
+        assert!(
+            windows_plugin_folders(PluginFormat::Au, None, Some(r"C:\C".into()), None).is_empty()
         );
     }
 }

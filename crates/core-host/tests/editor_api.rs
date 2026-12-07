@@ -1,5 +1,6 @@
 //! CLAP editors embed with the platform's native window API (GPUI spike
 //! Task 6): Cocoa on macOS, X11 on Linux (also under XWayland).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use clack_extensions::gui::GuiApiType;
 
 #[test]

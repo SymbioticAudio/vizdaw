@@ -216,6 +216,48 @@ fn a_linux_bundle_runs_the_so_of_this_architecture() {
 }
 
 #[test]
+fn a_vst3_bundle_binary_is_found_per_arch() {
+    let arch = vst3::vst3_arch_folder();
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        assert_eq!(arch, "x86_64-win");
+    }
+    let d = temp();
+    let rel = if cfg!(target_os = "macos") {
+        format!("Contents/{arch}/Thing")
+    } else if cfg!(windows) {
+        format!("Contents/{arch}/Thing.vst3")
+    } else {
+        format!("Contents/{arch}/Thing.so")
+    };
+    let b = fake_bundle(d.path(), "Thing.vst3", &rel);
+    assert_eq!(vst3::binary_path(&b).unwrap(), b.join(&rel));
+    // The test bundle's own binary, in its layout.
+    let b = test_plugins::vst3_bundle();
+    let want = Path::new("Contents")
+        .join(arch)
+        .join(if cfg!(target_os = "macos") {
+            "VizDAW Test"
+        } else if cfg!(windows) {
+            "VizDAW Test.vst3"
+        } else {
+            "VizDAW Test.so"
+        });
+    assert_eq!(vst3::binary_path(&b).unwrap(), b.join(want));
+    // Another architecture's folder is not this one's.
+    if cfg!(windows) {
+        let b = fake_bundle(
+            d.path(),
+            "Foreign.vst3",
+            "Contents/arm64ec-win/Foreign.vst3",
+        );
+        assert!(matches!(
+            vst3::binary_path(&b),
+            Err(HostError::LoadFailed(_))
+        ));
+    }
+}
+
+#[test]
 fn a_bundle_without_a_binary_or_entry_fails_to_list() {
     let d = temp();
     let empty = d.path().join("Empty.vst3");
@@ -248,6 +290,10 @@ fn finds_vst3_bundles_without_looking_inside_them() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the macOS and Linux folders; Windows has windows_folders_follow_the_specs"
+)]
 fn search_paths_are_the_standard_vst3_folders() {
     let first = PathBuf::from("/bundled");
     let paths = vst3::search_paths_with(Some(first.clone()));

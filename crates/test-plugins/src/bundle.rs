@@ -63,16 +63,29 @@ fn clap_layout() -> Option<PathBuf> {
 }
 
 /// A `.vst3`: always a bundle folder; `Contents/MacOS/<name>` on macOS,
-/// `Contents/<arch>-linux/<name>.so` on Linux (VST3 module layout).
+/// `Contents/<arch>-linux/<name>.so` on Linux and
+/// `Contents/<arch>-win/<name>.vst3` on Windows (VST3 module layout).
 fn vst3_layout() -> Option<PathBuf> {
     let contents = Path::new("Contents");
     Some(if cfg!(target_os = "macos") {
         contents.join("MacOS").join("VizDAW Test")
+    } else if cfg!(windows) {
+        contents.join(windows_arch_dir()).join("VizDAW Test.vst3")
     } else {
         contents
             .join(format!("{}-linux", std::env::consts::ARCH))
             .join("VizDAW Test.so")
     })
+}
+
+/// The VST3 folder of this machine's Windows binaries (`x86_64-win` on
+/// x64; the SDK spells `aarch64` `arm64`).
+pub(crate) fn windows_arch_dir() -> String {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        a => a,
+    };
+    format!("{arch}-win")
 }
 
 fn build() -> Result<PathBuf, String> {
@@ -248,20 +261,27 @@ pub fn vst3_bundle() -> PathBuf {
 }
 
 /// Copies the VST3 test bundle to `to` (test helper; panics on I/O errors).
-/// On Linux a bundle's binary is named after the bundle folder, so the
-/// copy's `.so` is renamed to `to`'s stem (macOS names it in `Info.plist`).
+/// On Linux and Windows a bundle's binary is named after the bundle
+/// folder, so the copy's `.so` (`.vst3` on Windows) is renamed to `to`'s
+/// stem (macOS names it in `Info.plist`).
 pub fn copy_vst3_bundle(to: &Path) {
     copy_tree(&vst3_bundle(), to);
     if cfg!(target_os = "macos") {
         return;
     }
-    let dir = to
-        .join("Contents")
-        .join(format!("{}-linux", std::env::consts::ARCH));
+    let (dir, ext) = if cfg!(windows) {
+        (to.join("Contents").join(windows_arch_dir()), "vst3")
+    } else {
+        (
+            to.join("Contents")
+                .join(format!("{}-linux", std::env::consts::ARCH)),
+            "so",
+        )
+    };
     let stem = to.file_stem().unwrap().to_string_lossy().into_owned();
-    let new = dir.join(format!("{stem}.so"));
+    let new = dir.join(format!("{stem}.{ext}"));
     if !new.exists() {
-        std::fs::rename(dir.join("VizDAW Test.so"), new).unwrap();
+        std::fs::rename(dir.join(format!("VizDAW Test.{ext}")), new).unwrap();
     }
 }
 
@@ -282,7 +302,9 @@ pub fn scanner() -> PathBuf {
         if !status.success() {
             return Err(format!("building vizdaw-scan failed: {status}"));
         }
-        Ok(target.join("debug").join("vizdaw-scan"))
+        Ok(target
+            .join("debug")
+            .join(format!("vizdaw-scan{}", std::env::consts::EXE_SUFFIX)))
     });
     match r {
         Ok(p) => p.clone(),

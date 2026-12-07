@@ -491,6 +491,15 @@ fn local_app_data_is_an_absolute_folder() {
     assert!(p.is_dir(), "{}", p.display());
 }
 
+/// `%COMMONPROGRAMFILES%` is an absolute folder that exists.
+#[cfg(windows)]
+#[test]
+fn program_files_common_is_an_absolute_folder() {
+    let p = core_fsafe::program_files_common().unwrap();
+    assert!(p.is_absolute(), "{}", p.display());
+    assert!(p.is_dir(), "{}", p.display());
+}
+
 /// A regular file and a folder are not sockets; a missing path is an
 /// error. (A real socket is checked in core-control's server tests.)
 #[test]
