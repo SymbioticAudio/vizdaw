@@ -247,6 +247,9 @@ jobs:
       # The crates already ported run their tests first, so the check
       # below, which fails until the port is done, doesn't hide them.
       - name: Test the ported crates
+        # bash -e stops at the first failing command; pwsh would report
+        # only the last one's code.
+        shell: bash
         run: |
           cargo test -p core-fsafe
           cargo test -p core-control --lib --test server

@@ -302,24 +302,16 @@ pub const CO_PRODUCER_SOCKET: &str = "co-producer.sock";
 ///   `%LOCALAPPDATA%\VizDAW` is made normally if missing, `control` with
 ///   `core_fsafe::create_private_dir`, and `control` must then pass
 ///   `core_fsafe::verify_private_dir`.
-#[cfg(unix)]
 pub fn co_producer_socket_path(support_dir: &Path) -> io::Result<PathBuf> {
-    Ok(support_dir.join(CO_PRODUCER_SOCKET))
-}
-
-/// Where the Co-Producer socket is, for the app and for `vizdaw-mcp`
-/// alike.
-///
-/// - **Unix:** `support_dir/co-producer.sock`, as always.
-/// - **Windows:** `%LOCALAPPDATA%\VizDAW\control\co-producer.sock`,
-///   whatever `support_dir` is: the support folder may roam or be
-///   redirected to a network share, where an AF_UNIX socket can fail.
-///   `%LOCALAPPDATA%\VizDAW` is made normally if missing, `control` with
-///   `core_fsafe::create_private_dir`, and `control` must then pass
-///   `core_fsafe::verify_private_dir`.
-#[cfg(windows)]
-pub fn co_producer_socket_path(_support_dir: &Path) -> io::Result<PathBuf> {
-    co_producer_socket_path_in(&core_fsafe::local_app_data()?)
+    #[cfg(unix)]
+    {
+        Ok(support_dir.join(CO_PRODUCER_SOCKET))
+    }
+    #[cfg(windows)]
+    {
+        let _ = support_dir;
+        co_producer_socket_path_in(&core_fsafe::local_app_data()?)
+    }
 }
 
 /// [`co_producer_socket_path`] under the local application-data folder

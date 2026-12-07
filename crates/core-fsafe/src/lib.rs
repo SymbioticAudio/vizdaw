@@ -217,6 +217,10 @@ pub fn current_user() -> io::Result<UserId> {
 /// with `InvalidInput`). It is the Windows counterpart of the throwaway
 /// `HOME` that Unix tests and `vizctl launch` use, so isolated runs never
 /// touch the user's profile.
+///
+/// The override must name a folder that only this user can change: a
+/// caller checks only the private folder it makes inside (the control
+/// socket's `VizDAW\control` is verified private), not its parents.
 #[cfg(windows)]
 pub fn local_app_data() -> io::Result<std::path::PathBuf> {
     match std::env::var_os(LOCAL_APP_DATA_VAR).filter(|v| !v.is_empty()) {
