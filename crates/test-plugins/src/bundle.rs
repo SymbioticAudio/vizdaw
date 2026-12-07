@@ -165,7 +165,7 @@ fn read_lib(lib: &Path) -> Result<Vec<u8>, String> {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err(e) => return Err(format!("cannot read {lib:?}: {e}")),
+            Err(e) => return Err(format!("cannot read \"{}\": {e}", lib.display())),
         }
     }
 }
@@ -208,7 +208,7 @@ impl Lock {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                Err(e) => return Err(format!("cannot lock {path:?}: {e}")),
+                Err(e) => return Err(format!("cannot lock \"{}\": {e}", path.display())),
             }
         }
     }
