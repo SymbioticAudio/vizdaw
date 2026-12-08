@@ -5332,7 +5332,13 @@ impl Session {
                 if let Some(log) = inner.co_producer_log.as_mut() {
                     if log.stamp.is_none() {
                         log.stamp = Some(stamp.clone());
-                        log.copy = Some(rel.to_string_lossy().into_owned());
+                        let text = rel.to_string_lossy().into_owned();
+                        // The notes name it `/`-separated on every system
+                        // ("Co-Producer/Copies/…"); Windows joins with `\`,
+                        // which no Windows name may hold.
+                        #[cfg(windows)]
+                        let text = text.replace('\\', "/");
+                        log.copy = Some(text);
                     }
                 }
                 Some(path.to_string_lossy().into_owned())
