@@ -984,3 +984,186 @@ fn command_down_in_an_open_cell_leaves_the_edit_alone(cx: &mut TestAppContext) {
         "the typed text"
     );
 }
+
+/// The roll fake with note 1 given a per-note bend at its start (centre)
+/// and Registered 74 half a beat in (MIDI 1.0 value 100).
+fn per_note_fake() -> FakeSession {
+    let f = roll_fake();
+    f.set_events(3, 31, vec![per_note_c4(), note_row(2, 15_360, 64)]);
+    f
+}
+
+fn per_note_c4() -> EventRow {
+    use vizdaw_app::list::Value7;
+    use vizdaw_ffi::events::{PerNoteKindRow, PerNotePoint};
+    EventRow {
+        per_note: vec![
+            PerNotePoint {
+                kind: PerNoteKindRow::PitchBend,
+                offset: 0,
+                value: 0x8000_0000,
+            },
+            PerNotePoint {
+                kind: PerNoteKindRow::Registered { index: 74 },
+                offset: 7680,
+                value: Value7::up(100),
+            },
+        ],
+        ..note_row(1, 0, 60)
+    }
+}
+
+const BEND_ROW: &str = "Per-Note Pitch Bend, bar 1 beat 1, 0";
+const REG_ROW: &str = "Per-Note Registered, bar 1 beat 1, 74, 100";
+
+/// The one `Replace` of note 1 the last edit sent.
+fn replaced_c4(s: &Setup) -> EventRow {
+    match s.fake.edits().last() {
+        Some(EditCommand::Event {
+            edit: EventEdit::Replace { event: 1, row },
+        }) => row.clone(),
+        other => panic!("not a replace of note 1: {other:?}"),
+    }
+}
+
+#[gpui::test]
+fn the_columns_menu_chooses_the_value_resolution(cx: &mut TestAppContext) {
+    use vizdaw_app::list::ValueResolution;
+    let mut s = list_view(cx);
+    s.click("button", "Columns");
+    let items = s.menu_items();
+    let at = items
+        .iter()
+        .position(|i| i == "MIDI 1.0 (0\u{2013}127)")
+        .unwrap_or_else(|| panic!("no resolution choice in {items:?}"));
+    assert_eq!(items[at + 1], "Full Resolution");
+    // The group's label comes first, then its two choices.
+    let all = s.elements();
+    let label = all
+        .iter()
+        .position(|e| e.role == "text" && e.label == "Value Resolution")
+        .expect("the group's label");
+    let midi1 = all
+        .iter()
+        .position(|e| e.role == "menuitem" && e.label == "MIDI 1.0 (0\u{2013}127)")
+        .unwrap();
+    assert!(label < midi1);
+    assert_eq!(items.last().map(String::as_str), Some("Full Resolution"));
+    assert!(s.element("menuitem", "MIDI 1.0 (0\u{2013}127)").selected);
+    assert!(!s.element("menuitem", "Full Resolution").selected);
+    s.click("menuitem", "Full Resolution");
+    assert_eq!(
+        s.model(|d| d.list_prefs().columns.values),
+        ValueResolution::Full
+    );
+    assert_eq!(
+        s.app.read_with(&s.cx, |a, _| a.prefs.list().columns.values),
+        ValueResolution::Full
+    );
+    let first = s.rows()[0].label.clone();
+    assert_eq!(s.cell(&first, "Data 2").value.as_deref(), Some("32768"));
+    s.click("button", "Columns");
+    assert!(s.element("menuitem", "Full Resolution").selected);
+    s.click("menuitem", "MIDI 1.0 (0\u{2013}127)");
+    assert_eq!(s.cell(FIRST, "Data 2").value.as_deref(), Some("64"));
+}
+
+#[gpui::test]
+fn per_note_rows_show_indented_and_edit(cx: &mut TestAppContext) {
+    use vizdaw_app::list::Value7;
+    use vizdaw_ffi::events::PerNoteKindRow;
+    let mut s = list_on(cx, per_note_fake());
+    let rows: Vec<String> = s.rows().into_iter().map(|r| r.label).collect();
+    assert_eq!(rows, [FIRST, BEND_ROW, REG_ROW, SECOND]);
+    // Indented under their note: the drawn rows say which are children.
+    let children: Vec<(String, bool)> = s
+        .window
+        .read_with(&s.cx, |v, cx| {
+            let doc = v.doc();
+            let a = v.app().read(cx);
+            let d = a.store.document(doc).unwrap();
+            vizdaw_gpui::list_editor::ListState::of(d, v.list_editor(), 1000.)
+                .rows
+                .into_iter()
+                .map(|r| (r.id, r.child))
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(
+        children,
+        [
+            ("e1".to_owned(), false),
+            ("p1.0".to_owned(), true),
+            ("p1.1".to_owned(), true),
+            ("e2".to_owned(), false),
+        ]
+    );
+    assert_eq!(
+        s.cell(REG_ROW, "Kind").value.as_deref(),
+        Some("Per-Note Registered")
+    );
+
+    // Data 2 edits the value: one Replace of note 1, nothing else changed.
+    s.begin("p1.1", ListColumn::Data2);
+    assert_eq!(s.editing(), Some(("p1.1".into(), ListColumn::Data2)));
+    s.type_text("110");
+    s.keys("enter");
+    assert_eq!(s.fake.edits().len(), 1, "{:?}", s.fake.edits());
+    let mut want = per_note_c4();
+    want.per_note[1].value = Value7::up(110);
+    assert_eq!(replaced_c4(&s), want);
+    assert_eq!(
+        want.per_note[1].kind,
+        PerNoteKindRow::Registered { index: 74 }
+    );
+
+    // Delete on the bend row: one "Delete" step, a Replace of note 1
+    // without its bend (the edited value stays).
+    let edited = want;
+    s.click_row(BEND_ROW);
+    assert_eq!(s.selected(), ["p1.0"]);
+    s.keys("backspace");
+    let mut want = edited;
+    want.per_note.remove(0);
+    assert_eq!(
+        s.fake.edit_alls(),
+        [(
+            "Delete".to_owned(),
+            vec![EditCommand::Event {
+                edit: EventEdit::Replace {
+                    event: 1,
+                    row: want
+                },
+            }]
+        )]
+    );
+}
+
+#[gpui::test]
+fn the_show_and_insert_menus_offer_per_note(cx: &mut TestAppContext) {
+    let mut s = list_on(cx, per_note_fake());
+    s.click("button", "Show");
+    let items = s.menu_items();
+    let note = items.iter().position(|i| i == "Note").unwrap();
+    assert_eq!(items[note + 1], "Per-Note");
+    assert_eq!(
+        s.element("menuitem", "Per-Note").value.as_deref(),
+        Some("on")
+    );
+    s.click("menuitem", "Per-Note");
+    let rows: Vec<String> = s.rows().into_iter().map(|r| r.label).collect();
+    assert_eq!(rows, [FIRST, SECOND], "the per-note rows hide");
+
+    // Note 1 has its bend already: insert into E4, which has none.
+    s.click_row(SECOND);
+    s.click("button", "Insert Kind");
+    s.click("menuitem", "Per-Note");
+    assert_eq!(s.fake.edits().len(), 1, "{:?}", s.fake.edits());
+    match s.fake.edits().last() {
+        Some(EditCommand::Event {
+            edit: EventEdit::Replace { event: 2, row },
+        }) => assert_eq!(row.per_note.len(), 1),
+        other => panic!("not a replace of note 2: {other:?}"),
+    }
+    assert!(s.find("button", "Insert Per-Note").is_some());
+}

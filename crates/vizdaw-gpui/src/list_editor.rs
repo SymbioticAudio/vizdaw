@@ -30,7 +30,10 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::editor::{DetailSlot, EditorTarget};
-use vizdaw_app::list::{ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte};
+use vizdaw_app::list::{
+    ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte, VALUE_RESOLUTION,
+    ValueResolution,
+};
 use vizdaw_app::select_modify::PanelTask;
 
 use crate::detail_pane;
@@ -344,11 +347,24 @@ impl ListEditor {
     }
 }
 
-/// Whether `now` is still the row `began` was: the same event, or the
-/// same map entry (kind, place and value).
+/// Whether `now` is still the row `began` was: the same event, the same
+/// per-note point (its note, index and kind), or the same map entry
+/// (kind, place and value).
 fn same_row(now: &ListSource, began: &ListSource) -> bool {
     match (now, began) {
         (ListSource::Event { row: a, .. }, ListSource::Event { row: b, .. }) => a.id == b.id,
+        (
+            ListSource::PerNote {
+                note: a, index: i, ..
+            },
+            ListSource::PerNote {
+                note: b, index: j, ..
+            },
+        ) => {
+            a.id == b.id
+                && i == j
+                && a.per_note.get(*i).map(|p| p.kind) == b.per_note.get(*j).map(|p| p.kind)
+        }
         _ => now == began,
     }
 }
@@ -370,6 +386,8 @@ pub struct RowState {
     /// Each column's text, and whether it can be edited.
     pub cells: Vec<(String, bool)>,
     pub selected: bool,
+    /// A per-note row, drawn indented under its note.
+    pub child: bool,
 }
 
 /// What the list draws of the document this frame.
@@ -408,6 +426,7 @@ impl ListState {
                     .map(|&c| (ListText::cell(r, c, &context), ListText::editable(r, c)))
                     .collect(),
                 selected: editor.selected_set.contains(r.id()),
+                child: r.is_child(),
             })
             .collect();
         let filter = d.list_filter_in(slot);
@@ -591,6 +610,16 @@ fn bar(
                 None,
                 state.prefs.fps == fps,
                 move |this, cx| this.set_list_columns(|c| c.fps = fps, cx),
+            ));
+        }
+        items.push(Entry::Separator);
+        items.push(Entry::Label(VALUE_RESOLUTION.to_owned()));
+        for v in ValueResolution::ALL {
+            items.push(Entry::item(
+                v.title(),
+                None,
+                state.prefs.values == v,
+                move |this, cx| this.set_list_columns(|c| c.values = v, cx),
             ));
         }
         columns = columns.children(menu(
@@ -964,6 +993,9 @@ fn table(
 /// `ListEditorView.swift:122`).
 const ROW_SHADE: f32 = 0.04;
 
+/// A per-note row's Kind cell's extra left padding, under its note.
+const CHILD_INDENT: f32 = 12.;
+
 /// One row: its cells (the edited one is the field), shaded every other
 /// row, filled when selected.
 fn row(
@@ -1014,6 +1046,9 @@ fn row(
             None => {
                 let id = r.id.clone();
                 cell.px_1()
+                    .when(r.child && column == ListColumn::Kind, |c| {
+                        c.pl(px(4. + CHILD_INDENT))
+                    })
                     .when(!editable, |c| {
                         c.when(!r.selected, |c| c.text_color(rgb(colors::dim())))
                     })
