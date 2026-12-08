@@ -489,12 +489,34 @@ pub(crate) fn clip_plan(doc: &Document, req: &ClipExportRequestRow) -> Result<Cl
 }
 
 /// "02 Keys.midi2": the clip file of the `k`th track (0-based) of several.
+/// `/` and `:` become `-`; on Windows `\ < > " | ? *` too (Windows
+/// refuses them in a name, and `\` is a separator there).
 fn clip_name(k: usize, track: &str) -> String {
-    format!(
-        "{:02} {}.midi2",
-        k.saturating_add(1),
-        track.replace(['/', ':'], "-")
-    )
+    let track: String = track
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | ':')
+                || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("{:02} {track}.midi2", k.saturating_add(1))
+}
+
+/// `folder` joined with the clip file `name`, refused unless `name` is
+/// one plain name, so a clip never lands outside the chosen folder.
+fn clip_in(folder: &Path, name: &str) -> Result<PathBuf, VizError> {
+    if !core_io::write::one_component(Path::new(name)) {
+        return Err(model(format!(
+            "{name}: a track's name would put its clip outside {}",
+            display_name(folder)
+        )));
+    }
+    Ok(folder.join(name))
 }
 
 /// Refuses `p` when it is taken (without `replace`, or by a folder) or its
@@ -584,7 +606,7 @@ pub(crate) fn clip_dests(
     outside(&folder, roots)?;
     let mut out = Vec::with_capacity(plan.names.len());
     for (k, name) in plan.names.iter().enumerate() {
-        let f = folder.join(clip_name(k, name));
+        let f = clip_in(&folder, &clip_name(k, name))?;
         partial_fits(&f)?;
         name_fits(&f)?;
         free(&f, req.replace)?;
@@ -673,10 +695,9 @@ pub(crate) fn clip_names(
             .enumerate()
             .map(|(k, n)| {
                 let name = clip_name(k, n);
-                let f = path.join(&name);
-                (name, f)
+                clip_in(&path, &name).map(|f| (name, f))
             })
-            .collect()
+            .collect::<Result<_, _>>()?
     };
     let taken = files
         .iter()
@@ -813,6 +834,33 @@ pub(crate) fn clip_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A track's name is one plain name in the clip folder: `/` and `:`
+    /// become `-` everywhere; on Windows `\ < > " | ? *` too, so
+    /// `a\..\..\x` stays in the folder. Unix keeps the rest as it was.
+    #[test]
+    fn clip_names_stay_in_their_folder() {
+        assert_eq!(clip_name(0, "a/b:c"), "01 a-b-c.midi2");
+        assert_eq!(clip_name(11, "Keys"), "12 Keys.midi2");
+        #[cfg(windows)]
+        {
+            assert_eq!(clip_name(0, "a\\..\\..\\x"), "01 a-..-..-x.midi2");
+            assert_eq!(clip_name(1, "<>\"|?*"), "02 ------.midi2");
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!(clip_name(0, "a\\..\\..\\x"), "01 a\\..\\..\\x.midi2");
+            assert_eq!(clip_name(1, "<>\"|?*"), "02 <>\"|?*.midi2");
+        }
+        let d = tempfile::tempdir().unwrap();
+        assert!(clip_in(d.path(), &clip_name(0, "a\\..\\..\\x")).is_ok());
+        // Defence in depth: a name that is not one plain name is refused.
+        for bad in ["..", "a/b", ""] {
+            assert!(clip_in(d.path(), bad).is_err(), "{bad}");
+        }
+        #[cfg(windows)]
+        assert!(clip_in(d.path(), "a\\..\\..\\x").is_err());
+    }
 
     #[test]
     fn a_failed_commit_lists_the_files_in_place() {

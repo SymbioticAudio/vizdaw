@@ -1081,3 +1081,40 @@ fn clip_names_come_from_the_core() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
     s.close().unwrap();
 }
+
+/// A track named `a\..\..\x` (on Windows a path out of the folder) gets
+/// its clip inside the chosen folder, and nothing is written beside it.
+#[test]
+fn a_clip_named_like_a_path_stays_in_its_folder() {
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("deep").join("clips");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut b = Builder::new();
+    let (seq, one) = b.sequence("S", "a\\..\\..\\x", None).unwrap();
+    let two = b.lane(seq, "Two", None).unwrap();
+    for l in [one, two] {
+        b.notes(seq, l, &[(0, 60, 0x8000, Q)]).unwrap();
+    }
+    let s = Session::from_document(b.finish()).unwrap();
+    let id = s
+        .export_midi_clip(clip_req(seq.0, vec![one.0, two.0], text(&folder)))
+        .unwrap();
+    assert_eq!(wait_job(&s, id).state, JobStateRow::Done);
+    let mut names: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    #[cfg(windows)]
+    assert_eq!(names, ["01 a-..-..-x.midi2", "02 Two.midi2"]);
+    #[cfg(unix)]
+    assert_eq!(names, ["01 a\\..\\..\\x.midi2", "02 Two.midi2"]);
+    // Nothing beside the folder or above it.
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("deep")).unwrap().count(),
+        1
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    s.close().unwrap();
+}
