@@ -62,3 +62,17 @@ pub fn test_symlink(
 /// What a test prints when [`test_symlink`] returns `false`.
 pub const NO_SYMLINK: &str =
     "skipped: Windows refused to make a symbolic link (no privilege: Developer Mode is off)";
+
+/// `s`, a Unix-style absolute path in a test (`/tmp/a.vizdaw`), as an
+/// absolute path on this system: unchanged on Unix; on Windows the same
+/// path on drive `C:` (`C:/tmp/a.vizdaw`).
+#[allow(dead_code)]
+pub fn native(s: &str) -> String {
+    #[cfg(windows)]
+    if s.strip_prefix('/')
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+    {
+        return format!("C:{s}");
+    }
+    s.to_string()
+}

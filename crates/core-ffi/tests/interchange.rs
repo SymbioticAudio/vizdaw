@@ -570,6 +570,10 @@ fn hostile_export_paths_are_refused() {
     for target in [pkg.clone(), other.clone()] {
         let link = dir.path().join("link");
         let _ = std::fs::remove_file(&link);
+        // Windows: a link to a folder is removed as a folder (the link
+        // only, never what it leads to).
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&link);
         if !common::test_symlink(&target, &link) {
             eprintln!("{}", common::NO_SYMLINK);
             return;

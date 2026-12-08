@@ -274,6 +274,9 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
                 walk(root, &p, out);
             } else {
                 let rel = p.strip_prefix(root).unwrap().display().to_string();
+                // The same `/`-separated names on every system.
+                #[cfg(windows)]
+                let rel = rel.replace('\\', "/");
                 out.push((rel, std::fs::read(&p).unwrap()));
             }
         }

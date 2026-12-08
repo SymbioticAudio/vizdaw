@@ -18,7 +18,11 @@ fn req(cmd: &str, params: Value) -> RawRequest {
     RawRequest {
         id: RequestId::Num(1),
         cmd: cmd.into(),
-        params: params.as_object().cloned().unwrap_or_default(),
+        // Windows: the tests' Unix-style absolute paths, on drive C:.
+        params: support::native_paths(params)
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 
@@ -4030,5 +4034,20 @@ fn insert_commands_preview_with_a_sequence_and_a_tick() {
         cases.push(with(params, "on", json!(true)));
         cases.push(with(params, "name", json!("x")));
         all_invalid(id, &cases);
+    }
+}
+
+/// Windows: `/` and `\` are both separators, so either spelling is in
+/// normal form; a trailing separator, a `.` part or a doubled separator is
+/// not.
+#[cfg(windows)]
+#[test]
+fn windows_paths_are_normal_with_either_separator() {
+    use core_control::co_producer::is_normal;
+    for p in ["C:\\a\\b", "C:/a/b", "C:\\a/b"] {
+        assert!(is_normal(Path::new(p)), "{p}");
+    }
+    for p in ["C:\\a\\", "C:/a/", "C:\\a\\.", "C:\\a\\\\b", "C:/a//b"] {
+        assert!(!is_normal(Path::new(p)), "{p}");
     }
 }

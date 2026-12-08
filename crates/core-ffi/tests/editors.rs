@@ -76,6 +76,10 @@ fn a_plugin_without_a_gui_has_no_editor() {
 /// thread on Linux): a CLAP editor asked for from another thread is
 /// refused before the plug-in is touched.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "plug-in editor windows on Windows are not covered yet (the test plug-in offers no Win32 editor)"
+)]
 fn a_clap_editor_opens_only_on_the_main_thread() {
     let _g = serial();
     let (s, id) = with_insert(plugin(PluginFormatTag::Clap, "vizdaw.test.timer"));

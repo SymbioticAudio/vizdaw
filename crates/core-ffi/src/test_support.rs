@@ -49,3 +49,52 @@ pub(crate) fn test_symlink(
 #[allow(dead_code)]
 pub(crate) const NO_SYMLINK: &str =
     "skipped: Windows refused to make a symbolic link (no privilege: Developer Mode is off)";
+
+/// A command that starts and ends at once: `/usr/bin/true` on Unix,
+/// `cmd /C exit` on Windows.
+#[allow(dead_code)]
+pub(crate) fn quick_exit() -> std::process::Command {
+    #[cfg(unix)]
+    {
+        std::process::Command::new("/usr/bin/true")
+    }
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "exit"]);
+        c
+    }
+}
+
+/// A command that runs for about `secs` seconds: `/bin/sleep` on Unix,
+/// `ping` of the loopback address on Windows.
+#[allow(dead_code)]
+pub(crate) fn sleeper(secs: u32) -> std::process::Command {
+    #[cfg(unix)]
+    {
+        let mut c = std::process::Command::new("/bin/sleep");
+        c.arg(secs.to_string());
+        c
+    }
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("ping");
+        c.args(["-n", &(secs + 1).to_string(), "127.0.0.1"])
+            .stdout(std::process::Stdio::null());
+        c
+    }
+}
+
+/// `s`, a Unix-style absolute path in a test (`/tmp/a.vizdaw`), as an
+/// absolute path on this system: unchanged on Unix; on Windows the same
+/// path on drive `C:` (`C:/tmp/a.vizdaw`).
+#[allow(dead_code)]
+pub(crate) fn native(s: &str) -> String {
+    #[cfg(windows)]
+    if s.strip_prefix('/')
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+    {
+        return format!("C:{s}");
+    }
+    s.to_string()
+}

@@ -124,7 +124,11 @@ impl Client {
         id: &RequestId,
         timeout: Duration,
     ) -> Result<Value, CallError> {
-        self.writer
+        // On the handle that reads: on Windows a clone (`WSADuplicateSocket`)
+        // does not share the other handle's timeouts. On Unix both are one
+        // socket.
+        self.reader
+            .get_ref()
             .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
             .map_err(CallError::Io)?;
         loop {

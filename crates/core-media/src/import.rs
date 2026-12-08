@@ -477,6 +477,15 @@ pub fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Moves `from` (a file or a folder) to `to`, failing with
+/// `AlreadyExists` (and changing nothing) if `to` exists. Windows:
+/// `core_fsafe::rename_noreplace` (`MoveFileExW` without replacing),
+/// atomic on one volume.
+#[cfg(windows)]
+pub fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
+    core_fsafe::rename_noreplace(from, to)
+}
+
 /// Moves `from` to `to`, failing with `AlreadyExists` (and changing
 /// nothing) if `to` exists. Linux (glibc): `renameat2(RENAME_NOREPLACE)`,
 /// atomic. Where that is unavailable: a hard link, then the source is
@@ -484,7 +493,7 @@ pub fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
 /// copy into a new file, then the source is removed (not atomic: a crash
 /// mid-copy can leave a short file under `to`). Once `to` holds the whole
 /// file the move has succeeded, even if the source cannot be removed.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {

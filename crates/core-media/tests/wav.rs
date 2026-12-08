@@ -507,11 +507,16 @@ fn a_folder_is_refused() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows has no /dev/null device file")]
 fn a_device_is_refused() {
     not_regular(Path::new("/dev/null"));
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no FIFOs (the CI shell's mkfifo makes a plain file)"
+)]
 fn a_fifo_is_refused_without_blocking() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("pipe.wav");
@@ -906,9 +911,13 @@ mod importer {
             FileImporter.probe(dir.path()).unwrap_err().to_string(),
             want
         );
-        let dev = Path::new("/dev/null");
-        let want = "unsupported audio: /dev/null: not a regular file";
-        assert_eq!(FileImporter.probe(dev).unwrap_err().to_string(), want);
+        // Windows has no /dev/null device file.
+        #[cfg(unix)]
+        {
+            let dev = Path::new("/dev/null");
+            let want = "unsupported audio: /dev/null: not a regular file";
+            assert_eq!(FileImporter.probe(dev).unwrap_err().to_string(), want);
+        }
     }
 
     #[test]

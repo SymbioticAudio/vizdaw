@@ -15,6 +15,9 @@ thiserror = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+core-fsafe = { path = "../core-fsafe" }
+
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"

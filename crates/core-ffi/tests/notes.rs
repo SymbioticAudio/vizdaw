@@ -248,7 +248,13 @@ fn export_folders_are_new_and_dated() {
 #[test]
 fn remembered_folder_takes_the_last_line() {
     let t = "# S\n- Export folder: /one\n\n## e\n- Export folder: /two\n- Export folder: rel/x\n  - Export folder: /indented\n";
-    assert_eq!(notes::remembered_folder(t), Some(PathBuf::from("/two")));
+    // Windows: the same folders on drive `C:` (`/two` is not absolute).
+    #[cfg(windows)]
+    let t = &t.replace(": /", ": C:/");
+    assert_eq!(
+        notes::remembered_folder(t),
+        Some(PathBuf::from(common::native("/two")))
+    );
     assert_eq!(notes::remembered_folder("# S\n"), None);
     assert_eq!(notes::remembered_folder("- Export folder: rel"), None);
 }
@@ -511,7 +517,7 @@ fn a_request_writes_one_entry() {
     add_track_of(&s, TrackKindRow::Instrument);
     s.co_producer_leave();
     s.co_producer_note("keep it dark".into()).unwrap();
-    s.co_producer_file("/tmp/x.mid".into()).unwrap();
+    s.co_producer_file(common::native("/tmp/x.mid")).unwrap();
     s.co_producer_end().unwrap();
     assert!(text_of(&pkg.join(NOTES_FILE)).starts_with("# Song\n\n## "));
     let e = last_entry(&pkg);

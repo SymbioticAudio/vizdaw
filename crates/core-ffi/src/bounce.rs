@@ -418,7 +418,7 @@ pub(crate) fn dest_path(s: &str) -> Result<PathBuf, VizError> {
     }
     // A final `/` or `/.` makes the write follow a final link, which the
     // link and "exists" checks would not see (plan 8a review I1).
-    if p.as_os_str() != p.components().collect::<PathBuf>().as_os_str() {
+    if !core_control::co_producer::is_normal(&p) {
         return Err(model(format!(
             "{s}: the path must be in normal form, with no \".\" part, no doubled \"/\" and no \"/\" at the end"
         )));

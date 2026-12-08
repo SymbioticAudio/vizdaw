@@ -115,3 +115,8 @@ pub(crate) fn is_af_unix_socket(path: &Path) -> io::Result<bool> {
     use std::os::unix::fs::FileTypeExt;
     Ok(fs::symlink_metadata(path)?.file_type().is_socket())
 }
+
+pub(crate) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
+    use std::io::Read;
+    File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf))
+}

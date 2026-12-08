@@ -222,6 +222,44 @@ pub fn is_af_unix_socket(path: &Path) -> io::Result<bool> {
     imp::is_af_unix_socket(path)
 }
 
+/// Fills `buf` with random bytes from the system's secure generator.
+/// There is no weaker fallback: when the generator cannot be read, this
+/// fails.
+///
+/// - **Unix:** `/dev/urandom`.
+/// - **Windows:** `BCryptGenRandom` with the system's preferred generator.
+pub fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
+    imp::random_bytes(buf)
+}
+
+/// Moves the file or folder `from` to `to`, failing with `AlreadyExists`
+/// (and changing nothing) when `to` exists. Windows only: `MoveFileExW`
+/// with `MOVEFILE_WRITE_THROUGH` and without `MOVEFILE_REPLACE_EXISTING`,
+/// so the move itself refuses a taken name (`std::fs::rename` replaces
+/// it). On one volume the move is atomic.
+#[cfg(windows)]
+pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    imp::rename_noreplace(from, to)
+}
+
+/// The bytes this user may still write on the volume holding `path` (a
+/// folder or file that exists). Windows only: `GetDiskFreeSpaceExW`'s
+/// "free bytes available to the caller" (quotas included).
+#[cfg(windows)]
+pub fn free_bytes(path: &Path) -> io::Result<u64> {
+    imp::free_bytes(path)
+}
+
+/// Whether process `pid` may still be running: false only when the system
+/// says no such process runs. Windows only: `OpenProcess` refusing the
+/// pid as unknown (`ERROR_INVALID_PARAMETER`), or a process whose exit
+/// code is set. A process this user may not open counts as running, and
+/// so does pid 0 (as on Unix, where 0 names a process group).
+#[cfg(windows)]
+pub fn process_exists(pid: u32) -> bool {
+    imp::process_exists(pid)
+}
+
 /// The current user: the effective uid on Unix.
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]

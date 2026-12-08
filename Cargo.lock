@@ -1437,6 +1437,7 @@ name = "core-media"
 version = "27.1.0"
 dependencies = [
  "blake3",
+ "core-fsafe",
  "core-model",
  "libc",
  "proptest",

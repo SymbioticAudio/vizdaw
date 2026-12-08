@@ -919,6 +919,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the Linux desktop's XDG music folder, with Unix paths"
+    )]
     fn the_music_folder_is_the_desktops_on_linux() {
         let home = Path::new("/home/u");
         let linux = |s: &str| music_dir(home, Some(s), true);

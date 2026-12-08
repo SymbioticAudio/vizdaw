@@ -1250,13 +1250,12 @@ fn plan_params(a: &ChangeArgs, token: Option<&str>) -> Value {
     Value::Object(p)
 }
 
-/// `n` random bytes from `/dev/urandom` as lowercase hex; None when it
-/// cannot be read (no weaker fallback).
+/// `n` random bytes from the system's secure generator
+/// (`core_fsafe::random_bytes`: `/dev/urandom` on Unix) as lowercase hex;
+/// None when it cannot be read (no weaker fallback).
 fn random_hex(n: usize) -> Option<String> {
     let mut bytes = vec![0u8; n];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .ok()?;
+    core_fsafe::random_bytes(&mut bytes).ok()?;
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -1514,6 +1513,34 @@ mod tests {
     /// A final `/` or a `.` part makes the system follow a final link that
     /// `symlink_metadata` and `parent` would not see: the support folder
     /// and the screenshot path must be in normal form (release gate
+    /// Windows: the support folder's check (`app::support_is_safe`) refuses
+    /// a path not in normal form, `/` or `\` at the end or a `.` part,
+    /// even when it names a good private folder; the folder itself, in
+    /// either separator, is safe.
+    #[cfg(windows)]
+    #[test]
+    fn trailing_slash_path_is_refused() {
+        let d = private_tmp();
+        let shown = d.path().display().to_string();
+        assert!(matches!(app::support_is_safe(d.path()), Ok(true)));
+        let slashed = shown.replace('\\', "/");
+        assert!(matches!(
+            app::support_is_safe(Path::new(&slashed)),
+            Ok(true)
+        ));
+        for p in [
+            format!("{shown}\\"),
+            format!("{shown}/"),
+            format!("{shown}\\."),
+            format!("{slashed}/."),
+        ] {
+            match app::support_is_safe(Path::new(&p)) {
+                Err(app::AppError::Unsafe(why)) => assert!(why.contains("normal form"), "{why}"),
+                other => panic!("{p}: {other:?}"),
+            }
+        }
+    }
+
     /// Task 5, as the developer socket's export paths are). (`folder_check`
     /// and uids are Unix only.)
     #[cfg(unix)]

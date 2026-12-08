@@ -245,6 +245,9 @@ fn listing(dir: &Path) -> Vec<String> {
             let e = e.unwrap();
             let p = e.path();
             let rel = p.strip_prefix(root).unwrap().display().to_string();
+            // The same `/`-separated names on every system.
+            #[cfg(windows)]
+            let rel = rel.replace('\\', "/");
             let meta = std::fs::symlink_metadata(&p).unwrap();
             if meta.is_dir() {
                 out.push(format!("{rel}/"));

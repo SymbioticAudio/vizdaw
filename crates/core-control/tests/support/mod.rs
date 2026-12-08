@@ -49,3 +49,30 @@ pub fn test_symlink(
 /// What a test prints when [`test_symlink`] returns `false`.
 pub const NO_SYMLINK: &str =
     "skipped: Windows refused to make a symbolic link (no privilege: Developer Mode is off)";
+
+/// `s`, a Unix-style absolute path in a test (`/tmp/a.vizdaw`), as an
+/// absolute path on this system: unchanged on Unix; on Windows the same
+/// path on drive `C:` (`C:/tmp/a.vizdaw`).
+pub fn native(s: &str) -> String {
+    #[cfg(windows)]
+    if s.strip_prefix('/')
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+    {
+        return format!("C:{s}");
+    }
+    s.to_string()
+}
+
+/// `v` with every string that is a Unix-style absolute path made absolute
+/// on this system ([`native`]): unchanged on Unix.
+pub fn native_paths(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => Value::String(native(&s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(native_paths).collect()),
+        Value::Object(o) => {
+            Value::Object(o.into_iter().map(|(k, v)| (k, native_paths(v))).collect())
+        }
+        other => other,
+    }
+}

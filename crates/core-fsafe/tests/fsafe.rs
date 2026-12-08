@@ -522,3 +522,53 @@ fn is_af_unix_socket_refuses_a_file_and_a_folder() {
     let e = core_fsafe::is_af_unix_socket(&d.path().join("missing")).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
 }
+
+/// The secure generator fills the buffer, and two draws differ.
+#[test]
+fn random_bytes_fills_and_differs() {
+    let (mut a, mut b) = ([0u8; 32], [0u8; 32]);
+    core_fsafe::random_bytes(&mut a).unwrap();
+    core_fsafe::random_bytes(&mut b).unwrap();
+    assert_ne!(a, [0u8; 32]);
+    assert_ne!(a, b);
+    core_fsafe::random_bytes(&mut []).unwrap();
+}
+
+/// Windows: a file or a folder moves to a free name; a taken name is
+/// `AlreadyExists` and both stay as they were.
+#[cfg(windows)]
+#[test]
+fn rename_noreplace_moves_and_never_replaces() {
+    let d = tempfile::tempdir().unwrap();
+    let p = |n: &str| d.path().join(n);
+    std::fs::write(p("a"), b"a").unwrap();
+    std::fs::write(p("b"), b"b").unwrap();
+    let e = core_fsafe::rename_noreplace(&p("a"), &p("b")).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(p("a")).unwrap(), b"a");
+    assert_eq!(std::fs::read(p("b")).unwrap(), b"b");
+    core_fsafe::rename_noreplace(&p("a"), &p("c")).unwrap();
+    assert_eq!(std::fs::read(p("c")).unwrap(), b"a");
+    std::fs::create_dir(p("dir")).unwrap();
+    std::fs::write(p("dir").join("x"), b"x").unwrap();
+    std::fs::create_dir(p("taken")).unwrap();
+    let e = core_fsafe::rename_noreplace(&p("dir"), &p("taken")).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    core_fsafe::rename_noreplace(&p("dir"), &p("moved")).unwrap();
+    assert_eq!(std::fs::read(p("moved").join("x")).unwrap(), b"x");
+}
+
+/// Windows: this process runs; a child that has exited does not.
+#[cfg(windows)]
+#[test]
+fn process_exists_tells_a_dead_child() {
+    assert!(core_fsafe::process_exists(std::process::id()));
+    let mut c = std::process::Command::new("cmd")
+        .args(["/C", "exit"])
+        .spawn()
+        .unwrap();
+    c.wait().unwrap();
+    let pid = c.id();
+    drop(c);
+    assert!(!core_fsafe::process_exists(pid));
+}

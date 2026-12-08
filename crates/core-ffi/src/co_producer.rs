@@ -16,7 +16,6 @@ use core_model::diff::{self, ChangeItem};
 use core_model::history::{History, RequestInfo};
 use core_model::selection::ViewFilter;
 use serde_json::{Map, Value};
-use std::io::Read;
 use std::path::Path;
 
 /// What a Co-Producer request is (Ruling 3).
@@ -154,15 +153,14 @@ pub fn canonical(plan: &[Planned]) -> String {
     gate::canonical(plan)
 }
 
-/// A fresh token: 32 lowercase hex characters from 16 bytes of
-/// `/dev/urandom`. No fallback: when it cannot be read, the preview fails.
+/// A fresh token: 32 lowercase hex characters from 16 bytes of the
+/// system's secure generator (`core_fsafe::random_bytes`: `/dev/urandom`
+/// on Unix). No fallback: when it cannot be read, the preview fails.
 pub fn fresh_token() -> Result<String, VizError> {
     let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|e| VizError::Io {
-            message: format!("The preview's token could not be made ({e})."),
-        })?;
+    core_fsafe::random_bytes(&mut b).map_err(|e| VizError::Io {
+        message: format!("The preview's token could not be made ({e})."),
+    })?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 

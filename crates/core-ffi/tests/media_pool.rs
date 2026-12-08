@@ -718,7 +718,8 @@ fn a_relink_at_another_rate_rescales_regions_and_reaches_the_engine() {
     assert!(
         engine
             .iter()
-            .any(|(m, p)| *m == 0 && p.ends_with("P.vizdaw/Media/b.caf")),
+            // `\` is Windows' separator.
+            .any(|(m, p)| *m == 0 && p.replace('\\', "/").ends_with("P.vizdaw/Media/b.caf")),
         "{engine:?}"
     );
     s.close().unwrap();

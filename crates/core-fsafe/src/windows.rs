@@ -758,3 +758,89 @@ pub(crate) fn is_af_unix_socket(path: &Path) -> io::Result<bool> {
         && !is_dir(info.FileAttributes)
         && info.ReparseTag == IO_REPARSE_TAG_AF_UNIX)
 }
+
+pub(crate) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
+    use windows_sys::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+    // BCryptGenRandom takes a u32 length: fill in chunks.
+    for chunk in buf.chunks_mut(u32::MAX as usize) {
+        // SAFETY: `chunk` is valid for writes of its length; no algorithm
+        // handle is needed with the system-preferred flag.
+        let status = unsafe {
+            BCryptGenRandom(
+                ptr::null_mut(),
+                chunk.as_mut_ptr(),
+                chunk.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::other(format!(
+                "the system's random generator failed (NTSTATUS {status:#x})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both are NUL-terminated UTF-16 strings that live for the
+    // whole call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error().and_then(|c| u32::try_from(c).ok()) {
+        Some(c) if c == ERROR_ALREADY_EXISTS || c == ERROR_FILE_EXISTS => {
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+        _ => Err(e),
+    }
+}
+
+pub(crate) fn free_bytes(path: &Path) -> io::Result<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0u64;
+    // SAFETY: `wide` is NUL-terminated and lives for the call; the one
+    // out-pointer is valid, the others may be null.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(available)
+}
+
+pub(crate) fn process_exists(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 {
+        return true;
+    }
+    // SAFETY: plain call; the handle, when there is one, is closed below.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        let e = io::Error::last_os_error().raw_os_error();
+        return e != Some(ERROR_INVALID_PARAMETER as i32);
+    }
+    let mut code = 0u32;
+    // SAFETY: `h` is a valid process handle and `code` a valid out-pointer.
+    let ok = unsafe { GetExitCodeProcess(h, &mut code) };
+    // SAFETY: `h` is ours and closed once.
+    unsafe { CloseHandle(h) };
+    ok == 0 || code == STILL_ACTIVE as u32
+}

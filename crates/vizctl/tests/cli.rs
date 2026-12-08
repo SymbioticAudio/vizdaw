@@ -89,10 +89,14 @@ fn arguments_become_requests() {
                 o.env,
                 vec![("VIZDAW_AUDIO".to_string(), "offline".to_string())]
             );
-            assert_eq!(
-                vizctl::launch::executable(&o.app).to_str().unwrap(),
-                "/x/VizDAW.app/Contents/MacOS/VizDAW"
-            );
+            let exe = vizctl::launch::executable(&o.app)
+                .to_str()
+                .unwrap()
+                .to_string();
+            // Windows joins with `\`.
+            #[cfg(windows)]
+            let exe = exe.replace('\\', "/");
+            assert_eq!(exe, "/x/VizDAW.app/Contents/MacOS/VizDAW");
         }
         other => panic!("{other:?}"),
     }

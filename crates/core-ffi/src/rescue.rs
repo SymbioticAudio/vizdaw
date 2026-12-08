@@ -435,7 +435,7 @@ mod tests {
 
     /// A pid that has exited.
     fn dead_pid() -> u32 {
-        let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let mut c = crate::test_support::quick_exit().spawn().unwrap();
         c.wait().unwrap();
         c.id()
     }
@@ -528,10 +528,15 @@ mod tests {
         assert_eq!(names(&into), [".y.caf.partial", "x.caf"]);
         assert_eq!(fs::read(&from).unwrap(), bytes);
 
-        // The longest name the file system takes.
-        let long = format!("{}.caf", "x".repeat(251));
-        place_by_copy(&from, &into.join(&long)).unwrap();
-        assert_eq!(fs::read(into.join(&long)).unwrap(), bytes);
+        // The longest name the file system takes. (Windows: with the
+        // temporary folder's path it is over MAX_PATH, and long paths are
+        // not covered yet.)
+        #[cfg(unix)]
+        {
+            let long = format!("{}.caf", "x".repeat(251));
+            place_by_copy(&from, &into.join(&long)).unwrap();
+            assert_eq!(fs::read(into.join(&long)).unwrap(), bytes);
+        }
     }
 
     /// Preflight F5: a source that cannot be removed is kept alone, or

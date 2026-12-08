@@ -259,6 +259,22 @@ pub fn write(dir: &Path, store: &Store) -> Result<(), VizError> {
     })
 }
 
+/// Removes the link `path` (its target untouched). Windows keeps a link to
+/// a folder as a folder: `remove_file` is refused there, `remove_dir`
+/// removes the link alone.
+fn remove_link(path: &Path, meta: &fs::Metadata) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if meta.file_type().is_symlink_dir() {
+            return fs::remove_dir(path);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = meta;
+    fs::remove_file(path)
+}
+
 /// Removes `<support>/Metrics`: a real folder with everything in it, a
 /// link as a link (its target untouched). Missing is `Ok`.
 pub fn delete_all(support: &Path) -> Result<(), VizError> {
@@ -267,7 +283,7 @@ pub fn delete_all(support: &Path) -> Result<(), VizError> {
     match fs::symlink_metadata(&dir) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(failed(e)),
-        Ok(m) if m.file_type().is_symlink() => fs::remove_file(&dir).map_err(failed),
+        Ok(m) if m.file_type().is_symlink() => remove_link(&dir, &m).map_err(failed),
         Ok(m) if m.is_dir() => fs::remove_dir_all(&dir).map_err(failed),
         Ok(_) => Err(not_ours("not a folder")),
     }

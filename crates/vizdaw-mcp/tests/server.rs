@@ -531,6 +531,10 @@ fn rss_kib(pid: u32) -> u64 {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "reads the child's memory with ps -o rss; reading it on Windows is not covered yet"
+)]
 fn a_flood_while_a_call_waits_stays_bounded() {
     let d = support_dir();
     let app = FakeApp::start(d.path());

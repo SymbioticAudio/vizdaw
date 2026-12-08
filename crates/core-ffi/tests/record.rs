@@ -1227,7 +1227,7 @@ fn owners(package: &Path) -> Vec<String> {
 /// Makes `package` look as the next launch sees it, with this VizDAW
 /// dead: its owner file names a pid that has exited.
 fn as_dead(package: &Path) {
-    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let mut c = common::quick_exit().spawn().unwrap();
     c.wait().unwrap();
     let mine = owners(package);
     assert_eq!(mine.len(), 1, "{mine:?}");
@@ -1776,10 +1776,7 @@ fn a_cleanup_leaves_a_folder_another_vizdaw_owns() {
     let g = serial(Some(FakeInput::Signals));
     let _scratch = Scratch::new(&g);
     let d = doc(8, false, true);
-    let mut other = std::process::Command::new("/bin/sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
+    let mut other = common::sleeper(30).spawn().unwrap();
     for save_as in [false, true] {
         let a = untitled(&g, d.doc.clone());
         let package = take_package(&a, &d);

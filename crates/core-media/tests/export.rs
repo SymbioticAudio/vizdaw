@@ -784,6 +784,10 @@ fn a_bounce_file_at_another_rate_has_the_expected_frames() {
 /// stale (nobody holds its lock), so it is replaced: with and without
 /// `replace`, and for a numbered stem.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no advisory locks here yet: a leftover partial is reported, never removed"
+)]
 fn a_stale_partial_does_not_block_the_export() {
     let d = tempfile::tempdir().unwrap();
     let src = float_caf(d.path(), 100);
@@ -945,6 +949,10 @@ fn a_span_is_written_exactly() {
 /// number and never write over a file; a crash's partial is cleared and
 /// its number used; a partial another writer holds keeps its number.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no advisory locks here yet: a leftover partial is reported, never removed"
+)]
 fn spans_take_the_first_free_number_and_clear_a_stale_partial() {
     let d = tempfile::tempdir().unwrap();
     let src = media_caf(d.path(), BitDepth::Int24, 100);

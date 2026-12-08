@@ -742,6 +742,10 @@ fn serve(s: &Arc<Shared>, stream: Stream, peer: Peer) {
     let Ok(read_half) = stream.try_clone() else {
         return;
     };
+    // Again on the handle that reads: on Windows a clone
+    // (`WSADuplicateSocket`) does not share the original's timeouts.
+    #[cfg(windows)]
+    let _ = read_half.set_read_timeout(Some(s.config.idle_timeout));
     let mut reader = BufReader::with_capacity(64 * 1024, read_half);
     let mut writer = stream;
     loop {

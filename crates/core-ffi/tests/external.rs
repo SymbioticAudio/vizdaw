@@ -492,7 +492,8 @@ fn hostile_external_calls_are_refused() {
     assert!(!pkg.join("Media/Edits").exists(), "nothing was written");
     // Apply: no copy yet; then every path that is not the copy.
     let copy = pkg
-        .join("Media/Edits/tone edit 1.wav")
+        .join("Media/Edits")
+        .join("tone edit 1.wav")
         .display()
         .to_string();
     let e = p.s.apply_external_edit(p.second, copy.clone()).unwrap_err();
@@ -687,12 +688,13 @@ fn save_as_onto_the_same_package_spelled_otherwise_keeps_the_copy() {
     let row = p.s.open_external(p.second).unwrap();
     let copy = PathBuf::from(&row.path);
     let link = p.dir.path().join("link");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(p.dir.path(), &link).unwrap();
-    let mut spellings = vec![
-        format!("{}/", p.pkg().display()),
-        link.join("P.vizdaw").display().to_string(),
-    ];
+    let mut spellings = vec![format!("{}/", p.pkg().display())];
+    // Windows makes the link only with the privilege (Developer Mode).
+    if common::test_symlink(p.dir.path(), &link) {
+        spellings.push(link.join("P.vizdaw").display().to_string());
+    } else {
+        eprintln!("{}: the symlinked spelling", common::NO_SYMLINK);
+    }
     if cfg!(target_os = "macos") {
         // APFS is case-insensitive by default.
         spellings.push(p.dir.path().join("p.vizdaw").display().to_string());
@@ -730,12 +732,13 @@ fn the_apps_spelling_of_the_copy_applies_after_save_as_spelled_otherwise() {
     // What the app holds and sends with every apply.
     let held = p.s.open_external(p.second).unwrap().path;
     let link = p.dir.path().join("link");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(p.dir.path(), &link).unwrap();
-    let mut spellings = vec![
-        format!("{}/", p.pkg().display()),
-        link.join("P.vizdaw").display().to_string(),
-    ];
+    let mut spellings = vec![format!("{}/", p.pkg().display())];
+    // Windows makes the link only with the privilege (Developer Mode).
+    if common::test_symlink(p.dir.path(), &link) {
+        spellings.push(link.join("P.vizdaw").display().to_string());
+    } else {
+        eprintln!("{}: the symlinked spelling", common::NO_SYMLINK);
+    }
     if cfg!(target_os = "macos") {
         // APFS is case-insensitive by default.
         spellings.push(p.dir.path().join("p.vizdaw").display().to_string());

@@ -126,7 +126,12 @@ fn not_an_application(path: &str) -> ControlError {
 /// An editor the checks accept: a `.app` folder on macOS, an executable
 /// file elsewhere (Ruling 6).
 fn real_editor(dir: &Path) -> PathBuf {
-    let p = dir.join("Editor.app");
+    // Windows: an application is a file ending `.exe`, `.bat` or `.cmd`.
+    let p = dir.join(if cfg!(windows) {
+        "Editor.cmd"
+    } else {
+        "Editor.app"
+    });
     if cfg!(target_os = "macos") {
         std::fs::create_dir_all(&p).unwrap();
     } else {

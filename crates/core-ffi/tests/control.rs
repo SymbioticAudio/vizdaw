@@ -457,7 +457,13 @@ fn media_and_project_results_as_json() {
 fn an_extended_call_outlives_the_app_timeout() {
     let d = private_dir();
     let s = ControlServer::start(socket(&d).to_string_lossy().into_owned(), 300).unwrap();
-    let params = json!({"id": "media.import", "params": {"path": "/tmp/x.wav"}});
+    // An absolute path on this system (`/tmp` is not one on Windows).
+    let x = if cfg!(windows) {
+        "C:/tmp/x.wav"
+    } else {
+        "/tmp/x.wav"
+    };
+    let params = json!({"id": "media.import", "params": {"path": x}});
     let h = send(&socket(&d), "command.run", params.clone());
     let call = next(&s);
     assert!(s.extend_timeout(call.token, 20_000).unwrap());
