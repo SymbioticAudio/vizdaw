@@ -621,7 +621,7 @@ fn bar(
                 v.title(),
                 None,
                 state.prefs.values == v,
-                move |this, cx| this.set_list_columns(|c| c.values = v, cx),
+                move |this, cx| this.choose_list_value_resolution(v, cx),
             ));
         }
         columns = columns.children(menu(
@@ -1575,13 +1575,24 @@ impl DocumentWindow {
         cx.notify();
     }
 
+    /// The Columns menu's Value Resolution choice. An open cell field was
+    /// typed for the old resolution, so it is dropped, not committed.
+    pub fn choose_list_value_resolution(&mut self, v: ValueResolution, cx: &mut Context<Self>) {
+        self.set_list_columns(|c| c.values = v, cx);
+    }
+
     /// The Columns menu: the app's list columns change, in every
     /// document. A preference that could not be written says so.
     fn set_list_columns(&mut self, change: impl FnOnce(&mut ListColumns), cx: &mut Context<Self>) {
         let doc = self.doc();
+        let mut c = self.app().read(cx).prefs.list().columns;
+        let before = c.values;
+        change(&mut c);
+        if c.values != before {
+            // Typed for the old resolution: drop it, never commit it.
+            self.cancel_list_cell_unfocused(cx);
+        }
         self.app().clone().update(cx, |s, cx| {
-            let mut c = s.prefs.list().columns;
-            change(&mut c);
             let written = s.prefs.set_list_columns(c);
             s.push_list_prefs();
             if let Err(e) = written {
@@ -1589,6 +1600,15 @@ impl DocumentWindow {
             }
             cx.notify();
         });
+    }
+
+    /// An open cell edit ends unsaved, with no window to hand the keyboard
+    /// to (a menu choice): the table takes it on the next draw.
+    fn cancel_list_cell_unfocused(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = self.list_editor.editing.take() {
+            self.with_model(cx, |d| d.end_text_editing(&owner(e.column)));
+            cx.notify();
+        }
     }
 
     /// "Save as Default": this list's hidden kinds become the default.

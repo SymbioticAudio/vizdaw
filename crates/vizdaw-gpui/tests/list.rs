@@ -1068,6 +1068,38 @@ fn the_columns_menu_chooses_the_value_resolution(cx: &mut TestAppContext) {
     assert_eq!(s.cell(FIRST, "Data 2").value.as_deref(), Some("64"));
 }
 
+/// A velocity typed for Full Resolution is not committed under MIDI 1.0
+/// when the menu switches the resolution: the field is dropped.
+#[gpui::test]
+fn switching_the_value_resolution_drops_an_open_field(cx: &mut TestAppContext) {
+    use vizdaw_app::list::ValueResolution;
+    let mut s = list_view(cx);
+    s.click("button", "Columns");
+    s.click("menuitem", "Full Resolution");
+    assert_eq!(
+        s.model(|d| d.list_prefs().columns.values),
+        ValueResolution::Full
+    );
+    s.begin("e1", ListColumn::Data2);
+    assert_eq!(s.editing(), Some(("e1".into(), ListColumn::Data2)));
+    s.type_text("100");
+    // A menu choice that takes no keyboard focus, so no blur commits it.
+    s.window
+        .update(&mut s.cx, |v, _, cx| {
+            v.choose_list_value_resolution(ValueResolution::Midi1, cx)
+        })
+        .unwrap();
+    s.cx.run_until_parked();
+    assert_eq!(
+        s.model(|d| d.list_prefs().columns.values),
+        ValueResolution::Midi1
+    );
+    assert_eq!(s.editing(), None, "the field is closed");
+    assert!(s.transport_keys());
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    assert_eq!(s.cell(FIRST, "Data 2").value.as_deref(), Some("64"));
+}
+
 #[gpui::test]
 fn per_note_rows_show_indented_and_edit(cx: &mut TestAppContext) {
     use vizdaw_app::list::Value7;
