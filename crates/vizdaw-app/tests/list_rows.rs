@@ -548,14 +548,12 @@ fn per_note_rows_obey_the_filter() {
 fn per_note_rows_are_editable_where_the_spec_says() {
     let rows = per_note_rows(None, &ListFilter::default());
     for r in &rows[1..4] {
-        let (_, p) = r.per_note().unwrap();
-        let numbered = p.kind != PerNoteKindRow::PitchBend;
+        // Data 1 on a bend too: typing a number makes it Registered.
         for col in ListColumn::ALL {
-            let want = match col {
-                ListColumn::Position | ListColumn::Data2 => true,
-                ListColumn::Data1 => numbered,
-                _ => false,
-            };
+            let want = matches!(
+                col,
+                ListColumn::Position | ListColumn::Data1 | ListColumn::Data2
+            );
             assert_eq!(ListText::editable(r, col), want, "{} {col:?}", r.id());
         }
     }

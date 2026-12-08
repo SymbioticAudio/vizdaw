@@ -935,3 +935,60 @@ fn selecting_per_note_rows_selects_their_notes() {
     m.list_select(&s(&["e1", "p1.0", "p1.1", "p2.0"]));
     assert_eq!(m.selection().events, [1, 2], "each note once");
 }
+
+#[test]
+fn typing_r_74_on_a_bend_makes_it_registered_in_one_step() {
+    use vizdaw_ffi::events::PerNoteKindRow;
+    let (f, mut m) = per_note_model();
+    // p1.1 is note 1's bend at a beat.
+    assert!(ListText::editable(
+        &m.list_row("p1.1").unwrap(),
+        ListColumn::Data1
+    ));
+    assert!(m.list_commit("r 74", "p1.1", ListColumn::Data1));
+    assert_eq!(f.edits().len(), 1, "one undo step");
+    assert!(f.edit_alls().is_empty());
+    let Some(EditCommand::Event {
+        edit: EventEdit::Replace { event: 1, row },
+    }) = f.edits().last().cloned()
+    else {
+        panic!("not a replace of note 1");
+    };
+    let at_beat: Vec<_> = row.per_note.iter().filter(|p| p.offset == Q).collect();
+    assert_eq!(at_beat.len(), 1);
+    assert_eq!(at_beat[0].kind, PerNoteKindRow::Registered { index: 74 });
+    assert_eq!(at_beat[0].value, 0x8000_0000, "the value is kept");
+    let cursor = m.list().cursor().unwrap().to_owned();
+    let (_, p) = m
+        .list_row(&cursor)
+        .unwrap()
+        .per_note()
+        .map(|(n, p)| (n.id, *p))
+        .unwrap();
+    assert_eq!(p.kind, PerNoteKindRow::Registered { index: 74 });
+}
+
+#[test]
+fn deleting_points_of_one_note_is_one_delete_step() {
+    let (f, mut m) = per_note_model();
+    m.list_delete(&s(&["p1.0"]));
+    assert!(f.edits().is_empty(), "not a plain edit");
+    let alls = f.edit_alls();
+    assert_eq!(alls.len(), 1);
+    assert_eq!(alls[0].0, "Delete");
+    assert!(matches!(
+        alls[0].1.as_slice(),
+        [EditCommand::Event {
+            edit: EventEdit::Replace { event: 1, .. }
+        }]
+    ));
+    // A single event row stays a plain edit, as before.
+    m.list_delete(&s(&["e2"]));
+    assert_eq!(f.edit_alls().len(), 1);
+    assert_eq!(
+        f.edits().last(),
+        Some(&EditCommand::Event {
+            edit: EventEdit::Delete { events: vec![2] }
+        })
+    );
+}

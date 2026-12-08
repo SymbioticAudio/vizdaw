@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
-use vizdaw_ffi::edit::LaneRef;
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::EventKindRow;
 use vizdaw_ffi::mixer::DestRow;
 use vizdaw_ffi::selection::SelectionRow;
@@ -750,7 +750,22 @@ impl DocumentModel {
         });
         let info = self.sequence_info(t.seq()).cloned();
         let cmds = ListDelete::commands(&chosen, t.seq(), info.as_ref());
-        if !self.edit_all(cmds, "Delete") {
+        // Removing per-note points is a `Replace` of their note: even one
+        // is the "Delete" step, not a plain edit named after itself.
+        let points = cmds.iter().any(|c| {
+            matches!(
+                c,
+                EditCommand::Event {
+                    edit: EventEdit::Replace { .. }
+                }
+            )
+        });
+        let done = if points {
+            self.change(|s| s.edit_all("Delete", cmds))
+        } else {
+            self.edit_all(cmds, "Delete")
+        };
+        if !done {
             return;
         }
         if let Some(first) = first {

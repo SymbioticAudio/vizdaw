@@ -859,14 +859,12 @@ impl ListText {
                     || (col == ListColumn::Position && *index > 0)
             }
             ListSource::Marker { .. } => col == ListColumn::Position || col == ListColumn::Data2,
-            // The point's own place, controller and value; SMPTE is shown only.
-            ListSource::PerNote { .. } => match col {
-                ListColumn::Position | ListColumn::Data2 => true,
-                ListColumn::Data1 => r
-                    .per_note()
-                    .is_some_and(|(_, p)| p.kind != PerNoteKindRow::PitchBend),
-                _ => false,
-            },
+            // The point's own place, controller and value (a bend's Data 1
+            // turns it into a numbered controller); SMPTE is shown only.
+            ListSource::PerNote { .. } => matches!(
+                col,
+                ListColumn::Position | ListColumn::Data1 | ListColumn::Data2
+            ),
             ListSource::Event { row: e, .. } => {
                 use EventKindRow as K;
                 if matches!(e.kind, K::Reference | K::AudioRegion) {
