@@ -874,8 +874,14 @@ fn per_note_model() -> (Arc<FakeSession>, DocumentModel) {
 fn per_note_edits_follow_and_select_the_note() {
     let (f, mut m) = per_note_model();
     assert_eq!(ids(&m), ["e1", "p1.0", "p1.1", "e2", "p2.0"]);
-    // Registered 74 moves to beat 2, where note 1's bend is: it re-sorts
-    // to index 1, and the cursor finds it by note, kind and tick.
+    let kind_at = |m: &DocumentModel| {
+        let cursor = m.list().cursor().unwrap().to_owned();
+        m.list_row(&cursor).unwrap().per_note().map(|(_, p)| p.kind)
+    };
+    let reg = Some(vizdaw_ffi::events::PerNoteKindRow::Registered { index: 74 });
+    let a3 = Some(vizdaw_ffi::events::PerNoteKindRow::Assignable { index: 3 });
+    // Registered 74 moves to beat 2, where note 1's bend is (the bend's
+    // row comes first there): the cursor finds it by note, kind and tick.
     assert!(m.list_commit("1.2", "p1.0", ListColumn::Position));
     assert!(matches!(
         f.edits().last(),
@@ -883,30 +889,33 @@ fn per_note_edits_follow_and_select_the_note() {
             edit: EventEdit::Replace { event: 1, .. }
         })
     ));
-    assert_eq!(ids(&m), ["e1", "p1.0", "p1.1", "e2", "p2.0"]);
-    assert_eq!(m.list_rows()[2].tick(), Q);
-    assert_eq!(m.list().cursor(), Some("p1.1"), "the moved point");
+    assert_eq!(ids(&m), ["e1", "p1.1", "p1.0", "e2", "p2.0"]);
+    assert_eq!(m.list_row("p1.0").unwrap().tick(), Q);
+    assert_eq!(
+        m.list().cursor(),
+        Some("p1.0"),
+        "the moved point, not the bend"
+    );
+    assert_eq!(kind_at(&m), reg);
     assert_eq!(m.selection().events, [1], "its note is selected");
-    // Note 2's point moves to beat 2 too: the cursor stays with note 2,
-    // not note 1's points at the same tick.
+    // A controller change at the bend's tick: the cursor follows the
+    // edited point, not the bend.
+    assert!(m.list_commit("a 3", "p1.0", ListColumn::Data1));
+    assert_eq!(m.list().cursor(), Some("p1.0"));
+    assert_eq!(kind_at(&m), a3);
+    // Moved past the bend, the point re-sorts to index 1: the cursor
+    // finds its new ID.
+    assert!(m.list_commit("1.3", "p1.0", ListColumn::Position));
+    assert_eq!(ids(&m), ["e1", "p1.0", "p1.1", "e2", "p2.0"]);
+    assert_eq!(m.list().cursor(), Some("p1.1"), "the re-sorted point");
+    assert_eq!(kind_at(&m), a3);
+    assert_eq!(m.list_row("p1.1").unwrap().tick(), 2 * Q - 1, "clamped");
+    // Note 2's point moves to beat 2, where note 1's bend is: the cursor
+    // stays with note 2.
     assert!(m.list_commit("1.2", "p2.0", ListColumn::Position));
     assert_eq!(m.list().cursor(), Some("p2.0"));
     assert_eq!(m.list_row("p2.0").unwrap().tick(), Q);
     assert_eq!(m.selection().events, [2]);
-    // A controller change lands on the same tick as the bend; the cursor
-    // follows the edited point, not the bend.
-    assert!(m.list_commit("a 3", "p1.1", ListColumn::Data1));
-    let cursor = m.list().cursor().unwrap().to_owned();
-    let (_, p) = m
-        .list_row(&cursor)
-        .unwrap()
-        .per_note()
-        .map(|(n, p)| (n.id, *p))
-        .unwrap();
-    assert_eq!(
-        p.kind,
-        vizdaw_ffi::events::PerNoteKindRow::Assignable { index: 3 }
-    );
 
     // Deleting points of two notes is one "Delete" step of two Replaces.
     m.list_delete(&s(&["p1.0", "p2.0"]));
@@ -991,4 +1000,68 @@ fn deleting_points_of_one_note_is_one_delete_step() {
             edit: EventEdit::Delete { events: vec![2] }
         })
     );
+}
+
+/// On the real core: deleting one note's per-note point is one undo step
+/// named "Delete", and the note keeps its other point.
+#[test]
+fn a_one_note_point_delete_is_named_delete_on_the_real_core() {
+    use vizdaw_app::DocSession;
+    use vizdaw_ffi::edit::LaneEdit;
+    use vizdaw_ffi::events::{EventKindRow, PerNoteKindRow, PerNotePoint};
+    let session = vizdaw_ffi::Session::new_empty().unwrap();
+    let mut m = DocumentModel::new(session.clone() as Arc<dyn DocSession>).unwrap();
+    let seq = m.snapshot().sequences[0].id;
+    assert!(m.edit(EditCommand::Lane {
+        edit: LaneEdit::Add {
+            seq,
+            name: "Keys".into(),
+            index: None,
+        },
+    }));
+    let lane = m.lane_rows(seq)[0].id;
+    let bend = PerNotePoint {
+        kind: PerNoteKindRow::PitchBend,
+        offset: 0,
+        value: 0x8000_0000,
+    };
+    let reg = PerNotePoint {
+        kind: PerNoteKindRow::Registered { index: 74 },
+        offset: Q / 2,
+        value: 0x1234_5678,
+    };
+    let note = EventRow {
+        pitch: 60,
+        velocity: 0x8000,
+        duration: Q,
+        per_note: vec![bend, reg],
+        ..EventRow::blank(0, 0, EventKindRow::Note)
+    };
+    assert!(m.edit(EditCommand::Event {
+        edit: EventEdit::Insert {
+            seq,
+            lane,
+            events: vec![note],
+        },
+    }));
+    m.open_detail(
+        EditorTarget::Lane { seq, lane },
+        Some(DetailEditorKind::List),
+    );
+    let rows = m.list_rows();
+    let reg_row = rows
+        .iter()
+        .find(|r| r.per_note().is_some_and(|(_, p)| *p == reg))
+        .expect("the Registered 74 row")
+        .id()
+        .to_owned();
+    assert_eq!(rows.len(), 3, "the note and its two points");
+    let step = m.snapshot().step;
+    m.list_delete(&[reg_row]);
+    assert!(m.alert.is_none(), "{:?}", m.alert);
+    assert_eq!(m.snapshot().undo_label.as_deref(), Some("Delete"));
+    assert_eq!(m.snapshot().step, step + 1, "one undo step");
+    let rows = m.list_rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].per_note().map(|(_, p)| *p), Some(bend));
 }

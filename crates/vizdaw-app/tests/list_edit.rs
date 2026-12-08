@@ -1109,3 +1109,31 @@ fn deleting_a_note_with_its_points_sends_only_the_delete() {
         [delete(vec![1]), without(&two, &[0])]
     );
 }
+
+#[test]
+fn an_edit_keeps_duplicates_it_does_not_land_on() {
+    // An imported note holding two Registered 74 values at one offset.
+    let note = EventRow {
+        per_note: vec![pn(REG74, 0, 1), pn(REG74, 0, 2), pn(BEND, Q, 3)],
+        ..per_note_note()
+    };
+    for (col, text) in [
+        (ListColumn::Data2, "100"),
+        (ListColumn::Position, "2.3"),
+        (ListColumn::Data1, "a 5"),
+    ] {
+        let (n, _) = replaced_note(commit(text, col, &point_row(&note, 2)));
+        assert_eq!(n.per_note.len(), 3, "{col:?}");
+        assert_eq!(
+            find(&n.per_note, REG74),
+            [pn(REG74, 0, 1), pn(REG74, 0, 2)],
+            "{col:?}: both duplicates kept, bit-exact"
+        );
+    }
+    // A point of another kind moved onto their offset drops neither.
+    let (n, _) = replaced_note(commit("2.1", ListColumn::Position, &point_row(&note, 2)));
+    assert_eq!(
+        n.per_note,
+        [pn(REG74, 0, 1), pn(REG74, 0, 2), pn(BEND, 0, 3)]
+    );
+}

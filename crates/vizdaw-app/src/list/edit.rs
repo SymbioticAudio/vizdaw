@@ -417,11 +417,18 @@ impl ListEdit {
         if n == p {
             return Ok(ListChange::Unchanged);
         }
-        // The edited point is written last, so it wins a collision.
+        // The edited point replaces only the point it lands on (the same
+        // kind at its new offset); every other point stays as it is, even
+        // a duplicate the note already held.
         Ok(
             match with_per_note(note, |points| {
-                points.remove(index);
-                points.push(n);
+                points[index] = n;
+                let mut i = 0;
+                points.retain(|q| {
+                    let keep = i == index || (q.kind, q.offset) != (n.kind, n.offset);
+                    i += 1;
+                    keep
+                });
             }) {
                 ListChange::Edit(cmd, _) => {
                     ListChange::Edit(cmd, note.tick.saturating_add(n.offset))
@@ -639,22 +646,16 @@ impl ListEdit {
     }
 }
 
-/// Replaces `note` with its per-note points changed by `change`: one point
-/// per (kind, offset), the last one written kept, sorted by offset (stably).
+/// Replaces `note` with its per-note points changed by `change`, sorted by
+/// offset (stably). `change` removes the point an edit lands on; nothing
+/// else is dropped, so points the edit did not touch stay bit-exact.
 /// `Unchanged` when the points come out the same. The tick is the note's.
 pub(crate) fn with_per_note(
     note: &EventRow,
     change: impl FnOnce(&mut Vec<PerNotePoint>),
 ) -> ListChange {
-    let mut points = note.per_note.clone();
-    change(&mut points);
-    let mut seen = std::collections::HashSet::new();
-    let mut kept: Vec<PerNotePoint> = points
-        .into_iter()
-        .rev()
-        .filter(|p| seen.insert((p.kind, p.offset)))
-        .collect();
-    kept.reverse();
+    let mut kept = note.per_note.clone();
+    change(&mut kept);
     kept.sort_by_key(|p| p.offset);
     if kept == note.per_note {
         return ListChange::Unchanged;
@@ -792,12 +793,13 @@ impl ListDelete {
             .filter_map(|r| r.event())
             .map(|e| e.id)
             .collect();
+        let deleted: std::collections::HashSet<u64> = events.iter().copied().collect();
         // Per-note points by note; a note being deleted takes its points.
         let mut points: std::collections::BTreeMap<u64, (&EventRow, Vec<usize>)> =
             Default::default();
         for r in rows {
             if let ListSource::PerNote { note, index, .. } = &r.source
-                && !events.contains(&note.id)
+                && !deleted.contains(&note.id)
             {
                 points
                     .entry(note.id)
