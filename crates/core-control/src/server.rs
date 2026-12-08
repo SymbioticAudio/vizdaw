@@ -591,15 +591,26 @@ impl Server {
         if let Some(h) = self.acceptor.take() {
             let _ = h.join();
         }
-        for (_, st) in lock(&s.streams).drain() {
+        let streams: Vec<_> = lock(&s.streams).drain().map(|(_, st)| st).collect();
+        for st in &streams {
             let _ = st.shutdown(std::net::Shutdown::Read);
         }
+        #[cfg(not(windows))]
+        drop(streams);
         // Let the connections write their last replies (`shutting_down`,
         // `app.quit`'s answer) before the app may exit; bounded, as a
         // client that reads nothing must not hold up quitting.
         let deadline = Instant::now() + STOP_GRACE;
         while s.connections.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
+        }
+        // Windows: a receive shutdown neither wakes a connection's blocked
+        // read nor stops it reading the next request, so a kept client
+        // would be answered "quitting" until the idle timeout. Shutting
+        // both ways ends the connection for the client: it reads the end.
+        #[cfg(windows)]
+        for st in streams {
+            let _ = st.shutdown(std::net::Shutdown::Both);
         }
         let _ = fs::remove_file(&s.path);
     }

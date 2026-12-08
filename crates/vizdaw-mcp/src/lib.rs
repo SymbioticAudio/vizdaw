@@ -210,6 +210,14 @@ impl Server {
         Server::with_ask_timeout(support, ASK_TIMEOUT)
     }
 
+    /// Windows: find VizDAW's socket under `local` instead of the local
+    /// application-data folder. For tests, whose threads share one
+    /// environment (each fake app listens under its own folder).
+    #[cfg(windows)]
+    pub fn set_local_app_data(&mut self, local: PathBuf) {
+        self.app.set_local_app_data(local);
+    }
+
     /// A server whose composer has `limit` to answer (tests use a short one).
     pub fn with_ask_timeout(support: PathBuf, limit: Duration) -> Server {
         let commands = core_control::co_producer::list_json();
@@ -1510,9 +1518,6 @@ mod tests {
         );
     }
 
-    /// A final `/` or a `.` part makes the system follow a final link that
-    /// `symlink_metadata` and `parent` would not see: the support folder
-    /// and the screenshot path must be in normal form (release gate
     /// Windows: the support folder's check (`app::support_is_safe`) refuses
     /// a path not in normal form, `/` or `\` at the end or a `.` part,
     /// even when it names a good private folder; the folder itself, in
@@ -1541,6 +1546,9 @@ mod tests {
         }
     }
 
+    /// A final `/` or a `.` part makes the system follow a final link that
+    /// `symlink_metadata` and `parent` would not see: the support folder
+    /// and the screenshot path must be in normal form (release gate
     /// Task 5, as the developer socket's export paths are). (`folder_check`
     /// and uids are Unix only.)
     #[cfg(unix)]

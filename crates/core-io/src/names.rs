@@ -16,7 +16,12 @@ pub fn safe_part(name: &str, reserve: usize) -> String {
     let mapped: String = name
         .chars()
         .map(|c| {
-            if c == '/' || c == ':' || c.is_control() {
+            // Windows also refuses `\ < > " | ? *` in a name.
+            if c == '/'
+                || c == ':'
+                || c.is_control()
+                || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
                 '-'
             } else {
                 c

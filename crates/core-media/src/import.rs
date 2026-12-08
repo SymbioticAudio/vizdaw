@@ -432,7 +432,10 @@ fn clean_stem(stem: &str) -> String {
     let s: String = stem
         .chars()
         .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '\0') {
+            // Windows also refuses `< > " | ? *` in a name.
+            if matches!(c, '/' | '\\' | ':' | '\0')
+                || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
                 '-'
             } else {
                 c

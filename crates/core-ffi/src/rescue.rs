@@ -311,10 +311,19 @@ fn claim_as(package: &Path, mine: &str) -> io::Result<bool> {
     let Some((dead, _)) = owners(package).into_iter().find(|(_, pid)| gone(*pid)) else {
         return Ok(false);
     };
-    match fs::rename(package.join(dead), package.join(mine)) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+    #[cfg(unix)]
+    {
+        match fs::rename(package.join(dead), package.join(mine)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+    // Windows: `fs::rename` renames by a shared handle, so racing
+    // VizDAWs could each rename the same owner file and all "win".
+    #[cfg(windows)]
+    {
+        core_fsafe::claim_rename(&package.join(dead), &package.join(mine))
     }
 }
 

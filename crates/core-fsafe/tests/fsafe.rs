@@ -572,3 +572,35 @@ fn process_exists_tells_a_dead_child() {
     drop(c);
     assert!(!core_fsafe::process_exists(pid));
 }
+
+/// Windows: of claimers racing for one file, exactly one moves it; a taken
+/// name is never replaced.
+#[cfg(windows)]
+#[test]
+fn claim_rename_has_one_winner() {
+    let d = tempfile::tempdir().unwrap();
+    for round in 0..20 {
+        let from = d.path().join(format!("owner-{round}"));
+        std::fs::write(&from, b"").unwrap();
+        let won: Vec<usize> = std::thread::scope(|s| {
+            let claims: Vec<_> = (0..8)
+                .map(|t| {
+                    let (from, to) = (from.clone(), d.path().join(format!("mine-{round}-{t}")));
+                    s.spawn(move || core_fsafe::claim_rename(&from, &to).unwrap().then_some(t))
+                })
+                .collect();
+            claims
+                .into_iter()
+                .filter_map(|c| c.join().unwrap())
+                .collect()
+        });
+        assert_eq!(won.len(), 1, "{won:?}");
+        assert!(!from.exists());
+    }
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    std::fs::write(&a, b"a").unwrap();
+    std::fs::write(&b, b"b").unwrap();
+    assert!(core_fsafe::claim_rename(&a, &b).is_err());
+    assert_eq!(std::fs::read(&b).unwrap(), b"b");
+    assert!(!core_fsafe::claim_rename(&d.path().join("gone"), &a).unwrap());
+}

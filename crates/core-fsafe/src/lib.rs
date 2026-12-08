@@ -242,6 +242,19 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     imp::rename_noreplace(from, to)
 }
 
+/// Claims `from` by renaming it to `to`, for a claim many processes may
+/// race for: `Ok(true)` when this call moved it, `Ok(false)` when it is
+/// gone or another claimer holds it now. A taken `to` is never replaced.
+/// Windows only: `std::fs::rename` (and `MoveFileExW`) open the source
+/// shared and rename by handle, so racing claimers can each rename the
+/// same file in turn and all succeed. Here the source is opened with no
+/// sharing first, so exactly one claimer holds it. (On Unix `rename(2)`
+/// is already exclusive: the loser's source is gone.)
+#[cfg(windows)]
+pub fn claim_rename(from: &Path, to: &Path) -> io::Result<bool> {
+    imp::claim_rename(from, to)
+}
+
 /// The bytes this user may still write on the volume holding `path` (a
 /// folder or file that exists). Windows only: `GetDiskFreeSpaceExW`'s
 /// "free bytes available to the caller" (quotas included).

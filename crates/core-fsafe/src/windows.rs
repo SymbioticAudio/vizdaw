@@ -785,7 +785,6 @@ pub(crate) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
 }
 
 pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
     let (from, to) = (wide(from), wide(to));
@@ -794,13 +793,81 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
         return Ok(());
     }
-    let e = io::Error::last_os_error();
-    match e.raw_os_error().and_then(|c| u32::try_from(c).ok()) {
-        Some(c) if c == ERROR_ALREADY_EXISTS || c == ERROR_FILE_EXISTS => {
-            Err(io::ErrorKind::AlreadyExists.into())
-        }
-        _ => Err(e),
+    // ERROR_ALREADY_EXISTS and ERROR_FILE_EXISTS are `AlreadyExists`
+    // already; the system's error is kept as it is.
+    Err(io::Error::last_os_error())
+}
+
+pub(crate) fn claim_rename(from: &Path, to: &Path) -> io::Result<bool> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO,
+        FileRenameInfo, SetFileInformationByHandle,
+    };
+    let src = verbatim(from)?;
+    // Share mode 0: while this handle is open nobody else can open the
+    // name, so two claimers never hold the same file.
+    // SAFETY: `src` is NUL-terminated and outlives the call; no security
+    // attributes or template are passed.
+    let h = unsafe {
+        CreateFileW(
+            src.as_ptr(),
+            DELETE,
+            0,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error().and_then(|c| u32::try_from(c).ok()) {
+            Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_SHARING_VIOLATION) => {
+                Ok(false)
+            }
+            _ => Err(e),
+        };
     }
+    // SAFETY: `h` is a valid handle that nothing else owns; it is closed
+    // when `owned` drops.
+    let owned = unsafe { OwnedHandle::from_raw_handle(h) };
+    let mut dest = verbatim(to)?;
+    dest.pop(); // the NUL: the length is given
+    let name_bytes = dest.len() * 2;
+    let head = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let size = head + name_bytes + 2;
+    // u64 words: aligned for FILE_RENAME_INFO.
+    let mut buf = vec![0u64; size.div_ceil(8)];
+    let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: `buf` holds `size` zeroed bytes, aligned for the struct;
+    // the name is copied into the bytes after the header, within `size`.
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = false;
+        (*info).RootDirectory = ptr::null_mut();
+        (*info).FileNameLength = u32::try_from(name_bytes).map_err(io::Error::other)?;
+        ptr::copy_nonoverlapping(
+            dest.as_ptr(),
+            buf.as_mut_ptr().cast::<u8>().add(head).cast::<u16>(),
+            dest.len(),
+        );
+    }
+    // SAFETY: the handle is open with DELETE access; `info` points at
+    // `size` valid bytes.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            owned.as_raw_handle(),
+            FileRenameInfo,
+            info.cast::<c_void>(),
+            u32::try_from(size).map_err(io::Error::other)?,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
 }
 
 pub(crate) fn free_bytes(path: &Path) -> io::Result<u64> {

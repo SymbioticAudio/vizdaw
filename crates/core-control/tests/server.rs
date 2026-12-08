@@ -695,3 +695,36 @@ mod acl {
         out
     }
 }
+
+/// After `stop`, a client that kept its connection reads its end (EOF or
+/// an error), never a "quitting" answer to a new request: so it can tell
+/// to connect again.
+#[test]
+fn a_kept_connection_ends_when_the_server_stops() {
+    use std::io::{BufRead, BufReader, Write};
+    let d = private_dir();
+    let mut s = Server::start(&sock(&d), Config::default()).unwrap();
+    let mut c = Stream::connect(sock(&d)).unwrap();
+    // Set while the connection is open (macOS refuses it on an ended one).
+    c.set_read_timeout(Some(LONG)).unwrap();
+    // Connected and served once.
+    let path = sock(&d);
+    let first = thread::spawn(move || {
+        Client::connect(&path)
+            .unwrap()
+            .call("app.quit", json!({}), LONG)
+    });
+    let deadline = Instant::now() + LONG;
+    while s.next_call().is_none() {
+        assert!(Instant::now() < deadline, "the call never arrived");
+        thread::sleep(Duration::from_millis(1));
+    }
+    s.stop();
+    let _ = first.join();
+    let _ = c.write_all(b"{\"id\":1,\"cmd\":\"state.get\",\"params\":{\"target\":\"app\"}}\n");
+    let mut line = String::new();
+    match BufReader::new(c).read_line(&mut line) {
+        Ok(0) | Err(_) => {}
+        Ok(_) => panic!("answered after stop: {line}"),
+    }
+}

@@ -539,7 +539,10 @@ fn a_request_writes_one_entry() {
         added[1].starts_with("Strip ") && added[1].ends_with(": added"),
         "{e}"
     );
+    #[cfg(unix)]
     assert_eq!(lines[3], "- Files: /tmp/x.mid");
+    #[cfg(windows)]
+    assert_eq!(lines[3], "- Files: C:/tmp/x.mid");
     assert_eq!(lines[4], "- Note: keep it dark");
     assert_eq!(lines[5], "- Undo step: \"Co-Producer: Add a Bus\"");
     assert_eq!(

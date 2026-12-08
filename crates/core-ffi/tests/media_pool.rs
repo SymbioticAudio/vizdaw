@@ -716,10 +716,12 @@ fn a_relink_at_another_rate_rescales_regions_and_reaches_the_engine() {
     );
     let engine = s.debug_engine_media();
     assert!(
-        engine
-            .iter()
+        engine.iter().any(|(m, p)| {
             // `\` is Windows' separator.
-            .any(|(m, p)| *m == 0 && p.replace('\\', "/").ends_with("P.vizdaw/Media/b.caf")),
+            #[cfg(windows)]
+            let p = &p.replace('\\', "/");
+            *m == 0 && p.ends_with("P.vizdaw/Media/b.caf")
+        }),
         "{engine:?}"
     );
     s.close().unwrap();

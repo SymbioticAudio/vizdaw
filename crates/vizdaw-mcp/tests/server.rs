@@ -983,6 +983,10 @@ fn an_unanswered_question_is_a_no() {
     let app = FakeApp::start(d.path());
     let mut s =
         vizdaw_mcp::Server::with_ask_timeout(d.path().to_path_buf(), Duration::from_millis(50));
+    // Windows: the fake app's socket is under the test's own folder (as
+    // the child servers are told with `VIZDAW_LOCAL_APP_DATA`).
+    #[cfg(windows)]
+    s.set_local_app_data(d.path().to_path_buf());
     let line = |v: Value| v.to_string();
     let parse = |l: &str| -> Value { serde_json::from_str(l).unwrap() };
     s.handle_line(&line(

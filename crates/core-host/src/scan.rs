@@ -133,15 +133,17 @@ fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
 /// (an error NTSTATUS, `0xC…`). The ones the C runtime raises as a signal
 /// are named by that signal's number, as on Unix: an access violation or
 /// a stack overflow is SIGSEGV (11), an illegal or privileged instruction
-/// SIGILL (4), a division by zero or a float fault SIGFPE (8), and a
-/// fast-fail (an abort) SIGABRT (22, the C runtime's number).
+/// SIGILL (4), a division by zero or a float fault (the multiple-fault
+/// codes included) SIGFPE (8), and a fast-fail (an abort, as Rust's
+/// `abort` ends a process) SIGABRT, named 6 as on Unix. An array-bounds
+/// fault is no signal: a plain crash.
 #[cfg(windows)]
 fn windows_signal(code: u32) -> Option<i32> {
     match code {
         0xC000_0005 | 0xC000_00FD => Some(11),
         0xC000_001D | 0xC000_0096 => Some(4),
-        0xC000_008C..=0xC000_0095 => Some(8),
-        0xC000_0409 => Some(22),
+        0xC000_008D..=0xC000_0095 | 0xC000_02B4 | 0xC000_02B5 => Some(8),
+        0xC000_0409 => Some(6),
         _ => None,
     }
 }
@@ -581,7 +583,11 @@ mod windows_tests {
         assert_eq!(windows_signal(0xC000_0005), Some(11));
         assert_eq!(windows_signal(0xC000_001D), Some(4));
         assert_eq!(windows_signal(0xC000_0094), Some(8));
-        assert_eq!(windows_signal(0xC000_0409), Some(22));
+        assert_eq!(windows_signal(0xC000_0409), Some(6));
+        assert_eq!(windows_signal(0xC000_02B4), Some(8));
+        assert_eq!(windows_signal(0xC000_02B5), Some(8));
+        // Array bounds exceeded: a crash without a signal.
+        assert_eq!(windows_signal(0xC000_008C), None);
         assert_eq!(windows_signal(0xC000_0135), None);
         assert_eq!(windows_signal(1), None);
     }

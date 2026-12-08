@@ -75,6 +75,14 @@ impl App {
         }
     }
 
+    /// Windows: find the socket under `local` instead of the local
+    /// application-data folder (tests: the environment is shared by a test
+    /// process's threads).
+    #[cfg(windows)]
+    pub fn set_local_app_data(&mut self, local: PathBuf) {
+        self.local_app_data = Some(local);
+    }
+
     /// The support folder.
     pub fn support(&self) -> &Path {
         &self.support

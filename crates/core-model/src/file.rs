@@ -641,7 +641,11 @@ fn copy_title(title: &str) -> String {
     for c in title
         .chars()
         .map(|c| {
-            if matches!(c, '/' | ':' | '\\') || c.is_control() {
+            // Windows also refuses `< > " | ? *` in a name.
+            if matches!(c, '/' | ':' | '\\')
+                || c.is_control()
+                || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
                 '-'
             } else {
                 c

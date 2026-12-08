@@ -174,8 +174,11 @@ fn the_switch_over_the_channel_starts_and_stops() {
     let mut r = rig();
     let ran = r.run(SETTING, &vec![flag("on", true)]).unwrap().unwrap();
     assert!(!ran.did_turn_off);
-    // The socket's place on this system (Windows: a private folder under
-    // the local app data, which the test overrides).
+    #[cfg(unix)]
+    let socket = r.dir.path().join("co-producer.sock");
+    // Windows: a private folder under the local app data, which the test
+    // overrides.
+    #[cfg(windows)]
     let socket = core_control::co_producer_socket_path(r.dir.path()).unwrap();
     let calls = r.sink.calls();
     assert!(

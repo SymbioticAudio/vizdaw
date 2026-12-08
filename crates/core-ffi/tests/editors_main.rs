@@ -18,6 +18,13 @@ fn main() {
     if std::env::args().any(|a| a == "--list") {
         return;
     }
+    // The `harness = false` form of `#[cfg_attr(windows, ignore)]`.
+    if cfg!(windows) {
+        println!(
+            "editors_main: ignored on Windows: plug-in editor windows on Windows are not covered yet (the test plug-in offers no Win32 editor)"
+        );
+        return;
+    }
     // As the app does at startup: this is the main thread (Windows cannot
     // tell by itself; elsewhere it does nothing).
     vizdaw_ffi::editor::mark_main_thread();
