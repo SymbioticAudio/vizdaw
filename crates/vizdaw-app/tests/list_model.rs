@@ -1065,3 +1065,106 @@ fn a_one_note_point_delete_is_named_delete_on_the_real_core() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].per_note().map(|(_, p)| *p), Some(bend));
 }
+
+#[test]
+fn per_note_insert_uses_the_cursor_note() {
+    use vizdaw_app::list::INSERT_NO_NOTE;
+    use vizdaw_ffi::events::PerNoteKindRow;
+    let (f, mut m) = per_note_model();
+    let target = m.list_target();
+    m.list_set_cursor(Some("e1".into()));
+    m.list_insert(Some(ListKind::PerNote));
+    assert!(m.status().is_none(), "{:?}", m.status());
+    assert_eq!(f.edits().len(), 1);
+    let Some(EditCommand::Event {
+        edit: EventEdit::Replace { event: 1, row },
+    }) = f.edits().last().cloned()
+    else {
+        panic!("not one replace of note 1");
+    };
+    assert_eq!(row.per_note.len(), 3);
+    assert_eq!(row.per_note[0].kind, PerNoteKindRow::PitchBend);
+    assert_eq!(
+        (row.per_note[0].offset, row.per_note[0].value),
+        (0, 0x8000_0000)
+    );
+    assert_eq!(ids(&m), ["e1", "p1.0", "p1.1", "p1.2", "e2", "p2.0"]);
+    assert_eq!(m.list().cursor(), Some("p1.0"));
+    assert_eq!(m.list().last_insert_kind(), ListKind::PerNote);
+    assert_eq!(m.list_target(), target, "the target stays");
+    assert!(m.list_row("p1.0").unwrap().per_note().is_some());
+
+    // From a per-note row of note 2.
+    m.list_set_cursor(Some("p2.0".into()));
+    m.list_insert(None);
+    assert_eq!(f.edits().len(), 2);
+    assert!(matches!(
+        f.edits().last(),
+        Some(EditCommand::Event {
+            edit: EventEdit::Replace { event: 2, .. }
+        })
+    ));
+    assert_eq!(m.list().cursor(), Some("p2.0"));
+
+    // Now taken: refused, nothing sent.
+    m.list_insert(None);
+    assert_eq!(f.edits().len(), 2);
+    assert_eq!(m.status(), Some(vizdaw_app::list::INSERT_BEND_TAKEN));
+
+    // From a CC row, and from nowhere.
+    let (f, mut m) = list_model(lane_target());
+    m.list_insert(Some(ListKind::Cc));
+    assert_eq!(f.edits().len(), 1);
+    m.list_insert(Some(ListKind::PerNote));
+    assert_eq!(f.edits().len(), 1);
+    assert_eq!(m.status(), Some(INSERT_NO_NOTE));
+    m.list_set_cursor(None);
+    m.list_insert(Some(ListKind::PerNote));
+    assert_eq!(f.edits().len(), 1);
+    assert_eq!(m.status(), Some(INSERT_NO_NOTE));
+}
+
+/// On the real core: Insert Per-Note is one undo step, the core's "Edit
+/// Event" (the spec names no other).
+#[test]
+fn a_per_note_insert_is_one_edit_event_step_on_the_real_core() {
+    use vizdaw_app::DocSession;
+    use vizdaw_ffi::edit::LaneEdit;
+    use vizdaw_ffi::events::EventKindRow;
+    let session = vizdaw_ffi::Session::new_empty().unwrap();
+    let mut m = DocumentModel::new(session.clone() as Arc<dyn DocSession>).unwrap();
+    let seq = m.snapshot().sequences[0].id;
+    assert!(m.edit(EditCommand::Lane {
+        edit: LaneEdit::Add {
+            seq,
+            name: "Keys".into(),
+            index: None,
+        },
+    }));
+    let lane = m.lane_rows(seq)[0].id;
+    let note = EventRow {
+        pitch: 60,
+        velocity: 0x8000,
+        duration: Q,
+        ..EventRow::blank(0, 0, EventKindRow::Note)
+    };
+    assert!(m.edit(EditCommand::Event {
+        edit: EventEdit::Insert {
+            seq,
+            lane,
+            events: vec![note],
+        },
+    }));
+    m.open_detail(
+        EditorTarget::Lane { seq, lane },
+        Some(DetailEditorKind::List),
+    );
+    let first = m.list_rows()[0].id().to_owned();
+    m.list_set_cursor(Some(first));
+    let step = m.snapshot().step;
+    m.list_insert(Some(ListKind::PerNote));
+    assert!(m.alert.is_none(), "{:?}", m.alert);
+    assert_eq!(m.snapshot().undo_label.as_deref(), Some("Edit Event"));
+    assert_eq!(m.snapshot().step, step + 1, "one undo step");
+    assert_eq!(m.list_rows().len(), 2);
+}

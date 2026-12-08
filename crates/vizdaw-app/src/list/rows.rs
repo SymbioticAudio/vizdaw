@@ -60,12 +60,13 @@ impl ListKind {
     ];
 
     /// What Insert offers.
-    pub const INSERTABLE: [ListKind; 11] = [
+    pub const INSERTABLE: [ListKind; 12] = [
         ListKind::Note,
         ListKind::Cc,
         ListKind::PitchBend,
         ListKind::ChannelPressure,
         ListKind::PolyPressure,
+        ListKind::PerNote,
         ListKind::Program,
         ListKind::SysEx,
         ListKind::Text,

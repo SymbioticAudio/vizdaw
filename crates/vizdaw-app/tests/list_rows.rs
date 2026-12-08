@@ -541,7 +541,7 @@ fn per_note_rows_obey_the_filter() {
     assert_eq!(ListKind::PerNote.event_kind(), None);
     assert!(ListKind::PerNote.is_midi());
     assert_eq!(ListKind::ALL[1], ListKind::PerNote);
-    assert!(!ListKind::INSERTABLE.contains(&ListKind::PerNote));
+    assert!(ListKind::INSERTABLE.contains(&ListKind::PerNote));
 }
 
 #[test]

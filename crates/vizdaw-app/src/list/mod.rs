@@ -14,8 +14,8 @@ pub use format::{
     ValueResolution, Velocity7, parse_position,
 };
 pub use model::{
-    FIRST_METER_STAYS, FIRST_TEMPO_STAYS, INSERT_METER_TAKEN, INSERT_NO_TRACK, INSERT_REFERENCE,
-    ListModel, ListPrefs, MapChange,
+    FIRST_METER_STAYS, FIRST_TEMPO_STAYS, INSERT_BEND_TAKEN, INSERT_METER_TAKEN, INSERT_NO_NOTE,
+    INSERT_NO_TRACK, INSERT_NOTE_EMPTY, INSERT_REFERENCE, ListModel, ListPrefs, MapChange,
 };
 pub use rows::{
     ListColumn, ListColumns, ListContext, ListFilter, ListInput, ListKind, ListLane, ListRow,

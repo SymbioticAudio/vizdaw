@@ -1137,3 +1137,39 @@ fn an_edit_keeps_duplicates_it_does_not_land_on() {
         [pn(REG74, 0, 1), pn(REG74, 0, 2), pn(BEND, 0, 3)]
     );
 }
+
+#[test]
+fn inserting_a_per_note_bend() {
+    use vizdaw_app::list::{INSERT_BEND_TAKEN, INSERT_NOTE_EMPTY};
+    let bend = pn(BEND, 0, 0x8000_0000);
+    let plain = EventRow {
+        duration: Q,
+        ..ev(1, BAR, EventKindRow::Note)
+    };
+    let (n, tick) = replaced_note(ListChange::Edit(ListInsert::per_note(&plain).unwrap(), BAR));
+    assert_eq!((n.per_note, tick), (vec![bend], BAR));
+
+    let taken = EventRow {
+        per_note: vec![bend],
+        ..plain.clone()
+    };
+    assert_eq!(ListInsert::per_note(&taken), Err(INSERT_BEND_TAKEN));
+
+    let empty = EventRow {
+        duration: 0,
+        ..plain.clone()
+    };
+    assert_eq!(ListInsert::per_note(&empty), Err(INSERT_NOTE_EMPTY));
+
+    let reg = pn(REG74, 0, 5);
+    let with_reg = EventRow {
+        per_note: vec![reg],
+        ..plain
+    };
+    let (n, _) = replaced_note(ListChange::Edit(
+        ListInsert::per_note(&with_reg).unwrap(),
+        BAR,
+    ));
+    assert_eq!(n.per_note.len(), 2);
+    assert!(n.per_note.contains(&reg) && n.per_note.contains(&bend));
+}

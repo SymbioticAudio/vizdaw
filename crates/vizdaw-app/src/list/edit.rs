@@ -26,6 +26,10 @@ impl ListEditError {
     }
 }
 
+pub const INSERT_NO_NOTE: &str = "There is no note to insert into: select a note first.";
+pub const INSERT_NOTE_EMPTY: &str = "A note with no length has no per-note values.";
+pub const INSERT_BEND_TAKEN: &str = "This note already has a per-note pitch bend at its start.";
+
 fn refuse<T>(message: impl Into<String>) -> std::result::Result<T, ListEditError> {
     Err(ListEditError(message.into()))
 }
@@ -706,6 +710,31 @@ impl ListInsert {
             _ => return None,
         }
         Some(r)
+    }
+
+    /// A per-note pitch bend at the start of `note` (centre value), as one
+    /// `Replace` of the note; the refusal text when it cannot be added.
+    pub fn per_note(note: &EventRow) -> std::result::Result<EditCommand, &'static str> {
+        if note.duration <= 0 {
+            return Err(INSERT_NOTE_EMPTY);
+        }
+        if note
+            .per_note
+            .iter()
+            .any(|p| p.kind == PerNoteKindRow::PitchBend && p.offset == 0)
+        {
+            return Err(INSERT_BEND_TAKEN);
+        }
+        match with_per_note(note, |points| {
+            points.push(PerNotePoint {
+                kind: PerNoteKindRow::PitchBend,
+                offset: 0,
+                value: 0x8000_0000,
+            });
+        }) {
+            ListChange::Edit(cmd, _) => Ok(cmd),
+            ListChange::Unchanged => Err(INSERT_BEND_TAKEN),
+        }
     }
 
     /// The command inserting `kind` at `tick`: into `lane` for events,

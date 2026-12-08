@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
-use vizdaw_ffi::events::EventKindRow;
+use vizdaw_ffi::events::{EventKindRow, PerNoteKindRow};
 use vizdaw_ffi::mixer::DestRow;
 use vizdaw_ffi::selection::SelectionRow;
 
@@ -36,6 +36,7 @@ pub struct ListPrefs {
 /// The statuses Insert and Delete leave (Swift's exact strings).
 pub const INSERT_REFERENCE: &str = "References and regions are made in the arrangement.";
 pub const INSERT_METER_TAKEN: &str = vizdaw_ffi::chores::METER_TAKEN;
+pub use super::edit::{INSERT_BEND_TAKEN, INSERT_NO_NOTE, INSERT_NOTE_EMPTY};
 pub const INSERT_NO_TRACK: &str = "There is no track to insert into.";
 pub const FIRST_TEMPO_STAYS: &str = "The first tempo change stays.";
 pub const FIRST_METER_STAYS: &str = "The first meter change stays.";
@@ -551,6 +552,10 @@ impl DocumentModel {
             self.say(INSERT_REFERENCE.into());
             return;
         }
+        if k == ListKind::PerNote {
+            self.list_insert_per_note(slot);
+            return;
+        }
         let tick = self.list_insert_tick(slot);
         let seq = t.seq();
         let lane = match t.lane() {
@@ -604,6 +609,44 @@ impl DocumentModel {
             if is_event {
                 self.list_select_in(slot, &[id]);
             }
+        }
+    }
+
+    /// Insert Per-Note: a pitch bend at the start of the cursor's note (or
+    /// of the note a per-note row belongs to). It edits a note, so the
+    /// list's target and lanes stay as they are.
+    fn list_insert_per_note(&mut self, slot: DetailSlot) {
+        let Some(note) = self
+            .list_cursor_row_in(slot)
+            .and_then(|r| r.note().cloned())
+        else {
+            self.say(INSERT_NO_NOTE.into());
+            return;
+        };
+        let cmd = match ListInsert::per_note(&note) {
+            Ok(cmd) => cmd,
+            Err(refusal) => {
+                self.say(refusal.into());
+                return;
+            }
+        };
+        if !self.edit(cmd) {
+            return;
+        }
+        if let Some(l) = self.editor.lists.get_mut(slot) {
+            l.last_insert_kind = ListKind::PerNote;
+        }
+        let made = self
+            .list_rows_in(slot)
+            .iter()
+            .find(|r| {
+                r.per_note().is_some_and(|(n, p)| {
+                    n.id == note.id && p.kind == PerNoteKindRow::PitchBend && p.offset == 0
+                })
+            })
+            .map(|r| r.id().to_owned());
+        if let Some(id) = made {
+            self.list_set_cursor_in(slot, Some(id));
         }
     }
 
