@@ -329,16 +329,27 @@ mod tests {
     use super::*;
     use core_control::transport::Listener;
     use std::io::Read;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    #[cfg(unix)]
     fn private_tmp() -> tempfile::TempDir {
         let d = tempfile::Builder::new()
             .prefix("vzm")
             .tempdir_in("/tmp")
             .unwrap();
         std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        d
+    }
+
+    /// A private folder under the temporary folder: the counterpart of
+    /// `chmod 700`.
+    #[cfg(windows)]
+    fn private_tmp() -> tempfile::TempDir {
+        let d = tempfile::Builder::new().prefix("vzm").tempdir().unwrap();
+        core_fsafe::make_private_dir(d.path()).unwrap();
         d
     }
 
@@ -434,7 +445,9 @@ mod tests {
     /// A support folder of another user's is never connected in, nor read
     /// a screenshot from, though vizdaw-mcp did not make it (release gate
     /// Task 5). Tests cannot give a folder away, so the check is asked
-    /// about a uid that is not its owner's.
+    /// about a uid that is not its owner's. (`folder_check` and uids are
+    /// Unix only; Windows has its own test below.)
+    #[cfg(unix)]
     #[test]
     fn foreign_owned_support_folder_is_refused() {
         let d = private_tmp();
@@ -453,9 +466,29 @@ mod tests {
         }
     }
 
+    /// Windows: a support folder of another user's (the system's own
+    /// Windows folder) is refused; a private one of this user's is not.
+    #[cfg(windows)]
     #[test]
+    fn foreign_owned_support_folder_is_refused() {
+        let d = private_tmp();
+        assert!(matches!(support_is_safe(d.path()), Ok(true)));
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        assert!(
+            matches!(support_is_safe(&system), Err(AppError::Unsafe(_))),
+            "{}",
+            system.display()
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Unix mode bits; on Windows the socket's folder is not the support folder (core-control tests the control folder)"
+    )]
     fn a_folder_others_can_write_is_refused() {
         let d = private_tmp();
+        #[cfg(unix)]
         std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o770)).unwrap();
         let mut app = App::new(d.path());
         let e = app.call("ping", serde_json::json!({})).unwrap_err();
@@ -467,7 +500,11 @@ mod tests {
         );
         let link = private_tmp();
         let at = link.path().join("support");
-        std::os::unix::fs::symlink(d.path(), &at).unwrap();
+        if !crate::test_support::test_symlink(d.path(), &at) {
+            eprintln!("{}", crate::test_support::NO_SYMLINK);
+            return;
+        }
+        #[cfg(unix)]
         std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let e = App::new(&at)
             .call("ping", serde_json::json!({}))
@@ -477,6 +514,7 @@ mod tests {
             App::new(&d.path().join("missing")).call("ping", serde_json::json!({})),
             Err(AppError::Unreachable)
         ));
+        #[cfg(unix)]
         assert_eq!(
             my_uid().unwrap(),
             std::fs::metadata(d.path()).unwrap().uid()

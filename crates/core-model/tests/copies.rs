@@ -2,6 +2,8 @@
 //! never replaces, has a safe name, and Save's pruning keeps every plug-in
 //! state a copy names.
 
+mod support;
+
 use core_model::command::{Command, RoutingCmd, apply};
 use core_model::document::{DestKind, Document};
 use core_model::error::ModelError;
@@ -158,7 +160,10 @@ fn symlinked_copies_folder_is_refused() {
         std::fs::create_dir_all(&elsewhere).unwrap();
         let at = pkg.join(linked);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+        if !support::test_symlink(&elsewhere, &at) {
+            eprintln!("{}", support::NO_SYMLINK);
+            return;
+        }
         let e = write_copy(&doc, &pkg, STAMP, "Tidy Up").unwrap_err();
         assert!(e.to_string().contains("is a link"), "{linked}: {e}");
         assert_eq!(

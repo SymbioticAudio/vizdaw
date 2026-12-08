@@ -367,8 +367,9 @@ fn screenshot_returns_an_image() {
         r["content"][0],
         json!({"type": "image", "mimeType": "image/png", "data": vizdaw_mcp::base64::encode(PNG)})
     );
+    let shots = fake_app::screenshot_dir(d.path());
     assert!(
-        !d.path().join("screenshot-1.png").exists(),
+        !shots.join("screenshot-1.png").exists(),
         "the screenshot file is deleted"
     );
     // A path outside the support folder is refused and left alone.
@@ -382,8 +383,11 @@ fn screenshot_returns_an_image() {
     assert!(is_error(&r), "{r}");
     assert_eq!(std::fs::read(&other).unwrap(), b"keep");
     // So is a link with a screenshot's name in the folder.
-    let link = d.path().join("screenshot-77.png");
-    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let link = shots.join("screenshot-77.png");
+    if !fake_app::test_symlink(&other, &link) {
+        eprintln!("{}", fake_app::NO_SYMLINK);
+        return;
+    }
     std::thread::sleep(Duration::from_millis(1100));
     app.script(Answer::ScreenshotAt(link.clone()));
     let r = m.call("screenshot", json!({}));
@@ -616,13 +620,20 @@ fn it_will_not_start_without_an_absolute_roaming_folder() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Unix mode bits; on Windows the socket's folder is the control folder, which core-control's tests check"
+)]
 fn it_will_not_connect_in_a_folder_others_can_write() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let d = support_dir();
     let app = FakeApp::start(d.path());
     let mut m = Mcp::spawn(d.path());
+    #[cfg(unix)]
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o770)).unwrap();
     let r = m.call("track_new_audio", json!({}));
+    #[cfg(unix)]
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(is_error(&r), "{r}");
     assert!(text(&r).contains("can be written by other users"), "{r}");
@@ -1331,10 +1342,7 @@ fn notes_tools_reach_the_app() {
     assert!(!is_error(&r));
     let r = m.call("add_note", json!({"text": "Kept the kick dry."}));
     assert!(!is_error(&r), "{r}");
-    let parent = tempfile::Builder::new()
-        .prefix("vzx")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let parent = fake_app::short_tmp("vzx");
     let r = m.call(
         "export_folder",
         json!({"what": "stems", "parent": parent.path()}),
@@ -1818,10 +1826,7 @@ fn export_reaches_the_app() {
     );
     // A summary adds a Report line.
     app.script(exported(1, json!("2 tracks, 0 problems")));
-    let parent = tempfile::Builder::new()
-        .prefix("vzx")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let parent = fake_app::short_tmp("vzx");
     let r = m.call(
         "export",
         json!({"what": "dawproject", "parent": parent.path()}),

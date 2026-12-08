@@ -316,14 +316,16 @@ mod tests {
 
     /// Over a file, a link or an empty folder (which `rename` replaces),
     /// the rename is refused and both stay.
-    #[cfg(unix)]
     #[test]
     fn a_rename_never_replaces() {
         let dir = tempfile::tempdir().unwrap();
         let p = |n: &str| dir.path().join(n);
         fs::write(p("a"), b"a").unwrap();
         fs::write(p("b"), b"b").unwrap();
-        std::os::unix::fs::symlink("nowhere", p("link")).unwrap();
+        if !crate::test_support::test_symlink("nowhere", p("link")) {
+            eprintln!("{}", crate::test_support::NO_SYMLINK);
+            return;
+        }
         fs::create_dir(p("empty")).unwrap();
         fs::create_dir(p("folder")).unwrap();
         for to in ["b", "link"] {

@@ -215,8 +215,14 @@ fn midi_file_info_refuses_hostile_paths() {
         .unwrap();
     let not_midi = write(dir.path(), "notes.mid", b"hello, this is text");
     let (a, b) = (dir.path().join("a.mid"), dir.path().join("b.mid"));
-    std::os::unix::fs::symlink(&b, &a).unwrap();
-    std::os::unix::fs::symlink(&a, &b).unwrap();
+    if !common::test_symlink(&b, &a) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
+    if !common::test_symlink(&a, &b) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let mut paths = vec![
         String::new(),
         "relative.mid".to_string(),
@@ -457,8 +463,14 @@ fn hostile_import_paths_are_refused() {
         .status()
         .is_ok_and(|s| s.success());
     let (a, b) = (p.join("a.mid"), p.join("b.mid"));
-    std::os::unix::fs::symlink(&b, &a).unwrap();
-    std::os::unix::fs::symlink(&a, &b).unwrap();
+    if !common::test_symlink(&b, &a) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
+    if !common::test_symlink(&a, &b) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let huge = p.join("huge.mid");
     std::fs::File::create(&huge)
         .unwrap()
@@ -558,7 +570,10 @@ fn hostile_export_paths_are_refused() {
     for target in [pkg.clone(), other.clone()] {
         let link = dir.path().join("link");
         let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        if !common::test_symlink(&target, &link) {
+            eprintln!("{}", common::NO_SYMLINK);
+            return;
+        }
         let r = s.export_midi(smf_req(seq, text(&link.join("x.mid"))));
         assert!(is_model(&r), "{target:?}: {r:?}");
         let r = s.export_midi_clip(clip_req(seq, vec![lane], text(&link.join("x.midi2"))));
@@ -1016,7 +1031,10 @@ fn clip_names_come_from_the_core() {
     assert!(r.taken.is_empty());
     // A file, and a dangling link, take their names.
     std::fs::write(dir.path().join(want[2]), b"mine").unwrap();
-    std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join(want[0])).unwrap();
+    if !common::test_symlink(dir.path().join("gone"), dir.path().join(want[0])) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let r = names(all.clone(), dir.path());
     assert_eq!(r.taken, vec![want[0], want[2]]);
     // The names agree with the export's own refusal.

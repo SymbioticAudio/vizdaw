@@ -2,6 +2,8 @@
 //! command classes, the allow-list, plans, tokens, request names, the
 //! never-replace path check and the filtered `commands.list`.
 
+mod support;
+
 use core_control::co_producer::{
     self, MAX_PLAN, Output, PREVIEWABLE, Planned, admit, canonical, check_output, effective_class,
     output,
@@ -865,16 +867,21 @@ fn assert_refused(path: &Path, rule: Output) {
 
 #[test]
 fn outward_paths_never_replace() {
-    use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let mid = Output::NewFile(&["mid"]);
     let existing = dir.join("old.mid");
     std::fs::write(&existing, b"MThd").unwrap();
     let link = dir.join("link.mid");
-    symlink(&existing, &link).unwrap();
+    if !support::test_symlink(&existing, &link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let dangling = dir.join("dangling.mid");
-    symlink(dir.join("nowhere.mid"), &dangling).unwrap();
+    if !support::test_symlink(dir.join("nowhere.mid"), &dangling) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let folder = dir.join("folder.mid");
     std::fs::create_dir(&folder).unwrap();
     std::fs::create_dir(dir.join("a")).unwrap();
@@ -883,9 +890,15 @@ fn outward_paths_never_replace() {
     let upper = dir.join("Other.VIZDAW");
     std::fs::create_dir(&upper).unwrap();
     let into_package = dir.join("x");
-    symlink(&package, &into_package).unwrap();
+    if !support::test_symlink(&package, &into_package) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let dir_link = dir.join("dirlink");
-    symlink(dir, &dir_link).unwrap();
+    if !support::test_symlink(dir, &dir_link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     for p in [
         existing.clone(),
         link,
@@ -974,7 +987,10 @@ fn outward_paths_never_replace() {
     // "already there" check, since a final `/` or `/.` makes the system
     // follow a link (a dangling one into a package, or a folder link).
     let pkg_target = dir.join("pkg_dangle.mid");
-    symlink(package.join("target.mid"), &pkg_target).unwrap();
+    if !support::test_symlink(package.join("target.mid"), &pkg_target) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let with = |p: &Path, tail: &str| std::path::PathBuf::from(format!("{}{tail}", p.display()));
     for (p, rule) in [
         (with(&pkg_target, "/"), mid),
@@ -1213,7 +1229,6 @@ fn export(params: Value) -> Result<(), ControlError> {
 
 #[test]
 fn export_folder_parent_is_checked() {
-    use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let plain = dir.join("Exports");
@@ -1221,13 +1236,19 @@ fn export_folder_parent_is_checked() {
     let file = dir.join("a.txt");
     std::fs::write(&file, b"x").unwrap();
     let link = dir.join("link");
-    symlink(&plain, &link).unwrap();
+    if !support::test_symlink(&plain, &link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let package = dir.join("X.vizdaw");
     std::fs::create_dir_all(package.join("Media")).unwrap();
     let upper = dir.join("x.VIZDAW");
     std::fs::create_dir_all(upper.join("sub")).unwrap();
     let linked_parent = dir.join("up");
-    symlink(&upper, &linked_parent).unwrap();
+    if !support::test_symlink(&upper, &linked_parent) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let s = |p: &Path| p.to_str().unwrap().to_string();
     for (parent, reason) in [
         ("Exports".to_string(), "absolute"),
@@ -2118,7 +2139,6 @@ fn chore_export(params: Value) -> Result<(), ControlError> {
 
 #[test]
 fn export_refuses_hostile_input() {
-    use std::os::unix::fs::symlink;
     for (params, sentence) in [
         (
             json!({"what": "selection"}),
@@ -2172,7 +2192,10 @@ fn export_refuses_hostile_input() {
     let file = dir.join("a.txt");
     std::fs::write(&file, b"x").unwrap();
     let link = dir.join("link");
-    symlink(&plain, &link).unwrap();
+    if !support::test_symlink(&plain, &link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let package = dir.join("X.vizdaw");
     std::fs::create_dir_all(package.join("Media")).unwrap();
     let s = |p: &Path| p.to_str().unwrap().to_string();

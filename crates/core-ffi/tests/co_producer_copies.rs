@@ -379,6 +379,7 @@ fn mkfifo(p: &Path) {
 /// a plug-in state or the copy's `project.json` that is a link or a FIFO
 /// is never followed or waited on (release gate Task 5).
 #[test]
+#[cfg_attr(windows, ignore = "makes FIFOs with mkfifo; Windows has no FIFOs")]
 fn copy_that_is_a_fifo_or_link_is_refused() {
     let _g = serial();
     let dir = tempfile::tempdir().unwrap();
@@ -389,7 +390,10 @@ fn copy_that_is_a_fifo_or_link_is_refused() {
 
     // A media file that is a link: not copied, a problem line.
     std::fs::remove_file(&media).unwrap();
-    std::os::unix::fs::symlink(&secret, &media).unwrap();
+    if !common::test_symlink(&secret, &media) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let c = open_copy_soon(&copy).unwrap();
     let file = PathBuf::from(c.media_file(c.media().unwrap()[0].id).unwrap());
     assert_ne!(
@@ -410,7 +414,10 @@ fn copy_that_is_a_fifo_or_link_is_refused() {
     let media_dir = media.parent().unwrap().to_path_buf();
     let moved = dir.path().join("moved-media");
     std::fs::rename(&media_dir, &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, &media_dir).unwrap();
+    if !common::test_symlink(&moved, &media_dir) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let c = open_copy_soon(&copy).unwrap();
     let problems = c.idle().unwrap().problems;
     assert!(
@@ -443,6 +450,9 @@ fn copy_that_is_a_fifo_or_link_is_refused() {
     let e = open_copy_soon(&copy).unwrap_err();
     assert!(!e.to_string().is_empty());
     std::fs::remove_file(&pj).unwrap();
-    std::os::unix::fs::symlink(&kept, &pj).unwrap();
+    if !common::test_symlink(&kept, &pj) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     assert!(open_copy_soon(&copy).is_err(), "the link was followed");
 }

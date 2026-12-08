@@ -518,23 +518,33 @@ fn open_refuses_what_is_not_a_regular_file() {
         Err(IoError::Refused(_))
     ));
 
-    let fifo = dir.path().join("fifo.dawproject");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(made.success());
-    assert!(matches!(
-        ZipReader::open(&fifo, &limits),
-        Err(IoError::Refused(_))
-    ));
+    // FIFOs are Unix only.
+    #[cfg(unix)]
+    {
+        let fifo = dir.path().join("fifo.dawproject");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(matches!(
+            ZipReader::open(&fifo, &limits),
+            Err(IoError::Refused(_))
+        ));
+    }
 
     let (a, b) = (
         dir.path().join("a.dawproject"),
         dir.path().join("b.dawproject"),
     );
-    std::os::unix::fs::symlink(&b, &a).unwrap();
-    std::os::unix::fs::symlink(&a, &b).unwrap();
+    if !common::test_symlink(&b, &a) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
+    if !common::test_symlink(&a, &b) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     assert!(ZipReader::open(&a, &limits).is_err());
 
     // Not a ZIP at all.

@@ -91,7 +91,6 @@ fn appending_never_rewrites() {
     assert_eq!(text_of(&p), "# Song\n\n## entry three\n");
 }
 
-#[cfg(unix)]
 #[test]
 fn hostile_notes_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -100,7 +99,10 @@ fn hostile_notes_files() {
     std::fs::create_dir(&home).unwrap();
     let target = dir.path().join("target.txt");
     std::fs::write(&target, "target\n").unwrap();
-    std::os::unix::fs::symlink(&target, home.join(NOTES_FILE)).unwrap();
+    if !common::test_symlink(&target, home.join(NOTES_FILE)) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     assert_eq!(notes::read(&home, "S").unwrap_err().to_string(), NOT_PLAIN);
     assert_eq!(
         notes::append(&home, "S", "## x\n").unwrap_err().to_string(),
@@ -690,7 +692,6 @@ fn export_folder_uses_parent_then_memory_then_the_song() {
     u.close().unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn remembered_folders_are_checked_again() {
     let _g = serial();
@@ -716,7 +717,10 @@ fn remembered_folders_are_checked_again() {
     let real = dir.path().join("real");
     std::fs::create_dir(&real).unwrap();
     let link = dir.path().join("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    if !common::test_symlink(&real, &link) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let mut t = text_of(&notes_file);
     t.push_str(&format!("- Export folder: {}\n", link.display()));
     std::fs::write(&notes_file, t).unwrap();

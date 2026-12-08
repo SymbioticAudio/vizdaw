@@ -1293,12 +1293,12 @@ fn rules_max_beats() -> i64 {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "makes a FIFO with mkfifo; Windows has no FIFOs")]
 fn external_media() {
     // A FIFO, a directory, a symlink loop and a URL are never read: the
     // package opens without looking at them, each stays an `AudioRef` for
     // the job, `needed_bytes` counts nothing for them, and the job makes them
     // offline.
-    use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("pipe.wav");
     assert!(
@@ -1311,8 +1311,14 @@ fn external_media() {
     let folder = dir.path().join("folder.wav");
     std::fs::create_dir(&folder).unwrap();
     let (a, b) = (dir.path().join("loop-a.wav"), dir.path().join("loop-b.wav"));
-    symlink(&b, &a).unwrap();
-    symlink(&a, &b).unwrap();
+    if !common::test_symlink(&b, &a) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
+    if !common::test_symlink(&a, &b) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let url = "http://x/a.wav";
     let paths = [
         fifo.to_str().unwrap().to_owned(),

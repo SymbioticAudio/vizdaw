@@ -1,3 +1,5 @@
+mod common;
+
 use core_io::IoError;
 use core_io::limits::Limits;
 use core_io::read::read_regular;
@@ -448,6 +450,15 @@ fn summary_line_counts_audio_files_after_tracks() {
 fn free_folder_numbers_past_anything_taken() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path();
+    // One case is a link: without the privilege to make one, skip.
+    #[cfg(windows)]
+    {
+        if !common::test_symlink("nowhere", p.join("link-probe")) {
+            eprintln!("{}", common::NO_SYMLINK);
+            return;
+        }
+        std::fs::remove_file(p.join("link-probe")).unwrap();
+    }
     let name = "Song for another DAW";
     assert_eq!(free_folder(p, name).unwrap(), p.join(name));
     // An undotted "<name>.partial" is someone else's: it does not count.
@@ -457,7 +468,7 @@ fn free_folder_numbers_past_anything_taken() {
     let taken: [&dyn Fn(&std::path::Path); 4] = [
         &|q| std::fs::create_dir(q.join(name)).unwrap(),
         &|q| std::fs::write(q.join(name), b"x").unwrap(),
-        &|q| std::os::unix::fs::symlink(q.join("nowhere"), q.join(name)).unwrap(),
+        &|q| assert!(common::test_symlink(q.join("nowhere"), q.join(name))),
         &|q| {
             let stale = core_media::export::partial_path(&q.join(name));
             std::fs::create_dir(stale).unwrap();

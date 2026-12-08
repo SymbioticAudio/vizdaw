@@ -5,6 +5,7 @@
 use core_control::client::{CallError, Client};
 use core_control::request::{Command, CrashAnswer, RecoveryAnswers};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,12 +21,22 @@ use vizdaw_ffi::{
 
 const LONG: Duration = Duration::from_secs(20);
 
+#[cfg(unix)]
 fn private_dir() -> tempfile::TempDir {
     let d = tempfile::Builder::new()
         .prefix("vzf")
         .tempdir_in("/tmp")
         .unwrap();
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    d
+}
+
+/// A private directory under the temporary folder: the counterpart of
+/// `chmod 700`.
+#[cfg(windows)]
+fn private_dir() -> tempfile::TempDir {
+    let d = tempfile::Builder::new().prefix("vzf").tempdir().unwrap();
+    core_fsafe::make_private_dir(d.path()).unwrap();
     d
 }
 

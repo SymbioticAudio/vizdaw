@@ -12,6 +12,7 @@ use core_control::{Command, ControlError};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +30,7 @@ pub const PNG: &[u8] = &[
 ];
 
 /// A private support folder under `/tmp` (socket paths are short).
+#[cfg(unix)]
 pub fn support_dir() -> tempfile::TempDir {
     let d = tempfile::Builder::new()
         .prefix("vzm")
@@ -36,6 +38,45 @@ pub fn support_dir() -> tempfile::TempDir {
         .unwrap();
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     d
+}
+
+/// A private support folder under the temporary folder: the counterpart
+/// of `chmod 700`.
+#[cfg(windows)]
+pub fn support_dir() -> tempfile::TempDir {
+    let d = tempfile::Builder::new().prefix("vzm").tempdir().unwrap();
+    core_fsafe::make_private_dir(d.path()).unwrap();
+    d
+}
+
+/// A short-named temporary folder: under `/tmp` on Unix, under the
+/// temporary folder on Windows.
+pub fn short_tmp(prefix: &str) -> tempfile::TempDir {
+    #[cfg(unix)]
+    {
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+    #[cfg(windows)]
+    {
+        tempfile::Builder::new().prefix(prefix).tempdir().unwrap()
+    }
+}
+
+/// The folder VizDAW's screenshots are in for the test whose support
+/// folder is `support`: the support folder on Unix, the socket's control
+/// folder on Windows.
+pub fn screenshot_dir(support: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        support.to_path_buf()
+    }
+    #[cfg(windows)]
+    {
+        socket(support).parent().unwrap().to_path_buf()
+    }
 }
 
 /// The Co-Producer socket in `support`.
@@ -318,3 +359,51 @@ impl Drop for DroppingApp {
         self.stop();
     }
 }
+
+/// Makes `link` a symbolic link to `target`, for a test that needs one.
+///
+/// - **Unix:** `symlink`; a failure panics.
+/// - **Windows:** `symlink_dir` when `target` (read from `link`'s folder
+///   when relative) is a folder, else `symlink_file`. Without the
+///   privilege to make links (no Developer Mode, not elevated) Windows
+///   refuses with `ERROR_PRIVILEGE_NOT_HELD`: this returns `false` and the
+///   test skips itself (it prints why and returns). Any other failure
+///   panics.
+pub fn test_symlink(
+    target: impl AsRef<std::path::Path>,
+    link: impl AsRef<std::path::Path>,
+) -> bool {
+    let (target, link) = (target.as_ref(), link.as_ref());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).unwrap();
+        true
+    }
+    #[cfg(windows)]
+    {
+        /// `ERROR_PRIVILEGE_NOT_HELD`.
+        const NO_PRIVILEGE: i32 = 1314;
+        let resolved = match link.parent() {
+            Some(dir) if target.is_relative() => dir.join(target),
+            _ => target.to_path_buf(),
+        };
+        let made = if resolved.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        };
+        match made {
+            Ok(()) => true,
+            Err(e) if e.raw_os_error() == Some(NO_PRIVILEGE) => false,
+            Err(e) => panic!(
+                "symbolic link {} -> {}: {e}",
+                link.display(),
+                target.display()
+            ),
+        }
+    }
+}
+
+/// What a test prints when [`test_symlink`] returns `false`.
+pub const NO_SYMLINK: &str =
+    "skipped: Windows refused to make a symbolic link (no privilege: Developer Mode is off)";

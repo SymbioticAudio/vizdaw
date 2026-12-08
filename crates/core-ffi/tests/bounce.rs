@@ -1073,6 +1073,7 @@ fn clipped_samples_are_reported() {
 
 /// Ruling 3, pre-flight I4, M6, M7: each is `Model`, and nothing is written.
 #[test]
+#[cfg_attr(windows, ignore = "makes a read-only folder with Unix permission bits")]
 fn hostile_bounce_requests_are_refused() {
     let _g = serial();
     let p = project(|_, _, _| {});
@@ -1086,6 +1087,9 @@ fn hostile_bounce_requests_are_refused() {
     // A folder this process cannot write (final review m3). Root writes
     // anywhere, so those cases are left out when the effective user is
     // root (re-review n2): a file this process creates is owned by it.
+    #[cfg(windows)]
+    let root = false;
+    #[cfg(unix)]
     let root = {
         use std::os::unix::fs::MetadataExt;
         let probe = d.join("uid-probe");
@@ -1096,10 +1100,7 @@ fn hostile_bounce_requests_are_refused() {
     };
     let ro = d.join("ro");
     std::fs::create_dir(&ro).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-    }
+    common::set_mode(&ro, 0o555).unwrap();
     // A folder so deep that a file fits 1024 bytes and its partial does not.
     let mut deep = d.to_path_buf();
     while deep.as_os_str().len() < 1024 - 250 {
@@ -1304,10 +1305,7 @@ fn hostile_bounce_requests_are_refused() {
             assert!(e.to_string().contains("outside the project"), "{what}: {e}");
         }
     }
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::set_mode(&ro, 0o755).unwrap();
     assert_eq!(names(d), before, "nothing was written");
     assert!(names(&ro).is_empty() && names(&deeper).is_empty());
     assert_eq!(names(&deep).len(), 1, "only the deeper folder");

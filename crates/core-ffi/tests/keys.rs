@@ -313,6 +313,7 @@ fn a_key_press_reads_as_its_chord() {
 /// `keys.load` of a device or a FIFO is refused at once; it neither hangs
 /// nor reads without bound (final review, Task 5 M4).
 #[test]
+#[cfg_attr(windows, ignore = "makes a FIFO with mkfifo; Windows has no FIFOs")]
 fn loading_a_device_or_a_fifo_is_refused_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("pipe.vizkeys");

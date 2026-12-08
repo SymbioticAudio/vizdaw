@@ -931,6 +931,7 @@ mod control {
     use core_control::registry::ArgValue;
     use core_control::request::{Command, ExportWhat};
     use serde_json::json;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
     use vizdaw_ffi::co_producer::{CoProducerRequestRow, PreviewRow};
@@ -1208,12 +1209,22 @@ mod control {
         );
     }
 
+    #[cfg(unix)]
     fn private_dir() -> tempfile::TempDir {
         let d = tempfile::Builder::new()
             .prefix("vzc")
             .tempdir_in("/tmp")
             .unwrap();
         std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        d
+    }
+
+    /// A private directory under the temporary folder: the counterpart of
+    /// `chmod 700`.
+    #[cfg(windows)]
+    fn private_dir() -> tempfile::TempDir {
+        let d = tempfile::Builder::new().prefix("vzc").tempdir().unwrap();
+        core_fsafe::make_private_dir(d.path()).unwrap();
         d
     }
 

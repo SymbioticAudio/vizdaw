@@ -137,8 +137,10 @@ fn real_editor(dir: &Path) -> PathBuf {
 
 /// An executable shell script at `path` running `body`.
 fn script(path: &Path, body: &str) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -153,6 +155,10 @@ fn relative_to_cwd(target: &Path) -> String {
 // Ports of `T/ExternalCommandsTests.swift`.
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "its real editor is a Unix shell script (a macOS .app); a Windows .exe editor is not covered yet"
+)]
 fn external_commands_check_their_arguments() {
     let mut r = demo();
     r.editor(ExternalEditorChoice::Stub);
@@ -480,6 +486,10 @@ fn the_editor_preference_is_kept() {
 /// Review Focus 4: what is not an application is refused before
 /// anything is written.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "its real editor is a Unix shell script (a macOS .app); a Windows .exe editor is not covered yet"
+)]
 fn editor_app_refuses_what_is_not_an_application() {
     use ExternalEditorChoice as C;
     assert_eq!(
@@ -568,6 +578,10 @@ fn until_not_busy(mut start: impl FnMut() -> Result<(), VizError>) {
 
 /// Review Focus 4: the copy is one argument and no shell reads it.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "runs a /bin/sh script as the editor; launching a Windows editor is not covered yet"
+)]
 fn the_live_opener_passes_one_argument_and_no_shell() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out");
@@ -632,6 +646,10 @@ fn the_live_opener_passes_one_argument_and_no_shell() {
 /// copy's names, on the document whose opener launched it only
 /// (controller decision 3).
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "runs a /bin/sh script as the editor; launching a Windows editor is not covered yet"
+)]
 fn a_late_open_failure_stays_on_its_document() {
     let dir = tempfile::tempdir().unwrap();
     let editor = dir.path().join("Fails");

@@ -5,8 +5,8 @@ mod common;
 use common::{is_tone, sine};
 use core_media::caf::{CafReader, CafWriter, WriteMode};
 use core_media::export::{
-    Container, ExportFormat, PcmWriter, check_destination, check_folder, edit_copy_name, export,
-    partial_path, write_partial, write_span,
+    Container, ExportFormat, PcmWriter, check_destination, edit_copy_name, export, partial_path,
+    write_partial, write_span,
 };
 use core_media::import::{CafImporter, FileImporter, MediaImporter};
 use core_model::format::BitDepth;
@@ -686,6 +686,7 @@ fn hostile_exports_are_refused() {
     // SAFETY: `geteuid` takes no arguments and cannot fail.
     #[cfg(unix)]
     if unsafe { libc::geteuid() } != 0 {
+        use core_media::export::check_folder;
         use std::os::unix::fs::PermissionsExt;
         let ro = d.path().join("ro");
         std::fs::create_dir(&ro).unwrap();

@@ -24,9 +24,30 @@ use vizdaw_ffi::session::CopiesSizeRow;
 use vizdaw_ffi::stand_ins::StandIn;
 
 const SUPPORT: &str = "/tmp/vizdaw-co-producer-settings-test";
+#[cfg(unix)]
 const SOCKET: &str = "/tmp/vizdaw-co-producer-settings-test/co-producer.sock";
+/// Windows: the socket is in the local `VizDAW\control` folder
+/// (`core_control::co_producer_socket_path`), under this test process's
+/// own per-user folders.
+#[cfg(windows)]
+const SOCKET: WindowsSocket = WindowsSocket;
+
+#[cfg(windows)]
+struct WindowsSocket;
+
+#[cfg(windows)]
+impl std::fmt::Display for WindowsSocket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        vizdaw_app::testing::isolate_user_folders();
+        let p = core_control::co_producer_socket_path(Path::new(SUPPORT)).unwrap();
+        write!(f, "{}", p.display())
+    }
+}
 
 fn settings(prefs: &mut Prefs, sink: &FakeSink) -> CoProducerSettings {
+    // Windows: the socket's folder is under the test's own per-user
+    // folders, never the user's profile.
+    vizdaw_app::testing::isolate_user_folders();
     CoProducerSettings::new(
         prefs,
         PathBuf::from(SUPPORT),
@@ -662,6 +683,7 @@ fn the_kinds_never_cross() {
 }
 
 fn settings_with(store: MemoryApprovalStore) -> CoProducerSettings {
+    vizdaw_app::testing::isolate_user_folders();
     let mut prefs = Prefs::in_memory();
     CoProducerSettings::new(
         &mut prefs,
@@ -866,19 +888,32 @@ fn the_memory_store_says_memory() {
     assert_eq!(MemoryApprovalStore::new().kind(), "memory");
 }
 
-#[cfg(unix)]
 #[test]
 fn make_private_refuses_and_sets_0700() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("a/b");
     assert_eq!(make_private(&dir), None);
-    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&dir), 0o700);
-    // Again, on a folder that is looser: tightened.
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(make_private(&dir), None);
-    assert_eq!(mode(&dir), 0o700);
+    #[cfg(unix)]
+    {
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        // Again, on a folder that is looser: tightened.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(make_private(&dir), None);
+        assert_eq!(mode(&dir), 0o700);
+    }
+    // Windows: a private access list; a folder made with the usual
+    // (inherited) one is narrowed to it.
+    #[cfg(windows)]
+    {
+        core_fsafe::verify_private_dir(&dir).unwrap();
+        let open = tmp.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        assert_eq!(make_private(&open), None);
+        core_fsafe::verify_private_dir(&open).unwrap();
+    }
     // A file in the way is said, not hidden.
     let file = tmp.path().join("f");
     std::fs::write(&file, b"x").unwrap();

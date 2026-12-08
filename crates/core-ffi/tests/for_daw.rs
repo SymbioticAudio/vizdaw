@@ -547,7 +547,10 @@ fn a_second_export_numbers_the_folder() {
     );
     assert_eq!(snapshot(&one), before, "the first folder is untouched");
     assert_eq!(listing(&one), listed);
-    std::os::unix::fs::symlink(p.out.join("nowhere"), p.out.join(format!("{FOLDER} 3"))).unwrap();
+    if !common::test_symlink(p.out.join("nowhere"), p.out.join(format!("{FOLDER} 3"))) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let fourth = export(&p, req(&p));
     assert_eq!(
         fourth.written,
@@ -734,6 +737,10 @@ fn check_writes_nothing_and_names_the_folder() {
 /// Spec §10's hostile rows: refused at once (`Model`) or failed in the
 /// job with a sentence naming the path; never `Internal`, nothing written.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "makes a FIFO with mkfifo and uses /dev/zero, which Windows lacks"
+)]
 fn hostile_requests_are_refused() {
     let _g = serial();
     let p = project(0, |b, _| {
@@ -817,8 +824,14 @@ fn hostile_requests_are_refused() {
             .success()
     );
     let (a, b) = (base.join("loop a"), base.join("loop b"));
-    std::os::unix::fs::symlink(&b, &a).unwrap();
-    std::os::unix::fs::symlink(&a, &b).unwrap();
+    if !common::test_symlink(&b, &a) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
+    if !common::test_symlink(&a, &b) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let other = base.join("Other.vizdaw").join("inside");
     std::fs::create_dir_all(&other).unwrap();
     let listed = listing(&base);

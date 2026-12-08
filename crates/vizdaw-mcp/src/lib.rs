@@ -20,6 +20,8 @@ pub mod app;
 pub mod base64;
 pub mod recipes;
 pub mod rpc;
+#[cfg(test)]
+mod test_support;
 pub mod tools;
 pub mod views;
 
@@ -1393,6 +1395,7 @@ fn other_song() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
 
     /// The default folder is the app's Co-Producer folder on each
@@ -1433,6 +1436,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn private_tmp() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::Builder::new()
@@ -1443,17 +1447,30 @@ mod tests {
         d
     }
 
+    /// A private folder under the temporary folder: the counterpart of
+    /// `chmod 700`.
+    #[cfg(windows)]
+    fn private_tmp() -> tempfile::TempDir {
+        let d = tempfile::Builder::new().prefix("vzs").tempdir().unwrap();
+        core_fsafe::make_private_dir(d.path()).unwrap();
+        d
+    }
+
     /// A link, a FIFO or a folder with a screenshot's name is refused and
     /// left alone; opening never follows the link and never blocks on the
     /// FIFO (release gate Task 5).
     #[test]
+    #[cfg_attr(windows, ignore = "makes a FIFO with mkfifo; Windows has no FIFOs")]
     fn screenshot_symlink_is_refused() {
         let d = private_tmp();
         let elsewhere = private_tmp();
         let target = elsewhere.path().join("secret.png");
         std::fs::write(&target, b"keep").unwrap();
         let link = d.path().join("screenshot-1.png");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        if !crate::test_support::test_symlink(&target, &link) {
+            eprintln!("{}", crate::test_support::NO_SYMLINK);
+            return;
+        }
         let e = take_screenshot(d.path(), &link).unwrap_err();
         assert!(e.contains("not its own screenshot file"), "{e}");
         assert!(std::fs::symlink_metadata(&link).is_ok(), "the link is left");
@@ -1497,7 +1514,9 @@ mod tests {
     /// A final `/` or a `.` part makes the system follow a final link that
     /// `symlink_metadata` and `parent` would not see: the support folder
     /// and the screenshot path must be in normal form (release gate
-    /// Task 5, as the developer socket's export paths are).
+    /// Task 5, as the developer socket's export paths are). (`folder_check`
+    /// and uids are Unix only.)
+    #[cfg(unix)]
     #[test]
     fn trailing_slash_path_is_refused() {
         let d = private_tmp();

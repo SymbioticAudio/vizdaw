@@ -1039,6 +1039,7 @@ fn an_in_place_relink_never_adopts_an_unapplied_jobs_file() {
 /// is refused at once (a FIFO would block the job forever), and later
 /// jobs still run.
 #[test]
+#[cfg_attr(windows, ignore = "makes a FIFO with mkfifo; Windows has no FIFOs")]
 fn non_regular_files_are_refused_promptly() {
     let dir = tempfile::tempdir().unwrap();
     let src = caf(

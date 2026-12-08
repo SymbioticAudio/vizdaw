@@ -79,6 +79,8 @@ pub mod synth;
 #[cfg(not(target_os = "macos"))]
 pub mod synth_sinks;
 pub mod templates;
+#[cfg(test)]
+mod test_support;
 pub mod tracks;
 #[cfg(unix)]
 pub mod trash_xdg;

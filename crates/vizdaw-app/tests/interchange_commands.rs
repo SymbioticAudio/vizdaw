@@ -1100,7 +1100,10 @@ fn a_merge_refuses_hostile_arguments() {
     let package = dir.path().join("Open.vizdaw");
     std::fs::create_dir(&package).unwrap();
     let link = dir.path().join("Link.vizdaw");
-    std::os::unix::fs::symlink(&package, &link).unwrap();
+    if !support::test_symlink(&package, &link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let plain = dir.path().join("x.vizdaw");
     std::fs::write(&plain, "not a package").unwrap();
     let open = check_merge_project(&package.display().to_string(), true).unwrap_err();

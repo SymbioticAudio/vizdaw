@@ -1228,13 +1228,20 @@ mod tests {
     /// since a final `/` or `/.` makes the write follow a link (a dangling
     /// one into a package), which the link and "exists" checks miss.
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "spells Unix paths ('/', '/.', '//'); the Windows path forms are not covered yet"
+    )]
     fn dest_path_refuses_paths_not_in_normal_form() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let pkg = dir.join("Song.vizdaw");
         std::fs::create_dir(&pkg).unwrap();
         let dangle = dir.join("dangle.mid");
-        std::os::unix::fs::symlink(pkg.join("target.mid"), &dangle).unwrap();
+        if !crate::test_support::test_symlink(pkg.join("target.mid"), &dangle) {
+            eprintln!("{}", crate::test_support::NO_SYMLINK);
+            return;
+        }
         let d = dir.display();
         for s in [
             format!("{}/", dangle.display()),
