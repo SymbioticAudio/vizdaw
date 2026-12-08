@@ -348,8 +348,9 @@ impl ListEditor {
 }
 
 /// Whether `now` is still the row `began` was: the same event, the same
-/// per-note point (its note, index and kind), or the same map entry
-/// (kind, place and value).
+/// per-note point (its note, kind and offset: one point per kind and
+/// offset, as the cursor finds it again; an index shifts when a point is
+/// added before it), or the same map entry (kind, place and value).
 fn same_row(now: &ListSource, began: &ListSource) -> bool {
     match (now, began) {
         (ListSource::Event { row: a, .. }, ListSource::Event { row: b, .. }) => a.id == b.id,
@@ -361,9 +362,10 @@ fn same_row(now: &ListSource, began: &ListSource) -> bool {
                 note: b, index: j, ..
             },
         ) => {
-            a.id == b.id
-                && i == j
-                && a.per_note.get(*i).map(|p| p.kind) == b.per_note.get(*j).map(|p| p.kind)
+            let place = |n: &vizdaw_ffi::events::EventRow, k: usize| {
+                n.per_note.get(k).map(|p| (p.kind, p.offset))
+            };
+            a.id == b.id && place(a, *i).is_some() && place(a, *i) == place(b, *j)
         }
         _ => now == began,
     }
@@ -1515,26 +1517,38 @@ impl DocumentWindow {
         let text = e.input.read(cx).text().to_owned();
         let changed = commit && text != e.original;
         let (row, column) = (e.row.clone(), e.column);
-        self.with_model(cx, |d| {
+        let same = self.with_model(cx, |d| {
             d.end_text_editing(&owner(column));
             // The row must still be the one the edit began on (an event by
-            // its ID; a map row by its kind, tick and value): else the
-            // edit ends unsaved.
+            // its ID; a per-note point by its note, kind and offset; a map
+            // row by its kind, tick and value): else the edit ends unsaved.
             let same = d
                 .list_row_in(slot, &row)
                 .is_some_and(|r| same_row(&r.source, &e.source));
-            if changed && same {
-                d.list_commit_in(slot, &text, &row, column);
-            }
+            let committed = changed && same && d.list_commit_in(slot, &text, &row, column);
+            (same, committed)
         });
+        // A committed per-note point can re-sort under another ID: the
+        // cursor follows it. A row no longer the edit's opens nothing.
+        let row = match (&e.source, same) {
+            (_, Some((false, _)) | None) => None,
+            (ListSource::PerNote { .. }, Some((true, true))) => self
+                .read_model(cx, |d| {
+                    d.list_in(slot).and_then(|l| l.cursor().map(str::to_owned))
+                })
+                .flatten()
+                .or(Some(row)),
+            (_, Some((true, _))) => Some(row),
+        };
         let table = self.list_editor.focus.clone();
         match movement {
             Movement::Tab | Movement::BackTab => {
                 let next = {
                     let app = self.app().clone();
                     let s = app.read(cx);
+                    let row = row.as_deref();
                     s.store.document(self.doc()).and_then(|d| {
-                        let r = d.list_row_in(slot, &row)?;
+                        let r = d.list_row_in(slot, row?)?;
                         let columns = d.list_columns_in(slot);
                         let at = columns.iter().position(|&c| c == column)?;
                         let order: Vec<ListColumn> = if movement == Movement::Tab {
@@ -1545,8 +1559,8 @@ impl DocumentWindow {
                         order.into_iter().find(|&c| ListText::editable(&r, c))
                     })
                 };
-                match next {
-                    Some(c) => self.begin_list_cell(&row, c, window, cx),
+                match next.zip(row) {
+                    Some((c, row)) => self.begin_list_cell(&row, c, window, cx),
                     None => self.focus_list_table(window, cx),
                 }
             }

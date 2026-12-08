@@ -1167,3 +1167,109 @@ fn the_show_and_insert_menus_offer_per_note(cx: &mut TestAppContext) {
     }
     assert!(s.find("button", "Insert Per-Note").is_some());
 }
+
+/// Refreshes the document from the fake as a background change would (an
+/// undo, or another view's edit).
+fn refresh(s: &mut Setup) {
+    let mut snap = s.fake.snap();
+    snap.version += 1;
+    s.fake.set_idle(Some(snap));
+    s.update_model(|d| {
+        d.idle();
+    });
+}
+
+/// A point of the same kind added before the edited one while its field
+/// is open: `p1.1` now names that point, so Return writes nothing (and
+/// the other point stays as it was).
+#[gpui::test]
+fn a_per_note_edit_under_a_shifted_index_writes_nothing_elsewhere(cx: &mut TestAppContext) {
+    use vizdaw_ffi::events::{PerNoteKindRow, PerNotePoint};
+    let mut s = list_on(cx, per_note_fake());
+    s.begin("p1.1", ListColumn::Data2);
+    assert_eq!(s.editing(), Some(("p1.1".into(), ListColumn::Data2)));
+    s.type_text("110");
+    let mut shifted = per_note_c4();
+    shifted.per_note.insert(
+        1,
+        PerNotePoint {
+            kind: PerNoteKindRow::Registered { index: 74 },
+            offset: 100,
+            value: 0x1234_5678,
+        },
+    );
+    s.fake
+        .set_events(3, 31, vec![shifted, note_row(2, 15_360, 64)]);
+    refresh(&mut s);
+    s.keys("enter");
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    assert!(s.fake.edit_alls().is_empty(), "{:?}", s.fake.edit_alls());
+    assert_eq!(s.editing(), None);
+    assert!(s.transport_keys());
+}
+
+/// Tab after a per-note Position edit that re-sorts the point past
+/// another: the next field opens on the moved point's row, not on the
+/// row its old ID names now.
+#[gpui::test]
+fn tab_after_a_per_note_move_follows_the_moved_point(cx: &mut TestAppContext) {
+    let mut s = list_on(cx, per_note_fake());
+    s.begin("p1.0", ListColumn::Position);
+    // The bend at 0 goes to 1.1.720, past Registered 74 at 1.1.480.
+    s.type_text("1.1.720");
+    s.keys("tab");
+    assert_eq!(s.fake.edits().len(), 1, "{:?}", s.fake.edits());
+    let moved = replaced_c4(&s);
+    let bend = moved
+        .per_note
+        .iter()
+        .position(|p| p.kind == vizdaw_ffi::events::PerNoteKindRow::PitchBend)
+        .unwrap();
+    assert_eq!(bend, 1, "the bend re-sorts after the registered point");
+    let id = format!("p1.{bend}");
+    assert_eq!(s.editing(), Some((id, ListColumn::Data1)));
+    let row = s
+        .rows()
+        .into_iter()
+        .find(|r| r.label.starts_with("Per-Note Pitch Bend"))
+        .unwrap();
+    assert!(s.cell(&row.label, "Data 1").focused, "{:?}", row.label);
+}
+
+/// A per-note row edits Position, Data 1 and Data 2; every other column
+/// is read-only.
+#[gpui::test]
+fn a_per_note_row_edits_only_position_and_data(cx: &mut TestAppContext) {
+    let mut s = list_on(cx, per_note_fake());
+    for t in ["End", "Release Velocity", "SMPTE"] {
+        s.click("button", "Columns");
+        s.click("menuitem", t);
+    }
+    let cells: Vec<(String, String)> = s
+        .cells(REG_ROW)
+        .into_iter()
+        .map(|c| (c.label, c.role))
+        .collect();
+    let role = |column: &str| {
+        cells
+            .iter()
+            .find(|(l, _)| l == column)
+            .map(|(_, r)| r.as_str())
+            .unwrap_or_else(|| panic!("no {column} in {cells:?}"))
+    };
+    for c in ["Position", "Data 1", "Data 2"] {
+        assert_eq!(role(c), "textfield", "{c} edits");
+    }
+    for c in [
+        "End",
+        "Length",
+        "Kind",
+        "Destination",
+        "Release",
+        "SMPTE",
+        "Mute",
+    ] {
+        assert_eq!(role(c), "text", "{c} is read-only");
+    }
+    assert_eq!(cells.len(), 10, "{cells:?}");
+}
