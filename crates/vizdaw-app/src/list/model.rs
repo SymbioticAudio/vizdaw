@@ -472,11 +472,39 @@ impl DocumentModel {
     }
 
     /// The cursor stays on the edited row: an event keeps its ID (and
-    /// becomes the selection); a map row is found again by kind and tick.
+    /// becomes the selection); a per-note row is found again by its note,
+    /// its per-note kind and tick (its index shifts when points re-sort),
+    /// and its note becomes the selection; a map row is found again by
+    /// kind and tick.
     fn list_follow(&mut self, slot: DetailSlot, r: &ListRow, tick: i64) {
         if r.event().is_some() {
             self.list_set_cursor_in(slot, Some(r.id().to_owned()));
             self.list_select_in(slot, &[r.id().to_owned()]);
+        } else if let ListSource::PerNote { note: old, .. } = &r.source {
+            let rows = self.list_rows_in(slot);
+            let mine = |x: &&ListRow| {
+                x.kind() == ListKind::PerNote
+                    && x.note().is_some_and(|n| n.id == old.id)
+                    && x.tick() == tick
+            };
+            // The edited point is the one at `tick` the old note did not
+            // hold; one point per kind and offset makes it unique.
+            let found = rows
+                .iter()
+                .filter(mine)
+                .find(|x| x.per_note().is_some_and(|(_, p)| !old.per_note.contains(p)))
+                .or_else(|| {
+                    let kind = r.per_note().map(|(_, p)| p.kind);
+                    rows.iter()
+                        .filter(mine)
+                        .find(|x| x.per_note().map(|(_, p)| p.kind) == kind)
+                })
+                .or_else(|| rows.iter().find(mine));
+            if let Some(found) = found {
+                let id = found.id().to_owned();
+                self.list_set_cursor_in(slot, Some(id.clone()));
+                self.list_select_in(slot, &[id]);
+            }
         } else if let Some(found) = self
             .list_rows_in(slot)
             .iter()
@@ -750,9 +778,15 @@ impl DocumentModel {
                 lanes.push(l);
             }
         }
+        // A per-note row stands for its note; each event once.
+        let mut seen = HashSet::new();
         let events = chosen
             .iter()
-            .filter_map(|r| r.event().map(|e| e.id))
+            .filter_map(|r| match &r.source {
+                ListSource::PerNote { note, .. } => Some(note.id),
+                _ => r.event().map(|e| e.id),
+            })
+            .filter(|id| seen.insert(*id))
             .collect();
         self.set_selection(SelectionRow {
             time_range: None,

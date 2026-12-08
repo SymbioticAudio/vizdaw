@@ -592,3 +592,13 @@ fn a_note_with_two_thousand_points_builds_quickly() {
     }
     assert_eq!(rows[2_001].id(), "e1");
 }
+
+#[test]
+fn an_old_filter_without_per_note_shows_per_note_rows() {
+    let old: ListFilter = serde_json::from_str(r#"{"hiddenKinds":["cc","tempo"]}"#).unwrap();
+    assert!(!old.hidden_kinds.contains(&ListKind::PerNote));
+    let rows = per_note_rows(None, &old);
+    assert_eq!(ids(&rows), ["e1", "p1.1", "p1.0", "p1.2", "e2"]);
+    let none: ListFilter = serde_json::from_str("{}").unwrap();
+    assert_eq!(ids(&per_note_rows(None, &none)).len(), 5);
+}

@@ -833,3 +833,105 @@ fn value_resolution_is_a_list_preference() {
     assert_eq!(m.list().builds(), before + 1);
     assert_eq!(m.list_context().values, ValueResolution::Full);
 }
+
+/// Note 1 at 0, two beats, with Registered 74 at half a beat and a bend
+/// at a beat; note 2 at a beat with Registered 74 at half a beat.
+fn per_note_model() -> (Arc<FakeSession>, DocumentModel) {
+    use vizdaw_ffi::events::{PerNoteKindRow, PerNotePoint};
+    let f = Arc::new(roll_fake());
+    let reg = PerNoteKindRow::Registered { index: 74 };
+    let one = EventRow {
+        duration: 2 * Q,
+        per_note: vec![
+            PerNotePoint {
+                kind: reg,
+                offset: Q / 2,
+                value: 11,
+            },
+            PerNotePoint {
+                kind: PerNoteKindRow::PitchBend,
+                offset: Q,
+                value: 0x8000_0000,
+            },
+        ],
+        ..support::note_row(1, 0, 60)
+    };
+    let two = EventRow {
+        per_note: vec![PerNotePoint {
+            kind: reg,
+            offset: Q / 2,
+            value: 22,
+        }],
+        ..support::note_row(2, Q, 64)
+    };
+    f.set_events(3, 31, vec![one, two]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(lane_target(), Some(DetailEditorKind::List));
+    (f, m)
+}
+
+#[test]
+fn per_note_edits_follow_and_select_the_note() {
+    let (f, mut m) = per_note_model();
+    assert_eq!(ids(&m), ["e1", "p1.0", "p1.1", "e2", "p2.0"]);
+    // Registered 74 moves to beat 2, where note 1's bend is: it re-sorts
+    // to index 1, and the cursor finds it by note, kind and tick.
+    assert!(m.list_commit("1.2", "p1.0", ListColumn::Position));
+    assert!(matches!(
+        f.edits().last(),
+        Some(EditCommand::Event {
+            edit: EventEdit::Replace { event: 1, .. }
+        })
+    ));
+    assert_eq!(ids(&m), ["e1", "p1.0", "p1.1", "e2", "p2.0"]);
+    assert_eq!(m.list_rows()[2].tick(), Q);
+    assert_eq!(m.list().cursor(), Some("p1.1"), "the moved point");
+    assert_eq!(m.selection().events, [1], "its note is selected");
+    // Note 2's point moves to beat 2 too: the cursor stays with note 2,
+    // not note 1's points at the same tick.
+    assert!(m.list_commit("1.2", "p2.0", ListColumn::Position));
+    assert_eq!(m.list().cursor(), Some("p2.0"));
+    assert_eq!(m.list_row("p2.0").unwrap().tick(), Q);
+    assert_eq!(m.selection().events, [2]);
+    // A controller change lands on the same tick as the bend; the cursor
+    // follows the edited point, not the bend.
+    assert!(m.list_commit("a 3", "p1.1", ListColumn::Data1));
+    let cursor = m.list().cursor().unwrap().to_owned();
+    let (_, p) = m
+        .list_row(&cursor)
+        .unwrap()
+        .per_note()
+        .map(|(n, p)| (n.id, *p))
+        .unwrap();
+    assert_eq!(
+        p.kind,
+        vizdaw_ffi::events::PerNoteKindRow::Assignable { index: 3 }
+    );
+
+    // Deleting points of two notes is one "Delete" step of two Replaces.
+    m.list_delete(&s(&["p1.0", "p2.0"]));
+    let alls = f.edit_alls();
+    assert_eq!(alls.len(), 1);
+    assert_eq!(alls[0].0, "Delete");
+    let replaced: Vec<u64> = alls[0]
+        .1
+        .iter()
+        .map(|c| match c {
+            EditCommand::Event {
+                edit: EventEdit::Replace { event, .. },
+            } => *event,
+            other => panic!("not a replace: {other:?}"),
+        })
+        .collect();
+    assert_eq!(replaced, [1, 2]);
+}
+
+#[test]
+fn selecting_per_note_rows_selects_their_notes() {
+    let (_f, mut m) = per_note_model();
+    m.list_select(&s(&["p1.0"]));
+    assert_eq!(m.selection().events, [1]);
+    assert_eq!(m.selection().lanes, [LaneRef { seq: 3, lane: 31 }]);
+    m.list_select(&s(&["e1", "p1.0", "p1.1", "p2.0"]));
+    assert_eq!(m.selection().events, [1, 2], "each note once");
+}
