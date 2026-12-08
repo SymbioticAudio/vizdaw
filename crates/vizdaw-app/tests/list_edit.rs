@@ -582,6 +582,7 @@ fn insert_defaults_and_delete_commands() {
 
 #[test]
 fn hostile_text_never_traps() {
+    use vizdaw_app::list::ValueResolution;
     let c = context();
     let r = note_row_at(0);
     let tempo = ListRow::new(ListSource::Tempo {
@@ -601,10 +602,16 @@ fn hostile_text_never_traps() {
         "inf",
         "1e400",
         "9223372036854775807",
+        "-0",
+        "+5",
     ] {
-        for col in ListColumn::ALL {
-            let _ = ListEdit::commit(text, col, &r, &c);
-            let _ = ListEdit::commit(text, col, &tempo, &c);
+        for mode in ValueResolution::ALL {
+            let mut c = c.clone();
+            c.values = mode;
+            for col in ListColumn::ALL {
+                let _ = ListEdit::commit(text, col, &r, &c);
+                let _ = ListEdit::commit(text, col, &tempo, &c);
+            }
         }
     }
 }
@@ -682,4 +689,80 @@ fn typing_a_percent_replaces_the_value() {
         commit("50", ListColumn::Data2, &bare),
         ListChange::Unchanged
     );
+}
+
+fn replaced_row(ch: ListChange) -> EventRow {
+    match ch {
+        ListChange::Edit(
+            EditCommand::Event {
+                edit: EventEdit::Replace { row, .. },
+            },
+            _,
+        ) => row,
+        other => panic!("not a replace: {other:?}"),
+    }
+}
+
+#[test]
+fn full_resolution_typing_writes_exact_values() {
+    use vizdaw_app::list::ValueResolution;
+    let mut c = context();
+    c.values = ValueResolution::Full;
+    let note = note_row_at(0);
+    let r = replaced_row(commit_in("40000", ListColumn::Data2, &note, &c));
+    assert_eq!(r.velocity, 40000);
+    let cc = event_row(EventRow {
+        value2: 7,
+        ..ev(2, 0, EventKindRow::Cc)
+    });
+    let r = replaced_row(commit_in("4294967295", ListColumn::Data2, &cc, &c));
+    assert_eq!(r.value, 4_294_967_295);
+    let bend = event_row(ev(3, 0, EventKindRow::PitchBend));
+    let r = replaced_row(commit_in("-1", ListColumn::Data2, &bend, &c));
+    assert_eq!(r.value, 0x7FFF_FFFF);
+    assert_eq!(
+        message_in("65536", ListColumn::Data2, &note, &c).as_deref(),
+        Some("Velocity must be 0 to 65535.")
+    );
+    assert_eq!(
+        message_in("4294967296", ListColumn::Data2, &cc, &c).as_deref(),
+        Some("The value must be 0 to 4294967295.")
+    );
+}
+
+#[test]
+fn untouched_values_keep_every_bit() {
+    use vizdaw_app::list::ValueResolution;
+    use vizdaw_ffi::events::{PerNoteKindRow, PerNotePoint};
+    let original = EventRow {
+        pitch: 60,
+        velocity: 0x8123,
+        release_velocity: 0x4567,
+        duration: Q,
+        per_note: vec![PerNotePoint {
+            kind: PerNoteKindRow::Registered { index: 1 },
+            offset: 10,
+            value: 0xDEAD_BEEF,
+        }],
+        ..ev(1, 0, EventKindRow::Note)
+    };
+    let row = event_row(original.clone());
+    for mode in ValueResolution::ALL {
+        let mut c = context();
+        c.values = mode;
+        for col in [ListColumn::Data2, ListColumn::Release] {
+            let shown = ListText::cell(&row, col, &c);
+            assert_eq!(commit_in(&shown, col, &row, &c), ListChange::Unchanged);
+        }
+        let r = replaced_row(commit_in("D4", ListColumn::Data1, &row, &c));
+        assert_eq!(r.pitch, 62);
+        assert_eq!(r.velocity, original.velocity);
+        assert_eq!(r.release_velocity, original.release_velocity);
+        assert_eq!(r.per_note, original.per_note);
+    }
+    let c = context();
+    let r = replaced_row(commit_in("65", ListColumn::Data2, &row, &c));
+    assert_eq!(r.velocity, Velocity7::up(65));
+    assert_eq!(r.release_velocity, 0x4567);
+    assert_eq!(r.per_note, original.per_note);
 }

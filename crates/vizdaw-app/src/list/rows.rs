@@ -11,9 +11,7 @@ use vizdaw_ffi::events::{
     EventKindRow, EventRow, MarkerRow, MeterEntryRow, SequenceInfo, TempoPointRow, TextKindRow,
 };
 
-use super::format::{
-    Bbu, Bend14, DurationText, KeyName, PitchName, Smpte, Value7, ValueResolution, Velocity7,
-};
+use super::format::{Bbu, DurationText, KeyName, PitchName, Smpte, ValueResolution};
 use crate::arrangement::{bar_at, beat_ticks};
 use crate::strip_chart::{percent, short_title};
 
@@ -641,10 +639,10 @@ impl ListText {
                 _ => String::new(),
             },
             ListColumn::Data1 => Self::data1(r, c),
-            ListColumn::Data2 => Self::data2(r),
+            ListColumn::Data2 => Self::data2(r, c),
             ListColumn::Release => match r.event() {
                 Some(e) if e.kind == EventKindRow::Note => {
-                    Velocity7::of(e.release_velocity).to_string()
+                    c.values.velocity(e.release_velocity).to_string()
                 }
                 _ => String::new(),
             },
@@ -689,17 +687,17 @@ impl ListText {
         }
     }
 
-    fn data2(r: &ListRow) -> String {
+    fn data2(r: &ListRow, c: &ListContext) -> String {
         match &r.source {
             ListSource::Tempo { point, .. } => if point.ramp { "ramp" } else { "jump" }.into(),
             ListSource::Meter { entry, .. } => KeyName::name(entry.sharps, entry.minor),
             ListSource::Marker { marker, .. } => marker.name.clone(),
             ListSource::Event { row: e, .. } => match e.kind {
-                EventKindRow::Note => Velocity7::of(e.velocity).to_string(),
+                EventKindRow::Note => c.values.velocity(e.velocity).to_string(),
                 EventKindRow::Cc | EventKindRow::ChannelPressure | EventKindRow::PolyPressure => {
-                    Value7::of(e.value).to_string()
+                    c.values.value(e.value).to_string()
                 }
-                EventKindRow::PitchBend => Bend14::of(e.value).to_string(),
+                EventKindRow::PitchBend => c.values.bend(e.value).to_string(),
                 EventKindRow::Program if e.value2 < 0 => String::new(),
                 EventKindRow::Program => format!("{}:{}", e.value2 / 128, e.value2 % 128),
                 EventKindRow::SysEx => {
@@ -783,10 +781,10 @@ impl ListText {
             return format!(
                 "Note {}, {at}, velocity {}",
                 Self::data1(r, c),
-                Self::data2(r)
+                Self::data2(r, c)
             );
         }
-        let d: Vec<String> = [Self::data1(r, c), Self::data2(r)]
+        let d: Vec<String> = [Self::data1(r, c), Self::data2(r, c)]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect();

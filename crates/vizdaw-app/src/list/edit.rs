@@ -175,11 +175,14 @@ impl ListEdit {
                 Ok(Self::replace(e, |n| n.duration = d))
             }
             ListColumn::Release => {
-                let v = Self::number(t, 0, 127, "Release velocity")?;
-                if Velocity7::of(e.release_velocity) == v {
+                let (lo, hi) = c.values.velocity_range();
+                let v = Self::number(t, lo, hi, "Release velocity")?;
+                if c.values.velocity(e.release_velocity) == v {
                     return Ok(ListChange::Unchanged);
                 }
-                Ok(Self::replace(e, |n| n.release_velocity = Velocity7::up(v)))
+                Ok(Self::replace(e, |n| {
+                    n.release_velocity = c.values.velocity_up(v)
+                }))
             }
             ListColumn::Mute => {
                 let on = match t.to_lowercase().as_str() {
@@ -226,7 +229,7 @@ impl ListEdit {
                 ))
             }
             ListColumn::Data1 => Self::data1(t, e),
-            ListColumn::Data2 => Self::data2(t, e),
+            ListColumn::Data2 => Self::data2(t, e, c),
             ListColumn::Kind | ListColumn::Lane => Ok(ListChange::Unchanged),
         }
     }
@@ -263,28 +266,35 @@ impl ListEdit {
         }
     }
 
-    fn data2(t: &str, e: &EventRow) -> Result<ListChange> {
+    fn data2(t: &str, e: &EventRow, c: &ListContext) -> Result<ListChange> {
         match e.kind {
             EventKindRow::Note => {
-                let v = Self::number(t, 0, 127, "Velocity")?;
-                if Velocity7::of(e.velocity) == v {
+                let (lo, hi) = c.values.velocity_range();
+                let v = Self::number(t, lo, hi, "Velocity")?;
+                if c.values.velocity(e.velocity) == v {
                     return Ok(ListChange::Unchanged);
                 }
-                Ok(Self::replace(e, |n| n.velocity = Velocity7::up(v)))
+                Ok(Self::replace(e, |n| n.velocity = c.values.velocity_up(v)))
             }
             EventKindRow::Cc | EventKindRow::ChannelPressure | EventKindRow::PolyPressure => {
-                let v = Self::number(t, 0, 127, "The value")?;
-                if Value7::of(e.value) == v {
+                let (lo, hi) = c.values.value_range();
+                let v = Self::number(t, lo, hi, "The value")?;
+                if c.values.value(e.value) == v {
                     return Ok(ListChange::Unchanged);
                 }
-                Ok(Self::replace(e, |n| n.value = i64::from(Value7::up(v))))
+                Ok(Self::replace(e, |n| {
+                    n.value = i64::from(c.values.value_up(v))
+                }))
             }
             EventKindRow::PitchBend => {
-                let v = Self::number(t, -8192, 8191, "Pitch bend")?;
-                if Bend14::of(e.value) == v {
+                let (lo, hi) = c.values.bend_range();
+                let v = Self::number(t, lo, hi, "Pitch bend")?;
+                if c.values.bend(e.value) == v {
                     return Ok(ListChange::Unchanged);
                 }
-                Ok(Self::replace(e, |n| n.value = i64::from(Bend14::up(v))))
+                Ok(Self::replace(e, |n| {
+                    n.value = i64::from(c.values.bend_up(v))
+                }))
             }
             EventKindRow::Program => {
                 if t.is_empty() || t == "-" {

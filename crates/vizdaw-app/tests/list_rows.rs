@@ -356,3 +356,46 @@ fn building_rows_for_a_hundred_thousand_events_is_quick() {
         start.elapsed()
     );
 }
+
+#[test]
+fn full_resolution_cells() {
+    use vizdaw_app::list::ValueResolution;
+    let mut c = context();
+    c.values = ValueResolution::Full;
+    let row = |e: EventRow| ListRow::event_row(LANE_A, e);
+    let cell = |r: &ListRow, col| ListText::cell(r, col, &c);
+    let note = row(EventRow {
+        pitch: 60,
+        velocity: 0x8123,
+        release_velocity: 0x4000,
+        ..ev(1, 0, EventKindRow::Note)
+    });
+    assert_eq!(cell(&note, ListColumn::Data2), "33059");
+    assert_eq!(cell(&note, ListColumn::Release), "16384");
+    assert_eq!(
+        ListText::summary(&note, &c),
+        "Note C4, bar 1 beat 1, velocity 33059"
+    );
+    let cc = row(EventRow {
+        value2: 7,
+        value: i64::from(u32::MAX),
+        ..ev(2, 0, EventKindRow::Cc)
+    });
+    assert_eq!(cell(&cc, ListColumn::Data1), "7");
+    assert_eq!(cell(&cc, ListColumn::Data2), "4294967295");
+    let bend = |v: i64| {
+        row(EventRow {
+            value: v,
+            ..ev(3, 0, EventKindRow::PitchBend)
+        })
+    };
+    assert_eq!(cell(&bend(0x8000_0000), ListColumn::Data2), "0");
+    assert_eq!(cell(&bend(0), ListColumn::Data2), "-2147483648");
+    let prog = row(EventRow {
+        value: 5,
+        value2: 130,
+        ..ev(4, 0, EventKindRow::Program)
+    });
+    assert_eq!(cell(&prog, ListColumn::Data1), "5");
+    assert_eq!(cell(&prog, ListColumn::Data2), "1:2");
+}
