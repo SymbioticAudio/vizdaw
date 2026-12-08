@@ -8,7 +8,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use vizdaw_ffi::edit::{LaneRef, ViewFilterRow};
 use vizdaw_ffi::events::{
-    EventKindRow, EventRow, MarkerRow, MeterEntryRow, SequenceInfo, TempoPointRow, TextKindRow,
+    EventKindRow, EventRow, MarkerRow, MeterEntryRow, PerNoteKindRow, PerNotePoint, SequenceInfo,
+    TempoPointRow, TextKindRow,
 };
 
 use super::format::{Bbu, DurationText, KeyName, PitchName, Smpte, ValueResolution};
@@ -21,6 +22,8 @@ use crate::strip_chart::{percent, short_title};
 #[serde(rename_all = "camelCase")]
 pub enum ListKind {
     Note,
+    /// A note's per-note controller values (rows under the note).
+    PerNote,
     Cc,
     PitchBend,
     ChannelPressure,
@@ -38,8 +41,9 @@ pub enum ListKind {
 
 impl ListKind {
     /// Every kind, in Swift's order.
-    pub const ALL: [ListKind; 14] = [
+    pub const ALL: [ListKind; 15] = [
         ListKind::Note,
+        ListKind::PerNote,
         ListKind::Cc,
         ListKind::PitchBend,
         ListKind::ChannelPressure,
@@ -83,7 +87,9 @@ impl ListKind {
             ListKind::Reference => EventKindRow::Reference,
             ListKind::AudioRegion => EventKindRow::AudioRegion,
             ListKind::Automation => EventKindRow::Automation,
-            ListKind::Tempo | ListKind::Meter | ListKind::Marker => return None,
+            ListKind::PerNote | ListKind::Tempo | ListKind::Meter | ListKind::Marker => {
+                return None;
+            }
         })
     }
 
@@ -92,6 +98,7 @@ impl ListKind {
         matches!(
             self,
             ListKind::Note
+                | ListKind::PerNote
                 | ListKind::Cc
                 | ListKind::PitchBend
                 | ListKind::ChannelPressure
@@ -104,6 +111,7 @@ impl ListKind {
     pub fn title(self) -> &'static str {
         match self {
             ListKind::Note => "Note",
+            ListKind::PerNote => "Per-Note",
             ListKind::Cc => "Controller",
             ListKind::PitchBend => "Pitch Bend",
             ListKind::ChannelPressure => "Channel Pressure",
@@ -124,6 +132,7 @@ impl ListKind {
     pub fn name(self) -> &'static str {
         match self {
             ListKind::Note => "note",
+            ListKind::PerNote => "perNote",
             ListKind::Cc => "cc",
             ListKind::PitchBend => "pitchBend",
             ListKind::ChannelPressure => "channelPressure",
@@ -374,10 +383,47 @@ impl ListColumns {
 #[allow(clippy::large_enum_variant)] // most rows are events; boxing would allocate per row
 #[derive(Debug, Clone, PartialEq)]
 pub enum ListSource {
-    Event { lane: LaneRef, row: EventRow },
-    Tempo { index: usize, point: TempoPointRow },
-    Meter { index: usize, entry: MeterEntryRow },
-    Marker { index: usize, marker: MarkerRow },
+    Event {
+        lane: LaneRef,
+        row: EventRow,
+    },
+    Tempo {
+        index: usize,
+        point: TempoPointRow,
+    },
+    Meter {
+        index: usize,
+        entry: MeterEntryRow,
+    },
+    Marker {
+        index: usize,
+        marker: MarkerRow,
+    },
+    /// Point `index` of `note.per_note`. A note's per-note rows share one
+    /// `Arc` of the note.
+    PerNote {
+        lane: LaneRef,
+        note: Arc<EventRow>,
+        index: usize,
+    },
+}
+
+/// The Kind column's text for a per-note controller.
+pub fn per_note_title(kind: PerNoteKindRow) -> &'static str {
+    match kind {
+        PerNoteKindRow::PitchBend => "Per-Note Pitch Bend",
+        PerNoteKindRow::Registered { .. } => "Per-Note Registered",
+        PerNoteKindRow::Assignable { .. } => "Per-Note Assignable",
+    }
+}
+
+/// Per-note rows under one note: bend, then registered, then assignable.
+fn per_note_order(kind: PerNoteKindRow) -> u8 {
+    match kind {
+        PerNoteKindRow::PitchBend => 0,
+        PerNoteKindRow::Registered { .. } => 1,
+        PerNoteKindRow::Assignable { .. } => 2,
+    }
 }
 
 /// One row of a list editor.
@@ -394,6 +440,7 @@ impl ListRow {
             ListSource::Tempo { index, .. } => format!("t{index}"),
             ListSource::Meter { index, .. } => format!("m{index}"),
             ListSource::Marker { index, .. } => format!("k{index}"),
+            ListSource::PerNote { note, index, .. } => format!("p{}.{index}", note.id),
         };
         ListRow { id, source }
     }
@@ -403,7 +450,7 @@ impl ListRow {
     }
 
     /// Events keep their ID across edits (`e<id>`); map rows are numbered
-    /// (`t<i>`, `m<i>`, `k<i>`).
+    /// (`t<i>`, `m<i>`, `k<i>`); per-note rows are `p<note id>.<index>`.
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -414,6 +461,9 @@ impl ListRow {
             ListSource::Tempo { point, .. } => point.tick,
             ListSource::Meter { entry, .. } => entry.tick,
             ListSource::Marker { marker, .. } => marker.tick,
+            ListSource::PerNote { note, index, .. } => note
+                .tick
+                .saturating_add(note.per_note.get(*index).map_or(0, |p| p.offset)),
         }
     }
 
@@ -423,6 +473,7 @@ impl ListRow {
             ListSource::Tempo { .. } => ListKind::Tempo,
             ListSource::Meter { .. } => ListKind::Meter,
             ListSource::Marker { .. } => ListKind::Marker,
+            ListSource::PerNote { .. } => ListKind::PerNote,
         }
     }
 
@@ -435,9 +486,31 @@ impl ListRow {
 
     pub fn lane(&self) -> Option<LaneRef> {
         match &self.source {
-            ListSource::Event { lane, .. } => Some(*lane),
+            ListSource::Event { lane, .. } | ListSource::PerNote { lane, .. } => Some(*lane),
             _ => None,
         }
+    }
+
+    /// A per-note row's note and point.
+    pub fn per_note(&self) -> Option<(&EventRow, &PerNotePoint)> {
+        match &self.source {
+            ListSource::PerNote { note, index, .. } => Some((note, note.per_note.get(*index)?)),
+            _ => None,
+        }
+    }
+
+    /// A note row's event, or a per-note row's note.
+    pub fn note(&self) -> Option<&EventRow> {
+        match &self.source {
+            ListSource::Event { row, .. } if row.kind == EventKindRow::Note => Some(row),
+            ListSource::PerNote { note, .. } => Some(note),
+            _ => None,
+        }
+    }
+
+    /// Shown under another row (a per-note row under its note).
+    pub fn is_child(&self) -> bool {
+        matches!(self.source, ListSource::PerNote { .. })
     }
 }
 
@@ -462,10 +535,12 @@ pub struct ListInput {
 }
 
 /// Rows by tick, then tempo, meter, marker, events, then track order,
-/// then ID.
+/// then ID. A note's per-note rows follow it, by offset and then bend,
+/// registered, assignable; they show only under a shown note.
 pub fn build_rows(input: &ListInput, filter: &ListFilter) -> Vec<ListRow> {
     let in_range = |t: i64| input.range.as_ref().is_none_or(|r| r.contains(&t));
-    let mut keyed: Vec<(i64, u8, usize, u64, ListRow)> = vec![];
+    // (tick, class, lane index, ID, place under the note)
+    let mut keyed: Vec<(i64, u8, usize, u64, usize, ListRow)> = vec![];
     if let Some(info) = &input.info {
         if filter.shows(ListKind::Tempo, None) {
             for (i, p) in info
@@ -478,7 +553,7 @@ pub fn build_rows(input: &ListInput, filter: &ListFilter) -> Vec<ListRow> {
                     index: i,
                     point: *p,
                 });
-                keyed.push((p.tick, 0, 0, i as u64, row));
+                keyed.push((p.tick, 0, 0, i as u64, 0, row));
             }
         }
         if filter.shows(ListKind::Meter, None) {
@@ -492,7 +567,7 @@ pub fn build_rows(input: &ListInput, filter: &ListFilter) -> Vec<ListRow> {
                     index: i,
                     entry: *m,
                 });
-                keyed.push((m.tick, 1, 0, i as u64, row));
+                keyed.push((m.tick, 1, 0, i as u64, 0, row));
             }
         }
         if filter.shows(ListKind::Marker, None) {
@@ -506,20 +581,48 @@ pub fn build_rows(input: &ListInput, filter: &ListFilter) -> Vec<ListRow> {
                     index: i,
                     marker: m.clone(),
                 });
-                keyed.push((m.tick, 2, 0, i as u64, row));
+                keyed.push((m.tick, 2, 0, i as u64, 0, row));
             }
         }
     }
     for (li, lane) in input.lanes.iter().enumerate() {
         for e in lane.events.iter().filter(|e| in_range(e.tick)) {
-            if !filter.shows(e.kind.into(), e.dest.or(lane.dest)) {
+            let dest = e.dest.or(lane.dest);
+            if !filter.shows(e.kind.into(), dest) {
                 continue;
             }
-            keyed.push((e.tick, 3, li, e.id, ListRow::event_row(lane.key, e.clone())));
+            keyed.push((
+                e.tick,
+                3,
+                li,
+                e.id,
+                0,
+                ListRow::event_row(lane.key, e.clone()),
+            ));
+            if e.kind != EventKindRow::Note
+                || e.per_note.is_empty()
+                || !filter.shows(ListKind::PerNote, dest)
+            {
+                continue;
+            }
+            let note = Arc::new(e.clone());
+            let mut order: Vec<usize> = (0..note.per_note.len()).collect();
+            order.sort_by_key(|&i| {
+                let p = &note.per_note[i];
+                (p.offset, per_note_order(p.kind), i)
+            });
+            for (rank, index) in order.into_iter().enumerate() {
+                let row = ListRow::new(ListSource::PerNote {
+                    lane: lane.key,
+                    note: Arc::clone(&note),
+                    index,
+                });
+                keyed.push((e.tick, 3, li, e.id, 1 + rank, row));
+            }
         }
     }
-    keyed.sort_by_key(|k| (k.0, k.1, k.2, k.3));
-    keyed.into_iter().map(|k| k.4).collect()
+    keyed.sort_by_key(|k| (k.0, k.1, k.2, k.3, k.4));
+    keyed.into_iter().map(|k| k.5).collect()
 }
 
 /// The tick at a time in seconds (typed SMPTE).
@@ -595,6 +698,9 @@ impl ListText {
     }
 
     fn kind_title(r: &ListRow) -> &'static str {
+        if let Some((_, p)) = r.per_note() {
+            return per_note_title(p.kind);
+        }
         match r.event() {
             Some(e) if e.kind == EventKindRow::Text => Self::text_title(e.text_kind),
             _ => r.kind().title(),
@@ -666,6 +772,12 @@ impl ListText {
             ListSource::Tempo { point, .. } => format!("{:.2}", point.bpm),
             ListSource::Meter { entry, .. } => format!("{}/{}", entry.num, entry.den),
             ListSource::Marker { .. } => String::new(),
+            ListSource::PerNote { .. } => match r.per_note().map(|(_, p)| p.kind) {
+                Some(
+                    PerNoteKindRow::Registered { index } | PerNoteKindRow::Assignable { index },
+                ) => index.to_string(),
+                _ => String::new(),
+            },
             ListSource::Event { row: e, .. } => match e.kind {
                 EventKindRow::Note | EventKindRow::PolyPressure => PitchName::name(e.pitch),
                 EventKindRow::Cc => e.value2.to_string(),
@@ -692,6 +804,13 @@ impl ListText {
             ListSource::Tempo { point, .. } => if point.ramp { "ramp" } else { "jump" }.into(),
             ListSource::Meter { entry, .. } => KeyName::name(entry.sharps, entry.minor),
             ListSource::Marker { marker, .. } => marker.name.clone(),
+            ListSource::PerNote { .. } => match r.per_note() {
+                Some((_, p)) if p.kind == PerNoteKindRow::PitchBend => {
+                    c.values.bend(i64::from(p.value)).to_string()
+                }
+                Some((_, p)) => c.values.value(i64::from(p.value)).to_string(),
+                None => String::new(),
+            },
             ListSource::Event { row: e, .. } => match e.kind {
                 EventKindRow::Note => c.values.velocity(e.velocity).to_string(),
                 EventKindRow::Cc | EventKindRow::ChannelPressure | EventKindRow::PolyPressure => {
@@ -740,6 +859,14 @@ impl ListText {
                     || (col == ListColumn::Position && *index > 0)
             }
             ListSource::Marker { .. } => col == ListColumn::Position || col == ListColumn::Data2,
+            // The point's own place, controller and value; SMPTE is shown only.
+            ListSource::PerNote { .. } => match col {
+                ListColumn::Position | ListColumn::Data2 => true,
+                ListColumn::Data1 => r
+                    .per_note()
+                    .is_some_and(|(_, p)| p.kind != PerNoteKindRow::PitchBend),
+                _ => false,
+            },
             ListSource::Event { row: e, .. } => {
                 use EventKindRow as K;
                 if matches!(e.kind, K::Reference | K::AudioRegion) {

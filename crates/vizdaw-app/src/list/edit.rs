@@ -87,6 +87,8 @@ impl ListEdit {
             ListSource::Tempo { index, point } => Self::tempo(t, column, *index, point, c),
             ListSource::Meter { index, entry } => Self::meter(t, column, *index, entry, c),
             ListSource::Marker { index, marker } => Self::marker(t, column, *index, marker, c),
+            // Per-note cells are not written yet: typing changes nothing.
+            ListSource::PerNote { .. } => Ok(ListChange::Unchanged),
         }
     }
 
