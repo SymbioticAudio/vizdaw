@@ -403,6 +403,7 @@ impl DocumentModel {
                 .collect(),
             seconds: Arc::new(seconds),
             fps: key.columns.fps,
+            values: key.columns.values,
             tick_at_seconds: Arc::new(move |s| {
                 session
                     .ticks_at(seq, vec![s])

@@ -11,7 +11,9 @@ use vizdaw_ffi::events::{
     EventKindRow, EventRow, MarkerRow, MeterEntryRow, SequenceInfo, TempoPointRow, TextKindRow,
 };
 
-use super::format::{Bbu, Bend14, DurationText, KeyName, PitchName, Smpte, Value7, Velocity7};
+use super::format::{
+    Bbu, Bend14, DurationText, KeyName, PitchName, Smpte, Value7, ValueResolution, Velocity7,
+};
 use crate::arrangement::{bar_at, beat_ticks};
 use crate::strip_chart::{percent, short_title};
 
@@ -326,6 +328,8 @@ pub struct ListColumns {
     pub smpte: bool,
     /// SMPTE frames per second: 24, 25 or 30.
     pub fps: u32,
+    /// How values are shown and typed.
+    pub values: ValueResolution,
 }
 
 impl Default for ListColumns {
@@ -336,6 +340,7 @@ impl Default for ListColumns {
             release: false,
             smpte: false,
             fps: 30,
+            values: ValueResolution::Midi1,
         }
     }
 }
@@ -534,6 +539,7 @@ pub struct ListContext {
     /// Seconds by row ID (the SMPTE column).
     pub seconds: Arc<HashMap<String, f64>>,
     pub fps: u32,
+    pub values: ValueResolution,
     pub tick_at_seconds: TickAtSeconds,
 }
 
@@ -557,6 +563,7 @@ impl ListContext {
             seq_names: HashMap::new(),
             seconds: Arc::default(),
             fps: 30,
+            values: ValueResolution::Midi1,
             tick_at_seconds: Arc::new(|_| None),
         }
     }

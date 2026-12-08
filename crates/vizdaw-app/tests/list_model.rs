@@ -9,7 +9,7 @@ use core_control::ErrorCode;
 use support::{FakeSession, four_four, roll_fake};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget};
 use vizdaw_app::list::{
-    INSERT_METER_TAKEN, ListColumn, ListColumns, ListFilter, ListKind, ListText,
+    INSERT_METER_TAKEN, ListColumn, ListColumns, ListFilter, ListKind, ListText, ValueResolution,
 };
 use vizdaw_app::{DocumentModel, Prefs, commands};
 use vizdaw_ffi::VizError;
@@ -510,7 +510,7 @@ fn list_prefs_are_stored_under_the_list_key() {
         back.raw("list"),
         Some(&serde_json::json!({
             "defaultFilter": {"hiddenKinds": ["cc"]},
-            "columns": {"end": false, "duration": true, "release": true, "smpte": false, "fps": 24}
+            "columns": {"end": false, "duration": true, "release": true, "smpte": false, "fps": 24, "values": "midi1"}
         }))
     );
     assert_eq!(back.list().columns.fps, 24);
@@ -796,4 +796,40 @@ fn opening_a_reference_opens_its_sequence() {
         "a sequence that is gone"
     );
     assert_eq!(m.navigation(), before, "the trail is untouched");
+}
+
+#[test]
+fn value_resolution_is_a_list_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = Prefs::file_in(dir.path());
+    let mut p = Prefs::at(&path);
+    p.set_list_columns(ListColumns {
+        values: ValueResolution::Full,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        Prefs::at(&path).list().columns.values,
+        ValueResolution::Full
+    );
+    std::fs::write(&path, r#"{"list": {"columns": {"fps": 25}}}"#).unwrap();
+    let old = Prefs::at(&path).list();
+    assert_eq!(old.columns.values, ValueResolution::Midi1);
+    assert_eq!(old.columns.fps, 25);
+
+    let (_f, mut m) = list_model(lane_target());
+    let _ = m.list_rows();
+    assert_eq!(m.list_context().values, ValueResolution::Midi1);
+    let before = m.list().builds();
+    let mut prefs = Prefs::in_memory();
+    prefs
+        .set_list_columns(ListColumns {
+            values: ValueResolution::Full,
+            ..Default::default()
+        })
+        .unwrap();
+    m.set_list_prefs(prefs.list());
+    let _ = m.list_rows();
+    assert_eq!(m.list().builds(), before + 1);
+    assert_eq!(m.list_context().values, ValueResolution::Full);
 }
