@@ -53,6 +53,7 @@ fn serial(input: Option<FakeInput>) -> Serial {
     set_disk_faults(&[]);
     set_fake_microphone_denied(false);
     vizdaw_ffi::host::inject_stop_recording_fault(false);
+    vizdaw_ffi::host::debug_fail_next_host_create(false);
     reset_host();
     Serial {
         _g: g,
@@ -928,6 +929,164 @@ fn a_device_that_goes_away_ends_the_pass_cleanly() {
     // Pre-flight M11: the transport says the input was lost.
     let faults = s.transport().unwrap().faults;
     assert!(faults.iter().any(|f| f == "input-lost"), "{faults:?}");
+    s.close().unwrap();
+}
+
+/// Plays `pitch` on source "Keys" from beat `beat` (from 0) for half a
+/// beat, waiting for the transport to get there.
+fn note_at(s: &Session, pitch: u8, beat: i64) {
+    wait_until("the note's beat", || {
+        s.transport().unwrap().tick >= beat * Q
+    });
+    assert!(
+        s.inject_midi("Keys".into(), vec![0x90, pitch, 100])
+            .unwrap()
+    );
+    wait_until("the note's end", || {
+        s.transport().unwrap().tick >= beat * Q + Q / 2
+    });
+    assert!(s.inject_midi("Keys".into(), vec![0x80, pitch, 0]).unwrap());
+}
+
+/// Reports a new default output device and polls the transport, which
+/// rebuilds the engine on it.
+fn rebuild_device(s: &Session) {
+    use core_engine::backend::BackendEvent;
+    use vizdaw_ffi::host::{hosts_created, simulate_event};
+    let created = hosts_created();
+    simulate_event(BackendEvent::DefaultDeviceChanged);
+    s.transport().unwrap();
+    assert_eq!(hosts_created(), created + 1, "no rebuild");
+}
+
+/// A few `idle`s, which must not end the pass; their problems.
+fn idle_on(s: &Session) -> Vec<String> {
+    let mut problems = Vec::new();
+    for _ in 0..5 {
+        problems.extend(s.idle().unwrap().problems);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        s.record_state().unwrap().recording,
+        "the pass ended: {problems:?}"
+    );
+    problems
+}
+
+/// The recorded note of `pitch`, which must be one and lie in beat `beat`.
+fn note_in_beat(got: &[(i64, u8)], pitch: u8, beat: i64) {
+    let ticks: Vec<i64> = got
+        .iter()
+        .filter(|(_, p)| *p == pitch)
+        .map(|(t, _)| *t)
+        .collect();
+    assert_eq!(ticks.len(), 1, "{pitch}: {got:?}");
+    assert!(
+        (beat * Q..(beat + 1) * Q).contains(&ticks[0]),
+        "{pitch} at {}: {got:?}",
+        ticks[0]
+    );
+}
+
+/// Backlog "Count-in survives a device rebuild" (plan backlog-a R3): a
+/// MIDI-only pass records on through a device rebuild; what was played
+/// before it and after it are both in the take, where they were played.
+#[test]
+fn a_midi_only_pass_survives_a_rebuild() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, true, false);
+    let s = untitled(&g, d.doc.clone());
+    s.record(
+        d.seq.0,
+        RecordSpecRow {
+            replace: false,
+            ..spec()
+        },
+    )
+    .unwrap();
+    note_at(&s, 60, 1);
+    rebuild_device(&s);
+    let problems = idle_on(&s);
+    assert!(
+        !problems.iter().any(|p| p.contains("went away")),
+        "{problems:?}"
+    );
+    note_at(&s, 64, 3);
+    idle_on(&s);
+    s.stop().unwrap();
+    let got = notes(&s, d.seq.0, d.keys.0);
+    note_in_beat(&got, 60, 1);
+    note_in_beat(&got, 64, 3);
+    assert_eq!(s.snapshot().unwrap().undo_label.as_deref(), Some("Record"));
+    s.close().unwrap();
+}
+
+/// Review focus: two rebuilds in a row during one MIDI-only pass.
+#[test]
+fn a_midi_only_pass_survives_two_rebuilds() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, true, false);
+    let s = untitled(&g, d.doc.clone());
+    s.record(
+        d.seq.0,
+        RecordSpecRow {
+            replace: false,
+            ..spec()
+        },
+    )
+    .unwrap();
+    note_at(&s, 60, 1);
+    rebuild_device(&s);
+    idle_on(&s);
+    note_at(&s, 62, 3);
+    // The second rebuild replaces the tap the first one installed.
+    rebuild_device(&s);
+    idle_on(&s);
+    note_at(&s, 64, 5);
+    idle_on(&s);
+    s.stop().unwrap();
+    let got = notes(&s, d.seq.0, d.keys.0);
+    note_in_beat(&got, 60, 1);
+    note_in_beat(&got, 62, 3);
+    note_in_beat(&got, 64, 5);
+    s.close().unwrap();
+}
+
+/// Review focus: a MIDI-only pass whose rebuild finds no device ends as an
+/// audio pass does, with what was recorded kept.
+#[test]
+fn a_midi_only_pass_ends_cleanly_when_the_rebuild_finds_no_device() {
+    use core_engine::backend::BackendEvent;
+    use vizdaw_ffi::host::{debug_fail_next_host_create, simulate_event};
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, true, false);
+    let s = untitled(&g, d.doc.clone());
+    s.record(
+        d.seq.0,
+        RecordSpecRow {
+            replace: false,
+            ..spec()
+        },
+    )
+    .unwrap();
+    note_at(&s, 60, 1);
+    debug_fail_next_host_create(true);
+    simulate_event(BackendEvent::DeviceLost);
+    assert!(s.transport().is_err(), "the rebuild found a device");
+    debug_fail_next_host_create(false);
+    let mut problems = Vec::new();
+    wait_until("the pass to end", || {
+        problems.extend(s.idle().unwrap().problems);
+        !s.record_state().unwrap().recording
+    });
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("audio device went away")),
+        "{problems:?}"
+    );
+    note_in_beat(&notes(&s, d.seq.0, d.keys.0), 60, 1);
+    assert_eq!(s.snapshot().unwrap().undo_label.as_deref(), Some("Record"));
     s.close().unwrap();
 }
 
