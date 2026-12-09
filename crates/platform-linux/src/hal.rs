@@ -40,8 +40,9 @@ pub fn input_device_list() -> Vec<InputDevice> {
 }
 
 /// The input channels of the device `key` names (by `node.name` or a
-/// unique name; `None`: the default input, see `GraphModel::input_for`) and
-/// one name per channel, as an open would give them. `None` for a device not there.
+/// unique name; `None`: the output's own, else the default input, see
+/// `GraphModel::input_for`) and one name per channel, as an open would give
+/// them. `None` for a device not there.
 pub fn input_channels_of(key: Option<&str>) -> Option<(u32, Vec<String>)> {
     channels_of(&graph()?, key)
 }

@@ -84,8 +84,8 @@ fn asked_rate(cfg: &AudioConfig) -> Option<u32> {
 
 /// The output and the input to open: the default output or the one
 /// `cfg.device` names (by `node.name` or a unique description); with input,
-/// the one `cfg.input_device` names, never another, else the default input
-/// ([`GraphModel::input_for`]).
+/// the one `cfg.input_device` names, never another, else the output's own or
+/// the default input ([`GraphModel::input_for`]).
 pub fn pick(
     graph: &GraphModel,
     cfg: &AudioConfig,

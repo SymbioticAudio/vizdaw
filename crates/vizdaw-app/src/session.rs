@@ -1591,7 +1591,7 @@ pub trait CoreCalls: Send + Sync {
     fn set_default_monitor_mode(&self, mode: MonitorModeRow) {
         vizdaw_ffi::audio::set_default_monitor_mode(mode)
     }
-    /// The input device by UID, else name (`None`: "System default").
+    /// The input device by UID, else name (`None`: "Same as output, or system input").
     fn set_audio_input_device(&self, name: Option<String>) {
         vizdaw_ffi::host::set_audio_input_device(name)
     }

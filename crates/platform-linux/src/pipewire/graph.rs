@@ -159,28 +159,35 @@ impl GraphModel {
     }
 
     /// The input device `key` names, never another in its place. `None`
-    /// ("System default"): the session's default input when it captures
-    /// (B-024), else the output's own input, that is itself or the first
-    /// choice of its hardware.
+    /// ("Same as output, or system input"): the output's own input, that is
+    /// itself or the first choice of its hardware, when it captures; else
+    /// the session's default input when that captures (B-024); else the
+    /// output's own as it is.
     pub fn input_for(&self, output: Option<&DeviceNode>, key: Option<&str>) -> Option<DeviceNode> {
         let inputs = self.inputs();
         if let Some(key) = key {
             return find(&inputs, key).cloned();
         }
         let output = output?;
+        let own = self.own_input(output, &inputs);
+        if own.as_ref().is_some_and(|d| !d.outputs.is_empty()) {
+            return own;
+        }
         let default = self.default_source.as_deref().and_then(|name| {
             let found = inputs.iter().find(|d| d.uid == name);
             found.filter(|d| !d.outputs.is_empty()).cloned()
         });
-        if default.is_some() {
-            return default;
-        }
+        default.or(own)
+    }
+
+    /// The output's own input: itself, or the first choice of its hardware.
+    fn own_input(&self, output: &DeviceNode, inputs: &[DeviceNode]) -> Option<DeviceNode> {
         if let Some(itself) = inputs.iter().find(|d| d.id == output.id) {
             return Some(itself.clone());
         }
         output.device?;
-        let same = inputs.into_iter().filter(|d| d.device == output.device);
-        first_choice(same.collect())
+        let same = inputs.iter().filter(|d| d.device == output.device);
+        first_choice(same.cloned().collect())
     }
 
     /// The links to make for our node `me`, as pairs of an output and an
@@ -418,11 +425,28 @@ mod tests {
         assert_eq!(own(&g, "virtual.out"), None);
     }
 
-    /// B-024: with no input chosen, the session's default input records
-    /// when there is one that captures; the output's own hardware only
-    /// without one (a screen that only plays then has the default's input).
+    /// B-024 (owner's ruling: output first): an output whose hardware
+    /// captures records its own input whatever the session's default
+    /// input is, so an interface's users see no change.
     #[test]
-    fn no_input_chosen_is_the_default_input() {
+    fn no_input_chosen_an_output_that_captures_records_its_own() {
+        let mut g = desktop();
+        port(&mut g, 70, 51, 0, "out", "FL");
+        port(&mut g, 71, 52, 0, "out", "FL");
+        g.apply(GraphEvent::Default {
+            key: "default.audio.source".into(),
+            value: Some(r#"{"name":"card.in"}"#.into()),
+        });
+        let codec = g.outputs().into_iter().find(|d| d.uid == "codec.out");
+        let own = g.input_for(codec.as_ref(), None).map(|d| d.uid);
+        assert_eq!(own.as_deref(), Some("codec.in"));
+    }
+
+    /// B-024: with no input chosen, the output's own input records when it
+    /// captures; the session's default input only when it does not (a
+    /// screen that only plays then has the default's input).
+    #[test]
+    fn no_input_chosen_is_the_outputs_then_the_default_input() {
         let mut g = desktop();
         port(&mut g, 70, 51, 0, "out", "FL");
         port(&mut g, 71, 52, 0, "out", "FL");
@@ -436,7 +460,6 @@ mod tests {
             })
         };
         source(&mut g, Some(r#"{"name":"card.in"}"#));
-        assert_eq!(own(&g, "codec.out").as_deref(), Some("card.in"));
         assert_eq!(own(&g, "screen.out").as_deref(), Some("card.in"));
         // A chosen device is still that device.
         let codec = find(&g, "codec.out");
@@ -451,6 +474,7 @@ mod tests {
             Some("codec.in"),
             "no ports"
         );
+        assert_eq!(own(&g, "screen.out"), None, "no ports");
         source(&mut g, None);
         assert_eq!(own(&g, "codec.out").as_deref(), Some("codec.in"));
         assert_eq!(own(&g, "screen.out"), None);

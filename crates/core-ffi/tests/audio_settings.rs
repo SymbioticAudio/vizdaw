@@ -490,7 +490,7 @@ fn a_lost_device_retires_the_host() {
 }
 
 /// Plan 5d-2 Task 1: an offline host offers no input device and no MIDI
-/// source (the pickers then show "System default" and "All MIDI Inputs").
+/// source (the pickers then show "Same as output, or system input" and "All MIDI Inputs").
 #[test]
 fn offline_hosts_offer_no_devices_or_sources() {
     let _g = serial(None);
@@ -501,7 +501,7 @@ fn offline_hosts_offer_no_devices_or_sources() {
 
 /// 5d-2 final review I4: the chosen input device's channels are known
 /// without the engine (no host is made, no device opened): offline, the
-/// fake input's for "System default"; nothing with no input, for a device
+/// fake input's for "Same as output, or system input"; nothing with no input, for a device
 /// offline hosts do not offer, or for a hostile name.
 #[test]
 fn the_input_devices_channels_are_known_without_the_engine() {
@@ -516,7 +516,7 @@ fn the_input_devices_channels_are_known_without_the_engine() {
     assert_eq!(
         audio_input_channels(),
         Some(fake.clone()),
-        "empty is System default"
+        "empty is Same as output, or system input"
     );
     for hostile in [
         "Nope".to_string(),

@@ -619,20 +619,24 @@ impl InputProps for HalInputs {
     }
 }
 
-/// The device input comes from when no input device is chosen (B-024):
-/// the system's default input device, as macOS has it in its Sound
-/// settings. The output device itself (one duplex stream) when that is
-/// the default input, when there is no default input, or when the default
-/// has no input channels.
+/// The device input comes from when no input device is chosen (B-024,
+/// owner's ruling: output first): the output device's own inputs (one
+/// duplex stream) when it has input channels; else the system's default
+/// input device, as macOS has it in its Sound settings (a laptop's
+/// speakers have none, its microphone is another device), when that has
+/// channels; else the output as before.
 fn default_input_for(p: &impl InputProps, output: AudioObjectID) -> AudioObjectID {
+    if p.input_count(output) > 0 {
+        return output;
+    }
     p.default_input()
-        .filter(|d| *d == output || p.input_count(*d) > 0)
+        .filter(|d| p.input_count(*d) > 0)
         .unwrap_or(output)
 }
 
 /// The input channels of the device `key` names, by UID or a unique name
-/// ([`pick`]; `None`: the system's default input device, see
-/// [`default_input_for`]) and one name
+/// ([`pick`]; `None`: the output's own inputs, else the system's default
+/// input device, see [`default_input_for`]) and one name
 /// per channel, as an open would give them (at most `MAX_INPUT_CHANNELS`),
 /// read from its properties: the device is not opened and no I/O starts,
 /// so no microphone permission is asked (5d-2 final review I4). `None`
@@ -1174,8 +1178,9 @@ impl AudioBackend for CoreAudioBackend {
         if cfg.input_enabled {
             // The device by UID or a unique name; the output device itself
             // (by UID or name, as before devices were kept by UID) is its
-            // own input. None chosen: the system's default input device
-            // (B-024), which on a laptop is not the output.
+            // own input. None chosen: the output's own inputs, else the
+            // system's default input device (B-024; a laptop's speakers
+            // have none).
             let is_output = |key: &str| {
                 uid_of(output).as_deref() == Some(key) || name_of(output).as_deref() == Some(key)
             };
@@ -1743,11 +1748,10 @@ mod tests {
         }
     }
 
-    /// B-024: with no input device chosen, input comes from the system's
-    /// default input device (a laptop's speakers have no inputs, its
-    /// microphone is another device), not from the output device's own
-    /// inputs. The output itself only when it is the default input, or
-    /// there is no default input with channels.
+    /// B-024: with no input device chosen and an output with no inputs (a
+    /// laptop's speakers; its microphone is another device), input comes
+    /// from the system's default input device. The output itself when it
+    /// is the default input, or no default input has channels.
     #[test]
     fn with_no_input_chosen_the_system_default_input_records() {
         let (speakers, mic, interface) = (10, 20, 30);
@@ -1767,21 +1771,34 @@ mod tests {
             "the output is the default input: one duplex stream"
         );
 
+        let none_on_either = FakeInputs {
+            default: Some(mic),
+            counts: vec![(speakers, 0), (mic, 0)],
+        };
+        assert_eq!(
+            default_input_for(&none_on_either, speakers),
+            speakers,
+            "neither has channels: as before"
+        );
+
         let none = FakeInputs {
             default: None,
             counts: vec![(speakers, 0)],
         };
         assert_eq!(default_input_for(&none, speakers), speakers, "no default");
+    }
 
-        let empty = FakeInputs {
+    /// B-024 (owner's ruling: output first): an output with inputs records
+    /// its own inputs, whatever the system input is, so an interface's
+    /// users see no change.
+    #[test]
+    fn with_no_input_chosen_an_output_with_inputs_records_its_own() {
+        let (mic, interface) = (20, 30);
+        let p = FakeInputs {
             default: Some(mic),
-            counts: vec![(interface, 2)],
+            counts: vec![(mic, 1), (interface, 2)],
         };
-        assert_eq!(
-            default_input_for(&empty, interface),
-            interface,
-            "a default input with no channels is not taken"
-        );
+        assert_eq!(default_input_for(&p, interface), interface);
     }
 
     /// Task 11 review I2: with a separate input device, the input latency
