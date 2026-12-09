@@ -641,7 +641,8 @@ fn aaf_import_request(
             ));
         }
     }
-    if media_folder.is_some_and(|f| !f.starts_with('/')) {
+    // Absolute on this system (`C:\…` on Windows, `/…` on Unix).
+    if media_folder.is_some_and(|f| !std::path::Path::new(f).is_absolute()) {
         return Err(ControlError::params(
             id,
             "`media_folder` must be an absolute path",
@@ -872,7 +873,8 @@ pub fn request(
                 Some(_) => return Err(invalid(&format!("{id}: `mode` is new or merge."))),
             };
             let project = text(id, args, "project")?;
-            if project.is_some_and(|p| !p.starts_with('/')) {
+            // Absolute on this system (`C:\…` on Windows, `/…` on Unix).
+            if project.is_some_and(|p| !std::path::Path::new(p).is_absolute()) {
                 return Err(invalid(&format!(
                     "{id}: `project` must be an absolute path."
                 )));
@@ -992,7 +994,13 @@ pub fn local_offset(unix_secs: i64) -> i64 {
     if ok { tm.tm_gmtoff as i64 } else { 0 }
 }
 
-#[cfg(not(unix))]
+/// The local zone's offset east of UTC at `unix_secs` (0 when unknown).
+#[cfg(windows)]
+pub fn local_offset(unix_secs: i64) -> i64 {
+    platform_windows::utc_offset_at(unix_secs).unwrap_or(0)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn local_offset(_unix_secs: i64) -> i64 {
     0
 }

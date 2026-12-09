@@ -82,6 +82,9 @@ fn xsds_are_the_pinned_ones() {
             return;
         };
         let got = String::from_utf8_lossy(&out.stdout);
+        // Windows: sha256sum marks a name holding `\` with a leading `\`.
+        #[cfg(windows)]
+        let got = got.trim_start_matches('\\').to_string();
         assert_eq!(got.split_whitespace().next(), Some(want), "{file}");
     }
 }

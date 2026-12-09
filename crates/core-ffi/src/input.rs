@@ -59,6 +59,7 @@ pub fn note_event(bytes: &[u8]) -> Option<NoteInRow> {
 }
 
 /// The system's listener and the test hooks push.
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-hooks"))]
 fn push(q: &Queue, bytes: &[u8]) {
     if let Some(n) = note_event(bytes) {
         let mut q = lock(q);
@@ -109,9 +110,19 @@ fn listen(input: &NoteInput) -> Result<u32, VizError> {
     Ok(n)
 }
 
+/// Windows has no MIDI yet, and says so (test builds stay quiet, as on
+/// Linux).
+#[cfg(all(windows, not(feature = "test-hooks")))]
+fn listen(_: &NoteInput) -> Result<u32, VizError> {
+    Err(VizError::NoDevice {
+        message: crate::host::MIDI_NOT_ON_WINDOWS.into(),
+    })
+}
+
 #[cfg(not(any(
     target_os = "macos",
-    all(target_os = "linux", not(feature = "test-hooks"))
+    all(target_os = "linux", not(feature = "test-hooks")),
+    all(windows, not(feature = "test-hooks"))
 )))]
 fn listen(_: &NoteInput) -> Result<u32, VizError> {
     Ok(0)

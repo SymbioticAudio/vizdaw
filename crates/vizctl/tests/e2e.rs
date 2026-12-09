@@ -5295,6 +5295,7 @@ impl McpProc {
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn co_producer_over_mcp() {
     use core_control::ErrorCode;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     const OFF: &str = "Co-Producer is turned off in VizDAW's Settings.";
     let mut app = App::start();
@@ -5315,9 +5316,13 @@ fn co_producer_over_mcp() {
     );
     assert!(r.is_object(), "{r}");
     wait_for_path(&sock, true);
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&sock), 0o600);
-    assert_eq!(mode(&support), 0o700);
+    // Unix modes (Windows: private access lists).
+    #[cfg(unix)]
+    {
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&sock), 0o600);
+        assert_eq!(mode(&support), 0o700);
+    }
 
     // The song, saved so its copies have a package.
     let made = app.call("command.run", json!({"id": "file.new"}));
@@ -7198,6 +7203,7 @@ fn release_fixes_over_the_channel() {
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn co_producer_time_over_mcp() {
     use core_control::ErrorCode;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let mut app = App::start_with(&[("VIZDAW_METRICS_FAST", "1")]);
     let home = app.launched.home.clone();
@@ -7281,10 +7287,14 @@ fn co_producer_time_over_mcp() {
     assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
 
     // Private: modes, and nothing of the song's in the file.
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&support), 0o700);
-    assert_eq!(mode(&metrics), 0o700);
-    assert_eq!(mode(&time_json), 0o600);
+    // Unix modes (Windows: private access lists).
+    #[cfg(unix)]
+    {
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&support), 0o700);
+        assert_eq!(mode(&metrics), 0o700);
+        assert_eq!(mode(&time_json), 0o600);
+    }
     let bytes = std::fs::read(&time_json).unwrap();
     let body = String::from_utf8(bytes.clone()).expect("UTF-8");
     assert!(!body.contains('/'), "no path in {body}");

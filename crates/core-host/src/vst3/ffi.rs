@@ -6,7 +6,13 @@
 //! and `module_linux.cpp`: on macOS `bundleEntry(CFBundleRef)` (or the
 //! older `BundleEntry`) runs before `GetPluginFactory` and `bundleExit`
 //! after the factory is released; on Linux `ModuleEntry(handle)` and
-//! `ModuleExit`. A plug-in is set up as the SDK's `plugprovider.cpp` does.
+//! `ModuleExit`; on Windows (`module_win32.cpp`) the optional `InitDll()`
+//! and `ExitDll()`. A plug-in is set up as the SDK's `plugprovider.cpp`
+//! does.
+
+// The SDK's enum constants are `i32` on Windows and `u32` elsewhere, so
+// their `as i32` casts are needed only off Windows.
+#![cfg_attr(windows, allow(clippy::unnecessary_cast))]
 
 #[cfg(unix)]
 use super::editor::{RunLoopHost, run_loop_host};
@@ -48,6 +54,11 @@ use sdk::{
     PClassInfoW, PFactoryInfo, TBool, TUID, int32, int64, kInvalidArgument, kNoInterface,
     kNotImplemented, kResultFalse, kResultOk, tresult, uint32,
 };
+
+/// `BusFlags_::kDefaultActive` as the `u32` of `BusInfo::flags`: the
+/// constant is `i32` on Windows and `u32` elsewhere.
+#[allow(clippy::unnecessary_cast)]
+const BUS_DEFAULT_ACTIVE: u32 = BusFlags_::kDefaultActive as u32;
 
 /// Most classes read from one factory (a guard against a bogus count).
 const MAX_CLASSES: i32 = 4096;
@@ -244,7 +255,7 @@ impl Module {
             let entered = unsafe { entry(cf_bundle.0) };
             (library, entered, cf_bundle)
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(unix, not(target_os = "macos")))]
         let (library, entered) = {
             use libloading::os::unix::{Library, RTLD_LAZY, RTLD_LOCAL};
             // SAFETY: as above (macOS).
@@ -268,12 +279,30 @@ impl Module {
                 entered,
             )
         };
+        #[cfg(windows)]
+        let (library, entered) = {
+            // SAFETY: as above (macOS).
+            let library = ManuallyDrop::new(
+                unsafe { libloading::Library::new(&binary) }.map_err(|e| load_failed(bundle, e))?,
+            );
+            type Entry = unsafe extern "system" fn() -> bool;
+            // SAFETY: the SDK declares `bool InitDll()`; a module may leave
+            // it out, and then there is nothing to enter.
+            let entry = unsafe { library.get::<Entry>(b"InitDll\0") }
+                .ok()
+                .map(|s| *s);
+            // SAFETY: the library is open; the entry takes nothing.
+            let entered = entry.is_none_or(|entry| unsafe { entry() });
+            (library, entered)
+        };
         if !entered {
             return Err(load_failed(bundle, "the module entry failed"));
         }
         // SAFETY: as the entry above: names the SDK defines.
         let exit_name: &[u8] = if cfg!(target_os = "macos") {
             b"bundleExit\0"
+        } else if cfg!(windows) {
+            b"ExitDll\0"
         } else {
             b"ModuleExit\0"
         };
@@ -1202,7 +1231,7 @@ impl Plugin {
                         name: w_text(&b.name),
                         channels: b.channelCount,
                         aux: b.busType == BusTypes_::kAux as i32,
-                        default_active: b.flags & BusFlags_::kDefaultActive != 0,
+                        default_active: b.flags & BUS_DEFAULT_ACTIVE != 0,
                     },
                 )
             })

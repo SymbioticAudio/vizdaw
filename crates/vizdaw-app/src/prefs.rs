@@ -66,12 +66,34 @@ impl Prefs {
         }
     }
 
-    /// The store under the launch home (`$HOME`); in memory when there is
+    /// The store in [`Prefs::default_file`]; in memory when there is
     /// none.
     pub fn open() -> Self {
-        match std::env::var_os("HOME") {
-            Some(h) => Self::at(Self::file_in(Path::new(&h))),
+        match Self::default_file() {
+            Some(p) => Self::at(p),
             None => Self::in_memory(),
+        }
+    }
+
+    /// The preferences file: [`Prefs::file_in`] the launch home (`$HOME`)
+    /// on macOS and Linux, None without one; on Windows
+    /// `%APPDATA%\VizDAW\preferences.json` (`core_fsafe::roaming_app_data`;
+    /// None, with a line on stderr, when it cannot be found).
+    pub fn default_file() -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            // Roaming: preferences follow the user to other machines.
+            match core_fsafe::roaming_app_data() {
+                Ok(d) => Some(d.join("VizDAW").join("preferences.json")),
+                Err(e) => {
+                    eprintln!("VizDAW: preferences kept in memory only: {e}");
+                    None
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            std::env::var_os("HOME").map(|h| Self::file_in(Path::new(&h)))
         }
     }
 

@@ -1,6 +1,8 @@
 //! The desktop's Trash on Linux (slice 10r Task 13; freedesktop.org Trash
 //! specification 1.0). Every Trash here is a temporary folder: no test
 //! touches the user's Trash or a disk's own `.Trash`.
+// Unix only: it tests the `cfg(unix)` freedesktop.org Trash module;
+// Windows trashes through platform-windows.
 #![cfg(unix)]
 
 use std::ffi::{OsStr, OsString};

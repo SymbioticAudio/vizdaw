@@ -1,15 +1,14 @@
 //! The private file (plan 8f Ruling 5): `<support>/Metrics/time.json`,
 //! a 0700 folder of this user's that is not a link, a 0600 file written
 //! through a temp file, a damaged file set aside and never replaced, and
-//! delete-all that never follows links. Only `std::fs` and
-//! `std::os::unix::fs`.
+//! delete-all that never follows links. Only `std::fs`, plus
+//! `std::os::unix::fs` on Unix and `core_fsafe`'s access lists on Windows.
 
 use super::store::Store;
 use super::{MAX_STORE_BYTES, METRICS_DIR, STORE};
 use crate::error::VizError;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// The temp file's name before its pid.
@@ -49,36 +48,95 @@ pub fn metrics_dir(support: &Path, create: bool, fix: bool) -> Result<Option<Pat
             if !create {
                 return Ok(None);
             }
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&dir)
-                .map_err(|e| io(format!("The Metrics folder could not be made: {e}.")))?;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
-                io(format!(
-                    "The Metrics folder could not be made private: {e}."
-                ))
-            })?;
+            make_private_dir(&dir)?;
             Ok(Some(dir))
         }
         Err(e) => Err(io(format!("The Metrics folder cannot be read: {e}."))),
         Ok(m) if m.file_type().is_symlink() => Err(not_ours("a link")),
         Ok(m) if !m.is_dir() => Err(not_ours("not a folder")),
         Ok(m) => {
-            let owner = fs::metadata(support)
-                .map_err(|e| io(format!("The support folder cannot be used: {e}.")))?
-                .uid();
-            if m.uid() != owner {
-                return Err(not_ours("another user's"));
-            }
-            if fix && m.permissions().mode() & 0o777 != 0o700 {
-                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
-                    io(format!(
-                        "The Metrics folder could not be made private: {e}."
-                    ))
-                })?;
-            }
+            check_owner_and_fix(support, &dir, &m, fix)?;
             Ok(Some(dir))
         }
+    }
+}
+
+/// Makes the new folder `dir`: 0700 (set again, past the umask).
+#[cfg(unix)]
+fn make_private_dir(dir: &Path) -> Result<(), VizError> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| io(format!("The Metrics folder could not be made: {e}.")))?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+        io(format!(
+            "The Metrics folder could not be made private: {e}."
+        ))
+    })
+}
+
+/// Makes the new folder `dir` with a protected access list for this user
+/// only ([`core_fsafe::create_private_dir`]).
+#[cfg(windows)]
+fn make_private_dir(dir: &Path) -> Result<(), VizError> {
+    core_fsafe::create_private_dir(dir)
+        .map_err(|e| io(format!("The Metrics folder could not be made: {e}.")))
+}
+
+/// The folder `dir` (metadata `m`, not a link) must belong to the support
+/// folder's owner; with `fix`, it is set to 0700.
+#[cfg(unix)]
+fn check_owner_and_fix(
+    support: &Path,
+    dir: &Path,
+    m: &fs::Metadata,
+    fix: bool,
+) -> Result<(), VizError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let owner = fs::metadata(support)
+        .map_err(|e| io(format!("The support folder cannot be used: {e}.")))?
+        .uid();
+    if m.uid() != owner {
+        return Err(not_ours("another user's"));
+    }
+    if fix && m.permissions().mode() & 0o777 != 0o700 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+            io(format!(
+                "The Metrics folder could not be made private: {e}."
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+/// The folder `dir` (not a link) must belong to the current user
+/// ([`core_fsafe::owned_by_current_user`]); with `fix`, it is made private
+/// to that user ([`core_fsafe::make_private_dir`], the counterpart of
+/// 0700).
+#[cfg(windows)]
+fn check_owner_and_fix(
+    _support: &Path,
+    dir: &Path,
+    _m: &fs::Metadata,
+    fix: bool,
+) -> Result<(), VizError> {
+    use core_fsafe::PrivateError;
+    if fix {
+        return match core_fsafe::make_private_dir(dir) {
+            Ok(()) => Ok(()),
+            Err(PrivateError::WrongOwner) => Err(not_ours("another user's")),
+            Err(PrivateError::Link) => Err(not_ours("a link")),
+            Err(PrivateError::NotADir) => Err(not_ours("not a folder")),
+            Err(e) => Err(io(format!(
+                "The Metrics folder could not be made private: {e}."
+            ))),
+        };
+    }
+    match core_fsafe::owned_by_current_user(dir) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(not_ours("another user's")),
+        Err(e) => Err(io(format!("The Metrics folder cannot be read: {e}."))),
     }
 }
 
@@ -189,11 +247,7 @@ pub fn write(dir: &Path, store: &Store) -> Result<(), VizError> {
     }
     let temp = dir.join(format!("{TEMP_PREFIX}{}", std::process::id()));
     let _ = fs::remove_file(&temp);
-    let result = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
+    let result = core_fsafe::create_private_file(&temp)
         .and_then(|mut f| {
             f.write_all(&bytes)?;
             f.sync_all()
@@ -205,6 +259,22 @@ pub fn write(dir: &Path, store: &Store) -> Result<(), VizError> {
     })
 }
 
+/// Removes the link `path` (its target untouched). Windows keeps a link to
+/// a folder as a folder: `remove_file` is refused there, `remove_dir`
+/// removes the link alone.
+fn remove_link(path: &Path, meta: &fs::Metadata) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if meta.file_type().is_symlink_dir() {
+            return fs::remove_dir(path);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = meta;
+    fs::remove_file(path)
+}
+
 /// Removes `<support>/Metrics`: a real folder with everything in it, a
 /// link as a link (its target untouched). Missing is `Ok`.
 pub fn delete_all(support: &Path) -> Result<(), VizError> {
@@ -213,7 +283,7 @@ pub fn delete_all(support: &Path) -> Result<(), VizError> {
     match fs::symlink_metadata(&dir) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(failed(e)),
-        Ok(m) if m.file_type().is_symlink() => fs::remove_file(&dir).map_err(failed),
+        Ok(m) if m.file_type().is_symlink() => remove_link(&dir, &m).map_err(failed),
         Ok(m) if m.is_dir() => fs::remove_dir_all(&dir).map_err(failed),
         Ok(_) => Err(not_ours("not a folder")),
     }

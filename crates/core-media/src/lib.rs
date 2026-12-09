@@ -25,6 +25,7 @@ pub mod export;
 pub mod import;
 mod mp4_trim;
 pub mod overview;
+mod pread;
 pub mod record;
 pub mod resample;
 pub mod stream;

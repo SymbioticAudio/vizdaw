@@ -180,7 +180,7 @@ pub(crate) fn refuse_taken(to: &Path) -> io::Result<()> {
 /// Renames `from` to `to`, never over something at `to` (`AlreadyExists`).
 /// Where the file system cannot refuse it in the rename itself, `to` is
 /// looked at just before.
-pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     match rename_exclusive(from, to) {
         Some(r) => r,
         None => {
@@ -222,7 +222,35 @@ fn rename_exclusive(from: &Path, to: &Path) -> Option<io::Result<()>> {
     exclusive_result(r == 0, &[libc::EINVAL, libc::ENOTSUP])
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` and without
+/// `MOVEFILE_REPLACE_EXISTING`: Windows refuses a name that is taken in
+/// the move itself.
+#[cfg(windows)]
+fn rename_exclusive(from: &Path, to: &Path) -> Option<io::Result<()>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both are NUL-terminated UTF-16 strings that live for the
+    // whole call.
+    let done = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0;
+    if done {
+        return Some(Ok(()));
+    }
+    let e = io::Error::last_os_error();
+    Some(match e.raw_os_error() {
+        Some(code)
+            if u32::try_from(code)
+                .is_ok_and(|c| c == ERROR_ALREADY_EXISTS || c == ERROR_FILE_EXISTS) =>
+        {
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+        _ => Err(e),
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn rename_exclusive(_from: &Path, _to: &Path) -> Option<io::Result<()>> {
     None
 }
@@ -288,14 +316,16 @@ mod tests {
 
     /// Over a file, a link or an empty folder (which `rename` replaces),
     /// the rename is refused and both stay.
-    #[cfg(unix)]
     #[test]
     fn a_rename_never_replaces() {
         let dir = tempfile::tempdir().unwrap();
         let p = |n: &str| dir.path().join(n);
         fs::write(p("a"), b"a").unwrap();
         fs::write(p("b"), b"b").unwrap();
-        std::os::unix::fs::symlink("nowhere", p("link")).unwrap();
+        if !crate::test_support::test_symlink("nowhere", p("link")) {
+            eprintln!("{}", crate::test_support::NO_SYMLINK);
+            return;
+        }
         fs::create_dir(p("empty")).unwrap();
         fs::create_dir(p("folder")).unwrap();
         for to in ["b", "link"] {

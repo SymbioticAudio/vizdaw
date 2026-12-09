@@ -963,7 +963,11 @@ pub fn file_safe(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':') {
+            // Windows also refuses `< > " | ? *` in a name.
+            if c.is_control()
+                || matches!(c, '/' | '\\' | ':')
+                || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
                 '-'
             } else {
                 c
@@ -1435,5 +1439,11 @@ mod tests {
         assert_eq!(file_safe(". .Vox"), "Vox");
         assert_eq!(file_safe(" . . .x. "), "x.");
         assert_eq!(file_safe(". . "), "Track");
+        // Windows also refuses `< > " | ? *`; elsewhere they stay.
+        if cfg!(windows) {
+            assert_eq!(file_safe("a<>\"|?*b"), "a------b");
+        } else {
+            assert_eq!(file_safe("a<>\"|?*b"), "a<>\"|?*b");
+        }
     }
 }

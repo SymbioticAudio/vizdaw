@@ -245,3 +245,58 @@ fn cancel_save_after_pass_on_a_song_not_recording_changes_nothing() {
     assert!(s.snapshot().unwrap().dirty);
     s.close().unwrap();
 }
+
+/// Windows step 1, Review Focus 4: a media file at `Audio\take 1.wav`
+/// under the package (a Windows path where `\` is the separator) is
+/// written as `Audio/take 1.wav`, so the project opens on every system,
+/// and the project reopens with the media found.
+#[test]
+fn a_windows_relative_path_is_saved_with_slashes() {
+    use core_media::caf::{CafWriter, WriteMode};
+    use core_model::command::{Command, MediaCmd, apply};
+    use core_model::document::Document;
+    vizdaw_ffi::host::force_offline();
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("P.vizdaw");
+    let file = pkg.join(std::path::Path::new("Audio").join("take 1.wav"));
+    let doc = Document::new();
+    let f = doc.settings().format;
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // The pool knows its files by their content: a CAF under this name.
+    let mut w = CafWriter::create(&file, f.sample_rate, 2, f.depth, WriteMode::Normal).unwrap();
+    w.write(&[0.25; 2000]).unwrap();
+    w.finish().unwrap();
+    let path = vizdaw_ffi::external::package_relative(&file, &pkg).unwrap();
+    assert_eq!(path, "Audio/take 1.wav");
+    let doc = apply(
+        &doc,
+        &Command::Media(MediaCmd::Add {
+            path,
+            sample_rate: f.sample_rate,
+            channels: 2,
+            length_frames: 1000,
+            content_hash: None,
+            name: None,
+            origin: None,
+        }),
+    )
+    .unwrap()
+    .doc;
+    core_model::file::save(&doc, &pkg).unwrap();
+
+    // Saved by a session.
+    let s = Session::open(pkg.to_string_lossy().into_owned()).unwrap();
+    s.add_bus("Bus".into()).unwrap();
+    s.save().unwrap();
+    s.close().unwrap();
+    let text = fs::read_to_string(pkg.join("project.json")).unwrap();
+    assert!(text.contains("\"Audio/take 1.wav\""), "{text}");
+    assert!(!text.contains("Audio\\"), "{text}");
+
+    let s = Session::open(pkg.to_string_lossy().into_owned()).unwrap();
+    let rows = s.media().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "Audio/take 1.wav");
+    assert_eq!(rows[0].offline, None, "the media is found");
+    s.close().unwrap();
+}

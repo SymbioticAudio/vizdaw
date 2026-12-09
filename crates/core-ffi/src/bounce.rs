@@ -206,7 +206,12 @@ fn safe_name(name: &str, ext: &str) -> String {
     let mut s: String = name
         .chars()
         .map(|c| {
-            if c == '/' || c == ':' || c.is_control() {
+            // Windows also refuses `\ < > " | ? *` in a name.
+            if c == '/'
+                || c == ':'
+                || c.is_control()
+                || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
                 '-'
             } else {
                 c
@@ -418,7 +423,7 @@ pub(crate) fn dest_path(s: &str) -> Result<PathBuf, VizError> {
     }
     // A final `/` or `/.` makes the write follow a final link, which the
     // link and "exists" checks would not see (plan 8a review I1).
-    if p.as_os_str() != p.components().collect::<PathBuf>().as_os_str() {
+    if !core_control::co_producer::is_normal(&p) {
         return Err(model(format!(
             "{s}: the path must be in normal form, with no \".\" part, no doubled \"/\" and no \"/\" at the end"
         )));
@@ -1228,13 +1233,20 @@ mod tests {
     /// since a final `/` or `/.` makes the write follow a link (a dangling
     /// one into a package), which the link and "exists" checks miss.
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "spells Unix paths ('/', '/.', '//'); the Windows path forms are not covered yet"
+    )]
     fn dest_path_refuses_paths_not_in_normal_form() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let pkg = dir.join("Song.vizdaw");
         std::fs::create_dir(&pkg).unwrap();
         let dangle = dir.join("dangle.mid");
-        std::os::unix::fs::symlink(pkg.join("target.mid"), &dangle).unwrap();
+        if !crate::test_support::test_symlink(pkg.join("target.mid"), &dangle) {
+            eprintln!("{}", crate::test_support::NO_SYMLINK);
+            return;
+        }
         let d = dir.display();
         for s in [
             format!("{}/", dangle.display()),

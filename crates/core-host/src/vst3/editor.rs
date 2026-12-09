@@ -343,6 +343,7 @@ impl RunLoopHost {
 
 /// Implements `Linux::IRunLoopTrait` for a type over its `run:
 /// RunLoopHost` field.
+#[cfg(unix)]
 macro_rules! run_loop_host {
     ($t:ty) => {
         impl $crate::vst3::ffi::sdk::Linux::IRunLoopTrait for $t {

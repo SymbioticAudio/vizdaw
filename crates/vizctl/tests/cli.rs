@@ -1,9 +1,12 @@
 //! `vizctl` arguments, exit codes and output against a fake VizDAW (a
 //! `core-control` server answered by a test thread).
 
+mod support;
+
 use core_control::Command;
 use core_control::server::{Config, Server};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command as Process;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,10 +89,14 @@ fn arguments_become_requests() {
                 o.env,
                 vec![("VIZDAW_AUDIO".to_string(), "offline".to_string())]
             );
-            assert_eq!(
-                vizctl::launch::executable(&o.app).to_str().unwrap(),
-                "/x/VizDAW.app/Contents/MacOS/VizDAW"
-            );
+            let exe = vizctl::launch::executable(&o.app)
+                .to_str()
+                .unwrap()
+                .to_string();
+            // Windows joins with `\`.
+            #[cfg(windows)]
+            let exe = exe.replace('\\', "/");
+            assert_eq!(exe, "/x/VizDAW.app/Contents/MacOS/VizDAW");
         }
         other => panic!("{other:?}"),
     }
@@ -122,11 +129,18 @@ struct Fake {
 
 impl Fake {
     fn new() -> Fake {
+        #[cfg(unix)]
         let dir = tempfile::Builder::new()
             .prefix("vzt")
             .tempdir_in("/tmp")
             .unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Windows: a private folder under the temporary folder.
+        #[cfg(windows)]
+        let dir = tempfile::Builder::new().prefix("vzt").tempdir().unwrap();
+        #[cfg(windows)]
+        core_fsafe::make_private_dir(dir.path()).unwrap();
         let socket = dir.path().join("s.sock");
         let server = Arc::new(Mutex::new(
             Server::start(&socket, Config::default()).unwrap(),
@@ -204,6 +218,10 @@ fn the_binary_prints_results_and_exits_by_outcome() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
+)]
 fn launch_reports_an_app_that_exits_early() {
     let home = tempfile::Builder::new()
         .prefix("vzl")
@@ -218,12 +236,17 @@ fn launch_reports_an_app_that_exits_early() {
     })
     .unwrap_err();
     assert!(e.contains("exited"), "{e}");
-    let mode = std::fs::metadata(home.path().join("h/ctl"))
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode, 0o700, "the socket folder is private");
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(home.path().join("h/ctl"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "the socket folder is private");
+    }
+    #[cfg(windows)]
+    core_fsafe::verify_private_dir(&home.path().join("h/ctl")).unwrap();
     assert!(
         launch(&LaunchOptions {
             app: "/no/such/VizDAW.app".into(),
@@ -315,12 +338,16 @@ fn quit_discards_only_when_asked() {
 /// `discard` (its home is thrown away, so nothing in it is worth a prompt
 /// that would keep VizDAW running).
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
+)]
 fn dropping_launched_quits_with_discard() {
     let dir = tempfile::Builder::new()
         .prefix("vzq")
         .tempdir_in("/tmp")
         .unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    support::set_mode(dir.path(), 0o700).unwrap();
     let socket = dir.path().join("s.sock");
     let mut server = Server::start(&socket, Config::default()).unwrap();
     let child = Process::new("/bin/sleep").arg("60").spawn().unwrap();
@@ -342,6 +369,10 @@ fn dropping_launched_quits_with_discard() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
+)]
 fn dropping_launched_stops_the_child_unless_detached() {
     let spawn = || Process::new("/bin/sleep").arg("60").spawn().unwrap();
     let alive = |pid: u32| {
@@ -394,6 +425,10 @@ fn launch_into(home: &std::path::Path) -> Result<vizctl::launch::Launched, Strin
 /// README step 82: a second launch into a home whose VizDAW still runs
 /// fails, exit 3, and leaves that VizDAW's log alone.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
+)]
 fn launch_refuses_a_home_whose_vizdaw_still_answers() {
     let d = tmp("vzr");
     let home = d.path().join("h");
@@ -425,35 +460,48 @@ fn launch_refuses_a_home_whose_vizdaw_still_answers() {
 /// directory of this user's that others cannot write to; nothing in it
 /// may be a planted link.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
+)]
 fn launch_refuses_a_home_others_could_have_planted() {
     let d = tmp("vzp");
     // A link as the home.
     let target = d.path().join("target");
     std::fs::create_dir(&target).unwrap();
     let link = d.path().join("link");
-    std::os::unix::fs::symlink(&target, &link).unwrap();
+    if !support::test_symlink(&target, &link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let e = launch_into(&link).unwrap_err();
     assert!(e.contains("is not a directory"), "{e}");
     // A home anyone can write to.
     let open = d.path().join("open");
     std::fs::create_dir(&open).unwrap();
-    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    support::set_mode(&open, 0o777).unwrap();
     let e = launch_into(&open).unwrap_err();
     assert!(e.contains("writable by other users"), "{e}");
     // A planted link for the socket folder inside a private home.
     let home = d.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::os::unix::fs::symlink(&target, home.join("ctl")).unwrap();
+    support::set_mode(&home, 0o700).unwrap();
+    if !support::test_symlink(&target, home.join("ctl")) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let e = launch_into(&home).unwrap_err();
     assert!(e.contains("ctl is not a directory"), "{e}");
     // A planted link for the log: the file it points at is not truncated.
     let home2 = d.path().join("home2");
     std::fs::create_dir(&home2).unwrap();
-    std::fs::set_permissions(&home2, std::fs::Permissions::from_mode(0o700)).unwrap();
+    support::set_mode(&home2, 0o700).unwrap();
     let victim = d.path().join("victim.txt");
     std::fs::write(&victim, "keep me").unwrap();
-    std::os::unix::fs::symlink(&victim, home2.join("vizdaw.log")).unwrap();
+    if !support::test_symlink(&victim, home2.join("vizdaw.log")) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let e = launch_into(&home2).unwrap_err();
     assert!(e.contains("not a regular file"), "{e}");
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");

@@ -8,8 +8,7 @@
 
 use crate::MediaError;
 use crate::caf::{INT16_SCALE, INT24_SCALE, read_full};
-use std::fs::{File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
 use std::path::Path;
 
 /// The most channels read.
@@ -169,21 +168,10 @@ impl WavReader {
     /// a FIFO never blocks.
     pub fn open(path: &Path) -> Result<WavReader, MediaError> {
         let refuse = |why: &str| MediaError::Unsupported(format!("{}: {why}", path.display()));
-        let not_regular = || refuse("not a regular file");
-        // Before opening, as opening a device can act on it; and again on
-        // the open file, which may have been swapped in between (hence
-        // `O_NONBLOCK`: it means nothing for a regular file).
-        if !std::fs::metadata(path)?.is_file() {
-            return Err(not_regular());
-        }
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)?;
+        // Checked before opening, as opening a device can act on it; and
+        // again on the open file, which may have been swapped in between.
+        let file = crate::import::open_regular(path)?;
         let meta = file.metadata()?;
-        if !meta.is_file() {
-            return Err(not_regular());
-        }
 
         let mut head = [0u8; 12];
         let got = read_full(&file, &mut head, 0)?;

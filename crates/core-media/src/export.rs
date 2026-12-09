@@ -661,6 +661,7 @@ fn nul() -> MediaError {
 }
 
 /// The refusal for a partial another export holds.
+#[cfg(unix)]
 fn busy(dest: &Path) -> MediaError {
     MediaError::Unsupported(format!(
         "{} is being written by another bounce.",

@@ -1,5 +1,7 @@
 //! Command validation, the registry and wait conditions (spec §5.5, §6).
 
+mod support;
+
 use core_control::ErrorCode;
 use core_control::params::WindowRef;
 use core_control::protocol::{RawRequest, RequestId};
@@ -14,7 +16,11 @@ fn req(cmd: &str, params: Value) -> RawRequest {
     RawRequest {
         id: RequestId::Num(1),
         cmd: cmd.into(),
-        params: params.as_object().cloned().unwrap_or_default(),
+        // Windows: the tests' Unix-style absolute paths, on drive C:.
+        params: support::native_paths(params)
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 
@@ -636,7 +642,10 @@ fn the_registry_has_unique_ids_and_answers_dialogs_by_parameter() {
         ),
         Command::CommandRun {
             id: "file.save_as".into(),
-            args: vec![("path".into(), ArgValue::Text("/tmp/a.vizdaw".into()))],
+            args: vec![(
+                "path".into(),
+                ArgValue::Text(support::native("/tmp/a.vizdaw"))
+            )],
             window: Some(WindowRef::Number(7)),
         }
     );
@@ -934,7 +943,10 @@ fn media_import_takes_any_absolute_file_and_a_place() {
     assert_eq!(
         args,
         vec![
-            ("path".to_string(), ArgValue::Text("/tmp/a b.wav".into())),
+            (
+                "path".to_string(),
+                ArgValue::Text(support::native("/tmp/a b.wav"))
+            ),
             ("seq".to_string(), ArgValue::Int(1)),
             ("lane".to_string(), ArgValue::Int(2)),
             ("tick".to_string(), ArgValue::Int(3840)),
@@ -1002,7 +1014,10 @@ fn media_and_region_commands_check_their_params() {
         args,
         vec![
             ("media".to_string(), ArgValue::Int(3)),
-            ("path".to_string(), ArgValue::Text("/tmp/x y.wav".into())),
+            (
+                "path".to_string(),
+                ArgValue::Text(support::native("/tmp/x y.wav"))
+            ),
         ]
     );
     for (id, params) in [
@@ -3436,7 +3451,10 @@ fn settings_co_producer_and_open_copy_check_their_params() {
         ),
         Command::CommandRun {
             id: "file.open_copy".into(),
-            args: vec![("path".into(), ArgValue::Text("/tmp/C.vizdaw".into()))],
+            args: vec![(
+                "path".into(),
+                ArgValue::Text(support::native("/tmp/C.vizdaw"))
+            )],
             window: None,
         }
     );

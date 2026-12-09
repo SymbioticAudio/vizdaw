@@ -67,6 +67,10 @@ fn opened(
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn only_test_view_has_an_editor_and_asking_keeps_no_view_alive() {
     let (pv, mut p) = view_plugin(0, (0, 0));
     for _ in 0..3 {
@@ -83,6 +87,10 @@ fn only_test_view_has_an_editor_and_asking_keeps_no_view_alive() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn a_view_that_supports_no_platform_type_is_no_editor() {
     let (pv, mut p) = view_plugin(vst3_view_flags::NO_PLATFORM, (0, 0));
     assert!(p.editor().is_none());
@@ -92,6 +100,10 @@ fn a_view_that_supports_no_platform_type_is_no_editor() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn the_editor_opens_at_its_size_in_points_with_the_scale_before_attached_on_linux_only() {
     let (pv, mut p, size) = opened(0, (0, 0), SCALE);
     assert_eq!(size, BASE_SIZE, "points");
@@ -114,6 +126,10 @@ fn the_editor_opens_at_its_size_in_points_with_the_scale_before_attached_on_linu
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn without_a_scale_and_with_bad_scales_the_editor_opens_at_scale_one() {
     for bad in [None, Some(0.0), Some(-2.0), Some(f64::NAN)] {
         let (pv, mut p) = view_plugin(0, (0, 0));
@@ -131,6 +147,10 @@ fn without_a_scale_and_with_bad_scales_the_editor_opens_at_scale_one() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn resize_goes_through_check_size_constraint_and_on_size_in_points() {
     let (pv, mut p, _) = opened(vst3_view_flags::RESIZABLE, (0, 0), SCALE);
     let ed = p.editor().unwrap();
@@ -150,6 +170,10 @@ fn resize_goes_through_check_size_constraint_and_on_size_in_points() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn a_fixed_size_view_keeps_its_size_and_gets_no_on_size_from_a_user_resize() {
     let (pv, mut p, _) = opened(0, (0, 0), SCALE);
     let ed = p.editor().unwrap();
@@ -158,6 +182,10 @@ fn a_fixed_size_view_keeps_its_size_and_gets_no_on_size_from_a_user_resize() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn a_resize_view_inside_attached_is_reported_at_the_next_idle_and_answered_with_on_size() {
     let ask = px((360, 240), SCALE);
     let (pv, mut p, size) = opened(vst3_view_flags::RESIZE_IN_ATTACHED, ask, SCALE);
@@ -173,6 +201,10 @@ fn a_resize_view_inside_attached_is_reported_at_the_next_idle_and_answered_with_
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn a_resize_view_after_open_is_reported_and_the_latest_wins() {
     let (pv, mut p, _) = opened(0, (0, 0), SCALE);
     assert_eq!(i64::from(pv.probe.view_resize(10, 10)), TRUE);
@@ -189,6 +221,10 @@ fn a_resize_view_after_open_is_reported_and_the_latest_wins() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn a_resize_asked_before_close_is_not_reported_after_it() {
     let (pv, mut p, _) = opened(0, (0, 0), SCALE);
     assert_eq!(i64::from(pv.probe.view_resize(400, 400)), TRUE);
@@ -198,6 +234,10 @@ fn a_resize_asked_before_close_is_not_reported_after_it() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn close_removes_clears_the_frame_and_releases_the_view_in_order_and_reopens() {
     let (pv, mut p, _) = opened(0, (0, 0), SCALE);
     let ed = p.editor().unwrap();
@@ -221,6 +261,10 @@ fn close_removes_clears_the_frame_and_releases_the_view_in_order_and_reopens() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn opening_an_open_editor_again_closes_the_first_view() {
     let (pv, mut p, _) = opened(0, (0, 0), SCALE);
     let ed = p.editor().unwrap();
@@ -232,6 +276,10 @@ fn opening_an_open_editor_again_closes_the_first_view() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn a_failed_attached_leaves_no_view_and_no_frame() {
     let (pv, mut p) = view_plugin(0, (0, 0));
     let ed = p.editor().unwrap();
@@ -250,6 +298,10 @@ fn a_failed_attached_leaves_no_view_and_no_frame() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn dropping_an_open_editor_releases_the_view_before_the_controller_terminates() {
     let (pv, p, _) = opened(0, (0, 0), SCALE);
     drop(p);
@@ -268,6 +320,10 @@ fn dropping_an_open_editor_releases_the_view_before_the_controller_terminates() 
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn a_new_scale_applies_at_the_next_open() {
     let (pv, mut p, _) = opened(0, (0, 0), SCALE);
     let ed = p.editor().unwrap();
@@ -294,6 +350,10 @@ fn the_host_context_offers_a_run_loop_on_linux_only() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs a VST3 editor: no Windows (HWND) view embedding yet"
+)]
 fn sdk_again_has_an_editor_and_the_note_expression_synth_has_none() {
     let Some(again) = sample("again.vst3") else {
         return;

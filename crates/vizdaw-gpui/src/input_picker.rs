@@ -36,6 +36,8 @@ use crate::transport_bar::colors;
 pub enum PickerRow {
     /// A section's title (not chosen).
     Title(String),
+    /// Shown, not chosen: why a section lists no ports.
+    Note(String),
     Separator,
     Choice {
         choice: InputChoice,
@@ -68,6 +70,9 @@ pub fn rows(
         for c in g.choices {
             let checked = c.input.as_ref() == current;
             out.push(PickerRow::Choice { choice: c, checked });
+        }
+        if let Some(note) = g.note {
+            out.push(PickerRow::Note(note));
         }
     }
     for section in mpe {
@@ -124,6 +129,7 @@ pub fn popup(
         .iter()
         .map(|r| match r {
             PickerRow::Title(t) => Item::Title(t.clone()),
+            PickerRow::Note(t) => Item::Disabled(t.clone()),
             PickerRow::Separator => Item::Separator,
             PickerRow::Choice { choice, checked } => Item::Choice {
                 title: choice.title.clone(),

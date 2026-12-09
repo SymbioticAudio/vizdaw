@@ -10,7 +10,6 @@ use crate::MediaError;
 use core_model::format::BitDepth;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 /// The most channels a VizDAW CAF holds (wider files are split on import).
@@ -382,7 +381,7 @@ pub(crate) fn read_full(file: &File, buf: &mut [u8], at: u64) -> Result<usize, M
     let mut got = 0usize;
     while got < buf.len() {
         let rest = buf.get_mut(got..).unwrap_or(&mut []);
-        match file.read_at(rest, at + got as u64) {
+        match crate::pread::read_at(file, rest, at + got as u64) {
             Ok(0) => break,
             Ok(n) => got += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}

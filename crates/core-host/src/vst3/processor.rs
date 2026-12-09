@@ -26,6 +26,10 @@
 //!   (tempo, position in quarter notes and samples, bar start, playing),
 //!   in 4/4 as the CLAP host reports it.
 
+// The SDK's enum constants are `i32` on Windows and `u32` elsewhere, so
+// their `as i32` casts are needed only off Windows.
+#![cfg_attr(windows, allow(clippy::unnecessary_cast))]
+
 use super::ffi::MIDI_CONTROLLERS;
 use super::ffi::sdk;
 use super::process_ffi::{HOST_QUEUES, RtData};

@@ -5,10 +5,11 @@
 use core_control::client::{CallError, Client};
 use core_control::protocol::MAX_LINE;
 use core_control::server::{Config, Server};
+use core_control::transport::{Listener, Stream};
 use core_control::{Command, ErrorCode};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 const LONG: Duration = Duration::from_secs(20);
 
 /// A short private directory (socket paths are limited to 103 bytes).
+#[cfg(unix)]
 fn private_dir() -> tempfile::TempDir {
     let d = tempfile::Builder::new()
         .prefix("vzc")
@@ -25,6 +27,43 @@ fn private_dir() -> tempfile::TempDir {
         .unwrap();
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     d
+}
+
+/// A short private directory (socket paths are limited to 103 bytes)
+/// under the temporary folder: the counterpart of `chmod 700`.
+#[cfg(windows)]
+fn private_dir() -> tempfile::TempDir {
+    let d = tempfile::Builder::new().prefix("vzc").tempdir().unwrap();
+    core_fsafe::make_private_dir(d.path()).unwrap();
+    d
+}
+
+/// Makes `dir` (and its parents) a private directory.
+#[cfg(unix)]
+fn make_private(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Makes `dir` (and its parents) a private directory.
+#[cfg(windows)]
+fn make_private(dir: &Path) {
+    core_fsafe::create_private_dir(dir).unwrap();
+}
+
+/// Makes `dir`, a directory other users can use.
+#[cfg(unix)]
+fn make_open(dir: &Path) {
+    std::fs::create_dir(dir).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Makes `dir`, a directory other users can use: a plain new folder's
+/// access list is inherited, not protected, which
+/// `core_fsafe::verify_private_dir` refuses.
+#[cfg(windows)]
+fn make_open(dir: &Path) {
+    std::fs::create_dir(dir).unwrap();
 }
 
 fn sock(d: &tempfile::TempDir) -> PathBuf {
@@ -52,11 +91,22 @@ fn fake_app(
     })
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
+/// Mode bits are Unix's (the test that reads them is skipped on Windows).
+#[cfg(windows)]
+fn mode(_: &Path) -> u32 {
+    unreachable!("no mode bits on Windows")
+}
+
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "reads Unix mode bits; the_control_folder_admits_only_this_user checks Windows"
+)]
 fn it_listens_in_a_private_directory_and_cleans_up() {
     let d = private_dir();
     let path = sock(&d);
@@ -77,8 +127,7 @@ fn it_listens_in_a_private_directory_and_cleans_up() {
 fn unsafe_places_are_refused() {
     let d = private_dir();
     let open = d.path().join("open");
-    std::fs::create_dir(&open).unwrap();
-    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+    make_open(&open);
     let e = Server::start(&open.join("s.sock"), Config::default())
         .err()
         .unwrap();
@@ -94,26 +143,17 @@ fn unsafe_places_are_refused() {
     );
     let file = d.path().join("f.sock");
     std::fs::write(&file, b"").unwrap();
-    assert!(
-        Server::start(&file, Config::default())
-            .err()
-            .unwrap()
-            .0
-            .contains("not a socket")
-    );
+    let e = Server::start(&file, Config::default()).err().unwrap();
+    assert!(e.0.contains("not a socket"), "{e}");
+    assert!(file.exists(), "a file that is not a socket is left alone");
 }
 
 #[test]
 fn a_stale_socket_is_replaced_but_a_live_one_is_not() {
     let d = private_dir();
     let path = sock(&d);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::set_permissions(
-        path.parent().unwrap(),
-        std::fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
-    drop(UnixListener::bind(&path).unwrap()); // leaves a dead socket file
+    make_private(path.parent().unwrap());
+    drop(Listener::bind(&path).unwrap()); // leaves a dead socket file
     let live = Server::start(&path, Config::default()).unwrap();
     let e = Server::start(&path, Config::default()).err().unwrap();
     assert!(e.0.contains("another VizDAW"), "{e}");
@@ -414,10 +454,9 @@ fn the_co_producer_socket_gates_and_the_developer_socket_refuses_co_producer_cal
 #[test]
 fn unterminated_last_line_is_not_run() {
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
     let d = private_dir();
     let server = Server::start(&sock(&d), Config::default()).unwrap();
-    let mut raw = UnixStream::connect(sock(&d)).unwrap();
+    let mut raw = Stream::connect(sock(&d)).unwrap();
     raw.write_all(br#"{"id":1,"cmd":"state.get","params":{"target":"transport"}}"#)
         .unwrap();
     raw.shutdown(std::net::Shutdown::Write).unwrap();
@@ -432,7 +471,7 @@ fn unterminated_last_line_is_not_run() {
         "the cut-off line reached the app"
     );
     // A whole line just before the end still runs.
-    let mut raw = UnixStream::connect(sock(&d)).unwrap();
+    let mut raw = Stream::connect(sock(&d)).unwrap();
     raw.write_all(b"{\"id\":2,\"cmd\":\"state.get\",\"params\":{\"target\":\"transport\"}}\n")
         .unwrap();
     raw.shutdown(std::net::Shutdown::Write).unwrap();
@@ -521,4 +560,171 @@ fn failed_screenshot_keeps_the_slot() {
     }
     stop.store(true, Ordering::SeqCst);
     app.join().unwrap();
+}
+
+/// Only the user who started the server can reach it (spec §8; Windows
+/// step 1): its directory passes `core_fsafe::verify_private_dir`, and on
+/// Windows the socket file's access list has one entry, this user's
+/// (connecting needs write access to that file). No second account is
+/// needed to check it.
+#[test]
+fn the_control_folder_admits_only_this_user() {
+    let d = private_dir();
+    let path = sock(&d);
+    let s = Server::start(&path, Config::default()).unwrap();
+    core_fsafe::verify_private_dir(s.dir()).unwrap();
+    assert!(core_fsafe::is_af_unix_socket(&path).unwrap(), "a socket");
+    #[cfg(windows)]
+    {
+        let me = core_fsafe::current_user().unwrap().0;
+        assert_eq!(acl::entries(&path), vec![me]);
+    }
+    let mut c = Client::connect(&path).unwrap();
+    let pong = c.call("ping", json!({}), LONG).unwrap();
+    assert_eq!(pong, json!({"pong": true}));
+}
+
+/// On Unix the Co-Producer socket is `co-producer.sock` in the support
+/// folder, as always.
+#[cfg(unix)]
+#[test]
+fn the_co_producer_socket_lives_in_the_support_folder() {
+    let support = Path::new("/somewhere/VizDAW");
+    assert_eq!(
+        core_control::co_producer_socket_path(support).unwrap(),
+        support.join("co-producer.sock")
+    );
+}
+
+/// On Windows the Co-Producer socket is in a private folder under
+/// `%LOCALAPPDATA%`, whatever the (perhaps roaming) support folder is.
+/// `VIZDAW_LOCAL_APP_DATA` points it at a temporary folder, so the
+/// user's profile is not touched.
+#[cfg(windows)]
+#[test]
+fn the_co_producer_socket_lives_in_a_private_local_folder() {
+    let local = private_dir();
+    // SAFETY: no other test in this file reads or writes the environment
+    // (std serialises its own environment access on Windows).
+    unsafe { std::env::set_var(core_fsafe::LOCAL_APP_DATA_VAR, local.path()) };
+    let support = private_dir();
+    let path = core_control::co_producer_socket_path(support.path()).unwrap();
+    assert!(
+        path.ends_with(Path::new("VizDAW").join("control").join("co-producer.sock")),
+        "{}",
+        path.display()
+    );
+    assert!(path.starts_with(local.path()), "{}", path.display());
+    assert_eq!(core_fsafe::local_app_data().unwrap(), local.path());
+    core_fsafe::verify_private_dir(path.parent().unwrap()).unwrap();
+}
+
+/// Reads a file's access list (Windows).
+#[cfg(windows)]
+mod acl {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+        DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, PSECURITY_DESCRIPTOR,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
+    };
+
+    /// The SID string of each entry of `path`'s access list, in order,
+    /// read from `path` itself (an AF_UNIX socket file is a reparse point
+    /// and is not followed). Each must be a plain allow entry.
+    pub fn entries(path: &Path) -> Vec<String> {
+        let f = std::fs::OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .unwrap();
+        let mut dacl: *mut ACL = ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        let mut info = ACL_SIZE_INFORMATION::default();
+        let mut out = Vec::new();
+        // SAFETY: the handle is open with `READ_CONTROL`; `dacl` points
+        // into `sd`, freed at the end; each SID string is freed after it
+        // is copied.
+        unsafe {
+            assert_eq!(
+                GetSecurityInfo(
+                    f.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut dacl,
+                    ptr::null_mut(),
+                    &mut sd,
+                ),
+                ERROR_SUCCESS
+            );
+            assert!(!dacl.is_null(), "a missing list lets everyone in");
+            assert_ne!(
+                GetAclInformation(
+                    dacl,
+                    (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+                    size_of::<ACL_SIZE_INFORMATION>() as u32,
+                    AclSizeInformation,
+                ),
+                0
+            );
+            for i in 0..info.AceCount {
+                let mut ace = ptr::null_mut();
+                assert_ne!(GetAce(dacl, i, &mut ace), 0);
+                assert_eq!((*ace.cast::<ACE_HEADER>()).AceType, 0, "an allow entry");
+                let sid = ptr::addr_of_mut!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart);
+                let mut s = ptr::null_mut();
+                assert_ne!(ConvertSidToStringSidW(sid.cast(), &mut s), 0);
+                let len = (0..).take_while(|&i| *s.add(i) != 0).count();
+                out.push(String::from_utf16_lossy(std::slice::from_raw_parts(s, len)));
+                LocalFree(s.cast());
+            }
+            LocalFree(sd);
+        }
+        out
+    }
+}
+
+/// After `stop`, a client that kept its connection reads its end (EOF or
+/// an error), never a "quitting" answer to a new request: so it can tell
+/// to connect again.
+#[test]
+fn a_kept_connection_ends_when_the_server_stops() {
+    use std::io::{BufRead, BufReader, Write};
+    let d = private_dir();
+    let mut s = Server::start(&sock(&d), Config::default()).unwrap();
+    let mut c = Stream::connect(sock(&d)).unwrap();
+    // Set while the connection is open (macOS refuses it on an ended one).
+    c.set_read_timeout(Some(LONG)).unwrap();
+    // Connected and served once.
+    let path = sock(&d);
+    let first = thread::spawn(move || {
+        Client::connect(&path)
+            .unwrap()
+            .call("app.quit", json!({}), LONG)
+    });
+    let deadline = Instant::now() + LONG;
+    while s.next_call().is_none() {
+        assert!(Instant::now() < deadline, "the call never arrived");
+        thread::sleep(Duration::from_millis(1));
+    }
+    s.stop();
+    let _ = first.join();
+    let _ = c.write_all(b"{\"id\":1,\"cmd\":\"state.get\",\"params\":{\"target\":\"app\"}}\n");
+    let mut line = String::new();
+    match BufReader::new(c).read_line(&mut line) {
+        Ok(0) | Err(_) => {}
+        Ok(_) => panic!("answered after stop: {line}"),
+    }
 }

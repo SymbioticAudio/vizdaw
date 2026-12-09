@@ -1,0 +1,19 @@
+[package]
+name = "platform-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# The system services the shared code calls on Windows: the Recycle Bin,
+# showing a file in Explorer and the main-thread check. The crate builds on
+# every system so the workspace does; only the main-thread check (plain
+# Rust) is there off Windows.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+] }

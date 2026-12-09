@@ -581,7 +581,12 @@ fn the_folder_panel() {
 #[test]
 fn the_live_core_reads_folders() {
     let e = vizdaw_app::LiveCore
-        .stems_info("/nowhere/missing")
+        // An absolute path on this system (`/nowhere` is not on Windows).
+        .stems_info(if cfg!(windows) {
+            "C:/nowhere/missing"
+        } else {
+            "/nowhere/missing"
+        })
         .unwrap_err();
     let message = vizdaw_app::alerts::error_message(&e);
     assert_eq!(message, "missing is not a folder");

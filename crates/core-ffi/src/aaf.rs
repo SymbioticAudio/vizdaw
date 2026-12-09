@@ -975,9 +975,10 @@ mod tests {
 
     #[test]
     fn aaf_paths_need_the_extension() {
-        assert!(aaf_path("/a/b.AAF").is_ok());
+        let native = crate::test_support::native;
+        assert!(aaf_path(&native("/a/b.AAF")).is_ok());
         assert!(
-            matches!(aaf_path("/a/b.aif"), Err(VizError::Model { message }) if message == NOT_AAF_NAME)
+            matches!(aaf_path(&native("/a/b.aif")), Err(VizError::Model { message }) if message == NOT_AAF_NAME)
         );
         assert!(aaf_path("b.aaf").is_err());
         assert!(aaf_path("").is_err());

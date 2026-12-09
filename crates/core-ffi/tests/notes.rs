@@ -91,7 +91,6 @@ fn appending_never_rewrites() {
     assert_eq!(text_of(&p), "# Song\n\n## entry three\n");
 }
 
-#[cfg(unix)]
 #[test]
 fn hostile_notes_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -100,7 +99,10 @@ fn hostile_notes_files() {
     std::fs::create_dir(&home).unwrap();
     let target = dir.path().join("target.txt");
     std::fs::write(&target, "target\n").unwrap();
-    std::os::unix::fs::symlink(&target, home.join(NOTES_FILE)).unwrap();
+    if !common::test_symlink(&target, home.join(NOTES_FILE)) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     assert_eq!(notes::read(&home, "S").unwrap_err().to_string(), NOT_PLAIN);
     assert_eq!(
         notes::append(&home, "S", "## x\n").unwrap_err().to_string(),
@@ -246,7 +248,13 @@ fn export_folders_are_new_and_dated() {
 #[test]
 fn remembered_folder_takes_the_last_line() {
     let t = "# S\n- Export folder: /one\n\n## e\n- Export folder: /two\n- Export folder: rel/x\n  - Export folder: /indented\n";
-    assert_eq!(notes::remembered_folder(t), Some(PathBuf::from("/two")));
+    // Windows: the same folders on drive `C:` (`/two` is not absolute).
+    #[cfg(windows)]
+    let t = &t.replace(": /", ": C:/");
+    assert_eq!(
+        notes::remembered_folder(t),
+        Some(PathBuf::from(common::native("/two")))
+    );
     assert_eq!(notes::remembered_folder("# S\n"), None);
     assert_eq!(notes::remembered_folder("- Export folder: rel"), None);
 }
@@ -509,7 +517,7 @@ fn a_request_writes_one_entry() {
     add_track_of(&s, TrackKindRow::Instrument);
     s.co_producer_leave();
     s.co_producer_note("keep it dark".into()).unwrap();
-    s.co_producer_file("/tmp/x.mid".into()).unwrap();
+    s.co_producer_file(common::native("/tmp/x.mid")).unwrap();
     s.co_producer_end().unwrap();
     assert!(text_of(&pkg.join(NOTES_FILE)).starts_with("# Song\n\n## "));
     let e = last_entry(&pkg);
@@ -531,7 +539,10 @@ fn a_request_writes_one_entry() {
         added[1].starts_with("Strip ") && added[1].ends_with(": added"),
         "{e}"
     );
+    #[cfg(unix)]
     assert_eq!(lines[3], "- Files: /tmp/x.mid");
+    #[cfg(windows)]
+    assert_eq!(lines[3], "- Files: C:/tmp/x.mid");
     assert_eq!(lines[4], "- Note: keep it dark");
     assert_eq!(lines[5], "- Undo step: \"Co-Producer: Add a Bus\"");
     assert_eq!(
@@ -690,7 +701,6 @@ fn export_folder_uses_parent_then_memory_then_the_song() {
     u.close().unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn remembered_folders_are_checked_again() {
     let _g = serial();
@@ -716,7 +726,10 @@ fn remembered_folders_are_checked_again() {
     let real = dir.path().join("real");
     std::fs::create_dir(&real).unwrap();
     let link = dir.path().join("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    if !common::test_symlink(&real, &link) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let mut t = text_of(&notes_file);
     t.push_str(&format!("- Export folder: {}\n", link.display()));
     std::fs::write(&notes_file, t).unwrap();

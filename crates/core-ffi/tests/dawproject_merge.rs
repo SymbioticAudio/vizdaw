@@ -1082,6 +1082,10 @@ fn busy_states_refuse() {
 /// Hostile requests: `Model` or `Io` (never `Internal`); a job that starts
 /// fails with a sentence that is not an internal error.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "makes a FIFO with mkfifo and uses /dev/zero, which Windows lacks"
+)]
 fn hostile_requests() {
     let _g = serial();
     let p = merge_project();
@@ -1096,7 +1100,10 @@ fn hostile_requests() {
             .success()
     );
     let lp = out.join("loop.dawproject");
-    std::os::unix::fs::symlink(&lp, &lp).unwrap();
+    if !common::test_symlink(&lp, &lp) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let folder = out.join("dir.dawproject");
     std::fs::create_dir(&folder).unwrap();
     let long = format!("/{}.dawproject", "a/".repeat(2100));

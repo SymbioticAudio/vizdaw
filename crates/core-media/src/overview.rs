@@ -58,12 +58,39 @@ pub struct Stamp {
 impl Stamp {
     /// The stamp of the file at `path`.
     pub fn of(path: &Path) -> Result<Stamp, MediaError> {
-        use std::os::unix::fs::MetadataExt;
         let m = std::fs::metadata(path)?;
+        #[cfg(unix)]
+        let (mtime_s, mtime_ns) = {
+            use std::os::unix::fs::MetadataExt;
+            (m.mtime(), u32::try_from(m.mtime_nsec()).unwrap_or(0))
+        };
+        #[cfg(windows)]
+        let (mtime_s, mtime_ns) = {
+            use std::time::UNIX_EPOCH;
+            match m.modified()?.duration_since(UNIX_EPOCH) {
+                Ok(d) => (
+                    i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                    d.subsec_nanos(),
+                ),
+                // Before the epoch: whole seconds back, nanoseconds forward.
+                Err(e) => {
+                    let d = e.duration();
+                    let (s, n) = (
+                        i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                        d.subsec_nanos(),
+                    );
+                    if n == 0 {
+                        (-s, 0)
+                    } else {
+                        (-s - 1, 1_000_000_000 - n)
+                    }
+                }
+            }
+        };
         Ok(Stamp {
             len: m.len(),
-            mtime_s: m.mtime(),
-            mtime_ns: u32::try_from(m.mtime_nsec()).unwrap_or(0),
+            mtime_s,
+            mtime_ns,
         })
     }
 }
@@ -787,6 +814,33 @@ mod tests {
         let st = Stamp::of(&p).unwrap();
         assert!(!o.has_stamp(&st));
         assert!(o.clone().with_stamp(st).has_stamp(&st));
+    }
+
+    /// A stamp follows the file's modified time on every platform (the
+    /// Windows arm reads it from the metadata, not the Unix fields).
+    #[test]
+    fn a_stamp_changes_with_the_modified_time() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.bin");
+        std::fs::write(&p, b"abcd").unwrap();
+        let f = std::fs::File::options().write(true).open(&p).unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::new(1_700_000_000, 0))
+            .unwrap();
+        let a = Stamp::of(&p).unwrap();
+        assert_eq!(
+            a,
+            Stamp::of(&p).unwrap(),
+            "an unchanged file keeps its stamp"
+        );
+        assert_eq!(a.len, 4);
+        assert_eq!(a.mtime_s, 1_700_000_000);
+        f.set_modified(UNIX_EPOCH + Duration::new(1_700_000_100, 0))
+            .unwrap();
+        let b = Stamp::of(&p).unwrap();
+        assert_ne!(a, b, "a new modified time is a new stamp");
+        assert_eq!(b.mtime_s, 1_700_000_100);
+        assert_eq!(b.len, a.len);
     }
 
     /// Review Focus 3: a damaged or foreign overview is refused, never

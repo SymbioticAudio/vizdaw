@@ -120,6 +120,9 @@ impl CoreCalls for Makers {
     fn audio_unavailable(&self) -> Option<String> {
         None
     }
+    fn midi_unavailable(&self) -> Option<String> {
+        None
+    }
     fn midi_source_ports(&self) -> Vec<String> {
         vec![]
     }

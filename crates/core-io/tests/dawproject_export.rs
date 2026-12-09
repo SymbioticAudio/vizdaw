@@ -1018,9 +1018,16 @@ fn names_are_escaped() {
         metadata_back(&x).fields[0].as_deref(),
         Some("Line 1\nLine 2 <&>")
     );
+    #[cfg(unix)]
     assert_eq!(
         file_name(&doc, seq).unwrap(),
         "Line 1-Line 2 <&>.dawproject"
+    );
+    // Windows refuses `<` and `>` in a name: they are `-` there.
+    #[cfg(windows)]
+    assert_eq!(
+        file_name(&doc, seq).unwrap(),
+        "Line 1-Line 2 -&-.dawproject"
     );
 }
 

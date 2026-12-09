@@ -22,6 +22,10 @@ libloading = "0.8"
 # `run_loop_pump`: polls the plug-ins' descriptors.
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# `default_plugin_folders`: the Windows known folders.
+core-fsafe = { path = "../core-fsafe" }
+
 [dev-dependencies]
 core-engine = { path = "../core-engine", features = ["fixtures"] }
 # `tests/vst3_dawproject.rs`: a VST3 state through a DAWproject package.

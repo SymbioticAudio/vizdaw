@@ -27,7 +27,16 @@ struct Mcp {
 
 impl Mcp {
     fn spawn(support: &Path) -> Mcp {
-        let mut child = Process::new(env!("CARGO_BIN_EXE_vizdaw-mcp"))
+        let mut cmd = Process::new(env!("CARGO_BIN_EXE_vizdaw-mcp"));
+        // Windows: the socket's folder is under the local application-data
+        // folder, here the test's own (`fake_app::socket`).
+        #[cfg(windows)]
+        cmd.env("VIZDAW_LOCAL_APP_DATA", support);
+        // Windows: never the user's roaming folder either (unused while
+        // `VIZDAW_SUPPORT_DIR` is set, which it always is here).
+        #[cfg(windows)]
+        cmd.env("VIZDAW_ROAMING_APP_DATA", support);
+        let mut child = cmd
             .env("VIZDAW_SUPPORT_DIR", support)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -358,8 +367,9 @@ fn screenshot_returns_an_image() {
         r["content"][0],
         json!({"type": "image", "mimeType": "image/png", "data": vizdaw_mcp::base64::encode(PNG)})
     );
+    let shots = fake_app::screenshot_dir(d.path());
     assert!(
-        !d.path().join("screenshot-1.png").exists(),
+        !shots.join("screenshot-1.png").exists(),
         "the screenshot file is deleted"
     );
     // A path outside the support folder is refused and left alone.
@@ -373,8 +383,11 @@ fn screenshot_returns_an_image() {
     assert!(is_error(&r), "{r}");
     assert_eq!(std::fs::read(&other).unwrap(), b"keep");
     // So is a link with a screenshot's name in the folder.
-    let link = d.path().join("screenshot-77.png");
-    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let link = shots.join("screenshot-77.png");
+    if !fake_app::test_symlink(&other, &link) {
+        eprintln!("{}", fake_app::NO_SYMLINK);
+        return;
+    }
     std::thread::sleep(Duration::from_millis(1100));
     app.script(Answer::ScreenshotAt(link.clone()));
     let r = m.call("screenshot", json!({}));
@@ -518,6 +531,10 @@ fn rss_kib(pid: u32) -> u64 {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "reads the child's memory with ps -o rss; reading it on Windows is not covered yet"
+)]
 fn a_flood_while_a_call_waits_stays_bounded() {
     let d = support_dir();
     let app = FakeApp::start(d.path());
@@ -558,6 +575,10 @@ fn a_flood_while_a_call_waits_stays_bounded() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no HOME; see it_will_not_start_without_an_absolute_roaming_folder"
+)]
 fn it_will_not_start_without_an_absolute_home() {
     for home in [None, Some("relative/home")] {
         let mut p = Process::new(env!("CARGO_BIN_EXE_vizdaw-mcp"));
@@ -578,14 +599,45 @@ fn it_will_not_start_without_an_absolute_home() {
     }
 }
 
+/// Windows: the default folder is `%APPDATA%\VizDAW`; a relative roaming
+/// override is refused, naming it, and never falls back (nor reads `HOME`).
+#[cfg(windows)]
 #[test]
+fn it_will_not_start_without_an_absolute_roaming_folder() {
+    let out = Process::new(env!("CARGO_BIN_EXE_vizdaw-mcp"))
+        .env_remove("VIZDAW_SUPPORT_DIR")
+        .env("VIZDAW_ROAMING_APP_DATA", "relative")
+        .env("HOME", "C:\\home")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("VizDAW's folder cannot be found"), "{err}");
+    assert!(
+        err.contains("VIZDAW_ROAMING_APP_DATA must be an absolute path"),
+        "{err}"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "Unix mode bits; on Windows the socket's folder is the control folder, which core-control's tests check"
+)]
 fn it_will_not_connect_in_a_folder_others_can_write() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let d = support_dir();
     let app = FakeApp::start(d.path());
     let mut m = Mcp::spawn(d.path());
+    #[cfg(unix)]
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o770)).unwrap();
     let r = m.call("track_new_audio", json!({}));
+    #[cfg(unix)]
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(is_error(&r), "{r}");
     assert!(text(&r).contains("can be written by other users"), "{r}");
@@ -931,6 +983,10 @@ fn an_unanswered_question_is_a_no() {
     let app = FakeApp::start(d.path());
     let mut s =
         vizdaw_mcp::Server::with_ask_timeout(d.path().to_path_buf(), Duration::from_millis(50));
+    // Windows: the fake app's socket is under the test's own folder (as
+    // the child servers are told with `VIZDAW_LOCAL_APP_DATA`).
+    #[cfg(windows)]
+    s.set_local_app_data(d.path().to_path_buf());
     let line = |v: Value| v.to_string();
     let parse = |l: &str| -> Value { serde_json::from_str(l).unwrap() };
     s.handle_line(&line(
@@ -1294,10 +1350,7 @@ fn notes_tools_reach_the_app() {
     assert!(!is_error(&r));
     let r = m.call("add_note", json!({"text": "Kept the kick dry."}));
     assert!(!is_error(&r), "{r}");
-    let parent = tempfile::Builder::new()
-        .prefix("vzx")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let parent = fake_app::short_tmp("vzx");
     let r = m.call(
         "export_folder",
         json!({"what": "stems", "parent": parent.path()}),
@@ -1781,10 +1834,7 @@ fn export_reaches_the_app() {
     );
     // A summary adds a Report line.
     app.script(exported(1, json!("2 tracks, 0 problems")));
-    let parent = tempfile::Builder::new()
-        .prefix("vzx")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let parent = fake_app::short_tmp("vzx");
     let r = m.call(
         "export",
         json!({"what": "dawproject", "parent": parent.path()}),

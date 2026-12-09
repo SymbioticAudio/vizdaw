@@ -49,7 +49,14 @@ fn the_default_path_is_the_platforms_log_folder() {
         core_host::trace::default_path(home, None),
         std::path::Path::new("/h/Library/Logs/VizDAW/plugin-trace.log")
     );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    assert_eq!(
+        core_host::trace::default_path(home, Some(std::path::Path::new("/x"))),
+        core_fsafe::local_app_data()
+            .expect("the local app-data folder")
+            .join(r"VizDAW\Logs\plugin-trace.log")
+    );
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         assert_eq!(
             core_host::trace::default_path(home, None),

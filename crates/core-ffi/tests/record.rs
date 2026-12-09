@@ -1227,7 +1227,7 @@ fn owners(package: &Path) -> Vec<String> {
 /// Makes `package` look as the next launch sees it, with this VizDAW
 /// dead: its owner file names a pid that has exited.
 fn as_dead(package: &Path) {
-    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let mut c = common::quick_exit().spawn().unwrap();
     c.wait().unwrap();
     let mine = owners(package);
     assert_eq!(mine.len(), 1, "{mine:?}");
@@ -1776,10 +1776,7 @@ fn a_cleanup_leaves_a_folder_another_vizdaw_owns() {
     let g = serial(Some(FakeInput::Signals));
     let _scratch = Scratch::new(&g);
     let d = doc(8, false, true);
-    let mut other = std::process::Command::new("/bin/sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
+    let mut other = common::sleeper(30).spawn().unwrap();
     for save_as in [false, true] {
         let a = untitled(&g, d.doc.clone());
         let package = take_package(&a, &d);
@@ -2206,8 +2203,11 @@ fn a_package_opens_in_one_session_at_a_time() {
 /// Review minor (b): an unreadable `Media/Recorded` at an untitled close
 /// may hold recordings: the scratch package stays.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "makes an unreadable folder with Unix permission bits"
+)]
 fn an_unreadable_recorded_folder_is_never_removed() {
-    use std::os::unix::fs::PermissionsExt;
     let g = serial(Some(FakeInput::Signals));
     let d = doc(8, false, true);
     let s = untitled(&g, d.doc.clone());
@@ -2217,9 +2217,9 @@ fn an_unreadable_recorded_folder_is_never_removed() {
     let file = std::path::PathBuf::from(s.media_file(s.media().unwrap()[0].id).unwrap());
     let folder = file.parent().unwrap().to_path_buf();
     let package = file.ancestors().nth(3).unwrap().to_path_buf();
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    common::set_mode(&folder, 0o000).unwrap();
     s.close().unwrap();
-    let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
+    let _ = common::set_mode(&folder, 0o755);
     let kept = file.is_file();
     let pkg_left = package.exists();
     let _ = std::fs::remove_dir_all(&package);
@@ -3479,8 +3479,11 @@ fn hostile_edits_during_an_open_edit_are_busy() {
 /// Fix round 1 I2 (Ruling 19): a save at Stop that fails is reported,
 /// the mark goes, the document stays dirty and the take is kept.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "makes a read-only package with Unix permission bits"
+)]
 fn a_failed_save_at_stop_is_reported_and_keeps_the_take() {
-    use std::os::unix::fs::PermissionsExt;
     let g = serial(Some(FakeInput::Signals));
     let d = doc(8, false, true);
     let s = untitled(&g, d.doc.clone());
@@ -3493,15 +3496,14 @@ fn a_failed_save_at_stop_is_reported_and_keeps_the_take() {
     assert!(s.saves_after_pass().unwrap());
     // The package refuses writes (inside this test's own folder).
     let project = pkg.join("project.json");
-    let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+    let mode = |p: &Path, m: u32| common::set_mode(p, m);
     /// Gives the package its modes back however the test ends (Task 9
     /// parked m1), so the temp folder can always be removed.
     struct Restore(std::path::PathBuf, std::path::PathBuf);
     impl Drop for Restore {
         fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt;
             let set = |p: &Path, m: u32| {
-                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+                let _ = common::set_mode(p, m);
             };
             set(&self.0, 0o755);
             set(&self.1, 0o644);

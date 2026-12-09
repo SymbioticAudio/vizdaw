@@ -22,6 +22,7 @@ test-hooks = []
 
 [dependencies]
 core-control = { path = "../core-control" }
+core-fsafe = { path = "../core-fsafe" }
 core-editor = { path = "../core-editor" }
 core-model = { path = "../core-model" }
 core-engine = { path = "../core-engine", features = ["fixtures"] }
@@ -48,6 +49,12 @@ core-synth = { path = "../core-synth" }
 [target.'cfg(unix)'.dependencies]
 # The main-thread check on Linux and the plug-ins' run-loop poll.
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The Recycle Bin and the main-thread check.
+platform-windows = { path = "../platform-windows" }
+# `durable`'s exclusive rename.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 proptest = "1"

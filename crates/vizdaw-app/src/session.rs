@@ -1613,6 +1613,12 @@ pub trait CoreCalls: Send + Sync {
     fn audio_unavailable(&self) -> Option<String> {
         vizdaw_ffi::host::audio_unavailable()
     }
+    /// Why the system has no MIDI devices to list, if it has none
+    /// (Windows: "MIDI is not available on Windows yet"). Quick: no
+    /// listing.
+    fn midi_unavailable(&self) -> Option<String> {
+        vizdaw_ffi::host::midi_unavailable()
+    }
     /// The automation settings (after Write, return time, thinning).
     fn set_automation_settings(&self, row: AutomationSettingsRow) -> Result<(), VizError> {
         vizdaw_ffi::automation::set_automation_settings(row)

@@ -70,7 +70,11 @@ pub fn safe_stem(name: &str) -> String {
     let mapped: String = name
         .chars()
         .map(|c| {
-            if matches!(c, '/' | '\\' | ':') || c.is_control() {
+            // Windows also refuses `< > " | ? *` in a name.
+            if matches!(c, '/' | '\\' | ':')
+                || c.is_control()
+                || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
                 '-'
             } else {
                 c
@@ -125,8 +129,21 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether `a` and `b` are one regular file: their volume serials and
+/// file ids, each opened without following a link in the last place
+/// ([`core_fsafe::open_regular`]).
+#[cfg(windows)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| {
+        core_fsafe::open_regular(p)
+            .and_then(|f| core_fsafe::file_id(&f))
+            .ok()
+    };
+    matches!((id(a), id(b)), (Some(x), Some(y)) if x == y)
+}
+
 /// Whether `a` and `b` are one regular file (their canonical paths).
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn same_file(a: &Path, b: &Path) -> bool {
     let file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     file(a) && file(b) && matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
@@ -169,8 +186,10 @@ pub(crate) fn region_span(doc: &Document, event: EventId) -> Result<(MediaId, u6
 }
 
 /// `abs` as a package-relative, `/`-joined path when it lies under
-/// `package` (retention compares those; pre-flight I1).
-pub(crate) fn package_relative(abs: &Path, package: &Path) -> Option<String> {
+/// `package` (retention compares those; pre-flight I1). Every platform
+/// joins with `/`, so a project saved on Windows opens on the Mac and
+/// Linux.
+pub fn package_relative(abs: &Path, package: &Path) -> Option<String> {
     let rel = abs.strip_prefix(package).ok()?;
     let parts: Option<Vec<&str>> = rel
         .components()

@@ -10,9 +10,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 im = { version = "15", features = ["serde"] }
 thiserror = "2"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
+core-fsafe = { path = "../core-fsafe" }
 
 [dev-dependencies]
 proptest = "1"

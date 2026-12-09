@@ -15,6 +15,7 @@
 
 use core_control::client::{CallError, Client};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -132,6 +133,7 @@ impl App {
     }
 }
 
+#[cfg(unix)]
 fn temp_home() -> tempfile::TempDir {
     let home = tempfile::Builder::new()
         .prefix("vzg")
@@ -140,6 +142,14 @@ fn temp_home() -> tempfile::TempDir {
     // The temp dir takes the process umask (0775 under Ubuntu's 002);
     // launch wants a home nobody else can write to.
     std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    home
+}
+
+/// A private throwaway home under the temporary folder (Windows).
+#[cfg(windows)]
+fn temp_home() -> tempfile::TempDir {
+    let home = tempfile::Builder::new().prefix("vzg").tempdir().unwrap();
+    core_fsafe::make_private_dir(home.path()).unwrap();
     home
 }
 
@@ -8895,9 +8905,13 @@ fn gpui_co_producer_over_mcp() {
     );
     assert!(r.is_object(), "{r}");
     wait_for_path(&sock, true);
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&sock), 0o600);
-    assert_eq!(mode(&support), 0o700);
+    // Unix modes (Windows: private access lists).
+    #[cfg(unix)]
+    {
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&sock), 0o600);
+        assert_eq!(mode(&support), 0o700);
+    }
 
     // The song, saved so its copies have a package.
     let made = app.call("command.run", json!({"id": "file.new"}));
@@ -9374,10 +9388,14 @@ fn gpui_co_producer_time_over_mcp() {
     assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
 
     // Private: modes, and nothing of the song's in the file.
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&support), 0o700);
-    assert_eq!(mode(&metrics), 0o700);
-    assert_eq!(mode(&time_json), 0o600);
+    // Unix modes (Windows: private access lists).
+    #[cfg(unix)]
+    {
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&support), 0o700);
+        assert_eq!(mode(&metrics), 0o700);
+        assert_eq!(mode(&time_json), 0o600);
+    }
     let bytes = std::fs::read(&time_json).unwrap();
     let body = String::from_utf8(bytes.clone()).expect("UTF-8");
     assert!(!body.contains('/'), "no path in {body}");

@@ -14,8 +14,23 @@ publish = false
 multiq-install = []
 
 [dependencies]
+core-fsafe = { path = "../core-fsafe" }
 serde_json = "1"
+
+# The control socket on Windows: AF_UNIX (Windows 10 1803 and later).
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
+
+# The private-folder test reads the socket file's access list.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+] }

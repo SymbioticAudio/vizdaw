@@ -362,7 +362,10 @@ fn snapshot_limits() {
 
     let elsewhere = root.path().join("elsewhere.json");
     std::fs::write(&elsewhere, small(BTreeMap::new())).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+    if !common::test_symlink(&elsewhere, &file) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     damaged(read_snapshot_file(root.path(), EXPORT));
     std::fs::remove_file(&file).unwrap();
 
@@ -370,12 +373,16 @@ fn snapshot_limits() {
     damaged(read_snapshot_file(root.path(), EXPORT));
     std::fs::remove_dir(&file).unwrap();
 
-    let made = std::process::Command::new("mkfifo")
-        .arg(&file)
-        .status()
-        .unwrap();
-    assert!(made.success());
-    damaged(read_snapshot_file(root.path(), EXPORT));
+    // FIFOs are Unix only.
+    #[cfg(unix)]
+    {
+        let made = std::process::Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        damaged(read_snapshot_file(root.path(), EXPORT));
+    }
 }
 
 /// Task 7 carry-over (Task 1 review): the project's `Interchange` folder
@@ -391,7 +398,10 @@ fn a_linked_interchange_folder_is_refused() {
         small(BTreeMap::new()),
     )
     .unwrap();
-    std::os::unix::fs::symlink(&elsewhere, root.path().join("Interchange")).unwrap();
+    if !common::test_symlink(&elsewhere, root.path().join("Interchange")) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     damaged(read_snapshot_file(root.path(), EXPORT));
 
     // A file where the folder should be.

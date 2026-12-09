@@ -5,6 +5,7 @@
 use core_control::client::{CallError, Client};
 use core_control::request::{Command, CrashAnswer, RecoveryAnswers};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,12 +21,22 @@ use vizdaw_ffi::{
 
 const LONG: Duration = Duration::from_secs(20);
 
+#[cfg(unix)]
 fn private_dir() -> tempfile::TempDir {
     let d = tempfile::Builder::new()
         .prefix("vzf")
         .tempdir_in("/tmp")
         .unwrap();
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    d
+}
+
+/// A private directory under the temporary folder: the counterpart of
+/// `chmod 700`.
+#[cfg(windows)]
+fn private_dir() -> tempfile::TempDir {
+    let d = tempfile::Builder::new().prefix("vzf").tempdir().unwrap();
+    core_fsafe::make_private_dir(d.path()).unwrap();
     d
 }
 
@@ -446,7 +457,13 @@ fn media_and_project_results_as_json() {
 fn an_extended_call_outlives_the_app_timeout() {
     let d = private_dir();
     let s = ControlServer::start(socket(&d).to_string_lossy().into_owned(), 300).unwrap();
-    let params = json!({"id": "media.import", "params": {"path": "/tmp/x.wav"}});
+    // An absolute path on this system (`/tmp` is not one on Windows).
+    let x = if cfg!(windows) {
+        "C:/tmp/x.wav"
+    } else {
+        "/tmp/x.wav"
+    };
+    let params = json!({"id": "media.import", "params": {"path": x}});
     let h = send(&socket(&d), "command.run", params.clone());
     let call = next(&s);
     assert!(s.extend_timeout(call.token, 20_000).unwrap());

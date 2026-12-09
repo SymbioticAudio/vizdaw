@@ -1715,7 +1715,15 @@ fn external_audio_is_located_in_the_export_folder() {
         .map(|(i, _)| text(s, ObjId(i as u32), pid::NETWORK_LOCATOR_URL_STRING))
         .collect();
     let folder = std::path::absolute(dir.path().join("Song AAF")).unwrap();
+    #[cfg(unix)]
     let abs = format!("file://{}/Audio/001%20keys.wav", folder.display()).replace(' ', "%20");
+    // Windows: `file:///C:/…`, `/`-separated (RFC 8089).
+    #[cfg(windows)]
+    let abs = format!(
+        "file:///{}/Audio/001%20keys.wav",
+        folder.display().to_string().replace('\\', "/")
+    )
+    .replace(' ', "%20");
     assert_eq!(urls, [abs, "Audio/001%20keys.wav".to_string()]);
 }
 
