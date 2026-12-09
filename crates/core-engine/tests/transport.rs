@@ -456,3 +456,31 @@ fn turning_the_loop_off_past_its_end_plays_on() {
     assert!(!t.set_loop_range(None));
     assert_eq!(t.pos, 3000);
 }
+
+/// Review I1: a reload re-sends the unchanged loop. A Play started past
+/// the loop's end plays on.
+#[test]
+fn the_same_loop_re_sent_past_its_end_plays_on() {
+    let mut t = Transport::new(0);
+    t.loop_range = Some((0, 2000));
+    t.locate(3000);
+    t.play(10_000);
+    assert_eq!(t.pos, 3000);
+    assert!(!t.set_loop_range(Some((0, 2000))));
+    assert_eq!(t.pos, 3000);
+}
+
+/// Review I1: at the loop's end the wrap is due; the unchanged loop
+/// re-sent leaves it to the wrap.
+#[test]
+fn the_same_loop_re_sent_at_its_end_still_wraps() {
+    let mut t = playing_at(1000, (0, 2000));
+    block(&mut t, 10_000, 1000);
+    assert_eq!(t.pos, 2000);
+    assert!(!t.set_loop_range(Some((0, 2000))));
+    assert_eq!(t.pos, 2000);
+    assert_eq!(
+        block(&mut t, 10_000, 64)[0],
+        Step::Wrap { offset: 0, to: 0 }
+    );
+}

@@ -363,6 +363,27 @@ fn a_loop_shortened_behind_the_playhead_jumps_back_and_releases_notes() {
     assert_eq!(off(&f), 1, "the held note was ended");
 }
 
+/// Review I1: a reload re-sends the unchanged loop. A Play started past
+/// the loop's end plays on through it.
+#[test]
+fn the_same_loop_re_sent_past_its_end_plays_on() {
+    let (doc, seq) = doc();
+    let f = Factory::default();
+    let (mut engine, mut r) =
+        Engine::new(EngineConfig::new(48_000.0), Box::new(f.clone())).unwrap();
+    engine.load(&doc, seq).unwrap();
+    engine.set_loop_range(Some((0, 10_000))).unwrap();
+    engine.locate_frame(36_000).unwrap();
+    engine.play().unwrap();
+    let mut ns = 0;
+    blocks(&mut r, 2, 1000, &mut ns);
+    assert_eq!(engine.position_frames(), 38_000);
+    engine.set_loop_range(Some((0, 10_000))).unwrap();
+    engine.load(&doc, seq).unwrap();
+    blocks(&mut r, 1, 1000, &mut ns);
+    assert_eq!(engine.position_frames(), 39_000, "played on");
+}
+
 #[test]
 fn engine_errors() {
     let (doc, _) = doc();
