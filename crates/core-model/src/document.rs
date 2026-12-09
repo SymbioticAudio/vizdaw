@@ -709,6 +709,11 @@ impl Document {
         self.states.get(&id).cloned()
     }
 
+    /// Every loaded state blob as stored (for the history's byte budget).
+    pub(crate) fn state_arcs(&self) -> impl Iterator<Item = &Arc<[u8]>> {
+        self.states.values()
+    }
+
     /// Every blob a plugin slot points at.
     pub fn referenced_states(&self) -> BTreeSet<StateBlobId> {
         let insts = self.instruments.values().filter_map(|d| match &d.kind {
