@@ -30,7 +30,10 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::editor::{DetailSlot, EditorTarget};
-use vizdaw_app::list::{ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte};
+use vizdaw_app::list::{
+    ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte, VALUE_RESOLUTION,
+    ValueResolution,
+};
 use vizdaw_app::select_modify::PanelTask;
 
 use crate::detail_pane;
@@ -344,11 +347,26 @@ impl ListEditor {
     }
 }
 
-/// Whether `now` is still the row `began` was: the same event, or the
-/// same map entry (kind, place and value).
+/// Whether `now` is still the row `began` was: the same event, the same
+/// per-note point (its note, kind and offset: one point per kind and
+/// offset, as the cursor finds it again; an index shifts when a point is
+/// added before it), or the same map entry (kind, place and value).
 fn same_row(now: &ListSource, began: &ListSource) -> bool {
     match (now, began) {
         (ListSource::Event { row: a, .. }, ListSource::Event { row: b, .. }) => a.id == b.id,
+        (
+            ListSource::PerNote {
+                note: a, index: i, ..
+            },
+            ListSource::PerNote {
+                note: b, index: j, ..
+            },
+        ) => {
+            let place = |n: &vizdaw_ffi::events::EventRow, k: usize| {
+                n.per_note.get(k).map(|p| (p.kind, p.offset))
+            };
+            a.id == b.id && place(a, *i).is_some() && place(a, *i) == place(b, *j)
+        }
         _ => now == began,
     }
 }
@@ -370,6 +388,8 @@ pub struct RowState {
     /// Each column's text, and whether it can be edited.
     pub cells: Vec<(String, bool)>,
     pub selected: bool,
+    /// A per-note row, drawn indented under its note.
+    pub child: bool,
 }
 
 /// What the list draws of the document this frame.
@@ -408,6 +428,7 @@ impl ListState {
                     .map(|&c| (ListText::cell(r, c, &context), ListText::editable(r, c)))
                     .collect(),
                 selected: editor.selected_set.contains(r.id()),
+                child: r.is_child(),
             })
             .collect();
         let filter = d.list_filter_in(slot);
@@ -591,6 +612,16 @@ fn bar(
                 None,
                 state.prefs.fps == fps,
                 move |this, cx| this.set_list_columns(|c| c.fps = fps, cx),
+            ));
+        }
+        items.push(Entry::Separator);
+        items.push(Entry::Label(VALUE_RESOLUTION.to_owned()));
+        for v in ValueResolution::ALL {
+            items.push(Entry::item(
+                v.title(),
+                None,
+                state.prefs.values == v,
+                move |this, cx| this.choose_list_value_resolution(v, cx),
             ));
         }
         columns = columns.children(menu(
@@ -964,6 +995,9 @@ fn table(
 /// `ListEditorView.swift:122`).
 const ROW_SHADE: f32 = 0.04;
 
+/// A per-note row's Kind cell's extra left padding, under its note.
+const CHILD_INDENT: f32 = 12.;
+
 /// One row: its cells (the edited one is the field), shaded every other
 /// row, filled when selected.
 fn row(
@@ -1014,6 +1048,9 @@ fn row(
             None => {
                 let id = r.id.clone();
                 cell.px_1()
+                    .when(r.child && column == ListColumn::Kind, |c| {
+                        c.pl(px(4. + CHILD_INDENT))
+                    })
                     .when(!editable, |c| {
                         c.when(!r.selected, |c| c.text_color(rgb(colors::dim())))
                     })
@@ -1480,26 +1517,38 @@ impl DocumentWindow {
         let text = e.input.read(cx).text().to_owned();
         let changed = commit && text != e.original;
         let (row, column) = (e.row.clone(), e.column);
-        self.with_model(cx, |d| {
+        let same = self.with_model(cx, |d| {
             d.end_text_editing(&owner(column));
             // The row must still be the one the edit began on (an event by
-            // its ID; a map row by its kind, tick and value): else the
-            // edit ends unsaved.
+            // its ID; a per-note point by its note, kind and offset; a map
+            // row by its kind, tick and value): else the edit ends unsaved.
             let same = d
                 .list_row_in(slot, &row)
                 .is_some_and(|r| same_row(&r.source, &e.source));
-            if changed && same {
-                d.list_commit_in(slot, &text, &row, column);
-            }
+            let committed = changed && same && d.list_commit_in(slot, &text, &row, column);
+            (same, committed)
         });
+        // A committed per-note point can re-sort under another ID: the
+        // cursor follows it. A row no longer the edit's opens nothing.
+        let row = match (&e.source, same) {
+            (_, Some((false, _)) | None) => None,
+            (ListSource::PerNote { .. }, Some((true, true))) => self
+                .read_model(cx, |d| {
+                    d.list_in(slot).and_then(|l| l.cursor().map(str::to_owned))
+                })
+                .flatten()
+                .or(Some(row)),
+            (_, Some((true, _))) => Some(row),
+        };
         let table = self.list_editor.focus.clone();
         match movement {
             Movement::Tab | Movement::BackTab => {
                 let next = {
                     let app = self.app().clone();
                     let s = app.read(cx);
+                    let row = row.as_deref();
                     s.store.document(self.doc()).and_then(|d| {
-                        let r = d.list_row_in(slot, &row)?;
+                        let r = d.list_row_in(slot, row?)?;
                         let columns = d.list_columns_in(slot);
                         let at = columns.iter().position(|&c| c == column)?;
                         let order: Vec<ListColumn> = if movement == Movement::Tab {
@@ -1510,8 +1559,8 @@ impl DocumentWindow {
                         order.into_iter().find(|&c| ListText::editable(&r, c))
                     })
                 };
-                match next {
-                    Some(c) => self.begin_list_cell(&row, c, window, cx),
+                match next.zip(row) {
+                    Some((c, row)) => self.begin_list_cell(&row, c, window, cx),
                     None => self.focus_list_table(window, cx),
                 }
             }
@@ -1526,13 +1575,24 @@ impl DocumentWindow {
         cx.notify();
     }
 
+    /// The Columns menu's Value Resolution choice. An open cell field was
+    /// typed for the old resolution, so it is dropped, not committed.
+    pub fn choose_list_value_resolution(&mut self, v: ValueResolution, cx: &mut Context<Self>) {
+        self.set_list_columns(|c| c.values = v, cx);
+    }
+
     /// The Columns menu: the app's list columns change, in every
     /// document. A preference that could not be written says so.
     fn set_list_columns(&mut self, change: impl FnOnce(&mut ListColumns), cx: &mut Context<Self>) {
         let doc = self.doc();
+        let mut c = self.app().read(cx).prefs.list().columns;
+        let before = c.values;
+        change(&mut c);
+        if c.values != before {
+            // Typed for the old resolution: drop it, never commit it.
+            self.cancel_list_cell_unfocused(cx);
+        }
         self.app().clone().update(cx, |s, cx| {
-            let mut c = s.prefs.list().columns;
-            change(&mut c);
             let written = s.prefs.set_list_columns(c);
             s.push_list_prefs();
             if let Err(e) = written {
@@ -1540,6 +1600,15 @@ impl DocumentWindow {
             }
             cx.notify();
         });
+    }
+
+    /// An open cell edit ends unsaved, with no window to hand the keyboard
+    /// to (a menu choice): the table takes it on the next draw.
+    fn cancel_list_cell_unfocused(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = self.list_editor.editing.take() {
+            self.with_model(cx, |d| d.end_text_editing(&owner(e.column)));
+            cx.notify();
+        }
     }
 
     /// "Save as Default": this list's hidden kinds become the default.

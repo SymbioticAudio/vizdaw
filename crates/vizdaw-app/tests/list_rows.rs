@@ -4,16 +4,18 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use support::four_four;
 use vizdaw_app::list::{
     Bend14, ListColumn, ListColumns, ListContext, ListFilter, ListInput, ListKind, ListLane,
-    ListRow, ListSource, ListText, Value7, Velocity7, build_rows,
+    ListRow, ListSource, ListText, Value7, Velocity7, build_rows, per_note_title,
 };
 use vizdaw_ffi::edit::{LaneRef, ViewFilterRow};
 use vizdaw_ffi::events::{
-    EventKindRow, EventRow, MarkerRow, MeterEntryRow, TempoPointRow, TextKindRow,
+    EventKindRow, EventRow, MarkerRow, MeterEntryRow, PerNoteKindRow, PerNotePoint, TempoPointRow,
+    TextKindRow,
 };
 
 const Q: i64 = 15_360;
@@ -187,6 +189,7 @@ fn optional_columns_and_the_lane_column() {
         kinds,
         [
             "Note",
+            "Per-Note",
             "Controller",
             "Pitch Bend",
             "Channel Pressure",
@@ -355,4 +358,245 @@ fn building_rows_for_a_hundred_thousand_events_is_quick() {
         "debug build bound: {:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn full_resolution_cells() {
+    use vizdaw_app::list::ValueResolution;
+    let mut c = context();
+    c.values = ValueResolution::Full;
+    let row = |e: EventRow| ListRow::event_row(LANE_A, e);
+    let cell = |r: &ListRow, col| ListText::cell(r, col, &c);
+    let note = row(EventRow {
+        pitch: 60,
+        velocity: 0x8123,
+        release_velocity: 0x4000,
+        ..ev(1, 0, EventKindRow::Note)
+    });
+    assert_eq!(cell(&note, ListColumn::Data2), "33059");
+    assert_eq!(cell(&note, ListColumn::Release), "16384");
+    assert_eq!(
+        ListText::summary(&note, &c),
+        "Note C4, bar 1 beat 1, velocity 33059"
+    );
+    let cc = row(EventRow {
+        value2: 7,
+        value: i64::from(u32::MAX),
+        ..ev(2, 0, EventKindRow::Cc)
+    });
+    assert_eq!(cell(&cc, ListColumn::Data1), "7");
+    assert_eq!(cell(&cc, ListColumn::Data2), "4294967295");
+    let bend = |v: i64| {
+        row(EventRow {
+            value: v,
+            ..ev(3, 0, EventKindRow::PitchBend)
+        })
+    };
+    assert_eq!(cell(&bend(0x8000_0000), ListColumn::Data2), "0");
+    assert_eq!(cell(&bend(0), ListColumn::Data2), "-2147483648");
+    let prog = row(EventRow {
+        value: 5,
+        value2: 130,
+        ..ev(4, 0, EventKindRow::Program)
+    });
+    assert_eq!(cell(&prog, ListColumn::Data1), "5");
+    assert_eq!(cell(&prog, ListColumn::Data2), "1:2");
+}
+
+fn point(kind: PerNoteKindRow, offset: i64, value: u32) -> PerNotePoint {
+    PerNotePoint {
+        kind,
+        offset,
+        value,
+    }
+}
+
+/// Notes 1 at 0 and 2 at q; note 1 holds Registered 74 at q/2, a bend at
+/// 0 and Assignable 3 at q/2.
+fn per_note_lane() -> ListLane {
+    let one = EventRow {
+        pitch: 60,
+        duration: 2 * Q,
+        velocity: Velocity7::up(100),
+        per_note: vec![
+            point(
+                PerNoteKindRow::Registered { index: 74 },
+                Q / 2,
+                Value7::up(100),
+            ),
+            point(PerNoteKindRow::PitchBend, 0, 0x8000_0000),
+            point(PerNoteKindRow::Assignable { index: 3 }, Q / 2, 7),
+        ],
+        ..ev(1, 0, EventKindRow::Note)
+    };
+    let two = EventRow {
+        pitch: 62,
+        duration: Q,
+        ..ev(2, Q, EventKindRow::Note)
+    };
+    lane(LANE_A, vec![one, two], 5)
+}
+
+fn per_note_rows(range: Option<std::ops::Range<i64>>, filter: &ListFilter) -> Vec<ListRow> {
+    build_rows(
+        &ListInput {
+            lanes: vec![per_note_lane()],
+            range,
+            info: None,
+        },
+        filter,
+    )
+}
+
+#[test]
+fn per_note_rows_follow_their_note() {
+    use vizdaw_app::list::ValueResolution;
+    let rows = per_note_rows(None, &ListFilter::default());
+    assert_eq!(ids(&rows), ["e1", "p1.1", "p1.0", "p1.2", "e2"]);
+    let points = &rows[1..4];
+    let mut c = context();
+    let cell = |r: &ListRow, col, c: &ListContext| ListText::cell(r, col, c);
+    assert_eq!(
+        points
+            .iter()
+            .map(|r| cell(r, ListColumn::Kind, &c))
+            .collect::<Vec<_>>(),
+        [
+            "Per-Note Pitch Bend",
+            "Per-Note Registered",
+            "Per-Note Assignable"
+        ]
+    );
+    assert_eq!(
+        points
+            .iter()
+            .map(|r| cell(r, ListColumn::Data1, &c))
+            .collect::<Vec<_>>(),
+        ["", "74", "3"]
+    );
+    assert_eq!(cell(&points[0], ListColumn::Data2, &c), "0");
+    assert_eq!(cell(&points[1], ListColumn::Data2, &c), "100");
+    assert_eq!(cell(&points[0], ListColumn::Position, &c), "1.1.0");
+    assert_eq!(cell(&points[1], ListColumn::Position, &c), "1.1.480");
+    assert_eq!(points[1].tick(), Q / 2);
+    for r in points {
+        assert_eq!(r.kind(), ListKind::PerNote);
+        assert_eq!(r.lane(), Some(LANE_A));
+        assert!(r.event().is_none() && r.is_child());
+        assert_eq!(r.note().map(|n| n.id), Some(1));
+        assert_eq!(cell(r, ListColumn::Lane, &c), "Chords");
+        for col in [
+            ListColumn::Dest,
+            ListColumn::End,
+            ListColumn::Duration,
+            ListColumn::Release,
+            ListColumn::Mute,
+        ] {
+            assert_eq!(cell(r, col, &c), "", "{} {col:?}", r.id());
+        }
+    }
+    assert!(!rows[0].is_child() && rows[0].note().map(|n| n.id) == Some(1));
+    let (note, p) = points[1].per_note().unwrap();
+    assert_eq!(
+        (note.id, p.kind),
+        (1, PerNoteKindRow::Registered { index: 74 })
+    );
+    assert!(rows[0].per_note().is_none());
+    assert_eq!(
+        ListText::summary(&points[1], &c),
+        "Per-Note Registered, bar 1 beat 1, 74, 100"
+    );
+    c.values = ValueResolution::Full;
+    assert_eq!(cell(&points[0], ListColumn::Data2, &c), "0");
+    assert_eq!(
+        cell(&points[1], ListColumn::Data2, &c),
+        Value7::up(100).to_string()
+    );
+    assert_eq!(
+        per_note_title(PerNoteKindRow::PitchBend),
+        "Per-Note Pitch Bend"
+    );
+}
+
+#[test]
+fn per_note_rows_obey_the_filter() {
+    let no_points = per_note_rows(None, &ListFilter::new([ListKind::PerNote], None));
+    assert_eq!(ids(&no_points), ["e1", "e2"]);
+    let no_notes = per_note_rows(None, &ListFilter::new([ListKind::Note], None));
+    assert!(no_notes.is_empty(), "{:?}", ids(&no_notes));
+    let other_dest = per_note_rows(None, &ListFilter::new([], dests(&[6])));
+    assert!(other_dest.is_empty(), "{:?}", ids(&other_dest));
+    let block = per_note_rows(Some(1..Q), &ListFilter::default());
+    assert!(
+        block.is_empty(),
+        "the note starts before the block: {:?}",
+        ids(&block)
+    );
+    let f = ListFilter::new([ListKind::PerNote], None);
+    let json = serde_json::to_string(&f).unwrap();
+    assert!(json.contains("\"perNote\""), "{json}");
+    assert_eq!(serde_json::from_str::<ListFilter>(&json).unwrap(), f);
+    assert_eq!(ListKind::PerNote.name(), "perNote");
+    assert_eq!(ListKind::PerNote.title(), "Per-Note");
+    assert_eq!(ListKind::PerNote.event_kind(), None);
+    assert!(ListKind::PerNote.is_midi());
+    assert_eq!(ListKind::ALL[1], ListKind::PerNote);
+    assert!(ListKind::INSERTABLE.contains(&ListKind::PerNote));
+}
+
+#[test]
+fn per_note_rows_are_editable_where_the_spec_says() {
+    let rows = per_note_rows(None, &ListFilter::default());
+    for r in &rows[1..4] {
+        // Data 1 on a bend too: typing a number makes it Registered.
+        for col in ListColumn::ALL {
+            let want = matches!(
+                col,
+                ListColumn::Position | ListColumn::Data1 | ListColumn::Data2
+            );
+            assert_eq!(ListText::editable(r, col), want, "{} {col:?}", r.id());
+        }
+    }
+}
+
+#[test]
+fn a_note_with_two_thousand_points_builds_quickly() {
+    let events: Vec<EventRow> = (0..200)
+        .map(|i| EventRow {
+            duration: 4 * Q,
+            per_note: (0..2_000)
+                .map(|o| point(PerNoteKindRow::PitchBend, o, 0x8000_0000))
+                .collect(),
+            ..ev(i, i as i64 * 4 * Q, EventKindRow::Note)
+        })
+        .collect();
+    let input = ListInput {
+        lanes: vec![lane(LANE_A, events, 5)],
+        range: None,
+        info: None,
+    };
+    let start = Instant::now();
+    let rows = build_rows(&input, &ListFilter::default());
+    let took = start.elapsed();
+    assert_eq!(rows.len(), 200 * 2_001);
+    assert!(took < Duration::from_secs(1), "debug build bound: {took:?}");
+    let arc = |r: &ListRow| match &r.source {
+        ListSource::PerNote { note, .. } => note.clone(),
+        _ => panic!("{} is not a per-note row", r.id()),
+    };
+    let first = arc(&rows[1]);
+    for r in &rows[2..2_001] {
+        assert!(Arc::ptr_eq(&first, &arc(r)), "{}", r.id());
+    }
+    assert_eq!(rows[2_001].id(), "e1");
+}
+
+#[test]
+fn an_old_filter_without_per_note_shows_per_note_rows() {
+    let old: ListFilter = serde_json::from_str(r#"{"hiddenKinds":["cc","tempo"]}"#).unwrap();
+    assert!(!old.hidden_kinds.contains(&ListKind::PerNote));
+    let rows = per_note_rows(None, &old);
+    assert_eq!(ids(&rows), ["e1", "p1.1", "p1.0", "p1.2", "e2"]);
+    let none: ListFilter = serde_json::from_str("{}").unwrap();
+    assert_eq!(ids(&per_note_rows(None, &none)).len(), 5);
 }

@@ -10,8 +10,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
-use vizdaw_ffi::edit::LaneRef;
-use vizdaw_ffi::events::EventKindRow;
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
+use vizdaw_ffi::events::{EventKindRow, PerNoteKindRow};
 use vizdaw_ffi::mixer::DestRow;
 use vizdaw_ffi::selection::SelectionRow;
 
@@ -36,6 +36,7 @@ pub struct ListPrefs {
 /// The statuses Insert and Delete leave (Swift's exact strings).
 pub const INSERT_REFERENCE: &str = "References and regions are made in the arrangement.";
 pub const INSERT_METER_TAKEN: &str = vizdaw_ffi::chores::METER_TAKEN;
+pub use super::edit::{INSERT_BEND_TAKEN, INSERT_NO_NOTE, INSERT_NOTE_EMPTY};
 pub const INSERT_NO_TRACK: &str = "There is no track to insert into.";
 pub const FIRST_TEMPO_STAYS: &str = "The first tempo change stays.";
 pub const FIRST_METER_STAYS: &str = "The first meter change stays.";
@@ -403,6 +404,7 @@ impl DocumentModel {
                 .collect(),
             seconds: Arc::new(seconds),
             fps: key.columns.fps,
+            values: key.columns.values,
             tick_at_seconds: Arc::new(move |s| {
                 session
                     .ticks_at(seq, vec![s])
@@ -471,11 +473,39 @@ impl DocumentModel {
     }
 
     /// The cursor stays on the edited row: an event keeps its ID (and
-    /// becomes the selection); a map row is found again by kind and tick.
+    /// becomes the selection); a per-note row is found again by its note,
+    /// its per-note kind and tick (its index shifts when points re-sort),
+    /// and its note becomes the selection; a map row is found again by
+    /// kind and tick.
     fn list_follow(&mut self, slot: DetailSlot, r: &ListRow, tick: i64) {
         if r.event().is_some() {
             self.list_set_cursor_in(slot, Some(r.id().to_owned()));
             self.list_select_in(slot, &[r.id().to_owned()]);
+        } else if let ListSource::PerNote { note: old, .. } = &r.source {
+            let rows = self.list_rows_in(slot);
+            let mine = |x: &&ListRow| {
+                x.kind() == ListKind::PerNote
+                    && x.note().is_some_and(|n| n.id == old.id)
+                    && x.tick() == tick
+            };
+            // The edited point is the one at `tick` the old note did not
+            // hold; one point per kind and offset makes it unique.
+            let found = rows
+                .iter()
+                .filter(mine)
+                .find(|x| x.per_note().is_some_and(|(_, p)| !old.per_note.contains(p)))
+                .or_else(|| {
+                    let kind = r.per_note().map(|(_, p)| p.kind);
+                    rows.iter()
+                        .filter(mine)
+                        .find(|x| x.per_note().map(|(_, p)| p.kind) == kind)
+                })
+                .or_else(|| rows.iter().find(mine));
+            if let Some(found) = found {
+                let id = found.id().to_owned();
+                self.list_set_cursor_in(slot, Some(id.clone()));
+                self.list_select_in(slot, &[id]);
+            }
         } else if let Some(found) = self
             .list_rows_in(slot)
             .iter()
@@ -520,6 +550,10 @@ impl DocumentModel {
         let k = kind.unwrap_or(last);
         if matches!(k, ListKind::Reference | ListKind::AudioRegion) {
             self.say(INSERT_REFERENCE.into());
+            return;
+        }
+        if k == ListKind::PerNote {
+            self.list_insert_per_note(slot);
             return;
         }
         let tick = self.list_insert_tick(slot);
@@ -575,6 +609,44 @@ impl DocumentModel {
             if is_event {
                 self.list_select_in(slot, &[id]);
             }
+        }
+    }
+
+    /// Insert Per-Note: a pitch bend at the start of the cursor's note (or
+    /// of the note a per-note row belongs to). It edits a note, so the
+    /// list's target and lanes stay as they are.
+    fn list_insert_per_note(&mut self, slot: DetailSlot) {
+        let Some(note) = self
+            .list_cursor_row_in(slot)
+            .and_then(|r| r.note().cloned())
+        else {
+            self.say(INSERT_NO_NOTE.into());
+            return;
+        };
+        let cmd = match ListInsert::per_note(&note) {
+            Ok(cmd) => cmd,
+            Err(refusal) => {
+                self.say(refusal.into());
+                return;
+            }
+        };
+        if !self.edit(cmd) {
+            return;
+        }
+        if let Some(l) = self.editor.lists.get_mut(slot) {
+            l.last_insert_kind = ListKind::PerNote;
+        }
+        let made = self
+            .list_rows_in(slot)
+            .iter()
+            .find(|r| {
+                r.per_note().is_some_and(|(n, p)| {
+                    n.id == note.id && p.kind == PerNoteKindRow::PitchBend && p.offset == 0
+                })
+            })
+            .map(|r| r.id().to_owned());
+        if let Some(id) = made {
+            self.list_set_cursor_in(slot, Some(id));
         }
     }
 
@@ -721,7 +793,22 @@ impl DocumentModel {
         });
         let info = self.sequence_info(t.seq()).cloned();
         let cmds = ListDelete::commands(&chosen, t.seq(), info.as_ref());
-        if !self.edit_all(cmds, "Delete") {
+        // Removing per-note points is a `Replace` of their note: even one
+        // is the "Delete" step, not a plain edit named after itself.
+        let points = cmds.iter().any(|c| {
+            matches!(
+                c,
+                EditCommand::Event {
+                    edit: EventEdit::Replace { .. }
+                }
+            )
+        });
+        let done = if points {
+            self.change(|s| s.edit_all("Delete", cmds))
+        } else {
+            self.edit_all(cmds, "Delete")
+        };
+        if !done {
             return;
         }
         if let Some(first) = first {
@@ -749,9 +836,15 @@ impl DocumentModel {
                 lanes.push(l);
             }
         }
+        // A per-note row stands for its note; each event once.
+        let mut seen = HashSet::new();
         let events = chosen
             .iter()
-            .filter_map(|r| r.event().map(|e| e.id))
+            .filter_map(|r| match &r.source {
+                ListSource::PerNote { note, .. } => Some(note.id),
+                _ => r.event().map(|e| e.id),
+            })
+            .filter(|id| seen.insert(*id))
             .collect();
         self.set_selection(SelectionRow {
             time_range: None,

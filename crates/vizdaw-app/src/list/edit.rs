@@ -3,7 +3,8 @@
 
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, SequenceEdit};
 use vizdaw_ffi::events::{
-    AutomationRow, EventKindRow, EventRow, MarkerRow, MeterEntryRow, SequenceInfo, TempoPointRow,
+    AutomationRow, EventKindRow, EventRow, MarkerRow, MeterEntryRow, PerNoteKindRow, PerNotePoint,
+    SequenceInfo, TempoPointRow,
 };
 
 use super::format::{
@@ -24,6 +25,10 @@ impl ListEditError {
         &self.0
     }
 }
+
+pub const INSERT_NO_NOTE: &str = "There is no note to insert into: select a note first.";
+pub const INSERT_NOTE_EMPTY: &str = "A note with no length has no per-note values.";
+pub const INSERT_BEND_TAKEN: &str = "This note already has a per-note pitch bend at its start.";
 
 fn refuse<T>(message: impl Into<String>) -> std::result::Result<T, ListEditError> {
     Err(ListEditError(message.into()))
@@ -87,6 +92,7 @@ impl ListEdit {
             ListSource::Tempo { index, point } => Self::tempo(t, column, *index, point, c),
             ListSource::Meter { index, entry } => Self::meter(t, column, *index, entry, c),
             ListSource::Marker { index, marker } => Self::marker(t, column, *index, marker, c),
+            ListSource::PerNote { note, index, .. } => Self::per_note(t, column, note, *index, c),
         }
     }
 
@@ -175,11 +181,14 @@ impl ListEdit {
                 Ok(Self::replace(e, |n| n.duration = d))
             }
             ListColumn::Release => {
-                let v = Self::number(t, 0, 127, "Release velocity")?;
-                if Velocity7::of(e.release_velocity) == v {
+                let (lo, hi) = c.values.velocity_range();
+                let v = Self::number(t, lo, hi, "Release velocity")?;
+                if c.values.velocity(e.release_velocity) == v {
                     return Ok(ListChange::Unchanged);
                 }
-                Ok(Self::replace(e, |n| n.release_velocity = Velocity7::up(v)))
+                Ok(Self::replace(e, |n| {
+                    n.release_velocity = c.values.velocity_up(v)
+                }))
             }
             ListColumn::Mute => {
                 let on = match t.to_lowercase().as_str() {
@@ -226,7 +235,7 @@ impl ListEdit {
                 ))
             }
             ListColumn::Data1 => Self::data1(t, e),
-            ListColumn::Data2 => Self::data2(t, e),
+            ListColumn::Data2 => Self::data2(t, e, c),
             ListColumn::Kind | ListColumn::Lane => Ok(ListChange::Unchanged),
         }
     }
@@ -263,28 +272,35 @@ impl ListEdit {
         }
     }
 
-    fn data2(t: &str, e: &EventRow) -> Result<ListChange> {
+    fn data2(t: &str, e: &EventRow, c: &ListContext) -> Result<ListChange> {
         match e.kind {
             EventKindRow::Note => {
-                let v = Self::number(t, 0, 127, "Velocity")?;
-                if Velocity7::of(e.velocity) == v {
+                let (lo, hi) = c.values.velocity_range();
+                let v = Self::number(t, lo, hi, "Velocity")?;
+                if c.values.velocity(e.velocity) == v {
                     return Ok(ListChange::Unchanged);
                 }
-                Ok(Self::replace(e, |n| n.velocity = Velocity7::up(v)))
+                Ok(Self::replace(e, |n| n.velocity = c.values.velocity_up(v)))
             }
             EventKindRow::Cc | EventKindRow::ChannelPressure | EventKindRow::PolyPressure => {
-                let v = Self::number(t, 0, 127, "The value")?;
-                if Value7::of(e.value) == v {
+                let (lo, hi) = c.values.value_range();
+                let v = Self::number(t, lo, hi, "The value")?;
+                if c.values.value(e.value) == v {
                     return Ok(ListChange::Unchanged);
                 }
-                Ok(Self::replace(e, |n| n.value = i64::from(Value7::up(v))))
+                Ok(Self::replace(e, |n| {
+                    n.value = i64::from(c.values.value_up(v))
+                }))
             }
             EventKindRow::PitchBend => {
-                let v = Self::number(t, -8192, 8191, "Pitch bend")?;
-                if Bend14::of(e.value) == v {
+                let (lo, hi) = c.values.bend_range();
+                let v = Self::number(t, lo, hi, "Pitch bend")?;
+                if c.values.bend(e.value) == v {
                     return Ok(ListChange::Unchanged);
                 }
-                Ok(Self::replace(e, |n| n.value = i64::from(Bend14::up(v))))
+                Ok(Self::replace(e, |n| {
+                    n.value = i64::from(c.values.bend_up(v))
+                }))
             }
             EventKindRow::Program => {
                 if t.is_empty() || t == "-" {
@@ -360,6 +376,99 @@ impl ListEdit {
                 }))
             }
             _ => Ok(ListChange::Unchanged),
+        }
+    }
+
+    /// A per-note cell: Position (clamped into the note), Data 1 (the
+    /// controller) or Data 2 (the value); one `Replace` of the note.
+    fn per_note(
+        t: &str,
+        col: ListColumn,
+        note: &EventRow,
+        index: usize,
+        c: &ListContext,
+    ) -> Result<ListChange> {
+        let Some(&p) = note.per_note.get(index) else {
+            return Ok(ListChange::Unchanged);
+        };
+        let mut n = p;
+        match col {
+            ListColumn::Position => {
+                let tick = Self::position(t, note.tick.saturating_add(p.offset), c)?;
+                // `SetPerNote`'s rule: only ticks inside the note count.
+                let last = note.duration.saturating_sub(1).max(0);
+                n.offset = tick.saturating_sub(note.tick).clamp(0, last);
+            }
+            ListColumn::Data1 => n.kind = Self::per_note_kind(t, p.kind)?,
+            ListColumn::Data2 if p.kind == PerNoteKindRow::PitchBend => {
+                let (lo, hi) = c.values.bend_range();
+                let v = Self::number(t, lo, hi, "Pitch bend")?;
+                if c.values.bend(i64::from(p.value)) == v {
+                    return Ok(ListChange::Unchanged);
+                }
+                n.value = c.values.bend_up(v);
+            }
+            ListColumn::Data2 => {
+                let (lo, hi) = c.values.value_range();
+                let v = Self::number(t, lo, hi, "The value")?;
+                if c.values.value(i64::from(p.value)) == v {
+                    return Ok(ListChange::Unchanged);
+                }
+                n.value = c.values.value_up(v);
+            }
+            _ => return Ok(ListChange::Unchanged),
+        }
+        if n == p {
+            return Ok(ListChange::Unchanged);
+        }
+        // The edited point replaces only the point it lands on (the same
+        // kind at its new offset); every other point stays as it is, even
+        // a duplicate the note already held.
+        Ok(
+            match with_per_note(note, |points| {
+                points[index] = n;
+                let mut i = 0;
+                points.retain(|q| {
+                    let keep = i == index || (q.kind, q.offset) != (n.kind, n.offset);
+                    i += 1;
+                    keep
+                });
+            }) {
+                ListChange::Edit(cmd, _) => {
+                    ListChange::Edit(cmd, note.tick.saturating_add(n.offset))
+                }
+                ListChange::Unchanged => ListChange::Unchanged,
+            },
+        )
+    }
+
+    /// Data 1 of a per-note row: a number 0-255 keeps the family (a bend
+    /// becomes Registered), `r 74`, `a 3` or `bend` name it.
+    fn per_note_kind(t: &str, kind: PerNoteKindRow) -> Result<PerNoteKindRow> {
+        const REFUSAL: &str = "Type a number 0 to 255, r 74, a 3 or bend.";
+        let lower = t.to_lowercase();
+        let words: Vec<&str> = lower.split_whitespace().collect();
+        let index = |w: &str| -> Result<u8> {
+            let Some(n) = swift_int(w) else {
+                return refuse(REFUSAL);
+            };
+            match u8::try_from(n) {
+                Ok(i) => Ok(i),
+                Err(_) => refuse("The controller number must be 0 to 255."),
+            }
+        };
+        match words.as_slice() {
+            ["bend"] | ["pitch", "bend"] => Ok(PerNoteKindRow::PitchBend),
+            ["r" | "registered", n] => Ok(PerNoteKindRow::Registered { index: index(n)? }),
+            ["a" | "assignable", n] => Ok(PerNoteKindRow::Assignable { index: index(n)? }),
+            [n] => {
+                let index = index(n)?;
+                Ok(match kind {
+                    PerNoteKindRow::Assignable { .. } => PerNoteKindRow::Assignable { index },
+                    _ => PerNoteKindRow::Registered { index },
+                })
+            }
+            _ => refuse(REFUSAL),
         }
     }
 
@@ -541,6 +650,32 @@ impl ListEdit {
     }
 }
 
+/// Replaces `note` with its per-note points changed by `change`, sorted by
+/// offset (stably). `change` removes the point an edit lands on; nothing
+/// else is dropped, so points the edit did not touch stay bit-exact.
+/// `Unchanged` when the points come out the same. The tick is the note's.
+pub(crate) fn with_per_note(
+    note: &EventRow,
+    change: impl FnOnce(&mut Vec<PerNotePoint>),
+) -> ListChange {
+    let mut kept = note.per_note.clone();
+    change(&mut kept);
+    kept.sort_by_key(|p| p.offset);
+    if kept == note.per_note {
+        return ListChange::Unchanged;
+    }
+    event_edit(
+        EventEdit::Replace {
+            event: note.id,
+            row: EventRow {
+                per_note: kept,
+                ..note.clone()
+            },
+        },
+        note.tick,
+    )
+}
+
 /// New rows.
 pub struct ListInsert;
 
@@ -575,6 +710,31 @@ impl ListInsert {
             _ => return None,
         }
         Some(r)
+    }
+
+    /// A per-note pitch bend at the start of `note` (centre value), as one
+    /// `Replace` of the note; the refusal text when it cannot be added.
+    pub fn per_note(note: &EventRow) -> std::result::Result<EditCommand, &'static str> {
+        if note.duration <= 0 {
+            return Err(INSERT_NOTE_EMPTY);
+        }
+        if note
+            .per_note
+            .iter()
+            .any(|p| p.kind == PerNoteKindRow::PitchBend && p.offset == 0)
+        {
+            return Err(INSERT_BEND_TAKEN);
+        }
+        match with_per_note(note, |points| {
+            points.push(PerNotePoint {
+                kind: PerNoteKindRow::PitchBend,
+                offset: 0,
+                value: 0x8000_0000,
+            });
+        }) {
+            ListChange::Edit(cmd, _) => Ok(cmd),
+            ListChange::Unchanged => Err(INSERT_BEND_TAKEN),
+        }
     }
 
     /// The command inserting `kind` at `tick`: into `lane` for events,
@@ -650,7 +810,8 @@ impl ListInsert {
 }
 
 /// Deleting rows: one command per kind of row (events, tempo, meter,
-/// markers); the first tempo point and meter entry stay.
+/// markers), and one `Replace` per note losing per-note points (never for
+/// a note being deleted); the first tempo point and meter entry stay.
 pub struct ListDelete;
 
 impl ListDelete {
@@ -661,9 +822,44 @@ impl ListDelete {
             .filter_map(|r| r.event())
             .map(|e| e.id)
             .collect();
+        let deleted: std::collections::HashSet<u64> = events.iter().copied().collect();
+        // Per-note points by note; a note being deleted takes its points.
+        let mut points: std::collections::BTreeMap<u64, (&EventRow, Vec<usize>)> =
+            Default::default();
+        for r in rows {
+            if let ListSource::PerNote { note, index, .. } = &r.source
+                && !deleted.contains(&note.id)
+            {
+                points
+                    .entry(note.id)
+                    .or_insert((note.as_ref(), vec![]))
+                    .1
+                    .push(*index);
+            }
+        }
         if !events.is_empty() {
             out.push(EditCommand::Event {
                 edit: EventEdit::Delete { events },
+            });
+        }
+        for (note, mut gone) in points.into_values() {
+            gone.sort_unstable();
+            gone.dedup();
+            let mut kept = note.per_note.clone();
+            // From the highest index down, so the others stay put.
+            for &i in gone.iter().rev() {
+                if i < kept.len() {
+                    kept.remove(i);
+                }
+            }
+            out.push(EditCommand::Event {
+                edit: EventEdit::Replace {
+                    event: note.id,
+                    row: EventRow {
+                        per_note: kept,
+                        ..note.clone()
+                    },
+                },
             });
         }
         let Some(info) = info else { return out };

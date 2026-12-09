@@ -3012,6 +3012,22 @@ impl DocSession for FakeSession {
                 _ => {}
             }
         }
+        // As the core's: a replaced event takes its new row (keeping its
+        // ID), so the next `lane_events` answers with it.
+        if let EditCommand::Event {
+            edit: vizdaw_ffi::edit::EventEdit::Replace { event, row },
+        } = &cmd
+            && let Some(e) = s
+                .events
+                .values_mut()
+                .flat_map(|rows| rows.iter_mut())
+                .find(|e| e.id == *event)
+        {
+            *e = EventRow {
+                id: *event,
+                ..row.clone()
+            };
+        }
         // As the core's: the tempo, meter and marker maps and the loop
         // range take the edit, so the next `sequence_info` answers with it.
         if let EditCommand::Sequence { edit } = &cmd {
