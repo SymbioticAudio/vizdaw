@@ -641,7 +641,7 @@ pub fn hold_next_rebuild() -> RebuildGate {
 static INPUT_DEVICE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Chooses the audio input device by UID, or by name (older settings;
-/// a name two devices share opens neither) (`None`: "Same as output").
+/// a name two devices share opens neither) (`None`: "Same as output, or system input").
 /// Takes effect at once for an open input (it is reopened on the input
 /// thread); while recording or measuring, when the pass or measurement
 /// ends (5d-2 final review I1). A device that
@@ -1430,7 +1430,7 @@ fn audio_unavailable_body() -> Option<String> {
 /// The chosen input device's channels and their names (5d-2 final review
 /// I4), for the input picker before any document holds the engine: read
 /// from the device's properties, so no device is opened, no host made and
-/// no microphone asked. Offline: the fake input for "Same as output", and
+/// no microphone asked. Offline: the fake input for "Same as output, or system input", and
 /// nothing for a named device (offline hosts offer none). `None` when
 /// unknown: no input device, a chosen device not connected. Infallible: the
 /// body runs inside `catch_unwind`, so a panic in the HAL read answers
@@ -2072,6 +2072,10 @@ struct Host {
     record_hold: bool,
     /// What the input should become once the hold ends.
     pending_input: Option<bool>,
+    /// The system's default input moved while input with no device chosen
+    /// was open (B-024 review I1): the open input is on the old device
+    /// until it is reopened, as for a device chosen meanwhile.
+    default_input_moved: bool,
     /// The input device the open input (or the input thread's open) uses:
     /// a different choice reopens it once nothing holds the input (5d-2
     /// final review I1).
@@ -2233,6 +2237,7 @@ impl Host {
             input_changes: 0,
             record_hold: false,
             pending_input: None,
+            default_input_moved: false,
             opened_device: None,
             input_failed: None,
             measure: None,
@@ -2279,8 +2284,9 @@ impl Host {
     /// thread at work checks the device itself when it hands back
     /// ([`Host::finish_job`]).
     fn settle_input(&mut self, want: Option<bool>) {
-        let stale =
-            self.job.is_none() && self.input_open && self.opened_device != *lock(&INPUT_DEVICE);
+        let stale = self.job.is_none()
+            && self.input_open
+            && (self.default_input_moved || self.opened_device != *lock(&INPUT_DEVICE));
         match want {
             Some(true) | None if stale => {
                 self.ensure_input(false);
@@ -2304,6 +2310,10 @@ impl Host {
             self.pending_input = Some(want);
             return;
         }
+        // An open from here reads the system's default input as it is now.
+        if want {
+            self.default_input_moved = false;
+        }
         let was = self.input_open;
         self.apply_input(want);
         if self.input_open != was {
@@ -2317,6 +2327,24 @@ impl Host {
         self.pending_input
             .or(self.job.as_ref().map(|j| j.want))
             .unwrap_or(self.input_open)
+    }
+
+    /// The system's default input moved while input with no device chosen
+    /// is open or opening (B-024 review I1): closed, then reopened, so the
+    /// open reads the new default, as for a device chosen in Settings
+    /// ([`set_audio_input_device`]). Under a record hold or a measurement
+    /// it waits for them to end ([`Host::settle_input`]); under the input
+    /// thread, for it to hand back ([`Host::finish_job`]). A device chosen
+    /// in Settings is not followed.
+    fn follow_default_input(&mut self) {
+        if lock(&INPUT_DEVICE).is_some() || !self.asked_input() {
+            return;
+        }
+        self.default_input_moved = true;
+        if !self.record_hold && self.measure.is_none() {
+            self.ensure_input(false);
+            self.ensure_input(true);
+        }
     }
 
     /// Ends the hold a record tap put on the input and applies what was
@@ -2551,8 +2579,9 @@ impl Host {
         // review I1): closed, then reopened with the new one. Under a record
         // hold or a measurement the pair waits for it to end
         // ([`Host::settle_input`]).
-        let stale =
-            self.input_open && job.is_some_and(|j| j.want && j.device != *lock(&INPUT_DEVICE));
+        let moved = self.default_input_moved;
+        let stale = self.input_open
+            && job.is_some_and(|j| j.want && (moved || j.device != *lock(&INPUT_DEVICE)));
         // A broken device is not tried again: the next claim replaces the
         // host, which opens what the lanes want (Task 7 review m4).
         if let Some(w) = self.pending_input.take().filter(|_| !self.broken) {
@@ -2887,6 +2916,12 @@ fn handle_events(slot: &mut Option<Host>) -> Result<Option<Rebuild>, VizError> {
                     h.restart_output(n)?;
                 }
             }
+            // Only the input moves; the output plays on.
+            BackendEvent::DefaultInputChanged => {
+                if let Some(h) = slot.as_mut() {
+                    h.follow_default_input();
+                }
+            }
             BackendEvent::DeviceLost
             | BackendEvent::DefaultDeviceChanged
             | BackendEvent::SampleRateChanged(_) => {
@@ -3147,6 +3182,7 @@ fn claim_host(
             for ev in h.take_events() {
                 match ev {
                     BackendEvent::BufferSizeChanged(n) => h.restart_output(n)?,
+                    BackendEvent::DefaultInputChanged => h.follow_default_input(),
                     _ => {
                         *slot = None;
                         break;
