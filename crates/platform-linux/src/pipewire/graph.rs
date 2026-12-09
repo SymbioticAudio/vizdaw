@@ -99,14 +99,17 @@ pub fn find<'a>(list: &'a [DeviceNode], key: &str) -> Option<&'a DeviceNode> {
 }
 
 const DEFAULT_SINK: &str = "default.audio.sink";
+/// The `default` metadata's key for the session's default input.
+pub const DEFAULT_SOURCE: &str = "default.audio.source";
 const AUDIO_PORT: &str = "32 bit float mono audio";
 
-/// Every node and port, and the default output's name.
+/// Every node and port, and the default output's and input's names.
 #[derive(Debug, Clone, Default)]
 pub struct GraphModel {
     nodes: BTreeMap<u32, Props>,
     ports: BTreeMap<u32, Props>,
     default_sink: Option<String>,
+    default_source: Option<String>,
 }
 
 impl GraphModel {
@@ -127,6 +130,9 @@ impl GraphModel {
             }
             GraphEvent::Default { key, value } if key == DEFAULT_SINK => {
                 self.default_sink = value.as_deref().and_then(name_in);
+            }
+            GraphEvent::Default { key, value } if key == DEFAULT_SOURCE => {
+                self.default_source = value.as_deref().and_then(name_in);
             }
             GraphEvent::Default { .. } => {}
         }
@@ -152,8 +158,9 @@ impl GraphModel {
         named.or_else(|| first_choice(outputs))
     }
 
-    /// The input device `key` names, never another in its place. `None`: the
-    /// output's own input ("Same as output"), that is itself or the first
+    /// The input device `key` names, never another in its place. `None`
+    /// ("System default"): the session's default input when it captures
+    /// (B-024), else the output's own input, that is itself or the first
     /// choice of its hardware.
     pub fn input_for(&self, output: Option<&DeviceNode>, key: Option<&str>) -> Option<DeviceNode> {
         let inputs = self.inputs();
@@ -161,6 +168,13 @@ impl GraphModel {
             return find(&inputs, key).cloned();
         }
         let output = output?;
+        let default = self.default_source.as_deref().and_then(|name| {
+            let found = inputs.iter().find(|d| d.uid == name);
+            found.filter(|d| !d.outputs.is_empty()).cloned()
+        });
+        if default.is_some() {
+            return default;
+        }
         if let Some(itself) = inputs.iter().find(|d| d.id == output.id) {
             return Some(itself.clone());
         }
@@ -374,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn same_as_output_is_the_same_hardware() {
+    fn without_a_default_input_it_is_the_same_hardware() {
         let mut g = desktop();
         let find =
             |g: &GraphModel, uid: &str| g.outputs().into_iter().find(|d| d.uid == uid).unwrap();
@@ -402,6 +416,45 @@ mod tests {
         assert_eq!(own(&g, "duplex").as_deref(), Some("duplex"));
         node(&mut g, 63, "Audio/Sink", "virtual.out", &[]);
         assert_eq!(own(&g, "virtual.out"), None);
+    }
+
+    /// B-024: with no input chosen, the session's default input records
+    /// when there is one that captures; the output's own hardware only
+    /// without one (a screen that only plays then has the default's input).
+    #[test]
+    fn no_input_chosen_is_the_default_input() {
+        let mut g = desktop();
+        port(&mut g, 70, 51, 0, "out", "FL");
+        port(&mut g, 71, 52, 0, "out", "FL");
+        let find =
+            |g: &GraphModel, uid: &str| g.outputs().into_iter().find(|d| d.uid == uid).unwrap();
+        let own = |g: &GraphModel, uid: &str| g.input_for(Some(&find(g, uid)), None).map(|d| d.uid);
+        let source = |g: &mut GraphModel, value: Option<&str>| {
+            g.apply(GraphEvent::Default {
+                key: "default.audio.source".into(),
+                value: value.map(Into::into),
+            })
+        };
+        source(&mut g, Some(r#"{"name":"card.in"}"#));
+        assert_eq!(own(&g, "codec.out").as_deref(), Some("card.in"));
+        assert_eq!(own(&g, "screen.out").as_deref(), Some("card.in"));
+        // A chosen device is still that device.
+        let codec = find(&g, "codec.out");
+        let chosen = g.input_for(Some(&codec), Some("codec.in")).map(|d| d.uid);
+        assert_eq!(chosen.as_deref(), Some("codec.in"));
+        // A default that is gone, captures nothing, or is not set: as before.
+        source(&mut g, Some(r#"{"name":"gone.in"}"#));
+        assert_eq!(own(&g, "codec.out").as_deref(), Some("codec.in"));
+        source(&mut g, Some(r#"{"name":"effect.in"}"#));
+        assert_eq!(
+            own(&g, "codec.out").as_deref(),
+            Some("codec.in"),
+            "no ports"
+        );
+        source(&mut g, None);
+        assert_eq!(own(&g, "codec.out").as_deref(), Some("codec.in"));
+        assert_eq!(own(&g, "screen.out"), None);
+        assert_eq!(g.input_for(None, None), None);
     }
 
     #[test]

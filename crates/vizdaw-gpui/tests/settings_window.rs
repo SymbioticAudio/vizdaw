@@ -301,7 +301,7 @@ fn the_audio_tab_shows_swifts_rows_and_captions(cx: &mut TestAppContext) {
     ] {
         assert!(s.has_text(caption), "caption {caption}");
     }
-    assert_eq!(s.value("menu", "Input device").unwrap(), "Same as output");
+    assert_eq!(s.value("menu", "Input device").unwrap(), "System default");
     assert_eq!(s.value("menu", "I/O Buffer Size").unwrap(), "128 frames");
     assert_eq!(s.value("menu", "RAM cache").unwrap(), "512 MB");
     assert_eq!(s.value("checkbox", "Software Monitoring").unwrap(), "on");
@@ -409,7 +409,7 @@ fn an_absent_device_shows_not_connected(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(
         items,
-        ["Same as output", "Scarlett", "Gone (not connected)"]
+        ["System default", "Scarlett", "Gone (not connected)"]
     );
 }
 

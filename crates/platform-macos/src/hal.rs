@@ -27,12 +27,12 @@ use objc2_core_audio::{
     kAudioDevicePropertyDeviceUID, kAudioDevicePropertyIOThreadOSWorkgroup,
     kAudioDevicePropertyLatency, kAudioDevicePropertyNominalSampleRate,
     kAudioDevicePropertySafetyOffset, kAudioDevicePropertyStreamConfiguration,
-    kAudioDevicePropertyStreams, kAudioHardwarePropertyDefaultOutputDevice,
-    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyElementName, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
-    kAudioStreamPropertyLatency, kAudioStreamPropertyVirtualFormat,
-    kAudioSubDeviceDriftCompensationKey, kAudioSubDeviceUIDKey,
+    kAudioDevicePropertyStreams, kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyElementName, kAudioObjectPropertyName,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioStreamPropertyLatency,
+    kAudioStreamPropertyVirtualFormat, kAudioSubDeviceDriftCompensationKey, kAudioSubDeviceUIDKey,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags,
@@ -590,20 +590,64 @@ fn input_device_ids() -> Result<Vec<(AudioObjectID, InputDevice)>, BackendError>
     .collect())
 }
 
+/// What choosing the input device with none chosen reads from the HAL.
+trait InputProps {
+    /// The system's default input device (`None`: there is none).
+    fn default_input(&self) -> Option<AudioObjectID>;
+    /// How many input channels `dev` has (0: none, or unknown).
+    fn input_count(&self, dev: AudioObjectID) -> u32;
+}
+
+/// The HAL's devices.
+struct HalInputs;
+
+impl InputProps for HalInputs {
+    fn default_input(&self) -> Option<AudioObjectID> {
+        get::<AudioObjectID>(
+            SYSTEM,
+            kAudioHardwarePropertyDefaultInputDevice,
+            kAudioObjectPropertyScopeGlobal,
+        )
+        .ok()
+        .filter(|d| *d != 0)
+    }
+
+    fn input_count(&self, dev: AudioObjectID) -> u32 {
+        layout(dev, kAudioObjectPropertyScopeInput)
+            .map(|l| l.iter().sum::<u32>())
+            .unwrap_or(0)
+    }
+}
+
+/// The device input comes from when no input device is chosen (B-024):
+/// the system's default input device, as macOS has it in its Sound
+/// settings. The output device itself (one duplex stream) when that is
+/// the default input, when there is no default input, or when the default
+/// has no input channels.
+fn default_input_for(p: &impl InputProps, output: AudioObjectID) -> AudioObjectID {
+    p.default_input()
+        .filter(|d| *d == output || p.input_count(*d) > 0)
+        .unwrap_or(output)
+}
+
 /// The input channels of the device `key` names, by UID or a unique name
-/// ([`pick`]; `None`: the default output device's own input) and one name
+/// ([`pick`]; `None`: the system's default input device, see
+/// [`default_input_for`]) and one name
 /// per channel, as an open would give them (at most `MAX_INPUT_CHANNELS`),
 /// read from its properties: the device is not opened and no I/O starts,
 /// so no microphone permission is asked (5d-2 final review I4). `None`
 /// for a device not connected.
 pub fn input_channels_of(key: Option<&str>) -> Option<(u32, Vec<String>)> {
     let dev = match key {
-        None => get::<AudioObjectID>(
-            SYSTEM,
-            kAudioHardwarePropertyDefaultOutputDevice,
-            kAudioObjectPropertyScopeGlobal,
-        )
-        .ok()?,
+        None => default_input_for(
+            &HalInputs,
+            get::<AudioObjectID>(
+                SYSTEM,
+                kAudioHardwarePropertyDefaultOutputDevice,
+                kAudioObjectPropertyScopeGlobal,
+            )
+            .ok()?,
+        ),
         Some(n) => find_device(n).ok()?,
     };
     let n = layout(dev, kAudioObjectPropertyScopeInput)
@@ -1130,13 +1174,15 @@ impl AudioBackend for CoreAudioBackend {
         if cfg.input_enabled {
             // The device by UID or a unique name; the output device itself
             // (by UID or name, as before devices were kept by UID) is its
-            // own input.
+            // own input. None chosen: the system's default input device
+            // (B-024), which on a laptop is not the output.
             let is_output = |key: &str| {
                 uid_of(output).as_deref() == Some(key) || name_of(output).as_deref() == Some(key)
             };
             let chosen = match cfg.input_device.as_deref() {
                 Some(key) if !is_output(key) => Some((key, find_device(key)?)),
-                _ => None,
+                Some(_) => None,
+                None => Some(("the default input", default_input_for(&HalInputs, output))),
             };
             match chosen.filter(|(_, input)| *input != output) {
                 Some((key, input)) => {
@@ -1678,6 +1724,64 @@ mod tests {
                 .map(|s| s.2.clone())
                 .unwrap_or_default()
         }
+    }
+
+    /// Devices standing in for the HAL's: the default input and each
+    /// device's input channel count.
+    struct FakeInputs {
+        default: Option<AudioObjectID>,
+        counts: Vec<(AudioObjectID, u32)>,
+    }
+
+    impl InputProps for FakeInputs {
+        fn default_input(&self) -> Option<AudioObjectID> {
+            self.default
+        }
+
+        fn input_count(&self, dev: AudioObjectID) -> u32 {
+            self.counts.iter().find(|c| c.0 == dev).map_or(0, |c| c.1)
+        }
+    }
+
+    /// B-024: with no input device chosen, input comes from the system's
+    /// default input device (a laptop's speakers have no inputs, its
+    /// microphone is another device), not from the output device's own
+    /// inputs. The output itself only when it is the default input, or
+    /// there is no default input with channels.
+    #[test]
+    fn with_no_input_chosen_the_system_default_input_records() {
+        let (speakers, mic, interface) = (10, 20, 30);
+        let laptop = FakeInputs {
+            default: Some(mic),
+            counts: vec![(speakers, 0), (mic, 1)],
+        };
+        assert_eq!(default_input_for(&laptop, speakers), mic, "the microphone");
+
+        let duplex = FakeInputs {
+            default: Some(interface),
+            counts: vec![(interface, 2)],
+        };
+        assert_eq!(
+            default_input_for(&duplex, interface),
+            interface,
+            "the output is the default input: one duplex stream"
+        );
+
+        let none = FakeInputs {
+            default: None,
+            counts: vec![(speakers, 0)],
+        };
+        assert_eq!(default_input_for(&none, speakers), speakers, "no default");
+
+        let empty = FakeInputs {
+            default: Some(mic),
+            counts: vec![(interface, 2)],
+        };
+        assert_eq!(
+            default_input_for(&empty, interface),
+            interface,
+            "a default input with no channels is not taken"
+        );
     }
 
     /// Task 11 review I2: with a separate input device, the input latency

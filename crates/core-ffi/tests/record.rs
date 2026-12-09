@@ -740,6 +740,28 @@ fn a_refused_microphone_is_why_record_refuses() {
     s.close().unwrap();
 }
 
+/// B-024: Record refused for want of input channels leaves the transport
+/// stopped, so the refusal is never followed by a plain playback in place
+/// of the recording; the reason names the missing channels.
+#[test]
+fn a_refused_record_leaves_the_transport_stopped() {
+    let g = serial(None);
+    let d = doc(8, false, true);
+    let s = untitled(&g, d.doc.clone());
+    match s.record(d.seq.0, spec()) {
+        Err(VizError::Model { message }) => {
+            assert!(message.contains("0 channel(s)"), "{message}")
+        }
+        r => panic!("{r:?}"),
+    }
+    assert!(!s.record_state().unwrap().recording);
+    assert!(!s.transport().unwrap().playing, "nothing plays");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!s.transport().unwrap().playing, "nor starts later");
+    assert!(s.media().unwrap().is_empty());
+    s.close().unwrap();
+}
+
 /// Task 11 review I1: an edit during a pass that no longer wants audio
 /// input neither closes nor restarts the input under the pass, and the
 /// change applies once the pass ends, with no further edit. Since plan

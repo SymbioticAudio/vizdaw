@@ -641,7 +641,7 @@ pub fn hold_next_rebuild() -> RebuildGate {
 static INPUT_DEVICE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Chooses the audio input device by UID, or by name (older settings;
-/// a name two devices share opens neither) (`None`: "Same as output").
+/// a name two devices share opens neither) (`None`: "System default").
 /// Takes effect at once for an open input (it is reopened on the input
 /// thread); while recording or measuring, when the pass or measurement
 /// ends (5d-2 final review I1). A device that
@@ -1430,7 +1430,7 @@ fn audio_unavailable_body() -> Option<String> {
 /// The chosen input device's channels and their names (5d-2 final review
 /// I4), for the input picker before any document holds the engine: read
 /// from the device's properties, so no device is opened, no host made and
-/// no microphone asked. Offline: the fake input for "Same as output", and
+/// no microphone asked. Offline: the fake input for "System default", and
 /// nothing for a named device (offline hosts offer none). `None` when
 /// unknown: no input device, a chosen device not connected. Infallible: the
 /// body runs inside `catch_unwind`, so a panic in the HAL read answers

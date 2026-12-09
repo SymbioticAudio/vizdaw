@@ -607,7 +607,7 @@ impl SettingsWindow {
         let face = choices
             .iter()
             .find(|c| c.tag().map(str::to_owned) == current)
-            .map_or("Same as output", |c| c.title.as_str())
+            .map_or(audio_prefs::DEFAULT_INPUT_TITLE, |c| c.title.as_str())
             .to_owned();
         let device_items = choices
             .into_iter()

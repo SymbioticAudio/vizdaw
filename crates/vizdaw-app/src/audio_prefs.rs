@@ -32,6 +32,9 @@ pub const CACHE_CHOICES: [u32; 8] = [64, 128, 256, 512, 1024, 2048, 4096, 8192];
 pub const MONITORS: [&str; 3] = ["auto", "input", "off"];
 /// The largest latency trim either way, frames.
 pub const MAX_TRIM: i32 = 192_000;
+/// The input device picker's first choice: no device chosen, the
+/// system's default input device records (B-024).
+pub const DEFAULT_INPUT_TITLE: &str = "System default";
 /// Spec §6.2's thresholds, shown only.
 pub const DISK_TEXT: &str = "Recording warns below 1 GB of free disk space and stops below 100 MB.";
 
@@ -41,7 +44,7 @@ pub const DISK_TEXT: &str = "Recording warns below 1 GB of free disk space and s
 pub struct AudioSettings {
     pub software_monitoring: bool,
     pub buffer_frames: u32,
-    /// The input device's name; `None`: "Same as output". Kept beside the
+    /// The input device's name; `None`: "System default". Kept beside the
     /// UID for the picker's "(not connected)" title, and alone in
     /// settings saved before devices were kept by UID.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -278,7 +281,7 @@ impl AudioPrefs {
         self.keep(s, prefs).map_err(|m| (ErrorCode::Failed, m))
     }
 
-    /// The device (`None`: "Same as output"); the core gets its UID, else
+    /// The device (`None`: "System default"); the core gets its UID, else
     /// its name.
     pub fn set_input_device(
         &mut self,
@@ -446,12 +449,12 @@ pub fn device_tag(s: &AudioSettings, devices: &[InputDeviceRow]) -> Option<Strin
     }
 }
 
-/// The input device picker: "Same as output", every device, and the
+/// The input device picker: "System default", every device, and the
 /// chosen one when it is not connected. Two devices with one name are
 /// "<name>" and "<name> (2)", in list order.
 pub fn device_choices(s: &AudioSettings, devices: &[InputDeviceRow]) -> Vec<DeviceChoice> {
     let mut out = vec![DeviceChoice {
-        title: "Same as output".into(),
+        title: DEFAULT_INPUT_TITLE.into(),
         uid: None,
         name: None,
     }];

@@ -19,7 +19,7 @@ use super::ffi::{
     registry_add_listener, registry_bind, spa_callbacks, spa_dict, spa_dict_item, spa_hook,
     spa_list,
 };
-use super::graph::{GraphEvent, GraphModel, Props};
+use super::graph::{DEFAULT_SOURCE, GraphEvent, GraphModel, Props};
 use core_engine::error::BackendError;
 use libc::{c_char, c_int, c_void, timespec};
 use std::cell::{Cell, RefCell, UnsafeCell};
@@ -472,10 +472,17 @@ unsafe extern "C" fn on_property(
     if subject != PW_ID_CORE {
         return 0;
     }
-    // No key: every property is gone.
+    // No key: every property is gone, the default input's too.
+    let cleared = key.is_none();
     let key = key.unwrap_or_else(|| DEFAULT_SINK.to_owned());
     let sink = key == DEFAULT_SINK;
     shared.update(|s| {
+        if cleared {
+            s.graph.apply(GraphEvent::Default {
+                key: DEFAULT_SOURCE.to_owned(),
+                value: None,
+            });
+        }
         s.graph.apply(GraphEvent::Default { key, value });
         let now = s.graph.default_output().map(|d| d.uid);
         if sink && s.follow.is_some() && now != s.follow {

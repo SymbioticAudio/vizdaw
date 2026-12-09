@@ -54,8 +54,9 @@ pub struct AudioConfig {
     /// monitored).
     pub input_enabled: bool,
     /// The input device: the device's UID, else its name, from older
-    /// settings; `None`: the output device (one duplex stream). Another
-    /// device is joined to the output in a private aggregate device.
+    /// settings; `None`: the system's default input device (B-024), else
+    /// the output device's own input. On macOS a device other than the
+    /// output is joined to it in a private aggregate device.
     pub input_device: Option<String>,
 }
 

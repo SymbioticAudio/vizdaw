@@ -306,13 +306,13 @@ fn a_disconnected_choice_is_kept() {
     let mut s = AudioSettings::default();
     assert_eq!(
         titles(&device_choices(&s, &devices)),
-        ["Same as output", "Studio In", "Mic"]
+        ["System default", "Studio In", "Mic"]
     );
     s.input_device = Some("Gone".into());
     let c = device_choices(&s, &devices);
     assert_eq!(
         titles(&c),
-        ["Same as output", "Studio In", "Mic", "Gone (not connected)"]
+        ["System default", "Studio In", "Mic", "Gone (not connected)"]
     );
     assert_eq!(c.last().unwrap().name.as_deref(), Some("Gone"));
     assert_eq!(c[0].name, None);
@@ -323,7 +323,7 @@ fn two_same_named_devices_stay_apart() {
     let devices = [dev("A", "u1"), dev("A", "u2")];
     let mut s = AudioSettings::default();
     let c = device_choices(&s, &devices);
-    assert_eq!(titles(&c), ["Same as output", "A", "A (2)"]);
+    assert_eq!(titles(&c), ["System default", "A", "A (2)"]);
     assert_eq!(c[1].uid.as_deref(), Some("u1"));
     assert_eq!(c[2].uid.as_deref(), Some("u2"));
     s.input_device = Some("Old".into());
@@ -331,7 +331,7 @@ fn two_same_named_devices_stay_apart() {
     let gone = device_choices(&s, &devices);
     assert_eq!(
         titles(&gone),
-        ["Same as output", "A", "A (2)", "Old (not connected)"]
+        ["System default", "A", "A (2)", "Old (not connected)"]
     );
     assert_eq!(gone.last().unwrap().uid.as_deref(), Some("u9"));
     // A listed UID is not "not connected", whatever name was saved.
@@ -339,7 +339,7 @@ fn two_same_named_devices_stay_apart() {
     s.input_device_uid = Some("u2".into());
     assert_eq!(
         titles(&device_choices(&s, &devices)),
-        ["Same as output", "A", "A (2)"]
+        ["System default", "A", "A (2)"]
     );
     // A name alone picks the only listed device with that name.
     s.input_device = Some("A".into());
@@ -351,7 +351,7 @@ fn two_same_named_devices_stay_apart() {
     );
     let one = [dev("Mic", "m1")];
     s.input_device = Some("Mic".into());
-    assert_eq!(titles(&device_choices(&s, &one)), ["Same as output", "Mic"]);
+    assert_eq!(titles(&device_choices(&s, &one)), ["System default", "Mic"]);
 }
 
 #[test]
@@ -446,7 +446,7 @@ fn audio_set_value_checks() {
             "set_record_latency_trim(-12)",
         ]
     );
-    // Blank is Same as output.
+    // Blank is System default.
     set(
         &[("input_device", ArgValue::Text(" ".into()))],
         &mut a,
