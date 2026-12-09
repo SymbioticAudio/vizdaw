@@ -18,7 +18,7 @@ a Windows failure can be debugged at a prompt.
 
 Run these in an elevated PowerShell (Run as administrator).
 
-1. **The C++ build tools.** Install the Visual Studio Build Tools with the
+1. **The C++ build tools.** Install the C++ build tools with the
    workload `Microsoft.VisualStudio.Workload.VCTools` (the MSVC compiler,
    linker and Windows SDK that `x86_64-pc-windows-msvc` needs). From the
    Build Tools installer, `vs_BuildTools.exe`:
