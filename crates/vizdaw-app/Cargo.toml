@@ -11,9 +11,12 @@ core-control = { path = "../core-control" }
 core-ffi = { path = "../core-ffi" }
 core-fsafe = { path = "../core-fsafe" }
 core-model = { path = "../core-model" }
-libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# The local time zone and the owner check of the Co-Producer folder.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # Showing a plug-in in Explorer; the local time zone.
 [target.'cfg(windows)'.dependencies]

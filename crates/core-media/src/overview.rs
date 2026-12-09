@@ -816,6 +816,33 @@ mod tests {
         assert!(o.clone().with_stamp(st).has_stamp(&st));
     }
 
+    /// A stamp follows the file's modified time on every platform (the
+    /// Windows arm reads it from the metadata, not the Unix fields).
+    #[test]
+    fn a_stamp_changes_with_the_modified_time() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.bin");
+        std::fs::write(&p, b"abcd").unwrap();
+        let f = std::fs::File::options().write(true).open(&p).unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::new(1_700_000_000, 0))
+            .unwrap();
+        let a = Stamp::of(&p).unwrap();
+        assert_eq!(
+            a,
+            Stamp::of(&p).unwrap(),
+            "an unchanged file keeps its stamp"
+        );
+        assert_eq!(a.len, 4);
+        assert_eq!(a.mtime_s, 1_700_000_000);
+        f.set_modified(UNIX_EPOCH + Duration::new(1_700_000_100, 0))
+            .unwrap();
+        let b = Stamp::of(&p).unwrap();
+        assert_ne!(a, b, "a new modified time is a new stamp");
+        assert_eq!(b.mtime_s, 1_700_000_100);
+        assert_eq!(b.len, a.len);
+    }
+
     /// Review Focus 3: a damaged or foreign overview is refused, never
     /// trusted and never a panic.
     #[test]
