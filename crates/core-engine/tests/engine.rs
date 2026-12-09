@@ -333,6 +333,36 @@ fn loop_and_locate_by_tick() {
     assert_eq!(ons, 1, "note 60 replayed after the wrap");
 }
 
+/// A loop shortened behind the playhead jumps to the loop start and the
+/// note held across the jump is ended (no stuck note).
+#[test]
+fn a_loop_shortened_behind_the_playhead_jumps_back_and_releases_notes() {
+    let (doc, seq) = doc();
+    let f = Factory::default();
+    let (mut engine, mut r) =
+        Engine::new(EngineConfig::new(48_000.0), Box::new(f.clone())).unwrap();
+    engine.load(&doc, seq).unwrap();
+    engine.set_loop_range(Some((0, 80_000))).unwrap();
+    engine.play().unwrap();
+    let mut ns = 0;
+    blocks(&mut r, 36, 1000, &mut ns); // 36 000: note 62 (24 000..72 000) is held
+    assert_eq!(engine.position_frames(), 36_000);
+    let off = |f: &Factory| {
+        f.synth
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, b)| b[0] & 0xF0 == 0x80 && b[1] == 62)
+            .count()
+    };
+    assert_eq!(off(&f), 0, "still held before the edit");
+    engine.set_loop_range(Some((0, 10_000))).unwrap();
+    blocks(&mut r, 1, 1000, &mut ns);
+    assert_eq!(engine.position_frames(), 1_000, "jumped to the loop start");
+    assert_eq!(engine.state(), PlayState::Playing);
+    assert_eq!(off(&f), 1, "the held note was ended");
+}
+
 #[test]
 fn engine_errors() {
     let (doc, _) = doc();
