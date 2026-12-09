@@ -380,7 +380,7 @@ fn a_refused_buffer_size_shows_the_problem_and_keeps_the_choice(cx: &mut TestApp
 fn an_absent_device_shows_not_connected(cx: &mut TestAppContext) {
     let mut s = setup(cx, true);
     s.core.set_input_devices(vec![InputDeviceRow {
-        name: "Scarlett".into(),
+        name: "USB Audio Interface".into(),
         uid: "uid-1".into(),
     }]);
     let core = s.core.clone();
@@ -402,7 +402,7 @@ fn an_absent_device_shows_not_connected(cx: &mut TestAppContext) {
     // The picker lists it after the connected one; opening it reads again.
     s.click("menu", "Input device");
     s.wait_for("the device list", |s| {
-        s.find("menuitem", "Scarlett").is_some()
+        s.find("menuitem", "USB Audio Interface").is_some()
     });
     let items: Vec<String> = s
         .elements()
@@ -414,7 +414,7 @@ fn an_absent_device_shows_not_connected(cx: &mut TestAppContext) {
         items,
         [
             "Same as output, or system input",
-            "Scarlett",
+            "USB Audio Interface",
             "Gone (not connected)"
         ]
     );
@@ -545,7 +545,7 @@ fn software_monitoring_refreshes_every_documents_input(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_round_trip_is_read_off_the_ui_thread_only_while_shown(cx: &mut TestAppContext) {
     let mut s = setup(cx, true);
-    s.fake.set_input(info("Scarlett"));
+    s.fake.set_input(info("USB Audio Interface"));
     let hold = s.fake.hold_input_info();
     s.open(Some(SettingsTab::Audio));
     s.wait_for("the read starts", |_| hold.started());
@@ -824,7 +824,7 @@ fn a_refused_automation_change_shows_the_problem(cx: &mut TestAppContext) {
 #[gpui::test]
 fn reselecting_audio_while_a_read_hangs_starts_no_second_read(cx: &mut TestAppContext) {
     let mut s = setup(cx, true);
-    s.fake.set_input(info("Scarlett"));
+    s.fake.set_input(info("USB Audio Interface"));
     let hold = s.fake.hold_input_info();
     s.open(Some(SettingsTab::Audio));
     s.wait_for("the read starts", |_| hold.started());

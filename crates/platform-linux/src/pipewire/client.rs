@@ -68,6 +68,9 @@ pub struct Alarms {
     pub lost: AtomicBool,
     /// The default output is another than the one followed.
     pub default_changed: AtomicBool,
+    /// The input followed with no device chosen now resolves to another
+    /// device (the default input changed; B-024 review I1).
+    pub default_input_changed: AtomicBool,
 }
 
 /// What the callbacks keep, with the loop locked.
@@ -85,6 +88,9 @@ pub(crate) struct State {
     pub watched: Vec<u32>,
     /// The output's `uid` while the default is followed.
     pub follow: Option<String>,
+    /// While input with no device chosen follows the default input: the
+    /// output's `uid` and the linked input's (`None`: none linked).
+    pub follow_input: Option<(String, Option<String>)>,
     /// What the system forces on every node.
     pub forced: Forced,
 }
@@ -476,6 +482,7 @@ unsafe extern "C" fn on_property(
     let cleared = key.is_none();
     let key = key.unwrap_or_else(|| DEFAULT_SINK.to_owned());
     let sink = key == DEFAULT_SINK;
+    let source = cleared || key == DEFAULT_SOURCE;
     shared.update(|s| {
         if cleared {
             s.graph.apply(GraphEvent::Default {
@@ -487,6 +494,16 @@ unsafe extern "C" fn on_property(
         let now = s.graph.default_output().map(|d| d.uid);
         if sink && s.follow.is_some() && now != s.follow {
             shared.alarms.default_changed.store(true, Ordering::Relaxed);
+        }
+        let moved = s
+            .follow_input
+            .as_ref()
+            .is_some_and(|(out, linked)| s.graph.input_moved(out, linked.as_deref()));
+        if source && moved {
+            shared
+                .alarms
+                .default_input_changed
+                .store(true, Ordering::Relaxed);
         }
     });
     0

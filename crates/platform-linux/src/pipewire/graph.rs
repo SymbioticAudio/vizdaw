@@ -180,6 +180,18 @@ impl GraphModel {
         default.or(own)
     }
 
+    /// Whether the input followed with no device chosen for the output
+    /// `output` (its `uid`), now `linked` (`None`: none), would come from
+    /// another device (B-024 review I1). An output that is gone is
+    /// `DeviceLost`'s, not this.
+    pub fn input_moved(&self, output: &str, linked: Option<&str>) -> bool {
+        let Some(out) = self.outputs().into_iter().find(|d| d.uid == output) else {
+            return false;
+        };
+        let now = self.input_for(Some(&out), None);
+        now.as_ref().map(|d| d.uid.as_str()) != linked
+    }
+
     /// The output's own input: itself, or the first choice of its hardware.
     fn own_input(&self, output: &DeviceNode, inputs: &[DeviceNode]) -> Option<DeviceNode> {
         if let Some(itself) = inputs.iter().find(|d| d.id == output.id) {
@@ -425,6 +437,39 @@ mod tests {
         assert_eq!(own(&g, "virtual.out"), None);
     }
 
+    /// B-024 review I1: while input with no device chosen is linked, a
+    /// change of the default input moves it only when it now resolves to
+    /// another device: a screen's input follows the default, and back to
+    /// none; a codec that captures keeps its own.
+    #[test]
+    fn a_default_input_change_moves_only_a_followed_input_that_resolves_elsewhere() {
+        let mut g = desktop();
+        port(&mut g, 70, 51, 0, "out", "FL");
+        port(&mut g, 71, 52, 0, "out", "FL");
+        node(&mut g, 72, "Audio/Source", "usb.in", &[("device.id", "44")]);
+        port(&mut g, 73, 72, 0, "out", "MONO");
+        let source = |g: &mut GraphModel, name: Option<&str>| {
+            g.apply(GraphEvent::Default {
+                key: DEFAULT_SOURCE.into(),
+                value: name.map(|n| format!(r#"{{"name":"{n}"}}"#)),
+            })
+        };
+        source(&mut g, Some("card.in"));
+        assert!(!g.input_moved("screen.out", Some("card.in")), "unchanged");
+        source(&mut g, Some("usb.in"));
+        assert!(g.input_moved("screen.out", Some("card.in")), "a new mic");
+        let screen = g.outputs().into_iter().find(|d| d.uid == "screen.out");
+        let now = g.input_for(screen.as_ref(), None).map(|d| d.uid);
+        assert_eq!(now.as_deref(), Some("usb.in"), "reopens with it");
+        assert!(!g.input_moved("codec.out", Some("codec.in")), "its own");
+        // Linked with none (the default was gone); a default appears.
+        assert!(g.input_moved("screen.out", None));
+        source(&mut g, None);
+        assert!(!g.input_moved("screen.out", None));
+        // An output that is gone is a lost device, not a move.
+        assert!(!g.input_moved("gone.out", None));
+    }
+
     /// B-024 (owner's ruling: output first): an output whose hardware
     /// captures records its own input whatever the session's default
     /// input is, so an interface's users see no change.
@@ -467,6 +512,7 @@ mod tests {
         assert_eq!(chosen.as_deref(), Some("codec.in"));
         // A default that is gone, captures nothing, or is not set: as before.
         source(&mut g, Some(r#"{"name":"gone.in"}"#));
+        assert_eq!(own(&g, "screen.out"), None, "a default that is gone");
         assert_eq!(own(&g, "codec.out").as_deref(), Some("codec.in"));
         source(&mut g, Some(r#"{"name":"effect.in"}"#));
         assert_eq!(

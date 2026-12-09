@@ -634,6 +634,13 @@ fn default_input_for(p: &impl InputProps, output: AudioObjectID) -> AudioObjectI
         .unwrap_or(output)
 }
 
+/// Whether input followed with no device chosen, now from `current` (the
+/// output itself for one duplex stream), would come from another device
+/// (B-024 review I1: the system's default input changed while open).
+fn input_moved(p: &impl InputProps, output: AudioObjectID, current: AudioObjectID) -> bool {
+    default_input_for(p, output) != current
+}
+
 /// The input channels of the device `key` names, by UID or a unique name
 /// ([`pick`]; `None`: the output's own inputs, else the system's default
 /// input device, see [`default_input_for`]) and one name
@@ -667,6 +674,7 @@ pub fn input_channels_of(key: Option<&str>) -> Option<(u32, Vec<String>)> {
 struct Flags {
     dead: AtomicBool,
     default_changed: AtomicBool,
+    default_input_changed: AtomicBool,
     rate_changed: AtomicBool,
     buffer_changed: AtomicBool,
 }
@@ -693,6 +701,9 @@ unsafe extern "C-unwind" fn listener(
             }
             s if s == kAudioHardwarePropertyDefaultOutputDevice => {
                 flags.default_changed.store(true, Ordering::Relaxed)
+            }
+            s if s == kAudioHardwarePropertyDefaultInputDevice => {
+                flags.default_input_changed.store(true, Ordering::Relaxed)
             }
             s if s == kAudioDevicePropertyNominalSampleRate => {
                 flags.rate_changed.store(true, Ordering::Relaxed)
@@ -897,6 +908,7 @@ struct Listening {
     flags: *const Flags,
     device: AudioObjectID,
     follow_default: bool,
+    follow_input: bool,
 }
 
 /// The HAL output backend.
@@ -916,6 +928,9 @@ pub struct CoreAudioBackend {
     /// The output device (the aggregate's clock when there is one): what
     /// following the system default compares.
     output: Option<AudioObjectID>,
+    /// Input is open with no device chosen: a change of the system's
+    /// default input is followed (B-024 review I1).
+    follow_input: bool,
     /// Flags of removed listeners. CoreAudio may still be running a
     /// listener call on its notification thread while
     /// `AudioObjectRemovePropertyListener` returns, so the flags live as
@@ -949,6 +964,27 @@ const LISTENED: [(AudioObjectPropertySelector, bool); 4] = [
     (kAudioHardwarePropertyDefaultOutputDevice, true),
 ];
 
+/// The object and selector of each listener on `device` beyond its
+/// sub-devices': the device's own, the system's default output while it
+/// is followed, and the system's default input while input with no
+/// device chosen follows it. `listen` adds exactly these and `unlisten`
+/// removes exactly these.
+fn listened(
+    device: AudioObjectID,
+    follow_default: bool,
+    follow_input: bool,
+) -> Vec<(AudioObjectID, AudioObjectPropertySelector)> {
+    let mut list: Vec<_> = LISTENED
+        .into_iter()
+        .filter(|(_, system)| !system || follow_default)
+        .map(|(selector, system)| (if system { SYSTEM } else { device }, selector))
+        .collect();
+    if follow_input {
+        list.push((SYSTEM, kAudioHardwarePropertyDefaultInputDevice));
+    }
+    list
+}
+
 impl CoreAudioBackend {
     /// A closed backend.
     pub fn new() -> CoreAudioBackend {
@@ -961,6 +997,7 @@ impl CoreAudioBackend {
             input_device: None,
             input_offset: 0,
             output: None,
+            follow_input: false,
             retired: Vec::new(),
         }
     }
@@ -996,7 +1033,7 @@ impl CoreAudioBackend {
         }
     }
 
-    fn listen(&mut self, device: AudioObjectID, follow_default: bool) {
+    fn listen(&mut self, device: AudioObjectID, follow_default: bool, follow_input: bool) {
         let flags = Arc::into_raw(Arc::new(Flags::default()));
         for sub in self.sub_devices().into_iter().flatten() {
             let mut a = addr(
@@ -1013,11 +1050,7 @@ impl CoreAudioBackend {
                 );
             }
         }
-        for (selector, system) in LISTENED {
-            if system && !follow_default {
-                continue;
-            }
-            let obj = if system { SYSTEM } else { device };
+        for (obj, selector) in listened(device, follow_default, follow_input) {
             let mut a = addr(selector, kAudioObjectPropertyScopeGlobal);
             // SAFETY: `flags` stays alive for the backend's lifetime (see
             // `retired`).
@@ -1040,6 +1073,7 @@ impl CoreAudioBackend {
             flags,
             device,
             follow_default,
+            follow_input,
         });
     }
 
@@ -1062,11 +1096,7 @@ impl CoreAudioBackend {
                 );
             }
         }
-        for (selector, system) in LISTENED {
-            if system && !l.follow_default {
-                continue;
-            }
-            let obj = if system { SYSTEM } else { l.device };
+        for (obj, selector) in listened(l.device, l.follow_default, l.follow_input) {
             let mut a = addr(selector, kAudioObjectPropertyScopeGlobal);
             // SAFETY: removes exactly the listener added in `listen`.
             unsafe {
@@ -1100,6 +1130,7 @@ impl CoreAudioBackend {
         self.input_device = None;
         self.input_offset = 0;
         self.output = None;
+        self.follow_input = false;
         self.device = None;
         self.info = None;
         r
@@ -1261,7 +1292,10 @@ impl AudioBackend for CoreAudioBackend {
         self.device = Some(device);
         self.output = Some(output);
         self.info = Some(info.clone());
-        self.listen(device, cfg.device.is_none());
+        // Input with no device chosen follows the system's default input
+        // while open (B-024 review I1); a chosen device does not.
+        self.follow_input = cfg.input_enabled && cfg.input_device.is_none();
+        self.listen(device, cfg.device.is_none(), self.follow_input);
         Ok(info)
     }
 
@@ -1368,6 +1402,16 @@ impl AudioBackend for CoreAudioBackend {
             .unwrap_or(0);
             if now != self.output.unwrap_or(device) {
                 ev.push(BackendEvent::DefaultDeviceChanged);
+            }
+        }
+        // The system's default input changed: the input moves only when
+        // it now resolves to another device (the output's own inputs come
+        // first, so an interface's input never moves).
+        if flags.default_input_changed.swap(false, Ordering::Relaxed) && self.follow_input {
+            let output = self.output.unwrap_or(device);
+            let current = self.input_device.unwrap_or(output);
+            if input_moved(&HalInputs, output, current) {
+                ev.push(BackendEvent::DefaultInputChanged);
             }
         }
         if flags.rate_changed.swap(false, Ordering::Relaxed) {
@@ -1799,6 +1843,46 @@ mod tests {
             counts: vec![(mic, 1), (interface, 2)],
         };
         assert_eq!(default_input_for(&p, interface), interface);
+    }
+
+    /// B-024 review I1: while input with no device chosen is open, a change
+    /// of the system's default input moves it only when it now resolves to
+    /// another device: the speakers' input follows a new microphone, and
+    /// back to "none" (the output) when no input has channels; an output
+    /// with inputs never moves.
+    #[test]
+    fn a_default_input_change_moves_only_a_followed_input_that_resolves_elsewhere() {
+        let (speakers, mic, headset, interface) = (10, 20, 25, 30);
+        let mut p = FakeInputs {
+            default: Some(mic),
+            counts: vec![(speakers, 0), (mic, 1), (headset, 1), (interface, 2)],
+        };
+        assert!(!input_moved(&p, speakers, mic), "unchanged");
+        p.default = Some(headset);
+        assert!(input_moved(&p, speakers, mic), "a new microphone");
+        assert_eq!(default_input_for(&p, speakers), headset, "reopens with it");
+        assert!(!input_moved(&p, interface, interface), "the output's own");
+        // The race after an unplug: opened on the output (0 channels) while
+        // the default still named the gone device; it settles on another.
+        p.default = None;
+        assert!(!input_moved(&p, speakers, speakers));
+        p.default = Some(mic);
+        assert!(input_moved(&p, speakers, speakers));
+    }
+
+    /// B-024 review I1: the default input is listened to only while input
+    /// with no device chosen follows it, and the one list is what
+    /// `listen` adds and `unlisten` removes.
+    #[test]
+    fn the_default_input_is_listened_to_only_while_followed() {
+        let input = (SYSTEM, kAudioHardwarePropertyDefaultInputDevice);
+        let output = (SYSTEM, kAudioHardwarePropertyDefaultOutputDevice);
+        assert!(listened(7, true, true).contains(&input));
+        assert!(!listened(7, true, false).contains(&input));
+        assert!(listened(7, false, true).contains(&input));
+        assert!(!listened(7, false, true).contains(&output));
+        assert_eq!(listened(7, false, false).len(), 3);
+        assert!(listened(7, false, false).iter().all(|(o, _)| *o == 7));
     }
 
     /// Task 11 review I2: with a separate input device, the input latency

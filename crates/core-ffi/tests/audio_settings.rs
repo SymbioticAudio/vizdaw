@@ -602,6 +602,84 @@ fn a_device_chosen_while_recording_reaches_the_input_at_stop() {
     s.close().unwrap();
 }
 
+/// B-024 review I1: with no input device chosen, a change of the system's
+/// default input that moves the input (the backend's
+/// `DefaultInputChanged`) reopens an open input at the next poll: closed,
+/// then reopened, so the open reads the new default; the output is not
+/// rebuilt. With a device chosen in Settings it changes nothing.
+#[test]
+fn a_default_input_change_reopens_an_open_input() {
+    use core_engine::backend::BackendEvent;
+    use vizdaw_ffi::host::simulate_event;
+    let _g = serial(Some(FakeInput::Signals));
+    let s = Session::new_demo_audio().unwrap();
+    let seq = song(&s);
+    monitored(&s, seq);
+    take_engine(&s, seq);
+    wait_until("the input to open", || s.debug_input_open() == Some(true));
+    let (n, made) = (s.debug_input_changes().unwrap(), hosts_created());
+    simulate_event(BackendEvent::DefaultInputChanged);
+    s.transport().unwrap();
+    wait_until("the input to reopen", || {
+        s.debug_input_changes() == Some(n + 2) && s.debug_input_open() == Some(true)
+    });
+    assert_eq!(hosts_created(), made, "the output plays on");
+
+    set_audio_input_device(Some("Other In".into()));
+    wait_until("the chosen device to open", || {
+        s.debug_input_changes() == Some(n + 4) && s.debug_input_open() == Some(true)
+    });
+    simulate_event(BackendEvent::DefaultInputChanged);
+    s.transport().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        s.debug_input_changes(),
+        Some(n + 4),
+        "a chosen device stays"
+    );
+    set_audio_input_device(None);
+    s.close().unwrap();
+}
+
+/// B-024 review I1: a default-input move during a pass is not applied
+/// under it (the input stays as it is), but at Stop: closed, then
+/// reopened, so the next recording uses the new default.
+#[test]
+fn a_default_input_change_while_recording_reaches_the_input_at_stop() {
+    use core_engine::backend::BackendEvent;
+    use vizdaw_ffi::host::simulate_event;
+    let _g = serial(Some(FakeInput::Signals));
+    let s = Session::new_demo_audio().unwrap();
+    let seq = song(&s);
+    monitored(&s, seq);
+    let lp = lane(&s, seq, "Loop").id;
+    edit(
+        &s,
+        LaneEdit::SetFlags {
+            seq,
+            lane: lp,
+            mute: None,
+            solo: None,
+            arm: Some(true),
+        },
+    )
+    .unwrap();
+    take_engine(&s, seq);
+    wait_until("the input to open", || s.debug_input_open() == Some(true));
+    s.record(seq, spec()).unwrap();
+    let n = s.debug_input_changes().unwrap();
+    simulate_event(BackendEvent::DefaultInputChanged);
+    s.transport().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(s.debug_input_changes(), Some(n), "not under the pass");
+    assert!(s.record_state().unwrap().recording, "the pass goes on");
+    s.stop().unwrap();
+    wait_until("the input to reopen", || {
+        s.debug_input_changes() == Some(n + 2) && s.debug_input_open() == Some(true)
+    });
+    s.close().unwrap();
+}
+
 /// Plan 5d-2 Task 1 review I1: a device chosen while the input is still
 /// opening reaches it: the open lands on the device the job started with,
 /// then the input is closed and reopened (three input changes).
