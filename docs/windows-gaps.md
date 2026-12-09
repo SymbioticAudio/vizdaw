@@ -209,7 +209,7 @@ overwrite on Mac or Linux; each says what Windows does today.
 
 | Item | Kind | Why it is left | Fixed by |
 |---|---|---|---|
-| A Windows save skips the folder sync, and its rename is not write-through | Known limit (durability) | `write_atomic`'s folder sync is Unix-only. On Windows the file's own data is flushed, then renamed; after a power cut the rename itself may be lost (the older file stays, never a torn one). Fix: `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH`. | Installer (release hardening) |
+| A Windows save skips the folder sync, and its rename is not write-through | Known limit (durability; must fix before Windows ships) | `write_atomic`'s folder sync is Unix-only. On Windows the file's own data is flushed, then renamed; after a power cut the rename itself may be lost (the older file stays, never a torn one). Fix: `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH`. | Installer (release hardening) |
 | vizctl and vizdaw-mcp require fully private folders on Windows | Known limit (stricter than Unix) | Accepted in Task 3: their folders are made private when created, so only a folder changed by hand is refused. | None (by design) |
 | The Co-Producer settings folder: links refused, its ACL rewritten on every call | Known limit | `make_private` on Windows refuses a linked folder (Unix follows) and sets the ACL each time, which is idempotent. | Installer (release hardening) |
 | `make_private_dir` sets the DACL before the owner | Known limit | If the owner step fails, the folder is already private to this user (the safe side). | Installer (release hardening) |
@@ -242,7 +242,10 @@ overwrite on Mac or Linux; each says what Windows does today.
 | AAF `url_path` doesn't handle UNC or `\\?\` paths | Known limit | Such media is exported with a path other readers may not open. | Installer (release hardening) |
 | A refused symlink returns early and skips unrelated later checks (metrics, notes, `core-control` Co-Producer) | Known limit | The link is refused either way; only the later message is missed. | Installer (release hardening) |
 | The rescue claim is skipped when another process holds the owner file (for example an antivirus scan) | Known limit | It is retried later, not lost. | None (safe) |
-| The cleaners don't handle reserved names (`CON`, `NUL`, …) or trailing dots and spaces | Known limit | Such names can't be made by VizDAW on Windows; an odd name from elsewhere is left. | Installer (release hardening) |
+| The cleaners don't handle reserved names (`CON`, `NUL`, …) or trailing dots and spaces | Known limit (must fix before Windows ships) | On Windows a name like `NUL.wav` or `CON.caf` opens the device and "succeeds" without making a file, and trailing dots or spaces make two forms of one path disagree. The cleaners must map them before Windows recording, bounce or export runs. | Audio/MIDI |
+| Four raw Windows file calls don't use the long-path form | Known limit | The two exclusive renames (which duplicate each other), `free_bytes` and the Recycle Bin call pass paths without the `\\?\` form, so past 260 characters they fail with an error; nothing is lost. | Installer (release hardening) |
+| vizdaw-play live playback says "live playback is not available on this platform" | Not available on Windows yet | Has no Windows audio output yet; its text should read "…is not available on Windows yet" like the others. | Audio/MIDI |
+| vizctl's fresh-home creation on Windows reuses a same-user private folder that appears between check and create | Known limit | Unix refuses; the names carry the pid and nanoseconds, so the race is negligible. | Approach B |
 | A Windows stop may cut a reply still being written after the 500 ms grace | Known limit | The client sees a closed connection, as after a crash. | Approach B |
 | `clip_name` doesn't map control characters | Known limit | The write fails with an error; it never escapes the folder. | Installer (release hardening) |
 | Test helpers (`test_symlink`, `native`, `sleeper`) are copied per crate | Cleanup | Ruled in Task 7: the plan put them in each crate's test support. | Tests (with approach B) |
