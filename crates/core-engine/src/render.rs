@@ -2047,7 +2047,20 @@ impl Renderer {
             EngineCmd::SetLoop(range) => {
                 // The loop wrapped so far stays what led regions read
                 // across (m1): it is what was heard.
-                self.transport.loop_range = range;
+                if self.transport.set_loop_range(range) {
+                    // The playhead was past the shortened loop's end: it
+                    // jumped to the start, so end what sounds, as a cut.
+                    self.release_now(true);
+                    self.live.end_holds();
+                    if let Some(t) = self.tap.as_deref_mut() {
+                        t.resync();
+                    }
+                    if let Some(t) = self.gestures.as_deref_mut() {
+                        t.resync();
+                    }
+                    self.seek();
+                    self.chase_pending = true;
+                }
             }
             EngineCmd::RemoveSink(idx, zones_off) => {
                 // End its sounding notes (played, auditioned, played thru)

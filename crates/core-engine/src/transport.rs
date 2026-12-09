@@ -151,6 +151,24 @@ impl Transport {
             .is_some_and(|(s, e)| (s..e).contains(&frame))
     }
 
+    /// Sets the loop range. While playing, a playhead at or past the new
+    /// loop's end jumps to its start, as a wrap would; the result is true
+    /// then (the caller re-seeks). Stopped, before the loop, or with no
+    /// loop left, the playhead stays. // RT
+    pub fn set_loop_range(&mut self, range: Option<(u64, u64)>) -> bool {
+        self.loop_range = range;
+        if self.state != PlayState::Playing {
+            return false;
+        }
+        match self.active_loop() {
+            Some((s, e)) if self.pos >= e => {
+                self.pos = s;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The frame playing ends at without a loop (`u64::MAX`: never). // RT
     fn last(&self, length: u64) -> u64 {
         match self.end {

@@ -409,3 +409,50 @@ fn play_inside_a_loop_past_the_end_starts_there() {
     t.play(120);
     assert_eq!(t.pos, 150, "an end of its own keeps the start");
 }
+
+fn playing_at(pos: u64, range: (u64, u64)) -> Transport {
+    let mut t = Transport::new(0);
+    t.loop_range = Some(range);
+    t.locate(pos);
+    t.play(10_000);
+    t
+}
+
+#[test]
+fn a_loop_shortened_behind_the_playhead_jumps_to_its_start() {
+    let mut t = playing_at(3000, (0, 4000));
+    assert!(t.set_loop_range(Some((0, 2000))));
+    assert_eq!(t.pos, 0);
+    assert_eq!(
+        block(&mut t, 10_000, 64),
+        vec![Step::Play {
+            from: 0,
+            to: 64,
+            offset: 0
+        }]
+    );
+}
+
+#[test]
+fn a_loop_set_ahead_of_the_playhead_is_played_into() {
+    let mut t = playing_at(100, (0, 4000));
+    assert!(!t.set_loop_range(Some((500, 900))));
+    assert_eq!(t.pos, 100);
+}
+
+#[test]
+fn a_loop_edit_while_stopped_moves_nothing() {
+    let mut t = Transport::new(0);
+    t.locate(3000);
+    assert!(!t.set_loop_range(Some((0, 2000))));
+    assert_eq!(t.pos, 3000);
+    assert_eq!(t.loop_range, Some((0, 2000)));
+}
+
+#[test]
+fn turning_the_loop_off_past_its_end_plays_on() {
+    let mut t = playing_at(1500, (0, 2000));
+    t.locate(3000);
+    assert!(!t.set_loop_range(None));
+    assert_eq!(t.pos, 3000);
+}
