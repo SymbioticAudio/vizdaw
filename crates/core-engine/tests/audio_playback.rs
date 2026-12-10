@@ -173,6 +173,52 @@ fn a_loop_inside_a_region_wraps_seamlessly() {
     );
 }
 
+/// Review I2: a loop shortened behind the playhead jumps to its start;
+/// the first pass after the jump plays the region's audio from the loop
+/// start (not silence, not what was rolling).
+fn jump_plays_the_loop_start(cached: bool, first: Option<(u64, u64)>) {
+    let (d, seq) = doc(&[(0, 0, 16 * QF)]);
+    let mut r = rig(&d, seq, cached, true);
+    if let Some(lp) = first {
+        r.engine.set_loop_range(Some(lp)).unwrap();
+    }
+    r.engine.locate_frame(10 * QF).unwrap();
+    r.engine.play().unwrap();
+    // 60 blocks run past an old loop's end (11 beats): it has wrapped.
+    let before = r.render(60, false);
+    let k = before[100] / value(10 * QF + 100);
+    assert!(k > 0.5 && k <= 1.0, "{k}");
+    r.engine.set_loop_range(Some((2 * QF, 4 * QF))).unwrap();
+    // A pass and a half: the first pass after the jump, then a wrap.
+    let left = r.render(3 * QF as usize / BLOCK as usize, false);
+    for (i, x) in left.iter().enumerate() {
+        let f = 2 * QF + (i as u64 % (2 * QF));
+        assert!((x - k * value(f)).abs() < 1e-6, "out {i}: {x}");
+    }
+    assert!(
+        r.engine.faults().is_empty(),
+        "{:?}",
+        r.engine.faults().names()
+    );
+}
+
+#[test]
+fn a_loop_shortened_behind_the_playhead_plays_its_start() {
+    jump_plays_the_loop_start(true, None);
+}
+
+#[test]
+fn a_loop_shortened_behind_the_playhead_plays_its_start_streamed() {
+    jump_plays_the_loop_start(false, None);
+}
+
+/// After a wrap of the old loop the jump does not read the old loop's
+/// earlier passes.
+#[test]
+fn a_loop_moved_behind_a_wrapped_loop_plays_its_start() {
+    jump_plays_the_loop_start(true, Some((8 * QF, 11 * QF)));
+}
+
 #[test]
 fn starved_disk_plays_silence_and_flags_underruns() {
     let (d, seq) = doc(&[(0, 0, 8 * QF)]);

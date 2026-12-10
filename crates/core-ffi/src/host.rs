@@ -636,6 +636,36 @@ pub fn hold_next_rebuild() -> RebuildGate {
     RebuildGate { reached, release }
 }
 
+/// Holds the next [`finish_play`] before its disk wait (test hook, plan
+/// backlog-a Task 3: a rebuild between `play` and `finish_play`).
+#[cfg(feature = "test-hooks")]
+static FINISH_PLAY_GATE: Mutex<
+    Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+> = Mutex::new(None);
+
+/// Makes the next [`finish_play`] wait, before its disk wait, until the
+/// gate is released (test hook: a device rebuild while a Play waits for
+/// the disk, deterministically).
+#[cfg(feature = "test-hooks")]
+pub fn hold_next_finish_play() -> RebuildGate {
+    let (reached_tx, reached) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    *lock(&FINISH_PLAY_GATE) = Some((reached_tx, release_rx));
+    RebuildGate { reached, release }
+}
+
+/// Makes host creation fail as if no audio device could open (test hook,
+/// plan backlog-a Task 3), until turned off.
+#[cfg(feature = "test-hooks")]
+static FAIL_HOST_CREATE: AtomicBool = AtomicBool::new(false);
+
+/// Makes the next host creation fail with `NoDevice` (`on`; test hook):
+/// a rebuild that finds no device. `false` clears it.
+#[cfg(feature = "test-hooks")]
+pub fn debug_fail_next_host_create(on: bool) {
+    FAIL_HOST_CREATE.store(on, Ordering::Relaxed);
+}
+
 /// The input device live hosts open, by UID or name (`None`: the output device's own
 /// input; spec §6.1 Settings › Audio "Input device").
 static INPUT_DEVICE: Mutex<Option<String>> = Mutex::new(None);
@@ -2070,6 +2100,13 @@ struct Host {
     /// until it goes, so an edit never restarts or closes the device under
     /// a pass.
     record_hold: bool,
+    /// The MIDI-only pass's tap request while one is in: a device rebuild
+    /// installs a new tap on its engine with it (plan backlog-a R3).
+    /// Audio passes keep none: a rebuild ends them.
+    record_req: Option<RecordRequest>,
+    /// The taps rebuilds installed for that pass that its `Recording` has
+    /// not taken yet, oldest first ([`tap_swap`]).
+    rebuilt_taps: Vec<RecordHandles>,
     /// What the input should become once the hold ends.
     pending_input: Option<bool>,
     /// The system's default input moved while input with no device chosen
@@ -2140,6 +2177,12 @@ impl Host {
     }
 
     fn create_any(project: f64) -> Result<Host, VizError> {
+        #[cfg(feature = "test-hooks")]
+        if FAIL_HOST_CREATE.swap(false, Ordering::Relaxed) {
+            return Err(VizError::NoDevice {
+                message: "no audio device (test hook)".into(),
+            });
+        }
         HOSTS_CREATED.fetch_add(1, Ordering::Relaxed);
         if offline_mode() {
             let (input, delay) = offline_choice();
@@ -2236,6 +2279,8 @@ impl Host {
             input_open: false,
             input_changes: 0,
             record_hold: false,
+            record_req: None,
+            rebuilt_taps: Vec::new(),
             pending_input: None,
             default_input_moved: false,
             opened_device: None,
@@ -2351,6 +2396,8 @@ impl Host {
     /// asked meanwhile.
     fn end_record_hold(&mut self) {
         self.record_hold = false;
+        self.record_req = None;
+        self.rebuilt_taps.clear();
         let want = self.pending_input.take();
         self.settle_input(want);
     }
@@ -2898,6 +2945,84 @@ struct Rebuild {
     drain: bool,
     /// The rate pair the old host reported ([`note_reopened_rate`]).
     reported_rates: Option<(f64, f64)>,
+    /// The MIDI-only pass recording through the old engine: the new one
+    /// gets a tap for it, and the taps earlier rebuilds made that its
+    /// `Recording` has not taken yet go along (plan backlog-a R3).
+    record: Option<RebuildTap>,
+}
+
+/// [`Rebuild::record`].
+struct RebuildTap {
+    req: RecordRequest,
+    /// Taps earlier rebuilds made that the pass has not taken.
+    earlier: Vec<RecordHandles>,
+    /// In flight until dropped.
+    flight: TapRebuild,
+}
+
+/// Owners whose MIDI-only pass waits for a rebuild in flight to install
+/// its new tap, and whether a Stop came meanwhile (plan backlog-a R3).
+/// Changed under the host lock (lock order `HOST` → `TAP_REBUILDS`),
+/// except by a failed rebuild's [`TapRebuild`] drop.
+static TAP_REBUILDS: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
+
+/// A MIDI-only pass's rebuild in flight ([`TAP_REBUILDS`]): dropped, it
+/// is over, installed or not.
+struct TapRebuild(u64);
+
+impl TapRebuild {
+    /// Marks `owner`'s rebuild in flight (call under the host lock).
+    fn begin(owner: u64) -> TapRebuild {
+        let mut r = lock(&TAP_REBUILDS);
+        r.retain(|(o, _)| *o != owner);
+        r.push((owner, false));
+        TapRebuild(owner)
+    }
+
+    /// A Stop came while it was in flight.
+    fn cancelled(&self) -> bool {
+        lock(&TAP_REBUILDS)
+            .iter()
+            .any(|(o, stop)| *o == self.0 && *stop)
+    }
+}
+
+impl Drop for TapRebuild {
+    fn drop(&mut self) {
+        lock(&TAP_REBUILDS).retain(|(o, _)| *o != self.0);
+    }
+}
+
+/// What a MIDI-only pass whose tap closed finds ([`tap_swap`]).
+#[derive(Debug)]
+pub enum TapSwap {
+    /// A device rebuild is installing its new tap: wait.
+    Pending,
+    /// The taps rebuilds installed, oldest first: record on through them.
+    Ready(Vec<RecordHandles>),
+    /// None: the pass is over.
+    Gone,
+}
+
+/// The new taps device rebuilds installed for `owner`'s MIDI-only pass
+/// (plan backlog-a R3), taken; `Pending` while a rebuild is still making
+/// one. Read under the host lock, as rebuilds install them, so a pass
+/// never misses a tap between the two.
+pub fn tap_swap(owner: u64) -> TapSwap {
+    let mut slot = lock_host();
+    if lock(&TAP_REBUILDS).iter().any(|(o, _)| *o == owner) {
+        return TapSwap::Pending;
+    }
+    let taps = slot
+        .as_mut()
+        .filter(|h| h.owner == owner)
+        .map(|h| std::mem::take(&mut h.rebuilt_taps))
+        .unwrap_or_default();
+    if taps.is_empty() {
+        TapSwap::Gone
+    } else {
+        TapSwap::Ready(taps)
+    }
 }
 
 /// Handles device events for the owner (mirrors `vizdaw-play`'s live
@@ -2948,6 +3073,15 @@ fn handle_events(slot: &mut Option<Host>) -> Result<Option<Rebuild>, VizError> {
                 if drain {
                     let _ = old.engine.stop();
                 }
+                // A MIDI-only pass records on through the new engine
+                // (plan backlog-a R3); marked in flight under the host
+                // lock, before its tap can close.
+                let owner = old.owner;
+                let record = old.record_req.take().map(|req| RebuildTap {
+                    req,
+                    earlier: std::mem::take(&mut old.rebuilt_taps),
+                    flight: TapRebuild::begin(owner),
+                });
                 // The rebuilt host replaces any later queued events.
                 return Ok(Some(Rebuild {
                     reported_rates: old.reported_rates,
@@ -2956,6 +3090,7 @@ fn handle_events(slot: &mut Option<Host>) -> Result<Option<Rebuild>, VizError> {
                     playing,
                     count_in,
                     drain,
+                    record,
                 }));
             }
         }
@@ -2985,6 +3120,7 @@ fn rebuild(
         count_in,
         drain,
         reported_rates,
+        record,
     } = r;
     let (owner, seq, looped, end) = (old.owner, old.seq, old.looped, old.end);
     if drain && !park {
@@ -3029,6 +3165,23 @@ fn rebuild(
     new.load(owner, doc, seq, looped)?;
     new.engine.locate_tick(at)?;
     new.resumed_at = Some(at);
+    // The MIDI-only pass's new tap, in before the Play so it sees the roll
+    // (plan backlog-a R3). One the engine cannot take leaves the pass the
+    // taps it has; its `Recording` then ends it.
+    let flight = record.map(|t| {
+        let RebuildTap {
+            req,
+            mut earlier,
+            flight,
+        } = t;
+        if let Ok(h) = new.engine.start_recording(&req) {
+            earlier.push(h);
+            new.record_req = Some(req);
+            new.record_hold = true;
+        }
+        new.rebuilt_taps = earlier;
+        flight
+    });
     if playing {
         let mut p = new.engine.begin_play(end);
         if let Some((c, done)) = count_in {
@@ -3044,11 +3197,24 @@ fn rebuild(
     new.seq = seq;
     let mut slot = lock_host();
     let spare = if slot.is_none() {
+        if flight.as_ref().is_some_and(TapRebuild::cancelled) {
+            // The pass was stopped meanwhile: so is its new tap, and the
+            // transport with it, as `stop_recording` would have.
+            new.want_play = false;
+            new.end = PlayEnd::Sequence;
+            new.count_in = None;
+            let _ = new.engine.stop();
+            let _ = new.engine.stop_recording();
+            new.end_record_hold();
+        }
         install(&mut slot, new);
         None
     } else {
         Some(new)
     };
+    // Over under the host lock, with the new taps in: a pass that finds
+    // none then knows there are none (`tap_swap`).
+    drop(flight);
     drop(slot);
     drop(spare);
     if park {
@@ -3274,6 +3440,8 @@ pub fn play(
     if host.owner != owner {
         // Another session's recording ends below: its hold goes with it.
         host.record_hold = false;
+        host.record_req = None;
+        host.rebuilt_taps.clear();
         host.pending_input = None;
     }
     host.ensure_input(wants_audio_input(doc, seq));
@@ -3318,6 +3486,15 @@ impl HostPlay {
     pub fn count_in(&mut self, c: Option<CountIn>) {
         self.pending.set_count_in(c);
         self.count_in = c;
+        // The host knows it from now, not only from `finish_play`: a
+        // device rebuild while this Play waits for the disk counts in too
+        // (plan backlog-a Task 3).
+        if let Some(h) = lock_host()
+            .as_mut()
+            .filter(|h| h.owner == self.owner && h.epoch == self.epoch)
+        {
+            h.count_in = c;
+        }
     }
 
     /// The tick this Play located to; `None` when it resumes where the
@@ -3332,6 +3509,11 @@ impl HostPlay {
 /// Play, unless a Stop, another Play, a release or a new engine came in
 /// the meantime (they win; a rebuilt engine resumes on its own).
 pub fn finish_play(p: HostPlay) -> Result<(), VizError> {
+    #[cfg(feature = "test-hooks")]
+    if let Some((reached, release)) = lock(&FINISH_PLAY_GATE).take() {
+        let _ = reached.send(());
+        let _ = release.recv_timeout(Duration::from_secs(30));
+    }
     p.pending.wait();
     if p.connect_midi {
         connect_and_report();
@@ -3594,6 +3776,8 @@ pub fn claim_idle(
         // and so do its faults; a MIDI input still unavailable is said
         // again, as Play does (Task 8 review m3).
         host.record_hold = false;
+        host.record_req = None;
+        host.rebuilt_taps.clear();
         host.pending_input = None;
         host.faults.clear();
         // The old holder's failed open is not this arm's: the claim tries
@@ -3911,6 +4095,10 @@ pub fn start_recording(owner: u64, req: &RecordRequest) -> Result<RecordHandles,
             }
             let handles = h.engine.start_recording(req)?;
             h.record_hold = true;
+            // A MIDI-only pass outlives a device rebuild (plan backlog-a
+            // R3).
+            h.record_req = req.channels.is_empty().then(|| req.clone());
+            h.rebuilt_taps.clear();
             Ok(handles)
         }
         _ => Err(VizError::Engine {
@@ -3924,6 +4112,11 @@ pub fn start_recording(owner: u64, req: &RecordRequest) -> Result<RecordHandles,
 /// or that session's Play removed it).
 pub fn stop_recording(owner: u64) -> Result<(), VizError> {
     let mut slot = lock_host();
+    // A rebuild in flight installs no tap for the pass stopped now (plan
+    // backlog-a R3).
+    for e in lock(&TAP_REBUILDS).iter_mut().filter(|(o, _)| *o == owner) {
+        e.1 = true;
+    }
     match slot.as_mut() {
         Some(h) if h.owner == owner => {
             h.want_play = false;
