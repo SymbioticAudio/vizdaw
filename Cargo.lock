@@ -6699,6 +6699,7 @@ dependencies = [
  "core-control",
  "core-ffi",
  "core-host",
+ "embed-resource",
  "futures",
  "gpui",
  "gpui_platform",
