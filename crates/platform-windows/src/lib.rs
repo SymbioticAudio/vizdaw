@@ -15,6 +15,15 @@
 //! All `unsafe` lives in `open.rs`, `trash.rs`, `time.rs` and `window.rs`, with a `// SAFETY:`
 //! comment per block.
 #![deny(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )
+)]
 
 mod main_thread;
 #[cfg(windows)]

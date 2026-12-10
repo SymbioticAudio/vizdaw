@@ -28,13 +28,13 @@ const NO_ASSOCIATION: u32 = 1155;
 pub fn open_with_default(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     std::fs::metadata(&path)?;
-    let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    if file[..file.len() - 1].contains(&0) {
+    if path.as_os_str().encode_wide().any(|c| c == 0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the path has a NUL in it",
         ));
     }
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
     // SAFETY: the structure is plain data; all-zero is a valid empty value.
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
