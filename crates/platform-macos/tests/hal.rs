@@ -4,7 +4,7 @@ use core_engine::backend::{AudioBackend, AudioConfig};
 use core_engine::engine::{Engine, EngineConfig};
 use core_engine::fixtures::Builder;
 use core_engine::offline::OfflineSinks;
-use platform_macos::hal::{CoreAudioBackend, output_devices};
+use platform_macos::hal::{CoreAudioBackend, input_channels_of, input_devices, output_devices};
 use std::time::Duration;
 
 #[test]
@@ -43,4 +43,21 @@ fn hal_default_device_opens() {
         info.sample_rate
     );
     assert!(engine.faults().is_empty());
+}
+
+/// B-024 on real hardware, read only (no device opened, no setting
+/// changed, no microphone asked): with no input device chosen, the input
+/// has channels whenever the system has an input device (a laptop's
+/// microphone, though its speakers have none).
+#[test]
+#[ignore = "needs an audio output device"]
+fn with_no_input_chosen_any_input_device_gives_channels() {
+    let (channels, names) = input_channels_of(None).expect("a default output device");
+    assert_eq!(names.len(), channels as usize);
+    assert_eq!(
+        channels > 0,
+        !input_devices().is_empty(),
+        "{channels} channel(s); input devices: {:?}",
+        input_devices()
+    );
 }

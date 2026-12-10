@@ -2047,7 +2047,28 @@ impl Renderer {
             EngineCmd::SetLoop(range) => {
                 // The loop wrapped so far stays what led regions read
                 // across (m1): it is what was heard.
-                self.transport.loop_range = range;
+                if self.transport.set_loop_range(range) {
+                    // The playhead was past the shortened loop's end: it
+                    // jumped to the start, so end what sounds, as a cut.
+                    // Region reads restart there, as after a Locate
+                    // (review I2): no floor or wrap of the old roll.
+                    self.release_now(true);
+                    self.live.end_holds();
+                    self.roll_floor = self.transport.pos;
+                    self.wrapped = None;
+                    self.seg_mark = 0;
+                    self.after_end = 0;
+                    if let Some(t) = self.tap.as_deref_mut() {
+                        t.resync();
+                    }
+                    if let Some(t) = self.gestures.as_deref_mut() {
+                        t.resync();
+                    }
+                    self.since_start = 0;
+                    self.seek();
+                    self.auto_last.fill(f64::NAN);
+                    self.chase_pending = true;
+                }
             }
             EngineCmd::RemoveSink(idx, zones_off) => {
                 // End its sounding notes (played, auditioned, played thru)

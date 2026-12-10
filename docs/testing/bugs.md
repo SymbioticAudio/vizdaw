@@ -47,7 +47,7 @@ Claude tidies each entry into the shape below when it triages them.
 - Actual: plug-in A loads nothing. Plug-in D's values change, but its
   editor shows no change.
 - Screenshot: —
-- Status: cause found 2026-12-06; the fix is in its own slice. VizDAW
+- Status: fixed in `main` via PR #49 (e4b65dec); the spike passed for plug-in A on the owner's machine. To verify on the release build with M59. VizDAW
   made and initialised Audio Unit v2 plug-ins on its loader thread, and
   frameworks that take the creating thread as their message thread never
   ran their deferred work (loading modules, redrawing). Spike 4179babe
@@ -78,7 +78,8 @@ Claude tidies each entry into the shape below when it triages them.
   Manager. The owner: it makes no sense for it to live in Window on its
   own.
 - Actual: the Plug-in Manager opens only from the Window menu.
-- Status: open (request).
+- Status: verify. Fixed in PR #52 (6cb969f9): a "Plugin Manager"
+  button under the formats list in Settings › Plug-ins.
 
 ## B-022 The left pane's Channel Strip shows the Inspector, with "Plays: Nothing", on a Built-in Synth track
 - Build: f2a8194f
@@ -95,6 +96,34 @@ Claude tidies each entry into the shape below when it triages them.
   destination isn't found among the mixer's destinations
   (`StripFocus::strip_of`). Settings had been opened, with nothing
   changed. Question: what came just before it?
+
+## B-024 Recording an armed audio track does nothing
+- Build: to be asked (beta 1 release or the test app)
+- Where: a MacBook Pro; an audio track, armed; reported 2026-12-06
+- Steps: 1. Arm an audio track, leaving its input at the default.
+  2. Press Record. 3. Press Play.
+- Actual: the transport stopped after four bars and nothing was recorded.
+  With the track's input changed to the microphone, recording worked
+  (owner, 2026-12-07).
+- Expected: the default input records from the system's input, or VizDAW
+  says why it can't; recording never stops on its own without a message.
+- Status: verify. Fixed in PR #53 (merge 78f4996e). With no input
+  chosen, the default input is the output device's own inputs if it has
+  any, otherwise the system input, and it follows a change of system
+  input. Checks M60 (MacBook) and L66 (Linux).
+- Likely cause: a new audio track records "In 1" of the engine's input
+  device. With no input device chosen in Settings, the Mac uses the
+  output device's own inputs. On a MacBook Pro the speakers and the
+  microphone are separate devices, so the speakers have none. Record is then refused with a status-line message ("…the audio
+  input has 0 channel(s)") that is easy to miss, and Play runs as a plain
+  play that stops at the song's end. Choosing the microphone gives the
+  input channels, so it records.
+- Notes: When the microphone permission is missing VizDAW should ask macOS,
+  or show "VizDAW may not use audio input…". To ask: which Mac and build,
+  the input hardware (the Mac mini has no built-in microphone), whether
+  VizDAW is listed and on in Privacy & Security › Microphone (each new
+  test build is a new app to that list), any status-line message, and
+  where the input is being chosen (Settings › Audio or the track's Input).
 
 ## B-023 Plug-in B crashed while its editor was loading
 - Build: f2a8194f

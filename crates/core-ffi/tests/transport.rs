@@ -897,8 +897,8 @@ fn a_rebuild_during_the_count_in(event: BackendEvent) {
         took >= Duration::from_millis(1250) && took < Duration::from_millis(3000),
         "rolled after {took:?}"
     );
-    // A rebuild still ends the recording pass (backlog, 27.1.0): only the
-    // count-in is asserted here.
+    // The MIDI-only pass records on (plan backlog-a R3): only the count-in
+    // is asserted here.
     s.stop().unwrap();
     s.close().unwrap();
 }
@@ -915,10 +915,66 @@ fn a_rebuild_during_the_count_in_keeps_counting_after_a_rate_change() {
     a_rebuild_during_the_count_in(BackendEvent::SampleRateChanged(48_000.0));
 }
 
+/// Backlog "Count-in survives a device rebuild": a rebuild while Record's
+/// counted Play waits for the disk (after `play`, before `finish_play`)
+/// still counts in, the whole bar, as the host learned the count-in at
+/// `play`.
+#[test]
+fn a_rebuild_while_play_waits_for_the_disk_keeps_the_count_in() {
+    use core_engine::fixtures::Q;
+    use vizdaw_ffi::host::hold_next_finish_play;
+    let _g = serial();
+    let (s, seq) = armed_keys(Some(8));
+    s.locate(4 * Q).unwrap();
+    let gate = hold_next_finish_play();
+    let s2 = std::sync::Arc::clone(&s);
+    let rec = std::thread::spawn(move || {
+        s2.record(
+            seq,
+            vizdaw_ffi::RecordSpecRow {
+                replace: true,
+                punch: None,
+                looped: false,
+                count_in_bars: 1,
+                pre_roll_bars: 0,
+                passes_as_takes: true,
+            },
+        )
+    });
+    assert!(
+        gate.wait_reached(Duration::from_secs(10)),
+        "Record never reached its disk wait"
+    );
+    let created = hosts_created();
+    simulate_event(BackendEvent::DefaultDeviceChanged);
+    t(&s);
+    assert_eq!(hosts_created(), created + 1, "no rebuild");
+    let rebuilt = Instant::now();
+    gate.release();
+    rec.join().unwrap().unwrap();
+    assert!(
+        wait_for(&s, |st| st.counting_in),
+        "the rebuilt engine did not count in"
+    );
+    let st = t(&s);
+    assert!(!st.playing);
+    assert_eq!(st.tick, 4 * Q, "the timeline moved");
+    assert!(wait_for(&s, |st| st.playing), "it never rolled");
+    // All four clicks: one 4/4 bar at 120 BPM is 2.0 s. The low bound is
+    // halfway to three beats (a count-in that lost a click).
+    let took = rebuilt.elapsed();
+    assert!(
+        took >= Duration::from_millis(1750) && took < Duration::from_millis(3500),
+        "rolled after {took:?}"
+    );
+    s.stop().unwrap();
+    s.close().unwrap();
+}
+
 /// A record pass over a derived length has no end: a device rebuild plays
 /// it on past the song's end, from the roll and from the count-in, rather
-/// than from bar 1. (The rebuild still ends the recording pass at the next
-/// `idle`; the open end goes with it.)
+/// than from bar 1. The MIDI-only pass records on (plan backlog-a R3);
+/// its open end goes with it at Stop.
 #[test]
 fn a_rebuild_keeps_an_open_pass_open() {
     use core_engine::fixtures::Q;
@@ -952,8 +1008,11 @@ fn a_rebuild_keeps_an_open_pass_open() {
             "it did not play on: {:?}",
             t(&s)
         );
-        // The pass ends with its tap, and the open end with the pass.
+        // The pass records on through the rebuild; the open end goes
+        // with it.
         s.idle().unwrap();
+        assert!(s.record_state().unwrap().recording, "the pass ended");
+        s.stop().unwrap();
         assert!(!s.record_state().unwrap().recording);
         assert!(wait_for(&s, |st| !st.playing));
         s.play(seq).unwrap();
