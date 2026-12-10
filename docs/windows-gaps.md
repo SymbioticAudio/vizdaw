@@ -98,16 +98,16 @@ showed 212 ignored on Windows.
 | `spans_take_the_first_free_number_and_clear_a_stale_partial` | `core-media/tests/export.rs:952` | Windows has no advisory locks here yet: a leftover partial is reported, never removed | Installer (release hardening): a lock on Windows, then clear the stale partial |
 | `a_device_is_refused` | `core-media/tests/wav.rs:510` | Windows has no /dev/null device file | None: Windows has no FIFOs or device files |
 | `a_fifo_is_refused_without_blocking` | `core-media/tests/wav.rs:516` | Windows has no FIFOs (the CI shell's mkfifo makes a plain file) | None: Windows has no FIFOs or device files |
-| `launch_reports_an_app_that_exits_early` | `vizctl/tests/cli.rs:221` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Approach B |
-| `dropping_launched_quits_with_discard` | `vizctl/tests/cli.rs:341` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Approach B |
-| `dropping_launched_stops_the_child_unless_detached` | `vizctl/tests/cli.rs:372` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Approach B |
-| `launch_refuses_a_home_whose_vizdaw_still_answers` | `vizctl/tests/cli.rs:428` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Approach B |
-| `launch_refuses_a_home_others_could_have_planted` | `vizctl/tests/cli.rs:463` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Approach B |
+| `launch_reports_an_app_that_exits_early` | `vizctl/tests/cli.rs:221` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Done |
+| `dropping_launched_quits_with_discard` | `vizctl/tests/cli.rs:341` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Done |
+| `dropping_launched_stops_the_child_unless_detached` | `vizctl/tests/cli.rs:372` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Done |
+| `launch_refuses_a_home_whose_vizdaw_still_answers` | `vizctl/tests/cli.rs:428` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Done |
+| `launch_refuses_a_home_others_could_have_planted` | `vizctl/tests/cli.rs:463` | launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet | Done |
 | `the_support_folder_is_vizdaw_mcps` | `vizdaw-app/tests/co_producer_settings.rs:176` | macOS and Linux folders under HOME; Windows: tests/user_folders.rs | None: covered by its Windows twin |
-| `external_commands_check_their_arguments` | `vizdaw-app/tests/external_commands.rs:163` | its real editor is a Unix shell script (a macOS .app); a Windows .exe editor is not covered yet | Approach B |
-| `editor_app_refuses_what_is_not_an_application` | `vizdaw-app/tests/external_commands.rs:494` | its real editor is a Unix shell script (a macOS .app); a Windows .exe editor is not covered yet | Approach B |
-| `the_live_opener_passes_one_argument_and_no_shell` | `vizdaw-app/tests/external_commands.rs:586` | runs a /bin/sh script as the editor; launching a Windows editor is not covered yet | Approach B |
-| `a_late_open_failure_stays_on_its_document` | `vizdaw-app/tests/external_commands.rs:654` | runs a /bin/sh script as the editor; launching a Windows editor is not covered yet | Approach B |
+| `external_commands_check_their_arguments` | `vizdaw-app/tests/external_commands.rs:163` | its real editor is a Unix shell script (a macOS .app); a Windows .exe editor is not covered yet | Done |
+| `editor_app_refuses_what_is_not_an_application` | `vizdaw-app/tests/external_commands.rs:494` | its real editor is a Unix shell script (a macOS .app); a Windows .exe editor is not covered yet | Done |
+| `the_live_opener_passes_one_argument_and_no_shell` | `vizdaw-app/tests/external_commands.rs:586` | runs a /bin/sh script as the editor; launching a Windows editor is not covered yet | Done |
+| `a_late_open_failure_stays_on_its_document` | `vizdaw-app/tests/external_commands.rs:654` | runs a /bin/sh script as the editor; launching a Windows editor is not covered yet | Done |
 | `a_folder_others_can_write_is_refused` | `vizdaw-mcp/src/app.rs:493` | Unix mode bits; on Windows the socket's folder is not the support folder (core-control tests the control folder) | None: covered by its Windows twin |
 | `support_dir_follows_the_platform` | `vizdaw-mcp/src/lib.rs:1411` | macOS and Linux folders under HOME; Windows: tests/support_dir.rs | None: covered by its Windows twin |
 | `screenshot_symlink_is_refused` | `vizdaw-mcp/src/lib.rs:1470` | makes a FIFO with mkfifo; Windows has no FIFOs | Tests (with approach B): split the FIFO case out so the rest runs on Windows |
@@ -133,8 +133,8 @@ step 1; those with a Windows twin got it in Tasks 2 to 7.
 | the whole file | `core-ffi/tests/live_pipewire.rs:1` | 4 | Linux live audio | None: macOS or Linux only |
 | the whole file | `core-ffi/tests/synth_sinks.rs:1` | 6 | the Built-in Synth off macOS, with a PipeWire runtime folder | Audio/MIDI |
 | `the_live_engine_uses_the_default_worker_count` | `core-ffi/tests/plugins.rs:259` | 1 | needs a live audio host | Audio/MIDI |
-| `install_refuses_symlinks` | `core-ffi/tests/install_multiq.rs:116` | 1 | Unix symlinks into the install folder | Approach B: with a Windows install folder |
-| `install_leaves_no_half_bundle` | `core-ffi/tests/install_multiq.rs:160` | 1 | a read-only folder by Unix mode bits; Windows has no install folder yet | Approach B: with a Windows install folder |
+| `install_refuses_symlinks` | `core-ffi/tests/install_multiq.rs:116` | 1 | Unix symlinks into the install folder | Installer (release hardening): the Windows plug-in install folder belongs to the installer |
+| `install_leaves_no_half_bundle` | `core-ffi/tests/install_multiq.rs:160` | 1 | a read-only folder by Unix mode bits; Windows has no install folder yet | Installer (release hardening): the Windows plug-in install folder belongs to the installer |
 | `links_are_left` | `core-ffi/tests/orphaned_untitled.rs:376` | 1 | Unix symlinks | Tests (with approach B): a link twin (Developer Mode) |
 | `a_hard_linked_recording_is_copied_not_moved` | `core-ffi/tests/orphaned_untitled.rs:407` | 1 | Unix hard links and inode numbers | Tests (with approach B): a hard-link twin (core_fsafe::file_id and link_count work on Windows) |
 | `a_refused_claim_moves_nothing_and_is_told` | `core-ffi/tests/orphaned_untitled.rs:452` | 1 | a read-only folder by Unix mode bits | Tests (with approach B): an ACL twin |
@@ -220,7 +220,7 @@ overwrite on Mac or Linux; each says what Windows does today.
 | The metrics temp file is opened read and write on Unix | Cleanup (Unix) | Harmless. | None |
 | The control channel's identity checks on Windows | Known limit (control channel) | `core-control` has no `unsafe`, so it cannot check the socket file's AF_UNIX reparse tag itself (`core_fsafe::is_af_unix_socket` does it before a remove); the listener cannot be proved to be the file; the socket file inherits its folder's ACL (the control folder is private); there is no peer check (`PeerHook` is `None`). Only this user can reach the private control folder. | Installer (release hardening) |
 | The Co-Producer approval sheet always asks on Windows; Always Allow is refused with a message | Known limit | The peer's program path cannot be checked without a peer check. | Installer (release hardening) |
-| vizdaw-mcp makes the control folder as a side effect on Windows, and works its path out twice per connect | Known limit | Harmless: the folder is made private, and the same way as the app makes it. | Approach B |
+| vizdaw-mcp makes the control folder as a side effect on Windows, and works its path out twice per connect | Known limit | Harmless: the folder is made private, and the same way as the app makes it. | Installer (release hardening) |
 | The test helper `isolate_local_app_data` leaves `%TEMP%\vizdaw-test-local-<pid>`, and relies on the `FakeSink` being made first | Test cleanup | Small leftovers on the test machine only. | Tests (with approach B) |
 | A `vizdaw-mcp` `server.rs` Windows test leaves `VIZDAW_LOCAL_APP_DATA` pointing at a deleted temp folder | Test cleanup | Only later tests in the same process could see it; none reads it. | Tests (with approach B) |
 | `VIZDAW_LOCAL_APP_DATA` also moves the user CLAP folder | Docs | Intended for test isolation; document it beside the variable. | Tests (with approach B) |
@@ -229,14 +229,14 @@ overwrite on Mac or Linux; each says what Windows does today.
 | `windows_arch_dir` is written twice (`core-host` and `test-plugins`) | Cleanup | Add cross-reference comments, or share it. | Tests (with approach B) |
 | A file-wide `allow(clippy::unnecessary_cast)` on Windows in the VST3 `ffi.rs` and `processor.rs` | Cleanup | Narrow it to the constants that need it. | Tests (with approach B) |
 | Windows tests leave plug-in DLL temp folders | Test cleanup | A loaded DLL is never unloaded, so its folder can't be removed while the test runs. | Tests (with approach B) |
-| Song notes open through `explorer.exe`; success means it launched | Known limit | `explorer.exe` gives no useful exit code, so a missing file still answers true. | Approach B |
+| Song notes open through `explorer.exe`; success means it launched | Known limit | **Done in Task 3**: `platform_windows::open::open_with_default` (`ShellExecuteExW`, verb `open`) answers a missing file as `NotFound` and a kind no app opens as `Unsupported`; the notes opener uses it. Test `opening_a_missing_note_says_not_found`. | Done |
 | `support_dir` and `scratch_parent` panic on Windows when a Known Folder is missing | Known limit | **Done in Task 2**: `run()` checks the local, roaming and Music folders at startup, names the missing one and exits with status 2 (test `a_missing_known_folder_is_named_not_panicked`). | Done |
 | `vizdaw-gpui`'s `live.rs` falls back to the local support folder when the roaming lookup fails, where vizdaw-mcp errors | Known limit | **Done in Task 2**: the app no longer starts without the roaming folder, so the two cannot disagree. | Done |
 | The plug-in catalog is per machine (`%LOCALAPPDATA%\VizDAW`), not roaming | Known limit (by design) | Large and machine-specific; a roaming profile rescans on each machine. | None (ruled) |
 | vizdaw-play's "no plugin catalog folder" error path is untested | Test gap | Needs a missing Known Folder. | Tests (with approach B) |
 | No `WrongOwner` test on Windows | Test gap | It needs a second user account; the lab PC can have one. | Tests (with approach B) |
 | `process_exists` and PID reuse | Known limit | A reused PID reads as alive, so a stale claim is kept (the safe direction), never taken. | None (safe) |
-| vizctl's end-to-end checks of folder modes are Unix-only | Test gap | The Windows ACL checks are in `core-fsafe` and `vizctl`'s unit twins. | Approach B |
+| vizctl's end-to-end checks of folder modes are Unix-only | Test gap | The Windows ACL checks are in `core-fsafe` and `vizctl`'s unit twins. | Tests (with approach B) |
 | `other_exception` counts `exit(-1)` and `CONTROL_C_EXIT` as a crash | Known limit | A scan helper that exits that way is reported as crashed. | Installer (release hardening) |
 | `free_bytes`: the doc says "file"; a UNC root needs a trailing `\` | Known limit | Free space on a UNC share may read as unknown. | Installer (release hardening) |
 | AAF `url_path` doesn't handle UNC or `\\?\` paths | Known limit | Such media is exported with a path other readers may not open. | Installer (release hardening) |
@@ -245,8 +245,8 @@ overwrite on Mac or Linux; each says what Windows does today.
 | The cleaners don't handle reserved names (`CON`, `NUL`, …) or trailing dots and spaces | Known limit (must fix before Windows ships) | On Windows a name like `NUL.wav` or `CON.caf` opens the device and "succeeds" without making a file, and trailing dots or spaces make two forms of one path disagree. The cleaners must map them before Windows recording, bounce or export runs. | Audio/MIDI |
 | Four raw Windows file calls don't use the long-path form | Known limit | The two exclusive renames (which duplicate each other), `free_bytes` and the Recycle Bin call pass paths without the `\\?\` form, so past 260 characters they fail with an error; nothing is lost. | Installer (release hardening) |
 | vizdaw-play live playback says "live playback is not available on this platform" | Not available on Windows yet | Has no Windows audio output yet; its text should read "…is not available on Windows yet" like the others. | Audio/MIDI |
-| vizctl's fresh-home creation on Windows reuses a same-user private folder that appears between check and create | Known limit | Unix refuses; the names carry the pid and nanoseconds, so the race is negligible. | Approach B |
-| A Windows stop may cut a reply still being written after the 500 ms grace | Known limit | The client sees a closed connection, as after a crash. | Approach B |
+| vizctl's fresh-home creation on Windows reuses a same-user private folder that appears between check and create | Known limit | Unix refuses; the names carry the pid and nanoseconds, so the race is negligible. | Installer (release hardening) |
+| A Windows stop may cut a reply still being written after the 500 ms grace | Known limit | The client sees a closed connection, as after a crash. | Installer (release hardening) |
 | `clip_name` doesn't map control characters | Known limit | The write fails with an error; it never escapes the folder. | Installer (release hardening) |
 | Test helpers (`test_symlink`, `native`, `sleeper`) are copied per crate | Cleanup | Ruled in Task 7: the plan put them in each crate's test support. | Tests (with approach B) |
 | The `Win32_UI_Shell` feature in `core-fsafe` was unused (Task 2) | Cleanup | **Done**: `core-fsafe` now uses it for the Known Folders (`SHGetKnownFolderPath`). | Done |

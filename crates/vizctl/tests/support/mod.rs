@@ -70,3 +70,21 @@ pub fn set_mode(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
         ))
     }
 }
+
+/// A command that runs for about `secs` seconds: `/bin/sleep` on Unix,
+/// `ping` of the loopback address on Windows.
+pub fn sleeper(secs: u32) -> std::process::Command {
+    #[cfg(unix)]
+    {
+        let mut c = std::process::Command::new("/bin/sleep");
+        c.arg(secs.to_string());
+        c
+    }
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("ping");
+        c.args(["-n", &(secs + 1).to_string(), "127.0.0.1"])
+            .stdout(std::process::Stdio::null());
+        c
+    }
+}

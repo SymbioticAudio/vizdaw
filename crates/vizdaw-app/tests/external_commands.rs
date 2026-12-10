@@ -123,6 +123,13 @@ fn not_an_application(path: &str) -> ControlError {
     ControlError::new(ErrorCode::Failed, format!("{path} is not an application."))
 }
 
+/// The script body that exits with status 0.
+const EXIT_0: &str = if cfg!(windows) {
+    "exit /b 0\r\n"
+} else {
+    "exit 0\n"
+};
+
 /// An editor the checks accept: a `.app` folder on macOS, an executable
 /// file elsewhere (Ruling 6).
 fn real_editor(dir: &Path) -> PathBuf {
@@ -135,35 +142,59 @@ fn real_editor(dir: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
         std::fs::create_dir_all(&p).unwrap();
     } else {
-        script(&p, "exit 0\n");
+        script(&p, EXIT_0);
     }
     p
 }
 
 /// An executable shell script at `path` running `body`.
+#[cfg(unix)]
 fn script(path: &Path, body: &str) {
-    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-    #[cfg(unix)]
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// The `../..` path from the working folder to `target`.
+/// A batch file at `path` running `body` (a `.cmd` file runs as it is).
+#[cfg(windows)]
+fn script(path: &Path, body: &str) {
+    std::fs::write(path, format!("@echo off\r\n{body}")).unwrap();
+}
+
+/// The `../..` path from the working folder to `target` (which must be on
+/// the working folder's drive: see [`temp_dir_for_relative`]).
 fn relative_to_cwd(target: &Path) -> String {
+    use std::path::Component::Normal;
     let cwd = std::env::current_dir().unwrap();
-    let up: Vec<&str> = cwd.components().skip(1).map(|_| "..").collect();
-    let rest = target.strip_prefix("/").unwrap().to_string_lossy();
-    format!("{}/{rest}", up.join("/"))
+    let up: Vec<&str> = cwd
+        .components()
+        .filter(|c| matches!(c, Normal(_)))
+        .map(|_| "..")
+        .collect();
+    let rest: Vec<String> = target
+        .components()
+        .filter_map(|c| match c {
+            Normal(n) => Some(n.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    format!("{}/{}", up.join("/"), rest.join("/"))
+}
+
+/// A temp folder a relative path can reach from the working folder: on
+/// Windows that is on the working folder's own drive (the runner's temp
+/// folder can be on another), so it is made inside the working folder.
+fn temp_dir_for_relative() -> tempfile::TempDir {
+    if cfg!(windows) {
+        tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    }
 }
 
 // Ports of `T/ExternalCommandsTests.swift`.
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "its real editor is a Unix shell script (a macOS .app); a Windows .exe editor is not covered yet"
-)]
 fn external_commands_check_their_arguments() {
     let mut r = demo();
     r.editor(ExternalEditorChoice::Stub);
@@ -200,7 +231,7 @@ fn external_commands_check_their_arguments() {
     );
     // An `app` that is missing or a plain file: refused before anything
     // is written.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp_dir_for_relative();
     let file = dir.path().join("Plain.app");
     std::fs::write(&file, b"").unwrap();
     r.editor(ExternalEditorChoice::Stub);
@@ -211,10 +242,14 @@ fn external_commands_check_their_arguments() {
     let bundle = real_editor(dir.path());
     let relative = relative_to_cwd(&bundle);
     assert!(Path::new(&relative).exists(), "the relative path names it");
-    let missing = format!(
-        "/Applications/Nope-{}.app",
-        std::process::id() as u64 * 1_000_003
-    );
+    let missing = if cfg!(windows) {
+        dir.path().join("Nope.cmd").display().to_string()
+    } else {
+        format!(
+            "/Applications/Nope-{}.app",
+            std::process::id() as u64 * 1_000_003
+        )
+    };
     for bad in [
         missing,
         file.display().to_string(),
@@ -491,10 +526,6 @@ fn the_editor_preference_is_kept() {
 /// Review Focus 4: what is not an application is refused before
 /// anything is written.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "its real editor is a Unix shell script (a macOS .app); a Windows .exe editor is not covered yet"
-)]
 fn editor_app_refuses_what_is_not_an_application() {
     use ExternalEditorChoice as C;
     assert_eq!(
@@ -502,7 +533,7 @@ fn editor_app_refuses_what_is_not_an_application() {
         Err(ControlError::new(ErrorCode::Unavailable, NO_EDITOR))
     );
     assert_eq!(editor_app(None, &C::Stub), Ok(None));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp_dir_for_relative();
     let good = real_editor(dir.path());
     assert_eq!(
         editor_app(None, &C::App(good.clone())),
@@ -517,7 +548,15 @@ fn editor_app_refuses_what_is_not_an_application() {
             Err(not_an_application(&rel))
         );
     }
-    let missing = dir.path().join("Missing.app").display().to_string();
+    let missing = dir
+        .path()
+        .join(if cfg!(windows) {
+            "Missing.cmd"
+        } else {
+            "Missing.app"
+        })
+        .display()
+        .to_string();
     assert_eq!(
         editor_app(Some(&missing), &C::Stub),
         Err(not_an_application(&missing))
@@ -545,7 +584,32 @@ fn editor_app_refuses_what_is_not_an_application() {
         let t = tool.display().to_string();
         assert_eq!(editor_app(Some(&t), &C::Stub), Err(not_an_application(&t)));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        // Windows: `.exe`, `.bat` and `.cmd` files are applications, in any
+        // case; `.txt` is not, and a folder is none whatever its ending.
+        for (name, ok) in [
+            ("Tool.exe", true),
+            ("Tool.bat", true),
+            ("Tool.CMD", true),
+            ("Tool.txt", false),
+        ] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"").unwrap();
+            let t = p.display().to_string();
+            let want = if ok {
+                Ok(Some(p.clone()))
+            } else {
+                Err(not_an_application(&t))
+            };
+            assert_eq!(editor_app(Some(&t), &C::Stub), want, "{name}");
+        }
+        let bundle = dir.path().join("Bundle.exe");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let t = bundle.display().to_string();
+        assert_eq!(editor_app(Some(&t), &C::Stub), Err(not_an_application(&t)));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         // A `.app` folder is no executable file.
         let bundle = dir.path().join("Bundle.app");
@@ -581,21 +645,48 @@ fn until_not_busy(mut start: impl FnMut() -> Result<(), VizError>) {
     }
 }
 
+/// What the editor script wrote. A batch file ends its lines with CR LF
+/// and always ends the last one; the shell script's output has no final
+/// line end.
+fn read_said(out: &Path) -> String {
+    let said = std::fs::read_to_string(out).unwrap();
+    if cfg!(windows) {
+        said.replace("\r\n", "\n").trim_end_matches('\n').to_owned()
+    } else {
+        said
+    }
+}
+
 /// Review Focus 4: the copy is one argument and no shell reads it.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "runs a /bin/sh script as the editor; launching a Windows editor is not covered yet"
-)]
 fn the_live_opener_passes_one_argument_and_no_shell() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out");
+    #[cfg(unix)]
     let editor = dir.path().join("editor");
+    #[cfg(unix)]
     script(
         &editor,
         &format!("printf '%s\\n%s' \"$#\" \"$1\" > '{}'\n", out.display()),
     );
+    // The batch file says how many arguments it got and the first one,
+    // as the shell script does (`%~1` strips the quotes the call added).
+    #[cfg(windows)]
+    let editor = dir.path().join("editor.cmd");
+    #[cfg(windows)]
+    script(
+        &editor,
+        &format!(
+            "if \"%~2\"==\"\" (>\"{0}\" echo 1) else (>\"{0}\" echo 2)\r\n>>\"{0}\" echo %~1\r\n",
+            out.display()
+        ),
+    );
+    // A name with spaces and shell syntax; Windows file names cannot hold
+    // the double quote.
+    #[cfg(unix)]
     let copy = dir.path().join("a b; $(touch x) \"q\".wav");
+    #[cfg(windows)]
+    let copy = dir.path().join("a b, c=d; $(touch x).wav");
     std::fs::write(&copy, b"RIFF").unwrap();
     let opener = LiveOpener::new();
     // The Linux form: the editor runs with the copy as its one argument.
@@ -613,7 +704,7 @@ fn the_live_opener_passes_one_argument_and_no_shell() {
         &copy,
     );
     opener.wait();
-    let said = std::fs::read_to_string(&out).unwrap();
+    let said = read_said(&out);
     assert_eq!(said, format!("1\n{}", copy.display()));
     assert!(!dir.path().join("x").exists(), "no shell ran the name");
     assert!(opener.late_failures().is_empty(), "it exited 0");
@@ -632,10 +723,7 @@ fn the_live_opener_passes_one_argument_and_no_shell() {
         let x_before = Path::new("x").exists();
         until_not_busy(|| opener.open(&copy, Some(&editor)));
         opener.wait();
-        assert_eq!(
-            std::fs::read_to_string(&out).unwrap(),
-            format!("1\n{}", copy.display())
-        );
+        assert_eq!(read_said(&out), format!("1\n{}", copy.display()));
         assert_eq!(Path::new("x").exists(), x_before, "no shell ran the name");
     }
     // No application: refused, as the system opener did.
@@ -651,14 +739,19 @@ fn the_live_opener_passes_one_argument_and_no_shell() {
 /// copy's names, on the document whose opener launched it only
 /// (controller decision 3).
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "runs a /bin/sh script as the editor; launching a Windows editor is not covered yet"
-)]
 fn a_late_open_failure_stays_on_its_document() {
     let dir = tempfile::tempdir().unwrap();
-    let editor = dir.path().join("Fails");
-    script(&editor, "exit 3\n");
+    let editor = dir
+        .path()
+        .join(if cfg!(windows) { "Fails.cmd" } else { "Fails" });
+    script(
+        &editor,
+        if cfg!(windows) {
+            "exit /b 3\r\n"
+        } else {
+            "exit 3\n"
+        },
+    );
     let copy = dir.path().join("Kick edit 1.wav");
     std::fs::write(&copy, b"RIFF").unwrap();
     let a_opener = Rc::new(LiveOpener::new());
@@ -679,7 +772,11 @@ fn a_late_open_failure_stays_on_its_document() {
     a.idle();
     let alert = a.alert.clone().expect("A's late failure");
     assert_eq!(alert.title, OPEN_FAILED_TITLE);
-    assert_eq!(alert.message, "Fails could not open Kick edit 1.wav.");
+    let editor_name = editor.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        alert.message,
+        format!("{editor_name} could not open Kick edit 1.wav.")
+    );
     a.alert = None;
     a.idle();
     assert!(a.alert.is_none(), "said once");

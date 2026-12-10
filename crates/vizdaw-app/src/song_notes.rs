@@ -51,18 +51,16 @@ pub fn open_command_for(path: &str, mac: bool) -> (&'static str, Vec<String>) {
 }
 
 /// Opens the file with the system's own command; true when it exited 0
-/// (on Windows: when Explorer started, as its exit code means nothing).
+/// (on Windows: when the shell found an app for the file and started it).
 /// It blocks until the command ends, so call it off the UI thread.
 pub struct LiveNotesOpener;
 
 impl NotesOpener for LiveNotesOpener {
-    /// Explorer opens a file with the app the user chose for it.
+    /// The shell opens a file with the app the user chose for it; a
+    /// missing file or a kind no app opens is false.
     #[cfg(windows)]
     fn open(&self, path: &str) -> bool {
-        std::process::Command::new("explorer.exe")
-            .arg(path)
-            .spawn()
-            .is_ok()
+        platform_windows::open::open_with_default(std::path::Path::new(path)).is_ok()
     }
 
     #[cfg(not(windows))]
