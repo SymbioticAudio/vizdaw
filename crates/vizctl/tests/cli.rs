@@ -456,7 +456,7 @@ fn launch_refuses_a_home_whose_vizdaw_still_answers() {
         make_private(&home);
         make_private(&home.join("ctl"));
     }
-    let socket = home.join("ctl/vizdaw.sock");
+    let socket = home.join("ctl").join("vizdaw.sock");
     let _running = Server::start(&socket, Config::default()).unwrap();
     let log = home.join("vizdaw.log");
     std::fs::write(&log, "the running VizDAW's log\n").unwrap();
