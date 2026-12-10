@@ -254,3 +254,4 @@ overwrite on Mac or Linux; each says what Windows does today.
 | The path-slash test was only meaningful on a Windows run | Test gap | **Done**: the gating Windows job runs it. | Done |
 | The CI test step was inside a `continue-on-error` job | CI | **Done in Task 8**: the job gates. | Done |
 | `ui.screenshot` says "Screenshots are not available on Windows yet." | Not available on Windows yet | Capturing the window needs a read of the DirectX swap chain. | Windows UI slice |
+| `quit_answers_a_waiting_caller_over_a_real_socket` (`vizdaw-gpui/tests/co_producer_sheet.rs`) is `cfg(unix)` | Test gap | It connects with a Unix-domain `UnixStream`; the Co-Producer channel on Windows has no test client yet. | Audio/MIDI |

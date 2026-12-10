@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -767,9 +766,17 @@ fn a_real_socket_is_answered_by_the_pump(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());
     let dir = tempfile::Builder::new()
         .prefix("vzg")
-        .tempdir_in("/tmp")
+        .tempdir_in(if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            "/tmp".into()
+        })
         .unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let path = dir.path().join("ctl").join("s.sock");
     let server = Server::start(&path, Config::default()).expect("the server starts");
     let client_path = path.clone();
@@ -3695,12 +3702,20 @@ fn reload_external_answers_when_its_import_ends(cx: &mut TestAppContext) {
     // An editor the checks accept: a `.app` folder on macOS, an
     // executable file elsewhere (Ruling 6).
     let dir = tempfile::tempdir().unwrap();
-    let editor = dir.path().join("Editor.app");
+    let editor = dir.path().join(if cfg!(windows) {
+        "Editor.exe"
+    } else {
+        "Editor.app"
+    });
     if cfg!(target_os = "macos") {
         std::fs::create_dir_all(&editor).unwrap();
     } else {
         std::fs::write(&editor, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     let app = editor.display().to_string();
     ok(call(

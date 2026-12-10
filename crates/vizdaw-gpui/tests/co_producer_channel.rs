@@ -1831,6 +1831,7 @@ fn the_switch_starts_a_real_server(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("co").join("co-producer.sock");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(
         path.parent().unwrap(),
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
