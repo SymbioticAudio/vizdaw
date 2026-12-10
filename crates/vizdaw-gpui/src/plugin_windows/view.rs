@@ -45,10 +45,7 @@ pub const NAME_WIDTH: f64 = 110.;
 pub const VALUE_WIDTH: f64 = 48.;
 
 /// A monospaced face for the values (the platform's own, else a fallback).
-#[cfg(target_os = "macos")]
-const MONO: &str = "Menlo";
-#[cfg(not(target_os = "macos"))]
-const MONO: &str = "DejaVu Sans Mono";
+const MONO: &str = crate::fonts::MONO;
 
 /// The window's colours, read from the current theme each time they are
 /// asked (the Swift window was system-drawn: the nearest `surface.*`,

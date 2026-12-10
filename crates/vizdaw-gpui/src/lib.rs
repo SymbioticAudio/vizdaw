@@ -21,6 +21,7 @@ mod fade_menu;
 pub mod file_menu;
 pub mod file_panels;
 mod fit;
+pub mod fonts;
 pub mod format_panel;
 #[doc(hidden)]
 pub mod frame_stats;
@@ -438,10 +439,20 @@ fn show_about(cx: &mut App) {
 /// `VIZDAW_CONTROL`). A control socket that cannot be made exits with
 /// status 2, so a launching agent learns at once.
 pub fn run() {
+    // Windows has no "main thread" to ask about; plug-in editors check this.
+    vizdaw_ffi::editor::mark_main_thread();
     // `--version` opens nothing: no window, no audio.
     if let Some(line) = vizdaw_app::about::version_line(std::env::args_os().skip(1)) {
         println!("{line}");
         return;
+    }
+    // A Windows Known Folder the user has none of: say so and stop, rather
+    // than panic later.
+    if let Some(why) = vizdaw_ffi::startup::known_folders_problem() {
+        eprintln!("{why}");
+        #[cfg(windows)]
+        platform_windows::window::show_error("VizDAW", &why);
+        std::process::exit(2);
     }
     // The plug-in trace, only with `VIZDAW_TRACE_PLUGINS=1` (plan b018
     // Ruling 1): before anything loads a plug-in.

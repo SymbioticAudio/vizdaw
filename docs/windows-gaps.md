@@ -200,7 +200,7 @@ step 1; those with a Windows twin got it in Tasks 2 to 7.
 | Live audio | `core-ffi/src/host.rs` (`AUDIO_NOT_ON_WINDOWS`), `platform-windows/src/lib.rs` | "audio is not available on Windows yet"; a live host refuses with "…; set VIZDAW_AUDIO=offline". The device pickers show it. | Audio/MIDI |
 | MIDI in and out | `core-ffi/src/host.rs` (`MIDI_NOT_ON_WINDOWS`), `core-ffi/src/input.rs`, `vizdaw-app/src/lane_inputs.rs` | "MIDI is not available on Windows yet", in the MIDI pickers and the empty MIDI list. `vizdaw-app` reads `midi_unavailable()` every frame in `add_surface` (cheap; cache it then). | Audio/MIDI |
 | Installing the bundled EQ as a system plug-in | `core-ffi/src/bundled.rs` | "installing an AU is not available on Windows yet". The Windows plug-in format (VST3 or CLAP) and its install folder come with the installer. Test: `install_without_a_folder_is_unavailable_on_windows`. | Installer |
-| Plug-in editor windows | `core-host` (CLAP, VST3 editors), `core-ffi/src/editor.rs` | The VST3 editor answers "the editor does not embed in this platform's windows"; CLAP has no Win32 editor. An editor opened on a thread not marked as the main thread is refused with a message (no debug assertion), and nothing marks the main thread on Windows until `vizdaw-gpui` runs there. | Editors (the mark: approach B) |
+| Plug-in editor windows | `core-host` (CLAP, VST3 editors), `core-ffi/src/editor.rs` | The VST3 editor answers "the editor does not embed in this platform's windows"; CLAP has no Win32 editor. An editor opened on a thread not marked as the main thread is refused with a message (no debug assertion), and `vizdaw-gpui`'s `run()` marks the main thread first thing (Done in Task 2). | Editors (the mark: Done in Task 2) |
 
 ## Known limits and deferred review minors
 
@@ -230,8 +230,8 @@ overwrite on Mac or Linux; each says what Windows does today.
 | A file-wide `allow(clippy::unnecessary_cast)` on Windows in the VST3 `ffi.rs` and `processor.rs` | Cleanup | Narrow it to the constants that need it. | Tests (with approach B) |
 | Windows tests leave plug-in DLL temp folders | Test cleanup | A loaded DLL is never unloaded, so its folder can't be removed while the test runs. | Tests (with approach B) |
 | Song notes open through `explorer.exe`; success means it launched | Known limit | `explorer.exe` gives no useful exit code, so a missing file still answers true. | Approach B |
-| `support_dir` and `scratch_parent` panic on Windows when a Known Folder is missing | Known limit | Kept infallible (`PathBuf`) so `vizdaw-gpui` is untouched; the panic names the folder. Add a startup check in `vizdaw-gpui`. | Approach B |
-| `vizdaw-gpui`'s `live.rs` falls back to the local support folder when the roaming lookup fails, where vizdaw-mcp errors | Known limit | The two can disagree on the Co-Producer folder; goes with the startup check above. | Approach B |
+| `support_dir` and `scratch_parent` panic on Windows when a Known Folder is missing | Known limit | **Done in Task 2**: `run()` checks the local, roaming and Music folders at startup, names the missing one and exits with status 2 (test `a_missing_known_folder_is_named_not_panicked`). | Done |
+| `vizdaw-gpui`'s `live.rs` falls back to the local support folder when the roaming lookup fails, where vizdaw-mcp errors | Known limit | **Done in Task 2**: the app no longer starts without the roaming folder, so the two cannot disagree. | Done |
 | The plug-in catalog is per machine (`%LOCALAPPDATA%\VizDAW`), not roaming | Known limit (by design) | Large and machine-specific; a roaming profile rescans on each machine. | None (ruled) |
 | vizdaw-play's "no plugin catalog folder" error path is untested | Test gap | Needs a missing Known Folder. | Tests (with approach B) |
 | No `WrongOwner` test on Windows | Test gap | It needs a second user account; the lab PC can have one. | Tests (with approach B) |
