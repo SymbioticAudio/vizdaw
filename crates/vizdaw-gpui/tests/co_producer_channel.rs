@@ -911,10 +911,7 @@ fn notes_note_and_folder_pass_through(cx: &mut TestAppContext) {
 
     r.f.clear_calls();
     let v = ok(r.call(cx, "co_producer.export_folder", json!({ "what": "stems" })));
-    assert_eq!(
-        v["path"],
-        format!("{}/exports/Stems {}", abs!("/tmp"), the_date())
-    );
+    assert_eq!(v["path"], format!("/tmp/exports/Stems {}", the_date()));
     assert_eq!(
         r.log(),
         vec![format!("co_producer_export_folder(Stems,{})", the_date())]

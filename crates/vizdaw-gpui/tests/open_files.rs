@@ -118,8 +118,13 @@ fn a_launch_dawproject_shows_a_window_while_it_is_read(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_launch_project_that_asks_first_asks_on_the_empty_window(cx: &mut TestAppContext) {
     let core = Arc::new(FakeCore::new());
+    // The fake is asked with the path as Windows spells it.
     core.set_recovery(
-        "/x/Song.vizdaw",
+        if cfg!(windows) {
+            "\\x\\Song.vizdaw"
+        } else {
+            "/x/Song.vizdaw"
+        },
         RecoveryInfo {
             crashed: true,
             loading: vec![],

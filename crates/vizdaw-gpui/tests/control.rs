@@ -275,7 +275,15 @@ fn save_as_then_state_windows_names_the_file(cx: &mut TestAppContext) {
         json!({"id": "file.save_as", "params": {"path": abs!("/tmp/songs/Tune.vizdaw")}}),
     ));
     assert_eq!(ran["command"], "file.save_as");
-    assert_eq!(s.fake.count("save_as(/tmp/songs/Tune.vizdaw)"), 1);
+    // Windows may spell the path with backslashes.
+    let saved = format!("save_as({})", abs!("/tmp/songs/Tune.vizdaw"));
+    let saves = s
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| c.replace('\\', "/") == saved)
+        .count();
+    assert_eq!(saves, 1);
 
     let state = ok(call(&s, cx, "state.get", json!({"target": "windows"})));
     let windows = state["windows"].as_array().expect("windows");
