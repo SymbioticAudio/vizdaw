@@ -253,3 +253,4 @@ overwrite on Mac or Linux; each says what Windows does today.
 | The Windows arm of `Stamp` (modified time from metadata) was untested | Test gap | **Done in Task 8**: `a_stamp_changes_with_the_modified_time` runs on every platform. | Done |
 | The path-slash test was only meaningful on a Windows run | Test gap | **Done**: the gating Windows job runs it. | Done |
 | The CI test step was inside a `continue-on-error` job | CI | **Done in Task 8**: the job gates. | Done |
+| `ui.screenshot` says "Screenshots are not available on Windows yet." | Not available on Windows yet | Capturing the window needs a read of the DirectX swap chain. | Windows UI slice |

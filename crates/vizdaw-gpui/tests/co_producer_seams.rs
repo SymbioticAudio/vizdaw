@@ -227,3 +227,9 @@ fn a_silent_secret_service_is_bounded() {
         "{e}"
     );
 }
+
+#[test]
+fn the_server_has_the_platforms_suffix() {
+    let want = format!("vizdaw-mcp{}", std::env::consts::EXE_SUFFIX);
+    assert_eq!(server_path().file_name().unwrap(), want.as_str());
+}

@@ -1825,6 +1825,14 @@ fn note_input() -> &'static Arc<vizdaw_ffi::NoteInput> {
     INPUT.get_or_init(vizdaw_ffi::NoteInput::new)
 }
 
+/// `vizdaw-scan`, next to the app's executable (`.exe` on Windows).
+pub fn scan_helper_path() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok().and_then(|e| {
+        e.parent()
+            .map(|d| d.join(format!("vizdaw-scan{}", std::env::consts::EXE_SUFFIX)))
+    })
+}
+
 /// The app's plug-in catalog (`plugins.json` in the support folder),
 /// opened at launch, before any project, as Swift did (every session's
 /// host learns where the scanned plug-ins live, so a project's slots
@@ -1837,10 +1845,7 @@ pub(crate) fn live_catalog() -> Result<Arc<vizdaw_ffi::PluginCatalog>, VizError>
         return Ok(c.clone());
     }
     let support = vizdaw_ffi::recovery::support_dir();
-    let scanner = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("vizdaw-scan")))
-        .unwrap_or_default();
+    let scanner = scan_helper_path().unwrap_or_default();
     let opened = vizdaw_ffi::PluginCatalog::open(vizdaw_ffi::CatalogConfig {
         path: support.join("plugins.json").to_string_lossy().into_owned(),
         scanner: scanner.to_string_lossy().into_owned(),

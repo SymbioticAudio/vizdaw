@@ -7,7 +7,9 @@ use core_model::mixer::PluginFormat;
 use std::path::Path;
 #[cfg(unix)]
 use std::process::ExitStatus;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::SystemTime;
 use test_plugins::{Crash, set_crash};
 
 fn exe() -> &'static Path {

@@ -41,6 +41,9 @@ url = "2"
 zbus = { version = "5.13.2", default-features = false, features = ["async-io", "blocking-api"] }
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+platform-windows = { path = "../platform-windows" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The file panels (file_panels/macos.rs): the versions GPUI's macOS
 # platform already uses.

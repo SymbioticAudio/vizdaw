@@ -6712,6 +6712,7 @@ dependencies = [
  "objc2-security",
  "objc2-uniform-type-identifiers",
  "platform-macos",
+ "platform-windows",
  "raw-window-handle",
  "serde_json",
  "tempfile",
