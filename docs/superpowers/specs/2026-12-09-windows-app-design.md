@@ -1,6 +1,6 @@
 # Windows step 2: the app on Windows, with live audio and MIDI
 
-Status: for the owner's approval (2026-12-09). Branch `win-step2` from `next-27.2`.
+Status: approved by the owner (2026-12-09). Branch `win-step2` from `next-27.2`.
 
 ## Intent
 
