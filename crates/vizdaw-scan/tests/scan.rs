@@ -99,6 +99,10 @@ fn crash(copy: &Path, how: Crash) -> ScanOutcome {
 }
 
 /// The ways a plug-in goes down: each is still a crash with its signal.
+#[cfg_attr(
+    windows,
+    ignore = "the signal handler is unix-only; Windows reads the exit NTSTATUS"
+)]
 #[test]
 fn every_kind_of_crash_gives_its_signal() {
     let (_d, copy) = crash_copy();

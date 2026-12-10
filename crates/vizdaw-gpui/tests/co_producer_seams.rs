@@ -27,8 +27,11 @@ fn test_hooks_keep_approvals_in_memory() {
     assert_eq!(hooked.kind(), "memory");
     let other = approval_store(&env(&[("VIZDAW_TEST_HOOKS", "0")]));
     let plain = approval_store(&env(&[]));
+    // Windows has no secure store yet: approvals stay in memory.
     let want = if cfg!(target_os = "macos") {
         "keychain"
+    } else if cfg!(windows) {
+        "memory"
     } else {
         "secret-service"
     };
@@ -83,7 +86,8 @@ fn the_off_marker_is_never_a_link() {
 #[test]
 fn the_server_path_is_beside_the_app() {
     let p = server_path();
-    assert!(p.to_string_lossy().ends_with("/vizdaw-mcp"), "{p:?}");
+    let want = format!("vizdaw-mcp{}", std::env::consts::EXE_SUFFIX);
+    assert_eq!(p.file_name().unwrap(), want.as_str(), "{p:?}");
     let exe = std::env::current_exe().unwrap();
     assert_eq!(p.parent(), exe.parent());
 }

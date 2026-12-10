@@ -29,6 +29,21 @@ use vizdaw_ffi::{
 use vizdaw_gpui::AppState;
 use vizdaw_gpui::control::{self, CallSource};
 
+/// An absolute path: on Windows a drive letter in front, so the checks
+/// that want an absolute path accept it.
+#[cfg(windows)]
+macro_rules! abs {
+    ($p:literal) => {
+        concat!("C:", $p)
+    };
+}
+#[cfg(not(windows))]
+macro_rules! abs {
+    ($p:literal) => {
+        $p
+    };
+}
+
 /// Calls queued by the test; replies (every one, in order) and timeout
 /// extensions kept.
 #[derive(Default)]
@@ -224,7 +239,7 @@ fn a_done_job_answers_once_when_it_ends(cx: &mut TestAppContext) {
     s.fake.script_job(JobScript::done().steps(&[0.2, 0.6]));
     let token = s.calls.push(
         "command.run",
-        json!({"id": "media.import", "params": {"path": "/tmp/a.wav"}}),
+        json!({"id": "media.import", "params": {"path": abs!("/tmp/a.wav")}}),
     );
     pump(&s, cx);
     // Running: not answered yet, and the call may wait 600 s + 5 s.
@@ -244,7 +259,7 @@ fn a_done_job_answers_once_when_it_ends(cx: &mut TestAppContext) {
     assert_eq!(
         s.fake.jobs_started()[0].request,
         JobRequest::Import {
-            paths: vec!["/tmp/a.wav".into()],
+            paths: vec![abs!("/tmp/a.wav").into()],
             target: None,
         }
     );
@@ -265,7 +280,7 @@ fn a_failed_job_answers_its_message_once(cx: &mut TestAppContext) {
         .script_job(JobScript::failed("the file is damaged").problems(&["a.wav: bad header"]));
     let token = s.calls.push(
         "command.run",
-        json!({"id": "media.import", "params": {"path": "/tmp/a.wav"}}),
+        json!({"id": "media.import", "params": {"path": abs!("/tmp/a.wav")}}),
     );
     for _ in 0..4 {
         pump(&s, cx);
@@ -469,7 +484,7 @@ fn a_refused_job_start_is_the_call_failure(cx: &mut TestAppContext) {
             message: "no such file".into(),
         },
     );
-    let e = run(&s, cx, "media.import", json!({"path": "/tmp/x.wav"})).unwrap_err();
+    let e = run(&s, cx, "media.import", json!({"path": abs!("/tmp/x.wav")})).unwrap_err();
     assert_eq!(e.code, ErrorCode::Failed);
     assert_eq!(e.message, "Import Failed: no such file");
 }
@@ -523,7 +538,7 @@ fn a_bounce_answers_with_what_it_wrote(cx: &mut TestAppContext) {
     s.fake
         .script_job(JobScript::done().bounce(vizdaw_ffi::BounceResultRow {
             files: vec![vizdaw_ffi::BouncedFileRow {
-                path: "/tmp/Bounce.wav".into(),
+                path: abs!("/tmp/Bounce.wav").into(),
                 frames: 480,
                 rate: 48_000,
                 bits: "24-bit".into(),
@@ -536,11 +551,14 @@ fn a_bounce_answers_with_what_it_wrote(cx: &mut TestAppContext) {
         &s,
         cx,
         "file.bounce",
-        json!({"path": "/tmp/Bounce.wav"}),
+        json!({"path": abs!("/tmp/Bounce.wav")}),
     ));
     assert_eq!(
         r["status"],
-        "wrote /tmp/Bounce.wav (480 frames, 48000 Hz, 24-bit)"
+        format!(
+            "wrote {} (480 frames, 48000 Hz, 24-bit)",
+            abs!("/tmp/Bounce.wav")
+        )
     );
 }
 
@@ -576,17 +594,17 @@ fn an_export_answers_as_interchange_with_what_it_wrote(cx: &mut TestAppContext) 
     s.fake.script_job(
         JobScript::done()
             .report(report("Exported 2 tracks"))
-            .written(&["/tmp/Song.mid"]),
+            .written(&[abs!("/tmp/Song.mid")]),
     );
     let r = ok(run(
         &s,
         cx,
         "file.export_midi",
-        json!({"path": "/tmp/Song.mid"}),
+        json!({"path": abs!("/tmp/Song.mid")}),
     ));
     assert_eq!(r["command"], "file.export_midi");
     assert_eq!(r["report"]["summary"], "Exported 2 tracks");
-    assert_eq!(r["written"], json!(["/tmp/Song.mid"]));
+    assert_eq!(r["written"], json!([abs!("/tmp/Song.mid")]));
     assert!(r["window"].is_i64());
 }
 
@@ -635,7 +653,8 @@ fn a_dry_run_for_a_document_that_closed_is_dropped(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_midi_import_into_a_new_project_names_its_window_once_it_shows(cx: &mut TestAppContext) {
     let s = setup(cx);
-    s.fake.set_midi_file_info("/tmp/Song.mid", midi_info());
+    s.fake
+        .set_midi_file_info(abs!("/tmp/Song.mid"), midi_info());
     let made = next_project(&s.core);
     made.script_job(
         JobScript::done()
@@ -647,7 +666,7 @@ fn a_midi_import_into_a_new_project_names_its_window_once_it_shows(cx: &mut Test
         &s,
         cx,
         "file.import_midi",
-        json!({"path": "/tmp/Song.mid", "new_project": true}),
+        json!({"path": abs!("/tmp/Song.mid"), "new_project": true}),
     ));
     assert_eq!(r["command"], "file.import_midi");
     assert_eq!(r["report"]["summary"], "Imported 2 tracks");
@@ -673,7 +692,8 @@ fn a_midi_import_into_a_new_project_names_its_window_once_it_shows(cx: &mut Test
 #[gpui::test]
 fn a_made_project_closed_after_a_failed_import_is_gone_from_the_windows(cx: &mut TestAppContext) {
     let s = setup(cx);
-    s.fake.set_midi_file_info("/tmp/Song.mid", midi_info());
+    s.fake
+        .set_midi_file_info(abs!("/tmp/Song.mid"), midi_info());
     let made = next_project(&s.core);
     made.script_job(JobScript::failed("the file is damaged").steps(&[0.5]));
     let before = window_numbers(&s, cx);
@@ -681,7 +701,7 @@ fn a_made_project_closed_after_a_failed_import_is_gone_from_the_windows(cx: &mut
         &s,
         cx,
         "file.import_midi",
-        json!({"path": "/tmp/Song.mid", "new_project": true}),
+        json!({"path": abs!("/tmp/Song.mid"), "new_project": true}),
     )
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::Failed);
@@ -697,13 +717,16 @@ fn an_unreadable_midi_file_makes_no_project(cx: &mut TestAppContext) {
         &s,
         cx,
         "file.import_midi",
-        json!({"path": "/tmp/Missing.mid", "new_project": true}),
+        json!({"path": abs!("/tmp/Missing.mid"), "new_project": true}),
     )
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::Failed);
     assert_eq!(
         e.message,
-        "Import Failed: /tmp/Missing.mid could not be read"
+        format!(
+            "Import Failed: {} could not be read",
+            abs!("/tmp/Missing.mid")
+        )
     );
     assert_eq!(documents(cx), 1);
     assert!(!s.core.calls().iter().any(|c| c.starts_with("new_project")));
@@ -713,14 +736,14 @@ fn an_unreadable_midi_file_makes_no_project(cx: &mut TestAppContext) {
 fn a_dawproject_import_reads_the_file_then_makes_its_project(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.core
-        .set_dawproject_info("/tmp/Song.dawproject", plain_file(44_100));
+        .set_dawproject_info(abs!("/tmp/Song.dawproject"), plain_file(44_100));
     let made = next_project(&s.core);
     made.script_job(JobScript::done().report(report("Imported 2 tracks")));
     let r = ok(run(
         &s,
         cx,
         "file.import_dawproject",
-        json!({"path": "/tmp/Song.dawproject"}),
+        json!({"path": abs!("/tmp/Song.dawproject")}),
     ));
     assert_eq!(r["command"], "file.import_dawproject");
     assert!(r["window"].is_i64());
@@ -733,7 +756,7 @@ fn a_dawproject_import_reads_the_file_then_makes_its_project(cx: &mut TestAppCon
     // A file from VizDAW without `mode` asks for the Return dialog, and
     // nothing is made.
     s.core.set_dawproject_info(
-        "/tmp/Back.dawproject",
+        abs!("/tmp/Back.dawproject"),
         DawprojectInfoRow {
             from_vizdaw: true,
             ..plain_file(48_000)
@@ -743,7 +766,7 @@ fn a_dawproject_import_reads_the_file_then_makes_its_project(cx: &mut TestAppCon
         &s,
         cx,
         "file.import_dawproject",
-        json!({"path": "/tmp/Back.dawproject"}),
+        json!({"path": abs!("/tmp/Back.dawproject")}),
     )
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::DialogRequired);
@@ -755,7 +778,7 @@ fn a_dawproject_import_reads_the_file_then_makes_its_project(cx: &mut TestAppCon
 fn an_aaf_import_makes_a_project_at_the_file_rate(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.core.set_aaf_info(
-        "/tmp/Song.aaf",
+        abs!("/tmp/Song.aaf"),
         AafInfoRow {
             sample_rate: 96_000,
             tracks: 2,
@@ -771,7 +794,7 @@ fn an_aaf_import_makes_a_project_at_the_file_rate(cx: &mut TestAppContext) {
         &s,
         cx,
         "file.import_aaf",
-        json!({"path": "/tmp/Song.aaf"}),
+        json!({"path": abs!("/tmp/Song.aaf")}),
     ));
     assert_eq!(r["command"], "file.import_aaf");
     assert!(r["window"].is_i64());
@@ -782,7 +805,7 @@ fn an_aaf_import_makes_a_project_at_the_file_rate(cx: &mut TestAppContext) {
     );
 }
 
-const STEMS: &str = "/tmp/Test Song";
+const STEMS: &str = abs!("/tmp/Test Song");
 
 /// Three tracks at 88.2 kHz and 20 beats.
 fn stems_info() -> StemsInfoRow {
@@ -1047,14 +1070,20 @@ fn the_demos_open_in_windows(cx: &mut TestAppContext) {
 fn app_open_asks_nothing_and_answers_the_dialog(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.core.set_recovery(
-        "/tmp/x/Song.vizdaw",
+        abs!("/tmp/x/Song.vizdaw"),
         RecoveryInfo {
             crashed: false,
             loading: vec![],
-            autosave: Some("/tmp/x/Song.vizdaw/autosave".into()),
+            autosave: Some(abs!("/tmp/x/Song.vizdaw/autosave").into()),
         },
     );
-    let e = call(&s, cx, "app.open", json!({"path": "/tmp/x/Song.vizdaw"})).unwrap_err();
+    let e = call(
+        &s,
+        cx,
+        "app.open",
+        json!({"path": abs!("/tmp/x/Song.vizdaw")}),
+    )
+    .unwrap_err();
     assert_eq!(e.code, ErrorCode::DialogRequired);
     assert!(e.message.contains("Restore Autosave"), "{}", e.message);
     assert_eq!(documents(cx), 1);
@@ -1062,15 +1091,27 @@ fn app_open_asks_nothing_and_answers_the_dialog(cx: &mut TestAppContext) {
         &s,
         cx,
         "app.open",
-        json!({"path": "/tmp/x/Song.vizdaw", "restore_autosave": false}),
+        json!({"path": abs!("/tmp/x/Song.vizdaw"), "restore_autosave": false}),
     ));
     assert!(window_numbers(&s, cx).contains(&r["window"].as_i64().unwrap()));
     // Open already: refused, not opened twice.
-    let e = run(&s, cx, "file.open", json!({"path": "/tmp/x/Song.vizdaw"})).unwrap_err();
+    let e = run(
+        &s,
+        cx,
+        "file.open",
+        json!({"path": abs!("/tmp/x/Song.vizdaw")}),
+    )
+    .unwrap_err();
     assert_eq!(e.code, ErrorCode::Busy);
     assert_eq!(documents(cx), 2);
     // A DAWproject has its own command (the registry refuses it first).
-    let e = run(&s, cx, "file.open", json!({"path": "/tmp/x/A.dawproject"})).unwrap_err();
+    let e = run(
+        &s,
+        cx,
+        "file.open",
+        json!({"path": abs!("/tmp/x/A.dawproject")}),
+    )
+    .unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidParams);
 }
 
@@ -1081,7 +1122,7 @@ fn open_copy_refuses_what_is_not_a_copy(cx: &mut TestAppContext) {
         &s,
         cx,
         "file.open_copy",
-        json!({"path": "/tmp/Song.vizdaw"}),
+        json!({"path": abs!("/tmp/Song.vizdaw")}),
     )
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::Failed);
@@ -1090,7 +1131,7 @@ fn open_copy_refuses_what_is_not_a_copy(cx: &mut TestAppContext) {
         &s,
         cx,
         "file.open_copy",
-        json!({"path": "/tmp/Song.vizdaw/Co-Producer/Copies/Take.vizdaw"}),
+        json!({"path": abs!("/tmp/Song.vizdaw/Co-Producer/Copies/Take.vizdaw")}),
     ));
     assert_eq!(r["command"], "file.open_copy");
     assert!(window_numbers(&s, cx).contains(&r["window"].as_i64().unwrap()));
@@ -1105,7 +1146,7 @@ fn state_get_media_and_project(cx: &mut TestAppContext) {
     s.fake.set_media(vec![MediaRow {
         id: 7,
         name: "Kick".into(),
-        path: "/tmp/Kick.wav".into(),
+        path: abs!("/tmp/Kick.wav").into(),
         channels: 1,
         frames: 4_800,
         sample_rate: 48_000,
@@ -1142,9 +1183,9 @@ fn reading(cx: &mut TestAppContext) -> bool {
 fn a_gui_dawproject_open_reads_off_the_ui_thread_then_shows_its_project(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.core
-        .set_dawproject_info("/tmp/Song.dawproject", plain_file(44_100));
+        .set_dawproject_info(abs!("/tmp/Song.dawproject"), plain_file(44_100));
     next_project(&s.core).script_job(JobScript::done().steps(&[0.5; 3]));
-    open_path(cx, "/tmp/Song.dawproject");
+    open_path(cx, abs!("/tmp/Song.dawproject"));
     assert!(!reading(cx));
     assert_eq!(documents(cx), 2);
     assert_eq!(window_numbers(&s, cx).len(), 2);
@@ -1153,7 +1194,7 @@ fn a_gui_dawproject_open_reads_off_the_ui_thread_then_shows_its_project(cx: &mut
 #[gpui::test]
 fn a_failed_gui_read_lands_and_reading_ends(cx: &mut TestAppContext) {
     let s = setup(cx);
-    open_path(cx, "/tmp/Missing.dawproject");
+    open_path(cx, abs!("/tmp/Missing.dawproject"));
     assert!(!reading(cx));
     assert_eq!(documents(cx), 1);
     let alert = cx.update(|cx| AppState::global(cx).read(cx).store.alert().cloned());
@@ -1165,11 +1206,11 @@ fn a_failed_gui_read_lands_and_reading_ends(cx: &mut TestAppContext) {
 fn a_project_closed_before_its_window_opened_is_only_forgotten(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.core
-        .set_dawproject_info("/tmp/Song.dawproject", plain_file(44_100));
+        .set_dawproject_info(abs!("/tmp/Song.dawproject"), plain_file(44_100));
     // The import fails at its first poll: the store closes the project
     // it made before any window showed it.
     next_project(&s.core).script_job(JobScript::failed("the file is damaged"));
-    open_path(cx, "/tmp/Song.dawproject");
+    open_path(cx, abs!("/tmp/Song.dawproject"));
     pump(&s, cx);
     assert!(!reading(cx));
     assert_eq!(documents(cx), 1);
@@ -1180,7 +1221,7 @@ fn a_project_closed_before_its_window_opened_is_only_forgotten(cx: &mut TestAppC
 fn a_gui_midi_open_whose_import_fails_closes_its_window(cx: &mut TestAppContext) {
     let s = setup(cx);
     next_project(&s.core).script_job(JobScript::failed("the file is damaged").steps(&[0.5]));
-    open_path(cx, "/tmp/Song.mid");
+    open_path(cx, abs!("/tmp/Song.mid"));
     assert_eq!(window_numbers(&s, cx).len(), 2);
     // The window's poll ends the job; the store closes the untouched
     // project and its window goes.
@@ -1299,7 +1340,7 @@ impl CoreCalls for PanickyCore {
 fn a_read_that_panics_is_cancelled_not_left_reading(cx: &mut TestAppContext) {
     let core = Arc::new(FakeCore::new());
     let s = setup_with(cx, core.clone(), Arc::new(PanickyCore(core)));
-    open_path(cx, "/tmp/Song.dawproject");
+    open_path(cx, abs!("/tmp/Song.dawproject"));
     assert!(!reading(cx));
     assert_eq!(documents(cx), 1);
     // The channel's own read of it fails the call, once.
@@ -1307,7 +1348,7 @@ fn a_read_that_panics_is_cancelled_not_left_reading(cx: &mut TestAppContext) {
         &s,
         cx,
         "file.import_dawproject",
-        json!({"path": "/tmp/Song.dawproject"}),
+        json!({"path": abs!("/tmp/Song.dawproject")}),
     )
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::Failed);
@@ -1316,9 +1357,9 @@ fn a_read_that_panics_is_cancelled_not_left_reading(cx: &mut TestAppContext) {
 #[gpui::test(iterations = 10)]
 fn an_older_background_read_never_overwrites_a_newer_one(cx: &mut TestAppContext) {
     let s = setup(cx);
-    s.fake.set_midi_file_info("/tmp/A.mid", midi_info());
+    s.fake.set_midi_file_info(abs!("/tmp/A.mid"), midi_info());
     s.fake.set_midi_file_info(
-        "/tmp/B.mid",
+        abs!("/tmp/B.mid"),
         MidiFileInfoRow {
             tracks: 5,
             ..midi_info()
@@ -1327,8 +1368,8 @@ fn an_older_background_read_never_overwrites_a_newer_one(cx: &mut TestAppContext
     let read = cx.update(|cx| {
         AppState::global(cx).update(cx, |st, _| {
             let doc = st.store.front().unwrap();
-            st.store.begin_midi_import(doc, "/tmp/A.mid");
-            st.store.begin_midi_import(doc, "/tmp/B.mid");
+            st.store.begin_midi_import(doc, abs!("/tmp/A.mid"));
+            st.store.begin_midi_import(doc, abs!("/tmp/B.mid"));
             doc
         })
     });
@@ -1341,7 +1382,7 @@ fn an_older_background_read_never_overwrites_a_newer_one(cx: &mut TestAppContext
             .and_then(|d| d.midi_read().cloned())
     });
     let landed = landed.expect("the newest read landed");
-    assert_eq!(landed.path, "/tmp/B.mid");
+    assert_eq!(landed.path, abs!("/tmp/B.mid"));
     assert_eq!(landed.info.tracks, 5);
     assert!(!reading(cx));
     let _ = s;
@@ -1351,13 +1392,13 @@ fn an_older_background_read_never_overwrites_a_newer_one(cx: &mut TestAppContext
 fn the_dawproject_return_prompt_is_answered_under_the_channel(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.core.set_dawproject_info(
-        "/tmp/Back.dawproject",
+        abs!("/tmp/Back.dawproject"),
         DawprojectInfoRow {
             from_vizdaw: true,
             ..plain_file(48_000)
         },
     );
-    open_path(cx, "/tmp/Back.dawproject");
+    open_path(cx, abs!("/tmp/Back.dawproject"));
     pump(&s, cx);
     let prompt = cx.update(|cx| {
         AppState::global(cx)
@@ -1391,7 +1432,8 @@ fn state_get_project_on_a_refused_read_answers_no_document(cx: &mut TestAppConte
 #[gpui::test]
 fn a_made_project_whose_window_fails_answers_the_failure(cx: &mut TestAppContext) {
     let s = setup(cx);
-    s.fake.set_midi_file_info("/tmp/Song.mid", midi_info());
+    s.fake
+        .set_midi_file_info(abs!("/tmp/Song.mid"), midi_info());
     let made = next_project(&s.core);
     made.script_job(JobScript::done().report(report("Imported 2 tracks")));
     // The window's transport cannot be read: the window fails to open.
@@ -1403,7 +1445,7 @@ fn a_made_project_whose_window_fails_answers_the_failure(cx: &mut TestAppContext
         &s,
         cx,
         "file.import_midi",
-        json!({"path": "/tmp/Song.mid", "new_project": true}),
+        json!({"path": abs!("/tmp/Song.mid"), "new_project": true}),
     )
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::Failed);
