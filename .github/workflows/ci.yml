@@ -237,6 +237,13 @@ jobs:
     # What is skipped or not yet available on Windows is in docs/windows-gaps.md.
     name: windows-latest
     runs-on: windows-latest
+    env:
+      # The app's test binaries are many and large; with full debug info
+      # their PDBs fill the runner's disk (LNK1106, LNK1318). Line tables
+      # keep the backtraces.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
