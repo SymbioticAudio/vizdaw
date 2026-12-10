@@ -153,16 +153,18 @@ fn no_file_drops_the_separators_alpha() {
 
 #[test]
 fn a_missing_family_is_never_set() {
+    use vizdaw_gpui::fonts;
     let t = |id| theme(id).unwrap();
-    let mac = |f: &str| ["DIN Alternate", "Avenir Next Condensed"].contains(&f);
-    assert_eq!(family(t("console"), &mac), Some("DIN Alternate"));
-    assert_eq!(family(t("eg13"), &mac), Some("Avenir Next Condensed"));
-    assert_eq!(family(t("symbiotic"), &mac), Some("Avenir Next Condensed"));
-    assert_eq!(family(t("console"), &|f| f == "Barlow"), Some("Barlow"));
-    assert_eq!(
-        family(t("eg13"), &|f| f == "Nimbus Sans Narrow"),
-        Some("Nimbus Sans Narrow")
-    );
+    // The platform's first faces (the Mac's on macOS), and its last
+    // fallbacks (Barlow and Nimbus Sans Narrow on Linux).
+    let (tech, cond) = (fonts::TECHNICAL, fonts::CONDENSED);
+    let first = |f: &str| f == tech[0] || f == cond[0];
+    assert_eq!(family(t("console"), &first), Some(tech[0]));
+    assert_eq!(family(t("eg13"), &first), Some(cond[0]));
+    assert_eq!(family(t("symbiotic"), &first), Some(cond[0]));
+    let (tech_last, cond_last) = (tech[tech.len() - 1], cond[cond.len() - 1]);
+    assert_eq!(family(t("console"), &|f| f == tech_last), Some(tech_last));
+    assert_eq!(family(t("eg13"), &|f| f == cond_last), Some(cond_last));
     for id in IDS {
         assert_eq!(family(t(id), &|_| false), None, "{id}");
     }
@@ -174,12 +176,13 @@ fn a_missing_family_is_never_set() {
 #[gpui::test]
 fn the_font_follows_the_theme_data(cx: &mut TestAppContext) {
     use gpui::Styled as _;
+    use vizdaw_gpui::fonts;
     use vizdaw_gpui::legend::{Typed, current_family, set_installed};
     app(cx);
-    set_installed(&["DIN Alternate"]);
+    set_installed(&[fonts::TECHNICAL[0]]);
     for (id, want) in [
         ("classic-light", None),
-        ("console", Some("DIN Alternate")),
+        ("console", Some(fonts::TECHNICAL[0])),
         ("symbiotic", None),
     ] {
         use_theme(cx, id);
@@ -189,9 +192,9 @@ fn the_font_follows_the_theme_data(cx: &mut TestAppContext) {
         assert_eq!(got, want, "{id}: the family set on the element");
     }
     // A new installed set drops the kept answers.
-    set_installed(&["Avenir Next Condensed"]);
+    set_installed(&[fonts::CONDENSED[0]]);
     use_theme(cx, "symbiotic");
-    assert_eq!(current_family(), Some("Avenir Next Condensed"));
+    assert_eq!(current_family(), Some(fonts::CONDENSED[0]));
     set_installed(&[]);
     assert_eq!(
         current_family(),
@@ -1033,13 +1036,14 @@ fn a_rename_starts_from_the_typed_name(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_font_follows_the_theme(cx: &mut TestAppContext) {
     use gpui::Styled as _;
+    use vizdaw_gpui::fonts;
     use vizdaw_gpui::legend::{Typed, current_family, set_installed};
     let mut s = mixer_support::setup(cx, vizdaw_app::testing::mixer_fake());
-    set_installed(&["DIN Alternate"]);
+    set_installed(&[fonts::TECHNICAL[0]]);
     for (id, want) in [
-        ("console", Some("DIN Alternate")),
+        ("console", Some(fonts::TECHNICAL[0])),
         ("flat", None),
-        ("console", Some("DIN Alternate")),
+        ("console", Some(fonts::TECHNICAL[0])),
     ] {
         let t = drawn_in(&mut s, id);
         assert_eq!(current_family(), want, "{id}");
