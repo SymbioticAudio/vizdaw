@@ -570,6 +570,72 @@ fn a_locate_past_a_region_keeps_its_loop_seam() {
     );
 }
 
+/// The proptest case cae4a85c (`streamed_render_equals_cached_render`):
+/// a region crossing the loop start, played inside the loop, then a
+/// locate 395 frames before the loop end. The disk planned the wrap's
+/// window from the loop start 3 s on (more than a voice's 2 s ring) on
+/// the voice holding the seam, which slid past the loop start: the wrap
+/// played silence where the cached render played the region.
+#[test]
+fn a_locate_near_the_loop_end_keeps_the_loop_start() {
+    // Region at beat 4 for 7 beats and a frame; loop beats 7 to 12.
+    let lp = Some((7 * QF, 12 * QF));
+    let (a, b, faults) = both(&[(4, 0, 168_001)], lp, &[(0, 182_787), (0, 671_605)]);
+    // 671_605 wraps to 287_605, 395 frames before the loop end, after
+    // the first step's 4 blocks.
+    let wrap = 4 * BLOCK as usize + (12 * QF - 671_605 % (16 * QF)) as usize;
+    assert!(a[wrap] != 0.0, "the cached render plays the region there");
+    assert_eq!(a, b);
+    assert!(
+        !faults.contains(Faults::STREAM_UNDERRUN),
+        "{:?}",
+        faults.names()
+    );
+}
+
+/// Loops just under, at and just over one and two voice rings (2 s,
+/// 96 000 frames) with a region starting at the loop start, and a locate
+/// a few hundred frames before the loop end (the wrap comes in the first
+/// block), from before the region, from its start and from past the
+/// loop. At one ring and 300 frames the voice holding the seam also held
+/// the locate, whose window to the loop end slid it past the loop start
+/// in the same pass: the wrap missed.
+#[test]
+fn a_locate_just_before_the_end_of_a_loop_near_a_ring_long_plays_the_wrap() {
+    const RING: u64 = 96_000;
+    let ls = 4 * QF;
+    for len in [
+        RING - 300,
+        RING,
+        RING + 300,
+        2 * RING - 300,
+        2 * RING,
+        2 * RING + 300,
+    ] {
+        let le = ls + len;
+        for first in [None, Some(0), Some(le + 5_000)] {
+            for d in [100u64, 395] {
+                let mut actions = Vec::new();
+                if let Some(f) = first {
+                    actions.push((0u8, f));
+                }
+                actions.extend([(1, 0), (0, le - d), (1, 0), (1, 0)]);
+                let (a, b, faults) = both(&[(4, 0, 300_000)], Some((ls, le)), &actions);
+                let at = format!("loop {len}, first {first:?}, {d} before the end");
+                assert!(a.iter().any(|x| *x != 0.0), "{at}: silent");
+                assert!(a == b, "{at}: first difference at {:?}", {
+                    a.iter().zip(&b).position(|(x, y)| x != y)
+                });
+                assert!(
+                    !faults.contains(Faults::STREAM_UNDERRUN),
+                    "{at}: {:?}",
+                    faults.names()
+                );
+            }
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(16)))]
 
