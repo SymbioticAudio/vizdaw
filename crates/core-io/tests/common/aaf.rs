@@ -1292,8 +1292,8 @@ pub fn projection(doc: &core_model::document::Document, seq: core_model::ids::Se
     projection_until(doc, seq, end)
 }
 
-/// [`projection`] with the automation points before `end` (events at or
-/// past a sequence's end do not play).
+/// [`projection`] with the automation points up to `end` (events past a
+/// sequence's end do not play; a point on it does, as `flatten` plays it).
 pub fn projection_until(
     doc: &core_model::document::Document,
     seq: core_model::ids::SeqId,
@@ -1347,7 +1347,7 @@ pub fn projection_until(
                         *fade_out,
                     ));
                 }
-                EventBody::Automation { target, value } if e.tick.0 < end => match target {
+                EventBody::Automation { target, value } if e.tick.0 <= end => match target {
                     AutomationTarget::StripFader(st) if *st == strip.id => {
                         fader_points.push((e.tick.0, *value))
                     }
