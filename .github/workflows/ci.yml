@@ -262,9 +262,9 @@ jobs:
       - name: Real-time allocation tests (rt-check)
         shell: bash
         run: cargo test -p core-engine --features rt-check --test rt_alloc --test rt_alloc_graph --test rt_alloc_record --test rt_alloc_gestures --test rt_alloc_bounce --test rt_alloc_input_fx --test rt_alloc_midi_strip --test rt_alloc_mpe --test rt_alloc_crossfade
-      - name: Real-time allocation test (the WASAPI period render)
+      - name: Real-time allocation tests (the WASAPI period render, the MIDI send)
         shell: bash
-        run: cargo test -p platform-windows --test period_rt
+        run: cargo test -p platform-windows --test period_rt --test midi_send_rt
       - name: Clippy the in-scope crates
         shell: bash
         run: |

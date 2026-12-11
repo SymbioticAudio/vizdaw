@@ -63,8 +63,54 @@ impl PortMatch {
     }
 }
 
-/// Which of `ports` (those present) the saved name `saved` means.
+/// Which of `ports` (those present) the saved name `saved` means: on
+/// Windows also through the names WinMM cut ([`match_port_on`]).
 pub fn match_port(saved: &str, ports: &[MidiPortInfo]) -> PortMatch {
+    match_port_on(saved, ports, cfg!(windows))
+}
+
+/// The most UTF-16 units of a WinMM port name.
+const WINMM_UNITS: usize = 31;
+
+/// The name WinMM lists for a port called `saved`: its longest prefix of at
+/// most 31 UTF-16 units that ends at a char boundary.
+pub fn winmm_name(saved: &str) -> &str {
+    let mut units = 0;
+    for (at, c) in saved.char_indices() {
+        units += c.len_utf16();
+        if units > WINMM_UNITS {
+            return saved.get(..at).unwrap_or(saved);
+        }
+    }
+    saved
+}
+
+/// Which of `ports` the saved name `saved` means: by full name, then by
+/// short name ([`match_port`]'s path off Windows). With `winmm` (ports
+/// that WinMM listed), a name saved elsewhere and longer than WinMM's 31
+/// UTF-16 units then also means a port listed under its cut, or one whose
+/// name WinMM cut to 31 units with a number in front (`"2- "`, a second
+/// identical device) and whose short name starts the saved one.
+pub fn match_port_on(saved: &str, ports: &[MidiPortInfo], winmm: bool) -> PortMatch {
+    let found = match_by_name(saved, ports);
+    if !winmm || found != PortMatch::Missing || saved.is_empty() {
+        return found;
+    }
+    let cut = winmm_name(saved);
+    let mut hits = ports.iter().enumerate().filter(|(_, p)| {
+        !p.short.is_empty()
+            && (p.short == cut
+                || (p.name.encode_utf16().count() == WINMM_UNITS && saved.starts_with(&p.short)))
+    });
+    match (hits.next(), hits.next()) {
+        (Some((i, _)), None) => PortMatch::Short(i),
+        (Some(_), Some(_)) => PortMatch::Several,
+        (None, _) => PortMatch::Missing,
+    }
+}
+
+/// The full-name, then short-name match.
+fn match_by_name(saved: &str, ports: &[MidiPortInfo]) -> PortMatch {
     if let Some(i) = ports.iter().position(|p| p.name == saved) {
         return PortMatch::Full(i);
     }

@@ -4,7 +4,9 @@
 
 use core_engine::backend::MidiPortInfo;
 use core_engine::input::{SourceKey, port_key};
-use core_engine::ports::{PortMatch, PortProperties, match_port, short_name};
+use core_engine::ports::{
+    PortMatch, PortProperties, match_port, match_port_on, short_name, winmm_name,
+};
 use core_engine::schedule::targets::find_port;
 
 fn raw(device: &str, port: &str, id: i32, offline: bool) -> PortProperties {
@@ -236,4 +238,59 @@ fn held_keys_and_pedals_are_known_until_let_go() {
     send(&[0x90, 60, 1]);
     h.clear();
     assert!(!h.any());
+}
+
+fn p(name: &str, short: &str) -> MidiPortInfo {
+    MidiPortInfo {
+        name: name.into(),
+        short: short.into(),
+        unique_id: None,
+    }
+}
+
+/// A name saved on a Mac, longer than WinMM's 31 UTF-16 units, still finds
+/// its port on Windows: cut by WinMM, and with the number WinMM gives a
+/// second identical device. Mac and Linux match as before.
+#[test]
+fn a_long_saved_name_finds_its_winmm_port() {
+    let saved = "Controller Keyboard 88 DAW Port Main"; // 36 chars, saved on a Mac
+    assert_eq!(winmm_name(saved), "Controller Keyboard 88 DAW Port"); // 31
+    let one = [p(
+        "Controller Keyboard 88 DAW Port",
+        "Controller Keyboard 88 DAW Port",
+    )];
+    // 31 with the number.
+    let two = [p(
+        "2- Controller Keyboard 88 DAW P",
+        "Controller Keyboard 88 DAW P",
+    )];
+    assert_eq!(match_port_on(saved, &one, false), PortMatch::Missing);
+    assert_eq!(match_port_on(saved, &one, true), PortMatch::Short(0));
+    assert_eq!(match_port_on(saved, &two, true), PortMatch::Short(0));
+    assert_eq!(
+        match_port_on("Controller Keyboard 61", &two, true),
+        PortMatch::Missing
+    );
+    // Both at once: either could be the saved port, so neither is.
+    let both = [one[0].clone(), two[0].clone()];
+    assert_eq!(match_port_on(saved, &both, true), PortMatch::Several);
+    // A full or short match comes first, as today.
+    assert_eq!(match_port_on(&one[0].name, &both, true), PortMatch::Full(0));
+    // `match_port` takes the platform's path.
+    assert_eq!(
+        match_port(saved, &one),
+        match_port_on(saved, &one, cfg!(windows))
+    );
+}
+
+/// WinMM cuts at 31 UTF-16 units, never inside a character.
+#[test]
+fn winmm_cuts_names_at_a_char_boundary() {
+    assert_eq!(winmm_name(""), "");
+    assert_eq!(winmm_name("Keys"), "Keys");
+    let thirty = "a".repeat(30);
+    // A character of two units does not fit in the one unit left.
+    assert_eq!(winmm_name(&format!("{thirty}\u{1F3B9}b")), thirty);
+    let accented = "\u{e9}".repeat(40);
+    assert_eq!(winmm_name(&accented).chars().count(), 31);
 }

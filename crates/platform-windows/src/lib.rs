@@ -13,10 +13,12 @@
 //!   the microphone setting.
 //! - `hal` and `wasapi`: live audio through WASAPI, shared mode
 //!   (Windows only).
+//! - `midi` and [`winmm`]: MIDI in and out through WinMM (`midi` is
+//!   Windows only).
 //!
 //! All `unsafe` lives in `open.rs`, `trash.rs`, `time.rs`, `window.rs`, `clock.rs`, `rt.rs`,
-//! `permission.rs`, `wasapi/com.rs` and `wasapi/backend.rs`, with a `// SAFETY:`
-//! comment per block.
+//! `permission.rs`, `wasapi/com.rs`, `wasapi/backend.rs` and `winmm/api.rs`, with a
+//! `// SAFETY:` comment per block.
 #![deny(missing_docs)]
 #![cfg_attr(
     not(test),
@@ -33,6 +35,8 @@ pub mod clock;
 pub mod hal;
 mod main_thread;
 #[cfg(windows)]
+pub mod midi;
+#[cfg(windows)]
 pub mod open;
 pub mod permission;
 #[cfg(windows)]
@@ -45,6 +49,7 @@ mod trash;
 pub mod wasapi;
 #[cfg(windows)]
 pub mod window;
+pub mod winmm;
 
 pub use main_thread::{is_main_thread, main_thread_marked, mark_main_thread};
 #[cfg(windows)]
