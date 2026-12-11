@@ -11,9 +11,11 @@
 //!
 //! - [`clock`], [`rt`] and [`permission`]: the QPC clock, MMCSS workers and
 //!   the microphone setting.
+//! - `hal` and `wasapi`: live audio through WASAPI, shared mode
+//!   (Windows only).
 //!
-//! All `unsafe` lives in `open.rs`, `trash.rs`, `time.rs`, `window.rs`, `clock.rs`, `rt.rs`
-//! and `permission.rs`, with a `// SAFETY:`
+//! All `unsafe` lives in `open.rs`, `trash.rs`, `time.rs`, `window.rs`, `clock.rs`, `rt.rs`,
+//! `permission.rs`, `wasapi/com.rs` and `wasapi/backend.rs`, with a `// SAFETY:`
 //! comment per block.
 #![deny(missing_docs)]
 #![cfg_attr(
@@ -27,6 +29,8 @@
 )]
 
 pub mod clock;
+#[cfg(windows)]
+pub mod hal;
 mod main_thread;
 #[cfg(windows)]
 pub mod open;

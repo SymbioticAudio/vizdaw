@@ -30,6 +30,7 @@ windows = { version = "0.62", features = [
     "Win32_Media",
     "Win32_Media_Audio",
     "Win32_Media_Multimedia",
+    "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
@@ -42,6 +43,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
 ] }
+# `#[implement]` (the endpoint listener) names this crate by its own name;
+# it is the one `windows` 0.62 already uses, not a new crate.
+windows-core = "0.62"
 
 [dev-dependencies]
 core-engine = { path = "../core-engine", features = ["fixtures"] }
