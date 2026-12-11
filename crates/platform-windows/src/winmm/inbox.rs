@@ -25,6 +25,8 @@ pub fn unpack_short(dw: u32) -> Option<([u8; 3], usize)> {
 
 /// A message's host time: the input's start, `start_ns`, plus its stamp
 /// in milliseconds since then; never later than `now_ns`, when it was read.
+/// For a WinMM timestamp (a callback function's `dwParam2`); the listener's
+/// `CALLBACK_THREAD` messages carry none and are stamped when read.
 pub fn stamp_ns(start_ns: u64, ms: u32, now_ns: u64) -> u64 {
     start_ns
         .saturating_add(u64::from(ms) * 1_000_000)

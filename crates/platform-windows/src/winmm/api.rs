@@ -18,7 +18,6 @@ use windows::Win32::Media::Audio::{
     midiOutReset, midiOutShortMsg, midiOutUnprepareHeader,
 };
 use windows::Win32::Media::{MMSYSERR_NOERROR, timeBeginPeriod, timeEndPeriod};
-use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_QUIT, WM_USER,
@@ -251,8 +250,6 @@ pub struct Message {
     pub wparam: usize,
     /// The short message, or the header's address.
     pub lparam: isize,
-    /// When it was posted, on `GetTickCount`'s clock.
-    pub time: u32,
 }
 
 /// The next message, waiting for it; `None` at `WM_QUIT` or an error.
@@ -267,7 +264,6 @@ pub fn next_message() -> Option<Message> {
         message: msg.message,
         wparam: msg.wParam.0,
         lparam: msg.lParam.0,
-        time: msg.time,
     })
 }
 
@@ -275,12 +271,6 @@ pub fn next_message() -> Option<Message> {
 pub fn post_quit(thread: u32) -> bool {
     // SAFETY: posting copies the values; no pointer is passed.
     unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
-}
-
-/// `GetTickCount`: milliseconds, the clock of a message's time.
-pub fn tick_ms() -> u32 {
-    // SAFETY: takes no argument.
-    unsafe { GetTickCount() }
 }
 
 /// The system timer at 1 ms while it is held.
@@ -316,9 +306,6 @@ struct InBuffer {
 pub struct WinmmIn {
     handle: HMIDIIN,
     buffers: Vec<InBuffer>,
-    /// `now_ns` and `GetTickCount` right after the start.
-    start_ns: u64,
-    start_tick: u32,
     /// Buffers could not be unprepared: they are leaked at the close.
     leak: bool,
 }
@@ -350,8 +337,6 @@ impl WinmmIn {
         let mut input = WinmmIn {
             handle,
             buffers: Vec::with_capacity(IN_BUFFERS),
-            start_ns: 0,
-            start_tick: 0,
             leak: false,
         };
         for _ in 0..IN_BUFFERS {
@@ -383,20 +368,12 @@ impl WinmmIn {
         if r != MMSYSERR_NOERROR {
             return Err(os("midiInStart", r));
         }
-        input.start_ns = crate::clock::now_ns();
-        input.start_tick = tick_ms();
         Ok(input)
     }
 
     /// Its handle, as a message's `wparam` carries it.
     pub fn handle(&self) -> usize {
         self.handle.0 as usize
-    }
-
-    /// The host time of a message posted at `tick` (`GetTickCount`), read
-    /// at `now_ns`.
-    pub fn stamp(&self, tick: u32, now_ns: u64) -> u64 {
-        super::inbox::stamp_ns(self.start_ns, tick.wrapping_sub(self.start_tick), now_ns)
     }
 
     /// For `MM_MIM_LONGDATA` with header address `addr`: if it is one of

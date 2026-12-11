@@ -372,13 +372,17 @@ impl SourceListener {
 /// touched.
 fn listen(shared: &Shared) {
     while let Some(m) = api::next_message() {
-        let now = now_ns();
+        // The message's host time is when this thread reads it, on the QPC
+        // clock. `CALLBACK_THREAD` messages carry no WinMM timestamp (only a
+        // callback function gets one), and `MSG.time` is `GetTickCount`'s,
+        // which steps in system ticks (~15.6 ms): stamped from it, notes
+        // would land up to a tick early by a varying amount.
+        let at = now_ns();
         let mut routes = lock(&shared.routes);
         let Some(r) = routes.iter_mut().find(|r| r.input.handle() == m.wparam) else {
             continue;
         };
         let key = r.key;
-        let at = r.input.stamp(m.time, now);
         let deliver = |bytes: &[u8]| {
             // A panic must not end the listener, nor poison its lock.
             let _ = catch_unwind(AssertUnwindSafe(|| (shared.sink)(key, at, bytes)));
