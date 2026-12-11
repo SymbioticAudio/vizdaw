@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 core-engine = { path = "../core-engine" }
+core-synth = { path = "../core-synth" }
 rtrb = "0.4"
 
 # The system services the shared code calls on Windows: the Recycle Bin,

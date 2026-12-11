@@ -16,6 +16,8 @@
 //! - `midi` and [`winmm`]: MIDI in and out through WinMM (`midi` is
 //!   Windows only).
 //!
+//! - `sinks`: the sink factory, MIDI out and the Built-in Synth (Windows only).
+//!
 //! All `unsafe` lives in `open.rs`, `trash.rs`, `time.rs`, `window.rs`, `clock.rs`, `rt.rs`,
 //! `permission.rs`, `wasapi/com.rs`, `wasapi/backend.rs` and `winmm/api.rs`, with a
 //! `// SAFETY:` comment per block.
@@ -42,6 +44,8 @@ pub mod permission;
 #[cfg(windows)]
 mod reveal;
 pub mod rt;
+#[cfg(windows)]
+pub mod sinks;
 #[cfg(windows)]
 mod time;
 #[cfg(windows)]

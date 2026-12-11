@@ -265,6 +265,17 @@ jobs:
       - name: Real-time allocation tests (the WASAPI period render, the MIDI send)
         shell: bash
         run: cargo test -p platform-windows --test period_rt --test midi_send_rt
+      - name: SoundFont tests
+        # As on Linux: the font is set on this step only, and here a missing
+        # font fails.
+        shell: bash
+        run: |
+          bash scripts/fetch-soundfont.sh
+          cargo test -p core-synth --test gm_font
+          cargo test -p platform-windows --lib sinks
+        env:
+          VIZDAW_SOUNDFONT: ${{ github.workspace }}/target/soundfont/out/FluidR3_GM.sf2
+          VIZDAW_REQUIRE_SOUNDFONT: "1"
       - name: Clippy the in-scope crates
         shell: bash
         run: |

@@ -17,6 +17,8 @@ use crate::GmSynth;
 
 /// The variable naming the font file, which wins over the installed one.
 pub const FONT_ENV: &str = "VIZDAW_SOUNDFONT";
+/// The folder beside the program where a Windows build keeps the font.
+pub const SOUNDS_DIR: &str = "sounds";
 /// The font's file name where an install keeps it (Ruling 7).
 pub const FONT_FILE: &str = "FluidR3_GM.sf2";
 /// Ruling 4's sentence: no font was found.
@@ -32,7 +34,8 @@ const SAMPLE_RATES: std::ops::RangeInclusive<i32> = 1..=1_000_000;
 /// The font file: `env` (the value of [`FONT_ENV`]) when it names a file,
 /// else, for an executable at `<prefix>/bin/`, the installed
 /// `<prefix>/share/vizdaw/sounds/FluidR3_GM.sf2` when it is there
-/// (Ruling 7). `None` for a cargo build without the variable.
+/// (Ruling 7). On Windows only, also `<folder of the exe>\sounds\FluidR3_GM.sf2`
+/// when it is there. `None` for a cargo build without the variable.
 pub fn font_path_from(env: Option<OsString>, exe: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = env.filter(|v| !v.is_empty()).map(PathBuf::from)
         && p.is_file()
@@ -40,6 +43,12 @@ pub fn font_path_from(env: Option<OsString>, exe: Option<&Path>) -> Option<PathB
         return Some(p);
     }
     let bin = exe?.parent()?;
+    if cfg!(windows) {
+        let beside = bin.join(SOUNDS_DIR).join(FONT_FILE);
+        if beside.is_file() {
+            return Some(beside);
+        }
+    }
     if bin.file_name()? != "bin" {
         return None;
     }
@@ -305,6 +314,19 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, b"sf").unwrap();
         p
+    }
+
+    #[test]
+    fn the_font_beside_a_windows_exe_is_found_on_windows_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let font = file(dir.path(), &format!("{SOUNDS_DIR}/{FONT_FILE}"));
+        let exe = dir.path().join("VizDAW.exe");
+        let found = font_path_from(None, Some(&exe));
+        if cfg!(windows) {
+            assert_eq!(found, Some(font));
+        } else {
+            assert_eq!(found, None);
+        }
     }
 
     #[test]

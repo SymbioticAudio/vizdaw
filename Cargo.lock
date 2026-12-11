@@ -4548,6 +4548,7 @@ name = "platform-windows"
 version = "27.1.0"
 dependencies = [
  "core-engine",
+ "core-synth",
  "rtrb",
  "tempfile",
  "windows 0.62.2",
