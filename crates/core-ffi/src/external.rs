@@ -93,6 +93,9 @@ pub fn safe_stem(name: &str) -> String {
     let s = s.trim_end();
     if s.is_empty() {
         "Audio".to_string()
+    } else if cfg!(windows) {
+        // `NUL` would be a device, and `Kick.` would lose its dot.
+        core_fsafe::windows_safe_name(s).into_owned()
     } else {
         s.to_string()
     }

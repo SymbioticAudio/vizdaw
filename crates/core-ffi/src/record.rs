@@ -982,7 +982,14 @@ pub fn file_safe(name: &str) -> String {
         .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
         .trim_end()
         .to_string();
-    if s.is_empty() { "Track".into() } else { s }
+    if s.is_empty() {
+        "Track".into()
+    } else if cfg!(windows) {
+        // `NUL` would be a device, and `Vox.` would lose its dot.
+        core_fsafe::windows_safe_name(&s).into_owned()
+    } else {
+        s
+    }
 }
 
 /// `yyyy-mm-dd HHmmss` of `t` in UTC (plan 5c Ruling 14).
@@ -1437,7 +1444,12 @@ mod tests {
         // Final review M5: no leading dot is left, however they are mixed
         // with spaces.
         assert_eq!(file_safe(". .Vox"), "Vox");
-        assert_eq!(file_safe(" . . .x. "), "x.");
+        // A trailing dot stays elsewhere; Windows would drop it.
+        assert_eq!(
+            file_safe(" . . .x. "),
+            if cfg!(windows) { "x-" } else { "x." }
+        );
+        assert_eq!(file_safe("NUL"), if cfg!(windows) { "NUL-" } else { "NUL" });
         assert_eq!(file_safe(". . "), "Track");
         // Windows also refuses `< > " | ? *`; elsewhere they stay.
         if cfg!(windows) {
