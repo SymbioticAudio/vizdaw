@@ -9,10 +9,11 @@
 //! - [`window::show_error`]: a message box for a failure before any window.
 //! - [`utc_offset_at`]: the local time zone's offset at an instant.
 //!
-//! Audio, MIDI and the microphone permission are not here yet: core-ffi
-//! says "audio is not available on Windows yet" instead.
+//! - [`clock`], [`rt`] and [`permission`]: the QPC clock, MMCSS workers and
+//!   the microphone setting.
 //!
-//! All `unsafe` lives in `open.rs`, `trash.rs`, `time.rs` and `window.rs`, with a `// SAFETY:`
+//! All `unsafe` lives in `open.rs`, `trash.rs`, `time.rs`, `window.rs`, `clock.rs`, `rt.rs`
+//! and `permission.rs`, with a `// SAFETY:`
 //! comment per block.
 #![deny(missing_docs)]
 #![cfg_attr(
@@ -25,11 +26,14 @@
     )
 )]
 
+pub mod clock;
 mod main_thread;
 #[cfg(windows)]
 pub mod open;
+pub mod permission;
 #[cfg(windows)]
 mod reveal;
+pub mod rt;
 #[cfg(windows)]
 mod time;
 #[cfg(windows)]
