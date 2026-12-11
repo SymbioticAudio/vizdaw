@@ -4547,6 +4547,10 @@ dependencies = [
 name = "platform-windows"
 version = "27.1.0"
 dependencies = [
+ "core-engine",
+ "rtrb",
+ "tempfile",
+ "windows 0.62.2",
  "windows-sys",
 ]
 

@@ -41,6 +41,7 @@ pub mod record;
 pub mod render;
 pub mod rt_check;
 pub mod schedule;
+pub mod seam;
 pub mod transport;
 
 pub use error::{BackendError, EngineError};

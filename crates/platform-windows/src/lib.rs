@@ -34,6 +34,7 @@ mod reveal;
 mod time;
 #[cfg(windows)]
 mod trash;
+pub mod wasapi;
 #[cfg(windows)]
 pub mod window;
 
