@@ -593,6 +593,49 @@ fn a_locate_near_the_loop_end_keeps_the_loop_start() {
     );
 }
 
+/// Loops just under, at and just over one and two voice rings (2 s,
+/// 96 000 frames) with a region starting at the loop start, and a locate
+/// a few hundred frames before the loop end (the wrap comes in the first
+/// block), from before the region, from its start and from past the
+/// loop. At one ring and 300 frames the voice holding the seam also held
+/// the locate, whose window to the loop end slid it past the loop start
+/// in the same pass: the wrap missed.
+#[test]
+fn a_locate_just_before_the_end_of_a_loop_near_a_ring_long_plays_the_wrap() {
+    const RING: u64 = 96_000;
+    let ls = 4 * QF;
+    for len in [
+        RING - 300,
+        RING,
+        RING + 300,
+        2 * RING - 300,
+        2 * RING,
+        2 * RING + 300,
+    ] {
+        let le = ls + len;
+        for first in [None, Some(0), Some(le + 5_000)] {
+            for d in [100u64, 395] {
+                let mut actions = Vec::new();
+                if let Some(f) = first {
+                    actions.push((0u8, f));
+                }
+                actions.extend([(1, 0), (0, le - d), (1, 0), (1, 0)]);
+                let (a, b, faults) = both(&[(4, 0, 300_000)], Some((ls, le)), &actions);
+                let at = format!("loop {len}, first {first:?}, {d} before the end");
+                assert!(a.iter().any(|x| *x != 0.0), "{at}: silent");
+                assert!(a == b, "{at}: first difference at {:?}", {
+                    a.iter().zip(&b).position(|(x, y)| x != y)
+                });
+                assert!(
+                    !faults.contains(Faults::STREAM_UNDERRUN),
+                    "{at}: {:?}",
+                    faults.names()
+                );
+            }
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(16)))]
 
