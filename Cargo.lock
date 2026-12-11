@@ -6753,6 +6753,7 @@ dependencies = [
  "core-model",
  "platform-linux",
  "platform-macos",
+ "platform-windows",
  "test-plugins",
 ]
 

@@ -3,7 +3,7 @@
 //! host for live playback.
 
 use crate::args::Args;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use core_host::PluginHost;
 use core_host::catalog::{Catalog, PluginStatus, Source};
 use core_host::scan;
@@ -207,7 +207,7 @@ pub fn edit(doc: &Document, args: &Args, cat: &Catalog) -> Result<Document, Stri
 }
 
 /// A host for `doc`'s plugins, loaded (or failed) before playback starts.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn host(
     doc: &Document,
     cat: &mut Catalog,

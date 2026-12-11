@@ -59,7 +59,12 @@ pub fn note_event(bytes: &[u8]) -> Option<NoteInRow> {
 }
 
 /// The system's listener and the test hooks push.
-#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-hooks"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    windows,
+    feature = "test-hooks"
+))]
 fn push(q: &Queue, bytes: &[u8]) {
     if let Some(n) = note_event(bytes) {
         let mut q = lock(q);
@@ -76,16 +81,19 @@ pub struct NoteInput {
     queue: Queue,
     #[cfg(any(
         target_os = "macos",
-        all(target_os = "linux", not(feature = "test-hooks"))
+        all(target_os = "linux", not(feature = "test-hooks")),
+        all(windows, not(feature = "test-hooks"))
     ))]
     listener: Mutex<Option<crate::platform::midi::SourceListener>>,
 }
 
-/// Connects a listener of its own to every source. On Linux test builds
-/// connect nothing (preflight F8): there the sequencer is the real one.
+/// Connects a listener of its own to every source. On Linux and Windows
+/// test builds connect nothing (preflight F8): there the system's MIDI is
+/// the real one.
 #[cfg(any(
     target_os = "macos",
-    all(target_os = "linux", not(feature = "test-hooks"))
+    all(target_os = "linux", not(feature = "test-hooks")),
+    all(windows, not(feature = "test-hooks"))
 ))]
 fn listen(input: &NoteInput) -> Result<u32, VizError> {
     // Drop the old connection first: one client at a time.
@@ -110,15 +118,6 @@ fn listen(input: &NoteInput) -> Result<u32, VizError> {
     Ok(n)
 }
 
-/// Windows has no MIDI yet, and says so (test builds stay quiet, as on
-/// Linux).
-#[cfg(all(windows, not(feature = "test-hooks")))]
-fn listen(_: &NoteInput) -> Result<u32, VizError> {
-    Err(VizError::NoDevice {
-        message: crate::host::MIDI_NOT_ON_WINDOWS.into(),
-    })
-}
-
 #[cfg(not(any(
     target_os = "macos",
     all(target_os = "linux", not(feature = "test-hooks")),
@@ -130,7 +129,8 @@ fn listen(_: &NoteInput) -> Result<u32, VizError> {
 
 #[cfg(any(
     target_os = "macos",
-    all(target_os = "linux", not(feature = "test-hooks"))
+    all(target_os = "linux", not(feature = "test-hooks")),
+    all(windows, not(feature = "test-hooks"))
 ))]
 fn unlisten(input: &NoteInput) {
     *lock(&input.listener) = None;
@@ -138,7 +138,8 @@ fn unlisten(input: &NoteInput) {
 
 #[cfg(not(any(
     target_os = "macos",
-    all(target_os = "linux", not(feature = "test-hooks"))
+    all(target_os = "linux", not(feature = "test-hooks")),
+    all(windows, not(feature = "test-hooks"))
 )))]
 fn unlisten(_: &NoteInput) {}
 
@@ -151,7 +152,8 @@ impl NoteInput {
             queue: Arc::default(),
             #[cfg(any(
                 target_os = "macos",
-                all(target_os = "linux", not(feature = "test-hooks"))
+                all(target_os = "linux", not(feature = "test-hooks")),
+                all(windows, not(feature = "test-hooks"))
             ))]
             listener: Mutex::new(None),
         })

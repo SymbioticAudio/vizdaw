@@ -1609,13 +1609,13 @@ pub trait CoreCalls: Send + Sync {
         vizdaw_ffi::host::audio_input_device_list()
     }
     /// Why there is no live audio, if there is none (Linux without a
-    /// running PipeWire; a connection test: call it off the UI thread).
+    /// running PipeWire; Windows without an output device or its audio
+    /// service; a connection test: call it off the UI thread).
     fn audio_unavailable(&self) -> Option<String> {
         vizdaw_ffi::host::audio_unavailable()
     }
-    /// Why the system has no MIDI devices to list, if it has none
-    /// (Windows: "MIDI is not available on Windows yet"). Quick: no
-    /// listing.
+    /// Why the system has no MIDI devices to list, if it has none (`None`
+    /// on macOS, Linux and Windows). Quick: no listing.
     fn midi_unavailable(&self) -> Option<String> {
         vizdaw_ffi::host::midi_unavailable()
     }

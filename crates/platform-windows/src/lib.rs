@@ -17,9 +17,10 @@
 //!   Windows only).
 //!
 //! - `sinks`: the sink factory, MIDI out and the Built-in Synth (Windows only).
+//! - `console`: Ctrl+C and Ctrl+Break in a console program (Windows only).
 //!
 //! All `unsafe` lives in `open.rs`, `trash.rs`, `time.rs`, `window.rs`, `clock.rs`, `rt.rs`,
-//! `permission.rs`, `wasapi/com.rs`, `wasapi/backend.rs` and `winmm/api.rs`, with a
+//! `permission.rs`, `console.rs`, `wasapi/com.rs`, `wasapi/backend.rs` and `winmm/api.rs`, with a
 //! `// SAFETY:` comment per block.
 #![deny(missing_docs)]
 #![cfg_attr(
@@ -33,6 +34,8 @@
 )]
 
 pub mod clock;
+#[cfg(windows)]
+pub mod console;
 #[cfg(windows)]
 pub mod hal;
 mod main_thread;

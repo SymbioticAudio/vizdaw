@@ -1,14 +1,14 @@
 //! `vizdaw-play`: play a VizDAW project sequence through the built-in synth.
 
 mod args;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod live;
 mod offline;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod platform;
 mod plugins;
 mod project;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod signal;
 
 use args::Args;
@@ -89,7 +89,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn play(
     args: &Args,
     doc: &core_model::document::Document,
@@ -105,7 +105,7 @@ fn play(
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn play(
     _: &Args,
     _: &core_model::document::Document,
@@ -120,7 +120,7 @@ fn list(doc: &core_model::document::Document) {
     for s in project::describe_sequences(doc) {
         println!("  {s}");
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {
         println!("audio outputs:");
         for d in platform::hal::output_devices() {
@@ -128,6 +128,10 @@ fn list(doc: &core_model::document::Document) {
         }
         println!("MIDI destinations:");
         for p in platform::midi::list_destinations() {
+            println!("  {}", p.name);
+        }
+        println!("MIDI sources:");
+        for p in platform::midi::list_sources() {
             println!("  {}", p.name);
         }
     }

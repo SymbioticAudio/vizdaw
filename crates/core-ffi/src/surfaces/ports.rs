@@ -159,14 +159,14 @@ impl Ports for FakePorts {
 /// No MIDI on this platform: no sources, no destinations, so every
 /// surface reads Disconnected.
 #[cfg(all(
-    not(any(target_os = "macos", target_os = "linux")),
+    not(any(target_os = "macos", target_os = "linux", windows)),
     not(feature = "test-hooks")
 ))]
 #[derive(Debug, Default)]
 pub(crate) struct NoPorts;
 
 #[cfg(all(
-    not(any(target_os = "macos", target_os = "linux")),
+    not(any(target_os = "macos", target_os = "linux", windows)),
     not(feature = "test-hooks")
 ))]
 impl Ports for NoPorts {
@@ -186,13 +186,13 @@ impl Ports for NoPorts {
 }
 
 #[cfg(all(
-    any(target_os = "macos", target_os = "linux"),
+    any(target_os = "macos", target_os = "linux", windows),
     not(feature = "test-hooks")
 ))]
 pub(crate) use live::SystemPorts;
 
 #[cfg(all(
-    any(target_os = "macos", target_os = "linux"),
+    any(target_os = "macos", target_os = "linux", windows),
     not(feature = "test-hooks")
 ))]
 mod live {

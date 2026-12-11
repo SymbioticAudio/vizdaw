@@ -22,5 +22,8 @@ platform-macos = { path = "../platform-macos" }
 [target.'cfg(target_os = "linux")'.dependencies]
 platform-linux = { path = "../platform-linux" }
 
+[target.'cfg(windows)'.dependencies]
+platform-windows = { path = "../platform-windows" }
+
 [dev-dependencies]
 test-plugins = { path = "../test-plugins" }
