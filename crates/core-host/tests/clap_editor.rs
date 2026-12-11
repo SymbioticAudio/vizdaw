@@ -272,10 +272,15 @@ fn unregister_calls_during_destroy_are_accepted() {
     use test_plugins::{
         PARAM_DESTROY_UNREGISTER, PARAM_GUI_DESTROY_UNREGISTER, PARAM_TIMER_REGISTER,
     };
+    // A name every system takes (a `SystemTime`'s debug form has `:`,
+    // which Windows refuses in a folder name).
     let dir = std::env::temp_dir().join(format!(
-        "vizdaw-clap-editor-{}-{:?}",
+        "vizdaw-clap-editor-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let bundle = dir.join(test_plugins::bundle().file_name().unwrap());
