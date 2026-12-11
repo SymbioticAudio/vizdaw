@@ -218,7 +218,7 @@ The owner picks which checks move to the lab PC. Row numbers are those of
 | W5 | a USB MIDI keyboard |
 | W6 | a USB MIDI device (a keyboard) to plug in while the app is open, and to unplug and plug back in |
 | W7 | the controller keyboard with a DAW port (or another control surface) on its real ports |
-| W8 | the default output device; the `sounds\` folder beside the program |
+| W8 | the default output device; the `sounds\` folder beside the program (the only end-to-end proof of the SoundFont lookup; CI reads no SoundFont) |
 | W9 | an external MIDI destination (a hardware synth or a MIDI interface with a synth on it) |
 | W10 | nothing |
 | W11 (icon, message box) | a build made with `VIZDAW_WINDOWS_ICON` set to an `.ico` file for the icon half; nothing for the message box (a missing folder) |

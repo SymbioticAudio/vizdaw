@@ -293,12 +293,15 @@ jobs:
         # tests step fetched it).
         shell: bash
         run: bash scripts/windows-dist.sh dist/VizDAW
-      - name: Smoke-check the download
+      - name: Smoke-check the packaged programs
         shell: bash
         run: |
           [[ "$(dist/VizDAW/VizDAW.exe --version)" == VizDAW* ]]
-          # No VIZDAW_SOUNDFONT here: the Built-in Synth must find sounds\
-          # beside the program.
+          # Proves the packaged vizdaw-play starts and renders the demo
+          # offline. It does not read the SoundFont (offline uses no synth).
+          # The sounds\ lookup is covered by windows-dist.sh failing if
+          # sounds\FluidR3_GM.sf2 is missing, core-synth's font_path_from
+          # Windows test, and lab check W8.
           dist/VizDAW/vizdaw-play.exe fixtures/demo.vizdaw --seq Song --offline "$RUNNER_TEMP/demo.txt"
           diff fixtures/demo.offline.txt "$RUNNER_TEMP/demo.txt"
       - name: Upload the download
