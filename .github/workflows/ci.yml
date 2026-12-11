@@ -285,6 +285,29 @@ jobs:
             args+=(-p "$c")
           done
           cargo clippy --target x86_64-pc-windows-msvc --all-targets "${args[@]}" -- -D warnings
+      - name: Build the release programs
+        shell: bash
+        run: cargo build --release -p vizdaw-gpui -p vizdaw-scan -p vizdaw-mcp -p vizctl -p vizdaw-play
+      - name: Lay out the download
+        # The SoundFont is already in target/soundfont/out (the SoundFont
+        # tests step fetched it).
+        shell: bash
+        run: bash scripts/windows-dist.sh dist/VizDAW
+      - name: Smoke-check the download
+        shell: bash
+        run: |
+          [[ "$(dist/VizDAW/VizDAW.exe --version)" == VizDAW* ]]
+          # No VIZDAW_SOUNDFONT here: the Built-in Synth must find sounds\
+          # beside the program.
+          dist/VizDAW/vizdaw-play.exe fixtures/demo.vizdaw --seq Song --offline "$RUNNER_TEMP/demo.txt"
+          diff fixtures/demo.offline.txt "$RUNNER_TEMP/demo.txt"
+      - name: Upload the download
+        uses: actions/upload-artifact@v4
+        with:
+          name: vizdaw-windows-x64
+          path: dist
+          retention-days: 14
+          if-no-files-found: error
 
   app:
     # The Swift app is retired: 27.1.0 is the first release (one Rust/GPUI

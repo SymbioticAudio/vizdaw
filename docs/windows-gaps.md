@@ -1,7 +1,13 @@
-# Windows gaps (Windows step 1)
+# Windows gaps (after Windows step 2)
 
-What the shared crates don't do, or don't test, on Windows after step 1
-(plan `docs/superpowers/plans/2026-12-07-windows-shared-code.md`). The
+What the shared crates and the app don't do, or don't test, on Windows after
+step 2 (plan `docs/superpowers/plans/2026-12-09-windows-app.md`, which
+followed step 1's `docs/superpowers/plans/2026-12-07-windows-shared-code.md`).
+Step 2 made the app, live audio (WASAPI), MIDI (WinMM) and plug-in editors
+work on Windows; every row that waited for *Approach B*, *Audio/MIDI* or
+*Editors* is now **Done** (with its test) or names the later step and why.
+The checks that need a real device are in `docs/testing/manual-checks.md`
+("Windows (lab PC)") and `docs/testing/windows-lab-pc.md`. The
 `windows-latest` CI job builds, clippies (`-D warnings`) and tests the
 in-scope crates on `x86_64-pc-windows-msvc` and gates merges; everything it
 skips is here, by name.
@@ -29,7 +35,7 @@ review minor left for later.
 - **None**: nothing to do. The test is about another platform, or a Windows
   twin covers the same behaviour.
 
-How the lists were made (at the Task 8 commit), so they can be checked again:
+How the lists were made (re-run at the Task 13 commit), so they can be checked again:
 
 ```bash
 # Skipped tests: single- and multi-line forms.
@@ -44,8 +50,9 @@ grep -rn 'not available on Windows yet' crates
 
 ## Skipped tests (ignored on Windows)
 
-65 tests. With the platform-specific ignores on every system, CI at 0ce6648b
-showed 212 ignored on Windows.
+65 rows. 35 of them are **Done** (the test now runs on Windows); the rest are
+still ignored there. With the platform-specific ignores on every system, CI at
+0ce6648b showed 212 ignored on Windows (before step 2).
 
 | Test | Where | Reason (the `ignore` text) | Fixed by |
 |---|---|---|---|
@@ -199,14 +206,14 @@ step 1; those with a Windows twin got it in Tasks 2 to 7.
 |---|---|---|---|
 | Live audio | `core-ffi/src/host.rs` (`AUDIO_NOT_ON_WINDOWS`), `platform-windows/src/lib.rs` | "audio is not available on Windows yet"; a live host refuses with "…; set VIZDAW_AUDIO=offline". The device pickers show it. | Audio/MIDI: platform-windows has it (`hal`, `wasapi::backend`; tests `wasapi_hosted`, and `wasapi_live` on the lab PC); Done (Task 10): core-ffi's live host uses it; without a device the host says why (`hal::unavailable`) and "…; set VIZDAW_AUDIO=offline". Test: `a_windows_live_host_without_a_device_says_why` |
 | MIDI in and out | `core-ffi/src/host.rs` (`MIDI_NOT_ON_WINDOWS`), `core-ffi/src/input.rs`, `vizdaw-app/src/lane_inputs.rs` | "MIDI is not available on Windows yet", in the MIDI pickers and the empty MIDI list. `vizdaw-app` reads `midi_unavailable()` every frame in `add_surface` (cheap; cache it then). | Audio/MIDI: platform-windows has it (`midi`, `winmm`; tests `winmm_hosted`, `midi_send_rt` and the `winmm` unit tests); input is stamped on the QPC clock when the listener thread reads it (`CALLBACK_THREAD` carries no WinMM timestamp, and the message time is tick-grade, ~15.6 ms); Done (Task 10): core-ffi lists, plays and records through it, and `midi_unavailable()` answers `None` |
-| MIDI devices unplugged and plugged back in | `platform-windows/src/midi.rs` | A destination unplugged and plugged back in is not reopened until MIDI restarts (its sends are dropped and counted meanwhile); an input returns only if a reconnect runs while the device is absent (or WinMM closes its handle). Checked on the lab PC (W6). | Audio/MIDI: revisit with Task 10's device-change handling |
+| MIDI devices unplugged and plugged back in | `platform-windows/src/midi.rs` | A destination unplugged and plugged back in is not reopened until MIDI restarts (its sends are dropped and counted meanwhile); an input returns only if a reconnect runs while the device is absent (or WinMM closes its handle). Checked on the lab PC (W6). | A later Windows MIDI slice: WinMM gives no plug-in notice for a closed handle, so reopening needs a periodic list check (or Windows MIDI Services). Not done in step 2: no data is lost, and the sends are counted |
 | Virtual MIDI ports (VizDAW's own source, "VizDAW Out") and live MIDI 2.0 | `platform-windows/src/midi.rs` (`VIRTUAL_NOT_ON_WINDOWS`) | Not available on Windows yet. `open_virtual_source` and the test-only `connect_own_only` answer "virtual MIDI ports are not available on Windows yet": WinMM has no virtual ports. Live MIDI 2.0 is absent: WinMM carries MIDI 1.0 only. Test: `the_lists_answer_and_the_virtual_source_says_why`. | Windows MIDI Services, with the MIDI-CI work |
 | Installing the bundled EQ as a system plug-in | `core-ffi/src/bundled.rs` | "installing an AU is not available on Windows yet". The Windows plug-in format (VST3 or CLAP) and its install folder come with the installer. Test: `install_without_a_folder_is_unavailable_on_windows`. | Installer |
 | Plug-in editor windows | `core-host` (CLAP, VST3 editors), `core-ffi/src/editor.rs`, `vizdaw-gpui/src/plugin_windows/windows.rs`, `platform-windows/src/window.rs` | Was: the VST3 editor answered "the editor does not embed in this platform's windows"; CLAP had no Win32 editor. An editor opened on a thread not marked as the main thread is refused with a message (no debug assertion), and `vizdaw-gpui`'s `run()` marks the main thread first thing (Done in Task 2). | Done. Task 11: core-host embeds VST3 `HWND` views and CLAP `win32` GUIs (the `clap_editor.rs` and `vst3_editor.rs` tests above run on Windows). Task 12: the app makes a Win32 container child window under the plug-in window's header (`platform_windows::window`, test `a_container_lives_under_its_parent_and_goes`), and the test plug-in's real Win32 editors draw under a parent (`core-host/tests/gui_windows.rs`: `the_clap_gui_kind_draws_a_child_window_under_the_parent`, `the_vst3_gui_view_draws_a_child_window_under_the_parent`); `editors.rs` and `editors_main` run on Windows |
 
 ## Known limits and deferred review minors
 
-From the Task 1 to 7 reviews. None is a crash, data loss or a wrong
+From the Task 1 to 12 reviews. None is a crash, data loss or a wrong
 overwrite on Mac or Linux; each says what Windows does today.
 
 | Item | Kind | Why it is left | Fixed by |
@@ -255,9 +262,17 @@ overwrite on Mac or Linux; each says what Windows does today.
 | The Windows arm of `Stamp` (modified time from metadata) was untested | Test gap | **Done in Task 8**: `a_stamp_changes_with_the_modified_time` runs on every platform. | Done |
 | The path-slash test was only meaningful on a Windows run | Test gap | **Done**: the gating Windows job runs it. | Done |
 | The CI test step was inside a `continue-on-error` job | CI | **Done in Task 8**: the job gates. | Done |
-| `ui.screenshot` says "Screenshots are not available on Windows yet." | Not available on Windows yet | Capturing the window needs a read of the DirectX swap chain. | Windows UI slice |
-| `quit_answers_a_waiting_caller_over_a_real_socket` (`vizdaw-gpui/tests/co_producer_sheet.rs`) is `cfg(unix)` | Test gap | It connects with a Unix-domain `UnixStream`; the Co-Producer channel on Windows has no test client yet. | Audio/MIDI |
-| `reload_external_answers_when_its_import_ends` (`vizdaw-gpui/tests/control.rs`) is ignored on Windows | Test gap | `region.open_external`'s `app` parameter must end in `.app` (core-control schema), so an `.exe` editor is refused there although `editor_app` accepts one. | Plug-in and external editors |
-| `every_kind_of_crash_gives_its_signal` (`vizdaw-scan/tests/scan.rs`) is ignored on Windows | Test gap | The crash handler (signals) is unix-only; on Windows the parent reads the exit NTSTATUS (`core-host/src/scan.rs`), which has its own tests. | Audio/MIDI |
-| `the_switch_starts_a_real_server` (`vizdaw-gpui/tests/co_producer_channel.rs`) is ignored on Windows | Test gap | The Windows control server refuses a temp folder "open to other users"; the test needs a folder with a private ACL. | Approach B |
-| The Co-Producer approvals live in memory on Windows (`approval_store`) | Not available on Windows yet | There is no Credential Manager store yet, so approvals are lost at quit. | Audio/MIDI |
+| `ui.screenshot` says "Screenshots are not available on Windows yet." | Not available on Windows yet | Capturing the window needs a read of the DirectX swap chain. The answer is in `vizdaw-gpui/src/screenshot.rs`. | A later Windows UI slice (backlog row "Windows screenshots") |
+| `quit_answers_a_waiting_caller_over_a_real_socket` (`vizdaw-gpui/tests/co_producer_sheet.rs`) is `cfg(unix)` | Test gap | It connects with a Unix-domain `UnixStream`; the Co-Producer channel on Windows has no test client yet. | Installer (release hardening): with the peer check, which the same channel needs first |
+| `reload_external_answers_when_its_import_ends` (`vizdaw-gpui/tests/control.rs`) is ignored on Windows | Test gap | `region.open_external`'s `app` parameter must end in `.app` (core-control schema), so an `.exe` editor is refused there although `editor_app` accepts one. | A later slice: the schema's `app` rule (it is the external sample editor, not the plug-in editors, which are Done) |
+| `every_kind_of_crash_gives_its_signal` (`vizdaw-scan/tests/scan.rs`) is ignored on Windows | Test gap | The crash handler (signals) is unix-only; on Windows the parent reads the exit NTSTATUS (`core-host/src/scan.rs`), which has its own tests. | None: covered by its Windows twin (the NTSTATUS tests) |
+| `the_switch_starts_a_real_server` (`vizdaw-gpui/tests/co_producer_channel.rs`) is ignored on Windows | Test gap | The Windows control server refuses a temp folder "open to other users"; the test needs a folder with a private ACL. | Tests (with approach B): an ACL-private temp folder for the test |
+| The Co-Producer approvals live in memory on Windows (`approval_store`) | Not available on Windows yet | There is no Credential Manager store yet, so approvals are lost at quit. | Installer (release hardening): the Credential Manager store belongs with Always Allow, which needs the peer check |
+| The download has no icon, and is unsigned | Known limit | The build embeds an icon only when `VIZDAW_WINDOWS_ICON` names an `.ico` at build time (the file is never in the repository), so the CI download shows Windows' default icon; and Windows may warn about an unsigned program. Checked on the lab PC with an icon built in (W11). | Installer (release hardening); backlog row "A brand `.ico` in the release build" |
+| A failure to open the microphone (privacy switch off, no input device) stops the output too | Known limit | The capture side is opened with the output, and a refusal there fails the whole stream, so a song with no recording still can't play until the input is turned off in Settings › Audio. The refusal shows the privacy message. Checked on the lab PC (W4). | A later Windows audio slice: open the output alone, and the input when a track asks |
+| Two devices on different clocks (input and output) drift and produce an XRUN now and then | Known limit | The capture FIFO and the render period run on two device clocks; without drift correction a slow drift empties or fills the FIFO and shows one XRUN in Faults every so often. A single device is not affected. Checked on the lab PC (W12 and W2). | A later Windows audio slice (drift correction) |
+| A stream may show one XRUN at its start | Known limit | With a large low-latency buffer the first period may be late. Checked on the lab PC (W12). | A later Windows audio slice, if the lab PC shows it |
+| A System Exclusive send holds the other MIDI outputs while it goes | Known limit | One send is polled to the end while the outputs lock is held, so a long SysEx delays notes to the other destinations by its transmit time. Rare in songs; the lab PC can time it with a synth (W9). | A later Windows MIDI slice: poll the buffer across ticks |
+| Recorded MIDI is stamped when VizDAW reads it, not when the device sent it | Known limit | WinMM gives no per-message timestamp with the callback VizDAW uses, and the message time it does give is tick-grade (about 15.6 ms). The stamp uses the performance counter on receipt, so it is as even as the listener thread (a few ms at worst). Checked on the lab PC (W5). | A later Windows MIDI slice (Windows MIDI Services timestamps) |
+| A plug-in editor above the app's content, and the resizable toggle, are checked only by eye | Test gap | The container is a child window of a window that GPUI draws through DirectComposition, and `set_resizable` toggles the frame style; CI has no display to see either. Lab PC checks W13 and W14. | Tests (with approach B): none can be automated without a Windows screenshot (see "Windows screenshots") |
+| The device-bound tests are ignored or skipped on hosted CI | Test gap | `the_live_engine_uses_the_default_worker_count` is ignored (it may need no device; kept as the plan said), and `wasapi_live` skips without `VIZDAW_LIVE_WASAPI=1`. The lab PC runs both (runbook, "The lab-only tests"). | None: lab PC |
