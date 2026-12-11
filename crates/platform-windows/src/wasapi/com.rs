@@ -282,11 +282,42 @@ pub fn read_devices_with(en: &IMMDeviceEnumerator) -> Result<Devices, BackendErr
     })
 }
 
-/// The endpoints Windows lists now, and the defaults.
+/// The endpoints Windows lists now, and the defaults, read in the MTA.
 pub fn read_devices() -> Result<Devices, BackendError> {
-    let _com = Com::init()?;
-    let en = enumerator()?;
-    read_devices_with(&en)
+    in_mta(|| read_devices_with(&enumerator()?))
+}
+
+/// Runs `f` on a short-lived thread of its own that is in the MTA, so the
+/// COM objects it makes are the MTA's whatever apartment the caller is in
+/// (a UI thread is often in an STA). What it returns must not need COM
+/// once that thread ends, unless an [`MtaUsage`] it holds keeps the MTA.
+pub fn in_mta<T: Send>(
+    f: impl FnOnce() -> Result<T, BackendError> + Send,
+) -> Result<T, BackendError> {
+    std::thread::scope(|scope| {
+        let helper = std::thread::Builder::new()
+            .name("vizdaw-wasapi-com".into())
+            .spawn_scoped(scope, || {
+                // A new thread is in no apartment yet: this joins the MTA.
+                let com = Com::init()?;
+                let done = f();
+                drop(com);
+                done
+            })
+            .map_err(|_| os("spawn vizdaw-wasapi-com", HRESULT(-1)))?;
+        helper
+            .join()
+            .unwrap_or_else(|_| Err(os("vizdaw-wasapi-com", HRESULT(-1))))
+    })
+}
+
+/// Drops `held` (COM objects of the MTA) on an MTA thread. Should that
+/// thread not start, they are dropped here, as a last resort.
+pub fn drop_in_mta<T: Send>(held: T) {
+    let _ = in_mta(move || {
+        drop(held);
+        Ok(())
+    });
 }
 
 /// The endpoint notifications, as [`Notice`]s pushed into a ring that
@@ -380,10 +411,11 @@ pub struct Registration {
     client: IMMNotificationClient,
 }
 
-// SAFETY: the device enumerator and our listener are free-threaded (the
-// enumerator aggregates the free-threaded marshaler; the listener is ours
-// and keeps its state behind a mutex), and the MTA is kept alive by the
-// stream's `MtaUsage`, so they may be used and released on any thread.
+// SAFETY: the enumerator is made in the MTA (`open_stream` runs on an
+// `in_mta` thread) and the registration is dropped on an `in_mta` thread
+// (`Open`'s drop), so only MTA threads call or release it; the stream's
+// `MtaUsage` keeps the MTA alive in between. The listener is ours, keeps its
+// state behind a mutex and is called by Windows on its own threads.
 unsafe impl Send for Registration {}
 
 impl std::fmt::Debug for Registration {

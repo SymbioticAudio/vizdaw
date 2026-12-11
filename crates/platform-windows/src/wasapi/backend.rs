@@ -3,8 +3,8 @@
 //! its own ("vizdaw-wasapi") in the MMCSS "Pro Audio" task.
 
 use super::com::{
-    Com, MtaUsage, Registration, WAVE_FORMAT_EXTENSIBLE, activate, enumerator, failed, mix_format,
-    os, read_devices_with,
+    Com, MtaUsage, Registration, WAVE_FORMAT_EXTENSIBLE, activate, drop_in_mta, enumerator, failed,
+    in_mta, mix_format, os, read_devices_with,
 };
 use super::model::{Endpoint, Following, Notice, channel_names, event_for};
 use super::period::{InputFifo, Period, PeriodContext, render_period};
@@ -123,6 +123,8 @@ struct Capture {
     reader: IAudioCaptureClient,
     /// The channels of a frame (at most `MAX_INPUT_CHANNELS`).
     channels: usize,
+    /// The capture engine's period: the packets come this long.
+    period: u32,
 }
 
 /// What the render thread and the backend share: the WASAPI objects of an
@@ -140,19 +142,27 @@ struct Stream {
     rate: u32,
     /// The period, in frames.
     period_frames: u32,
-    /// The stream latency, out and in, in frames.
+    /// The stream latency out, in frames.
     out_latency: u32,
+    /// The input's latency in frames: the capture stream's, plus `prefill`.
     in_latency: u32,
+    /// The silence the input FIFO starts with: one capture period and one
+    /// render period, so a render period never waits on a packet still on
+    /// its way. 0 without input.
+    prefill: u32,
 }
 
-// SAFETY: WASAPI's objects are free-threaded (they aggregate the
-// free-threaded marshaler), and the MTA is held alive by the open stream's
-// `MtaUsage` for as long as they are, so they may be called and released on
-// any thread. The render thread is the only caller while it runs; the
-// backend calls `Stop` only after it.
+// SAFETY: the stream's COM objects are made in the MTA (`open_stream` runs
+// on an `in_mta` thread, whatever the caller's apartment), and only MTA
+// threads call or release them: the render thread (which joins the MTA
+// first) and the `in_mta` thread that `Open` is dropped on. Objects of the
+// MTA need no marshaling between its threads, and the open stream's
+// `MtaUsage` keeps the MTA alive between those threads. Other threads only
+// move the `Arc` and read its plain fields; they make no COM call.
 unsafe impl Send for Stream {}
 // SAFETY: as above; shared only through `Arc` between the backend and the
-// render thread, which never call the same object at once.
+// render thread, and only the render thread calls into the objects while
+// it runs.
 unsafe impl Sync for Stream {}
 
 impl Stream {
@@ -178,18 +188,34 @@ struct Running<R> {
     back: Receiver<R>,
 }
 
+/// The COM side of an open stream, released in the MTA. Fields drop in
+/// order: the listener, the stream, then the MTA they need.
+struct Held {
+    _registration: Registration,
+    stream: Arc<Stream>,
+    _mta: MtaUsage,
+}
+
 /// An open stream and what follows it.
 struct Open {
-    stream: Arc<Stream>,
+    /// Always there until `drop`.
+    held: Option<Held>,
     following: Following,
     notices: rtrb::Consumer<Notice>,
     /// The render thread found the device gone.
     lost: Arc<AtomicBool>,
     /// `DeviceLost` was reported.
     reported: bool,
-    /// Dropped before the MTA it needs.
-    _registration: Registration,
-    _mta: MtaUsage,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        // The last references to the COM objects are released in the MTA,
+        // whatever apartment the caller is in.
+        if let Some(held) = self.held.take() {
+            drop_in_mta(held);
+        }
+    }
 }
 
 /// Live audio through WASAPI, in shared mode. `R` is the renderer: the
@@ -247,76 +273,8 @@ impl<R: Render + 'static> WasapiBackend<R> {
     /// Opens the device `cfg` names, as [`AudioBackend::open`].
     pub fn open_stream(&mut self, cfg: &AudioConfig) -> Result<StreamInfo, BackendError> {
         drop(self.close());
-        let _com = Com::init()?;
-        let mta = MtaUsage::hold()?;
-        let en = enumerator()?;
-        let devices = read_devices_with(&en)?;
-        let out = devices.pick_output(cfg.device.as_deref())?;
-        let input = if cfg.input_enabled {
-            devices.pick_input(cfg.input_device.as_deref())?
-        } else {
-            None
-        };
-        let (output, plan) = open_output(&en, out, cfg)?;
-        let rate = output.rate;
-        let capture = match input {
-            Some(ep) => open_capture(&en, ep, rate)?,
-            None => None,
-        };
-        let n_in = capture.as_ref().map_or(0, |c| c.0.channels);
-        let in_latency = capture.as_ref().map_or(0, |c| c.1);
-        let buffer_frames = match plan {
-            Client::LowLatency { period_frames } => period_frames,
-            Client::Converting { .. } => output.buffer_total,
-        };
-        let shown = devices
-            .outputs()
-            .into_iter()
-            .find(|d| d.uid == out.id)
-            .map_or_else(|| out.name.clone(), |d| d.name);
-        let names = input.map_or_else(Vec::new, |ep| {
-            let mask = if n_in == ep.channels as usize {
-                ep.channel_mask
-            } else {
-                0
-            };
-            channel_names(mask, n_in as u32)
-        });
-        let info = StreamInfo {
-            device_name: shown,
-            sample_rate: f64::from(rate),
-            buffer_frames,
-            channels: 2,
-            input_channels: n_in as u32,
-            input_channel_names: names,
-            input_latency_frames: if n_in > 0 {
-                in_latency.saturating_add(buffer_frames)
-            } else {
-                0
-            },
-            output_latency_frames: output.out_latency.saturating_add(buffer_frames),
-        };
-        let stream = Stream {
-            capture: capture.map(|(c, _)| c),
-            in_latency,
-            period_frames: buffer_frames,
-            ..output
-        };
-        let (registration, notices) = Registration::register(&en)?;
-        let following = Following {
-            output_id: out.id.clone(),
-            input_id: input.map(|i| i.id.clone()),
-            follows_default: cfg.device.is_none(),
-        };
-        self.open = Some(Open {
-            stream: Arc::new(stream),
-            following,
-            notices,
-            lost: Arc::new(AtomicBool::new(false)),
-            reported: false,
-            _registration: registration,
-            _mta: mta,
-        });
+        let (info, open) = in_mta(|| open_in_mta(cfg))?;
+        self.open = Some(open);
         self.info = Some(info.clone());
         Ok(info)
     }
@@ -331,11 +289,16 @@ impl<R: Render + 'static> WasapiBackend<R> {
                 status: -1,
             });
         }
-        let stream = Arc::clone(&open.stream);
+        let held = open.held.as_ref().ok_or(BackendError::NoDevice)?;
+        let stream = Arc::clone(&held.stream);
         let inputs = stream.capture.as_ref().map_or(0, |c| c.channels);
         let ctx = PeriodContext::new(renderer, inputs);
-        let capacity = (stream.buffer_total as usize).max(1) * FIFO_BUFFERS;
-        let fifo = InputFifo::new(inputs, capacity);
+        let prefill = stream.prefill as usize;
+        let capacity = ((stream.buffer_total as usize).max(1) * FIFO_BUFFERS).max(prefill * 2);
+        let mut fifo = InputFifo::new(inputs, capacity);
+        if inputs > 0 {
+            fifo.prefill(prefill);
+        }
         let stop = Arc::new(Event::new(true)?);
         let (tx, back) = sync_channel(1);
         let thread = {
@@ -402,6 +365,89 @@ impl<R: Render + 'static> WasapiBackend<R> {
         }
         events
     }
+}
+
+/// `open_stream`'s COM part, on an MTA thread: the stream, its listener
+/// and what it says it is.
+fn open_in_mta(cfg: &AudioConfig) -> Result<(StreamInfo, Open), BackendError> {
+    let mta = MtaUsage::hold()?;
+    let en = enumerator()?;
+    let devices = read_devices_with(&en)?;
+    let out = devices.pick_output(cfg.device.as_deref())?;
+    let input = if cfg.input_enabled {
+        devices.pick_input(cfg.input_device.as_deref())?
+    } else {
+        None
+    };
+    let (output, plan) = open_output(&en, out, cfg)?;
+    let rate = output.rate;
+    let capture = match input {
+        Some(ep) => open_capture(&en, ep, rate)?,
+        None => None,
+    };
+    let n_in = capture.as_ref().map_or(0, |c| c.0.channels);
+    let buffer_frames = match plan {
+        Client::LowLatency { period_frames } => period_frames,
+        Client::Converting { .. } => output.buffer_total,
+    };
+    let prefill = capture
+        .as_ref()
+        .map_or(0, |(c, _)| c.period.saturating_add(buffer_frames));
+    let in_latency = capture
+        .as_ref()
+        .map_or(0, |(_, latency)| latency.saturating_add(prefill));
+    let shown = devices
+        .outputs()
+        .into_iter()
+        .find(|d| d.uid == out.id)
+        .map_or_else(|| out.name.clone(), |d| d.name);
+    let names = input.map_or_else(Vec::new, |ep| {
+        let mask = if n_in == ep.channels as usize {
+            ep.channel_mask
+        } else {
+            0
+        };
+        channel_names(mask, n_in as u32)
+    });
+    let info = StreamInfo {
+        device_name: shown,
+        sample_rate: f64::from(rate),
+        buffer_frames,
+        channels: 2,
+        input_channels: n_in as u32,
+        input_channel_names: names,
+        input_latency_frames: if n_in > 0 {
+            in_latency.saturating_add(buffer_frames)
+        } else {
+            0
+        },
+        output_latency_frames: output.out_latency.saturating_add(buffer_frames),
+    };
+    let stream = Stream {
+        capture: capture.map(|(c, _)| c),
+        in_latency,
+        prefill,
+        period_frames: buffer_frames,
+        ..output
+    };
+    let (registration, notices) = Registration::register(&en)?;
+    let following = Following {
+        output_id: out.id.clone(),
+        input_id: input.map(|i| i.id.clone()),
+        follows_default: cfg.device.is_none(),
+    };
+    let open = Open {
+        held: Some(Held {
+            _registration: registration,
+            stream: Arc::new(stream),
+            _mta: mta,
+        }),
+        following,
+        notices,
+        lost: Arc::new(AtomicBool::new(false)),
+        reported: false,
+    };
+    Ok((info, open))
 }
 
 /// The output client, set up: the stream without its capture side.
@@ -479,6 +525,7 @@ fn open_output(
         period_frames: buffer_total,
         out_latency: hns_frames(latency, asked),
         in_latency: 0,
+        prefill: 0,
     };
     Ok((stream, plan))
 }
@@ -602,10 +649,15 @@ fn open_capture(
     // SAFETY: as above.
     let reader: IAudioCaptureClient =
         unsafe { client.GetService() }.map_err(|e| failed("GetService(capture)", &e))?;
+    let mut engine_hns = 0i64;
+    // SAFETY: a live client; one writable i64, the other not asked for.
+    unsafe { client.GetDevicePeriod(Some(&mut engine_hns), None) }
+        .map_err(|e| failed("GetDevicePeriod (capture)", &e))?;
     let capture = Capture {
         client,
         reader,
         channels,
+        period: hns_frames(engine_hns, rate).max(1),
     };
     Ok(Some((capture, hns_frames(latency, rate))))
 }

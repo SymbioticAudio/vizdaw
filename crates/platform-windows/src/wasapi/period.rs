@@ -38,6 +38,11 @@ pub struct InputFifo {
     len: usize,
     /// A push dropped frames since the last [`InputFifo::take_overflow`].
     overflowed: bool,
+    /// Primed by [`InputFifo::prefill`]: from then on a pop that finds too
+    /// few frames is an underflow.
+    primed: bool,
+    /// A pop lacked frames since the last [`InputFifo::take_underflow`].
+    underflowed: bool,
 }
 
 impl InputFifo {
@@ -52,7 +57,24 @@ impl InputFifo {
             head: 0,
             len: 0,
             overflowed: false,
+            primed: false,
+            underflowed: false,
         }
+    }
+
+    /// Empties the FIFO, then holds `frames` frames of silence (at most its
+    /// capacity), so that the first pops have a cushion against the capture
+    /// side's packets arriving later or bigger than the render periods.
+    /// From here on a pop that finds too few frames is an underflow. // RT
+    pub fn prefill(&mut self, frames: usize) {
+        self.head = 0;
+        self.len = frames.min(self.capacity);
+        let held = self.len * self.channels;
+        if let Some(silence) = self.samples.get_mut(..held) {
+            silence.fill(0.0);
+        }
+        self.primed = true;
+        self.underflowed = false;
     }
 
     /// The channels of a frame.
@@ -94,6 +116,9 @@ impl InputFifo {
     /// what the FIFO lacked with zeros. Returns the frames it had. // RT
     pub fn pop_planar(&mut self, dest: &mut [&mut [f32]], frames: usize) -> usize {
         let have = frames.min(self.len);
+        if have < frames && self.primed {
+            self.underflowed = true;
+        }
         for (c, channel) in dest.iter_mut().enumerate() {
             for (k, x) in channel.iter_mut().take(frames).enumerate() {
                 *x = if k < have && c < self.channels {
@@ -112,6 +137,12 @@ impl InputFifo {
     /// Whether a push dropped frames since the last call. // RT
     pub fn take_overflow(&mut self) -> bool {
         std::mem::take(&mut self.overflowed)
+    }
+
+    /// Whether a pop after [`InputFifo::prefill`] lacked frames since the
+    /// last call. // RT
+    pub fn take_underflow(&mut self) -> bool {
+        std::mem::take(&mut self.underflowed)
     }
 }
 
@@ -170,6 +201,10 @@ pub fn render_period<R: Render>(
         return;
     }
     let ok = catch_unwind(AssertUnwindSafe(|| render(ctx, p, out, input))).is_ok();
+    // The input ran dry in this period: its missing frames were zeros.
+    if input.take_underflow() {
+        ctx.renderer.raise(Faults::XRUN);
+    }
     if !ok {
         // Never unwind out of the render thread: go silent for good.
         ctx.poisoned = true;
@@ -399,6 +434,52 @@ mod tests {
         assert_eq!(faults.load(Ordering::Relaxed), Faults::XRUN.0);
         render_period(&mut ctx, &period(64), &mut out, &mut fifo);
         assert_eq!(ctx.into_renderer().renders, 4);
+    }
+
+    #[test]
+    fn a_prefilled_fifo_gives_its_silence_then_the_data_without_a_gap() {
+        let mut fifo = InputFifo::new(2, 16);
+        // Stale frames go: the prefill starts from empty.
+        assert!(fifo.push_interleaved(&[5.0; 6], false));
+        fifo.prefill(3);
+        assert!(fifo.push_interleaved(&[1.0, 10.0, 2.0, 20.0, 3.0, 30.0], false));
+        let (mut a, mut b) = ([9.0; 4], [9.0; 4]);
+        assert_eq!(fifo.pop_planar(&mut [&mut a, &mut b], 4), 4);
+        assert_eq!(a, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(b, [0.0, 0.0, 0.0, 10.0]);
+        assert!(fifo.push_interleaved(&[4.0, 40.0], false));
+        assert_eq!(fifo.pop_planar(&mut [&mut a, &mut b], 3), 3);
+        assert_eq!(a[..3], [2.0, 3.0, 4.0]);
+        assert_eq!(b[..3], [20.0, 30.0, 40.0]);
+        assert!(!fifo.take_underflow(), "no gap");
+        // Too much prefill is the capacity.
+        fifo.prefill(100);
+        assert_eq!(fifo.pop_planar(&mut [&mut a, &mut b], 4), 4);
+    }
+
+    #[test]
+    fn an_underflow_after_priming_is_an_xrun() {
+        let (fake, faults) = Fake::new(64);
+        let mut ctx = PeriodContext::new(fake, 1);
+        let mut fifo = InputFifo::new(1, 256);
+        let mut out = [0.0; 128];
+        // Not primed (the stream has no prefill yet): a short pop says nothing.
+        render_period(&mut ctx, &period(64), &mut out, &mut fifo);
+        assert_eq!(faults.load(Ordering::Relaxed), 0);
+        // While the prefill lasts, nothing either.
+        fifo.prefill(128);
+        render_period(&mut ctx, &period(64), &mut out, &mut fifo);
+        assert!(fifo.push_interleaved(&[1.0; 64], false));
+        render_period(&mut ctx, &period(64), &mut out, &mut fifo);
+        render_period(&mut ctx, &period(64), &mut out, &mut fifo);
+        assert_eq!(faults.load(Ordering::Relaxed), 0);
+        // Then the input runs dry: an xrun, once per period it happens.
+        render_period(&mut ctx, &period(64), &mut out, &mut fifo);
+        assert_eq!(faults.load(Ordering::Relaxed), Faults::XRUN.0);
+        faults.store(0, Ordering::Relaxed);
+        assert!(fifo.push_interleaved(&[1.0; 64], false));
+        render_period(&mut ctx, &period(64), &mut out, &mut fifo);
+        assert_eq!(faults.load(Ordering::Relaxed), 0);
     }
 
     #[test]

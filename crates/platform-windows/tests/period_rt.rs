@@ -1,5 +1,6 @@
 //! A period never allocates or frees: the counting allocator is armed around
-//! `render_period` and `push_interleaved` only, with a loaded engine and
+//! `render_period`, `push_interleaved` and `prefill` only (with periods whose
+//! input runs dry), with a loaded engine and
 //! eight inputs.
 
 use core_engine::engine::{Engine, EngineConfig, find_sequence};
@@ -41,6 +42,10 @@ fn a_period_never_allocates() {
     let mut loudest = 0.0f32;
     let mut peaks = vec![0.0f32; INPUTS];
     let before = rt_check::count();
+    // The stream's start: the FIFO primed with silence.
+    rt_check::arm();
+    fifo.prefill(960);
+    rt_check::disarm();
     for k in 0..100u32 {
         // Periods of one piece and of several, and a gap.
         let frames = if k % 10 == 9 { 1800 } else { 480 };
@@ -54,7 +59,10 @@ fn a_period_never_allocates() {
             discontinuity: k == 50,
         };
         rt_check::arm();
-        fifo.push_interleaved(&tone[..INPUTS * n], k % 7 == 3);
+        // Now and then no capture packet came: the input runs dry.
+        if k % 13 != 12 {
+            fifo.push_interleaved(&tone[..INPUTS * n], k % 7 == 3);
+        }
         render_period(&mut ctx, &period, &mut out[..2 * n], &mut fifo);
         rt_check::disarm();
         loudest = out[..2 * n].iter().fold(loudest, |m, x| m.max(x.abs()));

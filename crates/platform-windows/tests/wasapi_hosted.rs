@@ -49,3 +49,50 @@ fn a_device_that_is_not_there_is_no_device() {
     assert!(matches!(b.stop_render(), Err(BackendError::NoDevice)));
     assert!(b.close().is_none());
 }
+
+/// What the device calls answer on a thread: the outputs, why there is no
+/// audio, and how an open of the default device ends.
+type Answers = (Vec<String>, Option<String>, Result<(String, u32), String>);
+
+/// `Answers` on this thread.
+fn answers() -> Answers {
+    let outs = hal::output_devices();
+    let why = hal::unavailable();
+    let mut b = hal::WasapiBackend::<core_engine::render::Renderer>::new();
+    let opened = b
+        .open_stream(&Default::default())
+        .map(|info| (info.device_name, info.channels))
+        .map_err(|e| e.to_string());
+    if opened.is_ok() {
+        assert!(b.info().is_some());
+    }
+    // Closed (its COM objects released) on this same thread.
+    assert!(b.close().is_none());
+    (outs, why, opened)
+}
+
+/// `answers` on a new thread whose COM is in `coinit`'s apartment.
+fn answers_in(coinit: windows::Win32::System::Com::COINIT) -> Answers {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize};
+    std::thread::spawn(move || {
+        // SAFETY: no reserved pointer; paired with `CoUninitialize` below
+        // on this thread.
+        unsafe { CoInitializeEx(None, coinit) }.ok().unwrap();
+        let got = answers();
+        // SAFETY: `CoInitializeEx` succeeded on this thread.
+        unsafe { CoUninitialize() };
+        got
+    })
+    .join()
+    .unwrap()
+}
+
+#[test]
+fn a_single_threaded_apartment_caller_gets_the_same_answers() {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
+    let sta = answers_in(COINIT_APARTMENTTHREADED);
+    let mta = answers_in(COINIT_MULTITHREADED);
+    assert_eq!(sta, mta);
+    // And as from a thread with no COM of its own.
+    assert_eq!(std::thread::spawn(answers).join().unwrap(), mta);
+}
