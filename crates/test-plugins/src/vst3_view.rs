@@ -39,8 +39,8 @@ use sdk::Linux::{
 use sdk::{
     FIDString, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewContentScaleSupport,
     IPlugViewContentScaleSupportTrait, IPlugViewTrait, TBool, ViewRect, char16, int16,
-    kInvalidArgument, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk,
-    kResultTrue, tresult,
+    kInvalidArgument, kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID,
+    kResultFalse, kResultOk, kResultTrue, tresult,
 };
 
 /// What views made from now on do ([`crate::Vst3Probe::set_view`]).
@@ -71,6 +71,8 @@ pub mod vst3_platform {
     pub const X11: u64 = 2;
     /// Anything else.
     pub const OTHER: u64 = 3;
+    /// `HWND`.
+    pub const HWND: u64 = 4;
 }
 
 static FLAGS: AtomicU32 = AtomicU32::new(0);
@@ -418,6 +420,8 @@ fn type_is(t: FIDString, want: FIDString) -> bool {
 fn native_type() -> FIDString {
     if cfg!(target_os = "macos") {
         kPlatformTypeNSView
+    } else if cfg!(windows) {
+        kPlatformTypeHWND
     } else {
         kPlatformTypeX11EmbedWindowID
     }
@@ -442,6 +446,8 @@ impl IPlugViewTrait for View {
             crate::vst3_platform::NS_VIEW
         } else if type_is(t, kPlatformTypeX11EmbedWindowID) {
             crate::vst3_platform::X11
+        } else if type_is(t, kPlatformTypeHWND) {
+            crate::vst3_platform::HWND
         } else {
             crate::vst3_platform::OTHER
         };

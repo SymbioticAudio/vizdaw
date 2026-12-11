@@ -98,7 +98,8 @@ pub(crate) fn load_entry(path: &Path) -> Result<PluginEntry, HostError> {
     unsafe { PluginEntry::load_from(entry, &bundle) }.map_err(|e| load_failed(path, e))
 }
 
-/// Embeds the plugin's GUI in the `NSView` at `parent`.
+/// Embeds the plugin's GUI in the native view at `parent` (an `NSView`,
+/// an X11 window or an `HWND`).
 pub(crate) fn set_native_parent(
     gui: &PluginGui,
     plugin: &PluginMainThreadHandle,
@@ -114,8 +115,13 @@ pub(crate) fn set_native_parent(
     #[cfg(target_os = "macos")]
     let window = unsafe { Window::from_cocoa_nsview(parent) };
     // Linux: the pointer carries an X11 window ID (`ParentView::new`).
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let window = Window::from_x11_handle(parent as usize as std::ffi::c_ulong);
+    // Windows: SAFETY: `parent` is an `HWND` (`ParentView::new`) that stays
+    // valid until `gui.destroy`, as on macOS; the plugin only adds a child
+    // window to it.
+    #[cfg(windows)]
+    let window = unsafe { Window::from_win32_hwnd(parent) };
     // SAFETY: as above; the view (and so the window handle) is valid until
     // `gui.destroy`.
     unsafe { gui.set_parent(plugin, window) }

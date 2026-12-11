@@ -56,7 +56,7 @@ pub struct ClapInstance {
     /// point, [`PluginEditor::set_scale`]).
     scale: f64,
     /// Physical pixels per point of the open editor's sizes: its scale on
-    /// a physical-pixel window API (X11), 1 on a logical one (Cocoa).
+    /// a physical-pixel window API (X11, Win32), 1 on a logical one (Cocoa).
     gui_scale: f64,
     /// The open editor's window size in the API's units, as last opened,
     /// resized or followed: a request that fails goes back to it.
@@ -458,12 +458,14 @@ impl PluginInstance for ClapInstance {
 
 /// The window API CLAP editors embed with here: Cocoa on macOS, X11 on
 /// Linux (under Wayland through XWayland; CLAP has no embedded Wayland
-/// API). `None` elsewhere.
+/// API), Win32 on Windows. `None` elsewhere.
 pub fn editor_api() -> Option<GuiApiType<'static>> {
     if cfg!(target_os = "macos") {
         Some(GuiApiType::COCOA)
     } else if cfg!(target_os = "linux") {
         Some(GuiApiType::X11)
+    } else if cfg!(windows) {
+        Some(GuiApiType::WIN32)
     } else {
         None
     }

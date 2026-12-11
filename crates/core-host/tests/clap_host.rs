@@ -323,14 +323,11 @@ fn a_hard_realtime_plugin_is_not_switched() {
 }
 
 /// Without unix descriptors (Windows) the host offers timers alone: the
-/// timer kind's timers tick through the app's pump, and it has no posix-fd
-/// extension to register a descriptor with.
+/// timer kind's timers tick through the app's pump.
 #[cfg(not(unix))]
 #[test]
 fn without_descriptors_timers_tick_through_the_pump() {
-    use test_plugins::{
-        PARAM_FD_REGISTER, PARAM_LAST_RESULT, PARAM_TIMER_FIRES, PARAM_TIMER_REGISTER,
-    };
+    use test_plugins::{PARAM_LAST_RESULT, PARAM_TIMER_FIRES, PARAM_TIMER_REGISTER};
     let mut p = load("vizdaw.test.timer");
     let p = p.as_mut();
     let cmd = |p: &mut dyn core_host::PluginInstance, id: u32, value: f64| {
@@ -340,11 +337,6 @@ fn without_descriptors_timers_tick_through_the_pump() {
     };
     let t = cmd(p, PARAM_TIMER_REGISTER, 0.0);
     assert!(t >= 0.0, "a timer id");
-    assert_eq!(
-        cmd(p, PARAM_FD_REGISTER, 5.0 * 8.0 + 1.0),
-        0.0,
-        "no posix-fd"
-    );
     for _ in 0..3 {
         core_host::run_loop_pump();
     }
@@ -352,4 +344,23 @@ fn without_descriptors_timers_tick_through_the_pump() {
         .param_value(ParamId(u64::from(PARAM_TIMER_FIRES) + t as u64))
         .unwrap();
     assert_eq!(fires, 3.0, "a period-0 timer fires once per pump");
+}
+
+/// Windows hosts have no unix descriptors to offer: the timer kind asks
+/// for `clap.posix-fd-support` by its id and gets null, while
+/// `clap.timer-support` is there.
+#[cfg(windows)]
+#[test]
+fn windows_hosts_offer_no_posix_fd_extension() {
+    use test_plugins::{PARAM_HOST_EXTENSION, PARAM_LAST_RESULT};
+    let mut p = load("vizdaw.test.timer");
+    let p = p.as_mut();
+    let mut ask = |ext: f64| {
+        p.set_params(&[(ParamId(u64::from(PARAM_HOST_EXTENSION)), ext)])
+            .unwrap();
+        p.param_value(ParamId(u64::from(PARAM_LAST_RESULT)))
+            .unwrap()
+    };
+    assert_eq!(ask(0.0), 0.0, "clap.posix-fd-support is null");
+    assert_eq!(ask(1.0), 1.0, "clap.timer-support is offered");
 }

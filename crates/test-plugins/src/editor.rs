@@ -73,7 +73,10 @@ impl Default for Editor {
 }
 
 fn supported(cfg: &GuiConfiguration) -> bool {
-    !cfg.is_floating && (cfg.api_type == GuiApiType::COCOA || cfg.api_type == GuiApiType::X11)
+    !cfg.is_floating
+        && (cfg.api_type == GuiApiType::COCOA
+            || cfg.api_type == GuiApiType::X11
+            || cfg.api_type == GuiApiType::WIN32)
 }
 
 /// Appends `line` to `<bundle>.log`, when the bundle path is known.

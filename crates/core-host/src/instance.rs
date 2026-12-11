@@ -71,8 +71,23 @@ pub enum OfflineRender {
     Refused,
 }
 
+/// The native window system plug-in editors embed in here: `"cocoa"` on
+/// macOS, `"x11"` on Linux (also under XWayland), `"win32"` on Windows, and
+/// `""` elsewhere. A [`ParentView`] is that system's view.
+pub fn editor_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cocoa"
+    } else if cfg!(target_os = "linux") {
+        "x11"
+    } else if cfg!(windows) {
+        "win32"
+    } else {
+        ""
+    }
+}
+
 /// The native view an editor attaches to: an `NSView *` on macOS, an X11
-/// window ID (cast to a pointer) on Linux.
+/// window ID (cast to a pointer) on Linux, an `HWND` on Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParentView(pub(crate) *mut c_void);
 
@@ -80,8 +95,9 @@ impl ParentView {
     /// Wraps the native parent view.
     ///
     /// # Safety
-    /// `view` must be a valid `NSView *` on macOS, or an X11 window ID on
-    /// Linux, that stays alive until the editor it is passed to is closed.
+    /// `view` must be a valid `NSView *` on macOS, an X11 window ID on
+    /// Linux, or an `HWND` on Windows, that stays alive until the editor it
+    /// is passed to is closed.
     pub unsafe fn new(view: *mut c_void) -> ParentView {
         ParentView(view)
     }

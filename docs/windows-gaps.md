@@ -67,30 +67,30 @@ showed 212 ignored on Windows.
 | `non_regular_files_are_refused_promptly` | `core-ffi/tests/media_pool.rs:1045` | makes a FIFO with mkfifo; Windows has no FIFOs | None: Windows has no FIFOs or device files |
 | `an_unreadable_recorded_folder_is_never_removed` | `core-ffi/tests/record.rs:2206` | makes an unreadable folder with Unix permission bits | Tests (with approach B): an ACL twin |
 | `a_failed_save_at_stop_is_reported_and_keeps_the_take` | `core-ffi/tests/record.rs:3482` | makes a read-only package with Unix permission bits | Tests (with approach B): an ACL twin |
-| `the_editor_opens_at_its_size_in_points_with_the_scale_set_before_the_parent` | `core-host/tests/clap_editor.rs:79` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Editors |
-| `without_a_scale_the_editor_opens_at_scale_one_and_bad_scales_count_as_one` | `core-host/tests/clap_editor.rs:102` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Editors |
-| `resize_takes_and_returns_points` | `core-host/tests/clap_editor.rs:127` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Editors |
-| `a_new_scale_applies_at_the_next_open` | `core-host/tests/clap_editor.rs:148` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Editors |
-| `a_resizable_editors_request_is_clamped_set_and_reported_once_in_points` | `core-host/tests/clap_editor.rs:174` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Editors |
-| `a_fixed_editors_request_is_reported_as_asked_without_set_size` | `core-host/tests/clap_editor.rs:207` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Editors |
-| `a_request_that_fails_at_idle_restores_the_windows_size` | `core-host/tests/clap_editor.rs:232` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Editors |
-| `requests_without_an_open_editor_are_refused_or_dropped` | `core-host/tests/clap_editor.rs:256` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Editors |
-| `unregister_calls_during_destroy_are_accepted` | `core-host/tests/clap_editor.rs:303` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Editors |
-| `only_test_view_has_an_editor_and_asking_keeps_no_view_alive` | `core-host/tests/vst3_editor.rs:70` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `a_view_that_supports_no_platform_type_is_no_editor` | `core-host/tests/vst3_editor.rs:90` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `the_editor_opens_at_its_size_in_points_with_the_scale_before_attached_on_linux_only` | `core-host/tests/vst3_editor.rs:103` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `without_a_scale_and_with_bad_scales_the_editor_opens_at_scale_one` | `core-host/tests/vst3_editor.rs:129` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `resize_goes_through_check_size_constraint_and_on_size_in_points` | `core-host/tests/vst3_editor.rs:150` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `a_fixed_size_view_keeps_its_size_and_gets_no_on_size_from_a_user_resize` | `core-host/tests/vst3_editor.rs:173` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `a_resize_view_inside_attached_is_reported_at_the_next_idle_and_answered_with_on_size` | `core-host/tests/vst3_editor.rs:185` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `a_resize_view_after_open_is_reported_and_the_latest_wins` | `core-host/tests/vst3_editor.rs:204` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `a_resize_asked_before_close_is_not_reported_after_it` | `core-host/tests/vst3_editor.rs:224` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `close_removes_clears_the_frame_and_releases_the_view_in_order_and_reopens` | `core-host/tests/vst3_editor.rs:237` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `opening_an_open_editor_again_closes_the_first_view` | `core-host/tests/vst3_editor.rs:264` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `a_failed_attached_leaves_no_view_and_no_frame` | `core-host/tests/vst3_editor.rs:279` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `dropping_an_open_editor_releases_the_view_before_the_controller_terminates` | `core-host/tests/vst3_editor.rs:301` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `a_new_scale_applies_at_the_next_open` | `core-host/tests/vst3_editor.rs:323` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
-| `sdk_again_has_an_editor_and_the_note_expression_synth_has_none` | `core-host/tests/vst3_editor.rs:353` | needs a VST3 editor: no Windows (HWND) view embedding yet | Editors |
+| `the_editor_opens_at_its_size_in_points_with_the_scale_set_before_the_parent` | `core-host/tests/clap_editor.rs:79` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Done (Task 11): runs on Windows |
+| `without_a_scale_the_editor_opens_at_scale_one_and_bad_scales_count_as_one` | `core-host/tests/clap_editor.rs:102` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Done (Task 11): runs on Windows |
+| `resize_takes_and_returns_points` | `core-host/tests/clap_editor.rs:127` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Done (Task 11): runs on Windows |
+| `a_new_scale_applies_at_the_next_open` | `core-host/tests/clap_editor.rs:148` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Done (Task 11): runs on Windows |
+| `a_resizable_editors_request_is_clamped_set_and_reported_once_in_points` | `core-host/tests/clap_editor.rs:174` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Done (Task 11): runs on Windows |
+| `a_fixed_editors_request_is_reported_as_asked_without_set_size` | `core-host/tests/clap_editor.rs:207` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Done (Task 11): runs on Windows |
+| `a_request_that_fails_at_idle_restores_the_windows_size` | `core-host/tests/clap_editor.rs:232` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Done (Task 11): runs on Windows |
+| `requests_without_an_open_editor_are_refused_or_dropped` | `core-host/tests/clap_editor.rs:256` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Done (Task 11): runs on Windows |
+| `unregister_calls_during_destroy_are_accepted` | `core-host/tests/clap_editor.rs:303` | needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet | Done (Task 11): runs on Windows |
+| `only_test_view_has_an_editor_and_asking_keeps_no_view_alive` | `core-host/tests/vst3_editor.rs:70` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `a_view_that_supports_no_platform_type_is_no_editor` | `core-host/tests/vst3_editor.rs:90` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `the_editor_opens_at_its_size_in_points_with_the_scale_before_attached_on_linux_and_windows` (was `…_on_linux_only`) | `core-host/tests/vst3_editor.rs:103` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `without_a_scale_and_with_bad_scales_the_editor_opens_at_scale_one` | `core-host/tests/vst3_editor.rs:129` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `resize_goes_through_check_size_constraint_and_on_size_in_points` | `core-host/tests/vst3_editor.rs:150` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `a_fixed_size_view_keeps_its_size_and_gets_no_on_size_from_a_user_resize` | `core-host/tests/vst3_editor.rs:173` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `a_resize_view_inside_attached_is_reported_at_the_next_idle_and_answered_with_on_size` | `core-host/tests/vst3_editor.rs:185` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `a_resize_view_after_open_is_reported_and_the_latest_wins` | `core-host/tests/vst3_editor.rs:204` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `a_resize_asked_before_close_is_not_reported_after_it` | `core-host/tests/vst3_editor.rs:224` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `close_removes_clears_the_frame_and_releases_the_view_in_order_and_reopens` | `core-host/tests/vst3_editor.rs:237` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `opening_an_open_editor_again_closes_the_first_view` | `core-host/tests/vst3_editor.rs:264` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `a_failed_attached_leaves_no_view_and_no_frame` | `core-host/tests/vst3_editor.rs:279` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `dropping_an_open_editor_releases_the_view_before_the_controller_terminates` | `core-host/tests/vst3_editor.rs:301` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `a_new_scale_applies_at_the_next_open` | `core-host/tests/vst3_editor.rs:323` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
+| `sdk_again_has_an_editor_and_the_note_expression_synth_has_none` | `core-host/tests/vst3_editor.rs:353` | needs a VST3 editor: no Windows (HWND) view embedding yet | Done (Task 11): runs on Windows |
 | `class_ids_are_32_upper_case_hex_digits` | `core-host/tests/vst3_scan.rs:96` | macOS/Linux byte layout; Windows: class_ids_are_spelled_as_the_sdk_spells_them | None: covered by its Windows twin |
 | `search_paths_are_the_standard_vst3_folders` | `core-host/tests/vst3_scan.rs:310` | the macOS and Linux folders; Windows has windows_folders_follow_the_specs | None: covered by its Windows twin |
 | `external_media` | `core-io/tests/dawproject_limits.rs:1296` | makes a FIFO with mkfifo; Windows has no FIFOs | Tests (with approach B): split the FIFO case out so the rest runs on Windows |
@@ -156,9 +156,9 @@ step 1; those with a Windows twin got it in Tasks 2 to 7.
 | `delete_skips_open_songs_and_symlinks` | `core-ffi/src/stand_ins.rs:159` | 1 | Unix symlinks | Tests (with approach B): a link twin (Developer Mode) |
 | `hostile_entries_are_skipped` | `core-ffi/src/stand_ins.rs:178` | 1 | FIFOs and Unix symlinks | Tests (with approach B): split the link cases out |
 | `a_linked_untitled_folder_is_refused` | `core-ffi/src/stand_ins.rs:203` | 1 | Unix symlinks | Tests (with approach B): a link twin (Developer Mode) |
-| `mod tests` | `core-ffi/src/editor.rs:176` | 2 | the Unix run loop under the editors | Editors |
+| `mod tests` | `core-ffi/src/editor.rs:176` | 2 | the Unix run loop under the editors | None: the Unix fd run loop; Windows has timers only, tested by `a_clap_timer_fires_from_run_loop_pump` |
 | `verify_private_dir_refuses_a_world_readable_dir` | `core-fsafe/tests/fsafe.rs:196` | 1 | Unix mode bits | None: platform-specific; the Windows twin is `verify_private_dir_refuses_an_extra_ace` |
-| the whole file | `core-host/tests/run_loop.rs:1` | 9 | the Unix fd run loop the editors use | Editors |
+| the whole file | `core-host/tests/run_loop.rs:1` | 9 | the Unix fd run loop the editors use | None: the Unix fd run loop; Windows has timers only, tested by `a_clap_timer_fires_from_run_loop_pump` |
 | the whole file | `core-host/tests/clap_gui_linux.rs:1` | 2 | Linux editors (X11) | None: macOS or Linux only |
 | `a_mac_bundle_runs_contents_macos_named_by_its_plist` | `core-host/tests/vst3_scan.rs:128` | 1 | the macOS bundle layout | None: macOS or Linux only |
 | `a_mac_bundle_executable_is_read_from_binary_and_escaped_plists` | `core-host/tests/vst3_scan.rs:166` | 1 | the macOS bundle layout | None: macOS or Linux only |
@@ -169,11 +169,11 @@ step 1; those with a Windows twin got it in Tasks 2 to 7.
 | `the_default_catalog_path_is_under_home` | `core-host/tests/catalog_path.rs:10` | 1 | HOME | None: platform-specific; the Windows twin is `the_default_catalog_path_is_under_local_app_data` |
 | `on_macos_resize_requests_are_accepted_and_reported_in_points` | `core-host/tests/clap_editor.rs:286` | 1 | the macOS editor | None: macOS or Linux only |
 | the whole file | `core-host/tests/vst3_gui_linux.rs:1` | 3 | Linux editors (X11) | None: macOS or Linux only |
-| `ready_descriptors_get_the_events_they_asked_for` | `core-host/src/run_loop.rs:561` | 1 | the Unix fd run loop the editors use | Editors |
-| `poll_results_map_to_clap_flags` | `core-host/src/run_loop.rs:585` | 1 | the Unix fd run loop the editors use | Editors |
-| `a_descriptor_found_closed_is_told_once` | `core-host/src/run_loop.rs:602` | 1 | the Unix fd run loop the editors use | Editors |
+| `ready_descriptors_get_the_events_they_asked_for` | `core-host/src/run_loop.rs:561` | 1 | the Unix fd run loop the editors use | None: the Unix fd run loop; Windows has timers only, tested by `a_clap_timer_fires_from_run_loop_pump` |
+| `poll_results_map_to_clap_flags` | `core-host/src/run_loop.rs:585` | 1 | the Unix fd run loop the editors use | None: the Unix fd run loop; Windows has timers only, tested by `a_clap_timer_fires_from_run_loop_pump` |
+| `a_descriptor_found_closed_is_told_once` | `core-host/src/run_loop.rs:602` | 1 | the Unix fd run loop the editors use | None: the Unix fd run loop; Windows has timers only, tested by `a_clap_timer_fires_from_run_loop_pump` |
 | `mod tests` | `core-host/src/scan.rs:500` | 4 | the scan helper is run with `sh` (a Unix shell) | Tests (with approach B): a Windows helper twin |
-| `mod run_loop_side` | `core-host/src/vst3/editor.rs:702` | 2 | the Unix fd run loop the VST3 editors use | Editors |
+| `mod run_loop_side` | `core-host/src/vst3/editor.rs:702` | 2 | the Unix fd run loop the VST3 editors use | None: the Unix fd run loop; Windows has timers only, tested by `a_clap_timer_fires_from_run_loop_pump` |
 | `symlink_destinations` | `core-io/tests/base.rs:355` | 1 | Unix symlinks | Tests (with approach B): a link twin (Developer Mode) |
 | `links_are_not_followed` | `core-io/tests/stems_folder.rs:297` | 1 | Unix symlinks | Tests (with approach B): a link twin (Developer Mode) |
 | `a_fifo_is_not_a_regular_file` | `core-io/tests/stems_folder.rs:322` | 1 | a FIFO | None: Windows has no FIFOs |
@@ -227,7 +227,7 @@ overwrite on Mac or Linux; each says what Windows does today.
 | A `vizdaw-mcp` `server.rs` Windows test leaves `VIZDAW_LOCAL_APP_DATA` pointing at a deleted temp folder | Test cleanup | Only later tests in the same process could see it; none reads it. | Tests (with approach B) |
 | `VIZDAW_LOCAL_APP_DATA` also moves the user CLAP folder | Docs | Intended for test isolation; document it beside the variable. | Tests (with approach B) |
 | `CLAP_PATH` is read on Windows only | Known limit (Mac, Linux) | The Windows plug-in folders follow the CLAP spec, which names `CLAP_PATH`; macOS and Linux keep today's folders. | None (Mac and Linux unchanged by step 1) |
-| `clap_host`'s "no POSIX fd" assertion is vacuous on Windows | Test gap | The test plug-in's non-Unix `fd_call` never asks. | Editors |
+| `clap_host`'s "no POSIX fd" assertion is vacuous on Windows | Test gap | **Done in Task 11**: the timer kind asks the host for `clap.posix-fd-support` by its id (`PARAM_HOST_EXTENSION`) and gets null, while `clap.timer-support` is there. Test `windows_hosts_offer_no_posix_fd_extension`. | Done |
 | `windows_arch_dir` is written twice (`core-host` and `test-plugins`) | Cleanup | Add cross-reference comments, or share it. | Tests (with approach B) |
 | A file-wide `allow(clippy::unnecessary_cast)` on Windows in the VST3 `ffi.rs` and `processor.rs` | Cleanup | Narrow it to the constants that need it. | Tests (with approach B) |
 | Windows tests leave plug-in DLL temp folders | Test cleanup | A loaded DLL is never unloaded, so its folder can't be removed while the test runs. | Tests (with approach B) |
