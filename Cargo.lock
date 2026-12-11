@@ -1401,6 +1401,7 @@ dependencies = [
  "crossbeam-queue",
  "libc",
  "libloading",
+ "platform-windows",
  "rtrb",
  "serde",
  "serde_json",
@@ -1408,6 +1409,7 @@ dependencies = [
  "test-plugins",
  "thiserror 2.0.21",
  "vst3",
+ "windows-sys",
  "x11rb",
 ]
 
@@ -6050,6 +6052,7 @@ dependencies = [
  "libc",
  "libloading",
  "vst3",
+ "windows-sys",
  "x11rb",
 ]
 

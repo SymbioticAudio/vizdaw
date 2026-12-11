@@ -6,7 +6,8 @@
 //! - [`mark_main_thread`] and [`is_main_thread`]: Windows has no "main
 //!   thread" of its own to ask about, so the app records it at startup.
 //! - [`open::open_with_default`]: opens a file with the app Windows chose for it.
-//! - [`window::show_error`]: a message box for a failure before any window.
+//! - [`window::show_error`]: a message box for a failure before any window;
+//!   [`window::create_container`] and the rest: the plug-in editor's container.
 //! - [`utc_offset_at`]: the local time zone's offset at an instant.
 //!
 //! - [`clock`], [`rt`] and [`permission`]: the QPC clock, MMCSS workers and

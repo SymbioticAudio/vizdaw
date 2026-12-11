@@ -25,5 +25,14 @@ libc = "0.2"
 # The GUI kind's X11 editor (pure Rust connection, no libxcb).
 x11rb = "0.13"
 
+[target.'cfg(windows)'.dependencies]
+# The GUI kind's Win32 editor and the test VST3 view's Win32 variant.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [dev-dependencies]
 clack-host = "0.2"
