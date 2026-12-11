@@ -60,6 +60,8 @@ pub(crate) struct Walk<'a> {
     range: (Tick, Tick),
     lengths: Lengths,
     stack: Vec<SeqId>,
+    /// The top sequence's end, where a point still plays (`flatten`).
+    song_end: Option<Tick>,
     pub(crate) out: Vec<ResolvedEvent>,
 }
 
@@ -77,6 +79,7 @@ impl<'a> Walk<'a> {
             range,
             lengths: Lengths::default(),
             stack: Vec::new(),
+            song_end: None,
             out: Vec::new(),
         }
     }
@@ -156,7 +159,13 @@ impl<'a> Walk<'a> {
                 // A reference that starts before the window still plays the
                 // part of it that falls inside.
                 let is_ref = matches!(e.body, EventBody::Reference { .. });
-                if (lt < lw.0 && !is_ref) || lt >= lw.1 {
+                // A point on the song's end is its last event and plays;
+                // nothing else at a window's end does.
+                let at_song_end = lt == lw.1
+                    && self.stack.len() == 1
+                    && self.song_end == Some(lt)
+                    && e.body.is_point();
+                if (lt < lw.0 && !is_ref) || (lt >= lw.1 && !at_song_end) {
                     continue;
                 }
                 path.push(PathStep {
@@ -321,7 +330,9 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// Flattens `seq` over its playing window `[-start_offset, length)`,
+/// Flattens `seq` over its playing window `[-start_offset, length)`, a
+/// point event (no length, [`EventBody::is_point`]) of its own lanes at
+/// `length` too (a derived length ends at a last point on a barline),
 /// keeping events whose absolute tick is in `range` (all when `None`) and
 /// visible through `filter`. Events are ordered by tick (stable).
 pub fn flatten(
@@ -338,6 +349,7 @@ pub fn flatten(
         filter,
         range.unwrap_or((Tick::MIN, Tick::MAX)),
     );
+    w.song_end = Some(len);
     let mut path = Vec::new();
     w.sequence(s, Tick::ZERO, (-s.start_offset, len), 0, &mut path);
     let mut out = w.out;

@@ -233,7 +233,8 @@ pub(crate) fn source<'a>(
             }
             let is_ref = matches!(e.body, EventBody::Reference { .. });
             let outside = match lt.0.checked_add(l.play_shift.0) {
-                Some(lt) => (lt < lo && !is_ref) || lt >= len,
+                // A point on the end plays (`flatten`).
+                Some(lt) => (lt < lo && !is_ref) || lt > len || (lt == len && !e.body.is_point()),
                 None => true,
             };
             if outside {
