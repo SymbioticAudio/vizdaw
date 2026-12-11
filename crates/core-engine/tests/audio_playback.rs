@@ -570,6 +570,29 @@ fn a_locate_past_a_region_keeps_its_loop_seam() {
     );
 }
 
+/// The proptest case cae4a85c (`streamed_render_equals_cached_render`):
+/// a region crossing the loop start, played inside the loop, then a
+/// locate 395 frames before the loop end. The disk planned the wrap's
+/// window from the loop start 3 s on (more than a voice's 2 s ring) on
+/// the voice holding the seam, which slid past the loop start: the wrap
+/// played silence where the cached render played the region.
+#[test]
+fn a_locate_near_the_loop_end_keeps_the_loop_start() {
+    // Region at beat 4 for 7 beats and a frame; loop beats 7 to 12.
+    let lp = Some((7 * QF, 12 * QF));
+    let (a, b, faults) = both(&[(4, 0, 168_001)], lp, &[(0, 182_787), (0, 671_605)]);
+    // 671_605 wraps to 287_605, 395 frames before the loop end, after
+    // the first step's 4 blocks.
+    let wrap = 4 * BLOCK as usize + (12 * QF - 671_605 % (16 * QF)) as usize;
+    assert!(a[wrap] != 0.0, "the cached render plays the region there");
+    assert_eq!(a, b);
+    assert!(
+        !faults.contains(Faults::STREAM_UNDERRUN),
+        "{:?}",
+        faults.names()
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(16)))]
 
