@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
-use vizdaw_ffi::events::{EventKindRow, PerNoteKindRow};
+use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, PerNoteKindRow};
 use vizdaw_ffi::mixer::DestRow;
 use vizdaw_ffi::selection::SelectionRow;
 
@@ -380,8 +380,33 @@ impl DocumentModel {
                 }
             }
         }
+        // Which plug-in parameters take whole steps only (no curves); read
+        // only when the list shows parameter automation.
+        let shows_params = rows.iter().any(|r| {
+            r.event()
+                .and_then(|e| e.automation)
+                .is_some_and(|a| matches!(a.target, AutomationTargetRow::PluginParam { .. }))
+        });
+        let stepped_targets = if shows_params {
+            self.automation_targets()
+                .names
+                .params
+                .iter()
+                .flat_map(|(slot, ps)| {
+                    ps.iter()
+                        .filter(|p| p.stepped)
+                        .map(|p| AutomationTargetRow::PluginParam {
+                            slot: *slot,
+                            param: p.id,
+                        })
+                })
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let session = self.session.clone();
         let context = ListContext {
+            stepped_targets,
             seq,
             meter: info.as_ref().map(|i| i.meter.clone()).unwrap_or_default(),
             info,

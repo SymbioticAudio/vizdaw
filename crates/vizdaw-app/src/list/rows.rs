@@ -8,12 +8,13 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use vizdaw_ffi::edit::{LaneRef, ViewFilterRow};
 use vizdaw_ffi::events::{
-    EventKindRow, EventRow, MarkerRow, MeterEntryRow, PerNoteKindRow, PerNotePoint,
-    SegmentShapeRow, SequenceInfo, TempoPointRow, TextKindRow,
+    AutomationTargetRow, EventKindRow, EventRow, MarkerRow, MeterEntryRow, PerNoteKindRow,
+    PerNotePoint, SegmentShapeRow, SequenceInfo, TempoPointRow, TextKindRow,
 };
 
 use super::format::{Bbu, DurationText, KeyName, PitchName, Smpte, ValueResolution};
 use crate::arrangement::{bar_at, beat_ticks};
+use crate::automation_lane::can_curve;
 use crate::strip_chart::{percent, short_title};
 
 /// What a list row is: an event kind or a sequence map entry. `ui.json`
@@ -289,13 +290,14 @@ pub enum ListColumn {
     Dest,
     Data1,
     Data2,
+    Shape,
     Release,
     Smpte,
     Mute,
 }
 
 impl ListColumn {
-    pub const ALL: [ListColumn; 11] = [
+    pub const ALL: [ListColumn; 12] = [
         ListColumn::Position,
         ListColumn::End,
         ListColumn::Duration,
@@ -304,6 +306,7 @@ impl ListColumn {
         ListColumn::Dest,
         ListColumn::Data1,
         ListColumn::Data2,
+        ListColumn::Shape,
         ListColumn::Release,
         ListColumn::Smpte,
         ListColumn::Mute,
@@ -319,6 +322,7 @@ impl ListColumn {
             ListColumn::Dest => "Destination",
             ListColumn::Data1 => "Data 1",
             ListColumn::Data2 => "Data 2",
+            ListColumn::Shape => "Shape",
             ListColumn::Release => "Release",
             ListColumn::Smpte => "SMPTE",
             ListColumn::Mute => "Mute",
@@ -368,7 +372,12 @@ impl ListColumns {
         if lanes > 1 {
             c.push(ListColumn::Lane);
         }
-        c.extend([ListColumn::Dest, ListColumn::Data1, ListColumn::Data2]);
+        c.extend([
+            ListColumn::Dest,
+            ListColumn::Data1,
+            ListColumn::Data2,
+            ListColumn::Shape,
+        ]);
         if self.release {
             c.push(ListColumn::Release);
         }
@@ -643,6 +652,8 @@ pub struct ListContext {
     pub fps: u32,
     pub values: ValueResolution,
     pub tick_at_seconds: TickAtSeconds,
+    /// Plug-in parameters that take whole steps only: no curves.
+    pub stepped_targets: std::collections::HashSet<AutomationTargetRow>,
 }
 
 impl fmt::Debug for ListContext {
@@ -667,6 +678,7 @@ impl ListContext {
             fps: 30,
             values: ValueResolution::Midi1,
             tick_at_seconds: Arc::new(|_| None),
+            stepped_targets: Default::default(),
         }
     }
 
@@ -674,6 +686,58 @@ impl ListContext {
     pub fn beat(&self, tick: i64) -> i64 {
         beat_ticks(&bar_at(tick, &self.meter).meter)
     }
+}
+
+/// A shape as the Shape column shows it: `straight`, `hold`, `ease in 500`,
+/// `ease out 750`, `s-curve 500`.
+pub fn shape_text(s: SegmentShapeRow) -> String {
+    match s {
+        SegmentShapeRow::Straight => "straight".into(),
+        SegmentShapeRow::Hold => "hold".into(),
+        SegmentShapeRow::EaseIn { bend } => format!("ease in {bend}"),
+        SegmentShapeRow::EaseOut { bend } => format!("ease out {bend}"),
+        SegmentShapeRow::SCurve { bend } => format!("s-curve {bend}"),
+    }
+}
+
+/// Typed shape text: one of the words of [`shape_text`], a bend (1 to 1000)
+/// after a curved one, 500 when left out.
+pub fn parse_shape(t: &str) -> ParsedShape {
+    let lower = t.to_lowercase();
+    let mut words: Vec<&str> = lower.split_whitespace().collect();
+    let bend = match words.last().and_then(|w| w.parse::<i64>().ok()) {
+        Some(n) => {
+            words.pop();
+            Some(n)
+        }
+        None => None,
+    };
+    let curved = |make: fn(u16) -> SegmentShapeRow| match bend {
+        None => ParsedShape::Shape(make(500)),
+        Some(n) if (1..=1000).contains(&n) => ParsedShape::Shape(make(n as u16)),
+        Some(_) => ParsedShape::BadBend,
+    };
+    match words.as_slice() {
+        ["straight"] | ["linear"] if bend.is_none() => {
+            ParsedShape::Shape(SegmentShapeRow::Straight)
+        }
+        ["hold"] if bend.is_none() => ParsedShape::Shape(SegmentShapeRow::Hold),
+        ["ease", "in"] | ["easein"] => curved(|bend| SegmentShapeRow::EaseIn { bend }),
+        ["ease", "out"] | ["easeout"] => curved(|bend| SegmentShapeRow::EaseOut { bend }),
+        ["s-curve"] | ["scurve"] | ["s", "curve"] => {
+            curved(|bend| SegmentShapeRow::SCurve { bend })
+        }
+        _ => ParsedShape::NotAShape,
+    }
+}
+
+/// What typed shape text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParsedShape {
+    Shape(SegmentShapeRow),
+    /// A curved shape with a bend outside 1 to 1000.
+    BadBend,
+    NotAShape,
 }
 
 /// Cell text, editability and the row summary.
@@ -747,6 +811,7 @@ impl ListText {
             },
             ListColumn::Data1 => Self::data1(r, c),
             ListColumn::Data2 => Self::data2(r, c),
+            ListColumn::Shape => Self::shape(r),
             ListColumn::Release => match r.event() {
                 Some(e) if e.kind == EventKindRow::Note => {
                     c.values.velocity(e.release_velocity).to_string()
@@ -800,14 +865,25 @@ impl ListText {
         }
     }
 
+    /// The curve after an automation or tempo point.
+    fn shape(r: &ListRow) -> String {
+        match &r.source {
+            ListSource::Tempo { point, .. } => shape_text(point.shape),
+            ListSource::Event { row: e, .. } if e.kind == EventKindRow::Automation => e
+                .automation
+                .map(|a| shape_text(a.shape))
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
     fn data2(r: &ListRow, c: &ListContext) -> String {
         match &r.source {
-            ListSource::Tempo { point, .. } => if point.shape != SegmentShapeRow::Hold {
-                "ramp"
-            } else {
-                "jump"
-            }
-            .into(),
+            ListSource::Tempo { point, .. } => match point.shape {
+                SegmentShapeRow::Straight => "ramp".into(),
+                SegmentShapeRow::Hold => "jump".into(),
+                curve => shape_text(curve),
+            },
             ListSource::Meter { entry, .. } => KeyName::name(entry.sharps, entry.minor),
             ListSource::Marker { marker, .. } => marker.name.clone(),
             ListSource::PerNote { .. } => match r.per_note() {
@@ -862,6 +938,7 @@ impl ListText {
             ListSource::Tempo { index, .. } | ListSource::Meter { index, .. } => {
                 col == ListColumn::Data1
                     || col == ListColumn::Data2
+                    || col == ListColumn::Shape
                     || (col == ListColumn::Position && *index > 0)
             }
             ListSource::Marker { .. } => col == ListColumn::Position || col == ListColumn::Data2,
@@ -883,6 +960,13 @@ impl ListText {
                     }
                     ListColumn::Dest => ListKind::from(e.kind).is_midi(),
                     ListColumn::Kind | ListColumn::Lane => false,
+                    // Switches and velocity scale take no curve; whether a
+                    // plug-in parameter is stepped is checked on commit.
+                    ListColumn::Shape => {
+                        e.kind == K::Automation
+                            && e.automation
+                                .is_some_and(|a| can_curve(Some(a.target), false))
+                    }
                     ListColumn::Data1 => matches!(
                         e.kind,
                         K::Note | K::PolyPressure | K::Cc | K::Program | K::Text

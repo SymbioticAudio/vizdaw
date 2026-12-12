@@ -60,7 +60,7 @@ fn rows_follow_the_target() {
     use ListColumn::*;
     assert_eq!(
         m.list_columns(),
-        [Position, Duration, Kind, Dest, Data1, Data2, Mute]
+        [Position, Duration, Kind, Dest, Data1, Data2, Shape, Mute]
     );
     m.open_detail(
         EditorTarget::Sequence { seq: 3 },

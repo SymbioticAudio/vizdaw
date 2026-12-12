@@ -11,8 +11,11 @@ use super::format::{
     Bbu, Bend14, DurationText, KeyName, PitchName, Smpte, UNITS_PER_BEAT, Value7, Velocity7,
     parse_position, trim_ws,
 };
-use super::rows::{ListColumn, ListContext, ListKind, ListRow, ListSource, ListText};
+use super::rows::{
+    ListColumn, ListContext, ListKind, ListRow, ListSource, ListText, ParsedShape, parse_shape,
+};
 use crate::arrangement::{PPQ, bar_at};
+use crate::automation_lane::can_curve;
 use crate::position::{swift_int, swift_uint};
 use crate::strip_chart::{parse_percent, v32};
 
@@ -236,7 +239,39 @@ impl ListEdit {
             }
             ListColumn::Data1 => Self::data1(t, e),
             ListColumn::Data2 => Self::data2(t, e, c),
+            ListColumn::Shape => Self::shape(t, e, c),
             ListColumn::Kind | ListColumn::Lane => Ok(ListChange::Unchanged),
+        }
+    }
+
+    /// An automation point's Shape cell: the curve after it.
+    fn shape(t: &str, e: &EventRow, c: &ListContext) -> Result<ListChange> {
+        let Some(a) = e.automation else {
+            return Ok(ListChange::Unchanged);
+        };
+        if !can_curve(Some(a.target), c.stepped_targets.contains(&a.target)) {
+            return refuse("This control takes no curves.");
+        }
+        let shape = Self::shape_word(t)?;
+        if shape == a.shape {
+            return Ok(ListChange::Unchanged);
+        }
+        Ok(event_edit(
+            EventEdit::SetShape {
+                events: vec![e.id],
+                shape,
+            },
+            e.tick,
+        ))
+    }
+
+    fn shape_word(t: &str) -> Result<SegmentShapeRow> {
+        match parse_shape(t) {
+            ParsedShape::Shape(s) => Ok(s),
+            ParsedShape::BadBend => refuse("A bend is 1 to 1000."),
+            ParsedShape::NotAShape => refuse(
+                "Type straight, hold, ease in, ease out or s-curve, then a bend of 1 to 1000.",
+            ),
         }
     }
 
@@ -517,8 +552,12 @@ impl ListEdit {
                 "ramp" if n.shape == SegmentShapeRow::Hold => n.shape = SegmentShapeRow::Straight,
                 "ramp" => {}
                 "jump" | "" => n.shape = SegmentShapeRow::Hold,
-                _ => return refuse("Type ramp or jump."),
+                other => match parse_shape(other) {
+                    ParsedShape::Shape(s) => n.shape = s,
+                    _ => return refuse("Type ramp or jump."),
+                },
             },
+            ListColumn::Shape => n.shape = Self::shape_word(t)?,
             _ => return Ok(ListChange::Unchanged),
         }
         if n == *p {

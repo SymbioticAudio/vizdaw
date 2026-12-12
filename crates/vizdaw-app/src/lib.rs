@@ -11,6 +11,7 @@ pub mod audio_editor;
 pub mod audio_format;
 pub mod audio_prefs;
 pub mod audition;
+pub mod automation_lane;
 pub mod automation_prefs;
 pub mod banners;
 pub mod bar_items;
