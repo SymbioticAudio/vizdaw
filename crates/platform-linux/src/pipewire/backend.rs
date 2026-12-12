@@ -84,7 +84,8 @@ fn asked_rate(cfg: &AudioConfig) -> Option<u32> {
 
 /// The output and the input to open: the default output or the one
 /// `cfg.device` names (by `node.name` or a unique description); with input,
-/// the one `cfg.input_device` names, never another, else the output's own.
+/// the one `cfg.input_device` names, never another, else the output's own or
+/// the default input ([`GraphModel::input_for`]).
 pub fn pick(
     graph: &GraphModel,
     cfg: &AudioConfig,
@@ -339,6 +340,8 @@ struct Stream<R: Render> {
     data: NonNull<FilterData<R>>,
     /// The default output is followed.
     follow: bool,
+    /// Input with no device chosen follows the default input.
+    follow_input: bool,
     /// `DeviceLost` was reported.
     lost: bool,
     /// A cycle may hold the renderer for good: nothing is ended, all is
@@ -444,6 +447,7 @@ impl<R: Render> PipeWireBackend<R> {
             filter,
             data,
             follow: cfg.device.is_none(),
+            follow_input: cfg.input_enabled && cfg.input_device.is_none(),
             lost: false,
             dead: false,
         };
@@ -532,6 +536,9 @@ impl<R: Render> PipeWireBackend<R> {
         }
         if alarms.default_changed.swap(false, Ordering::Relaxed) && stream.follow {
             events.push(BackendEvent::DefaultDeviceChanged);
+        }
+        if alarms.default_input_changed.swap(false, Ordering::Relaxed) && stream.follow_input {
+            events.push(BackendEvent::DefaultInputChanged);
         }
         let settled = stream.data().watch.settled(CHANGE_CYCLES);
         events.extend(changes(info, settled));
@@ -645,6 +652,8 @@ fn link<R: Render>(
     locked.with_state(|s| {
         s.watched = std::iter::once(out.id).chain(input.map(|i| i.id)).collect();
         s.follow = (stream.follow).then(|| out.uid.clone());
+        let linked = input.map(|i| i.uid.clone());
+        s.follow_input = (stream.follow_input).then(|| (out.uid.clone(), linked));
     });
     stream.data().watch.links_are_active();
     Ok(())

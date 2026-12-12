@@ -191,6 +191,11 @@ pub fn request_label(name: &str) -> Result<(String, String)> {
     Ok((title, label))
 }
 
+/// The most bytes of distinct plug-in state blobs the history holds across
+/// its past, present and future (each shared blob counted once). Past that,
+/// `trim` drops the oldest undo steps, keeping at least one.
+pub const HISTORY_BLOB_BUDGET: usize = 256 * 1024 * 1024;
+
 /// Undo/redo stacks plus the selection and the last modification.
 #[derive(Debug, Clone)]
 pub struct History {
@@ -213,6 +218,8 @@ pub struct History {
     request: Option<Request>,
     /// Whether steps now are Co-Producer's ([`History::set_acting`]).
     acting: bool,
+    /// [`HISTORY_BLOB_BUDGET`], unless a test set a smaller one.
+    blob_budget: usize,
 }
 
 impl History {
@@ -236,7 +243,14 @@ impl History {
             new_strip_eq_note: None,
             request: None,
             acting: false,
+            blob_budget: HISTORY_BLOB_BUDGET,
         }
+    }
+
+    /// Sets the blob budget (tests only, so they need not allocate 256 MiB).
+    #[doc(hidden)]
+    pub fn set_blob_budget_for_tests(&mut self, bytes: usize) {
+        self.blob_budget = bytes;
     }
 
     /// The EQ every new strip but master gets (plan 6g Rulings 5, 6; plan
@@ -425,6 +439,26 @@ impl History {
             let excess = self.past.len() - depth;
             self.past.drain(..excess);
         }
+        // The byte budget: drop the oldest undo steps while the distinct
+        // blobs held are over it, but keep one step. Redo steps stay.
+        while self.past.len() > 1 && self.blob_bytes() > self.blob_budget {
+            self.past.remove(0);
+        }
+    }
+
+    /// The bytes of distinct state blobs (by `Arc` pointer) across the past,
+    /// present and future versions.
+    fn blob_bytes(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0usize;
+        for v in self.past.iter().chain([&self.present]).chain(&self.future) {
+            for blob in v.doc.state_arcs() {
+                if seen.insert(std::sync::Arc::as_ptr(blob).cast::<u8>()) {
+                    total = total.saturating_add(blob.len());
+                }
+            }
+        }
+        total
     }
 
     /// Applies a command. On error nothing changes; a command that changes

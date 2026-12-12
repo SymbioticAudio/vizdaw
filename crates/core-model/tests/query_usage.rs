@@ -123,6 +123,35 @@ fn derived_length_rounds_up_to_a_barline() {
     assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(PPQ * 3));
 }
 
+/// A point (an event with no length) on a barline ends a derived length
+/// on itself, and still plays: the song keeps its length and `flatten`
+/// (playback, export, merge) keeps the point at the end. A note there
+/// rounds the length up instead.
+#[test]
+fn point_event_on_the_song_end_plays() {
+    use core_model::query::flatten;
+    use core_model::selection::ViewFilter;
+    let cc = EventSpec::new(Tick(PPQ * 4), EventBody::Cc { index: 7, value: 1 });
+    let d = insert(&base(), 0, 0, vec![cc]);
+    assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(PPQ * 4));
+    let played = |d: &Document| -> Vec<Tick> {
+        flatten(d, SeqId(0), None, &ViewFilter::default())
+            .unwrap()
+            .map(|r| r.tick)
+            .collect()
+    };
+    assert_eq!(played(&d), vec![Tick(PPQ * 4)]);
+    // Only on the song's own end: a locked length before it still cuts it.
+    let short = run(
+        &d,
+        Command::Sequence(SequenceCmd::SetLength {
+            seq: SeqId(0),
+            length: SeqLength::Locked(Tick(PPQ * 2)),
+        }),
+    );
+    assert_eq!(played(&short), Vec::<Tick>::new());
+}
+
 #[test]
 fn lane_length_counts_even_when_empty() {
     let d = run(
