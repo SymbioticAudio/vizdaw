@@ -550,6 +550,7 @@ Added after the owner asked that each new feature be reachable by the Co-Produce
 - `ui.automation_lane` with `track`, `target` (same target syntax as `automation.write`) and optional `on` → opens or closes that lane in the arrange view (Task 10's lane list).
 - Every command reachable from the menu or a keyboard shortcut added in Tasks 8–12 (the shape menu items, "Show/Hide Tempo Lane", lane open/close and target pick) has a Co-Producer route; list any that is deliberately left out, with why, in the commit message.
 - Whatever Co-Producer read already reports automation points or tempo points also reports their `shape` (same names, plus `:bend` when not 500).
+- Reachable, not just registered: the Co-Producer runs only read/add/outward commands, change/remove commands listed in `PREVIEWABLE` (`core-control/src/co_producer.rs:44`), and `CREATIVE_IDS` through approval; everything else (including all `ui.*` today) is refused. Give each new command the class and list entry that lets the Co-Producer run it (view toggles are harmless: allow them without preview; `automation.set_shape` goes through approval like `automation.write`). Each Step 1 test drives the command through the Co-Producer entry point, not only the registry, so a refusal fails the test.
 
 - [ ] **Step 1: Write failing tests**: `set_shape_sets_range_one_undo`, `set_shape_refuses_mute`, `set_shape_refuses_empty_range`, `insert_tempo_with_shape`, `ui_tempo_lane_toggles`, `ui_automation_lane_opens_and_closes`, and a read test showing `shape`.
 - [ ] **Step 2: Run** — Expected: FAIL.
