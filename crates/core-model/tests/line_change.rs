@@ -622,10 +622,7 @@ fn set_scale_and_add_use_the_automation_value_space() {
     let auto = |t, value| {
         EventSpec::new(
             Tick(t),
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(StripId(1)),
-                value,
-            },
+            EventBody::automation(AutomationTarget::StripFader(StripId(1)), value),
         )
     };
     let d = with_events(&d, vec![auto(0, 0.25), auto(Q, 0.5), auto(2 * Q, 0.75)]);

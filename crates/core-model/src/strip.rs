@@ -385,7 +385,7 @@ impl Series {
                 program: 0,
                 bank: None,
             },
-            Series::Automation(target) => EventBody::Automation { target, value: 0.0 },
+            Series::Automation(target) => EventBody::automation(target, 0.0),
         };
         Series::set_value(&mut b, v);
         b
@@ -592,14 +592,10 @@ fn draw_tempo(
         .iter()
         .rev()
         .find(|p| p.tick < line.from)
-        .is_some_and(|p| p.ramp)
+        .is_some_and(TempoPoint::ramps)
         && points.iter().any(|p| p.tick >= line.from);
     if ramps_in {
-        extra.push(TempoPoint {
-            tick: line.from,
-            bpm: at(line.from),
-            ramp: false,
-        });
+        extra.push(TempoPoint::hold(line.from, at(line.from)));
         let after = line.from + Tick(1);
         if drawn.get(1).is_some_and(|q| q.0 <= after) {
             drawn.remove(0);
@@ -616,11 +612,11 @@ fn draw_tempo(
                 .iter()
                 .rev()
                 .find(|p| p.tick <= beyond)
-                .is_some_and(|p| p.ramp);
-            extra.push(TempoPoint {
-                tick: beyond,
-                bpm: at(beyond),
-                ramp,
+                .is_some_and(TempoPoint::ramps);
+            extra.push(if ramp {
+                TempoPoint::straight(beyond, at(beyond))
+            } else {
+                TempoPoint::hold(beyond, at(beyond))
             });
         }
     }
@@ -628,10 +624,12 @@ fn draw_tempo(
     let mut out: Vec<TempoPoint> = drawn
         .into_iter()
         .enumerate()
-        .map(|(i, (tick, v))| TempoPoint {
-            tick,
-            bpm: bpm(v),
-            ramp: i + 1 < n,
+        .map(|(i, (tick, v))| {
+            if i + 1 < n {
+                TempoPoint::straight(tick, bpm(v))
+            } else {
+                TempoPoint::hold(tick, bpm(v))
+            }
         })
         .collect();
     out.extend(extra);
@@ -742,7 +740,7 @@ fn thicken_tempo(map: &TempoMap, points: &[TempoPoint], line: &Line) -> Result<V
             out.push(TempoPoint {
                 tick: t,
                 bpm: bpm((map.bpm_at(t) * 1000.0).round() as i64),
-                ramp: a.ramp,
+                shape: a.shape,
             });
             t = t + line.step;
         }

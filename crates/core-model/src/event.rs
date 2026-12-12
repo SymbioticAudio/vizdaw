@@ -2,6 +2,7 @@
 
 use crate::automation::AutomationTarget;
 use crate::ids::{DestId, EventId, MediaId, SeqId};
+use crate::shape::SegmentShape;
 use crate::time::Tick;
 use im::Vector;
 use serde::{Deserialize, Serialize};
@@ -191,7 +192,31 @@ pub enum EventBody {
         target: AutomationTarget,
         /// Normalised value, finite, 0–1.
         value: f64,
+        /// How the line moves from this point to the next. Straight is not
+        /// written to the file.
+        #[serde(default, skip_serializing_if = "SegmentShape::is_straight")]
+        shape: SegmentShape,
     },
+}
+
+impl EventBody {
+    /// An automation point with a straight segment after it.
+    pub fn automation(target: AutomationTarget, value: f64) -> EventBody {
+        EventBody::automation_shaped(target, value, SegmentShape::Straight)
+    }
+
+    /// An automation point with `shape` for the segment after it.
+    pub fn automation_shaped(
+        target: AutomationTarget,
+        value: f64,
+        shape: SegmentShape,
+    ) -> EventBody {
+        EventBody::Automation {
+            target,
+            value,
+            shape,
+        }
+    }
 }
 
 /// Event kinds, for rules and view filters.

@@ -116,8 +116,8 @@ proptest! {
         m in arb_meter_map(), t in 0..PPQ * 400, b in 5u32..=999
     ) {
         let tempo = TempoMap::new(vec![
-            TempoPoint { tick: Tick(0), bpm: Bpm::whole(b), ramp: true },
-            TempoPoint { tick: Tick(PPQ * 64), bpm: Bpm::whole(120), ramp: false },
+            TempoPoint::straight(Tick(0), Bpm::whole(b)),
+            TempoPoint::hold(Tick(PPQ * 64), Bpm::whole(120)),
         ]).unwrap();
         let upb = (PPQ * 4) as u32;
         let p = m.tick_to_bbu(Tick(t), upb);

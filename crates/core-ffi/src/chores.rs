@@ -223,14 +223,7 @@ fn insert_tempo(
                 .find(|p| p.tick <= tick)
                 .map_or(Bpm::whole(120), |p| p.bpm);
             let at = points.partition_point(|p| p.tick < tick);
-            points.insert(
-                at,
-                TempoPoint {
-                    tick,
-                    bpm: bpm.unwrap_or(in_force),
-                    ramp: false,
-                },
-            );
+            points.insert(at, TempoPoint::hold(tick, bpm.unwrap_or(in_force)));
         }
     }
     Ok(Command::Sequence(SequenceCmd::SetTempo {

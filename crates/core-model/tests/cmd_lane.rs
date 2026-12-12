@@ -297,10 +297,7 @@ fn auto_point(tick: i64) -> core_model::event::EventSpec {
     use core_model::event::{EventBody, EventSpec};
     EventSpec::new(
         Tick(tick),
-        EventBody::Automation {
-            target: AutomationTarget::VelocityScale(DestId(0)),
-            value: 0.5,
-        },
+        EventBody::automation(AutomationTarget::VelocityScale(DestId(0)), 0.5),
     )
 }
 

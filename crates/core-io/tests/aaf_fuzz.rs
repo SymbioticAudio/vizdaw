@@ -335,14 +335,14 @@ fn song() -> (core_model::document::Document, core_model::ids::SeqId) {
         .map(|(t, v, fader)| {
             EventSpec::new(
                 Tick(t),
-                EventBody::Automation {
-                    target: if fader {
+                EventBody::automation(
+                    if fader {
                         AutomationTarget::StripFader(keys_strip)
                     } else {
                         AutomationTarget::StripPan(keys_strip)
                     },
-                    value: v,
-                },
+                    v,
+                ),
             )
         })
         .collect(),

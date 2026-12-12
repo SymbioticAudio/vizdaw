@@ -71,7 +71,7 @@ fn demo_matches_the_app_shell_spec() {
     let bpm: Vec<(i64, u32, bool)> = tempo
         .points()
         .iter()
-        .map(|p| (p.tick.0, p.bpm.0, p.ramp))
+        .map(|p| (p.tick.0, p.bpm.0, p.ramps()))
         .collect();
     assert_eq!(
         bpm,

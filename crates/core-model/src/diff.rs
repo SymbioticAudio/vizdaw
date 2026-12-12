@@ -1255,7 +1255,7 @@ fn automation_points(doc: &Document) -> Points {
             .flat_map(|l| l.takes.iter().map(move |t| (l, t)))
             .flat_map(|(l, t)| t.events.values().map(move |e| (l, e)))
         {
-            if let EventBody::Automation { target, value } = e.body {
+            if let EventBody::Automation { target, value, .. } = e.body {
                 out.entry((target, *id))
                     .or_default()
                     .insert(e.id, (e.tick, value, lane.co_producer));

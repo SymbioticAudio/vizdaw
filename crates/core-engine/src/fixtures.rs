@@ -320,7 +320,11 @@ impl Builder {
                 .map(|(t, b, r)| TempoPoint {
                     tick: Tick(*t),
                     bpm: Bpm::whole(*b),
-                    ramp: *r,
+                    shape: if *r {
+                        core_model::shape::SegmentShape::Straight
+                    } else {
+                        core_model::shape::SegmentShape::Hold
+                    },
                 })
                 .collect(),
         )?;

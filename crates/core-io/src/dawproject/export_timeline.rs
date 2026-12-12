@@ -1235,7 +1235,7 @@ impl Arr<'_, '_, '_, '_, '_> {
         let mut at: BTreeMap<String, usize> = BTreeMap::new();
         for r in autos {
             self.ticker.tick()?;
-            let EventBody::Automation { target, value } = r.body else {
+            let EventBody::Automation { target, value, .. } = r.body else {
                 continue;
             };
             match target {
@@ -1347,6 +1347,7 @@ impl Arr<'_, '_, '_, '_, '_> {
                 if let EventBody::Automation {
                     target: AutomationTarget::VcaFader(v),
                     value,
+                    ..
                 } = r.body
                     && !in_muted_use
                 {

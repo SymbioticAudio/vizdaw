@@ -99,44 +99,17 @@ fn rig_with(flat: bool) -> Rig {
         seq,
         auto,
         0,
-        EventBody::Automation {
-            target: fader,
-            value: fader_norm(-12.0),
-        },
+        EventBody::automation(fader, fader_norm(-12.0)),
     )
     .unwrap();
     if flat {
-        b.event(
-            seq,
-            auto,
-            0,
-            EventBody::Automation {
-                target: param,
-                value: 0.3,
-            },
-        )
-        .unwrap();
+        b.event(seq, auto, 0, EventBody::automation(param, 0.3))
+            .unwrap();
     } else {
-        b.event(
-            seq,
-            auto,
-            0,
-            EventBody::Automation {
-                target: param,
-                value: 0.0,
-            },
-        )
-        .unwrap();
-        b.event(
-            seq,
-            auto,
-            16 * Q,
-            EventBody::Automation {
-                target: param,
-                value: 1.0,
-            },
-        )
-        .unwrap();
+        b.event(seq, auto, 0, EventBody::automation(param, 0.0))
+            .unwrap();
+        b.event(seq, auto, 16 * Q, EventBody::automation(param, 1.0))
+            .unwrap();
     }
     let doc = b.finish();
     rig_of(&doc, seq, synth, bus, insert)
@@ -666,10 +639,7 @@ fn latent_doc(at: Option<u64>) -> (Document, SeqId, StripId) {
                 seq,
                 auto,
                 tick(f),
-                EventBody::Automation {
-                    target: AutomationTarget::StripFader(synth),
-                    value: fader_norm(db),
-                },
+                EventBody::automation(AutomationTarget::StripFader(synth), fader_norm(db)),
             )
             .unwrap();
         }
@@ -829,10 +799,7 @@ fn plain_doc(lane: bool) -> (Document, SeqId, StripId, core_model::ids::DestId) 
             seq,
             auto,
             0,
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(synth),
-                value: fader_norm(-12.0),
-            },
+            EventBody::automation(AutomationTarget::StripFader(synth), fader_norm(-12.0)),
         )
         .unwrap();
     }

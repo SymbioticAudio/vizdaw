@@ -542,7 +542,7 @@ fn edge_points_leave_the_values_outside_unchanged() {
             lane: LaneId(0),
             events: before
                 .iter()
-                .map(|(t, v)| EventSpec::new(Tick(*t), EventBody::Automation { target, value: *v }))
+                .map(|(t, v)| EventSpec::new(Tick(*t), EventBody::automation(target, *v)))
                 .collect(),
         }),
     )
@@ -1144,7 +1144,11 @@ fn table(pts: &[(i64, u32, bool)]) -> TempoTable {
             .map(|(t, b, r)| TempoPoint {
                 tick: Tick(*t),
                 bpm: Bpm::whole(*b),
-                ramp: *r,
+                shape: if *r {
+                    core_model::shape::SegmentShape::Straight
+                } else {
+                    core_model::shape::SegmentShape::Hold
+                },
             })
             .collect(),
     )

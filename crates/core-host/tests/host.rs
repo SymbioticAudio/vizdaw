@@ -1846,7 +1846,7 @@ fn with_fake_automated(
     targets.push(AutomationTarget::PluginParam(gone, OTHER));
     let events = targets
         .into_iter()
-        .map(|target| EventSpec::new(Tick(0), EventBody::Automation { target, value: 0.5 }))
+        .map(|target| EventSpec::new(Tick(0), EventBody::automation(target, 0.5)))
         .collect();
     b.events(song, lane, events).unwrap();
     b.mixer(MixerCmd::RemoveInsert { slot: gone }).unwrap();
@@ -1989,10 +1989,7 @@ fn a_failed_capture_of_an_automated_plugin_changes_nothing() {
         lane,
         vec![EventSpec::new(
             Tick(0),
-            EventBody::Automation {
-                target: AutomationTarget::PluginParam(id, ParamId(0)),
-                value: 0.5,
-            },
+            EventBody::automation(AutomationTarget::PluginParam(id, ParamId(0)), 0.5),
         )],
     )
     .unwrap();

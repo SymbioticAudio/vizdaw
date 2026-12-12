@@ -3658,12 +3658,7 @@ fn record_fixture(path: &std::path::Path, bars: i64) {
     }
     b.run(Command::Sequence(SequenceCmd::SetTempo {
         seq,
-        tempo: TempoMap::new(vec![TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        }])
-        .unwrap(),
+        tempo: TempoMap::new(vec![TempoPoint::hold(Tick(0), Bpm::whole(120))]).unwrap(),
     }))
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetLength {
@@ -7663,12 +7658,7 @@ fn gpui_takes_and_layered_midi_loop_over_the_channel() {
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetTempo {
         seq,
-        tempo: TempoMap::new(vec![TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        }])
-        .unwrap(),
+        tempo: TempoMap::new(vec![TempoPoint::hold(Tick(0), Bpm::whole(120))]).unwrap(),
     }))
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetLength {
@@ -7959,12 +7949,7 @@ fn gpui_track_routing_and_make_mine_over_the_channel() {
     }
     b.run(Command::Sequence(SequenceCmd::SetTempo {
         seq,
-        tempo: TempoMap::new(vec![TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        }])
-        .unwrap(),
+        tempo: TempoMap::new(vec![TempoPoint::hold(Tick(0), Bpm::whole(120))]).unwrap(),
     }))
     .unwrap();
     // Co-Producer's mark, as its socket (not ported) would leave it.

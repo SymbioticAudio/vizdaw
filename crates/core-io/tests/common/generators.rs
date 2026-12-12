@@ -616,13 +616,7 @@ pub fn auto_events(
             _ => continue,
         };
         for (tick, value) in points {
-            out.push(spec_at(
-                *tick,
-                EventBody::Automation {
-                    target,
-                    value: *value,
-                },
-            ));
+            out.push(spec_at(*tick, EventBody::automation(target, *value)));
         }
     }
     out

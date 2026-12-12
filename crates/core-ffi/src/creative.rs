@@ -503,7 +503,9 @@ pub fn curve_of(
     for lane in &doc.sequence(s)?.lanes {
         let Some(take) = lane.active() else { continue };
         for e in take.events.values() {
-            if let EventBody::Automation { target: et, value } = e.body
+            if let EventBody::Automation {
+                target: et, value, ..
+            } = e.body
                 && et == t
                 && e.tick >= a
                 && e.tick <= b

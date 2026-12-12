@@ -1,6 +1,7 @@
 //! Tempo maps with constant segments and linear ramps.
 
 use crate::error::{ModelError, Result};
+use crate::shape::SegmentShape;
 use crate::time::{PPQ, Tick};
 use im::Vector;
 use serde::{Deserialize, Serialize};
@@ -32,8 +33,9 @@ impl Bpm {
     }
 }
 
-/// One tempo point. When `ramp` is true the tempo changes linearly (in BPM
-/// per tick) until the next point; the last point's ramp flag is ignored.
+/// One tempo point. A ramping shape changes the tempo (linearly, in BPM per
+/// tick, until curves arrive) until the next point; hold keeps it. The last
+/// point's shape is ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TempoPoint {
@@ -41,8 +43,33 @@ pub struct TempoPoint {
     pub tick: Tick,
     /// Tempo at that tick.
     pub bpm: Bpm,
-    /// Ramp linearly to the next point.
-    pub ramp: bool,
+    /// How the tempo moves to the next point.
+    pub shape: SegmentShape,
+}
+
+impl TempoPoint {
+    /// A point that keeps its tempo until the next point.
+    pub fn hold(tick: Tick, bpm: Bpm) -> TempoPoint {
+        TempoPoint {
+            tick,
+            bpm,
+            shape: SegmentShape::Hold,
+        }
+    }
+
+    /// A point that ramps in a straight line to the next point.
+    pub fn straight(tick: Tick, bpm: Bpm) -> TempoPoint {
+        TempoPoint {
+            tick,
+            bpm,
+            shape: SegmentShape::Straight,
+        }
+    }
+
+    /// True when the tempo moves toward the next point.
+    pub fn ramps(&self) -> bool {
+        self.shape.ramps()
+    }
 }
 
 /// Ordered tempo points; the first is at tick 0 and governs negative ticks.
@@ -55,11 +82,7 @@ pub struct TempoMap {
 impl Default for TempoMap {
     fn default() -> Self {
         TempoMap {
-            points: Vector::unit(TempoPoint {
-                tick: Tick::ZERO,
-                bpm: Bpm::whole(120),
-                ramp: false,
-            }),
+            points: Vector::unit(TempoPoint::hold(Tick::ZERO, Bpm::whole(120))),
         }
     }
 }
@@ -72,11 +95,7 @@ fn spt(bpm: f64) -> f64 {
 impl TempoMap {
     /// A single constant tempo.
     pub fn constant(bpm: Bpm) -> Result<TempoMap> {
-        TempoMap::new(vec![TempoPoint {
-            tick: Tick::ZERO,
-            bpm,
-            ramp: false,
-        }])
+        TempoMap::new(vec![TempoPoint::hold(Tick::ZERO, bpm)])
     }
 
     /// Builds a validated map.
@@ -108,6 +127,7 @@ impl TempoMap {
             if !p.bpm.in_range() {
                 return Err(ModelError::range("tempo.bpm", p.bpm.as_f64()));
             }
+            p.shape.check()?;
             if prev.is_some_and(|t| p.tick <= t) {
                 return Err(ModelError::range("tempo.tick_order", p.tick.0));
             }
@@ -125,7 +145,7 @@ impl TempoMap {
             let next = self.points.get(i + 1);
             let b0 = p.bpm.as_f64().max(1.0);
             let b1 = match next {
-                Some(q) if p.ramp => q.bpm.as_f64().max(1.0),
+                Some(q) if p.ramps() => q.bpm.as_f64().max(1.0),
                 _ => b0,
             };
             Some((p.tick.0, next.map(|q| q.tick.0), b0, b1))

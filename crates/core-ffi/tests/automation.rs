@@ -1391,10 +1391,7 @@ fn automated_bus(v: f64) -> (Arc<Session>, u64, u64, u64) {
         seq,
         auto,
         0,
-        EventBody::Automation {
-            target: AutomationTarget::StripFader(bus),
-            value: v,
-        },
+        EventBody::automation(AutomationTarget::StripFader(bus), v),
     )
     .unwrap();
     (
@@ -1786,10 +1783,7 @@ fn ramped_bus() -> (Arc<Session>, u64, u64, u64, u64) {
             seq,
             auto,
             tick,
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(bus),
-                value: v,
-            },
+            EventBody::automation(AutomationTarget::StripFader(bus), v),
         )
         .unwrap();
     }
@@ -2583,10 +2577,7 @@ fn looping_bus_ticks(len: i64) -> (Arc<Session>, u64, u64, u64) {
             seq,
             auto,
             tick,
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(bus),
-                value: 0.2,
-            },
+            EventBody::automation(AutomationTarget::StripFader(bus), 0.2),
         )
         .unwrap();
     }
@@ -3035,10 +3026,7 @@ fn record_loop(ride: bool) -> Recorded {
             seq,
             auto,
             tick,
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(bus),
-                value: 0.2,
-            },
+            EventBody::automation(AutomationTarget::StripFader(bus), 0.2),
         )
         .unwrap();
     }

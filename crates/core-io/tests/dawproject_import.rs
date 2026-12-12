@@ -430,7 +430,7 @@ fn reads_the_hand_other_file() {
         .tempo
         .points()
         .iter()
-        .map(|p| (p.tick.0, p.bpm, p.ramp))
+        .map(|p| (p.tick.0, p.bpm, p.ramps()))
         .collect();
     assert_eq!(
         tempo,
@@ -1216,7 +1216,7 @@ fn every_dropped_item_is_listed() {
     let s = d.sequence(a.seq).unwrap();
     let pts = s.tempo.points();
     assert_eq!(pts.len(), 2);
-    assert_eq!((pts[0].bpm, pts[0].ramp), (Bpm(120_000), true));
+    assert_eq!((pts[0].bpm, pts[0].ramps()), (Bpm(120_000), true));
     assert_eq!(pts[1].bpm, Bpm(180_000));
     let at = s.tempo.tick_to_seconds(pts[1].tick);
     assert!((at - 2.0).abs() < 1e-3, "{at} s");

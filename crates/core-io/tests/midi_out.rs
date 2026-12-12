@@ -143,7 +143,11 @@ impl Doc {
                 .map(|&(t, bpm, ramp)| TempoPoint {
                     tick: Tick(t),
                     bpm: Bpm::whole(bpm),
-                    ramp,
+                    shape: if ramp {
+                        core_model::shape::SegmentShape::Straight
+                    } else {
+                        core_model::shape::SegmentShape::Hold
+                    },
                 })
                 .collect(),
         )

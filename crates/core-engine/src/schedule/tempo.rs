@@ -47,7 +47,7 @@ impl TempoTable {
                 ticks.push(p.tick.0);
             }
             let next = points.get(i + 1);
-            if let Some(q) = next.filter(|q| p.ramp && q.bpm != p.bpm) {
+            if let Some(q) = next.filter(|q| p.ramps() && q.bpm != p.bpm) {
                 let mut t = p.tick.0.max(origin.0);
                 while t < q.tick.0 {
                     let end = (t + RAMP_KNOT_TICKS).min(q.tick.0);

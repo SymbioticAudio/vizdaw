@@ -620,7 +620,7 @@ fn tempo_steps(s: &Sequence, report: &mut Report) -> Vec<(i64, Tempo)> {
     let points: Vec<_> = map.points().iter().copied().collect();
     let mut out = Vec::new();
     for (i, p) in points.iter().enumerate() {
-        let next = points.get(i.saturating_add(1)).filter(|_| p.ramp);
+        let next = points.get(i.saturating_add(1)).filter(|_| p.ramps());
         let Some(next) = next else {
             out.push((p.tick.0, Tempo::Milli(p.bpm.0)));
             continue;

@@ -71,7 +71,7 @@ fn points(h: &History) -> Vec<(i64, u32, bool)> {
         .tempo
         .points()
         .iter()
-        .map(|p| (p.tick.0, p.bpm.0, p.ramp))
+        .map(|p| (p.tick.0, p.bpm.0, p.ramps()))
         .collect()
 }
 
@@ -151,16 +151,8 @@ fn drawn_curves_are_ramps_between_points_and_keep_what_is_outside() {
 #[test]
 fn tempo_changes_compress_thin_and_thicken() {
     let ramp = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(16 * Q),
-            bpm: Bpm::whole(60),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(16 * Q), Bpm::whole(60)),
     ])
     .unwrap();
     let d = seq_doc(ramp.clone());
@@ -269,16 +261,8 @@ fn drawing_after_a_ramp_leaves_the_tempo_before_the_line_unchanged() {
     // Ruling P7: a ramp 120 -> 180 over bars 1-5 (4/4: a bar is 4 quarters).
     let bar = 4 * Q;
     let ramp = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(4 * bar),
-            bpm: Bpm::whole(180),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(4 * bar), Bpm::whole(180)),
     ])
     .unwrap();
     let d = seq_doc(ramp.clone());
@@ -311,16 +295,8 @@ fn drawing_after_a_ramp_leaves_the_tempo_before_the_line_unchanged() {
 
 fn bar_ramp() -> TempoMap {
     TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(16 * Q),
-            bpm: Bpm::whole(180),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(16 * Q), Bpm::whole(180)),
     ])
     .unwrap()
 }
@@ -391,16 +367,8 @@ fn a_one_tick_line_with_step_one_inside_a_ramp_keeps_its_last_sample() {
 #[test]
 fn a_draw_that_changes_nothing_records_no_undo_step() {
     let ramp = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(4 * Q),
-            bpm: Bpm::whole(60),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(4 * Q), Bpm::whole(60)),
     ])
     .unwrap();
     let d = seq_doc(ramp);
@@ -428,16 +396,8 @@ fn drawing_inside_a_held_tempo_leaves_the_tempo_after_the_line_unchanged() {
     // Ruling P7c: held 120 from bar 1 with a point at bar 5, draw bars 3-4.
     let bar = 4 * Q;
     let held = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        },
-        TempoPoint {
-            tick: Tick(4 * bar),
-            bpm: Bpm::whole(90),
-            ramp: false,
-        },
+        TempoPoint::hold(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(4 * bar), Bpm::whole(90)),
     ])
     .unwrap();
     let d = seq_doc(held);

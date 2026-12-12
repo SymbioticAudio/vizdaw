@@ -168,7 +168,7 @@ pub fn compile(
     let mut raw: Vec<(AutoDest, u64, f64)> = Vec::new();
     let mut vscale: BTreeMap<DestId, Vec<(Tick, f64)>> = BTreeMap::new();
     for r in &flat {
-        let EventBody::Automation { target, value } = r.body else {
+        let EventBody::Automation { target, value, .. } = r.body else {
             continue;
         };
         if !target_exists(doc, target) {

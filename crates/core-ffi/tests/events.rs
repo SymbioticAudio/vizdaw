@@ -140,13 +140,13 @@ fn every_kind() -> (Document, SeqId, LaneId) {
         ),
         EventSpec::new(
             Tick(3 * BAR),
-            EventBody::Automation {
-                target: core_model::automation::AutomationTarget::SendLevel(
+            EventBody::automation(
+                core_model::automation::AutomationTarget::SendLevel(
                     core_model::ids::StripId(2),
                     core_model::automation::SendIndex(1),
                 ),
-                value: 0.375,
-            },
+                0.375,
+            ),
         ),
     ];
     b.events(seq, lane, specs).unwrap();
@@ -523,7 +523,7 @@ fn automation_rows_round_trip_and_bad_ones_are_refused() {
         r.automation = Some(AutomationRow { target, value: 1.0 });
         let spec = vizdaw_ffi::events::spec(&r).unwrap();
         let back = match spec.body {
-            core_model::event::EventBody::Automation { target, value } => {
+            core_model::event::EventBody::Automation { target, value, .. } => {
                 (vizdaw_ffi::events::automation_target_row(target), value)
             }
             b => panic!("{b:?}"),
@@ -556,20 +556,8 @@ fn the_automation_condition_selects_one_target() {
         seq,
         lane,
         vec![
-            EventSpec::new(
-                Tick(0),
-                EventBody::Automation {
-                    target: fader,
-                    value: 0.1,
-                },
-            ),
-            EventSpec::new(
-                Tick(10),
-                EventBody::Automation {
-                    target: pan,
-                    value: 0.2,
-                },
-            ),
+            EventSpec::new(Tick(0), EventBody::automation(fader, 0.1)),
+            EventSpec::new(Tick(10), EventBody::automation(pan, 0.2)),
         ],
     )
     .unwrap();

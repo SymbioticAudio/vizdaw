@@ -409,10 +409,7 @@ fn arp_steps_reach_the_run_that_holds_them() {
         .map(|k| {
             EventSpec::new(
                 Tick(k * 64),
-                EventBody::Automation {
-                    target: AutomationTarget::StripFader(strip),
-                    value: (k % 10) as f64 / 10.0,
-                },
+                EventBody::automation(AutomationTarget::StripFader(strip), (k % 10) as f64 / 10.0),
             )
         })
         .collect();

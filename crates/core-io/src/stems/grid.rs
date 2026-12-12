@@ -57,7 +57,7 @@ pub fn choose(maps: &[MapOf]) -> Option<(usize, Vec<usize>)> {
     let mut kind_of: Vec<Option<usize>> = Vec::with_capacity(maps.len());
     for (i, m) in maps.iter().enumerate() {
         let kind = m.tempo.map(|t| {
-            let points = t.points().iter().map(|p| (p.tick, p.bpm, p.ramp));
+            let points = t.points().iter().map(|p| (p.tick, p.bpm, p.ramps()));
             *kinds.entry(points.collect()).or_insert_with(|| {
                 found.push((i, 0));
                 found.len() - 1
@@ -170,7 +170,7 @@ fn map_of(points: impl Iterator<Item = TempoPoint>) -> Option<TempoMap> {
     for p in points {
         let idle = kept
             .last()
-            .is_some_and(|l| p.tick <= l.tick || (l.bpm == p.bpm && !l.ramp && !p.ramp));
+            .is_some_and(|l| p.tick <= l.tick || (l.bpm == p.bpm && !l.ramps() && !p.ramps()));
         if !idle {
             kept.push(p);
         }
@@ -209,11 +209,7 @@ pub fn smooth(raw: &TempoMap, beat_ticks: i64, end: Tick, shift: u32) -> Grid {
             high: first.as_f64(),
         };
     };
-    let still = |tick: i64, bpm: Bpm| TempoPoint {
-        tick: Tick(tick),
-        bpm,
-        ramp: false,
-    };
+    let still = |tick: i64, bpm: Bpm| TempoPoint::hold(Tick(tick), bpm);
     let start = beat_tick(usize::try_from(shift).unwrap_or(usize::MAX), beat_ticks);
     // What plays before the audio starts.
     let lead_in = (start > 0).then(|| still(0, lead.bpm));

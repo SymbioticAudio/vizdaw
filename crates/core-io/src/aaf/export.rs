@@ -612,7 +612,7 @@ fn walk(doc: &Document, o: &AafOptions, cancel: &AtomicBool) -> Result<Walked, I
         let mut other = false;
         for r in events {
             ticker.tick()?;
-            let EventBody::Automation { target, value } = r.body else {
+            let EventBody::Automation { target, value, .. } = r.body else {
                 continue;
             };
             match target {

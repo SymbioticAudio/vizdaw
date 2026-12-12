@@ -1300,10 +1300,11 @@ fn sequence_cmd(e: &SequenceEdit) -> Result<SequenceCmd, VizError> {
                 tempo
                     .iter()
                     .map(|p| {
-                        Ok(TempoPoint {
-                            tick: Tick(p.tick),
-                            bpm: bpm(p.bpm)?,
-                            ramp: p.ramp,
+                        let (tick, bpm) = (Tick(p.tick), bpm(p.bpm)?);
+                        Ok(if p.ramp {
+                            TempoPoint::straight(tick, bpm)
+                        } else {
+                            TempoPoint::hold(tick, bpm)
                         })
                     })
                     .collect::<Result<Vec<_>, VizError>>()?,

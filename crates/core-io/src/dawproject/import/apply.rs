@@ -1191,13 +1191,7 @@ fn apply_arranged(
                         continue;
                     };
                     points = points.saturating_add(1);
-                    (
-                        EventBody::Automation {
-                            target,
-                            value: *value,
-                        },
-                        None,
-                    )
+                    (EventBody::automation(target, *value), None)
                 }
             };
             specs.push(EventSpec {

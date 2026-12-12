@@ -1,6 +1,6 @@
 {
   "format": "vizdaw-project",
-  "version": 13,
+  "version": 14,
   "document": {
     "settings": {
       "history_depth": 200,
@@ -65,7 +65,7 @@
             {
               "tick": 0,
               "bpm": 120000,
-              "ramp": false
+              "shape": "hold"
             }
           ]
         },
@@ -341,7 +341,7 @@
             {
               "tick": 0,
               "bpm": 120000,
-              "ramp": false
+              "shape": "hold"
             }
           ]
         },
@@ -709,17 +709,17 @@
             {
               "tick": 0,
               "bpm": 120000,
-              "ramp": false
+              "shape": "hold"
             },
             {
               "tick": 614400,
               "bpm": 120000,
-              "ramp": true
+              "shape": "straight"
             },
             {
               "tick": 737280,
               "bpm": 90000,
-              "ramp": false
+              "shape": "hold"
             }
           ]
         },

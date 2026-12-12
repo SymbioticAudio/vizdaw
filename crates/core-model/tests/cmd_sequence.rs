@@ -227,16 +227,8 @@ fn tempo_meter_and_ranges_are_validated() {
         .is_ok()
     );
     let ramp = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(60),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(PPQ * 8),
-            bpm: Bpm::whole(180),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(60)),
+        TempoPoint::hold(Tick(PPQ * 8), Bpm::whole(180)),
     ])
     .unwrap();
     let d2 = run(

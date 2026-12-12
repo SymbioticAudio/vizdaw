@@ -25,7 +25,7 @@ fn fader(d: &Document) -> AutomationTarget {
 }
 
 fn point(t: i64, target: AutomationTarget, v: f64) -> EventSpec {
-    EventSpec::new(Tick(t), EventBody::Automation { target, value: v })
+    EventSpec::new(Tick(t), EventBody::automation(target, v))
 }
 
 /// Sequence 0 with lanes A (0, a note), B (1, the master fader at 0 and

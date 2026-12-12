@@ -58,11 +58,7 @@ impl Cx<'_, '_> {
             .and_then(|t| t.value)
             .and_then(|v| self.bpm(v, "Tempo@value"))
             .unwrap_or(Bpm(120_000));
-        let mut points = vec![TempoPoint {
-            tick: Tick::ZERO,
-            bpm: first,
-            ramp: false,
-        }];
+        let mut points = vec![TempoPoint::hold(Tick::ZERO, first)];
         // Seconds at the last point, for seconds times.
         let mut secs_at_last = 0.0f64;
         if let Some(a) = arr.and_then(|a| a.tempo_automation.as_ref()) {
@@ -114,7 +110,11 @@ impl Cx<'_, '_> {
                     let new = TempoPoint {
                         tick: Tick(tick),
                         bpm,
-                        ramp,
+                        shape: if ramp {
+                            core_model::shape::SegmentShape::Straight
+                        } else {
+                            core_model::shape::SegmentShape::Hold
+                        },
                     };
                     match points.last_mut() {
                         Some(l) if l.tick.0 == tick => *l = new,
@@ -320,7 +320,7 @@ pub(super) fn seconds_after(last: TempoPoint, next: Bpm, dt: f64) -> Option<i64>
     let b0 = last.bpm.as_f64();
     let b1 = next.as_f64();
     let ppq = PPQ as f64;
-    let ticks = if last.ramp && (b1 - b0).abs() > 1e-9 {
+    let ticks = if last.ramps() && (b1 - b0).abs() > 1e-9 {
         // A linear ramp over L ticks lasts 60 L ln(b1/b0) / (PPQ (b1 − b0)).
         dt * ppq * (b1 - b0) / (60.0 * (b1 / b0).ln())
     } else {

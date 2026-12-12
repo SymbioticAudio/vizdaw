@@ -253,10 +253,7 @@ fn ramped_bus() -> (Arc<vizdaw_ffi::Session>, u64, u64) {
             seq,
             auto,
             tick,
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(bus),
-                value: v,
-            },
+            EventBody::automation(AutomationTarget::StripFader(bus), v),
         )
         .unwrap();
     }

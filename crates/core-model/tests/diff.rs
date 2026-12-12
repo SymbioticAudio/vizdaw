@@ -740,11 +740,7 @@ fn with_tempo(d: &Document, points: &[(i64, u32)]) -> Document {
             tempo: TempoMap::new(
                 points
                     .iter()
-                    .map(|(t, milli)| TempoPoint {
-                        tick: Tick(*t),
-                        bpm: Bpm(*milli),
-                        ramp: false,
-                    })
+                    .map(|(t, milli)| TempoPoint::hold(Tick(*t), Bpm(*milli)))
                     .collect(),
             )
             .unwrap(),
@@ -1576,10 +1572,7 @@ fn automation_over_the_composers_points_needs_a_yes() {
                 lane,
                 events: vec![EventSpec::new(
                     Tick(9 * BAR),
-                    EventBody::Automation {
-                        target: fader,
-                        value: 0.25,
-                    },
+                    EventBody::automation(fader, 0.25),
                 )],
             }),
         )

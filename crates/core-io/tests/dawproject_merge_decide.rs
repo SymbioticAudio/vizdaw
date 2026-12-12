@@ -339,11 +339,7 @@ fn tempo(points: &[(i64, u32)]) -> TempoMap {
     TempoMap::new(
         points
             .iter()
-            .map(|&(tick, bpm)| TempoPoint {
-                tick: Tick(tick),
-                bpm: Bpm(bpm * 1_000),
-                ramp: false,
-            })
+            .map(|&(tick, bpm)| TempoPoint::hold(Tick(tick), Bpm(bpm * 1_000)))
             .collect(),
     )
     .unwrap()

@@ -1382,7 +1382,7 @@ fn maps(
         .or(points.first());
     // A ramp in force at file time 0 starts at its exact tempo
     // (`start_bpm` gives a MIDI file's first step, an average).
-    let bpm = if at_origin.is_some_and(|p| p.ramp) {
+    let bpm = if at_origin.is_some_and(|p| p.ramps()) {
         s.tempo.bpm_at(Tick(origin))
     } else {
         start_bpm(s)
@@ -1433,7 +1433,7 @@ fn maps(
             .iter()
             .filter_map(|p| {
                 let time = rel(p.tick.0)?;
-                let how = if p.ramp {
+                let how = if p.ramps() {
                     DpInterpolation::Linear
                 } else {
                     DpInterpolation::Hold

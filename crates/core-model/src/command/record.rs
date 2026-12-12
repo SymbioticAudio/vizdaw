@@ -409,13 +409,7 @@ pub(crate) fn write_automation(
     points.dedup_by_key(|p| p.0);
     points.reverse();
     for (tick, value) in points {
-        let spec = EventSpec::new(
-            tick,
-            EventBody::Automation {
-                target: w.target,
-                value,
-            },
-        );
+        let spec = EventSpec::new(tick, EventBody::automation(w.target, value));
         check_event(d, w.seq, &spec)?;
         let id = d.counters_mut().alloc_event();
         d.insert_event(w.seq, lane, None, spec.with_id(id))?;

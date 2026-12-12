@@ -4,10 +4,10 @@ use core_model::time::{PPQ, Tick};
 use proptest::prelude::*;
 
 fn pt(tick: i64, bpm: u32, ramp: bool) -> TempoPoint {
-    TempoPoint {
-        tick: Tick(tick),
-        bpm: Bpm::whole(bpm),
-        ramp,
+    if ramp {
+        TempoPoint::straight(Tick(tick), Bpm::whole(bpm))
+    } else {
+        TempoPoint::hold(Tick(tick), Bpm::whole(bpm))
     }
 }
 

@@ -692,7 +692,7 @@ pub fn row(
             r.fade_out = fade_row(*fade_out);
             r.duration = region_ticks(doc, tempo, ev.tick, *media, *length);
         }
-        EventBody::Automation { target, value } => {
+        EventBody::Automation { target, value, .. } => {
             r.automation = Some(AutomationRow {
                 target: automation_target_row(*target),
                 value: *value,
@@ -774,10 +774,7 @@ pub fn spec(row: &EventRow) -> Result<EventSpec, VizError> {
             let a = row
                 .automation
                 .ok_or_else(|| bad("an automation row needs its automation record"))?;
-            EventBody::Automation {
-                target: automation_target_of(a.target),
-                value: a.value,
-            }
+            EventBody::automation(automation_target_of(a.target), a.value)
         }
     };
     Ok(EventSpec {
@@ -855,7 +852,7 @@ pub fn sequence_info(doc: &Document, seq: SeqId) -> Result<SequenceInfo, VizErro
             .map(|p| TempoPointRow {
                 tick: p.tick.0,
                 bpm: p.bpm.as_f64(),
-                ramp: p.ramp,
+                ramp: p.ramps(),
             })
             .collect(),
         meter: s

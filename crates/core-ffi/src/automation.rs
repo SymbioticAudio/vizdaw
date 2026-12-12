@@ -1161,7 +1161,7 @@ pub(crate) fn existing_all(doc: &Document, seq: SeqId) -> Existing {
     let mut out: Existing = BTreeMap::new();
     if let Ok(events) = core_model::query::flatten(doc, seq, None, &ViewFilter::default()) {
         for e in events {
-            if let EventBody::Automation { target, value } = e.body {
+            if let EventBody::Automation { target, value, .. } = e.body {
                 out.entry(target).or_default().push((e.tick, value));
             }
         }

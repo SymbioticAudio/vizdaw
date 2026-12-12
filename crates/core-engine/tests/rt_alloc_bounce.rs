@@ -52,19 +52,13 @@ fn stem_taps_never_allocate() {
     for k in 0..(16 * q / 64) {
         events.push(EventSpec::new(
             Tick(k * 64),
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(synth),
-                value: (k % 50) as f64 / 50.0,
-            },
+            EventBody::automation(AutomationTarget::StripFader(synth), (k % 50) as f64 / 50.0),
         ));
     }
     for k in 0..16 {
         events.push(EventSpec::new(
             Tick(k * q),
-            EventBody::Automation {
-                target: AutomationTarget::StripMute(synth),
-                value: (k % 2) as f64,
-            },
+            EventBody::automation(AutomationTarget::StripMute(synth), (k % 2) as f64),
         ));
     }
     b.events(song, lane, events).unwrap();

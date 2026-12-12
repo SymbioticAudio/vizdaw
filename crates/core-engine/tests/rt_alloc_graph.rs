@@ -404,10 +404,10 @@ fn vca_song() -> (Document, SeqId, Vec<VcaId>) {
             [buses[0], buses[45]].map(|s| {
                 EventSpec::new(
                     Tick(k * core_engine::fixtures::Q / 4),
-                    EventBody::Automation {
-                        target: AutomationTarget::StripFader(s),
-                        value: fader_norm(-(k % 12) as f64),
-                    },
+                    EventBody::automation(
+                        AutomationTarget::StripFader(s),
+                        fader_norm(-(k % 12) as f64),
+                    ),
                 )
             })
         })

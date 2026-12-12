@@ -240,12 +240,12 @@ fn concrete(d: &Document, op: &Op) -> Option<Command> {
                 lane: lane_of(d, seq, lane)?,
                 events: vec![EventSpec::new(
                     Tick(beat * Q),
-                    EventBody::Automation {
-                        target: core_model::automation::AutomationTarget::StripFader(
+                    EventBody::automation(
+                        core_model::automation::AutomationTarget::StripFader(
                             core_model::ids::StripId(strip),
                         ),
                         value,
-                    },
+                    ),
                 )],
             })
         }

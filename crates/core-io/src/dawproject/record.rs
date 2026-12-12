@@ -1130,7 +1130,7 @@ pub(super) fn project_with_identity(
                             .collect(),
                     });
                 }
-                EventBody::Automation { target, value } => {
+                EventBody::Automation { target, value, .. } => {
                     let Some((c, d)) = l.target(pi, *target) else {
                         continue;
                     };
@@ -1171,7 +1171,7 @@ pub(super) fn project_with_identity(
             .tempo
             .points()
             .iter()
-            .map(|p| (p.tick.0, p.bpm.0, p.ramp))
+            .map(|p| (p.tick.0, p.bpm.0, p.ramps()))
             .collect(),
         meter: s
             .meter

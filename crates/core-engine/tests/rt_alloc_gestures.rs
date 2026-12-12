@@ -71,7 +71,7 @@ fn gestures_never_allocate() {
         ),
         (Q, AutomationTarget::StripMute(bus), 0.0),
     ] {
-        bld.event(seq, auto, t, EventBody::Automation { target, value: v })
+        bld.event(seq, auto, t, EventBody::automation(target, v))
             .unwrap();
     }
     let doc = bld.finish();
