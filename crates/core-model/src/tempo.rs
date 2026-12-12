@@ -137,18 +137,29 @@ impl TempoMap {
     }
 
     /// Segments as `(start, end, bpm_start, bpm_end)`; the last has
-    /// `end == None`.
+    /// `end == None`. A curved point yields many short linear segments
+    /// that follow the curve to within 0.01 BPM. Straight and hold points
+    /// yield one segment each.
     fn segments(&self) -> impl Iterator<Item = (i64, Option<i64>, f64, f64)> + '_ {
         let n = self.points.len();
-        (0..n).filter_map(move |i| {
-            let p = self.points.get(i)?;
-            let next = self.points.get(i + 1);
-            let b0 = p.bpm.as_f64().max(1.0);
-            let b1 = match next {
-                Some(q) if p.ramps() => q.bpm.as_f64().max(1.0),
-                _ => b0,
-            };
-            Some((p.tick.0, next.map(|q| q.tick.0), b0, b1))
+        (0..n).flat_map(move |i| {
+            let mut head = None;
+            let mut baked = Vec::new();
+            if let Some(p) = self.points.get(i) {
+                let next = self.points.get(i + 1);
+                let b0 = p.bpm.as_f64().max(1.0);
+                let b1 = match next {
+                    Some(q) if p.ramps() => q.bpm.as_f64().max(1.0),
+                    _ => b0,
+                };
+                match next {
+                    Some(q) if !p.shape.is_straight() && p.ramps() && b1 != b0 => {
+                        baked = bake_segments(p.tick.0, q.tick.0, b0, b1, p.shape);
+                    }
+                    _ => head = Some((p.tick.0, next.map(|q| q.tick.0), b0, b1)),
+                }
+            }
+            head.into_iter().chain(baked)
         })
     }
 
@@ -323,6 +334,47 @@ impl TempoClock {
         };
         Tick((g.start as f64 + dx).round() as i64)
     }
+}
+
+/// How far, in BPM, the baked pieces may stray from the exact curve. The
+/// error always leans one way, so it adds up over a long ramp: 0.01 BPM
+/// would drift a bar position by several frames. This keeps it under a
+/// quarter frame at 48 kHz for ordinary ramps.
+const BAKE_TOL_BPM: f64 = 0.00005;
+
+/// The linear pieces that follow `shape` from `(t0, b0)` to `(t1, b1)` to
+/// within 0.01 BPM. Knot ticks are whole ticks; the first is `t0` and the
+/// last is `t1`.
+fn bake_segments(
+    t0: i64,
+    t1: i64,
+    b0: f64,
+    b1: f64,
+    shape: SegmentShape,
+) -> Vec<(i64, Option<i64>, f64, f64)> {
+    let xs = shape.bake_xs(BAKE_TOL_BPM / (b1 - b0).abs());
+    let len = (t1 - t0) as f64;
+    let mut knots: Vec<(i64, f64)> = Vec::with_capacity(xs.len() + 2);
+    knots.push((t0, b0));
+    for x in xs {
+        let t = t0 + (x * len).round() as i64;
+        let b = b0 + (b1 - b0) * shape.apply(x);
+        if t <= t0 || t >= t1 {
+            continue;
+        }
+        match knots.last_mut() {
+            Some(last) if last.0 == t => last.1 = b,
+            _ => knots.push((t, b)),
+        }
+    }
+    knots.push((t1, b1));
+    knots
+        .windows(2)
+        .filter_map(|w| match (w.first(), w.get(1)) {
+            (Some(a), Some(b)) => Some((a.0, Some(b.0), a.1, b.1)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Seconds spent covering `dx` ticks of a segment `len` ticks long ramping

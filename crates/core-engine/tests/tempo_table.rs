@@ -204,3 +204,24 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn curved_ramp_knots_within_error() {
+    use core_model::shape::SegmentShape;
+    let map = TempoMap::new(vec![
+        TempoPoint {
+            tick: Tick(0),
+            bpm: Bpm::whole(60),
+            shape: SegmentShape::EaseIn { bend: 500 },
+        },
+        TempoPoint::hold(Tick(BAR), Bpm::whole(120)),
+    ])
+    .unwrap();
+    let table = TempoTable::build(&map, Tick::ZERO, SR);
+    for i in 0..500 {
+        let t = Tick(i * (BAR + 1000) / 500);
+        let want = map.tick_to_seconds(t) * SR;
+        let got = table.tick_to_frame(t) as f64;
+        assert!((got - want).abs() <= 0.75, "{t:?}: {got} vs {want}");
+    }
+}
