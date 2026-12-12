@@ -42,6 +42,7 @@ pub mod rule;
 pub mod rules;
 pub mod selection;
 pub mod sequence;
+pub mod shape;
 pub mod state;
 pub mod strip;
 pub mod tempo;

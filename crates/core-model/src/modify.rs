@@ -249,12 +249,7 @@ pub(crate) fn splitmix(mut z: u64) -> u64 {
 impl Curve {
     /// The curve's height (0–1) at `x` (0–1).
     pub fn apply(self, x: f64) -> f64 {
-        match self {
-            Curve::Straight => x,
-            Curve::EaseIn => x * x,
-            Curve::EaseOut => 1.0 - (1.0 - x) * (1.0 - x),
-            Curve::SCurve => x * x * (3.0 - 2.0 * x),
-        }
+        crate::shape::SegmentShape::of_curve(self).apply(x)
     }
 }
 
