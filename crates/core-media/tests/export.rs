@@ -527,6 +527,47 @@ fn a_written_export_is_renamed_only_by_commit() {
     assert!(!partial_path(&late).exists());
 }
 
+/// Windows: a replacing commit moves the partial over the old file through
+/// the write-through move (`import::rename_replace`); a partial that is
+/// gone by the commit is a "not found" I/O error, and the destination stays
+/// as it was. No test can show the move survives a power cut: that is a
+/// lab check.
+#[cfg(windows)]
+#[test]
+fn a_windows_replacing_export_commit_uses_the_write_through_move() {
+    let d = tempfile::tempdir().unwrap();
+    let src = float_caf(d.path(), 500);
+    let dest = d.path().join("mix.wav");
+    std::fs::write(&dest, b"old").unwrap();
+    let f = fmt(Container::Wav, BitDepth::Int24, false);
+    let pending = || {
+        write_partial(
+            &CafImporter,
+            &src,
+            &dest,
+            &f,
+            None,
+            true,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    };
+    let e = pending().commit().unwrap();
+    assert_eq!((e.path.clone(), read_wav(&dest).4), (dest.clone(), 500));
+    assert!(!partial_path(&dest).exists());
+    let before = std::fs::read(&dest).unwrap();
+
+    let p = pending();
+    std::fs::remove_file(partial_path(&dest)).unwrap();
+    let e = p.commit().unwrap_err();
+    assert!(
+        matches!(&e, core_media::MediaError::Io(m) if !m.is_empty()),
+        "{e:?}"
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), before);
+}
+
 /// Owner answer 2: stems never replace; a taken name is numbered.
 #[test]
 fn numbered_commits_never_replace() {

@@ -558,6 +558,88 @@ fn rename_noreplace_moves_and_never_replaces() {
     assert_eq!(std::fs::read(p("moved").join("x")).unwrap(), b"x");
 }
 
+/// Windows: the save move replaces a file that is there, takes a free
+/// name, works past 260 characters, and a missing source is `NotFound`
+/// with both names left as they were. No test can show the move
+/// survives a power cut (`MOVEFILE_WRITE_THROUGH`): that is a lab check.
+#[cfg(windows)]
+#[test]
+fn rename_replace_replaces_and_a_missing_source_is_not_found() {
+    let d = tempfile::tempdir().unwrap();
+    let p = |n: &str| d.path().join(n);
+    std::fs::write(p("new"), b"new").unwrap();
+    std::fs::write(p("song"), b"old").unwrap();
+    core_fsafe::rename_replace(&p("new"), &p("song")).unwrap();
+    assert_eq!(std::fs::read(p("song")).unwrap(), b"new");
+    assert!(!p("new").exists());
+    let e = core_fsafe::rename_replace(&p("new"), &p("song")).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    assert_eq!(std::fs::read(p("song")).unwrap(), b"new");
+    std::fs::write(p("free.tmp"), b"free").unwrap();
+    core_fsafe::rename_replace(&p("free.tmp"), &p("free")).unwrap();
+    assert_eq!(std::fs::read(p("free")).unwrap(), b"free");
+    let deep = d.path().join("d".repeat(120)).join("e".repeat(120));
+    std::fs::create_dir_all(&deep).unwrap();
+    let (tmp, dst) = (deep.join("x".repeat(40)), deep.join("y".repeat(40)));
+    assert!(dst.as_os_str().len() > 260);
+    std::fs::write(&tmp, b"long").unwrap();
+    std::fs::write(&dst, b"short").unwrap();
+    core_fsafe::rename_replace(&tmp, &dst).unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"long");
+}
+
+/// Windows: a destination another program holds open with delete sharing
+/// (as a player might) is refused by `MoveFileExW` itself, so the save
+/// goes through the `std::fs::rename` fallback (not write-through) and
+/// the name ends up with the new bytes, the old handle still open.
+#[cfg(windows)]
+#[test]
+fn rename_replace_falls_back_when_another_program_holds_the_file() {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let d = tempfile::tempdir().unwrap();
+    let p = |n: &str| d.path().join(n);
+    std::fs::write(p("song.wav"), b"old").unwrap();
+    std::fs::write(p("probe"), b"probe").unwrap();
+    std::fs::write(p("new"), b"new").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(p("song.wav"))
+        .unwrap();
+    // The write-through move alone is refused while the file is open.
+    let wide = |q: &Path| -> Vec<u16> { q.as_os_str().encode_wide().chain([0]).collect() };
+    let (probe, song) = (wide(&p("probe")), wide(&p("song.wav")));
+    // SAFETY: both are NUL-terminated UTF-16 strings that live for the
+    // whole call.
+    let moved = unsafe {
+        MoveFileExW(
+            probe.as_ptr(),
+            song.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    let code = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!(moved, 0, "MoveFileExW replaced a file held open");
+    assert!(
+        code.and_then(|c| u32::try_from(c).ok())
+            .is_some_and(|c| c == ERROR_ACCESS_DENIED || c == ERROR_SHARING_VIOLATION),
+        "{code:?}"
+    );
+    assert_eq!(std::fs::read(p("song.wav")).unwrap(), b"old");
+    // The helper falls back and replaces it all the same.
+    core_fsafe::rename_replace(&p("new"), &p("song.wav")).unwrap();
+    assert_eq!(std::fs::read(p("song.wav")).unwrap(), b"new");
+    assert!(!p("new").exists());
+    drop(held);
+    assert_eq!(std::fs::read(p("song.wav")).unwrap(), b"new");
+}
+
 /// Windows: this process runs; a child that has exited does not.
 #[cfg(windows)]
 #[test]

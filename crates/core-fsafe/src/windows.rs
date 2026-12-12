@@ -798,6 +798,44 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     Err(io::Error::last_os_error())
 }
 
+pub(crate) fn rename_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let (from_path, to_path) = (from, to);
+    // Verbatim, as `std::fs::rename` makes them: a long path still works.
+    let (from, to) = (verbatim(from)?, verbatim(to)?);
+    // SAFETY: both are NUL-terminated UTF-16 strings that live for the
+    // whole call.
+    let moved = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved != 0 {
+        return Ok(());
+    }
+    // A missing source is `NotFound`; the system's error is kept as it is.
+    let e = io::Error::last_os_error();
+    // `MoveFileExW` refuses to replace a file another program holds open
+    // (a player, an indexer), even with delete sharing. `std::fs::rename`
+    // renames by handle with POSIX semantics where the volume has them,
+    // which can replace such a file, so a save that worked before still
+    // does. That fallback is not write-through. When it fails too, the
+    // first error is the one told.
+    let busy = e
+        .raw_os_error()
+        .and_then(|c| u32::try_from(c).ok())
+        .is_some_and(|c| c == ERROR_ACCESS_DENIED || c == ERROR_SHARING_VIOLATION);
+    if busy && fs::rename(from_path, to_path).is_ok() {
+        return Ok(());
+    }
+    Err(e)
+}
+
 pub(crate) fn claim_rename(from: &Path, to: &Path) -> io::Result<bool> {
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,

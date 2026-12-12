@@ -634,7 +634,8 @@ impl Overview {
             let mut f = std::fs::File::create(&tmp)?;
             f.write_all(&out)?;
             f.sync_all()?;
-            std::fs::rename(&tmp, path)
+            // Write-through on Windows, where a folder cannot be synced.
+            crate::import::rename_replace(&tmp, path)
         })();
         if let Err(e) = r {
             let _ = std::fs::remove_file(&tmp);
@@ -814,6 +815,35 @@ mod tests {
         let st = Stamp::of(&p).unwrap();
         assert!(!o.has_stamp(&st));
         assert!(o.clone().with_stamp(st).has_stamp(&st));
+    }
+
+    /// Windows: rewriting an overview replaces it through the write-through
+    /// move (`import::rename_replace`) and leaves no temp file; a
+    /// folder in its place is refused and kept, with no temp file left. No
+    /// test can show the move survives a power cut: that is a lab check.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_rewrite_replaces_through_the_write_through_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, _) = file(dir.path(), "w.caf", 9000, &[]);
+        let o = build(&p, &no_cancel()).unwrap();
+        let at = Overview::path(dir.path(), &o.hash).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, b"stale").unwrap();
+        o.write(&at).unwrap();
+        assert_eq!(Overview::read(&at).unwrap(), o);
+        let st = Stamp::of(&p).unwrap();
+        let newer = o.clone().with_stamp(st);
+        newer.write(&at).unwrap();
+        assert_eq!(Overview::read(&at).unwrap(), newer);
+        let left: Vec<_> = std::fs::read_dir(at.parent().unwrap()).unwrap().collect();
+        assert_eq!(left.len(), 1);
+        let folder = dir.path().join("taken");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(matches!(o.write(&folder), Err(MediaError::Io(_))));
+        assert!(folder.is_dir());
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 3, "w.caf, the overview folder, taken");
     }
 
     /// A stamp follows the file's modified time on every platform (the

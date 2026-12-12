@@ -245,6 +245,28 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     imp::rename_noreplace(from, to)
 }
 
+/// Moves the file `from` onto `to`, replacing a file there, for a save
+/// that writes a synced temp file and then moves it into place. Windows
+/// only: `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING |
+/// MOVEFILE_WRITE_THROUGH`, so the call returns only once the move is on
+/// the disk. Windows cannot open a folder to sync it, so this is how a
+/// replace there is made durable; on Unix the callers keep
+/// `std::fs::rename` and sync the folder. A missing `from` fails with
+/// `NotFound` (the system's error). It does not replace a folder, and
+/// `to` must be on `from`'s volume.
+///
+/// When `MoveFileExW` answers access denied or a sharing violation (`to`
+/// is held open by another program, such as a player with delete
+/// sharing), it falls back to `std::fs::rename`, which renames with POSIX
+/// semantics where the volume has them and so can replace such a file:
+/// a save that worked before this move existed still works. That
+/// fallback is **not** write-through. If it fails too, the
+/// `MoveFileExW` error is returned.
+#[cfg(windows)]
+pub fn rename_replace(from: &Path, to: &Path) -> io::Result<()> {
+    imp::rename_replace(from, to)
+}
+
 /// Claims `from` by renaming it to `to`, for a claim many processes may
 /// race for: `Ok(true)` when this call moved it, `Ok(false)` when it is
 /// gone or another claimer holds it now. A taken `to` is never replaced.

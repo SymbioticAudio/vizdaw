@@ -1335,7 +1335,6 @@ dependencies = [
  "test-plugins",
  "thiserror 2.0.21",
  "uniffi",
- "windows-sys",
  "x11rb",
 ]
 

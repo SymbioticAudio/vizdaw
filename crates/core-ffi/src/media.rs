@@ -829,7 +829,9 @@ pub fn copy_media(
             .unwrap_or_default();
         let tmp = dir.join(format!(".{name}.{}{TMP_SUFFIX}", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
-        if let Err(e) = link_or_copy(&src, &tmp).and_then(|()| std::fs::rename(&tmp, &dst)) {
+        if let Err(e) =
+            link_or_copy(&src, &tmp).and_then(|()| core_media::import::rename_replace(&tmp, &dst))
+        {
             let _ = std::fs::remove_file(&tmp);
             let what = format!("copy {} to", src.display());
             return Err(failed(&what, &dst)(e));
@@ -1127,5 +1129,34 @@ mod tests {
         assert!(!remove_package(&p, &owner, &|_| true));
         assert!(p.join("Interchange/e.json").is_symlink());
         assert_eq!(std::fs::read(&outside).unwrap(), b"{}");
+    }
+
+    /// Windows: Save As replaces a same-named file with other audio through
+    /// the write-through move (`core_media::import::rename_replace`) and
+    /// leaves no temp file; a source that is gone is skipped (it stays
+    /// offline) and the file already there is kept. No test can show the
+    /// move survives a power cut: that is a lab check.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_save_as_replaces_other_audio_through_the_write_through_move() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("from"), d.path().join("to"));
+        std::fs::create_dir_all(from.join("Media")).unwrap();
+        std::fs::create_dir_all(to.join("Media")).unwrap();
+        std::fs::write(from.join("Media/a.caf"), b"new audio").unwrap();
+        std::fs::write(to.join("Media/a.caf"), b"old audio").unwrap();
+        std::fs::write(to.join("Media/gone.caf"), b"kept").unwrap();
+        let media = BTreeMap::from([
+            ("Media/a.caf".to_string(), None),
+            ("Media/gone.caf".to_string(), None),
+        ]);
+        copy_media(&media, &from, &to).unwrap();
+        assert_eq!(std::fs::read(to.join("Media/a.caf")).unwrap(), b"new audio");
+        assert_eq!(std::fs::read(to.join("Media/gone.caf")).unwrap(), b"kept");
+        assert_eq!(names(&to.join("Media")), ["a.caf", "gone.caf"]);
+        assert_eq!(
+            std::fs::read(from.join("Media/a.caf")).unwrap(),
+            b"new audio"
+        );
     }
 }

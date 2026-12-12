@@ -14,7 +14,7 @@
 
 use crate::MediaError;
 use crate::caf::{CafReader, CafWriter, INT16_SCALE, INT24_SCALE, Tpdf, WriteMode, quantize};
-use crate::import::{MediaImporter, rename_excl};
+use crate::import::{MediaImporter, rename_excl, rename_replace};
 use core_model::format::BitDepth;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -526,7 +526,7 @@ impl PendingExport {
     pub fn commit(mut self) -> Result<Exported, MediaError> {
         let dest = self.exported.path.clone();
         let done = if self.replace {
-            std::fs::rename(&self.partial, &dest)
+            rename_replace(&self.partial, &dest)
         } else {
             rename_excl(&self.partial, &dest)
         };

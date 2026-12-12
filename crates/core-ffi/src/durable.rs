@@ -222,32 +222,18 @@ fn rename_exclusive(from: &Path, to: &Path) -> Option<io::Result<()>> {
     exclusive_result(r == 0, &[libc::EINVAL, libc::ENOTSUP])
 }
 
-/// `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` and without
-/// `MOVEFILE_REPLACE_EXISTING`: Windows refuses a name that is taken in
-/// the move itself.
+/// `core_fsafe::rename_noreplace`: `MoveFileExW` with
+/// `MOVEFILE_WRITE_THROUGH` and without `MOVEFILE_REPLACE_EXISTING`, so
+/// Windows refuses a name that is taken in the move itself.
 #[cfg(windows)]
 fn rename_exclusive(from: &Path, to: &Path) -> Option<io::Result<()>> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
-    let (from, to) = (wide(from), wide(to));
-    // SAFETY: both are NUL-terminated UTF-16 strings that live for the
-    // whole call.
-    let done = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0;
-    if done {
-        return Some(Ok(()));
-    }
-    let e = io::Error::last_os_error();
-    Some(match e.raw_os_error() {
-        Some(code)
-            if u32::try_from(code)
-                .is_ok_and(|c| c == ERROR_ALREADY_EXISTS || c == ERROR_FILE_EXISTS) =>
-        {
-            Err(io::ErrorKind::AlreadyExists.into())
+    Some(core_fsafe::rename_noreplace(from, to).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            io::ErrorKind::AlreadyExists.into()
+        } else {
+            e
         }
-        _ => Err(e),
-    })
+    }))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

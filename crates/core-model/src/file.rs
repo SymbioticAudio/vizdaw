@@ -492,9 +492,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
     }
+    #[cfg(not(windows))]
     fs::rename(&tmp, path)?;
-    // A folder can't be opened to be synced on Windows; its rename is
-    // journaled there (as in core-ffi's `durable::sync_dir`).
+    // A folder can't be opened to be synced on Windows: the move itself
+    // is write-through there, so it is on the disk when this returns.
+    #[cfg(windows)]
+    core_fsafe::rename_replace(&tmp, path)?;
     #[cfg(unix)]
     fs::File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]

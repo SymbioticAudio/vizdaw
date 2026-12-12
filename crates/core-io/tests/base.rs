@@ -574,3 +574,28 @@ fn folder_names_are_one_plain_name() {
     // Nothing was made beside or above.
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
 }
+
+/// Windows: a replacing commit moves the partial over the old file through
+/// the write-through move (`import::rename_replace`); a partial that is
+/// gone by the commit is an I/O error naming the destination, which stays
+/// as it was. No test can show the move survives a power cut: that is a
+/// lab check.
+#[cfg(windows)]
+#[test]
+fn a_windows_replacing_commit_uses_the_write_through_move() {
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("x.mid");
+    let partial = d.path().join(".x.mid.partial");
+    std::fs::write(&dest, b"old").unwrap();
+    let pending = write_partial(&dest, b"new", true).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+    assert_eq!(pending.commit().unwrap(), dest);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    assert!(!partial.exists());
+
+    let pending = write_partial(&dest, b"newer", true).unwrap();
+    std::fs::remove_file(&partial).unwrap();
+    let e = pending.commit().unwrap_err();
+    assert!(matches!(&e, IoError::Io(m) if m.contains("x.mid")), "{e:?}");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+}
