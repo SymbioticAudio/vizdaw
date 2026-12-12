@@ -212,6 +212,12 @@ impl Automation {
             return prev.value;
         }
         match pts.get(n) {
+            // The left limit at the next point: a hold has not moved yet.
+            Some(next)
+                if left && frame == next.frame && matches!(prev.shape, SegmentShape::Hold) =>
+            {
+                prev.value
+            }
             Some(next) if next.frame > prev.frame => {
                 let x = (frame - prev.frame) as f64 / (next.frame - prev.frame) as f64;
                 interpolate(prev.shape, x, prev.value, next.value)

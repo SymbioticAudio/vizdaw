@@ -221,3 +221,43 @@ fn velocity_scale_ignores_shape() {
         run(SegmentShape::Straight)
     );
 }
+
+#[test]
+fn hold_left_limit_at_the_next_point_is_the_held_value() {
+    let (sch, s, ..) = build(|s| {
+        vec![
+            pt(0, AutomationTarget::StripFader(s), 0.25, SegmentShape::Hold),
+            pt(
+                Q,
+                AutomationTarget::StripFader(s),
+                0.75,
+                SegmentShape::Straight,
+            ),
+        ]
+    });
+    let lane = lane_of(&sch, AutoDest::Strip(s, StripParam::Fader));
+    assert_eq!(sch.automation.value(&lane, QF, true), 0.25);
+    assert_eq!(sch.automation.value(&lane, QF, false), 0.75);
+}
+
+#[test]
+fn straight_left_limit_at_the_next_point_is_the_next_value() {
+    let (sch, s, ..) = build(|s| {
+        vec![
+            pt(
+                0,
+                AutomationTarget::StripFader(s),
+                0.25,
+                SegmentShape::Straight,
+            ),
+            pt(
+                Q,
+                AutomationTarget::StripFader(s),
+                0.75,
+                SegmentShape::Straight,
+            ),
+        ]
+    });
+    let lane = lane_of(&sch, AutoDest::Strip(s, StripParam::Fader));
+    assert_eq!(sch.automation.value(&lane, QF, true), 0.75);
+}
