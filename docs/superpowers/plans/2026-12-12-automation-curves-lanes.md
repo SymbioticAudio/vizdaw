@@ -535,6 +535,30 @@ Rules: the vertical range is the map's lowest and highest BPM with 10% margin ea
 
 ---
 
+### Task 12b: Co-Producer reaches every new control (owner 2026-12-12)
+
+Added after the owner asked that each new feature be reachable by the Co-Producer. Task 5 gave `automation.write` a `shape`; this task covers the rest.
+
+**Files:**
+- Modify: `crates/core-control/src/registry.rs` (params, `CREATIVE_IDS`, command specs), `crates/core-control/src/co_producer.rs`, `crates/core-ffi/src/creative.rs` (and wherever `transport.insert_tempo` and `ui.*` commands are dispatched), `crates/vizdaw-mcp/src/tools.rs` only if its pinned descriptions must change (update the pinned test text in the same commit, with the reason)
+- Test: `crates/core-control/tests/co_producer.rs`, `crates/core-ffi/tests/creative.rs`, the app/GPUI tests that already cover `ui.*` commands
+
+**Produces:**
+- `automation.set_shape` (creative, approval-gated like `automation.write`): params `seq`, `target`, `start`, `end` exactly as `automation.write`, plus required `shape` (same five names, same refusal text `SHAPE_REFUSED`). Sets the shape of every point of that target in `start..end` (one undo step, `EventCmd::SetShape`). Refuses a non-curvable target with "this value can't be curved"; no points in range → refused with "no points of that target in the range".
+- `transport.insert_tempo` gains optional `shape` (same names; default today's behaviour). It is the shape of the segment from the inserted point to the next.
+- `ui.tempo_lane` with optional `on` (bool; missing toggles) → `DocumentModel::set_tempo_lane_shown`.
+- `ui.automation_lane` with `track`, `target` (same target syntax as `automation.write`) and optional `on` → opens or closes that lane in the arrange view (Task 10's lane list).
+- Every command reachable from the menu or a keyboard shortcut added in Tasks 8–12 (the shape menu items, "Show/Hide Tempo Lane", lane open/close and target pick) has a Co-Producer route; list any that is deliberately left out, with why, in the commit message.
+- Whatever Co-Producer read already reports automation points or tempo points also reports their `shape` (same names, plus `:bend` when not 500).
+
+- [ ] **Step 1: Write failing tests**: `set_shape_sets_range_one_undo`, `set_shape_refuses_mute`, `set_shape_refuses_empty_range`, `insert_tempo_with_shape`, `ui_tempo_lane_toggles`, `ui_automation_lane_opens_and_closes`, and a read test showing `shape`.
+- [ ] **Step 2: Run** — Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** `cargo test -p core-control -p core-ffi -p vizdaw-app -p vizdaw-gpui -p vizdaw-mcp` — Expected: PASS.
+- [ ] **Step 5: Commit** `feat(co-producer): set curve shapes, curved tempo inserts, tempo and automation lanes`.
+
+---
+
 ### Task 13: Docs, manual checks, backlog
 
 **Files:**
