@@ -8,8 +8,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use vizdaw_ffi::edit::{LaneRef, ViewFilterRow};
 use vizdaw_ffi::events::{
-    EventKindRow, EventRow, MarkerRow, MeterEntryRow, PerNoteKindRow, PerNotePoint, SequenceInfo,
-    TempoPointRow, TextKindRow,
+    EventKindRow, EventRow, MarkerRow, MeterEntryRow, PerNoteKindRow, PerNotePoint,
+    SegmentShapeRow, SequenceInfo, TempoPointRow, TextKindRow,
 };
 
 use super::format::{Bbu, DurationText, KeyName, PitchName, Smpte, ValueResolution};
@@ -802,7 +802,12 @@ impl ListText {
 
     fn data2(r: &ListRow, c: &ListContext) -> String {
         match &r.source {
-            ListSource::Tempo { point, .. } => if point.ramp { "ramp" } else { "jump" }.into(),
+            ListSource::Tempo { point, .. } => if point.shape != SegmentShapeRow::Hold {
+                "ramp"
+            } else {
+                "jump"
+            }
+            .into(),
             ListSource::Meter { entry, .. } => KeyName::name(entry.sharps, entry.minor),
             ListSource::Marker { marker, .. } => marker.name.clone(),
             ListSource::PerNote { .. } => match r.per_note() {

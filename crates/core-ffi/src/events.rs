@@ -25,6 +25,7 @@ use core_model::ids::{PluginInstanceId, StripId, VcaId};
 use core_model::mixer::ParamId;
 use core_model::query::length::{reference_span, seq_length};
 use core_model::sequence::SeqKind;
+use core_model::shape::SegmentShape;
 use core_model::tempo::TempoMap;
 use core_model::time::Tick;
 use std::collections::BTreeMap;
@@ -113,6 +114,54 @@ pub struct AutomationRow {
     pub target: AutomationTargetRow,
     /// Normalised value.
     pub value: f64,
+    /// The curve of the segment after this point.
+    pub shape: SegmentShapeRow,
+}
+
+/// The curve between two points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum SegmentShapeRow {
+    /// A straight line.
+    Straight,
+    /// Hold the value until the next point.
+    Hold,
+    /// Starts slowly.
+    EaseIn {
+        /// Bend amount.
+        bend: u16,
+    },
+    /// Ends slowly.
+    EaseOut {
+        /// Bend amount.
+        bend: u16,
+    },
+    /// Slow at both ends.
+    SCurve {
+        /// Bend amount.
+        bend: u16,
+    },
+}
+
+/// The row of a core shape.
+pub fn shape_row(s: SegmentShape) -> SegmentShapeRow {
+    match s {
+        SegmentShape::Straight => SegmentShapeRow::Straight,
+        SegmentShape::Hold => SegmentShapeRow::Hold,
+        SegmentShape::EaseIn { bend } => SegmentShapeRow::EaseIn { bend },
+        SegmentShape::EaseOut { bend } => SegmentShapeRow::EaseOut { bend },
+        SegmentShape::SCurve { bend } => SegmentShapeRow::SCurve { bend },
+    }
+}
+
+/// The core shape of a row.
+pub fn shape_of(r: SegmentShapeRow) -> SegmentShape {
+    match r {
+        SegmentShapeRow::Straight => SegmentShape::Straight,
+        SegmentShapeRow::Hold => SegmentShape::Hold,
+        SegmentShapeRow::EaseIn { bend } => SegmentShape::EaseIn { bend },
+        SegmentShapeRow::EaseOut { bend } => SegmentShape::EaseOut { bend },
+        SegmentShapeRow::SCurve { bend } => SegmentShape::SCurve { bend },
+    }
 }
 
 /// The row of a core target.
@@ -397,8 +446,8 @@ pub struct TempoPointRow {
     pub tick: i64,
     /// Beats per minute.
     pub bpm: f64,
-    /// Ramps linearly to the next point.
-    pub ramp: bool,
+    /// The curve to the next point.
+    pub shape: SegmentShapeRow,
 }
 
 /// One meter (and key) change.
@@ -545,12 +594,12 @@ pub fn fade_of(f: &FadeRow) -> Fade {
     Fade {
         // A negative length is no fade.
         length_frames: u64::try_from(f.length).unwrap_or(0),
-        shape: shape_of(f.shape),
+        shape: fade_shape_of(f.shape),
     }
 }
 
 /// A fade shape from its row.
-pub fn shape_of(s: FadeShapeRow) -> FadeShape {
+pub fn fade_shape_of(s: FadeShapeRow) -> FadeShape {
     match s {
         FadeShapeRow::Linear => FadeShape::Linear,
         FadeShapeRow::EqualPower => FadeShape::EqualPower,
@@ -692,10 +741,15 @@ pub fn row(
             r.fade_out = fade_row(*fade_out);
             r.duration = region_ticks(doc, tempo, ev.tick, *media, *length);
         }
-        EventBody::Automation { target, value, .. } => {
+        EventBody::Automation {
+            target,
+            value,
+            shape,
+        } => {
             r.automation = Some(AutomationRow {
                 target: automation_target_row(*target),
                 value: *value,
+                shape: shape_row(*shape),
             });
             r.value = i64::from(core_model::automation::to_u32(*value));
         }
@@ -774,7 +828,7 @@ pub fn spec(row: &EventRow) -> Result<EventSpec, VizError> {
             let a = row
                 .automation
                 .ok_or_else(|| bad("an automation row needs its automation record"))?;
-            EventBody::automation(automation_target_of(a.target), a.value)
+            EventBody::automation_shaped(automation_target_of(a.target), a.value, shape_of(a.shape))
         }
     };
     Ok(EventSpec {
@@ -852,7 +906,7 @@ pub fn sequence_info(doc: &Document, seq: SeqId) -> Result<SequenceInfo, VizErro
             .map(|p| TempoPointRow {
                 tick: p.tick.0,
                 bpm: p.bpm.as_f64(),
-                ramp: p.ramps(),
+                shape: shape_row(p.shape),
             })
             .collect(),
         meter: s

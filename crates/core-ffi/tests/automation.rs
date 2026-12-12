@@ -3443,6 +3443,7 @@ fn the_preview_follows_an_edit_mid_pass() {
     row.automation = Some(vizdaw_ffi::AutomationRow {
         target: t,
         value: 0.8,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
     });
     s.edit(
         vizdaw_ffi::EditCommand::Event {
@@ -3570,6 +3571,7 @@ fn the_preview_follows_undo_and_redo_mid_pass() {
     row.automation = Some(vizdaw_ffi::AutomationRow {
         target: t,
         value: 0.8,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
     });
     s.edit(
         vizdaw_ffi::EditCommand::Event {

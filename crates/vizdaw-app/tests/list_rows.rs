@@ -31,7 +31,7 @@ fn context() -> ListContext {
     info.tempo.push(TempoPointRow {
         tick: 16 * Q,
         bpm: 90.,
-        ramp: true,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
     });
     info.markers = vec![MarkerRow {
         tick: Q,

@@ -205,7 +205,13 @@ fn a_tempo_line_draws_ramps_in_the_selected_lanes_sequence() {
     let inside: Vec<(i64, f64, bool)> = tempo
         .iter()
         .filter(|p| p.tick <= 16 * Q)
-        .map(|p| (p.tick, p.bpm, p.ramp))
+        .map(|p| {
+            (
+                p.tick,
+                p.bpm,
+                p.shape != vizdaw_ffi::events::SegmentShapeRow::Hold,
+            )
+        })
         .collect();
     assert_eq!(inside, vec![(0, 120.0, true), (16 * Q, 60.0, false)]);
     let EditCommand::SelectAndModify {

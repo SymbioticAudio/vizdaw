@@ -4946,7 +4946,7 @@ impl Session {
                                 .map(|p| crate::events::TempoPointRow {
                                     tick: p.tick.0,
                                     bpm: p.bpm.as_f64(),
-                                    ramp: p.ramps(),
+                                    shape: crate::events::shape_row(p.shape),
                                 })
                                 .collect(),
                         },

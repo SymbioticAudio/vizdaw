@@ -4,7 +4,7 @@
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, SequenceEdit};
 use vizdaw_ffi::events::{
     AutomationRow, EventKindRow, EventRow, MarkerRow, MeterEntryRow, PerNoteKindRow, PerNotePoint,
-    SequenceInfo, TempoPointRow,
+    SegmentShapeRow, SequenceInfo, TempoPointRow,
 };
 
 use super::format::{
@@ -371,6 +371,7 @@ impl ListEdit {
                     n.automation = Some(AutomationRow {
                         target: a.target,
                         value: v,
+                        shape: a.shape,
                     });
                     n.value = v32(v);
                 }))
@@ -512,8 +513,10 @@ impl ListEdit {
                 }
             }
             ListColumn::Data2 => match t.to_lowercase().as_str() {
-                "ramp" => n.ramp = true,
-                "jump" | "" => n.ramp = false,
+                // Typing "ramp" on a point that already curves keeps its curve.
+                "ramp" if n.shape == SegmentShapeRow::Hold => n.shape = SegmentShapeRow::Straight,
+                "ramp" => {}
+                "jump" | "" => n.shape = SegmentShapeRow::Hold,
                 _ => return refuse("Type ramp or jump."),
             },
             _ => return Ok(ListChange::Unchanged),
@@ -760,7 +763,7 @@ impl ListInsert {
                 points.push(TempoPointRow {
                     tick,
                     bpm,
-                    ramp: false,
+                    shape: SegmentShapeRow::Hold,
                 });
                 points.sort_by_key(|p| p.tick);
                 SequenceEdit::SetTempo { seq, tempo: points }

@@ -7,8 +7,8 @@
 use crate::error::VizError;
 use crate::events::{
     EventKindRow, EventRow, FadeRow, FadeShapeRow, GroupChannel, MarkerRow, MeterEntryRow,
-    PerNoteKindRow, PerNoteValueRow, TempoPointRow, bad, fade_of, kind_of, loops, per_note_kind,
-    shape_of, spec,
+    PerNoteKindRow, PerNoteValueRow, TempoPointRow, bad, fade_of, fade_shape_of, kind_of, loops,
+    per_note_kind, spec,
 };
 use crate::snapshot::KeySlotRow;
 use core_model::command::{
@@ -189,6 +189,13 @@ pub enum EventEdit {
         events: Vec<u64>,
         /// Value.
         value: u32,
+    },
+    /// Set the curve of the segment after each automation point.
+    SetShape {
+        /// The events.
+        events: Vec<u64>,
+        /// The shape.
+        shape: crate::events::SegmentShapeRow,
     },
     /// Set or clear the destination override.
     SetDest {
@@ -999,6 +1006,10 @@ fn event_cmd(e: &EventEdit) -> Result<EventCmd, VizError> {
             events: ids(events),
             value: *value,
         },
+        EventEdit::SetShape { events, shape } => EventCmd::SetShape {
+            events: ids(events),
+            shape: crate::events::shape_of(*shape),
+        },
         EventEdit::SetDest { events, dest } => EventCmd::SetDest {
             events: ids(events),
             dest: dest.map(DestId),
@@ -1301,10 +1312,10 @@ fn sequence_cmd(e: &SequenceEdit) -> Result<SequenceCmd, VizError> {
                     .iter()
                     .map(|p| {
                         let (tick, bpm) = (Tick(p.tick), bpm(p.bpm)?);
-                        Ok(if p.ramp {
-                            TempoPoint::straight(tick, bpm)
-                        } else {
-                            TempoPoint::hold(tick, bpm)
+                        Ok(TempoPoint {
+                            tick,
+                            bpm,
+                            shape: crate::events::shape_of(p.shape),
                         })
                     })
                     .collect::<Result<Vec<_>, VizError>>()?,
@@ -1440,7 +1451,7 @@ fn audio_cmd(e: &AudioEdit) -> AudioCmd {
                 CrossfadeLengthRow::Frames { frames } => CrossfadeLength::Frames(*frames),
                 CrossfadeLengthRow::UpTo { frames } => CrossfadeLength::UpTo(*frames),
             },
-            shape: shape_of(*shape),
+            shape: fade_shape_of(*shape),
         },
         AudioEdit::RemoveCrossfade { event } => AudioCmd::RemoveCrossfade {
             event: EventId(*event),

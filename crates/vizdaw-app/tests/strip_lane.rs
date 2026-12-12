@@ -53,7 +53,11 @@ fn cc_row(id: u64, tick: i64, index: u8, value: i64) -> EventRow {
 
 fn automation_row(id: u64, tick: i64, target: T, v: f64) -> EventRow {
     EventRow {
-        automation: Some(AutomationRow { target, value: v }),
+        automation: Some(AutomationRow {
+            target,
+            value: v,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
+        }),
         value: v32(v),
         ..EventRow::blank(id, tick, EventKindRow::Automation)
     }
@@ -352,12 +356,12 @@ fn lanes_read_their_series() {
         TempoPointRow {
             tick: 0,
             bpm: 120.,
-            ramp: true,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
         },
         TempoPointRow {
             tick: Q,
             bpm: 90.,
-            ramp: false,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
         },
     ];
     assert_eq!(
@@ -519,17 +523,17 @@ fn tempo_skips_non_finite_bpm() {
         TempoPointRow {
             tick: 0,
             bpm: f64::NAN,
-            ramp: false,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
         },
         TempoPointRow {
             tick: 1,
             bpm: f64::INFINITY,
-            ramp: false,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
         },
         TempoPointRow {
             tick: Q,
             bpm: 100.,
-            ramp: false,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
         },
     ];
     let v: Vec<i64> = StripLane::Tempo

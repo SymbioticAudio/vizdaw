@@ -1285,7 +1285,7 @@ impl FakeSession {
                 TempoPointRow {
                     tick,
                     bpm,
-                    ramp: false,
+                    shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
                 },
             );
         } else {
@@ -5662,7 +5662,7 @@ pub fn four_four(seq: u64) -> SequenceInfo {
         tempo: vec![TempoPointRow {
             tick: 0,
             bpm: 120.,
-            ramp: false,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
         }],
         meter: vec![MeterEntryRow {
             tick: 0,

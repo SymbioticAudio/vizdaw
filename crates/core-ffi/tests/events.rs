@@ -490,6 +490,7 @@ fn automation_rows_round_trip_and_bad_ones_are_refused() {
     let a = AutomationRow {
         target: AutomationTargetRow::SendLevel { strip: 4, send: 1 },
         value: 0.25,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
     };
     let mut r = vizdaw_ffi::EventRow::blank(0, 960, vizdaw_ffi::EventKindRow::Automation);
     r.automation = Some(a);
@@ -520,7 +521,11 @@ fn automation_rows_round_trip_and_bad_ones_are_refused() {
         AutomationTargetRow::VelocityScale { dest: 2 },
     ] {
         let mut r = vizdaw_ffi::EventRow::blank(0, 0, vizdaw_ffi::EventKindRow::Automation);
-        r.automation = Some(AutomationRow { target, value: 1.0 });
+        r.automation = Some(AutomationRow {
+            target,
+            value: 1.0,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
+        });
         let spec = vizdaw_ffi::events::spec(&r).unwrap();
         let back = match spec.body {
             core_model::event::EventBody::Automation { target, value, .. } => {
@@ -541,6 +546,7 @@ fn automation_rows_round_trip_and_bad_ones_are_refused() {
     high.automation = Some(AutomationRow {
         target: AutomationTargetRow::StripFader { strip: 1 },
         value: 1.5,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
     });
     assert!(s.edit(insert(high), None).is_err());
     assert_eq!(s.snapshot().unwrap().undo_label, before);

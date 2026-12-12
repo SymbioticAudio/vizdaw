@@ -1277,7 +1277,7 @@ fn song_at(tick: i64) -> (Arc<FakeSession>, DocumentModel) {
     info.tempo = vec![vizdaw_ffi::events::TempoPointRow {
         tick: 0,
         bpm: 120.,
-        ramp: false,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
     }];
     f.set_info(3, info);
     f.set_transport(|t| {

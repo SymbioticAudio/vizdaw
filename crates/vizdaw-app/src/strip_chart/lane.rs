@@ -10,7 +10,9 @@ use core_model::automation::{
 };
 use core_model::mixer::GAIN_FLOOR_DB;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow, TempoPointRow};
+use vizdaw_ffi::events::{
+    AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow, TempoPointRow,
+};
 use vizdaw_ffi::modify::{ConditionRow, ConditionTest, RuleRow, ValueTargetRow};
 use vizdaw_ffi::snapshot::ParamRow;
 use vizdaw_ffi::strip::{LineTargetRow, SeriesRow};
@@ -366,7 +368,7 @@ impl StripLane {
                     tick: p.tick,
                     length: 0,
                     value: (p.bpm * 1000.).round().clamp(0., 1e9) as i64,
-                    ramp: p.ramp,
+                    ramp: p.shape != SegmentShapeRow::Hold,
                 })
                 .collect(),
             Self::Velocity | Self::ReleaseVelocity | Self::Duration => events

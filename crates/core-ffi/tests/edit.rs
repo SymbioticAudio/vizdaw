@@ -420,12 +420,12 @@ fn commands(f: &Fixture) -> Vec<EditCommand> {
                     TempoPointRow {
                         tick: 0,
                         bpm: 100.0,
-                        ramp: true,
+                        shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
                     },
                     TempoPointRow {
                         tick: BAR,
                         bpm: 140.5,
-                        ramp: false,
+                        shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
                     },
                 ],
             },
@@ -696,7 +696,7 @@ fn bad_rows_and_values_are_model_errors_and_change_nothing() {
             tempo: vec![TempoPointRow {
                 tick: 0,
                 bpm: f64::NAN,
-                ramp: false,
+                shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
             }],
         },
     };

@@ -98,7 +98,11 @@ fn auto(t: T) -> StripLane {
 /// An automation point of `target` at `tick`.
 fn auto_row(id: u64, tick: i64, target: T, v: f64) -> EventRow {
     EventRow {
-        automation: Some(AutomationRow { target, value: v }),
+        automation: Some(AutomationRow {
+            target,
+            value: v,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
+        }),
         value: v32(v),
         duration: 0,
         ..EventRow::blank(id, tick, EventKindRow::Automation)
