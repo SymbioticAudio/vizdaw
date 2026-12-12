@@ -334,6 +334,9 @@ pub struct Recording {
     midi_rx: MidiReader,
     /// The tap's counters.
     status: Arc<RecordStatus>,
+    /// What the taps before this one recorded, for a MIDI-only pass that
+    /// recorded on through device rebuilds (plan backlog-a R3).
+    earlier: Earlier,
     /// The package root files are written under.
     pub root: PathBuf,
     /// The project format.
@@ -360,6 +363,21 @@ impl std::fmt::Debug for Recording {
     }
 }
 
+/// What the taps a MIDI-only pass recorded through before its current one
+/// played and lost (plan backlog-a R3). The current tap's run frames
+/// continue from `run`, so the pass's marks and MIDI form one timeline.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Earlier {
+    /// Run frames they played.
+    pub run: u64,
+    /// Input blocks they lost.
+    pub lost_blocks: u64,
+    /// Marks they lost.
+    pub lost_marks: u64,
+    /// MIDI messages they lost.
+    pub lost_midi: u64,
+}
+
 /// What a finished recording captured.
 #[derive(Debug)]
 pub struct Finished {
@@ -381,8 +399,10 @@ pub struct Finished {
     pub midi: Vec<RecordedMidi>,
     /// The passes' fates.
     pub fates: Vec<PassFate>,
-    /// The tap's counters.
+    /// The (last) tap's counters.
     pub status: Arc<RecordStatus>,
+    /// What the taps before it recorded (device rebuilds).
+    pub earlier: Earlier,
     /// The project format.
     pub format: AudioFormat,
     /// The pass number.
@@ -390,6 +410,26 @@ pub struct Finished {
 }
 
 impl Finished {
+    /// Run frames played, by every tap.
+    pub fn end_run(&self) -> u64 {
+        self.earlier.run.saturating_add(self.status.run())
+    }
+
+    /// Input blocks lost, by every tap.
+    pub fn lost_blocks(&self) -> u64 {
+        self.earlier.lost_blocks + self.status.lost_blocks()
+    }
+
+    /// Marks lost, by every tap.
+    pub fn lost_marks(&self) -> u64 {
+        self.earlier.lost_marks + self.status.lost_marks()
+    }
+
+    /// MIDI messages lost, by every tap.
+    pub fn lost_midi(&self) -> u64 {
+        self.earlier.lost_midi + self.status.lost_midi()
+    }
+
     /// Every file it wrote (package-relative).
     pub fn files(&self) -> Vec<String> {
         self.audio.iter().map(|a| a.path.clone()).collect()
@@ -496,19 +536,19 @@ pub fn leftovers(f: &Finished, doc: &Document, pass: Option<&RecordPass>) -> Lef
 /// was: the seconds written as silence, or the MIDI or positions lost.
 pub fn gaps_problem(f: &Finished) -> Option<String> {
     let gap = f.written.as_ref().map_or(0, |w| w.gap_frames);
-    if gap > 0 || f.status.lost_blocks() > 0 {
+    if gap > 0 || f.lost_blocks() > 0 {
         let secs = gap as f64 / f64::from(f.format.sample_rate.max(1));
         return Some(format!(
             "Recording: {secs:.1} s of input could not be written in time and is silence."
         ));
     }
-    if f.status.lost_midi() > 0 {
+    if f.lost_midi() > 0 {
         return Some(format!(
             "Recording: {} MIDI messages could not be recorded in time.",
-            f.status.lost_midi()
+            f.lost_midi()
         ));
     }
-    if f.status.lost_marks() > 0 {
+    if f.lost_marks() > 0 {
         return Some(
             "Recording: the transport moved faster than it could be followed; the take may be placed inexactly."
                 .into(),
@@ -611,6 +651,7 @@ impl Recording {
             marks_rx: marks,
             midi_rx: midi,
             status,
+            earlier: Earlier::default(),
             root: plan.root,
             format: plan.format,
             pass_number: plan.pass_number,
@@ -623,13 +664,68 @@ impl Recording {
         })
     }
 
-    /// Takes what the tap published since the last call.
+    /// Takes what the tap published since the last call, its runs after
+    /// those of the taps before it.
     pub fn drain(&mut self) {
+        let base = self.earlier.run;
         while let Ok(m) = self.marks_rx.pop() {
-            self.marks.push(m);
+            self.marks.push(Mark {
+                run: m.run.saturating_add(base),
+                ..m
+            });
         }
+        let base = i64::try_from(base).unwrap_or(i64::MAX);
         while let Ok(m) = self.midi_rx.pop() {
-            self.midi.push(m);
+            self.midi.push(RecordedMidi {
+                run: m.run.saturating_add(base),
+                ..m
+            });
+        }
+    }
+
+    /// Records on through `handles`, a tap a device rebuild installed on
+    /// the new engine (plan backlog-a R3; MIDI only: no ring is read).
+    /// What the old tap published is taken first; the new tap's runs
+    /// continue after the old one's, so its roll marks where the
+    /// timeline resumed.
+    pub fn replace_handles(&mut self, handles: RecordHandles) {
+        self.drain();
+        let old = &self.status;
+        self.earlier = Earlier {
+            run: self.earlier.run.saturating_add(old.run()),
+            lost_blocks: self.earlier.lost_blocks + old.lost_blocks(),
+            lost_marks: self.earlier.lost_marks + old.lost_marks(),
+            lost_midi: self.earlier.lost_midi + old.lost_midi(),
+        };
+        self.marks_rx = handles.marks;
+        self.midi_rx = handles.midi;
+        self.status = handles.status;
+        // A new engine's streamer counts from 0.
+        self.stream_base = (0, 0);
+    }
+
+    /// Records only MIDI (no audio lane): a device rebuild keeps it going.
+    fn midi_only(&self) -> bool {
+        self.audio.is_empty() && self.writer.is_none()
+    }
+
+    /// Takes the taps device rebuilds installed for this MIDI-only pass
+    /// ([`crate::host::tap_swap`]). False when its tap is gone for good
+    /// (no rebuild in flight, none installed); true while one is in
+    /// flight or once it took one.
+    pub fn follow_rebuilds(&mut self) -> bool {
+        if !self.midi_only() {
+            return false;
+        }
+        match crate::host::tap_swap(self.owner) {
+            crate::host::TapSwap::Pending => true,
+            crate::host::TapSwap::Ready(taps) => {
+                for h in taps {
+                    self.replace_handles(h);
+                }
+                true
+            }
+            crate::host::TapSwap::Gone => false,
         }
     }
 
@@ -690,6 +786,12 @@ impl Recording {
                 return Some(Ending::Because(
                     "another window started playing; what was recorded is kept".into(),
                 ));
+            }
+            // A MIDI-only pass records on through a device rebuild's new
+            // tap, waiting while it is made (plan backlog-a R3); the
+            // checks below look at the new tap from the next call.
+            if self.follow_rebuilds() {
+                return None;
             }
             faults.push(INPUT_LOST.into());
             return Some(Ending::Because(
@@ -778,7 +880,7 @@ impl Recording {
             kept: count(PassFate::Kept),
             discarded: count(PassFate::Discarded),
             lanes,
-            frames: self.status.run(),
+            frames: self.earlier.run.saturating_add(self.status.run()),
             overflows: self.status.lost_blocks(),
             gap_frames: w.map_or(0, |w| w.gap_frames),
             free_bytes: free_bytes(&self.root),
@@ -885,6 +987,7 @@ impl Recording {
             midi: self.midi,
             fates: self.fates,
             status: Arc::clone(&self.status),
+            earlier: self.earlier,
             format: self.format,
             pass_number: self.pass_number,
         }
@@ -922,15 +1025,15 @@ pub fn build(f: &Finished, doc: &Document) -> Result<Option<RecordPass>, String>
     }
     let midi_lanes: Vec<LaneId> = f.midi_lanes.iter().copied().filter(lanes_alive).collect();
     let gaps = f.written.as_ref().is_some_and(|w| w.gap_frames > 0)
-        || f.status.lost_blocks() > 0
-        || f.status.lost_midi() > 0
-        || f.status.lost_marks() > 0;
+        || f.lost_blocks() > 0
+        || f.lost_midi() > 0
+        || f.lost_marks() > 0;
     let delay = f.status.delay().unwrap_or(0) - latency_trim();
     plan(&Captured {
         doc,
         seq: f.seq,
         marks: &f.marks,
-        end_run: f.status.run(),
+        end_run: f.end_run(),
         input_delay: delay,
         range: f.range,
         looped: f.spec.looped,
@@ -1270,6 +1373,7 @@ mod tests {
             midi: Vec::new(),
             fates: Vec::new(),
             status: Arc::clone(&h.status),
+            earlier: Earlier::default(),
             format: doc.settings().format,
             pass_number: 1,
         };

@@ -557,6 +557,8 @@ fn the_metronome_never_allocates() {
             800 => engine.set_click(ClickSpec { gain: 1.0, ..on }),
             900 => engine.set_click(ClickSpec { on: false, ..on }),
             1000 => engine.set_click(on),
+            // A loop shortened behind the playhead: it jumps back.
+            1100 => engine.set_loop_range(Some((0, 2_000))).unwrap(),
             1300 => engine.stop().unwrap(),
             _ => {}
         }

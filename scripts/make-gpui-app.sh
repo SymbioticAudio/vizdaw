@@ -8,7 +8,7 @@
 #
 # package: dist/VizDAW.app from a release build, for macOS 14 and later, for
 # the host's architecture only (arm64 on the Mac mini; no Intel build at
-# 27.1.0). Bundle id org.vizdaw.VizDAW, the version from the workspace
+# 27.2.0). Bundle id org.vizdaw.VizDAW, the version from the workspace
 # Cargo.toml, built in target/package (its own cargo target dir).
 # scripts/package-release.sh then signs (scripts/sign-macos.sh) and zips it.
 #

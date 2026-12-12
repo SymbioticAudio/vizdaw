@@ -857,11 +857,15 @@ fn free_stream_slot(s: &Shared, d: &mut Disk) -> Option<usize> {
     }
     let max = s.cfg.stream_voices.min(STREAM_VOICES);
     let i = (0..max).find(|i| !d.stream.contains_key(i))?;
-    let cap = (s.cfg.voice_seconds * s.rate).ceil().max(1.0) as u64;
-    let p = Box::into_raw(Box::new(Voice::new(cap, 2)));
+    let p = Box::into_raw(Box::new(Voice::new(stream_cap(s), 2)));
     s.slots.get(i)?.store(p, Ordering::Release);
     d.stream.insert(i, Some(0));
     Some(i)
+}
+
+/// The ring length of a stream voice, in frames.
+fn stream_cap(s: &Shared) -> u64 {
+    (s.cfg.voice_seconds * s.rate).ceil().max(1.0) as u64
 }
 
 /// Frees retired cache voices whose epoch has passed (all in Manual).
@@ -1054,6 +1058,42 @@ fn floor(v: &Voice, n: &Need, at: [Option<u64>; 3]) -> u64 {
         .unwrap_or(base)
 }
 
+/// How many frames a pass fills voice `v` by toward `until` with its
+/// floor at `floor` (0: none, below the smallest read unless it reaches
+/// `until`).
+fn grow(s: &Shared, v: &Voice, floor: u64, until: u64) -> u64 {
+    let hi = v.hi.load(Ordering::Acquire);
+    let space = (floor + v.cap).saturating_sub(hi);
+    let count = space.min(until.saturating_sub(hi));
+    let min = (s.cfg.min_read_bytes / (4 * v.stride as u64)).max(1);
+    if count < min && hi + count < until {
+        0
+    } else {
+        count
+    }
+}
+
+/// Starts free stream slot `i` as a voice of need `n` from file frame
+/// `want` (empty until filled).
+fn open_stream_voice(s: &Shared, d: &mut Disk, i: usize, n: &Need, want: u64) {
+    if let Some(v) = s.slot(i) {
+        v.start.store(n.start, Ordering::Relaxed);
+        v.origin.store(n.file_frame, Ordering::Relaxed);
+        v.base.store(want, Ordering::Relaxed);
+        // Retired two epochs ago: no reader, so the guard may go back
+        // down.
+        v.guard.store(want, Ordering::Relaxed);
+        v.hi.store(want, Ordering::Release);
+        v.media.store(n.media.0.wrapping_add(1), Ordering::Release);
+    }
+    d.stream.insert(i, None);
+    sync_counts(s, d);
+}
+
+/// A stream voice used by a pass: its need, the file frame to fill up to,
+/// and the windows `(want, until)` it serves.
+type Use = (Need, u64, Vec<(u64, u64)>);
+
 /// One disk pass (see the module docs).
 fn pass(s: &Shared, d: &mut Disk) {
     if s.stalled.load(Ordering::Relaxed) {
@@ -1111,8 +1151,9 @@ fn pass(s: &Shared, d: &mut Disk) {
     if let Some(h) = seam_at {
         win.extend(windows(h, lp, ahead, seam));
     }
-    // Stream slots used this pass, with the file frame to fill up to.
-    let mut used: BTreeMap<usize, (Need, u64)> = BTreeMap::new();
+    // Stream slots used this pass, with the file frame to fill up to and
+    // the windows `(want, until)` they serve.
+    let mut used: BTreeMap<usize, Use> = BTreeMap::new();
     for n in needs.iter() {
         let Some(path) = media.get(&n.media) else {
             continue;
@@ -1120,14 +1161,21 @@ fn pass(s: &Shared, d: &mut Disk) {
         if d.failed.contains(&n.media) {
             continue;
         }
+        // Each window as file frames `(want, until)`. A voice holds at
+        // most a ring (`cap`) of frames, so a window never asks for more
+        // than a ring from its own first frame: filling further would
+        // overwrite `want`, the frame the real-time side reads first. (A
+        // locate near the loop end plans the wrap's window from the loop
+        // start up to `ahead` on; asking that of the voice holding the
+        // seam slid it past the loop start, and the wrap missed.)
+        let cap = stream_cap(s);
         let mut wanted = Vec::new();
         for &(a, b) in &win {
             let (from, to) = (a.max(n.start), b.min(n.end()));
             if from < to {
-                wanted.push((
-                    n.file_frame + (from - n.start),
-                    n.file_frame + (to - n.start),
-                ));
+                let want = n.file_frame + (from - n.start);
+                let until = n.file_frame + (to - n.start);
+                wanted.push((want, until.min(want.saturating_add(cap))));
             }
         }
         if wanted.is_empty() {
@@ -1177,29 +1225,63 @@ fn pass(s: &Shared, d: &mut Disk) {
                         // No slot free: a held voice still serves what it
                         // holds rather than being retired.
                         if let Some((i, _)) = held {
-                            let e = used.entry(i).or_insert((*n, until));
+                            let e = used.entry(i).or_insert((*n, until, Vec::new()));
                             e.1 = e.1.max(until);
+                            e.2.push((want, until));
                         }
                         continue;
                     };
-                    if let Some(v) = s.slot(i) {
-                        v.start.store(n.start, Ordering::Relaxed);
-                        v.origin.store(n.file_frame, Ordering::Relaxed);
-                        v.base.store(want, Ordering::Relaxed);
-                        // Retired two epochs ago: no reader, so the guard
-                        // may go back down.
-                        v.guard.store(want, Ordering::Relaxed);
-                        v.hi.store(want, Ordering::Release);
-                        v.media.store(key, Ordering::Release);
-                    }
-                    d.stream.insert(i, None);
-                    sync_counts(s, d);
+                    open_stream_voice(s, d, i, n, want);
                     i
                 }
             };
-            let e = used.entry(slot).or_insert((*n, until));
+            let e = used.entry(slot).or_insert((*n, until, Vec::new()));
             e.1 = e.1.max(until);
+            e.2.push((want, until));
         }
+    }
+    // A window whose first frame its voice's fill this pass would slide
+    // past (a playhead or hint further on in the same voice drives it more
+    // than a ring beyond that frame) gets its own voice, filled first
+    // (nearest deadline), so the frame never stops being readable. Else a
+    // locate landing less than a ring past the loop start, in the voice
+    // holding the seam, slid it past the loop start, and a wrap in the
+    // same block missed. A window never drives its own voice past itself
+    // (`until` is at most a ring on), so what drives the fill stays.
+    let mut moved: Vec<(Need, u64, u64)> = Vec::new();
+    for (&i, (n, until, wins)) in used.iter_mut() {
+        let Some(v) = s.slot(i) else {
+            continue;
+        };
+        let hi = v.hi.load(Ordering::Acquire);
+        let floor = floor(v, n, [Some(pos), hint, seam_at]);
+        let lo = (hi + grow(s, v, floor, *until)).saturating_sub(v.cap);
+        wins.retain(|&(want, u)| {
+            let keep = want >= lo;
+            if !keep {
+                moved.push((*n, want, u));
+            }
+            keep
+        });
+    }
+    let mut opened: Vec<(Need, u64, usize)> = Vec::new();
+    for (n, want, until) in moved {
+        let slot = match opened.iter().find(|(m, w, _)| *m == n && *w == want) {
+            Some(&(_, _, i)) => i,
+            None => {
+                // No slot free: the window misses, as with too few voices
+                // it must.
+                let Some(i) = free_stream_slot(s, d) else {
+                    continue;
+                };
+                open_stream_voice(s, d, i, &n, want);
+                opened.push((n, want, i));
+                i
+            }
+        };
+        let e = used.entry(slot).or_insert((n, until, Vec::new()));
+        e.1 = e.1.max(until);
+        e.2.push((want, until));
     }
     // Retire stream voices no window used.
     let idle: Vec<usize> = d
@@ -1213,7 +1295,7 @@ fn pass(s: &Shared, d: &mut Disk) {
     }
     // Fill the used ones, nearest deadline first.
     let mut order: Vec<(usize, Need, u64)> =
-        used.into_iter().map(|(i, (n, u))| (i, n, u)).collect();
+        used.into_iter().map(|(i, (n, u, _))| (i, n, u)).collect();
     order.sort_by_key(|(i, n, _)| {
         let hi = s.slot(*i).map_or(0, |v| v.range().1);
         n.start + hi.saturating_sub(n.file_frame)
@@ -1227,11 +1309,8 @@ fn pass(s: &Shared, d: &mut Disk) {
         };
         let hi = v.hi.load(Ordering::Acquire);
         let floor = floor(v, &n, [Some(pos), hint, seam_at]);
-        let space = (floor + v.cap).saturating_sub(hi);
-        let count = space.min(until.saturating_sub(hi));
-        let fb = 4 * v.stride as u64;
-        let min = (s.cfg.min_read_bytes / fb).max(1);
-        if count == 0 || (count < min && hi + count < until) {
+        let count = grow(s, v, floor, until);
+        if count == 0 {
             continue;
         }
         if fill(s, d, v, n.media, &path, hi, count) {
@@ -1502,6 +1581,72 @@ mod tests {
                 "loop start {into} frames in"
             );
         }
+    }
+
+    /// A locate near the loop end plans the wrap's window from the loop
+    /// start for more than a ring; the voice holding the seam is not slid
+    /// past the loop start for it, so the wrap reads the seam (the
+    /// proptest case cae4a85c of `streamed_render_equals_cached_render`).
+    #[test]
+    fn a_wrap_window_longer_than_a_ring_keeps_the_loop_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(dir.path(), "a.caf", 30_000, 2);
+        // Voices hold 4_800 frames, the seam is 2_400, ahead 9_600.
+        let (s, r) = manual(small());
+        s.set_media(vec![MediaFile {
+            id: MediaId(0),
+            path: p,
+        }]);
+        let n = need(0, 1_000, 15_000, 0);
+        s.set_plan(Arc::from(vec![n]));
+        s.set_loop(Some((5_000, 20_000)));
+        // Playing inside the loop, 1_000 frames past its start: the
+        // playhead's voice and the seam's (file frames 4_000 on).
+        r.begin_block(6_000);
+        s.service();
+        s.service();
+        assert_eq!(read(&r, &n, 4_000, 512, true), Read::Done, "primed");
+        // A locate 100 frames before the loop end, planned before the
+        // playhead gets there: the wrap's window runs 9_500 frames from
+        // the loop start.
+        s.hint(19_900);
+        s.service();
+        r.begin_block(19_900);
+        // The wrap reads the loop start with no further pass.
+        assert_eq!(read(&r, &n, 4_000, 512, true), Read::Done, "wrap");
+    }
+
+    /// A locate less than a ring past the loop start, in the voice that
+    /// holds the seam: its window to the loop end would slide that voice
+    /// past the loop start, so the seam moves to its own voice in the same
+    /// pass and the wrap (in the same block) reads it.
+    #[test]
+    fn a_locate_in_the_seam_voice_keeps_the_loop_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(dir.path(), "a.caf", 30_000, 2);
+        // Voices hold 4_800 frames, the seam is 2_400, ahead 9_600.
+        let (s, r) = manual(small());
+        s.set_media(vec![MediaFile {
+            id: MediaId(0),
+            path: p,
+        }]);
+        // The region starts at the loop start; the loop is a ring and 300
+        // frames long.
+        let n = need(0, 10_000, 15_000, 0);
+        s.set_plan(Arc::from(vec![n]));
+        s.set_loop(Some((10_000, 15_100)));
+        // Playing before the region: one voice holds its first ring.
+        r.begin_block(6_000);
+        s.service();
+        s.service();
+        assert_eq!(read(&r, &n, 0, 512, true), Read::Done, "primed");
+        // A locate 395 frames before the loop end, 4_705 into that voice.
+        s.hint(14_705);
+        s.service();
+        r.begin_block(14_705);
+        // The locate plays, then the wrap, with no further pass.
+        assert_eq!(read(&r, &n, 4_705, 395, true), Read::Done, "locate");
+        assert_eq!(read(&r, &n, 0, 512, true), Read::Done, "wrap");
     }
 
     /// Review I1: with the playhead inside the region before the loop

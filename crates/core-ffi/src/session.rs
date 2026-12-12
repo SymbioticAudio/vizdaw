@@ -8702,12 +8702,15 @@ impl Session {
     fn finish_recording(&self, reason: Option<String>) -> Result<(), VizError> {
         let rec = {
             let mut inner = self.lock_inner();
-            let Some(r) = inner.recording.take() else {
+            let Some(mut r) = inner.recording.take() else {
                 return Ok(());
             };
             inner.finishing = true;
             // In the keep set while the lock is down (pre-flight I1).
             inner.finishing_files = r.files();
+            // A MIDI-only pass ends on the tap a device rebuild gave it
+            // since the last `idle`, if any (plan backlog-a R3).
+            r.follow_rebuilds();
             let _ = host::stop_recording(self.id);
             r
         };
@@ -8723,9 +8726,7 @@ impl Session {
         // Input lost on the way (pre-flight I4, M11).
         if let Some(line) = crate::record::gaps_problem(&done) {
             inner.news.problems.push(line);
-            if done.written.as_ref().is_some_and(|w| w.gap_frames > 0)
-                || done.status.lost_blocks() > 0
-            {
+            if done.written.as_ref().is_some_and(|w| w.gap_frames > 0) || done.lost_blocks() > 0 {
                 add_fault(&mut inner.record_faults, crate::record::RECORD_OVERFLOW);
             }
         }

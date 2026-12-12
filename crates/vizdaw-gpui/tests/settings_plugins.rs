@@ -438,3 +438,20 @@ fn the_install_button_is_hidden_until_there_is_a_developer_id(cx: &mut TestAppCo
         s.elements()
     );
 }
+
+/// B-021: Settings › Plug-ins has a button named as the Plugin Manager
+/// window is; pressing it opens that window, and pressing it again opens
+/// no second one.
+#[gpui::test]
+fn the_plugin_manager_opens_from_the_plugins_tab(cx: &mut TestAppContext) {
+    let mut s = setup(cx, |_| {});
+    let open = |s: &mut Setup| s.app.read_with(&s.cx, |a, _| a.plugin_manager_window);
+    assert!(open(&mut s).is_none());
+    assert!(s.enabled("button", vizdaw_app::plugin_manager::TITLE));
+    s.click("button", vizdaw_app::plugin_manager::TITLE);
+    s.settle();
+    let first = open(&mut s).expect("the Plugin Manager opened");
+    s.click("button", vizdaw_app::plugin_manager::TITLE);
+    s.settle();
+    assert_eq!(open(&mut s).map(|h| h.window_id()), Some(first.window_id()));
+}
