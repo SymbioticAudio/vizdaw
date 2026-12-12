@@ -61,6 +61,7 @@ use core_model::lane::{Lane, MonitorMode};
 use core_model::mixer::{Strip, StripKind};
 use core_model::query::ResolvedEvent;
 use core_model::sequence::Sequence;
+use core_model::shape::SegmentShape;
 use core_model::tempo::TempoClock;
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -610,24 +611,54 @@ fn walk(doc: &Document, o: &AafOptions, cancel: &AtomicBool) -> Result<Walked, I
     for lane in &s.lanes {
         let events = played.get(&lane.id).map_or(&[][..], Vec::as_slice);
         let mut other = false;
+        // Each target's points, with their shapes, to bake into straight ones.
+        let mut series: BTreeMap<AutomationTarget, Vec<(Tick, f64, SegmentShape)>> =
+            BTreeMap::new();
         for r in events {
             ticker.tick()?;
-            let EventBody::Automation { target, value, .. } = r.body else {
+            let EventBody::Automation {
+                target,
+                value,
+                shape,
+                ..
+            } = r.body
+            else {
                 continue;
             };
             match target {
-                AutomationTarget::StripFader(st) if used_strips.contains(&st) => {
-                    let v = linear_gain(fader_db(value));
-                    points.entry(st).or_default().0.push((at.frame(r.tick), v));
-                }
-                AutomationTarget::StripPan(st) if used_strips.contains(&st) => {
-                    points
-                        .entry(st)
+                AutomationTarget::StripFader(st) | AutomationTarget::StripPan(st)
+                    if used_strips.contains(&st) =>
+                {
+                    series
+                        .entry(target)
                         .or_default()
-                        .1
-                        .push((at.frame(r.tick), value));
+                        .push((r.tick, value, shape));
                 }
                 _ => other = true,
+            }
+        }
+        for (target, pts) in series {
+            let baked = crate::bake::bake_automation(
+                &pts,
+                &s.tempo,
+                f64::from(rate),
+                crate::bake::AUTOMATION_TOL,
+            );
+            for (tick, value) in baked {
+                match target {
+                    AutomationTarget::StripFader(st) => {
+                        let v = linear_gain(fader_db(value));
+                        points.entry(st).or_default().0.push((at.frame(tick), v));
+                    }
+                    AutomationTarget::StripPan(st) => {
+                        points
+                            .entry(st)
+                            .or_default()
+                            .1
+                            .push((at.frame(tick), value));
+                    }
+                    _ => {}
+                }
             }
         }
         if other {

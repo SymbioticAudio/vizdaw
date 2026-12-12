@@ -18,6 +18,8 @@ use core_model::event::{EventBody, PerNoteKind};
 use core_model::ids::{EventId, LaneId, SeqId};
 use core_model::mixer::PluginFormat;
 use core_model::query::ResolvedEvent;
+use core_model::shape::SegmentShape;
+use core_model::time::Tick;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -953,8 +955,25 @@ fn uses_of(l: &Layout<'_>, p: &super::export::Part<'_>) -> Vec<UseAt> {
     out
 }
 
-/// One automation curve's points and who each point is.
-type Curve = (Vec<(i64, f64)>, Vec<EventAt>);
+/// One automation curve's points with their shapes and who each point is.
+type ShapedCurve = (Vec<(Tick, f64, SegmentShape)>, Vec<EventAt>);
+
+/// A curve's baked points and who each is.
+fn bake_curve(
+    points: &[(Tick, f64, SegmentShape)],
+    at: &[EventAt],
+    tempo: &core_model::tempo::TempoMap,
+    rate: f64,
+) -> (Vec<(i64, f64)>, Vec<EventAt>) {
+    if points.iter().all(|p| p.2.is_straight()) {
+        let pts = points.iter().map(|p| (p.0.0, p.1)).collect();
+        return (pts, at.to_vec());
+    }
+    let baked = crate::bake::bake_indexed(points, tempo, rate, crate::bake::AUTOMATION_TOL);
+    let pts = baked.iter().map(|b| (b.0.0, b.1)).collect();
+    let ids = baked.iter().filter_map(|b| at.get(b.2).copied()).collect();
+    (pts, ids)
+}
 
 /// The projection of a layout and who each of its rows is, from one walk:
 /// each row's identity is pushed where the row is.
@@ -1025,6 +1044,7 @@ pub(super) fn project_with_identity(
         })
         .collect();
 
+    let rate = f64::from(doc.settings().format.sample_rate.max(1));
     let mut ticker = Ticker::new(cancel);
     let mut tracks = Vec::new();
     let mut track_ids = Vec::new();
@@ -1045,7 +1065,7 @@ pub(super) fn project_with_identity(
             regions: Vec::new(),
             automation: Vec::new(),
         };
-        let mut automation: BTreeMap<String, Curve> = BTreeMap::new();
+        let mut automation: BTreeMap<String, ShapedCurve> = BTreeMap::new();
         // A split track's audio part's strip, by its channel.
         let audio_chan = l
             .parts
@@ -1130,7 +1150,12 @@ pub(super) fn project_with_identity(
                             .collect(),
                     });
                 }
-                EventBody::Automation { target, value, .. } => {
+                EventBody::Automation {
+                    target,
+                    value,
+                    shape,
+                    ..
+                } => {
                     let Some((c, d)) = l.target(pi, *target) else {
                         continue;
                     };
@@ -1145,7 +1170,7 @@ pub(super) fn project_with_identity(
                         _ => continue,
                     };
                     let curve = automation.entry(name).or_default();
-                    curve.0.push((tick, *value));
+                    curve.0.push((Tick(tick), *value, *shape));
                     curve.1.push(at);
                 }
                 _ => {
@@ -1156,7 +1181,11 @@ pub(super) fn project_with_identity(
                 }
             }
         }
+        // The file holds the baked points, so the snapshot does too: an
+        // unchanged file compares equal and the project's shapes stay. A
+        // baked point is who the point its segment starts at is.
         for (name, (points, at)) in automation {
+            let (points, at) = bake_curve(&points, &at, &s.tempo, rate);
             t.automation.push((name, points));
             ids.automation.push(at);
         }
@@ -1167,11 +1196,12 @@ pub(super) fn project_with_identity(
     let projection = Projection {
         tracks,
         strips,
-        tempo: s
-            .tempo
-            .points()
-            .iter()
-            .map(|p| (p.tick.0, p.bpm.0, p.ramps()))
+        tempo: crate::bake::bake_tempo(&s.tempo, crate::bake::TEMPO_TOL_BPM)
+            .into_iter()
+            .map(|(t, bpm, ramps)| {
+                let milli = (bpm * 1000.0).round().clamp(0.0, f64::from(u32::MAX));
+                (t.0, milli as u32, ramps)
+            })
             .collect(),
         meter: s
             .meter
