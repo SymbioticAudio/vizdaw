@@ -30,13 +30,14 @@ use core_io::report::Report;
 use core_io::smf::SmfEvent;
 use core_media::import::Imported;
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, EventCmd, LaneCmd, SequenceCmd};
+use core_model::command::{Command, EventCmd, GroupCmd, LaneCmd, SequenceCmd};
+
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec, Fade};
 use core_model::format::BitDepth;
 use core_model::history::History;
 use core_model::ids::{AnyId, LaneId, SeqId, StripId};
-use core_model::mixer::{PluginFormat, StripKind};
+use core_model::mixer::{PluginFormat, StripKind, Swatch};
 use core_model::selection::ViewFilter;
 use core_model::shape::{SegmentShape, interpolate};
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -85,7 +86,7 @@ fn new_project() -> (Document, SeqId) {
     (h.doc().clone(), seq)
 }
 
-/// The points of every fader curve in `seq`, in tick order, with shapes.
+/// The points of every fader or VCA curve in `seq`, in tick order, with shapes.
 fn fader_points(doc: &Document, seq: SeqId) -> Vec<(Tick, f64, SegmentShape)> {
     let mut out: Vec<(Tick, f64, SegmentShape)> = doc
         .sequence(seq)
@@ -96,7 +97,7 @@ fn fader_points(doc: &Document, seq: SeqId) -> Vec<(Tick, f64, SegmentShape)> {
         .flat_map(|t| t.events.values())
         .filter_map(|e| match e.body {
             EventBody::Automation {
-                target: AutomationTarget::StripFader(_),
+                target: AutomationTarget::StripFader(_) | AutomationTarget::VcaFader(_),
                 value,
                 shape,
             } => Some((e.tick, value, shape)),
@@ -523,4 +524,124 @@ fn smf_curved_tempo_steps() {
     assert!(straight > 2);
     assert_eq!(steps(SegmentShape::SCurve { bend: 500 }), straight);
     assert_eq!(steps(SegmentShape::EaseIn { bend: 1000 }), straight);
+}
+
+/// The fixture with a new lane "Moves" that holds only VCA fader moves
+/// (such a lane is no track in the file): `points` on a new VCA.
+fn vca_fixture(points: &[(i64, f64, SegmentShape)]) -> (Document, SeqId) {
+    let (doc, seq) = fixture();
+    let mut h = History::new(doc);
+    let r = h
+        .execute(
+            &Command::Groups(GroupCmd::NewVca {
+                name: "Moves".into(),
+                colour: Swatch::Red,
+                members: Vec::new(),
+            }),
+            &ViewFilter::default(),
+        )
+        .unwrap();
+    let vca = r
+        .created
+        .iter()
+        .find_map(|id| match id {
+            AnyId::Vca(v) => Some(*v),
+            _ => None,
+        })
+        .unwrap();
+    let r = h
+        .execute(
+            &Command::Lane(LaneCmd::Add {
+                seq,
+                name: "Moves".into(),
+                index: None,
+            }),
+            &ViewFilter::default(),
+        )
+        .unwrap();
+    let lane = r
+        .created
+        .iter()
+        .find_map(|id| match id {
+            AnyId::Lane(l) => Some(*l),
+            _ => None,
+        })
+        .unwrap();
+    let events = points
+        .iter()
+        .map(|p| {
+            EventSpec::new(
+                Tick(p.0),
+                EventBody::automation_shaped(AutomationTarget::VcaFader(vca), p.1, p.2),
+            )
+        })
+        .collect();
+    run(
+        &mut h,
+        Command::Event(EventCmd::Insert { seq, lane, events }),
+    );
+    (h.doc().clone(), seq)
+}
+
+#[test]
+fn dawproject_export_bakes_vca_only_lane_curve() {
+    let (doc, seq) = vca_fixture(&[
+        (0, 0.0, SegmentShape::EaseIn { bend: 1000 }),
+        (2 * BAR, 1.0, SegmentShape::Straight),
+    ]);
+    let (back, bseq) = dawproject_back(&doc, seq);
+    assert!(fader_points(&back, bseq).len() > 2, "baked on a VCA lane");
+    let w = worst(&doc, seq, &back, bseq);
+    println!("vca EaseIn{{1000}} worst error {w}");
+    assert!(w <= 0.005, "worst error {w}");
+}
+
+/// A hold keeps its value until just before the next point.
+fn assert_holds(doc: &Document, seq: SeqId, back: &Document, bseq: SeqId) {
+    let tempo = &doc.sequence(seq).unwrap().tempo;
+    let at = |t: i64| tempo.tick_to_seconds(Tick(t)) * RATE;
+    let (a, b) = (at(0), at(2 * BAR));
+    for k in [0.0, 0.1, 0.5, 0.9, 0.99] {
+        let f = a + (b - a) * k;
+        let v = value_at(back, bseq, f);
+        assert!((v - 0.2).abs() <= 0.005, "at {k} of the span: {v}");
+    }
+    let end = value_at(back, bseq, b);
+    assert!((end - 0.8).abs() <= 0.005, "at the next point: {end}");
+    assert!(fader_points(back, bseq).iter().all(|p| p.2.is_straight()));
+}
+
+#[test]
+fn dawproject_export_bakes_hold_on_a_fader() {
+    let (doc, seq, _, _) = curved_fixture(&[
+        (0, 0.2, SegmentShape::Hold),
+        (2 * BAR, 0.8, SegmentShape::Straight),
+    ]);
+    let (back, bseq) = dawproject_back(&doc, seq);
+    assert_holds(&doc, seq, &back, bseq);
+}
+
+#[test]
+fn dawproject_export_bakes_hold_on_a_vca_only_lane() {
+    let (doc, seq) = vca_fixture(&[
+        (0, 0.2, SegmentShape::Hold),
+        (2 * BAR, 0.8, SegmentShape::Straight),
+    ]);
+    let (back, bseq) = dawproject_back(&doc, seq);
+    assert_holds(&doc, seq, &back, bseq);
+}
+
+#[test]
+fn round_trip_keeps_vca_shapes_when_unchanged() {
+    let (doc, seq) = vca_fixture(&[
+        (0, 0.0, SegmentShape::EaseIn { bend: 700 }),
+        (2 * BAR, 1.0, SegmentShape::Straight),
+    ]);
+    let t = merge_trip(&doc, seq);
+    let after = merged(&t, |_, _| {});
+    assert_eq!(fader_points(&after, seq), fader_points(&doc, seq));
+    assert_eq!(
+        core_model::file::to_json(&after).unwrap(),
+        core_model::file::to_json(&doc).unwrap()
+    );
 }

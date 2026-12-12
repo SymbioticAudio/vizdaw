@@ -1336,7 +1336,7 @@ impl Arr<'_, '_, '_, '_, '_> {
     /// use. What a muted reference use holds does not play.
     fn vca_curves(&mut self) -> Result<Vec<DpPoints>, IoError> {
         let l = self.l;
-        let mut moves: Vec<(Tick, VcaId, f64)> = Vec::new();
+        let mut moves: Vec<(Tick, VcaId, f64, SegmentShape)> = Vec::new();
         for lane in &l.vca_lanes {
             for r in l.played.get(&lane.id).map_or(&[][..], Vec::as_slice) {
                 self.ticker.tick()?;
@@ -1345,16 +1345,42 @@ impl Arr<'_, '_, '_, '_, '_> {
                 if let EventBody::Automation {
                     target: AutomationTarget::VcaFader(v),
                     value,
-                    ..
+                    shape,
                 } = r.body
                     && !in_muted_use
                 {
-                    moves.push((r.tick, v, value));
+                    moves.push((r.tick, v, value, shape));
                 }
             }
         }
         // Two tracks may move one VCA: its curve is in time order.
-        moves.sort_by_key(|(t, _, _)| *t);
+        moves.sort_by_key(|(t, _, _, _)| *t);
+        // With curves, each VCA's moves are baked into straight points.
+        let moves: Vec<(Tick, VcaId, f64)> = if moves.iter().all(|m| m.3.is_straight()) {
+            moves.into_iter().map(|(t, v, x, _)| (t, v, x)).collect()
+        } else {
+            let rate = f64::from(l.doc.settings().format.sample_rate.max(1));
+            let mut order: Vec<VcaId> = Vec::new();
+            let mut by: BTreeMap<VcaId, Vec<(Tick, f64, SegmentShape)>> = BTreeMap::new();
+            for (t, v, x, sh) in moves {
+                if !by.contains_key(&v) {
+                    order.push(v);
+                }
+                by.entry(v).or_default().push((t, x, sh));
+            }
+            let mut baked = Vec::new();
+            for v in order {
+                let pts = by.remove(&v).unwrap_or_default();
+                let b = crate::bake::bake_automation(
+                    &pts,
+                    &l.seq.tempo,
+                    rate,
+                    crate::bake::AUTOMATION_TOL,
+                );
+                baked.extend(b.into_iter().map(|(t, x)| (t, v, x)));
+            }
+            baked
+        };
         let mut out: Vec<DpPoints> = Vec::new();
         let mut at: BTreeMap<String, usize> = BTreeMap::new();
         for (tick, v, value) in moves {
