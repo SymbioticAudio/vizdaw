@@ -6,7 +6,7 @@ use vizdaw_app::licences::{AGPL_LINE, PRODUCT_LINE};
 #[test]
 fn about_names_the_version_and_the_licences() {
     assert_eq!(about::MENU_ITEM, "About VizDAW");
-    assert_eq!(about::title(), "VizDAW 27.1.0");
+    assert_eq!(about::title(), "VizDAW 27.2.0");
     assert_eq!(about::TEXT.as_str(), format!("{PRODUCT_LINE} {AGPL_LINE}"));
 }
 
@@ -14,11 +14,11 @@ fn about_names_the_version_and_the_licences() {
 fn version_flag_prints_the_title_and_asks_to_exit() {
     assert_eq!(
         about::version_line(["--version"]).as_deref(),
-        Some("VizDAW 27.1.0")
+        Some("VizDAW 27.2.0")
     );
     assert_eq!(
         about::version_line(["--demo", "--version"]).as_deref(),
-        Some("VizDAW 27.1.0")
+        Some("VizDAW 27.2.0")
     );
     assert_eq!(about::version_line(["--demo"]), None);
     assert_eq!(about::version_line(Vec::<&str>::new()), None);

@@ -1,11 +1,11 @@
 # VizDAW
 
 VizDAW (pronounced "Vista") is a MIDI-first, open-source digital audio
-workstation for macOS and Linux, inspired by the classic integrated
+workstation for macOS, Linux and Windows, inspired by the classic integrated
 MIDI-and-audio sequencers of the 1990s.
 
-**Status:** the first release is **27.1.0**: one app, written in Rust with the GPUI
-interface toolkit, for macOS and Linux. It replaces an earlier SwiftUI app
+**Status:** the first release is **27.2.0**: one app, written in Rust with the GPUI
+interface toolkit, for macOS, Linux and Windows. It replaces an earlier SwiftUI app
 for macOS, which was never released and is now retired. The new app is
 being ported from it in stages ("slices").
 - The [27.1.0 design](docs/superpowers/specs/2026-11-20-cross-platform-27-1-design.md)
@@ -77,26 +77,28 @@ On Linux, live audio goes through PipeWire (0.3.65 or later, opened at run
 time: without it the app starts and says "No live audio" in Settings › Audio),
 and MIDI through the ALSA sequencer. Linux reads WAV, AIFF, FLAC, MP3, and M4A
 (AAC-LC or ALAC) files, and converts sample rates. Live audio without PipeWire
-(ALSA directly, or a plain JACK server) is not in 27.1.0.
+(ALSA directly, or a plain JACK server) is not in 27.2.0.
 
 ## Platforms
 
 - **macOS:** 14 or newer, on Arm-based Macs (Apple silicon). Intel Macs are not
-  supported at 27.1.0; the package is arm64 only.
+  supported at 27.2.0; the package is arm64 only.
 - **Linux:** x86_64, with glibc 2.39 or newer (Ubuntu 24.04 or newer), and an
   X11 or Wayland desktop. On Wayland, plug-in editors use
   XWayland. CI builds and tests on Ubuntu. Some editors use an Alt-press drag; if your
   window manager moves windows on Alt-drag, set its drag key to Super in the
   desktop's window settings.
 
-Windows may come later.
+- **Windows:** Windows 11 on x86_64. Live audio goes through WASAPI (shared
+  mode) and MIDI through WinMM. Virtual MIDI ports, live MIDI 2.0 and an
+  installer are not in 27.2.0; `docs/windows-gaps.md` lists what is left.
 
 ## Installing
 
 Packages are made by `scripts/package-release.sh` and attached to the GitHub
 release (see `packaging/README.md`).
 
-- **macOS:** unzip `VizDAW-27.1.0.zip` and drag `VizDAW.app` to Applications.
+- **macOS:** unzip `VizDAW-27.2.0.zip` and drag `VizDAW.app` to Applications.
   The package is arm64 only (Apple silicon); Intel Macs can't run it. While
   there is no Developer ID the app is not notarized, so macOS refuses the
   first launch: open System Settings > Privacy & Security, scroll to the
@@ -104,12 +106,17 @@ release (see `packaging/README.md`).
 - **Linux:** install the `.deb` on Ubuntu 24.04 or newer (x86_64):
 
   ```bash
-  sudo apt install ./vizdaw_27.1.0_amd64.deb
+  sudo apt install ./vizdaw_27.2.0_amd64.deb
   ```
 
   It brings the Built-in Synth, the default EQ, the menu entry and the MIDI
   file association. `sudo apt remove vizdaw` removes the program; your songs
   and settings stay.
+- **Windows:** unzip the `VizDAW` folder anywhere that is not a synced folder
+  and run `VizDAW.exe`. It holds the helper programs and the Built-in Synth's
+  sounds; `README.txt` inside says where settings (`%APPDATA%\VizDAW`) and
+  caches (`%LOCALAPPDATA%\VizDAW`) live. The program is not signed, so
+  Windows may warn on the first launch.
 
 ## Building from source
 

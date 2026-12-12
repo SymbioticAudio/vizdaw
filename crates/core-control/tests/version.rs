@@ -2,7 +2,7 @@
 
 #[test]
 fn bundle_and_crate_versions_agree() {
-    assert_eq!(env!("CARGO_PKG_VERSION"), "27.1.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "27.2.0");
 
     let script = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -37,7 +37,7 @@ fn bundle_and_crate_versions_agree() {
 
     let root = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"))
         .expect("read Cargo.toml");
-    assert!(root.contains("version = \"27.1.0\""));
+    assert!(root.contains("version = \"27.2.0\""));
 }
 
 /// The old release's number may stay in comments, never in code.

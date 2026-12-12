@@ -6,7 +6,7 @@
 SHA-256. It runs `scripts/make-gpui-app.sh package`, which builds the release
 app for macOS 14 and later and seals it ad hoc.
 
-The package is **arm64 only** at 27.1.0: it is built for the machine that
+The package is **arm64 only** at 27.2.0: it is built for the machine that
 makes it (an Arm-based Mac), so Intel Macs are not supported. A universal
 build is on the backlog ("Universal Mac build").
 
@@ -42,7 +42,7 @@ the host (the package may then need a newer glibc). `scripts/package-linux.sh`
 checks every shipped program and `Multi-Q.clap` against the fixed ceiling
 GLIBC_2.39 (`scripts/check-glibc.sh`).
 
-## The 27.1.0 release list
+## The 27.2.0 release list
 
 In order, for the owner. Nothing here publishes by itself.
 
@@ -51,7 +51,7 @@ In order, for the owner. Nothing here publishes by itself.
 2. Linux, before the release: L55 to L57 (live audio device, recording and MIDI
    on Linux) pass, and the PipeWire 0.3.65 declarations are checked by hand in
    a Debian 12 container.
-3. The version in `[workspace.package]` of `Cargo.toml` is 27.1.0.
+3. The version in `[workspace.package]` of `Cargo.toml` is 27.2.0.
 4. CI is green on the commit to release. The Mac build, the box build and the
    tag must all be that same commit: check `git rev-parse HEAD` on each, and
    put the tag on that commit.
@@ -67,9 +67,13 @@ In order, for the owner. Nothing here publishes by itself.
    match the one pinned in `scripts/brand-icons.sh`.
 7. The SHA-256 of both files, as the scripts print them: put them in the
    release notes.
+7a. Windows: the CI artifact `vizdaw-windows-x64` from that same commit's run
+   (the `windows` job), zipped as `VizDAW-<version>-windows-x64.zip`, with its
+   SHA-256 in the release notes. The lab PC checks (the Windows section of
+   `docs/testing/manual-checks.md`) are run from that download.
 8. The install checks: M56 on a Mac that never had VizDAW (the zip) and L65 on
    the desktop (the .deb).
-9. The owner tags `v27.1.0` and makes the GitHub release. The release workflow
+9. The owner tags `v27.2.0` and makes the GitHub release. The release workflow
    (`.github/workflows/release.yml`) builds standard-icon packages for a tag
    but never publishes them.
 
