@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +17,21 @@ use vizdaw_ffi::VizError;
 use vizdaw_ffi::snapshot::DocSnapshot;
 use vizdaw_gpui::AppState;
 use vizdaw_gpui::control::{self, CallSource, MAX_CALLS_PER_TICK};
+
+/// An absolute path: on Windows a drive letter in front, so the checks
+/// that want an absolute path accept it.
+#[cfg(windows)]
+macro_rules! abs {
+    ($p:literal) => {
+        concat!("C:", $p)
+    };
+}
+#[cfg(not(windows))]
+macro_rules! abs {
+    ($p:literal) => {
+        $p
+    };
+}
 
 /// Calls queued by the test; replies kept in order.
 #[derive(Default)]
@@ -258,10 +272,18 @@ fn save_as_then_state_windows_names_the_file(cx: &mut TestAppContext) {
         &s,
         cx,
         "command.run",
-        json!({"id": "file.save_as", "params": {"path": "/tmp/songs/Tune.vizdaw"}}),
+        json!({"id": "file.save_as", "params": {"path": abs!("/tmp/songs/Tune.vizdaw")}}),
     ));
     assert_eq!(ran["command"], "file.save_as");
-    assert_eq!(s.fake.count("save_as(/tmp/songs/Tune.vizdaw)"), 1);
+    // Windows may spell the path with backslashes.
+    let saved = format!("save_as({})", abs!("/tmp/songs/Tune.vizdaw"));
+    let saves = s
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| c.replace('\\', "/") == saved)
+        .count();
+    assert_eq!(saves, 1);
 
     let state = ok(call(&s, cx, "state.get", json!({"target": "windows"})));
     let windows = state["windows"].as_array().expect("windows");
@@ -730,13 +752,19 @@ fn app_open_opens_and_refuses(cx: &mut TestAppContext) {
         &s,
         cx,
         "app.open",
-        json!({"path": "/tmp/x/Other.vizdaw"}),
+        json!({"path": abs!("/tmp/x/Other.vizdaw")}),
     ));
     assert!(opened["window"].is_i64());
     assert!(opened["doc"].is_string());
     assert_eq!(documents(cx), 1);
     // A project that cannot be read: the alert is the call's failure.
-    let e = call(&s, cx, "app.open", json!({"path": "/tmp/x/Missing.vizdaw"})).unwrap_err();
+    let e = call(
+        &s,
+        cx,
+        "app.open",
+        json!({"path": abs!("/tmp/x/Missing.vizdaw")}),
+    )
+    .unwrap_err();
     assert_eq!(e.code, ErrorCode::Failed);
     assert!(e.message.contains("no such project"), "{}", e.message);
     // Taken, not left showing.
@@ -767,9 +795,17 @@ fn a_real_socket_is_answered_by_the_pump(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());
     let dir = tempfile::Builder::new()
         .prefix("vzg")
-        .tempdir_in("/tmp")
+        .tempdir_in(if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            "/tmp".into()
+        })
         .unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let path = dir.path().join("ctl").join("s.sock");
     let server = Server::start(&path, Config::default()).expect("the server starts");
     let client_path = path.clone();
@@ -3655,6 +3691,10 @@ fn region_commands_answer_on_the_channel(cx: &mut TestAppContext) {
 
 /// Slice 10g Task 5: `region.reload_external` answers when the import it
 /// started ends, as `media.import` does (`Ran::job`).
+#[cfg_attr(
+    windows,
+    ignore = "the `app` parameter must end in .app (core-control schema), so an .exe is refused"
+)]
 #[gpui::test]
 fn reload_external_answers_when_its_import_ends(cx: &mut TestAppContext) {
     use std::rc::Rc;
@@ -3700,7 +3740,11 @@ fn reload_external_answers_when_its_import_ends(cx: &mut TestAppContext) {
         std::fs::create_dir_all(&editor).unwrap();
     } else {
         std::fs::write(&editor, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     let app = editor.display().to_string();
     ok(call(

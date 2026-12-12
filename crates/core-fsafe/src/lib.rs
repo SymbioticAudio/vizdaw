@@ -15,6 +15,9 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
+mod names;
+pub use names::windows_safe_name;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]

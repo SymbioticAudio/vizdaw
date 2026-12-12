@@ -48,7 +48,9 @@
 //!   inside the GPUI window and sets `WM_TRANSIENT_FOR` to the document's
 //!   window (`linux.rs`); the container is mapped only while an editor is
 //!   open, as an X child hides and takes the clicks of what GPUI draws
-//!   under it. The GPUI test platform has no native window:
+//!   under it. Windows does the same with a container child window,
+//!   owned by the document's window (`windows.rs`). The GPUI test platform
+//!   has no native window:
 //!   there the editor opens with no parent view (the scripted session
 //!   takes it; the real core refuses it as "no parent view"). On macOS,
 //!   built with `test-support`, the host there is a stand-in: a
@@ -61,10 +63,12 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod other;
 mod trace;
 mod view;
+#[cfg(windows)]
+mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -72,8 +76,10 @@ mod x11;
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 use other as platform;
+#[cfg(windows)]
+use windows as platform;
 
 pub use platform::{EditorHost, Parked};
 pub use view::{PluginWindowView, WindowColours, colours as window_colours};
@@ -1247,8 +1253,9 @@ pub fn tick(cx: &mut App) -> bool {
                 .update(cx, |_, window, _| window.set_window_title(title))
                 .ok();
         }
-        // Linux tells the plug-in its scale at open: a new scale reopens.
-        if cfg!(target_os = "linux")
+        // Linux and Windows tell the plug-in its scale at open: a new scale
+        // reopens.
+        if cfg!(any(target_os = "linux", windows))
             && let Ok(scale) = handle.update(cx, |_, w, _| f64::from(w.scale_factor()))
             && app.update(cx, |s, _| {
                 s.plugin_windows.close_for_rescale(token, scale, &s.store)

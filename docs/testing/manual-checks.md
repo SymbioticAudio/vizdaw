@@ -1,7 +1,7 @@
 # Manual checks (owner)
 
 What the owner checks by hand in the 27.1 app (the GPUI build from `next`),
-on macOS and Linux. Only checks that need your ears, your hands on a real
+on macOS, Linux and the Windows lab PC. Only checks that need your ears, your hands on a real
 key or device, a second display or your Linux desktop are here. Claude's
 own screen-control checks are in `controller-checks.md`; bugs go in
 `bugs.md`. The Swift 26.x beta's checks were dropped on 2026-11-25 (the
@@ -151,3 +151,53 @@ its slice.
 | L62 | Multi-Q on Linux (XWayland), after `scripts/build-multiq.sh` and with `VIZDAW_BUNDLED_PLUGINS` set for a `cargo run`: add an audio track; open its EQ window; move a band; save and reopen the song; open the same song on the Mac and compare the curve | A new audio track has Multi-Q; its window opens under XWayland, shows and answers the mouse; the saved bands come back; the Mac shows the same curve | open |
 | L64 | Slice s88 on Linux (XWayland), with `VIZDAW_AUDIO=offline`. M52's steps, the tempo and meter ones included, and whether the Loop fields fit at the window's default width or fold into ». After H3 (live MIDI): M51's steps with the keyboard plugged into the Linux box, and the name `aconnect -l` prints for its DAW port (L58) | As M52 and M51, with the system font; the keyboard's "DAW" port is found | open |
 | L65 | The .deb on the desktop (Ubuntu 24.04 or newer, a machine or user that never had VizDAW), made by `VIZDAW_REQUIRE_BRAND=1 VIZDAW_BRAND_SOURCE=/mnt/ssd250/src/symbiotic-design scripts/package-release.sh --in-container`: `sudo apt install ./vizdaw_27.1.0_amd64.deb`; start VizDAW from the menu; look at its icon in the panel and in the launcher; open a `.mid` file from the file manager; open a plug-in editor under XWayland; play with the EQ (Multi-Q) and the Built-in Synth; VizDAW > Licences (`THIRD-PARTY.txt`, Multi-Q); VizDAW > About (27.1.0). Then install the same package again with `sudo apt install --reinstall ./vizdaw_27.1.0_amd64.deb` (a plain `apt install` of an installed package does nothing), and remove it (`sudo apt remove vizdaw`). Songs and settings stay: `~/Music/VizDAW`, `~/.config/vizdaw` and `~/.local/share/vizdaw` are all still there | Every step works; the icon is the brand one; the upgrade and the removal leave the three folders alone | open |
+
+## Windows (lab PC)
+
+Getting the build: download the CI artifact `vizdaw-windows-x64` and copy it to the lab PC as `docs/testing/windows-lab-pc.md` ("Step 2: the app") says; run `VizDAW\VizDAW.exe` from the build folder.
+
+Checks not listed here don't apply on Windows yet: virtual MIDI ports, live MIDI 2.0, the installer.
+
+| # | What to do | What should happen | Status |
+|---|---|---|---|
+| W1 | Playing a song on the default device, plug headphones into the onboard jack | Playback moves to the headphones and goes on, with at most one short gap and no restart | open |
+| W2 | Playing on a USB audio device chosen in Settings › Audio, unplug it, then plug it back in | A message says the device went away; after Settings › Audio reopens it (or a restart of playback) it plays again | open |
+| W3 | A 44.1 kHz song in a 44.1 kHz project, on the lab PC's default device (whatever its rate is). Open Windows' sound settings before and after and compare the device's format | It plays at the right pitch and speed; Windows' sound settings are unchanged (VizDAW never changes the device's rate) | open |
+| W4 | Record a take on an audio track with the microphone privacy setting as it already is. Do not change the setting | It records, or it refuses with the microphone privacy message; nothing crashes and no setting changes | open |
+| W5 | Arm a MIDI track, choose a USB MIDI keyboard as its input, play, record, then play the take back | The notes show on the track and record into a take at the right times; the take plays back | open |
+| W6 | With the app open, plug a USB MIDI device in. Then unplug and plug back in a device that is already chosen (an input of a track, and a destination) | The new device appears in the input and destination lists without a restart. An unplugged input or destination shows as offline; write down whether it comes back after plugging in (a destination is not reopened until MIDI restarts: docs/windows-gaps.md) | open |
+| W7 | Settings › Surfaces: add the controller surface on its real ports; move a fader, press Mute, unplug it | The strip follows, the lights answer, and unplugging reads Disconnected. Run `vizdaw-play.exe --list` first and paste the port names into the runbook's table | open |
+| W8 | The Built-in Synth: bounce the demo song and play it, and try the five sounds in its window. Run the download as it is, with no variable set | The sounds are the same as on Linux (L61); no message about missing sounds. This is the only end-to-end proof that the packaged program finds `sounds\` beside it (CI's offline run reads no SoundFont) | open |
+| W9 | Add an external MIDI destination (a hardware synth or a MIDI interface) to a track and play a note | The destination plays it; unplugging it makes the track show it as offline | open |
+| W10 | Name a song `CON` (File › Save As), then bounce it | The bounce is `CON-….wav` in the folder (Windows can't make a file named CON), and it plays | open |
+| W11 | The app icon, and a missing-folder error. (a) A build made with `VIZDAW_WINDOWS_ICON` set to an `.ico` file (the owner's; the CI download has none): look at the title bar and the taskbar. (b) With `VIZDAW_LOCAL_APP_DATA` pointing at a folder that does not exist, start the app | (a) The icon shows on the window and the taskbar; the CI download shows Windows' default icon. (b) A Windows message box names the missing folder, and the app exits | open |
+| W12 | Start the app, then in Settings › Audio choose the default output device and play (with a real device). Watch Faults (⚠) for XRUNs | It plays; at most one XRUN at the start of the stream, none after; no COM error message | open |
+| W13 | Open a plug-in editor (plug-in A, B, C or D, or the test plug-in) from an insert slot | The editor shows on screen, above the app's own content (not behind it), under the header, drawn and answering the mouse | open |
+| W14 | With a plug-in editor open: resize its window, and toggle its resizable setting (if the plug-in offers it), several times | The editor follows; the app window's own frame, buttons and size don't change or fight it | open |
+| W15 | As L1: File › Open: pick `project.json` inside a `.vizdaw` folder; also a MIDI, a DAWproject and an AAF file | Each opens | open |
+| W16 | As L2: Look at the open panels' filters; use Search Folder… and a stems Bounce | The filter label and patterns are right; folder choosers pick only folders | open |
+| W17 | As L3: Save As, Bounce, MIDI export, interchange report | The suggested name, folder, and the extension added when you type none | open |
+| W18 | As L4: Save over an existing file | The app asks its own replace question; Replace saves, Cancel leaves the file alone | open |
+| W19 | As L5: The save-changes, replace and return prompts | Return presses the default button, Esc the cancel one | open |
+| W20 | As L6: Close every window, then trigger an alert (for example, open a file that fails to open) | The alert shows in its own small window; OK closes it | open |
+| W21 | As L7: Merge With Existing Project…: pick `project.json` inside a `.vizdaw` folder | It merges into that project | open |
+| W22 | As L8: The DAWproject return prompt | Return is New Project, Esc is Cancel, Merge With Existing Project… is clickable | open |
+| W23 | As L9: Open a plug-in editor in the Windows session | It embeds under the header | open |
+| W24 | As L10: The gui test plug-in, a DPF plug-in and a heavy open-source instrument, each as CLAP and VST3 | The editor shows, animates and answers the mouse | open |
+| W25 | As L11: Move and minimize the document window with a plug-in window open (also opened from the Mixer, and after reopening the project) | The plug-in window goes with it | open |
+| W26 | As L12: Type into an editor's text field | The plug-in gets the text | open |
+| W27 | As L13: Ctrl-W while the editor has the keyboard | The plug-in window closes and the plug-in stays on its slot | open |
+| W28 | As L14: Open an editor on a display that is already scaled (the PC's own setting; don't change it); change scale only if a second display has another one; reopen | It sits under the header and reopens at the display's scale | open |
+| W29 | As L15: Close and quit with editors open (also right after opening one) | No crash, no error message | open |
+| W30 | As L16: Look at the editor area | No transparency or garbage | open |
+| W31 | As L17: A plug-in with no editor; reopen a project with plug-ins; turn a plug-in off | The parameter list with working sliders; "Loading…" while loading; the reason it's off, not a black area | open |
+| W32 | As M3–M7: The click (on, over a tempo and a meter change; Record Only; −24 dB; a bounce with Click on) and the meter's fall and clip mark | As written there; Ctrl for ⌘ | open |
+| W33 | As M8–M16: A USB audio interface's input channel names and choosing one; Allow or refuse the microphone is Windows' own switch (see W4, don't change it); monitor and record with it; unplug it while recording; a MIDI keyboard in the picker, record, unplug | As written there, with the Windows messages (the microphone refusal reads as the privacy message) | open |
+| W34 | As M17: With a second display at a different scale, drag a plug-in window from one to the other | The editor stays sharp and the same size | open |
+| W35 | As M19–M20: Settings › Audio with the interface plugged in, then unplugged; change I/O Buffer Size while playing | As written there | open |
+| W36 | As M23–M25: A real control surface (a unit and a host-integration keyboard) in Settings › Surfaces, and MIDI Learn | As written there; W7 holds the port names | open |
+| W37 | As M26: Launch with CLAP and VST3 plug-ins installed (no AU on Windows); add one from an insert slot's browser and from the Plug-ins view; Window › Plugin Manager | The launch scan finds them; adding one opens its editor | open |
+| W38 | As M48: Play a song with audio and a hardware synth; record audio and a keyboard; change the buffer size and the input device while playing; unplug the interface while recording | Nothing differs from the Mac and Linux behaviour, apart from the Windows messages | open |
+| W39 | As M58: Plug-in presets, the editor's keyboard and its reopen with plug-ins A, B and C (CLAP or VST3); keys are Ctrl instead of ⌘; no plug-in trace | As M58 | open |
+| W40 | As M59: Plug-ins' own deferred work with plug-ins A, B and D (CLAP or VST3, not Audio Units), stopped and while playing | As M59 | open |
+| W41 | As L60: Rates and formats in a 48 kHz project: a 44.1 kHz WAV, an AIFF, a FLAC, an MP3, an M4A; Project Settings… to 44.1 kHz and Undo; bounce at 44.1 and 96 kHz. (Don't change the device's rate in Windows) | As L60, with W3's pitch check | open |

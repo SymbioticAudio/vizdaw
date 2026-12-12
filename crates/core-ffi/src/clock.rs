@@ -7,14 +7,15 @@ use core_model::time::{PPQ, Tick};
 /// Now on the host clock in nanoseconds: the audio and MIDI clock. On
 /// macOS this is CoreAudio host time, the clock of `CACurrentMediaTime` and
 /// `CADisplayLink.timestamp`; on Linux `CLOCK_MONOTONIC`, the clock of
-/// PipeWire's cycles and the sequencer's stamps; elsewhere nanoseconds
-/// since the first call.
+/// PipeWire's cycles and the sequencer's stamps; on Windows the
+/// performance counter (QPC), the clock of WASAPI's positions and the MIDI
+/// input stamps; elsewhere nanoseconds since the first call.
 pub fn now_ns() -> u64 {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {
         crate::platform::midi::now_ns()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         use std::sync::OnceLock;
         use std::time::Instant;
@@ -61,6 +62,22 @@ mod tests {
             assert!(
                 now >= before - 50_000_000 && now <= after + 50_000_000,
                 "now_ns {now} is not CLOCK_MONOTONIC ({before}..{after})"
+            );
+        }
+    }
+
+    /// The playhead, gesture stamps and MIDI share WASAPI's and the MIDI
+    /// input's clock: the performance counter, read beside it, also when
+    /// this is the first call (the twin of `the_clock_is_the_audio_clock`).
+    #[cfg(windows)]
+    #[test]
+    fn the_clock_is_the_qpc_clock() {
+        let qpc = || platform_windows::clock::now_ns() as i128;
+        for _ in 0..2 {
+            let (before, now, after) = (qpc(), super::now_ns() as i128, qpc());
+            assert!(
+                now >= before && now <= after,
+                "now_ns {now} is not the QPC clock ({before}..{after})"
             );
         }
     }

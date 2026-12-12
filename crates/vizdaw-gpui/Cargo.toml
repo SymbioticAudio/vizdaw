@@ -41,6 +41,9 @@ url = "2"
 zbus = { version = "5.13.2", default-features = false, features = ["async-io", "blocking-api"] }
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+platform-windows = { path = "../platform-windows" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The file panels (file_panels/macos.rs): the versions GPUI's macOS
 # platform already uses.
@@ -58,6 +61,10 @@ platform-macos = { path = "../platform-macos" }
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "CSCommon", "SecBase", "SecCode", "SecItem", "SecStaticCode"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
 libc = "0.2"
+
+[build-dependencies]
+# The optional Windows icon (build.rs).
+embed-resource = "3.0.12"
 
 [features]
 # "Install Multi-Q for other apps" (Settings › Plug-ins button and the

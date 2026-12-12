@@ -256,7 +256,11 @@ fn closing_a_session_releases_its_plugins() {
     assert_eq!(closing_hosts_waiting(), 0);
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg_attr(
+    windows,
+    ignore = "needs an audio output device; the lab PC runs it with --ignored"
+)]
 #[test]
 fn the_live_engine_uses_the_default_worker_count() {
     let cfg = vizdaw_ffi::host::live_config(48_000.0);

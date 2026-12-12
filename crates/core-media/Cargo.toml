@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
+core-fsafe = { path = "../core-fsafe" }
 core-model = { path = "../core-model" }
 rubato = { version = "=5.1.0", default-features = false }
 symphonia = { version = "=0.6.1", default-features = false, features = ["flac", "mp3", "isomp4", "aac", "alac", "id3v1", "opt-simd"] }
@@ -14,9 +15,6 @@ thiserror = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-core-fsafe = { path = "../core-fsafe" }
 
 [dev-dependencies]
 proptest = "1"

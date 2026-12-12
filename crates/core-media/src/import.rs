@@ -446,7 +446,14 @@ fn clean_stem(stem: &str) -> String {
         .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
         .trim_end()
         .to_string();
-    if s.is_empty() { "Audio".into() } else { s }
+    if s.is_empty() {
+        "Audio".into()
+    } else if cfg!(windows) {
+        // `NUL` would be a device, and `Kick.` would lose its dot.
+        core_fsafe::windows_safe_name(&s).into_owned()
+    } else {
+        s
+    }
 }
 
 /// Whether `e` means the volume cannot hard-link (exFAT, SMB, …) or the

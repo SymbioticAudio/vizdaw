@@ -4,6 +4,7 @@
 //! No test here loads or saves through the Keychain or the Secret Service.
 
 use std::collections::HashMap;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::path::Path;
 
 use vizdaw_app::co_producer::settings::{CoProducerSink, OFF_MARKER};
@@ -26,8 +27,11 @@ fn test_hooks_keep_approvals_in_memory() {
     assert_eq!(hooked.kind(), "memory");
     let other = approval_store(&env(&[("VIZDAW_TEST_HOOKS", "0")]));
     let plain = approval_store(&env(&[]));
+    // Windows has no secure store yet: approvals stay in memory.
     let want = if cfg!(target_os = "macos") {
         "keychain"
+    } else if cfg!(windows) {
+        "memory"
     } else {
         "secret-service"
     };
@@ -51,7 +55,18 @@ fn the_off_marker_is_never_a_link() {
 
     let target = d.path().join("elsewhere");
     std::fs::write(&target, b"keep").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&target, &marker).unwrap();
+    #[cfg(windows)]
+    {
+        // Without the privilege to make links (error 1314) the rest
+        // cannot run: say why and stop.
+        if let Err(e) = std::os::windows::fs::symlink_file(&target, &marker) {
+            assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+            eprintln!("skipped: this account cannot make symbolic links");
+            return;
+        }
+    }
     sink.mark_off(true);
     assert!(
         std::fs::symlink_metadata(&marker)
@@ -71,7 +86,8 @@ fn the_off_marker_is_never_a_link() {
 #[test]
 fn the_server_path_is_beside_the_app() {
     let p = server_path();
-    assert!(p.to_string_lossy().ends_with("/vizdaw-mcp"), "{p:?}");
+    let want = format!("vizdaw-mcp{}", std::env::consts::EXE_SUFFIX);
+    assert_eq!(p.file_name().unwrap(), want.as_str(), "{p:?}");
     let exe = std::env::current_exe().unwrap();
     assert_eq!(p.parent(), exe.parent());
 }
@@ -226,4 +242,10 @@ fn a_silent_secret_service_is_bounded() {
         e.starts_with("The Co-Producer approvals could not be saved"),
         "{e}"
     );
+}
+
+#[test]
+fn the_server_has_the_platforms_suffix() {
+    let want = format!("vizdaw-mcp{}", std::env::consts::EXE_SUFFIX);
+    assert_eq!(server_path().file_name().unwrap(), want.as_str());
 }

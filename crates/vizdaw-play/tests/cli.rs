@@ -141,6 +141,23 @@ fn list_shows_sequences() {
     assert!(text.contains("Beat  1 bar(s)"), "{text}");
 }
 
+/// `--list` names the MIDI sources after the destinations on every system
+/// with live MIDI: the lab PC's runbook reads the real port names this way.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn list_shows_the_midi_sources_after_the_destinations() {
+    let out = bin()
+        .arg(repo().join("fixtures/demo.vizdaw"))
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    let dests = text.find("MIDI destinations:").expect("destinations");
+    let sources = text.find("MIDI sources:").expect("sources");
+    assert!(dests < sources, "{text}");
+}
+
 #[test]
 fn bad_arguments_are_refused() {
     let out = bin()

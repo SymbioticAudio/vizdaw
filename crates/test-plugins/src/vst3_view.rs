@@ -14,8 +14,9 @@
 //! made from then on behave ([`vst3_view_flags`]): resizable (clamped to
 //! [`crate::MIN_SIZE`]–[`crate::MAX_SIZE`]), asking the host to resize it
 //! through the frame inside `attached`, leaving its run-loop registrations
-//! behind in `removed`, or (Linux) drawing a real X11 child window with the
-//! GUI kind's [`crate::gui::XChild`]; `VIZDAW_TEST_VST3_VIEW_FLAGS` adds
+//! behind in `removed`, or drawing a real child window: X11 on Linux, with
+//! the GUI kind's [`crate::gui::XChild`], Win32 on Windows, with its
+//! `gui_win32::Win32Child`; `VIZDAW_TEST_VST3_VIEW_FLAGS` adds
 //! flags to every view of a process the test does not run in (an app). The probe can also make the latest
 //! view ask for a resize ([`crate::Vst3Probe::view_resize`]).
 //!
@@ -39,8 +40,8 @@ use sdk::Linux::{
 use sdk::{
     FIDString, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewContentScaleSupport,
     IPlugViewContentScaleSupportTrait, IPlugViewTrait, TBool, ViewRect, char16, int16,
-    kInvalidArgument, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk,
-    kResultTrue, tresult,
+    kInvalidArgument, kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID,
+    kResultFalse, kResultOk, kResultTrue, tresult,
 };
 
 /// What views made from now on do ([`crate::Vst3Probe::set_view`]).
@@ -60,6 +61,9 @@ pub mod vst3_view_flags {
     pub const X11: u32 = 8;
     /// `isPlatformTypeSupported` says no to everything.
     pub const NO_PLATFORM: u32 = 16;
+    /// Windows: draws a real Win32 child window under the parent, whose
+    /// hue turns on a `WM_TIMER`; it counts its paints and clicks.
+    pub const WIN32: u32 = 32;
 }
 
 /// The platform type `attached` got, as [`Vst3ViewCounters::platform`]
@@ -71,6 +75,8 @@ pub mod vst3_platform {
     pub const X11: u64 = 2;
     /// Anything else.
     pub const OTHER: u64 = 3;
+    /// `HWND`.
+    pub const HWND: u64 = 4;
 }
 
 static FLAGS: AtomicU32 = AtomicU32::new(0);
@@ -110,7 +116,8 @@ mod vx {
     pub const DRAWS: usize = 28;
     pub const PLATFORM_ASKS: usize = 29;
     pub const HOST_RUN_LOOP: usize = 30;
-    pub const N: usize = 31;
+    pub const CLICKS: usize = 31;
+    pub const N: usize = 32;
 }
 
 static COUNTERS: [AtomicU64; vx::N] = [const { AtomicU64::new(0) }; vx::N];
@@ -161,6 +168,9 @@ struct State {
     pipe: Cell<Option<(i32, i32)>>,
     #[cfg(target_os = "linux")]
     x: RefCell<Option<crate::gui::XChild>>,
+    /// The Win32 variant's window.
+    #[cfg(windows)]
+    win: RefCell<Option<crate::gui_win32::Win32Child>>,
 }
 
 thread_local! {
@@ -180,6 +190,10 @@ impl State {
         #[cfg(target_os = "linux")]
         if let Some(x) = self.x.borrow_mut().as_mut() {
             x.resize(size);
+        }
+        #[cfg(windows)]
+        if let Some(w) = self.win.borrow().as_ref() {
+            w.resize(size);
         }
     }
 
@@ -343,6 +357,8 @@ impl Drop for View {
                 }
             }
         }
+        #[cfg(windows)]
+        s.win.borrow_mut().take();
     }
 }
 
@@ -387,6 +403,8 @@ pub(crate) fn create() -> *mut IPlugView {
         pipe: Cell::new(None),
         #[cfg(target_os = "linux")]
         x: RefCell::new(None),
+        #[cfg(windows)]
+        win: RefCell::new(None),
     });
     let view = ComWrapper::new(View(Rc::clone(&state)));
     let Some(p) = view.to_com_ptr::<IPlugView>() else {
@@ -402,6 +420,7 @@ pub(crate) fn create() -> *mut IPlugView {
     store_i(vx::TIMER_REG, NOT_TRIED);
     store_i(vx::FD_REG, NOT_TRIED);
     store(vx::X_WINDOW, 0);
+    store(vx::CLICKS, 0);
     let _ = LATEST.try_with(|l| *l.borrow_mut() = Rc::downgrade(&state));
     p.into_raw()
 }
@@ -418,6 +437,8 @@ fn type_is(t: FIDString, want: FIDString) -> bool {
 fn native_type() -> FIDString {
     if cfg!(target_os = "macos") {
         kPlatformTypeNSView
+    } else if cfg!(windows) {
+        kPlatformTypeHWND
     } else {
         kPlatformTypeX11EmbedWindowID
     }
@@ -442,6 +463,8 @@ impl IPlugViewTrait for View {
             crate::vst3_platform::NS_VIEW
         } else if type_is(t, kPlatformTypeX11EmbedWindowID) {
             crate::vst3_platform::X11
+        } else if type_is(t, kPlatformTypeHWND) {
+            crate::vst3_platform::HWND
         } else {
             crate::vst3_platform::OTHER
         };
@@ -481,6 +504,20 @@ impl IPlugViewTrait for View {
                 }
             }
         }
+        #[cfg(windows)]
+        if s.flags & vst3_view_flags::WIN32 != 0 {
+            let notify = |paints: u32, clicks: u32| {
+                store(vx::DRAWS, u64::from(paints));
+                store(vx::CLICKS, u64::from(clicks));
+            };
+            let Ok(w) = crate::gui_win32::Win32Child::create(parent as isize, s.size.get(), notify)
+            else {
+                return kResultFalse;
+            };
+            w.show(true);
+            store(vx::X_WINDOW, w.window() as u64);
+            *s.win.borrow_mut() = Some(w);
+        }
         s.attached.set(true);
         s.register(fd);
         if s.flags & vst3_view_flags::RESIZE_IN_ATTACHED != 0 {
@@ -502,6 +539,8 @@ impl IPlugViewTrait for View {
         }
         #[cfg(target_os = "linux")]
         s.x.borrow_mut().take();
+        #[cfg(windows)]
+        s.win.borrow_mut().take();
         kResultOk
     }
 
@@ -655,9 +694,12 @@ pub struct Vst3ViewCounters {
     pub fd_calls: u64,
     /// Successful unregister calls in `removed`.
     pub unregisters: u64,
-    /// The X11 variant's window (0: none) and how often it drew.
+    /// The X11 variant's window, or the Win32 variant's `HWND` (0: none),
+    /// and how often it drew.
     pub x_window: u64,
     pub draws: u64,
+    /// The Win32 variant's clicks.
+    pub clicks: u64,
     /// `isPlatformTypeSupported` calls.
     pub platform_asks: u64,
     /// The latest factory host context offered `Linux::IRunLoop`.
@@ -770,6 +812,7 @@ impl crate::Vst3Probe {
             unregisters: v[vx::UNREGISTERS],
             x_window: v[vx::X_WINDOW],
             draws: v[vx::DRAWS],
+            clicks: v[vx::CLICKS],
             platform_asks: v[vx::PLATFORM_ASKS],
             host_run_loop: v[vx::HOST_RUN_LOOP] != 0,
         }

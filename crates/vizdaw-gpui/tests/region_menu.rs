@@ -209,13 +209,20 @@ fn audio(edit: AudioEdit) -> EditCommand {
 /// An editor the checks accept: a `.app` folder on macOS, an executable
 /// file elsewhere (Ruling 6).
 fn real_editor(dir: &Path) -> PathBuf {
-    let p = dir.join("Editor.app");
+    let p = dir.join(if cfg!(windows) {
+        "Editor.exe"
+    } else {
+        "Editor.app"
+    });
     if cfg!(target_os = "macos") {
         std::fs::create_dir_all(&p).unwrap();
     } else {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     p
 }

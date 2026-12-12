@@ -30,7 +30,7 @@ fn launch(core: &Arc<FakeCore>, demo: bool, files: &[&str], cx: &mut TestAppCont
 }
 
 fn called(core: &FakeCore, call: &str) -> bool {
-    core.calls().iter().any(|c| c == call)
+    core.calls().iter().any(|c| c.replace('\\', "/") == call)
 }
 
 fn documents(cx: &mut TestAppContext) -> usize {
@@ -118,8 +118,13 @@ fn a_launch_dawproject_shows_a_window_while_it_is_read(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_launch_project_that_asks_first_asks_on_the_empty_window(cx: &mut TestAppContext) {
     let core = Arc::new(FakeCore::new());
+    // The fake is asked with the path as Windows spells it.
     core.set_recovery(
-        "/x/Song.vizdaw",
+        if cfg!(windows) {
+            "\\x\\Song.vizdaw"
+        } else {
+            "/x/Song.vizdaw"
+        },
         RecoveryInfo {
             crashed: true,
             loading: vec![],
@@ -151,6 +156,7 @@ fn the_demo_opens_before_the_launch_files(cx: &mut TestAppContext) {
     let made: Vec<String> = core
         .calls()
         .into_iter()
+        .map(|c| c.replace('\\', "/"))
         .filter(|c| c.starts_with("new_") || c.starts_with("open("))
         .collect();
     assert_eq!(made, ["new_demo", "open(/x/A.vizdaw)", "open(/x/B.vizdaw)"]);
@@ -198,7 +204,7 @@ fn opening_files_keeps_the_open_projects(cx: &mut TestAppContext) {
     let opens = core
         .calls()
         .iter()
-        .filter(|c| *c == "open(/x/Song.vizdaw)")
+        .filter(|c| c.replace('\\', "/") == "open(/x/Song.vizdaw)")
         .count();
     assert_eq!(opens, 1);
 }

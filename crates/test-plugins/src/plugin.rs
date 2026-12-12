@@ -70,8 +70,8 @@ impl Plugin for TestPlugin {
             builder.register::<PluginParams>().register::<PluginTimer>();
             #[cfg(unix)]
             builder.register::<clack_extensions::posix_fd::PluginPosixFd>();
-            // An X11 editor only: elsewhere it has none.
-            #[cfg(target_os = "linux")]
+            // An X11 or Win32 editor: on macOS it has none.
+            #[cfg(any(target_os = "linux", windows))]
             builder.register::<clack_extensions::gui::PluginGui>();
         }
     }
@@ -231,6 +231,9 @@ pub struct MainThread<'a> {
     /// The GUI kind's X11 editor (see `gui.rs`).
     #[cfg(target_os = "linux")]
     pub(crate) gui: std::cell::RefCell<crate::gui::Gui>,
+    /// The GUI kind's Win32 editor (see `gui_win32.rs`).
+    #[cfg(windows)]
+    pub(crate) gui: std::cell::RefCell<crate::gui_win32::Gui>,
 }
 
 impl<'a> MainThread<'a> {
@@ -240,13 +243,13 @@ impl<'a> MainThread<'a> {
             host,
             clock: Default::default(),
             editor: Default::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             gui: Default::default(),
         }
     }
 
     /// Which kind it is.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn kind(&self) -> Kind {
         self.shared.kind
     }
@@ -397,9 +400,9 @@ impl PluginMainThreadParams for MainThread<'_> {
             return self.readout(id.get());
         }
         if self.shared.kind == Kind::Gui {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             return self.gui_readout(id.get());
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", windows)))]
             return None;
         }
         self.shared.param_value(id.get())

@@ -1895,11 +1895,11 @@ fn new_ports() -> Box<dyn Ports> {
         if crate::host::offline_mode() {
             return Box::new(ports::FakePorts::default());
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             Box::new(ports::SystemPorts::new())
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             Box::new(ports::NoPorts)
         }
@@ -2362,7 +2362,7 @@ pub(crate) fn takes(port: SourceKey, bytes: &[u8]) -> bool {
 /// and the short one that means it, if any: queued with its host time (0:
 /// now) when a surface, a learn or a map listens to it; never waits. True when one listens.
 #[cfg_attr(
-    any(feature = "test-hooks", not(any(target_os = "macos", target_os = "linux"))),
+    any(feature = "test-hooks", not(any(target_os = "macos", target_os = "linux", windows))),
     allow(dead_code) // Only the system's sink calls it; tests inject.
 )]
 pub(crate) fn input(port: &str, short: Option<&str>, bytes: &[u8], host_ns: u64) -> bool {
@@ -2838,7 +2838,7 @@ fn ports_row(sources: Vec<MidiPortInfo>, destinations: Vec<MidiPortInfo>) -> Sur
 /// The system's ports, before the transport exists.
 fn system_ports() -> SurfacePortsRow {
     #[cfg(all(
-        any(target_os = "macos", target_os = "linux"),
+        any(target_os = "macos", target_os = "linux", windows),
         not(feature = "test-hooks")
     ))]
     {

@@ -433,6 +433,53 @@ fn stem_files_get_safe_unique_names() {
     );
 }
 
+/// A strip named "NUL", bounced as a stem into a new folder.
+fn bounce_stem_named_nul() -> (Project, PathBuf) {
+    let p = project(|b, _, path| {
+        b.mixer(MixerCmd::RenameStrip {
+            strip: path,
+            name: "NUL".into(),
+        })
+        .unwrap();
+    });
+    let folder = p.dir.path().join("stems");
+    std::fs::create_dir(&folder).unwrap();
+    let req = BounceRequestRow {
+        source: BounceSourceRow::Stems {
+            strips: vec![p.path],
+        },
+        path: Some(folder.display().to_string()),
+        ..mix_to(&p, &folder)
+    };
+    let j = wait_job(&p.s, p.s.bounce(req).unwrap());
+    assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+    (p, folder)
+}
+
+/// On Windows `NUL.wav` is the null device: the stem must land in a real
+/// file, so the name gets a dash after the reserved stem.
+#[cfg(windows)]
+#[test]
+fn a_song_named_nul_bounces_to_a_real_file() {
+    let _g = serial();
+    let (_p, folder) = bounce_stem_named_nul();
+    let found = names(&folder);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("NUL-") && found[0].ends_with(".wav"),
+        "{found:?}"
+    );
+    assert!(std::fs::metadata(folder.join(&found[0])).unwrap().len() > 44);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_song_named_nul_keeps_its_name_off_windows() {
+    let _g = serial();
+    let (_p, folder) = bounce_stem_named_nul();
+    assert_eq!(names(&folder), vec!["NUL.wav".to_string()]);
+}
+
 /// Ruling 9 and pre-flight I8: one undo step "Bounce", a new lane at the
 /// range start, a `Bounced` item exactly as long as the file.
 #[test]

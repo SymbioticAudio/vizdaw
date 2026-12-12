@@ -18,17 +18,6 @@ use vizdaw_app::theme::{Labels, LegendFamily, Theme, TypeStyle, TypeWeight, them
 
 use crate::appearance;
 
-/// The technical face: macOS ships DIN Alternate; on Linux D-DIN or Barlow.
-const TECHNICAL: [&str; 3] = ["DIN Alternate", "D-DIN", "Barlow"];
-/// The condensed face: Avenir Next Condensed ships with macOS; on Linux the
-/// first of the others.
-const CONDENSED: [&str; 4] = [
-    "Avenir Next Condensed",
-    "Roboto Condensed",
-    "Ubuntu Condensed",
-    "Nimbus Sans Narrow",
-];
-
 /// One slot per theme, grown to the theme list when an answer is kept.
 type Answers = Vec<Option<Option<&'static str>>>;
 
@@ -42,9 +31,9 @@ thread_local! {
 /// The families `t`'s legends try, in order; none for the system font.
 fn wanted(t: &Theme) -> &'static [&'static str] {
     if t.styles.legend_family == LegendFamily::Technical {
-        &TECHNICAL
+        crate::fonts::TECHNICAL
     } else if t.styles.labels == Labels::CondensedCaps {
-        &CONDENSED
+        crate::fonts::CONDENSED
     } else {
         &[]
     }

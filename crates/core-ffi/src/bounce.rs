@@ -242,7 +242,16 @@ fn stem_plan(folder: &Path, names: &[String], ext: &str) -> Vec<(PathBuf, PathBu
     let mut out = Vec::with_capacity(names.len());
     for name in names {
         let safe = safe_name(name, ext);
-        let base = folder.join(format!("{safe}.{ext}"));
+        // The final name, last: `NUL.wav` would be a device on Windows.
+        let named = |stem: &str| {
+            let file = format!("{stem}.{ext}");
+            if cfg!(windows) {
+                core_fsafe::windows_safe_name(&file).into_owned()
+            } else {
+                file
+            }
+        };
+        let base = folder.join(named(&safe));
         let free = |p: &Path, chosen: &BTreeSet<String>| {
             let lower = p
                 .file_name()
@@ -253,7 +262,7 @@ fn stem_plan(folder: &Path, names: &[String], ext: &str) -> Vec<(PathBuf, PathBu
         let mut pick = base.clone();
         let mut n = 2;
         while !free(&pick, &chosen) && n <= MAX_NUMBER {
-            pick = folder.join(format!("{safe} {n}.{ext}"));
+            pick = folder.join(named(&format!("{safe} {n}")));
             n += 1;
         }
         chosen.insert(

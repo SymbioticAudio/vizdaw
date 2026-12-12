@@ -71,6 +71,7 @@ pub mod session;
 pub mod snapshot;
 pub mod stand_ins;
 pub mod starter;
+pub mod startup;
 pub mod stems;
 pub mod step;
 pub mod strip;

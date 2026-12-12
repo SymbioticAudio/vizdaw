@@ -504,7 +504,12 @@ fn clip_name(k: usize, track: &str) -> String {
             }
         })
         .collect();
-    format!("{:02} {track}.midi2", k.saturating_add(1))
+    let name = format!("{:02} {track}.midi2", k.saturating_add(1));
+    if cfg!(windows) {
+        core_fsafe::windows_safe_name(&name).into_owned()
+    } else {
+        name
+    }
 }
 
 /// `folder` joined with the clip file `name`, refused unless `name` is

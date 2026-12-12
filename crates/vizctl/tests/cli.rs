@@ -16,6 +16,50 @@ use std::time::Duration;
 use vizctl::cli::{Plan, find_in_tree, parse};
 use vizctl::launch::{LaunchOptions, launch};
 
+/// A program that exits at once: `/usr/bin/true`, or on Windows `where.exe`
+/// (it refuses the arguments `launch` gives it and exits with status 2).
+fn quick_app() -> &'static str {
+    if cfg!(windows) {
+        r"C:\Windows\System32\where.exe"
+    } else {
+        "/usr/bin/true"
+    }
+}
+
+/// Whether process `pid` still exists.
+fn alive(pid: u32) -> bool {
+    core_media::record::process_exists(pid)
+}
+
+/// Stops process `pid` (a test's detached child).
+fn stop(pid: u32) {
+    #[cfg(unix)]
+    let _ = Process::new("/bin/kill").arg(pid.to_string()).output();
+    #[cfg(windows)]
+    let _ = Process::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .output();
+}
+
+/// Makes `p` a folder only this user can use.
+fn make_private(p: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        std::fs::create_dir(p).unwrap();
+        support::set_mode(p, 0o700).unwrap();
+    }
+    #[cfg(windows)]
+    core_fsafe::create_private_dir(p).unwrap();
+}
+
+/// Makes `p` a folder others can use too: mode 0777 on Unix; on Windows
+/// one that keeps its parent's inherited access list (not protected).
+fn make_open(p: &std::path::Path) {
+    std::fs::create_dir(p).unwrap();
+    #[cfg(unix)]
+    support::set_mode(p, 0o777).unwrap();
+}
+
 fn args(s: &str) -> Vec<String> {
     s.split_whitespace().map(str::to_string).collect()
 }
@@ -218,17 +262,10 @@ fn the_binary_prints_results_and_exits_by_outcome() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
-)]
 fn launch_reports_an_app_that_exits_early() {
-    let home = tempfile::Builder::new()
-        .prefix("vzl")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let home = tmp("vzl");
     let e = launch(&LaunchOptions {
-        app: "/usr/bin/true".into(),
+        app: quick_app().into(),
         home: Some(home.path().join("h")),
         demo: false,
         timeout: Duration::from_secs(60),
@@ -338,19 +375,13 @@ fn quit_discards_only_when_asked() {
 /// `discard` (its home is thrown away, so nothing in it is worth a prompt
 /// that would keep VizDAW running).
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
-)]
 fn dropping_launched_quits_with_discard() {
-    let dir = tempfile::Builder::new()
-        .prefix("vzq")
-        .tempdir_in("/tmp")
-        .unwrap();
-    support::set_mode(dir.path(), 0o700).unwrap();
-    let socket = dir.path().join("s.sock");
+    let parent = tmp("vzq");
+    let dir = parent.path().join("d");
+    make_private(&dir);
+    let socket = dir.join("s.sock");
     let mut server = Server::start(&socket, Config::default()).unwrap();
-    let child = Process::new("/bin/sleep").arg("60").spawn().unwrap();
+    let child = support::sleeper(60).spawn().unwrap();
     let launched =
         vizctl::launch::Launched::new(child, socket.clone(), "/tmp".into(), "/tmp/n.log".into());
     let dropper = thread::spawn(move || drop(launched));
@@ -369,20 +400,8 @@ fn dropping_launched_quits_with_discard() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
-)]
 fn dropping_launched_stops_the_child_unless_detached() {
-    let spawn = || Process::new("/bin/sleep").arg("60").spawn().unwrap();
-    let alive = |pid: u32| {
-        Process::new("/bin/kill")
-            .args(["-0", &pid.to_string()])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    };
+    let spawn = || support::sleeper(60).spawn().unwrap();
     let child = spawn();
     let pid = child.id();
     drop(vizctl::launch::Launched::new(
@@ -402,19 +421,23 @@ fn dropping_launched_stops_the_child_unless_detached() {
     )
     .detach();
     assert!(alive(pid), "detached stays running");
-    let _ = Process::new("/bin/kill").arg(pid.to_string()).output();
+    stop(pid);
 }
 
+/// A new temporary folder: in `/tmp` on Unix, the user's temp folder on
+/// Windows.
 fn tmp(prefix: &str) -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix(prefix)
-        .tempdir_in("/tmp")
-        .unwrap()
+    let mut b = tempfile::Builder::new();
+    b.prefix(prefix);
+    #[cfg(unix)]
+    return b.tempdir_in("/tmp").unwrap();
+    #[cfg(windows)]
+    return b.tempdir().unwrap();
 }
 
 fn launch_into(home: &std::path::Path) -> Result<vizctl::launch::Launched, String> {
     launch(&LaunchOptions {
-        app: "/usr/bin/true".into(),
+        app: quick_app().into(),
         home: Some(home.to_path_buf()),
         demo: false,
         timeout: Duration::from_secs(60),
@@ -425,14 +448,15 @@ fn launch_into(home: &std::path::Path) -> Result<vizctl::launch::Launched, Strin
 /// README step 82: a second launch into a home whose VizDAW still runs
 /// fails, exit 3, and leaves that VizDAW's log alone.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
-)]
 fn launch_refuses_a_home_whose_vizdaw_still_answers() {
     let d = tmp("vzr");
     let home = d.path().join("h");
-    let socket = home.join("ctl/vizdaw.sock");
+    #[cfg(windows)]
+    {
+        make_private(&home);
+        make_private(&home.join("ctl"));
+    }
+    let socket = home.join("ctl").join("vizdaw.sock");
     let _running = Server::start(&socket, Config::default()).unwrap();
     let log = home.join("vizdaw.log");
     std::fs::write(&log, "the running VizDAW's log\n").unwrap();
@@ -440,7 +464,7 @@ fn launch_refuses_a_home_whose_vizdaw_still_answers() {
     assert!(e.contains("another VizDAW is listening on"), "{e}");
     assert!(e.contains(socket.to_str().unwrap()), "{e}");
     let out = Process::new(env!("CARGO_BIN_EXE_vizctl"))
-        .args(["launch", "--app", "/usr/bin/true", "--home"])
+        .args(["launch", "--app", quick_app(), "--home"])
         .arg(&home)
         .output()
         .unwrap();
@@ -460,10 +484,6 @@ fn launch_refuses_a_home_whose_vizdaw_still_answers() {
 /// directory of this user's that others cannot write to; nothing in it
 /// may be a planted link.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "launches Unix programs (/usr/bin/true, /bin/sleep) in /tmp; vizctl launch on Windows is not covered yet"
-)]
 fn launch_refuses_a_home_others_could_have_planted() {
     let d = tmp("vzp");
     // A link as the home.
@@ -478,14 +498,17 @@ fn launch_refuses_a_home_others_could_have_planted() {
     assert!(e.contains("is not a directory"), "{e}");
     // A home anyone can write to.
     let open = d.path().join("open");
-    std::fs::create_dir(&open).unwrap();
-    support::set_mode(&open, 0o777).unwrap();
+    make_open(&open);
     let e = launch_into(&open).unwrap_err();
-    assert!(e.contains("writable by other users"), "{e}");
+    let open_words = if cfg!(windows) {
+        "open to other users"
+    } else {
+        "writable by other users"
+    };
+    assert!(e.contains(open_words), "{e}");
     // A planted link for the socket folder inside a private home.
     let home = d.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    support::set_mode(&home, 0o700).unwrap();
+    make_private(&home);
     if !support::test_symlink(&target, home.join("ctl")) {
         eprintln!("{}", support::NO_SYMLINK);
         return;
@@ -494,8 +517,7 @@ fn launch_refuses_a_home_others_could_have_planted() {
     assert!(e.contains("ctl is not a directory"), "{e}");
     // A planted link for the log: the file it points at is not truncated.
     let home2 = d.path().join("home2");
-    std::fs::create_dir(&home2).unwrap();
-    support::set_mode(&home2, 0o700).unwrap();
+    make_private(&home2);
     let victim = d.path().join("victim.txt");
     std::fs::write(&victim, "keep me").unwrap();
     if !support::test_symlink(&victim, home2.join("vizdaw.log")) {
@@ -507,7 +529,7 @@ fn launch_refuses_a_home_others_could_have_planted() {
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
     // The binary exits 3 with the reason.
     let out = Process::new(env!("CARGO_BIN_EXE_vizctl"))
-        .args(["launch", "--app", "/usr/bin/true", "--home"])
+        .args(["launch", "--app", quick_app(), "--home"])
         .arg(&open)
         .output()
         .unwrap();

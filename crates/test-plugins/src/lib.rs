@@ -10,8 +10,8 @@
 //! | `vizdaw.test.bank` | passes audio through; 24 automatable parameters (ids 100–123) that only store their values |
 //! | `vizdaw.test.crasher` | crashes when activated: SIGSEGV, unless [`set_crash`] chose another way for its copy of the bundle |
 //! | `vizdaw.test.hanger` | never returns from activate |
-//! | `vizdaw.test.timer` | passes audio through; registers host timers and file descriptors (CLAP `timer-support`, `posix-fd-support`) on command: the unlisted `PARAM_TIMER_*`/`PARAM_FD_*` switches; it counts its callbacks, read back as parameter values. It has a headless embedded editor (CLAP `gui`, Cocoa or X11) that draws nothing and reports what the host told it (`PARAM_GUI_*`) |
-//! | `vizdaw.test.gui` | passes audio through; on Linux, a real embedded X11 editor (CLAP `gui`): in `gui.create` it connects to the X server and registers a host timer and its connection's descriptor; it draws a [`GUI_COLOR`] child window under the host's parent, and from its first timer callback after `show` asks the host to grow it by [`GUI_GROW`] points (`request_resize`). What it saw reads back as `PARAM_GUI_*` values. Elsewhere it has no editor |
+//! | `vizdaw.test.timer` | passes audio through; registers host timers and file descriptors (CLAP `timer-support`, `posix-fd-support`) on command: the unlisted `PARAM_TIMER_*`/`PARAM_FD_*` switches; it counts its callbacks, read back as parameter values. It has a headless embedded editor (CLAP `gui`, Cocoa, X11 or Win32) that draws nothing and reports what the host told it (`PARAM_GUI_*`) |
+//! | `vizdaw.test.gui` | passes audio through; on Linux, a real embedded X11 editor (CLAP `gui`): in `gui.create` it connects to the X server and registers a host timer and its connection's descriptor; it draws a [`GUI_COLOR`] child window under the host's parent, and from its first timer callback after `show` asks the host to grow it by [`GUI_GROW`] points (`request_resize`). On Windows, a real embedded Win32 editor: a child window under the host's parent whose hue turns on a `WM_TIMER` and inverts on a click, counting its paints and clicks (`gui_win32.rs`). What it saw reads back as `PARAM_GUI_*` values. On macOS it has no editor |
 //!
 //! Creating a CLAP plug-in gives the creating thread a thread-exit
 //! destructor in this library, as the VST3 side does (see
@@ -26,6 +26,8 @@ mod crash;
 mod editor;
 #[cfg(target_os = "linux")]
 mod gui;
+#[cfg(windows)]
+mod gui_win32;
 mod plugin;
 mod timer;
 mod vst3_module;
@@ -34,6 +36,8 @@ mod vst3_view;
 pub use bundle::{bundle, copy_bundle, copy_vst3_bundle, scanner, vst3_bundle};
 pub use crash::{Crash, set_crash};
 pub use editor::{BASE_SIZE, MAX_SIZE, MIN_SIZE};
+#[cfg(windows)]
+pub use gui_win32::win32_test_parent;
 pub use vst3_module::{
     VST3_BANK_BASE, VST3_BANK_ID, VST3_BANK_SIZE, VST3_COMPONENT_GAIN, VST3_CONTROLLER_ID,
     VST3_CRASHER_ID, VST3_GAIN_ID, VST3_HANGER_ID, VST3_NAN_ID, VST3_PARAM_BEND, VST3_PARAM_GAIN,
@@ -172,6 +176,11 @@ pub const PARAM_FD_UNREGISTER: u32 = 206;
 /// Timer kind: descriptor `value` unregisters itself inside its next
 /// callback.
 pub const PARAM_FD_SELF_UNREGISTER: u32 = 207;
+/// Timer kind: asks the host for extension `value` (0
+/// `clap.posix-fd-support`, 1 `clap.timer-support`) by its id, whatever
+/// this build's bindings declare; [`PARAM_LAST_RESULT`] reads 1 when the
+/// host answers with a pointer, 0 when it answers null.
+pub const PARAM_HOST_EXTENSION: u32 = 208;
 /// Timer kind: the result of the last register or unregister switch.
 pub const PARAM_LAST_RESULT: u32 = 210;
 /// Timer kind's editor: 1 makes it resizable (`can_resize`, `adjust_size`
@@ -213,11 +222,14 @@ pub const PARAM_GUI_CREATE_TIMER: u32 = 240;
 /// GUI kind: 1 if the host accepted the X connection's descriptor in
 /// `gui.create`, 0 if not; −2 before any `create`.
 pub const PARAM_GUI_CREATE_FD: u32 = 241;
-/// GUI kind: its X11 window's id (0 while it has none).
+/// GUI kind: its X11 window's id, or its Win32 window's `HWND` (0 while it
+/// has none).
 pub const PARAM_GUI_WINDOW: u32 = 242;
-/// GUI kind: the X11 parent window the host gave it (0 before any).
+/// GUI kind: the X11 or Win32 parent window the host gave it (0 before
+/// any).
 pub const PARAM_GUI_PARENT: u32 = 243;
-/// GUI kind: how many times it filled its window with [`GUI_COLOR`].
+/// GUI kind: how many times it filled its window ([`GUI_COLOR`] on X11, a
+/// turning hue on Win32).
 pub const PARAM_GUI_DRAWS: u32 = 244;
 /// GUI kind: how many callbacks its timer had.
 pub const PARAM_GUI_TIMER_CALLS: u32 = 245;
@@ -226,6 +238,9 @@ pub const PARAM_GUI_FD_CALLS: u32 = 246;
 /// GUI kind: its own resize request: −1 not asked yet, 1 accepted (it
 /// took the size), 0 refused.
 pub const PARAM_GUI_RESIZE_ASKED: u32 = 247;
+/// GUI kind (Win32): how many clicks its window had (each inverts its
+/// colour).
+pub const PARAM_GUI_CLICKS: u32 = 248;
 /// GUI kind: the colour it fills its window with (`0xRRGGBB`, a
 /// TrueColor pixel value).
 pub const GUI_COLOR: u32 = 0x33_66_CC;

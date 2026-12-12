@@ -1770,7 +1770,10 @@ fn no_source_file_draws_a_stand_in_glyph() {
     let mut hits = Vec::new();
     let mut used = Vec::new();
     for f in source_files() {
-        let name = f.to_string_lossy().replace("vizdaw-gpui/../", "");
+        let name = f
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace("vizdaw-gpui/../", "");
         let name = name.rsplit("crates/").next().unwrap().to_owned();
         let text = std::fs::read_to_string(&f).unwrap();
         for (n, line) in text.lines().enumerate() {

@@ -82,7 +82,7 @@ pub struct InputGroup {
     pub title: &'static str,
     pub choices: Vec<InputChoice>,
     /// Shown after the choices, not chosen: why the section lists no ports
-    /// (Windows: "MIDI is not available on Windows yet").
+    /// ([`CoreCalls::midi_unavailable`]; the live core has MIDI everywhere).
     pub note: Option<String>,
 }
 
@@ -986,22 +986,8 @@ mod tests {
     use super::*;
     use crate::session::{CoreCalls, LiveCore};
 
-    /// On Windows the live core says there is no MIDI, and an empty MIDI
-    /// list's text carries it.
-    #[cfg(windows)]
-    #[test]
-    fn the_empty_midi_list_says_midi_is_not_available_on_windows() {
-        let why = LiveCore.midi_unavailable();
-        assert_eq!(why.as_deref(), Some("MIDI is not available on Windows yet"));
-        assert_eq!(
-            empty_ports("No MIDI sources", why.as_deref()),
-            "MIDI is not available on Windows yet"
-        );
-    }
-
-    /// On macOS and Linux nothing changes: the live core has MIDI, and an
-    /// empty list keeps its own words.
-    #[cfg(not(windows))]
+    /// On macOS, Linux and Windows the live core has MIDI, and an empty
+    /// list keeps its own words.
     #[test]
     fn the_empty_midi_list_keeps_its_words_where_there_is_midi() {
         let why = LiveCore.midi_unavailable();

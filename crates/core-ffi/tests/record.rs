@@ -708,8 +708,9 @@ fn bad_requests_are_refused_and_recording_holds_the_transport() {
 /// with a channel count, every time: the reason outlives the faults Play
 /// clears.
 // The fake denial goes through the platform's permission, which exists
-// where live audio does (macOS asks; Linux never refuses).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+// where live audio does (macOS asks; Linux never refuses; Windows reads
+// its microphone privacy setting).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn a_refused_microphone_is_why_record_refuses() {
     let g = serial(None);

@@ -1,8 +1,8 @@
 //! CLAP editor sizes, scale and resize requests, driven through the timer
 //! test plug-in's headless editor (it never touches its parent, so no
 //! display is needed). `PluginEditor` sizes are logical points everywhere:
-//! on X11 the host sets the window's scale before the parent (CLAP gui
-//! order) and converts the plug-in's physical pixels; Cocoa sizes are
+//! on X11 and Win32 the host sets the window's scale before the parent
+//! (CLAP gui order) and converts the plug-in's physical pixels; Cocoa sizes are
 //! already points, so `set_scale` is never called there.
 
 use core_host::{ParentView, PluginInstance};
@@ -21,8 +21,8 @@ const TIMER: &str = "vizdaw.test.timer";
 /// The window scale the tests pass in.
 const SCALE: f64 = 2.0;
 
-/// Physical pixels per point the plug-in works in: the scale on X11, 1 on
-/// Cocoa (logical sizes).
+/// Physical pixels per point the plug-in works in: the scale on X11 and
+/// Win32, 1 on Cocoa (logical sizes).
 fn api_scale(scale: f64) -> f64 {
     if cfg!(target_os = "macos") {
         1.0
@@ -76,10 +76,6 @@ fn px(points: u32, scale: f64) -> u32 {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet"
-)]
 fn the_editor_opens_at_its_size_in_points_with_the_scale_set_before_the_parent() {
     let (mut p, size) = opened(false, SCALE);
     let p = p.as_mut();
@@ -99,10 +95,6 @@ fn the_editor_opens_at_its_size_in_points_with_the_scale_set_before_the_parent()
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet"
-)]
 fn without_a_scale_the_editor_opens_at_scale_one_and_bad_scales_count_as_one() {
     for scale in [
         None,
@@ -124,10 +116,6 @@ fn without_a_scale_the_editor_opens_at_scale_one_and_bad_scales_count_as_one() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet"
-)]
 fn resize_takes_and_returns_points() {
     let (mut p, _) = opened(true, SCALE);
     let ed = p.editor().unwrap();
@@ -145,10 +133,6 @@ fn resize_takes_and_returns_points() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet"
-)]
 fn a_new_scale_applies_at_the_next_open() {
     let (mut p, _) = opened(true, SCALE);
     let ed = p.editor().unwrap();
@@ -171,10 +155,6 @@ mod requests {
     use test_plugins::PARAM_GUI_REFUSE_SET_SIZE;
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet"
-    )]
     fn a_resizable_editors_request_is_clamped_set_and_reported_once_in_points() {
         let (mut p, _) = opened(true, SCALE);
         let p = p.as_mut();
@@ -204,10 +184,6 @@ mod requests {
     /// the window follows the size it asked for; the host neither adjusts nor
     /// sets it.
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet"
-    )]
     fn a_fixed_editors_request_is_reported_as_asked_without_set_size() {
         let (mut p, _) = opened(false, SCALE);
         let p = p.as_mut();
@@ -229,10 +205,6 @@ mod requests {
     /// `set_size`) puts the editor back at the window's size and reports
     /// nothing.
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet"
-    )]
     fn a_request_that_fails_at_idle_restores_the_windows_size() {
         let (mut p, opened_at) = opened(true, SCALE);
         let p = p.as_mut();
@@ -253,10 +225,6 @@ mod requests {
     }
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet"
-    )]
     fn requests_without_an_open_editor_are_refused_or_dropped() {
         let mut p = common::load(TIMER);
         assert_eq!(request(p.as_mut(), 800, 600), 0.0, "not open yet");
@@ -300,18 +268,19 @@ fn on_macos_resize_requests_are_accepted_and_reported_in_points() {
 /// plug-in are destroyed are accepted: the instance leaves the run loop
 /// only after both.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "needs a CLAP editor: the test editor embeds in Cocoa or X11 only, no Win32 editor yet"
-)]
 fn unregister_calls_during_destroy_are_accepted() {
     use test_plugins::{
         PARAM_DESTROY_UNREGISTER, PARAM_GUI_DESTROY_UNREGISTER, PARAM_TIMER_REGISTER,
     };
+    // A name every system takes (a `SystemTime`'s debug form has `:`,
+    // which Windows refuses in a folder name).
     let dir = std::env::temp_dir().join(format!(
-        "vizdaw-clap-editor-{}-{:?}",
+        "vizdaw-clap-editor-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let bundle = dir.join(test_plugins::bundle().file_name().unwrap());

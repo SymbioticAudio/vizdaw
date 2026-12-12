@@ -9,8 +9,9 @@ a Windows failure can be debugged at a prompt.
 - **For hand debugging only.** The controller connects over SSH, builds,
   runs the commands below and reads the output.
 - **Never change its audio or MIDI settings** (devices, drivers, sample rate,
-  default devices). Step 1 opens no audio or MIDI device; the tests run
-  offline.
+  default devices, privacy switches). Step 1 opens no audio or MIDI device;
+  from step 2 some tests and the app do, in shared mode, and change no
+  setting (see "Step 2: the app" below).
 - **The owner runs anything that needs admin rights.** The controller works
   as a standard user and asks the owner for anything else.
 
@@ -135,3 +136,132 @@ users or groups to them by hand.
 Some tests leave small folders in `%TEMP%` (`vizdaw-test-local-<pid>`, plug-in
 DLL copies); delete them when clearing the build. What is skipped on Windows,
 and why, is in `docs/windows-gaps.md`.
+
+## Step 2: the app
+
+From step 2 the PC also runs the app itself, with its real sound device
+and MIDI ports. The CI job `windows-latest` builds the download; the PC
+runs it and the lab-only tests, and the owner does the by-hand checks in
+`docs/testing/manual-checks.md` ("Windows (lab PC)").
+
+### Getting the download
+
+On the Mac, download the CI artifact of the pull request's run, then copy it
+to the PC's build folder:
+
+```bash
+env -u GITHUB_TOKEN gh run download <run> -n vizdaw-windows-x64 -D /some/scratch/folder
+scp -r /some/scratch/folder/VizDAW shedwin:/c/vizdaw-build/download/
+```
+
+(`shedwin:` is the controller's `~/.ssh/config` entry; the artifact holds one
+folder, `VizDAW\`.) Run the program **from the build folder, never from a
+synced folder** (a cloud-synced or network folder makes file-safety checks
+behave differently). The folder is the whole download: `VizDAW.exe`,
+`vizdaw-scan.exe`, `vizdaw-mcp.exe`, `vizctl.exe`, `vizdaw-play.exe`,
+`sounds\`, `licences\` and `README.txt`. Delete it with the build between
+slices. The download is unsigned; Windows may warn the first time.
+
+When running a program by hand, point the three private-folder variables at a
+scratch folder (see "Private folders" above) unless the check says to use
+the account's real folders. A check that needs the real `%APPDATA%\VizDAW`
+and `%LOCALAPPDATA%\VizDAW` (the one-run "where it keeps things" look) says
+so.
+
+### The lab-only tests
+
+Each opens the default sound device or the MIDI ports **in shared mode and
+changes no setting**. Run them in the clone, as in "Running the CI commands
+over SSH".
+
+| Command | What it needs | Notes |
+|---|---|---|
+| `VIZDAW_LIVE_WASAPI=1 cargo test -p platform-windows --test wasapi_live -- --nocapture` | the default output device (a speaker or headphones); sound plays for a moment | Skips itself without the variable. Two tests: `the_default_device_plays_and_gives_the_renderer_back` and `a_44100_stream_on_any_device_converts`. Look for XRUN lines in the output. |
+| `cargo test -p core-ffi --test plugins -- --ignored the_live_engine_uses_the_default_worker_count` | the default output device | The only test ignored with the reason "needs an audio output device; the lab PC runs it with --ignored" (`core-ffi/tests/plugins.rs`). Found with `grep -rn 'lab PC runs it' crates`. |
+| `cargo test -p platform-windows --test winmm_hosted` | optional: any MIDI device | Runs everywhere. With a device it also opens a destination (`a_destination_opens_and_closes_when_there_is_one`). |
+| `cargo test -p core-ffi --lib a_windows_live_host` | the default output device | Runs on hosted CI as "no device says why"; here it opens the real device. |
+
+If a test names something that is not on this list as ignored for the lab PC,
+add it here by name.
+
+### Real port names
+
+The surfaces' port matching (a keyboard's "DAW" port, the main port) is by
+words in the port name, and Windows reports its own names (cut to 31 units,
+and a second identical device as `2- <name>`). Read the real ones:
+
+```bash
+VizDAW/vizdaw-play.exe --list /c/vizdaw-build/clone/fixtures/demo.vizdaw
+```
+
+Paste the lines under `MIDI destinations:` and `MIDI sources:` here, one row
+each (names Windows reports at run time may be pasted as printed), with a
+generic description of the device in the second column ("a USB MIDI
+keyboard", "the controller keyboard's DAW port").
+
+| Kind | What the device is (generic) | Printed by `--list` |
+|---|---|---|
+| source | (to fill in on the PC) | |
+| destination | (to fill in on the PC) | |
+
+### What each check needs plugged in
+
+The owner picks which checks move to the lab PC. Row numbers are those of
+"Windows (lab PC)" in `docs/testing/manual-checks.md`.
+
+| Check | Needs |
+|---|---|
+| W1 | headphones in the onboard jack, with the speakers as the default device |
+| W2 | a USB audio interface or headset that can be unplugged and plugged in |
+| W3 | the PC's own default device (any); a 44.1 kHz song |
+| W4 | a microphone, and the privacy switch for microphones as it already is |
+| W5 | a USB MIDI keyboard |
+| W6 | a USB MIDI device (a keyboard) to plug in while the app is open, and to unplug and plug back in |
+| W7 | the controller keyboard with a DAW port (or another control surface) on its real ports |
+| W8 | the default output device; the `sounds\` folder beside the program (the only end-to-end proof of the SoundFont lookup; CI reads no SoundFont) |
+| W9 | an external MIDI destination (a hardware synth or a MIDI interface with a synth on it) |
+| W10 | nothing |
+| W11 (icon, message box) | a build made with `VIZDAW_WINDOWS_ICON` set to an `.ico` file for the icon half; nothing for the message box (a missing folder) |
+| W12 (open the device from the window) | the default output device; the window open on the desktop |
+| W13 (editor on top) | a plug-in editor: plug-in A, B, C or D, or the test plug-in |
+| W14 (resizable editor) | as W13 |
+| W15 to W41 (copies of L and M checks) | what the check it copies needs: a plug-in of each kind for the editor checks; an audio interface, a MIDI keyboard and a second display for the device checks |
+
+### The extra checks carried from the build tasks
+
+Each is also a W row (what the owner can see) except where it is a test.
+
+1. **The icon and the message box.** Build with `VIZDAW_WINDOWS_ICON`
+   pointing at an `.ico` file of the owner's (never put one in the
+   repository): `cargo build --release -p vizdaw-gpui` with the variable
+   set. The icon shows on the window's title bar and the taskbar. The CI
+   download has none and shows Windows' default. Separately, point
+   `VIZDAW_LOCAL_APP_DATA` at a folder that does not exist and start the app:
+   it names the missing folder in a Windows message box and exits (a scripted
+   start waits on that box). (W11.)
+2. **Opening the device from the window.** Start the app and open the default
+   output device from the window itself (Settings, Audio, pick the default
+   device, then play). It plays. Watch Faults (the warning mark in the
+   transport bar) for **one** XRUN at the start of the stream, and for none
+   after. This checks the COM apartment: GPUI's thread is an STA, and the
+   stream is made in the MTA. (W12.)
+3. **`wasapi_live`**: in the table above.
+4. **MIDI unplugged and plugged back in while open**: W6. A destination that
+   is unplugged and plugged in is not reopened until MIDI restarts (see
+   `docs/windows-gaps.md`); write down what happens.
+5. **The lab-only tests**: the table above, by name.
+6. **A plug-in editor on screen** (W13, W14). It shows above the app's own
+   content (the app draws through DirectComposition; the editor is a child
+   window that must not hide behind it). Resizing it, and toggling its
+   resizable frame, leaves the app window's own frame as it was.
+
+### Rules for these checks
+
+- Never change the PC's audio or MIDI settings (devices, defaults, rates,
+  drivers) or its privacy switches (the microphone consent store under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone`
+  is read, never written). A check that would need that is the owner's to run
+  by hand, or is skipped. W4 is run with the switch as it is.
+- The tests and the app open the default device in shared mode only. They do
+  not use exclusive mode and do not change the device's sample rate.
+- This file has no IP address and no user name.
