@@ -468,6 +468,23 @@ fn no_hard_links(e: &std::io::Error) -> bool {
     false
 }
 
+/// Moves the file `from` onto `to`, replacing a file there, for a save or
+/// export that writes a synced temp file and then moves it into place:
+/// `std::fs::rename`; the caller syncs the folder.
+#[cfg(not(windows))]
+pub fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// Moves the file `from` onto `to`, replacing a file there, for a save or
+/// export that writes a synced temp file and then moves it into place.
+/// Windows: `core_fsafe::rename_replace`, a write-through move, since a
+/// folder cannot be synced there.
+#[cfg(windows)]
+pub fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    core_fsafe::rename_replace(from, to)
+}
+
 /// Moves `from` to `to`, failing with `AlreadyExists` (and changing
 /// nothing) if `to` exists. macOS: `renamex_np(RENAME_EXCL)`.
 #[cfg(target_os = "macos")]

@@ -69,7 +69,7 @@ impl PendingFile {
     /// `replace`, else only if the name is still free.
     pub fn commit(mut self) -> Result<PathBuf, IoError> {
         let r = if self.replace {
-            std::fs::rename(&self.partial, &self.dest)
+            core_media::import::rename_replace(&self.partial, &self.dest)
         } else {
             core_media::import::rename_excl(&self.partial, &self.dest)
         };

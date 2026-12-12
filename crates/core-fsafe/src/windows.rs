@@ -798,6 +798,28 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     Err(io::Error::last_os_error())
 }
 
+pub(crate) fn rename_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    // Verbatim, as `std::fs::rename` makes them: a long path still works.
+    let (from, to) = (verbatim(from)?, verbatim(to)?);
+    // SAFETY: both are NUL-terminated UTF-16 strings that live for the
+    // whole call.
+    let moved = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved != 0 {
+        return Ok(());
+    }
+    // A missing source is `NotFound`; the system's error is kept as it is.
+    Err(io::Error::last_os_error())
+}
+
 pub(crate) fn claim_rename(from: &Path, to: &Path) -> io::Result<bool> {
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,

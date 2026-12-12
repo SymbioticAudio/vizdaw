@@ -558,6 +558,36 @@ fn rename_noreplace_moves_and_never_replaces() {
     assert_eq!(std::fs::read(p("moved").join("x")).unwrap(), b"x");
 }
 
+/// Windows: the save move replaces a file that is there, takes a free
+/// name, works past 260 characters, and a missing source is `NotFound`
+/// with both names left as they were. No test can show the move
+/// survives a power cut (`MOVEFILE_WRITE_THROUGH`): that is a lab check.
+#[cfg(windows)]
+#[test]
+fn rename_replace_replaces_and_a_missing_source_is_not_found() {
+    let d = tempfile::tempdir().unwrap();
+    let p = |n: &str| d.path().join(n);
+    std::fs::write(p("new"), b"new").unwrap();
+    std::fs::write(p("song"), b"old").unwrap();
+    core_fsafe::rename_replace(&p("new"), &p("song")).unwrap();
+    assert_eq!(std::fs::read(p("song")).unwrap(), b"new");
+    assert!(!p("new").exists());
+    let e = core_fsafe::rename_replace(&p("new"), &p("song")).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    assert_eq!(std::fs::read(p("song")).unwrap(), b"new");
+    std::fs::write(p("free.tmp"), b"free").unwrap();
+    core_fsafe::rename_replace(&p("free.tmp"), &p("free")).unwrap();
+    assert_eq!(std::fs::read(p("free")).unwrap(), b"free");
+    let deep = d.path().join("d".repeat(120)).join("e".repeat(120));
+    std::fs::create_dir_all(&deep).unwrap();
+    let (tmp, dst) = (deep.join("x".repeat(40)), deep.join("y".repeat(40)));
+    assert!(dst.as_os_str().len() > 260);
+    std::fs::write(&tmp, b"long").unwrap();
+    std::fs::write(&dst, b"short").unwrap();
+    core_fsafe::rename_replace(&tmp, &dst).unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"long");
+}
+
 /// Windows: this process runs; a child that has exited does not.
 #[cfg(windows)]
 #[test]

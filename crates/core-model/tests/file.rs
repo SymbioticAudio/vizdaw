@@ -1196,3 +1196,28 @@ fn a_file_with_a_too_short_loop_range_is_refused() {
         })
     );
 }
+
+/// Windows: a save replaces the project file through the write-through
+/// move (`core_fsafe::rename_replace`), twice in a row, and leaves no temp
+/// file; a save into a folder that is gone is an I/O error and makes
+/// nothing. No test can show the move survives a power cut: that is a
+/// lab check.
+#[cfg(windows)]
+#[test]
+fn a_windows_save_replaces_the_file_through_the_write_through_move() {
+    use core_model::file::write_atomic;
+    let dir = temp_package("windows-replace");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("project.json");
+    std::fs::write(&path, b"old").unwrap();
+    write_atomic(&path, b"first").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"first");
+    write_atomic(&path, b"second").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"second");
+    assert!(!dir.join("project.json.tmp").exists());
+    let gone = dir.join("gone").join("project.json");
+    let e = write_atomic(&gone, b"x").unwrap_err();
+    assert!(matches!(e, ModelError::Io(_)), "{e:?}");
+    assert!(!gone.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
