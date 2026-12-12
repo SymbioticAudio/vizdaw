@@ -873,6 +873,7 @@ pub fn to_model(
                 start: from,
                 end: to,
                 points,
+                shape: core_model::shape::SegmentShape::Straight,
                 lane_name: lane_name.clone(),
             });
         }

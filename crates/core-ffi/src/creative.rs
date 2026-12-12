@@ -25,6 +25,7 @@ use core_model::document::Document;
 use core_model::event::EventBody;
 use core_model::ids::{LaneId, SeqId};
 use core_model::mixer::{GAIN_FLOOR_DB, GAIN_MAX_DB};
+use core_model::shape::{DEFAULT_BEND, SegmentShape};
 use core_model::time::Tick;
 
 /// The most notes or points one read gives (plan 8e Rulings 3 and 7).
@@ -372,6 +373,19 @@ fn tick(id: &str, name: &str, v: u64) -> Result<Tick, VizError> {
         .map_err(|_| bad(format!("{id}: `{name}` is out of range")))
 }
 
+/// The shape a `shape` argument of `automation.write` names (bend 500).
+fn shape_named(name: &str) -> Option<SegmentShape> {
+    let bend = DEFAULT_BEND;
+    Some(match name {
+        "straight" => SegmentShape::Straight,
+        "hold" => SegmentShape::Hold,
+        "ease_in" => SegmentShape::EaseIn { bend },
+        "ease_out" => SegmentShape::EaseOut { bend },
+        "s_curve" => SegmentShape::SCurve { bend },
+        _ => return None,
+    })
+}
+
 /// The core-model commands for `automation.write` (CREATIVE_IDS), in
 /// order; Ruling 1's refusals, all found from `doc` (and `host`) before
 /// any command is built. `args` are the registry's, read by name and
@@ -402,12 +416,20 @@ pub fn commands_for(
     for (t, v) in list {
         points.push((tick(id, "points", t)?, convert(target, &scale, v)?));
     }
+    let shape = match arg(args, "shape") {
+        None => SegmentShape::Straight,
+        Some(ArgValue::Text(t)) => {
+            shape_named(t).ok_or_else(|| bad(format!("{id}: {}", registry::SHAPE_REFUSED)))?
+        }
+        Some(_) => return Err(bad(format!("{id}: {}", registry::SHAPE_REFUSED))),
+    };
     Ok(vec![Command::WriteAutomation(AutomationWrite {
         seq,
         target,
         start: start_tick,
         end: end_tick,
         points,
+        shape,
         lane_name: lane_name(doc, target, &scale),
     })])
 }

@@ -1374,6 +1374,7 @@ fn automate(target: AutomationTarget, n: i64) -> Command {
         points: (0..n)
             .map(|i| (Tick(8 * BAR + i * (4 * BAR / n.max(1))), 0.5))
             .collect(),
+        shape: core_model::shape::SegmentShape::Straight,
         lane_name: "Automation".into(),
     })
 }
@@ -1488,6 +1489,7 @@ fn automation_is_a_strip_part() {
             start: Tick(10 * BAR),
             end: Tick(11 * BAR - 1),
             points: vec![(Tick(10 * BAR), 0.25)],
+            shape: core_model::shape::SegmentShape::Straight,
             lane_name: "Automation".into(),
         }),
     );

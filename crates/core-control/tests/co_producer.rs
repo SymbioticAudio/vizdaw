@@ -2982,6 +2982,28 @@ fn creative_changes_only_through_a_preview() {
 }
 
 #[test]
+fn automation_write_shape_arg() {
+    let ok = |shape: Option<&str>| {
+        let p = match shape {
+            Some(n) => with(&fade(), "shape", json!(n)),
+            None => fade(),
+        };
+        preview(json!([{"id": "automation.write", "params": p}]))
+    };
+    assert_eq!(ok(None), Ok(()));
+    for name in ["straight", "hold", "ease_in", "ease_out", "s_curve"] {
+        assert_eq!(ok(Some(name)), Ok(()), "{name}");
+    }
+    let e = ok(Some("wobbly")).unwrap_err();
+    assert!(
+        e.message
+            .contains("`shape` must be straight, hold, ease_in, ease_out or s_curve"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
 fn creative_commands_refuse_hostile_input() {
     let base = fade();
     let mut cases = vec![];

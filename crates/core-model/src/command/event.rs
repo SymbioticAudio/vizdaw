@@ -8,6 +8,7 @@ use crate::ids::{AnyId, DestId, EventId, LaneId, SeqId};
 use crate::lane::DrumRow;
 use crate::modify::scale_step;
 use crate::rules::{check_event, check_event_fields};
+use crate::shape::SegmentShape;
 use crate::time::Tick;
 use std::collections::BTreeSet;
 
@@ -139,6 +140,13 @@ pub enum EventCmd {
         /// `(tick, value)` pairs.
         points: Vec<(Tick, u32)>,
     },
+    /// Set the curve of the segment after each automation point.
+    SetShape {
+        /// The events.
+        events: Vec<EventId>,
+        /// The shape.
+        shape: SegmentShape,
+    },
     /// Replace an event's position, routing, mute and body, keeping its ID
     /// and lane; the kind cannot change (plan 4c: one list edit).
     Replace {
@@ -168,6 +176,7 @@ impl EventCmd {
             EventCmd::Resize { .. } => "Resize Notes",
             EventCmd::TransposeInScale { .. } => "Transpose in Scale",
             EventCmd::SetPerNote { .. } => "Set Per-Note Values",
+            EventCmd::SetShape { .. } => "Set Curve Shape",
             EventCmd::Replace { .. } => "Edit Event",
         }
     }
@@ -333,6 +342,22 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             }
             Ok(())
         })?,
+        EventCmd::SetShape { events, shape } => {
+            shape.check()?;
+            let cant = || ModelError::invalid("this value can't be curved");
+            for id in events {
+                match &d.event(*id)?.0.body {
+                    EventBody::Automation { target, .. } if target.is_curvable() => {}
+                    _ => return Err(cant()),
+                }
+            }
+            edit_events(d, events, r, |e| {
+                if let EventBody::Automation { shape: s, .. } = &mut e.body {
+                    *s = *shape;
+                }
+                Ok(())
+            })?
+        }
         EventCmd::SetDest { events, dest } => edit_events(d, events, r, |e| {
             e.dest = *dest;
             Ok(())

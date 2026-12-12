@@ -82,6 +82,7 @@ fn write(d: &Document, start: i64, end: i64, points: &[(i64, f64)]) -> Automatio
         start: Tick(start),
         end: Tick(end),
         points: points.iter().map(|(t, v)| (Tick(*t), *v)).collect(),
+        shape: core_model::shape::SegmentShape::Straight,
         lane_name: "Master Fader".into(),
     }
 }
@@ -276,6 +277,7 @@ fn bad_writes_refuse_the_whole_pass() {
         .collect();
     cases.push((w, "automation.points"));
     let mut w = AutomationWrite {
+        shape: core_model::shape::SegmentShape::Straight,
         lane_name: "  ".into(),
         ..good.clone()
     };

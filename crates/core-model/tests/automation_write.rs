@@ -81,6 +81,7 @@ fn write(target: AutomationTarget, start: i64, end: i64, points: &[(i64, f64)]) 
         start: Tick(start),
         end: Tick(end),
         points: points.iter().map(|(t, v)| (Tick(*t), *v)).collect(),
+        shape: core_model::shape::SegmentShape::Straight,
         lane_name: "Kick fader Automation".into(),
     })
 }

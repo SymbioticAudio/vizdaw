@@ -132,7 +132,7 @@ fn drawn_curves_are_ramps_between_points_and_keep_what_is_outside() {
         "the point at 0 stays"
     );
     assert_eq!(p.last(), Some(&(6 * Q, 140_000, false)));
-    assert!(p.len() > 3, "a curve keeps its corners: {p:?}");
+    assert!(p.len() == 3, "a curve keeps its corners: {p:?}");
     assert!(
         p[1..p.len() - 1].iter().all(|x| x.2),
         "ramps between drawn points"

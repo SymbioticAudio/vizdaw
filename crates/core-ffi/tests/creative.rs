@@ -478,6 +478,7 @@ fn creative_commands_build_the_models_own() {
             start: Tick(0),
             end: Tick(BAR as i64),
             points: vec![(Tick(0), fader_norm(-6.0)), (Tick(61_440), fader_norm(0.0))],
+            shape: core_model::shape::SegmentShape::Straight,
             lane_name: "Drums (Co-Producer) fader Automation".into(),
         })]
     );
@@ -547,6 +548,42 @@ fn creative_commands_build_the_models_own() {
         assert!(commands_for(&d, gone, &empty, &fake).is_err(), "{gone}");
     }
     t.s.close().unwrap();
+}
+
+#[test]
+fn automation_write_shape_arg() {
+    if !in_temp_home("automation_write_shape_arg") {
+        return;
+    }
+    let _g = serial();
+    let t = song();
+    let d = doc(&t.s);
+    let fake = Fake {
+        slot: t.ours,
+        running: true,
+    };
+    let shape_of = |name: Option<&str>| {
+        let mut args = write(t.seq, &format!("fader:{}", t.drums), "0:-6 61440:0");
+        if let Some(n) = name {
+            args.push(text("shape", n));
+        }
+        let Command::WriteAutomation(w) = &built(&d, "automation.write", args, &fake).unwrap()[0]
+        else {
+            panic!("not a write")
+        };
+        w.shape
+    };
+    use core_model::shape::SegmentShape as Sh;
+    assert_eq!(shape_of(None), Sh::Straight);
+    assert_eq!(shape_of(Some("ease_in")), Sh::EaseIn { bend: 500 });
+    assert_eq!(shape_of(Some("hold")), Sh::Hold);
+    let mut args = write(t.seq, &format!("fader:{}", t.drums), "0:-6 61440:0");
+    args.push(text("shape", "wobbly"));
+    let m = message(built(&d, "automation.write", args, &fake));
+    assert!(
+        m.contains("`shape` must be straight, hold, ease_in, ease_out or s_curve"),
+        "{m}"
+    );
 }
 
 #[test]

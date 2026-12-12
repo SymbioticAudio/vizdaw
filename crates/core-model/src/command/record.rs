@@ -11,6 +11,7 @@ use crate::event::{EventBody, EventSpec, Fade};
 use crate::ids::{AnyId, LaneId, MediaId, SeqId, TakeId};
 use crate::lane::{Lane, Take};
 use crate::rules::{check_event, check_media_path, check_ticks};
+use crate::shape::SegmentShape;
 use crate::time::Tick;
 
 /// A file the pass recorded, added to the media pool (origin
@@ -93,6 +94,9 @@ pub struct AutomationWrite {
     pub end: Tick,
     /// The new points, inside `[start, end]`, by tick.
     pub points: Vec<(Tick, f64)>,
+    /// The curve of every written segment; the last point is always
+    /// straight. Live writes use `Straight`.
+    pub shape: SegmentShape,
     /// The name of the lane made when no playing lane of `seq` holds the
     /// target's automation.
     pub lane_name: String,
@@ -300,6 +304,7 @@ pub(crate) fn check_write(d: &Document, w: &AutomationWrite) -> Result<()> {
     if w.start > w.end {
         return Err(ModelError::range("automation.end", w.end.0));
     }
+    w.shape.check()?;
     if w.points.len() > MAX_WRITE_POINTS {
         return Err(ModelError::range("automation.points", w.points.len()));
     }
@@ -408,8 +413,14 @@ pub(crate) fn write_automation(
     points.reverse();
     points.dedup_by_key(|p| p.0);
     points.reverse();
-    for (tick, value) in points {
-        let spec = EventSpec::new(tick, EventBody::automation(w.target, value));
+    let n = points.len();
+    for (i, (tick, value)) in points.into_iter().enumerate() {
+        let shape = if i + 1 < n && w.target.is_curvable() {
+            w.shape
+        } else {
+            SegmentShape::Straight
+        };
+        let spec = EventSpec::new(tick, EventBody::automation_shaped(w.target, value, shape));
         check_event(d, w.seq, &spec)?;
         let id = d.counters_mut().alloc_event();
         d.insert_event(w.seq, lane, None, spec.with_id(id))?;

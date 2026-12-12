@@ -2585,6 +2585,12 @@ const INJECT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// What `automation.write` says about a `shape` it does not know.
+pub const SHAPE_REFUSED: &str = "`shape` must be straight, hold, ease_in, ease_out or s_curve";
+
+/// The names a `shape` argument of `automation.write` may take.
+pub const SHAPE_NAMES: [&str; 5] = ["straight", "hold", "ease_in", "ease_out", "s_curve"];
+
 /// `automation.write` (plan 8e Ruling 1).
 const AUTOMATION_WRITE_PARAMS: &[ParamSpec] = &[
     // A new song's first sequence is 0.
@@ -2626,6 +2632,12 @@ const AUTOMATION_WRITE_PARAMS: &[ParamSpec] = &[
         kind: ParamKind::Text,
         required: true,
         help: "Points as \"<tick>:<value> …\", separated by spaces, ticks rising within start to end, at most 1024 points in 32768 bytes; values in the target's units (dB for fader and send, -144 to 12; percent for pan; 0 or 1 for mute and solo; the parameter's own range). Empty clears the range.",
+    },
+    ParamSpec {
+        name: "shape",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Optional `shape`: straight (default), hold, ease_in, ease_out or s_curve, for every segment written.",
     },
 ];
 
@@ -4506,6 +4518,11 @@ fn creative_rules(
     }
     if let Some(t) = text_arg(out, "points") {
         point_list(t, start as u64, end as u64).map_err(|m| p.error(m))?;
+    }
+    if let Some(t) = text_arg(out, "shape")
+        && !SHAPE_NAMES.contains(&t)
+    {
+        return Err(p.error(SHAPE_REFUSED));
     }
     Ok(())
 }

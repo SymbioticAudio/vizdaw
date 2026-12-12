@@ -844,21 +844,47 @@ pub(crate) fn density(
                     let va = i128::from(series_value(&first.body));
                     let vb = i128::from(series_value(&d.event(*b)?.0.body));
                     let gap = i128::from((*t1 - *t0).0);
+                    // An automation point's curve is sampled, and the points
+                    // it leaves behind are straight (Task 5 rule).
+                    let curve = match first.body {
+                        EventBody::Automation { shape, .. } if !shape.is_straight() => Some(shape),
+                        _ => None,
+                    };
                     let mut t = t0.0.saturating_add(spacing.0);
+                    let before = added;
                     while t < t1.0 {
                         added += 1;
                         if added > MAX_THICKEN {
                             return Err(ModelError::range("density.spacing", spacing.0));
                         }
-                        let v = va + (vb - va) * i128::from(t - t0.0) / gap;
+                        let v = match curve {
+                            Some(shape) => crate::shape::interpolate(
+                                shape,
+                                (t - t0.0) as f64 / gap as f64,
+                                va as f64,
+                                vb as f64,
+                            )
+                            .round() as i128,
+                            None => va + (vb - va) * i128::from(t - t0.0) / gap,
+                        };
                         let mut spec = first.spec();
                         spec.tick = Tick(t);
+                        if let EventBody::Automation { shape, .. } = &mut spec.body {
+                            *shape = crate::shape::SegmentShape::Straight;
+                        }
                         with_value(&mut spec.body, i64::try_from(v).unwrap_or(0));
                         let id = d.counters_mut().alloc_event();
                         d.insert_event(seq, lane, Some(take), spec.with_id(id))?;
                         r.created.push(AnyId::Event(id));
                         out.push(id);
                         t = t.saturating_add(spacing.0);
+                    }
+                    if curve.is_some() && added > before {
+                        let mut ev = first;
+                        if let EventBody::Automation { shape, .. } = &mut ev.body {
+                            *shape = crate::shape::SegmentShape::Straight;
+                        }
+                        d.replace_event(ev)?;
                     }
                 }
                 out.extend(evs.iter().map(|(_, id)| *id));

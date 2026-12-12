@@ -16,6 +16,7 @@ use crate::modify::{
     narrow, read_value, splitmix, write_value,
 };
 use crate::sequence::Sequence;
+use crate::shape::SegmentShape;
 use crate::tempo::{Bpm, TempoMap, TempoPoint};
 use crate::time::Tick;
 use im::OrdSet;
@@ -185,6 +186,16 @@ impl Line {
                     (wave.value(c.rem_euclid(1.0)) + 1.0) / 2.0,
                 )
             }
+        }
+    }
+
+    /// The segment shape of a straight or curved line, which a continuous
+    /// target takes as two points; `None` for every other line.
+    fn shape_of_run(&self) -> Option<SegmentShape> {
+        match &self.shape {
+            LineShape::Straight => Some(SegmentShape::Straight),
+            LineShape::Curved { curve } => Some(SegmentShape::of_curve(*curve)),
+            _ => None,
         }
     }
 
@@ -580,12 +591,25 @@ fn draw_tempo(
     line: &Line,
     ctx: TimeCtx<'_>,
 ) -> Result<Vec<TempoPoint>> {
-    let held: Vec<(Tick, i64)> = line
-        .samples(ctx)?
-        .into_iter()
-        .map(|(t, v)| (t, i64::from(bpm(v).0)))
-        .collect();
-    let mut drawn = reduce(&held, true);
+    // A straight or curved line is two points; the first carries its shape.
+    let run = line.shape_of_run();
+    let mut drawn = if run.is_some() {
+        line.check()?;
+        let mut ends = vec![(line.from, line.at(line.from, ctx))];
+        if line.to > line.from {
+            ends.push((line.to, line.at(line.to, ctx)));
+        }
+        ends.into_iter()
+            .map(|(t, v)| (t, i64::from(bpm(v).0)))
+            .collect()
+    } else {
+        let held: Vec<(Tick, i64)> = line
+            .samples(ctx)?
+            .into_iter()
+            .map(|(t, v)| (t, i64::from(bpm(v).0)))
+            .collect();
+        reduce(&held, true)
+    };
     let at = |t: Tick| bpm((map.bpm_at(t) * 1000.0).round() as i64);
     let mut extra: Vec<TempoPoint> = Vec::new();
     let ramps_in = points
@@ -626,7 +650,11 @@ fn draw_tempo(
         .enumerate()
         .map(|(i, (tick, v))| {
             if i + 1 < n {
-                TempoPoint::straight(tick, bpm(v))
+                let mut p = TempoPoint::straight(tick, bpm(v));
+                if let (0, Some(shape)) = (i, run) {
+                    p.shape = shape;
+                }
+                p
             } else {
                 TempoPoint::hold(tick, bpm(v))
             }
@@ -732,6 +760,19 @@ fn thicken_tempo(map: &TempoMap, points: &[TempoPoint], line: &Line) -> Result<V
             continue;
         }
         let mut t = a.tick + line.step;
+        // The sampled curve is baked in: a curved or straight earlier point
+        // and the new points all become straight; a held one stays held.
+        let shape = if a.ramps() {
+            SegmentShape::Straight
+        } else {
+            a.shape
+        };
+        if t < b.tick
+            && a.ramps()
+            && let Some(first) = out.iter_mut().find(|p| p.tick == a.tick)
+        {
+            first.shape = shape;
+        }
         while t < b.tick {
             added += 1;
             if added > MAX_SAMPLES {
@@ -740,7 +781,7 @@ fn thicken_tempo(map: &TempoMap, points: &[TempoPoint], line: &Line) -> Result<V
             out.push(TempoPoint {
                 tick: t,
                 bpm: bpm((map.bpm_at(t) * 1000.0).round() as i64),
-                shape: a.shape,
+                shape,
             });
             t = t + line.step;
         }
@@ -770,7 +811,24 @@ fn draw_series(
             .into_iter()
             .map(|(t, v)| (t, Series::value(&s.body(v)).unwrap_or(v)))
             .collect();
-        let samples = reduce(&held, s.ramps());
+        let samples = match (s, line.shape_of_run()) {
+            (Series::Automation(t), Some(shape)) if t.is_curvable() => {
+                // Two shaped points instead of many samples.
+                let ctx = TimeCtx::of(d.sequence(seq)?);
+                let at = |t: Tick| Series::value(&s.body(line.at(t, ctx))).unwrap_or(0);
+                let mut ends = vec![(line.from, at(line.from), shape)];
+                if line.to > line.from {
+                    ends.push((line.to, at(line.to), SegmentShape::Straight));
+                } else if let Some(only) = ends.first_mut() {
+                    only.2 = SegmentShape::Straight;
+                }
+                ends
+            }
+            _ => reduce(&held, s.ramps())
+                .into_iter()
+                .map(|(t, v)| (t, v, SegmentShape::Straight))
+                .collect(),
+        };
         let old: Vec<EventId> = d
             .lane(seq, lane)?
             .active()
@@ -788,7 +846,13 @@ fn draw_series(
         }
         let specs: Vec<EventSpec> = samples
             .iter()
-            .map(|(t, v)| EventSpec::new(*t, s.body(*v)))
+            .map(|(t, v, shape)| {
+                let mut body = s.body(*v);
+                if let EventBody::Automation { shape: sh, .. } = &mut body {
+                    *sh = *shape;
+                }
+                EventSpec::new(*t, body)
+            })
             .collect();
         created.extend(insert_specs(d, seq, lane, &specs, r)?);
     }
