@@ -1997,7 +1997,7 @@ fn send_curves_follow(h: &mut History, strip: StripId, index: usize) -> Result<b
             let EventBody::Automation {
                 target: AutomationTarget::SendLevel(on, i),
                 value,
-                ..
+                shape,
             } = e.body
             else {
                 continue;
@@ -2010,9 +2010,10 @@ fn send_curves_follow(h: &mut History, strip: StripId, index: usize) -> Result<b
                 gone.push(e.id);
             } else {
                 let mut spec = e.spec();
-                spec.body = EventBody::automation(
+                spec.body = EventBody::automation_shaped(
                     AutomationTarget::SendLevel(on, SendIndex(i.0.saturating_sub(1))),
                     value,
+                    shape,
                 );
                 moved.push((e.id, spec));
             }

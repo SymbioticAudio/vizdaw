@@ -44,6 +44,7 @@ use core_model::mpe::MpeConfig;
 use core_model::rules;
 use core_model::selection::ViewFilter;
 use core_model::sequence::{KeySlot, Marker, SeqLength};
+use core_model::shape::SegmentShape;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::Tick;
 use std::path::Path;
@@ -3596,7 +3597,16 @@ fn a_removed_sends_curves_go_with_it_and_never_drive_another() {
         let point = |i: u16, tick: i64, value: f64| {
             EventSpec::new(
                 Tick(tick),
-                EventBody::automation(AutomationTarget::SendLevel(strip, SendIndex(i)), value),
+                EventBody::automation_shaped(
+                    AutomationTarget::SendLevel(strip, SendIndex(i)),
+                    value,
+                    // Delay's first point is curved; it must stay so.
+                    if i == 1 && tick == BAR {
+                        SegmentShape::EaseIn { bend: 500 }
+                    } else {
+                        SegmentShape::Straight
+                    },
+                ),
             )
         };
         run(
@@ -3631,7 +3641,7 @@ fn a_removed_sends_curves_go_with_it_and_never_drive_another() {
             if let EventBody::Automation {
                 target: AutomationTarget::SendLevel(s, k),
                 value,
-                ..
+                shape,
             } = e.body
                 && s == i.bass_strip
             {
@@ -3639,8 +3649,11 @@ fn a_removed_sends_curves_go_with_it_and_never_drive_another() {
                     gone.push(e.id);
                 } else {
                     let mut spec = e.spec();
-                    spec.body =
-                        EventBody::automation(AutomationTarget::SendLevel(s, SendIndex(0)), value);
+                    spec.body = EventBody::automation_shaped(
+                        AutomationTarget::SendLevel(s, SendIndex(0)),
+                        value,
+                        shape,
+                    );
                     moved.push((e.id, spec));
                 }
             }
@@ -3692,6 +3705,27 @@ fn a_removed_sends_curves_go_with_it_and_never_drive_another() {
         send_points(h.doc(), seq, i.bass_strip, delay),
         vec![(BAR, 0.75), (3 * BAR, 0.125)],
         "Delay's curve stays on Delay's send"
+    );
+    let shapes: Vec<SegmentShape> = h
+        .doc()
+        .sequences()
+        .values()
+        .flat_map(|s| s.lanes.iter())
+        .flat_map(|l| l.takes.iter())
+        .flat_map(|tk| tk.events.values())
+        .filter_map(|e| match e.body {
+            EventBody::Automation {
+                target: AutomationTarget::SendLevel(s, _),
+                value,
+                shape,
+            } if s == i.bass_strip && value == 0.75 => Some(shape),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        vec![SegmentShape::EaseIn { bend: 500 }],
+        "a moved point keeps its shape"
     );
     let on_bass: usize = h
         .doc()
