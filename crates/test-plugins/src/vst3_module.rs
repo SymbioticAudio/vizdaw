@@ -21,7 +21,8 @@
 //! | [`VST3_VIEW_CONTROLLER_ID`] | Test View Controller | (controller class) | Test View's: Test Controller with an editor; not a plug-in |
 //!
 //! Like a plug-in built with the SDK, the factory is only handed out after
-//! the module entry (`bundleEntry` on macOS, `ModuleEntry` on Linux) ran.
+//! the module entry (`bundleEntry` on macOS, `ModuleEntry` on Linux,
+//! `InitDll` on Windows) ran.
 //!
 //! Creating any object also gives the creating thread a thread-exit
 //! destructor in this library (a pthread key, as Rust's `std` and many
@@ -749,6 +750,11 @@ fn bus_count(all: &'static [Bus], media: MediaType, dir: BusDirection) -> int32 
     buses(all, media, dir).count() as int32
 }
 
+/// `BusFlags_::kDefaultActive` as the `u32` of `BusInfo::flags`: the
+/// constant is `i32` on Windows and `u32` elsewhere.
+#[allow(clippy::unnecessary_cast)]
+const BUS_DEFAULT_ACTIVE: u32 = BusFlags_::kDefaultActive as u32;
+
 fn bus_info(
     all: &'static [Bus],
     media: MediaType,
@@ -769,7 +775,7 @@ fn bus_info(
     copy_wide(b.name, &mut out.name);
     out.busType = b.kind;
     out.flags = if b.default_active {
-        BusFlags_::kDefaultActive
+        BUS_DEFAULT_ACTIVE
     } else {
         0
     };
@@ -1819,6 +1825,13 @@ impl Class for Synth {
     type Interfaces = (IComponent, IAudioProcessor, IEditController, IMidiMapping);
 }
 
+/// `ControllerNumbers_::kPitchBend` and `kAfterTouch` as `i32`: the
+/// constants are `i32` on Windows and `u32` elsewhere.
+#[allow(clippy::unnecessary_cast)]
+const PITCH_BEND: i32 = ControllerNumbers_::kPitchBend as i32;
+#[allow(clippy::unnecessary_cast)]
+const AFTER_TOUCH: i32 = ControllerNumbers_::kAfterTouch as i32;
+
 impl IMidiMappingTrait for Synth {
     unsafe fn getMidiControllerAssignment(
         &self,
@@ -1830,8 +1843,8 @@ impl IMidiMappingTrait for Synth {
         self.ctl.check();
         let target = match i32::from(ctrl) {
             1 => VST3_PARAM_MOD,
-            c if c == ControllerNumbers_::kPitchBend as i32 => VST3_PARAM_BEND,
-            c if c == ControllerNumbers_::kAfterTouch as i32 => VST3_PARAM_PRESSURE,
+            c if c == PITCH_BEND => VST3_PARAM_BEND,
+            c if c == AFTER_TOUCH => VST3_PARAM_PRESSURE,
             _ => return kResultFalse,
         };
         if bus != 0 || id.is_null() {
@@ -2087,11 +2100,25 @@ pub extern "system" fn ModuleExit() -> bool {
     exit()
 }
 
+/// The module entry on Windows.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "system" fn InitDll() -> bool {
+    enter()
+}
+
+/// The module exit on Windows.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "system" fn ExitDll() -> bool {
+    exit()
+}
+
 /// The factory, or null when the module entry has not run (as with an SDK
 /// plug-in, whose factory needs the module initialised).
 #[unsafe(no_mangle)]
 pub extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
-    let needs_entry = cfg!(any(target_os = "macos", target_os = "linux"));
+    let needs_entry = cfg!(any(target_os = "macos", target_os = "linux", windows));
     if (needs_entry && ENTERED.load(Ordering::SeqCst) == 0) || mode() == MODE_NULL_FACTORY {
         return std::ptr::null_mut();
     }
@@ -2336,6 +2363,9 @@ impl Vst3Probe {
     pub fn open(bundle: &std::path::Path) -> Vst3Probe {
         let (dir, file) = if cfg!(target_os = "macos") {
             ("MacOS".to_string(), "VizDAW Test".to_string())
+        } else if cfg!(windows) {
+            let stem = bundle.file_stem().unwrap().to_string_lossy().into_owned();
+            (crate::bundle::windows_arch_dir(), format!("{stem}.vst3"))
         } else {
             let stem = bundle.file_stem().unwrap().to_string_lossy().into_owned();
             (

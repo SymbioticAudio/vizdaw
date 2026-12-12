@@ -1,14 +1,16 @@
 //! A VST3 plug-in's editor (host track H2 Task 1): the controller's
 //! `IPlugView`, embedded in the host's native view (`NSView` on macOS, an
-//! X11 window on Linux), and the host's `IPlugFrame` it is given.
+//! X11 window on Linux, an `HWND` on Windows), and the host's `IPlugFrame`
+//! it is given.
 //!
 //! The order follows the SDK's hosting rules:
 //! - a view is made only to open (`createView("editor")`), and released at
 //!   close; whether the controller has one this platform embeds
 //!   (`isPlatformTypeSupported`) is asked once and cached, so asking for the
 //!   editor keeps no view alive;
-//! - open: `setFrame`, then on Linux `setContentScaleFactor` (views there
-//!   count physical pixels; macOS views count points and get no scale),
+//! - open: `setFrame`, then on Linux and Windows `setContentScaleFactor`
+//!   (views there count physical pixels; macOS views count points and get
+//!   no scale),
 //!   `attached`, `getSize`;
 //! - a user resize: `checkSizeConstraint`, then `onSize`, for a view that
 //!   `canResize`; a fixed-size view keeps its size;
@@ -59,27 +61,30 @@ use sdk::Vst::{IEditController, IEditControllerTrait, ViewType};
 use sdk::{
     FIDString, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewContentScaleSupport,
     IPlugViewContentScaleSupportTrait, IPlugViewTrait, ViewRect, kInvalidArgument,
-    kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk, kResultTrue,
-    tresult,
+    kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk,
+    kResultTrue, tresult,
 };
 #[cfg(unix)]
 use vst3::ComRef;
 
 /// The platform type views embed with here: `NSView` on macOS,
-/// `X11EmbedWindowID` on Linux (under Wayland through XWayland). `None`
-/// elsewhere.
+/// `X11EmbedWindowID` on Linux (under Wayland through XWayland), `HWND` on
+/// Windows. `None` elsewhere.
 fn platform_type() -> Option<FIDString> {
     if cfg!(target_os = "macos") {
         Some(kPlatformTypeNSView)
     } else if cfg!(target_os = "linux") {
         Some(kPlatformTypeX11EmbedWindowID)
+    } else if cfg!(windows) {
+        Some(kPlatformTypeHWND)
     } else {
         None
     }
 }
 
-/// Whether view sizes are physical pixels here (X11), not points (Cocoa).
-const PIXELS: bool = cfg!(target_os = "linux");
+/// Whether view sizes are physical pixels here (X11, Win32), not points
+/// (Cocoa).
+const PIXELS: bool = cfg!(any(target_os = "linux", windows));
 
 /// The size taken when a view does not say (`getSize` fails), in points.
 const FALLBACK_SIZE: (u32, u32) = (400, 300);
@@ -343,6 +348,7 @@ impl RunLoopHost {
 
 /// Implements `Linux::IRunLoopTrait` for a type over its `run:
 /// RunLoopHost` field.
+#[cfg(unix)]
 macro_rules! run_loop_host {
     ($t:ty) => {
         impl $crate::vst3::ffi::sdk::Linux::IRunLoopTrait for $t {
@@ -452,8 +458,8 @@ impl IPlugFrameTrait for HostFrame {
 struct Open {
     view: ComPtr<IPlugView>,
     frame: ComWrapper<HostFrame>,
-    /// Physical pixels per point of this view's sizes: the scale on X11,
-    /// 1 on Cocoa.
+    /// Physical pixels per point of this view's sizes: the scale on X11
+    /// and Win32, 1 on Cocoa.
     gui_scale: f64,
     /// Its size in its units, as last opened, resized or followed.
     size: (u32, u32),

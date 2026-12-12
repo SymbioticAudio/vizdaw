@@ -2165,9 +2165,10 @@ const READOUTS: [(&str, &str); 4] = [
 fn the_readout_labels_take_the_legend_family(cx: &mut TestAppContext) {
     use gpui::Styled as _;
     use vizdaw_app::transport::ReadoutBox;
+    use vizdaw_gpui::fonts;
     use vizdaw_gpui::legend::{family, set_installed};
     use vizdaw_gpui::transport_bar::{readout_label, readout_label_font};
-    let installed = ["DIN Alternate", "Avenir Next Condensed"];
+    let installed = [fonts::TECHNICAL[0], fonts::CONDENSED[0]];
     let mut s = setup(cx, demo_fake());
     let own = s.cx.update(|window, _| window.text_style().font().family);
     for faces in [&installed[..], &[]] {

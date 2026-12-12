@@ -433,6 +433,53 @@ fn stem_files_get_safe_unique_names() {
     );
 }
 
+/// A strip named "NUL", bounced as a stem into a new folder.
+fn bounce_stem_named_nul() -> (Project, PathBuf) {
+    let p = project(|b, _, path| {
+        b.mixer(MixerCmd::RenameStrip {
+            strip: path,
+            name: "NUL".into(),
+        })
+        .unwrap();
+    });
+    let folder = p.dir.path().join("stems");
+    std::fs::create_dir(&folder).unwrap();
+    let req = BounceRequestRow {
+        source: BounceSourceRow::Stems {
+            strips: vec![p.path],
+        },
+        path: Some(folder.display().to_string()),
+        ..mix_to(&p, &folder)
+    };
+    let j = wait_job(&p.s, p.s.bounce(req).unwrap());
+    assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+    (p, folder)
+}
+
+/// On Windows `NUL.wav` is the null device: the stem must land in a real
+/// file, so the name gets a dash after the reserved stem.
+#[cfg(windows)]
+#[test]
+fn a_song_named_nul_bounces_to_a_real_file() {
+    let _g = serial();
+    let (_p, folder) = bounce_stem_named_nul();
+    let found = names(&folder);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("NUL-") && found[0].ends_with(".wav"),
+        "{found:?}"
+    );
+    assert!(std::fs::metadata(folder.join(&found[0])).unwrap().len() > 44);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_song_named_nul_keeps_its_name_off_windows() {
+    let _g = serial();
+    let (_p, folder) = bounce_stem_named_nul();
+    assert_eq!(names(&folder), vec!["NUL.wav".to_string()]);
+}
+
 /// Ruling 9 and pre-flight I8: one undo step "Bounce", a new lane at the
 /// range start, a `Bounced` item exactly as long as the file.
 #[test]
@@ -1073,6 +1120,7 @@ fn clipped_samples_are_reported() {
 
 /// Ruling 3, pre-flight I4, M6, M7: each is `Model`, and nothing is written.
 #[test]
+#[cfg_attr(windows, ignore = "makes a read-only folder with Unix permission bits")]
 fn hostile_bounce_requests_are_refused() {
     let _g = serial();
     let p = project(|_, _, _| {});
@@ -1086,6 +1134,9 @@ fn hostile_bounce_requests_are_refused() {
     // A folder this process cannot write (final review m3). Root writes
     // anywhere, so those cases are left out when the effective user is
     // root (re-review n2): a file this process creates is owned by it.
+    #[cfg(windows)]
+    let root = false;
+    #[cfg(unix)]
     let root = {
         use std::os::unix::fs::MetadataExt;
         let probe = d.join("uid-probe");
@@ -1096,10 +1147,7 @@ fn hostile_bounce_requests_are_refused() {
     };
     let ro = d.join("ro");
     std::fs::create_dir(&ro).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-    }
+    common::set_mode(&ro, 0o555).unwrap();
     // A folder so deep that a file fits 1024 bytes and its partial does not.
     let mut deep = d.to_path_buf();
     while deep.as_os_str().len() < 1024 - 250 {
@@ -1304,10 +1352,7 @@ fn hostile_bounce_requests_are_refused() {
             assert!(e.to_string().contains("outside the project"), "{what}: {e}");
         }
     }
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::set_mode(&ro, 0o755).unwrap();
     assert_eq!(names(d), before, "nothing was written");
     assert!(names(&ro).is_empty() && names(&deeper).is_empty());
     assert_eq!(names(&deep).len(), 1, "only the deeper folder");

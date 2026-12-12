@@ -14,6 +14,7 @@ use core_control::client::{CallError, Client, SendError};
 use core_control::protocol::{RequestId, request_line};
 use serde_json::Value;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,6 +52,11 @@ pub enum AppError {
 /// The connection.
 pub struct App {
     support: PathBuf,
+    /// Tests on Windows: the local application-data folder to find the
+    /// socket under, instead of `core_fsafe::local_app_data()` (the
+    /// environment is shared by a test process's threads).
+    #[cfg(windows)]
+    local_app_data: Option<PathBuf>,
     conn: Option<Client>,
     next: i64,
     timeout: Duration,
@@ -61,10 +67,20 @@ impl App {
     pub fn new(support: &Path) -> App {
         App {
             support: support.to_path_buf(),
+            #[cfg(windows)]
+            local_app_data: None,
             conn: None,
             next: 1,
             timeout: CALL_TIMEOUT,
         }
+    }
+
+    /// Windows: find the socket under `local` instead of the local
+    /// application-data folder (tests: the environment is shared by a test
+    /// process's threads).
+    #[cfg(windows)]
+    pub fn set_local_app_data(&mut self, local: PathBuf) {
+        self.local_app_data = Some(local);
     }
 
     /// The support folder.
@@ -113,17 +129,48 @@ impl App {
         }
     }
 
+    /// The folder the socket and VizDAW's screenshots are in: the support
+    /// folder.
+    #[cfg(unix)]
+    pub fn socket_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(self.support.clone())
+    }
+
+    /// The folder the socket and VizDAW's screenshots are in: on Windows
+    /// the private control folder under `%LOCALAPPDATA%`
+    /// (`core_control::co_producer_socket_path`, which makes it if
+    /// missing and checks it), not the support folder.
+    #[cfg(windows)]
+    pub fn socket_dir(&self) -> Result<PathBuf, AppError> {
+        let path = self.socket_path()?;
+        path.parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| AppError::Unsafe(format!("{} has no folder", path.display())))
+    }
+
+    /// The socket (`core_control::co_producer_socket_path`): on Unix
+    /// `<support>/co-producer.sock`.
+    fn socket_path(&self) -> Result<PathBuf, AppError> {
+        #[cfg(windows)]
+        if let Some(local) = &self.local_app_data {
+            return core_control::co_producer_socket_path_in(local)
+                .map_err(|e| AppError::Unsafe(e.to_string()));
+        }
+        core_control::co_producer_socket_path(&self.support)
+            .map_err(|e| AppError::Unsafe(e.to_string()))
+    }
+
     /// Why the socket's folder is not safe to connect in; Ok(false) when
     /// it does not exist (VizDAW never ran with Co-Producer on).
     fn folder_is_safe(&self) -> Result<bool, AppError> {
-        support_is_safe(&self.support)
+        support_is_safe(&self.socket_dir()?)
     }
 
     fn connect(&self) -> Result<Client, AppError> {
         if !self.folder_is_safe()? {
             return Err(AppError::Unreachable);
         }
-        Client::connect(&self.support.join(SOCKET_NAME)).map_err(|_| AppError::Unreachable)
+        Client::connect(&self.socket_path()?).map_err(|_| AppError::Unreachable)
     }
 
     /// Sends `cmd` with `params` and waits for its result.
@@ -175,6 +222,7 @@ impl App {
 /// Why `support` is not safe to connect in or read a screenshot from:
 /// it must be a folder (not a link) of this user's, writable by no one
 /// else, whoever made it. Ok(false) when it does not exist.
+#[cfg(unix)]
 pub(crate) fn support_is_safe(support: &Path) -> Result<bool, AppError> {
     match my_uid() {
         Ok(uid) => folder_check(support, uid),
@@ -184,7 +232,41 @@ pub(crate) fn support_is_safe(support: &Path) -> Result<bool, AppError> {
     }
 }
 
+/// Why `support` is not safe to connect in or read a screenshot from:
+/// it must be a folder (not a link) of this user's that only this user
+/// can use (`core_fsafe::verify_private_dir`: a protected access list for
+/// this user only), whoever made it. Ok(false) when it does not exist.
+#[cfg(windows)]
+pub(crate) fn support_is_safe(support: &Path) -> Result<bool, AppError> {
+    use core_fsafe::PrivateError;
+    // A final separator or `.` part would have a final link followed.
+    if !core_control::co_producer::is_normal(support) {
+        return Err(AppError::Unsafe(format!(
+            "{} is not in normal form (no `.` part, no doubled separator, no separator at the end)",
+            support.display()
+        )));
+    }
+    let shown = support.display();
+    match core_fsafe::verify_private_dir(support) {
+        Ok(()) => Ok(true),
+        Err(PrivateError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(PrivateError::Io(e)) => {
+            Err(AppError::Unsafe(format!("its folder cannot be read ({e})")))
+        }
+        Err(PrivateError::NotADir | PrivateError::Link) => {
+            Err(AppError::Unsafe(format!("{shown} is not a folder")))
+        }
+        Err(PrivateError::WrongOwner) => {
+            Err(AppError::Unsafe(format!("{shown} belongs to another user")))
+        }
+        Err(PrivateError::TooOpen) => {
+            Err(AppError::Unsafe(format!("{shown} is open to other users")))
+        }
+    }
+}
+
 /// [`support_is_safe`] for the user `uid`.
+#[cfg(unix)]
 pub(crate) fn folder_check(support: &Path, uid: u32) -> Result<bool, AppError> {
     // A final `/` or `/.` makes the system follow a final link, which
     // `symlink_metadata` would not see.
@@ -229,6 +311,7 @@ pub fn may_resend(e: &SendError) -> bool {
 
 /// This process's user, from a file it makes (std has no `getuid`, and
 /// unsafe code is forbidden). Read once.
+#[cfg(unix)]
 pub(crate) fn my_uid() -> io::Result<u32> {
     static UID: std::sync::OnceLock<Result<u32, String>> = std::sync::OnceLock::new();
     UID.get_or_init(|| {
@@ -252,12 +335,14 @@ pub(crate) fn my_uid() -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_control::transport::Listener;
     use std::io::Read;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    #[cfg(unix)]
     fn private_tmp() -> tempfile::TempDir {
         let d = tempfile::Builder::new()
             .prefix("vzm")
@@ -265,6 +350,44 @@ mod tests {
             .unwrap();
         std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         d
+    }
+
+    /// A private folder under the temporary folder: the counterpart of
+    /// `chmod 700`.
+    #[cfg(windows)]
+    fn private_tmp() -> tempfile::TempDir {
+        let d = tempfile::Builder::new().prefix("vzm").tempdir().unwrap();
+        core_fsafe::make_private_dir(d.path()).unwrap();
+        d
+    }
+
+    /// The Co-Producer socket of a test whose support folder is `d`.
+    #[cfg(unix)]
+    fn test_socket(d: &Path) -> PathBuf {
+        d.join(SOCKET_NAME)
+    }
+
+    /// The Co-Producer socket of a test whose support folder is `d`: on
+    /// Windows under `d` as the local application-data folder.
+    #[cfg(windows)]
+    fn test_socket(d: &Path) -> PathBuf {
+        core_control::co_producer_socket_path_in(d).unwrap()
+    }
+
+    /// The app of a test whose support folder is `d`.
+    #[cfg(unix)]
+    fn test_app(d: &Path) -> App {
+        App::new(d)
+    }
+
+    /// The app of a test whose support folder is `d`, finding its socket
+    /// under `d` as the local application-data folder (Windows).
+    #[cfg(windows)]
+    fn test_app(d: &Path) -> App {
+        App {
+            local_app_data: Some(d.to_path_buf()),
+            ..App::new(d)
+        }
     }
 
     #[test]
@@ -288,7 +411,7 @@ mod tests {
     #[test]
     fn a_call_that_failed_mid_write_is_not_sent_again() {
         let d = private_tmp();
-        let listener = UnixListener::bind(d.path().join(SOCKET_NAME)).unwrap();
+        let listener = Listener::bind(test_socket(d.path())).unwrap();
         listener.set_nonblocking(true).unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
@@ -309,7 +432,7 @@ mod tests {
                 }
             })
         };
-        let mut app = App::new(d.path());
+        let mut app = test_app(d.path());
         let big = "x".repeat(8 << 20);
         let r = app.call(
             "command.run",
@@ -330,7 +453,9 @@ mod tests {
     /// A support folder of another user's is never connected in, nor read
     /// a screenshot from, though vizdaw-mcp did not make it (release gate
     /// Task 5). Tests cannot give a folder away, so the check is asked
-    /// about a uid that is not its owner's.
+    /// about a uid that is not its owner's. (`folder_check` and uids are
+    /// Unix only; Windows has its own test below.)
+    #[cfg(unix)]
     #[test]
     fn foreign_owned_support_folder_is_refused() {
         let d = private_tmp();
@@ -349,9 +474,29 @@ mod tests {
         }
     }
 
+    /// Windows: a support folder of another user's (the system's own
+    /// Windows folder) is refused; a private one of this user's is not.
+    #[cfg(windows)]
     #[test]
+    fn foreign_owned_support_folder_is_refused() {
+        let d = private_tmp();
+        assert!(matches!(support_is_safe(d.path()), Ok(true)));
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        assert!(
+            matches!(support_is_safe(&system), Err(AppError::Unsafe(_))),
+            "{}",
+            system.display()
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Unix mode bits; on Windows the socket's folder is not the support folder (core-control tests the control folder)"
+    )]
     fn a_folder_others_can_write_is_refused() {
         let d = private_tmp();
+        #[cfg(unix)]
         std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o770)).unwrap();
         let mut app = App::new(d.path());
         let e = app.call("ping", serde_json::json!({})).unwrap_err();
@@ -363,7 +508,11 @@ mod tests {
         );
         let link = private_tmp();
         let at = link.path().join("support");
-        std::os::unix::fs::symlink(d.path(), &at).unwrap();
+        if !crate::test_support::test_symlink(d.path(), &at) {
+            eprintln!("{}", crate::test_support::NO_SYMLINK);
+            return;
+        }
+        #[cfg(unix)]
         std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let e = App::new(&at)
             .call("ping", serde_json::json!({}))
@@ -373,6 +522,7 @@ mod tests {
             App::new(&d.path().join("missing")).call("ping", serde_json::json!({})),
             Err(AppError::Unreachable)
         ));
+        #[cfg(unix)]
         assert_eq!(
             my_uid().unwrap(),
             std::fs::metadata(d.path()).unwrap().uid()

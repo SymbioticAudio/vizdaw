@@ -6,10 +6,13 @@
 //! time in, starting at day "2026-11-16". Nothing reads the clock, and
 //! nothing touches the real support folder.
 
+mod common;
+
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use vizdaw_ffi::control::{ControlResult, result_json};
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
@@ -48,7 +51,10 @@ impl Support {
     fn new() -> Support {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(windows)]
+        core_fsafe::make_private_dir(&path).unwrap();
         Support { _dir: dir, path }
     }
     fn s(&self) -> String {
@@ -75,7 +81,10 @@ impl Support {
     }
     fn write(&self, text: &str) {
         fs::create_dir_all(self.metrics()).unwrap();
+        #[cfg(unix)]
         fs::set_permissions(self.metrics(), fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(windows)]
+        core_fsafe::make_private_dir(&self.metrics()).unwrap();
         fs::write(self.store(), text).unwrap();
     }
     fn summary(&self, days: Option<u32>, song: Option<&str>) -> MetricsSummaryRow {
@@ -83,7 +92,8 @@ impl Support {
     }
 }
 
-fn mode(p: &Path) -> u32 {
+#[cfg(unix)]
+fn mode(p: &std::path::Path) -> u32 {
     fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
 }
 
@@ -480,29 +490,52 @@ fn the_store_stays_private() {
             r.note_undo(at(t + i), song(A));
         }
     };
-    let d = Support::new();
-    let r = d.open();
-    burst(&r);
-    r.flush().unwrap();
-    assert_eq!(mode(&d.metrics()), 0o700);
-    assert_eq!(mode(&d.store()), 0o600);
-    fs::set_permissions(d.store(), fs::Permissions::from_mode(0o644)).unwrap();
-    burst(&r);
-    r.flush().unwrap();
-    assert_eq!(mode(&d.store()), 0o600, "0644 ends 0600");
+    #[cfg(unix)]
+    {
+        let d = Support::new();
+        let r = d.open();
+        burst(&r);
+        r.flush().unwrap();
+        assert_eq!(mode(&d.metrics()), 0o700);
+        assert_eq!(mode(&d.store()), 0o600);
+        fs::set_permissions(d.store(), fs::Permissions::from_mode(0o644)).unwrap();
+        burst(&r);
+        r.flush().unwrap();
+        assert_eq!(mode(&d.store()), 0o600, "0644 ends 0600");
 
-    let d = Support::new();
-    fs::create_dir(d.metrics()).unwrap();
-    fs::set_permissions(d.metrics(), fs::Permissions::from_mode(0o755)).unwrap();
-    let r = d.open();
-    burst(&r);
-    r.flush().unwrap();
-    assert_eq!(mode(&d.metrics()), 0o700, "0755 ends 0700");
+        let d = Support::new();
+        fs::create_dir(d.metrics()).unwrap();
+        fs::set_permissions(d.metrics(), fs::Permissions::from_mode(0o755)).unwrap();
+        let r = d.open();
+        burst(&r);
+        r.flush().unwrap();
+        assert_eq!(mode(&d.metrics()), 0o700, "0755 ends 0700");
+    }
+    // Windows: the folder has a private access list (what is inside
+    // inherits it), and a folder that is not private is made so at open.
+    #[cfg(windows)]
+    {
+        let d = Support::new();
+        let r = d.open();
+        burst(&r);
+        r.flush().unwrap();
+        core_fsafe::verify_private_dir(&d.metrics()).unwrap();
+
+        let d = Support::new();
+        fs::create_dir(d.metrics()).unwrap();
+        let r = d.open();
+        burst(&r);
+        r.flush().unwrap();
+        core_fsafe::verify_private_dir(&d.metrics()).unwrap();
+    }
 
     // Metrics as a link.
     let d = Support::new();
     let elsewhere = tempfile::tempdir().unwrap();
-    symlink(elsewhere.path(), d.metrics()).unwrap();
+    if !common::test_symlink(elsewhere.path(), d.metrics()) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let e = MetricsRecorder::open(d.s(), BLOCK_MS, SAMPLE_MS)
         .err()
         .unwrap();
@@ -517,7 +550,10 @@ fn the_store_stays_private() {
     fs::create_dir(d.metrics()).unwrap();
     let target = tempfile::NamedTempFile::new().unwrap();
     fs::write(target.path(), "keep").unwrap();
-    symlink(target.path(), d.store()).unwrap();
+    if !common::test_symlink(target.path(), d.store()) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let r = d.open();
     burst(&r);
     assert!(r.flush().is_err());
@@ -783,7 +819,10 @@ fn delete_all_never_follows_links() {
     let d = Support::new();
     let elsewhere = tempfile::tempdir().unwrap();
     fs::write(elsewhere.path().join("keep.txt"), "keep").unwrap();
-    symlink(elsewhere.path(), d.metrics()).unwrap();
+    if !common::test_symlink(elsewhere.path(), d.metrics()) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     metrics_delete_all(d.s()).unwrap();
     assert!(fs::symlink_metadata(d.metrics()).is_err(), "the link goes");
     assert_eq!(
@@ -951,7 +990,10 @@ fn clear_and_delete_all_holds_the_lock() {
     let v = d.json();
     assert_eq!(bursts(&v, Some(B)), 1, "counting goes on into a fresh file");
     assert!(v["songs"].get(A).is_none());
+    #[cfg(unix)]
     assert_eq!(mode(&d.metrics()), 0o700);
+    #[cfg(windows)]
+    core_fsafe::verify_private_dir(&d.metrics()).unwrap();
 }
 
 #[test]

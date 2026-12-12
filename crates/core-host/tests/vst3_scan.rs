@@ -93,6 +93,10 @@ fn a_class_is_checked_by_creating_its_component() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "macOS/Linux byte layout; Windows: class_ids_are_spelled_as_the_sdk_spells_them"
+)]
 fn class_ids_are_32_upper_case_hex_digits() {
     let cid = [
         0x56, 0x49, 0x5a, 0x44, 0x56, 0x53, 0x54, 0x33, 0x7e, 0x57, 0x00, 0x00, 0xab, 0xcd, 0x00,
@@ -106,6 +110,19 @@ fn class_ids_are_32_upper_case_hex_digits() {
     );
     assert_eq!(vst3::parse_class_id("ABCD"), None);
     assert_eq!(vst3::parse_class_id(&"G".repeat(32)), None);
+}
+
+/// A class ID made as plug-ins make it (`INLINE_UID`, here the `vst3`
+/// crate's `uid`, which lays it out as a COM GUID on Windows) is spelled
+/// the same on every platform, and parses back to this platform's layout.
+#[test]
+fn class_ids_are_spelled_as_the_sdk_spells_them() {
+    let cid = ::vst3::uid(0x5649_5A44, 0x5653_5433, 0x7E57_0000, 0xABCD_0001).map(|b| b as u8);
+    assert_eq!(vst3::class_id_hex(&cid), VST3_GAIN_ID);
+    assert_eq!(vst3::parse_class_id(VST3_GAIN_ID), Some(cid));
+    if cfg!(windows) {
+        assert_eq!(cid[..4], [0x44, 0x5A, 0x49, 0x56], "Data1 little-endian");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -216,6 +233,48 @@ fn a_linux_bundle_runs_the_so_of_this_architecture() {
 }
 
 #[test]
+fn a_vst3_bundle_binary_is_found_per_arch() {
+    let arch = vst3::vst3_arch_folder();
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        assert_eq!(arch, "x86_64-win");
+    }
+    let d = temp();
+    let rel = if cfg!(target_os = "macos") {
+        format!("Contents/{arch}/Thing")
+    } else if cfg!(windows) {
+        format!("Contents/{arch}/Thing.vst3")
+    } else {
+        format!("Contents/{arch}/Thing.so")
+    };
+    let b = fake_bundle(d.path(), "Thing.vst3", &rel);
+    assert_eq!(vst3::binary_path(&b).unwrap(), b.join(&rel));
+    // The test bundle's own binary, in its layout.
+    let b = test_plugins::vst3_bundle();
+    let want = Path::new("Contents")
+        .join(arch)
+        .join(if cfg!(target_os = "macos") {
+            "VizDAW Test"
+        } else if cfg!(windows) {
+            "VizDAW Test.vst3"
+        } else {
+            "VizDAW Test.so"
+        });
+    assert_eq!(vst3::binary_path(&b).unwrap(), b.join(want));
+    // Another architecture's folder is not this one's.
+    if cfg!(windows) {
+        let b = fake_bundle(
+            d.path(),
+            "Foreign.vst3",
+            "Contents/arm64ec-win/Foreign.vst3",
+        );
+        assert!(matches!(
+            vst3::binary_path(&b),
+            Err(HostError::LoadFailed(_))
+        ));
+    }
+}
+
+#[test]
 fn a_bundle_without_a_binary_or_entry_fails_to_list() {
     let d = temp();
     let empty = d.path().join("Empty.vst3");
@@ -248,6 +307,10 @@ fn finds_vst3_bundles_without_looking_inside_them() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the macOS and Linux folders; Windows has windows_folders_follow_the_specs"
+)]
 fn search_paths_are_the_standard_vst3_folders() {
     let first = PathBuf::from("/bundled");
     let paths = vst3::search_paths_with(Some(first.clone()));

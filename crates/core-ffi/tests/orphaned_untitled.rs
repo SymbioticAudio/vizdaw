@@ -8,6 +8,8 @@
 //! One test per binary uses the scratch folder override, which is
 //! process-wide; every other test gives the call its folders.
 
+mod common;
+
 use core_media::caf::{CafWriter, WriteMode};
 use core_model::format::BitDepth;
 use std::collections::BTreeMap;
@@ -28,7 +30,7 @@ fn recording(path: &Path, frames: usize, mode: WriteMode) {
 
 /// A pid that has exited.
 fn dead_pid() -> u32 {
-    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let mut c = common::quick_exit().spawn().unwrap();
     c.wait().unwrap();
     c.id()
 }
@@ -127,10 +129,7 @@ fn recordings_a_dead_untitled_project_left_are_moved_to_the_folder() {
     // A pid that has exited, one that runs (a child), pid 1 (running, not
     // ours to signal) and this process.
     let dead = dead_pid();
-    let mut live = std::process::Command::new("/bin/sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
+    let mut live = common::sleeper(30).spawn().unwrap();
     let package = lost(&parent, "Untitled Song 1", &[("y.caf", 10)]);
     let take = |name: &str| package.join("Media/Recorded").join(name);
     recording(&take("x.caf"), 12, WriteMode::Recording);
@@ -141,7 +140,13 @@ fn recordings_a_dead_untitled_project_left_are_moved_to_the_folder() {
     let (x, y) = (bytes("x.caf"), bytes("y.caf"));
     let others = [
         owned(&parent, "Untitled Song 2", &format!("{}-1", live.id()), &[]),
-        owned(&parent, "Untitled Song 3", "1-1", &[]),
+        // Windows: pid 4, the System process.
+        owned(
+            &parent,
+            "Untitled Song 3",
+            if cfg!(windows) { "4-1" } else { "1-1" },
+            &[],
+        ),
         // A package with a dead VizDAW's owner file and a live one's.
         owned(&parent, "Untitled Song 4", &format!("{dead}-2"), &[]),
         // This process's own package, as a session makes it.

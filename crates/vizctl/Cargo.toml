@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 core-control = { path = "../core-control" }
+core-fsafe = { path = "../core-fsafe" }
 serde_json = "1"
 
 [features]

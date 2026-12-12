@@ -1,13 +1,12 @@
 //! New project IDs (plan 6a Ruling 16): a version 4 UUID, lowercase and
 //! hyphenated, stamped on a project's first save.
 
-use std::io::Read;
-
-/// A fresh version 4 UUID from `/dev/urandom`, or from a hash of the time,
-/// the process ID and a counter when that cannot be read.
+/// A fresh version 4 UUID from the system's secure generator
+/// (`core_fsafe::random_bytes`: `/dev/urandom` on Unix), or from a hash of
+/// the time, the process ID and a counter when that cannot be read.
 pub fn fresh() -> String {
     let mut b = [0u8; 16];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
+    let read = core_fsafe::random_bytes(&mut b);
     if read.is_err() {
         b = fallback();
     }

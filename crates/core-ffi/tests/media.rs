@@ -503,7 +503,7 @@ fn save_as_replace_overwrites_a_different_same_named_file() {
 /// leaves that file alone (no copy).
 #[test]
 fn save_as_keeps_an_identical_same_named_file() {
-    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| core_fsafe::file_id(&std::fs::File::open(p).unwrap()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let src = source(dir.path(), "same.caf", 1000, 2);
     let pkg = dir.path().join("Same.vizdaw");
@@ -513,6 +513,7 @@ fn save_as_keeps_an_identical_same_named_file() {
     first.close().unwrap();
     let file = pkg.join("Media/same.caf");
     let before = std::fs::metadata(&file).unwrap();
+    let before_id = id(&file);
     // Another session imports the same source into its own scratch file
     // (another inode, the same audio).
     let s = Session::new_empty().unwrap();
@@ -520,7 +521,7 @@ fn save_as_keeps_an_identical_same_named_file() {
     std::thread::sleep(Duration::from_millis(20));
     s.save_as(pkg.display().to_string()).unwrap();
     let after = std::fs::metadata(&file).unwrap();
-    assert_eq!(after.ino(), before.ino());
+    assert_eq!(id(&file), before_id);
     assert_eq!(after.modified().unwrap(), before.modified().unwrap());
     assert_eq!(s.media().unwrap()[0].offline, None);
     s.close().unwrap();

@@ -173,13 +173,12 @@ pub(crate) fn head<const N: usize>(
     file: &std::fs::File,
     at: u64,
 ) -> std::io::Result<([u8; N], usize)> {
-    use std::os::unix::fs::FileExt;
     let mut buf = [0; N];
     let mut got = 0;
     while let Some(rest) = buf.get_mut(got..)
         && !rest.is_empty()
     {
-        match file.read_at(rest, at + got as u64) {
+        match crate::pread::read_at(file, rest, at + got as u64) {
             Ok(0) => break,
             Ok(n) => got += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -220,18 +219,23 @@ pub(crate) fn past_id3(file: &std::fs::File, len: u64) -> std::io::Result<Option
 
 /// Opens `path` for reading if it is a regular file: checked before opening
 /// it, as opening a device can act on it, and again on the open file, which
-/// may have been swapped in between (hence `O_NONBLOCK`: a FIFO never
-/// blocks, and a regular file doesn't mind).
+/// may have been swapped in between (hence `O_NONBLOCK` on Unix: a FIFO
+/// never blocks, and a regular file doesn't mind). A link to a regular
+/// file is followed, unlike `core_fsafe::open_regular`: a library of
+/// linked audio files imports as it always has.
 pub(crate) fn open_regular(path: &Path) -> Result<std::fs::File, MediaError> {
-    use std::os::unix::fs::OpenOptionsExt;
     let not_regular = || MediaError::Unsupported(format!("{}: not a regular file", path.display()));
     if !std::fs::metadata(path)?.is_file() {
         return Err(not_regular());
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(not_regular());
     }
@@ -428,7 +432,10 @@ fn clean_stem(stem: &str) -> String {
     let s: String = stem
         .chars()
         .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '\0') {
+            // Windows also refuses `< > " | ? *` in a name.
+            if matches!(c, '/' | '\\' | ':' | '\0')
+                || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
                 '-'
             } else {
                 c
@@ -439,7 +446,14 @@ fn clean_stem(stem: &str) -> String {
         .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
         .trim_end()
         .to_string();
-    if s.is_empty() { "Audio".into() } else { s }
+    if s.is_empty() {
+        "Audio".into()
+    } else if cfg!(windows) {
+        // `NUL` would be a device, and `Kick.` would lose its dot.
+        core_fsafe::windows_safe_name(&s).into_owned()
+    } else {
+        s
+    }
 }
 
 /// Whether `e` means the volume cannot hard-link (exFAT, SMB, …) or the
@@ -452,6 +466,23 @@ fn no_hard_links(e: &std::io::Error) -> bool {
     #[cfg(not(unix))]
     let _ = e;
     false
+}
+
+/// Moves the file `from` onto `to`, replacing a file there, for a save or
+/// export that writes a synced temp file and then moves it into place:
+/// `std::fs::rename`; the caller syncs the folder.
+#[cfg(not(windows))]
+pub fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// Moves the file `from` onto `to`, replacing a file there, for a save or
+/// export that writes a synced temp file and then moves it into place.
+/// Windows: `core_fsafe::rename_replace`, a write-through move, since a
+/// folder cannot be synced there.
+#[cfg(windows)]
+pub fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    core_fsafe::rename_replace(from, to)
 }
 
 /// Moves `from` to `to`, failing with `AlreadyExists` (and changing
@@ -473,6 +504,15 @@ pub fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Moves `from` (a file or a folder) to `to`, failing with
+/// `AlreadyExists` (and changing nothing) if `to` exists. Windows:
+/// `core_fsafe::rename_noreplace` (`MoveFileExW` without replacing),
+/// atomic on one volume.
+#[cfg(windows)]
+pub fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
+    core_fsafe::rename_noreplace(from, to)
+}
+
 /// Moves `from` to `to`, failing with `AlreadyExists` (and changing
 /// nothing) if `to` exists. Linux (glibc): `renameat2(RENAME_NOREPLACE)`,
 /// atomic. Where that is unavailable: a hard link, then the source is
@@ -480,7 +520,7 @@ pub fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
 /// copy into a new file, then the source is removed (not atomic: a crash
 /// mid-copy can leave a short file under `to`). Once `to` holds the whole
 /// file the move has succeeded, even if the source cannot be removed.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {

@@ -33,14 +33,19 @@ pub(crate) struct ClassInfo {
     pub version: String,
 }
 
-/// The class ID as 32 upper-case hex digits (the SDK's `FUID::toString`
-/// spelling on macOS and Linux; what `core_model::mixer::vst3_class_id`
-/// keeps).
+/// The class ID as 32 upper-case hex digits: the SDK's `FUID::toString`
+/// spelling, the same on every platform (what
+/// `core_model::mixer::vst3_class_id` keeps). On macOS and Linux that is
+/// the bytes in order; on Windows see [`spelling_order`].
 pub fn class_id_hex(cid: &[u8; 16]) -> String {
-    cid.iter().map(|b| format!("{b:02X}")).collect()
+    spelling_order(*cid)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect()
 }
 
-/// The class ID spelled by `text` (32 hex digits, either case).
+/// The class ID spelled by `text` (32 hex digits, either case), in this
+/// platform's byte layout (the inverse of [`class_id_hex`]).
 pub fn parse_class_id(text: &str) -> Option<[u8; 16]> {
     let text = core_model::mixer::vst3_class_id(text)?;
     let mut cid = [0u8; 16];
@@ -48,7 +53,28 @@ pub fn parse_class_id(text: &str) -> Option<[u8; 16]> {
         let pair = text.get(2 * i..2 * i + 2)?;
         *b = u8::from_str_radix(pair, 16).ok()?;
     }
-    Some(cid)
+    Some(spelling_order(cid))
+}
+
+/// A class ID's bytes in the order its text spells them. On Windows the
+/// SDK lays a `TUID` out as a COM GUID (`COM_COMPATIBLE`: `Data1` as a
+/// little-endian `u32`, `Data2` and `Data3` as little-endian `u16`s, then
+/// eight bytes), and `FUID::toString` prints those fields as numbers, so
+/// the first 4, next 2 and next 2 bytes are reversed (the same swap both
+/// ways). Elsewhere the layout is the text's order.
+fn spelling_order(cid: [u8; 16]) -> [u8; 16] {
+    #[cfg(windows)]
+    {
+        let mut out = cid;
+        out[..4].reverse();
+        out[4..6].reverse();
+        out[6..8].reverse();
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        cid
+    }
 }
 
 /// The text of a fixed-size `char8` field, up to its first NUL.
@@ -102,7 +128,7 @@ pub(crate) fn bundle_version(bundle: &Path) -> String {
 
 /// The folder name of this machine's Linux binaries (`x86_64-linux`,
 /// `aarch64-linux`, …; the SDK uses the `uname` machine name).
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn linux_arch_dir() -> String {
     let arch = match std::env::consts::ARCH {
         "x86" => "i386",
@@ -112,12 +138,43 @@ fn linux_arch_dir() -> String {
     format!("{arch}-linux")
 }
 
+/// The folder name of this machine's Windows binaries (the SDK's
+/// `x86_64-win`, `x86-win`, `arm64-win`).
+#[cfg(windows)]
+fn windows_arch_dir() -> String {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        a => a,
+    };
+    format!("{arch}-win")
+}
+
+/// The folder inside a VST3 bundle's `Contents` that holds this machine's
+/// binary: `MacOS` on macOS, `<arch>-linux` on Linux (`x86_64-linux`,
+/// `aarch64-linux`, …) and `<arch>-win` on Windows (`x86_64-win` on x64).
+pub fn vst3_arch_folder() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "MacOS"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        #[cfg(windows)]
+        let dir = DIR.get_or_init(windows_arch_dir);
+        #[cfg(not(windows))]
+        let dir = DIR.get_or_init(linux_arch_dir);
+        dir.as_str()
+    }
+}
+
 /// The binary of the VST3 (or CLAP) bundle at `bundle`: on macOS the
 /// executable CoreFoundation resolves (`CFBundleCopyExecutableURL`, which
 /// reads any plist format), else `Contents/MacOS/<name>` with `<name>`
 /// from `CFBundleExecutable` or the bundle's name; and
-/// `Contents/<arch>-linux/<name>.so` on Linux. A `.vst3` that is a file is
-/// its own binary.
+/// `Contents/<arch>-linux/<name>.so` on Linux, and
+/// `Contents/<arch>-win/<name>.vst3` on Windows ([`vst3_arch_folder`]). A
+/// `.vst3` that is a file is its own binary.
 pub fn binary_path(bundle: &Path) -> Result<PathBuf, HostError> {
     if bundle.is_file() {
         return Ok(bundle.to_path_buf());
@@ -132,8 +189,12 @@ pub fn binary_path(bundle: &Path) -> Result<PathBuf, HostError> {
         let name = plist_value(bundle, "CFBundleExecutable").unwrap_or(stem);
         contents.join("MacOS").join(name)
     });
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let path = contents.join(linux_arch_dir()).join(format!("{stem}.so"));
+    #[cfg(windows)]
+    let path = contents
+        .join(vst3_arch_folder())
+        .join(format!("{stem}.vst3"));
     if path.is_file() {
         Ok(path)
     } else {

@@ -5,8 +5,8 @@ mod common;
 use common::{is_tone, sine};
 use core_media::caf::{CafReader, CafWriter, WriteMode};
 use core_media::export::{
-    Container, ExportFormat, PcmWriter, check_destination, check_folder, edit_copy_name, export,
-    partial_path, write_partial, write_span,
+    Container, ExportFormat, PcmWriter, check_destination, edit_copy_name, export, partial_path,
+    write_partial, write_span,
 };
 use core_media::import::{CafImporter, FileImporter, MediaImporter};
 use core_model::format::BitDepth;
@@ -527,6 +527,47 @@ fn a_written_export_is_renamed_only_by_commit() {
     assert!(!partial_path(&late).exists());
 }
 
+/// Windows: a replacing commit moves the partial over the old file through
+/// the write-through move (`import::rename_replace`); a partial that is
+/// gone by the commit is a "not found" I/O error, and the destination stays
+/// as it was. No test can show the move survives a power cut: that is a
+/// lab check.
+#[cfg(windows)]
+#[test]
+fn a_windows_replacing_export_commit_uses_the_write_through_move() {
+    let d = tempfile::tempdir().unwrap();
+    let src = float_caf(d.path(), 500);
+    let dest = d.path().join("mix.wav");
+    std::fs::write(&dest, b"old").unwrap();
+    let f = fmt(Container::Wav, BitDepth::Int24, false);
+    let pending = || {
+        write_partial(
+            &CafImporter,
+            &src,
+            &dest,
+            &f,
+            None,
+            true,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    };
+    let e = pending().commit().unwrap();
+    assert_eq!((e.path.clone(), read_wav(&dest).4), (dest.clone(), 500));
+    assert!(!partial_path(&dest).exists());
+    let before = std::fs::read(&dest).unwrap();
+
+    let p = pending();
+    std::fs::remove_file(partial_path(&dest)).unwrap();
+    let e = p.commit().unwrap_err();
+    assert!(
+        matches!(&e, core_media::MediaError::Io(m) if !m.is_empty()),
+        "{e:?}"
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), before);
+}
+
 /// Owner answer 2: stems never replace; a taken name is numbered.
 #[test]
 fn numbered_commits_never_replace() {
@@ -686,6 +727,7 @@ fn hostile_exports_are_refused() {
     // SAFETY: `geteuid` takes no arguments and cannot fail.
     #[cfg(unix)]
     if unsafe { libc::geteuid() } != 0 {
+        use core_media::export::check_folder;
         use std::os::unix::fs::PermissionsExt;
         let ro = d.path().join("ro");
         std::fs::create_dir(&ro).unwrap();
@@ -783,6 +825,10 @@ fn a_bounce_file_at_another_rate_has_the_expected_frames() {
 /// stale (nobody holds its lock), so it is replaced: with and without
 /// `replace`, and for a numbered stem.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no advisory locks here yet: a leftover partial is reported, never removed"
+)]
 fn a_stale_partial_does_not_block_the_export() {
     let d = tempfile::tempdir().unwrap();
     let src = float_caf(d.path(), 100);
@@ -944,6 +990,10 @@ fn a_span_is_written_exactly() {
 /// number and never write over a file; a crash's partial is cleared and
 /// its number used; a partial another writer holds keeps its number.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no advisory locks here yet: a leftover partial is reported, never removed"
+)]
 fn spans_take_the_first_free_number_and_clear_a_stale_partial() {
     let d = tempfile::tempdir().unwrap();
     let src = media_caf(d.path(), BitDepth::Int24, 100);

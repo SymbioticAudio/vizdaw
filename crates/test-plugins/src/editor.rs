@@ -7,8 +7,9 @@
 //! `<bundle path>.log`, since nothing can be read back from a destroyed
 //! plug-in.
 //!
-//! The GUI kind's real X11 editor is in `gui.rs`; on Linux each callback
-//! below hands over to it by kind.
+//! The GUI kind's real X11 editor is in `gui.rs`, its Win32 one in
+//! `gui_win32.rs`; on Linux and Windows each callback below hands over to
+//! it by kind.
 
 use crate::plugin::MainThread;
 use crate::{
@@ -73,7 +74,10 @@ impl Default for Editor {
 }
 
 fn supported(cfg: &GuiConfiguration) -> bool {
-    !cfg.is_floating && (cfg.api_type == GuiApiType::COCOA || cfg.api_type == GuiApiType::X11)
+    !cfg.is_floating
+        && (cfg.api_type == GuiApiType::COCOA
+            || cfg.api_type == GuiApiType::X11
+            || cfg.api_type == GuiApiType::WIN32)
 }
 
 /// Appends `line` to `<bundle>.log`, when the bundle path is known.
@@ -149,7 +153,7 @@ impl MainThread<'_> {
 
 impl PluginGuiImpl for MainThread<'_> {
     fn is_api_supported(&self, configuration: GuiConfiguration) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return self.gui_supported(&configuration);
         }
@@ -165,7 +169,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn create(&self, configuration: GuiConfiguration) -> Result<(), PluginError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return self.gui_create(&configuration);
         }
@@ -179,7 +183,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn destroy(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return self.gui_destroy();
         }
@@ -198,7 +202,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn set_scale(&self, scale: f64) -> Result<(), PluginError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return self.gui_set_scale(scale);
         }
@@ -218,7 +222,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn get_size(&self) -> Option<GuiSize> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return self.gui_get_size();
         }
@@ -226,7 +230,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn can_resize(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return false;
         }
@@ -234,7 +238,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn adjust_size(&self, size: GuiSize) -> Option<GuiSize> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return None;
         }
@@ -248,7 +252,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn set_size(&self, size: GuiSize) -> Result<(), PluginError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return Err(PluginError::Message("fixed size"));
         }
@@ -265,7 +269,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn set_parent(&self, _window: Window) -> Result<(), PluginError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return self.gui_set_parent(_window);
         }
@@ -280,7 +284,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn show(&self) -> Result<(), PluginError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return self.gui_show(true);
         }
@@ -288,7 +292,7 @@ impl PluginGuiImpl for MainThread<'_> {
     }
 
     fn hide(&self) -> Result<(), PluginError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.kind() == crate::Kind::Gui {
             return self.gui_show(false);
         }

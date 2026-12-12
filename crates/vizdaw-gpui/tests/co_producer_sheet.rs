@@ -876,6 +876,7 @@ fn quit_now_refuses_before_closing_documents(cx: &mut TestAppContext) {
 /// Over a real socket: the caller whose apply waits on the sheet is
 /// answered `shutting_down` when the app quits, and the sheet is refused
 /// before the documents close.
+#[cfg(unix)]
 #[gpui::test]
 fn quit_answers_a_waiting_caller_over_a_real_socket(cx: &mut TestAppContext) {
     use std::io::{Read, Write};
@@ -885,6 +886,7 @@ fn quit_answers_a_waiting_caller_over_a_real_socket(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("co").join("co-producer.sock");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(
         path.parent().unwrap(),
         std::os::unix::fs::PermissionsExt::from_mode(0o700),

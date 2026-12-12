@@ -817,7 +817,12 @@ fn free_bytes_impl(path: &Path) -> Option<u64> {
     Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn free_bytes_impl(path: &Path) -> Option<u64> {
+    core_fsafe::free_bytes(path).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn free_bytes_impl(_path: &Path) -> Option<u64> {
     None
 }
@@ -846,7 +851,12 @@ fn process_exists_impl(pid: u32) -> bool {
     r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn process_exists_impl(pid: u32) -> bool {
+    core_fsafe::process_exists(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn process_exists_impl(_pid: u32) -> bool {
     true
 }

@@ -433,6 +433,14 @@ pub fn locate(url: &str, aaf_dir: &Path, media_folder: Option<&Path>) -> Result<
     if text.is_empty() {
         return Err(NO_PLACE.into());
     }
+    // Windows: a URL's drive path `/C:/a` is the path `C:/a`.
+    #[cfg(windows)]
+    let text = match text.strip_prefix('/') {
+        Some(rest) if matches!(rest.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic()) => {
+            rest.to_string()
+        }
+        _ => text,
+    };
     let p = PathBuf::from(&text);
     let first = if p.is_absolute() { p } else { aaf_dir.join(p) };
     let why = match external_file(&first) {

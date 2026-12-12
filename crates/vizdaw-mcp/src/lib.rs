@@ -20,6 +20,8 @@ pub mod app;
 pub mod base64;
 pub mod recipes;
 pub mod rpc;
+#[cfg(test)]
+mod test_support;
 pub mod tools;
 pub mod views;
 
@@ -59,14 +61,16 @@ const MAX_SCREENSHOT: u64 = 64 << 20;
 
 /// Where VizDAW keeps its files, found as the app finds it (Ruling 10):
 /// `VIZDAW_SUPPORT_DIR`, else `$HOME/Library/Application Support/VizDAW`
-/// on macOS and `$HOME/.local/share/vizdaw` elsewhere. Err, a sentence for stderr, when the one used is missing or not
+/// on macOS, `%APPDATA%\VizDAW` on Windows and `$HOME/.local/share/vizdaw`
+/// elsewhere. Err, a sentence for stderr, when the one used is missing or not
 /// absolute: there is no fallback to a folder other users may write.
 pub fn support_dir_from_env() -> Result<PathBuf, String> {
     support_dir_from(|k| std::env::var_os(k))
 }
 
 /// [`support_dir_from_env`] over `var`, the environment's reader: the
-/// default is `$HOME/Library/Application Support/VizDAW` on macOS and
+/// default is `$HOME/Library/Application Support/VizDAW` on macOS,
+/// `core_fsafe::roaming_app_data()\VizDAW` on Windows and
 /// `$HOME/.local/share/vizdaw` elsewhere, the folder the app's
 /// Co-Producer uses.
 pub fn support_dir_from(
@@ -85,6 +89,15 @@ pub fn support_dir_from(
         }
         return Ok(d);
     }
+    #[cfg(windows)]
+    {
+        // Roaming, as the app's Co-Producer folder (settings, approvals);
+        // `HOME` is not read.
+        core_fsafe::roaming_app_data()
+            .map(|d| d.join("VizDAW"))
+            .map_err(|e| format!("vizdaw-mcp: VizDAW's folder cannot be found: {e}."))
+    }
+    #[cfg(not(windows))]
     match var("HOME").map(PathBuf::from) {
         Some(home) if home.is_absolute() => Ok(if cfg!(target_os = "macos") {
             home.join("Library")
@@ -195,6 +208,14 @@ impl Server {
     /// A server for the app whose support folder is `support`.
     pub fn new(support: PathBuf) -> Server {
         Server::with_ask_timeout(support, ASK_TIMEOUT)
+    }
+
+    /// Windows: find VizDAW's socket under `local` instead of the local
+    /// application-data folder. For tests, whose threads share one
+    /// environment (each fake app listens under its own folder).
+    #[cfg(windows)]
+    pub fn set_local_app_data(&mut self, local: PathBuf) {
+        self.app.set_local_app_data(local);
     }
 
     /// A server whose composer has `limit` to answer (tests use a short one).
@@ -1150,7 +1171,13 @@ impl Server {
         let Some(path) = result.get("path").and_then(Value::as_str) else {
             return tool_error("VizDAW's screenshot answer named no file.");
         };
-        match take_screenshot(self.app.support(), Path::new(path)) {
+        // The socket's folder, where VizDAW writes its screenshots: the
+        // support folder, on Windows the private control folder.
+        let dir = match self.app.socket_dir() {
+            Ok(d) => d,
+            Err(e) => return self.failed(&e),
+        };
+        match take_screenshot(&dir, Path::new(path)) {
             Ok(bytes) => json!({
                 "content": [{ "type": "image", "mimeType": "image/png", "data": base64::encode(&bytes) }],
                 "isError": false,
@@ -1231,13 +1258,12 @@ fn plan_params(a: &ChangeArgs, token: Option<&str>) -> Value {
     Value::Object(p)
 }
 
-/// `n` random bytes from `/dev/urandom` as lowercase hex; None when it
-/// cannot be read (no weaker fallback).
+/// `n` random bytes from the system's secure generator
+/// (`core_fsafe::random_bytes`: `/dev/urandom` on Unix) as lowercase hex;
+/// None when it cannot be read (no weaker fallback).
 fn random_hex(n: usize) -> Option<String> {
     let mut bytes = vec![0u8; n];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .ok()?;
+    core_fsafe::random_bytes(&mut bytes).ok()?;
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -1275,6 +1301,7 @@ fn is_screenshot_name(name: &str) -> bool {
 /// blocking on a FIFO (`O_NOFOLLOW | O_NONBLOCK`), then requires, on the
 /// open file, a regular file of this user's: nothing can be swapped in
 /// between the check and the read.
+#[cfg(unix)]
 fn open_screenshot(path: &Path) -> Result<std::fs::File, String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let f = std::fs::OpenOptions::new()
@@ -1291,6 +1318,22 @@ fn open_screenshot(path: &Path) -> Result<std::fs::File, String> {
     match app::my_uid() {
         Ok(uid) if uid == m.uid() => Ok(f),
         Ok(_) => Err("it belongs to another user".into()),
+        Err(e) => Err(format!("this user cannot be told from others ({e})")),
+    }
+}
+
+/// Opens `path` for reading only when it is a regular file, not a link
+/// (`core_fsafe::open_regular`, which checks the open handle), of this
+/// user's. The owner is read from the path, not the handle: the support
+/// folder it is in has passed [`app::support_is_safe`], so only this user
+/// can put another file there.
+#[cfg(windows)]
+fn open_screenshot(path: &Path) -> Result<std::fs::File, String> {
+    let f = core_fsafe::open_regular(path)
+        .map_err(|e| format!("it cannot be opened as a file ({e})"))?;
+    match core_fsafe::owned_by_current_user(path) {
+        Ok(true) => Ok(f),
+        Ok(false) => Err("it belongs to another user".into()),
         Err(e) => Err(format!("this user cannot be told from others ({e})")),
     }
 }
@@ -1359,11 +1402,16 @@ fn other_song() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
 
     /// The default folder is the app's Co-Producer folder on each
     /// platform; `VIZDAW_SUPPORT_DIR` wins when set (Ruling 3).
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "macOS and Linux folders under HOME; Windows: tests/support_dir.rs"
+    )]
     fn support_dir_follows_the_platform() {
         let home = |k: &str| (k == "HOME").then(|| std::ffi::OsString::from("/h"));
         let want = if cfg!(target_os = "macos") {
@@ -1395,6 +1443,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn private_tmp() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::Builder::new()
@@ -1405,17 +1454,30 @@ mod tests {
         d
     }
 
+    /// A private folder under the temporary folder: the counterpart of
+    /// `chmod 700`.
+    #[cfg(windows)]
+    fn private_tmp() -> tempfile::TempDir {
+        let d = tempfile::Builder::new().prefix("vzs").tempdir().unwrap();
+        core_fsafe::make_private_dir(d.path()).unwrap();
+        d
+    }
+
     /// A link, a FIFO or a folder with a screenshot's name is refused and
     /// left alone; opening never follows the link and never blocks on the
     /// FIFO (release gate Task 5).
     #[test]
+    #[cfg_attr(windows, ignore = "makes a FIFO with mkfifo; Windows has no FIFOs")]
     fn screenshot_symlink_is_refused() {
         let d = private_tmp();
         let elsewhere = private_tmp();
         let target = elsewhere.path().join("secret.png");
         std::fs::write(&target, b"keep").unwrap();
         let link = d.path().join("screenshot-1.png");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        if !crate::test_support::test_symlink(&target, &link) {
+            eprintln!("{}", crate::test_support::NO_SYMLINK);
+            return;
+        }
         let e = take_screenshot(d.path(), &link).unwrap_err();
         assert!(e.contains("not its own screenshot file"), "{e}");
         assert!(std::fs::symlink_metadata(&link).is_ok(), "the link is left");
@@ -1456,10 +1518,40 @@ mod tests {
         );
     }
 
+    /// Windows: the support folder's check (`app::support_is_safe`) refuses
+    /// a path not in normal form, `/` or `\` at the end or a `.` part,
+    /// even when it names a good private folder; the folder itself, in
+    /// either separator, is safe.
+    #[cfg(windows)]
+    #[test]
+    fn trailing_slash_path_is_refused() {
+        let d = private_tmp();
+        let shown = d.path().display().to_string();
+        assert!(matches!(app::support_is_safe(d.path()), Ok(true)));
+        let slashed = shown.replace('\\', "/");
+        assert!(matches!(
+            app::support_is_safe(Path::new(&slashed)),
+            Ok(true)
+        ));
+        for p in [
+            format!("{shown}\\"),
+            format!("{shown}/"),
+            format!("{shown}\\."),
+            format!("{slashed}/."),
+        ] {
+            match app::support_is_safe(Path::new(&p)) {
+                Err(app::AppError::Unsafe(why)) => assert!(why.contains("normal form"), "{why}"),
+                other => panic!("{p}: {other:?}"),
+            }
+        }
+    }
+
     /// A final `/` or a `.` part makes the system follow a final link that
     /// `symlink_metadata` and `parent` would not see: the support folder
     /// and the screenshot path must be in normal form (release gate
-    /// Task 5, as the developer socket's export paths are).
+    /// Task 5, as the developer socket's export paths are). (`folder_check`
+    /// and uids are Unix only.)
+    #[cfg(unix)]
     #[test]
     fn trailing_slash_path_is_refused() {
         let d = private_tmp();

@@ -512,6 +512,10 @@ fn busy_states_refuse() {
 /// faults are refused at once; faults found on disk fail the job (the main
 /// thread does no I/O). `aaf_info` refuses every bad path at once.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "makes a FIFO with mkfifo and links to /dev/zero, which Windows lacks"
+)]
 fn hostile_requests() {
     let _g = serial();
     let p = project();
@@ -528,11 +532,17 @@ fn hostile_requests() {
             .success()
     );
     let lp = bad.join("loop.aaf");
-    std::os::unix::fs::symlink(&lp, &lp).unwrap();
+    if !common::test_symlink(&lp, &lp) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let dir = bad.join("dir.aaf");
     std::fs::create_dir(&dir).unwrap();
     let zero = bad.join("zero.aaf");
-    std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
+    if !common::test_symlink("/dev/zero", &zero) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let file = bad.join("plain.txt");
     std::fs::write(&file, b"x").unwrap();
     let long = format!("/{}.aaf", "a/".repeat(2100));

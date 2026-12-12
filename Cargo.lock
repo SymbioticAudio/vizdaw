@@ -1275,16 +1275,19 @@ dependencies = [
 
 [[package]]
 name = "core-control"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
+ "core-fsafe",
  "proptest",
  "serde_json",
  "tempfile",
+ "uds_windows",
+ "windows-sys",
 ]
 
 [[package]]
 name = "core-editor"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-model",
  "proptest",
@@ -1292,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "core-engine"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-engine",
  "core-media",
@@ -1308,12 +1311,13 @@ dependencies = [
 
 [[package]]
 name = "core-ffi"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-control",
  "core-editor",
  "core-engine",
  "core-ffi",
+ "core-fsafe",
  "core-host",
  "core-io",
  "core-media",
@@ -1323,6 +1327,7 @@ dependencies = [
  "libc",
  "platform-linux",
  "platform-macos",
+ "platform-windows",
  "proptest",
  "serde",
  "serde_json",
@@ -1350,6 +1355,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "core-fsafe"
+version = "27.2.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "windows-sys",
+]
+
+[[package]]
 name = "core-graphics"
 version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1375,16 +1389,18 @@ dependencies = [
 
 [[package]]
 name = "core-host"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "clack-extensions",
  "clack-host",
  "core-engine",
+ "core-fsafe",
  "core-io",
  "core-model",
  "crossbeam-queue",
  "libc",
  "libloading",
+ "platform-windows",
  "rtrb",
  "serde",
  "serde_json",
@@ -1392,12 +1408,13 @@ dependencies = [
  "test-plugins",
  "thiserror 2.0.21",
  "vst3",
+ "windows-sys",
  "x11rb",
 ]
 
 [[package]]
 name = "core-io"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "cfb",
  "core-engine",
@@ -1418,9 +1435,10 @@ dependencies = [
 
 [[package]]
 name = "core-media"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "blake3",
+ "core-fsafe",
  "core-model",
  "libc",
  "proptest",
@@ -1432,12 +1450,12 @@ dependencies = [
 
 [[package]]
 name = "core-model"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
+ "core-fsafe",
  "criterion 0.5.1",
  "im",
  "insta",
- "libc",
  "proptest",
  "serde",
  "serde_json",
@@ -1446,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "core-surface"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-model",
  "serde",
@@ -1454,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "core-synth"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-engine",
  "core-synth",
@@ -4495,7 +4513,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform-linux"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-engine",
  "core-synth",
@@ -4509,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "platform-macos"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "block2 0.6.2",
  "core-engine",
@@ -4524,6 +4542,19 @@ dependencies = [
  "objc2-core-midi",
  "rtrb",
  "tempfile",
+]
+
+[[package]]
+name = "platform-windows"
+version = "27.2.0"
+dependencies = [
+ "core-engine",
+ "core-synth",
+ "rtrb",
+ "tempfile",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6012,7 +6043,7 @@ dependencies = [
 
 [[package]]
 name = "test-plugins"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "clack-extensions",
  "clack-host",
@@ -6020,6 +6051,7 @@ dependencies = [
  "libc",
  "libloading",
  "vst3",
+ "windows-sys",
  "x11rb",
 ]
 
@@ -6420,7 +6452,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "uniffi",
 ]
@@ -6633,10 +6665,11 @@ dependencies = [
 
 [[package]]
 name = "vizctl"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-control",
  "core-engine",
+ "core-fsafe",
  "core-host",
  "core-io",
  "core-media",
@@ -6651,12 +6684,14 @@ dependencies = [
 
 [[package]]
 name = "vizdaw-app"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-control",
  "core-ffi",
+ "core-fsafe",
  "core-model",
  "libc",
+ "platform-windows",
  "serde",
  "serde_json",
  "tempfile",
@@ -6665,13 +6700,14 @@ dependencies = [
 
 [[package]]
 name = "vizdaw-gpui"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
  "core-control",
  "core-ffi",
  "core-host",
+ "embed-resource",
  "futures",
  "gpui",
  "gpui_platform",
@@ -6685,6 +6721,7 @@ dependencies = [
  "objc2-security",
  "objc2-uniform-type-identifiers",
  "platform-macos",
+ "platform-windows",
  "raw-window-handle",
  "serde_json",
  "tempfile",
@@ -6698,9 +6735,10 @@ dependencies = [
 
 [[package]]
 name = "vizdaw-mcp"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-control",
+ "core-fsafe",
  "libc",
  "serde_json",
  "tempfile",
@@ -6708,7 +6746,7 @@ dependencies = [
 
 [[package]]
 name = "vizdaw-play"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "clap",
  "core-engine",
@@ -6717,12 +6755,13 @@ dependencies = [
  "core-model",
  "platform-linux",
  "platform-macos",
+ "platform-windows",
  "test-plugins",
 ]
 
 [[package]]
 name = "vizdaw-scan"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-engine",
  "core-host",

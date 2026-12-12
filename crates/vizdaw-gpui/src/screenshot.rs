@@ -122,7 +122,11 @@ fn native_capture(window: &mut Window) -> Result<Shot, ControlError> {
 fn native_capture(_: &mut Window) -> Result<Shot, ControlError> {
     Err(ControlError::new(
         ErrorCode::Unavailable,
-        "Screenshots are not available on this platform.",
+        if cfg!(windows) {
+            "Screenshots are not available on Windows yet."
+        } else {
+            "Screenshots are not available on this platform."
+        },
     ))
 }
 

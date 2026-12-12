@@ -716,9 +716,12 @@ fn a_relink_at_another_rate_rescales_regions_and_reaches_the_engine() {
     );
     let engine = s.debug_engine_media();
     assert!(
-        engine
-            .iter()
-            .any(|(m, p)| *m == 0 && p.ends_with("P.vizdaw/Media/b.caf")),
+        engine.iter().any(|(m, p)| {
+            // `\` is Windows' separator.
+            #[cfg(windows)]
+            let p = &p.replace('\\', "/");
+            *m == 0 && p.ends_with("P.vizdaw/Media/b.caf")
+        }),
         "{engine:?}"
     );
     s.close().unwrap();
@@ -1039,6 +1042,7 @@ fn an_in_place_relink_never_adopts_an_unapplied_jobs_file() {
 /// is refused at once (a FIFO would block the job forever), and later
 /// jobs still run.
 #[test]
+#[cfg_attr(windows, ignore = "makes a FIFO with mkfifo; Windows has no FIFOs")]
 fn non_regular_files_are_refused_promptly() {
     let dir = tempfile::tempdir().unwrap();
     let src = caf(

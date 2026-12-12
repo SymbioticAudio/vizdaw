@@ -1,0 +1,57 @@
+[package]
+name = "platform-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+core-engine = { path = "../core-engine" }
+core-synth = { path = "../core-synth" }
+rtrb = "0.4"
+
+# The system services the shared code calls on Windows: the Recycle Bin,
+# showing a file in Explorer, the main-thread check and the plug-in editor
+# container window. The crate builds on every system so the workspace does;
+# only the main-thread check (plain Rust) is there off Windows.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# WASAPI: the COM calls of the audio backend.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+    "Win32_System_Performance",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }
+# `#[implement]` (the endpoint listener) names this crate by its own name;
+# it is the one `windows` 0.62 already uses, not a new crate.
+windows-core = "0.62"
+
+[dev-dependencies]
+core-engine = { path = "../core-engine", features = ["fixtures"] }
+tempfile = "3"

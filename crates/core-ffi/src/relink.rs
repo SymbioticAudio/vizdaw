@@ -237,7 +237,7 @@ fn walk(
 }
 
 /// The `(device, inode)` of each lost item's own file, when it exists.
-fn own_files(lost: &[Lost]) -> Vec<Option<(u64, u64)>> {
+fn own_files(lost: &[Lost]) -> Vec<Option<(u64, u128)>> {
     lost.iter()
         .map(|l| crate::retention::file_id(&l.file))
         .collect()

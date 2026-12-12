@@ -48,7 +48,7 @@ pub struct EditorResize {
 pub fn parent(view: u64) -> Result<ParentView, VizError> {
     if !on_main_thread() {
         return Err(VizError::Engine {
-            message: "editor unavailable: plugin editors open on the main thread only".into(),
+            message: off_main_thread().into(),
         });
     }
     if view == 0 {
@@ -81,9 +81,36 @@ fn on_main_thread() -> bool {
     unsafe { libc::gettid() == libc::getpid() }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// Windows cannot say which thread is main: the app marks it at startup
+/// ([`mark_main_thread`]). Unmarked, no thread is main, and [`parent`]
+/// says so.
+#[cfg(windows)]
+fn on_main_thread() -> bool {
+    platform_windows::is_main_thread()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn on_main_thread() -> bool {
     true
+}
+
+/// Records the calling thread as the main thread, for the main-thread
+/// check of plug-in editors. The app calls it first thing at startup, on
+/// the thread that runs its windows. Windows needs it (it has no "main
+/// thread" to ask about); macOS and Linux ask the system, so there it does
+/// nothing.
+pub fn mark_main_thread() {
+    #[cfg(windows)]
+    platform_windows::mark_main_thread();
+}
+
+/// Why [`parent`] refuses the calling thread.
+fn off_main_thread() -> &'static str {
+    #[cfg(windows)]
+    if !platform_windows::main_thread_marked() {
+        return "editor unavailable: the app never marked its main thread";
+    }
+    "editor unavailable: plugin editors open on the main thread only"
 }
 
 #[cfg(unix)]

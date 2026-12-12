@@ -368,7 +368,17 @@ pub(crate) fn clean_song(song: &str) -> String {
     let chars = song
         .chars()
         .filter(|c| !c.is_control())
-        .map(|c| if matches!(c, '/' | ':') { '-' } else { c })
+        // Windows also refuses `\ < > " | ? *` in a name (and `\` is a
+        // separator there).
+        .map(|c| {
+            if matches!(c, '/' | ':')
+                || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
+                '-'
+            } else {
+                c
+            }
+        })
         .skip_while(|c| *c == '.');
     for (i, c) in chars.enumerate() {
         if i >= SONG_CHARS || out.len() + c.len_utf8() > SONG_BYTES {
@@ -744,6 +754,12 @@ mod tests {
         assert_eq!(clean_song("../Mix"), "-Mix");
         assert_eq!(clean_song("a/b"), "a-b");
         assert_eq!(clean_song(".hidden"), "hidden");
+        // Windows also refuses `\ < > " | ? *`; elsewhere they stay.
+        if cfg!(windows) {
+            assert_eq!(clean_song("a\\..\\b<>\"|?*"), "a-..-b------");
+        } else {
+            assert_eq!(clean_song("a\\..\\b<>\"|?*"), "a\\..\\b<>\"|?*");
+        }
         assert_eq!(clean_song(&"é".repeat(150)).chars().count(), 90);
         assert_eq!(clean_song(&"a".repeat(150)).chars().count(), 100);
     }

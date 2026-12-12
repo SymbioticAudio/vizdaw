@@ -6,8 +6,10 @@
 //! client (Task 4); key bindings over the registry (plan 4f); the
 //! Co-Producer socket's gate, command classes and never-replace path
 //! check (plan 8a, [`co_producer`]); starter project specs (plan 8e,
-//! [`starter`]).
-//! Platform-neutral Unix code: the app executes what needs its windows.
+//! [`starter`]). The socket is a Unix domain socket on Unix and an
+//! AF_UNIX socket on Windows ([`transport`]); its private folder is
+//! checked with `core-fsafe` on Windows.
+//! Platform-neutral code: the app executes what needs its windows.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 #![cfg_attr(
@@ -32,9 +34,12 @@ pub mod registry;
 pub mod request;
 pub mod server;
 pub mod starter;
+pub mod transport;
 pub mod wait;
 
 pub use error::{ControlError, ErrorCode};
 pub use protocol::{RawRequest, RequestId};
 pub use request::{Command, validate};
-pub use server::{Call, Config, Role, Server, StartError};
+#[cfg(windows)]
+pub use server::co_producer_socket_path_in;
+pub use server::{Call, Config, Role, Server, StartError, co_producer_socket_path};

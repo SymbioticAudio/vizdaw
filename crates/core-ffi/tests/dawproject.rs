@@ -396,7 +396,10 @@ fn snapshots_are_kept_and_save_prunes_to_ten() {
     let outside = dir.path().join("elsewhere.json");
     std::fs::write(&outside, b"{}").unwrap();
     let link_name = "0f8fad5b-d9cb-469f-a165-70867728950e.json";
-    std::os::unix::fs::symlink(&outside, scratch.join("Interchange").join(link_name)).unwrap();
+    if !common::test_symlink(&outside, scratch.join("Interchange").join(link_name)) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let newest: Vec<String> = {
         let mut v: Vec<(std::time::SystemTime, String)> = all
             .iter()
@@ -492,7 +495,10 @@ fn replacing_needs_replace() {
     let r = p.s.export_dawproject(req(p.seq, &dest));
     assert!(matches!(r, Err(VizError::Model { .. })), "{r:?}");
     let dangling = p.out.join("gone.dawproject");
-    std::os::unix::fs::symlink(p.out.join("nowhere"), &dangling).unwrap();
+    if !common::test_symlink(p.out.join("nowhere"), &dangling) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let r = p.s.export_dawproject(req(p.seq, &dangling));
     assert!(matches!(r, Err(VizError::Model { .. })), "{r:?}");
     assert!(std::fs::symlink_metadata(&dangling).is_ok());
@@ -906,6 +912,10 @@ fn a_failed_capture_writes_the_saved_settings() {
 
 /// Hostile requests are `Model`, never `Internal`, and write nothing.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "makes a FIFO with mkfifo and links to /dev/zero, which Windows lacks"
+)]
 fn hostile_requests() {
     let _g = serial();
     let p = project();
@@ -918,12 +928,18 @@ fn hostile_requests() {
             .success()
     );
     let lp = p.out.join("loop.dawproject");
-    std::os::unix::fs::symlink(&lp, &lp).unwrap();
+    if !common::test_symlink(&lp, &lp) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let folder = p.out.join("dir.dawproject");
     std::fs::create_dir(&folder).unwrap();
     // A device with the right extension: a link to /dev/zero.
     let device = p.out.join("zero.dawproject");
-    std::os::unix::fs::symlink("/dev/zero", &device).unwrap();
+    if !common::test_symlink("/dev/zero", &device) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let before = listing(&p.out);
     let long = format!("/{}.dawproject", "a/".repeat(2100));
     let paths: Vec<(String, &str)> = vec![
@@ -1423,6 +1439,7 @@ fn cancel_at_every_stage_leaves_media_unchanged() {
 /// is not a regular file and a URL each become an offline item with its
 /// region, listed.
 #[test]
+#[cfg_attr(windows, ignore = "makes a FIFO with mkfifo; Windows has no FIFOs")]
 fn missing_and_undecodable_audio_become_offline() {
     let _g = serial();
     let t = target();
@@ -1846,6 +1863,10 @@ fn import_busy_states_refuse() {
 /// and from the import, which may also fail its job with the reader's
 /// sentence; nothing is written.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "makes a FIFO with mkfifo and links to /dev/zero, which Windows lacks"
+)]
 fn import_hostile_requests() {
     let _g = serial();
     let t = target();
@@ -1860,11 +1881,17 @@ fn import_hostile_requests() {
             .success()
     );
     let lp = out.join("loop.dawproject");
-    std::os::unix::fs::symlink(&lp, &lp).unwrap();
+    if !common::test_symlink(&lp, &lp) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let folder = out.join("dir.dawproject");
     std::fs::create_dir(&folder).unwrap();
     let device = out.join("zero.dawproject");
-    std::os::unix::fs::symlink("/dev/zero", &device).unwrap();
+    if !common::test_symlink("/dev/zero", &device) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let long = format!("/{}.dawproject", "a/".repeat(2100));
     let paths: Vec<(String, &str)> = vec![
         (String::new(), "empty"),

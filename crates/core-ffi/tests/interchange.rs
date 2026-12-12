@@ -215,8 +215,14 @@ fn midi_file_info_refuses_hostile_paths() {
         .unwrap();
     let not_midi = write(dir.path(), "notes.mid", b"hello, this is text");
     let (a, b) = (dir.path().join("a.mid"), dir.path().join("b.mid"));
-    std::os::unix::fs::symlink(&b, &a).unwrap();
-    std::os::unix::fs::symlink(&a, &b).unwrap();
+    if !common::test_symlink(&b, &a) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
+    if !common::test_symlink(&a, &b) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let mut paths = vec![
         String::new(),
         "relative.mid".to_string(),
@@ -457,8 +463,14 @@ fn hostile_import_paths_are_refused() {
         .status()
         .is_ok_and(|s| s.success());
     let (a, b) = (p.join("a.mid"), p.join("b.mid"));
-    std::os::unix::fs::symlink(&b, &a).unwrap();
-    std::os::unix::fs::symlink(&a, &b).unwrap();
+    if !common::test_symlink(&b, &a) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
+    if !common::test_symlink(&a, &b) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let huge = p.join("huge.mid");
     std::fs::File::create(&huge)
         .unwrap()
@@ -558,7 +570,14 @@ fn hostile_export_paths_are_refused() {
     for target in [pkg.clone(), other.clone()] {
         let link = dir.path().join("link");
         let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        // Windows: a link to a folder is removed as a folder (the link
+        // only, never what it leads to).
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&link);
+        if !common::test_symlink(&target, &link) {
+            eprintln!("{}", common::NO_SYMLINK);
+            return;
+        }
         let r = s.export_midi(smf_req(seq, text(&link.join("x.mid"))));
         assert!(is_model(&r), "{target:?}: {r:?}");
         let r = s.export_midi_clip(clip_req(seq, vec![lane], text(&link.join("x.midi2"))));
@@ -1016,7 +1035,10 @@ fn clip_names_come_from_the_core() {
     assert!(r.taken.is_empty());
     // A file, and a dangling link, take their names.
     std::fs::write(dir.path().join(want[2]), b"mine").unwrap();
-    std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join(want[0])).unwrap();
+    if !common::test_symlink(dir.path().join("gone"), dir.path().join(want[0])) {
+        eprintln!("{}", common::NO_SYMLINK);
+        return;
+    }
     let r = names(all.clone(), dir.path());
     assert_eq!(r.taken, vec![want[0], want[2]]);
     // The names agree with the export's own refusal.
@@ -1057,5 +1079,42 @@ fn clip_names_come_from_the_core() {
     let r = s.export_midi_clip_names(clip_req(9_999, all, text(dir.path())));
     assert!(matches!(r, Err(VizError::Model { .. })), "{r:?}");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
+    s.close().unwrap();
+}
+
+/// A track named `a\..\..\x` (on Windows a path out of the folder) gets
+/// its clip inside the chosen folder, and nothing is written beside it.
+#[test]
+fn a_clip_named_like_a_path_stays_in_its_folder() {
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("deep").join("clips");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut b = Builder::new();
+    let (seq, one) = b.sequence("S", "a\\..\\..\\x", None).unwrap();
+    let two = b.lane(seq, "Two", None).unwrap();
+    for l in [one, two] {
+        b.notes(seq, l, &[(0, 60, 0x8000, Q)]).unwrap();
+    }
+    let s = Session::from_document(b.finish()).unwrap();
+    let id = s
+        .export_midi_clip(clip_req(seq.0, vec![one.0, two.0], text(&folder)))
+        .unwrap();
+    assert_eq!(wait_job(&s, id).state, JobStateRow::Done);
+    let mut names: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    #[cfg(windows)]
+    assert_eq!(names, ["01 a-..-..-x.midi2", "02 Two.midi2"]);
+    #[cfg(unix)]
+    assert_eq!(names, ["01 a\\..\\..\\x.midi2", "02 Two.midi2"]);
+    // Nothing beside the folder or above it.
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("deep")).unwrap().count(),
+        1
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     s.close().unwrap();
 }

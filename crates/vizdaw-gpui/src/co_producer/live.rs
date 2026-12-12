@@ -203,7 +203,9 @@ pub fn server_path() -> PathBuf {
         .ok()
         .or_else(|| std::env::args_os().next().map(PathBuf::from))
         .unwrap_or_default();
-    exe.parent().unwrap_or(Path::new("")).join("vizdaw-mcp")
+    exe.parent()
+        .unwrap_or(Path::new(""))
+        .join(format!("vizdaw-mcp{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// The open songs' sessions, while [`with_stand_ins`] runs: the stand-in

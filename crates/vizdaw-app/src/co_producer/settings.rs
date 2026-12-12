@@ -1,8 +1,11 @@
 //! Settings › Co-Producer's switch (Swift `CoProducerSettings.swift`,
 //! `SupportFolder.swift`): off unless the composer turned it on, a
 //! preference of this computer. On, the app listens on
-//! `<support>/co-producer.sock` for `vizdaw-mcp`; off, there is no socket,
-//! and `<support>/co-producer.off` tells `vizdaw-mcp` why it cannot connect.
+//! `<support>/co-producer.sock` (on Windows
+//! `%LOCALAPPDATA%\VizDAW\control\co-producer.sock`, see
+//! `core_control::co_producer_socket_path`) for `vizdaw-mcp`; off, there
+//! is no socket, and `<support>/co-producer.off` tells `vizdaw-mcp` why it
+//! cannot connect.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -132,9 +135,11 @@ impl CoProducerSettings {
         &self.support_dir
     }
 
-    /// The socket's path.
-    pub fn socket_path(&self) -> PathBuf {
-        self.support_dir.join(SOCKET_NAME)
+    /// The socket's path (`core_control::co_producer_socket_path`):
+    /// `<support>/co-producer.sock`, on Windows a private folder under
+    /// `%LOCALAPPDATA%`, which this makes if missing.
+    pub fn socket_path(&self) -> std::io::Result<PathBuf> {
+        core_control::co_producer_socket_path(&self.support_dir)
     }
 
     /// The sentence for the switch as it is.
@@ -179,8 +184,11 @@ impl CoProducerSettings {
     fn turn_on(&mut self, prefs: &mut Prefs) {
         self.identities.clear();
         self.sink.mark_off(false);
-        let path = self.socket_path();
-        if let Some(why) = self.sink.start(&path) {
+        let started = match self.socket_path() {
+            Ok(path) => self.sink.start(&path),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = started {
             self.problem = Some(format!("Co-Producer could not start: {why}"));
             self.on = false;
             self.sink.mark_off(true);
@@ -312,31 +320,71 @@ impl CoProducerSettings {
 /// The support folder as `vizdaw-mcp` finds it, so the socket and the
 /// screenshots it reads are where it looks: `VIZDAW_SUPPORT_DIR` when set
 /// (None unless absolute), else `$HOME/Library/Application Support/VizDAW`
-/// on macOS and `$HOME/.local/share/vizdaw` elsewhere (None unless `HOME`
-/// is absolute).
+/// on macOS, `%APPDATA%\VizDAW` on Windows (`core_fsafe::roaming_app_data`;
+/// None, with a line on stderr, when it cannot be found) and
+/// `$HOME/.local/share/vizdaw` elsewhere (None unless `HOME` is absolute).
+/// On Windows only `VIZDAW_SUPPORT_DIR` comes from `env`: the default comes
+/// from the process environment through `core_fsafe` (its
+/// `VIZDAW_ROAMING_APP_DATA` override or the known folder), not from `env`.
 pub fn support_path(env: &HashMap<String, String>) -> Option<PathBuf> {
     if let Some(d) = env.get("VIZDAW_SUPPORT_DIR") {
         return Path::new(d).is_absolute().then(|| PathBuf::from(d));
     }
-    let home = Path::new(env.get("HOME")?);
-    if !home.is_absolute() {
-        return None;
+    #[cfg(windows)]
+    {
+        // Roaming: the Co-Producer's settings and approvals follow the
+        // user. Its socket is not here (the local `control` folder).
+        match core_fsafe::roaming_app_data() {
+            Ok(d) => Some(d.join("VizDAW")),
+            Err(e) => {
+                eprintln!("VizDAW: no Co-Producer support folder: {e}");
+                None
+            }
+        }
     }
-    Some(if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/VizDAW")
-    } else {
-        home.join(".local/share/vizdaw")
-    })
+    #[cfg(not(windows))]
+    {
+        let home = Path::new(env.get("HOME")?);
+        if !home.is_absolute() {
+            return None;
+        }
+        Some(if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/VizDAW")
+        } else {
+            home.join(".local/share/vizdaw")
+        })
+    }
 }
 
 /// Makes `dir` (creating it) mode 0700 when this user owns it; else the
-/// reason.
+/// reason. On Windows a folder it makes gets a protected access list for
+/// this user only ([`core_fsafe::create_private_dir`]); one that was
+/// there must be this user's, and is narrowed to the same list
+/// ([`core_fsafe::make_private_dir`]).
 pub fn make_private(dir: &Path) -> Option<String> {
     let io = |e: std::io::Error| {
         error_message(&VizError::Io {
             message: e.to_string(),
         })
     };
+    #[cfg(windows)]
+    {
+        if let Err(e) = core_fsafe::create_private_dir(dir) {
+            return Some(io(e));
+        }
+        match core_fsafe::make_private_dir(dir) {
+            Ok(()) => {}
+            Err(core_fsafe::PrivateError::WrongOwner) => {
+                return Some(format!(
+                    "the folder {} belongs to another user",
+                    dir.display()
+                ));
+            }
+            Err(core_fsafe::PrivateError::Io(e)) => return Some(io(e)),
+            Err(e) => return Some(io(std::io::Error::other(format!("{} {e}", dir.display())))),
+        }
+    }
+    #[cfg(not(windows))]
     if let Err(e) = std::fs::create_dir_all(dir) {
         return Some(io(e));
     }

@@ -69,7 +69,7 @@ impl PendingFile {
     /// `replace`, else only if the name is still free.
     pub fn commit(mut self) -> Result<PathBuf, IoError> {
         let r = if self.replace {
-            std::fs::rename(&self.partial, &self.dest)
+            core_media::import::rename_replace(&self.partial, &self.dest)
         } else {
             core_media::import::rename_excl(&self.partial, &self.dest)
         };
@@ -103,8 +103,9 @@ impl Drop for PendingFile {
 }
 
 /// Whether `p` is one plain name: not empty, no separator, not `.` or
-/// `..`, not absolute.
-fn one_component(p: &Path) -> bool {
+/// `..`, not absolute. (On Windows `\` is a separator too.) A file named
+/// by it lands in the folder it is joined to, never elsewhere.
+pub fn one_component(p: &Path) -> bool {
     let mut c = p.components();
     matches!(
         (c.next(), c.next()),

@@ -222,9 +222,23 @@ fn refuse(path: &Path, reason: &str) -> ControlError {
 }
 
 /// Whether `path` is its own components joined again: no trailing `/`,
-/// no `.` part and no doubled `/`.
+/// no `.` part and no doubled `/`. On Windows `/` and `\` are both
+/// separators, so `C:/a/b` is as normal as `C:\a\b`.
 pub fn is_normal(path: &Path) -> bool {
-    path.as_os_str() == path.components().collect::<PathBuf>().as_os_str()
+    let joined = path.components().collect::<PathBuf>();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let (slash, back) = (u16::from(b'/'), u16::from(b'\\'));
+        path.as_os_str()
+            .encode_wide()
+            .map(|u| if u == slash { back } else { u })
+            .eq(joined.as_os_str().encode_wide())
+    }
+    #[cfg(not(windows))]
+    {
+        path.as_os_str() == joined.as_os_str()
+    }
 }
 
 /// Whether a component names a `.vizdaw` package, ignoring case as APFS does.

@@ -208,9 +208,32 @@ pub(crate) fn load(plugin: &Plugin, class_id: &[u8; 16], bytes: &[u8]) -> Result
 mod tests {
     use super::*;
 
-    const CID: [u8; 16] = [
-        0x56, 0x49, 0x5A, 0x44, 0x56, 0x53, 0x54, 0x33, 0x7E, 0x57, 0, 0, 0xAB, 0xCD, 0, 1,
-    ];
+    /// Class `56495A44565354337E570000ABCD0001` in this platform's layout,
+    /// as a plug-in makes it (`INLINE_UID`): these bytes in order on macOS
+    /// and Linux, a COM GUID on Windows.
+    const CID: [u8; 16] = {
+        let uid = vst3::uid(0x5649_5A44, 0x5653_5433, 0x7E57_0000, 0xABCD_0001);
+        let mut cid = [0u8; 16];
+        let mut i = 0;
+        while i < 16 {
+            cid[i] = uid[i] as u8;
+            i += 1;
+        }
+        cid
+    };
+
+    #[test]
+    fn cid_is_the_ordered_bytes_off_windows() {
+        if cfg!(not(windows)) {
+            assert_eq!(
+                CID,
+                [
+                    0x56, 0x49, 0x5A, 0x44, 0x56, 0x53, 0x54, 0x33, 0x7E, 0x57, 0, 0, 0xAB, 0xCD,
+                    0, 1
+                ]
+            );
+        }
+    }
 
     fn put_i64(b: &mut [u8], at: usize, v: i64) {
         b[at..at + 8].copy_from_slice(&v.to_le_bytes());

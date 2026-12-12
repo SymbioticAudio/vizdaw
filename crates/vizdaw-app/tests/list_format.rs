@@ -2,7 +2,8 @@
 //! and key names.
 
 use vizdaw_app::list::{
-    Bbu, Bend14, DurationText, KeyName, PitchName, Smpte, Value7, Velocity7, parse_position,
+    Bbu, Bend14, DurationText, KeyName, PitchName, Smpte, Value7, ValueResolution, Velocity7,
+    parse_position,
 };
 use vizdaw_ffi::events::MeterEntryRow;
 
@@ -173,4 +174,40 @@ fn smpte_every_frame_round_trips() {
             assert!(s.is_some_and(|s| Smpte::text(s, fps) == t), "{fps} {n} {t}");
         }
     }
+}
+
+#[test]
+fn value_resolution_reads_and_writes_both_ranges() {
+    use ValueResolution::{Full, Midi1};
+    assert_eq!(Midi1.velocity(0x8000), 64);
+    assert_eq!(Full.velocity(0x8123), 0x8123);
+    assert_eq!(Full.velocity_up(65535), 0xFFFF);
+    assert_eq!(Full.value(i64::from(u32::MAX)), 4_294_967_295);
+    assert_eq!(Full.bend(0x8000_0000), 0);
+    assert_eq!(Full.bend(0), -2_147_483_648);
+    assert_eq!(Full.bend_up(2_147_483_647), u32::MAX);
+    assert_eq!(Midi1.bend_up(0), Bend14::up(0));
+    assert_eq!(Full.value_up(-1), 0);
+    assert_eq!(Full.velocity_up(70000), 0xFFFF);
+    assert_eq!(Full.value_up(i64::MAX), u32::MAX);
+    assert_eq!(Full.bend_up(i64::MIN), 0);
+    assert_eq!(Full.bend_up(i64::MAX), u32::MAX);
+    assert_eq!(Midi1.value_up(200), Value7::up(127));
+    assert_eq!(Full.velocity_range(), (0, 65535));
+    assert_eq!(Full.value_range(), (0, 4_294_967_295));
+    assert_eq!(Full.bend_range(), (-2_147_483_648, 2_147_483_647));
+    assert_eq!(Midi1.bend_range(), (-8192, 8191));
+    assert_eq!(Midi1.title(), "MIDI 1.0 (0\u{2013}127)");
+    assert_eq!(Full.title(), "Full Resolution");
+    assert_eq!(vizdaw_app::list::VALUE_RESOLUTION, "Value Resolution");
+    assert_eq!(ValueResolution::ALL, [Midi1, Full]);
+    assert_eq!(Full.velocity_up(0), 0);
+    assert_eq!(Full.velocity_up(65535), 0xFFFF);
+    assert_eq!(Full.value_up(0), 0);
+    assert_eq!(Full.value_up(i64::from(u32::MAX)), u32::MAX);
+    assert_eq!(Full.bend(i64::from(u32::MAX)), 2_147_483_647);
+    assert_eq!(Full.bend_up(-2_147_483_648), 0);
+    assert_eq!(Full.bend_up(0), 0x8000_0000);
+    assert_eq!(serde_json::to_string(&Full).unwrap(), "\"full\"");
+    assert_eq!(ValueResolution::default(), Midi1);
 }

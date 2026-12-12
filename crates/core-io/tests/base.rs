@@ -1,3 +1,5 @@
+mod common;
+
 use core_io::IoError;
 use core_io::limits::Limits;
 use core_io::read::read_regular;
@@ -448,6 +450,15 @@ fn summary_line_counts_audio_files_after_tracks() {
 fn free_folder_numbers_past_anything_taken() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path();
+    // One case is a link: without the privilege to make one, skip.
+    #[cfg(windows)]
+    {
+        if !common::test_symlink("nowhere", p.join("link-probe")) {
+            eprintln!("{}", common::NO_SYMLINK);
+            return;
+        }
+        std::fs::remove_file(p.join("link-probe")).unwrap();
+    }
     let name = "Song for another DAW";
     assert_eq!(free_folder(p, name).unwrap(), p.join(name));
     // An undotted "<name>.partial" is someone else's: it does not count.
@@ -457,7 +468,7 @@ fn free_folder_numbers_past_anything_taken() {
     let taken: [&dyn Fn(&std::path::Path); 4] = [
         &|q| std::fs::create_dir(q.join(name)).unwrap(),
         &|q| std::fs::write(q.join(name), b"x").unwrap(),
-        &|q| std::os::unix::fs::symlink(q.join("nowhere"), q.join(name)).unwrap(),
+        &|q| assert!(common::test_symlink(q.join("nowhere"), q.join(name))),
         &|q| {
             let stale = core_media::export::partial_path(&q.join(name));
             std::fs::create_dir(stale).unwrap();
@@ -562,4 +573,29 @@ fn folder_names_are_one_plain_name() {
     }
     // Nothing was made beside or above.
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+}
+
+/// Windows: a replacing commit moves the partial over the old file through
+/// the write-through move (`import::rename_replace`); a partial that is
+/// gone by the commit is an I/O error naming the destination, which stays
+/// as it was. No test can show the move survives a power cut: that is a
+/// lab check.
+#[cfg(windows)]
+#[test]
+fn a_windows_replacing_commit_uses_the_write_through_move() {
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("x.mid");
+    let partial = d.path().join(".x.mid.partial");
+    std::fs::write(&dest, b"old").unwrap();
+    let pending = write_partial(&dest, b"new", true).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+    assert_eq!(pending.commit().unwrap(), dest);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    assert!(!partial.exists());
+
+    let pending = write_partial(&dest, b"newer", true).unwrap();
+    std::fs::remove_file(&partial).unwrap();
+    let e = pending.commit().unwrap_err();
+    assert!(matches!(&e, IoError::Io(m) if m.contains("x.mid")), "{e:?}");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
 }

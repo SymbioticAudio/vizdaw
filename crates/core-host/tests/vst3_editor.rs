@@ -1,8 +1,9 @@
 //! VST3 editors (host track H2 Task 1), driven through the test VST3's
 //! headless view (Test View; it never touches its parent, so no display is
 //! needed). `PluginEditor` sizes are logical points everywhere: on Linux
-//! the host sends the window's scale before `attached` and converts the
-//! view's physical pixels; macOS views work in points and get no scale.
+//! and Windows the host sends the window's scale before `attached` and
+//! converts the view's physical pixels; macOS views work in points and get
+//! no scale.
 //! The view's counters (`Vst3Probe::view`) say what the host did, in
 //! order.
 
@@ -22,8 +23,8 @@ const SCALE: f64 = 2.0;
 /// `kResultTrue`.
 const TRUE: i64 = 0;
 
-/// Physical pixels per point the view works in: the scale on Linux, 1 on
-/// macOS (points).
+/// Physical pixels per point the view works in: the scale on Linux and
+/// Windows, 1 on macOS (points).
 fn api_scale(scale: f64) -> f64 {
     if cfg!(target_os = "macos") {
         1.0
@@ -92,7 +93,7 @@ fn a_view_that_supports_no_platform_type_is_no_editor() {
 }
 
 #[test]
-fn the_editor_opens_at_its_size_in_points_with_the_scale_before_attached_on_linux_only() {
+fn the_editor_opens_at_its_size_in_points_with_the_scale_before_attached_on_linux_and_windows() {
     let (pv, mut p, size) = opened(0, (0, 0), SCALE);
     assert_eq!(size, BASE_SIZE, "points");
     let v = pv.probe.view();
@@ -105,7 +106,12 @@ fn the_editor_opens_at_its_size_in_points_with_the_scale_before_attached_on_linu
         assert_eq!(v.scales, 0, "points: no content scale");
         assert_eq!(v.scaled_first, 0);
     } else {
-        assert_eq!(v.platform, vst3_platform::X11);
+        let want = if cfg!(windows) {
+            vst3_platform::HWND
+        } else {
+            vst3_platform::X11
+        };
+        assert_eq!(v.platform, want);
         assert_eq!(v.scale, SCALE);
         assert_eq!(v.scaled_first, 1, "the scale came before attached");
     }

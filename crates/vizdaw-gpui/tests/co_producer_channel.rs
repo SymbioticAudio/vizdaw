@@ -43,6 +43,21 @@ use vizdaw_ffi::{CoProducerPluginRow, CoProducerPluginsRow, ReportRow};
 use vizdaw_gpui::AppState;
 use vizdaw_gpui::control::{self, CallSource, SourceTag, co_producer};
 
+/// An absolute path: on Windows a drive letter in front, so the checks
+/// that want an absolute path accept it.
+#[cfg(windows)]
+macro_rules! abs {
+    ($p:literal) => {
+        concat!("C:", $p)
+    };
+}
+#[cfg(not(windows))]
+macro_rules! abs {
+    ($p:literal) => {
+        $p
+    };
+}
+
 /// 2026-11-16 12:00 UTC.
 const NOW_MS: u64 = 1_794_830_400_000;
 
@@ -1085,7 +1100,7 @@ fn stems_plan(folder: &str) -> ExportPlanRow {
 #[gpui::test]
 fn export_runs_the_planned_command(cx: &mut TestAppContext) {
     let r = rig(cx);
-    let folder = "/Users/x/Exports/Song — Stems — 2026-11-14";
+    let folder = abs!("/Users/x/Exports/Song — Stems — 2026-11-14");
     r.f.set_export_plan(Some(stems_plan(folder)));
     r.f.script_job(JobScript::done().steps(&[0.5]).bounce(BounceResultRow {
         files: vec![
@@ -1121,7 +1136,7 @@ fn export_runs_the_planned_command(cx: &mut TestAppContext) {
 #[gpui::test]
 fn export_of_a_dawproject_answers_its_report(cx: &mut TestAppContext) {
     let r = rig(cx);
-    let folder = "/tmp/Song — DAWproject — 2026-11-14";
+    let folder = abs!("/tmp/Song — DAWproject — 2026-11-14");
     let file = format!("{folder}/Song.dawproject");
     r.f.set_export_plan(Some(ExportPlanRow {
         folder: folder.into(),
@@ -1153,13 +1168,16 @@ fn written_files_are_recorded(cx: &mut TestAppContext) {
     let r = rig(cx);
     // An outward `command.run`: the job's files, not its `path`.
     r.f.script_job(JobScript::done().steps(&[0.5]).bounce(BounceResultRow {
-        files: vec![bounced("/tmp/out/A.wav"), bounced("/tmp/out/A.wav")],
+        files: vec![
+            bounced(abs!("/tmp/out/A.wav")),
+            bounced(abs!("/tmp/out/A.wav")),
+        ],
         media: vec![],
     }));
     let t = r.send(
         cx,
         "command.run",
-        json!({ "id": "file.bounce", "params": { "source": "stems", "strips": "1", "path": "/tmp/out" } }),
+        json!({ "id": "file.bounce", "params": { "source": "stems", "strips": "1", "path": abs!("/tmp/out") } }),
     );
     assert!(
         !r.f.calls()
@@ -1175,7 +1193,10 @@ fn written_files_are_recorded(cx: &mut TestAppContext) {
             .into_iter()
             .filter(|c| c.starts_with("co_producer_file"))
             .collect();
-    assert_eq!(files, vec!["co_producer_file(/tmp/out/A.wav)".to_owned()]);
+    assert_eq!(
+        files,
+        vec![format!("co_producer_file({})", abs!("/tmp/out/A.wav"))]
+    );
     // Once only.
     let doc = r.doc;
     cx.update(|cx| co_producer::job_ended(doc, 1, cx));
@@ -1193,7 +1214,7 @@ fn written_files_are_recorded(cx: &mut TestAppContext) {
     let _ = r.run(
         cx,
         "file.bounce",
-        json!({ "source": "mix", "path": "/tmp/c.wav" }),
+        json!({ "source": "mix", "path": abs!("/tmp/c.wav") }),
     );
     assert!(
         !r.f.calls()
@@ -1223,7 +1244,7 @@ fn a_refused_plan_runs_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_refused_export_leaves_no_folder(cx: &mut TestAppContext) {
     let r = rig(cx);
-    let folder = "/tmp/Song — Stems — 2026-11-14";
+    let folder = abs!("/tmp/Song — Stems — 2026-11-14");
     r.f.set_export_plan(Some(stems_plan(folder)));
     r.f.fail_next("bounce", busy("A bounce is running."));
     let e = err(r.call(cx, "co_producer.export", json!({ "what": "stems" })));
@@ -1265,7 +1286,7 @@ fn an_export_while_recording_plans_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_sheets_for_chores(cx: &mut TestAppContext) {
     let r = rig(cx);
-    let folder = "/tmp/Song — Stems — 2026-11-14";
+    let folder = abs!("/tmp/Song — Stems — 2026-11-14");
     r.f.set_export_plan(Some(stems_plan(folder)));
     r.f.script_job(JobScript::failed("disk full").steps(&[0.5]));
     let t = r.send(cx, "co_producer.export", json!({ "what": "stems" }));
@@ -1341,7 +1362,7 @@ fn idle_tidy_ends_only_idle_requests(cx: &mut TestAppContext) {
 #[gpui::test]
 fn alerts_are_the_calls_failure(cx: &mut TestAppContext) {
     let r = rig(cx);
-    let folder = "/tmp/Song — Stems — 2026-11-14";
+    let folder = abs!("/tmp/Song — Stems — 2026-11-14");
     r.f.set_export_plan(Some(stems_plan(folder)));
     cx.update(|cx| {
         AppState::global(cx).update(cx, |s, _| {
@@ -1826,11 +1847,16 @@ fn only_the_developer_channel_sets_channel_on(cx: &mut TestAppContext) {
 
 /// The switch really listens: a socket at the path while on, gone when
 /// off; a path it cannot use is a real failure.
+#[cfg_attr(
+    windows,
+    ignore = "the Windows server refuses a temp folder that is open to other users"
+)]
 #[gpui::test]
 fn the_switch_starts_a_real_server(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("co").join("co-producer.sock");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(
         path.parent().unwrap(),
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
@@ -2009,7 +2035,7 @@ fn the_rescue_message_is_no_jobs_answer(cx: &mut TestAppContext) {
     use vizdaw_app::alerts::AlertItem;
     use vizdaw_app::document::RECOVERY_TITLE;
     let r = rig(cx);
-    r.f.set_export_plan(Some(stems_plan("/tmp/Song — Stems — 2026-11-14")));
+    r.f.set_export_plan(Some(stems_plan(abs!("/tmp/Song — Stems — 2026-11-14"))));
     let titles = |cx: &mut TestAppContext| -> Vec<String> {
         cx.update(|cx| {
             AppState::global(cx)

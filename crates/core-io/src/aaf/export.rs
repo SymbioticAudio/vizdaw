@@ -2088,6 +2088,26 @@ fn percent_encode(path: &str) -> String {
     out
 }
 
+/// The absolute folder `p` as a `file://` URL's path: percent-encoded,
+/// `/`-separated. On Windows a drive path `C:\a b` is `/C:/a%20b`
+/// (`file:///C:/a%20b`, RFC 8089).
+fn url_path(p: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if let ([d, b':'], Some(rest)) = (s.as_bytes().get(..2).unwrap_or_default(), s.get(2..))
+            && d.is_ascii_alphabetic()
+        {
+            return format!("/{}:{}", char::from(*d), percent_encode(rest));
+        }
+        percent_encode(&s)
+    }
+    #[cfg(not(windows))]
+    {
+        percent_encode(&p.to_string_lossy())
+    }
+}
+
 /// The export folder `dest` will be in once committed: its folder (made
 /// absolute), a staging name `.<name>.partial` read as `<name>`.
 fn final_folder(dest: &Path) -> Option<PathBuf> {
@@ -2105,7 +2125,7 @@ fn final_folder(dest: &Path) -> Option<PathBuf> {
 /// The store with an absolute `file://` locator before each relative one
 /// (external audio); `None` when there is none.
 fn absolute_locators(s: &Store, dest: &Path) -> Option<Store> {
-    let base = percent_encode(&final_folder(dest)?.to_string_lossy());
+    let base = url_path(&final_folder(dest)?);
     let sep = if base.ends_with('/') { "" } else { "/" };
     let mut out = s.clone();
     let mut changed = false;

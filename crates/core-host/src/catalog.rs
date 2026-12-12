@@ -211,19 +211,32 @@ impl Catalog {
     }
 
     /// `~/Library/Application Support/VizDAW/plugins.json` on macOS;
-    /// `$XDG_DATA_HOME/vizdaw/plugins.json` (or `~/.local/share/…`)
-    /// elsewhere.
-    pub fn default_path() -> PathBuf {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/VizDAW/plugins.json")
-        } else {
-            std::env::var_os("XDG_DATA_HOME")
+    /// `%LOCALAPPDATA%\VizDAW\plugins.json` on Windows (an error when that
+    /// folder cannot be found); `$XDG_DATA_HOME/vizdaw/plugins.json` (or
+    /// `~/.local/share/…`) elsewhere.
+    pub fn default_path() -> std::io::Result<PathBuf> {
+        #[cfg(windows)]
+        {
+            // Local, not roaming: the catalog lists this machine's
+            // plug-in files, and it is the app's catalog too (core-ffi's
+            // support folder is local).
+            Ok(core_fsafe::local_app_data()?
+                .join("VizDAW")
+                .join("plugins.json"))
+        }
+        #[cfg(not(windows))]
+        {
+            let home = std::env::var_os("HOME")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".local/share"))
-                .join("vizdaw/plugins.json")
+                .unwrap_or_default();
+            Ok(if cfg!(target_os = "macos") {
+                home.join("Library/Application Support/VizDAW/plugins.json")
+            } else {
+                std::env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".local/share"))
+                    .join("vizdaw/plugins.json")
+            })
         }
     }
 

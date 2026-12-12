@@ -2,9 +2,9 @@
 
 use crate::error::ControlError;
 use crate::protocol::{RequestId, read_reply, request_line};
+use crate::transport::Stream;
 use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
@@ -46,15 +46,15 @@ pub struct SendError {
 
 /// One connection.
 pub struct Client {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+    reader: BufReader<Stream>,
+    writer: Stream,
     next: i64,
 }
 
 impl Client {
     /// Connects to the socket at `path`.
     pub fn connect(path: &Path) -> io::Result<Client> {
-        let writer = UnixStream::connect(path)?;
+        let writer = Stream::connect(path)?;
         let reader = BufReader::new(writer.try_clone()?);
         Ok(Client {
             reader,
@@ -124,7 +124,11 @@ impl Client {
         id: &RequestId,
         timeout: Duration,
     ) -> Result<Value, CallError> {
-        self.writer
+        // On the handle that reads: on Windows a clone (`WSADuplicateSocket`)
+        // does not share the other handle's timeouts. On Unix both are one
+        // socket.
+        self.reader
+            .get_ref()
             .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
             .map_err(CallError::Io)?;
         loop {

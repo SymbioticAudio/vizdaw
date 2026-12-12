@@ -2,6 +2,8 @@
 //! command classes, the allow-list, plans, tokens, request names, the
 //! never-replace path check and the filtered `commands.list`.
 
+mod support;
+
 use core_control::co_producer::{
     self, MAX_PLAN, Output, PREVIEWABLE, Planned, admit, canonical, check_output, effective_class,
     output,
@@ -16,7 +18,11 @@ fn req(cmd: &str, params: Value) -> RawRequest {
     RawRequest {
         id: RequestId::Num(1),
         cmd: cmd.into(),
-        params: params.as_object().cloned().unwrap_or_default(),
+        // Windows: the tests' Unix-style absolute paths, on drive C:.
+        params: support::native_paths(params)
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 
@@ -865,16 +871,21 @@ fn assert_refused(path: &Path, rule: Output) {
 
 #[test]
 fn outward_paths_never_replace() {
-    use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let mid = Output::NewFile(&["mid"]);
     let existing = dir.join("old.mid");
     std::fs::write(&existing, b"MThd").unwrap();
     let link = dir.join("link.mid");
-    symlink(&existing, &link).unwrap();
+    if !support::test_symlink(&existing, &link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let dangling = dir.join("dangling.mid");
-    symlink(dir.join("nowhere.mid"), &dangling).unwrap();
+    if !support::test_symlink(dir.join("nowhere.mid"), &dangling) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let folder = dir.join("folder.mid");
     std::fs::create_dir(&folder).unwrap();
     std::fs::create_dir(dir.join("a")).unwrap();
@@ -883,9 +894,15 @@ fn outward_paths_never_replace() {
     let upper = dir.join("Other.VIZDAW");
     std::fs::create_dir(&upper).unwrap();
     let into_package = dir.join("x");
-    symlink(&package, &into_package).unwrap();
+    if !support::test_symlink(&package, &into_package) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let dir_link = dir.join("dirlink");
-    symlink(dir, &dir_link).unwrap();
+    if !support::test_symlink(dir, &dir_link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     for p in [
         existing.clone(),
         link,
@@ -974,7 +991,10 @@ fn outward_paths_never_replace() {
     // "already there" check, since a final `/` or `/.` makes the system
     // follow a link (a dangling one into a package, or a folder link).
     let pkg_target = dir.join("pkg_dangle.mid");
-    symlink(package.join("target.mid"), &pkg_target).unwrap();
+    if !support::test_symlink(package.join("target.mid"), &pkg_target) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let with = |p: &Path, tail: &str| std::path::PathBuf::from(format!("{}{tail}", p.display()));
     for (p, rule) in [
         (with(&pkg_target, "/"), mid),
@@ -1213,7 +1233,6 @@ fn export(params: Value) -> Result<(), ControlError> {
 
 #[test]
 fn export_folder_parent_is_checked() {
-    use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let plain = dir.join("Exports");
@@ -1221,13 +1240,19 @@ fn export_folder_parent_is_checked() {
     let file = dir.join("a.txt");
     std::fs::write(&file, b"x").unwrap();
     let link = dir.join("link");
-    symlink(&plain, &link).unwrap();
+    if !support::test_symlink(&plain, &link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let package = dir.join("X.vizdaw");
     std::fs::create_dir_all(package.join("Media")).unwrap();
     let upper = dir.join("x.VIZDAW");
     std::fs::create_dir_all(upper.join("sub")).unwrap();
     let linked_parent = dir.join("up");
-    symlink(&upper, &linked_parent).unwrap();
+    if !support::test_symlink(&upper, &linked_parent) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let s = |p: &Path| p.to_str().unwrap().to_string();
     for (parent, reason) in [
         ("Exports".to_string(), "absolute"),
@@ -1409,12 +1434,7 @@ fn new_calls_refuse_hostile_input() {
 fn new_calls_only_on_the_co_producer_socket() {
     use core_control::client::{CallError, Client};
     use core_control::server::{Config, Server};
-    use std::os::unix::fs::PermissionsExt;
-    let d = tempfile::Builder::new()
-        .prefix("vzc")
-        .tempdir_in("/tmp")
-        .unwrap();
-    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let d = private_tmp();
     let sock = d.path().join("ctl").join("s.sock");
     let dev = Server::start(&sock, Config::default()).unwrap();
     let mut c = Client::connect(&sock).unwrap();
@@ -1436,11 +1456,12 @@ fn new_calls_only_on_the_co_producer_socket() {
 }
 
 /// Plan 8b Task 6 (Ruling 11): a fake peer hook for the server.
-fn fake_peer(_fd: std::os::fd::RawFd) -> Option<[u32; 8]> {
+fn fake_peer(_fd: core_control::transport::RawPeer) -> Option<[u32; 8]> {
     Some([1, 2, 3, 4, 5, 6, 7, 8])
 }
 
 /// A private socket folder under `/tmp`, as `server.rs`'s tests make.
+#[cfg(unix)]
 fn private_tmp() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let d = tempfile::Builder::new()
@@ -1451,11 +1472,20 @@ fn private_tmp() -> tempfile::TempDir {
     d
 }
 
+/// A short folder under the temporary folder, as `server.rs`'s tests
+/// make; the server makes its socket's directory private in it.
+#[cfg(windows)]
+fn private_tmp() -> tempfile::TempDir {
+    let d = tempfile::Builder::new().prefix("vzc").tempdir().unwrap();
+    core_fsafe::make_private_dir(d.path()).unwrap();
+    d
+}
+
 /// Sends one `co_producer.status` on `stream` and answers it from
 /// `server`; returns the call the app saw.
 fn one_call(
     server: &core_control::server::Server,
-    stream: &mut std::os::unix::net::UnixStream,
+    stream: &mut core_control::transport::Stream,
 ) -> core_control::server::Call {
     use std::io::{BufRead, BufReader, Write};
     let line =
@@ -1484,7 +1514,7 @@ fn one_call(
 #[test]
 fn the_peer_reaches_every_call() {
     use core_control::server::{Config, Role, Server};
-    use std::os::unix::net::UnixStream;
+    use core_control::transport::Stream;
     let d = private_tmp();
     let sock = d.path().join("ctl").join("s.sock");
     let server = Server::start(
@@ -1496,13 +1526,13 @@ fn the_peer_reaches_every_call() {
         },
     )
     .unwrap();
-    let mut first = UnixStream::connect(&sock).unwrap();
+    let mut first = Stream::connect(&sock).unwrap();
     let a = one_call(&server, &mut first);
     let b = one_call(&server, &mut first);
     assert_eq!(a.audit_token, Some([1, 2, 3, 4, 5, 6, 7, 8]));
     assert_eq!(b.audit_token, a.audit_token);
     assert_eq!(a.conn, b.conn, "one connection, one number");
-    let mut second = UnixStream::connect(&sock).unwrap();
+    let mut second = Stream::connect(&sock).unwrap();
     let c = one_call(&server, &mut second);
     assert_ne!(c.conn, a.conn, "a new connection, a new number");
     assert_eq!(c.audit_token, a.audit_token);
@@ -1520,7 +1550,7 @@ fn the_peer_reaches_every_call() {
     )
     .unwrap();
     assert!(Config::default().peer.is_none());
-    let mut s = UnixStream::connect(&sock).unwrap();
+    let mut s = Stream::connect(&sock).unwrap();
     assert_eq!(one_call(&server, &mut s).audit_token, None);
 }
 
@@ -2113,7 +2143,6 @@ fn chore_export(params: Value) -> Result<(), ControlError> {
 
 #[test]
 fn export_refuses_hostile_input() {
-    use std::os::unix::fs::symlink;
     for (params, sentence) in [
         (
             json!({"what": "selection"}),
@@ -2167,7 +2196,10 @@ fn export_refuses_hostile_input() {
     let file = dir.join("a.txt");
     std::fs::write(&file, b"x").unwrap();
     let link = dir.join("link");
-    symlink(&plain, &link).unwrap();
+    if !support::test_symlink(&plain, &link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let package = dir.join("X.vizdaw");
     std::fs::create_dir_all(package.join("Media")).unwrap();
     let s = |p: &Path| p.to_str().unwrap().to_string();
@@ -3404,7 +3436,7 @@ fn fixes_commands_refuse_hostile_input() {
 /// returns the call the app saw.
 fn app_sees(
     server: &core_control::server::Server,
-    stream: &mut std::os::unix::net::UnixStream,
+    stream: &mut core_control::transport::Stream,
     cmd: &str,
     params: Value,
 ) -> core_control::server::Call {
@@ -3437,7 +3469,7 @@ fn app_sees(
 fn time_settings_are_never_co_producers() {
     use core_control::client::{CallError, Client};
     use core_control::server::{Config, Role, Server};
-    use std::os::unix::net::UnixStream;
+    use core_control::transport::Stream;
     assert_eq!(registry::METRICS_SETTING, "settings.co_producer_metrics");
     assert_eq!(
         registry::DELETE_TIME_RECORDS,
@@ -3492,7 +3524,7 @@ fn time_settings_are_never_co_producers() {
     let d = private_tmp();
     let sock = d.path().join("ctl").join("s.sock");
     let dev = Server::start(&sock, Config::default()).unwrap();
-    let mut s = UnixStream::connect(&sock).unwrap();
+    let mut s = Stream::connect(&sock).unwrap();
     for (id, params) in &cases {
         let call = app_sees(&dev, &mut s, "command.run", run(id, params.clone()));
         match call.command {
@@ -4002,5 +4034,20 @@ fn insert_commands_preview_with_a_sequence_and_a_tick() {
         cases.push(with(params, "on", json!(true)));
         cases.push(with(params, "name", json!("x")));
         all_invalid(id, &cases);
+    }
+}
+
+/// Windows: `/` and `\` are both separators, so either spelling is in
+/// normal form; a trailing separator, a `.` part or a doubled separator is
+/// not.
+#[cfg(windows)]
+#[test]
+fn windows_paths_are_normal_with_either_separator() {
+    use core_control::co_producer::is_normal;
+    for p in ["C:\\a\\b", "C:/a/b", "C:\\a/b"] {
+        assert!(is_normal(Path::new(p)), "{p}");
+    }
+    for p in ["C:\\a\\", "C:/a/", "C:\\a\\.", "C:\\a\\\\b", "C:/a//b"] {
+        assert!(!is_normal(Path::new(p)), "{p}");
     }
 }

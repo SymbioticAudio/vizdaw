@@ -71,6 +71,7 @@ pub mod session;
 pub mod snapshot;
 pub mod stand_ins;
 pub mod starter;
+pub mod startup;
 pub mod stems;
 pub mod step;
 pub mod strip;
@@ -79,6 +80,8 @@ pub mod synth;
 #[cfg(not(target_os = "macos"))]
 pub mod synth_sinks;
 pub mod templates;
+#[cfg(test)]
+mod test_support;
 pub mod tracks;
 #[cfg(unix)]
 pub mod trash_xdg;

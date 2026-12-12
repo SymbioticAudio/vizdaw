@@ -4,6 +4,7 @@
 //! belongs to the thread that creates the instances, so tests never see
 //! each other's registrations. The host offers both extensions on every
 //! unix (macOS included since H2, where the app pumps the loop too).
+// Unix only: these drive descriptors (posix-fd); Windows timers: clap_host.rs.
 #![cfg(unix)]
 
 use core_host::{FdFlags, PluginInstance};

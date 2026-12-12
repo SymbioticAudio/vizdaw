@@ -1,8 +1,8 @@
 //! CLAP editor sizes, scale and resize requests, driven through the timer
 //! test plug-in's headless editor (it never touches its parent, so no
 //! display is needed). `PluginEditor` sizes are logical points everywhere:
-//! on X11 the host sets the window's scale before the parent (CLAP gui
-//! order) and converts the plug-in's physical pixels; Cocoa sizes are
+//! on X11 and Win32 the host sets the window's scale before the parent
+//! (CLAP gui order) and converts the plug-in's physical pixels; Cocoa sizes are
 //! already points, so `set_scale` is never called there.
 
 use core_host::{ParentView, PluginInstance};
@@ -21,8 +21,8 @@ const TIMER: &str = "vizdaw.test.timer";
 /// The window scale the tests pass in.
 const SCALE: f64 = 2.0;
 
-/// Physical pixels per point the plug-in works in: the scale on X11, 1 on
-/// Cocoa (logical sizes).
+/// Physical pixels per point the plug-in works in: the scale on X11 and
+/// Win32, 1 on Cocoa (logical sizes).
 fn api_scale(scale: f64) -> f64 {
     if cfg!(target_os = "macos") {
         1.0
@@ -272,10 +272,15 @@ fn unregister_calls_during_destroy_are_accepted() {
     use test_plugins::{
         PARAM_DESTROY_UNREGISTER, PARAM_GUI_DESTROY_UNREGISTER, PARAM_TIMER_REGISTER,
     };
+    // A name every system takes (a `SystemTime`'s debug form has `:`,
+    // which Windows refuses in a folder name).
     let dir = std::env::temp_dir().join(format!(
-        "vizdaw-clap-editor-{}-{:?}",
+        "vizdaw-clap-editor-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let bundle = dir.join(test_plugins::bundle().file_name().unwrap());

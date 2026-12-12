@@ -1140,7 +1140,14 @@ fn odd_song_names_are_cleaned() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path().join("Exports");
     std::fs::create_dir(&parent).unwrap();
-    for (name, song) in [("..:Mix", "-Mix"), ("a:b", "a-b"), (".hidden", "hidden")] {
+    // The song is the package's name, and Windows refuses `:` in a name;
+    // there `notes::clean_song`'s unit tests cover the characters.
+    let names: &[(&str, &str)] = if cfg!(windows) {
+        &[(".hidden", "hidden")]
+    } else {
+        &[("..:Mix", "-Mix"), ("a:b", "a-b"), (".hidden", "hidden")]
+    };
+    for &(name, song) in names {
         let (s, _) = audio_song(dir.path(), name);
         s.co_producer_begin("export the song".into()).unwrap();
         let p = plan(&s, W::Dawproject, &parent, None).unwrap();

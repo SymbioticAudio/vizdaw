@@ -5,13 +5,14 @@
 use crate::plugin::MainThread;
 use crate::{
     PARAM_FD_CALLS, PARAM_FD_FLAGS, PARAM_FD_MODIFY, PARAM_FD_REGISTER, PARAM_FD_SELF_UNREGISTER,
-    PARAM_FD_UNREGISTER, PARAM_LAST_RESULT, PARAM_TIMER_FIRES, PARAM_TIMER_REGISTER,
-    PARAM_TIMER_SELF_UNREGISTER, PARAM_TIMER_SPAWN, PARAM_TIMER_UNREGISTER,
+    PARAM_FD_UNREGISTER, PARAM_HOST_EXTENSION, PARAM_LAST_RESULT, PARAM_TIMER_FIRES,
+    PARAM_TIMER_REGISTER, PARAM_TIMER_SELF_UNREGISTER, PARAM_TIMER_SPAWN, PARAM_TIMER_UNREGISTER,
 };
 #[cfg(unix)]
 use clack_extensions::posix_fd::{FdFlags, HostPosixFd, PluginPosixFdImpl};
 use clack_extensions::timer::{HostTimer, PluginTimerImpl, TimerId};
 use std::collections::{HashMap, HashSet};
+use std::ffi::CStr;
 
 /// What the timer kind has seen and been told (main thread only).
 #[derive(Debug, Default)]
@@ -68,6 +69,18 @@ impl MainThread<'_> {
         false
     }
 
+    /// Whether the host answers `get_extension(id)` with a pointer.
+    fn host_offers(&self, id: &CStr) -> bool {
+        let host = self.host.as_raw();
+        let Some(get) = host.get_extension else {
+            return false;
+        };
+        // SAFETY: the host's own `get_extension`, called on its main thread
+        // with its own `clap_host` and a NUL-terminated id; only the
+        // pointer's nullness is read.
+        !unsafe { get(host, id.as_ptr()) }.is_null()
+    }
+
     /// Applies one switch (main thread, from `flush` while inactive).
     pub(crate) fn command(&self, id: u32, value: f64) {
         let v = value.max(0.0).round() as u32;
@@ -83,6 +96,10 @@ impl MainThread<'_> {
                 return;
             }
             PARAM_FD_REGISTER | PARAM_FD_MODIFY | PARAM_FD_UNREGISTER => ok(self.fd_call(id, v)),
+            PARAM_HOST_EXTENSION => ok(self.host_offers(match v {
+                0 => c"clap.posix-fd-support",
+                _ => c"clap.timer-support",
+            })),
             PARAM_FD_SELF_UNREGISTER => {
                 self.clock.borrow_mut().fd_self_unregister.insert(v as i32);
                 return;

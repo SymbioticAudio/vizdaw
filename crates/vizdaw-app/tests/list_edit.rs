@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use support::four_four;
 use vizdaw_app::list::{
-    Bend14, ListChange, ListColumn, ListContext, ListDelete, ListEdit, ListInsert, ListKind,
-    ListRow, ListSource, ListText, Value7, Velocity7,
+    Bend14, ListChange, ListColumn, ListContext, ListDelete, ListEdit, ListFilter, ListInput,
+    ListInsert, ListKind, ListLane, ListRow, ListSource, ListText, Value7, Velocity7, build_rows,
 };
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, SequenceEdit};
 use vizdaw_ffi::events::{
     AutomationRow, AutomationTargetRow, EventKindRow, EventRow, MarkerRow, MeterEntryRow,
-    TempoPointRow, TextKindRow,
+    NoteAttributeRow, PerNoteKindRow, PerNotePoint, TempoPointRow, TextKindRow,
 };
 
 const Q: i64 = 15_360;
@@ -582,6 +582,7 @@ fn insert_defaults_and_delete_commands() {
 
 #[test]
 fn hostile_text_never_traps() {
+    use vizdaw_app::list::ValueResolution;
     let c = context();
     let r = note_row_at(0);
     let tempo = ListRow::new(ListSource::Tempo {
@@ -601,10 +602,16 @@ fn hostile_text_never_traps() {
         "inf",
         "1e400",
         "9223372036854775807",
+        "-0",
+        "+5",
     ] {
-        for col in ListColumn::ALL {
-            let _ = ListEdit::commit(text, col, &r, &c);
-            let _ = ListEdit::commit(text, col, &tempo, &c);
+        for mode in ValueResolution::ALL {
+            let mut c = c.clone();
+            c.values = mode;
+            for col in ListColumn::ALL {
+                let _ = ListEdit::commit(text, col, &r, &c);
+                let _ = ListEdit::commit(text, col, &tempo, &c);
+            }
         }
     }
 }
@@ -682,4 +689,487 @@ fn typing_a_percent_replaces_the_value() {
         commit("50", ListColumn::Data2, &bare),
         ListChange::Unchanged
     );
+}
+
+fn replaced_row(ch: ListChange) -> EventRow {
+    match ch {
+        ListChange::Edit(
+            EditCommand::Event {
+                edit: EventEdit::Replace { row, .. },
+            },
+            _,
+        ) => row,
+        other => panic!("not a replace: {other:?}"),
+    }
+}
+
+#[test]
+fn full_resolution_typing_writes_exact_values() {
+    use vizdaw_app::list::ValueResolution;
+    let mut c = context();
+    c.values = ValueResolution::Full;
+    let note = note_row_at(0);
+    let r = replaced_row(commit_in("40000", ListColumn::Data2, &note, &c));
+    assert_eq!(r.velocity, 40000);
+    let cc = event_row(EventRow {
+        value2: 7,
+        ..ev(2, 0, EventKindRow::Cc)
+    });
+    let r = replaced_row(commit_in("4294967295", ListColumn::Data2, &cc, &c));
+    assert_eq!(r.value, 4_294_967_295);
+    let bend = event_row(ev(3, 0, EventKindRow::PitchBend));
+    let r = replaced_row(commit_in("-1", ListColumn::Data2, &bend, &c));
+    assert_eq!(r.value, 0x7FFF_FFFF);
+    assert_eq!(
+        message_in("65536", ListColumn::Data2, &note, &c).as_deref(),
+        Some("Velocity must be 0 to 65535.")
+    );
+    assert_eq!(
+        message_in("4294967296", ListColumn::Data2, &cc, &c).as_deref(),
+        Some("The value must be 0 to 4294967295.")
+    );
+}
+
+#[test]
+fn untouched_values_keep_every_bit() {
+    use vizdaw_app::list::ValueResolution;
+    use vizdaw_ffi::events::{PerNoteKindRow, PerNotePoint};
+    let original = EventRow {
+        pitch: 60,
+        velocity: 0x8123,
+        release_velocity: 0x4567,
+        duration: Q,
+        per_note: vec![PerNotePoint {
+            kind: PerNoteKindRow::Registered { index: 1 },
+            offset: 10,
+            value: 0xDEAD_BEEF,
+        }],
+        ..ev(1, 0, EventKindRow::Note)
+    };
+    let row = event_row(original.clone());
+    for mode in ValueResolution::ALL {
+        let mut c = context();
+        c.values = mode;
+        for col in [ListColumn::Data2, ListColumn::Release] {
+            let shown = ListText::cell(&row, col, &c);
+            assert_eq!(commit_in(&shown, col, &row, &c), ListChange::Unchanged);
+        }
+        let r = replaced_row(commit_in("D4", ListColumn::Data1, &row, &c));
+        assert_eq!(r.pitch, 62);
+        assert_eq!(r.velocity, original.velocity);
+        assert_eq!(r.release_velocity, original.release_velocity);
+        assert_eq!(r.per_note, original.per_note);
+    }
+    let c = context();
+    let r = replaced_row(commit_in("65", ListColumn::Data2, &row, &c));
+    assert_eq!(r.velocity, Velocity7::up(65));
+    assert_eq!(r.release_velocity, 0x4567);
+    assert_eq!(r.per_note, original.per_note);
+}
+
+fn pn(kind: PerNoteKindRow, offset: i64, value: u32) -> PerNotePoint {
+    PerNotePoint {
+        kind,
+        offset,
+        value,
+    }
+}
+
+const REG74: PerNoteKindRow = PerNoteKindRow::Registered { index: 74 };
+const BEND: PerNoteKindRow = PerNoteKindRow::PitchBend;
+
+/// Note 1 at bar 2, two beats long: a bend at 0, Registered 74 and
+/// Assignable 3 at half a beat.
+fn per_note_note() -> EventRow {
+    EventRow {
+        pitch: 60,
+        velocity: 0x8123,
+        release_velocity: 0x4567,
+        duration: 2 * Q,
+        attribute: Some(NoteAttributeRow {
+            kind: 3,
+            data: 0x1234,
+        }),
+        per_note: vec![
+            pn(BEND, 0, 0x8000_0000 + 77),
+            pn(REG74, Q / 2, 0x1234_5678),
+            pn(PerNoteKindRow::Assignable { index: 3 }, Q / 2, 7),
+        ],
+        ..ev(1, BAR, EventKindRow::Note)
+    }
+}
+
+fn point_row(note: &EventRow, index: usize) -> ListRow {
+    ListRow::new(ListSource::PerNote {
+        lane: LANE_A,
+        note: Arc::new(note.clone()),
+        index,
+    })
+}
+
+/// The note a change replaces (it must be one `Replace` of note 1), and
+/// the change's tick.
+fn replaced_note(ch: ListChange) -> (EventRow, i64) {
+    match ch {
+        ListChange::Edit(
+            EditCommand::Event {
+                edit: EventEdit::Replace { event: 1, row },
+            },
+            tick,
+        ) => (row, tick),
+        other => panic!("not one replace of note 1: {other:?}"),
+    }
+}
+
+fn find(points: &[PerNotePoint], kind: PerNoteKindRow) -> Vec<PerNotePoint> {
+    points.iter().filter(|p| p.kind == kind).copied().collect()
+}
+
+#[test]
+fn per_note_cells_replace_their_note() {
+    use vizdaw_app::list::ValueResolution;
+    let note = per_note_note();
+    let bend = point_row(&note, 0);
+    let reg = point_row(&note, 1);
+    // A Position one beat later moves only that point's offset.
+    let (n, tick) = replaced_note(commit("2.2", ListColumn::Position, &bend));
+    assert_eq!(tick, BAR + Q);
+    assert_eq!(find(&n.per_note, BEND), [pn(BEND, Q, 0x8000_0000 + 77)]);
+    assert_eq!(n.per_note.len(), 3);
+    assert_eq!(find(&n.per_note, REG74), [note.per_note[1]]);
+    let offsets: Vec<i64> = n.per_note.iter().map(|p| p.offset).collect();
+    assert!(offsets.is_sorted(), "{offsets:?}");
+
+    // Data 2 at both resolutions.
+    let (n, tick) = replaced_note(commit("110", ListColumn::Data2, &reg));
+    assert_eq!(tick, BAR + Q / 2);
+    assert_eq!(
+        find(&n.per_note, REG74),
+        [pn(REG74, Q / 2, Value7::up(110))]
+    );
+    let mut full = context();
+    full.values = ValueResolution::Full;
+    let (n, _) = replaced_note(commit_in("123456789", ListColumn::Data2, &reg, &full));
+    assert_eq!(find(&n.per_note, REG74), [pn(REG74, Q / 2, 123_456_789)]);
+    let (n, _) = replaced_note(commit_in("-5", ListColumn::Data2, &bend, &full));
+    assert_eq!(find(&n.per_note, BEND), [pn(BEND, 0, 0x8000_0000 - 5)]);
+    assert_eq!(
+        message_in("4294967296", ListColumn::Data2, &reg, &full).as_deref(),
+        Some("The value must be 0 to 4294967295.")
+    );
+
+    // Data 1: a number keeps the family, or names it.
+    let data1 = |text: &str, r: &ListRow| -> Vec<PerNotePoint> {
+        let (n, _) = replaced_note(commit(text, ListColumn::Data1, r));
+        n.per_note
+    };
+    let reg75 = PerNoteKindRow::Registered { index: 75 };
+    assert_eq!(
+        find(&data1("75", &reg), reg75),
+        [pn(reg75, Q / 2, 0x1234_5678)]
+    );
+    let a4 = PerNoteKindRow::Assignable { index: 4 };
+    for text in ["a 4", "assignable 4", "A 4"] {
+        assert_eq!(find(&data1(text, &reg), a4), [pn(a4, Q / 2, 0x1234_5678)]);
+    }
+    for text in ["bend", "pitch bend", "Bend"] {
+        let points = data1(text, &reg);
+        assert_eq!(find(&points, REG74), []);
+        assert_eq!(
+            find(&points, BEND),
+            [pn(BEND, 0, 0x8000_0000 + 77), pn(BEND, Q / 2, 0x1234_5678)],
+            "the value is kept"
+        );
+    }
+    for text in ["74", "r 74", "registered 74"] {
+        let points = data1(text, &bend);
+        assert_eq!(find(&points, BEND), []);
+        assert_eq!(
+            find(&points, REG74),
+            [pn(REG74, 0, 0x8000_0000 + 77), note.per_note[1]]
+        );
+    }
+    for text in ["256", "r 256", "a 300", "-1"] {
+        assert_eq!(
+            message(text, ListColumn::Data1, &reg).as_deref(),
+            Some("The controller number must be 0 to 255."),
+            "{text}"
+        );
+    }
+    for text in ["x", "", "r", "a x", "bend 3", "r 7 4"] {
+        assert_eq!(
+            message(text, ListColumn::Data1, &reg).as_deref(),
+            Some("Type a number 0 to 255, r 74, a 3 or bend."),
+            "{text:?}"
+        );
+    }
+    // Shown text, and the columns a point does not have, change nothing.
+    let c = context();
+    for col in ListColumn::ALL {
+        for r in [&bend, &reg] {
+            let shown = ListText::cell(r, col, &c);
+            assert_eq!(commit(&shown, col, r), ListChange::Unchanged, "{col:?}");
+        }
+    }
+    for col in [ListColumn::Release, ListColumn::Mute, ListColumn::Duration] {
+        assert_eq!(commit("1", col, &reg), ListChange::Unchanged, "{col:?}");
+    }
+}
+
+#[test]
+fn editing_one_point_leaves_the_rest_bit_exact() {
+    use vizdaw_app::list::ValueResolution;
+    let note = per_note_note();
+    for mode in ValueResolution::ALL {
+        let mut c = context();
+        c.values = mode;
+        for (index, col, text) in [
+            (1, ListColumn::Data2, "100"),
+            (0, ListColumn::Data2, "12"),
+            (1, ListColumn::Position, "2.2"),
+            (1, ListColumn::Data1, "75"),
+        ] {
+            let (n, _) = replaced_note(commit_in(text, col, &point_row(&note, index), &c));
+            let bare = |e: &EventRow| EventRow {
+                per_note: vec![],
+                ..e.clone()
+            };
+            assert_eq!(bare(&n), bare(&note), "{mode:?} {col:?}");
+            assert_eq!(n.velocity, 0x8123);
+            assert_eq!(n.release_velocity, 0x4567);
+            assert_eq!(n.attribute, note.attribute);
+            assert_eq!(n.per_note.len(), 3);
+            for (i, p) in note.per_note.iter().enumerate() {
+                if i != index {
+                    assert!(n.per_note.contains(p), "{mode:?} {col:?}: {p:?} kept");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn moves_clamp_into_the_note() {
+    use vizdaw_app::list::ValueResolution;
+    let note = per_note_note();
+    let reg = point_row(&note, 1);
+    let moved_to = |text: &str, r: &ListRow| -> (i64, i64) {
+        let (n, tick) = replaced_note(commit(text, ListColumn::Position, r));
+        (find(&n.per_note, REG74)[0].offset, tick)
+    };
+    assert_eq!(moved_to("1", &reg), (0, BAR), "before the note: its start");
+    assert_eq!(
+        moved_to("5", &reg),
+        (2 * Q - 1, BAR + 2 * Q - 1),
+        "past its end: its last tick"
+    );
+    assert_eq!(moved_to("2.2", &reg), (Q, BAR + Q));
+    assert_eq!(moved_to("2.3", &reg), (2 * Q - 1, BAR + 2 * Q - 1));
+
+    // A note with no length: every move lands on 0.
+    let empty = EventRow {
+        duration: 0,
+        per_note: vec![pn(BEND, 0, 1), pn(REG74, 5, 2)],
+        ..per_note_note()
+    };
+    let r = point_row(&empty, 1);
+    for text in ["1", "2.1", "2.2", "5"] {
+        assert_eq!(moved_to(text, &r), (0, BAR), "{text}");
+    }
+    assert_eq!(
+        commit("5", ListColumn::Position, &point_row(&empty, 0)),
+        ListChange::Unchanged,
+        "already at 0"
+    );
+
+    // A shortened note: a point at duration + 10 shows, and a move keeps
+    // it inside.
+    let short = EventRow {
+        per_note: vec![pn(BEND, 0, 1), pn(REG74, 2 * Q + 10, 2)],
+        ..per_note_note()
+    };
+    let r = point_row(&short, 1);
+    assert_eq!(r.tick(), BAR + 2 * Q + 10);
+    assert_eq!(moved_to("2.2", &r), (Q, BAR + Q));
+    assert_eq!(moved_to("5", &r), (2 * Q - 1, BAR + 2 * Q - 1));
+
+    // Both show without a panic, every cell and the summary.
+    let input = ListInput {
+        lanes: vec![ListLane {
+            key: LANE_A,
+            dest: Some(5),
+            events: vec![empty, EventRow { id: 2, ..short }].into(),
+        }],
+        range: None,
+        info: None,
+    };
+    let rows = build_rows(&input, &ListFilter::default());
+    assert_eq!(
+        rows.iter().map(ListRow::id).collect::<Vec<_>>(),
+        ["e1", "p1.0", "p1.1", "e2", "p2.0", "p2.1"]
+    );
+    for mode in ValueResolution::ALL {
+        let mut c = context();
+        c.values = mode;
+        for r in &rows {
+            for col in ListColumn::ALL {
+                let _ = ListText::cell(r, col, &c);
+                let _ = ListText::editable(r, col);
+            }
+            let _ = ListText::summary(r, &c);
+        }
+    }
+}
+
+#[test]
+fn a_point_landing_on_another_replaces_it() {
+    // A move onto another Registered 74.
+    let note = EventRow {
+        per_note: vec![pn(REG74, 0, 1), pn(BEND, 0, 2), pn(REG74, Q, 3)],
+        ..per_note_note()
+    };
+    let (n, tick) = replaced_note(commit("2.1", ListColumn::Position, &point_row(&note, 2)));
+    assert_eq!(tick, BAR);
+    assert_eq!(find(&n.per_note, REG74), [pn(REG74, 0, 3)], "the moved one");
+    assert_eq!(find(&n.per_note, BEND), [pn(BEND, 0, 2)]);
+    assert_eq!(n.per_note.len(), 2);
+    // And the other way round: the earlier point moved onto the later.
+    let (n, _) = replaced_note(commit("2.2", ListColumn::Position, &point_row(&note, 0)));
+    assert_eq!(find(&n.per_note, REG74), [pn(REG74, Q, 1)]);
+
+    // A controller changed to match one at the same offset.
+    let reg75 = PerNoteKindRow::Registered { index: 75 };
+    let note = EventRow {
+        per_note: vec![pn(REG74, Q / 2, 1), pn(reg75, Q / 2, 9)],
+        ..per_note_note()
+    };
+    let (n, tick) = replaced_note(commit("74", ListColumn::Data1, &point_row(&note, 1)));
+    assert_eq!(tick, BAR + Q / 2);
+    assert_eq!(n.per_note, [pn(REG74, Q / 2, 9)]);
+    let (n, _) = replaced_note(commit("75", ListColumn::Data1, &point_row(&note, 0)));
+    assert_eq!(n.per_note, [pn(reg75, Q / 2, 1)]);
+}
+
+#[test]
+fn deleting_a_note_with_its_points_sends_only_the_delete() {
+    let one = per_note_note();
+    let two = EventRow {
+        id: 2,
+        tick: 4 * BAR,
+        per_note: vec![pn(BEND, 0, 5), pn(REG74, 10, 6)],
+        ..per_note_note()
+    };
+    let input = ListInput {
+        lanes: vec![ListLane {
+            key: LANE_A,
+            dest: Some(5),
+            events: vec![one.clone(), two.clone()].into(),
+        }],
+        range: None,
+        info: None,
+    };
+    let rows = build_rows(&input, &ListFilter::default());
+    let pick = |ids: &[&str]| -> Vec<ListRow> {
+        rows.iter()
+            .filter(|r| ids.contains(&r.id()))
+            .cloned()
+            .collect()
+    };
+    let without = |e: &EventRow, gone: &[usize]| EditCommand::Event {
+        edit: EventEdit::Replace {
+            event: e.id,
+            row: EventRow {
+                per_note: e
+                    .per_note
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !gone.contains(i))
+                    .map(|(_, p)| *p)
+                    .collect(),
+                ..e.clone()
+            },
+        },
+    };
+    let delete = |events: Vec<u64>| EditCommand::Event {
+        edit: EventEdit::Delete { events },
+    };
+    // Points of notes 1 and 2: a Replace each.
+    assert_eq!(
+        ListDelete::commands(&pick(&["p1.0", "p1.2", "p2.1"]), 3, None),
+        [without(&one, &[0, 2]), without(&two, &[1])]
+    );
+    // Note 1 with its own points: only its delete.
+    assert_eq!(
+        ListDelete::commands(&pick(&["e1", "p1.0", "p1.1", "p1.2"]), 3, None),
+        [delete(vec![1])]
+    );
+    // A mix: the delete, and a Replace of note 2 only.
+    assert_eq!(
+        ListDelete::commands(&pick(&["p1.1", "e1", "p2.0"]), 3, None),
+        [delete(vec![1]), without(&two, &[0])]
+    );
+}
+
+#[test]
+fn an_edit_keeps_duplicates_it_does_not_land_on() {
+    // An imported note holding two Registered 74 values at one offset.
+    let note = EventRow {
+        per_note: vec![pn(REG74, 0, 1), pn(REG74, 0, 2), pn(BEND, Q, 3)],
+        ..per_note_note()
+    };
+    for (col, text) in [
+        (ListColumn::Data2, "100"),
+        (ListColumn::Position, "2.3"),
+        (ListColumn::Data1, "a 5"),
+    ] {
+        let (n, _) = replaced_note(commit(text, col, &point_row(&note, 2)));
+        assert_eq!(n.per_note.len(), 3, "{col:?}");
+        assert_eq!(
+            find(&n.per_note, REG74),
+            [pn(REG74, 0, 1), pn(REG74, 0, 2)],
+            "{col:?}: both duplicates kept, bit-exact"
+        );
+    }
+    // A point of another kind moved onto their offset drops neither.
+    let (n, _) = replaced_note(commit("2.1", ListColumn::Position, &point_row(&note, 2)));
+    assert_eq!(
+        n.per_note,
+        [pn(REG74, 0, 1), pn(REG74, 0, 2), pn(BEND, 0, 3)]
+    );
+}
+
+#[test]
+fn inserting_a_per_note_bend() {
+    use vizdaw_app::list::{INSERT_BEND_TAKEN, INSERT_NOTE_EMPTY};
+    let bend = pn(BEND, 0, 0x8000_0000);
+    let plain = EventRow {
+        duration: Q,
+        ..ev(1, BAR, EventKindRow::Note)
+    };
+    let (n, tick) = replaced_note(ListChange::Edit(ListInsert::per_note(&plain).unwrap(), BAR));
+    assert_eq!((n.per_note, tick), (vec![bend], BAR));
+
+    let taken = EventRow {
+        per_note: vec![bend],
+        ..plain.clone()
+    };
+    assert_eq!(ListInsert::per_note(&taken), Err(INSERT_BEND_TAKEN));
+
+    let empty = EventRow {
+        duration: 0,
+        ..plain.clone()
+    };
+    assert_eq!(ListInsert::per_note(&empty), Err(INSERT_NOTE_EMPTY));
+
+    let reg = pn(REG74, 0, 5);
+    let with_reg = EventRow {
+        per_note: vec![reg],
+        ..plain
+    };
+    let (n, _) = replaced_note(ListChange::Edit(
+        ListInsert::per_note(&with_reg).unwrap(),
+        BAR,
+    ));
+    assert_eq!(n.per_note.len(), 2);
+    assert!(n.per_note.contains(&reg) && n.per_note.contains(&bend));
 }

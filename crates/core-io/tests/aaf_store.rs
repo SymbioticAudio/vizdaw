@@ -212,12 +212,16 @@ fn not_a_compound_file() {
     std::fs::create_dir(&folder).unwrap();
     assert!(refusal(open(&folder)).ends_with("is not a regular file"));
 
-    let fifo = dir.path().join("fifo.aaf");
-    match std::process::Command::new("mkfifo").arg(&fifo).status() {
-        Ok(st) if st.success() => {
-            assert!(refusal(open(&fifo)).ends_with("is not a regular file"))
+    // Windows has no FIFOs (the CI shell's mkfifo makes a plain file).
+    #[cfg(unix)]
+    {
+        let fifo = dir.path().join("fifo.aaf");
+        match std::process::Command::new("mkfifo").arg(&fifo).status() {
+            Ok(st) if st.success() => {
+                assert!(refusal(open(&fifo)).ends_with("is not a regular file"))
+            }
+            _ => println!("mkfifo is missing: FIFO case skipped"),
         }
-        _ => println!("mkfifo is missing: FIFO case skipped"),
     }
 }
 

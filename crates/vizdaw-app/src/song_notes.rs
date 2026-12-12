@@ -43,18 +43,27 @@ pub trait NotesOpener: Send + Sync {
     fn open(&self, path: &str) -> bool;
 }
 
-/// The command that opens `path` (`mac`: macOS): `/usr/bin/open` there,
-/// `xdg-open` elsewhere (Ruling 7).
+/// The command that opens `path` on macOS (`mac`) or Linux:
+/// `/usr/bin/open` there, `xdg-open` on Linux (Ruling 7).
 pub fn open_command_for(path: &str, mac: bool) -> (&'static str, Vec<String>) {
     let program = if mac { "/usr/bin/open" } else { "xdg-open" };
     (program, vec![path.to_owned()])
 }
 
-/// Opens the file with the system's own command; true when it exited 0.
+/// Opens the file with the system's own command; true when it exited 0
+/// (on Windows: when the shell found an app for the file and started it).
 /// It blocks until the command ends, so call it off the UI thread.
 pub struct LiveNotesOpener;
 
 impl NotesOpener for LiveNotesOpener {
+    /// The shell opens a file with the app the user chose for it; a
+    /// missing file or a kind no app opens is false.
+    #[cfg(windows)]
+    fn open(&self, path: &str) -> bool {
+        platform_windows::open::open_with_default(std::path::Path::new(path)).is_ok()
+    }
+
+    #[cfg(not(windows))]
     fn open(&self, path: &str) -> bool {
         let (program, args) = open_command_for(path, cfg!(target_os = "macos"));
         std::process::Command::new(program)

@@ -232,8 +232,88 @@ jobs:
       - name: Benchmarks compile
         run: cargo bench --workspace --no-run
 
+  windows:
+    # Gating: the shared crates' tests, then clippy over the in-scope crates.
+    # What is skipped or not yet available on Windows is in docs/windows-gaps.md.
+    name: windows-latest
+    runs-on: windows-latest
+    env:
+      # The app's test binaries are many and large; with full debug info
+      # their PDBs fill the runner's disk (LNK1106, LNK1318). Line tables
+      # keep the backtraces.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      # The shared crates' tests (every in-scope crate, plus core-fsafe and
+      # platform-windows) run first, so clippy below doesn't hide them.
+      - name: Test the ported crates
+        # bash -e stops at the first failing command; pwsh would report
+        # only the last one's code.
+        shell: bash
+        run: |
+          cargo test --workspace --no-fail-fast --exclude platform-macos --exclude platform-linux --exclude uniffi-bindgen
+      - name: Real-time allocation tests (rt-check)
+        shell: bash
+        run: cargo test -p core-engine --features rt-check --test rt_alloc --test rt_alloc_graph --test rt_alloc_record --test rt_alloc_gestures --test rt_alloc_bounce --test rt_alloc_input_fx --test rt_alloc_midi_strip --test rt_alloc_mpe --test rt_alloc_crossfade
+      - name: Real-time allocation tests (the WASAPI period render, the MIDI send)
+        shell: bash
+        run: cargo test -p platform-windows --test period_rt --test midi_send_rt
+      - name: SoundFont tests
+        # As on Linux: the font is set on this step only, and here a missing
+        # font fails.
+        shell: bash
+        run: |
+          bash scripts/fetch-soundfont.sh
+          cargo test -p core-synth --test gm_font
+          cargo test -p platform-windows --lib sinks
+          cargo test -p core-ffi --test synth_sinks
+        env:
+          VIZDAW_SOUNDFONT: ${{ github.workspace }}/target/soundfont/out/FluidR3_GM.sf2
+          VIZDAW_REQUIRE_SOUNDFONT: "1"
+      - name: Clippy the in-scope crates
+        shell: bash
+        run: |
+          args=()
+          for c in core-model core-editor core-media core-engine core-io core-synth core-surface core-control core-host core-ffi core-fsafe platform-windows vizdaw-app vizdaw-gpui vizdaw-scan vizdaw-mcp vizctl vizdaw-play test-plugins; do
+            args+=(-p "$c")
+          done
+          cargo clippy --target x86_64-pc-windows-msvc --all-targets "${args[@]}" -- -D warnings
+      - name: Build the release programs
+        shell: bash
+        run: cargo build --release -p vizdaw-gpui -p vizdaw-scan -p vizdaw-mcp -p vizctl -p vizdaw-play
+      - name: Lay out the download
+        # The SoundFont is already in target/soundfont/out (the SoundFont
+        # tests step fetched it).
+        shell: bash
+        run: bash scripts/windows-dist.sh dist/VizDAW
+      - name: Smoke-check the packaged programs
+        shell: bash
+        run: |
+          [[ "$(dist/VizDAW/VizDAW.exe --version)" == VizDAW* ]]
+          # Proves the packaged vizdaw-play starts and renders the demo
+          # offline. It does not read the SoundFont (offline uses no synth).
+          # The sounds\ lookup is covered by windows-dist.sh failing if
+          # sounds\FluidR3_GM.sf2 is missing, core-synth's font_path_from
+          # Windows test, and lab check W8.
+          dist/VizDAW/vizdaw-play.exe fixtures/demo.vizdaw --seq Song --offline "$RUNNER_TEMP/demo.txt"
+          diff fixtures/demo.offline.txt "$RUNNER_TEMP/demo.txt"
+      - name: Upload the download
+        uses: actions/upload-artifact@v4
+        with:
+          name: vizdaw-windows-x64
+          path: dist
+          retention-days: 14
+          if-no-files-found: error
+
   app:
-    # The Swift app is retired: 27.1.0 is the first release (one Rust/GPUI
+    # The Swift app is retired: 27.2.0 is the first release (one Rust/GPUI
     # codebase), so this job keeps the FFI, Multi-Q and notices checks only.
     name: app (macOS)
     # The self-hosted Mac mini, as the rust job's macOS leg (PR #25).

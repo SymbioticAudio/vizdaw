@@ -1100,7 +1100,10 @@ fn a_merge_refuses_hostile_arguments() {
     let package = dir.path().join("Open.vizdaw");
     std::fs::create_dir(&package).unwrap();
     let link = dir.path().join("Link.vizdaw");
-    std::os::unix::fs::symlink(&package, &link).unwrap();
+    if !support::test_symlink(&package, &link) {
+        eprintln!("{}", support::NO_SYMLINK);
+        return;
+    }
     let plain = dir.path().join("x.vizdaw");
     std::fs::write(&plain, "not a package").unwrap();
     let open = check_merge_project(&package.display().to_string(), true).unwrap_err();
@@ -1253,7 +1256,7 @@ fn import_aaf_into_this_project() {
         ("path", t("/tmp/a.aaf")),
         ("new_project", yes(false)),
         ("midi_path", t("/tmp/a.mid")),
-        ("media_folder", t("/tmp/media")),
+        ("media_folder", t(&support::native("/tmp/media"))),
         ("join_pairs", yes(false)),
     ];
     let j = job(run(ic::IMPORT_AAF, &a, &m));
@@ -1265,7 +1268,7 @@ fn import_aaf_into_this_project() {
             path: "/tmp/a.aaf".into(),
             new_project: false,
             midi_path: Some("/tmp/a.mid".into()),
-            media_folder: Some("/tmp/media".into()),
+            media_folder: Some(support::native("/tmp/media")),
             join_pairs: false,
         })
     );
@@ -1409,7 +1412,10 @@ fn aaf_hostile_arguments() {
     assert!(
         run(
             ic::IMPORT_AAF,
-            &[("path", t("/tmp/a.aaf")), ("media_folder", t("/etc/hosts"))],
+            &[
+                ("path", t("/tmp/a.aaf")),
+                ("media_folder", t(&support::native("/etc/hosts")))
+            ],
             &m
         )
         .is_ok()

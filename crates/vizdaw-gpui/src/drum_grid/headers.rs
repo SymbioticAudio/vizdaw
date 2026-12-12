@@ -69,10 +69,7 @@ const FIELD: (f32, f32, f32, f32) = (8., 1., 50., 20.);
 /// The drop line's thickness (`:131`).
 const DROP_LINE: f32 = 2.;
 /// The note's digits font.
-#[cfg(target_os = "macos")]
-const DIGITS: &str = "Menlo";
-#[cfg(not(target_os = "macos"))]
-const DIGITS: &str = "DejaVu Sans Mono";
+const DIGITS: &str = crate::fonts::MONO;
 
 /// A row header pressed: the row (by ID, and its indexes at the press),
 /// where it went down (header y) and where the pointer is.

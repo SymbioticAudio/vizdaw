@@ -4,6 +4,8 @@
 
 pub use crate::position::{Bbu, UNITS_PER_BEAT, parse_position};
 
+use serde::{Deserialize, Serialize};
+
 use crate::position::swift_int;
 
 const UNITS: std::ops::RangeInclusive<i64> = 0..=959;
@@ -174,6 +176,97 @@ impl Bend14 {
         }
         let rep = u & 0x1FFF;
         shifted | (rep << 5) | (rep >> 8)
+    }
+}
+
+/// The Columns menu's label for the resolution choice.
+pub const VALUE_RESOLUTION: &str = "Value Resolution";
+
+/// How velocities, pressures, controller values and bends are shown and
+/// typed: as MIDI 1.0 numbers, or at the model's full resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ValueResolution {
+    #[default]
+    Midi1,
+    Full,
+}
+
+const BEND_CENTRE: i64 = 0x8000_0000;
+
+impl ValueResolution {
+    pub const ALL: [ValueResolution; 2] = [ValueResolution::Midi1, ValueResolution::Full];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ValueResolution::Midi1 => "MIDI 1.0 (0\u{2013}127)",
+            ValueResolution::Full => "Full Resolution",
+        }
+    }
+
+    pub fn velocity(self, v: u16) -> i64 {
+        match self {
+            ValueResolution::Midi1 => Velocity7::of(v),
+            ValueResolution::Full => i64::from(v),
+        }
+    }
+
+    pub fn velocity_range(self) -> (i64, i64) {
+        match self {
+            ValueResolution::Midi1 => (0, 127),
+            ValueResolution::Full => (0, i64::from(u16::MAX)),
+        }
+    }
+
+    pub fn velocity_up(self, n: i64) -> u16 {
+        match self {
+            ValueResolution::Midi1 => Velocity7::up(n),
+            ValueResolution::Full => n.clamp(0, i64::from(u16::MAX)) as u16,
+        }
+    }
+
+    pub fn value(self, v: i64) -> i64 {
+        match self {
+            ValueResolution::Midi1 => Value7::of(v),
+            ValueResolution::Full => v.clamp(0, i64::from(u32::MAX)),
+        }
+    }
+
+    pub fn value_range(self) -> (i64, i64) {
+        match self {
+            ValueResolution::Midi1 => (0, 127),
+            ValueResolution::Full => (0, i64::from(u32::MAX)),
+        }
+    }
+
+    pub fn value_up(self, n: i64) -> u32 {
+        match self {
+            ValueResolution::Midi1 => Value7::up(n),
+            ValueResolution::Full => n.clamp(0, i64::from(u32::MAX)) as u32,
+        }
+    }
+
+    pub fn bend(self, v: i64) -> i64 {
+        match self {
+            ValueResolution::Midi1 => Bend14::of(v),
+            ValueResolution::Full => v.clamp(0, i64::from(u32::MAX)) - BEND_CENTRE,
+        }
+    }
+
+    pub fn bend_range(self) -> (i64, i64) {
+        match self {
+            ValueResolution::Midi1 => (-8192, 8191),
+            ValueResolution::Full => (-BEND_CENTRE, BEND_CENTRE - 1),
+        }
+    }
+
+    pub fn bend_up(self, n: i64) -> u32 {
+        match self {
+            ValueResolution::Midi1 => Bend14::up(n),
+            ValueResolution::Full => {
+                n.saturating_add(BEND_CENTRE).clamp(0, i64::from(u32::MAX)) as u32
+            }
+        }
     }
 }
 

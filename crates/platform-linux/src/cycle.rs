@@ -25,44 +25,7 @@ pub struct Clock {
     pub duration: u32,
 }
 
-/// What a cycle needs of the renderer: the seam it is tested through.
-pub trait Render: Send {
-    /// The rate it renders at. // RT
-    fn sample_rate(&self) -> f64;
-    /// The most frames it takes at once.
-    fn max_frames(&self) -> u32;
-    /// Sets fault bits. // RT
-    fn raise(&self, f: Faults);
-    /// Renders one block, as [`Renderer::process_input`]. // RT
-    fn render(
-        &mut self,
-        out: &mut [&mut [f32]],
-        frames: u32,
-        time: BlockTime,
-        input: InputBlock<'_>,
-    );
-}
-
-impl Render for Renderer {
-    fn sample_rate(&self) -> f64 {
-        self.config().sample_rate
-    }
-    fn max_frames(&self) -> u32 {
-        self.config().max_frames
-    }
-    fn raise(&self, f: Faults) {
-        Renderer::raise(self, f);
-    }
-    fn render(
-        &mut self,
-        out: &mut [&mut [f32]],
-        frames: u32,
-        time: BlockTime,
-        input: InputBlock<'_>,
-    ) {
-        self.process_input(out, frames, time, input);
-    }
-}
+pub use core_engine::seam::Render;
 
 /// What the cycles own while the stream runs.
 pub struct RtContext<R = Renderer> {

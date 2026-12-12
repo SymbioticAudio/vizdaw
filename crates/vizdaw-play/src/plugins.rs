@@ -3,7 +3,7 @@
 //! host for live playback.
 
 use crate::args::Args;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use core_host::PluginHost;
 use core_host::catalog::{Catalog, PluginStatus, Source};
 use core_host::scan;
@@ -14,15 +14,20 @@ use core_model::mixer::{PluginFormat, PluginRef, PluginSlot};
 use std::path::PathBuf;
 use std::time::Duration;
 
-fn catalog_path(args: &Args) -> PathBuf {
-    args.catalog.clone().unwrap_or_else(Catalog::default_path)
+/// `--catalog`, else [`Catalog::default_path`]; Err, a sentence, when the
+/// default's folder cannot be found (Windows).
+fn catalog_path(args: &Args) -> Result<PathBuf, String> {
+    match &args.catalog {
+        Some(p) => Ok(p.clone()),
+        None => Catalog::default_path().map_err(|e| format!("no plugin catalog folder: {e}")),
+    }
 }
 
 /// Loads the catalog. A corrupt file has been moved to `plugins.json.corrupt`
 /// and a newer one is left untouched; either is an error the caller reports
 /// (nothing here ever saves over a file it could not read).
 pub fn load_catalog(args: &Args) -> Result<Catalog, String> {
-    Catalog::load(&catalog_path(args))
+    Catalog::load(&catalog_path(args)?)
 }
 
 /// The catalog for playback: a catalog that cannot be read is reported
@@ -110,7 +115,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         scan::scan_all(&mut cat, &exe, &todo, |s: &Source| {
             fixed.unwrap_or_else(|| timeout_for(s, &v3))
         });
-        cat.save(&catalog_path(args))?;
+        cat.save(&catalog_path(args)?)?;
     }
     for r in cat.rows() {
         let status = match &r.status {
@@ -202,7 +207,7 @@ pub fn edit(doc: &Document, args: &Args, cat: &Catalog) -> Result<Document, Stri
 }
 
 /// A host for `doc`'s plugins, loaded (or failed) before playback starts.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn host(
     doc: &Document,
     cat: &mut Catalog,

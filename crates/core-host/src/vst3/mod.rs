@@ -22,7 +22,7 @@ mod state;
 
 pub use instance::{Vst3Format, Vst3Instance};
 pub(crate) use module::bundle_version;
-pub use module::{binary_path, class_id_hex, parse_class_id};
+pub use module::{binary_path, class_id_hex, parse_class_id, vst3_arch_folder};
 pub use processor::Vst3Processor;
 
 use crate::error::HostError;
@@ -33,23 +33,19 @@ use ffi::sdk::Vst::IComponent;
 use std::path::{Path, PathBuf};
 
 /// The VST3 search folders: the app's bundled folder
-/// ([`crate::bundled::dir`]) first, then the user's, then the system's.
+/// ([`crate::bundled::dir`]) first, then
+/// [`crate::scan::default_plugin_folders`] (on macOS and Linux the
+/// user's, then the system's).
 pub fn search_paths() -> Vec<PathBuf> {
     search_paths_with(crate::bundled::dir())
 }
 
 /// [`search_paths`] with an explicit bundled folder `first`.
 pub fn search_paths_with(first: Option<PathBuf>) -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut v: Vec<PathBuf> = first.into_iter().collect();
-    if cfg!(target_os = "macos") {
-        v.extend(home.map(|h| h.join("Library/Audio/Plug-Ins/VST3")));
-        v.push(PathBuf::from("/Library/Audio/Plug-Ins/VST3"));
-    } else {
-        v.extend(home.map(|h| h.join(".vst3")));
-        v.push(PathBuf::from("/usr/lib/vst3"));
-        v.push(PathBuf::from("/usr/local/lib/vst3"));
-    }
+    v.extend(crate::scan::default_plugin_folders(
+        core_model::mixer::PluginFormat::Vst3,
+    ));
     v
 }
 

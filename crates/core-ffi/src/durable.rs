@@ -180,7 +180,7 @@ pub(crate) fn refuse_taken(to: &Path) -> io::Result<()> {
 /// Renames `from` to `to`, never over something at `to` (`AlreadyExists`).
 /// Where the file system cannot refuse it in the rename itself, `to` is
 /// looked at just before.
-pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     match rename_exclusive(from, to) {
         Some(r) => r,
         None => {
@@ -222,7 +222,21 @@ fn rename_exclusive(from: &Path, to: &Path) -> Option<io::Result<()>> {
     exclusive_result(r == 0, &[libc::EINVAL, libc::ENOTSUP])
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// `core_fsafe::rename_noreplace`: `MoveFileExW` with
+/// `MOVEFILE_WRITE_THROUGH` and without `MOVEFILE_REPLACE_EXISTING`, so
+/// Windows refuses a name that is taken in the move itself.
+#[cfg(windows)]
+fn rename_exclusive(from: &Path, to: &Path) -> Option<io::Result<()>> {
+    Some(core_fsafe::rename_noreplace(from, to).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            io::ErrorKind::AlreadyExists.into()
+        } else {
+            e
+        }
+    }))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn rename_exclusive(_from: &Path, _to: &Path) -> Option<io::Result<()>> {
     None
 }
@@ -288,14 +302,16 @@ mod tests {
 
     /// Over a file, a link or an empty folder (which `rename` replaces),
     /// the rename is refused and both stay.
-    #[cfg(unix)]
     #[test]
     fn a_rename_never_replaces() {
         let dir = tempfile::tempdir().unwrap();
         let p = |n: &str| dir.path().join(n);
         fs::write(p("a"), b"a").unwrap();
         fs::write(p("b"), b"b").unwrap();
-        std::os::unix::fs::symlink("nowhere", p("link")).unwrap();
+        if !crate::test_support::test_symlink("nowhere", p("link")) {
+            eprintln!("{}", crate::test_support::NO_SYMLINK);
+            return;
+        }
         fs::create_dir(p("empty")).unwrap();
         fs::create_dir(p("folder")).unwrap();
         for to in ["b", "link"] {

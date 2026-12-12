@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, AppContext, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, deferred, div, px, rgb,
 };
+use vizdaw_app::lane_inputs::empty_ports;
 use vizdaw_app::surface_settings::{
     CHOOSE_PORT, KONTROL_HELP, NO_DESTINATIONS, NO_SOURCES, SurfaceDraft, XT_HELP, kind_title,
 };
@@ -238,8 +239,9 @@ impl Sheet for AddSurfaceSheet {
     }
 
     fn render(&mut self, scope: &mut RegistryScope, _: &mut Window, cx: &mut App) -> AnyElement {
-        let (draft, sources, destinations, note, problem) = {
-            let s = &AppState::global(cx).read(cx).surfaces;
+        let (draft, sources, destinations, note, problem, no_midi) = {
+            let state = AppState::global(cx).read(cx);
+            let s = &state.surfaces;
             let ports = s.draft_ports();
             (
                 s.draft().cloned().unwrap_or_default(),
@@ -247,8 +249,12 @@ impl Sheet for AddSurfaceSheet {
                 ports.destinations,
                 s.draft_note().map(str::to_owned),
                 s.draft_problem().map(str::to_owned),
+                state.store.core().midi_unavailable(),
             )
         };
+        // Windows: the empty pickers say there is no MIDI there yet.
+        let no_sources = empty_ports(NO_SOURCES, no_midi.as_deref());
+        let no_destinations = empty_ports(NO_DESTINATIONS, no_midi.as_deref());
         let SurfaceDraft {
             kind,
             input,
@@ -270,8 +276,8 @@ impl Sheet for AddSurfaceSheet {
             ("", _) => CHOOSE_PORT.to_owned(),
             (p, _) => p.to_owned(),
         };
-        let input_face = face(&input, &sources, NO_SOURCES);
-        let output_face = face(&output, &destinations, NO_DESTINATIONS);
+        let input_face = face(&input, &sources, &no_sources);
+        let output_face = face(&output, &destinations, &no_destinations);
         let mut form = scope.container();
         let mut body = div()
             .flex()
@@ -286,14 +292,14 @@ impl Sheet for AddSurfaceSheet {
             .child(self.picker(
                 Picker::Input,
                 &input_face,
-                port_items(&sources, &input, NO_SOURCES, |s, p| s.set_draft_input(p)),
+                port_items(&sources, &input, &no_sources, |s, p| s.set_draft_input(p)),
                 &mut form,
                 cx,
             ))
             .child(self.picker(
                 Picker::Output,
                 &output_face,
-                port_items(&destinations, &output, NO_DESTINATIONS, |s, p| {
+                port_items(&destinations, &output, &no_destinations, |s, p| {
                     s.set_draft_output(p)
                 }),
                 &mut form,

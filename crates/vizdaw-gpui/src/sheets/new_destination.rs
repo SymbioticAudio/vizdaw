@@ -19,6 +19,7 @@ use vizdaw_app::destination_sheets::{
     NEW_DESTINATION_ON_CHANNEL, NewDestinationDraft, begin_new_destination, can_add,
     commit_new_destination,
 };
+use vizdaw_app::lane_inputs::empty_ports;
 use vizdaw_app::take_commands::take_track;
 
 use super::audio_format::row;
@@ -244,7 +245,13 @@ impl Sheet for NewDestinationSheet {
             .child(self.name.clone())
             .child(scope.control_with("textfield", NAME, true, Some(&d.name), focused));
         let port: AnyElement = if d.ports.is_empty() {
-            line(NO_PORT, scope).into_any_element()
+            // Windows: no MIDI there yet, said instead.
+            let no_midi = AppState::global(cx)
+                .read(cx)
+                .store
+                .core()
+                .midi_unavailable();
+            line(&empty_ports(NO_PORT, no_midi.as_deref()), scope).into_any_element()
         } else {
             let st = self.state.clone();
             let ports = d.ports.clone();
