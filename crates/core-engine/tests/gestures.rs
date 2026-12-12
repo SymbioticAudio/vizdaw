@@ -996,3 +996,27 @@ fn a_gesture_waits_for_the_commands_sent_before_it() {
         "stamped on the new tap: {stamps:?}"
     );
 }
+
+/// Review I1: a reload landing where the wrap is due (the loop's end,
+/// block-aligned) re-sends the unchanged loop; the wrap still happens
+/// and is marked as a wrap.
+#[test]
+fn the_same_loop_re_sent_at_its_end_still_wraps_with_its_mark() {
+    let mut r = rig();
+    let mut h = r.engine.start_gestures().unwrap();
+    let lp = 16 * u64::from(BLOCK);
+    r.engine.set_loop_range(Some((0, lp))).unwrap();
+    r.engine.play().unwrap();
+    r.blocks(16);
+    r.engine.set_loop_range(Some((0, lp))).unwrap();
+    r.blocks(2);
+    let (marks, _) = drain(&mut h);
+    assert!(
+        marks.iter().any(|m| m.wrap && m.run == lp && m.frame == 0),
+        "{marks:?}"
+    );
+    assert!(
+        marks.iter().all(|m| m.run != lp || m.wrap),
+        "no resync at the wrap: {marks:?}"
+    );
+}

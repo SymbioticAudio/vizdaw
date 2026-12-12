@@ -313,7 +313,7 @@ jobs:
           if-no-files-found: error
 
   app:
-    # The Swift app is retired: 27.1.0 is the first release (one Rust/GPUI
+    # The Swift app is retired: 27.2.0 is the first release (one Rust/GPUI
     # codebase), so this job keeps the FFI, Multi-Q and notices checks only.
     name: app (macOS)
     # The self-hosted Mac mini, as the rust job's macOS leg (PR #25).

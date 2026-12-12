@@ -1,8 +1,10 @@
-use core_model::command::{Command, EventCmd, SequenceCmd, SettingsCmd};
-use core_model::document::Document;
+use core_model::command::{
+    Command, EventCmd, MixerCmd, RoutingCmd, SequenceCmd, SettingsCmd, apply,
+};
+use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec};
 use core_model::history::History;
-use core_model::ids::{EventId, LaneId, SeqId};
+use core_model::ids::{EventId, LaneId, PluginInstanceId, SeqId};
 use core_model::modify::{Modify, Transpose};
 use core_model::rule::{Rule, SelectMode};
 use core_model::selection::{Selection, ViewFilter};
@@ -99,6 +101,96 @@ fn depth_limit_drops_oldest() {
     }
     assert_eq!(name(&h), "n1");
     assert!(h.undo().is_err());
+}
+
+/// A history with one plug-in instrument (instance 0) and a budget of
+/// 1 MiB for distinct state blobs.
+fn plugin_hist() -> History {
+    let d = apply(
+        &Document::new(),
+        &Command::Routing(RoutingCmd::AddDestination {
+            name: "Pad".into(),
+            kind: DestKind::plugin("au:pad"),
+            default_patch: None,
+        }),
+    )
+    .unwrap()
+    .doc;
+    let mut h = History::new(d);
+    h.set_blob_budget_for_tests(1024 * 1024);
+    h
+}
+
+fn set_state(bytes: Vec<u8>) -> Command {
+    Command::Mixer(MixerCmd::SetPluginState {
+        slot: PluginInstanceId(0),
+        bytes: std::sync::Arc::from(bytes),
+    })
+}
+
+fn blob(fill: u8, len: usize) -> Vec<u8> {
+    vec![fill; len]
+}
+
+#[test]
+fn distinct_state_blobs_past_the_budget_drop_the_oldest_steps() {
+    let mut h = plugin_hist();
+    for i in 0..10u8 {
+        h.execute(&set_state(blob(i + 1, 300 * 1024)), &f())
+            .unwrap();
+    }
+    assert!(h.undo_depth() <= 3, "depth {}", h.undo_depth());
+    assert!(h.undo_depth() >= 1);
+    let depth = h.undo_depth();
+    for _ in 0..depth {
+        h.undo().unwrap();
+    }
+    assert!(h.undo().is_err());
+    // Redo still walks back to the last step.
+    for _ in 0..depth {
+        h.redo().unwrap();
+    }
+    assert!(h.redo().is_err());
+}
+
+#[test]
+fn shared_blobs_count_once() {
+    let mut h = plugin_hist();
+    h.execute(&set_state(blob(9, 600 * 1024)), &f()).unwrap();
+    let base = h.undo_depth();
+    for i in 0..10 {
+        h.execute(&new_seq(&format!("s{i}")), &f()).unwrap();
+    }
+    assert_eq!(h.undo_depth(), base + 10);
+}
+
+#[test]
+fn the_last_step_is_kept_even_over_budget() {
+    let mut h = plugin_hist();
+    h.execute(&set_state(blob(7, 2 * 1024 * 1024)), &f())
+        .unwrap();
+    assert_eq!(h.undo_depth(), 1);
+    h.undo().unwrap();
+}
+
+#[test]
+fn the_budget_never_drops_redo_steps() {
+    let mut h = plugin_hist();
+    for i in 0..4u8 {
+        h.execute(&set_state(blob(i + 1, 300 * 1024)), &f())
+            .unwrap();
+    }
+    let depth = h.undo_depth();
+    assert!(depth >= 2);
+    for _ in 0..depth {
+        h.undo().unwrap();
+    }
+    // Redo steps survive a tiny budget: only past steps are dropped for it.
+    h.set_blob_budget_for_tests(1);
+    for _ in 0..depth {
+        h.redo().unwrap();
+    }
+    assert!(h.redo().is_err());
 }
 
 #[test]

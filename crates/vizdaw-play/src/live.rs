@@ -206,6 +206,8 @@ pub fn run(args: &Args, doc: &Document, seq: SeqId, catalog: &mut Catalog) -> Re
         }
         for ev in s.backend.take_events() {
             match ev {
+                // This player opens no input.
+                BackendEvent::DefaultInputChanged => {}
                 BackendEvent::BufferSizeChanged(n) => {
                     eprintln!("\nbuffer size changed to {n}");
                     let mut r = s.backend.stop().map_err(|e| e.to_string())?;

@@ -78,7 +78,8 @@ Claude tidies each entry into the shape below when it triages them.
   Manager. The owner: it makes no sense for it to live in Window on its
   own.
 - Actual: the Plug-in Manager opens only from the Window menu.
-- Status: open (request).
+- Status: verify. Fixed in PR #52 (6cb969f9): a "Plugin Manager"
+  button under the formats list in Settings › Plug-ins.
 
 ## B-022 The left pane's Channel Strip shows the Inspector, with "Plays: Nothing", on a Built-in Synth track
 - Build: f2a8194f
@@ -106,7 +107,10 @@ Claude tidies each entry into the shape below when it triages them.
   (owner, 2026-12-07).
 - Expected: the default input records from the system's input, or VizDAW
   says why it can't; recording never stops on its own without a message.
-- Status: open; likely cause found by reading (not yet reproduced).
+- Status: verify. Fixed in PR #53 (merge 78f4996e). With no input
+  chosen, the default input is the output device's own inputs if it has
+  any, otherwise the system input, and it follows a change of system
+  input. Checks M60 (MacBook) and L66 (Linux).
 - Likely cause: a new audio track records "In 1" of the engine's input
   device. With no input device chosen in Settings, the Mac uses the
   output device's own inputs. On a MacBook Pro the speakers and the

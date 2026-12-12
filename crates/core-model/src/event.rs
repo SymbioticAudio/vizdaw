@@ -262,6 +262,16 @@ impl EventBody {
         }
     }
 
+    /// Whether this body is a point: it has no length (everything except
+    /// notes, references and audio regions). A point on the song's end
+    /// still plays (`query::flatten`).
+    pub fn is_point(&self) -> bool {
+        !matches!(
+            self,
+            EventBody::Note { .. } | EventBody::Reference { .. } | EventBody::AudioRegion { .. }
+        )
+    }
+
     /// Whether this body is routed to a MIDI destination (everything except
     /// references, audio regions, text meta-events and automation, which the
     /// engine does not route).

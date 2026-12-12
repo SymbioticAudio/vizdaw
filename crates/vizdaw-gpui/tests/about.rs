@@ -27,7 +27,7 @@ fn about_shows_the_alert_with_the_version(cx: &mut TestAppContext) {
     assert_eq!(
         cx.pending_prompt(),
         Some((
-            "VizDAW 27.1.0".into(),
+            "VizDAW 27.2.0".into(),
             vizdaw_app::about::TEXT.as_str().into()
         ))
     );
@@ -61,7 +61,7 @@ fn about_is_posted_as_a_notice(cx: &mut TestAppContext) {
     });
     let about = shown
         .iter()
-        .find(|a| a.title == "VizDAW 27.1.0")
+        .find(|a| a.title == "VizDAW 27.2.0")
         .expect("About is showing");
     let notice = vcx.update(|_, cx| AppState::global(cx).read(cx).store.is_notice(about.id));
     assert!(notice, "About must be a notice, not a call's alert");

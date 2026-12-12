@@ -490,7 +490,7 @@ fn a_lost_device_retires_the_host() {
 }
 
 /// Plan 5d-2 Task 1: an offline host offers no input device and no MIDI
-/// source (the pickers then show "Same as output" and "All MIDI Inputs").
+/// source (the pickers then show "Same as output, or system input" and "All MIDI Inputs").
 #[test]
 fn offline_hosts_offer_no_devices_or_sources() {
     let _g = serial(None);
@@ -501,7 +501,7 @@ fn offline_hosts_offer_no_devices_or_sources() {
 
 /// 5d-2 final review I4: the chosen input device's channels are known
 /// without the engine (no host is made, no device opened): offline, the
-/// fake input's for "Same as output"; nothing with no input, for a device
+/// fake input's for "Same as output, or system input"; nothing with no input, for a device
 /// offline hosts do not offer, or for a hostile name.
 #[test]
 fn the_input_devices_channels_are_known_without_the_engine() {
@@ -516,7 +516,7 @@ fn the_input_devices_channels_are_known_without_the_engine() {
     assert_eq!(
         audio_input_channels(),
         Some(fake.clone()),
-        "empty is Same as output"
+        "empty is Same as output, or system input"
     );
     for hostile in [
         "Nope".to_string(),
@@ -599,6 +599,84 @@ fn a_device_chosen_while_recording_reaches_the_input_at_stop() {
         s.debug_input_changes() == Some(n + 2) && s.debug_input_open() == Some(true)
     });
     set_audio_input_device(None);
+    s.close().unwrap();
+}
+
+/// B-024 review I1: with no input device chosen, a change of the system's
+/// default input that moves the input (the backend's
+/// `DefaultInputChanged`) reopens an open input at the next poll: closed,
+/// then reopened, so the open reads the new default; the output is not
+/// rebuilt. With a device chosen in Settings it changes nothing.
+#[test]
+fn a_default_input_change_reopens_an_open_input() {
+    use core_engine::backend::BackendEvent;
+    use vizdaw_ffi::host::simulate_event;
+    let _g = serial(Some(FakeInput::Signals));
+    let s = Session::new_demo_audio().unwrap();
+    let seq = song(&s);
+    monitored(&s, seq);
+    take_engine(&s, seq);
+    wait_until("the input to open", || s.debug_input_open() == Some(true));
+    let (n, made) = (s.debug_input_changes().unwrap(), hosts_created());
+    simulate_event(BackendEvent::DefaultInputChanged);
+    s.transport().unwrap();
+    wait_until("the input to reopen", || {
+        s.debug_input_changes() == Some(n + 2) && s.debug_input_open() == Some(true)
+    });
+    assert_eq!(hosts_created(), made, "the output plays on");
+
+    set_audio_input_device(Some("Other In".into()));
+    wait_until("the chosen device to open", || {
+        s.debug_input_changes() == Some(n + 4) && s.debug_input_open() == Some(true)
+    });
+    simulate_event(BackendEvent::DefaultInputChanged);
+    s.transport().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        s.debug_input_changes(),
+        Some(n + 4),
+        "a chosen device stays"
+    );
+    set_audio_input_device(None);
+    s.close().unwrap();
+}
+
+/// B-024 review I1: a default-input move during a pass is not applied
+/// under it (the input stays as it is), but at Stop: closed, then
+/// reopened, so the next recording uses the new default.
+#[test]
+fn a_default_input_change_while_recording_reaches_the_input_at_stop() {
+    use core_engine::backend::BackendEvent;
+    use vizdaw_ffi::host::simulate_event;
+    let _g = serial(Some(FakeInput::Signals));
+    let s = Session::new_demo_audio().unwrap();
+    let seq = song(&s);
+    monitored(&s, seq);
+    let lp = lane(&s, seq, "Loop").id;
+    edit(
+        &s,
+        LaneEdit::SetFlags {
+            seq,
+            lane: lp,
+            mute: None,
+            solo: None,
+            arm: Some(true),
+        },
+    )
+    .unwrap();
+    take_engine(&s, seq);
+    wait_until("the input to open", || s.debug_input_open() == Some(true));
+    s.record(seq, spec()).unwrap();
+    let n = s.debug_input_changes().unwrap();
+    simulate_event(BackendEvent::DefaultInputChanged);
+    s.transport().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(s.debug_input_changes(), Some(n), "not under the pass");
+    assert!(s.record_state().unwrap().recording, "the pass goes on");
+    s.stop().unwrap();
+    wait_until("the input to reopen", || {
+        s.debug_input_changes() == Some(n + 2) && s.debug_input_open() == Some(true)
+    });
     s.close().unwrap();
 }
 

@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "core-control"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-fsafe",
  "proptest",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "core-editor"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-model",
  "proptest",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "core-engine"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-engine",
  "core-media",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "core-ffi"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-control",
  "core-editor",
@@ -1356,7 +1356,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "core-fsafe"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "core-host"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "clack-extensions",
  "clack-host",
@@ -1414,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "core-io"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "cfb",
  "core-engine",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "core-media"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "blake3",
  "core-fsafe",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "core-model"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-fsafe",
  "criterion 0.5.1",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "core-surface"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-model",
  "serde",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "core-synth"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-engine",
  "core-synth",
@@ -4513,7 +4513,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform-linux"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-engine",
  "core-synth",
@@ -4527,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "platform-macos"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "block2 0.6.2",
  "core-engine",
@@ -4546,7 +4546,7 @@ dependencies = [
 
 [[package]]
 name = "platform-windows"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-engine",
  "core-synth",
@@ -6043,7 +6043,7 @@ dependencies = [
 
 [[package]]
 name = "test-plugins"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "clack-extensions",
  "clack-host",
@@ -6452,7 +6452,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "uniffi",
 ]
@@ -6665,7 +6665,7 @@ dependencies = [
 
 [[package]]
 name = "vizctl"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-control",
  "core-engine",
@@ -6684,7 +6684,7 @@ dependencies = [
 
 [[package]]
 name = "vizdaw-app"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-control",
  "core-ffi",
@@ -6700,7 +6700,7 @@ dependencies = [
 
 [[package]]
 name = "vizdaw-gpui"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
@@ -6735,7 +6735,7 @@ dependencies = [
 
 [[package]]
 name = "vizdaw-mcp"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-control",
  "core-fsafe",
@@ -6746,7 +6746,7 @@ dependencies = [
 
 [[package]]
 name = "vizdaw-play"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "clap",
  "core-engine",
@@ -6761,7 +6761,7 @@ dependencies = [
 
 [[package]]
 name = "vizdaw-scan"
-version = "27.1.0"
+version = "27.2.0"
 dependencies = [
  "core-engine",
  "core-host",

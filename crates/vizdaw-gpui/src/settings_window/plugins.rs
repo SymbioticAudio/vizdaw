@@ -33,7 +33,7 @@ use crate::sheet_host::Ask;
 use crate::strip_palette::tokens;
 
 /// The tab's content height: the formats' switches, then the EQ.
-pub const PLUGINS_HEIGHT: f32 = 470.;
+pub const PLUGINS_HEIGHT: f32 = 505.;
 /// What the formats' switches do.
 pub const FORMATS_CAPTION: &str = "Plug-ins of a format that is off are not scanned or offered. Projects that use them still load them.";
 
@@ -321,8 +321,14 @@ impl SettingsWindow {
                 me.update(cx, |t, cx| t.read_eqs(cx)).ok();
             }));
         }
+        // B-021: the Plugin Manager opens from here too (the Window menu
+        // keeps its entry); the label is the window's own title.
+        let manager = button(vizdaw_app::plugin_manager::TITLE, true, scope, |_, cx| {
+            crate::plugin_manager_window::open_plugin_manager(cx);
+        });
         body = body
             .child(caption(FORMATS_CAPTION, scope))
+            .child(div().flex().flex_row().child(manager))
             .child(div().h(px(1.)).my(px(6.)).flex_none().bg(t.separator));
         body = body.child(toggle).child(form_row(PICKER, picker, scope));
         if let Some(n) = note {
