@@ -6,6 +6,7 @@
 
 use crate::error::{ModelError, Result};
 use crate::modify::Curve;
+use crate::time::Tick;
 use serde::{Deserialize, Serialize};
 
 /// The bend of a shape made from an old [`Curve`] name.
@@ -179,6 +180,53 @@ impl SegmentShape {
             Curve::SCurve => SegmentShape::SCurve { bend: DEFAULT_BEND },
         }
     }
+}
+
+/// The tolerance a split automation curve is baked to: the most a
+/// straight piece strays from the curve, as a fraction of its value span
+/// (the same as an export's bake).
+pub const AUTOMATION_BAKE_TOL: f64 = 0.005;
+
+/// Straight points that stand in for part of a curved segment.
+///
+/// An edit that splits a curve (a live pass, a tempo draw) keeps what
+/// lies outside the edit as it played by replacing that part with these
+/// points: a copy of the shape on the shorter span would stretch it.
+/// The segment runs from `a` to `b` (tick, value) along `shape`. `time`
+/// gives a tick's place in the time base the curve plays in (frames for
+/// automation, ticks for tempo) and `tick_at` maps a place back to a
+/// tick. The points lie strictly between `part.0` and `part.1` (and the
+/// segment's ends), one per tick, rising, each on the curve, so straight
+/// lines through them stay within `tol` (a fraction of the value span)
+/// of the curve. Straight and hold segments need none.
+pub fn split_curve_outside(
+    shape: SegmentShape,
+    tol: f64,
+    a: (Tick, f64),
+    b: (Tick, f64),
+    part: (Tick, Tick),
+    time: &dyn Fn(Tick) -> f64,
+    tick_at: &dyn Fn(f64) -> Tick,
+) -> Vec<(Tick, f64)> {
+    if shape.is_straight() || !shape.ramps() {
+        return Vec::new();
+    }
+    let s0 = time(a.0);
+    let span = time(b.0) - s0;
+    if !(span > 0.0 && span.is_finite()) {
+        return Vec::new();
+    }
+    let (lo, hi) = (part.0.max(a.0), part.1.min(b.0));
+    let mut out: Vec<(Tick, f64)> = Vec::new();
+    for x in shape.bake_xs(tol) {
+        let t = tick_at(s0 + x * span);
+        if t <= lo || t >= hi || out.last().is_some_and(|l| l.0 >= t) {
+            continue;
+        }
+        let x = ((time(t) - s0) / span).clamp(0.0, 1.0);
+        out.push((t, interpolate(shape, x, a.1, b.1)));
+    }
+    out
 }
 
 /// The value at `x` (0 to 1) between `v0` and `v1` along `shape`.

@@ -27,7 +27,7 @@ use core_engine::schedule::TempoTable;
 use core_model::automation::{AutomationMode, AutomationTarget, fader_db, fader_norm, unit};
 use core_model::command::{AutomationWrite, MAX_WRITE_POINTS};
 use core_model::ids::SeqId;
-use core_model::shape::SegmentShape;
+use core_model::shape::{AUTOMATION_BAKE_TOL, SegmentShape, split_curve_outside};
 use core_model::time::Tick;
 
 /// The writing mode a gesture was made in, carried as the stamp's tag (0:
@@ -767,8 +767,8 @@ pub fn thin(samples: &[(u64, f64)], tolerance: f64, db: bool, stepped: bool) -> 
 /// latest earlier write in `writes` of the same target covering it (by
 /// the lane rule, stepped when `stepped`); a write longer than
 /// `MAX_WRITE_POINTS` is split into consecutive writes (Ruling 25). Every
-/// edge point is straight: [`to_model_split`] gives the edge after a write
-/// the shape of the segment it splits.
+/// edge point is straight and nothing outside the range is written:
+/// [`to_model_split`] keeps the curves the edges split.
 pub fn to_model(
     writes: &[TargetWrite],
     seq: SeqId,
@@ -777,26 +777,56 @@ pub fn to_model(
     name: &dyn Fn(AutomationTarget) -> String,
     stepped: &dyn Fn(AutomationTarget) -> bool,
 ) -> Vec<AutomationWrite> {
-    let straight = |_: AutomationTarget, _: Tick| SegmentShape::Straight;
-    to_model_split(writes, seq, tempo, outside, &straight, name, stepped)
+    let none = |_: AutomationTarget, _: Tick| None;
+    to_model_split(writes, seq, tempo, outside, &none, name, stepped)
 }
 
-/// [`to_model`], with the edge point after each write taking `split`'s
-/// shape: the shape of the existing segment that tick falls inside, so
-/// the line after the pass stays that curve (R3's split rule). Where an
-/// earlier write of the pass covers that edge, it is straight like that
-/// write.
+/// An existing segment an edge point falls in: its first point (tick,
+/// value, shape) and the next point (tick, value).
+pub type SplitSegment = ((Tick, f64, SegmentShape), (Tick, f64));
+
+/// [`to_model`], keeping the existing line outside each write as it plays.
+/// `split` gives the existing segment a tick falls in (from its first
+/// point up to, not at, the next), `None` for none or a stepped target.
+/// - An edge on a segment's first point keeps that point's shape after
+///   it, so a curve from there is untouched.
+/// - An edge inside a hold or straight segment keeps that shape: it is
+///   exact.
+/// - An edge inside a curve (ease in, ease out, S-curve) splits it. A copy
+///   of the shape on the shorter span would stretch it, so the write also
+///   replaces the parts of that curve outside the range with straight
+///   points baked from it in frames (within [`AUTOMATION_BAKE_TOL`] of
+///   the span, R5): before the range the curve's first point turns
+///   straight, after it the next point stays as it was.
+///
+/// Where an earlier write of the pass covers an edge, the edge is
+/// straight like that write and nothing is baked.
 pub fn to_model_split(
     writes: &[TargetWrite],
     seq: SeqId,
     tempo: &TempoTable,
     outside: &dyn Fn(AutomationTarget, Tick) -> f64,
-    split: &dyn Fn(AutomationTarget, Tick) -> SegmentShape,
+    split: &dyn Fn(AutomationTarget, Tick) -> Option<SplitSegment>,
     name: &dyn Fn(AutomationTarget) -> String,
     stepped: &dyn Fn(AutomationTarget) -> bool,
 ) -> Vec<AutomationWrite> {
     let mut out = Vec::new();
-    let chunk = MAX_WRITE_POINTS.saturating_sub(2).max(1);
+    let frame = |t: Tick| tempo.tick_to_frame(t) as f64;
+    let tick_at = |f: f64| tempo.frame_to_tick(f.round().max(0.0) as u64);
+    // The straight points standing in for `seg`'s curve strictly between
+    // `part.0` and `part.1`.
+    let bake = |seg: SplitSegment, part: (Tick, Tick)| {
+        let ((t0, v0, shape), b) = seg;
+        split_curve_outside(
+            shape,
+            AUTOMATION_BAKE_TOL,
+            (t0, v0),
+            b,
+            part,
+            &frame,
+            &tick_at,
+        )
+    };
     // The writes made so far (target, range, every point with its edges):
     // they apply before the later ones, so an edge inside one of them
     // holds its value, not the value before the pass (review I3).
@@ -861,27 +891,60 @@ pub fn to_model_split(
             covering(t).map_or_else(|| outside(w.target, t), |(_, _, _, p)| lane_at(p, t, step))
         };
         let (start_value, end_value) = (edge(start), edge(end));
-        // An earlier write of the pass is straight where it covers the end.
+        let curvable = w.target.is_curvable() && !step;
+        let curve = |s: &SplitSegment, t: Tick| {
+            curvable && s.0.0 < t && !s.0.2.is_straight() && s.0.2.ramps()
+        };
+        // Before the range: a curve the start edge splits becomes its
+        // first point, now straight, and straight points along it.
+        let mut head: Vec<(Tick, f64)> = Vec::new();
+        if covering(start).is_none()
+            && let Some(s) = split(w.target, start).filter(|s| curve(s, start))
+            && covering(s.0.0).is_none()
+        {
+            head.push((s.0.0, s.0.1));
+            head.extend(bake(s, (s.0.0, start)));
+        }
+        // After the range: an earlier write of the pass is straight where
+        // it covers the end; a curve the end edge splits goes on as
+        // straight points along it to its next point.
+        let mut tail: Vec<(Tick, f64)> = Vec::new();
         let end_shape = if covering(end).is_some() {
             SegmentShape::Straight
         } else {
-            split(w.target, end)
+            match split(w.target, end) {
+                Some(s) if curve(&s, end) => {
+                    tail = bake(s, (end, s.1.0));
+                    SegmentShape::Straight
+                }
+                Some(s) if !step => s.0.2,
+                _ => SegmentShape::Straight,
+            }
         };
-        let mut all = Vec::with_capacity(pts.len() + 2);
+        let (first_tick, last_tick) = (
+            head.first().map_or(start, |p| p.0),
+            tail.last().map_or(end, |p| p.0),
+        );
+        let mut all = Vec::with_capacity(pts.len() + head.len() + tail.len() + 2);
+        all.extend_from_slice(&head);
         all.push((start, start_value));
         all.extend_from_slice(&pts);
         all.push((end, end_value));
+        all.extend_from_slice(&tail);
+        let chunk = MAX_WRITE_POINTS
+            .saturating_sub(2 + head.len() + tail.len())
+            .max(1);
         let chunks: Vec<&[(Tick, f64)]> = pts.chunks(chunk).collect();
         let count = chunks.len();
         for (i, c) in chunks.iter().enumerate() {
             let is_last = i + 1 == count;
             let from = if i == 0 {
-                start
+                first_tick
             } else {
                 c.first().map_or(start, |p| p.0)
             };
             let to = if is_last {
-                end
+                last_tick
             } else {
                 chunks
                     .get(i + 1)
@@ -890,11 +953,13 @@ pub fn to_model_split(
             };
             let mut points = Vec::with_capacity(c.len() + 2);
             if i == 0 {
+                points.extend_from_slice(&head);
                 points.push((start, start_value));
             }
             points.extend_from_slice(c);
             if is_last {
                 points.push((end, end_value));
+                points.extend_from_slice(&tail);
             }
             out.push(AutomationWrite {
                 seq,
@@ -911,7 +976,7 @@ pub fn to_model_split(
                 lane_name: lane_name.clone(),
             });
         }
-        prior.push((w.target, start, end, all));
+        prior.push((w.target, first_tick, last_tick, all));
     }
     out
 }

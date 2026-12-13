@@ -16,8 +16,8 @@ use crate::modify::{
     narrow, read_value, splitmix, write_value,
 };
 use crate::sequence::Sequence;
-use crate::shape::SegmentShape;
-use crate::tempo::{Bpm, TempoMap, TempoPoint};
+use crate::shape::{SegmentShape, split_curve_outside};
+use crate::tempo::{BAKE_TOL_BPM, Bpm, TempoMap, TempoPoint};
 use crate::time::Tick;
 use im::OrdSet;
 use serde::{Deserialize, Serialize};
@@ -583,7 +583,10 @@ fn tempo_line(
 /// - when the map has points after the drawn range, a point right after
 ///   the last drawn tick holds the tempo the map had there, with the shape
 ///   of the segment it lands in, so the rest of the map is reproduced
-///   (Ruling P7c).
+///   (Ruling P7c);
+/// - a curve either point splits is baked outside the line into straight
+///   points along it (a copy of its shape would stretch it), and the
+///   point that began it turns straight.
 ///
 /// A drawn point that lands on a point of the map outside the line wins.
 fn draw_tempo(
@@ -621,6 +624,21 @@ fn draw_tempo(
         && points.iter().any(|p| p.tick >= line.from);
     if ramps_in {
         extra.push(TempoPoint::hold(line.from, at(line.from)));
+        // A curve this splits keeps its time before the line: its first
+        // point turns straight and straight points follow the curve.
+        let head = points.partition_point(|p| p.tick < line.from);
+        if let Some((a, b)) = head
+            .checked_sub(1)
+            .and_then(|i| points.get(i))
+            .zip(points.get(head))
+            .filter(|(_, b)| b.tick > line.from)
+        {
+            let baked = bake_tempo(a, b, (a.tick, line.from));
+            if !baked.is_empty() {
+                extra.push(TempoPoint::straight(a.tick, a.bpm));
+                extra.extend(baked);
+            }
+        }
         let after = line.from + Tick(1);
         if drawn.get(1).is_some_and(|q| q.0 <= after) {
             drawn.remove(0);
@@ -633,19 +651,27 @@ fn draw_tempo(
     if let Some(last) = drawn.last().map(|q| q.0) {
         let beyond = last + Tick(1);
         if points.iter().any(|p| p.tick > last) && !points.iter().any(|p| p.tick == beyond) {
-            // It splits the segment it lands in, so it takes that
-            // segment's shape (R3): a curve stays a curve.
-            let shape = points
-                .iter()
-                .rev()
-                .find(|p| p.tick <= beyond)
-                .filter(|p| p.ramps())
-                .map_or(SegmentShape::Hold, |p| p.shape);
+            // It splits the segment it lands in. A hold or straight
+            // segment goes on with its shape; a curve goes on as straight
+            // points along it, as a copy of its shape on the shorter span
+            // would stretch it and move every later bar.
+            let n = points.partition_point(|p| p.tick <= beyond);
+            let a = n.checked_sub(1).and_then(|i| points.get(i));
+            let baked = match (a, points.get(n)) {
+                (Some(a), Some(b)) => bake_tempo(a, b, (beyond, b.tick)),
+                _ => Vec::new(),
+            };
+            let shape = match a.filter(|p| p.ramps()) {
+                Some(_) if !baked.is_empty() => SegmentShape::Straight,
+                Some(p) => p.shape,
+                None => SegmentShape::Hold,
+            };
             extra.push(TempoPoint {
                 tick: beyond,
                 bpm: at(beyond),
                 shape,
             });
+            extra.extend(baked);
         }
     }
     let n = drawn.len();
@@ -670,6 +696,28 @@ fn draw_tempo(
     out.sort_by_key(|p| p.tick);
     out.dedup_by_key(|p| p.tick);
     Ok(out)
+}
+
+/// Straight tempo points that stand in for the curve from `a` to `b`
+/// strictly inside `part`, in ticks as tempo curves play, within
+/// [`BAKE_TOL_BPM`]; none for a straight or hold segment.
+fn bake_tempo(a: &TempoPoint, b: &TempoPoint, part: (Tick, Tick)) -> Vec<TempoPoint> {
+    let (b0, b1) = (a.bpm.as_f64(), b.bpm.as_f64());
+    if b0 == b1 {
+        return Vec::new();
+    }
+    split_curve_outside(
+        a.shape,
+        BAKE_TOL_BPM / (b1 - b0).abs(),
+        (a.tick, b0),
+        (b.tick, b1),
+        part,
+        &|t: Tick| t.0 as f64,
+        &|x: f64| Tick(x.round() as i64),
+    )
+    .into_iter()
+    .map(|(t, v)| TempoPoint::straight(t, bpm((v * 1000.0).round() as i64)))
+    .collect()
 }
 
 fn change_tempo(

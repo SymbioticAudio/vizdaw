@@ -335,7 +335,7 @@ impl TempoClock {
 /// error always leans one way, so it adds up over a long ramp: 0.01 BPM
 /// would drift a bar position by several frames. This keeps it under a
 /// quarter frame at 48 kHz for ordinary ramps.
-const BAKE_TOL_BPM: f64 = 0.00005;
+pub(crate) const BAKE_TOL_BPM: f64 = 0.00005;
 
 /// The linear pieces that follow `shape` from `(t0, b0)` to `(t1, b1)` to
 /// within [`BAKE_TOL_BPM`]. Knot ticks are whole ticks; the first is `t0`

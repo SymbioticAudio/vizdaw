@@ -534,15 +534,31 @@ fn drawing_inside_a_curved_tempo_keeps_the_curve_after_the_line() {
     )
     .unwrap();
     let after = h.doc().sequence(S).unwrap().tempo.clone();
-    // The point after the line splits the curve and keeps its shape.
+    // The point after the line splits the curve on it; the rest of the
+    // curve is straight points baked from it (a copied shape would
+    // stretch it).
     let beyond = after
         .points()
         .iter()
         .find(|p| p.tick == Tick(3 * bar + 1))
         .copied()
         .unwrap();
-    assert_eq!(beyond.shape, ease);
+    assert_eq!(beyond.shape, SegmentShape::Straight);
     assert!((beyond.bpm.as_f64() - curved.bpm_at(Tick(3 * bar + 1))).abs() < 1e-3);
+    let rest: Vec<TempoPoint> = after
+        .points()
+        .iter()
+        .copied()
+        .filter(|p| p.tick > beyond.tick && p.tick < Tick(8 * bar))
+        .collect();
+    assert!(rest.len() > 2, "{rest:?}");
+    for p in &rest {
+        assert_eq!(p.shape, SegmentShape::Straight);
+        assert!(
+            (p.bpm.as_f64() - curved.bpm_at(p.tick)).abs() < 1e-3,
+            "{p:?}"
+        );
+    }
     // Still a curve, not the straight chord a Hold/Straight point made.
     let mid = Tick(5 * bar + bar / 2);
     let chord = beyond.bpm.as_f64()
@@ -562,4 +578,71 @@ fn drawing_inside_a_curved_tempo_keeps_the_curve_after_the_line() {
     // One undo step puts the map back.
     h.undo().unwrap();
     assert_eq!(h.doc().sequence(S).unwrap().tempo, curved);
+}
+
+#[test]
+fn drawing_inside_a_curved_tempo_keeps_the_time_outside_the_line() {
+    // Ease In 60 -> 120 over bars 1-9, a flat line on bars 3-4: only the
+    // time inside the drawn bars changes. The bars after the line (5-9
+    // and on) take as long as on the curve.
+    use core_model::shape::SegmentShape;
+    let bar = 4 * Q;
+    for shape in [
+        SegmentShape::EaseIn { bend: 500 },
+        SegmentShape::EaseOut { bend: 800 },
+        SegmentShape::SCurve { bend: 500 },
+    ] {
+        let curved = TempoMap::new(vec![
+            TempoPoint {
+                tick: Tick(0),
+                bpm: Bpm::whole(60),
+                shape,
+            },
+            TempoPoint::hold(Tick(8 * bar), Bpm::whole(120)),
+            TempoPoint::hold(Tick(12 * bar), Bpm::whole(90)),
+        ])
+        .unwrap();
+        let d = seq_doc(curved.clone());
+        let mut h = run(
+            &d,
+            &[LaneId(0)],
+            LineOp::Draw,
+            tempo_line(2 * bar, 3 * bar, 100_000, 100_000, LineShape::Flat),
+        )
+        .unwrap();
+        let after = h.doc().sequence(S).unwrap().tempo.clone();
+        let secs = |m: &TempoMap, t: i64| m.tick_to_seconds(Tick(t));
+        // The drawn range runs from the line's start to the point after it.
+        let (from, to) = (2 * bar, 3 * bar + 1);
+        let inside =
+            (secs(&after, to) - secs(&after, from)) - (secs(&curved, to) - secs(&curved, from));
+        for t in (0..=from).step_by(97) {
+            let (was, now) = (secs(&curved, t), secs(&after, t));
+            assert!(
+                (was - now).abs() < 1e-3,
+                "{shape:?} tick {t}: {was} -> {now}"
+            );
+        }
+        for t in (to..=13 * bar).step_by(97).chain((4..=13).map(|b| b * bar)) {
+            let (was, now) = (secs(&curved, t), secs(&after, t));
+            assert!(
+                (now - (was + inside)).abs() < 1e-3,
+                "{shape:?} tick {t}: {was} + {inside} -> {now}"
+            );
+        }
+        // The point that began the split curve is straight now; the old
+        // end is as it was.
+        let pts = after.points();
+        assert_eq!(
+            pts.front().map(|p| (p.tick, p.bpm, p.shape)),
+            Some((Tick(0), Bpm::whole(60), SegmentShape::Straight))
+        );
+        assert!(
+            pts.iter()
+                .any(|p| *p == TempoPoint::hold(Tick(8 * bar), Bpm::whole(120)))
+        );
+        // One undo step puts the map back.
+        h.undo().unwrap();
+        assert_eq!(h.doc().sequence(S).unwrap().tempo, curved);
+    }
 }
