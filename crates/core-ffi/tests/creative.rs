@@ -479,6 +479,7 @@ fn creative_commands_build_the_models_own() {
             end: Tick(BAR as i64),
             points: vec![(Tick(0), fader_norm(-6.0)), (Tick(61_440), fader_norm(0.0))],
             shape: core_model::shape::SegmentShape::Straight,
+            end_shape: core_model::shape::SegmentShape::Straight,
             lane_name: "Drums (Co-Producer) fader Automation".into(),
         })]
     );

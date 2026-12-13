@@ -94,9 +94,13 @@ pub struct AutomationWrite {
     pub end: Tick,
     /// The new points, inside `[start, end]`, by tick.
     pub points: Vec<(Tick, f64)>,
-    /// The curve of every written segment; the last point is always
-    /// straight. Live writes use `Straight`.
+    /// The curve of every written segment but the last point's. Live
+    /// writes use `Straight`.
     pub shape: SegmentShape,
+    /// The curve after the last point. A live pass that ends inside a
+    /// segment gives its edge point that segment's shape, so the line
+    /// after the pass stays a curve (R3's split rule); else `Straight`.
+    pub end_shape: SegmentShape,
     /// The name of the lane made when no playing lane of `seq` holds the
     /// target's automation.
     pub lane_name: String,
@@ -305,6 +309,7 @@ pub(crate) fn check_write(d: &Document, w: &AutomationWrite) -> Result<()> {
         return Err(ModelError::range("automation.end", w.end.0));
     }
     w.shape.check()?;
+    w.end_shape.check()?;
     if w.points.len() > MAX_WRITE_POINTS {
         return Err(ModelError::range("automation.points", w.points.len()));
     }
@@ -415,10 +420,12 @@ pub(crate) fn write_automation(
     points.reverse();
     let n = points.len();
     for (i, (tick, value)) in points.into_iter().enumerate() {
-        let shape = if i + 1 < n && w.target.is_curvable() {
+        let shape = if !w.target.is_curvable() {
+            SegmentShape::Straight
+        } else if i + 1 < n {
             w.shape
         } else {
-            SegmentShape::Straight
+            w.end_shape
         };
         let spec = EventSpec::new(tick, EventBody::automation_shaped(w.target, value, shape));
         check_event(d, w.seq, &spec)?;

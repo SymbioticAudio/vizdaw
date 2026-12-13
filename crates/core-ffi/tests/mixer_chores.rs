@@ -3076,6 +3076,7 @@ mod groups_vcas {
                 end: Tick(2 * bar),
                 points: vec![(Tick(0), 0.5), (Tick(bar), 0.25), (Tick(2 * bar), 0.5)],
                 shape: core_model::shape::SegmentShape::Straight,
+                end_shape: core_model::shape::SegmentShape::Straight,
                 lane_name: "VCA Kit Fader".into(),
             }),
         )

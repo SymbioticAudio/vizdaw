@@ -9547,14 +9547,15 @@ impl Session {
         if host::transport_stopped(self.id) == Some(false) {
             if let Some((seq, tick)) = host::position(self.id) {
                 let owned;
-                let points: &[(Tick, f64)] = match cached {
+                let points: &[crate::automation::ExPoint] = match cached {
                     Some((s, all)) if *s == seq => all.get(&t).map_or(&[][..], Vec::as_slice),
                     _ => {
                         owned = crate::automation::existing(doc, seq, t);
                         &owned
                     }
                 };
-                if let Some(v) = crate::automation::value_at(points, tick, t.is_stepped()) {
+                if let Some(v) = crate::automation::value_in(doc, seq, points, tick, t.is_stepped())
+                {
                     return v;
                 }
             }
@@ -10359,7 +10360,9 @@ impl Session {
             let Some(info) = crate::automation::param_info(self.id, t) else {
                 continue;
             };
-            let Some(v) = crate::automation::value_at(&points, tick, self.stepped(t)) else {
+            let Some(v) = seq.and_then(|s| {
+                crate::automation::value_in(inner.doc(), s, &points, tick, self.stepped(t))
+            }) else {
                 continue;
             };
             let plain = core_model::automation::param_plain(v, info.min, info.max, info.stepped);
@@ -10442,7 +10445,9 @@ impl Session {
                         Some(x) => x.value,
                         None => all
                             .get(&t)
-                            .and_then(|p| crate::automation::value_at(p, tick, t.is_stepped()))
+                            .and_then(|p| {
+                                crate::automation::value_in(doc, seq, p, tick, t.is_stepped())
+                            })
                             .unwrap_or_else(|| crate::automation::fixed_value(doc, t, None)),
                     };
                     holds.push((t, v));
@@ -11192,7 +11197,9 @@ impl Session {
                 continue;
             };
             let points = crate::automation::existing(inner.doc(), w.seq, t);
-            let Some(v) = crate::automation::value_at(&points, tick, self.stepped(t)) else {
+            let Some(v) =
+                crate::automation::value_in(inner.doc(), w.seq, &points, tick, self.stepped(t))
+            else {
                 continue;
             };
             let plain = core_model::automation::param_plain(v, info.min, info.max, info.stepped);

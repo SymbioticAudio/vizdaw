@@ -362,6 +362,7 @@ fn automation_write_shape() {
             end: Tick(4 * Q),
             points: vec![(Tick(0), 0.1), (Tick(Q), 0.5), (Tick(2 * Q), 0.9)],
             shape,
+            end_shape: core_model::shape::SegmentShape::Straight,
             lane_name: "Automation".into(),
         })
     };

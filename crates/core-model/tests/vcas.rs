@@ -208,6 +208,7 @@ fn automated() -> (Document, VcaId) {
             end: Tick(4 * PPQ),
             points: vec![(Tick(0), 0.5), (Tick(2 * PPQ), 0.25)],
             shape: core_model::shape::SegmentShape::Straight,
+            end_shape: core_model::shape::SegmentShape::Straight,
             lane_name: "Automation".into(),
         }),
     )

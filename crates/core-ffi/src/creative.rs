@@ -502,6 +502,7 @@ pub fn commands_for(
         end: end_tick,
         points,
         shape,
+        end_shape: SegmentShape::Straight,
         lane_name: lane_name(doc, target, &scale),
     })])
 }
