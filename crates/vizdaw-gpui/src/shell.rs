@@ -2209,6 +2209,7 @@ impl DocumentWindow {
                                 picker: parts.picker,
                                 menu: parts.header_menu,
                                 vertical_offset: self.arrangement.vertical_offset(),
+                                top_band: self.arrangement.top_band(),
                             },
                             &mut root.container(),
                             window,
@@ -2786,6 +2787,9 @@ impl Render for DocumentWindow {
             _ => {}
         }
         let doc = self.doc;
+        // The tempo lane's band, before the scroll is clamped to it.
+        let band = self.read_model(cx, |d| d.arrange_top_band()).unwrap_or(0.);
+        self.arrangement.set_top_band(band);
         // First, so the rows built below are the ones in view.
         let rows = self.shown_rows(cx);
         self.clamp_arrangement(rows);
@@ -2853,6 +2857,7 @@ impl Render for DocumentWindow {
                 d.and_then(|d| d.status().map(String::from)),
                 s.transport_layout(),
                 d.map(|d| {
+                    self.arrangement.set_top_band(d.arrange_top_band());
                     let visible = self.arrangement.visible_rows(
                         d.arrange_rows().len(),
                         f32::from(window.viewport_size().height),

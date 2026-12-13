@@ -5,6 +5,8 @@
 //! of one target in the track's own lane, in the active take, with the
 //! Arrow, Pencil and Eraser. Each edit is one undo step. No GPUI.
 
+mod tempo;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use core_model::automation::{fader_norm, pan_norm};
@@ -26,6 +28,8 @@ use crate::editor::{Snap, Tool, controllers_key};
 use crate::mixer::MixerModel;
 use crate::strip_chart::{StripLane, StripPoint, erase_command, free_points, line_command, v32};
 use crate::view::StripFocus;
+
+pub use tempo::{TempoDrag, TempoDragKind, tempo_range};
 
 /// The gap between a lane row's edges and its line's top and bottom, so a
 /// point at either end can still be grabbed.
@@ -165,11 +169,13 @@ pub struct LaneDrag {
 }
 
 /// The lanes' view state on the document: the selected points (event IDs)
-/// and the drag in progress. Not saved.
+/// and the drags in progress (an automation lane's, the tempo lane's).
+/// Not saved.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ArrangeLanes {
     selection: BTreeSet<u64>,
     drag: Option<LaneDrag>,
+    tempo: Option<TempoDrag>,
 }
 
 /// The mixer's strips and destinations, as the lanes read them.
@@ -601,9 +607,19 @@ impl DocumentModel {
         }
     }
 
-    /// What body point `at` lands on, through the display rows: a track
-    /// row's blocks, or a lane's points and segments.
+    /// What body point `at` lands on: in the top band, the tempo lane;
+    /// below it, through the display rows, a track row's blocks or a
+    /// lane's points and segments.
     pub fn arrange_hit(&self, frame: &ArrangementFrame, at: Point) -> ArrangementHit {
+        let band = frame.geometry.top_band;
+        if band > 0.
+            && (0. ..band).contains(&at.y)
+            && let Some(seq) = self.selected_seq()
+        {
+            return ArrangementHit::Tempo {
+                hit: self.tempo_hit(frame, seq, (at.x, at.y)),
+            };
+        }
         let rows = self.arrange_rows();
         let seq = self.selected_seq().unwrap_or(0);
         hit_test_rows(

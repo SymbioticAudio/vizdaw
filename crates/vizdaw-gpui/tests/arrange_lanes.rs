@@ -432,3 +432,119 @@ fn lanes_paint_in_every_theme(cx: &mut TestAppContext) {
         assert!(s.find("group", PAN_ROW).is_some(), "{id}");
     }
 }
+
+const TEMPO_BAND: f32 = 64.;
+
+#[gpui::test]
+fn ruler_menu_toggles_tempo_lane(cx: &mut TestAppContext) {
+    use vizdaw_gpui::arrangement::{
+        HIDE_TEMPO_LANE, INSERT_TEMPO_CHANGE, SHOW_TEMPO_LANE, TEMPO_LANE,
+    };
+    let mut s = setup(cx, lanes_fake());
+    assert!(s.find("group", TEMPO_LANE).is_none(), "hidden at first");
+    let ruler = s.at(100., 8.);
+    s.right_click_at(ruler);
+    assert!(
+        s.find("menuitem", INSERT_TEMPO_CHANGE).is_some(),
+        "it stays"
+    );
+    assert!(s.find("menuitem", HIDE_TEMPO_LANE).is_none());
+    s.click("menuitem", SHOW_TEMPO_LANE);
+    assert!(s.model(|d| d.tempo_lane_shown()));
+    assert!(
+        s.find("menuitem", SHOW_TEMPO_LANE).is_none(),
+        "the menu closed"
+    );
+    // The band sits under the ruler, and the rows move down by it.
+    let canvas = s.canvas().bounds;
+    let band = s.element("group", TEMPO_LANE).bounds;
+    assert_eq!(band.origin.y, canvas.origin.y + px(RULER));
+    assert_eq!(band.size.height, px(TEMPO_BAND));
+    let bass = s.element("button", BASS).bounds;
+    assert_eq!(
+        bass.origin.y,
+        canvas.origin.y + px(RULER + TEMPO_BAND + 2. * ROW)
+    );
+    // Hidden again from the same menu.
+    s.right_click_at(ruler);
+    assert!(s.find("menuitem", SHOW_TEMPO_LANE).is_none());
+    s.click("menuitem", HIDE_TEMPO_LANE);
+    assert!(!s.model(|d| d.tempo_lane_shown()));
+    assert!(s.find("group", TEMPO_LANE).is_none());
+    let bass = s.element("button", BASS).bounds;
+    assert_eq!(bass.origin.y, canvas.origin.y + px(RULER + 2. * ROW));
+}
+
+#[gpui::test]
+fn track_headers_stay_aligned_with_tempo_lane_shown(cx: &mut TestAppContext) {
+    use vizdaw_gpui::arrangement::TEMPO_LANE;
+    use vizdaw_gpui::track_headers::TEMPO_LANE_HEADER;
+    let mut s = setup(cx, with_ramp());
+    s.update_model(|d| d.set_tempo_lane_shown(true));
+    s.click("button", AUTOMATION);
+    s.click("button", "Add Lane to Chords");
+    assert_eq!(s.lanes(), vec![FADER, PAN]);
+    let canvas = s.canvas().bounds;
+    let top = canvas.origin.y + px(RULER + TEMPO_BAND);
+    // The tempo lane's header is level with its band.
+    let header = s.element("group", TEMPO_LANE_HEADER).bounds;
+    let band = s.element("group", TEMPO_LANE).bounds;
+    assert_eq!(header.origin.y, band.origin.y);
+    for (header, row, i) in [(FADER_HEADER, FADER_ROW, 2.), (PAN_HEADER, PAN_ROW, 3.)] {
+        let h = s.element("group", header).bounds;
+        let r = s.element("group", row).bounds;
+        assert_eq!(h.origin.y, r.origin.y, "{header}");
+        assert_eq!(r.origin.y, top + px(i * ROW), "{row}");
+    }
+    let bass = s.element("button", BASS).bounds;
+    assert_eq!(bass.origin.y, top + px(4. * ROW));
+}
+
+#[gpui::test]
+fn pencil_in_tempo_lane_sets_tempo_not_a_track(cx: &mut TestAppContext) {
+    use vizdaw_ffi::edit::SequenceEdit;
+    let mut s = setup(cx, lanes_fake());
+    s.update_model(|d| {
+        d.set_tempo_lane_shown(true);
+        d.set_tool(Tool::Pencil);
+    });
+    let detail = s.model(|d| d.detail_target());
+    // Bar 2, in the band's middle (120 BPM: the range is 115 to 125).
+    let at = s.at(160., RULER + TEMPO_BAND / 2.);
+    s.click_at(at, Modifiers::none());
+    let Some(EditCommand::Sequence {
+        edit: SequenceEdit::SetTempo { seq, tempo },
+    }) = s.fake.edits().last().cloned()
+    else {
+        panic!("expected a SetTempo, got {:?}", s.fake.edits());
+    };
+    assert_eq!(seq, 3);
+    assert_eq!(tempo.len(), 2, "{tempo:?}");
+    assert_eq!(tempo[1].tick, BAR);
+    assert_eq!(tempo[1].shape, S::Hold, "after the last point it holds");
+    assert!((tempo[1].bpm - 120.).abs() < 0.5, "{}", tempo[1].bpm);
+    // No track was touched: no piano roll opened.
+    assert_eq!(s.model(|d| d.detail_target()), detail);
+    // A right click on the tempo segment opens its shape menu.
+    let seg = s.at(80., RULER + TEMPO_BAND / 2.);
+    s.right_click_at(seg);
+    s.click("menuitem", "Ease In");
+    let Some(EditCommand::Sequence {
+        edit: SequenceEdit::SetTempo { tempo, .. },
+    }) = s.fake.edits().last().cloned()
+    else {
+        panic!("expected a SetTempo");
+    };
+    assert_eq!(tempo[0].shape, S::EaseIn { bend: 500 });
+}
+
+#[gpui::test]
+fn tempo_lane_paints_in_every_theme(cx: &mut TestAppContext) {
+    use vizdaw_gpui::arrangement::TEMPO_LANE;
+    let mut s = setup(cx, with_ramp());
+    s.update_model(|d| d.set_tempo_lane_shown(true));
+    for t in themes() {
+        s.use_theme(&t.id);
+        assert!(s.find("group", TEMPO_LANE).is_some(), "{}", t.id);
+    }
+}

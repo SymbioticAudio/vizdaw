@@ -545,6 +545,9 @@ pub struct EditorLayout {
     /// The automation lanes open under each arrange track, in order
     /// (`automationLanes`, keyed by `controllers_key`). View state only.
     pub automation_lanes: BTreeMap<String, Vec<AutomationTargetRow>>,
+    /// The tempo lane shows under the arrange window's ruler
+    /// (`tempoLane`; left out when hidden). View state only.
+    pub tempo_lane: bool,
     /// The torn-off editor windows (`windows`), at most `MAX_WINDOWS`
     /// when decoded.
     pub windows: Vec<TornWindow>,
@@ -623,6 +626,7 @@ impl Default for EditorLayout {
             drum_grid: DrumGridSettings::default(),
             controllers: BTreeMap::new(),
             automation_lanes: BTreeMap::new(),
+            tempo_lane: false,
             windows: Vec::new(),
             sequence_order: Vec::new(),
         }
@@ -716,6 +720,7 @@ impl EditorLayout {
             automation_lanes: obj
                 .get("automationLanes")
                 .map_or_else(BTreeMap::new, decode_automation_lanes),
+            tempo_lane: field(&obj, "tempoLane", d.tempo_lane),
             windows: obj.get("windows").map_or_else(Vec::new, decode_windows),
             sequence_order: field(&obj, "sequenceOrder", d.sequence_order),
         }
@@ -743,6 +748,7 @@ impl EditorLayout {
                 "automationLanes",
                 encode_automation_lanes(&self.automation_lanes),
             ),
+            ("tempoLane", self.tempo_lane.then_some(Value::Bool(true))),
             ("windows", Some(to_value(&self.windows))),
             ("sequenceOrder", Some(to_value(&self.sequence_order))),
         ]

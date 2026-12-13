@@ -20,8 +20,8 @@ pub use block_drag::{
 };
 pub(crate) use lanes::ArrangeLanes;
 pub use lanes::{
-    DisplayRow, LANE_INSET, LaneDrag, LaneDragKind, LanePress, PickerEntry, PickerGroup,
-    display_rows,
+    DisplayRow, LANE_INSET, LaneDrag, LaneDragKind, LanePress, PickerEntry, PickerGroup, TempoDrag,
+    TempoDragKind, display_rows, tempo_range,
 };
 pub use tool_machine::{MachineEvent, Modifiers, Phase, ToolMachine};
 
@@ -331,12 +331,20 @@ impl Rect {
     }
 }
 
+/// The tempo lane's height: a band under the ruler, above the rows.
+pub const TEMPO_LANE_HEIGHT: f32 = 64.;
+
 /// Rows and block rectangles (Swift `ArrangementGeometry`), in body
-/// coordinates: y = 0 is the top of the first row before scrolling.
+/// coordinates: y = 0 is the ruler's bottom. The rows start under the
+/// `top_band` (the tempo lane when it shows, else 0), which does not
+/// scroll.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Geometry {
     pub lane_height: f32,
     pub vertical_offset: f32,
+    /// The band above the rows: `TEMPO_LANE_HEIGHT` with the tempo lane
+    /// shown, else 0.
+    pub top_band: f32,
 }
 
 impl Default for Geometry {
@@ -344,6 +352,7 @@ impl Default for Geometry {
         Geometry {
             lane_height: 48.,
             vertical_offset: 0.,
+            top_band: 0.,
         }
     }
 }
@@ -353,14 +362,15 @@ impl Geometry {
     pub const MIN_BLOCK_WIDTH: f32 = 4.;
 
     pub fn row_top(&self, i: usize) -> f32 {
-        i as f32 * self.lane_height - self.vertical_offset
+        self.top_band + i as f32 * self.lane_height - self.vertical_offset
     }
 
+    /// The row at body `y`; none in the top band or outside the rows.
     pub fn row_at(&self, y: f32, count: usize) -> Option<usize> {
-        if self.lane_height <= 0. {
+        if self.lane_height <= 0. || y < self.top_band {
             return None;
         }
-        let i = ((y + self.vertical_offset) / self.lane_height).floor();
+        let i = ((y - self.top_band + self.vertical_offset) / self.lane_height).floor();
         (i >= 0. && (i as usize) < count).then_some(i as usize)
     }
 
@@ -389,9 +399,10 @@ impl Geometry {
         }
     }
 
-    /// The tracks plus one spare row (the headers' "Add Track" row).
+    /// The top band, the tracks and one spare row (the headers' "Add
+    /// Track" row).
     pub fn content_height(&self, rows: usize) -> f32 {
-        (rows + 1) as f32 * self.lane_height
+        self.top_band + (rows + 1) as f32 * self.lane_height
     }
 
     /// `y` as a vertical offset that keeps the content in view, for a

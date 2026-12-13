@@ -929,6 +929,9 @@ pub struct HeadersState<'a> {
     pub menu: Option<Vec<HeaderEntry>>,
     /// The rows' scroll, shared with the arrangement canvas.
     pub vertical_offset: f32,
+    /// The band above the rows (the tempo lane when it shows, else 0),
+    /// shared with the arrangement canvas.
+    pub top_band: f32,
 }
 
 /// The type a header row draws in (Swift `LaneHeaderView.draw`).
@@ -1006,6 +1009,31 @@ pub(crate) fn at(r: (f32, f32, f32, f32)) -> gpui::Div {
         .w(px(r.2))
         .h(px(r.3))
 }
+
+/// The tempo lane's header: its name, in a band `height` tall over the
+/// header column's top, recorded as a group.
+fn tempo_header(height: f32, scope: &mut RegistryScope) -> AnyElement {
+    let hs = scope.container();
+    div()
+        .relative()
+        .h(px(height))
+        .flex_none()
+        .border_b_1()
+        .border_color(colors::border())
+        .child(hs.this("group", TEMPO_LANE_HEADER, true))
+        .child(
+            at(place::LANE_VALUE)
+                .flex()
+                .items_center()
+                .text_size(px(header_type(crate::appearance::current()).rows.size))
+                .child(TEMPO_LANE_HEADER),
+        )
+        .child(hs.clip())
+        .into_any_element()
+}
+
+/// The tempo lane header's name.
+pub const TEMPO_LANE_HEADER: &str = "Tempo";
 
 impl TrackHeaders {
     /// The column, drawn into document window `cx` (whose
@@ -1093,6 +1121,11 @@ impl TrackHeaders {
                     .border_b_1()
                     .border_color(colors::border()),
             )
+            // The tempo lane's header: a spacer as tall as the canvas's
+            // band, which does not scroll, so the rows stay level.
+            .when(state.top_band > 0., |c| {
+                c.child(tempo_header(state.top_band, scope))
+            })
             .child(
                 div()
                     .relative()

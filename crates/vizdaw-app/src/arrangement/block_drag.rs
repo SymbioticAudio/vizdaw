@@ -32,6 +32,8 @@ pub enum ArrangementHit {
         slot: usize,
         hit: LaneHit,
     },
+    /// The tempo lane under the ruler, and what the pointer touches on it.
+    Tempo { hit: LaneHit },
 }
 
 /// What `point` (body coordinates) lands on; among overlapping blocks the
