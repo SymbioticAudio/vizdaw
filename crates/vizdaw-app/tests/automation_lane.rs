@@ -138,6 +138,32 @@ fn curve_path_hits_both_ends() {
 }
 
 #[test]
+fn curve_path_all_points_left_of_the_view_is_a_flat_line() {
+    // The view starts at tick 4 bars; the points are before it.
+    let v = LaneView {
+        axis: TimeAxis::new(BAR as f64 / 100.0, 4 * BAR),
+        ..view(1.0)
+    };
+    let pts = [p(0, 0.2, S::EaseIn { bend: 500 }), p(BAR, 0.9, S::Straight)];
+    let path = curve_path(&pts, &v, &flat_tempo(), 200.0, false);
+    assert_eq!(path, vec![(0.0, v.y(0.9)), (200.0, v.y(0.9))]);
+}
+
+#[test]
+fn curve_path_all_points_right_of_the_view_is_a_flat_line() {
+    let v = LaneView {
+        axis: TimeAxis::new(BAR as f64 / 100.0, 0),
+        ..view(1.0)
+    };
+    let pts = [
+        p(4 * BAR, 0.2, S::EaseIn { bend: 500 }),
+        p(5 * BAR, 0.9, S::Straight),
+    ];
+    let path = curve_path(&pts, &v, &flat_tempo(), 200.0, false);
+    assert_eq!(path, vec![(0.0, v.y(0.2)), (200.0, v.y(0.2))]);
+}
+
+#[test]
 fn curve_path_zero_length_segment_has_no_nan() {
     let v = view(10.0);
     let pts = [p(100, 0.2, S::Straight), p(100, 0.8, S::Straight)];

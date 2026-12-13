@@ -106,8 +106,19 @@ pub fn curve_path(
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return vec![];
     };
-    let mut out = Vec::new();
     let x0 = view.axis.x(first.tick);
+    let xl = view.axis.x(last.tick);
+    // Every point is left of the view: the last value holds across it. Every
+    // point is right of it: the first value does.
+    if xl < 0.0 {
+        let y = view.y(last.value);
+        return vec![(0.0, y), (width, y)];
+    }
+    if x0 > width {
+        let y = view.y(first.value);
+        return vec![(0.0, y), (width, y)];
+    }
+    let mut out = Vec::new();
     if x0 > 0.0 {
         out.push((0.0, view.y(first.value)));
     }
@@ -137,7 +148,6 @@ pub fn curve_path(
         }
         out.push((xe, yb));
     }
-    let xl = view.axis.x(last.tick);
     if points.len() == 1 {
         out.push((xl, view.y(last.value)));
     }
