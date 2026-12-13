@@ -381,3 +381,58 @@ fn automation_write_shape() {
         .collect();
     assert_eq!(got, vec![curve, curve, SegmentShape::Straight]);
 }
+
+#[test]
+fn thicken_samples_curve_in_time_under_a_tempo_ramp() {
+    // Review I5: under a 60 -> 120 ramp the thickened points follow the
+    // curve as it plays (x in time), not the tick fraction.
+    let ramp = TempoMap::new(vec![
+        TempoPoint::straight(Tick(0), Bpm::whole(60)),
+        TempoPoint::hold(Tick(4 * Q), Bpm::whole(120)),
+    ])
+    .unwrap();
+    let d = apply(
+        &empty(),
+        &Command::Sequence(SequenceCmd::SetTempo {
+            seq: S,
+            tempo: ramp.clone(),
+        }),
+    )
+    .unwrap()
+    .doc;
+    let d = with_events(
+        &d,
+        vec![
+            point(0, FADER, 0.0, EASE_IN),
+            point(4 * Q, FADER, 1.0, SegmentShape::Straight),
+        ],
+    );
+    let mut h = History::new(d);
+    let l = Line {
+        step: Tick(Q),
+        ..line(0, 4 * Q, 0, 0, LineShape::Straight)
+    };
+    run(
+        &mut h,
+        LineChange {
+            target: LineTarget::Series(Series::Automation(FADER)),
+            op: LineOp::Thicken,
+            line: l,
+        },
+    )
+    .unwrap();
+    let got = points(h.doc(), FADER);
+    assert_eq!(got.len(), 5, "{got:?}");
+    let span = ramp.tick_to_seconds(Tick(4 * Q));
+    for g in &got {
+        let x = ramp.tick_to_seconds(Tick(g.0)) / span;
+        assert!((g.1 - x * x).abs() < 1e-6, "{got:?}");
+        assert_eq!(g.2, SegmentShape::Straight, "{got:?}");
+    }
+    // Mid-segment, time and ticks disagree by far more than the tolerance.
+    let mid = got.iter().find(|g| g.0 == 2 * Q).unwrap();
+    assert!((mid.1 - 0.25).abs() > 0.05, "{got:?}");
+    // One undo step.
+    h.undo().unwrap();
+    assert_eq!(points(h.doc(), FADER).len(), 2);
+}

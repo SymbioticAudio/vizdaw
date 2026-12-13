@@ -8,6 +8,7 @@ use crate::event::{Event, EventBody};
 use crate::ids::{AnyId, DestId, EventId};
 use crate::rule::{Rule, SelectMode};
 use crate::strip::{LineChange, Series};
+use crate::tempo::TempoMap;
 use crate::time::Tick;
 use im::OrdSet;
 use serde::{Deserialize, Serialize};
@@ -838,6 +839,8 @@ pub(crate) fn density(
                 }
             }
             Density::Thicken { .. } => {
+                // A curve's x is in frames (R5): seconds through the tempo.
+                let tempo = d.sequence(seq)?.tempo.clone();
                 for pair in evs.windows(2) {
                     let [(t0, a), (t1, b)] = pair else { continue };
                     let first = d.event(*a)?.0.clone();
@@ -860,7 +863,7 @@ pub(crate) fn density(
                         let v = match curve {
                             Some(shape) => crate::shape::interpolate(
                                 shape,
-                                (t - t0.0) as f64 / gap as f64,
+                                curve_x(&tempo, *t0, Tick(t), *t1),
                                 va as f64,
                                 vb as f64,
                             )
@@ -892,6 +895,19 @@ pub(crate) fn density(
         }
     }
     Ok(out)
+}
+
+/// How far `t` is through the segment `t0..t1`, 0 to 1, in time rather
+/// than ticks, so a tempo change inside the segment moves the curve as it
+/// plays (R5). A segment of no length in time falls back to ticks.
+fn curve_x(tempo: &TempoMap, t0: Tick, t: Tick, t1: Tick) -> f64 {
+    let s0 = tempo.tick_to_seconds(t0);
+    let span = tempo.tick_to_seconds(t1) - s0;
+    if span > 0.0 && span.is_finite() {
+        (tempo.tick_to_seconds(t) - s0) / span
+    } else {
+        (t - t0).0 as f64 / (t1 - t0).0 as f64
+    }
 }
 
 /// Refuses arguments that no event could carry, before anything runs, so a
