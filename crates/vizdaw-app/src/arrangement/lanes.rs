@@ -143,15 +143,24 @@ pub enum LaneDragKind {
     Nothing,
 }
 
-/// A lane drag in progress, in canvas points.
+/// A lane drag in progress: the press and the pointer in canvas points,
+/// and the press as a tick and a value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaneDrag {
     pub seq: u64,
     pub lane: u64,
     pub slot: usize,
     pub target: AutomationTargetRow,
+    /// The press as given, in the canvas points of the press: it names
+    /// the drag, and is not read through a later view.
     pub from: (f32, f32),
     pub to: (f32, f32),
+    /// The tick and value pressed, read through the view at the press. An
+    /// auto-scroll during the drag does not move them.
+    pub press: (i64, f64),
+    /// The press in the latest view's canvas points (where a rubber
+    /// band's corner is drawn).
+    pub shown_from: (f32, f32),
     pub kind: LaneDragKind,
 }
 
@@ -247,6 +256,8 @@ fn follow(
 ) {
     let (from, to) = (d.from, d.to);
     let dv = view.value_at(to.1) - view.value_at(from.1);
+    d.shown_from = (view.axis.x(d.press.0), view.y(d.press.1));
+    let press = d.press;
     match &mut d.kind {
         LaneDragKind::Move {
             anchor,
@@ -271,7 +282,7 @@ fn follow(
         }
         LaneDragKind::Draw { points } => {
             if points.is_empty() {
-                points.push((view.axis.tick_at(from.0), view.value_at(from.1)));
+                points.push(press);
             }
             points.push((view.axis.tick_at(to.0), view.value_at(to.1)));
         }
@@ -761,7 +772,7 @@ impl DocumentModel {
         let drag = if same {
             self.arrange_lanes.drag.take()
         } else {
-            self.start_lane_drag(seq, lane, slot, press)
+            self.start_lane_drag(seq, lane, slot, press, view)
         };
         let Some(mut d) = drag else {
             self.arrange_lanes.drag = None;
@@ -807,8 +818,9 @@ impl DocumentModel {
                 id, start, shape, ..
             } => shape != start && self.edit(set_shape_command(vec![id], shape)),
             LaneDragKind::Band { add } => {
-                let (t0, t1) = (view.axis.tick_at(d.from.0), view.axis.tick_at(to.0));
-                let (v0, v1) = (view.value_at(d.from.1), view.value_at(to.1));
+                // The start is the tick and value pressed: an auto-scroll
+                // since then does not move it.
+                let ((t0, v0), t1, v1) = (d.press, view.axis.tick_at(to.0), view.value_at(to.1));
                 let ticks = t0.min(t1)..=t0.max(t1);
                 let values = v0.min(v1)..=v0.max(v1);
                 let inside: Vec<u64> = self
@@ -826,7 +838,7 @@ impl DocumentModel {
             }
             LaneDragKind::Draw { points } => self.lane_draw(seq, lane, t, &points),
             LaneDragKind::Erase => {
-                let (a, b) = (view.axis.tick_at(d.from.0), view.axis.tick_at(to.0));
+                let (a, b) = (d.press.0, view.axis.tick_at(to.0));
                 let Some(cmd) = erase_command(StripLane::Automation(t), a.max(0), b.max(0)) else {
                     return false;
                 };
@@ -927,13 +939,15 @@ impl DocumentModel {
         snap.apply(tick, &self.lane_meter(seq))
     }
 
-    /// The drag `press` begins on lane `slot` of track `lane`.
+    /// The drag `press` begins on lane `slot` of track `lane`, shown in
+    /// `view` at the press.
     fn start_lane_drag(
         &mut self,
         seq: u64,
         lane: u64,
         slot: usize,
         press: LanePress,
+        view: &LaneView,
     ) -> Option<LaneDrag> {
         let t = self.lane_target(seq, lane, slot)?;
         let points = self.stored_points(seq, lane, t);
@@ -990,6 +1004,8 @@ impl DocumentModel {
             target: t,
             from: press.from,
             to: press.from,
+            press: (view.axis.tick_at(press.from.0), view.value_at(press.from.1)),
+            shown_from: press.from,
             kind,
         })
     }

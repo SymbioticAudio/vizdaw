@@ -1924,7 +1924,7 @@ impl ArrangementState {
                 let stroke = match mine.map(|d| &d.kind) {
                     Some(LaneDragKind::Draw { points }) => points.clone(),
                     Some(LaneDragKind::Band { .. }) => {
-                        band = mine.map(|d| (d.from, d.to));
+                        band = mine.map(|d| (d.shown_from, d.to));
                         vec![]
                     }
                     _ => vec![],

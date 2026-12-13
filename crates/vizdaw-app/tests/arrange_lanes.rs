@@ -850,3 +850,68 @@ fn block_drag_ignores_lane_rows() {
     };
     assert_eq!(to_lane, Some(LaneRef { seq: 3, lane: 31 }));
 }
+
+/// `view()` scrolled right by `points`, as auto-scroll moves it mid-drag.
+fn scrolled(points: f32) -> LaneView {
+    LaneView {
+        axis: TimeAxis::new(384., (points * 384.) as i64),
+        ..view()
+    }
+}
+
+/// Task 11 review: the Eraser's range starts at the tick pressed, not at
+/// the press's body point read through the view after an auto-scroll.
+#[test]
+fn eraser_range_keeps_the_pressed_tick_through_an_auto_scroll() {
+    let (f, mut m) = lane_on(
+        FADER,
+        vec![
+            auto_row(50, 10 * 384, FADER, 0.5, S::Straight),
+            auto_row(51, 120 * 384, FADER, 0.5, S::Straight),
+            auto_row(52, 200 * 384, FADER, 0.5, S::Straight),
+        ],
+    );
+    // Pressed at x 100 (tick 100·384); the view then scrolls 100 points
+    // and the release is at x 50 (tick 150·384).
+    let p = press(
+        LaneHit::Empty { tick: 0, value: 0. },
+        (100., 50.),
+        Tool::Eraser,
+        NONE,
+    );
+    m.lane_drag(3, 31, 0, p, (120., 50.), &view());
+    m.lane_drag(3, 31, 0, p, (50., 50.), &scrolled(100.));
+    assert!(m.lane_release((50., 50.), &scrolled(100.)));
+    let expected = erase_command(StripLane::Automation(FADER), 100 * 384, 150 * 384).unwrap();
+    assert_eq!(f.edits().last(), Some(&expected));
+}
+
+/// Task 11 review: the rubber band starts at the tick and value pressed,
+/// and its corner on screen follows the scroll.
+#[test]
+fn band_keeps_the_pressed_tick_through_an_auto_scroll() {
+    let (_, mut m) = lane_on(
+        FADER,
+        vec![
+            auto_row(50, 10 * 384, FADER, 0.5, S::Straight),
+            auto_row(51, 120 * 384, FADER, 0.5, S::Straight),
+            auto_row(52, 180 * 384, FADER, 0.5, S::Straight),
+        ],
+    );
+    // Values 0.7 (y 30) down to 0.3 (y 70) around the points' 0.5.
+    let p = press(
+        LaneHit::Empty { tick: 0, value: 0. },
+        (100., 30.),
+        Tool::Arrow,
+        NONE,
+    );
+    m.lane_drag(3, 31, 0, p, (120., 70.), &view());
+    m.lane_drag(3, 31, 0, p, (50., 70.), &scrolled(100.));
+    let d = m.lane_drag_state().unwrap();
+    assert_eq!(d.press.0, 100 * 384);
+    assert!((d.press.1 - 0.7).abs() < 1e-6, "{:?}", d.press);
+    assert_eq!(d.shown_from.0, 0., "the pressed tick is at x 0 now");
+    assert!((d.shown_from.1 - 30.).abs() < 1e-3, "{:?}", d.shown_from);
+    assert!(!m.lane_release((50., 70.), &scrolled(100.)));
+    assert_eq!(m.lane_selection().iter().copied().collect::<Vec<_>>(), [51]);
+}
