@@ -375,6 +375,49 @@ impl DocumentModel {
         self.write_arrange_lanes(seq, lane, list);
     }
 
+    /// Whether track `lane` of `seq` has an open lane showing `target`.
+    pub fn arrange_lane_shows(&self, seq: u64, lane: u64, target: AutomationTargetRow) -> bool {
+        self.arrange_lanes(seq, lane).contains(&target)
+    }
+
+    /// Shows a lane for exactly `target` on track `lane` (`ui.automation_lane`):
+    /// added after the open ones, or the only one. Nothing changes when
+    /// it shows already. Refused, with the reason, for a track not in `seq`,
+    /// a VCA fader or master control, and a target the mixer does not have.
+    pub fn show_arrange_lane(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        target: AutomationTargetRow,
+    ) -> Result<(), String> {
+        if !self.lane_rows(seq).iter().any(|l| l.id == lane) {
+            return Err(format!("Track {lane} is not in sequence {seq}."));
+        }
+        if !allowed(&target, self.lane_mixer().master())
+            || !self.automation_targets().names.knows(&target)
+        {
+            return Err("That target has no lane: VCA faders, the master and anything the song does not have are left out.".into());
+        }
+        let mut list = self.arrange_lanes(seq, lane);
+        if !list.contains(&target) {
+            list.push(target);
+            self.write_arrange_lanes(seq, lane, list);
+        }
+        Ok(())
+    }
+
+    /// Hides the lane of track `lane` that shows `target`; its events stay.
+    /// Nothing changes when none shows it.
+    pub fn hide_arrange_lane(&mut self, seq: u64, lane: u64, target: AutomationTargetRow) {
+        if let Some(slot) = self
+            .arrange_lanes(seq, lane)
+            .iter()
+            .position(|t| *t == target)
+        {
+            self.close_arrange_lane(seq, lane, slot);
+        }
+    }
+
     /// Lane `slot` of track `lane` shows `target` instead. Nothing changes
     /// for a VCA fader, a master control, or a target another lane of the
     /// track already shows.

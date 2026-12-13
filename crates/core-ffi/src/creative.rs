@@ -19,7 +19,7 @@ use core_model::automation::{
     AutomationTarget, fader_db, fader_norm, pan_norm, pan_of, param_plain, strip_of, switch_on,
     target_exists,
 };
-use core_model::command::{AutomationWrite, Command};
+use core_model::command::{AutomationWrite, Command, EventCmd};
 use core_model::diff::{bar_of, shown_name};
 use core_model::document::Document;
 use core_model::event::EventBody;
@@ -63,12 +63,16 @@ pub struct CoProducerNotesRow {
 }
 
 /// One automation point of a read, in the target's own units.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct CurvePointRow {
     /// Its tick.
     pub tick: u64,
     /// Its value in the target's units.
     pub value: f64,
+    /// The curve after it: straight, hold, ease_in, ease_out or s_curve,
+    /// with `:<bend>` when the bend is not 500 (the shape of an
+    /// `automation.write` or `automation.set_shape`).
+    pub shape: String,
 }
 
 /// A target's automation for Co-Producer (plan 8e Ruling 7).
@@ -373,8 +377,9 @@ fn tick(id: &str, name: &str, v: u64) -> Result<Tick, VizError> {
         .map_err(|_| bad(format!("{id}: `{name}` is out of range")))
 }
 
-/// The shape a `shape` argument of `automation.write` names (bend 500).
-fn shape_named(name: &str) -> Option<SegmentShape> {
+/// The shape a `shape` argument of `automation.write`, `automation.set_shape`
+/// or `transport.insert_tempo` names (bend 500).
+pub(crate) fn shape_named(name: &str) -> Option<SegmentShape> {
     let bend = DEFAULT_BEND;
     Some(match name {
         "straight" => SegmentShape::Straight,
@@ -386,7 +391,70 @@ fn shape_named(name: &str) -> Option<SegmentShape> {
     })
 }
 
-/// The core-model commands for `automation.write` (CREATIVE_IDS), in
+/// The name of `shape` as a `shape` argument spells it, with `:<bend>` added
+/// when the bend is not the default 500.
+pub fn shape_name(shape: SegmentShape) -> String {
+    let (name, bend) = match shape {
+        SegmentShape::Straight => return "straight".into(),
+        SegmentShape::Hold => return "hold".into(),
+        SegmentShape::EaseIn { bend } => ("ease_in", bend),
+        SegmentShape::EaseOut { bend } => ("ease_out", bend),
+        SegmentShape::SCurve { bend } => ("s_curve", bend),
+    };
+    if bend == DEFAULT_BEND {
+        name.into()
+    } else {
+        format!("{name}:{bend}")
+    }
+}
+
+/// The shape a required `shape` argument names.
+fn shape_arg(id: &str, args: &[(String, ArgValue)]) -> Result<SegmentShape, VizError> {
+    match arg(args, "shape") {
+        Some(ArgValue::Text(t)) => {
+            shape_named(t).ok_or_else(|| bad(format!("{id}: {}", registry::SHAPE_REFUSED)))
+        }
+        _ => Err(bad(format!("{id}: {}", registry::SHAPE_REFUSED))),
+    }
+}
+
+/// `automation.set_shape`: one `SetShape` over the active-take points of
+/// `target` in `start..=end` of sequence `seq`.
+fn set_shape_commands(
+    doc: &Document,
+    seq: SeqId,
+    target: AutomationTarget,
+    range: (Tick, Tick),
+    shape: SegmentShape,
+) -> Result<Vec<Command>, VizError> {
+    if !target.is_curvable() {
+        return Err(bad("this value can't be curved"));
+    }
+    let mut events = Vec::new();
+    for lane in &doc.sequence(seq)?.lanes {
+        let Some(take) = lane.active() else { continue };
+        for e in take.events.values() {
+            if let EventBody::Automation { target: et, .. } = e.body
+                && et == target
+                && e.tick >= range.0
+                && e.tick <= range.1
+            {
+                events.push((e.tick, e.id));
+            }
+        }
+    }
+    if events.is_empty() {
+        return Err(bad("no points of that target in the range"));
+    }
+    events.sort();
+    Ok(vec![Command::Event(EventCmd::SetShape {
+        events: events.into_iter().map(|(_, e)| e).collect(),
+        shape,
+    })])
+}
+
+/// The core-model commands for `automation.write` and
+/// `automation.set_shape` (CREATIVE_IDS), in
 /// order; Ruling 1's refusals, all found from `doc` (and `host`) before
 /// any command is built. `args` are the registry's, read by name and
 /// checked again.
@@ -410,6 +478,10 @@ pub fn commands_for(
         return Err(bad(format!("{id}: `end` must be after `start`")));
     }
     let (start_tick, end_tick) = (tick(id, "start", start)?, tick(id, "end", end)?);
+    if id == "automation.set_shape" {
+        let shape = shape_arg(id, args)?;
+        return set_shape_commands(doc, seq, target, (start_tick, end_tick), shape);
+    }
     let list = registry::point_list(need_text(id, args, "points")?, start, end).map_err(bad)?;
     let scale = scale_of(doc, target, host)?;
     let mut points = Vec::with_capacity(list.len());
@@ -526,7 +598,9 @@ pub fn curve_of(
         let Some(take) = lane.active() else { continue };
         for e in take.events.values() {
             if let EventBody::Automation {
-                target: et, value, ..
+                target: et,
+                value,
+                shape,
             } = e.body
                 && et == t
                 && e.tick >= a
@@ -536,6 +610,7 @@ pub fn curve_of(
                 points.push(CurvePointRow {
                     tick,
                     value: from_stored(&scale, value),
+                    shape: shape_name(shape),
                 });
             }
         }

@@ -13,6 +13,7 @@ use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId,
 use crate::lane::Lane;
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
 use crate::sequence::{Marker, Sequence};
+use crate::shape::SegmentShape;
 use crate::tempo::TempoPoint;
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
@@ -722,7 +723,7 @@ fn vca_points(doc: &Document, vca: VcaId) -> Option<(usize, SeqId, Tick, Tick, b
         if *target != AutomationTarget::VcaFader(vca) {
             continue;
         }
-        for (t, _, ours) in ps.values() {
+        for (t, _, ours, _) in ps.values() {
             let f = found.get_or_insert((0, *seq, *t, *t, false));
             f.0 += 1;
             f.2 = f.2.min(*t);
@@ -1243,8 +1244,9 @@ enum Owner {
 /// every take of every lane count.
 type Points = BTreeMap<(AutomationTarget, SeqId), BTreeMap<EventId, Point>>;
 
-/// One point: tick, value, and its lane's Co-Producer mark.
-type Point = (Tick, f64, bool);
+/// One point: tick, value, its lane's Co-Producer mark, and the shape of
+/// the segment after it.
+type Point = (Tick, f64, bool, SegmentShape);
 
 fn automation_points(doc: &Document) -> Points {
     let mut out: Points = BTreeMap::new();
@@ -1255,10 +1257,15 @@ fn automation_points(doc: &Document) -> Points {
             .flat_map(|l| l.takes.iter().map(move |t| (l, t)))
             .flat_map(|(l, t)| t.events.values().map(move |e| (l, e)))
         {
-            if let EventBody::Automation { target, value, .. } = e.body {
+            if let EventBody::Automation {
+                target,
+                value,
+                shape,
+            } = e.body
+            {
                 out.entry((target, *id))
                     .or_default()
-                    .insert(e.id, (e.tick, value, lane.co_producer));
+                    .insert(e.id, (e.tick, value, lane.co_producer, shape));
             }
         }
     }
@@ -1327,12 +1334,15 @@ fn automation_parts(
         // and value.
         let differ = |x: &BTreeMap<EventId, Point>, y: &BTreeMap<EventId, Point>| {
             x.iter()
-                .filter(|(id, (t, v, _))| y.get(id).is_none_or(|(t1, v1, _)| (t, v) != (t1, v1)))
+                .filter(|(id, (t, v, _, s))| {
+                    y.get(id)
+                        .is_none_or(|(t1, v1, _, s1)| (t, v, s) != (t1, v1, s1))
+                })
                 .map(|(_, p)| *p)
                 .collect::<Vec<Point>>()
         };
         let gone = differ(old, new);
-        let theirs = gone.iter().any(|(_, _, ours)| !ours);
+        let theirs = gone.iter().any(|(_, _, ours, _)| !ours);
         let mut changed: Vec<Tick> = gone.iter().map(|p| p.0).collect();
         changed.extend(differ(new, old).iter().map(|p| p.0));
         let (Some(lo), Some(hi)) = (changed.iter().min().copied(), changed.iter().max().copied())
@@ -1350,8 +1360,16 @@ fn automation_parts(
             continue;
         };
         let within = |m: &BTreeMap<EventId, Point>| {
-            m.values().filter(|(t, _, _)| (lo..=hi).contains(t)).count()
+            m.values()
+                .filter(|(t, _, _, _)| (lo..=hi).contains(t))
+                .count()
         };
+        // Only curve shapes changed: the same points, bent differently.
+        let moved = |x: &BTreeMap<EventId, Point>, y: &BTreeMap<EventId, Point>| {
+            x.iter()
+                .any(|(id, (t, v, _, _))| y.get(id).is_none_or(|(t1, v1, _, _)| (t, v) != (t1, v1)))
+        };
+        let shapes_only = !moved(old, new) && !moved(new, old);
         let (n, m) = (within(old), within(new));
         let doc = if after.sequence(seq).is_ok() {
             after
@@ -1359,7 +1377,9 @@ fn automation_parts(
             before
         };
         let bars = format!("bars {}–{}", bar_of(doc, seq, lo), bar_of(doc, seq, hi));
-        let part = if m == 0 {
+        let part = if shapes_only {
+            format!("{label} automation curve shape changed, {bars}")
+        } else if m == 0 {
             format!("{label} automation cleared, {bars}")
         } else {
             format!(

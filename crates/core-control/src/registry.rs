@@ -936,7 +936,7 @@ const NEW_PLUGIN_INSTRUMENT_PARAMS: &[ParamSpec] = &[
 
 /// Plan 8e Ruling 1's creative commands. No command writes notes (owner,
 /// 2026-11-16): `midi.new_part` and `midi.add_notes` move to 27.1.0.
-pub const CREATIVE_IDS: &[&str] = &["automation.write"];
+pub const CREATIVE_IDS: &[&str] = &["automation.write", "automation.set_shape"];
 
 /// The most points in one point list (plan 8e Ruling 1).
 pub const MAX_POINTS: usize = 1024;
@@ -1927,6 +1927,12 @@ const INSERT_TEMPO_PARAMS: &[ParamSpec] = &[
         required: false,
         help: "The tempo in BPM, a plain decimal from 5 to 999 (default: the tempo there).",
     },
+    ParamSpec {
+        name: "shape",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Optional `shape` of the segment from the new point to the next: straight, hold (default), ease_in, ease_out or s_curve.",
+    },
 ];
 
 /// `transport.insert_meter` (slice s88 Task 10b): `meter` is checked with
@@ -2591,42 +2597,50 @@ pub const SHAPE_REFUSED: &str = "`shape` must be straight, hold, ease_in, ease_o
 /// The names a `shape` argument of `automation.write` may take.
 pub const SHAPE_NAMES: [&str; 5] = ["straight", "hold", "ease_in", "ease_out", "s_curve"];
 
+/// A new song's first sequence is 0.
+const AUTOMATION_SEQ: ParamSpec = ParamSpec {
+    name: "seq",
+    kind: ParamKind::Int {
+        min: 0,
+        max: MAX_EXACT_ID,
+    },
+    required: true,
+    help: "The sequence (a top-level one).",
+};
+
+const AUTOMATION_TARGET: ParamSpec = ParamSpec {
+    name: "target",
+    kind: ParamKind::Text,
+    required: true,
+    help: "`fader:<strip>`, `pan:<strip>`, `mute:<strip>`, `solo:<strip>`, `send:<strip>:<n>` (n from 1) or `param:<slot>:<param>`.",
+};
+
+const AUTOMATION_START: ParamSpec = ParamSpec {
+    name: "start",
+    kind: ParamKind::Int {
+        min: 0,
+        max: TICK_MAX,
+    },
+    required: true,
+    help: "The range's first tick (15360 ticks per quarter note).",
+};
+
+const AUTOMATION_END: ParamSpec = ParamSpec {
+    name: "end",
+    kind: ParamKind::Int {
+        min: 0,
+        max: TICK_MAX,
+    },
+    required: true,
+    help: "The range's last tick, after `start`.",
+};
+
 /// `automation.write` (plan 8e Ruling 1).
 const AUTOMATION_WRITE_PARAMS: &[ParamSpec] = &[
-    // A new song's first sequence is 0.
-    ParamSpec {
-        name: "seq",
-        kind: ParamKind::Int {
-            min: 0,
-            max: MAX_EXACT_ID,
-        },
-        required: true,
-        help: "The sequence (a top-level one).",
-    },
-    ParamSpec {
-        name: "target",
-        kind: ParamKind::Text,
-        required: true,
-        help: "`fader:<strip>`, `pan:<strip>`, `mute:<strip>`, `solo:<strip>`, `send:<strip>:<n>` (n from 1) or `param:<slot>:<param>`.",
-    },
-    ParamSpec {
-        name: "start",
-        kind: ParamKind::Int {
-            min: 0,
-            max: TICK_MAX,
-        },
-        required: true,
-        help: "The range's first tick (15360 ticks per quarter note).",
-    },
-    ParamSpec {
-        name: "end",
-        kind: ParamKind::Int {
-            min: 0,
-            max: TICK_MAX,
-        },
-        required: true,
-        help: "The range's last tick, after `start`.",
-    },
+    AUTOMATION_SEQ,
+    AUTOMATION_TARGET,
+    AUTOMATION_START,
+    AUTOMATION_END,
     ParamSpec {
         name: "points",
         kind: ParamKind::Text,
@@ -2638,6 +2652,41 @@ const AUTOMATION_WRITE_PARAMS: &[ParamSpec] = &[
         kind: ParamKind::Text,
         required: false,
         help: "Optional `shape`: straight (default), hold, ease_in, ease_out or s_curve, for every segment written.",
+    },
+];
+
+/// `automation.set_shape`: the range and target of `automation.write`, and
+/// the shape every point of that target in the range takes.
+const AUTOMATION_SET_SHAPE_PARAMS: &[ParamSpec] = &[
+    AUTOMATION_SEQ,
+    AUTOMATION_TARGET,
+    AUTOMATION_START,
+    AUTOMATION_END,
+    ParamSpec {
+        name: "shape",
+        kind: ParamKind::Text,
+        required: true,
+        help: "straight, hold, ease_in, ease_out or s_curve: the curve after each point of the target from `start` to `end`.",
+    },
+];
+
+/// `ui.automation_lane`: which lane of which track the arrange view shows.
+const UI_AUTOMATION_LANE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "track",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_EXACT_ID,
+        },
+        required: true,
+        help: "The track, in the sequence the arrange view shows (see state.get document).",
+    },
+    AUTOMATION_TARGET,
+    ParamSpec {
+        name: "on",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Show (true) or hide (false) that target's automation display; absent toggles.",
     },
 ];
 
@@ -2935,6 +2984,31 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         params: UI_PANE_PARAMS,
         ..key_only(cmd("ui.pane", "View", "Set Pane", None, true))
+    },
+    // The arrange view's tempo lane and automation lanes. They only change
+    // what the window shows, so Co-Producer runs them without a preview
+    // (class read, for these two commands alone).
+    CommandSpec {
+        class: Class::Read,
+        params: ON,
+        ..key_only(cmd(
+            "ui.tempo_lane",
+            "View",
+            "Show or Hide Tempo Curve",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: UI_AUTOMATION_LANE_PARAMS,
+        ..key_only(cmd(
+            "ui.automation_lane",
+            "View",
+            "Show or Hide Automation Curve",
+            None,
+            true,
+        ))
     },
     CommandSpec {
         params: UI_THEME_PARAMS,
@@ -3754,6 +3828,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             "automation.write",
             "Mixer",
             "Write Automation",
+            None,
+            true,
+        ))
+    },
+    // Curve shapes of written automation, through a preview like the write.
+    CommandSpec {
+        class: Class::Change,
+        params: AUTOMATION_SET_SHAPE_PARAMS,
+        ..key_only(cmd(
+            "automation.set_shape",
+            "Mixer",
+            "Set Curve Shape",
             None,
             true,
         ))
@@ -4586,6 +4672,17 @@ fn chore_rules(
         && let Some(t) = text_arg(out, "bpm")
     {
         stems_tempo(t).map_err(|m| p.error(format!("`bpm` {m}")))?;
+    }
+    if id == "transport.insert_tempo"
+        && let Some(t) = text_arg(out, "shape")
+        && !SHAPE_NAMES.contains(&t)
+    {
+        return Err(p.error(SHAPE_REFUSED));
+    }
+    if id == "ui.automation_lane"
+        && let Some(t) = text_arg(out, "target")
+    {
+        automation_target(t).map_err(|m| p.error(format!("`target` {m}")))?;
     }
     if id == "transport.insert_meter"
         && let Some(t) = text_arg(out, "meter")

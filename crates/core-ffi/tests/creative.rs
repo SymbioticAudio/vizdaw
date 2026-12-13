@@ -586,6 +586,180 @@ fn automation_write_shape_arg() {
     );
 }
 
+/// `automation.set_shape` over `start..=end` of `target`, with `shape`.
+fn set_shape(seq: u64, target: &str, start: i64, end: i64, shape: &str) -> Vec<ControlArg> {
+    vec![
+        id("seq", seq),
+        text("target", target),
+        int("start", start),
+        int("end", end),
+        text("shape", shape),
+    ]
+}
+
+/// The shapes `target`'s points read back with, by tick, over bars 1–2.
+fn read_shapes(t: &Song, target: &str) -> Vec<String> {
+    let row =
+        t.s.co_producer_automation(t.seq, target.into(), 0, BAR)
+            .unwrap();
+    row.points.into_iter().map(|p| p.shape).collect()
+}
+
+/// One Co-Producer step: previewed, taken with the sheet's Allow, run.
+fn co_producer_step(s: &Session, plan: Vec<PlannedRow>) -> Result<(), VizError> {
+    let p = s.co_producer_preview(plan.clone())?;
+    take_and_run(s, p.token, &plan)
+}
+
+#[test]
+fn set_shape_sets_range_one_undo() {
+    if !in_temp_home("set_shape_sets_range_one_undo") {
+        return;
+    }
+    let _g = serial();
+    let t = song();
+    let s = &t.s;
+    let target = format!("fader:{}", t.drums);
+    s.co_producer_begin("shape the fade".into()).unwrap();
+    co_producer_step(
+        s,
+        vec![planned(
+            "automation.write",
+            write(t.seq, &target, "0:-6 30720:-12 61440:0"),
+        )],
+    )
+    .unwrap();
+    s.co_producer_end().unwrap();
+    assert_eq!(read_shapes(&t, &target), ["straight"; 3]);
+    s.co_producer_begin("curve the fade".into()).unwrap();
+    let plan = vec![planned(
+        "automation.set_shape",
+        set_shape(t.seq, &target, 0, 30_720, "s_curve"),
+    )];
+    // The preview says what changes, though no point moved.
+    let p = s.co_producer_preview(plan.clone()).unwrap();
+    assert!(
+        items(&p)
+            .iter()
+            .any(|(thing, change, _)| thing == "Strip Drums (Co-Producer)"
+                && change == "fader automation curve shape changed, bars 1\u{2013}1"),
+        "{p:?}"
+    );
+    assert!(!p.needs_yes, "Co-Producer's own bus: {p:?}");
+    take_and_run(s, p.token, &plan).unwrap();
+    assert_eq!(
+        read_shapes(&t, &target),
+        ["s_curve", "s_curve", "straight"],
+        "only the range"
+    );
+    s.co_producer_end().unwrap();
+    // One undo step puts the whole range back and keeps the points.
+    s.undo().unwrap();
+    assert_eq!(read_shapes(&t, &target), ["straight"; 3]);
+    t.s.close().unwrap();
+}
+
+#[test]
+fn set_shape_refuses_mute() {
+    if !in_temp_home("set_shape_refuses_mute") {
+        return;
+    }
+    let _g = serial();
+    let t = song();
+    let s = &t.s;
+    let target = format!("mute:{}", t.drums);
+    s.co_producer_begin("mute".into()).unwrap();
+    co_producer_step(
+        s,
+        vec![planned(
+            "automation.write",
+            write(t.seq, &target, "0:0 15360:1"),
+        )],
+    )
+    .unwrap();
+    let before = shape(s);
+    let plan = vec![planned(
+        "automation.set_shape",
+        set_shape(t.seq, &target, 0, BAR as i64, "ease_in"),
+    )];
+    assert_eq!(
+        message(s.co_producer_preview(plan.clone())),
+        "this value can't be curved"
+    );
+    assert_eq!(
+        message(s.run_creative(plan[0].id.clone(), plan[0].args.clone())),
+        "this value can't be curved"
+    );
+    assert_eq!(shape(s), before);
+    s.co_producer_end().unwrap();
+    t.s.close().unwrap();
+}
+
+#[test]
+fn set_shape_refuses_empty_range() {
+    if !in_temp_home("set_shape_refuses_empty_range") {
+        return;
+    }
+    let _g = serial();
+    let t = song();
+    let s = &t.s;
+    let target = format!("fader:{}", t.drums);
+    s.co_producer_begin("shape".into()).unwrap();
+    co_producer_step(
+        s,
+        vec![planned(
+            "automation.write",
+            write(t.seq, &target, "0:-6 61440:0"),
+        )],
+    )
+    .unwrap();
+    let before = shape(s);
+    // A target with no points, and a range between the points.
+    for (target, start, end) in [
+        (format!("pan:{}", t.vox), 0, BAR as i64),
+        (target.clone(), 100, 200),
+    ] {
+        let plan = vec![planned(
+            "automation.set_shape",
+            set_shape(t.seq, &target, start, end, "hold"),
+        )];
+        assert_eq!(
+            message(s.co_producer_preview(plan.clone())),
+            "no points of that target in the range",
+            "{target} {start}..{end}"
+        );
+        assert_eq!(
+            message(s.run_creative(plan[0].id.clone(), plan[0].args.clone())),
+            "no points of that target in the range"
+        );
+    }
+    assert_eq!(shape(s), before);
+    // An unknown shape is the registry's words.
+    let plan = vec![planned(
+        "automation.set_shape",
+        set_shape(t.seq, &target, 0, BAR as i64, "wobbly"),
+    )];
+    assert!(message(s.co_producer_preview(plan)).contains("`shape` must be straight, hold"),);
+    s.co_producer_end().unwrap();
+    t.s.close().unwrap();
+}
+
+#[test]
+fn shape_names_carry_a_bend_only_when_it_is_not_500() {
+    use core_model::shape::SegmentShape as Sh;
+    for (shape, name) in [
+        (Sh::Straight, "straight"),
+        (Sh::Hold, "hold"),
+        (Sh::EaseIn { bend: 500 }, "ease_in"),
+        (Sh::EaseOut { bend: 500 }, "ease_out"),
+        (Sh::SCurve { bend: 500 }, "s_curve"),
+        (Sh::EaseIn { bend: 300 }, "ease_in:300"),
+        (Sh::SCurve { bend: 1000 }, "s_curve:1000"),
+    ] {
+        assert_eq!(vizdaw_ffi::creative::shape_name(shape), name);
+    }
+}
+
 #[test]
 fn creative_writes_ask_for_the_composers_work() {
     if !in_temp_home("creative_writes_ask_for_the_composers_work") {
@@ -1196,10 +1370,12 @@ fn creative_results_json() {
                 CurvePointRow {
                     tick: 0,
                     value: -6.0,
+                    shape: "straight".into(),
                 },
                 CurvePointRow {
                     tick: 61_440,
                     value: 0.0,
+                    shape: "s_curve:300".into(),
                 },
             ],
             truncated: false,
@@ -1210,7 +1386,8 @@ fn creative_results_json() {
         serde_json::json!({
             "doc": "d1", "target": "fader:3", "target_name": "Piano fader", "unit": "dB",
             "min": -144.0, "max": 12.0, "start_bar": 1, "end_bar": 2,
-            "points": [[0, -6.0], [61440, 0.0]], "truncated": false,
+            "points": [[0, -6.0], [61440, 0.0]],
+            "shapes": ["straight", "s_curve:300"], "truncated": false,
         })
     );
 }

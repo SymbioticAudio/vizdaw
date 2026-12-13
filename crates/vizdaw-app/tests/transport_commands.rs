@@ -1394,6 +1394,47 @@ fn insert_meter_from_the_menu_goes_to_the_next_barline() {
     assert_eq!(cursor(&m), (ListKind::Meter, 3 * BAR));
 }
 
+/// `shape` is the shape of the segment from the new point to the next; it
+/// goes to the core as given, and without one the point holds.
+#[test]
+fn insert_tempo_takes_a_shape() {
+    use vizdaw_app::DocSession;
+    use vizdaw_ffi::events::SegmentShapeRow as S;
+    let shape_at = |f: &FakeSession, tick: i64| {
+        f.sequence_info(3)
+            .unwrap()
+            .tempo
+            .iter()
+            .find(|p| p.tick == tick)
+            .map(|p| p.shape)
+    };
+    for (name, want) in [
+        (Some("s_curve"), S::SCurve { bend: 500 }),
+        (Some("ease_out"), S::EaseOut { bend: 500 }),
+        (Some("straight"), S::Straight),
+        (None, S::Hold),
+    ] {
+        let (f, mut m) = song_at(2 * BAR);
+        let mut args = vec![text("bpm", "90")];
+        if let Some(n) = name {
+            args.push(text("shape", n));
+        }
+        run(INSERT_TEMPO, &args, &mut m).unwrap();
+        let (_, sent) = last_chore(&f);
+        assert_eq!(
+            sent.iter().any(|(n, _)| n == "shape"),
+            name.is_some(),
+            "{name:?}"
+        );
+        assert_eq!(shape_at(&f, 2 * BAR), Some(want), "{name:?}");
+    }
+    // A shape alone still shows the new row to type the tempo in.
+    let (f, mut m) = song_at(2 * BAR);
+    run(INSERT_TEMPO, &[text("shape", "hold")], &mut m).unwrap();
+    assert_eq!(last_chore(&f).1.len(), 3);
+    shows_the_song_list(&m);
+}
+
 #[test]
 fn a_given_value_opens_no_list() {
     let (f, mut m) = song_at(2 * BAR);

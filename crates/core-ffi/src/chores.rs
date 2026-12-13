@@ -192,7 +192,7 @@ fn insert_tick(id: &str, args: &[(String, ArgValue)]) -> Result<Tick, VizError> 
 }
 
 /// Insert Tempo Change (slice s88 Task 10b): a point at `tick`, with no
-/// ramp, at `bpm` or else at the tempo of the last point at or before
+/// ramp (or with the segment `shape` named), at `bpm` or else at the tempo of the last point at or before
 /// `tick` (the List's rule). With `bpm`, a point already at `tick` takes
 /// it; without, that is refused.
 fn insert_tempo(
@@ -212,9 +212,22 @@ fn insert_tempo(
         }
         Some(_) => return Err(bad(format!("{id}: give `bpm` as text"))),
     };
+    let shape = match args.iter().find(|(n, _)| n == "shape") {
+        None => None,
+        Some((_, ArgValue::Text(t))) => Some(
+            crate::creative::shape_named(t)
+                .ok_or_else(|| bad(format!("{id}: {}", core_control::registry::SHAPE_REFUSED)))?,
+        ),
+        Some(_) => return Err(bad(format!("{id}: give `shape` as text"))),
+    };
     let mut points: Vec<TempoPoint> = map.points().iter().copied().collect();
     match (points.iter_mut().find(|p| p.tick == tick), bpm) {
-        (Some(p), Some(bpm)) => p.bpm = bpm,
+        (Some(p), Some(bpm)) => {
+            p.bpm = bpm;
+            if let Some(shape) = shape {
+                p.shape = shape;
+            }
+        }
         (Some(_), None) => return Err(bad("There is already a tempo change there.")),
         (None, _) => {
             let in_force = points
@@ -223,7 +236,11 @@ fn insert_tempo(
                 .find(|p| p.tick <= tick)
                 .map_or(Bpm::whole(120), |p| p.bpm);
             let at = points.partition_point(|p| p.tick < tick);
-            points.insert(at, TempoPoint::hold(tick, bpm.unwrap_or(in_force)));
+            let mut point = TempoPoint::hold(tick, bpm.unwrap_or(in_force));
+            if let Some(shape) = shape {
+                point.shape = shape;
+            }
+            points.insert(at, point);
         }
     }
     Ok(Command::Sequence(SequenceCmd::SetTempo {

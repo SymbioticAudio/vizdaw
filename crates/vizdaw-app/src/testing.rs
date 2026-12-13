@@ -1285,7 +1285,19 @@ impl FakeSession {
                 TempoPointRow {
                     tick,
                     bpm,
-                    shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
+                    shape: match text("shape").as_deref() {
+                        Some("straight") => vizdaw_ffi::events::SegmentShapeRow::Straight,
+                        Some("ease_in") => {
+                            vizdaw_ffi::events::SegmentShapeRow::EaseIn { bend: 500 }
+                        }
+                        Some("ease_out") => {
+                            vizdaw_ffi::events::SegmentShapeRow::EaseOut { bend: 500 }
+                        }
+                        Some("s_curve") => {
+                            vizdaw_ffi::events::SegmentShapeRow::SCurve { bend: 500 }
+                        }
+                        _ => vizdaw_ffi::events::SegmentShapeRow::Hold,
+                    },
                 },
             );
         } else {

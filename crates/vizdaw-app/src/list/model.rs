@@ -711,6 +711,20 @@ impl DocumentModel {
         tick: i64,
         value: Option<String>,
     ) -> bool {
+        self.insert_map_change_shaped(kind, seq, tick, value, None)
+    }
+
+    /// [`Self::insert_map_change`] with the `shape` (a name of
+    /// `transport.insert_tempo`) of the new tempo point's segment; a
+    /// meter change takes none.
+    pub fn insert_map_change_shaped(
+        &mut self,
+        kind: MapChange,
+        seq: u64,
+        tick: i64,
+        value: Option<String>,
+        shape: Option<String>,
+    ) -> bool {
         if self.refuse_map_change_while_recording() {
             return false;
         }
@@ -727,6 +741,12 @@ impl DocumentModel {
         if let Some(value) = value {
             args.push(ControlArg {
                 name: kind.value_name().into(),
+                value: ControlValue::Text { value },
+            });
+        }
+        if let Some(value) = shape {
+            args.push(ControlArg {
+                name: "shape".into(),
                 value: ControlValue::Text { value },
             });
         }
