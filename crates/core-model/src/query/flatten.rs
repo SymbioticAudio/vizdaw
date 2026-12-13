@@ -277,10 +277,19 @@ impl<'a> Walk<'a> {
         let mut body = e.body.clone();
         match &mut body {
             EventBody::Note {
-                pitch, duration, ..
+                pitch,
+                duration,
+                per_note,
+                ..
             } => {
                 *pitch = shift_pitch(*pitch, transpose);
-                *duration = (*duration).min(win_end - lt);
+                let clipped = (*duration).min(win_end - lt);
+                if clipped < *duration {
+                    // Same rule as the cut command: a value at the note-off has
+                    // no effect, so only offsets inside the note are kept.
+                    per_note.retain(|p| p.offset < clipped);
+                }
+                *duration = clipped;
             }
             EventBody::PolyPressure { pitch, .. } => *pitch = shift_pitch(*pitch, transpose),
             EventBody::AudioRegion { media, length, .. } => {

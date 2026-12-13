@@ -2,7 +2,9 @@ use core_model::command::{
     AudioCmd, Command, DrumCmd, EventCmd, LaneCmd, MediaCmd, SequenceCmd, apply,
 };
 use core_model::document::{DestKind, Destination, Document, DocumentRepr, Settings};
-use core_model::event::{EventBody, EventKind, EventSpec, Fade, LoopCount};
+use core_model::event::{
+    EventBody, EventKind, EventSpec, Fade, LoopCount, PerNoteCtl, PerNoteKind,
+};
 use core_model::ids::{Counters, DestId, EventId, LaneId, MediaId, SeqId};
 use core_model::query::flatten::{PathStep, ResolvedEvent, flatten};
 use core_model::selection::ViewFilter;
@@ -461,6 +463,43 @@ fn lane_length_cuts_notes_and_references() {
     );
     // The long note is cut at the lane end; the referenced note at beat 4 does not play.
     assert_eq!(notes(&d), vec![(0.0, 50, 2.0), (1.0, 60, 1.0)]);
+}
+
+#[test]
+fn clipped_note_drops_expression_at_or_past_its_new_end() {
+    let ctl = |offset: i64, value: u32| PerNoteCtl {
+        kind: PerNoteKind::PitchBend,
+        offset: Tick(offset),
+        value,
+    };
+    let mut long = EventBody::note(50, 100, Tick(4 * Q));
+    if let EventBody::Note { per_note, .. } = &mut long {
+        // One inside the cut note, one exactly at the new end, one past it.
+        *per_note = [ctl(10, 1), ctl(2 * Q, 2), ctl(3 * Q, 3)]
+            .into_iter()
+            .collect();
+    }
+    let d = insert(&base(), 0, 0, vec![EventSpec::new(Tick(0), long)]);
+    let d = run(
+        &d,
+        Command::Lane(LaneCmd::SetLength {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            length: Some(Tick(2 * Q)),
+            looped: false,
+            locked: false,
+        }),
+    );
+    let resolved = flat(&d);
+    let EventBody::Note {
+        duration, per_note, ..
+    } = &resolved[0].body
+    else {
+        panic!("expected a note");
+    };
+    assert_eq!(*duration, Tick(2 * Q));
+    let offsets: Vec<Tick> = per_note.iter().map(|p| p.offset).collect();
+    assert_eq!(offsets, vec![Tick(10)]);
 }
 
 #[test]
