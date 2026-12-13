@@ -97,9 +97,11 @@ pub struct AutomationWrite {
     /// The curve of every written segment but the last point's. Live
     /// writes use `Straight`.
     pub shape: SegmentShape,
-    /// The curve after the last point. A live pass that ends inside a
-    /// segment gives its edge point that segment's shape, so the line
-    /// after the pass stays a curve (R3's split rule); else `Straight`.
+    /// The curve after the last point. A live pass whose end edge falls on
+    /// a point or inside a hold gives it that shape, so the line after the
+    /// pass is unchanged. One that splits a curve writes straight points
+    /// along the rest of it instead, so this is `Straight`, as it is
+    /// everywhere else.
     pub end_shape: SegmentShape,
     /// The name of the lane made when no playing lane of `seq` holds the
     /// target's automation.

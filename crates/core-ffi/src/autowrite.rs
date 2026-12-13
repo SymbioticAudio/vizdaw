@@ -895,26 +895,45 @@ pub fn to_model_split(
         let curve = |s: &SplitSegment, t: Tick| {
             curvable && s.0.0 < t && !s.0.2.is_straight() && s.0.2.ramps()
         };
+        // The earlier writes of this target: a bake never reaches into
+        // one, so it never removes what they recorded.
+        let earlier = || prior.iter().filter(|(x, ..)| *x == w.target);
         // Before the range: a curve the start edge splits becomes its
-        // first point, now straight, and straight points along it.
+        // first point, now straight, and straight points along it. The
+        // first point may be the last of an earlier write (it ends there,
+        // so only that point is rewritten, with its value). When an
+        // earlier write lies between the first point and the start, the
+        // bake begins after it and the first point is left alone.
         let mut head: Vec<(Tick, f64)> = Vec::new();
         if covering(start).is_none()
             && let Some(s) = split(w.target, start).filter(|s| curve(s, start))
-            && covering(s.0.0).is_none()
+            && covering(s.0.0).is_none_or(|(_, _, b, _)| *b == s.0.0)
         {
-            head.push((s.0.0, s.0.1));
-            head.extend(bake(s, (s.0.0, start)));
+            let after = earlier()
+                .filter(|(_, _, b, _)| *b > s.0.0 && *b < start)
+                .map(|(_, _, b, _)| *b)
+                .max();
+            if after.is_none() {
+                head.push((s.0.0, edge(s.0.0)));
+            }
+            head.extend(bake(s, (after.unwrap_or(s.0.0), start)));
         }
         // After the range: an earlier write of the pass is straight where
         // it covers the end; a curve the end edge splits goes on as
-        // straight points along it to its next point.
+        // straight points along it to its next point, or to just before
+        // the first earlier write in the way.
         let mut tail: Vec<(Tick, f64)> = Vec::new();
         let end_shape = if covering(end).is_some() {
             SegmentShape::Straight
         } else {
             match split(w.target, end) {
                 Some(s) if curve(&s, end) => {
-                    tail = bake(s, (end, s.1.0));
+                    let stop = earlier()
+                        .filter(|(_, a, _, _)| *a > end && *a < s.1.0)
+                        .map(|(_, a, _, _)| *a)
+                        .min()
+                        .unwrap_or(s.1.0);
+                    tail = bake(s, (end, stop));
                     SegmentShape::Straight
                 }
                 Some(s) if !step => s.0.2,

@@ -2018,6 +2018,82 @@ mod curve_pass_tests {
         }
     }
 
+    /// Several writes of one target in one landing over a curve: W0 ends
+    /// on the curve's first point, W1 lies inside the curve, then W2 (a
+    /// later loop pass) lies between them. W2's bake must not swallow
+    /// W1, and what lies outside every write plays as before.
+    #[test]
+    fn a_later_write_bakes_around_an_earlier_one() {
+        let d = apply(
+            &Document::new(),
+            &Command::Sequence(SequenceCmd::New { name: "S".into() }),
+        )
+        .unwrap()
+        .doc;
+        let t = AutomationTarget::StripPan(d.mixer().master());
+        let ease = SegmentShape::EaseOut { bend: 500 };
+        let before = apply(
+            &d,
+            &Command::Event(EventCmd::Insert {
+                seq: S,
+                lane: LaneId(0),
+                events: vec![
+                    EventSpec::new(Tick(0), EventBody::automation(t, 0.5)),
+                    EventSpec::new(Tick(2 * BAR), EventBody::automation_shaped(t, 0.0, ease)),
+                    EventSpec::new(Tick(10 * BAR), EventBody::automation(t, 1.0)),
+                ],
+            }),
+        )
+        .unwrap()
+        .doc;
+        let p = pass(&before);
+        let write = |pass: usize, a: i64, b: i64, v: f64| TargetWrite {
+            target: t,
+            pass,
+            points: vec![
+                (p.tempo.tick_to_frame(Tick(a)), v),
+                (p.tempo.tick_to_frame(Tick(b)), v),
+            ],
+        };
+        let ws = [
+            write(0, BAR, 2 * BAR - 1, 0.3),
+            write(0, 6 * BAR, 7 * BAR, 0.8),
+            write(1, 3 * BAR, 4 * BAR, 0.2),
+        ];
+        let models = p.to_model(&before, &ws);
+        // W0's end edge falls on the curve's first point.
+        assert_eq!(models.first().map(|m| m.end), Some(Tick(2 * BAR)));
+        let mut after = before.clone();
+        for m in models {
+            after = apply(&after, &Command::WriteAutomation(m)).unwrap().doc;
+        }
+        // W1's recorded points survive.
+        let pts = existing(&after, S, t);
+        for k in [6 * BAR, 7 * BAR] {
+            assert!(
+                pts.iter().any(|q| q.0 == Tick(k) && q.1 == 0.8),
+                "W1's point at {k} went: {pts:?}"
+            );
+        }
+        // Outside every write it plays as before.
+        let pa = pass(&after);
+        let ticks = (0..BAR - 1)
+            .chain(2 * BAR + 1..3 * BAR - 1)
+            .chain(4 * BAR + 2..6 * BAR - 1)
+            .chain(7 * BAR + 2..=11 * BAR)
+            .step_by(61);
+        for k in ticks {
+            let (was, now) = (
+                p.at_tick(t, Tick(k)).unwrap(),
+                pa.at_tick(t, Tick(k)).unwrap(),
+            );
+            assert!(
+                (was - now).abs() <= core_model::shape::AUTOMATION_BAKE_TOL + 1e-9,
+                "tick {k}: {was} -> {now}"
+            );
+        }
+    }
+
     /// Trim's writes over `[a, b]` of `t` in `d`, offset by `offset`.
     fn trim_writes(
         d: &Document,
