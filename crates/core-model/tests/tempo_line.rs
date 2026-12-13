@@ -611,6 +611,15 @@ fn drawing_inside_a_curved_tempo_keeps_the_time_outside_the_line() {
         )
         .unwrap();
         let after = h.doc().sequence(S).unwrap().tempo.clone();
+        // The baked points stay few enough to read in the tempo lane: 62
+        // for the ease shapes and 121 for the S-curve, not hundreds.
+        let added = after.points().len() - curved.points().len();
+        let most = if matches!(shape, SegmentShape::SCurve { .. }) {
+            130
+        } else {
+            100
+        };
+        assert!(added < most, "{shape:?} adds {added} points");
         let secs = |m: &TempoMap, t: i64| m.tick_to_seconds(Tick(t));
         // The drawn range runs from the line's start to the point after it.
         let (from, to) = (2 * bar, 3 * bar + 1);

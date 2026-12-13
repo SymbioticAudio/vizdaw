@@ -17,7 +17,7 @@ use crate::modify::{
 };
 use crate::sequence::Sequence;
 use crate::shape::{SegmentShape, split_curve_outside};
-use crate::tempo::{BAKE_TOL_BPM, Bpm, TempoMap, TempoPoint};
+use crate::tempo::{Bpm, TempoMap, TempoPoint};
 use crate::time::Tick;
 use im::OrdSet;
 use serde::{Deserialize, Serialize};
@@ -698,9 +698,17 @@ fn draw_tempo(
     Ok(out)
 }
 
+/// How far, in BPM, the straight points a tempo draw writes for a split
+/// curve may stray from it. Coarser than the playback bake's
+/// `BAKE_TOL_BPM` (0.00005), which is finer than the map's thousandth of a
+/// BPM and would write hundreds of points that crowd the tempo lane. At
+/// this tolerance a split curve's remainder still keeps its time to well
+/// under a millisecond for ordinary ramps.
+const SPLIT_TOL_BPM: f64 = 0.01;
+
 /// Straight tempo points that stand in for the curve from `a` to `b`
 /// strictly inside `part`, in ticks as tempo curves play, within
-/// [`BAKE_TOL_BPM`]; none for a straight or hold segment.
+/// [`SPLIT_TOL_BPM`]; none for a straight or hold segment.
 fn bake_tempo(a: &TempoPoint, b: &TempoPoint, part: (Tick, Tick)) -> Vec<TempoPoint> {
     let (b0, b1) = (a.bpm.as_f64(), b.bpm.as_f64());
     if b0 == b1 {
@@ -708,7 +716,7 @@ fn bake_tempo(a: &TempoPoint, b: &TempoPoint, part: (Tick, Tick)) -> Vec<TempoPo
     }
     split_curve_outside(
         a.shape,
-        BAKE_TOL_BPM / (b1 - b0).abs(),
+        SPLIT_TOL_BPM / (b1 - b0).abs(),
         (a.tick, b0),
         (b.tick, b1),
         part,
