@@ -581,8 +581,9 @@ fn tempo_line(
 ///   the tempo the map had there and the drawn points begin one tick later
 ///   (a later sample at that tick wins over the shifted first one);
 /// - when the map has points after the drawn range, a point right after
-///   the last drawn tick holds the tempo the map had there (ramping if that
-///   segment did), so the rest of the map is reproduced (Ruling P7c).
+///   the last drawn tick holds the tempo the map had there, with the shape
+///   of the segment it lands in, so the rest of the map is reproduced
+///   (Ruling P7c).
 ///
 /// A drawn point that lands on a point of the map outside the line wins.
 fn draw_tempo(
@@ -632,15 +633,18 @@ fn draw_tempo(
     if let Some(last) = drawn.last().map(|q| q.0) {
         let beyond = last + Tick(1);
         if points.iter().any(|p| p.tick > last) && !points.iter().any(|p| p.tick == beyond) {
-            let ramp = points
+            // It splits the segment it lands in, so it takes that
+            // segment's shape (R3): a curve stays a curve.
+            let shape = points
                 .iter()
                 .rev()
                 .find(|p| p.tick <= beyond)
-                .is_some_and(TempoPoint::ramps);
-            extra.push(if ramp {
-                TempoPoint::straight(beyond, at(beyond))
-            } else {
-                TempoPoint::hold(beyond, at(beyond))
+                .filter(|p| p.ramps())
+                .map_or(SegmentShape::Hold, |p| p.shape);
+            extra.push(TempoPoint {
+                tick: beyond,
+                bpm: at(beyond),
+                shape,
             });
         }
     }

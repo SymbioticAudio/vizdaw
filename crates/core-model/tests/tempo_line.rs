@@ -508,3 +508,58 @@ fn a_tempo_line_keeps_the_selection_it_was_drawn_with() {
     let sel: Vec<EventId> = h.selection().events.iter().copied().collect();
     assert_eq!(sel, vec![ids[1]], "the notes under the line were selected");
 }
+
+#[test]
+fn drawing_inside_a_curved_tempo_keeps_the_curve_after_the_line() {
+    // Review I3: Ease In 60 -> 120 over bars 1-9, flat line on bars 3-4.
+    use core_model::shape::SegmentShape;
+    let bar = 4 * Q;
+    let ease = SegmentShape::EaseIn { bend: 500 };
+    let curved = TempoMap::new(vec![
+        TempoPoint {
+            tick: Tick(0),
+            bpm: Bpm::whole(60),
+            shape: ease,
+        },
+        TempoPoint::hold(Tick(8 * bar), Bpm::whole(120)),
+        TempoPoint::hold(Tick(12 * bar), Bpm::whole(90)),
+    ])
+    .unwrap();
+    let d = seq_doc(curved.clone());
+    let mut h = run(
+        &d,
+        &[LaneId(0)],
+        LineOp::Draw,
+        tempo_line(2 * bar, 3 * bar, 100_000, 100_000, LineShape::Flat),
+    )
+    .unwrap();
+    let after = h.doc().sequence(S).unwrap().tempo.clone();
+    // The point after the line splits the curve and keeps its shape.
+    let beyond = after
+        .points()
+        .iter()
+        .find(|p| p.tick == Tick(3 * bar + 1))
+        .copied()
+        .unwrap();
+    assert_eq!(beyond.shape, ease);
+    assert!((beyond.bpm.as_f64() - curved.bpm_at(Tick(3 * bar + 1))).abs() < 1e-3);
+    // Still a curve, not the straight chord a Hold/Straight point made.
+    let mid = Tick(5 * bar + bar / 2);
+    let chord = beyond.bpm.as_f64()
+        + (120.0 - beyond.bpm.as_f64()) * (mid.0 - beyond.tick.0) as f64
+            / (8 * bar - beyond.tick.0) as f64;
+    assert!(
+        after.bpm_at(mid) < chord - 1.0,
+        "the rest is not straightened"
+    );
+    // From the curve's end the map is as it was: each bar is as long.
+    let len = |m: &TempoMap, b: i64| {
+        m.tick_to_seconds(Tick((b + 1) * bar)) - m.tick_to_seconds(Tick(b * bar))
+    };
+    for b in 8..14 {
+        assert!((len(&after, b) - len(&curved, b)).abs() < 1e-9, "bar {b}");
+    }
+    // One undo step puts the map back.
+    h.undo().unwrap();
+    assert_eq!(h.doc().sequence(S).unwrap().tempo, curved);
+}
