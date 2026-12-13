@@ -1667,6 +1667,7 @@ impl DocumentWindow {
         self.track_headers.input_picker = None;
         self.track_headers.routing_picker = None;
         self.track_headers.menu = None;
+        self.track_headers.lane_menu = None;
         if self.arrangement.focus_handle().is_focused(window) {
             window.focus(&self.focus, cx);
         }
@@ -1780,6 +1781,7 @@ impl DocumentWindow {
             | self.track_headers.input_picker.take().is_some()
             | self.track_headers.routing_picker.take().is_some()
             | self.track_headers.menu.take().is_some()
+            | self.track_headers.lane_menu.take().is_some()
             | self.escape_strips(cx);
         let more = std::mem::take(&mut self.more_open);
         self.more_click = None;
@@ -2097,8 +2099,8 @@ impl DocumentWindow {
 struct RegionParts<'a> {
     tools: ToolbarState,
     lanes: &'a [LaneRow],
-    /// The display rows: each track, then its open automation lanes.
-    rows: &'a [vizdaw_app::arrangement::DisplayRow],
+    /// The open automation lanes' headers and the open lane menu.
+    lane_headers: &'a track_headers::LaneHeaders,
     inputs: &'a [HeaderInput],
     bars: &'a [Option<crate::strip_palette::Bar>],
     picker: Option<(u64, Vec<crate::input_picker::PickerRow>)>,
@@ -2200,7 +2202,7 @@ impl DocumentWindow {
                         .child(self.track_headers.render(
                             &HeadersState {
                                 lanes: parts.lanes,
-                                rows: parts.rows,
+                                lane_headers: parts.lane_headers,
                                 selected: parts.selected,
                                 inputs: parts.inputs,
                                 bars: parts.bars,
@@ -2795,7 +2797,7 @@ impl Render for DocumentWindow {
             model,
             front,
             lanes,
-            header_rows,
+            lane_headers,
             header_inputs,
             header_bars,
             picker,
@@ -2827,7 +2829,8 @@ impl Render for DocumentWindow {
                 menus::menu_model(s.store.document(doc), s.keys.keymap()),
                 s.store.front().is_none_or(|f| f == doc),
                 d.map(|d| d.lanes().to_vec()).unwrap_or_default(),
-                d.map(DocumentModel::arrange_rows).unwrap_or_default(),
+                d.map(|d| self.track_headers.lane_headers(d))
+                    .unwrap_or_default(),
                 d.map(HeaderInput::all).unwrap_or_default(),
                 d.map(|d| {
                     let bars = crate::appearance::colour_bars();
@@ -3084,7 +3087,7 @@ impl Render for DocumentWindow {
             RegionParts {
                 tools,
                 lanes: &lanes,
-                rows: &header_rows,
+                lane_headers: &lane_headers,
                 inputs: &header_inputs,
                 bars: &header_bars,
                 picker,

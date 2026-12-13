@@ -1018,7 +1018,7 @@ fn line_of(
 }
 
 /// A polyline through canvas points `pts` from origin `o`.
-fn stroke_path(
+pub(crate) fn stroke_path(
     o: Point<Pixels>,
     pts: &[(f32, f32)],
     width: f32,

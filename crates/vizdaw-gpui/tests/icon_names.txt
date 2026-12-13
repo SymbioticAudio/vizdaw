@@ -39,18 +39,22 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | Audio track, Vocals, output none | - | enabled | -
 1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.2.2 | menu | Output of Vocals | → No Output | enabled | -
 1.2.1 | menu | Input of Vocals | No Input | enabled | -
+1.2.3 | button | Automation of Vocals | off | enabled | -
 1.3 | button | Instrument track, Pad, no destination | - | enabled | -
 1.3.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.3.2 | menu | Destination of Pad | ▾ No Destination | enabled | -
 1.3.1 | menu | Input of Pad | No Input | enabled | -
+1.3.3 | button | Automation of Pad | off | enabled | -
 1.4 | button | Add Track | - | enabled | -
 2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
 2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
@@ -151,14 +155,17 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | MIDI track, Bass, no destination | - | enabled | -
 1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.2.2 | menu | Destination of Bass | ▾ No Destination | enabled | -
 1.2.1 | menu | Input of Bass | No Input | enabled | -
+1.2.3 | button | Automation of Bass | off | enabled | -
 1.3 | button | Add Track | - | enabled | -
 2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
 2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
@@ -234,14 +241,17 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | MIDI track, Bass, no destination | - | enabled | -
 1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.2.2 | menu | Destination of Bass | ▾ No Destination | enabled | -
 1.2.1 | menu | Input of Bass | No Input | enabled | -
+1.2.3 | button | Automation of Bass | off | enabled | -
 1.3 | button | Add Track | - | enabled | -
 2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
 2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
@@ -331,14 +341,17 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | MIDI track, Bass, no destination | - | enabled | -
 1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.2.2 | menu | Destination of Bass | ▾ No Destination | enabled | -
 1.2.1 | menu | Input of Bass | No Input | enabled | -
+1.2.3 | button | Automation of Bass | off | enabled | -
 1.3 | button | Add Track | - | enabled | -
 2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
 2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
@@ -407,18 +420,22 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Drums, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Drums | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Drums | No Input | enabled | -
+1.1.3 | button | Automation of Drums | off | enabled | -
 1.2 | button | MIDI track, Perc, no destination | - | enabled | -
 1.2.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.2.2 | menu | Destination of Perc | ▾ No Destination | enabled | -
 1.2.1 | menu | Input of Perc | No Input | enabled | -
+1.2.3 | button | Automation of Perc | off | enabled | -
 1.3 | button | Audio track, Vocals, output none | - | enabled | -
 1.3.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.3.2 | menu | Output of Vocals | → No Output | enabled | -
 1.3.1 | menu | Input of Vocals | No Input | enabled | -
+1.3.3 | button | Automation of Vocals | off | enabled | -
 1.4 | button | Add Track | - | enabled | -
 2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
 2.0 | group | Arrangement | - | enabled | -
@@ -643,10 +660,12 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | Add Track | - | enabled | -
 2.0 | group | Arrangement | - | enabled | -
 4.1 | button | Bottom Pane | Piano Roll | enabled | -
@@ -700,10 +719,12 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | Add Track | - | enabled | -
 2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
 2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
@@ -778,10 +799,12 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | Add Track | - | enabled | -
 2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
 2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
@@ -1125,10 +1148,12 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | Add Track | - | enabled | -
 2.0.0 | button | Reference to Groove on Groove, bars 1 to 4 | - | enabled | -
 2.0.1 | button | Block on Chords, bar 1, 1 event | - | enabled | -
@@ -1200,10 +1225,12 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | Add Track | - | enabled | -
 2.0 | group | Arrangement | - | enabled | -
 4.1 | button | Bottom Pane | Piano Roll | enabled | -
@@ -1243,10 +1270,12 @@
 1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
 1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
 1.1 | button | MIDI track, Chords, no destination | - | enabled | -
 1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
 1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
 1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
 1.2 | button | Add Track | - | enabled | -
 2.0 | group | Arrangement | - | enabled | -
 4.1 | button | Bottom Pane | Piano Roll | enabled | -
