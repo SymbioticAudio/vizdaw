@@ -511,7 +511,7 @@ impl StripLane {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum TargetRepr {
+pub(crate) enum TargetRepr {
     Fader { strip: u64 },
     Pan { strip: u64 },
     Mute { strip: u64 },

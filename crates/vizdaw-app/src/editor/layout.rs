@@ -20,7 +20,8 @@ use super::windows::{TornWindow, decode_windows};
 use crate::arrangement::PPQ;
 use crate::drum_grid::DrumGridSettings;
 use crate::piano_roll::PianoRollSettings;
-use crate::strip_chart::{StripChartSettings, StripLane};
+use crate::strip_chart::{StripChartSettings, StripLane, TargetRepr};
+use vizdaw_ffi::events::AutomationTargetRow;
 
 /// Light drawing mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -541,6 +542,9 @@ pub struct EditorLayout {
     /// The right pane's controllers chart rows, per track (`controllers`,
     /// keyed by `controllers_key`; Plan 7a Ruling 7).
     pub controllers: BTreeMap<String, Vec<StripLane>>,
+    /// The automation lanes open under each arrange track, in order
+    /// (`automationLanes`, keyed by `controllers_key`). View state only.
+    pub automation_lanes: BTreeMap<String, Vec<AutomationTargetRow>>,
     /// The torn-off editor windows (`windows`), at most `MAX_WINDOWS`
     /// when decoded.
     pub windows: Vec<TornWindow>,
@@ -566,6 +570,41 @@ fn decode_controllers(v: &Value) -> BTreeMap<String, Vec<StripLane>> {
         .collect()
 }
 
+/// The `automationLanes` map; a target that fails to decode is dropped,
+/// an entry that is not a list is dropped, and anything but an object is
+/// empty.
+fn decode_automation_lanes(v: &Value) -> BTreeMap<String, Vec<AutomationTargetRow>> {
+    let Some(obj) = v.as_object() else {
+        return BTreeMap::new();
+    };
+    obj.iter()
+        .filter_map(|(k, list)| {
+            let targets: Vec<AutomationTargetRow> = list
+                .as_array()?
+                .iter()
+                .filter_map(|t| TargetRepr::deserialize(t).ok().map(Into::into))
+                .collect();
+            (!targets.is_empty()).then(|| (k.clone(), targets))
+        })
+        .collect()
+}
+
+/// The `automationLanes` map as JSON; `None` when no lane is open.
+fn encode_automation_lanes(lanes: &BTreeMap<String, Vec<AutomationTargetRow>>) -> Option<Value> {
+    let obj: Map<String, Value> = lanes
+        .iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(k, list)| {
+            let list = list
+                .iter()
+                .map(|t| to_value(&TargetRepr::from(*t)))
+                .collect();
+            (k.clone(), Value::Array(list))
+        })
+        .collect();
+    (!obj.is_empty()).then_some(Value::Object(obj))
+}
+
 impl Default for EditorLayout {
     fn default() -> Self {
         EditorLayout {
@@ -583,6 +622,7 @@ impl Default for EditorLayout {
             strip_chart: StripChartSettings::default(),
             drum_grid: DrumGridSettings::default(),
             controllers: BTreeMap::new(),
+            automation_lanes: BTreeMap::new(),
             windows: Vec::new(),
             sequence_order: Vec::new(),
         }
@@ -673,6 +713,9 @@ impl EditorLayout {
             controllers: obj
                 .get("controllers")
                 .map_or_else(BTreeMap::new, decode_controllers),
+            automation_lanes: obj
+                .get("automationLanes")
+                .map_or_else(BTreeMap::new, decode_automation_lanes),
             windows: obj.get("windows").map_or_else(Vec::new, decode_windows),
             sequence_order: field(&obj, "sequenceOrder", d.sequence_order),
         }
@@ -696,6 +739,10 @@ impl EditorLayout {
             ("stripChart", Some(to_value(&self.strip_chart))),
             ("drumGrid", Some(to_value(&self.drum_grid))),
             ("controllers", Some(to_value(&self.controllers))),
+            (
+                "automationLanes",
+                encode_automation_lanes(&self.automation_lanes),
+            ),
             ("windows", Some(to_value(&self.windows))),
             ("sequenceOrder", Some(to_value(&self.sequence_order))),
         ]

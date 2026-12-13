@@ -12,9 +12,17 @@ use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
 
 mod block_drag;
+mod lanes;
 mod tool_machine;
 
-pub use block_drag::{ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, hit_test};
+pub use block_drag::{
+    ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, hit_test, hit_test_rows,
+};
+pub(crate) use lanes::ArrangeLanes;
+pub use lanes::{
+    DisplayRow, LANE_INSET, LaneDrag, LaneDragKind, LanePress, PickerEntry, PickerGroup,
+    display_rows,
+};
 pub use tool_machine::{MachineEvent, Modifiers, Phase, ToolMachine};
 
 /// Ticks per quarter note.

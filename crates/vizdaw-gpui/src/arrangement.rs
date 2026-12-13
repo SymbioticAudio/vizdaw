@@ -46,10 +46,11 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
-    self as model, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState, Geometry,
-    GridKind, LoopBrace, LoopGrab, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect,
-    RulerSelection, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length,
-    grid_lines_in, hit_test, is_light, label_every, region_a11y_label, region_name, sketch,
+    self as model, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState, DisplayRow,
+    Geometry, GridKind, LoopBrace, LoopGrab, MachineEvent, MeterBars, PageFollow, Phase,
+    RULER_HEIGHT, Rect, RulerSelection, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP,
+    a11y_label_in, bar_length, grid_lines_in, is_light, label_every, region_a11y_label,
+    region_name, sketch,
 };
 use vizdaw_app::audio_editor::handles;
 use vizdaw_app::drop_import::dropped_files;
@@ -65,7 +66,7 @@ use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{EventKindRow, EventRow};
 use vizdaw_ffi::selection::TickRange;
-use vizdaw_ffi::{OverviewRows, OverviewStateRow};
+use vizdaw_ffi::{LaneRow, OverviewRows, OverviewStateRow};
 
 use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::icons::{self, Face};
@@ -1612,13 +1613,21 @@ impl ArrangementState {
     ) -> Self {
         let seq = doc.selected_seq();
         let lanes = doc.lanes();
+        // `visible` and every index are display rows: a track's row is
+        // below the lanes of the tracks above it.
+        let display = doc.arrange_rows();
+        let row_of = |lane: u64| {
+            display
+                .iter()
+                .position(|r| *r == DisplayRow::Track { lane })
+        };
         let near = (width > 0.).then(|| (axis.tick_at(-width), axis.tick_at(2. * width)));
         let mut media = None;
         let takes = doc
             .held_takes()
             .iter()
             .filter_map(|h| {
-                let index = lanes.iter().position(|l| l.id == h.take.lane)?;
+                let index = row_of(h.take.lane)?;
                 visible.contains(&index).then(|| TakeState {
                     index,
                     take: h.take,
@@ -1626,16 +1635,26 @@ impl ArrangementState {
                 })
             })
             .collect();
-        let shown = lanes.get(visible.clone()).unwrap_or_default();
+        let (indices, shown): (Vec<usize>, Vec<LaneRow>) = display
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| visible.contains(i))
+            .filter_map(|(i, r)| match r {
+                DisplayRow::Track { lane } => {
+                    lanes.iter().find(|l| l.id == *lane).map(|l| (i, l.clone()))
+                }
+                DisplayRow::Automation { .. } => None,
+            })
+            .unzip();
         // The tints show with the colour bars off (Swift
         // `LaneHeaderView.swift:21`); no mixer, no tints.
         let tints = match doc.mixer() {
-            Some(m) => lane_bars(shown, m.destinations(), &m.snapshot().strips, true),
+            Some(m) => lane_bars(&shown, m.destinations(), &m.snapshot().strips, true),
             None => vec![None; shown.len()],
         };
         let rows = shown
             .iter()
-            .zip(visible)
+            .zip(indices)
             .zip(tints)
             .map(|((l, index), tint)| {
                 let blocks = doc.blocks(l.id);
@@ -2482,7 +2501,7 @@ impl DocumentWindow {
         let tick = a.axis().tick_at(body.x);
         let geometry = a.geometry();
         self.with_model(cx, move |d| {
-            let rows = d.lanes().len();
+            let rows = d.arrange_rows().len();
             let row = if on_ruler {
                 None
             } else {
@@ -2500,7 +2519,9 @@ impl DocumentWindow {
 
     pub(crate) fn shown_rows(&self, cx: &App) -> usize {
         let s = self.app().read(cx);
-        s.store.document(self.doc()).map_or(0, |d| d.lanes().len())
+        s.store
+            .document(self.doc())
+            .map_or(0, |d| d.arrange_rows().len())
     }
 
     /// A press in the canvas: in the ruler it starts a click or a range
@@ -2563,10 +2584,8 @@ impl DocumentWindow {
     fn hit(&self, at: model::Point, cx: &App) -> Option<ArrangementHit> {
         let s = self.app().read(cx);
         let d = s.store.document(self.doc())?;
-        let rows: Vec<(u64, Arc<[BlockRow]>)> =
-            d.lanes().iter().map(|l| (l.id, d.blocks(l.id))).collect();
         let frame = self.arrangement.frame();
-        Some(hit_test(&frame.geometry, &frame.axis, &rows, at))
+        Some(d.arrange_hit(&frame, at))
     }
 
     /// The region handle under body point `at`, with the Arrow and unless
@@ -2578,10 +2597,14 @@ impl DocumentWindow {
             return None;
         }
         let frame = self.arrangement.frame();
-        let row = frame.geometry.row_at(at.y, d.lanes().len())?;
+        let rows = d.arrange_rows();
+        let row = frame.geometry.row_at(at.y, rows.len())?;
+        let DisplayRow::Track { lane } = rows[row] else {
+            return None;
+        };
         let lane = LaneRef {
             seq: d.selected_seq()?,
-            lane: d.lanes()[row].id,
+            lane,
         };
         d.shown_lane_events(lane.lane)
             .iter()
@@ -2612,10 +2635,14 @@ impl DocumentWindow {
         }
         let d = self.app().read(cx).store.document(self.doc())?;
         let frame = self.arrangement.frame();
-        let row = frame.geometry.row_at(at.y, d.lanes().len())?;
+        let rows = d.arrange_rows();
+        let row = frame.geometry.row_at(at.y, rows.len())?;
+        let DisplayRow::Track { lane } = rows[row] else {
+            return None;
+        };
         let lane = LaneRef {
             seq: d.selected_seq()?,
-            lane: d.lanes()[row].id,
+            lane,
         };
         d.shown_lane_events(lane.lane)
             .iter()
@@ -2689,7 +2716,7 @@ impl DocumentWindow {
                 && let Some(lane) = match &hit {
                     ArrangementHit::Block { lane, .. } => Some(*lane),
                     ArrangementHit::Empty { lane, .. } => *lane,
-                    ArrangementHit::Handle(_) => None,
+                    ArrangementHit::Handle(_) | ArrangementHit::Lane { .. } => None,
                 }
                 && d.pencil_opens_piano_roll(seq, lane, tick)
             {
@@ -2722,6 +2749,8 @@ impl DocumentWindow {
                         d.clear_selection();
                     }
                 }
+                // The lane tools are wired with the lanes' view (Task 11).
+                ArrangementHit::Lane { .. } => {}
             }
         });
     }
@@ -3143,7 +3172,7 @@ impl DocumentWindow {
             let Some(d) = s.store.document(doc) else {
                 return;
             };
-            let visible = a.visible_rows(d.lanes().len(), f32::from(bounds.size.height));
+            let visible = a.visible_rows(d.arrange_rows().len(), f32::from(bounds.size.height));
             let state = ArrangementState::of(
                 d,
                 s.transport(doc),

@@ -6,9 +6,11 @@ use std::collections::HashSet;
 
 use vizdaw_ffi::blocks::BlockRow;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
-use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
+use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow, MeterEntryRow};
 
+use super::lanes::DisplayRow;
 use super::{Geometry, Point, TimeAxis};
+use crate::automation_lane::LaneHit;
 use crate::editor::Snap;
 use crate::region_handles::RegionHandleHit;
 
@@ -22,11 +24,19 @@ pub enum ArrangementHit {
     Block { lane: u64, index: usize },
     /// No block: the track of the row (none below the last), and the tick.
     Empty { lane: Option<u64>, tick: i64 },
+    /// Display row `row`, automation lane `slot` of track `lane`, and what
+    /// the pointer touches on it.
+    Lane {
+        row: usize,
+        lane: u64,
+        slot: usize,
+        hit: LaneHit,
+    },
 }
 
 /// What `point` (body coordinates) lands on; among overlapping blocks the
 /// last drawn wins. `rows` are the shown tracks in order, with their
-/// blocks.
+/// blocks, and no automation lanes open.
 pub fn hit_test<B: AsRef<[BlockRow]>>(
     geometry: &Geometry,
     axis: &TimeAxis,
@@ -34,21 +44,62 @@ pub fn hit_test<B: AsRef<[BlockRow]>>(
     point: Point,
 ) -> ArrangementHit {
     let tick = axis.tick_at(point.x);
+    match geometry.row_at(point.y, rows.len()) {
+        Some(row) => {
+            let (lane, blocks) = &rows[row];
+            hit_track(geometry, axis, row, *lane, blocks.as_ref(), point)
+        }
+        None => ArrangementHit::Empty { lane: None, tick },
+    }
+}
+
+/// What `point` lands on with the display rows `rows`: a track row's
+/// blocks (from `blocks`), or what `lane_hit` finds on an automation lane
+/// (given the row, the track, the slot and the target).
+pub fn hit_test_rows<B: AsRef<[BlockRow]>>(
+    geometry: &Geometry,
+    axis: &TimeAxis,
+    rows: &[DisplayRow],
+    blocks: impl FnOnce(u64) -> B,
+    lane_hit: impl FnOnce(usize, u64, usize, AutomationTargetRow) -> LaneHit,
+    point: Point,
+) -> ArrangementHit {
+    let tick = axis.tick_at(point.x);
     let Some(row) = geometry.row_at(point.y, rows.len()) else {
         return ArrangementHit::Empty { lane: None, tick };
     };
-    let (lane, blocks) = &rows[row];
+    match rows[row] {
+        DisplayRow::Track { lane } => {
+            hit_track(geometry, axis, row, lane, blocks(lane).as_ref(), point)
+        }
+        DisplayRow::Automation { lane, slot, target } => ArrangementHit::Lane {
+            row,
+            lane,
+            slot,
+            hit: lane_hit(row, lane, slot, target),
+        },
+    }
+}
+
+/// What `point` lands on in track `lane`'s row `row`.
+fn hit_track(
+    geometry: &Geometry,
+    axis: &TimeAxis,
+    row: usize,
+    lane: u64,
+    blocks: &[BlockRow],
+    point: Point,
+) -> ArrangementHit {
     let found = blocks
-        .as_ref()
         .iter()
         .enumerate()
         .rev()
         .find(|(_, b)| geometry.block_rect(b, row, axis).contains(point));
     match found {
-        Some((index, _)) => ArrangementHit::Block { lane: *lane, index },
+        Some((index, _)) => ArrangementHit::Block { lane, index },
         None => ArrangementHit::Empty {
-            lane: Some(*lane),
-            tick,
+            lane: Some(lane),
+            tick: axis.tick_at(point.x),
         },
     }
 }
@@ -192,21 +243,27 @@ pub struct BlockDragState {
 }
 
 impl BlockDragState {
-    /// The track under `to`; the source track outside every row. `lanes`
-    /// are the shown tracks in row order.
-    pub fn target_lane(&self, frame: &ArrangementFrame, lanes: &[u64], to: Point) -> LaneRef {
-        match frame.geometry.row_at(to.y, lanes.len()) {
-            Some(i) => LaneRef {
+    /// The track under `to`; the source track outside every row and on an
+    /// automation lane's row (a block never drops onto a lane). `rows` are
+    /// the display rows in order.
+    pub fn target_lane(&self, frame: &ArrangementFrame, rows: &[DisplayRow], to: Point) -> LaneRef {
+        match frame.geometry.row_at(to.y, rows.len()).map(|i| rows[i]) {
+            Some(DisplayRow::Track { lane }) => LaneRef {
                 seq: self.source.seq,
-                lane: lanes[i],
+                lane,
             },
-            None => self.source,
+            Some(DisplayRow::Automation { .. }) | None => self.source,
         }
     }
 
     /// The tracks the drag edits with the pointer at `to` (source and
     /// target), as gesture lanes.
-    pub fn touched(&self, frame: &ArrangementFrame, lanes: &[u64], to: Point) -> Vec<(u64, u64)> {
+    pub fn touched(
+        &self,
+        frame: &ArrangementFrame,
+        lanes: &[DisplayRow],
+        to: Point,
+    ) -> Vec<(u64, u64)> {
         let t = self.target_lane(frame, lanes, to);
         vec![(self.source.seq, self.source.lane), (t.seq, t.lane)]
     }
@@ -215,7 +272,7 @@ impl BlockDragState {
     pub fn target(
         &self,
         frame: &ArrangementFrame,
-        lanes: &[u64],
+        lanes: &[DisplayRow],
         to: Point,
         snap: &Snap,
         meter: &[MeterEntryRow],

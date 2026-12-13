@@ -2097,6 +2097,8 @@ impl DocumentWindow {
 struct RegionParts<'a> {
     tools: ToolbarState,
     lanes: &'a [LaneRow],
+    /// The display rows: each track, then its open automation lanes.
+    rows: &'a [vizdaw_app::arrangement::DisplayRow],
     inputs: &'a [HeaderInput],
     bars: &'a [Option<crate::strip_palette::Bar>],
     picker: Option<(u64, Vec<crate::input_picker::PickerRow>)>,
@@ -2198,6 +2200,7 @@ impl DocumentWindow {
                         .child(self.track_headers.render(
                             &HeadersState {
                                 lanes: parts.lanes,
+                                rows: parts.rows,
                                 selected: parts.selected,
                                 inputs: parts.inputs,
                                 bars: parts.bars,
@@ -2792,6 +2795,7 @@ impl Render for DocumentWindow {
             model,
             front,
             lanes,
+            header_rows,
             header_inputs,
             header_bars,
             picker,
@@ -2823,6 +2827,7 @@ impl Render for DocumentWindow {
                 menus::menu_model(s.store.document(doc), s.keys.keymap()),
                 s.store.front().is_none_or(|f| f == doc),
                 d.map(|d| d.lanes().to_vec()).unwrap_or_default(),
+                d.map(DocumentModel::arrange_rows).unwrap_or_default(),
                 d.map(HeaderInput::all).unwrap_or_default(),
                 d.map(|d| {
                     let bars = crate::appearance::colour_bars();
@@ -2845,9 +2850,10 @@ impl Render for DocumentWindow {
                 d.and_then(|d| d.status().map(String::from)),
                 s.transport_layout(),
                 d.map(|d| {
-                    let visible = self
-                        .arrangement
-                        .visible_rows(d.lanes().len(), f32::from(window.viewport_size().height));
+                    let visible = self.arrangement.visible_rows(
+                        d.arrange_rows().len(),
+                        f32::from(window.viewport_size().height),
+                    );
                     ArrangementState::of(
                         d,
                         s.transport(doc),
@@ -3078,6 +3084,7 @@ impl Render for DocumentWindow {
             RegionParts {
                 tools,
                 lanes: &lanes,
+                rows: &header_rows,
                 inputs: &header_inputs,
                 bars: &header_bars,
                 picker,

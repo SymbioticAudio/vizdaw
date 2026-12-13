@@ -1,0 +1,1067 @@
+//! The arrange window's automation lanes, the model (Rulings L1, L2, R2).
+//! Each track can open lanes under its row. A lane row is as tall as a
+//! track row, so the window's rows become a list of display rows: each
+//! track followed by its open lanes. A lane shows and edits the automation
+//! of one target in the track's own lane, in the active take, with the
+//! Arrow, Pencil and Eraser. Each edit is one undo step. No GPUI.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use core_model::automation::{fader_norm, pan_norm};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
+use vizdaw_ffi::events::{
+    AutomationRow, AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow,
+};
+use vizdaw_ffi::mixer::{DestRow, StripKindRow, StripRow};
+use vizdaw_ffi::selection::SelectionRow;
+use vizdaw_ffi::strip::{LineOpRow, LineRow, LineShapeRow};
+
+use super::{ArrangementFrame, ArrangementHit, Modifiers, Point, hit_test_rows};
+use crate::automation_lane::{
+    LaneHit, LanePoint, LaneView, ShapeMenu, add_point, automation_points, bend_from_drag,
+    can_curve, hit, set_shape_command, shape_menu, shift_segment, tempo_map_of,
+};
+use crate::document::DocumentModel;
+use crate::editor::{Snap, Tool, controllers_key};
+use crate::mixer::MixerModel;
+use crate::strip_chart::{StripLane, StripPoint, erase_command, free_points, line_command, v32};
+use crate::view::StripFocus;
+
+/// The gap between a lane row's edges and its line's top and bottom, so a
+/// point at either end can still be grabbed.
+pub const LANE_INSET: f32 = 4.;
+
+/// One row of the arrange window: a track, or one of its open lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayRow {
+    Track {
+        lane: u64,
+    },
+    /// Lane `slot` of track `lane`, showing `target`.
+    Automation {
+        lane: u64,
+        slot: usize,
+        target: AutomationTargetRow,
+    },
+}
+
+impl DisplayRow {
+    /// The track the row belongs to.
+    pub fn lane(&self) -> u64 {
+        match *self {
+            DisplayRow::Track { lane } | DisplayRow::Automation { lane, .. } => lane,
+        }
+    }
+
+    pub fn is_track(&self) -> bool {
+        matches!(self, DisplayRow::Track { .. })
+    }
+}
+
+/// The display rows of `tracks` (in order) of sequence `seq`: each track
+/// followed by its open lanes in `open` (keyed by `controllers_key`), in
+/// order.
+pub fn display_rows(
+    tracks: &[u64],
+    open: &BTreeMap<String, Vec<AutomationTargetRow>>,
+    seq: u64,
+) -> Vec<DisplayRow> {
+    let mut rows = Vec::with_capacity(tracks.len());
+    for &lane in tracks {
+        rows.push(DisplayRow::Track { lane });
+        if let Some(targets) = open.get(&controllers_key(seq, lane)) {
+            rows.extend(
+                targets
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, &target)| DisplayRow::Automation { lane, slot, target }),
+            );
+        }
+    }
+    rows
+}
+
+/// A group of a lane's value picker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickerGroup {
+    pub title: String,
+    pub entries: Vec<PickerEntry>,
+}
+
+/// One choice of a lane's value picker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickerEntry {
+    pub target: AutomationTargetRow,
+    pub label: String,
+    /// The track already has automation for it (the dot).
+    pub automated: bool,
+    /// "also on ‹track›": another track of the sequence automates it too.
+    pub also_on: Option<String>,
+}
+
+/// A press on a lane: what it touched, where (in canvas points), the tool
+/// and the modifiers held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LanePress {
+    pub hit: LaneHit,
+    pub from: (f32, f32),
+    pub tool: Tool,
+    pub modifiers: Modifiers,
+}
+
+/// What a lane drag does; fixed when it begins.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LaneDragKind {
+    /// The Arrow on a point: the selected points `ids` move by `dt` ticks
+    /// (the pressed point at `anchor` lands on the snap) and by `dv`.
+    /// `earliest` is the first of their ticks: none moves before tick 0.
+    Move {
+        anchor: i64,
+        earliest: i64,
+        ids: Vec<u64>,
+        dt: i64,
+        dv: f64,
+    },
+    /// A plain Arrow drag on segment `seg`: both its ends move by `dv`.
+    Shift { seg: usize, dv: f64 },
+    /// An Option drag on segment `seg` (its first point is event `id`):
+    /// its shape at the press and now.
+    Bend {
+        seg: usize,
+        id: u64,
+        start: SegmentShapeRow,
+        shape: SegmentShapeRow,
+    },
+    /// The Arrow on empty space: a rubber band; Shift adds to the
+    /// selection.
+    Band { add: bool },
+    /// The Pencil: a free line through these ticks and values.
+    Draw { points: Vec<(i64, f64)> },
+    /// The Eraser: the swept ticks go.
+    Erase,
+    /// A drag that writes nothing (a bend on a lane that cannot curve).
+    Nothing,
+}
+
+/// A lane drag in progress, in canvas points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaneDrag {
+    pub seq: u64,
+    pub lane: u64,
+    pub slot: usize,
+    pub target: AutomationTargetRow,
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    pub kind: LaneDragKind,
+}
+
+/// The lanes' view state on the document: the selected points (event IDs)
+/// and the drag in progress. Not saved.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ArrangeLanes {
+    selection: BTreeSet<u64>,
+    drag: Option<LaneDrag>,
+}
+
+/// The mixer's strips and destinations, as the lanes read them.
+struct LaneMixer {
+    strips: Vec<StripRow>,
+    dests: Vec<DestRow>,
+}
+
+impl LaneMixer {
+    fn strip(&self, id: u64) -> Option<&StripRow> {
+        self.strips.iter().find(|s| s.id == id)
+    }
+
+    fn master(&self) -> Option<u64> {
+        self.strips
+            .iter()
+            .find(|s| matches!(s.kind, StripKindRow::Master))
+            .map(|s| s.id)
+    }
+}
+
+/// Whether `t` may have an arrange lane: VCA faders and the master's
+/// controls never do (R2).
+fn allowed(t: &AutomationTargetRow, master: Option<u64>) -> bool {
+    use AutomationTargetRow as T;
+    match *t {
+        T::VcaFader { .. } => false,
+        T::StripFader { strip }
+        | T::StripPan { strip }
+        | T::StripMute { strip }
+        | T::StripSolo { strip }
+        | T::SendLevel { strip, .. } => Some(strip) != master,
+        T::PluginParam { .. } | T::VelocityScale { .. } => true,
+    }
+}
+
+/// Whether `events` hold automation for `t`.
+fn automates(events: &[EventRow], t: AutomationTargetRow) -> bool {
+    events
+        .iter()
+        .any(|e| e.kind == EventKindRow::Automation && e.automation.map(|a| a.target) == Some(t))
+}
+
+/// A new automation point of `t`.
+fn automation_row(
+    t: AutomationTargetRow,
+    tick: i64,
+    value: f64,
+    shape: SegmentShapeRow,
+) -> EventRow {
+    EventRow {
+        automation: Some(AutomationRow {
+            target: t,
+            value,
+            shape,
+        }),
+        value: v32(value),
+        duration: 0,
+        ..EventRow::blank(0, tick, EventKindRow::Automation)
+    }
+}
+
+/// Event `e` moved to `tick` and `value`. Everything else, its shape
+/// included, comes along.
+fn replace(e: &EventRow, tick: i64, value: f64) -> EditCommand {
+    let mut row = e.clone();
+    row.tick = tick;
+    if let Some(a) = row.automation.as_mut() {
+        a.value = value;
+    }
+    row.value = v32(value);
+    EditCommand::Event {
+        edit: EventEdit::Replace { event: e.id, row },
+    }
+}
+
+/// `d` with its pointer at `d.to` in `view`; a Move snaps with `snap`
+/// over `meter`.
+fn follow(
+    d: &mut LaneDrag,
+    view: &LaneView,
+    snap: &Snap,
+    meter: &[vizdaw_ffi::events::MeterEntryRow],
+) {
+    let (from, to) = (d.from, d.to);
+    let dv = view.value_at(to.1) - view.value_at(from.1);
+    match &mut d.kind {
+        LaneDragKind::Move {
+            anchor,
+            earliest,
+            dt,
+            dv: v,
+            ..
+        } => {
+            let raw = view
+                .axis
+                .tick_at(to.0)
+                .saturating_sub(view.axis.tick_at(from.0));
+            let snapped = snap
+                .apply(anchor.saturating_add(raw), meter)
+                .saturating_sub(*anchor);
+            *dt = snapped.max(-(*earliest).max(0));
+            *v = dv;
+        }
+        LaneDragKind::Shift { dv: v, .. } => *v = dv,
+        LaneDragKind::Bend { start, shape, .. } => {
+            *shape = bend_from_drag(*start, to.1 - from.1, view.height);
+        }
+        LaneDragKind::Draw { points } => {
+            if points.is_empty() {
+                points.push((view.axis.tick_at(from.0), view.value_at(from.1)));
+            }
+            points.push((view.axis.tick_at(to.0), view.value_at(to.1)));
+        }
+        LaneDragKind::Band { .. } | LaneDragKind::Erase | LaneDragKind::Nothing => {}
+    }
+}
+
+// MARK: Rows and lanes
+
+impl DocumentModel {
+    /// The shown sequence's display rows: each track, then its open lanes.
+    /// With no lane open anywhere, one row per track (no reads).
+    pub fn arrange_rows(&self) -> Vec<DisplayRow> {
+        let tracks: Vec<u64> = self.lanes().iter().map(|l| l.id).collect();
+        let open = match self.selected_seq() {
+            Some(seq) if !self.layout().automation_lanes.is_empty() => tracks
+                .iter()
+                .map(|&lane| (controllers_key(seq, lane), self.arrange_lanes(seq, lane)))
+                .filter(|(_, list)| !list.is_empty())
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        display_rows(&tracks, &open, self.selected_seq().unwrap_or(0))
+    }
+
+    /// The targets of track `lane`'s open lanes, in order: the saved ones
+    /// without those whose strip, plug-in slot or destination is gone, and
+    /// never a VCA fader (a track that was deleted is never shown).
+    pub fn arrange_lanes(&self, seq: u64, lane: u64) -> Vec<AutomationTargetRow> {
+        let Some(saved) = self
+            .layout()
+            .automation_lanes
+            .get(&controllers_key(seq, lane))
+            .filter(|s| !s.is_empty())
+        else {
+            return vec![];
+        };
+        let targets = self.automation_targets();
+        saved
+            .iter()
+            .copied()
+            .filter(|t| allowed(t, None) && targets.names.knows(t))
+            .collect()
+    }
+
+    /// Opens or closes track `lane`'s lanes. Closing clears the list (the
+    /// events stay). Opening shows one lane: the first target the track
+    /// already automates, else the fader of the strip it plays through,
+    /// else Velocity Scale for a track with no strip.
+    pub fn toggle_arrange_lanes(&mut self, seq: u64, lane: u64) {
+        if !self.arrange_lanes(seq, lane).is_empty() {
+            self.forget_lane_view(seq, lane);
+            self.write_arrange_lanes(seq, lane, vec![]);
+            return;
+        }
+        if let Some(t) = self.first_lane_target(seq, lane) {
+            self.write_arrange_lanes(seq, lane, vec![t]);
+        }
+    }
+
+    /// Adds a lane for the first target of the picker not yet shown.
+    pub fn add_arrange_lane(&mut self, seq: u64, lane: u64) {
+        let mut list = self.arrange_lanes(seq, lane);
+        let next = self
+            .lane_picker(seq, lane)
+            .into_iter()
+            .flat_map(|g| g.entries)
+            .map(|e| e.target)
+            .find(|t| !list.contains(t));
+        if let Some(t) = next {
+            list.push(t);
+            self.write_arrange_lanes(seq, lane, list);
+        }
+    }
+
+    /// Hides lane `slot` of track `lane`; its events stay.
+    pub fn close_arrange_lane(&mut self, seq: u64, lane: u64, slot: usize) {
+        let mut list = self.arrange_lanes(seq, lane);
+        if slot >= list.len() {
+            return;
+        }
+        list.remove(slot);
+        self.forget_lane_view(seq, lane);
+        self.write_arrange_lanes(seq, lane, list);
+    }
+
+    /// Lane `slot` of track `lane` shows `target` instead. Nothing changes
+    /// for a VCA fader, a master control, or a target another lane of the
+    /// track already shows.
+    pub fn set_arrange_lane_target(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        slot: usize,
+        target: AutomationTargetRow,
+    ) {
+        let mut list = self.arrange_lanes(seq, lane);
+        if slot >= list.len() || list.contains(&target) {
+            return;
+        }
+        if !allowed(&target, self.lane_mixer().master()) {
+            return;
+        }
+        list[slot] = target;
+        if self
+            .arrange_lanes
+            .drag
+            .as_ref()
+            .is_some_and(|d| (d.seq, d.lane, d.slot) == (seq, lane, slot))
+        {
+            self.arrange_lanes.drag = None;
+        }
+        self.write_arrange_lanes(seq, lane, list);
+    }
+
+    /// Track `lane`'s lane picker: the controls of the strip it plays
+    /// through (fader, pan, mute, solo, each send), then one group per
+    /// plug-in of that strip with its automatable, visible parameters.
+    /// Automated targets come first in each group. A track with no strip
+    /// lists only Velocity Scale. VCA faders and the master are never
+    /// listed.
+    pub fn lane_picker(&self, seq: u64, lane: u64) -> Vec<PickerGroup> {
+        let rows = self.lane_rows(seq);
+        let Some(row) = rows.iter().find(|l| l.id == lane) else {
+            return vec![];
+        };
+        let tracks: Vec<(u64, String, std::sync::Arc<[EventRow]>)> = rows
+            .iter()
+            .map(|l| (l.id, l.name.clone(), self.lane_events(seq, l.id)))
+            .collect();
+        let entry = |target: AutomationTargetRow, label: String| PickerEntry {
+            target,
+            label,
+            automated: tracks
+                .iter()
+                .any(|(id, _, ev)| *id == lane && automates(ev, target)),
+            also_on: tracks
+                .iter()
+                .find(|(id, _, ev)| *id != lane && automates(ev, target))
+                .map(|(_, name, _)| format!("also on {name}")),
+        };
+        let group = |title: String, mut entries: Vec<PickerEntry>| {
+            entries.sort_by_key(|e| !e.automated);
+            PickerGroup { title, entries }
+        };
+        let mix = self.lane_mixer();
+        let strip = StripFocus::strip_of(row, &mix.dests, &mix.strips).and_then(|id| mix.strip(id));
+        let Some(st) = strip else {
+            return row
+                .midi_dest
+                .map(|dest| {
+                    let t = AutomationTargetRow::VelocityScale { dest };
+                    vec![group(
+                        "Velocity Scale".into(),
+                        vec![entry(t, "Velocity Scale".into())],
+                    )]
+                })
+                .unwrap_or_default();
+        };
+        if matches!(st.kind, StripKindRow::Master) {
+            return vec![];
+        }
+        use AutomationTargetRow as T;
+        let s = st.id;
+        let mut controls = vec![
+            entry(T::StripFader { strip: s }, "Fader".into()),
+            entry(T::StripPan { strip: s }, "Pan".into()),
+            entry(T::StripMute { strip: s }, "Mute".into()),
+            entry(T::StripSolo { strip: s }, "Solo".into()),
+        ];
+        for (i, send) in st.sends.iter().enumerate() {
+            let bus = mix
+                .strip(send.target)
+                .map_or_else(|| format!("Bus {}", send.target), |b| b.name.clone());
+            let t = T::SendLevel {
+                strip: s,
+                send: crate::mixer::send_index(i),
+            };
+            controls.push(entry(t, format!("Send {} to {bus}", i + 1)));
+        }
+        let mut out = vec![group(st.name.clone(), controls)];
+        let targets = self.automation_targets();
+        for slot in MixerModel::slots(st) {
+            let params = targets
+                .names
+                .params
+                .get(&slot.id)
+                .map_or(&[][..], |p| &p[..]);
+            if params.is_empty() {
+                continue;
+            }
+            let entries = params
+                .iter()
+                .map(|p| {
+                    let t = T::PluginParam {
+                        slot: slot.id,
+                        param: p.id,
+                    };
+                    entry(t, p.name.clone())
+                })
+                .collect();
+            out.push(group(slot.plugin.name.clone(), entries));
+        }
+        out
+    }
+
+    /// The flat line of an empty lane (Ruling L2): `target`'s value in
+    /// the mixer now, normalised as automation stores it. Velocity Scale
+    /// rests at 100 %. `None` when the mixer does not have it.
+    pub fn arrange_lane_level(&self, target: AutomationTargetRow) -> Option<f64> {
+        use AutomationTargetRow as T;
+        let mix = self.lane_mixer();
+        let switch = |on: bool| if on { 1. } else { 0. };
+        Some(match target {
+            T::StripFader { strip } => fader_norm(mix.strip(strip)?.gain_db),
+            T::StripPan { strip } => pan_norm(mix.strip(strip)?.pan),
+            T::StripMute { strip } => switch(mix.strip(strip)?.mute),
+            T::StripSolo { strip } => switch(mix.strip(strip)?.solo),
+            T::SendLevel { strip, send } => {
+                fader_norm(mix.strip(strip)?.sends.get(usize::from(send))?.level_db)
+            }
+            T::PluginParam { slot, param } => {
+                let targets = self.automation_targets();
+                let p = targets.names.param(slot, param)?;
+                let span = p.max - p.min;
+                if span > 0. && span.is_finite() && p.value.is_finite() {
+                    ((p.value - p.min) / span).clamp(0., 1.)
+                } else {
+                    0.
+                }
+            }
+            T::VelocityScale { .. } => 0.5,
+            T::VcaFader { .. } => return None,
+        })
+    }
+
+    /// The first lane a track opens (see [`Self::toggle_arrange_lanes`]).
+    fn first_lane_target(&self, seq: u64, lane: u64) -> Option<AutomationTargetRow> {
+        let mix = self.lane_mixer();
+        let master = mix.master();
+        let targets = self.automation_targets();
+        let events = self.lane_events(seq, lane);
+        let automated = events
+            .iter()
+            .filter(|e| e.kind == EventKindRow::Automation)
+            .filter_map(|e| e.automation.map(|a| a.target))
+            .find(|t| allowed(t, master) && targets.names.knows(t));
+        if automated.is_some() {
+            return automated;
+        }
+        let rows = self.lane_rows(seq);
+        let row = rows.iter().find(|l| l.id == lane)?;
+        match StripFocus::strip_of(row, &mix.dests, &mix.strips) {
+            Some(strip) if Some(strip) != master => Some(AutomationTargetRow::StripFader { strip }),
+            Some(_) => None,
+            None => row
+                .midi_dest
+                .map(|dest| AutomationTargetRow::VelocityScale { dest }),
+        }
+    }
+
+    /// The mixer model's strips and destinations; read from the session
+    /// when the mixer was not made yet.
+    fn lane_mixer(&self) -> LaneMixer {
+        match self.mixer() {
+            Some(m) => LaneMixer {
+                strips: m.snapshot().strips.clone(),
+                dests: m.destinations().to_vec(),
+            },
+            None => LaneMixer {
+                strips: self.session.mixer().map(|m| m.strips).unwrap_or_default(),
+                dests: self.session.destinations().unwrap_or_default(),
+            },
+        }
+    }
+
+    /// Writes track `lane`'s lanes into the layout (none: the key goes).
+    fn write_arrange_lanes(&mut self, seq: u64, lane: u64, list: Vec<AutomationTargetRow>) {
+        let key = controllers_key(seq, lane);
+        self.update_layout(|l| {
+            if list.is_empty() {
+                l.automation_lanes.remove(&key);
+            } else {
+                l.automation_lanes.insert(key, list);
+            }
+        });
+    }
+
+    /// A lane of track `lane` closed: the point selection is cleared and a
+    /// drag on the track is dropped.
+    fn forget_lane_view(&mut self, seq: u64, lane: u64) {
+        self.arrange_lanes.selection.clear();
+        if self
+            .arrange_lanes
+            .drag
+            .as_ref()
+            .is_some_and(|d| (d.seq, d.lane) == (seq, lane))
+        {
+            self.arrange_lanes.drag = None;
+        }
+    }
+}
+
+// MARK: Hit testing
+
+impl DocumentModel {
+    /// Where display row `row`'s lane line sits in `frame`.
+    pub fn arrange_lane_view(&self, frame: &ArrangementFrame, row: usize) -> LaneView {
+        let g = &frame.geometry;
+        LaneView {
+            axis: frame.axis,
+            top: g.row_top(row) + LANE_INSET,
+            height: (g.lane_height - 2. * LANE_INSET).max(1.),
+            min: 0.,
+            max: 1.,
+        }
+    }
+
+    /// What body point `at` lands on, through the display rows: a track
+    /// row's blocks, or a lane's points and segments.
+    pub fn arrange_hit(&self, frame: &ArrangementFrame, at: Point) -> ArrangementHit {
+        let rows = self.arrange_rows();
+        let seq = self.selected_seq().unwrap_or(0);
+        hit_test_rows(
+            &frame.geometry,
+            &frame.axis,
+            &rows,
+            |lane| self.blocks(lane),
+            |row, lane, _, target| {
+                let points = automation_points(&self.lane_events(seq, lane), target);
+                let view = self.arrange_lane_view(frame, row);
+                hit(&points, &view, &self.lane_tempo(seq), (at.x, at.y))
+            },
+            at,
+        )
+    }
+
+    /// Sequence `seq`'s tempo map (the default one when it is unknown).
+    fn lane_tempo(&self, seq: u64) -> core_model::tempo::TempoMap {
+        self.sequence_info(seq)
+            .map(|i| tempo_map_of(&i.tempo))
+            .unwrap_or_default()
+    }
+}
+
+// MARK: Edits
+
+impl DocumentModel {
+    /// The selected lane points (event IDs).
+    pub fn lane_selection(&self) -> &BTreeSet<u64> {
+        &self.arrange_lanes.selection
+    }
+
+    /// The lane drag in progress.
+    pub fn lane_drag_state(&self) -> Option<&LaneDrag> {
+        self.arrange_lanes.drag.as_ref()
+    }
+
+    /// Lane `slot` of track `lane`'s points as drawn: a move, a segment
+    /// shift or a bend in progress shows; nothing is sent until release.
+    pub fn lane_points(&self, seq: u64, lane: u64, slot: usize) -> Vec<LanePoint> {
+        let Some(t) = self.lane_target(seq, lane, slot) else {
+            return vec![];
+        };
+        let mut points = self.stored_points(seq, lane, t);
+        let Some(d) = self
+            .arrange_lanes
+            .drag
+            .as_ref()
+            .filter(|d| (d.seq, d.lane, d.slot) == (seq, lane, slot))
+        else {
+            return points;
+        };
+        match &d.kind {
+            LaneDragKind::Move { ids, dt, dv, .. } => {
+                for p in points
+                    .iter_mut()
+                    .filter(|p| p.id.is_some_and(|id| ids.contains(&id)))
+                {
+                    p.tick = p.tick.saturating_add(*dt).max(0);
+                    p.value = (p.value + dv).clamp(0., 1.);
+                }
+                points.sort_by_key(|p| p.tick);
+            }
+            LaneDragKind::Shift { seg, dv } => {
+                for (i, v) in shift_segment(&points, *seg, *dv, 0., 1.) {
+                    if let Some(p) = points.get_mut(i) {
+                        p.value = v;
+                    }
+                }
+            }
+            LaneDragKind::Bend { seg, shape, .. } => {
+                if let Some(p) = points.get_mut(*seg) {
+                    p.shape = *shape;
+                }
+            }
+            _ => {}
+        }
+        points
+    }
+
+    /// A click (no drag) on lane `slot` of track `lane`: the Arrow selects
+    /// a point (Shift adds or removes it) and clears the selection
+    /// elsewhere; the Pencil adds a point on empty space, copying the
+    /// shape of the segment it lands in; the Eraser deletes a point.
+    /// Whether the document changed.
+    pub fn lane_click(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        slot: usize,
+        hit: LaneHit,
+        tool: Tool,
+        modifiers: Modifiers,
+    ) -> bool {
+        let Some(t) = self.lane_target(seq, lane, slot) else {
+            return false;
+        };
+        let points = self.stored_points(seq, lane, t);
+        let id_at = |i: usize| points.get(i).and_then(|p| p.id);
+        match (tool, hit) {
+            (Tool::Arrow, LaneHit::Point(i)) => {
+                let Some(id) = id_at(i) else {
+                    return false;
+                };
+                let sel = &mut self.arrange_lanes.selection;
+                if !modifiers.shift {
+                    sel.clear();
+                    sel.insert(id);
+                } else if !sel.remove(&id) {
+                    sel.insert(id);
+                }
+                false
+            }
+            (Tool::Arrow, _) => {
+                if !modifiers.shift {
+                    self.arrange_lanes.selection.clear();
+                }
+                false
+            }
+            (Tool::Pencil, LaneHit::Empty { tick, value }) => {
+                let tick = self.lane_snap(seq, tick).max(0);
+                let value = value.clamp(0., 1.);
+                let p = add_point(&points, tick, value);
+                let row = automation_row(t, tick, value, p.shape);
+                self.edit(EditCommand::Event {
+                    edit: EventEdit::Insert {
+                        seq,
+                        lane,
+                        events: vec![row],
+                    },
+                })
+            }
+            (Tool::Eraser, LaneHit::Point(i)) => {
+                let Some(id) = id_at(i) else {
+                    return false;
+                };
+                self.arrange_lanes.selection.remove(&id);
+                self.edit(EditCommand::Event {
+                    edit: EventEdit::Delete { events: vec![id] },
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// The pointer moved to `to` during a drag on lane `slot` of track
+    /// `lane` that began with `press`. The first call starts the drag:
+    /// the Arrow on a point moves the selected points (the pressed one is
+    /// selected first), on a segment moves both its ends, with Option on
+    /// a segment bends it (a lane that cannot curve does nothing), and on
+    /// empty space draws a rubber band; the Pencil draws freehand and the
+    /// Eraser sweeps. Nothing is sent before release.
+    pub fn lane_drag(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        slot: usize,
+        press: LanePress,
+        to: (f32, f32),
+        view: &LaneView,
+    ) {
+        let same =
+            self.arrange_lanes.drag.as_ref().is_some_and(|d| {
+                (d.seq, d.lane, d.slot) == (seq, lane, slot) && d.from == press.from
+            });
+        let drag = if same {
+            self.arrange_lanes.drag.take()
+        } else {
+            self.start_lane_drag(seq, lane, slot, press)
+        };
+        let Some(mut d) = drag else {
+            self.arrange_lanes.drag = None;
+            return;
+        };
+        d.to = to;
+        let snap = self.layout().snap;
+        follow(&mut d, view, &snap, &self.lane_meter(seq));
+        self.arrange_lanes.drag = Some(d);
+    }
+
+    /// The pointer went up at `to`: the drag's one edit (one undo step),
+    /// or the rubber band's selection. Whether the document changed.
+    pub fn lane_release(&mut self, to: (f32, f32), view: &LaneView) -> bool {
+        let Some(mut d) = self.arrange_lanes.drag.take() else {
+            return false;
+        };
+        d.to = to;
+        let snap = self.layout().snap;
+        let meter = self.lane_meter(d.seq);
+        follow(&mut d, view, &snap, &meter);
+        let (seq, lane, t) = (d.seq, d.lane, d.target);
+        match d.kind {
+            LaneDragKind::Move { ids, dt, dv, .. } => self.lane_move(seq, lane, &ids, dt, dv),
+            LaneDragKind::Shift { seg, dv } => {
+                if dv == 0. {
+                    return false;
+                }
+                let points = self.stored_points(seq, lane, t);
+                let events = self.lane_events(seq, lane);
+                let cmds: Vec<EditCommand> = shift_segment(&points, seg, dv, 0., 1.)
+                    .into_iter()
+                    .filter_map(|(i, v)| {
+                        // An end past the last point does not exist.
+                        let id = points.get(i)?.id?;
+                        let e = events.iter().find(|e| e.id == id)?;
+                        Some(replace(e, e.tick, v))
+                    })
+                    .collect();
+                !cmds.is_empty() && self.edit_all(cmds, "Move Segment")
+            }
+            LaneDragKind::Bend {
+                id, start, shape, ..
+            } => shape != start && self.edit(set_shape_command(vec![id], shape)),
+            LaneDragKind::Band { add } => {
+                let (t0, t1) = (view.axis.tick_at(d.from.0), view.axis.tick_at(to.0));
+                let (v0, v1) = (view.value_at(d.from.1), view.value_at(to.1));
+                let ticks = t0.min(t1)..=t0.max(t1);
+                let values = v0.min(v1)..=v0.max(v1);
+                let inside: Vec<u64> = self
+                    .stored_points(seq, lane, t)
+                    .iter()
+                    .filter(|p| ticks.contains(&p.tick) && values.contains(&p.value))
+                    .filter_map(|p| p.id)
+                    .collect();
+                let sel = &mut self.arrange_lanes.selection;
+                if !add {
+                    sel.clear();
+                }
+                sel.extend(inside);
+                false
+            }
+            LaneDragKind::Draw { points } => self.lane_draw(seq, lane, t, &points),
+            LaneDragKind::Erase => {
+                let (a, b) = (view.axis.tick_at(d.from.0), view.axis.tick_at(to.0));
+                let Some(cmd) = erase_command(StripLane::Automation(t), a.max(0), b.max(0)) else {
+                    return false;
+                };
+                self.lane_focus(seq, lane);
+                self.edit(cmd)
+            }
+            LaneDragKind::Nothing => false,
+        }
+    }
+
+    /// Escape: the drag goes, nothing sent.
+    pub fn lane_cancel(&mut self) {
+        self.arrange_lanes.drag = None;
+    }
+
+    /// The shape menu of lane `slot`'s segment at tick `at` (from one point
+    /// up to, not including, the next); `None` outside every segment.
+    /// Disabled on a lane that cannot curve.
+    pub fn lane_shape_menu(&self, seq: u64, lane: u64, slot: usize, at: i64) -> Option<ShapeMenu> {
+        let t = self.lane_target(seq, lane, slot)?;
+        let p = self.lane_segment(seq, lane, t, at)?;
+        Some(shape_menu(p.shape, self.lane_can_curve(t)))
+    }
+
+    /// Gives lane `slot`'s segment at tick `at` the shape `shape`: one undo
+    /// step. Whether it changed the document (false: no segment, a lane
+    /// that cannot curve, no change or a refusal).
+    pub fn lane_set_shape(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        slot: usize,
+        at: i64,
+        shape: SegmentShapeRow,
+    ) -> bool {
+        let Some(t) = self.lane_target(seq, lane, slot) else {
+            return false;
+        };
+        let Some(p) = self.lane_segment(seq, lane, t, at) else {
+            return false;
+        };
+        let Some(id) = p.id else {
+            return false;
+        };
+        if !self.lane_can_curve(t) || p.shape == shape {
+            return false;
+        }
+        self.edit(set_shape_command(vec![id], shape))
+    }
+
+    /// The target lane `slot` of track `lane` shows.
+    fn lane_target(&self, seq: u64, lane: u64, slot: usize) -> Option<AutomationTargetRow> {
+        self.arrange_lanes(seq, lane).get(slot).copied()
+    }
+
+    /// `t`'s points on track `lane`, as stored.
+    fn stored_points(&self, seq: u64, lane: u64, t: AutomationTargetRow) -> Vec<LanePoint> {
+        automation_points(&self.lane_events(seq, lane), t)
+    }
+
+    /// The first point of the segment of `t` at tick `at`.
+    fn lane_segment(
+        &self,
+        seq: u64,
+        lane: u64,
+        t: AutomationTargetRow,
+        at: i64,
+    ) -> Option<LanePoint> {
+        let points = self.stored_points(seq, lane, t);
+        points
+            .windows(2)
+            .find(|w| w[0].tick <= at && at < w[1].tick)
+            .map(|w| w[0])
+    }
+
+    /// Whether `t`'s segments may curve (a stepped parameter may not).
+    fn lane_can_curve(&self, t: AutomationTargetRow) -> bool {
+        let stepped = match t {
+            AutomationTargetRow::PluginParam { slot, param } => self
+                .automation_targets()
+                .names
+                .param(slot, param)
+                .is_some_and(|p| p.stepped),
+            _ => false,
+        };
+        can_curve(Some(t), stepped)
+    }
+
+    fn lane_meter(&self, seq: u64) -> Vec<vizdaw_ffi::events::MeterEntryRow> {
+        self.sequence_info(seq)
+            .map(|i| i.meter.clone())
+            .unwrap_or_default()
+    }
+
+    /// `tick` on the arrange snap.
+    fn lane_snap(&self, seq: u64, tick: i64) -> i64 {
+        let snap = self.layout().snap;
+        snap.apply(tick, &self.lane_meter(seq))
+    }
+
+    /// The drag `press` begins on lane `slot` of track `lane`.
+    fn start_lane_drag(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        slot: usize,
+        press: LanePress,
+    ) -> Option<LaneDrag> {
+        let t = self.lane_target(seq, lane, slot)?;
+        let points = self.stored_points(seq, lane, t);
+        let kind = match (press.tool, press.hit) {
+            (Tool::Arrow, LaneHit::Point(i)) => {
+                let p = points.get(i)?;
+                let id = p.id?;
+                let sel = &mut self.arrange_lanes.selection;
+                if !sel.contains(&id) {
+                    if !press.modifiers.shift {
+                        sel.clear();
+                    }
+                    sel.insert(id);
+                }
+                let moved: Vec<&LanePoint> = points
+                    .iter()
+                    .filter(|q| q.id.is_some_and(|id| sel.contains(&id)))
+                    .collect();
+                LaneDragKind::Move {
+                    anchor: p.tick,
+                    earliest: moved.iter().map(|q| q.tick).min().unwrap_or(p.tick),
+                    ids: moved.iter().filter_map(|q| q.id).collect(),
+                    dt: 0,
+                    dv: 0.,
+                }
+            }
+            (Tool::Arrow, LaneHit::Segment(i)) => {
+                // Both ends must exist.
+                points.get(i + 1)?;
+                let p = points[i];
+                if !press.modifiers.option {
+                    LaneDragKind::Shift { seg: i, dv: 0. }
+                } else if self.lane_can_curve(t) {
+                    LaneDragKind::Bend {
+                        seg: i,
+                        id: p.id?,
+                        start: p.shape,
+                        shape: p.shape,
+                    }
+                } else {
+                    LaneDragKind::Nothing
+                }
+            }
+            (Tool::Arrow, LaneHit::Empty { .. }) => LaneDragKind::Band {
+                add: press.modifiers.shift,
+            },
+            (Tool::Pencil, _) => LaneDragKind::Draw { points: vec![] },
+            (Tool::Eraser, _) => LaneDragKind::Erase,
+        };
+        Some(LaneDrag {
+            seq,
+            lane,
+            slot,
+            target: t,
+            from: press.from,
+            to: press.from,
+            kind,
+        })
+    }
+
+    /// Moves events `ids` of track `lane` by `dt` ticks and `dv` (values
+    /// kept in 0 to 1, ticks not before 0): one undo step. Each event keeps
+    /// its own shape, so after a move past a neighbour every segment's
+    /// shape is still the one of the point that starts it.
+    fn lane_move(&mut self, seq: u64, lane: u64, ids: &[u64], dt: i64, dv: f64) -> bool {
+        if dt == 0 && dv == 0. {
+            return false;
+        }
+        let events = self.lane_events(seq, lane);
+        let cmds: Vec<EditCommand> = events
+            .iter()
+            .filter(|e| ids.contains(&e.id))
+            .filter_map(|e| {
+                let a = e.automation?;
+                let tick = e.tick.saturating_add(dt).max(0);
+                Some(replace(e, tick, (a.value + dv).clamp(0., 1.)))
+            })
+            .collect();
+        !cmds.is_empty() && self.edit_all(cmds, "Move Points")
+    }
+
+    /// The Pencil's freehand line through `drawn` on `t`: one undo step.
+    fn lane_draw(
+        &mut self,
+        seq: u64,
+        lane: u64,
+        t: AutomationTargetRow,
+        drawn: &[(i64, f64)],
+    ) -> bool {
+        let stroke: Vec<StripPoint> = drawn
+            .iter()
+            .map(|&(tick, v)| StripPoint {
+                tick: tick.max(0),
+                value: v32(v.clamp(0., 1.)),
+            })
+            .collect();
+        let points = free_points(&stroke);
+        let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) else {
+            return false;
+        };
+        let line = LineRow {
+            from: first.tick,
+            to: last.tick,
+            start: first.value,
+            end: last.value,
+            step: self.strip_settings().step.max(1),
+            shape: LineShapeRow::Free { points },
+        };
+        self.lane_focus(seq, lane);
+        self.edit(line_command(
+            StripLane::Automation(t),
+            LineOpRow::Draw,
+            line,
+            false,
+        ))
+    }
+
+    /// A line or an erase works on the selection's tracks: track `lane`
+    /// becomes the selected track first (as a Strip Chart stroke does).
+    fn lane_focus(&mut self, seq: u64, lane: u64) {
+        let r = LaneRef { seq, lane };
+        let sel = self.selection().clone();
+        if sel.lanes != [r] {
+            self.set_selection(SelectionRow {
+                time_range: sel.time_range,
+                lanes: vec![r],
+                events: sel.events,
+            });
+        }
+    }
+}

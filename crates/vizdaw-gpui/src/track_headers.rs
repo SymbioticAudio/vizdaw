@@ -39,6 +39,7 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
+use vizdaw_app::arrangement::DisplayRow;
 use vizdaw_app::commands;
 use vizdaw_app::destination_sheets::synth_of;
 use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
@@ -693,6 +694,9 @@ pub fn input_text(input: &HeaderInput) -> String {
 /// What the column draws.
 pub struct HeadersState<'a> {
     pub lanes: &'a [LaneRow],
+    /// The display rows: each track, then its open automation lanes (an
+    /// automation lane's row is blank here until the lanes are drawn).
+    pub rows: &'a [DisplayRow],
     pub selected: &'a [u64],
     /// Each track's input, in `lanes`' order.
     pub inputs: &'a [HeaderInput],
@@ -808,6 +812,18 @@ impl TrackHeaders {
                 .map(|(_, rows)| rows.clone());
             let bar = state.bars.get(i).copied().flatten();
             rows = rows.child(self.row(lane, &input, bar, picker, selected, scope, window, cx));
+            // Its open automation lanes' rows follow it, so the headers stay
+            // level with the canvas's display rows.
+            let open = state
+                .rows
+                .iter()
+                .skip_while(|r| **r != DisplayRow::Track { lane: lane.id })
+                .skip(1)
+                .take_while(|r| !r.is_track())
+                .count();
+            for _ in 0..open {
+                rows = rows.child(div().w_full().h(px(ROW_HEIGHT)).flex_none());
+            }
         }
         rows = rows.child(self.add_row(scope, window, cx));
         let menu = match (&self.menu, &state.menu) {
