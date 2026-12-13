@@ -270,6 +270,7 @@ fn rows_and_columns_show(cx: &mut TestAppContext) {
             "Destination",
             "Data 1",
             "Data 2",
+            "Shape",
             "Mute"
         ]
     );
@@ -1297,11 +1298,12 @@ fn a_per_note_row_edits_only_position_and_data(cx: &mut TestAppContext) {
         "Length",
         "Kind",
         "Destination",
+        "Shape",
         "Release",
         "SMPTE",
         "Mute",
     ] {
         assert_eq!(role(c), "text", "{c} is read-only");
     }
-    assert_eq!(cells.len(), 10, "{cells:?}");
+    assert_eq!(cells.len(), 11, "{cells:?}");
 }
