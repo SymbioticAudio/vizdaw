@@ -319,7 +319,8 @@ fn lanes_read_their_series() {
             tick: 0,
             length: Q,
             value: 0x8000,
-            ramp: false
+            ramp: false,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Straight
         }]
     );
     let values = |lane: StripLane| -> Vec<i64> {
@@ -339,7 +340,8 @@ fn lanes_read_their_series() {
             tick: Q,
             length: 0,
             value: v32(0.5),
-            ramp: true
+            ramp: true,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Straight
         }]
     );
     let prog = EventRow {
@@ -372,14 +374,16 @@ fn lanes_read_their_series() {
                 tick: 0,
                 length: 0,
                 value: 120_000,
-                ramp: true
+                ramp: true,
+                shape: vizdaw_ffi::events::SegmentShapeRow::Straight
             },
             StripValue {
                 id: None,
                 tick: Q,
                 length: 0,
                 value: 90_000,
-                ramp: false
+                ramp: false,
+                shape: vizdaw_ffi::events::SegmentShapeRow::Hold
             },
         ]
     );

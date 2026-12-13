@@ -436,6 +436,7 @@ impl DocumentModel {
                 length: 0,
                 value: v32(p.value),
                 ramp: true,
+                shape: SegmentShapeRow::Straight,
             })
             .collect()
     }

@@ -25,12 +25,13 @@
 //! `set_strip_chosen_lane`, the rows through `add_strip_row` and
 //! `remove_strip_row`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use core_model::tempo::TempoMap;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -43,6 +44,7 @@ use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
     DEAD_ZONE, MeterBars, PageFollow, RULER_HEIGHT, TimeAxis, WheelScroll,
 };
+use vizdaw_app::automation_lane::{LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, DetailState, EditorTarget, PaneView};
 use vizdaw_app::list::PitchName;
 use vizdaw_app::position::Bbu;
@@ -174,6 +176,8 @@ pub(crate) enum ChartMenu {
     Track,
     /// Row `i`'s menu, at the pointer.
     Row(usize),
+    /// The shape menu of the segment under the pointer.
+    Segment,
 }
 
 impl ChartMenu {
@@ -190,8 +194,19 @@ impl ChartMenu {
             ChartMenu::Step => 7,
             ChartMenu::Track => 8,
             ChartMenu::Row(i) => 9 + i,
+            ChartMenu::Segment => 9 + MAX_ROWS,
         }
     }
+}
+
+/// The curves drawn at a frame: each row's index and its polyline.
+type Curves = Rc<RefCell<Vec<(usize, Vec<(f32, f32)>)>>>;
+
+/// The shape menu of one segment: where it is and what it offers.
+struct SegmentMenu {
+    lane: StripLane,
+    tick: i64,
+    menu: ShapeMenu,
 }
 
 /// A press below the ruler: its row and where it went down (content
@@ -230,6 +245,11 @@ pub struct StripChart {
     pub(crate) menu: Option<ChartMenu>,
     /// The row menu's open submenus.
     pub(crate) menu_path: Vec<usize>,
+    /// The segment menu's segment (set while that menu is open).
+    segment: Option<SegmentMenu>,
+    /// The curves drawn at the last frame: the row's index and its
+    /// polyline in row points.
+    curves: Curves,
     /// Where the row menu opened (window points).
     menu_at: Point<Pixels>,
     /// The chart left its pane since the last draw: the window drops its
@@ -261,6 +281,8 @@ impl StripChart {
             shown_target: None,
             menu: None,
             menu_path: Vec::new(),
+            segment: None,
+            curves: Rc::default(),
             menu_at: Point::default(),
             detach_pending: false,
             press: None,
@@ -304,6 +326,16 @@ impl StripChart {
     pub fn preview_points(&self) -> Vec<(f32, f32)> {
         let f = self.frame();
         self.path.iter().map(|&p| f.content_point(p)).collect()
+    }
+
+    /// The curve drawn for row `row` at the last frame, in row points
+    /// (y = 0 is the row's top); `None` for a row drawn without one.
+    pub fn drawn_curve(&self, row: usize) -> Option<Vec<(f32, f32)>> {
+        self.curves
+            .borrow()
+            .iter()
+            .find(|(i, _)| *i == row)
+            .map(|(_, c)| c.clone())
     }
 
     /// Its row menu is open.
@@ -479,6 +511,8 @@ pub struct StripChartState {
     /// The playhead's tick, when the transport is on the chart's sequence.
     playhead: Option<f64>,
     playing: bool,
+    /// The sequence's tempo map (automation curves follow seconds).
+    tempo: TempoMap,
 }
 
 impl StripChartState {
@@ -531,6 +565,13 @@ impl StripChartState {
         } else {
             Arc::default()
         };
+        let tempo = if rows.iter().any(|l| matches!(l, StripLane::Automation(_))) {
+            doc.sequence_info(seq)
+                .map(|i| tempo_map_of(&i.tempo))
+                .unwrap_or_default()
+        } else {
+            TempoMap::default()
+        };
         let playing_seq = playing.then_some(seq);
         let drawn = rows
             .iter()
@@ -561,6 +602,7 @@ impl StripChartState {
             lane,
             playhead,
             playing,
+            tempo,
         })
     }
 
@@ -616,10 +658,18 @@ fn body(
     // The menu's container first: the recorder numbers the rows' nodes
     // after it.
     let mut menu_scope = scope.container();
-    let menu = match chart.menu {
-        Some(ChartMenu::Row(i)) => cascade(
-            "strip-row-menu",
-            row_menu(slot, i, &state, &weak),
+    let entries = match chart.menu {
+        Some(ChartMenu::Row(i)) => Some(("strip-row-menu", row_menu(slot, i, &state, &weak))),
+        Some(ChartMenu::Segment) => chart
+            .segment
+            .as_ref()
+            .map(|s| ("strip-shape-menu", shape_entries(slot, s, &weak))),
+        _ => None,
+    };
+    let menu = match entries {
+        Some((id, entries)) => cascade(
+            id,
+            entries,
             &chart.menu_path,
             Some(chart.menu_at),
             {
@@ -644,7 +694,7 @@ fn body(
             },
             &mut menu_scope,
         ),
-        _ => vec![],
+        None => vec![],
     };
     let overlay = state
         .stroke
@@ -658,6 +708,7 @@ fn body(
         frame: chart.frame(),
         state,
         overlay,
+        curves: chart.curves.clone(),
     };
     let mut recorder = scope.children();
     let layout = chart.layout.clone();
@@ -717,6 +768,12 @@ fn body(
                 this.chart_mouse_down(slot, e, window, cx)
             }),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.chart_right_down(slot, e, window, cx)
+            }),
+        )
         .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
             if e.keystroke.key == "escape" && this.cancel_chart(slot, cx) {
                 cx.stop_propagation();
@@ -743,6 +800,8 @@ struct Scene {
     frame: StripFrame,
     state: StripChartState,
     overlay: Option<Overlay>,
+    /// Where the curves drawn are kept (the chart's).
+    curves: Curves,
 }
 
 /// One row laid out (canvas points: y = 0 is the ruler's top).
@@ -777,7 +836,9 @@ impl Scene {
             frame,
             state,
             overlay,
+            curves,
         } = self;
+        curves.borrow_mut().clear();
         let axis = frame.axis;
         let time = TimeLayer::new(&axis, &state.bars, w, h, state.range, state.playhead);
         let o = bounds.origin;
@@ -856,6 +917,14 @@ impl Scene {
                 }
             } else {
                 line_of(&row.values, &axis, &s, w, &selected, &mut paint);
+                if matches!(row.lane, StripLane::Automation(_) | StripLane::Tempo)
+                    && row.lane.style() == StripStyle::Ramps
+                {
+                    // Curved segments: the polyline replaces the straight
+                    // line; the dots stay.
+                    paint.line = curve_of(&row.values, row.lane, &axis, &s, &state.tempo, w);
+                    curves.borrow_mut().push((i, paint.line.clone()));
+                }
             }
             rows.push(paint);
         }
@@ -866,6 +935,35 @@ impl Scene {
             overlay,
         }
     }
+}
+
+/// The polyline of a row's curved segments over `0..w`, in row points.
+fn curve_of(
+    values: &[StripValue],
+    lane: StripLane,
+    axis: &TimeAxis,
+    s: &vizdaw_app::strip_chart::StripScale,
+    tempo: &TempoMap,
+    w: f32,
+) -> Vec<(f32, f32)> {
+    let (lo, hi) = lane.range();
+    let points: Vec<LanePoint> = values
+        .iter()
+        .map(|v| LanePoint {
+            id: v.id,
+            tick: v.tick,
+            value: v.value.clamp(lo, hi) as f64,
+            shape: v.shape,
+        })
+        .collect();
+    let view = LaneView {
+        axis: *axis,
+        top: s.top + s.inset,
+        height: (s.height - 2. * s.inset).max(1.),
+        min: lo as f64,
+        max: hi as f64,
+    };
+    curve_path(&points, &view, tempo, w, lane == StripLane::Tempo)
 }
 
 /// A held or ramped line through `values` with a dot at each, culled to
@@ -1141,6 +1239,37 @@ fn row_menu(
     menu
 }
 
+/// The segment menu's items: the shapes, the current one checked; greyed
+/// out when the row cannot curve.
+fn shape_entries(
+    slot: ChartSlot,
+    seg: &SegmentMenu,
+    weak: &WeakEntity<DocumentWindow>,
+) -> Vec<CascadeEntry> {
+    let (lane, tick, current) = (seg.lane, seg.tick, seg.menu.current);
+    seg.menu
+        .items
+        .iter()
+        .map(|item| {
+            let (shape, weak) = (item.shape, weak.clone());
+            CascadeEntry::Item {
+                title: item.label.to_owned(),
+                checked: std::mem::discriminant(&shape) == std::mem::discriminant(&current),
+                enabled: seg.menu.enabled,
+                icon: None,
+                pick: Rc::new(move |_: &mut Window, cx: &mut App| {
+                    weak.update(cx, |this, cx| {
+                        this.with_model(cx, |d| {
+                            d.strip_set_shape(slot, lane, StripPoint { tick, value: 0 }, shape)
+                        });
+                    })
+                    .ok();
+                }),
+            }
+        })
+        .collect()
+}
+
 /// Every automation target but a velocity scale can be MIDI-learned
 /// (`E/StripChartView.swift:384-388`).
 fn learnable(t: &AutomationTargetRow) -> bool {
@@ -1360,6 +1489,43 @@ impl DocumentWindow {
             let p = strip_point(d, slot, &frame, row, at);
             d.strip_stroke_began(slot, row, p, alt);
         });
+    }
+
+    /// A right press in the canvas: on the rows between two points of an
+    /// automation or tempo row it opens the segment's shape menu. The
+    /// ruler, a row's title and any other place do nothing.
+    fn chart_right_down(
+        &mut self,
+        slot: ChartSlot,
+        e: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let c = self.chart_mut(slot);
+        window.focus(&c.focus, cx);
+        let at = c.content_point(e.position);
+        if at.1 < 0. || c.pressing() {
+            return;
+        }
+        let (frame, tick) = (c.frame(), c.axis.tick_at(at.0));
+        let found = self.read_model(cx, |d| {
+            let row = frame.row_at(at.1, d.strip_rows(slot).len())?;
+            if frame.in_title(at.0, at.1, row) {
+                return None;
+            }
+            let lane = *d.strip_rows(slot).get(row)?;
+            let at = StripPoint { tick, value: 0 };
+            Some((lane, d.strip_shape_menu(slot, lane, at)?))
+        });
+        let Some(Some((lane, menu))) = found else {
+            return;
+        };
+        let c = self.chart_mut(slot);
+        c.segment = Some(SegmentMenu { lane, tick, menu });
+        c.menu = Some(ChartMenu::Segment);
+        c.menu_at = e.position;
+        c.menu_path.clear();
+        cx.notify();
     }
 
     /// The snapped range between a ruler press at `anchor` and canvas x
