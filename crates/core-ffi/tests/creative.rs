@@ -587,7 +587,7 @@ fn automation_write_shape_arg() {
     );
 }
 
-/// `automation.set_shape` over `start..=end` of `target`, with `shape`.
+/// `automation.set_shape` over `start..end` of `target`, with `shape`.
 fn set_shape(seq: u64, target: &str, start: i64, end: i64, shape: &str) -> Vec<ControlArg> {
     vec![
         id("seq", seq),
@@ -648,15 +648,59 @@ fn set_shape_sets_range_one_undo() {
     );
     assert!(!p.needs_yes, "Co-Producer's own bus: {p:?}");
     take_and_run(s, p.token, &plan).unwrap();
+    // The point at `end` starts the segment after the range: left alone.
     assert_eq!(
         read_shapes(&t, &target),
-        ["s_curve", "s_curve", "straight"],
+        ["s_curve", "straight", "straight"],
         "only the range"
     );
     s.co_producer_end().unwrap();
     // One undo step puts the whole range back and keeps the points.
     s.undo().unwrap();
     assert_eq!(read_shapes(&t, &target), ["straight"; 3]);
+    t.s.close().unwrap();
+}
+
+/// Review I4: "bars 1-5 ease in" with a point exactly at bar 5 bends
+/// bars 1-5 only; the segment from bar 5 on keeps its shape.
+#[test]
+fn set_shape_leaves_the_segment_from_end_alone() {
+    if !in_temp_home("set_shape_leaves_the_segment_from_end_alone") {
+        return;
+    }
+    let _g = serial();
+    let t = song();
+    let s = &t.s;
+    let target = format!("fader:{}", t.drums);
+    s.co_producer_begin("fade".into()).unwrap();
+    co_producer_step(
+        s,
+        vec![planned(
+            "automation.write",
+            write(t.seq, &target, "0:-6 30720:-12 61440:0"),
+        )],
+    )
+    .unwrap();
+    co_producer_step(
+        s,
+        vec![planned(
+            "automation.set_shape",
+            set_shape(t.seq, &target, 0, 61_440, "s_curve"),
+        )],
+    )
+    .unwrap();
+    assert_eq!(read_shapes(&t, &target), ["s_curve", "s_curve", "straight"]);
+    // Ease in the first half only: the point at `end` keeps its S-curve.
+    co_producer_step(
+        s,
+        vec![planned(
+            "automation.set_shape",
+            set_shape(t.seq, &target, 0, 30_720, "ease_in"),
+        )],
+    )
+    .unwrap();
+    assert_eq!(read_shapes(&t, &target), ["ease_in", "s_curve", "straight"]);
+    s.co_producer_end().unwrap();
     t.s.close().unwrap();
 }
 
@@ -715,10 +759,12 @@ fn set_shape_refuses_empty_range() {
     )
     .unwrap();
     let before = shape(s);
-    // A target with no points, and a range between the points.
+    // A target with no points, a range between the points, and a range
+    // whose only point is at its end.
     for (target, start, end) in [
         (format!("pan:{}", t.vox), 0, BAR as i64),
         (target.clone(), 100, 200),
+        (target.clone(), 100, 61_440),
     ] {
         let plan = vec![planned(
             "automation.set_shape",
@@ -726,12 +772,12 @@ fn set_shape_refuses_empty_range() {
         )];
         assert_eq!(
             message(s.co_producer_preview(plan.clone())),
-            "no points of that target in the range",
+            vizdaw_ffi::creative::NO_SEGMENT,
             "{target} {start}..{end}"
         );
         assert_eq!(
             message(s.run_creative(plan[0].id.clone(), plan[0].args.clone())),
-            "no points of that target in the range"
+            vizdaw_ffi::creative::NO_SEGMENT
         );
     }
     assert_eq!(shape(s), before);

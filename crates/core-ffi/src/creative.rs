@@ -418,8 +418,14 @@ fn shape_arg(id: &str, args: &[(String, ArgValue)]) -> Result<SegmentShape, VizE
     }
 }
 
+/// `automation.set_shape`'s refusal when no segment of the target starts
+/// in the range.
+pub const NO_SEGMENT: &str = "no segment of that target starts in the range";
+
 /// `automation.set_shape`: one `SetShape` over the active-take points of
-/// `target` in `start..=end` of sequence `seq`.
+/// `target` in `start..end` of sequence `seq`. A point's shape governs the
+/// segment after it, so a point exactly at `end` is left alone: it starts
+/// the segment after the range.
 fn set_shape_commands(
     doc: &Document,
     seq: SeqId,
@@ -437,14 +443,14 @@ fn set_shape_commands(
             if let EventBody::Automation { target: et, .. } = e.body
                 && et == target
                 && e.tick >= range.0
-                && e.tick <= range.1
+                && e.tick < range.1
             {
                 events.push((e.tick, e.id));
             }
         }
     }
     if events.is_empty() {
-        return Err(bad("no points of that target in the range"));
+        return Err(bad(NO_SEGMENT));
     }
     events.sort();
     Ok(vec![Command::Event(EventCmd::SetShape {

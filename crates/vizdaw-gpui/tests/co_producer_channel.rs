@@ -2234,7 +2234,7 @@ fn set_shape_is_applied_like_a_write(cx: &mut TestAppContext) {
     // A refusal from the core is the call's line, and no sheet opens.
     r.f.set_co_producer_error(
         "run_creative",
-        model("no points of that target in the range"),
+        model("no segment of that target starts in the range"),
     );
     let v = ok(r.apply_allowed(
         cx,
@@ -2242,7 +2242,7 @@ fn set_shape_is_applied_like_a_write(cx: &mut TestAppContext) {
     ));
     assert_eq!(
         v["results"],
-        json!(["automation.set_shape: no points of that target in the range"])
+        json!(["automation.set_shape: no segment of that target starts in the range"])
     );
     assert!(!r.sheet_open(cx, r.doc));
 }

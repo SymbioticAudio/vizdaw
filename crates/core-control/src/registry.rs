@@ -2656,7 +2656,7 @@ const AUTOMATION_WRITE_PARAMS: &[ParamSpec] = &[
 ];
 
 /// `automation.set_shape`: the range and target of `automation.write`, and
-/// the shape every point of that target in the range takes.
+/// the shape every segment of that target starting in `start..end` takes.
 const AUTOMATION_SET_SHAPE_PARAMS: &[ParamSpec] = &[
     AUTOMATION_SEQ,
     AUTOMATION_TARGET,
@@ -2666,7 +2666,7 @@ const AUTOMATION_SET_SHAPE_PARAMS: &[ParamSpec] = &[
         name: "shape",
         kind: ParamKind::Text,
         required: true,
-        help: "straight, hold, ease_in, ease_out or s_curve: the curve after each point of the target from `start` to `end`.",
+        help: "straight, hold, ease_in, ease_out or s_curve: the curve of each segment of the target that starts from `start` up to (not at) `end`.",
     },
 ];
 
