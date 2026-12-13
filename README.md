@@ -25,6 +25,12 @@ being ported from it in stages ("slices").
 - **Editors:** the List editor, the piano roll, the Strip Chart, the drum
   grid and the audio editor, in the bottom pane or (all but the audio
   editor) in windows of their own, with block editing and step entry.
+- **Automation:** curved automation (Straight, Hold, Ease In, Ease Out and
+  S-Curve segments, with an adjustable bend), automation lanes in the arrange
+  window, opened from a track header, with a pencil, arrow and eraser, and a
+  tempo lane under the ruler where tempo changes can ramp along a curve.
+  Co-Producer can change a curve shape (with your yes), insert a curved tempo
+  change, and show or hide the tempo lane and a track's lanes.
 - **Recording audio and MIDI:**
   - track inputs and monitoring, and input meters;
   - count-in, pre-roll and punch;
