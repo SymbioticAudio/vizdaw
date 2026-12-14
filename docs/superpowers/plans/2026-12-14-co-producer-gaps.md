@@ -28,6 +28,8 @@
 - Ids in registry style: `seq`, `lane`, `strip`, `event`, `slot`, `media`, `dest`; dB as text (`"-3"`, `"-inf"`); ticks as integers at 15 360 per quarter note; note velocity 1–127 (scaled with `vizdaw_ffi::input::upscale_velocity`).
 - A command that creates ids predicts them from `doc.counters()`, as `mixer_chores::instrument_commands` does.
 - A translator never panics on hostile args: an unknown id, a wrong kind of event or track, or an out-of-range value is `VizError::Model` with words naming the parameter.
+- A test body written here as a comment (`{ /* … */ }` or `// …` lines) is that test's specification, not its code: the implementer writes real setup and assertions that can fail. A reviewer rejects an empty or assert-free test.
+- Ledger tests that pin counts: `core-control/tests/commands.rs::the_registry_has_unique_ids_and_answers_dialogs_by_parameter` and `core-control/tests/co_producer.rs::every_command_has_the_spec_class` (`COMMANDS.len()`, and the latter's `READ`/`ADD`/`CHANGE`/`REMOVE`/`SPEC_REFUSED` lists), `creative_commands_have_their_class` (`PREVIEWABLE.len()`) and `mixer_commands_have_their_class` (`MIXER_IDS.len()`). Every task that adds a registry command, a `TRANSLATED` or `OWN_BRANCHES` id, or a `MIXER_IDS` id bumps these counts, adds the id to its class list and appends "<task> adds <ids>" to the reason text; these changes count as named. New commands are key-only (no menu item), so the menus test stays as it is.
 
 ## Review Focus
 
@@ -56,7 +58,7 @@ Moves every existing preview onto one table. Behaviour does not change: each ent
   - `pub const EXCLUDED: &[(&str, &str)]`: id → reason, never empty text.
   - `pub const PENDING: &[&str]`: change/remove ids a later task of this slice translates. Task 17 empties it and deletes it.
   - `pub fn excluded_reason(id: &str) -> Option<&'static str>`
-  - `pub static PREVIEWABLE: std::sync::LazyLock<Vec<&'static str>>` = `TRANSLATED` then `OWN_BRANCHES`. Existing `.contains`, `.len`, `.to_vec` uses keep compiling.
+  - `pub static PREVIEWABLE: std::sync::LazyLock<Vec<&'static str>>` = `TRANSLATED` then `OWN_BRANCHES`. Existing `.contains`, `.len`, `.to_vec` uses keep compiling; the one array pin does not (see Step 4).
   - `pub struct Target { pub id: &'static str, pub params: &'static [&'static str], pub message: &'static str }` and `pub const TARGETS: &[Target]`. Today's `admit_planned` arms move here with their exact messages: `track.rename`/`track.delete`/`lane.set_output` → `["seq","lane"]`, "name the track's `seq` and `lane`"; `region.set_fade_shape` → `["seq","lane","event"]`, "name the region's `seq`, `lane` and `event`"; the loop range pair → `["seq"]`, "name the sequence's `seq`"; the inserts → `["seq","tick"]`, "name the sequence's `seq` and the `tick`". `admit_planned` refuses with `ControlError::params(id, message)` when any listed param is missing.
 - Produces (core-ffi `translate`):
   - `pub type Translator = fn(&Document, &str, &[(String, ArgValue)], &dyn PluginLookup) -> Result<Vec<Command>, VizError>;` (`PluginLookup` is `crate::mixer_chores::PluginLookup`; `id` is passed so the existing group translators move unchanged.)
@@ -140,7 +142,7 @@ Expected: compile errors (`TRANSLATED`, `translate` not found).
 - [ ] **Step 4: Run the tests and the existing Co-Producer suites**
 
 Run: `cargo test -p core-control --test co_producer` then `cargo test -p core-ffi --test co_producer --test chores --test mixer_chores --test creative --test fixes_preview --test bus_silence --test co_producer_copies`
-Expected: all PASS, with no other test changed. (`the_filtered_list_has_classes` and the pinned `PREVIEWABLE` array test still pass: the derived order equals the old one if `TRANSLATED` keeps the old order.)
+Expected: all PASS. One changed test, by name: `crates/core-control/tests/co_producer.rs::chore_commands_have_their_class` pins `PREVIEWABLE` as an array in today's order (undo, redo and save at positions 3–5), which the derived order changes and which does not compile against a `LazyLock`; delete that `assert_eq!(PREVIEWABLE, &[..])` pin (the new `previewable_is_the_table_and_the_branches` replaces it) and keep the rest of the test. `the_filtered_list_has_classes` still passes (it sorts before comparing).
 
 - [ ] **Step 5: Lint and commit**
 
@@ -154,7 +156,7 @@ git commit -m "feat(co-producer): one translator table behind every preview"
 
 **Files:**
 - Create: `crates/core-ffi/src/session/translated.rs` (`mod translated;` in `session.rs`), `crates/core-ffi/src/co_producer_fixture.rs` (`#[doc(hidden)] pub mod co_producer_fixture;` in `lib.rs`)
-- Modify: `crates/core-ffi/src/co_producer.rs` (`preview_document`), `crates/core-ffi/src/session.rs` (`run_chore` builds through `translate::translate`), `crates/core-ffi/src/session/co_producer_mixer.rs` (`run_mixer_edit`, both builds), `crates/core-ffi/src/session/co_producer_creative.rs` (`run_creative`), `crates/core-ffi/src/session/fixes.rs` (`set_builtin_sound`)
+- Modify: `crates/core-ffi/src/translate.rs` (`step_label`), `crates/core-ffi/src/co_producer.rs` (`preview_document`), `crates/core-ffi/src/session.rs` (`run_chore` builds through `translate::translate`), `crates/core-ffi/src/session/co_producer_mixer.rs` (`run_mixer_edit`, both builds), `crates/core-ffi/src/session/co_producer_creative.rs` (`run_creative`), `crates/core-ffi/src/session/fixes.rs` (`set_builtin_sound`)
 - Modify: `crates/vizdaw-app/src/session.rs` (trait method + impl), `crates/vizdaw-app/src/testing.rs` (`FakeSession`), `crates/vizdaw-app/src/commands.rs` (`run_in` dispatch; `run_track` explicit form), `crates/vizdaw-app/src/region_commands.rs` (`run_set_fade_shape` explicit form), `crates/vizdaw-app/src/track_routing.rs` (`lane.set_output` explicit form)
 - Create: `crates/vizdaw-app/src/translated_commands.rs`
 - Test: `crates/vizdaw-gpui/tests/co_producer_parity.rs` (new), `crates/vizdaw-app/tests/co_producer_commands.rs`
@@ -163,13 +165,14 @@ git commit -m "feat(co-producer): one translator table behind every preview"
 - Consumes: `translate::{translate, entry, Entry}`, `core_control::co_producer::{TRANSLATED, OWN_BRANCHES}` (Task 1).
 - Produces:
   - `impl Session { pub fn run_translated(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> }` (uniffi-exported): validates with `co_producer::validated`, refuses ids not in `TABLE`, `Busy` while an edit is open (`edit_open_busy()`) or, for content edits, while recording (`records_busy`), builds through `translate::translate` under the lock, arms the EQ when `entry.arm_eq`, runs all commands as one step labelled `translate::step_label`, then does what `run_mixer_edit` does after a step: `reload_host`, `mark`, `release_vanished`, `resync_plugin_automation`, `send_mix_changes`. Mixer ids keep going through `run_mixer` (it already captures removed plug-ins and sends `set_param` first); `run_mixer_edit` builds with `translate::translate`.
-  - `pub fn step_label(doc: &Document, id: &str, cmds: &[Command]) -> String` in `translate`: `chores::label` for chore ids, `mixer_chores::step_label` for mixer and group ids, else `cmds[0].label(doc)`; `""` cannot happen (an empty Vec makes no step and returns the snapshot unchanged).
+  - `pub fn step_label(doc: &Document, id: &str, cmds: &[Command]) -> String` in `translate`: `chores::label` for chore ids, `mixer_chores::step_label(doc, id, title, cmds)` for mixer and group ids (`title` from `core_control::registry::find(id)`), else `cmds[0].label(doc)`; `""` cannot happen (an empty Vec makes no step and returns the snapshot unchanged).
   - `pub fn preview_document(history: &History, package: Option<&Path>, plan: &[Planned], host: &dyn PluginLookup) -> Result<(Vec<ChangeItemRow>, Document), VizError>` in `co_producer`; `preview_items` calls it and drops the document.
   - `impl Session { #[doc(hidden)] pub fn debug_preview_document_json(&self, plan: Vec<PlannedRow>) -> Result<String, VizError> }`: the clone's document as `debug_document_json` writes it; changes nothing, makes no token.
   - `DocSession::run_translated(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError>`; `FakeSession` pushes `"run_translated(<id>)"` to `calls` and `(id, args)` to `rec.translated: Vec<(String, Vec<ControlArg>)>`, then answers `command_result`.
   - `crates/vizdaw-app/src/translated_commands.rs`: `pub const IDS: &[&str]` (new commands only; empty now, each later task appends) and `pub fn run(id: &str, args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran, ControlError>` (`check_names`, `wait_refusal`, then `doc.session().run_translated(id, control_args(args))` through `doc.apply_result`); `pub fn explicit(id: &str, args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran, ControlError>` is the same body for an existing handler's explicit-target form. `run_in` checks `translated_commands::IDS` first.
   - `co_producer_fixture`: `pub struct Fixture { pub seq: u64, pub composers_audio: u64, pub composers_region: u64, pub composers_midi: u64, pub own_midi: u64, pub own_audio: u64, pub own_region: u64, pub composers_strip: u64, pub own_bus: u64 }` and `pub fn build() -> Result<(Arc<Session>, Fixture), VizError>`: from `Session::new_demo_audio()`, a composer's audio track with one region, a composer's MIDI track with 4 notes, then inside a Co-Producer request (begin, enter, leave, end): an instrument track with 4 notes, an audio track with one region, and a bus that `composers_strip` sends to. Later tasks add fields; none removes one.
-  - Parity harness in `co_producer_parity.rs`: `struct Parity { session: Arc<vizdaw_ffi::Session>, fx: Fixture, co: FakeCalls, doc: DocId }`; `fn parity(cx: &mut TestAppContext) -> Parity` (the store's demo factory hands out the fixture's session; Co-Producer switched on and a request begun as `co_producer_channel.rs::bare` does; copy `FakeCalls` from `co_producer_channel.rs:75`); `fn same(cx: &mut TestAppContext, p: &Parity, id: &str, plan: serde_json::Value)` (`id` names the case in failure messages): takes `debug_preview_document_json`, sends `co_producer.preview` then `co_producer.apply` on the Co-Producer source, allows the sheet when it opens, and asserts `p.session.debug_document_json()` equals the preview's document; `fn cases(fx: &Fixture) -> Vec<(&'static str, serde_json::Value)>`, one planned command per table id. Every later task appends its ids' cases here.
+  - `co_producer_fixture::cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)>`: one planned command per `TRANSLATED` id, the single home of every case. The gpui parity harness and Task 20 both call it; neither rebuilds plans. Every later task appends its ids' cases here.
+  - Parity harness in `co_producer_parity.rs`: `struct Parity { session: Arc<vizdaw_ffi::Session>, fx: Fixture, co: FakeCalls, doc: DocId }`; `fn parity(cx: &mut TestAppContext) -> Parity` (the store's demo factory hands out the fixture's session; Co-Producer switched on and a request begun as `co_producer_channel.rs::bare` does; copy `FakeCalls` from `co_producer_channel.rs:75`); `fn same(cx: &mut TestAppContext, p: &Parity, id: &str, plan: serde_json::Value)` (`id` names the case in failure messages): takes `debug_preview_document_json`, sends `co_producer.preview` then `co_producer.apply` on the Co-Producer source, allows the sheet when it opens, and asserts `p.session.debug_document_json()` equals the preview's document; `fn cases(fx: &Fixture) -> Vec<(&'static str, serde_json::Value)>` maps `co_producer_fixture::cases` to the preview's JSON plan (no plan is written in this file).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -193,9 +196,11 @@ fn every_table_entry_previews_what_it_applies(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn selection_between_preview_and_apply_changes_nothing(cx: &mut TestAppContext) {
-    // Preview a track.rename of fx.composers_midi, select every event of
-    // fx.composers_audio through state edits, then apply: the document is the
-    // preview's, and the selection did not change the target.
+    // Preview region.set_fade_shape with seq/lane/event naming
+    // fx.composers_region; then, through state edits, select fx.own_region
+    // (and, in a second run, nothing); then apply: the document is the
+    // preview's, the named region got the shape and the selected one did
+    // not (the command's menu form acts on the selection).
 }
 ```
 
@@ -314,8 +319,8 @@ git commit -m "feat(co-producer): one ask rule with the cross-cutting rules name
 ### Task 4: Gate classes: release gate B2 lifted, and the Co-Producer-only classes
 
 **Files:**
-- Modify: `crates/core-control/src/co_producer.rs` (`effective_class`, delete `REFUSED_IN_26`, `list_json` filter, module docs), `crates/vizdaw-app/src/co_producer/commands.rs` (doc comment naming `REFUSED_IN_26`)
-- Test: `crates/core-control/tests/co_producer.rs`
+- Modify: `crates/core-control/src/co_producer.rs` (`effective_class`, delete `REFUSED_IN_26`, `list_json` filter, module docs), `crates/vizdaw-app/src/co_producer/commands.rs` (doc comment naming `REFUSED_IN_26`; `refused_in_26` renamed)
+- Test: `crates/core-control/tests/co_producer.rs`, `crates/vizdaw-app/tests/co_producer_commands.rs`
 
 **Interfaces:**
 - Produces: `effective_class(spec, args)` with these Co-Producer-only classes (spec §12 C5; the registry class stays):
@@ -325,6 +330,7 @@ git commit -m "feat(co-producer): one ask rule with the cross-cutting rules name
   - M12 → `Add`: `file.import_stems`, `file.import_dawproject`, `file.import_aaf`. (`file.open`, `file.open_copy` stay refused.)
   - L5 → `Change`: `surface.add`, `surface.remove`, `surface.unlearn` (into `PENDING`), `surface.learn` (into `EXCLUDED`: "waits for a hardware message; nothing to preview"). `surface.inject` stays refused.
   - `media.import` with `lane` stays `Refused`; the bus/group/VCA rules stay.
+- vizdaw-app's `refused_in_26` helper (`co_producer/commands.rs:66`) is renamed `refused_for_co_producer` (same body over `effective_class`); its doc comment drops B2.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -366,6 +372,10 @@ In `crates/core-control/tests/co_producer.rs`:
 - `no_add_command_writes_notes`: drop the `REFUSED_IN_26` arm and the closing loop; `NOTELESS_ADDS` gains `file.import_aaf`, `file.import_dawproject`, `file.import_midi`, `file.import_stems`, `track.duplicate` (kept sorted); rename it `every_add_is_classified`.
 - `the_filtered_list_has_classes`: filter by `effective_class(c, &[]) != Class::Refused` and compare `c["class"]` with `effective_class(spec, &[]).name()`.
 - `co_producer_writes_no_notes`: delete (B2 lifted); Task 8 adds `co_producer_writes_notes_only_through_a_preview`.
+- `NOTELESS_ADDS` is renamed `CLASSIFIED_ADDS`; its doc comment names the adds that copy notes (`file.import_midi`, `track.duplicate`; Task 10 adds `sequence.duplicate` and `sequence.new`).
+
+In `crates/vizdaw-app/tests/co_producer_commands.rs`:
+- `co_producer_import_onto_a_track_is_refused`: only the `media.import`-with-`lane` cases stay refused; `file.import_midi` with `lane` is now a change (`changes_work` true); `file.import_midi` with `new_project` and both `track.duplicate` forms are adds (neither refused nor `changes_work`). Rename it `co_producer_import_classes`.
 
 Run: `cargo test -p core-control --test co_producer` and `cargo test -p vizdaw-app --test co_producer_commands`
 Expected: PASS.
@@ -432,7 +442,7 @@ git commit -m "feat(model): copies keep their source's owner flag"
 
 ### Task 6: Track and strip edits (H1, H6, M7, M10 play settings)
 
-Same shape for every new command in Tasks 6–16: a registry entry (class as listed, params in registry style), the id in `TRANSLATED`, a `TABLE` entry, a `TARGETS` row for its required targets, the id in `vizdaw-app::translated_commands::IDS` (or the existing handler's explicit form routed through `translated_commands::explicit`), diff wording, a parity case in `cases`, an ask test where the rule bites, and a `*_refuse_hostile_input` test.
+Same shape for every new command in Tasks 6–16: a registry entry (class as listed, params in registry style), the id in `TRANSLATED`, a `TABLE` entry, a `TARGETS` row for its required targets, the id in `vizdaw-app::translated_commands::IDS` (or the existing handler's explicit form routed through `translated_commands::explicit`), diff wording, a parity case in `co_producer_fixture::cases` (so "parity cases" in Tasks 6–16 means that file, and `crates/core-ffi/src/co_producer_fixture.rs` is touched by each), an ask test where the rule bites, and a `*_refuse_hostile_input` test.
 
 **Files:**
 - Modify: `crates/core-control/src/registry.rs`, `crates/core-control/src/co_producer.rs`, `crates/core-ffi/src/translate.rs`
@@ -448,7 +458,7 @@ Same shape for every new command in Tasks 6–16: a registry entry (class as lis
   - `lane.set_play_quantize` (`seq`, `lane`, `grid` choice off|1/4|1/8|1/16|1/32|1/8t|1/16t) → `LaneCmd::SetPlayQuantize`.
   - `lane.set_play_shift` (`seq`, `lane`, `ticks` −15360..=15360) → `LaneCmd::SetPlayShift`.
 - Translators in `translate/lanes.rs`: `pub(crate) fn set_flags(..) -> ..`, `rename_strip`, `set_destination`, `set_play_quantize`, `set_play_shift`, each a `Translator`.
-- Diff (track item parts): `"soloed"` / `"unsoloed"`, `"MIDI destination <a> → <b>"`, `"play quantize off → 1/16"`, `"play shift 0 → 120 ticks"`.
+- Diff (track item parts): the lane solo part comes from Task 3 (consumed, not re-added); new here: `"MIDI destination <a> → <b>"`, `"play quantize off → 1/16"`, `"play shift 0 → 120 ticks"`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -501,7 +511,7 @@ git commit -m "feat(co-producer): track flags, strip rename, MIDI destination an
 - Modify: `crates/core-control/src/registry.rs`, `crates/core-control/src/co_producer.rs`, `crates/core-ffi/src/translate.rs`
 - Create: `crates/core-ffi/src/translate/regions.rs`
 - Modify: `crates/core-model/src/diff.rs`, `crates/vizdaw-app/src/translated_commands.rs`
-- Test: `crates/core-ffi/tests/translate_regions.rs` (new), `crates/core-ffi/tests/co_producer_ask.rs`, `crates/core-model/tests/diff.rs`, `crates/vizdaw-gpui/tests/co_producer_parity.rs`
+- Test: `crates/core-ffi/tests/translate_regions.rs` (new), `crates/core-ffi/tests/co_producer_ask.rs`, `crates/core-model/tests/diff.rs`, `crates/vizdaw-gpui/tests/co_producer_parity.rs` (the fixture gains `own_audio_2: u64`, a second empty Co-Producer audio track)
 
 **Interfaces:**
 - Commands (`event` is the region's id; its track and sequence are found from it):
@@ -534,6 +544,9 @@ fn own_region_edits_need_no_yes_and_deleting_asks() {
 fn moving_an_own_region_onto_a_composers_track_asks() {
     let p = preview(&s, move_to_lane(fx.own_region, 0, fx.composers_audio));
     assert!(p.needs_yes, "{p:?}");
+    // Accepted (pre-flight F8): a move onto another own track also asks,
+    // since the region leaves its source track (`removes`); backlog item.
+    assert!(preview(&s, move_to_lane(fx.own_region, 0, fx.own_audio_2)).needs_yes);
 }
 
 #[test]
@@ -609,6 +622,13 @@ fn note_writes_follow_the_ask_rule() {
     assert!(preview(&s, write_notes(fx.seq, fx.composers_midi, "0:60:3840:100")).needs_yes);
 }
 
+#[gpui::test]
+fn note_moves_ignore_the_selection_between_preview_and_apply(cx: &mut TestAppContext) {
+    // In co_producer_parity.rs: preview midi.move_notes on fx.own_midi
+    // (range 0..61_440, ticks 960), select the notes of fx.composers_midi,
+    // apply: only fx.own_midi's notes moved; the document is the preview's.
+}
+
 #[test]
 fn an_empty_note_range_changes_nothing() {
     let p = preview(&s, delete_notes(fx.seq, fx.own_midi, 900_000, 900_001));
@@ -661,7 +681,7 @@ git commit -m "feat(co-producer): note and controller writes with approval"
 
 - [ ] **Step 1: Write the failing tests**
 
-`modify_explicit_family_builds_the_right_commands` in `chores.rs` (one assert per new id/param on `command_for`), `thinning_own_notes_asks` and `moving_own_notes_by_modify_needs_no_yes` in `co_producer_ask.rs`, parity cases for the four new ids.
+`modify_explicit_family_builds_the_right_commands` in `chores.rs` (one assert per new id/param on `command_for`), `modify_explicit_family_refuses_hostile_input` in `chores.rs` (unknown seq or lane, an audio lane, `op` "x", `keep_every` 0, `groove` "a,b", `limit` out of range: `Model`, document unchanged), `thinning_own_notes_asks` and `moving_own_notes_by_modify_needs_no_yes` in `co_producer_ask.rs`, parity cases for the four new ids.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -685,13 +705,13 @@ git commit -m "feat(co-producer): explicit modify family"
 ### Task 10: Sequences (H4, L7)
 
 **Files:**
-- Modify: `crates/core-control/src/registry.rs`, `crates/core-control/src/co_producer.rs`, `crates/core-ffi/src/translate.rs`, `crates/vizdaw-app/src/translated_commands.rs`, `crates/vizdaw-app/src/sequences.rs` (adds run through the app's existing new/duplicate paths)
+- Modify: `crates/core-control/src/registry.rs`, `crates/core-control/src/co_producer.rs`, `crates/core-ffi/src/translate.rs`, `crates/core-ffi/src/templates.rs` (`same_tracks` reports its copies), `crates/vizdaw-app/src/translated_commands.rs`, `crates/vizdaw-app/src/sequences.rs` (adds run through the app's existing new/duplicate paths)
 - Create: `crates/core-ffi/src/translate/sequences.rs`
 - Modify: `crates/core-model/src/diff.rs` (`sequences`)
 - Test: `crates/core-ffi/tests/translate_sequences.rs` (new), `crates/core-ffi/tests/co_producer_ask.rs`, `crates/vizdaw-gpui/tests/co_producer_parity.rs`
 
 **Interfaces:**
-- Adds (class `Add`, run with `command.run`, not in the table): `sequence.new` (`name`, `template` choice empty|drum_kit|same_tracks, optional `from` seq for same_tracks) through `Session::new_sequence_from_template`; `sequence.duplicate` (`seq`). Copies keep owner flags (Task 5).
+- Adds (class `Add`, run with `command.run`, not in the table): `sequence.new` (`name`, `template` choice empty|drum_kit|same_tracks, optional `from` seq for same_tracks) through `Session::new_sequence_from_template`; `sequence.duplicate` (`seq`). Copies keep owner flags (Task 5). `templates::build` makes `same_tracks` lanes with fresh `LaneCmd::Add`, not copies, so it pushes each (source lane, new lane) pair into the step's `Report.copied` (or passes them to `marks::settle`), and the new lanes take their source's `co_producer` flag (spec §12 C4).
 - Table (`Change` unless noted): `sequence.rename` (`seq`, `name`) → `SequenceCmd::Rename`; `sequence.delete` (`seq`), `Remove` → `SequenceCmd::Delete { delete_references: true }`; `sequence.set_comment` (`seq`, `text`) → `SetComment`; `sequence.set_key_slot` (`seq`, `slot` int or `none`) → `SetKeyboardSlot`. Deleting the last sequence is refused ("A song keeps at least one sequence.").
 - Diff: `Sequence 2, Verse` / `renamed to "Chorus"`, `deleted, with 3 references` (the references that go with it, spec H4), `comment changed`, `key slot none → 3`.
 - Every sequence-level item asks (spec §12 C4).
@@ -719,7 +739,9 @@ fn a_sequence_made_by_co_producer_is_still_asked_about() {
 }
 ```
 
-Plus `sequence_commands_refuse_hostile_input` and parity cases.
+Plus `sequence_commands_refuse_hostile_input`, `a_same_tracks_copy_of_the_composers_tracks_is_the_composers` (inside a request, `sequence.new` with `same_tracks` from `fx.seq`: the copies of the composer's lanes have `co_producer == false` and no suffix; the copy of `fx.own_midi` keeps `true`), and parity cases.
+
+Changed test, by name: `crates/core-control/tests/co_producer.rs::every_add_is_classified` (Task 4's name) — `CLASSIFIED_ADDS` gains `sequence.duplicate` and `sequence.new`, kept sorted.
 
 - [ ] **Step 2: Run them to verify they fail** — `cargo test -p core-ffi --test translate_sequences` → FAIL.
 
@@ -752,7 +774,7 @@ git commit -m "feat(co-producer): sequence commands"
 - Labels: "Change Tempo", "Change Meter", "Remove Tempo Change", "Remove Meter Change", "Move Marker".
 - Diff (replaces "tempo map changed" for these cases): `tempo at 5.1.0 120 BPM → 96 BPM`, `tempo at 5.1.0 straight → s-curve`, `tempo change at 5.1.0 removed`, `meter at 9.1.0 4/4 → 3/4`, `meter change at 9.1.0 removed`; a moved marker says `moved to 9.1.0`.
 
-- [ ] **Step 1: Write the failing tests** — `map_edits_build_from_the_song` (chores.rs, each id on `demo_song()`), `the_diff_names_each_map_edit` (diff.rs, the strings above), parity cases.
+- [ ] **Step 1: Write the failing tests** — `map_edits_build_from_the_song` (chores.rs, each id on `demo_song()`), `map_edits_refuse_hostile_input` (chores.rs: unknown seq, an index past the map, index 0 removals, `bpm` "fast", `meter` "3/0", no field given to `transport.set_tempo`: `Model`, document unchanged), `the_diff_names_each_map_edit` (diff.rs, the strings above), parity cases.
 
 - [ ] **Step 2: Run them to verify they fail** — `cargo test -p core-ffi --test chores map_edits` → FAIL.
 
@@ -784,7 +806,7 @@ git commit -m "feat(co-producer): tempo, meter and marker edits"
 - New `drum.rename_row` (`seq`, `lane`, `row`, `name`) → `DrumCmd::RenameRow`.
 - `track.choose_take`, `track.rename_take`, `track.delete_take` already take `seq`, `lane`, `take`: Co-Producer must name all three. Model: `LaneCmd::SetActiveTake`, `RenameTake`, `RemoveTake` (`Remove`).
 - Diff (track parts): `drum row "Kick" added`, `drum row "Kick" renamed to "Kick 2"`, `drum row "Kick" moved to its own track`, `drum row "Kick" removed`, `take "Take 2" chosen`, `take "Take 2" renamed to "Best"`, `take "Take 2" deleted, with 4 notes`.
-- Ask: row and take removal ask on own tracks (`removes` already sees a gone row or take).
+- Ask: row and take removal ask on own tracks (`removes` already sees a gone row or take). Accepted (pre-flight F8): `drum.split_row` on an own track also asks, because the row leaves the drum track; `own_rows_and_takes_change_freely_and_removals_ask` asserts `needs_yes` for it in one line. Backlog item.
 
 - [ ] **Step 1: Write the failing tests** — `own_rows_and_takes_change_freely_and_removals_ask` (ask), `content_commands_refuse_hostile_input`, parity cases (the fixture gains `own_drum: u64` with two rows and `own_takes: u64` with two takes).
 
@@ -843,16 +865,16 @@ git commit -m "feat(co-producer): lane inputs and destinations"
 **Files:**
 - Modify: `crates/core-control/src/registry.rs`, `crates/core-control/src/co_producer.rs`, `crates/core-ffi/src/translate.rs`, `crates/core-ffi/src/translate/regions.rs`, `crates/vizdaw-app/src/region_commands.rs`, `crates/vizdaw-app/src/references.rs` (explicit forms), `crates/vizdaw-app/src/translated_commands.rs`
 - Create: `crates/core-ffi/src/translate/references.rs`
-- Modify: `crates/core-model/src/diff.rs`
-- Test: `crates/core-ffi/tests/translate_references.rs` (new), `crates/core-ffi/tests/translate_regions.rs`, `crates/core-ffi/tests/co_producer_ask.rs`, `crates/vizdaw-gpui/tests/co_producer_parity.rs`
+- Modify: `crates/core-model/src/diff.rs`, `crates/core-model/src/command/reference.rs` (`FromRange`)
+- Test: `crates/core-model/tests/cmd_reference.rs` (`from_range_equals_from_selection_over_the_same_notes`, and the document's selection is unchanged), `crates/core-ffi/tests/translate_references.rs` (new), `crates/core-ffi/tests/translate_regions.rs`, `crates/core-ffi/tests/co_producer_ask.rs`, `crates/vizdaw-gpui/tests/co_producer_parity.rs`
 
 **Interfaces:**
 - `region.remove_fades` gains optional `events` (id list), `Remove` → `AudioCmd::RemoveFades`; `region.crossfade` gains optional `event` → `AudioCmd::Crossfade`; `region.remove_crossfade` gains optional `event`, `Remove` → `RemoveCrossfade`. Co-Producer must name them.
-- `sequence.make_reference` gains optional `seq`, `lanes`, `start`, `end` → `ReferenceCmd::FromSelection` over that explicit range (the translator builds the selection it needs; the composer's selection is not read).
+- `sequence.make_reference` gains optional `seq`, `lanes`, `start`, `end` → new `ReferenceCmd::FromRange { seq, lanes: Vec<LaneId>, range: (Tick, Tick), per_lane, round_to_bars, loop_count }`, which shares `FromSelection`'s body (the body takes lanes and range as arguments; `FromSelection` reads them from the selection and calls it). No selection-setting step is emitted; the composer's selection is neither read nor changed.
 - New: `sequence.set_reference` (`event`, optional `length`, `loop_count`, `transpose`) → `ReferenceCmd::SetParams`; `sequence.make_private_copy` (`event`) → `MakePrivateCopy` (copies keep owner flags, Task 5); `sequence.flatten` (`event`) → `Flatten`; `sequence.re_point` (`event`, `target`) → `RePoint`.
 - Diff (track parts): `fades removed from region "Gtr"`, `crossfade on region "Gtr" 10 ms equal power`, `crossfade removed from region "Gtr"`, `reference to "Verse" re-pointed to "Chorus"`, `reference to "Verse" made a private copy`, `reference to "Verse" flattened`, `reference to "Verse" changed (length, loop, transpose)` naming only what changed.
 
-- [ ] **Step 1: Write the failing tests** — `reference_edits_follow_the_track_owner`, `removing_own_fades_needs_no_yes` (fades are not content), `references_refuse_hostile_input` (a region id where a reference is wanted, a target that would loop), parity cases (fixture gains `own_reference: u64`, `composers_reference: u64`, `second_seq: u64`).
+- [ ] **Step 1: Write the failing tests** — `reference_edits_follow_the_track_owner` (with one assertion, pre-flight F8: `sequence.flatten` of `own_reference` and `sequence.make_reference` over `fx.own_midi` ask, since content leaves the own track; backlog item), `removing_own_fades_needs_no_yes` (fades are not content), `references_refuse_hostile_input` (a region id where a reference is wanted, a target that would loop), parity cases (fixture gains `own_reference: u64`, `composers_reference: u64`, `second_seq: u64`).
 
 - [ ] **Step 2: Run them to verify they fail** — `cargo test -p core-ffi --test translate_references` → FAIL.
 
@@ -930,7 +952,7 @@ git commit -m "feat(co-producer): media, song info and click"
 - `automation.set_mode` (from `PENDING`; `strips` ids or `all`, `mode`) → `MixerCmd::SetAutomationMode` per strip; the strip items decide (`all` touches the composer's strips, so it asks).
 - These run through `run_mixer`, so `MIXER_IDS` and `commands_for` own them; the table entries point at `mixer_chores::commands_for` with `arm_eq: true`.
 
-- [ ] **Step 1: Write the failing tests** — `sidechain_eq_removal_and_replace_build_and_preview` (in `mixer_chores.rs`: commands, items, ask on composer's strip vs own bus), `automation_mode_on_own_strips_needs_no_yes`, parity cases.
+- [ ] **Step 1: Write the failing tests** — `sidechain_eq_removal_and_replace_build_and_preview` (in `mixer_chores.rs`: commands, items, ask on composer's strip vs own bus), `mixer_extras_refuse_hostile_input` (in `mixer_chores.rs`: unknown slot or strip, a slot whose plug-in has no sidechain input, a sidechain from the strip itself, `mode` "x", `plugin` unknown: `Model`, document unchanged), `automation_mode_on_own_strips_needs_no_yes`, parity cases. `MIXER_IDS.len()` in `mixer_commands_have_their_class` rises by the new ids (ledger rule).
 
 - [ ] **Step 2: Run them to verify they fail** — `cargo test -p core-ffi --test mixer_chores sidechain_eq_removal` → FAIL.
 
@@ -1006,7 +1028,7 @@ git commit -m "feat(co-producer): own and layout branches; every change command 
 **Interfaces:**
 - `StateTarget::Regions { seq: u64, lane: Option<u64> }` (the enum stops being `Copy` if it is; fix the uses).
 - `pub struct RegionReadRow { pub event: u64, pub lane: u64, pub name: String, pub media: Option<u64>, pub tick: i64, pub length: u64, pub source_offset: u64, pub gain_db: f64, pub fade_in_ms: f64, pub fade_out_ms: f64, pub fade_in_shape: String, pub fade_out_shape: String, pub reference: Option<ReferenceReadRow> }` and `pub struct ReferenceReadRow { pub target: u64, pub target_name: String, pub length: Option<i64>, pub loop_count: String, pub transpose: i8 }` (uniffi records).
-- `state.get document`, per sequence: `tempo` `[{tick, bpm, shape}]`, `meter` `[{tick, meter}]` (`"4/4"`), `comment`, `key_slot` (int or null); per lane: `play_quantize`, `play_shift`. At document level: `punch` `{start, end, on}`, `overdub`, `locators` `[tick or null; 10]` (they are the layout's, read from `DocumentModel::layout().transport`).
+- `state.get document`, per sequence: `tempo` `[{tick, bpm, shape}]`, `meter` `[{tick, meter}]` (`"4/4"`), `comment`, `key_slot` (int or null); per lane: `play_quantize`, `play_shift`. The punch range, overdub and locators are not added here: they are one per document (the layout's `TransportMarks`), already read back as `state.get editor` → `marks` (`EditorStateRow.marks`), and core-ffi has no layout. Spec §7 M4's "per sequence punch range and locators" is met by that existing read-back (pre-flight F9).
 - `state.get project` gains `song_info` (the 13 fields, empty strings when unset).
 
 - [ ] **Step 1: Write the failing tests**
@@ -1020,7 +1042,7 @@ fn state_get_regions_takes_seq_and_lane() {
 }
 ```
 
-`regions_json_has_every_field` (core-ffi control.rs: one audio region and one reference, every key present), `document_json_has_maps_and_play_settings`, `project_json_has_song_info`, and a gpui `state_get_regions_answers` through the channel.
+`regions_json_has_every_field` (core-ffi control.rs: one audio region and one reference, every key present), `document_json_has_maps_and_play_settings` (and no `punch`, `overdub` or `locators` key), `project_json_has_song_info`, and a gpui `state_get_regions_answers` through the channel.
 
 - [ ] **Step 2: Run them to verify they fail** — `cargo test -p core-control --test commands state_get_regions` → FAIL.
 
@@ -1079,15 +1101,15 @@ git commit -m "feat(co-producer): note, mixer, plug-in, media and selection read
 - Test: `crates/core-ffi/tests/co_producer_wording.rs` (new)
 
 **Interfaces:**
-- Consumes: `co_producer_fixture::build`, the parity plans' shapes (rebuild them here as `PlannedRow`s; one per `TRANSLATED` id).
+- Consumes: `co_producer_fixture::{build, cases}` (Task 2); no plan is rebuilt here.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
 #[test]
 fn every_table_entry_says_what_it_does() {
-    for (id, plan) in plans(&fx) {
-        let p = s.co_producer_preview(vec![plan]).unwrap();
+    for (id, plan) in co_producer_fixture::cases(&fx) {
+        let p = s.co_producer_preview(plan).unwrap();
         assert!(!p.items.is_empty(), "{id}");
         for i in &p.items {
             assert_ne!(i.change, "other changes", "{id}");
@@ -1173,7 +1195,7 @@ fn a_composers_track_has_no_mark(cx: &mut TestAppContext) { /* no EDGE_LABEL, no
 fn make_mine_removes_the_mark(cx: &mut TestAppContext) { /* as make_mine_takes_the_badge_away */ }
 ```
 
-Changed tests, by name (spec §8 replaces the badge): in `crates/vizdaw-gpui/tests/co_producer_badge.rs`, `a_co_producer_track_shows_the_badge` (its `SIDE` × `SIDE` bounds assertion) becomes `a_co_producer_track_shows_the_edge_and_the_label`; `a_co_producer_strip_shows_the_badge`, `make_mine_takes_the_badge_away`, `the_badge_draws_in_every_theme` and `holds_its_icon` find the label by `spoken()` instead of `LABEL`, and `holds_its_icon` checks the icon inside the pill.
+Changed tests, by name (spec §8 replaces the badge): in `crates/vizdaw-gpui/tests/co_producer_badge.rs`, `a_co_producer_track_shows_the_badge` (its `SIDE` × `SIDE` bounds assertion) becomes `a_co_producer_track_shows_the_edge_and_the_label`; `a_co_producer_strip_shows_the_badge`, `make_mine_takes_the_badge_away`, `the_badge_draws_in_every_theme`, `the_badge_draws_the_icon` and the helper `holds_its_icon` find the label by `spoken()` instead of `LABEL` (the `SIDE` import goes), and `holds_its_icon` checks the icon inside the pill.
 
 - [ ] **Step 2: Run them to verify they fail** — `cargo test -p vizdaw-gpui --test co_producer_badge` → FAIL.
 
@@ -1258,6 +1280,7 @@ git commit -m "feat(gpui): Co-Producer row wash"
   - In `INSTRUCTIONS` and `CREATIVE_INSTRUCTIONS`, replace "Co-Producer writes no notes: for an arpeggio, a reharmonisation or a variation, read the notes with read_midi_notes and describe the idea in chat." with "Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted."
   - The `read_midi_notes` description: "Read a track's notes, and with kinds its controllers, as start:pitch:length:velocity, in ticks at 15360 per quarter note. Changes nothing."
   - The starter description's "It writes no notes or beats." stays (the starter still writes none).
+  - `INSTRUCTIONS` gains one sentence: "The punch range, overdub and locators are read with state.get editor (marks)."
 - Manual checks rows (next free numbers in the table's style, status `open`): the mark in two themes (classic-light, studio-dark: edge, label, wash under the blocks, a lane only edged, hover text, Make Mine removes it); one approval sheet each for regions (gain, move, delete), notes (write, move, delete on an own track; a write on the composer's track), and sequences (rename, delete with references).
 
 - [ ] **Step 1: Update the expectations, by name** — in `crates/vizdaw-mcp/tests/server.rs`: the `INSTRUCTIONS` (line ~147), `NOTES_DESCRIPTION` (~2815) and `CREATIVE_INSTRUCTIONS` (~2819) constants take the new words; `STARTER_DESCRIPTION` is unchanged.
