@@ -136,8 +136,8 @@ is Co-Producer's. Ownership comes from the existing flags:
   punch ranges, song info, click settings, media pool items and
   destinations.
 
-Things Co-Producer makes in this request are "added" and never ask, as
-today.
+Things Co-Producer adds in the plan being previewed are "added" and never
+ask, as today (§12 C3).
 
 **Content on Co-Producer's own tracks (owner 2026-12-13, refined 2026-12-14,
 answer "All edits; deleting asks"):**
@@ -230,7 +230,9 @@ commands go in the table.
 - `destination.set_return_latency`, `destination.set_midi_mix` (H10),
   `destination.set_mpe`, `destination.add_midi`, `destination.edit_midi`
 - `track.choose_take`, `track.rename_take`, `track.delete_take` (M8)
-- `locator.set_0` to `locator.set_9`
+- `locator.set_0` to `locator.set_9` (locators, punch and overdub are
+  window state, not song model: they get described previews per §12 C1,
+  always ask, and take an explicit `tick`, not the playhead)
 
 The selection and cursor forms are excluded (§5.4). `media.convert` writes
 new files beside the originals; the builder checks that it overwrites
@@ -337,9 +339,10 @@ nothing, or else excludes it with that reason.
 - **L2** `locator.set` (`index`, `tick`) and `locator.clear` (`index`).
 - **L3** `plugins.set_enabled` (`plugin`, `on`). It always asks (§5.3).
 - **L4** Through cluster A.
-- **L5** `surface.learn`, `surface.unlearn`, `surface.add` and
-  `surface.remove` become change and go in the table. They always ask,
-  because they are the composer's hardware. `surface.inject` stays refused.
+- **L5** `surface.unlearn`, `surface.add` and `surface.remove` get
+  described previews (§12 C1) and always ask, because they are the
+  composer's hardware. `surface.learn` (it waits for hardware) and
+  `surface.inject` stay out.
 - **L6** Excluded (§3).
 - **L7** `sequence.set_comment` (`seq`, `text`) and `sequence.set_key_slot`
   (`seq`, `slot` or `none`).
@@ -404,9 +407,9 @@ and with it the mark.
 - Preview equals apply: for each table entry, from a fixture song, the
   preview clone's document equals the real run's document.
 - The ask rule: one test per row of §5.3, including every kept
-  cross-cutting rule and the note rules (adding notes on an own track
-  passes; moving, deleting or changing notes, or writing on a composer's
-  track, asks).
+  cross-cutting rule and the own-track rules (adding, moving or changing
+  notes, controllers or blocks on an own track passes; deleting them, or
+  any change on a composer's track, asks).
 - Read-backs: JSON shape tests for each new field and target.
 - Track mark: GPUI tests that a Co-Producer lane paints the edge, the wash
   and the label; that its automation lanes paint only the edge; that a
@@ -463,8 +466,8 @@ and with it the mark.
     `co_producer = true`, as now. That includes `file.import_midi` onto a
     new track.
   - Sequences carry no owner flag. Every sequence-level item (rename,
-    delete, comment, key slot) asks, except in the plan that creates the
-    sequence.
+    delete, comment, key slot) asks. (`sequence.new` is an add, so it never
+    shares a preview plan with these.)
 - **C5. The class changes in M2, M5, M12 and L5 apply to Co-Producer only**,
   through `effective_class`. The registry class, and with it how vizctl and
   other control clients are admitted, stays as it is.
