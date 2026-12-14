@@ -95,15 +95,15 @@ fn arb_tempo() -> impl Strategy<Value = TempoMap> {
                 points.push(TempoPoint {
                     tick: Tick(tick),
                     bpm: Bpm(bpm),
-                    ramp,
+                    shape: if ramp {
+                        core_model::shape::SegmentShape::Straight
+                    } else {
+                        core_model::shape::SegmentShape::Hold
+                    },
                 });
             }
             if points.is_empty() {
-                points.push(TempoPoint {
-                    tick: Tick(0),
-                    bpm: Bpm(120_000),
-                    ramp: false,
-                });
+                points.push(TempoPoint::hold(Tick(0), Bpm(120_000)));
             }
             TempoMap::new(points).unwrap()
         },

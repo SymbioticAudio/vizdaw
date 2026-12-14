@@ -18,6 +18,7 @@ use core_model::event::EventBody;
 use core_model::ids::{PluginInstanceId, SeqId, StripId};
 use core_model::mixer::AuxSend;
 use core_model::selection::ViewFilter;
+use core_model::shape::{SegmentShape, interpolate};
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -1005,7 +1006,7 @@ pub(crate) fn plugin_automation(
             if matches!(target, AutomationTarget::PluginParam(..)) {
                 out.entry(target)
                     .or_default()
-                    .extend(points.into_iter().map(|(t, v)| (*id, t, v.to_bits())));
+                    .extend(points.into_iter().map(|(t, v, _)| (*id, t, v.to_bits())));
             }
         }
     }
@@ -1093,8 +1094,12 @@ pub fn debug_existing_cache(on: bool) {
     CACHE_ON.store(on, Ordering::Relaxed);
 }
 
+/// One existing point: its tick, value and the shape of the segment after
+/// it.
+pub(crate) type ExPoint = (Tick, f64, SegmentShape);
+
 /// Every target's existing points in a sequence, by tick (Ruling 22).
-pub(crate) type Existing = BTreeMap<AutomationTarget, Vec<(Tick, f64)>>;
+pub(crate) type Existing = BTreeMap<AutomationTarget, Vec<ExPoint>>;
 
 /// Whether a document's sequences are still the ones a cache read.
 type Unchanged = Box<dyn Fn(&Document) -> bool + Send>;
@@ -1161,8 +1166,13 @@ pub(crate) fn existing_all(doc: &Document, seq: SeqId) -> Existing {
     let mut out: Existing = BTreeMap::new();
     if let Ok(events) = core_model::query::flatten(doc, seq, None, &ViewFilter::default()) {
         for e in events {
-            if let EventBody::Automation { target, value } = e.body {
-                out.entry(target).or_default().push((e.tick, value));
+            if let EventBody::Automation {
+                target,
+                value,
+                shape,
+            } = e.body
+            {
+                out.entry(target).or_default().push((e.tick, value, shape));
             }
         }
     }
@@ -1170,25 +1180,78 @@ pub(crate) fn existing_all(doc: &Document, seq: SeqId) -> Existing {
 }
 
 /// The target's points in `seq` flattened (Ruling 22), by tick.
-pub(crate) fn existing(doc: &Document, seq: SeqId, t: AutomationTarget) -> Vec<(Tick, f64)> {
+pub(crate) fn existing(doc: &Document, seq: SeqId, t: AutomationTarget) -> Vec<ExPoint> {
     existing_all(doc, seq).remove(&t).unwrap_or_default()
 }
 
 /// The value of `points` (by tick) at `tick` by Plan 4d's lane rule: the
-/// first value before the first point, the last after the last, linear
-/// between unless `stepped`; `None` with no points.
-pub(crate) fn value_at(points: &[(Tick, f64)], tick: Tick, stepped: bool) -> Option<f64> {
+/// first value before the first point, the last after the last, between
+/// two points along the first one's shape unless `stepped`; `None` with no
+/// points. A straight segment is linear by tick, as it always was; a curve
+/// takes its x from `time` (frames or seconds, as the engine plays it, R5);
+/// a hold keeps the first value.
+pub(crate) fn value_at(
+    points: &[ExPoint],
+    tick: Tick,
+    stepped: bool,
+    time: &dyn Fn(Tick) -> f64,
+) -> Option<f64> {
     let n = points.partition_point(|p| p.0 <= tick);
     match (n.checked_sub(1).and_then(|i| points.get(i)), points.get(n)) {
         (Some(a), Some(b)) if !stepped && b.0 > a.0 => {
             let f = (tick.0 - a.0.0) as f64 / (b.0.0 - a.0.0) as f64;
-            Some(a.1 + (b.1 - a.1) * f)
+            Some(match a.2 {
+                SegmentShape::Straight => a.1 + (b.1 - a.1) * f,
+                SegmentShape::Hold => a.1,
+                shape => interpolate(shape, curve_x(a.0, tick, b.0, time).unwrap_or(f), a.1, b.1),
+            })
         }
         (Some(a), _) => Some(a.1),
         (None, Some(b)) => Some(b.1),
         (None, None) => None,
     }
 }
+
+/// How far `t` is through `t0..t1` in `time`, 0 to 1; `None` when the
+/// segment has no length in time.
+fn curve_x(t0: Tick, t: Tick, t1: Tick, time: &dyn Fn(Tick) -> f64) -> Option<f64> {
+    let s0 = time(t0);
+    let span = time(t1) - s0;
+    (span > 0.0 && span.is_finite()).then(|| ((time(t) - s0) / span).clamp(0.0, 1.0))
+}
+
+/// [`value_at`] with the time of sequence `seq`'s tempo in `doc`.
+pub(crate) fn value_in(
+    doc: &Document,
+    seq: SeqId,
+    points: &[ExPoint],
+    tick: Tick,
+    stepped: bool,
+) -> Option<f64> {
+    let tempo = doc.sequence(seq).ok().map(|s| &s.tempo);
+    let time = |t: Tick| tempo.map_or(t.0 as f64, |m| m.tick_to_seconds(t));
+    value_at(points, tick, stepped, &time)
+}
+
+/// The segment of `points` that `tick` falls inside (from a point up to,
+/// not at, the next), for an edge point that splits it; `None` outside
+/// every segment or when `stepped`.
+pub(crate) fn segment_at(
+    points: &[ExPoint],
+    tick: Tick,
+    stepped: bool,
+) -> Option<crate::autowrite::SplitSegment> {
+    let n = points.partition_point(|p| p.0 <= tick);
+    match (n.checked_sub(1).and_then(|i| points.get(i)), points.get(n)) {
+        (Some(a), Some(b)) if !stepped => Some((*a, (b.0, b.1))),
+        _ => None,
+    }
+}
+
+/// How closely Trim's offset follows a curve under it: the most a
+/// straight piece between the sample frames strays from the curve, as a
+/// fraction of the curve's value span.
+const TRIM_CURVE_TOL: f64 = 0.001;
 
 /// The static value of `t`, normalised: a strip's, send's or VCA's from
 /// the document; a plugin parameter's from the slot's overlay, else its
@@ -1342,9 +1405,54 @@ impl PassDoc {
         t.is_stepped() || self.params.get(&t).is_some_and(|p| p.stepped)
     }
 
-    /// The existing automation of `t` at `tick` (Ruling 22).
+    /// The existing automation of `t` at `tick` (Ruling 22), a curve
+    /// followed in the pass's frames as the engine plays it.
     pub fn at_tick(&self, t: AutomationTarget, tick: Tick) -> Option<f64> {
-        value_at(self.existing.get(&t)?, tick, self.stepped(t))
+        let frame = |k: Tick| self.tempo.tick_to_frame(k) as f64;
+        value_at(self.existing.get(&t)?, tick, self.stepped(t), &frame)
+    }
+
+    /// The frames of `t`'s existing points in `[from, to]`, and inside
+    /// each curved segment there the frames at which straight pieces stay
+    /// within [`TRIM_CURVE_TOL`] of the curve, so a Trim offset made at
+    /// them follows the curve instead of flattening it.
+    fn point_frames(&self, t: AutomationTarget, from: u64, to: u64) -> Vec<u64> {
+        let Some(p) = self.existing.get(&t) else {
+            return Vec::new();
+        };
+        let mut out: Vec<u64> = p
+            .iter()
+            .map(|(k, ..)| self.tempo.tick_to_frame(*k))
+            .collect();
+        if !self.stepped(t) {
+            for w in p.windows(2) {
+                let [(t0, v0, shape), (t1, v1, _)] = w else {
+                    continue;
+                };
+                if shape.is_straight() || !shape.ramps() {
+                    continue;
+                }
+                let (f0, f1) = (self.tempo.tick_to_frame(*t0), self.tempo.tick_to_frame(*t1));
+                if f1 <= f0 || f1 < from || f0 > to {
+                    continue;
+                }
+                let span = (v1 - v0).abs();
+                if span <= 0.0 {
+                    continue;
+                }
+                let len = (f1 - f0) as f64;
+                out.extend(
+                    shape
+                        .bake_xs(TRIM_CURVE_TOL / span)
+                        .into_iter()
+                        .map(|x| f0 + (x * len).round() as u64),
+                );
+            }
+        }
+        out.retain(|f| from <= *f && *f <= to);
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The writes `stamps` and `holds` make in the pass `marks` describe,
@@ -1362,14 +1470,8 @@ impl PassDoc {
     ) -> Vec<crate::autowrite::TargetWrite> {
         let stepped = |t: AutomationTarget| self.stepped(t);
         let existing = |t: AutomationTarget, f: u64| self.at_tick(t, self.tempo.frame_to_tick(f));
-        let existing_points = |t: AutomationTarget, from: u64, to: u64| -> Vec<u64> {
-            self.existing.get(&t).map_or_else(Vec::new, |p| {
-                p.iter()
-                    .map(|(k, _)| self.tempo.tick_to_frame(*k))
-                    .filter(|f| from <= *f && *f <= to)
-                    .collect()
-            })
-        };
+        let existing_points =
+            |t: AutomationTarget, from: u64, to: u64| self.point_frames(t, from, to);
         let fixed = |t: AutomationTarget| fixed_value(doc, t, self.params.get(&t));
         crate::autowrite::writes(&crate::autowrite::AutoCapture {
             marks,
@@ -1397,9 +1499,22 @@ impl PassDoc {
             self.at_tick(t, tick)
                 .unwrap_or_else(|| fixed_value(doc, t, self.params.get(&t)))
         };
+        let split = |t: AutomationTarget, tick: Tick| {
+            self.existing
+                .get(&t)
+                .and_then(|p| segment_at(p, tick, self.stepped(t)))
+        };
         let name =
             |t: AutomationTarget| lane_name(doc, t, self.params.get(&t).map(|p| p.name.as_str()));
-        crate::autowrite::to_model(writes, self.seq, &self.tempo, &outside, &name, &stepped)
+        crate::autowrite::to_model_split(
+            writes,
+            self.seq,
+            &self.tempo,
+            &outside,
+            &split,
+            &name,
+            &stepped,
+        )
     }
 }
 
@@ -1713,5 +1828,356 @@ mod tests {
             static_label(AutomationTarget::VcaFader(core_model::ids::VcaId(7))),
             "Set VCA"
         );
+    }
+}
+
+/// Live passes over curves (final review I2): what lies outside the pass
+/// stays as it was, and Trim offsets the curve instead of flattening it.
+#[cfg(test)]
+mod curve_pass_tests {
+    use super::*;
+    use crate::autowrite::TargetWrite;
+    use core_engine::gesture::GesturePhase;
+    use core_engine::schedule::{AutoDest, StripParam};
+    use core_model::command::{Command, EventCmd, SequenceCmd, apply};
+    use core_model::event::EventSpec;
+    use core_model::ids::LaneId;
+    use core_model::time::PPQ;
+
+    const S: SeqId = SeqId(0);
+    const BAR: i64 = 4 * PPQ;
+    const RATE: f64 = 48_000.0;
+    const EASE_IN: SegmentShape = SegmentShape::EaseIn { bend: 500 };
+
+    /// A song whose master `pan` eases in from `v0` at bar 1 to `v1` at
+    /// bar 9, and the target.
+    fn eased(v0: f64, v1: f64) -> (Document, AutomationTarget) {
+        shaped(EASE_IN, v0, v1)
+    }
+
+    /// A song whose master `pan` moves along `shape` from `v0` at bar 1
+    /// to `v1` at bar 9, and the target.
+    fn shaped(shape: SegmentShape, v0: f64, v1: f64) -> (Document, AutomationTarget) {
+        let d = apply(
+            &Document::new(),
+            &Command::Sequence(SequenceCmd::New { name: "S".into() }),
+        )
+        .unwrap()
+        .doc;
+        let t = AutomationTarget::StripPan(d.mixer().master());
+        let d = apply(
+            &d,
+            &Command::Event(EventCmd::Insert {
+                seq: S,
+                lane: LaneId(0),
+                events: vec![
+                    EventSpec::new(Tick(0), EventBody::automation_shaped(t, v0, shape)),
+                    EventSpec::new(Tick(8 * BAR), EventBody::automation(t, v1)),
+                ],
+            }),
+        )
+        .unwrap()
+        .doc;
+        (d, t)
+    }
+
+    fn pass(d: &Document) -> PassDoc {
+        PassDoc::read(0, d, S, RATE, std::iter::empty())
+    }
+
+    /// What plays for `t` at `tick` in `d`, as the engine plays it.
+    fn plays(d: &Document, t: AutomationTarget, tick: Tick) -> f64 {
+        pass(d).at_tick(t, tick).unwrap()
+    }
+
+    /// Lands `w` (Touch, Latch or Write: straight points) in `d`.
+    fn land(d: &Document, w: TargetWrite) -> Document {
+        let p = pass(d);
+        let mut d = d.clone();
+        for m in p.to_model(&d, &[w]) {
+            d = apply(&d, &Command::WriteAutomation(m)).unwrap().doc;
+        }
+        d
+    }
+
+    /// Review I2's example: Ease In over bars 1-9, a touch over bar 5.
+    fn touched() -> (Document, Document, AutomationTarget, Tick, Tick) {
+        let (before, t) = eased(0.0, 1.0);
+        let p = pass(&before);
+        let (a, b) = (Tick(4 * BAR), Tick(5 * BAR));
+        let w = TargetWrite {
+            target: t,
+            pass: 0,
+            points: vec![
+                (p.tempo.tick_to_frame(a), 0.9),
+                (p.tempo.tick_to_frame(b), 0.9),
+            ],
+        };
+        let after = land(&before, w);
+        (before, after, t, a, b)
+    }
+
+    #[test]
+    fn a_pass_leaves_the_curve_before_it_as_it_was() {
+        let (before, after, t, a, _) = touched();
+        // Bar 3 stays at 1/16 of the span (the review saw 1/8), within
+        // the bake tolerance: the split curve before the pass is baked.
+        let tol = core_model::shape::AUTOMATION_BAKE_TOL;
+        assert!((plays(&after, t, Tick(2 * BAR)) - 1.0 / 16.0).abs() <= tol);
+        for k in (0..a.0).step_by(397) {
+            let (was, now) = (plays(&before, t, Tick(k)), plays(&after, t, Tick(k)));
+            assert!((was - now).abs() <= tol, "tick {k}: {was} -> {now}");
+        }
+    }
+
+    #[test]
+    fn a_pass_ends_on_the_curve_and_bakes_the_rest_of_it() {
+        let (before, after, t, _, b) = touched();
+        let pts = existing(&after, S, t);
+        let edge = pts.iter().find(|p| p.0 == Tick(b.0 + 1)).copied().unwrap();
+        // The edge point lies on the curve; the rest of the split curve
+        // is straight points on it (a copied shape would stretch it).
+        assert!((edge.1 - plays(&before, t, edge.0)).abs() < 1e-9);
+        assert_eq!(edge.2, SegmentShape::Straight);
+        let tail: Vec<ExPoint> = pts
+            .iter()
+            .copied()
+            .filter(|p| p.0 > edge.0 && p.0 < Tick(8 * BAR))
+            .collect();
+        assert!(tail.len() > 2, "{tail:?}");
+        for p in &tail {
+            assert_eq!(p.2, SegmentShape::Straight);
+            assert!((p.1 - plays(&before, t, p.0)).abs() < 1e-9, "{p:?}");
+        }
+        // The end is unchanged, and the tail is not straightened.
+        let last = pts.last().copied().unwrap();
+        assert_eq!((last.0, last.1), (Tick(8 * BAR), 1.0));
+        let mid = Tick((edge.0.0 + last.0.0) / 2);
+        let chord = (edge.1 + last.1) / 2.0;
+        let (was, now) = (plays(&before, t, mid), plays(&after, t, mid));
+        assert!(was < chord - 0.03 && now < chord - 0.03, "not straightened");
+        assert!((was - now).abs() <= core_model::shape::AUTOMATION_BAKE_TOL);
+        // Everything inside the pass was replaced with straight points.
+        assert!(
+            pts.iter()
+                .filter(|p| p.0 < edge.0 && p.0 > Tick(0))
+                .all(|p| p.2 == SegmentShape::Straight)
+        );
+    }
+
+    /// Every tick of `t` before `a` and after `b`, sampled, plays in
+    /// `after` as in `before` within the bake tolerance (the span is 1).
+    fn outside_matches(before: &Document, after: &Document, t: AutomationTarget, a: Tick, b: Tick) {
+        let (pb, pa) = (pass(before), pass(after));
+        let ticks = (0..a.0 - 1).chain(b.0 + 2..=9 * BAR).step_by(61);
+        for k in ticks {
+            let (was, now) = (
+                pb.at_tick(t, Tick(k)).unwrap(),
+                pa.at_tick(t, Tick(k)).unwrap(),
+            );
+            assert!(
+                (was - now).abs() <= core_model::shape::AUTOMATION_BAKE_TOL + 1e-9,
+                "tick {k}: {was} -> {now}"
+            );
+        }
+    }
+
+    /// A touch over bars 4-5 of each curve, at bends 500 and 800, leaves
+    /// what plays before and after it as it was.
+    #[test]
+    fn a_touch_keeps_every_curve_outside_it() {
+        for bend in [500, 800] {
+            for shape in [
+                SegmentShape::EaseIn { bend },
+                SegmentShape::EaseOut { bend },
+                SegmentShape::SCurve { bend },
+            ] {
+                let (before, t) = shaped(shape, 0.0, 1.0);
+                let p = pass(&before);
+                let (a, b) = (Tick(3 * BAR), Tick(4 * BAR));
+                let w = TargetWrite {
+                    target: t,
+                    pass: 0,
+                    points: vec![
+                        (p.tempo.tick_to_frame(a), 0.9),
+                        (p.tempo.tick_to_frame(b), 0.9),
+                    ],
+                };
+                let after = land(&before, w);
+                outside_matches(&before, &after, t, a, b);
+                // Only the point that governed the split curve changed
+                // shape; the old end is as it was.
+                let pts = existing(&after, S, t);
+                assert_eq!(
+                    pts.first().map(|p| (p.0, p.1, p.2)),
+                    Some((Tick(0), 0.0, SegmentShape::Straight)),
+                    "{shape:?}"
+                );
+                assert_eq!(pts.last().map(|p| (p.0, p.1)), Some((Tick(8 * BAR), 1.0)));
+            }
+        }
+    }
+
+    /// Several writes of one target in one landing over a curve: W0 ends
+    /// on the curve's first point, W1 lies inside the curve, then W2 (a
+    /// later loop pass) lies between them. W2's bake must not swallow
+    /// W1, and what lies outside every write plays as before.
+    #[test]
+    fn a_later_write_bakes_around_an_earlier_one() {
+        let d = apply(
+            &Document::new(),
+            &Command::Sequence(SequenceCmd::New { name: "S".into() }),
+        )
+        .unwrap()
+        .doc;
+        let t = AutomationTarget::StripPan(d.mixer().master());
+        let ease = SegmentShape::EaseOut { bend: 500 };
+        let before = apply(
+            &d,
+            &Command::Event(EventCmd::Insert {
+                seq: S,
+                lane: LaneId(0),
+                events: vec![
+                    EventSpec::new(Tick(0), EventBody::automation(t, 0.5)),
+                    EventSpec::new(Tick(2 * BAR), EventBody::automation_shaped(t, 0.0, ease)),
+                    EventSpec::new(Tick(10 * BAR), EventBody::automation(t, 1.0)),
+                ],
+            }),
+        )
+        .unwrap()
+        .doc;
+        let p = pass(&before);
+        let write = |pass: usize, a: i64, b: i64, v: f64| TargetWrite {
+            target: t,
+            pass,
+            points: vec![
+                (p.tempo.tick_to_frame(Tick(a)), v),
+                (p.tempo.tick_to_frame(Tick(b)), v),
+            ],
+        };
+        let ws = [
+            write(0, BAR, 2 * BAR - 1, 0.3),
+            write(0, 6 * BAR, 7 * BAR, 0.8),
+            write(1, 3 * BAR, 4 * BAR, 0.2),
+        ];
+        let models = p.to_model(&before, &ws);
+        // W0's end edge falls on the curve's first point.
+        assert_eq!(models.first().map(|m| m.end), Some(Tick(2 * BAR)));
+        let mut after = before.clone();
+        for m in models {
+            after = apply(&after, &Command::WriteAutomation(m)).unwrap().doc;
+        }
+        // W1's recorded points survive.
+        let pts = existing(&after, S, t);
+        for k in [6 * BAR, 7 * BAR] {
+            assert!(
+                pts.iter().any(|q| q.0 == Tick(k) && q.1 == 0.8),
+                "W1's point at {k} went: {pts:?}"
+            );
+        }
+        // Outside every write it plays as before.
+        let pa = pass(&after);
+        let ticks = (0..BAR - 1)
+            .chain(2 * BAR + 1..3 * BAR - 1)
+            .chain(4 * BAR + 2..6 * BAR - 1)
+            .chain(7 * BAR + 2..=11 * BAR)
+            .step_by(61);
+        for k in ticks {
+            let (was, now) = (
+                p.at_tick(t, Tick(k)).unwrap(),
+                pa.at_tick(t, Tick(k)).unwrap(),
+            );
+            assert!(
+                (was - now).abs() <= core_model::shape::AUTOMATION_BAKE_TOL + 1e-9,
+                "tick {k}: {was} -> {now}"
+            );
+        }
+    }
+
+    /// Trim's writes over `[a, b]` of `t` in `d`, offset by `offset`.
+    fn trim_writes(
+        d: &Document,
+        t: AutomationTarget,
+        a: Tick,
+        b: Tick,
+        offset: f64,
+    ) -> Vec<TargetWrite> {
+        let p = pass(d);
+        let (a, b) = (p.tempo.tick_to_frame(a), p.tempo.tick_to_frame(b));
+        let dest = AutoDest::Strip(d.mixer().master(), StripParam::Pan);
+        let stamp = |run: u64, phase| Stamped {
+            dest,
+            run: i64::try_from(run).unwrap(),
+            phase,
+            tag: WriteMode::Trim.tag(),
+        };
+        let mut stamps = vec![stamp(
+            a,
+            GesturePhase::Touch(p.at_tick(t, p.tempo.frame_to_tick(a)).unwrap()),
+        )];
+        for r in (a..=b).step_by(4_800) {
+            stamps.push(stamp(r, GesturePhase::Offset(offset)));
+        }
+        stamps.push(stamp(b, GesturePhase::Release));
+        let marks = [Mark {
+            run: 0,
+            frame: 0,
+            wrap: false,
+            latency: 0,
+        }];
+        p.writes(
+            d,
+            &marks,
+            b + 48_000,
+            &stamps,
+            &[],
+            Thinning::Medium,
+            AutomationMode::Read,
+        )
+    }
+
+    /// A Trim over bars 4-5 of an S-curve leaves what plays outside it.
+    #[test]
+    fn a_trim_keeps_the_curve_outside_it() {
+        let shape = SegmentShape::SCurve { bend: 800 };
+        let (before, t) = shaped(shape, 0.0, 1.0);
+        let (a, b) = (Tick(3 * BAR), Tick(4 * BAR));
+        let ws = trim_writes(&before, t, a, b, 0.1);
+        assert_eq!(ws.len(), 1, "{ws:?}");
+        let mut after = before.clone();
+        for w in ws {
+            after = land(&after, w);
+        }
+        outside_matches(&before, &after, t, a, b);
+    }
+
+    #[test]
+    fn trim_offsets_a_curve_instead_of_flattening_it() {
+        let (d, t) = eased(0.1, 0.7);
+        let p = pass(&d);
+        let (a, b) = (
+            p.tempo.tick_to_frame(Tick(3 * BAR)),
+            p.tempo.tick_to_frame(Tick(6 * BAR)),
+        );
+        let w = trim_writes(&d, t, Tick(3 * BAR), Tick(6 * BAR), 0.1);
+        assert_eq!(w.len(), 1, "{w:?}");
+        let pts = &w[0].points;
+        assert!(pts.len() > 8, "the offset follows the curve: {pts:?}");
+        // Every written point is the curve plus the offset, and the
+        // straight line between them stays close to it.
+        let curve = |f: u64| p.at_tick(t, p.tempo.frame_to_tick(f)).unwrap();
+        for q in pts {
+            assert!((q.1 - (curve(q.0) + 0.1)).abs() < 1e-6, "{q:?}");
+        }
+        for f in (a..=b).step_by(997) {
+            let n = pts.partition_point(|q| q.0 <= f);
+            let (x, y) = (pts[n.saturating_sub(1)], pts[n.min(pts.len() - 1)]);
+            let line = if y.0 > x.0 {
+                x.1 + (y.1 - x.1) * (f - x.0) as f64 / (y.0 - x.0) as f64
+            } else {
+                x.1
+            };
+            assert!((line - (curve(f) + 0.1)).abs() < 0.002, "frame {f}");
+        }
     }
 }

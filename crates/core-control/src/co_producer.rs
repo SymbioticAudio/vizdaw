@@ -30,7 +30,7 @@ use std::path::{Component, Path, PathBuf};
 /// VCA commands, `registry::GROUP_IDS`, whose new group and new VCA preview
 /// only with `strips`; stems-import adds `track.set_instrument`; slice
 /// s88 adds the loop range's set and clear, then Insert Tempo Change and
-/// Insert Meter Change).
+/// Insert Meter Change; automation-curves adds `automation.set_shape`).
 pub const PREVIEWABLE: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -58,6 +58,7 @@ pub const PREVIEWABLE: &[&str] = &[
     "mixer.remove_bus",
     "track.set_instrument",
     "automation.write",
+    "automation.set_shape",
     "region.set_fade_shape",
     "destination.set_sound",
     "lane.set_output",

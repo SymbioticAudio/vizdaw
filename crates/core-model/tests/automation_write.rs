@@ -81,6 +81,8 @@ fn write(target: AutomationTarget, start: i64, end: i64, points: &[(i64, f64)]) 
         start: Tick(start),
         end: Tick(end),
         points: points.iter().map(|(t, v)| (Tick(*t), *v)).collect(),
+        shape: core_model::shape::SegmentShape::Straight,
+        end_shape: core_model::shape::SegmentShape::Straight,
         lane_name: "Kick fader Automation".into(),
     })
 }
@@ -94,7 +96,7 @@ fn insert(h: &mut History, target: AutomationTarget, ticks: &[i64]) {
             lane: LaneId(0),
             events: ticks
                 .iter()
-                .map(|t| EventSpec::new(Tick(*t), EventBody::Automation { target, value: 0.5 }))
+                .map(|t| EventSpec::new(Tick(*t), EventBody::automation(target, 0.5)))
                 .collect(),
         }),
     );
@@ -110,7 +112,9 @@ fn points(d: &Document, target: AutomationTarget) -> Vec<(i64, f64)> {
         .flat_map(|l| l.takes.iter())
         .flat_map(|t| t.events.values())
         .filter_map(|e| match e.body {
-            EventBody::Automation { target: t, value } if t == target => Some((e.tick.0, value)),
+            EventBody::Automation {
+                target: t, value, ..
+            } if t == target => Some((e.tick.0, value)),
             _ => None,
         })
         .collect();

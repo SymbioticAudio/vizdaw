@@ -25,11 +25,12 @@ use crate::IoError;
 use crate::midi_out;
 use crate::report::{ItemKind, Report};
 use core_model::automation::{AutomationTarget, FULL_SCALE, fader_db, switch_on};
-use core_model::document::{DestKind, Destination};
+use core_model::document::{DestKind, Destination, Document};
 use core_model::event::{Event, EventBody, FadeShape, LoopCount, PerNoteKind};
 use core_model::ids::{DestId, EventId, MediaId, VcaId};
 use core_model::meter::MeterMap;
 use core_model::query::{PathStep, ResolvedEvent, seq_length};
+use core_model::shape::SegmentShape;
 use core_model::time::{BarBeatUnit, Tick};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1233,11 +1234,8 @@ impl Arr<'_, '_, '_, '_, '_> {
         let l = self.l;
         let mut out: Vec<DpPoints> = Vec::new();
         let mut at: BTreeMap<String, usize> = BTreeMap::new();
-        for r in autos {
+        for (tick, target, value) in baked_autos(autos, &l.seq.tempo, l.doc) {
             self.ticker.tick()?;
-            let EventBody::Automation { target, value } = r.body else {
-                continue;
-            };
             match target {
                 AutomationTarget::StripSolo(_) => {
                     self.report
@@ -1251,7 +1249,7 @@ impl Arr<'_, '_, '_, '_, '_> {
                 }
                 // The VCA channel's volume.
                 AutomationTarget::VcaFader(v) => {
-                    self.vca_point(&mut out, &mut at, v, value, r.tick);
+                    self.vca_point(&mut out, &mut at, v, value, tick);
                     continue;
                 }
                 // Listed with the device (Task 4).
@@ -1305,7 +1303,7 @@ impl Arr<'_, '_, '_, '_, '_> {
                 | AutomationTarget::VelocityScale(_)
                 | AutomationTarget::VcaFader(_) => continue,
             };
-            self.point(&mut out, &mut at, param, unit, r.tick, v);
+            self.point(&mut out, &mut at, param, unit, tick, v);
         }
         Ok(out)
     }
@@ -1338,7 +1336,7 @@ impl Arr<'_, '_, '_, '_, '_> {
     /// use. What a muted reference use holds does not play.
     fn vca_curves(&mut self) -> Result<Vec<DpPoints>, IoError> {
         let l = self.l;
-        let mut moves: Vec<(Tick, VcaId, f64)> = Vec::new();
+        let mut moves: Vec<(Tick, VcaId, f64, SegmentShape)> = Vec::new();
         for lane in &l.vca_lanes {
             for r in l.played.get(&lane.id).map_or(&[][..], Vec::as_slice) {
                 self.ticker.tick()?;
@@ -1347,15 +1345,42 @@ impl Arr<'_, '_, '_, '_, '_> {
                 if let EventBody::Automation {
                     target: AutomationTarget::VcaFader(v),
                     value,
+                    shape,
                 } = r.body
                     && !in_muted_use
                 {
-                    moves.push((r.tick, v, value));
+                    moves.push((r.tick, v, value, shape));
                 }
             }
         }
         // Two tracks may move one VCA: its curve is in time order.
-        moves.sort_by_key(|(t, _, _)| *t);
+        moves.sort_by_key(|(t, _, _, _)| *t);
+        // With curves, each VCA's moves are baked into straight points.
+        let moves: Vec<(Tick, VcaId, f64)> = if moves.iter().all(|m| m.3.is_straight()) {
+            moves.into_iter().map(|(t, v, x, _)| (t, v, x)).collect()
+        } else {
+            let rate = f64::from(l.doc.settings().format.sample_rate.max(1));
+            let mut order: Vec<VcaId> = Vec::new();
+            let mut by: BTreeMap<VcaId, Vec<(Tick, f64, SegmentShape)>> = BTreeMap::new();
+            for (t, v, x, sh) in moves {
+                if !by.contains_key(&v) {
+                    order.push(v);
+                }
+                by.entry(v).or_default().push((t, x, sh));
+            }
+            let mut baked = Vec::new();
+            for v in order {
+                let pts = by.remove(&v).unwrap_or_default();
+                let b = crate::bake::bake_automation(
+                    &pts,
+                    &l.seq.tempo,
+                    rate,
+                    crate::bake::AUTOMATION_TOL,
+                );
+                baked.extend(b.into_iter().map(|(t, x)| (t, v, x)));
+            }
+            baked
+        };
         let mut out: Vec<DpPoints> = Vec::new();
         let mut at: BTreeMap<String, usize> = BTreeMap::new();
         for (tick, v, value) in moves {
@@ -1398,6 +1423,48 @@ impl Arr<'_, '_, '_, '_, '_> {
             self.points = self.points.saturating_add(1);
         }
     }
+}
+
+/// The automation of one track as straight points that play like its curves
+/// (what the file can hold). A track with no curves is as it was; with
+/// curves, each target's points are baked and listed together, the targets in
+/// order of first use.
+fn baked_autos(
+    autos: &[Ev<'_>],
+    tempo: &core_model::tempo::TempoMap,
+    doc: &Document,
+) -> Vec<(Tick, AutomationTarget, f64)> {
+    let rate = f64::from(doc.settings().format.sample_rate.max(1));
+    let mut order: Vec<AutomationTarget> = Vec::new();
+    let mut by: BTreeMap<AutomationTarget, Vec<(Tick, f64, SegmentShape)>> = BTreeMap::new();
+    let mut plain = Vec::new();
+    let mut curved = false;
+    for r in autos {
+        if let EventBody::Automation {
+            target,
+            value,
+            shape,
+            ..
+        } = r.body
+        {
+            curved |= !shape.is_straight();
+            plain.push((r.tick, target, value));
+            if !by.contains_key(&target) {
+                order.push(target);
+            }
+            by.entry(target).or_default().push((r.tick, value, shape));
+        }
+    }
+    if !curved {
+        return plain;
+    }
+    let mut out = Vec::new();
+    for t in order {
+        let pts = by.remove(&t).unwrap_or_default();
+        let baked = crate::bake::bake_automation(&pts, tempo, rate, crate::bake::AUTOMATION_TOL);
+        out.extend(baked.into_iter().map(|(tick, v)| (tick, t, v)));
+    }
+    out
 }
 
 /// Whether the `count` passes of `iter_len` from `lt` hold the same events

@@ -28,7 +28,7 @@ fn context() -> ListContext {
     info.tempo.push(TempoPointRow {
         tick: 16 * Q,
         bpm: 90.,
-        ramp: true,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
     });
     info.markers = vec![MarkerRow {
         tick: Q,
@@ -439,7 +439,7 @@ fn map_edits_the_core_would_reject_are_refused() {
     info2.tempo.push(TempoPointRow {
         tick: 8 * Q,
         bpm: 100.,
-        ramp: false,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
     });
     c.info = Some(info2);
     assert_eq!(
@@ -620,7 +620,11 @@ fn hostile_text_never_traps() {
 
 fn automation_event(id: u64, target: AutomationTargetRow, value: f64) -> EventRow {
     EventRow {
-        automation: Some(AutomationRow { target, value }),
+        automation: Some(AutomationRow {
+            target,
+            value,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
+        }),
         value: (value * f64::from(u32::MAX)).round() as i64,
         ..ev(id, 0, EventKindRow::Automation)
     }
@@ -669,6 +673,7 @@ fn typing_a_percent_replaces_the_value() {
             n.automation = Some(AutomationRow {
                 target: AutomationTargetRow::StripFader { strip: 1 },
                 value: 0.5,
+                shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
             });
             n.value = (0.5 * f64::from(u32::MAX)).round() as i64;
         })
@@ -688,6 +693,20 @@ fn typing_a_percent_replaces_the_value() {
     assert_eq!(
         commit("50", ListColumn::Data2, &bare),
         ListChange::Unchanged
+    );
+}
+
+#[test]
+fn typing_a_percent_keeps_the_curve_shape() {
+    use vizdaw_ffi::events::SegmentShapeRow;
+    let mut e = automation_event(4, AutomationTargetRow::StripFader { strip: 1 }, 0.25);
+    let a = e.automation.as_mut().unwrap();
+    a.shape = SegmentShapeRow::EaseOut { bend: 750 };
+    let row = event_row(e);
+    let n = replaced_row(commit("50", ListColumn::Data2, &row));
+    assert_eq!(
+        n.automation.map(|a| a.shape),
+        Some(SegmentShapeRow::EaseOut { bend: 750 })
     );
 }
 

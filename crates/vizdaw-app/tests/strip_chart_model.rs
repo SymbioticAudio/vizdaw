@@ -21,8 +21,10 @@ use vizdaw_app::strip_chart::{
 };
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::automation::PreviewPointRow;
-use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, LaneRef};
-use vizdaw_ffi::events::{AutomationRow, AutomationTargetRow as T, EventKindRow, EventRow};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, LaneRef, SequenceEdit};
+use vizdaw_ffi::events::{
+    AutomationRow, AutomationTargetRow as T, EventKindRow, EventRow, SegmentShapeRow, TempoPointRow,
+};
 use vizdaw_ffi::mixer::{BusRow, MixerSnapshot, StripKindRow, VcaRow};
 use vizdaw_ffi::modify::{ModifyRow, SelectModeRow};
 use vizdaw_ffi::selection::SelectionRow;
@@ -98,7 +100,11 @@ fn auto(t: T) -> StripLane {
 /// An automation point of `target` at `tick`.
 fn auto_row(id: u64, tick: i64, target: T, v: f64) -> EventRow {
     EventRow {
-        automation: Some(AutomationRow { target, value: v }),
+        automation: Some(AutomationRow {
+            target,
+            value: v,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
+        }),
         value: v32(v),
         duration: 0,
         ..EventRow::blank(id, tick, EventKindRow::Automation)
@@ -1300,4 +1306,115 @@ fn a_diagonal_oscillator_alternates_eighth_notes_within_the_drag() {
         ]
     );
     session.close().unwrap();
+}
+
+// MARK: Segment shapes
+
+/// Groove (track 30) holding `events`, shown in the pane's chart, with
+/// its session.
+fn groove_with(events: Vec<EventRow>) -> (Arc<FakeSession>, DocumentModel) {
+    let f = Arc::new(roll_fake());
+    f.set_events(3, 30, events);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.open_detail(
+        EditorTarget::Lane { seq: 3, lane: 30 },
+        Some(DetailEditorKind::StripChart),
+    );
+    f.clear_calls();
+    (f, m)
+}
+
+fn curved(mut e: EventRow, shape: SegmentShapeRow) -> EventRow {
+    e.automation.as_mut().unwrap().shape = shape;
+    e
+}
+
+#[test]
+fn strip_shape_menu_on_fader_segment() {
+    let fader = T::StripFader { strip: 1 };
+    let (_, m) = groove_with(vec![
+        curved(
+            auto_row(1, 0, fader, 0.2),
+            SegmentShapeRow::EaseIn { bend: 300 },
+        ),
+        auto_row(2, Q, fader, 0.8),
+    ]);
+    let row = auto(fader);
+    let menu = m.strip_shape_menu(PANE, row, pt(Q / 2, 0)).unwrap();
+    assert_eq!(menu.current, SegmentShapeRow::EaseIn { bend: 300 });
+    assert!(menu.enabled);
+    assert_eq!(menu.items.len(), 5);
+    // Before the first point and after the last there is no segment.
+    assert!(m.strip_shape_menu(PANE, row, pt(-5, 0)).is_none());
+    assert!(m.strip_shape_menu(PANE, row, pt(Q, 0)).is_none());
+    // A row with no segments.
+    assert!(
+        m.strip_shape_menu(PANE, StripLane::Velocity, pt(5, 0))
+            .is_none()
+    );
+
+    let mute = T::StripMute { strip: 1 };
+    let (_, m) = groove_with(vec![auto_row(1, 0, mute, 0.0), auto_row(2, Q, mute, 1.0)]);
+    let menu = m.strip_shape_menu(PANE, auto(mute), pt(5, 0)).unwrap();
+    assert!(!menu.enabled);
+}
+
+#[test]
+fn strip_set_shape_is_one_undo_step() {
+    let fader = T::StripFader { strip: 1 };
+    let (f, mut m) = groove_with(vec![auto_row(1, 0, fader, 0.2), auto_row(2, Q, fader, 0.8)]);
+    let shape = SegmentShapeRow::SCurve { bend: 500 };
+    assert!(m.strip_set_shape(PANE, auto(fader), pt(Q / 2, 0), shape));
+    assert_eq!(
+        f.edits(),
+        vec![EditCommand::Event {
+            edit: EventEdit::SetShape {
+                events: vec![1],
+                shape,
+            },
+        }]
+    );
+    assert!(m.gesture().is_none(), "one plain edit, no drag");
+    // Outside a segment nothing is sent.
+    assert!(!m.strip_set_shape(PANE, auto(fader), pt(Q * 2, 0), shape));
+    assert_eq!(f.edits().len(), 1);
+    // A row that cannot curve is refused.
+    let mute = T::StripMute { strip: 1 };
+    let (f, mut m) = groove_with(vec![auto_row(1, 0, mute, 0.0), auto_row(2, Q, mute, 1.0)]);
+    assert!(!m.strip_set_shape(PANE, auto(mute), pt(5, 0), shape));
+    assert!(f.edits().is_empty());
+}
+
+#[test]
+fn strip_set_shape_on_the_tempo_row_sends_the_whole_map() {
+    let (f, mut m) = groove_with(vec![]);
+    let shape = SegmentShapeRow::EaseOut { bend: 500 };
+    let info = m.sequence_info(3).unwrap().clone();
+    let first = info.tempo[0].tick;
+    // One tempo point has no segment; add a second through the session.
+    let mut two = info.tempo.clone();
+    two.push(TempoPointRow {
+        tick: 4 * Q,
+        bpm: 90.,
+        shape: SegmentShapeRow::Straight,
+    });
+    assert!(m.edit(EditCommand::Sequence {
+        edit: SequenceEdit::SetTempo {
+            seq: 3,
+            tempo: two.clone(),
+        },
+    }));
+    f.clear_calls();
+    assert!(m.strip_set_shape(PANE, StripLane::Tempo, pt(first + 1, 0), shape));
+    let mut want = two;
+    want[0].shape = shape;
+    assert_eq!(
+        f.edits().last(),
+        Some(&EditCommand::Sequence {
+            edit: SequenceEdit::SetTempo {
+                seq: 3,
+                tempo: want
+            },
+        })
+    );
 }

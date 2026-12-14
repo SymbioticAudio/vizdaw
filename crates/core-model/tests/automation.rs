@@ -15,7 +15,7 @@ use core_model::selection::ViewFilter;
 use core_model::time::Tick;
 
 fn auto(t: i64, target: AutomationTarget, value: f64) -> EventSpec {
-    EventSpec::new(Tick(t), EventBody::Automation { target, value })
+    EventSpec::new(Tick(t), EventBody::automation(target, value))
 }
 
 fn doc_with(events: Vec<EventSpec>) -> core_model::Result<Document> {
@@ -125,18 +125,15 @@ fn the_automation_rule_matches_its_target_only() {
 
 #[test]
 fn automation_serialises_as_an_appended_variant_and_round_trips() {
-    let body = EventBody::Automation {
-        target: AutomationTarget::StripFader(StripId(3)),
-        value: 0.5,
-    };
+    let body = EventBody::automation(AutomationTarget::StripFader(StripId(3)), 0.5);
     assert_eq!(
         serde_json::to_value(&body).unwrap(),
         serde_json::json!({"type": "automation", "target": {"strip_fader": 3}, "value": 0.5})
     );
-    let send = serde_json::to_value(EventBody::Automation {
-        target: AutomationTarget::SendLevel(StripId(3), SendIndex(2)),
-        value: 1.0,
-    })
+    let send = serde_json::to_value(EventBody::automation(
+        AutomationTarget::SendLevel(StripId(3), SendIndex(2)),
+        1.0,
+    ))
     .unwrap();
     assert_eq!(send["target"], serde_json::json!({"send_level": [3, 2]}));
     let d = doc_with(vec![auto(5, AutomationTarget::StripPan(StripId(1)), 0.75)]).unwrap();

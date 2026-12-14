@@ -59,26 +59,10 @@ fn doc(l: u32) -> (Document, SeqId) {
     let out = b.doc().lane(seq, lane).unwrap().audio_out.unwrap();
     let path = b.strip_of(StripKind::AudioPath(out)).unwrap();
     let mute = AutomationTarget::StripMute(path);
-    b.event(
-        seq,
-        lane,
-        0,
-        EventBody::Automation {
-            target: mute,
-            value: 0.0,
-        },
-    )
-    .unwrap();
-    b.event(
-        seq,
-        lane,
-        3 * Q,
-        EventBody::Automation {
-            target: mute,
-            value: 1.0,
-        },
-    )
-    .unwrap();
+    b.event(seq, lane, 0, EventBody::automation(mute, 0.0))
+        .unwrap();
+    b.event(seq, lane, 3 * Q, EventBody::automation(mute, 1.0))
+        .unwrap();
     (b.finish(), seq)
 }
 
@@ -241,16 +225,8 @@ fn each_point_cuts_once_on_a_latent_session() {
         }
         let fader = AutomationTarget::StripFader(synth);
         for (t, v) in [(0, 0.2), (Q / 4, 0.8), (Q / 2, 0.3), (3 * Q / 4, 0.6)] {
-            b.event(
-                seq,
-                notes,
-                t,
-                EventBody::Automation {
-                    target: fader,
-                    value: v,
-                },
-            )
-            .unwrap();
+            b.event(seq, notes, t, EventBody::automation(fader, v))
+                .unwrap();
         }
         let doc = b.finish();
         let count = Arc::new(AtomicU64::new(0));
@@ -301,26 +277,10 @@ fn seam_doc(l: u32) -> (Document, SeqId) {
     let out = b.doc().lane(seq, lane).unwrap().audio_out.unwrap();
     let path = b.strip_of(StripKind::AudioPath(out)).unwrap();
     let mute = AutomationTarget::StripMute(path);
-    b.event(
-        seq,
-        lane,
-        0,
-        EventBody::Automation {
-            target: mute,
-            value: 0.0,
-        },
-    )
-    .unwrap();
-    b.event(
-        seq,
-        lane,
-        7 * Q / 2,
-        EventBody::Automation {
-            target: mute,
-            value: 1.0,
-        },
-    )
-    .unwrap();
+    b.event(seq, lane, 0, EventBody::automation(mute, 0.0))
+        .unwrap();
+    b.event(seq, lane, 7 * Q / 2, EventBody::automation(mute, 1.0))
+        .unwrap();
     (b.finish(), seq)
 }
 
@@ -416,26 +376,10 @@ fn a_point_near_the_end_applies_while_the_end_plays_out() {
     let path = b.strip_of(StripKind::AudioPath(out)).unwrap();
     let mute = AutomationTarget::StripMute(path);
     // 2560 ticks are 4000 frames at 120 bpm.
-    b.event(
-        seq,
-        lane,
-        0,
-        EventBody::Automation {
-            target: mute,
-            value: 0.0,
-        },
-    )
-    .unwrap();
-    b.event(
-        seq,
-        lane,
-        8 * Q - 2560,
-        EventBody::Automation {
-            target: mute,
-            value: 1.0,
-        },
-    )
-    .unwrap();
+    b.event(seq, lane, 0, EventBody::automation(mute, 0.0))
+        .unwrap();
+    b.event(seq, lane, 8 * Q - 2560, EventBody::automation(mute, 1.0))
+        .unwrap();
     let d = b.finish();
     for leads in [true, false] {
         let left = render(&d, seq, leads, 400);
@@ -506,10 +450,7 @@ fn flat_lanes_do_not_cut_runs_at_the_loop_seam() {
                     seq,
                     notes,
                     t,
-                    EventBody::Automation {
-                        target: AutomationTarget::StripFader(bus),
-                        value: 0.5,
-                    },
+                    EventBody::automation(AutomationTarget::StripFader(bus), 0.5),
                 )
                 .unwrap();
             }
@@ -571,10 +512,7 @@ fn lanes_with_points_inside_the_loop_do_not_cut_at_a_flat_seam() {
                     seq,
                     notes,
                     t,
-                    EventBody::Automation {
-                        target: AutomationTarget::StripFader(bus),
-                        value: v,
-                    },
+                    EventBody::automation(AutomationTarget::StripFader(bus), v),
                 )
                 .unwrap();
             }

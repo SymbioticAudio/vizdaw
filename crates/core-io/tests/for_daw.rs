@@ -751,11 +751,10 @@ fn tempo_line_with_a_pickup() {
     // A tempo with decimals, and a padded pickup's meter.
     let mut d = small_doc();
     let seq = d.seq;
-    let tempo = core_model::tempo::TempoMap::new(vec![core_model::tempo::TempoPoint {
-        tick: Tick(0),
-        bpm: core_model::tempo::Bpm(97_250),
-        ramp: false,
-    }])
+    let tempo = core_model::tempo::TempoMap::new(vec![core_model::tempo::TempoPoint::hold(
+        Tick(0),
+        core_model::tempo::Bpm(97_250),
+    )])
     .unwrap();
     d.exec(Command::Sequence(SequenceCmd::SetTempo { seq, tempo }));
     d.start_offset(Q * 3 / 2);
@@ -956,7 +955,11 @@ fn the_tempo_line_matches_the_tempo_map_file() {
     let point = |t: i64, bpm: u32, ramp: bool| TempoPoint {
         tick: Tick(t),
         bpm: Bpm(bpm),
-        ramp,
+        shape: if ramp {
+            core_model::shape::SegmentShape::Straight
+        } else {
+            core_model::shape::SegmentShape::Hold
+        },
     };
     for (points, offset) in [
         // A ramp from the start: the file's first step, not bpm_at(0).

@@ -1219,22 +1219,11 @@ impl<'a> Ctx<'a> {
         for (t, bpm) in changes {
             match points.last_mut() {
                 Some(p) if p.tick.0 == t => p.bpm = bpm,
-                _ => points.push(TempoPoint {
-                    tick: Tick(t),
-                    bpm,
-                    ramp: false,
-                }),
+                _ => points.push(TempoPoint::hold(Tick(t), bpm)),
             }
         }
         if points.first().is_none_or(|p| p.tick != Tick::ZERO) {
-            points.insert(
-                0,
-                TempoPoint {
-                    tick: Tick::ZERO,
-                    bpm: Bpm::whole(120),
-                    ramp: false,
-                },
-            );
+            points.insert(0, TempoPoint::hold(Tick::ZERO, Bpm::whole(120)));
         }
         TempoMap::new(points).unwrap_or_default()
     }

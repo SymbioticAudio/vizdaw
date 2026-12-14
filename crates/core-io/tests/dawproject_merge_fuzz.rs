@@ -576,12 +576,8 @@ fn command_of(doc: &Document, seq: SeqId, e: &OurEdit) -> Option<Command> {
         }
         OurEdit::Tempo(bpm) => Command::Sequence(SequenceCmd::SetTempo {
             seq,
-            tempo: TempoMap::new(vec![TempoPoint {
-                tick: Tick(0),
-                bpm: Bpm(u32::from(*bpm) * 1000),
-                ramp: false,
-            }])
-            .ok()?,
+            tempo: TempoMap::new(vec![TempoPoint::hold(Tick(0), Bpm(u32::from(*bpm) * 1000))])
+                .ok()?,
         }),
         OurEdit::RemoveTrack(i) => Command::Lane(LaneCmd::Remove {
             seq,
@@ -914,7 +910,7 @@ fn held_in(theirs: &Theirs, merged: &Document, seq: SeqId, origin: i64) -> Proje
         TempoPoint {
             tick: Tick(0),
             bpm: Bpm((map.bpm_at(Tick(origin)) * 1000.0).round() as u32),
-            ramp: at.is_some_and(|p| p.ramp),
+            shape: at.map_or(core_model::shape::SegmentShape::Hold, |p| p.shape),
         },
     );
     let to = TempoMap::new(points).expect("a map");

@@ -388,7 +388,11 @@ fn the_stopped_readouts_are_the_shown_sequences() {
     let point = |bars: i64, bpm, ramp| TempoPointRow {
         tick: bars * 61_440,
         bpm,
-        ramp,
+        shape: if ramp {
+            vizdaw_ffi::events::SegmentShapeRow::Straight
+        } else {
+            vizdaw_ffi::events::SegmentShapeRow::Hold
+        },
     };
     info.tempo = vec![
         point(0, 98.5, false),

@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 
 use support::four_four;
 use vizdaw_app::list::{
-    Bend14, ListColumn, ListColumns, ListContext, ListFilter, ListInput, ListKind, ListLane,
-    ListRow, ListSource, ListText, Value7, Velocity7, build_rows, per_note_title,
+    Bend14, ListChange, ListColumn, ListColumns, ListContext, ListEdit, ListFilter, ListInput,
+    ListKind, ListLane, ListRow, ListSource, ListText, Value7, Velocity7, build_rows,
+    per_note_title,
 };
 use vizdaw_ffi::edit::{LaneRef, ViewFilterRow};
 use vizdaw_ffi::events::{
-    EventKindRow, EventRow, MarkerRow, MeterEntryRow, PerNoteKindRow, PerNotePoint, TempoPointRow,
-    TextKindRow,
+    AutomationRow, AutomationTargetRow, EventKindRow, EventRow, MarkerRow, MeterEntryRow,
+    PerNoteKindRow, PerNotePoint, SegmentShapeRow, TempoPointRow, TextKindRow,
 };
 
 const Q: i64 = 15_360;
@@ -31,7 +32,7 @@ fn context() -> ListContext {
     info.tempo.push(TempoPointRow {
         tick: 16 * Q,
         bpm: 90.,
-        ramp: true,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Straight,
     });
     info.markers = vec![MarkerRow {
         tick: Q,
@@ -153,7 +154,7 @@ fn optional_columns_and_the_lane_column() {
     use ListColumn::*;
     assert_eq!(
         ListColumns::default().visible(1),
-        [Position, Duration, Kind, Dest, Data1, Data2, Mute]
+        [Position, Duration, Kind, Dest, Data1, Data2, Shape, Mute]
     );
     let all = ListColumns {
         end: true,
@@ -164,7 +165,7 @@ fn optional_columns_and_the_lane_column() {
     assert_eq!(
         all.visible(2),
         [
-            Position, End, Duration, Kind, Lane, Dest, Data1, Data2, Release, Smpte, Mute
+            Position, End, Duration, Kind, Lane, Dest, Data1, Data2, Shape, Release, Smpte, Mute
         ]
     );
     let titles: Vec<_> = ListColumn::ALL.iter().map(|c| c.title()).collect();
@@ -179,6 +180,7 @@ fn optional_columns_and_the_lane_column() {
             "Destination",
             "Data 1",
             "Data 2",
+            "Shape",
             "Release",
             "SMPTE",
             "Mute"
@@ -599,4 +601,141 @@ fn an_old_filter_without_per_note_shows_per_note_rows() {
     assert_eq!(ids(&rows), ["e1", "p1.1", "p1.0", "p1.2", "e2"]);
     let none: ListFilter = serde_json::from_str("{}").unwrap();
     assert_eq!(ids(&per_note_rows(None, &none)).len(), 5);
+}
+
+fn auto_point(target: AutomationTargetRow, shape: SegmentShapeRow) -> ListRow {
+    ListRow::event_row(
+        LANE_A,
+        EventRow {
+            automation: Some(AutomationRow {
+                target,
+                value: 0.5,
+                shape,
+            }),
+            ..ev(9, 0, EventKindRow::Automation)
+        },
+    )
+}
+
+#[test]
+fn shape_column_shows_and_edits() {
+    let c = context();
+    let fader = AutomationTargetRow::StripFader { strip: 1 };
+    let shown = |s| ListText::cell(&auto_point(fader, s), ListColumn::Shape, &c);
+    assert_eq!(shown(SegmentShapeRow::Straight), "straight");
+    assert_eq!(shown(SegmentShapeRow::Hold), "hold");
+    assert_eq!(shown(SegmentShapeRow::EaseIn { bend: 500 }), "ease in 500");
+    assert_eq!(
+        shown(SegmentShapeRow::EaseOut { bend: 750 }),
+        "ease out 750"
+    );
+    assert_eq!(shown(SegmentShapeRow::SCurve { bend: 500 }), "s-curve 500");
+
+    let row = auto_point(fader, SegmentShapeRow::Straight);
+    assert!(ListText::editable(&row, ListColumn::Shape));
+    let change = ListEdit::commit("ease out 750", ListColumn::Shape, &row, &c).unwrap();
+    assert_eq!(
+        change,
+        ListChange::Edit(
+            vizdaw_ffi::edit::EditCommand::Event {
+                edit: vizdaw_ffi::edit::EventEdit::SetShape {
+                    events: vec![9],
+                    shape: SegmentShapeRow::EaseOut { bend: 750 },
+                },
+            },
+            0
+        )
+    );
+    // The bend is optional.
+    let change = ListEdit::commit("S-Curve", ListColumn::Shape, &row, &c).unwrap();
+    assert!(matches!(
+        change,
+        ListChange::Edit(
+            vizdaw_ffi::edit::EditCommand::Event {
+                edit: vizdaw_ffi::edit::EventEdit::SetShape {
+                    shape: SegmentShapeRow::SCurve { bend: 500 },
+                    ..
+                }
+            },
+            _
+        )
+    ));
+    assert!(ListEdit::commit("ease in 5000", ListColumn::Shape, &row, &c).is_err());
+    assert!(ListEdit::commit("wobbly", ListColumn::Shape, &row, &c).is_err());
+    assert_eq!(
+        ListEdit::commit("straight", ListColumn::Shape, &row, &c).unwrap(),
+        ListChange::Unchanged
+    );
+
+    // A mute row takes no curve; a stepped parameter is refused on commit.
+    let mute = auto_point(
+        AutomationTargetRow::StripMute { strip: 1 },
+        SegmentShapeRow::Hold,
+    );
+    assert!(!ListText::editable(&mute, ListColumn::Shape));
+    let param = AutomationTargetRow::PluginParam { slot: 2, param: 3 };
+    let mut stepped = context();
+    stepped.stepped_targets.insert(param);
+    let row = auto_point(param, SegmentShapeRow::Hold);
+    assert!(ListEdit::commit("straight", ListColumn::Shape, &row, &stepped).is_err());
+    assert!(ListEdit::commit("straight", ListColumn::Shape, &row, &c).is_ok());
+
+    // Other rows show nothing there and are not editable.
+    let note_row = || ListRow::event_row(LANE_A, ev(1, 0, EventKindRow::Note));
+    assert_eq!(ListText::cell(&note_row(), ListColumn::Shape, &c), "");
+    assert!(!ListText::editable(&note_row(), ListColumn::Shape));
+}
+
+#[test]
+fn tempo_rows_show_ramp_jump_or_the_curve() {
+    let c = context();
+    let info = c.info.clone().unwrap();
+    let at = |shape| {
+        ListRow::new(ListSource::Tempo {
+            index: 1,
+            point: TempoPointRow {
+                shape,
+                ..info.tempo[1]
+            },
+        })
+    };
+    let cells = |shape| {
+        let r = at(shape);
+        (
+            ListText::cell(&r, ListColumn::Data2, &c),
+            ListText::cell(&r, ListColumn::Shape, &c),
+        )
+    };
+    assert_eq!(
+        cells(SegmentShapeRow::Straight),
+        ("ramp".into(), "straight".into())
+    );
+    assert_eq!(cells(SegmentShapeRow::Hold), ("jump".into(), "hold".into()));
+    assert_eq!(
+        cells(SegmentShapeRow::EaseIn { bend: 500 }),
+        ("ease in 500".into(), "ease in 500".into())
+    );
+    assert!(ListText::editable(
+        &at(SegmentShapeRow::Hold),
+        ListColumn::Shape
+    ));
+    // The Shape cell sends the whole map.
+    let change = ListEdit::commit(
+        "s-curve 300",
+        ListColumn::Shape,
+        &at(SegmentShapeRow::Hold),
+        &c,
+    )
+    .unwrap();
+    let ListChange::Edit(
+        vizdaw_ffi::edit::EditCommand::Sequence {
+            edit: vizdaw_ffi::edit::SequenceEdit::SetTempo { tempo, .. },
+        },
+        _,
+    ) = change
+    else {
+        panic!("{change:?}");
+    };
+    assert_eq!(tempo.len(), info.tempo.len());
+    assert_eq!(tempo[1].shape, SegmentShapeRow::SCurve { bend: 300 });
 }

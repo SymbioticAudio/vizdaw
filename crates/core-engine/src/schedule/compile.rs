@@ -18,6 +18,7 @@ use core_model::event::EventBody;
 use core_model::ids::{DestId, MediaId, PluginInstanceId, SeqId};
 use core_model::query::{PathStep, flatten, seq_length};
 use core_model::selection::ViewFilter;
+use core_model::shape::SegmentShape;
 use core_model::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -164,11 +165,16 @@ pub fn compile(
 
     let flat: Vec<_> = flatten(doc, seq, None, &ViewFilter::default())?.collect();
     // Automation (Plan 4d Rulings 7-9): lanes for the renderer; velocity
-    // scale is applied to the note-ons below.
-    let mut raw: Vec<(AutoDest, u64, f64)> = Vec::new();
+    // scale is applied to the note-ons below (it ignores shapes).
+    let mut raw: Vec<(AutoDest, u64, f64, SegmentShape)> = Vec::new();
     let mut vscale: BTreeMap<DestId, Vec<(Tick, f64)>> = BTreeMap::new();
     for r in &flat {
-        let EventBody::Automation { target, value } = r.body else {
+        let EventBody::Automation {
+            target,
+            value,
+            shape,
+        } = r.body
+        else {
             continue;
         };
         if !target_exists(doc, target) {
@@ -182,7 +188,7 @@ pub fn compile(
             continue;
         }
         match (AutoDest::of(target), target) {
-            (Some(d), _) => raw.push((d, frame(r.tick), value)),
+            (Some(d), _) => raw.push((d, frame(r.tick), value, shape)),
             (None, AutomationTarget::VelocityScale(dest)) => {
                 vscale.entry(dest).or_default().push((r.tick, value));
             }

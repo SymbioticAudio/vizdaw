@@ -13,6 +13,7 @@
 )]
 
 pub mod aaf;
+mod bake;
 pub mod clip;
 pub mod dawproject;
 pub mod for_daw;

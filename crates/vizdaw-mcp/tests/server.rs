@@ -2815,7 +2815,7 @@ const STARTER_DESCRIPTION: &str = "Make a new untitled song set up in a style: t
 const NOTES_DESCRIPTION: &str = "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, to advise on the composer's part in chat. Co-Producer writes no notes. Changes nothing.";
 const AUTOMATION_DESCRIPTION: &str = "Show the automation curve you plan to write over the one that is there now, before writing it with automation.write through change. Values are in the target's own units: dB for fader and send, percent for pan (negative is left), 0 or 1 for mute and solo, and the plug-in's own range for a param. Changes nothing.";
 const RECIPES_DESCRIPTION: &str = "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves, synths for imported stems and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.";
-const CHANGE_ADDED: &str = "creative writes: automation points with automation.write. On Co-Producer's own tracks and buses these apply without asking.";
+const CHANGE_ADDED: &str = "creative writes: automation points with automation.write, and the curve shape of points already written with automation.set_shape. On Co-Producer's own tracks and buses these apply without asking.";
 const CREATIVE_INSTRUCTIONS: &str = "For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer writes no notes: for an arpeggio, a reharmonisation or a variation, read the notes with read_midi_notes and describe the idea in chat.";
 const RECIPE_NAMES: [&str; 8] = [
     "starter_project",
@@ -4254,4 +4254,15 @@ fn new_group_and_vca_tools_have_no_strips() {
     }
     m.ping_answers();
     assert!(app.seen().is_empty(), "no socket call: {:?}", app.seen());
+}
+
+/// The two arrange-view toggles are plain tools (class read); the shape
+/// command is not, it goes through `change`.
+#[test]
+fn lane_toggles_are_tools_and_set_shape_is_not() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = Mcp::spawn(d.path());
+    assert!(!tool_named(&mut m, "ui_tempo_lane").is_null());
+    assert!(!tool_named(&mut m, "ui_automation_lane").is_null());
+    assert!(tool_named(&mut m, "automation_set_shape").is_null());
 }

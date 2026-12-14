@@ -19,5 +19,6 @@ pub use model::{
 };
 pub use rows::{
     ListColumn, ListColumns, ListContext, ListFilter, ListInput, ListKind, ListLane, ListRow,
-    ListSource, ListText, TickAtSeconds, build_rows, per_note_title,
+    ListSource, ListText, ParsedShape, TickAtSeconds, build_rows, parse_shape, per_note_title,
+    shape_text,
 };

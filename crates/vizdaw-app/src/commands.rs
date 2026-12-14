@@ -72,7 +72,8 @@ pub const EDITOR_COMMANDS: &[&str] = &[
 ];
 
 /// The registry IDs of the View menu's commands `run` handles: the main
-/// views, the pane toggles, `ui.pane` and Editors › Audio Editor (⌘5;
+/// views, the pane toggles, `ui.pane`, the arrange view's tempo and
+/// automation lanes (key-only) and Editors › Audio Editor (⌘5;
 /// Swift `ViewCommands`, `M/ViewCommands.swift:16-17`).
 pub const VIEW_COMMANDS: &[&str] = &[
     "ui.view_arrange",
@@ -81,6 +82,8 @@ pub const VIEW_COMMANDS: &[&str] = &[
     "ui.toggle_bottom",
     "ui.toggle_right",
     "ui.pane",
+    "ui.tempo_lane",
+    "ui.automation_lane",
     "editors.audio_editor",
 ];
 
@@ -1452,7 +1455,14 @@ fn run_map_change(
             if t.seq == Some(seq) { t.tick } else { 0 }
         }
     };
-    if !doc.insert_map_change(kind, seq, tick, value) {
+    let shape = match args.iter().find(|(n, _)| n == "shape") {
+        None => None,
+        Some((_, ArgValue::Text(t))) => Some(t.clone()),
+        Some(_) => {
+            return Err(ControlError::params(id, "`shape` is text"));
+        }
+    };
+    if !doc.insert_map_change_shaped(kind, seq, tick, value, shape) {
         let message = doc.status().filter(|s| !s.is_empty());
         return Err(failed(message.unwrap_or(MAP_CHANGE_REFUSED)));
     }

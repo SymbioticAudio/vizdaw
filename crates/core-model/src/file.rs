@@ -1,6 +1,6 @@
 //! The `.vizdaw` package: `project.json`, `Media/` and `Autosave/`.
 //!
-//! `project.json` is `{ "format": "vizdaw-project", "version": 13,
+//! `project.json` is `{ "format": "vizdaw-project", "version": 14,
 //! "document": { … } }`. Loading migrates older versions step by step,
 //! refuses newer ones, rejects unknown fields and runs every integrity
 //! check. Saving writes a temporary file, syncs it, renames it over the old
@@ -28,7 +28,7 @@ use std::sync::Arc;
 /// The `format` tag.
 pub const FORMAT: &str = "vizdaw-project";
 /// The version this build writes.
-pub const VERSION: u64 = 13;
+pub const VERSION: u64 = 14;
 /// The oldest version this build can migrate from.
 pub const FIRST_VERSION: u64 = 1;
 /// The project file name inside a package.
@@ -51,6 +51,7 @@ pub const MIGRATIONS: &[Migration] = &[
     migrate_v10_to_v11,
     migrate_v11_to_v12,
     migrate_v12_to_v13,
+    migrate_v13_to_v14,
 ];
 
 /// The project rate a migrated project gets (5a Ruling 2): the most
@@ -75,6 +76,43 @@ fn fade_frames(tempo: &TempoMap, start: i64, ticks: i64, rate: f64) -> u64 {
     let e = tempo.tick_to_seconds(Tick(start.saturating_add(ticks.max(0))));
     // Float-to-int `as` saturates (and maps NaN to 0).
     ((e - s) * rate).round().max(0.0) as u64
+}
+
+/// Version 13 → 14 (automation curves): a tempo point's `ramp` flag becomes
+/// a `shape`, `"straight"` for true and `"hold"` for false. An automation
+/// event gains an optional `shape`, and one without it is straight, as it
+/// was, so those need nothing. The bump makes an older build refuse a
+/// version-14 song with its `NewerFormat` message rather than an
+/// unknown-field error.
+pub fn migrate_v13_to_v14(mut v: Value) -> Result<Value> {
+    let seqs = v
+        .get_mut("document")
+        .and_then(|d| d.get_mut("sequences"))
+        .and_then(Value::as_array_mut);
+    for s in seqs.into_iter().flatten() {
+        if let Some(t) = s.get_mut("tempo") {
+            tempo_ramps_to_shapes(t);
+        }
+    }
+    Ok(v)
+}
+
+/// Turns each `"ramp": bool` of a raw tempo map into a `"shape"`.
+fn tempo_ramps_to_shapes(tempo: &mut Value) {
+    let points = tempo.get_mut("points").and_then(Value::as_array_mut);
+    for p in points.into_iter().flatten() {
+        let Some(obj) = p.as_object_mut() else {
+            continue;
+        };
+        if let Some(ramp) = obj.remove("ramp") {
+            let shape = if ramp.as_bool().unwrap_or(false) {
+                "straight"
+            } else {
+                "hold"
+            };
+            obj.insert("shape".into(), Value::from(shape));
+        }
+    }
 }
 
 /// Version 12 → 13 (slice s88): a sequence gains an optional
@@ -215,7 +253,12 @@ pub fn migrate_v2_to_v3(mut v: Value) -> Result<Value> {
     if let Some(Value::Array(seqs)) = doc.get_mut("sequences") {
         for s in seqs.iter_mut() {
             let tempo: TempoMap = match s.get("tempo") {
-                Some(t) => serde_json::from_value(t.clone()).map_err(corrupt)?,
+                Some(t) => {
+                    // An old map has `ramp` flags; read it in the current form.
+                    let mut t = t.clone();
+                    tempo_ramps_to_shapes(&mut t);
+                    serde_json::from_value(t).map_err(corrupt)?
+                }
                 None => TempoMap::default(),
             };
             let Some(Value::Array(lanes)) = s.get_mut("lanes") else {

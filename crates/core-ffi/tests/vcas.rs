@@ -880,10 +880,7 @@ fn a_file_with_too_many_vcas_drops_the_lanes_of_those_left_out() {
             seq,
             lane,
             0,
-            EventBody::Automation {
-                target: AutomationTarget::VcaFader(VcaId(n)),
-                value: 0.5,
-            },
+            EventBody::automation(AutomationTarget::VcaFader(VcaId(n)), 0.5),
         )
         .unwrap();
     }
@@ -932,10 +929,7 @@ fn a_file_with_too_many_vcas_drops_the_lanes_of_those_left_out() {
         seq,
         lane,
         Q_TICKS,
-        EventBody::Automation {
-            target: AutomationTarget::VcaFader(VcaId(70)),
-            value: 0.25,
-        },
+        EventBody::automation(AutomationTarget::VcaFader(VcaId(70)), 0.25),
     )
     .unwrap();
     let doc = b.finish();

@@ -1347,7 +1347,7 @@ fn edit_curve(
             .into_iter()
             .flat_map(|tk| tk.events.values())
             .filter_map(|e| match e.body {
-                EventBody::Automation { target, value } if target == theirs => {
+                EventBody::Automation { target, value, .. } if target == theirs => {
                     Some((cx.to_ours(e.tick.0, shift), value))
                 }
                 _ => None,
@@ -1375,7 +1375,7 @@ fn curve_specs(target: AutomationTarget, points: &[(Tick, f64)]) -> Vec<EventSpe
             dest: None,
             group_channel: None,
             mute: false,
-            body: EventBody::Automation { target, value },
+            body: EventBody::automation(target, value),
         })
         .collect()
 }
@@ -1997,6 +1997,7 @@ fn send_curves_follow(h: &mut History, strip: StripId, index: usize) -> Result<b
             let EventBody::Automation {
                 target: AutomationTarget::SendLevel(on, i),
                 value,
+                shape,
             } = e.body
             else {
                 continue;
@@ -2009,10 +2010,11 @@ fn send_curves_follow(h: &mut History, strip: StripId, index: usize) -> Result<b
                 gone.push(e.id);
             } else {
                 let mut spec = e.spec();
-                spec.body = EventBody::Automation {
-                    target: AutomationTarget::SendLevel(on, SendIndex(i.0.saturating_sub(1))),
+                spec.body = EventBody::automation_shaped(
+                    AutomationTarget::SendLevel(on, SendIndex(i.0.saturating_sub(1))),
                     value,
-                };
+                    shape,
+                );
                 moved.push((e.id, spec));
             }
         }
@@ -2189,7 +2191,11 @@ fn maps(h: &mut History, cx: &Cx<'_>) -> Result<(), ModelError> {
             .map(|&(tick, bpm, ramp)| TempoPoint {
                 tick: cx.to_ours(tick, 0),
                 bpm: Bpm(bpm),
-                ramp,
+                shape: if ramp {
+                    core_model::shape::SegmentShape::Straight
+                } else {
+                    core_model::shape::SegmentShape::Hold
+                },
             })
             .collect();
         let tempo = TempoMap::new(points)?;

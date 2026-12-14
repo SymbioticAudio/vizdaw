@@ -15,10 +15,10 @@ const FOUR_FOUR: Meter = Meter { num: 4, den: 4 };
 const THREE_FOUR: Meter = Meter { num: 3, den: 4 };
 
 fn point(tick: i64, milli: u32, ramp: bool) -> TempoPoint {
-    TempoPoint {
-        tick: Tick(tick),
-        bpm: Bpm(milli),
-        ramp,
+    if ramp {
+        TempoPoint::straight(Tick(tick), Bpm(milli))
+    } else {
+        TempoPoint::hold(Tick(tick), Bpm(milli))
     }
 }
 

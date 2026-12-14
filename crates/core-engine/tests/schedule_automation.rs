@@ -26,7 +26,7 @@ fn compile_seq(doc: &Document, seq: SeqId) -> (Schedule, CompileReport) {
 }
 
 fn auto(t: i64, target: AutomationTarget, value: f64) -> EventSpec {
-    EventSpec::new(Tick(t), EventBody::Automation { target, value })
+    EventSpec::new(Tick(t), EventBody::automation(target, value))
 }
 
 #[test]

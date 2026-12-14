@@ -2111,6 +2111,7 @@ pub fn result_json(r: &ControlResult) -> Value {
             "unit": row.unit, "min": row.min, "max": row.max,
             "start_bar": row.start_bar, "end_bar": row.end_bar,
             "points": row.points.iter().map(|p| json!([p.tick, p.value])).collect::<Vec<_>>(),
+            "shapes": row.points.iter().map(|p| json!(p.shape)).collect::<Vec<_>>(),
             "truncated": row.truncated,
         }),
         ControlResult::CoProducerStarter { doc, window, row } => json!({

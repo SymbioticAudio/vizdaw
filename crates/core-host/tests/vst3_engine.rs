@@ -345,10 +345,7 @@ fn automated(
         .map(|(t, v)| {
             EventSpec::new(
                 Tick(*t),
-                EventBody::Automation {
-                    target: AutomationTarget::PluginParam(id, param),
-                    value: *v,
-                },
+                EventBody::automation(AutomationTarget::PluginParam(id, param), *v),
             )
         })
         .collect();

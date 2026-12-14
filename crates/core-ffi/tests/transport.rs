@@ -698,10 +698,7 @@ fn a_device_rebuild_while_stopped_keeps_the_automated_fader() {
         auto,
         vec![EventSpec::new(
             Tick(0),
-            EventBody::Automation {
-                target,
-                value: fader_norm(-12.0),
-            },
+            EventBody::automation(target, fader_norm(-12.0)),
         )],
     )
     .unwrap();

@@ -36,7 +36,7 @@ fn song(points: impl Fn(StripId) -> Vec<(i64, AutomationTarget, f64)>) -> Song {
     let auto = b.lane(seq, "Auto", None).unwrap();
     let specs: Vec<EventSpec> = points(synth)
         .into_iter()
-        .map(|(t, target, value)| EventSpec::new(Tick(t), EventBody::Automation { target, value }))
+        .map(|(t, target, value)| EventSpec::new(Tick(t), EventBody::automation(target, value)))
         .collect();
     if !specs.is_empty() {
         b.events(seq, auto, specs).unwrap();
@@ -440,8 +440,8 @@ fn a_plugin_parameter_ramp_is_sent_every_32_frames_until_it_holds() {
         s.seq,
         auto,
         vec![
-            EventSpec::new(Tick(0), EventBody::Automation { target, value: 0.0 }),
-            EventSpec::new(Tick(Q), EventBody::Automation { target, value: 1.0 }),
+            EventSpec::new(Tick(0), EventBody::automation(target, 0.0)),
+            EventSpec::new(Tick(Q), EventBody::automation(target, 1.0)),
         ],
     )
     .unwrap();
@@ -597,15 +597,7 @@ fn a_run_missing_its_deadline_skips_the_rest_of_its_block() {
         auto,
         [(0, low), (Q, low), (Q + 128, fader_norm(0.0))]
             .into_iter()
-            .map(|(t, value)| {
-                EventSpec::new(
-                    Tick(t),
-                    EventBody::Automation {
-                        target: fader,
-                        value,
-                    },
-                )
-            })
+            .map(|(t, value)| EventSpec::new(Tick(t), EventBody::automation(fader, value)))
             .collect(),
     )
     .unwrap();
@@ -734,8 +726,8 @@ fn a_value_the_plugin_refused_is_sent_again() {
         s.seq,
         auto,
         vec![
-            EventSpec::new(Tick(0), EventBody::Automation { target, value: 0.0 }),
-            EventSpec::new(Tick(Q), EventBody::Automation { target, value: 1.0 }),
+            EventSpec::new(Tick(0), EventBody::automation(target, 0.0)),
+            EventSpec::new(Tick(Q), EventBody::automation(target, 1.0)),
         ],
     )
     .unwrap();
@@ -837,10 +829,7 @@ fn vca_song(mode: AutomationMode, points: &[(i64, f64)]) -> (Song, VcaId) {
         .map(|&(t, value)| {
             EventSpec::new(
                 Tick(t),
-                EventBody::Automation {
-                    target: AutomationTarget::VcaFader(vca),
-                    value,
-                },
+                EventBody::automation(AutomationTarget::VcaFader(vca), value),
             )
         })
         .collect();

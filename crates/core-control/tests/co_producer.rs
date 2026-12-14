@@ -66,6 +66,9 @@ const READ: &[&str] = &[
     "transport.loop",
     "transport.scrub",
     "file.interchange_report",
+    // View toggles of the arrange window: nothing in the song changes.
+    "ui.tempo_lane",
+    "ui.automation_lane",
 ];
 const ADD: &[&str] = &[
     "track.new_audio",
@@ -140,6 +143,7 @@ const CHANGE: &[&str] = &[
     "mixer.set_param",
     "track.set_instrument",
     "automation.write",
+    "automation.set_shape",
     "mixer.rename_group",
     "mixer.set_group_colour",
     "mixer.add_to_group",
@@ -225,8 +229,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        245 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands"
+        248 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -1733,6 +1737,7 @@ fn chore_commands_have_their_class() {
             "mixer.remove_bus",
             "track.set_instrument",
             "automation.write",
+            "automation.set_shape",
             "region.set_fade_shape",
             "destination.set_sound",
             "lane.set_output",
@@ -2890,7 +2895,10 @@ fn fade() -> Value {
 
 #[test]
 fn creative_commands_have_their_class() {
-    assert_eq!(registry::CREATIVE_IDS, &["automation.write"]);
+    assert_eq!(
+        registry::CREATIVE_IDS,
+        &["automation.write", "automation.set_shape"]
+    );
     let c = registry::find("automation.write").unwrap();
     assert_eq!(c.class, Class::Change);
     assert_eq!(c.title, "Write Automation");
@@ -2901,8 +2909,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        47,
-        "8e adds automation.write; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change"
+        48,
+        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]
@@ -2919,7 +2927,10 @@ fn creative_commands_have_their_class() {
 #[test]
 fn co_producer_writes_no_notes() {
     // Owner, 2026-11-16: no Co-Producer notes in 1.0.
-    assert_eq!(registry::CREATIVE_IDS, &["automation.write"]);
+    assert_eq!(
+        registry::CREATIVE_IDS,
+        &["automation.write", "automation.set_shape"]
+    );
     for id in ["midi.new_part", "midi.add_notes"] {
         assert!(registry::find(id).is_none(), "{id} is registered");
         assert!(!PREVIEWABLE.contains(&id), "{id}");
@@ -2979,6 +2990,28 @@ fn creative_changes_only_through_a_preview() {
             "{target}"
         );
     }
+}
+
+#[test]
+fn automation_write_shape_arg() {
+    let ok = |shape: Option<&str>| {
+        let p = match shape {
+            Some(n) => with(&fade(), "shape", json!(n)),
+            None => fade(),
+        };
+        preview(json!([{"id": "automation.write", "params": p}]))
+    };
+    assert_eq!(ok(None), Ok(()));
+    for name in ["straight", "hold", "ease_in", "ease_out", "s_curve"] {
+        assert_eq!(ok(Some(name)), Ok(()), "{name}");
+    }
+    let e = ok(Some("wobbly")).unwrap_err();
+    assert!(
+        e.message
+            .contains("`shape` must be straight, hold, ease_in, ease_out or s_curve"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
@@ -3927,7 +3960,11 @@ fn insert_commands_preview_with_a_sequence_and_a_tick() {
         assert!(c.menu_item && c.document, "{id}");
         assert_eq!(c.shortcut, None, "{id}");
         let names: Vec<(&str, bool)> = c.params.iter().map(|p| (p.name, p.required)).collect();
-        assert_eq!(names, [("seq", false), ("tick", false), (value, false)]);
+        let mut want = vec![("seq", false), ("tick", false), (value, false)];
+        if id == TEMPO {
+            want.push(("shape", false));
+        }
+        assert_eq!(names, want);
         assert!(PREVIEWABLE.contains(&id), "{id}");
     }
     // Right after Clear Loop Range's group, in this order.
@@ -4049,5 +4086,176 @@ fn windows_paths_are_normal_with_either_separator() {
     }
     for p in ["C:\\a\\", "C:/a/", "C:\\a\\.", "C:\\a\\\\b", "C:/a//b"] {
         assert!(!is_normal(Path::new(p)), "{p}");
+    }
+}
+
+/// A valid `automation.set_shape`: the fade's range and target, one shape.
+fn set_shape() -> Value {
+    json!({"seq": 1, "target": "fader:3", "start": 0, "end": 61440, "shape": "s_curve"})
+}
+
+/// `automation.set_shape` is creative: it reaches Co-Producer only through
+/// a preview and the composer's yes, as `automation.write` does.
+#[test]
+fn set_shape_goes_through_a_preview() {
+    let c = registry::find("automation.set_shape").unwrap();
+    assert_eq!(c.class, Class::Change);
+    assert_eq!(c.title, "Set Curve Shape");
+    assert!(!c.menu_item, "key-only");
+    assert!(registry::CREATIVE_IDS.contains(&"automation.set_shape"));
+    assert!(PREVIEWABLE.contains(&"automation.set_shape"));
+    let m = assert_code(
+        "command.run",
+        run("automation.set_shape", set_shape()),
+        ErrorCode::NotAllowed,
+    );
+    assert_eq!(
+        m,
+        "automation.set_shape changes your work: preview it with co_producer.preview and apply it with the composer's yes."
+    );
+    let plan = json!([{"id": "automation.set_shape", "params": set_shape()}]);
+    assert_eq!(preview(plan.clone()), Ok(()));
+    assert_eq!(
+        gate(
+            "co_producer.apply",
+            json!({"token": "0123456789abcdef0123456789abcdef", "commands": plan})
+        ),
+        Ok(())
+    );
+    for name in ["straight", "hold", "ease_in", "ease_out", "s_curve"] {
+        let p = with(&set_shape(), "shape", json!(name));
+        assert_eq!(
+            preview(json!([{"id": "automation.set_shape", "params": p}])),
+            Ok(()),
+            "{name}"
+        );
+    }
+    for target in ["pan:3", "mute:3", "solo:3", "send:3:1", "param:9:4"] {
+        let p = with(&set_shape(), "target", json!(target));
+        assert_eq!(
+            preview(json!([{"id": "automation.set_shape", "params": p}])),
+            Ok(()),
+            "{target}"
+        );
+    }
+    // The shape is required and checked; so are the range and the target.
+    let wobbly = with(&set_shape(), "shape", json!("wobbly"));
+    let e = preview(json!([{"id": "automation.set_shape", "params": wobbly}])).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    assert!(
+        e.message
+            .contains("`shape` must be straight, hold, ease_in, ease_out or s_curve"),
+        "{}",
+        e.message
+    );
+    all_invalid(
+        "automation.set_shape",
+        &[
+            with(&set_shape(), "shape", Value::Null),
+            with(&set_shape(), "start", Value::Null),
+            with(&set_shape(), "end", json!(0)),
+            with(&set_shape(), "target", json!("velocity:3")),
+            with(&set_shape(), "target", json!("vca:3")),
+            with(&set_shape(), "points", json!("0:0")),
+        ],
+    );
+}
+
+/// Insert Tempo Change's `shape` goes through the same preview.
+#[test]
+fn insert_tempo_shape_goes_through_a_preview() {
+    let tempo = json!({"seq": 0, "tick": 61_440, "bpm": "90", "shape": "ease_out"});
+    let plan = json!([{"id": "transport.insert_tempo", "params": tempo}]);
+    assert_eq!(preview(plan.clone()), Ok(()));
+    assert_code(
+        "command.run",
+        run("transport.insert_tempo", tempo.clone()),
+        ErrorCode::NotAllowed,
+    );
+    for name in ["straight", "hold", "ease_in", "ease_out", "s_curve"] {
+        let p = with(&tempo, "shape", json!(name));
+        assert_eq!(
+            preview(json!([{"id": "transport.insert_tempo", "params": p}])),
+            Ok(()),
+            "{name}"
+        );
+    }
+    all_invalid(
+        "transport.insert_tempo",
+        &[
+            with(&tempo, "shape", json!("wobbly")),
+            with(&tempo, "shape", json!(3)),
+        ],
+    );
+    // A meter change has no segment to shape.
+    all_invalid(
+        "transport.insert_meter",
+        &[json!({"seq": 0, "tick": 61_440, "meter": "3/4", "shape": "hold"})],
+    );
+}
+
+/// The two lane toggles run with `command.run` and no preview: they only
+/// change what the arrange window shows. Nothing else in `ui.*` gets that.
+#[test]
+fn lane_toggles_run_without_a_preview() {
+    let ok = |id: &str, params: Value| {
+        assert_eq!(
+            gate("command.run", run(id, params.clone())),
+            Ok(()),
+            "{id} {params}"
+        );
+    };
+    ok("ui.tempo_lane", json!({}));
+    ok("ui.tempo_lane", json!({"on": true}));
+    ok("ui.tempo_lane", json!({"on": false}));
+    let lane = json!({"track": 4, "target": "fader:3"});
+    ok("ui.automation_lane", lane.clone());
+    ok("ui.automation_lane", with(&lane, "on", json!(true)));
+    ok("ui.automation_lane", with(&lane, "on", json!(false)));
+    for target in ["pan:3", "mute:3", "solo:3", "send:3:1", "param:9:4"] {
+        ok("ui.automation_lane", with(&lane, "target", json!(target)));
+    }
+    // Checked like every call: bad params are refused, not run.
+    for (id, params) in [
+        ("ui.tempo_lane", json!({"on": "yes"})),
+        ("ui.tempo_lane", json!({"track": 1})),
+        ("ui.automation_lane", with(&lane, "target", Value::Null)),
+        ("ui.automation_lane", with(&lane, "track", Value::Null)),
+        (
+            "ui.automation_lane",
+            with(&lane, "target", json!("velocity:3")),
+        ),
+        (
+            "ui.automation_lane",
+            with(&lane, "target", json!("fader:x")),
+        ),
+        ("ui.automation_lane", with(&lane, "track", json!(-1))),
+    ] {
+        assert_code("command.run", run(id, params), ErrorCode::InvalidParams);
+    }
+    // They need no preview, and a plan has no place for them.
+    for (id, params) in [
+        ("ui.tempo_lane", json!({"on": true})),
+        ("ui.automation_lane", lane.clone()),
+    ] {
+        assert!(!PREVIEWABLE.contains(&id), "{id}");
+        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed, "{id}");
+        assert_eq!(registry::find(id).unwrap().class, Class::Read);
+    }
+    // Every other ui.* command stays refused: only these two are let through.
+    let open: Vec<&str> = COMMANDS
+        .iter()
+        .filter(|c| c.id.starts_with("ui.") && c.class != Class::Refused)
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(open, ["ui.tempo_lane", "ui.automation_lane"]);
+    for id in [
+        "ui.view_arrange",
+        "ui.view_mix",
+        "ui.toggle_left",
+        "ui.toggle_right",
+    ] {
+        assert_code("command.run", run(id, json!({})), ErrorCode::NotAllowed);
     }
 }

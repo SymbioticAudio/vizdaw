@@ -1740,6 +1740,68 @@ fn a_loop_range_previews_as_its_sequences_item() {
     s.close().unwrap();
 }
 
+/// `transport.insert_tempo`'s `shape` is the shape of the segment from the
+/// new point to the next; without one the point holds, as before.
+#[test]
+fn insert_tempo_with_shape() {
+    const BAR: u64 = 61_440;
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, pkg) = saved(dir.path());
+    let seq = first_seq(&s);
+    let shape_at = |tick: i64| {
+        let d = core_model::file::from_json(&s.debug_document_json()).unwrap();
+        let q = d.sequence(core_model::ids::SeqId(seq)).unwrap();
+        q.tempo
+            .points()
+            .iter()
+            .find(|p| p.tick.0 == tick)
+            .map(|p| p.shape)
+    };
+    use core_model::shape::SegmentShape as Sh;
+    for (shape, want) in [
+        (Some("ease_out"), Sh::EaseOut { bend: 500 }),
+        (Some("s_curve"), Sh::SCurve { bend: 500 }),
+        (Some("straight"), Sh::Straight),
+        (None, Sh::Hold),
+    ] {
+        let mut args = vec![int("seq", seq), int("tick", 2 * BAR), text("bpm", "90")];
+        if let Some(n) = shape {
+            args.push(text("shape", n));
+        }
+        let plan = planned("transport.insert_tempo", args);
+        let before = s.debug_document_json();
+        s.co_producer_begin("curved tempo".into()).unwrap();
+        let p = preview(&s, &pkg, vec![plan.clone()]);
+        assert!(!p.items.is_empty(), "{shape:?}");
+        s.co_producer_enter(STAMP.into()).unwrap();
+        let ran = s
+            .co_producer_take(p.token, vec![plan.clone()], CoProducerApproval::Sheet)
+            .and_then(|()| s.run_chore(plan.id.clone(), plan.args.clone()));
+        s.co_producer_leave();
+        ran.unwrap();
+        s.co_producer_end().unwrap();
+        assert_eq!(shape_at(2 * BAR as i64), Some(want), "{shape:?}");
+        s.undo().unwrap();
+        assert_eq!(s.debug_document_json(), before, "{shape:?}: one undo step");
+    }
+    // An unknown shape is refused before anything changes.
+    let before = s.debug_document_json();
+    let e = s
+        .co_producer_preview(vec![planned(
+            "transport.insert_tempo",
+            vec![
+                int("seq", seq),
+                int("tick", 2 * BAR),
+                text("shape", "wobbly"),
+            ],
+        )])
+        .unwrap_err();
+    assert!(message(e).contains("`shape` must be straight, hold"));
+    assert_eq!(s.debug_document_json(), before);
+    s.close().unwrap();
+}
+
 /// Slice s88 Task 10b: the core previews Insert Tempo Change and Insert
 /// Meter Change on its clone through the chore's own command, and the
 /// apply is one undo step.

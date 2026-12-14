@@ -25,7 +25,7 @@ fn fader(d: &Document) -> AutomationTarget {
 }
 
 fn point(t: i64, target: AutomationTarget, v: f64) -> EventSpec {
-    EventSpec::new(Tick(t), EventBody::Automation { target, value: v })
+    EventSpec::new(Tick(t), EventBody::automation(target, v))
 }
 
 /// Sequence 0 with lanes A (0, a note), B (1, the master fader at 0 and
@@ -82,6 +82,8 @@ fn write(d: &Document, start: i64, end: i64, points: &[(i64, f64)]) -> Automatio
         start: Tick(start),
         end: Tick(end),
         points: points.iter().map(|(t, v)| (Tick(*t), *v)).collect(),
+        shape: core_model::shape::SegmentShape::Straight,
+        end_shape: core_model::shape::SegmentShape::Straight,
         lane_name: "Master Fader".into(),
     }
 }
@@ -276,6 +278,8 @@ fn bad_writes_refuse_the_whole_pass() {
         .collect();
     cases.push((w, "automation.points"));
     let mut w = AutomationWrite {
+        shape: core_model::shape::SegmentShape::Straight,
+        end_shape: core_model::shape::SegmentShape::Straight,
         lane_name: "  ".into(),
         ..good.clone()
     };

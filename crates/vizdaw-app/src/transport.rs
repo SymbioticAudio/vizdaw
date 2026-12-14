@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::events::{MeterEntryRow, TempoPointRow};
+use vizdaw_ffi::events::{MeterEntryRow, SegmentShapeRow, TempoPointRow};
 use vizdaw_ffi::snapshot::TransportState;
 
 use core_control::{ControlError, ErrorCode};
@@ -256,7 +256,7 @@ fn bpm_at(points: &[TempoPointRow], tick: i64) -> Option<f64> {
     let i = next.unwrap_or(points.len()).max(1) - 1;
     let p = points.get(i)?;
     Some(match next.and_then(|n| points.get(n)) {
-        Some(n) if p.ramp && tick >= p.tick => {
+        Some(n) if p.shape != SegmentShapeRow::Hold && tick >= p.tick => {
             p.bpm + (n.bpm - p.bpm) * (tick - p.tick) as f64 / (n.tick - p.tick) as f64
         }
         _ => p.bpm,

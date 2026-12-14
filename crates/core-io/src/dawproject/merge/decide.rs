@@ -439,7 +439,7 @@ fn held(
         TempoPoint {
             tick: Tick(0),
             bpm,
-            ramp: held_at.is_some_and(|p| p.ramp),
+            shape: held_at.map_or(core_model::shape::SegmentShape::Hold, |p| p.shape),
         },
     );
     let Ok(to) = TempoMap::new(points) else {

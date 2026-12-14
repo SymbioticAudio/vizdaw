@@ -49,6 +49,9 @@ pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
     if let Some(main) = main_of(id) {
         return v.main == main;
     }
+    if id == "ui.tempo_lane" {
+        return doc.tempo_lane_shown();
+    }
     side_of(id).is_some_and(|side| v.current().pane(side).shown)
 }
 
@@ -65,6 +68,14 @@ pub(crate) fn run(
         return run_pane(args, doc);
     }
     check_names(id, args)?;
+    if id == "ui.tempo_lane" {
+        let on = on_flag(id, args)?.unwrap_or(!doc.tempo_lane_shown());
+        doc.set_tempo_lane_shown(on);
+        return Ok(ran(doc));
+    }
+    if id == "ui.automation_lane" {
+        return run_automation_lane(args, doc);
+    }
     if let Some(main) = main_of(id) {
         if doc.layout().views.main != main {
             doc.end_pane_edits();
@@ -109,6 +120,39 @@ fn invalid(message: impl Into<String>) -> ControlError {
 
 fn text<'a>(args: &'a [(String, ArgValue)], name: &str) -> Option<&'a ArgValue> {
     args.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+}
+
+/// `ui.automation_lane`: shows, hides or (no `on`) flips the lane of
+/// `track` that shows `target`, in the sequence the arrange view shows.
+fn run_automation_lane(
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    let id = "ui.automation_lane";
+    let track = match text(args, "track") {
+        Some(ArgValue::Int(i)) if *i >= 0 => *i as u64,
+        _ => return Err(invalid("ui.automation_lane: give `track`, a whole number")),
+    };
+    let target = match text(args, "target") {
+        Some(ArgValue::Text(t)) => vizdaw_ffi::automation::parse_automation_target(t.clone()),
+        _ => None,
+    }
+    .ok_or_else(|| invalid("ui.automation_lane: `target` is not a target"))?;
+    let on = on_flag(id, args)?;
+    let Some(seq) = doc.selected_seq() else {
+        return Err(ControlError::new(
+            ErrorCode::Unavailable,
+            "There is no sequence shown.",
+        ));
+    };
+    let shown = doc.arrange_lane_shows(seq, track, target);
+    if on.unwrap_or(!shown) {
+        doc.show_arrange_lane(seq, track, target)
+            .map_err(|m| ControlError::new(ErrorCode::Unavailable, m))?;
+    } else {
+        doc.hide_arrange_lane(seq, track, target);
+    }
+    Ok(ran(doc))
 }
 
 /// `ui.pane`: every argument is checked before anything changes; the

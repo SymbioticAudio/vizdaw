@@ -90,17 +90,14 @@ fn plugins_render_without_allocating() {
     for k in 0..256i64 {
         points.push(EventSpec::new(
             Tick(k * Q / 8),
-            EventBody::Automation {
-                target: AutomationTarget::PluginParam(gain, ParamId(0)),
-                value: (k % 4) as f64 / 4.0,
-            },
+            EventBody::automation(
+                AutomationTarget::PluginParam(gain, ParamId(0)),
+                (k % 4) as f64 / 4.0,
+            ),
         ));
         points.push(EventSpec::new(
             Tick(k * Q / 8 + 1),
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(builtin),
-                value: (k % 5) as f64 / 5.0,
-            },
+            EventBody::automation(AutomationTarget::StripFader(builtin), (k % 5) as f64 / 5.0),
         ));
     }
     b.events(song, auto, points).unwrap();
@@ -114,23 +111,17 @@ fn plugins_render_without_allocating() {
             [
                 EventSpec::new(
                     Tick(k * Q / 8),
-                    EventBody::Automation {
-                        target: AutomationTarget::PluginParam(
-                            vgain,
-                            ParamId(u64::from(VST3_PARAM_GAIN)),
-                        ),
-                        value: (k % 8) as f64 / 8.0,
-                    },
+                    EventBody::automation(
+                        AutomationTarget::PluginParam(vgain, ParamId(u64::from(VST3_PARAM_GAIN))),
+                        (k % 8) as f64 / 8.0,
+                    ),
                 ),
                 EventSpec::new(
                     Tick(k * Q / 8 + 3),
-                    EventBody::Automation {
-                        target: AutomationTarget::PluginParam(
-                            vgain,
-                            ParamId(u64::from(VST3_PARAM_MODE)),
-                        ),
-                        value: (k % 3) as f64 / 2.0,
-                    },
+                    EventBody::automation(
+                        AutomationTarget::PluginParam(vgain, ParamId(u64::from(VST3_PARAM_MODE))),
+                        (k % 3) as f64 / 2.0,
+                    ),
                 ),
             ]
         })
@@ -184,13 +175,13 @@ fn plugins_render_without_allocating() {
             .map(|j| {
                 EventSpec::new(
                     Tick(j * Q / 2 + i64::from(k) * 7),
-                    EventBody::Automation {
-                        target: AutomationTarget::PluginParam(
+                    EventBody::automation(
+                        AutomationTarget::PluginParam(
                             bank,
                             ParamId(u64::from(PARAM_BANK_FIRST + k)),
                         ),
-                        value: (j % 2) as f64,
-                    },
+                        (j % 2) as f64,
+                    ),
                 )
             })
             .collect();

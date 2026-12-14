@@ -254,6 +254,9 @@ pub struct DocumentModel {
     /// The bottom pane's and the Controllers' Strip Charts, and the
     /// automation targets they share (slice 10c).
     pub(crate) strip_charts: crate::strip_chart::StripCharts,
+    /// The arrange window's automation lanes: their point selection and
+    /// the drag in progress (view state, not saved).
+    pub(crate) arrange_lanes: crate::arrangement::ArrangeLanes,
     /// One Drum Grid per slot: the bottom pane's, and each torn-off
     /// window's while it shows one (slice 10e).
     pub(crate) drum_grids: crate::editor::SlotModels<crate::drum_grid::DrumGridModel>,
@@ -437,6 +440,7 @@ impl DocumentModel {
             select_modify: Default::default(),
             nudge_settings: Default::default(),
             strip_charts: Default::default(),
+            arrange_lanes: Default::default(),
             drum_grids: Default::default(),
             active_drum_grid: None,
             drum_extend: None,

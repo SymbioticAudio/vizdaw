@@ -47,6 +47,12 @@ impl AutomationTarget {
         )
     }
 
+    /// Whether a curve can shape the segments after this target's points:
+    /// not mute, solo or a velocity scale.
+    pub fn is_curvable(self) -> bool {
+        !self.is_stepped() && !matches!(self, AutomationTarget::VelocityScale(_))
+    }
+
     /// A short description for messages ("strip3 fader").
     pub fn describe(self) -> String {
         match self {

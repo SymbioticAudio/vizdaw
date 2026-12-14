@@ -8,6 +8,7 @@ use core_model::automation::{AutomationTarget, SendIndex, unit};
 use core_model::document::{Document, SlotOwner};
 use core_model::ids::{PluginInstanceId, StripId, VcaId};
 use core_model::mixer::ParamId;
+use core_model::shape::{SegmentShape, interpolate};
 
 /// Most lanes (targets) one schedule plays; more are dropped and reported.
 pub const MAX_AUTO_LANES: usize = 1024;
@@ -88,6 +89,8 @@ pub struct AutoPoint {
     pub frame: u64,
     /// Normalised value.
     pub value: f64,
+    /// How the line moves from this point to the next.
+    pub shape: SegmentShape,
 }
 
 /// One target's points.
@@ -115,18 +118,18 @@ pub struct Automation {
 }
 
 impl Automation {
-    /// Lanes from `(dest, frame, value)` given in play order: each lane
+    /// Lanes from `(dest, frame, value, shape)` given in play order: each lane
     /// sorted by frame, play order kept on a shared frame; at most
     /// [`MAX_AUTO_LANES`] lanes (returns how many more were dropped); mute
     /// and solo lanes are stepped. Not RT.
-    pub fn build(mut raw: Vec<(AutoDest, u64, f64)>) -> (Automation, usize) {
+    pub fn build(mut raw: Vec<(AutoDest, u64, f64, SegmentShape)>) -> (Automation, usize) {
         // Stable: play order stays on a shared frame.
         raw.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut lanes: Vec<AutoLane> = Vec::new();
         let mut points: Vec<AutoPoint> = Vec::with_capacity(raw.len());
         let mut dropped = 0usize;
         let mut current: Option<AutoDest> = None;
-        for (dest, frame, value) in raw {
+        for (dest, frame, value, shape) in raw {
             if current != Some(dest) {
                 current = Some(dest);
                 if lanes.len() >= MAX_AUTO_LANES {
@@ -151,6 +154,7 @@ impl Automation {
             points.push(AutoPoint {
                 frame,
                 value: unit(value),
+                shape,
             });
             lane.end = u32::try_from(points.len()).unwrap_or(u32::MAX);
         }
@@ -190,8 +194,8 @@ impl Automation {
     }
 
     /// `lane`'s value at `frame` (Plan 4d Ruling 8): the first value before
-    /// the first point, the last after the last, linear between unless the
-    /// lane is stepped. With `left`, the limit from the left: a point
+    /// the first point, the last after the last, between points by the earlier point's
+    /// shape (straight is linear), unless the lane is stepped. With `left`, the limit from the left: a point
     /// exactly at `frame` is not yet in effect on a stepped lane, and of
     /// two points on one frame the earlier counts. // RT
     pub fn value(&self, lane: &AutoLane, frame: u64, left: bool) -> f64 {
@@ -208,9 +212,15 @@ impl Automation {
             return prev.value;
         }
         match pts.get(n) {
+            // The left limit at the next point: a hold has not moved yet.
+            Some(next)
+                if left && frame == next.frame && matches!(prev.shape, SegmentShape::Hold) =>
+            {
+                prev.value
+            }
             Some(next) if next.frame > prev.frame => {
                 let x = (frame - prev.frame) as f64 / (next.frame - prev.frame) as f64;
-                prev.value + (next.value - prev.value) * x
+                interpolate(prev.shape, x, prev.value, next.value)
             }
             _ => prev.value,
         }

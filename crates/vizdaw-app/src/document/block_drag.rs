@@ -150,7 +150,7 @@ impl DocumentModel {
             start_tick: frame.axis.tick_at(from.x),
             serial: None,
         };
-        let lanes = d.touched(frame, &self.lane_ids(), to);
+        let lanes = d.touched(frame, &self.arrange_rows(), to);
         self.begin_gesture_from(BlockDrag::label(copy), lanes, GestureOrigin::Blocks)
             .then(|| BlockDragState {
                 serial: self.gesture_serial(),
@@ -166,7 +166,7 @@ impl DocumentModel {
         frame: &ArrangementFrame,
         to: Point,
     ) -> Option<EditCommand> {
-        let lanes = self.lane_ids();
+        let lanes = self.arrange_rows();
         self.set_gesture_lanes(d.touched(frame, &lanes, to));
         let snap = self.layout().snap;
         let meter = self
@@ -180,7 +180,7 @@ impl DocumentModel {
     /// track does; another when it is blank or of their kind (slice s88
     /// Task 14a, the rule the core refuses the rest by).
     fn takes_drop(&self, d: &BlockDragState, frame: &ArrangementFrame, to: Point) -> bool {
-        let target = d.target_lane(frame, &self.lane_ids(), to);
+        let target = d.target_lane(frame, &self.arrange_rows(), to);
         if target == d.source {
             return true;
         }
@@ -188,9 +188,5 @@ impl DocumentModel {
             .iter()
             .find(|l| l.id == target.lane)
             .is_none_or(|row| row_refusal(row, d.kinds.iter().copied()).is_none())
-    }
-
-    fn lane_ids(&self) -> Vec<u64> {
-        self.lanes().iter().map(|l| l.id).collect()
     }
 }

@@ -673,7 +673,7 @@ fn automation_points_become_events() {
     let mut got: Vec<(AutomationTarget, i64, f64)> = events(&a, "automation_points_become_events")
         .into_iter()
         .filter_map(|e| match e.body {
-            EventBody::Automation { target, value } => Some((target, e.tick.0, value)),
+            EventBody::Automation { target, value, .. } => Some((target, e.tick.0, value)),
             _ => None,
         })
         .collect();
@@ -701,7 +701,7 @@ fn automation_points_become_events() {
     let got: Vec<(AutomationTarget, i64, f64)> = events(&a, "automation_points_become_events 2")
         .into_iter()
         .filter_map(|e| match e.body {
-            EventBody::Automation { target, value } => Some((target, e.tick.0, value)),
+            EventBody::Automation { target, value, .. } => Some((target, e.tick.0, value)),
             _ => None,
         })
         .collect();
@@ -987,6 +987,7 @@ fn exported_files_come_back() {
             EventBody::Automation {
                 target: AutomationTarget::StripFader(_),
                 value,
+                ..
             } => Some((e.tick.0, value)),
             _ => None,
         })
@@ -996,10 +997,8 @@ fn exported_files_come_back() {
     assert!(drums.iter().any(|e| e.tick.0 == 3 * BEAT
         && matches!(
             e.body,
-            EventBody::Automation {
-                target: AutomationTarget::StripMute(_),
-                value
-            } if value == 1.0
+            EventBody::Automation { target: AutomationTarget::StripMute(_),
+                value, .. } if value == 1.0
         )));
     assert_eq!(rules::validate(a.h.doc()), Vec::<String>::new());
 }

@@ -507,6 +507,7 @@ fn track_gain_and_pan() {
             EventBody::Automation {
                 target: AutomationTarget::StripPan(s),
                 value,
+                ..
             } if *s == strip.id => Some((*t, *value)),
             _ => None,
         })

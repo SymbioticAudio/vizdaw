@@ -278,11 +278,14 @@ pub fn check_event_fields(doc: &Document, ev: &EventSpec) -> Result<()> {
             let fades = fade_in.length_frames.saturating_add(fade_out.length_frames);
             need(fades <= *length, "region.fades", fades)?;
         }
-        EventBody::Automation { value, .. } => need(
-            crate::automation::check_value(*value),
-            "automation.value",
-            value,
-        )?,
+        EventBody::Automation { value, shape, .. } => {
+            need(
+                crate::automation::check_value(*value),
+                "automation.value",
+                value,
+            )?;
+            shape.check()?;
+        }
         EventBody::PitchBend { .. }
         | EventBody::ChannelPressure { .. }
         | EventBody::Text { .. } => {}

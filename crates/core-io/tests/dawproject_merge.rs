@@ -44,6 +44,7 @@ use core_model::mpe::MpeConfig;
 use core_model::rules;
 use core_model::selection::ViewFilter;
 use core_model::sequence::{KeySlot, Marker, SeqLength};
+use core_model::shape::SegmentShape;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::Tick;
 use std::path::Path;
@@ -908,16 +909,8 @@ fn change_everything(t: &Trip, doc: &Document) -> Document {
             Command::Sequence(SequenceCmd::SetTempo {
                 seq: i.seq,
                 tempo: TempoMap::new(vec![
-                    TempoPoint {
-                        tick: Tick(0),
-                        bpm: Bpm(120_000),
-                        ramp: false,
-                    },
-                    TempoPoint {
-                        tick: Tick(4 * BAR),
-                        bpm: Bpm(140_000),
-                        ramp: false,
-                    },
+                    TempoPoint::hold(Tick(0), Bpm(120_000)),
+                    TempoPoint::hold(Tick(4 * BAR), Bpm(140_000)),
                 ])
                 .unwrap(),
             }),
@@ -2761,10 +2754,7 @@ fn a_new_track_driving_bass(ours_too: bool) -> (Trip, Document, Document) {
     let point = |strip: StripId, tick: i64, value: f64| {
         EventSpec::new(
             Tick(tick),
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(strip),
-                value,
-            },
+            EventBody::automation(AutomationTarget::StripFader(strip), value),
         )
     };
     let theirs_doc_ = edited(&t, &t.base_doc, |h, i| {
@@ -2839,6 +2829,7 @@ fn bass_level_points(doc: &Document, t: &Trip) -> Vec<(i64, f64)> {
             EventBody::Automation {
                 target: AutomationTarget::StripFader(s),
                 value,
+                ..
             } if s == strip => Some((e.tick.0, value)),
             _ => None,
         })
@@ -2946,10 +2937,7 @@ fn a_new_tracks_curve_on_a_level_its_track_already_automates_is_listed() {
     let point = |strip: StripId, tick: i64, value: f64| {
         EventSpec::new(
             Tick(tick),
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(strip),
-                value,
-            },
+            EventBody::automation(AutomationTarget::StripFader(strip), value),
         )
     };
     {
@@ -3112,6 +3100,7 @@ fn send_points(doc: &Document, seq: SeqId, strip: StripId, to: StripId) -> Vec<(
             EventBody::Automation {
                 target: AutomationTarget::SendLevel(s, i),
                 value,
+                ..
             } if s == strip && usize::from(i.0) == k => Some((e.tick.0, value)),
             _ => None,
         })
@@ -3125,10 +3114,7 @@ fn send_curve(h: &mut History, seq: SeqId, keys: LaneId, strip: StripId, index: 
     let point = |tick: i64, value: f64| {
         EventSpec::new(
             Tick(tick),
-            EventBody::Automation {
-                target: AutomationTarget::SendLevel(strip, SendIndex(index)),
-                value,
-            },
+            EventBody::automation(AutomationTarget::SendLevel(strip, SendIndex(index)), value),
         )
     };
     run(
@@ -3262,10 +3248,10 @@ fn a_curve_on_a_send_ours_removed_is_listed() {
         let point = |tick: i64, value: f64| {
             EventSpec::new(
                 Tick(tick),
-                EventBody::Automation {
-                    target: AutomationTarget::SendLevel(i.bass_strip, SendIndex(0)),
+                EventBody::automation(
+                    AutomationTarget::SendLevel(i.bass_strip, SendIndex(0)),
                     value,
-                },
+                ),
             )
         };
         run(
@@ -3364,6 +3350,7 @@ fn param_points(doc: &Document, seq: SeqId, strip: StripId, plugin: &str) -> Vec
             EventBody::Automation {
                 target: AutomationTarget::PluginParam(s, ParamId(7)),
                 value,
+                ..
             } if slots.contains(&s) => Some((e.tick.0, value)),
             _ => None,
         })
@@ -3377,10 +3364,7 @@ fn param_curve(h: &mut History, seq: SeqId, lane: LaneId, slot: PluginInstanceId
     let point = |tick: i64, value: f64| {
         EventSpec::new(
             Tick(tick),
-            EventBody::Automation {
-                target: AutomationTarget::PluginParam(slot, ParamId(7)),
-                value,
-            },
+            EventBody::automation(AutomationTarget::PluginParam(slot, ParamId(7)), value),
         )
     };
     run(
@@ -3613,10 +3597,16 @@ fn a_removed_sends_curves_go_with_it_and_never_drive_another() {
         let point = |i: u16, tick: i64, value: f64| {
             EventSpec::new(
                 Tick(tick),
-                EventBody::Automation {
-                    target: AutomationTarget::SendLevel(strip, SendIndex(i)),
+                EventBody::automation_shaped(
+                    AutomationTarget::SendLevel(strip, SendIndex(i)),
                     value,
-                },
+                    // Delay's first point is curved; it must stay so.
+                    if i == 1 && tick == BAR {
+                        SegmentShape::EaseIn { bend: 500 }
+                    } else {
+                        SegmentShape::Straight
+                    },
+                ),
             )
         };
         run(
@@ -3651,6 +3641,7 @@ fn a_removed_sends_curves_go_with_it_and_never_drive_another() {
             if let EventBody::Automation {
                 target: AutomationTarget::SendLevel(s, k),
                 value,
+                shape,
             } = e.body
                 && s == i.bass_strip
             {
@@ -3658,10 +3649,11 @@ fn a_removed_sends_curves_go_with_it_and_never_drive_another() {
                     gone.push(e.id);
                 } else {
                     let mut spec = e.spec();
-                    spec.body = EventBody::Automation {
-                        target: AutomationTarget::SendLevel(s, SendIndex(0)),
+                    spec.body = EventBody::automation_shaped(
+                        AutomationTarget::SendLevel(s, SendIndex(0)),
                         value,
-                    };
+                        shape,
+                    );
                     moved.push((e.id, spec));
                 }
             }
@@ -3713,6 +3705,27 @@ fn a_removed_sends_curves_go_with_it_and_never_drive_another() {
         send_points(h.doc(), seq, i.bass_strip, delay),
         vec![(BAR, 0.75), (3 * BAR, 0.125)],
         "Delay's curve stays on Delay's send"
+    );
+    let shapes: Vec<SegmentShape> = h
+        .doc()
+        .sequences()
+        .values()
+        .flat_map(|s| s.lanes.iter())
+        .flat_map(|l| l.takes.iter())
+        .flat_map(|tk| tk.events.values())
+        .filter_map(|e| match e.body {
+            EventBody::Automation {
+                target: AutomationTarget::SendLevel(s, _),
+                value,
+                shape,
+            } if s == i.bass_strip && value == 0.75 => Some(shape),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        vec![SegmentShape::EaseIn { bend: 500 }],
+        "a moved point keeps its shape"
     );
     let on_bass: usize = h
         .doc()
@@ -3768,6 +3781,7 @@ fn fader_points(doc: &Document, seq: SeqId, strip: StripId) -> Vec<(i64, f64)> {
             EventBody::Automation {
                 target: AutomationTarget::StripFader(s),
                 value,
+                ..
             } if s == strip => Some((e.tick.0, value)),
             _ => None,
         })
@@ -3786,10 +3800,7 @@ fn with_keys_audio_curve() -> (Document, SeqId, StripId) {
     let point = |tick: i64, value: f64| {
         EventSpec::new(
             Tick(tick),
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(strip),
-                value,
-            },
+            EventBody::automation(AutomationTarget::StripFader(strip), value),
         )
     };
     run(
@@ -3847,10 +3858,7 @@ fn theirs_edit_of_a_split_tracks_audio_strip_curve_replaces_ours() {
             .map(|e| {
                 let mut spec = e.spec();
                 let value = if e.tick.0 == 0 { 0.5 } else { 0.25 };
-                spec.body = EventBody::Automation {
-                    target: AutomationTarget::StripFader(strip),
-                    value,
-                };
+                spec.body = EventBody::automation(AutomationTarget::StripFader(strip), value);
                 (e.id, spec)
             })
             .collect();
@@ -3958,10 +3966,7 @@ fn a_removed_buses_send_curves_go_with_it_and_never_drive_another() {
         let point = |i: u16, tick: i64, value: f64| {
             EventSpec::new(
                 Tick(tick),
-                EventBody::Automation {
-                    target: AutomationTarget::SendLevel(strip, SendIndex(i)),
-                    value,
-                },
+                EventBody::automation(AutomationTarget::SendLevel(strip, SendIndex(i)), value),
             )
         };
         run(
@@ -3996,6 +4001,7 @@ fn a_removed_buses_send_curves_go_with_it_and_never_drive_another() {
             if let EventBody::Automation {
                 target: AutomationTarget::SendLevel(s, k),
                 value,
+                ..
             } = e.body
                 && s == i.bass_strip
             {
@@ -4003,10 +4009,10 @@ fn a_removed_buses_send_curves_go_with_it_and_never_drive_another() {
                     gone.push(e.id);
                 } else {
                     let mut spec = e.spec();
-                    spec.body = EventBody::Automation {
-                        target: AutomationTarget::SendLevel(s, SendIndex(k.0 - 1)),
+                    spec.body = EventBody::automation(
+                        AutomationTarget::SendLevel(s, SendIndex(k.0 - 1)),
                         value,
-                    };
+                    );
                     moved.push((e.id, spec));
                 }
             }
@@ -4039,10 +4045,10 @@ fn a_removed_buses_send_curves_go_with_it_and_never_drive_another() {
                 lane: i.bass,
                 events: vec![EventSpec::new(
                     Tick(2 * BAR),
-                    EventBody::Automation {
-                        target: AutomationTarget::SendLevel(i.bass_strip, SendIndex(0)),
-                        value: 0.25,
-                    },
+                    EventBody::automation(
+                        AutomationTarget::SendLevel(i.bass_strip, SendIndex(0)),
+                        0.25,
+                    ),
                 )],
             }),
         );
@@ -4128,10 +4134,7 @@ fn a_curve_on_a_second_send_to_one_bus_keeps_its_send() {
     let point = |strip: StripId, i: u16, tick: i64, value: f64| {
         EventSpec::new(
             Tick(tick),
-            EventBody::Automation {
-                target: AutomationTarget::SendLevel(strip, SendIndex(i)),
-                value,
-            },
+            EventBody::automation(AutomationTarget::SendLevel(strip, SendIndex(i)), value),
         )
     };
     {
@@ -4215,6 +4218,7 @@ fn a_curve_on_a_second_send_to_one_bus_keeps_its_send() {
                 EventBody::Automation {
                     target: AutomationTarget::SendLevel(s, SendIndex(x)),
                     value,
+                    ..
                 } if s == i.bass_strip && x == k => Some((e.tick.0, value)),
                 _ => None,
             })
@@ -4400,10 +4404,7 @@ fn automation_on_a_track_with_its_own_length_is_listed_with_the_reason() {
         let point = |tick: i64, value: f64| {
             EventSpec::new(
                 Tick(tick),
-                EventBody::Automation {
-                    target: AutomationTarget::StripFader(strip),
-                    value,
-                },
+                EventBody::automation(AutomationTarget::StripFader(strip), value),
             )
         };
         run(
@@ -5868,10 +5869,7 @@ fn merge_still_leaves_vcas_out() {
                 lane: i.bass,
                 events: vec![EventSpec::new(
                     Tick(Q),
-                    EventBody::Automation {
-                        target: AutomationTarget::VcaFader(vca),
-                        value: fader_norm(-6.0),
-                    },
+                    EventBody::automation(AutomationTarget::VcaFader(vca), fader_norm(-6.0)),
                 )],
             }),
         );
@@ -5927,10 +5925,7 @@ fn a_vca_only_lane_merges_without_an_extra_track() {
         lane,
         vec![EventSpec::new(
             Tick(Q),
-            EventBody::Automation {
-                target: AutomationTarget::VcaFader(vca),
-                value: fader_norm(-6.0),
-            },
+            EventBody::automation(AutomationTarget::VcaFader(vca), fader_norm(-6.0)),
         )],
     )
     .unwrap();

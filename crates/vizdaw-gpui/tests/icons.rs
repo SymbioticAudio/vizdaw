@@ -2178,7 +2178,9 @@ fn the_ruler_and_list_menus_show_insert_icons(cx: &mut TestAppContext) {
         got,
         [
             ("Insert Tempo Change", Some(AppIcon::TempoInsert)),
-            ("Insert Meter Change", Some(AppIcon::MeterInsert))
+            ("Insert Meter Change", Some(AppIcon::MeterInsert)),
+            // The tempo lane toggle (Task 12) has no picture.
+            ("Show Tempo Lane", None)
         ]
     );
     let mut s = scenes::editor(cx, DetailEditorKind::List);
@@ -2230,15 +2232,19 @@ fn a_disabled_menu_row_draws_a_disabled_icon(cx: &mut TestAppContext) {
     s.update_model(|d| d.toggle_record().unwrap());
     right_click_ruler(&mut s);
     let rows = menu_icons(&mut s);
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    for (title, icon, colour) in &rows {
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    // The tempo lane toggle (Task 12) has no picture and stays enabled.
+    let (inserts, toggle) = rows.split_at(2);
+    assert_eq!(toggle[0].0, "Show Tempo Lane");
+    assert!(toggle[0].1.is_none());
+    for (title, icon, colour) in inserts {
         assert!(icon.is_some(), "{title}");
         assert_eq!(*colour, Hsla::from(rgb(colors::disabled())), "{title}");
     }
     escape(&mut s);
     s.update_model(|d| d.toggle_record().unwrap());
     right_click_ruler(&mut s);
-    for (title, icon, colour) in menu_icons(&mut s) {
+    for (title, icon, colour) in menu_icons(&mut s).into_iter().take(2) {
         assert!(icon.is_some(), "{title}");
         assert_eq!(colour, Hsla::from(rgb(colors::text())), "{title}");
     }

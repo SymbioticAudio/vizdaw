@@ -594,7 +594,7 @@ fn tempo_of(s: &Session, seq: u64) -> Vec<(i64, u32, bool)> {
         .tempo
         .points()
         .iter()
-        .map(|p| (p.tick.0, p.bpm.0, p.ramp))
+        .map(|p| (p.tick.0, p.bpm.0, p.ramps()))
         .collect()
 }
 
@@ -656,7 +656,7 @@ fn insert_tempo_and_meter_build_from_the_song() {
         tempo
             .points()
             .iter()
-            .any(|p| p.tick == Tick(2 * BAR) && p.bpm == Bpm(120_000) && !p.ramp)
+            .any(|p| p.tick == Tick(2 * BAR) && p.bpm == Bpm(120_000) && !p.ramps())
     );
     assert_eq!(label(TEMPO, &cmd), "Insert Tempo Change");
 

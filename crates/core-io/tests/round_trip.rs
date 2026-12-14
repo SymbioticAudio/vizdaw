@@ -471,7 +471,11 @@ fn build(s: &Spec) -> (Doc, Vec<LaneId>) {
             .map(|&(t, bpm, ramp)| TempoPoint {
                 tick: Tick(t),
                 bpm: Bpm::whole(bpm),
-                ramp,
+                shape: if ramp {
+                    core_model::shape::SegmentShape::Straight
+                } else {
+                    core_model::shape::SegmentShape::Hold
+                },
             })
             .collect(),
     )
@@ -544,7 +548,7 @@ fn steps_of(map: &TempoMap) -> Vec<(i64, f64, bool)> {
     let mut out = Vec::new();
     for (i, p) in pts.iter().enumerate() {
         match pts.get(i + 1) {
-            Some(next) if p.ramp => {
+            Some(next) if p.ramps() => {
                 let mut t = p.tick.0;
                 while t < next.tick.0 {
                     let end = (t + 3_840).min(next.tick.0);
@@ -618,7 +622,7 @@ proptest! {
         prop_assert_eq!(have.len(), want.len(), "{:?} vs {:?}", have, want);
         for (h, (t, bpm, step)) in have.iter().zip(&want) {
             prop_assert_eq!(h.tick.0, *t);
-            prop_assert!(!h.ramp);
+            prop_assert!(!h.ramps());
             if *step {
                 prop_assert!((h.bpm.as_f64() - bpm).abs() <= bpm * 0.001, "{:?} vs {}", h, bpm);
             } else {
@@ -943,21 +947,9 @@ fn a_ramp_round_trips_as_steps() {
     let mut d = Doc::new("Song");
     let seq = d.seq;
     let tempo = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(100),
-            ramp: false,
-        },
-        TempoPoint {
-            tick: Tick(BAR),
-            bpm: Bpm::whole(100),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(2 * BAR),
-            bpm: Bpm::whole(150),
-            ramp: false,
-        },
+        TempoPoint::hold(Tick(0), Bpm::whole(100)),
+        TempoPoint::straight(Tick(BAR), Bpm::whole(100)),
+        TempoPoint::hold(Tick(2 * BAR), Bpm::whole(150)),
     ])
     .unwrap();
     d.exec(Command::Sequence(SequenceCmd::SetTempo {
