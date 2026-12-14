@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use vizdaw_ffi::edit::{EditCommand, LaneRef};
-use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow, MeterEntryRow};
+use vizdaw_ffi::events::{
+    AutomationTargetRow, EventKindRow, EventRow, MeterEntryRow, SegmentShapeRow,
+};
 use vizdaw_ffi::selection::SelectionRow;
 use vizdaw_ffi::strip::LineOpRow;
 
@@ -20,6 +22,10 @@ use super::{
     AutomationTargets, MAX_ROWS, StripChartSettings, StripLane, StripMode, StripOp, StripPoint,
     StripValue, compress_command, erase_command, line_command, stroke_label, stroke_line,
     stroke_op, v32,
+};
+use crate::automation_lane::{
+    ShapeMenu, automation_points, can_curve, set_shape_command, shape_menu, tempo_points,
+    tempo_shape_command,
 };
 use crate::document::DocumentModel;
 use crate::editor::{
@@ -430,6 +436,7 @@ impl DocumentModel {
                 length: 0,
                 value: v32(p.value),
                 ramp: true,
+                shape: SegmentShapeRow::Straight,
             })
             .collect()
     }
@@ -450,6 +457,100 @@ fn fresh_seed() -> u64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^= z >> 31;
     z ^ (now & 0xFFFF_0000_0000_0000)
+}
+
+// MARK: Segment shapes
+
+/// What the shape menu works on at one place of a row: the segment under
+/// the pointer.
+enum ShapeSpot {
+    /// The point after which the automation segment starts.
+    Event(u64),
+    /// The index of the tempo point the segment starts at.
+    Tempo(usize),
+}
+
+impl DocumentModel {
+    /// The segment of `row` at `at`'s tick (from one point up to, not
+    /// including, the next) with its shape and whether it may curve. Only
+    /// automation and tempo rows have segments. The pointer's value is not
+    /// used: the whole span between two points is the segment.
+    fn strip_segment(
+        &self,
+        slot: ChartSlot,
+        row: StripLane,
+        at: StripPoint,
+    ) -> Option<(ShapeSpot, SegmentShapeRow, bool)> {
+        let (points, target) = match row {
+            StripLane::Automation(t) => (automation_points(&self.strip_events(slot), t), Some(t)),
+            StripLane::Tempo => {
+                let info = self.sequence_info(self.strip_target(slot)?.seq())?;
+                (tempo_points(&info.tempo), None)
+            }
+            _ => return None,
+        };
+        let i = points
+            .windows(2)
+            .position(|w| w[0].tick <= at.tick && at.tick < w[1].tick)?;
+        let p = points[i];
+        let stepped = match target {
+            Some(AutomationTargetRow::PluginParam { slot: s, param }) => self
+                .automation_targets()
+                .names
+                .param(s, param)
+                .is_some_and(|p| p.stepped),
+            _ => false,
+        };
+        let spot = match p.id {
+            Some(id) => ShapeSpot::Event(id),
+            None => ShapeSpot::Tempo(i),
+        };
+        Some((spot, p.shape, can_curve(target, stepped)))
+    }
+
+    /// The shape menu of the segment of `row` at `at`; `None` where there
+    /// is no segment (before the first point, after the last, a row with no
+    /// curves). `enabled` is false for a row that cannot curve.
+    pub fn strip_shape_menu(
+        &self,
+        slot: ChartSlot,
+        row: StripLane,
+        at: StripPoint,
+    ) -> Option<ShapeMenu> {
+        let (_, shape, enabled) = self.strip_segment(slot, row, at)?;
+        Some(shape_menu(shape, enabled))
+    }
+
+    /// Gives the segment of `row` at `at` the shape `shape`: one undo
+    /// step. Whether it changed the document (false: no segment, a row
+    /// that cannot curve, no change or a refusal).
+    pub fn strip_set_shape(
+        &mut self,
+        slot: ChartSlot,
+        row: StripLane,
+        at: StripPoint,
+        shape: SegmentShapeRow,
+    ) -> bool {
+        let Some((spot, _, true)) = self.strip_segment(slot, row, at) else {
+            return false;
+        };
+        let cmd = match spot {
+            ShapeSpot::Event(id) => set_shape_command(vec![id], shape),
+            ShapeSpot::Tempo(i) => {
+                let Some(seq) = self.strip_target(slot).map(|t| t.seq()) else {
+                    return false;
+                };
+                let Some(info) = self.sequence_info(seq) else {
+                    return false;
+                };
+                match tempo_shape_command(seq, &info.tempo, i, shape) {
+                    Some(c) => c,
+                    None => return false,
+                }
+            }
+        };
+        self.edit(cmd)
+    }
 }
 
 // MARK: Strokes

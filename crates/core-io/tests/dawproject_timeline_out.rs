@@ -260,7 +260,7 @@ fn note_with(pitch: u8, duration: i64, per_note: Vec<PerNoteCtl>) -> EventBody {
 }
 
 fn automation(target: AutomationTarget, value: f64) -> EventBody {
-    EventBody::Automation { target, value }
+    EventBody::automation(target, value)
 }
 
 fn plain_region(b: &mut Builder, seq: SeqId, lane: LaneId, tick: i64, media: MediaId) -> EventId {

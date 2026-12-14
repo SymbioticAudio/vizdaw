@@ -233,12 +233,12 @@ fn region_waveform_follows_gain_fades_and_tempo() {
                     TempoPointRow {
                         tick: 0,
                         bpm: 120.0,
-                        ramp: false,
+                        shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
                     },
                     TempoPointRow {
                         tick: 2 * ppq,
                         bpm: 240.0,
-                        ramp: false,
+                        shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
                     },
                 ],
             },

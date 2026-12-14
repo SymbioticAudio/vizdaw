@@ -1559,10 +1559,7 @@ fn a_ride_of_an_automated_parameter_keeps_its_static_value() {
             seq,
             l,
             0,
-            EventBody::Automation {
-                target: AutomationTarget::PluginParam(slot, ParamId(0)),
-                value: 0.0,
-            },
+            EventBody::automation(AutomationTarget::PluginParam(slot, ParamId(0)), 0.0),
         )
         .unwrap();
         b.run(Command::Lane(LaneCmd::SetFlags {

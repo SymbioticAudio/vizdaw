@@ -32,4 +32,6 @@ pub use settings::{
 
 pub use targets::{AutomationTargets, StripMenu};
 
+pub(crate) use lane::TargetRepr;
+
 pub use crate::editor::controllers_key;

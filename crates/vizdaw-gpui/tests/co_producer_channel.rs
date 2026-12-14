@@ -30,7 +30,7 @@ use vizdaw_app::co_producer::{
 };
 use vizdaw_app::interchange_commands::local_offset;
 use vizdaw_app::testing::{
-    FakeClientFacts, FakeRecorder, FakeSession, FakeSink, JobScript, demo_fake,
+    FakeClientFacts, FakeRecorder, FakeSession, FakeSink, JobScript, demo_fake, strip_row,
 };
 use vizdaw_app::{DocId, DocumentStore, Prefs};
 use vizdaw_ffi::VizError;
@@ -436,6 +436,21 @@ impl Rig {
                 .store
                 .alert()
                 .map(|a| a.title.clone())
+        })
+    }
+
+    /// `f` on the rig's document model.
+    fn on_doc<R>(
+        &self,
+        cx: &mut TestAppContext,
+        f: impl FnOnce(&mut vizdaw_app::DocumentModel) -> R,
+    ) -> R {
+        cx.update(|cx| {
+            AppState::global(cx).update(cx, |s, _| {
+                s.store
+                    .with_document(self.doc, |d, _| f(d))
+                    .expect("the rig's document")
+            })
         })
     }
 
@@ -2088,4 +2103,164 @@ fn the_rescue_message_is_no_jobs_answer(cx: &mut TestAppContext) {
     let e = err(r.co.reply_to(t).expect("answered"));
     assert_eq!(e.message, "Export Failed: 1 recording … was moved");
     assert_eq!(titles(cx), [RECOVERY_TITLE, RECOVERY_TITLE]);
+}
+
+/// The arrange view's tempo lane and automation lanes run on Co-Producer's
+/// socket with no preview and no request: they change only what the window
+/// shows. Anything else under `ui.` is still refused.
+#[gpui::test]
+fn lane_toggles_run_without_a_preview(cx: &mut TestAppContext) {
+    use vizdaw_ffi::events::AutomationTargetRow as T;
+    use vizdaw_ffi::mixer::{MixerSnapshot, StripKindRow};
+    let r = rig(cx);
+    r.f.set_mixer(MixerSnapshot {
+        version: 0,
+        strips: vec![
+            strip_row(1, "Synth", StripKindRow::BuiltinSynth),
+            strip_row(0, "Master", StripKindRow::Master),
+        ],
+        buses: vec![],
+        groups: vec![],
+        vcas: vec![],
+    });
+    // The tempo lane: absent `on` toggles.
+    assert!(!r.on_doc(cx, |d| d.tempo_lane_shown()));
+    ok(r.run(cx, "ui.tempo_lane", json!({})));
+    assert!(r.on_doc(cx, |d| d.tempo_lane_shown()));
+    ok(r.run(cx, "ui.tempo_lane", json!({ "on": true })));
+    assert!(r.on_doc(cx, |d| d.tempo_lane_shown()));
+    ok(r.run(cx, "ui.tempo_lane", json!({ "on": false })));
+    assert!(!r.on_doc(cx, |d| d.tempo_lane_shown()));
+    ok(r.run(cx, "ui.tempo_lane", json!({})));
+    ok(r.run(cx, "ui.tempo_lane", json!({})));
+    assert!(!r.on_doc(cx, |d| d.tempo_lane_shown()));
+
+    // An automation lane: exactly that target, added when needed.
+    let seq = r
+        .on_doc(cx, |d| d.selected_seq())
+        .expect("a shown sequence");
+    let shown = |r: &Rig, cx: &mut TestAppContext| r.on_doc(cx, |d| d.arrange_lanes(seq, 31));
+    assert_eq!(shown(&r, cx), vec![]);
+    let fader = json!({ "track": 31, "target": "fader:1" });
+    ok(r.run(cx, "ui.automation_lane", fader.clone()));
+    assert_eq!(shown(&r, cx), vec![T::StripFader { strip: 1 }]);
+    // On again changes nothing; another target is added after it.
+    let mut on = fader.clone();
+    on["on"] = json!(true);
+    ok(r.run(cx, "ui.automation_lane", on));
+    assert_eq!(shown(&r, cx), vec![T::StripFader { strip: 1 }]);
+    ok(r.run(
+        cx,
+        "ui.automation_lane",
+        json!({ "track": 31, "target": "pan:1", "on": true }),
+    ));
+    assert_eq!(
+        shown(&r, cx),
+        vec![T::StripFader { strip: 1 }, T::StripPan { strip: 1 }]
+    );
+    // Off closes the one lane that shows it; absent `on` toggles.
+    ok(r.run(
+        cx,
+        "ui.automation_lane",
+        json!({ "track": 31, "target": "fader:1", "on": false }),
+    ));
+    assert_eq!(shown(&r, cx), vec![T::StripPan { strip: 1 }]);
+    ok(r.run(
+        cx,
+        "ui.automation_lane",
+        json!({ "track": 31, "target": "pan:1" }),
+    ));
+    assert_eq!(shown(&r, cx), vec![]);
+    // Off for a lane that is not shown is nothing to do.
+    ok(r.run(
+        cx,
+        "ui.automation_lane",
+        json!({ "track": 31, "target": "pan:1", "on": false }),
+    ));
+
+    // Refused, and nothing opens: an unknown track, a target the song does
+    // not have, the master's controls.
+    for (track, target) in [(99, "fader:1"), (31, "fader:9"), (31, "fader:0")] {
+        let e = err(r.run(
+            cx,
+            "ui.automation_lane",
+            json!({ "track": track, "target": target }),
+        ));
+        assert!(
+            matches!(e.code, ErrorCode::Unavailable | ErrorCode::InvalidParams),
+            "{target}: {e:?}"
+        );
+        assert_eq!(shown(&r, cx), vec![], "{target}");
+    }
+    assert!(
+        Rig::co_log(&r.f).is_empty(),
+        "no request entered: {:?}",
+        r.f.calls()
+    );
+
+    // The rest of ui.* stays refused to Co-Producer.
+    for id in ["ui.view_mix", "ui.toggle_left"] {
+        assert_eq!(
+            err(r.run(cx, id, json!({}))).code,
+            ErrorCode::NotAllowed,
+            "{id}"
+        );
+    }
+}
+
+/// `automation.set_shape` is creative: on Co-Producer's socket it runs only
+/// through `co_producer.apply`, as `automation.write` does, and reaches the
+/// session's `run_creative` with its arguments; `command.run` is refused
+/// before anything is entered. The developer channel runs it too.
+#[gpui::test]
+fn set_shape_is_applied_like_a_write(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    let given = json!({
+        "seq": 1, "target": "fader:1", "start": 0, "end": 61440, "shape": "ease_in"
+    });
+    let e = err(r.run(cx, "automation.set_shape", given.clone()));
+    assert_eq!(e.code, ErrorCode::NotAllowed);
+    assert!(r.f.calls().is_empty());
+    let v = ok(r.apply_allowed(
+        cx,
+        json!([{ "id": "automation.set_shape", "params": given }]),
+    ));
+    assert_eq!(v["results"], json!(["automation.set_shape: done"]), "{v}");
+    let ran = r.f.creatives_run();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(ran[0].0, "automation.set_shape");
+    assert!(ran[0].1.iter().any(|a| a.name == "shape"
+        && matches!(&a.value, ControlValue::Text { value } if value == "ease_in")));
+    // A refusal from the core is the call's line, and no sheet opens.
+    r.f.set_co_producer_error(
+        "run_creative",
+        model("no segment of that target starts in the range"),
+    );
+    let v = ok(r.apply_allowed(
+        cx,
+        json!([{ "id": "automation.set_shape", "params": given }]),
+    ));
+    assert_eq!(
+        v["results"],
+        json!(["automation.set_shape: no segment of that target starts in the range"])
+    );
+    assert!(!r.sheet_open(cx, r.doc));
+}
+
+/// Insert Tempo Change's `shape` reaches the core through Co-Producer's
+/// apply, as one of its arguments.
+#[gpui::test]
+fn insert_tempo_shape_is_applied(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    let given = json!({ "seq": 3, "tick": 61440, "bpm": "90", "shape": "s_curve" });
+    let v = ok(r.apply_allowed(
+        cx,
+        json!([{ "id": "transport.insert_tempo", "params": given }]),
+    ));
+    assert_eq!(v["results"], json!(["transport.insert_tempo: done"]), "{v}");
+    let ran = r.f.chores_run();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(ran[0].0, "transport.insert_tempo");
+    assert!(ran[0].1.iter().any(|a| a.name == "shape"
+        && matches!(&a.value, ControlValue::Text { value } if value == "s_curve")));
 }

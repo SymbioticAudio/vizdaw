@@ -26,6 +26,16 @@
 //! Colour ▸ and, on a Co-Producer track, Make Mine) and leaves the
 //! selection as it is (Swift `menu(for:)`, `E/LaneHeaderView.swift:378-
 //! 385`). Its picks act on this window's document.
+//!
+//! A row's Automation button ("Automation of <track>", value "on" while
+//! its lanes show) opens or closes the track's automation lanes. Each open
+//! lane has a header row under the track's, level with the lane's row in
+//! the canvas: a `group` "<target> lane of <track>" holding the value
+//! picker (`menu` "Value of <track> lane N"), the strip's automation mode
+//! (`menu` "Automation Mode of <track> lane N", shared with the mixer;
+//! none on a Velocity Scale lane or a track with no strip), ✕ (`button`
+//! "Close <track> lane N") and, on the track's last lane, + (`button`
+//! "Add Lane to <track>").
 
 use crate::appearance::ThemedCorners as _;
 use gpui::prelude::FluentBuilder;
@@ -39,17 +49,20 @@ use gpui::{
 };
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
+use vizdaw_app::arrangement::DisplayRow;
 use vizdaw_app::commands;
 use vizdaw_app::destination_sheets::synth_of;
 use vizdaw_app::lane_inputs::{InputChoice, LaneInputs};
-use vizdaw_app::mixer::MixerMath;
 use vizdaw_app::mixer::StripPalette;
+use vizdaw_app::mixer::{AutomationModes, MixerMath};
 use vizdaw_app::take_commands::{self, takes_menu};
 use vizdaw_app::theme::{Theme, TypeStyle, TypeWeight};
 use vizdaw_app::track_routing::RoutingRow;
 use vizdaw_app::track_routing::mpe::{self, MpeChoice};
 use vizdaw_app::view::StripFocus;
+use vizdaw_ffi::automation::AutomationModeRow;
 use vizdaw_ffi::edit::MonitorModeRow;
+use vizdaw_ffi::events::AutomationTargetRow;
 use vizdaw_ffi::mixer::{DestRow, StripRow, SwatchRow};
 use vizdaw_ffi::snapshot::LaneRow;
 use vizdaw_ffi::tracks::TrackKindRow;
@@ -159,6 +172,27 @@ pub struct TrackHeaders {
     /// The open output or destination picker: its track and the rows read
     /// as it opened (Ruling 5; see [`crate::routing_picker`]).
     pub(crate) routing_picker: Option<(u64, Vec<RoutingRow>)>,
+    /// The open menu of an automation lane's header.
+    pub(crate) lane_menu: Option<LaneMenu>,
+}
+
+/// An open lane header menu: lane `slot` of track `lane`, which of its
+/// menus, and the submenu open at each depth.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LaneMenu {
+    pub lane: u64,
+    pub slot: usize,
+    pub kind: LaneMenuKind,
+    pub open: Vec<usize>,
+}
+
+/// The menus of a lane's header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaneMenuKind {
+    /// The value picker.
+    Value,
+    /// The strip's automation mode.
+    Mode,
 }
 
 /// An open header menu: its track, where it opened (window points), and
@@ -215,6 +249,18 @@ pub enum HeaderAction {
     NewDestination {
         seq: u64,
         lane: u64,
+    },
+    /// Lane `slot` of track `lane` shows `target`.
+    LaneTarget {
+        seq: u64,
+        lane: u64,
+        slot: usize,
+        target: AutomationTargetRow,
+    },
+    /// `strip`'s automation mode, as the mixer sets it.
+    AutomationMode {
+        strip: u64,
+        mode: AutomationModeRow,
     },
 }
 
@@ -427,6 +473,17 @@ impl HeaderAction {
             HeaderAction::NewDestination { seq, lane } => {
                 crate::sheets::new_destination::show(view, seq, lane, window, cx);
             }
+            HeaderAction::LaneTarget {
+                seq,
+                lane,
+                slot,
+                target,
+            } => {
+                view.with_model(cx, |d| d.set_arrange_lane_target(seq, lane, slot, target));
+            }
+            HeaderAction::AutomationMode { strip, mode } => {
+                view.with_model(cx, |d| d.with_mixer(|m, d| m.set_mode(d, strip, mode)));
+            }
         }
     }
 }
@@ -531,6 +588,156 @@ impl TrackHeaders {
             id,
             input_picker::rows(d.inputs().input_menu(lane), lane.input.as_ref()),
         ))
+    }
+
+    /// The headers of `d`'s open automation lanes, and the open lane
+    /// menu's entries.
+    pub(crate) fn lane_headers(&self, d: &DocumentModel) -> LaneHeaders {
+        let rows = LaneHeader::all(d);
+        let menu = self
+            .lane_menu
+            .as_ref()
+            .and_then(|m| lane_menu_entries(d, m, &rows));
+        LaneHeaders { rows, menu }
+    }
+}
+
+/// One open automation lane's header.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaneHeader {
+    pub lane: u64,
+    pub slot: usize,
+    pub target: AutomationTargetRow,
+    /// What it shows ("Fader · Synth").
+    pub title: String,
+    /// The track's strip and its automation mode; `None` on a Velocity
+    /// Scale lane, a track with no strip, or before the mixer is read.
+    pub mode: Option<(u64, AutomationModeRow)>,
+    /// The track's last open lane (it has the + button).
+    pub last: bool,
+}
+
+impl LaneHeader {
+    /// The headers of the shown sequence's open lanes, in display order.
+    /// No reads when no lane is open.
+    pub fn all(d: &DocumentModel) -> Vec<LaneHeader> {
+        let rows = d.arrange_rows();
+        if rows.iter().all(DisplayRow::is_track) {
+            return vec![];
+        }
+        let targets = d.automation_targets();
+        let mixer = d.mixer();
+        let lanes = d.lanes();
+        let mode_of = |lane: u64, target: AutomationTargetRow| {
+            if matches!(target, AutomationTargetRow::VelocityScale { .. }) {
+                return None;
+            }
+            let m = mixer?;
+            let strips = &m.snapshot().strips;
+            let row = lanes.iter().find(|l| l.id == lane)?;
+            let id = StripFocus::strip_of(row, m.destinations(), strips)?;
+            strips
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| (id, s.automation))
+        };
+        rows.iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let DisplayRow::Automation { lane, slot, target } = *r else {
+                    return None;
+                };
+                Some(LaneHeader {
+                    lane,
+                    slot,
+                    target,
+                    title: targets.names.title(&target),
+                    mode: mode_of(lane, target),
+                    last: rows.get(i + 1).is_none_or(DisplayRow::is_track),
+                })
+            })
+            .collect()
+    }
+}
+
+/// The open lanes' headers and the open lane menu's entries.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LaneHeaders {
+    pub rows: Vec<LaneHeader>,
+    pub menu: Option<Vec<HeaderEntry>>,
+}
+
+/// The entries of lane menu `m`: the value picker's groups as submenus
+/// (the lane's target checked, a target the track's other lanes show
+/// disabled; "• " marks one the track automates, "(also on ‹track›)"
+/// one another track does), or the six automation modes with the
+/// strip's checked. `None` when the lane or its strip is gone.
+fn lane_menu_entries(
+    d: &DocumentModel,
+    m: &LaneMenu,
+    rows: &[LaneHeader],
+) -> Option<Vec<HeaderEntry>> {
+    let seq = d.selected_seq()?;
+    let header = rows.iter().find(|h| (h.lane, h.slot) == (m.lane, m.slot))?;
+    match m.kind {
+        LaneMenuKind::Value => {
+            let shown: Vec<AutomationTargetRow> = rows
+                .iter()
+                .filter(|h| h.lane == m.lane)
+                .map(|h| h.target)
+                .collect();
+            let groups = d.lane_picker(seq, m.lane);
+            Some(
+                groups
+                    .into_iter()
+                    .map(|g| HeaderEntry::Submenu {
+                        title: g.title,
+                        enabled: true,
+                        items: g
+                            .entries
+                            .into_iter()
+                            .map(|e| {
+                                let mut title = e.label;
+                                if e.automated {
+                                    title = format!("\u{2022} {title}");
+                                }
+                                if let Some(also) = e.also_on {
+                                    title = format!("{title} ({also})");
+                                }
+                                let current = e.target == header.target;
+                                HeaderEntry::item(
+                                    title,
+                                    current,
+                                    current || !shown.contains(&e.target),
+                                    HeaderAction::LaneTarget {
+                                        seq,
+                                        lane: m.lane,
+                                        slot: m.slot,
+                                        target: e.target,
+                                    },
+                                )
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            )
+        }
+        LaneMenuKind::Mode => {
+            let (strip, now) = header.mode?;
+            Some(
+                AutomationModes::ALL
+                    .iter()
+                    .map(|&mode| {
+                        HeaderEntry::item(
+                            AutomationModes::title(mode),
+                            mode == now,
+                            true,
+                            HeaderAction::AutomationMode { strip, mode },
+                        )
+                    })
+                    .collect(),
+            )
+        }
     }
 }
 
@@ -690,9 +897,27 @@ pub fn input_text(input: &HeaderInput) -> String {
     format!("\u{25BE} {}", input.text)
 }
 
+/// The tree label of an automation lane's header row: "Fader · Synth
+/// lane of Chords".
+pub fn lane_header_label(track: &str, title: &str) -> String {
+    format!("{title} lane of {track}")
+}
+
+/// An `Rgba` fill as the `0xRRGGBB` the legend helpers take.
+fn fill_rgb(c: gpui::Rgba) -> u32 {
+    let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
+    (ch(c.r) << 16) | (ch(c.g) << 8) | ch(c.b)
+}
+
+/// The Automation button's help.
+pub const AUTOMATION_HELP: &str = "Show or hide this track's automation lanes";
+
 /// What the column draws.
 pub struct HeadersState<'a> {
     pub lanes: &'a [LaneRow],
+    /// The open automation lanes' headers, each under its track's row in
+    /// display order, and the open lane menu's entries.
+    pub lane_headers: &'a LaneHeaders,
     pub selected: &'a [u64],
     /// Each track's input, in `lanes`' order.
     pub inputs: &'a [HeaderInput],
@@ -704,6 +929,9 @@ pub struct HeadersState<'a> {
     pub menu: Option<Vec<HeaderEntry>>,
     /// The rows' scroll, shared with the arrangement canvas.
     pub vertical_offset: f32,
+    /// The band above the rows (the tempo lane when it shows, else 0),
+    /// shared with the arrangement canvas.
+    pub top_band: f32,
 }
 
 /// The type a header row draws in (Swift `LaneHeaderView.draw`).
@@ -737,7 +965,9 @@ pub fn header_type(t: &Theme) -> HeaderType {
 /// row's top, width, height.
 pub(crate) mod place {
     pub const KIND: (f32, f32, f32, f32) = (8., 5., 16., 16.);
-    pub const NAME: (f32, f32, f32, f32) = (28., 4., 81., 18.);
+    pub const NAME: (f32, f32, f32, f32) = (28., 4., 61., 18.);
+    /// The Automation button, between the name and the monitor button.
+    pub const AUTOMATION: (f32, f32, f32, f32) = (92., 4., 18., 18.);
     pub const MONITOR: (f32, f32, f32, f32) = (113., 4., 18., 18.);
     pub const MUTE: (f32, f32, f32, f32) = (134., 4., 18., 18.);
     pub const SOLO: (f32, f32, f32, f32) = (155., 4., 18., 18.);
@@ -761,6 +991,14 @@ pub(crate) mod place {
         let (_, y, _, h) = meter(lane_height);
         (189., y, 5., h)
     }
+
+    /// An automation lane's header: the value picker and ✕ on the first
+    /// line, the strip's mode and + on the second, indented under the
+    /// track's name.
+    pub const LANE_VALUE: (f32, f32, f32, f32) = (28., 4., 144., 18.);
+    pub const LANE_CLOSE: (f32, f32, f32, f32) = (176., 4., 18., 18.);
+    pub const LANE_MODE: (f32, f32, f32, f32) = (28., 24., 64., 17.);
+    pub const LANE_ADD: (f32, f32, f32, f32) = (176., 24., 18., 17.);
 }
 
 pub(crate) fn at(r: (f32, f32, f32, f32)) -> gpui::Div {
@@ -771,6 +1009,31 @@ pub(crate) fn at(r: (f32, f32, f32, f32)) -> gpui::Div {
         .w(px(r.2))
         .h(px(r.3))
 }
+
+/// The tempo lane's header: its name, in a band `height` tall over the
+/// header column's top, recorded as a group.
+fn tempo_header(height: f32, scope: &mut RegistryScope) -> AnyElement {
+    let hs = scope.container();
+    div()
+        .relative()
+        .h(px(height))
+        .flex_none()
+        .border_b_1()
+        .border_color(colors::border())
+        .child(hs.this("group", TEMPO_LANE_HEADER, true))
+        .child(
+            at(place::LANE_VALUE)
+                .flex()
+                .items_center()
+                .text_size(px(header_type(crate::appearance::current()).rows.size))
+                .child(TEMPO_LANE_HEADER),
+        )
+        .child(hs.clip())
+        .into_any_element()
+}
+
+/// The tempo lane header's name.
+pub const TEMPO_LANE_HEADER: &str = "Tempo";
 
 impl TrackHeaders {
     /// The column, drawn into document window `cx` (whose
@@ -807,7 +1070,34 @@ impl TrackHeaders {
                 .filter(|(id, _)| *id == lane.id)
                 .map(|(_, rows)| rows.clone());
             let bar = state.bars.get(i).copied().flatten();
-            rows = rows.child(self.row(lane, &input, bar, picker, selected, scope, window, cx));
+            // Its open automation lanes' headers follow it, so the headers
+            // stay level with the canvas's display rows.
+            let headers: Vec<&LaneHeader> = state
+                .lane_headers
+                .rows
+                .iter()
+                .filter(|h| h.lane == lane.id)
+                .collect();
+            rows = rows.child(self.row(
+                lane,
+                &input,
+                bar,
+                picker,
+                (selected, !headers.is_empty()),
+                scope,
+                window,
+                cx,
+            ));
+            for h in headers {
+                rows = rows.child(self.lane_row(
+                    lane,
+                    h,
+                    bar,
+                    state.lane_headers.menu.as_ref(),
+                    scope,
+                    cx,
+                ));
+            }
         }
         rows = rows.child(self.add_row(scope, window, cx));
         let menu = match (&self.menu, &state.menu) {
@@ -831,6 +1121,11 @@ impl TrackHeaders {
                     .border_b_1()
                     .border_color(colors::border()),
             )
+            // The tempo lane's header: a spacer as tall as the canvas's
+            // band, which does not scroll, so the rows stay level.
+            .when(state.top_band > 0., |c| {
+                c.child(tempo_header(state.top_band, scope))
+            })
             .child(
                 div()
                     .relative()
@@ -860,7 +1155,7 @@ impl TrackHeaders {
         input: &HeaderInput,
         bar: Option<Bar>,
         picker: Option<Vec<PickerRow>>,
-        selected: bool,
+        (selected, lanes_open): (bool, bool),
         scope: &mut RegistryScope,
         window: &Window,
         cx: &mut Context<DocumentWindow>,
@@ -1001,6 +1296,40 @@ impl TrackHeaders {
             window,
             cx,
         );
+        // Its index is taken after the row's other controls', so theirs
+        // (and their IDs) stay as they were.
+        let automation_label = format!("Automation of {}", lane.name);
+        let automation = with_help(
+            at(place::AUTOMATION)
+                .id(("automation", id))
+                .flex()
+                .items_center()
+                .justify_center()
+                .round_sm()
+                .type_size(ty.toggles)
+                .cursor_pointer()
+                .bg(rgb(colors::button()))
+                .text_color(rgb(if lanes_open {
+                    colors::text()
+                } else {
+                    colors::dim()
+                }))
+                // A disclosure triangle: ▾ open, ▸ closed.
+                .child(if lanes_open { "\u{25BE}" } else { "\u{25B8}" })
+                .child(rs.control_with(
+                    "button",
+                    &automation_label,
+                    true,
+                    Some(if lanes_open { "on" } else { "off" }),
+                    false,
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // It never changes the selection.
+                    cx.stop_propagation();
+                    this.toggle_arrange_lanes(id, cx);
+                })),
+            AUTOMATION_HELP,
+        );
         let mut row = div()
             .id(("track-row", id))
             .relative()
@@ -1071,6 +1400,8 @@ impl TrackHeaders {
         if let Some(m) = input.meter.filter(|_| shows_meter(ROW_HEIGHT)) {
             row = row.children(meter(lane, &m, ROW_HEIGHT, &mut rs));
         }
+        // Last, so the row's other children keep their order in the tree.
+        let row = row.child(automation);
         row.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -1091,6 +1422,167 @@ impl TrackHeaders {
             this.select_track(id, extend, cx);
         }))
         .into_any_element()
+    }
+
+    /// Lane `h`'s header row under track `lane`'s (whose colour bar it
+    /// repeats): the value picker, ✕, the strip's automation mode (with
+    /// one) and, on the track's last lane, +. `menu` is the open lane
+    /// menu's entries.
+    fn lane_row(
+        &self,
+        lane: &LaneRow,
+        h: &LaneHeader,
+        bar: Option<Bar>,
+        menu: Option<&Vec<HeaderEntry>>,
+        scope: &mut RegistryScope,
+        cx: &mut Context<DocumentWindow>,
+    ) -> AnyElement {
+        let mut rs = scope.container();
+        let (id, slot) = (lane.id, h.slot);
+        let n = slot + 1;
+        let ty = header_type(crate::appearance::current());
+        let open = self
+            .lane_menu
+            .as_ref()
+            .filter(|m| (m.lane, m.slot) == (id, slot));
+        let view = cx.entity().downgrade();
+        // The open menu of `kind`, under its face.
+        let menu_of = |kind: LaneMenuKind, rs: &mut RegistryScope| -> Vec<AnyElement> {
+            let (Some(open), Some(entries)) = (open.filter(|m| m.kind == kind), menu) else {
+                return vec![];
+            };
+            let (opening, closing) = (view.clone(), view.clone());
+            cascade(
+                "lane-header-menu",
+                cascade_entries(entries.clone(), &view, |v| {
+                    v.track_headers_mut().lane_menu = None
+                }),
+                &open.open,
+                None,
+                Rc::new(move |path, _, cx| {
+                    opening
+                        .update(cx, |v, cx| {
+                            if let Some(m) = v.track_headers_mut().lane_menu.as_mut() {
+                                m.open = path;
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+                Rc::new(move |_, cx| {
+                    closing
+                        .update(cx, |v, cx| {
+                            v.track_headers_mut().lane_menu = None;
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+                &mut rs.container(),
+            )
+        };
+        let value_label = format!("Value of {} lane {n}", lane.name);
+        let value_menu = menu_of(LaneMenuKind::Value, &mut rs);
+        let value = at(place::LANE_VALUE)
+            .id(("lane-value", (id << 8) | slot as u64))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .type_size(ty.rows)
+            .text_color(rgb(colors::text()))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(format!("\u{25BE} {}", h.title)),
+            )
+            .child(rs.control_with("menu", &value_label, true, Some(&h.title), false))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_lane_menu(id, slot, LaneMenuKind::Value, cx);
+            }))
+            .children(value_menu);
+        let close_label = format!("Close {} lane {n}", lane.name);
+        let close = at(place::LANE_CLOSE)
+            .id(("lane-close", (id << 8) | slot as u64))
+            .flex()
+            .items_center()
+            .justify_center()
+            .round_sm()
+            .type_size(ty.toggles)
+            .cursor_pointer()
+            .text_color(rgb(colors::dim()))
+            .hover(|s| s.text_color(rgb(colors::text())))
+            .child(icon(&rs, AppIcon::Close, SIZE))
+            .child(rs.control("button", &close_label, true))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.close_arrange_lane(id, slot, cx);
+            }));
+        let mode = h.mode.map(|(_, mode)| {
+            let label = format!("Automation Mode of {} lane {n}", lane.name);
+            let title = AutomationModes::title(mode);
+            let fill = tokens().automation(mode);
+            let items = menu_of(LaneMenuKind::Mode, &mut rs);
+            at(place::LANE_MODE)
+                .id(("lane-mode", (id << 8) | slot as u64))
+                .flex()
+                .items_center()
+                .justify_center()
+                .round_sm()
+                .type_size(ty.toggles)
+                .cursor_pointer()
+                .bg(fill)
+                .text_color(rgb(crate::appearance::legend_on(
+                    crate::appearance::current(),
+                    fill_rgb(fill),
+                )))
+                .child(title)
+                .child(rs.control_with("menu", &label, true, Some(title), false))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_lane_menu(id, slot, LaneMenuKind::Mode, cx);
+                }))
+                .children(items)
+        });
+        let add = h.last.then(|| {
+            let label = format!("Add Lane to {}", lane.name);
+            at(place::LANE_ADD)
+                .id(("lane-add", id))
+                .flex()
+                .items_center()
+                .justify_center()
+                .round_sm()
+                .type_size(ty.toggles)
+                .cursor_pointer()
+                .text_color(rgb(colors::dim()))
+                .hover(|s| s.text_color(rgb(colors::text())))
+                .child("+")
+                .child(rs.control("button", &label, true))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.add_arrange_lane(id, cx);
+                }))
+        });
+        div()
+            .id(("lane-row", (id << 8) | slot as u64))
+            .relative()
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .border_b_1()
+            .border_color(colors::border())
+            .child(rs.this("group", &lane_header_label(&lane.name, &h.title), true))
+            .children(bar.map(|b| {
+                let (x, y, w, hh) = BAR;
+                at((x, y, w, (ROW_HEIGHT - hh).max(0.))).bg(tokens().resolve(b))
+            }))
+            .child(value)
+            .child(close)
+            .children(mode)
+            .children(add)
+            .into_any_element()
     }
 
     /// The open header menu, at the press ("track-header-menu").
@@ -1314,6 +1806,70 @@ fn add_menu(scope: &mut RegistryScope, cx: &mut Context<DocumentWindow>) -> AnyE
 }
 
 impl DocumentWindow {
+    /// The Automation button: opens or closes track `lane`'s lanes. The
+    /// mixer is made now, once, if none was read yet (the lane headers
+    /// show the strip's mode).
+    pub(crate) fn toggle_arrange_lanes(&mut self, lane: u64, cx: &mut Context<Self>) {
+        self.track_headers_mut().lane_menu = None;
+        self.with_model(cx, |d| {
+            d.ensure_mixer();
+            if let Some(seq) = d.selected_seq() {
+                d.toggle_arrange_lanes(seq, lane);
+            }
+        });
+        cx.notify();
+    }
+
+    /// + in a lane header: track `lane` gets another lane.
+    pub(crate) fn add_arrange_lane(&mut self, lane: u64, cx: &mut Context<Self>) {
+        self.track_headers_mut().lane_menu = None;
+        self.with_model(cx, |d| {
+            if let Some(seq) = d.selected_seq() {
+                d.add_arrange_lane(seq, lane);
+            }
+        });
+        cx.notify();
+    }
+
+    /// ✕ in a lane header: lane `slot` of track `lane` hides (its events
+    /// stay).
+    pub(crate) fn close_arrange_lane(&mut self, lane: u64, slot: usize, cx: &mut Context<Self>) {
+        self.track_headers_mut().lane_menu = None;
+        self.with_model(cx, |d| {
+            if let Some(seq) = d.selected_seq() {
+                d.close_arrange_lane(seq, lane, slot);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Opens lane `slot` of track `lane`'s `kind` menu, closing the
+    /// column's other menus, or closes it when it is open.
+    pub(crate) fn toggle_lane_menu(
+        &mut self,
+        lane: u64,
+        slot: usize,
+        kind: LaneMenuKind,
+        cx: &mut Context<Self>,
+    ) {
+        let headers = self.track_headers_mut();
+        let was = headers
+            .lane_menu
+            .as_ref()
+            .is_some_and(|m| (m.lane, m.slot, m.kind) == (lane, slot, kind));
+        headers.lane_menu = (!was).then(|| LaneMenu {
+            lane,
+            slot,
+            kind,
+            open: vec![],
+        });
+        headers.add_menu_open = false;
+        headers.input_picker = None;
+        headers.routing_picker = None;
+        headers.menu = None;
+        cx.notify();
+    }
+
     /// The monitor button: the track's next mode (one undo step).
     pub(crate) fn cycle_monitor(&mut self, lane: u64, cx: &mut Context<Self>) {
         let Some(l) = self.lane(lane, cx) else { return };

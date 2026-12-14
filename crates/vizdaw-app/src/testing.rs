@@ -1285,7 +1285,19 @@ impl FakeSession {
                 TempoPointRow {
                     tick,
                     bpm,
-                    ramp: false,
+                    shape: match text("shape").as_deref() {
+                        Some("straight") => vizdaw_ffi::events::SegmentShapeRow::Straight,
+                        Some("ease_in") => {
+                            vizdaw_ffi::events::SegmentShapeRow::EaseIn { bend: 500 }
+                        }
+                        Some("ease_out") => {
+                            vizdaw_ffi::events::SegmentShapeRow::EaseOut { bend: 500 }
+                        }
+                        Some("s_curve") => {
+                            vizdaw_ffi::events::SegmentShapeRow::SCurve { bend: 500 }
+                        }
+                        _ => vizdaw_ffi::events::SegmentShapeRow::Hold,
+                    },
                 },
             );
         } else {
@@ -5662,7 +5674,7 @@ pub fn four_four(seq: u64) -> SequenceInfo {
         tempo: vec![TempoPointRow {
             tick: 0,
             bpm: 120.,
-            ramp: false,
+            shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
         }],
         meter: vec![MeterEntryRow {
             tick: 0,

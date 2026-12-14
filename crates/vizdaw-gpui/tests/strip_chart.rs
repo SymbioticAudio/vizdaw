@@ -20,7 +20,9 @@ use vizdaw_app::strip_chart::{
 use vizdaw_app::testing::{FakeSession, demo_fake, mixer_fake, roll_fake};
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::edit::EditCommand;
-use vizdaw_ffi::events::AutomationTargetRow;
+use vizdaw_ffi::events::{
+    AutomationRow, AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow,
+};
 use vizdaw_ffi::modify::{ModifyRow, SelectModeRow};
 use vizdaw_ffi::strip::{LineOpRow, LineRow, LineShapeRow};
 use vizdaw_gpui::registry::Element;
@@ -890,4 +892,153 @@ fn an_exact_stroke_opens_the_panel_with_its_line(cx: &mut TestAppContext) {
         }
         other => panic!("no line in the panel: {other:?}"),
     }
+}
+
+// MARK: Curved segments
+
+/// An automation point of `target` at `tick`.
+fn auto_point(id: u64, tick: i64, target: AutomationTargetRow, v: f64) -> EventRow {
+    EventRow {
+        automation: Some(AutomationRow {
+            target,
+            value: v,
+            shape: SegmentShapeRow::Straight,
+        }),
+        value: (v * f64::from(u32::MAX)).round() as i64,
+        duration: 0,
+        ..EventRow::blank(id, tick, EventKindRow::Automation)
+    }
+}
+
+/// The bottom pane's chart showing `target`'s points in row 0.
+fn auto_chart(
+    cx: &mut TestAppContext,
+    target: AutomationTargetRow,
+    shape: SegmentShapeRow,
+    values: (f64, f64),
+) -> Setup {
+    let mut s = setup(cx, roll_fake());
+    let mut first = auto_point(1, 0, target, values.0);
+    first.automation.as_mut().unwrap().shape = shape;
+    s.fake
+        .set_events(3, 30, vec![first, auto_point(2, Q, target, values.1)]);
+    s.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Lane { seq: 3, lane: 30 },
+            Some(DetailEditorKind::StripChart),
+        )
+    });
+    s.update_model(|d| d.set_strip_row(PANE_SLOT, 0, StripLane::Automation(target)));
+    s
+}
+
+impl Setup {
+    /// The window point at tick `tick`, mid-way down row 0.
+    fn at_tick(&mut self, tick: i64) -> gpui::Point<Pixels> {
+        let x = self
+            .window
+            .read_with(&self.cx, |v, _| v.strip_chart(PANE_SLOT).axis().x(tick))
+            .unwrap();
+        let h = self.model(|d| d.strip_settings().row_height as f32);
+        self.at(x, h / 2.)
+    }
+
+    /// The chart x of `tick`.
+    fn tick_x(&mut self, tick: i64) -> f32 {
+        self.window
+            .read_with(&self.cx, |v, _| v.strip_chart(PANE_SLOT).axis().x(tick))
+            .unwrap()
+    }
+
+    fn right_click(&mut self, at: gpui::Point<Pixels>) {
+        self.cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        self.cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+}
+
+const SHAPE_LABELS: [&str; 5] = ["Straight", "Ease In", "Ease Out", "S-Curve", "Hold"];
+
+#[gpui::test]
+fn strip_chart_right_click_opens_shape_menu(cx: &mut TestAppContext) {
+    let fader = AutomationTargetRow::StripFader { strip: 1 };
+    let mut s = auto_chart(cx, fader, SegmentShapeRow::Straight, (0.2, 0.8));
+    let between = s.at_tick(Q / 2);
+    s.right_click(between);
+    for label in SHAPE_LABELS {
+        assert!(s.menuitem(label).enabled, "{label} is enabled");
+    }
+    s.fake.clear_calls();
+    let ease_out = s.menuitem("Ease Out").bounds.center();
+    s.click_at(ease_out);
+    assert_eq!(
+        s.fake.edits(),
+        vec![EditCommand::Event {
+            edit: vizdaw_ffi::edit::EventEdit::SetShape {
+                events: vec![1],
+                shape: SegmentShapeRow::EaseOut { bend: 500 },
+            },
+        }]
+    );
+    assert!(s.find("menuitem", "Ease Out").is_none(), "the menu closed");
+}
+
+#[gpui::test]
+fn strip_chart_right_click_outside_a_segment_shows_nothing(cx: &mut TestAppContext) {
+    let fader = AutomationTargetRow::StripFader { strip: 1 };
+    let mut s = auto_chart(cx, fader, SegmentShapeRow::Straight, (0.2, 0.8));
+    // After the last point.
+    let after = s.at_tick(Q * 2);
+    s.right_click(after);
+    assert!(s.find("menuitem", "Straight").is_none());
+    // On the row's title, and in the ruler.
+    let title = s.control("menu", "Row 1").bounds.center();
+    s.right_click(title);
+    assert!(s.find("menuitem", "Straight").is_none());
+    let o = s.control("group", CHART).bounds.origin;
+    s.right_click(point(o.x + px(Q as f32 / 10.), o.y + px(5.)));
+    assert!(s.find("menuitem", "Straight").is_none());
+}
+
+#[gpui::test]
+fn strip_chart_shape_menu_disabled_on_mute(cx: &mut TestAppContext) {
+    let mute = AutomationTargetRow::StripMute { strip: 1 };
+    let mut s = auto_chart(cx, mute, SegmentShapeRow::Straight, (0.0, 1.0));
+    let between = s.at_tick(Q / 2);
+    s.right_click(between);
+    s.fake.clear_calls();
+    for label in SHAPE_LABELS {
+        assert!(!s.menuitem(label).enabled, "{label} is greyed out");
+    }
+    let item = s.menuitem("Hold").bounds.center();
+    s.click_at(item);
+    assert!(s.fake.edits().is_empty());
+}
+
+#[gpui::test]
+fn strip_chart_draws_curve_points(cx: &mut TestAppContext) {
+    let fader = AutomationTargetRow::StripFader { strip: 1 };
+    let mut s = auto_chart(cx, fader, SegmentShapeRow::EaseIn { bend: 500 }, (0.2, 0.8));
+    let curve = s
+        .window
+        .read_with(&s.cx, |v, _| v.strip_chart(PANE_SLOT).drawn_curve(0))
+        .unwrap()
+        .expect("a curve");
+    assert!(curve.len() > 2, "{} vertices", curve.len());
+    // An ease in stays low at first: at the middle it is under the chord
+    // (a larger y).
+    let (a, b) = (s.tick_x(0), s.tick_x(Q));
+    let mid = curve
+        .iter()
+        .min_by(|p, q| {
+            (p.0 - (a + b) / 2.)
+                .abs()
+                .total_cmp(&(q.0 - (a + b) / 2.).abs())
+        })
+        .unwrap();
+    let y_at = |x: f32| curve.iter().find(|p| p.0 == x).map(|p| p.1).unwrap();
+    let chord = (y_at(a) + y_at(b)) / 2.;
+    assert!(mid.1 > chord + 1., "mid {} chord {chord}", mid.1);
 }

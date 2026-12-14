@@ -3390,6 +3390,8 @@ fn the_brace_draws_in_the_accent_while_looping(cx: &mut TestAppContext) {
 
 const INSERT_TEMPO: &str = "Insert Tempo Change";
 const INSERT_METER: &str = "Insert Meter Change";
+/// The ruler menu's tempo lane toggle (Task 12), after the insert items.
+const SHOW_TEMPO_LANE: &str = "Show Tempo Lane";
 
 impl Setup {
     /// A right press and release at canvas point `at` (the ruler's `y`
@@ -3437,7 +3439,11 @@ fn a_right_click_in_the_ruler_offers_tempo_and_meter(cx: &mut TestAppContext) {
     for y in [10., 18.] {
         s.fake.clear_calls();
         s.ruler_right_click((120., y));
-        assert_eq!(menu_items(&mut s), [INSERT_TEMPO, INSERT_METER], "y {y}");
+        assert_eq!(
+            menu_items(&mut s),
+            [INSERT_TEMPO, INSERT_METER, SHOW_TEMPO_LANE],
+            "y {y}"
+        );
         assert!(s.locates().is_empty(), "no locate");
         assert!(s.fake.edits().is_empty(), "no edit");
         assert!(s.loop_edits().is_empty(), "no loop edit");
@@ -3477,7 +3483,7 @@ fn the_ruler_menu_keeps_to_its_sequence(cx: &mut TestAppContext) {
 fn escape_closes_the_ruler_menu(cx: &mut TestAppContext) {
     let mut s = setup(cx, with_blocks());
     s.ruler_right_click((120., 10.));
-    assert_eq!(menu_items(&mut s).len(), 2);
+    assert_eq!(menu_items(&mut s).len(), 3);
     s.keys("escape");
     assert!(menu_items(&mut s).is_empty());
     assert!(s.fake.chores_run().is_empty());
@@ -3521,7 +3527,9 @@ fn the_ruler_menus_items_are_disabled_while_recording(cx: &mut TestAppContext) {
         items,
         [
             (INSERT_TEMPO.to_owned(), false),
-            (INSERT_METER.to_owned(), false)
+            (INSERT_METER.to_owned(), false),
+            // A view toggle: not a map change, so it stays enabled.
+            (SHOW_TEMPO_LANE.to_owned(), true)
         ]
     );
     s.click("menuitem", INSERT_TEMPO);

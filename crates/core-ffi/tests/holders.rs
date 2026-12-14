@@ -525,10 +525,7 @@ fn automated_bus() -> (Arc<Session>, u64, u64) {
         seq,
         auto,
         0,
-        EventBody::Automation {
-            target: AutomationTarget::StripFader(bus),
-            value: fader_norm(-12.0),
-        },
+        EventBody::automation(AutomationTarget::StripFader(bus), fader_norm(-12.0)),
     )
     .unwrap();
     (Session::from_document(b.finish()).unwrap(), seq.0, bus.0)

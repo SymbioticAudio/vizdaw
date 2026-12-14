@@ -1063,12 +1063,7 @@ fn records_audio_loop_takes_and_midi() {
     }
     b.run(Command::Sequence(SequenceCmd::SetTempo {
         seq,
-        tempo: TempoMap::new(vec![TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        }])
-        .unwrap(),
+        tempo: TempoMap::new(vec![TempoPoint::hold(Tick(0), Bpm::whole(120))]).unwrap(),
     }))
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetLength {
@@ -4917,12 +4912,7 @@ fn takes_and_layered_midi_loop_over_the_channel() {
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetTempo {
         seq,
-        tempo: TempoMap::new(vec![TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        }])
-        .unwrap(),
+        tempo: TempoMap::new(vec![TempoPoint::hold(Tick(0), Bpm::whole(120))]).unwrap(),
     }))
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetLength {

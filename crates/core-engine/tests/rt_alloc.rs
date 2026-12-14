@@ -122,38 +122,29 @@ fn automation_document(doc: &Document, song: SeqId) -> Document {
     for k in 0..(32 * q / 64) {
         events.push(EventSpec::new(
             Tick(k * 64),
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(synth),
-                value: (k % 100) as f64 / 100.0,
-            },
+            EventBody::automation(
+                AutomationTarget::StripFader(synth),
+                (k % 100) as f64 / 100.0,
+            ),
         ));
     }
     for k in 0..32 {
         events.push(EventSpec::new(
             Tick(k * q),
-            EventBody::Automation {
-                target: AutomationTarget::StripMute(synth),
-                value: (k % 2) as f64,
-            },
+            EventBody::automation(AutomationTarget::StripMute(synth), (k % 2) as f64),
         ));
     }
     for k in 0..(4 * q / 8) {
         events.push(EventSpec::new(
             Tick(k * 8),
-            EventBody::Automation {
-                target: AutomationTarget::StripPan(synth),
-                value: (k % 3) as f64 / 2.0,
-            },
+            EventBody::automation(AutomationTarget::StripPan(synth), (k % 3) as f64 / 2.0),
         ));
     }
     for (k, id) in [(0u64, insert), (1, instrument)] {
         for (t, v) in [(0, 0.0), (32 * q, 1.0)] {
             events.push(EventSpec::new(
                 Tick(t),
-                EventBody::Automation {
-                    target: AutomationTarget::PluginParam(id, ParamId(k)),
-                    value: v,
-                },
+                EventBody::automation(AutomationTarget::PluginParam(id, ParamId(k)), v),
             ));
         }
     }

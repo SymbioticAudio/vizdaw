@@ -55,7 +55,7 @@ fn failure(r: Result<Ran, ControlError>) -> ControlError {
 
 #[test]
 fn creative_edits_run_through_one_call() {
-    assert_eq!(IDS, [ID]);
+    assert_eq!(IDS, [ID, "automation.set_shape"]);
     assert_eq!(TITLE, "Write Automation");
     assert!(core_control::registry::find(ID).is_some());
     let (f, mut m) = demo();

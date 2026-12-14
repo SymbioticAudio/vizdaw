@@ -1157,6 +1157,7 @@ fn vca_points_on(t: &Trip, name: &str) -> Vec<(i64, f64)> {
             EventBody::Automation {
                 target: AutomationTarget::VcaFader(_),
                 value,
+                ..
             } => Some((e.tick.0, value)),
             _ => None,
         })
@@ -1198,10 +1199,7 @@ fn a_vca_only_lane_is_not_a_track() {
             .map(|(t, v)| {
                 EventSpec::new(
                     Tick(*t),
-                    EventBody::Automation {
-                        target: AutomationTarget::VcaFader(vca),
-                        value: *v,
-                    },
+                    EventBody::automation(AutomationTarget::VcaFader(vca), *v),
                 )
             })
             .collect(),
@@ -1307,17 +1305,11 @@ fn a_lane_with_vca_and_strip_moves_stays_a_track() {
     for (t, v) in moves {
         specs.push(EventSpec::new(
             Tick(t),
-            EventBody::Automation {
-                target: AutomationTarget::VcaFader(vca),
-                value: v,
-            },
+            EventBody::automation(AutomationTarget::VcaFader(vca), v),
         ));
         specs.push(EventSpec::new(
             Tick(t),
-            EventBody::Automation {
-                target: AutomationTarget::StripFader(strip),
-                value: v,
-            },
+            EventBody::automation(AutomationTarget::StripFader(strip), v),
         ));
     }
     // Automation only, no notes: the strip's curve alone keeps the track.
@@ -1381,10 +1373,7 @@ fn a_muted_vca_only_lane_stays_a_track() {
         lane,
         vec![EventSpec::new(
             Tick(0),
-            EventBody::Automation {
-                target: AutomationTarget::VcaFader(vca),
-                value: fader_norm(-6.0),
-            },
+            EventBody::automation(AutomationTarget::VcaFader(vca), fader_norm(-6.0)),
         )],
     )
     .unwrap();
@@ -1449,10 +1438,7 @@ fn vca_channels_round_trip() {
             .map(|(t, v)| {
                 EventSpec::new(
                     Tick(*t),
-                    EventBody::Automation {
-                        target: AutomationTarget::VcaFader(vca),
-                        value: *v,
-                    },
+                    EventBody::automation(AutomationTarget::VcaFader(vca), *v),
                 )
             })
             .collect(),
@@ -1480,6 +1466,7 @@ fn vca_channels_round_trip() {
             EventBody::Automation {
                 target: AutomationTarget::VcaFader(x),
                 value,
+                ..
             } if x == v.id => Some((e.tick.0, value)),
             _ => None,
         })

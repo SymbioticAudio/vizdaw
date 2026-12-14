@@ -8,6 +8,7 @@ use crate::event::{Event, EventBody};
 use crate::ids::{AnyId, DestId, EventId};
 use crate::rule::{Rule, SelectMode};
 use crate::strip::{LineChange, Series};
+use crate::tempo::TempoMap;
 use crate::time::Tick;
 use im::OrdSet;
 use serde::{Deserialize, Serialize};
@@ -249,12 +250,7 @@ pub(crate) fn splitmix(mut z: u64) -> u64 {
 impl Curve {
     /// The curve's height (0–1) at `x` (0–1).
     pub fn apply(self, x: f64) -> f64 {
-        match self {
-            Curve::Straight => x,
-            Curve::EaseIn => x * x,
-            Curve::EaseOut => 1.0 - (1.0 - x) * (1.0 - x),
-            Curve::SCurve => x * x * (3.0 - 2.0 * x),
-        }
+        crate::shape::SegmentShape::of_curve(self).apply(x)
     }
 }
 
@@ -843,21 +839,42 @@ pub(crate) fn density(
                 }
             }
             Density::Thicken { .. } => {
+                // A curve's x is in frames (R5): seconds through the tempo.
+                let tempo = d.sequence(seq)?.tempo.clone();
                 for pair in evs.windows(2) {
                     let [(t0, a), (t1, b)] = pair else { continue };
                     let first = d.event(*a)?.0.clone();
                     let va = i128::from(series_value(&first.body));
                     let vb = i128::from(series_value(&d.event(*b)?.0.body));
                     let gap = i128::from((*t1 - *t0).0);
+                    // An automation point's curve is sampled, and the points
+                    // it leaves behind are straight (Task 5 rule).
+                    let curve = match first.body {
+                        EventBody::Automation { shape, .. } if !shape.is_straight() => Some(shape),
+                        _ => None,
+                    };
                     let mut t = t0.0.saturating_add(spacing.0);
+                    let before = added;
                     while t < t1.0 {
                         added += 1;
                         if added > MAX_THICKEN {
                             return Err(ModelError::range("density.spacing", spacing.0));
                         }
-                        let v = va + (vb - va) * i128::from(t - t0.0) / gap;
+                        let v = match curve {
+                            Some(shape) => crate::shape::interpolate(
+                                shape,
+                                curve_x(&tempo, *t0, Tick(t), *t1),
+                                va as f64,
+                                vb as f64,
+                            )
+                            .round() as i128,
+                            None => va + (vb - va) * i128::from(t - t0.0) / gap,
+                        };
                         let mut spec = first.spec();
                         spec.tick = Tick(t);
+                        if let EventBody::Automation { shape, .. } = &mut spec.body {
+                            *shape = crate::shape::SegmentShape::Straight;
+                        }
                         with_value(&mut spec.body, i64::try_from(v).unwrap_or(0));
                         let id = d.counters_mut().alloc_event();
                         d.insert_event(seq, lane, Some(take), spec.with_id(id))?;
@@ -865,12 +882,32 @@ pub(crate) fn density(
                         out.push(id);
                         t = t.saturating_add(spacing.0);
                     }
+                    if curve.is_some() && added > before {
+                        let mut ev = first;
+                        if let EventBody::Automation { shape, .. } = &mut ev.body {
+                            *shape = crate::shape::SegmentShape::Straight;
+                        }
+                        d.replace_event(ev)?;
+                    }
                 }
                 out.extend(evs.iter().map(|(_, id)| *id));
             }
         }
     }
     Ok(out)
+}
+
+/// How far `t` is through the segment `t0..t1`, 0 to 1, in time rather
+/// than ticks, so a tempo change inside the segment moves the curve as it
+/// plays (R5). A segment of no length in time falls back to ticks.
+fn curve_x(tempo: &TempoMap, t0: Tick, t: Tick, t1: Tick) -> f64 {
+    let s0 = tempo.tick_to_seconds(t0);
+    let span = tempo.tick_to_seconds(t1) - s0;
+    if span > 0.0 && span.is_finite() {
+        (tempo.tick_to_seconds(t) - s0) / span
+    } else {
+        (t - t0).0 as f64 / (t1 - t0).0 as f64
+    }
 }
 
 /// Refuses arguments that no event could carry, before anything runs, so a

@@ -207,6 +207,8 @@ fn automated() -> (Document, VcaId) {
             start: Tick(0),
             end: Tick(4 * PPQ),
             points: vec![(Tick(0), 0.5), (Tick(2 * PPQ), 0.25)],
+            shape: core_model::shape::SegmentShape::Straight,
+            end_shape: core_model::shape::SegmentShape::Straight,
             lane_name: "Automation".into(),
         }),
     )
@@ -642,7 +644,7 @@ fn corrupt_naming(r: core_model::Result<Document>, what: &str) {
 
 #[test]
 fn vcas_save_and_load() {
-    assert_eq!(VERSION, 13);
+    assert_eq!(VERSION, 14);
     let d = base();
     let a = id_of(&d, "A");
     let (d, v) = new_vca(&d, "Kit", vec![a]);
@@ -657,7 +659,7 @@ fn vcas_save_and_load() {
     )
     .unwrap();
     let text = to_json(&d).unwrap();
-    assert!(text.contains("\"version\": 13"));
+    assert!(text.contains("\"version\": 14"));
     let json: Value = serde_json::from_str(&text).unwrap();
     let vcas = json["document"]["mixer"]["vcas"].as_array().unwrap();
     assert_eq!(vcas.len(), 2);

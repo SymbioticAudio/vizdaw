@@ -477,10 +477,7 @@ fn gain_song(points: &[(i64, f64)]) -> (Document, SeqId, PluginInstanceId) {
         .map(|(t, v)| {
             EventSpec::new(
                 Tick(*t),
-                EventBody::Automation {
-                    target: AutomationTarget::PluginParam(id, ParamId(0)),
-                    value: *v,
-                },
+                EventBody::automation(AutomationTarget::PluginParam(id, ParamId(0)), *v),
             )
         })
         .collect();
@@ -841,17 +838,11 @@ fn many_ramping_parameters_of_one_plugin_all_reach_their_final_values() {
     let mut events = Vec::new();
     for p in 0..N {
         let target = AutomationTarget::PluginParam(id, ParamId(p));
-        events.push(EventSpec::new(
-            Tick(0),
-            EventBody::Automation { target, value: 0.0 },
-        ));
+        events.push(EventSpec::new(Tick(0), EventBody::automation(target, 0.0)));
         let end = if p < 16 { 16 * Q } else { 8 * Q };
         events.push(EventSpec::new(
             Tick(end),
-            EventBody::Automation {
-                target,
-                value: final_of(p),
-            },
+            EventBody::automation(target, final_of(p)),
         ));
     }
     b.events(seq, lane, events).unwrap();

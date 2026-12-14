@@ -30,11 +30,13 @@ use crate::popup_list::{PopupList, popup_anchor, popup_list};
 use crate::strip_palette::Bar;
 use crate::track_headers::lane_bars;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use core_model::tempo::TempoMap;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, ExternalPaths,
@@ -46,12 +48,16 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
-    self as model, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState, Geometry,
-    GridKind, LoopBrace, LoopGrab, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect,
-    RulerSelection, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length,
-    grid_lines_in, hit_test, is_light, label_every, region_a11y_label, region_name, sketch,
+    self as model, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState, DisplayRow,
+    Geometry, GridKind, LANE_INSET, LaneDragKind, LanePress, LoopBrace, LoopGrab, MachineEvent,
+    MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RulerSelection, TEMPO_LANE_HEIGHT,
+    TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in, bar_length,
+    grid_lines_in, is_light, label_every, region_a11y_label, region_name, sketch,
 };
 use vizdaw_app::audio_editor::handles;
+use vizdaw_app::automation_lane::{
+    LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of, tempo_points,
+};
 use vizdaw_app::drop_import::dropped_files;
 use vizdaw_app::editor::{
     BlockRuleSetting, DetailEditorKind, Division, EditorTarget, LightMode, Snap, Tool,
@@ -63,9 +69,9 @@ use vizdaw_app::region_waves::{RegionWant, Slice, WaveLook, WaveState};
 use vizdaw_app::transport::TransportModel;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
-use vizdaw_ffi::events::{EventKindRow, EventRow};
+use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow, TempoPointRow};
 use vizdaw_ffi::selection::TickRange;
-use vizdaw_ffi::{OverviewRows, OverviewStateRow};
+use vizdaw_ffi::{LaneRow, OverviewRows, OverviewStateRow};
 
 use crate::cascade_menu::{CascadeEntry, cascade};
 use crate::icons::{self, Face};
@@ -120,6 +126,11 @@ pub const DELETE: &str = "Delete";
 /// and `transport.insert_meter`.
 pub const INSERT_TEMPO_CHANGE: &str = "Insert Tempo Change";
 pub const INSERT_METER_CHANGE: &str = "Insert Meter Change";
+/// The ruler menu's tempo lane toggle, after the insert items.
+pub const SHOW_TEMPO_LANE: &str = "Show Tempo Lane";
+pub const HIDE_TEMPO_LANE: &str = "Hide Tempo Lane";
+/// The tempo lane's band in the canvas's tree.
+pub const TEMPO_LANE: &str = "Tempo Lane";
 /// A take being recorded, in the tree (a new label: Swift's view had
 /// none; plan 8c Task 5).
 pub const RECORDING_TAKE: &str = "Recording take";
@@ -171,6 +182,10 @@ pub mod colors {
     }
     /// The loop brace while it is set and Loop is on (`accent.accent`).
     pub fn brace_bright() -> u32 {
+        current().accent.accent.rgb
+    }
+    /// The tempo lane's line and points (`accent.accent`).
+    pub fn tempo_line() -> u32 {
         current().accent.accent.rgb
     }
     /// The loop brace otherwise (`text.disabled`).
@@ -274,6 +289,11 @@ pub mod colors {
     /// this alpha, outlined in it (Swift `drawGrowingTakes`).
     pub const TAKE_ALPHA: f32 = 0.18;
     pub const RADIUS: f32 = 4.;
+    /// An automation lane's faint copy of its track's blocks: their fill
+    /// at this much of its alpha.
+    pub const LANE_BLOCK_ALPHA: f32 = 0.35;
+    /// An empty lane's dashed flat line: its track's colour at this alpha.
+    pub const LANE_EMPTY_ALPHA: f32 = 0.5;
     /// A black key's bar on the keyboard, and its row's shade in the roll
     /// (`label` at this alpha).
     pub const BLACK_KEY_ALPHA: f32 = 0.85;
@@ -291,6 +311,9 @@ pub struct Arrangement {
     focus: FocusHandle,
     axis: TimeAxis,
     vertical_offset: f32,
+    /// The band above the rows (the tempo lane when it shows), as the
+    /// document said at the last build.
+    top_band: Cell<f32>,
     drag: Option<RulerDrag>,
     /// The canvas's bounds at the last draw (zero before the first).
     layout: Rc<Cell<Bounds<Pixels>>>,
@@ -322,6 +345,11 @@ pub struct Arrangement {
     fade_menu: Option<FadeMenu>,
     /// The ruler's menu of a right click there.
     ruler_menu: Option<RulerMenu>,
+    /// The shape menu of a right click on an automation lane's segment.
+    lane_menu: Option<LaneShapeMenu>,
+    /// A drag on an automation lane: its display row, track, slot and
+    /// press (every move goes to the model with the same press).
+    lane_grab: Option<LaneGrab>,
     /// The tool bar's division menu is open.
     division_open: bool,
     /// The tool bar's Blocks menu is open.
@@ -365,6 +393,34 @@ struct RulerMenu {
     at: Point<Pixels>,
     seq: u64,
     tick: i64,
+    /// The tempo lane showed when it opened.
+    tempo_shown: bool,
+}
+
+/// A right click on a lane's segment: the segment (by a tick inside it)
+/// and its shape menu, where it opened.
+struct LaneShapeMenu {
+    seq: u64,
+    on: LaneOn,
+    tick: i64,
+    menu: ShapeMenu,
+    at: Point<Pixels>,
+}
+
+/// Which line a lane press, drag or shape menu is on.
+#[derive(Clone, Copy, PartialEq)]
+enum LaneOn {
+    /// Lane `slot` of track `lane`, display row `row`.
+    Lane { row: usize, lane: u64, slot: usize },
+    /// The tempo lane under the ruler.
+    Tempo,
+}
+
+/// A drag that began on a lane, with its press.
+#[derive(Clone, Copy)]
+struct LaneGrab {
+    on: LaneOn,
+    press: LanePress,
 }
 
 /// A press in the ruler: a click until it moves past the dead zone, then
@@ -408,6 +464,7 @@ impl Arrangement {
             focus: cx.focus_handle(),
             axis: TimeAxis::default(),
             vertical_offset: 0.,
+            top_band: Cell::new(0.),
             drag: None,
             layout: Rc::default(),
             playhead: Rc::default(),
@@ -424,6 +481,8 @@ impl Arrangement {
             block_menu: None,
             fade_menu: None,
             ruler_menu: None,
+            lane_menu: None,
+            lane_grab: None,
             division_open: false,
             blocks_open: false,
             light_open: false,
@@ -521,12 +580,14 @@ impl Arrangement {
         let open = self.block_menu.is_some()
             || self.fade_menu.is_some()
             || self.ruler_menu.is_some()
+            || self.lane_menu.is_some()
             || self.division_open
             || self.blocks_open
             || self.light_open;
         self.block_menu = None;
         self.fade_menu = None;
         self.ruler_menu = None;
+        self.lane_menu = None;
         self.division_open = false;
         self.blocks_open = false;
         self.light_open = false;
@@ -573,7 +634,8 @@ impl Arrangement {
         // Never fewer than the window could show: the canvas records its
         // height only while drawing, after the rows are built, so a canvas
         // that just grew would leave its new rows out.
-        let body = self.body_height().max(fallback);
+        // The top band covers the body's top.
+        let body = (self.body_height().max(fallback) - self.top_band.get()).max(0.);
         let lane = Geometry::default().lane_height;
         let first = (self.vertical_offset / lane).floor().max(0.) as usize;
         let last = ((self.vertical_offset + body) / lane).ceil().max(0.) as usize;
@@ -624,8 +686,21 @@ impl Arrangement {
     fn geometry(&self) -> Geometry {
         Geometry {
             vertical_offset: self.vertical_offset,
+            top_band: self.top_band.get(),
             ..Geometry::default()
         }
+    }
+
+    /// The band above the rows, from the document (see
+    /// `DocumentModel::arrange_top_band`); set before the rows are built
+    /// and whenever the tempo lane is shown or hidden.
+    pub(crate) fn set_top_band(&self, band: f32) {
+        self.top_band.set(band);
+    }
+
+    /// The band above the rows as last set.
+    pub fn top_band(&self) -> f32 {
+        self.top_band.get()
     }
 
     fn body_height(&self) -> f32 {
@@ -822,8 +897,66 @@ impl Arrangement {
                     cx,
                 ))
             })
+            .when_some(self.lane_menu.as_ref(), |d, menu| {
+                d.children(lane_shape_menu(menu, &mut scope.container(), cx))
+            })
             .into_any_element()
     }
+}
+
+/// A lane segment's shape menu at the right click: the five shapes, the
+/// segment's checked, all disabled on a lane that cannot curve. A pick
+/// sets the shape (one undo step).
+fn lane_shape_menu(
+    m: &LaneShapeMenu,
+    scope: &mut RegistryScope,
+    cx: &mut Context<DocumentWindow>,
+) -> Vec<AnyElement> {
+    let weak = cx.entity().downgrade();
+    let (seq, on, tick) = (m.seq, m.on, m.tick);
+    let current = m.menu.current;
+    let entries = m
+        .menu
+        .items
+        .iter()
+        .map(|item| {
+            let (shape, weak) = (item.shape, weak.clone());
+            CascadeEntry::Item {
+                title: item.label.to_owned(),
+                checked: std::mem::discriminant(&shape) == std::mem::discriminant(&current),
+                enabled: m.menu.enabled,
+                icon: None,
+                pick: Rc::new(move |_: &mut Window, cx: &mut App| {
+                    weak.update(cx, |this, cx| {
+                        this.with_model(cx, |d| match on {
+                            LaneOn::Lane { lane, slot, .. } => {
+                                d.lane_set_shape(seq, lane, slot, tick, shape)
+                            }
+                            LaneOn::Tempo => d.tempo_set_shape(seq, tick, shape),
+                        });
+                    })
+                    .ok();
+                }),
+            }
+        })
+        .collect();
+    let closing = weak.clone();
+    cascade(
+        "lane-shape-menu",
+        entries,
+        &[],
+        Some(m.at),
+        Rc::new(|_, _, _| {}),
+        Rc::new(move |_, cx: &mut App| {
+            closing
+                .update(cx, |this, cx| {
+                    this.arrangement.lane_menu = None;
+                    cx.notify();
+                })
+                .ok();
+        }),
+        scope,
+    )
 }
 
 /// The empty state when no sequence is shown (`S/ArrangementPane.swift:27-28`).
@@ -983,7 +1116,8 @@ fn block_menu(
 
 /// The ruler's menu at the press: Insert Tempo Change and Insert Meter
 /// Change, the registry titles of `transport.insert_tempo` and
-/// `transport.insert_meter`, `enabled` as their Transport items are.
+/// `transport.insert_meter`, `enabled` as their Transport items are;
+/// then Show Tempo Lane (Hide Tempo Lane while it shows).
 fn ruler_menu(
     menu: &RulerMenu,
     enabled: bool,
@@ -1004,9 +1138,27 @@ fn ruler_menu(
         }
         .with_icon(picture)
     };
+    let toggle = {
+        let view = view.clone();
+        CascadeEntry::Item {
+            title: if menu.tempo_shown {
+                HIDE_TEMPO_LANE
+            } else {
+                SHOW_TEMPO_LANE
+            }
+            .into(),
+            checked: false,
+            enabled: true,
+            icon: None,
+            pick: Rc::new(move |_, cx| {
+                view.update(cx, |v, cx| v.ruler_menu_tempo_lane(cx)).ok();
+            }),
+        }
+    };
     let items = vec![
         choose(INSERT_TEMPO_CHANGE, MapChange::Tempo, AppIcon::TempoInsert),
         choose(INSERT_METER_CHANGE, MapChange::Meter, AppIcon::MeterInsert),
+        toggle,
     ];
     cascade(
         "ruler-menu",
@@ -1536,6 +1688,72 @@ pub struct ArrangementState {
     /// Insert Tempo Change and Insert Meter Change can run: the ruler
     /// menu's items are enabled as Transport's are (not while recording).
     pub map_changes: bool,
+    /// The open automation lanes in view.
+    pub lanes: Vec<LaneRowState>,
+    /// The selected lane points (event IDs).
+    pub lane_selection: BTreeSet<u64>,
+    /// The shown sequence's tempo map, which a lane's curves follow (the
+    /// default map when no lane is in view).
+    pub tempo: TempoMap,
+    /// A lane rubber band in progress: its corners in body points.
+    pub lane_band: Option<((f32, f32), (f32, f32))>,
+    /// The tempo lane under the ruler, when it shows.
+    pub tempo_lane: Option<TempoLaneState>,
+}
+
+/// The tempo lane as drawn.
+pub struct TempoLaneState {
+    /// The tempo map as drawn (a move, shift or bend in progress shows).
+    pub rows: Vec<TempoPointRow>,
+    /// The BPM at the line's bottom and top.
+    pub range: (f64, f64),
+    /// A Pencil stroke in progress: ticks and BPM.
+    pub stroke: Vec<(i64, f64)>,
+}
+
+impl TempoLaneState {
+    /// `doc`'s tempo lane for sequence `seq`, when it shows.
+    fn of(doc: &DocumentModel, seq: Option<u64>) -> Option<Self> {
+        let seq = seq.filter(|_| doc.tempo_lane_shown())?;
+        let stroke = match doc.tempo_drag_state().filter(|d| d.seq == seq) {
+            Some(d) => match &d.kind {
+                TempoDragKind::Draw { points } => points.clone(),
+                _ => vec![],
+            },
+            None => vec![],
+        };
+        Some(TempoLaneState {
+            rows: doc.tempo_lane_rows(seq),
+            range: doc.tempo_lane_range(seq),
+            stroke,
+        })
+    }
+}
+
+/// One open automation lane's row.
+pub struct LaneRowState {
+    /// Its display row.
+    pub index: usize,
+    pub lane: u64,
+    pub slot: usize,
+    pub target: AutomationTargetRow,
+    /// Its tree label: "Fader · Synth automation on Chords".
+    pub label: String,
+    /// Its points as drawn (a move, shift or bend in progress shows).
+    pub points: Vec<LanePoint>,
+    /// With no points, the flat line's value (Ruling L2).
+    pub level: Option<f64>,
+    /// A Pencil stroke in progress on it: ticks and values.
+    pub stroke: Vec<(i64, f64)>,
+    /// Its track's blocks, drawn faint behind the line.
+    pub blocks: Arc<[BlockRow]>,
+    /// Its track's colour.
+    pub colour: Hsla,
+}
+
+/// The tree label of an automation lane's row in the canvas.
+pub fn lane_row_label(track: &str, title: &str) -> String {
+    format!("{title} automation on {track}")
 }
 
 /// A take being recorded on row `index`, with its pieces' rows.
@@ -1595,6 +1813,11 @@ impl ArrangementState {
             follow: true,
             tool: Tool::Arrow,
             map_changes: false,
+            lanes: vec![],
+            lane_selection: BTreeSet::new(),
+            tempo: TempoMap::default(),
+            lane_band: None,
+            tempo_lane: None,
         }
     }
 
@@ -1612,13 +1835,21 @@ impl ArrangementState {
     ) -> Self {
         let seq = doc.selected_seq();
         let lanes = doc.lanes();
+        // `visible` and every index are display rows: a track's row is
+        // below the lanes of the tracks above it.
+        let display = doc.arrange_rows();
+        let row_of = |lane: u64| {
+            display
+                .iter()
+                .position(|r| *r == DisplayRow::Track { lane })
+        };
         let near = (width > 0.).then(|| (axis.tick_at(-width), axis.tick_at(2. * width)));
         let mut media = None;
         let takes = doc
             .held_takes()
             .iter()
             .filter_map(|h| {
-                let index = lanes.iter().position(|l| l.id == h.take.lane)?;
+                let index = row_of(h.take.lane)?;
                 visible.contains(&index).then(|| TakeState {
                     index,
                     take: h.take,
@@ -1626,16 +1857,26 @@ impl ArrangementState {
                 })
             })
             .collect();
-        let shown = lanes.get(visible.clone()).unwrap_or_default();
+        let (indices, shown): (Vec<usize>, Vec<LaneRow>) = display
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| visible.contains(i))
+            .filter_map(|(i, r)| match r {
+                DisplayRow::Track { lane } => {
+                    lanes.iter().find(|l| l.id == *lane).map(|l| (i, l.clone()))
+                }
+                DisplayRow::Automation { .. } => None,
+            })
+            .unzip();
         // The tints show with the colour bars off (Swift
         // `LaneHeaderView.swift:21`); no mixer, no tints.
         let tints = match doc.mixer() {
-            Some(m) => lane_bars(shown, m.destinations(), &m.snapshot().strips, true),
+            Some(m) => lane_bars(&shown, m.destinations(), &m.snapshot().strips, true),
             None => vec![None; shown.len()],
         };
         let rows = shown
             .iter()
-            .zip(visible)
+            .zip(indices)
             .zip(tints)
             .map(|((l, index), tint)| {
                 let blocks = doc.blocks(l.id);
@@ -1681,6 +1922,7 @@ impl ArrangementState {
             seq.and_then(|s| doc.sequence_info(s))
                 .map_or(&[][..], |i| i.meter.as_slice()),
         );
+        let (lanes, tempo, lane_band) = Self::lanes_of(doc, &display, &visible);
         let (playhead, playing) = match transport {
             Some(t) if seq.is_some() && t.state().seq == seq => {
                 let tick = if t.clock().last().is_some() {
@@ -1707,7 +1949,99 @@ impl ArrangementState {
             follow: doc.layout().follow,
             tool: doc.tool(),
             map_changes: vizdaw_app::commands::enabled(MapChange::Tempo.command_id(), doc),
+            lanes,
+            lane_selection: doc.lane_selection().clone(),
+            tempo,
+            lane_band,
+            tempo_lane: TempoLaneState::of(doc, seq),
         }
+    }
+
+    /// The open lanes among display rows `visible` of `doc`, with the
+    /// tempo map they follow and a rubber band in progress.
+    #[allow(clippy::type_complexity)]
+    fn lanes_of(
+        doc: &DocumentModel,
+        display: &[DisplayRow],
+        visible: &std::ops::Range<usize>,
+    ) -> (
+        Vec<LaneRowState>,
+        TempoMap,
+        Option<((f32, f32), (f32, f32))>,
+    ) {
+        let open: Vec<(usize, u64, usize, AutomationTargetRow)> = display
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| visible.contains(i))
+            .filter_map(|(i, r)| match *r {
+                DisplayRow::Automation { lane, slot, target } => Some((i, lane, slot, target)),
+                DisplayRow::Track { .. } => None,
+            })
+            .collect();
+        let Some(seq) = doc.selected_seq().filter(|_| !open.is_empty()) else {
+            return (vec![], TempoMap::default(), None);
+        };
+        let tempo = doc
+            .sequence_info(seq)
+            .map(|i| tempo_map_of(&i.tempo))
+            .unwrap_or_default();
+        let lanes = doc.lanes();
+        let names = doc.automation_targets();
+        // A lane takes its track's strip colour, else the track's swatch.
+        let colour_of = |lane: u64| {
+            let (i, row) = lanes.iter().enumerate().find(|(_, l)| l.id == lane)?;
+            let tint = doc.mixer().and_then(|m| {
+                lane_bars(
+                    std::slice::from_ref(row),
+                    m.destinations(),
+                    &m.snapshot().strips,
+                    true,
+                )[0]
+            });
+            Some(match tint {
+                Some(b) => Hsla::from(crate::strip_palette::tokens().resolve(b)),
+                None => Hsla::from(rgb(colors::swatch(i))),
+            })
+        };
+        let drag = doc.lane_drag_state();
+        let mut band = None;
+        let rows = open
+            .into_iter()
+            .map(|(index, lane, slot, target)| {
+                let points = doc.lane_points(seq, lane, slot);
+                let level = if points.is_empty() {
+                    doc.arrange_lane_level(target)
+                } else {
+                    None
+                };
+                let mine = drag.filter(|d| (d.seq, d.lane, d.slot) == (seq, lane, slot));
+                let stroke = match mine.map(|d| &d.kind) {
+                    Some(LaneDragKind::Draw { points }) => points.clone(),
+                    Some(LaneDragKind::Band { .. }) => {
+                        band = mine.map(|d| (d.shown_from, d.to));
+                        vec![]
+                    }
+                    _ => vec![],
+                };
+                let track = lanes
+                    .iter()
+                    .find(|l| l.id == lane)
+                    .map_or("", |l| l.name.as_str());
+                LaneRowState {
+                    index,
+                    lane,
+                    slot,
+                    target,
+                    label: lane_row_label(track, &names.names.title(&target)),
+                    points,
+                    level,
+                    stroke,
+                    blocks: doc.blocks(lane),
+                    colour: colour_of(lane).unwrap_or_else(|| Hsla::from(rgb(colors::swatch(0)))),
+                }
+            })
+            .collect();
+        (rows, tempo, band)
     }
 }
 
@@ -1730,9 +2064,44 @@ struct Prepared {
     wants: Vec<RegionWant>,
     /// The takes being recorded, over the blocks.
     takes: Vec<TakeDraw>,
+    /// The open automation lanes in view.
+    lanes: Vec<LaneDraw>,
+    /// A lane rubber band in progress, in canvas points.
+    band: Option<Rect>,
+    /// The tempo lane under the ruler, when it shows.
+    tempo: Option<TempoDraw>,
     /// Outlines only: no fills, sketches, labels or regions.
     light: bool,
 }
+
+/// The tempo lane laid out for painting, in canvas points: drawn as an
+/// automation lane is, in the accent.
+struct TempoDraw {
+    rect: Rect,
+    line: Vec<(f32, f32)>,
+    points: Vec<(f32, f32)>,
+    stroke: Vec<(f32, f32)>,
+}
+
+/// An automation lane laid out for painting, in canvas points.
+struct LaneDraw {
+    /// Its track's blocks, drawn faint.
+    blocks: Vec<Rect>,
+    /// The line through its points (or its flat line).
+    line: Vec<(f32, f32)>,
+    /// No points: the flat line is dashed and faint.
+    dashed: bool,
+    /// Each point's centre, and whether it is selected.
+    points: Vec<((f32, f32), bool)>,
+    /// A Pencil stroke in progress.
+    stroke: Vec<(f32, f32)>,
+    colour: Hsla,
+}
+
+/// A lane point's square side.
+const LANE_POINT: f32 = 6.;
+/// An empty lane's dashes: drawn, then skipped.
+const LANE_DASH: (f32, f32) = (4., 4.);
 
 /// A take being recorded, laid out for painting: its body and its
 /// pieces' waveforms.
@@ -1934,9 +2303,9 @@ impl Scene {
         let axis = &self.axis;
         let body = Rect {
             x: 0.,
-            y: RULER_HEIGHT,
+            y: RULER_HEIGHT + self.geometry.top_band,
             width: w,
-            height: (h - RULER_HEIGHT).max(0.),
+            height: (h - RULER_HEIGHT - self.geometry.top_band).max(0.),
         };
 
         let g = &self.geometry;
@@ -1952,7 +2321,7 @@ impl Scene {
         for row in &state.rows {
             let i = row.index;
             let top = RULER_HEIGHT + g.row_top(i);
-            if top + g.lane_height < RULER_HEIGHT || top > h {
+            if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
                 continue;
             }
             separators.push(top + g.lane_height - 1.);
@@ -1993,6 +2362,34 @@ impl Scene {
                 );
             }
         }
+        // The automation lanes, after the tracks' blocks and regions.
+        let mut lanes = vec![];
+        for l in &state.lanes {
+            let top = RULER_HEIGHT + g.row_top(l.index);
+            if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
+                continue;
+            }
+            separators.push(top + g.lane_height - 1.);
+            let row = Rect {
+                x: 0.,
+                y: top,
+                width: w,
+                height: g.lane_height,
+            };
+            recorder.record("group", &l.label, window_rect(&row), true, false);
+            lanes.push(self.lane(l, top, w, &body, state));
+        }
+        let tempo = state.tempo_lane.as_ref().map(|t| {
+            let d = self.tempo(t, w);
+            recorder.record("group", TEMPO_LANE, window_rect(&d.rect), true, false);
+            d
+        });
+        let band = state.lane_band.map(|((x0, y0), (x1, y1))| Rect {
+            x: x0.min(x1),
+            y: RULER_HEIGHT + y0.min(y1),
+            width: (x1 - x0).abs(),
+            height: (y1 - y0).abs(),
+        });
         // The takes being recorded (Swift `drawGrowingTakes`), after the
         // rows' blocks and regions.
         let mut takes = vec![];
@@ -2030,7 +2427,112 @@ impl Scene {
             blocks,
             wants: self.wants(state, bounds),
             takes,
+            lanes,
+            band,
+            tempo,
             light,
+        }
+    }
+
+    /// The tempo lane `t` in the band under the ruler, `w` points wide:
+    /// its line (`curve_path`, by ticks) and its points, placed as the
+    /// model's hit test places them (`tempo_lane_view`).
+    fn tempo(&self, t: &TempoLaneState, w: f32) -> TempoDraw {
+        let axis = &self.axis;
+        let view = LaneView {
+            axis: *axis,
+            top: RULER_HEIGHT + LANE_INSET,
+            height: (TEMPO_LANE_HEIGHT - 2. * LANE_INSET).max(1.),
+            min: t.range.0,
+            max: t.range.1,
+        };
+        let points = tempo_points(&t.rows);
+        let line = curve_path(&points, &view, &tempo_map_of(&t.rows), w, true);
+        let reach = LANE_POINT;
+        let marks = points
+            .iter()
+            .map(|p| (axis.x(p.tick), view.y(p.value)))
+            .filter(|(x, _)| *x >= -reach && *x <= w + reach)
+            .collect();
+        let stroke = t
+            .stroke
+            .iter()
+            .map(|&(tick, v)| (axis.x(tick), view.y(v)))
+            .collect();
+        TempoDraw {
+            rect: Rect {
+                x: 0.,
+                y: RULER_HEIGHT,
+                width: w,
+                height: TEMPO_LANE_HEIGHT,
+            },
+            line,
+            points: marks,
+            stroke,
+        }
+    }
+
+    /// Lane `l` with its row's top at canvas y `top`, `w` points wide: the
+    /// faint blocks of its track, its line (`curve_path`) and its points;
+    /// with no points, the flat line at its level, dashed.
+    fn lane(
+        &self,
+        l: &LaneRowState,
+        top: f32,
+        w: f32,
+        body: &Rect,
+        state: &ArrangementState,
+    ) -> LaneDraw {
+        let (g, axis) = (&self.geometry, &self.axis);
+        // As the model's hit test places it (`arrange_lane_view`), in
+        // canvas points.
+        let view = LaneView {
+            axis: *axis,
+            top: top + LANE_INSET,
+            height: (g.lane_height - 2. * LANE_INSET).max(1.),
+            min: 0.,
+            max: 1.,
+        };
+        let blocks = l
+            .blocks
+            .iter()
+            .filter_map(|b| {
+                let mut r = g.block_rect(b, l.index, axis);
+                r.y += RULER_HEIGHT;
+                r.intersects(body).then_some(r)
+            })
+            .collect();
+        let (line, dashed) = match l.level {
+            Some(v) if l.points.is_empty() => {
+                let y = view.y(v);
+                (vec![(0., y), (w, y)], true)
+            }
+            _ => (curve_path(&l.points, &view, &state.tempo, w, false), false),
+        };
+        let reach = LANE_POINT;
+        let points = l
+            .points
+            .iter()
+            .filter_map(|p| {
+                let x = axis.x(p.tick);
+                (x >= -reach && x <= w + reach).then(|| {
+                    let on = p.id.is_some_and(|id| state.lane_selection.contains(&id));
+                    ((x, view.y(p.value)), on)
+                })
+            })
+            .collect();
+        let stroke = l
+            .stroke
+            .iter()
+            .map(|&(t, v)| (axis.x(t), view.y(v)))
+            .collect();
+        LaneDraw {
+            blocks,
+            line,
+            dashed,
+            points,
+            stroke,
+            colour: l.colour,
         }
     }
 
@@ -2043,15 +2545,15 @@ impl Scene {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let body = Rect {
             x: 0.,
-            y: RULER_HEIGHT,
+            y: RULER_HEIGHT + self.geometry.top_band,
             width: w,
-            height: (h - RULER_HEIGHT).max(0.),
+            height: (h - RULER_HEIGHT - self.geometry.top_band).max(0.),
         };
         let g = &self.geometry;
         let mut count = 0;
         for row in &state.rows {
             let top = RULER_HEIGHT + g.row_top(row.index);
-            if top + g.lane_height < RULER_HEIGHT || top > h {
+            if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
                 continue;
             }
             count += row
@@ -2081,16 +2583,16 @@ impl Scene {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let body = Rect {
             x: 0.,
-            y: RULER_HEIGHT,
+            y: RULER_HEIGHT + self.geometry.top_band,
             width: w,
-            height: (h - RULER_HEIGHT).max(0.),
+            height: (h - RULER_HEIGHT - self.geometry.top_band).max(0.),
         };
         let g = &self.geometry;
         let mut wants = vec![];
         for row in &state.rows {
             let i = row.index;
             let top = RULER_HEIGHT + g.row_top(i);
-            if top + g.lane_height < RULER_HEIGHT || top > h {
+            if top + g.lane_height < RULER_HEIGHT + g.top_band || top > h {
                 continue;
             }
             for b in row.blocks.iter().filter(|b| b.kind == BlockKind::Events) {
@@ -2273,6 +2775,19 @@ impl Prepared {
             for y in &self.separators {
                 window.paint_quad(fill(rect(0., *y, w, 1.), colors::separator()));
             }
+            for l in &self.lanes {
+                paint_lane(l, o, window);
+            }
+            if let Some(b) = self.band {
+                window.paint_quad(quad(
+                    rect(b.x, b.y, b.width, b.height),
+                    px(0.),
+                    with_alpha(colors::selection(), colors::BODY_SHADE),
+                    px(1.),
+                    rgb(colors::selection()),
+                    BorderStyle::Solid,
+                ));
+            }
             for b in &self.blocks {
                 paint_block(b, &rect, window, cx);
                 if !self.light {
@@ -2284,6 +2799,9 @@ impl Prepared {
             for t in &self.takes {
                 paint_take(t, o, window);
             }
+            if let Some(t) = &self.tempo {
+                paint_tempo(t, &self.time, o, window);
+            }
             self.time.paint_overlay(o, window);
             if let Some((text, at)) = &readout {
                 let body = point(o.x, o.y + px(RULER_HEIGHT));
@@ -2291,6 +2809,91 @@ impl Prepared {
             }
         });
         self.time.paint_ruler(o, window, cx);
+    }
+}
+
+/// An automation lane: its track's blocks faint (their fill, no outline),
+/// its line in its track's colour (an empty lane's flat line dashed and
+/// faint), its points as 6-point squares (selected ones filled, the rest
+/// outlined over the canvas), and a Pencil stroke in progress.
+fn paint_lane(l: &LaneDraw, o: Point<Pixels>, window: &mut Window) {
+    let rect = |x: f32, y: f32, w: f32, h: f32| canvas_rect(o, x, y, w, h);
+    let faint = colors::region_fill();
+    let faint = faint.opacity(faint.a * colors::LANE_BLOCK_ALPHA);
+    for r in &l.blocks {
+        window.paint_quad(
+            fill(rect(r.x, r.y, r.width, r.height), faint)
+                .corner_radii(px(crate::appearance::corner(colors::RADIUS))),
+        );
+    }
+    if l.dashed {
+        let colour = l.colour.opacity(colors::LANE_EMPTY_ALPHA);
+        if let (Some(&(x0, y)), Some(&(x1, _))) = (l.line.first(), l.line.last()) {
+            let (on, off) = LANE_DASH;
+            let mut x = x0;
+            while x < x1 {
+                window.paint_quad(fill(rect(x, y - 0.5, on.min(x1 - x), 1.), colour));
+                x += on + off;
+            }
+        }
+    } else {
+        crate::strip_chart::stroke_path(o, &l.line, 1.5, l.colour, window);
+    }
+    crate::strip_chart::stroke_path(o, &l.stroke, 1.5, l.colour, window);
+    let half = LANE_POINT / 2.;
+    for &((x, y), selected) in &l.points {
+        let r = rect(x - half, y - half, LANE_POINT, LANE_POINT);
+        let inside = if selected {
+            l.colour
+        } else {
+            Hsla::from(rgb(colors::canvas()))
+        };
+        window.paint_quad(quad(
+            r,
+            px(0.),
+            inside,
+            px(1.),
+            l.colour,
+            BorderStyle::Solid,
+        ));
+    }
+}
+
+/// The tempo lane, over the rows scrolled under it: the canvas with its
+/// grid, a separator at its bottom, its line in the accent and its points
+/// as 6-point squares outlined over the canvas, and a Pencil stroke in
+/// progress.
+fn paint_tempo(t: &TempoDraw, time: &TimeLayer, o: Point<Pixels>, window: &mut Window) {
+    let r = t.rect;
+    let rect = |x: f32, y: f32, w: f32, h: f32| canvas_rect(o, x, y, w, h);
+    window.paint_quad(fill(
+        rect(r.x, r.y, r.width, r.height),
+        rgb(colors::canvas()),
+    ));
+    for (x, kind) in &time.grid {
+        let c = match kind {
+            GridKind::Bar(_) => colors::bar_line(),
+            GridKind::Beat => colors::beat_line(),
+        };
+        window.paint_quad(fill(rect(*x, r.y, 1., r.height), c));
+    }
+    window.paint_quad(fill(
+        rect(r.x, r.y + r.height - 1., r.width, 1.),
+        colors::separator(),
+    ));
+    let colour = Hsla::from(rgb(colors::tempo_line()));
+    crate::strip_chart::stroke_path(o, &t.line, 1.5, colour, window);
+    crate::strip_chart::stroke_path(o, &t.stroke, 1.5, colour, window);
+    let half = LANE_POINT / 2.;
+    for &(x, y) in &t.points {
+        window.paint_quad(quad(
+            rect(x - half, y - half, LANE_POINT, LANE_POINT),
+            px(0.),
+            Hsla::from(rgb(colors::canvas())),
+            px(1.),
+            colour,
+            BorderStyle::Solid,
+        ));
     }
 }
 
@@ -2482,7 +3085,7 @@ impl DocumentWindow {
         let tick = a.axis().tick_at(body.x);
         let geometry = a.geometry();
         self.with_model(cx, move |d| {
-            let rows = d.lanes().len();
+            let rows = d.arrange_rows().len();
             let row = if on_ruler {
                 None
             } else {
@@ -2500,7 +3103,9 @@ impl DocumentWindow {
 
     pub(crate) fn shown_rows(&self, cx: &App) -> usize {
         let s = self.app().read(cx);
-        s.store.document(self.doc()).map_or(0, |d| d.lanes().len())
+        s.store
+            .document(self.doc())
+            .map_or(0, |d| d.arrange_rows().len())
     }
 
     /// A press in the canvas: in the ruler it starts a click or a range
@@ -2563,10 +3168,9 @@ impl DocumentWindow {
     fn hit(&self, at: model::Point, cx: &App) -> Option<ArrangementHit> {
         let s = self.app().read(cx);
         let d = s.store.document(self.doc())?;
-        let rows: Vec<(u64, Arc<[BlockRow]>)> =
-            d.lanes().iter().map(|l| (l.id, d.blocks(l.id))).collect();
+        self.arrangement.set_top_band(d.arrange_top_band());
         let frame = self.arrangement.frame();
-        Some(hit_test(&frame.geometry, &frame.axis, &rows, at))
+        Some(d.arrange_hit(&frame, at))
     }
 
     /// The region handle under body point `at`, with the Arrow and unless
@@ -2578,10 +3182,14 @@ impl DocumentWindow {
             return None;
         }
         let frame = self.arrangement.frame();
-        let row = frame.geometry.row_at(at.y, d.lanes().len())?;
+        let rows = d.arrange_rows();
+        let row = frame.geometry.row_at(at.y, rows.len())?;
+        let DisplayRow::Track { lane } = rows[row] else {
+            return None;
+        };
         let lane = LaneRef {
             seq: d.selected_seq()?,
-            lane: d.lanes()[row].id,
+            lane,
         };
         d.shown_lane_events(lane.lane)
             .iter()
@@ -2612,10 +3220,14 @@ impl DocumentWindow {
         }
         let d = self.app().read(cx).store.document(self.doc())?;
         let frame = self.arrangement.frame();
-        let row = frame.geometry.row_at(at.y, d.lanes().len())?;
+        let rows = d.arrange_rows();
+        let row = frame.geometry.row_at(at.y, rows.len())?;
+        let DisplayRow::Track { lane } = rows[row] else {
+            return None;
+        };
         let lane = LaneRef {
             seq: d.selected_seq()?,
-            lane: d.lanes()[row].id,
+            lane,
         };
         d.shown_lane_events(lane.lane)
             .iter()
@@ -2641,6 +3253,7 @@ impl DocumentWindow {
         let frame = self.arrangement.frame();
         let mut drag = self.arrangement.block_drag.take();
         let mut handle = self.arrangement.handle_drag.take();
+        let mut grab = self.arrangement.lane_grab.take();
         let idle = drag.is_none() && handle.is_none();
         let opened = self.with_model(cx, |d| {
             d.handle_drag_events(&mut handle, &events, |h| match h {
@@ -2648,6 +3261,7 @@ impl DocumentWindow {
                 _ => None,
             });
             d.block_drag_events(&mut drag, &events, &frame);
+            lane_drag_events(d, &mut grab, &events, &frame);
             (idle && (drag.is_some() || handle.is_some()))
                 .then(|| d.gesture_serial())
                 .flatten()
@@ -2655,6 +3269,7 @@ impl DocumentWindow {
         let a = &mut self.arrangement;
         a.block_drag = drag;
         a.handle_drag = handle;
+        a.lane_grab = grab;
         a.own_gesture = opened.flatten().or(a.own_gesture);
         for e in events {
             if let MachineEvent::Click {
@@ -2689,7 +3304,9 @@ impl DocumentWindow {
                 && let Some(lane) = match &hit {
                     ArrangementHit::Block { lane, .. } => Some(*lane),
                     ArrangementHit::Empty { lane, .. } => *lane,
-                    ArrangementHit::Handle(_) => None,
+                    ArrangementHit::Handle(_)
+                    | ArrangementHit::Lane { .. }
+                    | ArrangementHit::Tempo { .. } => None,
                 }
                 && d.pencil_opens_piano_roll(seq, lane, tick)
             {
@@ -2720,6 +3337,22 @@ impl DocumentWindow {
                 ArrangementHit::Empty { .. } => {
                     if !modifiers.shift {
                         d.clear_selection();
+                    }
+                }
+                // A click on a lane: the Arrow selects a point, the Pencil
+                // adds one, the Eraser deletes one.
+                ArrangementHit::Lane {
+                    lane, slot, hit, ..
+                } => {
+                    if let Some(seq) = d.selected_seq() {
+                        d.lane_click(seq, lane, slot, hit, tool, modifiers);
+                    }
+                }
+                // On the tempo lane: the Pencil adds a point, the Eraser
+                // deletes one.
+                ArrangementHit::Tempo { hit } => {
+                    if let Some(seq) = d.selected_seq() {
+                        d.tempo_click(seq, hit, tool);
                     }
                 }
             }
@@ -2784,8 +3417,13 @@ impl DocumentWindow {
         let frame = self.arrangement.frame();
         let mut machine = std::mem::take(&mut self.arrangement.machine);
         let mut drag = self.arrangement.block_drag.take();
+        let grabbed = self.arrangement.lane_grab.take().is_some();
         self.with_model(cx, |d| {
-            d.cancel_block_drag(&mut machine, &mut drag, own, &frame)
+            d.cancel_block_drag(&mut machine, &mut drag, own, &frame);
+            if grabbed {
+                d.lane_cancel();
+                d.tempo_cancel();
+            }
         });
         self.arrangement.machine = machine;
         self.arrangement.block_drag = drag;
@@ -2830,15 +3468,20 @@ impl DocumentWindow {
         self.arrangement.block_menu = None;
         self.arrangement.fade_menu = None;
         self.arrangement.ruler_menu = None;
+        self.arrangement.lane_menu = None;
         if at.y < 0. {
             // The ruler, both bands: it does not locate, select or drag.
             let (snap, meter) = self.ruler_snap(cx);
             let tick = snap.apply(self.arrangement.axis.tick_at(at.x), &meter);
-            if let Some(seq) = self.read_model(cx, |d| d.selected_seq()).flatten() {
+            let shown = self
+                .read_model(cx, |d| Some((d.selected_seq()?, d.tempo_lane_shown())))
+                .flatten();
+            if let Some((seq, tempo_shown)) = shown {
                 self.arrangement.ruler_menu = Some(RulerMenu {
                     at: e.position,
                     seq,
                     tick,
+                    tempo_shown,
                 });
             }
             cx.notify();
@@ -2849,7 +3492,41 @@ impl DocumentWindow {
             cx.notify();
             return;
         }
-        let Some(ArrangementHit::Block { lane, index }) = self.hit(at, cx) else {
+        let hit = self.hit(at, cx);
+        let on = match hit {
+            Some(ArrangementHit::Lane {
+                row, lane, slot, ..
+            }) => Some(LaneOn::Lane { row, lane, slot }),
+            Some(ArrangementHit::Tempo { .. }) => Some(LaneOn::Tempo),
+            _ => None,
+        };
+        if let Some(on) = on {
+            // On a lane or the tempo lane: the shape menu of the segment
+            // under the press.
+            let tick = self.arrangement.axis.tick_at(at.x);
+            let found = self
+                .read_model(cx, |d| {
+                    let seq = d.selected_seq()?;
+                    let menu = match on {
+                        LaneOn::Lane { lane, slot, .. } => d.lane_shape_menu(seq, lane, slot, tick),
+                        LaneOn::Tempo => d.tempo_shape_menu(seq, tick),
+                    };
+                    Some((seq, menu?))
+                })
+                .flatten();
+            if let Some((seq, menu)) = found {
+                self.arrangement.lane_menu = Some(LaneShapeMenu {
+                    seq,
+                    on,
+                    tick,
+                    menu,
+                    at: e.position,
+                });
+            }
+            cx.notify();
+            return;
+        }
+        let Some(ArrangementHit::Block { lane, index }) = hit else {
             cx.notify();
             return;
         };
@@ -2888,6 +3565,24 @@ impl DocumentWindow {
                 d.insert_map_change(kind, menu.seq, menu.tick, None);
             }
         });
+        cx.notify();
+    }
+
+    /// The ruler menu's Show (Hide) Tempo Lane: the rows move down (up)
+    /// by the lane's height, and the scroll stays in the content.
+    fn ruler_menu_tempo_lane(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.arrangement.ruler_menu.take() else {
+            return;
+        };
+        let band = self.with_model(cx, |d| {
+            d.set_tempo_lane_shown(!menu.tempo_shown);
+            d.arrange_top_band()
+        });
+        if let Some(band) = band {
+            self.arrangement.set_top_band(band);
+        }
+        let rows = self.shown_rows(cx);
+        self.clamp_arrangement(rows);
         cx.notify();
     }
 
@@ -3143,7 +3838,8 @@ impl DocumentWindow {
             let Some(d) = s.store.document(doc) else {
                 return;
             };
-            let visible = a.visible_rows(d.lanes().len(), f32::from(bounds.size.height));
+            a.set_top_band(d.arrange_top_band());
+            let visible = a.visible_rows(d.arrange_rows().len(), f32::from(bounds.size.height));
             let state = ArrangementState::of(
                 d,
                 s.transport(doc),
@@ -3170,6 +3866,91 @@ impl DocumentWindow {
     pub(crate) fn clamp_arrangement(&mut self, rows: usize) {
         if self.arrangement.layout.get().size.height > px(0.) {
             self.arrangement.clamp_vertical(rows);
+        }
+    }
+}
+
+/// The machine's events for a drag on an automation lane: its begin
+/// keeps the press (the tool and modifiers then, Option bending a
+/// segment), each move goes to `lane_drag` with that press and the lane's
+/// place in `frame`, the end to `lane_release` (one undo step), and a
+/// cancel drops it. A lane's drag never reaches the block or handle
+/// drags, which take only their own hits.
+fn lane_drag_events(
+    d: &mut DocumentModel,
+    grab: &mut Option<LaneGrab>,
+    events: &[MachineEvent<ArrangementHit>],
+    frame: &ArrangementFrame,
+) {
+    for e in events {
+        match e {
+            MachineEvent::Begin {
+                hit,
+                from,
+                modifiers,
+            } => {
+                let (on, hit) = match *hit {
+                    ArrangementHit::Lane {
+                        row,
+                        lane,
+                        slot,
+                        hit,
+                    } => (LaneOn::Lane { row, lane, slot }, hit),
+                    ArrangementHit::Tempo { hit } => (LaneOn::Tempo, hit),
+                    _ => continue,
+                };
+                *grab = Some(LaneGrab {
+                    on,
+                    press: LanePress {
+                        hit,
+                        from: (from.x, from.y),
+                        tool: d.tool(),
+                        modifiers: *modifiers,
+                    },
+                });
+            }
+            MachineEvent::Move { to, .. } => {
+                let (Some(g), Some(seq)) = (grab.as_ref(), d.selected_seq()) else {
+                    continue;
+                };
+                match g.on {
+                    LaneOn::Lane { row, lane, slot } => {
+                        let view = d.arrange_lane_view(frame, row);
+                        d.lane_drag(seq, lane, slot, g.press, (to.x, to.y), &view);
+                    }
+                    LaneOn::Tempo => {
+                        let view = d.tempo_lane_view(frame, seq);
+                        d.tempo_drag(seq, g.press, (to.x, to.y), &view);
+                    }
+                }
+            }
+            MachineEvent::End { to, .. } => {
+                let Some(g) = grab.take() else {
+                    continue;
+                };
+                match g.on {
+                    LaneOn::Lane { row, .. } => {
+                        let view = d.arrange_lane_view(frame, row);
+                        d.lane_release((to.x, to.y), &view);
+                    }
+                    LaneOn::Tempo => {
+                        let Some(seq) = d.tempo_drag_state().map(|t| t.seq) else {
+                            continue;
+                        };
+                        let view = d.tempo_lane_view(frame, seq);
+                        d.tempo_release((to.x, to.y), &view);
+                    }
+                }
+            }
+            MachineEvent::Cancel => {
+                if let Some(g) = grab.take() {
+                    match g.on {
+                        LaneOn::Lane { .. } => d.lane_cancel(),
+                        LaneOn::Tempo => d.tempo_cancel(),
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

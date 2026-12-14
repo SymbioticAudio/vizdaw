@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
-use vizdaw_ffi::events::{EventKindRow, PerNoteKindRow};
+use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, PerNoteKindRow};
 use vizdaw_ffi::mixer::DestRow;
 use vizdaw_ffi::selection::SelectionRow;
 
@@ -380,8 +380,33 @@ impl DocumentModel {
                 }
             }
         }
+        // Which plug-in parameters take whole steps only (no curves); read
+        // only when the list shows parameter automation.
+        let shows_params = rows.iter().any(|r| {
+            r.event()
+                .and_then(|e| e.automation)
+                .is_some_and(|a| matches!(a.target, AutomationTargetRow::PluginParam { .. }))
+        });
+        let stepped_targets = if shows_params {
+            self.automation_targets()
+                .names
+                .params
+                .iter()
+                .flat_map(|(slot, ps)| {
+                    ps.iter()
+                        .filter(|p| p.stepped)
+                        .map(|p| AutomationTargetRow::PluginParam {
+                            slot: *slot,
+                            param: p.id,
+                        })
+                })
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let session = self.session.clone();
         let context = ListContext {
+            stepped_targets,
             seq,
             meter: info.as_ref().map(|i| i.meter.clone()).unwrap_or_default(),
             info,
@@ -686,6 +711,20 @@ impl DocumentModel {
         tick: i64,
         value: Option<String>,
     ) -> bool {
+        self.insert_map_change_shaped(kind, seq, tick, value, None)
+    }
+
+    /// [`Self::insert_map_change`] with the `shape` (a name of
+    /// `transport.insert_tempo`) of the new tempo point's segment; a
+    /// meter change takes none.
+    pub fn insert_map_change_shaped(
+        &mut self,
+        kind: MapChange,
+        seq: u64,
+        tick: i64,
+        value: Option<String>,
+        shape: Option<String>,
+    ) -> bool {
         if self.refuse_map_change_while_recording() {
             return false;
         }
@@ -702,6 +741,12 @@ impl DocumentModel {
         if let Some(value) = value {
             args.push(ControlArg {
                 name: kind.value_name().into(),
+                value: ControlValue::Text { value },
+            });
+        }
+        if let Some(value) = shape {
+            args.push(ControlArg {
+                name: "shape".into(),
                 value: ControlValue::Text { value },
             });
         }

@@ -10,7 +10,9 @@ use core_model::automation::{
 };
 use core_model::mixer::GAIN_FLOOR_DB;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow, TempoPointRow};
+use vizdaw_ffi::events::{
+    AutomationTargetRow, EventKindRow, EventRow, SegmentShapeRow, TempoPointRow,
+};
 use vizdaw_ffi::modify::{ConditionRow, ConditionTest, RuleRow, ValueTargetRow};
 use vizdaw_ffi::snapshot::ParamRow;
 use vizdaw_ffi::strip::{LineTargetRow, SeriesRow};
@@ -232,6 +234,9 @@ pub struct StripValue {
     /// The value ramps to the next point (continuous automation, a ramping
     /// tempo point).
     pub ramp: bool,
+    /// The curve of the segment after this point (automation and tempo;
+    /// straight elsewhere).
+    pub shape: SegmentShapeRow,
 }
 
 /// How a row's values are drawn: bars at note starts, held steps, or
@@ -366,7 +371,8 @@ impl StripLane {
                     tick: p.tick,
                     length: 0,
                     value: (p.bpm * 1000.).round().clamp(0., 1e9) as i64,
-                    ramp: p.ramp,
+                    ramp: p.shape != SegmentShapeRow::Hold,
+                    shape: p.shape,
                 })
                 .collect(),
             Self::Velocity | Self::ReleaseVelocity | Self::Duration => events
@@ -382,6 +388,7 @@ impl StripLane {
                         _ => e.duration,
                     },
                     ramp: false,
+                    shape: SegmentShapeRow::Straight,
                 })
                 .collect(),
             _ => {
@@ -395,6 +402,7 @@ impl StripLane {
                             length: 0,
                             value,
                             ramp,
+                            shape: e.automation.map_or(SegmentShapeRow::Straight, |a| a.shape),
                         })
                     })
                     .collect()
@@ -503,7 +511,7 @@ impl StripLane {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum TargetRepr {
+pub(crate) enum TargetRepr {
     Fader { strip: u64 },
     Pan { strip: u64 },
     Mute { strip: u64 },

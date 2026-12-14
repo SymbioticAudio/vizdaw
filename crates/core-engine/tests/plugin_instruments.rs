@@ -491,10 +491,7 @@ fn automation_alone_brings_up_a_plugin_instrument() {
         lane,
         vec![EventSpec::new(
             Tick(0),
-            EventBody::Automation {
-                target: AutomationTarget::PluginParam(id, ParamId(0)),
-                value: 0.5,
-            },
+            EventBody::automation(AutomationTarget::PluginParam(id, ParamId(0)), 0.5),
         )],
     )
     .unwrap();

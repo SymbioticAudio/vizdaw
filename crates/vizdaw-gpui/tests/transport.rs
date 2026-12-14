@@ -1979,7 +1979,7 @@ fn a_readout_left_open_changes_nothing_else(cx: &mut TestAppContext) {
     let one = TempoPointRow {
         tick: 0,
         bpm: 120.,
-        ramp: false,
+        shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
     };
     let two = TempoPointRow { tick: BAR, ..one };
     let set = |s: &mut Setup, tempo: Vec<TempoPointRow>| {

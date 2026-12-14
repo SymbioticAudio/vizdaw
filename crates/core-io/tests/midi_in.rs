@@ -1165,16 +1165,8 @@ fn song_file() -> Vec<u8> {
 fn importing_into_a_project_keeps_its_tempo_map() {
     let (doc, seq, lane) = doc_with_track();
     let ramp = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(61_440),
-            bpm: Bpm::whole(140),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(61_440), Bpm::whole(140)),
     ])
     .unwrap();
     let doc = run(
@@ -1232,7 +1224,7 @@ fn importing_into_a_project_keeps_its_tempo_map() {
         .tempo
         .points()
         .iter()
-        .map(|p| (p.tick, p.bpm.0, p.ramp))
+        .map(|p| (p.tick, p.bpm.0, p.ramps()))
         .collect();
     assert_eq!(
         points,

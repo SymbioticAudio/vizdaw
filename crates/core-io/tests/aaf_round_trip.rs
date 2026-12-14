@@ -387,10 +387,7 @@ fn fixed() -> (Document, SeqId) {
             .map(|(t, v)| {
                 EventSpec::new(
                     Tick(t),
-                    EventBody::Automation {
-                        target: AutomationTarget::StripFader(keys_strip),
-                        value: v,
-                    },
+                    EventBody::automation(AutomationTarget::StripFader(keys_strip), v),
                 )
             })
             .collect(),

@@ -446,10 +446,7 @@ fn required_properties_are_written() {
             .map(|k| {
                 core_model::event::EventSpec::new(
                     core_model::time::Tick(k * Q),
-                    EventBody::Automation {
-                        target: AutomationTarget::StripFader(g.strip),
-                        value: 0.5,
-                    },
+                    EventBody::automation(AutomationTarget::StripFader(g.strip), 0.5),
                 )
             })
             .collect(),
@@ -651,10 +648,7 @@ fn gain_and_automation() {
             .map(|(k, v)| {
                 core_model::event::EventSpec::new(
                     core_model::time::Tick(k as i64 * Q),
-                    EventBody::Automation {
-                        target: AutomationTarget::StripFader(g.strip),
-                        value: *v,
-                    },
+                    EventBody::automation(AutomationTarget::StripFader(g.strip), *v),
                 )
             })
             .collect(),

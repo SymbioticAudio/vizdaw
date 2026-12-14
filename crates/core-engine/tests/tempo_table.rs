@@ -27,16 +27,8 @@ fn tempo_table_is_exact_for_constant_tempo() {
 #[test]
 fn ramp_knots_are_at_most_a_sixteenth_apart() {
     let tempo = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(4 * BAR),
-            bpm: Bpm::whole(60),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(4 * BAR), Bpm::whole(60)),
     ])
     .unwrap();
     let t = TempoTable::build(&tempo, Tick::ZERO, SR);
@@ -179,15 +171,15 @@ fn arb_tempo() -> impl Strategy<Value = TempoMap> {
                 points.push(TempoPoint {
                     tick: Tick(tick),
                     bpm: Bpm(bpm),
-                    ramp,
+                    shape: if ramp {
+                        core_model::shape::SegmentShape::Straight
+                    } else {
+                        core_model::shape::SegmentShape::Hold
+                    },
                 });
             }
             if points.is_empty() {
-                points.push(TempoPoint {
-                    tick: Tick(0),
-                    bpm: Bpm(120_000),
-                    ramp: false,
-                });
+                points.push(TempoPoint::hold(Tick(0), Bpm(120_000)));
             }
             TempoMap::new(points).unwrap()
         },
@@ -210,5 +202,26 @@ proptest! {
             let want = tempo.seconds_to_tick(frame as f64 / SR);
             prop_assert!((back.0 - want.0).abs() <= 1, "frame {} -> {:?} vs {:?}", frame, back, want);
         }
+    }
+}
+
+#[test]
+fn curved_ramp_knots_within_error() {
+    use core_model::shape::SegmentShape;
+    let map = TempoMap::new(vec![
+        TempoPoint {
+            tick: Tick(0),
+            bpm: Bpm::whole(60),
+            shape: SegmentShape::EaseIn { bend: 500 },
+        },
+        TempoPoint::hold(Tick(BAR), Bpm::whole(120)),
+    ])
+    .unwrap();
+    let table = TempoTable::build(&map, Tick::ZERO, SR);
+    for i in 0..500 {
+        let t = Tick(i * (BAR + 1000) / 500);
+        let want = map.tick_to_seconds(t) * SR;
+        let got = table.tick_to_frame(t) as f64;
+        assert!((got - want).abs() <= 0.75, "{t:?}: {got} vs {want}");
     }
 }

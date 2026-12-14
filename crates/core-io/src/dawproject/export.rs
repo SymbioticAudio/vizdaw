@@ -1382,7 +1382,7 @@ fn maps(
         .or(points.first());
     // A ramp in force at file time 0 starts at its exact tempo
     // (`start_bpm` gives a MIDI file's first step, an average).
-    let bpm = if at_origin.is_some_and(|p| p.ramp) {
+    let bpm = if at_origin.is_some_and(|p| p.ramps()) {
         s.tempo.bpm_at(Tick(origin))
     } else {
         start_bpm(s)
@@ -1422,25 +1422,27 @@ fn maps(
             None => report.add(ItemKind::LeftOut, EARLY_MARKERS, Some(m.name.clone())),
         }
     }
-    let tempo_automation = (points.len() > 1).then(|| DpPoints {
+    // Curved ramps are written as straight ones (the file has no curves).
+    let baked = crate::bake::bake_tempo(&s.tempo, crate::bake::TEMPO_TOL_BPM);
+    let tempo_automation = (baked.len() > 1).then(|| DpPoints {
         head: DpHead::default(),
         unit: Some(DpUnit::Bpm),
         target: DpTarget {
             parameter: Some("tempo".to_owned()),
             ..DpTarget::default()
         },
-        points: points
+        points: baked
             .iter()
-            .filter_map(|p| {
-                let time = rel(p.tick.0)?;
-                let how = if p.ramp {
+            .filter_map(|&(tick, bpm, ramps)| {
+                let time = rel(tick.0)?;
+                let how = if ramps {
                     DpInterpolation::Linear
                 } else {
                     DpInterpolation::Hold
                 };
                 Some(DpPoint {
                     time,
-                    value: DpPointValue::Real(p.bpm.as_f64(), Some(how)),
+                    value: DpPointValue::Real(bpm, Some(how)),
                 })
             })
             .collect(),

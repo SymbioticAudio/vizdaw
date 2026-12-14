@@ -1667,6 +1667,7 @@ impl DocumentWindow {
         self.track_headers.input_picker = None;
         self.track_headers.routing_picker = None;
         self.track_headers.menu = None;
+        self.track_headers.lane_menu = None;
         if self.arrangement.focus_handle().is_focused(window) {
             window.focus(&self.focus, cx);
         }
@@ -1780,6 +1781,7 @@ impl DocumentWindow {
             | self.track_headers.input_picker.take().is_some()
             | self.track_headers.routing_picker.take().is_some()
             | self.track_headers.menu.take().is_some()
+            | self.track_headers.lane_menu.take().is_some()
             | self.escape_strips(cx);
         let more = std::mem::take(&mut self.more_open);
         self.more_click = None;
@@ -2097,6 +2099,8 @@ impl DocumentWindow {
 struct RegionParts<'a> {
     tools: ToolbarState,
     lanes: &'a [LaneRow],
+    /// The open automation lanes' headers and the open lane menu.
+    lane_headers: &'a track_headers::LaneHeaders,
     inputs: &'a [HeaderInput],
     bars: &'a [Option<crate::strip_palette::Bar>],
     picker: Option<(u64, Vec<crate::input_picker::PickerRow>)>,
@@ -2198,12 +2202,14 @@ impl DocumentWindow {
                         .child(self.track_headers.render(
                             &HeadersState {
                                 lanes: parts.lanes,
+                                lane_headers: parts.lane_headers,
                                 selected: parts.selected,
                                 inputs: parts.inputs,
                                 bars: parts.bars,
                                 picker: parts.picker,
                                 menu: parts.header_menu,
                                 vertical_offset: self.arrangement.vertical_offset(),
+                                top_band: self.arrangement.top_band(),
                             },
                             &mut root.container(),
                             window,
@@ -2781,6 +2787,9 @@ impl Render for DocumentWindow {
             _ => {}
         }
         let doc = self.doc;
+        // The tempo lane's band, before the scroll is clamped to it.
+        let band = self.read_model(cx, |d| d.arrange_top_band()).unwrap_or(0.);
+        self.arrangement.set_top_band(band);
         // First, so the rows built below are the ones in view.
         let rows = self.shown_rows(cx);
         self.clamp_arrangement(rows);
@@ -2792,6 +2801,7 @@ impl Render for DocumentWindow {
             model,
             front,
             lanes,
+            lane_headers,
             header_inputs,
             header_bars,
             picker,
@@ -2823,6 +2833,8 @@ impl Render for DocumentWindow {
                 menus::menu_model(s.store.document(doc), s.keys.keymap()),
                 s.store.front().is_none_or(|f| f == doc),
                 d.map(|d| d.lanes().to_vec()).unwrap_or_default(),
+                d.map(|d| self.track_headers.lane_headers(d))
+                    .unwrap_or_default(),
                 d.map(HeaderInput::all).unwrap_or_default(),
                 d.map(|d| {
                     let bars = crate::appearance::colour_bars();
@@ -2845,9 +2857,11 @@ impl Render for DocumentWindow {
                 d.and_then(|d| d.status().map(String::from)),
                 s.transport_layout(),
                 d.map(|d| {
-                    let visible = self
-                        .arrangement
-                        .visible_rows(d.lanes().len(), f32::from(window.viewport_size().height));
+                    self.arrangement.set_top_band(d.arrange_top_band());
+                    let visible = self.arrangement.visible_rows(
+                        d.arrange_rows().len(),
+                        f32::from(window.viewport_size().height),
+                    );
                     ArrangementState::of(
                         d,
                         s.transport(doc),
@@ -3078,6 +3092,7 @@ impl Render for DocumentWindow {
             RegionParts {
                 tools,
                 lanes: &lanes,
+                lane_headers: &lane_headers,
                 inputs: &header_inputs,
                 bars: &header_bars,
                 picker,

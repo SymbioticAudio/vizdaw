@@ -160,7 +160,7 @@ fn a_tempo_change_bumps_every_lane_of_that_sequence_only() {
                     tempo: vec![TempoPointRow {
                         tick: 0,
                         bpm: 97.0,
-                        ramp: false,
+                        shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
                     }],
                 },
             },

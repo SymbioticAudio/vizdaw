@@ -3658,12 +3658,7 @@ fn record_fixture(path: &std::path::Path, bars: i64) {
     }
     b.run(Command::Sequence(SequenceCmd::SetTempo {
         seq,
-        tempo: TempoMap::new(vec![TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        }])
-        .unwrap(),
+        tempo: TempoMap::new(vec![TempoPoint::hold(Tick(0), Bpm::whole(120))]).unwrap(),
     }))
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetLength {
@@ -7663,12 +7658,7 @@ fn gpui_takes_and_layered_midi_loop_over_the_channel() {
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetTempo {
         seq,
-        tempo: TempoMap::new(vec![TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        }])
-        .unwrap(),
+        tempo: TempoMap::new(vec![TempoPoint::hold(Tick(0), Bpm::whole(120))]).unwrap(),
     }))
     .unwrap();
     b.run(Command::Sequence(SequenceCmd::SetLength {
@@ -7959,12 +7949,7 @@ fn gpui_track_routing_and_make_mine_over_the_channel() {
     }
     b.run(Command::Sequence(SequenceCmd::SetTempo {
         seq,
-        tempo: TempoMap::new(vec![TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        }])
-        .unwrap(),
+        tempo: TempoMap::new(vec![TempoPoint::hold(Tick(0), Bpm::whole(120))]).unwrap(),
     }))
     .unwrap();
     // Co-Producer's mark, as its socket (not ported) would leave it.
@@ -11029,7 +11014,7 @@ fn values_of<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
 
 /// Slice s88 Task 10: a loop range set over the channel is one undo step,
 /// Loop plays it (the real core, offline audio), a save keeps it in
-/// format 13, and Undo clears it.
+/// the current format (14), and Undo clears it.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_loops_a_set_range_over_the_channel() {
@@ -11098,7 +11083,7 @@ fn gpui_loops_a_set_range_over_the_channel() {
     run_in(&mut app, &w, "file.save_as", json!({"path": path}));
     let project: Value =
         serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap();
-    assert_eq!(project["version"], 13);
+    assert_eq!(project["version"], 14);
     let mut ranges = Vec::new();
     values_of(&project, "loop_range", &mut ranges);
     assert_eq!(ranges, [&range], "the shown sequence's range alone");

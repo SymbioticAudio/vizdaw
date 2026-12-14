@@ -649,10 +649,10 @@ fn listed_fixture() -> (Document, SeqId) {
         seq,
         pad,
         0,
-        EventBody::Automation {
-            target: AutomationTarget::PluginParam(synth_slot, ParamId(1 << 33)),
-            value: 0.5,
-        },
+        EventBody::automation(
+            AutomationTarget::PluginParam(synth_slot, ParamId(1 << 33)),
+            0.5,
+        ),
     )
     .unwrap();
     let (other, _) = b.sequence("Other", "Track 1", None).unwrap();
@@ -871,10 +871,7 @@ fn every_exported_id_is_in_the_record() {
         seq,
         lane,
         0,
-        EventBody::Automation {
-            target: AutomationTarget::PluginParam(slot, ParamId(5)),
-            value: 0.5,
-        },
+        EventBody::automation(AutomationTarget::PluginParam(slot, ParamId(5)), 0.5),
     )
     .unwrap();
     let strip = b.strip_of(StripKind::Instrument(dest)).unwrap();
@@ -1063,10 +1060,7 @@ fn plugin_states() {
             seq,
             lane,
             tick,
-            EventBody::Automation {
-                target: AutomationTarget::PluginParam(slot, ParamId(p)),
-                value: 0.25,
-            },
+            EventBody::automation(AutomationTarget::PluginParam(slot, ParamId(p)), 0.25),
         )
         .unwrap();
     }
@@ -1298,10 +1292,7 @@ fn song_built(order: bool) -> (Document, SeqId) {
         seq,
         drums,
         0,
-        EventBody::Automation {
-            target: AutomationTarget::StripFader(drum_strip),
-            value: 0.5,
-        },
+        EventBody::automation(AutomationTarget::StripFader(drum_strip), 0.5),
     )
     .unwrap();
     if !order {

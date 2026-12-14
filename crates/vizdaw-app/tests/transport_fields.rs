@@ -180,7 +180,15 @@ fn the_field_keys_open_their_field() {
 // The Tempo and Sig readouts as fields (owner 2026-12-02).
 
 fn point(tick: i64, bpm: f64, ramp: bool) -> TempoPointRow {
-    TempoPointRow { tick, bpm, ramp }
+    TempoPointRow {
+        tick,
+        bpm,
+        shape: if ramp {
+            vizdaw_ffi::events::SegmentShapeRow::Straight
+        } else {
+            vizdaw_ffi::events::SegmentShapeRow::Hold
+        },
+    }
 }
 
 fn entry(tick: i64, num: u8, den: u8) -> MeterEntryRow {

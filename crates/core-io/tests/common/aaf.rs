@@ -1347,7 +1347,7 @@ pub fn projection_until(
                         *fade_out,
                     ));
                 }
-                EventBody::Automation { target, value } if e.tick.0 <= end => match target {
+                EventBody::Automation { target, value, .. } if e.tick.0 <= end => match target {
                     AutomationTarget::StripFader(st) if *st == strip.id => {
                         fader_points.push((e.tick.0, *value))
                     }

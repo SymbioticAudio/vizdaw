@@ -17,7 +17,8 @@ use crate::mixer::commands::control_args;
 
 /// The creative commands: the registry's `CREATIVE_IDS`.
 pub const IDS: &[&str] = CREATIVE_IDS;
-/// The status each command answers (`:16-20`).
+/// The status `automation.write` answers (`:16-20`); the others answer
+/// their registry titles.
 pub const TITLE: &str = "Write Automation";
 
 /// Runs `id` (one of [`IDS`]) on `doc`: an open gesture is `unavailable`;
@@ -42,6 +43,7 @@ pub fn run(
         .session()
         .run_creative(id.to_owned(), control_args(args));
     doc.apply_result(result).map_err(|e| failure(&e))?;
-    doc.set_status(Some(TITLE.into()));
+    let title = core_control::registry::find(id).map_or(TITLE, |s| s.title);
+    doc.set_status(Some(title.into()));
     Ok(ran(doc))
 }

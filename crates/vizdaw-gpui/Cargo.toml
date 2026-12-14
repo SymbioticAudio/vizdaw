@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 vizdaw-app = { path = "../vizdaw-app" }
+core-model = { path = "../core-model" }
 core-control = { path = "../core-control" }
 core-ffi = { path = "../core-ffi" }
 # The plug-in trace (`VIZDAW_TRACE_PLUGINS`), started in `run()`.

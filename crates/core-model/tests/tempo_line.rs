@@ -71,7 +71,7 @@ fn points(h: &History) -> Vec<(i64, u32, bool)> {
         .tempo
         .points()
         .iter()
-        .map(|p| (p.tick.0, p.bpm.0, p.ramp))
+        .map(|p| (p.tick.0, p.bpm.0, p.ramps()))
         .collect()
 }
 
@@ -132,7 +132,7 @@ fn drawn_curves_are_ramps_between_points_and_keep_what_is_outside() {
         "the point at 0 stays"
     );
     assert_eq!(p.last(), Some(&(6 * Q, 140_000, false)));
-    assert!(p.len() > 3, "a curve keeps its corners: {p:?}");
+    assert!(p.len() == 3, "a curve keeps its corners: {p:?}");
     assert!(
         p[1..p.len() - 1].iter().all(|x| x.2),
         "ramps between drawn points"
@@ -151,16 +151,8 @@ fn drawn_curves_are_ramps_between_points_and_keep_what_is_outside() {
 #[test]
 fn tempo_changes_compress_thin_and_thicken() {
     let ramp = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(16 * Q),
-            bpm: Bpm::whole(60),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(16 * Q), Bpm::whole(60)),
     ])
     .unwrap();
     let d = seq_doc(ramp.clone());
@@ -269,16 +261,8 @@ fn drawing_after_a_ramp_leaves_the_tempo_before_the_line_unchanged() {
     // Ruling P7: a ramp 120 -> 180 over bars 1-5 (4/4: a bar is 4 quarters).
     let bar = 4 * Q;
     let ramp = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(4 * bar),
-            bpm: Bpm::whole(180),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(4 * bar), Bpm::whole(180)),
     ])
     .unwrap();
     let d = seq_doc(ramp.clone());
@@ -311,16 +295,8 @@ fn drawing_after_a_ramp_leaves_the_tempo_before_the_line_unchanged() {
 
 fn bar_ramp() -> TempoMap {
     TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(16 * Q),
-            bpm: Bpm::whole(180),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(16 * Q), Bpm::whole(180)),
     ])
     .unwrap()
 }
@@ -391,16 +367,8 @@ fn a_one_tick_line_with_step_one_inside_a_ramp_keeps_its_last_sample() {
 #[test]
 fn a_draw_that_changes_nothing_records_no_undo_step() {
     let ramp = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: true,
-        },
-        TempoPoint {
-            tick: Tick(4 * Q),
-            bpm: Bpm::whole(60),
-            ramp: false,
-        },
+        TempoPoint::straight(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(4 * Q), Bpm::whole(60)),
     ])
     .unwrap();
     let d = seq_doc(ramp);
@@ -428,16 +396,8 @@ fn drawing_inside_a_held_tempo_leaves_the_tempo_after_the_line_unchanged() {
     // Ruling P7c: held 120 from bar 1 with a point at bar 5, draw bars 3-4.
     let bar = 4 * Q;
     let held = TempoMap::new(vec![
-        TempoPoint {
-            tick: Tick(0),
-            bpm: Bpm::whole(120),
-            ramp: false,
-        },
-        TempoPoint {
-            tick: Tick(4 * bar),
-            bpm: Bpm::whole(90),
-            ramp: false,
-        },
+        TempoPoint::hold(Tick(0), Bpm::whole(120)),
+        TempoPoint::hold(Tick(4 * bar), Bpm::whole(90)),
     ])
     .unwrap();
     let d = seq_doc(held);
@@ -547,4 +507,151 @@ fn a_tempo_line_keeps_the_selection_it_was_drawn_with() {
     assert_eq!(points(&h).last(), Some(&(8 * Q, 140_000, false)));
     let sel: Vec<EventId> = h.selection().events.iter().copied().collect();
     assert_eq!(sel, vec![ids[1]], "the notes under the line were selected");
+}
+
+#[test]
+fn drawing_inside_a_curved_tempo_keeps_the_curve_after_the_line() {
+    // Review I3: Ease In 60 -> 120 over bars 1-9, flat line on bars 3-4.
+    use core_model::shape::SegmentShape;
+    let bar = 4 * Q;
+    let ease = SegmentShape::EaseIn { bend: 500 };
+    let curved = TempoMap::new(vec![
+        TempoPoint {
+            tick: Tick(0),
+            bpm: Bpm::whole(60),
+            shape: ease,
+        },
+        TempoPoint::hold(Tick(8 * bar), Bpm::whole(120)),
+        TempoPoint::hold(Tick(12 * bar), Bpm::whole(90)),
+    ])
+    .unwrap();
+    let d = seq_doc(curved.clone());
+    let mut h = run(
+        &d,
+        &[LaneId(0)],
+        LineOp::Draw,
+        tempo_line(2 * bar, 3 * bar, 100_000, 100_000, LineShape::Flat),
+    )
+    .unwrap();
+    let after = h.doc().sequence(S).unwrap().tempo.clone();
+    // The point after the line splits the curve on it; the rest of the
+    // curve is straight points baked from it (a copied shape would
+    // stretch it).
+    let beyond = after
+        .points()
+        .iter()
+        .find(|p| p.tick == Tick(3 * bar + 1))
+        .copied()
+        .unwrap();
+    assert_eq!(beyond.shape, SegmentShape::Straight);
+    assert!((beyond.bpm.as_f64() - curved.bpm_at(Tick(3 * bar + 1))).abs() < 1e-3);
+    let rest: Vec<TempoPoint> = after
+        .points()
+        .iter()
+        .copied()
+        .filter(|p| p.tick > beyond.tick && p.tick < Tick(8 * bar))
+        .collect();
+    assert!(rest.len() > 2, "{rest:?}");
+    for p in &rest {
+        assert_eq!(p.shape, SegmentShape::Straight);
+        assert!(
+            (p.bpm.as_f64() - curved.bpm_at(p.tick)).abs() < 1e-3,
+            "{p:?}"
+        );
+    }
+    // Still a curve, not the straight chord a Hold/Straight point made.
+    let mid = Tick(5 * bar + bar / 2);
+    let chord = beyond.bpm.as_f64()
+        + (120.0 - beyond.bpm.as_f64()) * (mid.0 - beyond.tick.0) as f64
+            / (8 * bar - beyond.tick.0) as f64;
+    assert!(
+        after.bpm_at(mid) < chord - 1.0,
+        "the rest is not straightened"
+    );
+    // From the curve's end the map is as it was: each bar is as long.
+    let len = |m: &TempoMap, b: i64| {
+        m.tick_to_seconds(Tick((b + 1) * bar)) - m.tick_to_seconds(Tick(b * bar))
+    };
+    for b in 8..14 {
+        assert!((len(&after, b) - len(&curved, b)).abs() < 1e-9, "bar {b}");
+    }
+    // One undo step puts the map back.
+    h.undo().unwrap();
+    assert_eq!(h.doc().sequence(S).unwrap().tempo, curved);
+}
+
+#[test]
+fn drawing_inside_a_curved_tempo_keeps_the_time_outside_the_line() {
+    // Ease In 60 -> 120 over bars 1-9, a flat line on bars 3-4: only the
+    // time inside the drawn bars changes. The bars after the line (5-9
+    // and on) take as long as on the curve.
+    use core_model::shape::SegmentShape;
+    let bar = 4 * Q;
+    for shape in [
+        SegmentShape::EaseIn { bend: 500 },
+        SegmentShape::EaseOut { bend: 800 },
+        SegmentShape::SCurve { bend: 500 },
+    ] {
+        let curved = TempoMap::new(vec![
+            TempoPoint {
+                tick: Tick(0),
+                bpm: Bpm::whole(60),
+                shape,
+            },
+            TempoPoint::hold(Tick(8 * bar), Bpm::whole(120)),
+            TempoPoint::hold(Tick(12 * bar), Bpm::whole(90)),
+        ])
+        .unwrap();
+        let d = seq_doc(curved.clone());
+        let mut h = run(
+            &d,
+            &[LaneId(0)],
+            LineOp::Draw,
+            tempo_line(2 * bar, 3 * bar, 100_000, 100_000, LineShape::Flat),
+        )
+        .unwrap();
+        let after = h.doc().sequence(S).unwrap().tempo.clone();
+        // The baked points stay few enough to read in the tempo lane: 62
+        // for the ease shapes and 121 for the S-curve, not hundreds.
+        let added = after.points().len() - curved.points().len();
+        let most = if matches!(shape, SegmentShape::SCurve { .. }) {
+            130
+        } else {
+            100
+        };
+        assert!(added < most, "{shape:?} adds {added} points");
+        let secs = |m: &TempoMap, t: i64| m.tick_to_seconds(Tick(t));
+        // The drawn range runs from the line's start to the point after it.
+        let (from, to) = (2 * bar, 3 * bar + 1);
+        let inside =
+            (secs(&after, to) - secs(&after, from)) - (secs(&curved, to) - secs(&curved, from));
+        for t in (0..=from).step_by(97) {
+            let (was, now) = (secs(&curved, t), secs(&after, t));
+            assert!(
+                (was - now).abs() < 1e-3,
+                "{shape:?} tick {t}: {was} -> {now}"
+            );
+        }
+        for t in (to..=13 * bar).step_by(97).chain((4..=13).map(|b| b * bar)) {
+            let (was, now) = (secs(&curved, t), secs(&after, t));
+            assert!(
+                (now - (was + inside)).abs() < 1e-3,
+                "{shape:?} tick {t}: {was} + {inside} -> {now}"
+            );
+        }
+        // The point that began the split curve is straight now; the old
+        // end is as it was.
+        let pts = after.points();
+        assert_eq!(
+            pts.front().map(|p| (p.tick, p.bpm, p.shape)),
+            Some((Tick(0), Bpm::whole(60), SegmentShape::Straight))
+        );
+        assert!(
+            pts.iter()
+                .any(|p| *p == TempoPoint::hold(Tick(8 * bar), Bpm::whole(120)))
+        );
+        // One undo step puts the map back.
+        h.undo().unwrap();
+        assert_eq!(h.doc().sequence(S).unwrap().tempo, curved);
+    }
 }

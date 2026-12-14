@@ -109,10 +109,10 @@ fn doc_with(o: Opts) -> (Document, SeqId) {
         for k in 8..=40i64 {
             auto.push(EventSpec::new(
                 Tick(k * Q / 8),
-                EventBody::Automation {
-                    target: AutomationTarget::StripFader(path),
-                    value: 0.5 + (k % 8) as f64 / 16.0,
-                },
+                EventBody::automation(
+                    AutomationTarget::StripFader(path),
+                    0.5 + (k % 8) as f64 / 16.0,
+                ),
             ));
         }
     }
@@ -120,10 +120,7 @@ fn doc_with(o: Opts) -> (Document, SeqId) {
         for (tick, v) in [(0, 0.0), (t, 1.0)] {
             auto.push(EventSpec::new(
                 Tick(tick),
-                EventBody::Automation {
-                    target: AutomationTarget::StripMute(path),
-                    value: v,
-                },
+                EventBody::automation(AutomationTarget::StripMute(path), v),
             ));
         }
     }
@@ -507,10 +504,7 @@ fn a_written_bus_mute_cuts_the_heard_stem_where_it_cuts_the_mix() {
         .map(|(t, v)| {
             EventSpec::new(
                 Tick(t),
-                EventBody::Automation {
-                    target: AutomationTarget::StripMute(bus),
-                    value: v,
-                },
+                EventBody::automation(AutomationTarget::StripMute(bus), v),
             )
         })
         .collect();

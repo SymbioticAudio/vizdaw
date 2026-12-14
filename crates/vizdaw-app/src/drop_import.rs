@@ -115,7 +115,7 @@ impl DocumentModel {
         }
     }
 
-    /// Files dropped on the arrangement's row `row` (`None`: below the
+    /// Files dropped on the arrangement's display row `row` (`None`: below the
     /// tracks) at `tick`. False when there is nothing to drop or no
     /// sequence to drop it in.
     pub fn drop_on_arrangement(
@@ -128,7 +128,9 @@ impl DocumentModel {
             return false;
         }
         let seq = self.selected_seq();
-        let lanes: Vec<u64> = self.lanes().iter().map(|l| l.id).collect();
+        // Each display row's track: a drop on an automation lane goes to
+        // the track the lane belongs to.
+        let lanes: Vec<u64> = self.arrange_rows().iter().map(|r| r.lane()).collect();
         let meter = seq
             .and_then(|s| self.sequence_info(s))
             .map(|i| i.meter.clone())

@@ -65,7 +65,7 @@ use crate::shell::DocumentWindow;
 
 /// The developer channel's Co-Producer commands [`super::handle`] sends
 /// here: the sheet's test hook and the creative command.
-pub const DEVELOPER_IDS: [&str; 2] = [ANSWER_HOOK, "automation.write"];
+pub const DEVELOPER_IDS: [&str; 3] = [ANSWER_HOOK, "automation.write", "automation.set_shape"];
 
 /// The settings the developer channel runs here ([`run_app_wide`]); the
 /// Co-Producer socket may not run them, nor the sheet's hook.

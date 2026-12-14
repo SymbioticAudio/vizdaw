@@ -866,7 +866,7 @@ fn a_tempo_change_mid_import_refuses_it() {
                 tempo: vec![TempoPointRow {
                     tick: 0,
                     bpm: 90.0,
-                    ramp: false,
+                    shape: vizdaw_ffi::events::SegmentShapeRow::Hold,
                 }],
             },
         },

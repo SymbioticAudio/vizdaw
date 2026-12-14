@@ -740,11 +740,7 @@ fn with_tempo(d: &Document, points: &[(i64, u32)]) -> Document {
             tempo: TempoMap::new(
                 points
                     .iter()
-                    .map(|(t, milli)| TempoPoint {
-                        tick: Tick(*t),
-                        bpm: Bpm(*milli),
-                        ramp: false,
-                    })
+                    .map(|(t, milli)| TempoPoint::hold(Tick(*t), Bpm(*milli)))
                     .collect(),
             )
             .unwrap(),
@@ -1378,6 +1374,8 @@ fn automate(target: AutomationTarget, n: i64) -> Command {
         points: (0..n)
             .map(|i| (Tick(8 * BAR + i * (4 * BAR / n.max(1))), 0.5))
             .collect(),
+        shape: core_model::shape::SegmentShape::Straight,
+        end_shape: core_model::shape::SegmentShape::Straight,
         lane_name: "Automation".into(),
     })
 }
@@ -1492,6 +1490,8 @@ fn automation_is_a_strip_part() {
             start: Tick(10 * BAR),
             end: Tick(11 * BAR - 1),
             points: vec![(Tick(10 * BAR), 0.25)],
+            shape: core_model::shape::SegmentShape::Straight,
+            end_shape: core_model::shape::SegmentShape::Straight,
             lane_name: "Automation".into(),
         }),
     );
@@ -1576,10 +1576,7 @@ fn automation_over_the_composers_points_needs_a_yes() {
                 lane,
                 events: vec![EventSpec::new(
                     Tick(9 * BAR),
-                    EventBody::Automation {
-                        target: fader,
-                        value: 0.25,
-                    },
+                    EventBody::automation(fader, 0.25),
                 )],
             }),
         )
