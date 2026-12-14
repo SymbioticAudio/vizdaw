@@ -21,22 +21,22 @@ use crate::request::{Command, StateTarget};
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 
-/// The change and remove commands Co-Producer can preview (8a Ruling 6;
-/// 8b Ruling 9 adds `mixer.set_colour`; 8c Rulings 2 and 4 add the note
-/// chores and the marker changes; 8d Ruling 1 adds `mixer.new_bus` with a
-/// `strip` and the twelve mixer edits; 8e Ruling 1 adds `automation.write`;
+/// The change and remove commands core-ffi's translator table holds
+/// (gap slice spec §5.2), each previewed by running its translated model
+/// commands on a clone. Its history: 8a Ruling 6 starts it (without
+/// undo, redo and save, now [`OWN_BRANCHES`]); 8b Ruling 9 adds
+/// `mixer.set_colour`; 8c Rulings 2 and 4 add the note chores and the
+/// marker changes; 8d Ruling 1 adds `mixer.new_bus` with a `strip` and
+/// the twelve mixer edits; 8e Ruling 1 adds `automation.write`;
 /// 8e Task 6b adds the release-fixes fade shape, Built-in Synth sound and
 /// track output; groups-vcas-transport Task 7 adds the fourteen group and
 /// VCA commands, `registry::GROUP_IDS`, whose new group and new VCA preview
 /// only with `strips`; stems-import adds `track.set_instrument`; slice
 /// s88 adds the loop range's set and clear, then Insert Tempo Change and
-/// Insert Meter Change; automation-curves adds `automation.set_shape`).
-pub const PREVIEWABLE: &[&str] = &[
+/// Insert Meter Change; automation-curves adds `automation.set_shape`.
+pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
-    "edit.undo",
-    "edit.redo",
-    "file.save",
     "mixer.set_colour",
     "modify.quantize_notes",
     "modify.transpose_notes",
@@ -80,6 +80,214 @@ pub const PREVIEWABLE: &[&str] = &[
     "transport.clear_loop_range",
     "transport.insert_tempo",
     "transport.insert_meter",
+];
+
+/// The change and remove commands with their own preview branch, not a
+/// translated model edit (gap slice spec §5.2): undo, redo and save.
+pub const OWN_BRANCHES: &[&str] = &["edit.undo", "edit.redo", "file.save"];
+
+/// Every command Co-Producer can preview: [`TRANSLATED`], then
+/// [`OWN_BRANCHES`] (gap slice spec §5.2: derived, not hand-kept).
+pub static PREVIEWABLE: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| TRANSLATED.iter().chain(OWN_BRANCHES).copied().collect());
+
+const NUDGE: &str = "nudges the selection: use midi.move_notes or region.move";
+const MODIFY: &str = "modifies the selection: use the matching modify.*_notes command";
+const PANEL: &str = "panel memory, not an edit of named notes";
+const FADE_TO_CURSOR: &str = "fades the selection to the playhead: use region.set_fades";
+const SET_LOCATOR: &str = "sets a locator at the playhead: use locator.set";
+const CLEAR_LOCATOR: &str = "clears a locator by its key: use locator.clear";
+const AUTOMATION_MODE: &str = "sets the selected strips' mode: use automation.set_mode";
+const MAKE_MINE: &str = "only the composer takes a track over";
+const NOT_FOR_CO_PRODUCER: &str =
+    "a non-goal of the gap slice (spec §3): Co-Producer never runs it";
+
+/// The commands Co-Producer never previews, each with its reason (gap
+/// slice spec §6): the selection and playhead forms, pointing at their
+/// explicit replacements (§5.4), Make Mine, and §3's non-goals.
+pub const EXCLUDED: &[(&str, &str)] = &[
+    (
+        "editors.insert_event",
+        "acts at the list editor's cursor: use midi.write_notes or midi.write_controller",
+    ),
+    ("editors.nudge_earlier", NUDGE),
+    ("editors.nudge_later", NUDGE),
+    ("editors.nudge_up", NUDGE),
+    ("editors.nudge_down", NUDGE),
+    ("modify.transpose", MODIFY),
+    ("modify.quantize", MODIFY),
+    ("modify.change", MODIFY),
+    ("modify.move", MODIFY),
+    ("modify.again", PANEL),
+    ("modify.template", PANEL),
+    ("modify.exact_mode", PANEL),
+    (
+        "modify.select_by_rule",
+        "changes what is selected, not named notes",
+    ),
+    ("region.fade_in_to_cursor", FADE_TO_CURSOR),
+    ("region.fade_out_from_cursor", FADE_TO_CURSOR),
+    ("locator.set_0", SET_LOCATOR),
+    ("locator.set_1", SET_LOCATOR),
+    ("locator.set_2", SET_LOCATOR),
+    ("locator.set_3", SET_LOCATOR),
+    ("locator.set_4", SET_LOCATOR),
+    ("locator.set_5", SET_LOCATOR),
+    ("locator.set_6", SET_LOCATOR),
+    ("locator.set_7", SET_LOCATOR),
+    ("locator.set_8", SET_LOCATOR),
+    ("locator.set_9", SET_LOCATOR),
+    ("locator.clear_0", CLEAR_LOCATOR),
+    ("locator.clear_1", CLEAR_LOCATOR),
+    ("locator.clear_2", CLEAR_LOCATOR),
+    ("locator.clear_3", CLEAR_LOCATOR),
+    ("locator.clear_4", CLEAR_LOCATOR),
+    ("locator.clear_5", CLEAR_LOCATOR),
+    ("locator.clear_6", CLEAR_LOCATOR),
+    ("locator.clear_7", CLEAR_LOCATOR),
+    ("locator.clear_8", CLEAR_LOCATOR),
+    ("locator.clear_9", CLEAR_LOCATOR),
+    (
+        "automation.gesture",
+        "a live control gesture: use automation.write",
+    ),
+    ("automation.mode.off", AUTOMATION_MODE),
+    ("automation.mode.read", AUTOMATION_MODE),
+    ("automation.mode.touch", AUTOMATION_MODE),
+    ("automation.mode.latch", AUTOMATION_MODE),
+    ("automation.mode.write", AUTOMATION_MODE),
+    ("automation.mode.trim", AUTOMATION_MODE),
+    (
+        "automation.suspend",
+        "app-wide: suspends automation in every open song",
+    ),
+    ("track.make_mine", MAKE_MINE),
+    ("mixer.make_mine", MAKE_MINE),
+    ("transport.record", NOT_FOR_CO_PRODUCER),
+    ("record.keep_pass", NOT_FOR_CO_PRODUCER),
+    ("record.discard_pass", NOT_FOR_CO_PRODUCER),
+    ("record.set", NOT_FOR_CO_PRODUCER),
+    ("record.recover", NOT_FOR_CO_PRODUCER),
+    ("media.compact", NOT_FOR_CO_PRODUCER),
+    ("region.reload_external", NOT_FOR_CO_PRODUCER),
+    ("keys.save", NOT_FOR_CO_PRODUCER),
+    ("keys.load", NOT_FOR_CO_PRODUCER),
+    ("keys.reset", NOT_FOR_CO_PRODUCER),
+    ("file.close", NOT_FOR_CO_PRODUCER),
+    ("file.save_as", NOT_FOR_CO_PRODUCER),
+    ("audio.set", NOT_FOR_CO_PRODUCER),
+    ("ui.theme", NOT_FOR_CO_PRODUCER),
+    ("plugins.new_channel_eq", NOT_FOR_CO_PRODUCER),
+    #[cfg(feature = "multiq-install")]
+    ("plugins.install_multiq", NOT_FOR_CO_PRODUCER),
+    ("plugins.default_eq", NOT_FOR_CO_PRODUCER),
+    ("ui.customize_transport", NOT_FOR_CO_PRODUCER),
+    ("ui.set_transport_bar", NOT_FOR_CO_PRODUCER),
+    ("ui.reset_transport_bar", NOT_FOR_CO_PRODUCER),
+    ("settings.co_producer", NOT_FOR_CO_PRODUCER),
+    ("settings.co_producer_answer", NOT_FOR_CO_PRODUCER),
+    ("surface.inject", NOT_FOR_CO_PRODUCER),
+];
+
+/// The change and remove commands a later task of the gap slice
+/// translates. Task 17 empties this list and deletes it.
+pub const PENDING: &[&str] = &[
+    "file.project_settings",
+    "media.convert",
+    "media.relink",
+    "media.rename",
+    "sequence.make_reference",
+    "drum.add_row",
+    "drum.split_row",
+    "drum.remove_row",
+    "region.normalize",
+    "region.remove_fades",
+    "region.crossfade",
+    "region.remove_crossfade",
+    "lane.set_input",
+    "lane.set_monitor",
+    "lane.set_input_fx",
+    "lane.set_mpe",
+    "lane.track_synth",
+    "destination.set_return_latency",
+    "destination.set_midi_mix",
+    "destination.set_mpe",
+    "destination.add_midi",
+    "destination.edit_midi",
+    "track.choose_take",
+    "track.rename_take",
+    "track.delete_take",
+    "automation.set_mode",
+];
+
+/// Why Co-Producer never previews `id`, if it is on [`EXCLUDED`].
+pub fn excluded_reason(id: &str) -> Option<&'static str> {
+    EXCLUDED.iter().find(|(e, _)| *e == id).map(|(_, why)| *why)
+}
+
+/// The arguments a planned command must name, so it acts on explicit
+/// targets and not on the composer's selection, sequence or playhead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    /// Registry ID.
+    pub id: &'static str,
+    /// The parameters every plan must give it.
+    pub params: &'static [&'static str],
+    /// The refusal's words when one is missing.
+    pub message: &'static str,
+}
+
+const TRACK: &[&str] = &["seq", "lane"];
+const TRACK_MESSAGE: &str = "name the track's `seq` and `lane`";
+const LOOP_MESSAGE: &str = "name the sequence's `seq`";
+const INSERT: &[&str] = &["seq", "tick"];
+const INSERT_MESSAGE: &str = "name the sequence's `seq` and the `tick`";
+
+/// Every planned command's required targets ([`admit_planned`]).
+pub const TARGETS: &[Target] = &[
+    Target {
+        id: "track.rename",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "track.delete",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_output",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    // Not the composer's selection (plan 8e Task 6b).
+    Target {
+        id: "region.set_fade_shape",
+        params: &["seq", "lane", "event"],
+        message: "name the region's `seq`, `lane` and `event`",
+    },
+    // Slice s88: not whichever sequence the composer shows.
+    Target {
+        id: "transport.set_loop_range",
+        params: &["seq"],
+        message: LOOP_MESSAGE,
+    },
+    Target {
+        id: "transport.clear_loop_range",
+        params: &["seq"],
+        message: LOOP_MESSAGE,
+    },
+    // Slice s88 Task 10b: not the composer's sequence or playhead.
+    Target {
+        id: "transport.insert_tempo",
+        params: INSERT,
+        message: INSERT_MESSAGE,
+    },
+    Target {
+        id: "transport.insert_meter",
+        params: INSERT,
+        message: INSERT_MESSAGE,
+    },
 ];
 
 /// The adds Co-Producer cannot run in any form in this version (release gate
@@ -383,46 +591,17 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
             )),
         });
     }
-    match id {
-        "track.rename" | "track.delete" | "lane.set_output"
-            if arg(&p.args, "seq").is_none() || arg(&p.args, "lane").is_none() =>
-        {
-            Err(ControlError::params(
-                id,
-                "name the track's `seq` and `lane`",
-            ))
-        }
-        // Not the composer's selection (plan 8e Task 6b).
-        "region.set_fade_shape"
-            if ["seq", "lane", "event"]
-                .iter()
-                .any(|n| arg(&p.args, n).is_none()) =>
-        {
-            Err(ControlError::params(
-                id,
-                "name the region's `seq`, `lane` and `event`",
-            ))
-        }
-        // Slice s88: not whichever sequence the composer shows.
-        "transport.set_loop_range" | "transport.clear_loop_range"
-            if arg(&p.args, "seq").is_none() =>
-        {
-            Err(ControlError::params(id, "name the sequence's `seq`"))
-        }
-        // Slice s88 Task 10b: not the composer's sequence or playhead.
-        "transport.insert_tempo" | "transport.insert_meter"
-            if arg(&p.args, "seq").is_none() || arg(&p.args, "tick").is_none() =>
-        {
-            Err(ControlError::params(
-                id,
-                "name the sequence's `seq` and the `tick`",
-            ))
-        }
-        "file.save" if arg(&p.args, "path").is_some() => Err(ControlError::not_allowed(
-            "Co-Producer saves only over the song's own file.",
-        )),
-        _ => Ok(()),
+    if let Some(t) = TARGETS.iter().find(|t| t.id == id)
+        && t.params.iter().any(|n| arg(&p.args, n).is_none())
+    {
+        return Err(ControlError::params(id, t.message));
     }
+    if id == "file.save" && arg(&p.args, "path").is_some() {
+        return Err(ControlError::not_allowed(
+            "Co-Producer saves only over the song's own file.",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the Co-Producer socket admits `c`, a validated command

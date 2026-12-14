@@ -83,6 +83,7 @@ pub mod templates;
 #[cfg(test)]
 mod test_support;
 pub mod tracks;
+pub mod translate;
 #[cfg(unix)]
 pub mod trash_xdg;
 

@@ -1875,3 +1875,16 @@ fn inserting_tempo_and_meter_previews_what_runs() {
     );
     s.close().unwrap();
 }
+
+#[test]
+fn the_table_is_the_gates_translated_list() {
+    use std::collections::BTreeSet;
+    let ids: Vec<&str> = vizdaw_ffi::translate::TABLE.iter().map(|e| e.id).collect();
+    let set: BTreeSet<&str> = ids.iter().copied().collect();
+    assert_eq!(set.len(), ids.len(), "an id twice");
+    let want: BTreeSet<&str> = core_control::co_producer::TRANSLATED
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(set, want);
+}

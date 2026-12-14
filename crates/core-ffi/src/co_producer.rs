@@ -303,215 +303,6 @@ fn own_rows(items: Vec<ChangeItem>) -> impl Iterator<Item = ChangeItemRow> {
     })
 }
 
-fn id_arg(p: &Planned, name: &str) -> Result<u64, VizError> {
-    match p.args.iter().find(|(n, _)| n == name) {
-        Some((_, ArgValue::Int(i))) => {
-            u64::try_from(*i).map_err(|_| model(format!("{}: `{name}` is out of range", p.id)))
-        }
-        _ => Err(model(format!("{}: name the track's `{name}`", p.id))),
-    }
-}
-
-/// The core-model command the track menu's Rename or Delete builds, as
-/// `Session::edit` does.
-fn track_command(p: &Planned) -> Result<core_model::command::Command, VizError> {
-    use crate::edit::{EditCommand, LaneEdit};
-    let (seq, lane) = (id_arg(p, "seq")?, id_arg(p, "lane")?);
-    let edit = match p.id.as_str() {
-        "track.rename" => {
-            let name = match p.args.iter().find(|(n, _)| n == "name") {
-                Some((_, ArgValue::Text(t))) => t.clone(),
-                _ => return Err(model("track.rename: give the track's new `name`")),
-            };
-            LaneEdit::Rename { seq, lane, name }
-        }
-        _ => LaneEdit::Remove { seq, lane },
-    };
-    crate::edit::to_command(&EditCommand::Lane { edit })
-}
-
-/// The core-model command `transport.set_loop_range` or
-/// `transport.clear_loop_range` builds (slice s88 Task 10), as
-/// `Session::edit` does: the plan names the sequence.
-fn loop_range_command(p: &Planned) -> Result<core_model::command::Command, VizError> {
-    use crate::edit::{EditCommand, SequenceEdit};
-    use crate::selection::TickRange;
-    let int = |name: &str| match p.args.iter().find(|(n, _)| n == name) {
-        Some((_, ArgValue::Int(i))) => Ok(*i),
-        _ => Err(model(format!("{}: name the sequence's `{name}`", p.id))),
-    };
-    let seq = u64::try_from(int("seq")?)
-        .map_err(|_| model(format!("{}: `seq` is out of range", p.id)))?;
-    let range = if p.id == "transport.set_loop_range" {
-        Some(TickRange {
-            start: int("start")?,
-            end: int("end")?,
-        })
-    } else {
-        None
-    };
-    crate::edit::to_command(&EditCommand::Sequence {
-        edit: SequenceEdit::SetLoopRange { seq, range },
-    })
-}
-
-/// The core-model command the strip's Colour menu builds (plan 8b Ruling
-/// 3): `none` clears the colour.
-fn colour_command(p: &Planned) -> Result<core_model::command::Command, VizError> {
-    use core_model::command::{Command, MixerCmd};
-    use core_model::mixer::Swatch;
-    let strip = match p.args.iter().find(|(n, _)| n == "strip") {
-        Some((_, ArgValue::Int(i))) => {
-            u64::try_from(*i).map_err(|_| model("mixer.set_colour: `strip` is out of range"))?
-        }
-        _ => return Err(model("mixer.set_colour: name the `strip`")),
-    };
-    let colour = match p.args.iter().find(|(n, _)| n == "colour") {
-        Some((_, ArgValue::Text(t))) => match t.as_str() {
-            "none" => None,
-            "red" => Some(Swatch::Red),
-            "orange" => Some(Swatch::Orange),
-            "yellow" => Some(Swatch::Yellow),
-            "green" => Some(Swatch::Green),
-            "teal" => Some(Swatch::Teal),
-            "blue" => Some(Swatch::Blue),
-            "purple" => Some(Swatch::Purple),
-            "pink" => Some(Swatch::Pink),
-            other => {
-                return Err(model(format!(
-                    "mixer.set_colour: `{}` is not a colour",
-                    diff::shown_name(other)
-                )));
-            }
-        },
-        _ => return Err(model("mixer.set_colour: give the `colour`")),
-    };
-    Ok(Command::Mixer(MixerCmd::SetColour {
-        strip: core_model::ids::StripId(strip),
-        colour,
-    }))
-}
-
-/// The release-fixes changes Co-Producer previews (plan 8e Task 6b).
-const FIXES: &[&str] = &[
-    "region.set_fade_shape",
-    "destination.set_sound",
-    "lane.set_output",
-];
-
-/// The app's refusal of a fade in on a crossfaded start (release-fixes
-/// Decision 9).
-const CROSSFADED_START: &str =
-    "This region's start is a crossfade: set its shape with region.crossfade.";
-
-fn text_arg<'a>(p: &'a Planned, name: &str) -> Option<&'a str> {
-    match p.args.iter().find(|(n, _)| n == name) {
-        Some((_, ArgValue::Text(t))) => Some(t),
-        _ => None,
-    }
-}
-
-/// The core-model command the app's handler for one of [`FIXES`] builds
-/// on `doc`, refused with the handler's words when the handler would
-/// refuse it; `None` when the handler changes nothing (a fade already of
-/// that shape).
-fn fixes_command(
-    doc: &core_model::document::Document,
-    p: &Planned,
-) -> Result<Option<core_model::command::Command>, VizError> {
-    use core_model::command::{AudioCmd, Command, LaneCmd};
-    use core_model::event::{EventBody, Fade, FadeShape};
-    use core_model::ids::{DestId, EventId, LaneId, OutputPathId, SeqId};
-    let id = p.id.as_str();
-    match id {
-        "region.set_fade_shape" => {
-            let (seq, lane) = (id_arg(p, "seq")?, id_arg(p, "lane")?);
-            let event = EventId(id_arg(p, "event")?);
-            let l = doc
-                .lane(SeqId(seq), LaneId(lane))
-                .map_err(|_| model(format!("{id}: `lane` names no track of that sequence")))?;
-            let ev = l
-                .active()
-                .and_then(|t| t.events.values().find(|e| e.id == event))
-                .ok_or_else(|| {
-                    model(format!(
-                        "{id}: `event` names no event on that track's active take"
-                    ))
-                })?;
-            let EventBody::AudioRegion {
-                fade_in,
-                fade_out,
-                crossfade,
-                ..
-            } = &ev.body
-            else {
-                return Err(model(format!("{id}: `event` must be an audio region")));
-            };
-            let shape = match text_arg(p, "shape") {
-                Some("linear") => FadeShape::Linear,
-                Some("equal_power") => FadeShape::EqualPower,
-                Some("exponential") => FadeShape::Exponential,
-                Some("s_curve") => FadeShape::SCurve,
-                _ => return Err(model(format!("{id}: give the fade's `shape`"))),
-            };
-            let fade_in_edge = match text_arg(p, "fade") {
-                Some("in") => true,
-                Some("out") => false,
-                _ => return Err(model(format!("{id}: give the `fade`, in or out"))),
-            };
-            if fade_in_edge && *crossfade {
-                return Err(model(CROSSFADED_START));
-            }
-            let with = |f: &Fade| Fade { shape, ..*f };
-            let (new_in, new_out) = if fade_in_edge {
-                (with(fade_in), *fade_out)
-            } else {
-                (*fade_in, with(fade_out))
-            };
-            if (new_in, new_out) == (*fade_in, *fade_out) {
-                return Ok(None);
-            }
-            Ok(Some(Command::Audio(AudioCmd::SetFades {
-                event,
-                fade_in: new_in,
-                fade_out: new_out,
-            })))
-        }
-        "destination.set_sound" => {
-            let dest = DestId(id_arg(p, "dest")?);
-            let sound = text_arg(p, "sound")
-                .and_then(crate::builtin_sound::BuiltinSound::named)
-                .ok_or_else(|| model(format!("{id}: give the `sound`")))?;
-            crate::builtin_sound::sound_command(doc, dest, sound).map(Some)
-        }
-        "lane.set_output" => {
-            let (seq, lane) = (id_arg(p, "seq")?, id_arg(p, "lane")?);
-            let kind = crate::tracks::track_kind(doc, SeqId(seq), LaneId(lane))?;
-            if kind != crate::tracks::TrackKindRow::Audio {
-                return Err(model("Only an audio track has an output."));
-            }
-            let output = match p.args.iter().find(|(n, _)| n == "output") {
-                Some((_, ArgValue::Text(t))) if t == registry::NULL_TEXT => None,
-                Some((_, ArgValue::Int(o))) => {
-                    let o = u64::try_from(*o)
-                        .map_err(|_| model(format!("{id}: `output` is out of range")))?;
-                    if !doc.outputs().contains_key(&OutputPathId(o)) {
-                        return Err(model(format!("There is no output {o}.")));
-                    }
-                    Some(OutputPathId(o))
-                }
-                _ => return Err(model(format!("{id}: give the `output`, or null"))),
-            };
-            Ok(Some(Command::Lane(LaneCmd::SetOutput {
-                seq: SeqId(seq),
-                lane: LaneId(lane),
-                output,
-            })))
-        }
-        other => Err(model(format!("Co-Producer cannot preview {other} yet."))),
-    }
-}
-
 /// Mixer items by plan 8d Ruling 2: the strip an item names decides. It
 /// is the composer's work unless that strip was Co-Producer's before the
 /// change, or is new (an item "added": an acting step made it). So a send
@@ -772,6 +563,117 @@ fn param_lookup(
     }
 }
 
+/// One step's rows by the ask rule its group has always used (gap slice
+/// Task 1; Task 3 replaces this with the shared ask rule). `before` and
+/// `after` are the clone's song around `cmds`.
+fn legacy_rows(
+    kind: crate::translate::LegacyAsk,
+    before: &core_model::document::Document,
+    after: &core_model::document::Document,
+    cmds: &[core_model::command::Command],
+    host: &dyn crate::mixer_chores::PluginLookup,
+) -> Vec<ChangeItemRow> {
+    use crate::translate::LegacyAsk;
+    let mut out = Vec::new();
+    match kind {
+        LegacyAsk::Own => out.extend(own_rows(diff::describe(before, after))),
+        // Every note, marker, tempo, meter or loop range change is the
+        // composer's work, even on Co-Producer's own track (Ruling 3,
+        // slice s88).
+        LegacyAsk::Composers => out.extend(rows(diff::describe(before, after), true)),
+        LegacyAsk::Mixer => {
+            let lookup = param_lookup(host);
+            let theirs = crate::mixer_chores::feeds_composers_bus(before, after);
+            let soloed = solo_changes(before, after);
+            let vca_solo = vca_solo_changed(before, after);
+            let step: Vec<ChangeItemRow> =
+                mixer_rows(diff::describe_with(before, after, &lookup), theirs)
+                    .map(|mut r| {
+                        // A solo change's strip item asks, whoever's
+                        // strip it is; so does a VCA's item when a
+                        // VCA solo changes.
+                        if soloed.iter().any(|(thing, _)| *thing == r.thing)
+                            || (vca_solo && r.thing.starts_with("VCA "))
+                        {
+                            r.composers_work = true;
+                        }
+                        r
+                    })
+                    .collect();
+            // Plan 8e Task 6c: silencing or re-routing a Co-Producer
+            // bus the composer's tracks feed asks.
+            out.extend(with_cut_lines(step, cut_lines(before, after, cmds)));
+            out.extend(soloed.into_iter().map(|(thing, on)| {
+                ChangeItemRow {
+                    thing,
+                    change: if on {
+                        "soloed: other tracks are silent while it's on"
+                    } else {
+                        "unsoloed: other tracks play again"
+                    }
+                    .into(),
+                    composers_work: true,
+                }
+            }));
+        }
+        // Plan 8e Ruling 4: the target's strip decides, by 8d Ruling 2; a
+        // new automation track is "added". A write over points of a track
+        // not Co-Producer's asks (the strip item says so).
+        LegacyAsk::Creative => {
+            let lookup = param_lookup(host);
+            // A solo target asks on any strip, as every solo change
+            // does (plan 8d): a solo silences every strip outside its
+            // reach, the composer's tracks included.
+            let soloed: Vec<String> = cmds
+                .iter()
+                .filter_map(|c| match c {
+                    core_model::command::Command::WriteAutomation(w) => match w.target {
+                        core_model::automation::AutomationTarget::StripSolo(strip) => before
+                            .mixer()
+                            .strip(strip)
+                            .ok()
+                            .map(|s| format!("Strip {}", diff::shown_name(&s.name))),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            let step: Vec<ChangeItemRow> =
+                mixer_rows(diff::describe_with(before, after, &lookup), false)
+                    .map(|mut r| {
+                        if soloed.contains(&r.thing) {
+                            r.composers_work = true;
+                        }
+                        r
+                    })
+                    .collect();
+            // Plan 8e Task 6c: automation that mutes a Co-Producer bus
+            // the composer's tracks feed, or sets its fader to −∞,
+            // asks.
+            out.extend(with_cut_lines(step, cut_lines(before, after, cmds)));
+            out.extend(soloed.into_iter().map(|thing| ChangeItemRow {
+                thing,
+                change: "soloed: other tracks are silent while it's on".into(),
+                composers_work: true,
+            }));
+        }
+        // Plan 8e Task 6b: a fade shape or an output is its track's item,
+        // so the track decides (8b Ruling 1); the Built-in Synth's sound
+        // is every track's that plays it, so its item always asks.
+        LegacyAsk::Fixes => {
+            // Plan 8e final review Minor 2: routing a track into a strip
+            // that is not Co-Producer's asks, as 8d's routing into a
+            // composer's bus does.
+            let theirs = cmds.iter().any(|c| into_composers_strip(before, c));
+            out.extend(own_rows(diff::describe(before, after)).map(|mut r| {
+                r.composers_work |= theirs;
+                r
+            }));
+        }
+    }
+    out
+}
+
 /// Runs one previewed command on the clone, refused as its apply would
 /// be: a region goes only on a track of its kind (slice s88 Task 14a).
 fn run(
@@ -805,141 +707,6 @@ pub fn preview_items(
     let filter = ViewFilter::default();
     for p in plan {
         match p.id.as_str() {
-            "track.rename" | "track.delete" | "mixer.set_colour" => {
-                let cmd = if p.id == "mixer.set_colour" {
-                    colour_command(p)?
-                } else {
-                    track_command(p)?
-                };
-                let before = h.doc().clone();
-                run(&mut h, &cmd, &filter)?;
-                out.extend(own_rows(diff::describe(&before, h.doc())));
-            }
-            // Slice s88 Task 10: the sequence's item ("loop set to …"),
-            // which is the composer's work.
-            "transport.set_loop_range" | "transport.clear_loop_range" => {
-                let cmd = loop_range_command(p)?;
-                let before = h.doc().clone();
-                run(&mut h, &cmd, &filter)?;
-                out.extend(rows(diff::describe(&before, h.doc()), true));
-            }
-            id if crate::chores::PREVIEWABLE_CHORES.contains(&id) => {
-                // Ruling 3: every note or marker change is the composer's
-                // work, even on Co-Producer's own track.
-                let cmd = crate::chores::command_for(h.doc(), id, &p.args)?;
-                let before = h.doc().clone();
-                run(&mut h, &cmd, &filter)?;
-                out.extend(rows(diff::describe(&before, h.doc()), true));
-            }
-            id if crate::mixer_chores::builds(id) => {
-                // Plan 8d Ruling 1: new strips get the EQ the apply gives
-                // them, so the clone is armed first.
-                crate::bundled::arm(&mut h);
-                let cmds = crate::mixer_chores::commands_for(h.doc(), id, &p.args, host)?;
-                let before = h.doc().clone();
-                for cmd in &cmds {
-                    run(&mut h, cmd, &filter)?;
-                }
-                let lookup = param_lookup(host);
-                let theirs = crate::mixer_chores::feeds_composers_bus(&before, h.doc());
-                let soloed = solo_changes(&before, h.doc());
-                let vca_solo = vca_solo_changed(&before, h.doc());
-                let step: Vec<ChangeItemRow> =
-                    mixer_rows(diff::describe_with(&before, h.doc(), &lookup), theirs)
-                        .map(|mut r| {
-                            // A solo change's strip item asks, whoever's
-                            // strip it is; so does a VCA's item when a
-                            // VCA solo changes.
-                            if soloed.iter().any(|(thing, _)| *thing == r.thing)
-                                || (vca_solo && r.thing.starts_with("VCA "))
-                            {
-                                r.composers_work = true;
-                            }
-                            r
-                        })
-                        .collect();
-                // Plan 8e Task 6c: silencing or re-routing a Co-Producer
-                // bus the composer's tracks feed asks.
-                out.extend(with_cut_lines(step, cut_lines(&before, h.doc(), &cmds)));
-                out.extend(soloed.into_iter().map(|(thing, on)| {
-                    ChangeItemRow {
-                        thing,
-                        change: if on {
-                            "soloed: other tracks are silent while it's on"
-                        } else {
-                            "unsoloed: other tracks play again"
-                        }
-                        .into(),
-                        composers_work: true,
-                    }
-                }));
-            }
-            id if registry::CREATIVE_IDS.contains(&id) => {
-                // Plan 8e Ruling 4: the target's strip decides, by 8d
-                // Ruling 2; a new automation track is "added". A write
-                // over points of a track not Co-Producer's asks (the
-                // strip item says so).
-                let cmds = crate::creative::commands_for(h.doc(), id, &p.args, host)?;
-                let before = h.doc().clone();
-                for cmd in &cmds {
-                    run(&mut h, cmd, &filter)?;
-                }
-                let lookup = param_lookup(host);
-                // A solo target asks on any strip, as every solo change
-                // does (plan 8d): a solo silences every strip outside its
-                // reach, the composer's tracks included.
-                let soloed: Vec<String> = cmds
-                    .iter()
-                    .filter_map(|c| match c {
-                        core_model::command::Command::WriteAutomation(w) => match w.target {
-                            core_model::automation::AutomationTarget::StripSolo(strip) => before
-                                .mixer()
-                                .strip(strip)
-                                .ok()
-                                .map(|s| format!("Strip {}", diff::shown_name(&s.name))),
-                            _ => None,
-                        },
-                        _ => None,
-                    })
-                    .collect();
-                let step: Vec<ChangeItemRow> =
-                    mixer_rows(diff::describe_with(&before, h.doc(), &lookup), false)
-                        .map(|mut r| {
-                            if soloed.contains(&r.thing) {
-                                r.composers_work = true;
-                            }
-                            r
-                        })
-                        .collect();
-                // Plan 8e Task 6c: automation that mutes a Co-Producer bus
-                // the composer's tracks feed, or sets its fader to −∞,
-                // asks.
-                out.extend(with_cut_lines(step, cut_lines(&before, h.doc(), &cmds)));
-                out.extend(soloed.into_iter().map(|thing| ChangeItemRow {
-                    thing,
-                    change: "soloed: other tracks are silent while it's on".into(),
-                    composers_work: true,
-                }));
-            }
-            id if FIXES.contains(&id) => {
-                // Plan 8e Task 6b: a fade shape or an output is its
-                // track's item, so the track decides (8b Ruling 1); the
-                // Built-in Synth's sound is every track's that plays it,
-                // so its item always asks.
-                let Some(cmd) = fixes_command(h.doc(), p)? else {
-                    continue;
-                };
-                let before = h.doc().clone();
-                run(&mut h, &cmd, &filter)?;
-                // Plan 8e final review Minor 2: routing a track into a
-                // strip that is not Co-Producer's asks, as 8d's routing
-                // into a composer's bus does.
-                let theirs = into_composers_strip(&before, &cmd);
-                out.extend(own_rows(diff::describe(&before, h.doc())).map(|mut r| {
-                    r.composers_work |= theirs;
-                    r
-                }));
-            }
             "edit.undo" | "edit.redo" => {
                 let undo = p.id == "edit.undo";
                 // An open request group closes first: its label is the one
@@ -981,8 +748,28 @@ pub fn preview_items(
                     composers_work: true,
                 });
             }
-            other => {
-                return Err(model(format!("Co-Producer cannot preview {other} yet.")));
+            id => {
+                // Every other command is the table's (gap slice spec
+                // §5.2); an id it does not hold is refused.
+                let Some(entry) = crate::translate::entry(id) else {
+                    return Err(model(format!("Co-Producer cannot preview {id} yet.")));
+                };
+                if entry.arm_eq {
+                    // Plan 8d Ruling 1: new strips get the EQ the apply
+                    // gives them, so the clone is armed first.
+                    crate::bundled::arm(&mut h);
+                }
+                let cmds = crate::translate::translate(h.doc(), id, &p.args, host)?;
+                // A translator with nothing to do changes nothing (a fade
+                // already of that shape).
+                if cmds.is_empty() {
+                    continue;
+                }
+                let before = h.doc().clone();
+                for cmd in &cmds {
+                    run(&mut h, cmd, &filter)?;
+                }
+                out.extend(legacy_rows(entry.legacy, &before, h.doc(), &cmds, host));
             }
         }
     }

@@ -1708,59 +1708,6 @@ fn chore_commands_have_their_class() {
     assert!(!PREVIEWABLE.contains(&"marker.add"));
     assert_eq!(listed("marker.add")["previewable"], json!(false));
     assert_eq!(listed("marker.add")["class"], "add");
-    assert_eq!(
-        PREVIEWABLE,
-        &[
-            "track.rename",
-            "track.delete",
-            "edit.undo",
-            "edit.redo",
-            "file.save",
-            "mixer.set_colour",
-            "modify.quantize_notes",
-            "modify.transpose_notes",
-            "modify.velocity_notes",
-            "marker.rename",
-            "marker.remove",
-            "mixer.new_bus",
-            "mixer.set_strip",
-            "mixer.set_output",
-            "mixer.add_send",
-            "mixer.set_send",
-            "mixer.remove_send",
-            "mixer.add_insert",
-            "mixer.remove_insert",
-            "mixer.move_insert",
-            "mixer.set_bypass",
-            "mixer.set_eq",
-            "mixer.set_param",
-            "mixer.remove_bus",
-            "track.set_instrument",
-            "automation.write",
-            "automation.set_shape",
-            "region.set_fade_shape",
-            "destination.set_sound",
-            "lane.set_output",
-            "mixer.new_group",
-            "mixer.rename_group",
-            "mixer.set_group_colour",
-            "mixer.add_to_group",
-            "mixer.remove_from_group",
-            "mixer.set_group_links",
-            "mixer.delete_group",
-            "mixer.new_vca",
-            "mixer.rename_vca",
-            "mixer.set_vca_colour",
-            "mixer.assign_vca",
-            "mixer.unassign_vca",
-            "mixer.set_vca",
-            "mixer.delete_vca",
-            "transport.set_loop_range",
-            "transport.clear_loop_range",
-            "transport.insert_tempo",
-            "transport.insert_meter",
-        ]
-    );
 }
 
 #[test]
@@ -4258,4 +4205,38 @@ fn lane_toggles_run_without_a_preview() {
     ] {
         assert_code("command.run", run(id, json!({})), ErrorCode::NotAllowed);
     }
+}
+
+#[test]
+fn every_change_or_remove_command_is_translated_branched_excluded_or_pending() {
+    use core_control::co_producer::{OWN_BRANCHES, PENDING, TRANSLATED, excluded_reason};
+    for c in COMMANDS {
+        let k = [c.class, effective_class(c, &[])];
+        if !k.iter().any(|k| matches!(k, Class::Change | Class::Remove)) {
+            continue;
+        }
+        let homes = [
+            TRANSLATED.contains(&c.id),
+            OWN_BRANCHES.contains(&c.id),
+            excluded_reason(c.id).is_some(),
+            PENDING.contains(&c.id),
+        ];
+        assert_eq!(homes.iter().filter(|h| **h).count(), 1, "{}", c.id);
+    }
+}
+
+#[test]
+fn the_exclusion_list_names_real_commands_with_reasons() {
+    for (id, why) in co_producer::EXCLUDED {
+        assert!(registry::find(id).is_some(), "{id}");
+        assert!(why.len() >= 12, "{id}: give a reason");
+        assert!(!co_producer::TRANSLATED.contains(id), "{id}");
+    }
+}
+
+#[test]
+fn previewable_is_the_table_and_the_branches() {
+    let mut want: Vec<&str> = co_producer::TRANSLATED.to_vec();
+    want.extend(co_producer::OWN_BRANCHES);
+    assert_eq!(*PREVIEWABLE, want);
 }
