@@ -1208,7 +1208,7 @@ fn document_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
             .and_then(|i| i.loop_range),
         destinations: session.destinations().unwrap_or_default(),
         alert,
-        read: session.document_read().unwrap_or_default(),
+        read: session.document_read().map_err(read_error)?,
     }))
 }
 
@@ -1322,7 +1322,7 @@ fn file_state(target: StateTarget, doc: DocId, cx: &App) -> Result<Value, Contro
             info: session.project_info().map_err(|_| {
                 ControlError::new(ErrorCode::NoDocument, "No document is open in that window.")
             })?,
-            song_info: session.song_info().unwrap_or_default(),
+            song_info: session.song_info().map_err(read_error)?,
         },
     };
     Ok(result_json(&result))

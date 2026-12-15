@@ -18,9 +18,9 @@ pub struct ReferenceReadRow {
     pub target_name: String,
     /// The per-use length in ticks; none: the sequence's own.
     pub length: Option<i64>,
-    /// `"fill"` (repeats until the length is filled; `loop_count` 0 in
-    /// `track.add_reference`) or the number of plays as text.
-    pub loop_count: String,
+    /// The number of plays, 0 for fill (as `sequence.set_reference` takes
+    /// it).
+    pub loop_count: u32,
     /// Semitones.
     pub transpose: i8,
 }
@@ -44,12 +44,13 @@ pub struct RegionReadRow {
     pub length: u64,
     /// Where in the media the region starts, in frames (0 for a reference).
     pub source_offset: u64,
-    /// Gain in dB (0 for a reference).
-    pub gain_db: f64,
-    /// Fade in, in milliseconds.
-    pub fade_in_ms: f64,
-    /// Fade out, in milliseconds.
-    pub fade_out_ms: f64,
+    /// Gain in dB as text (`"-3"`, `"-inf"` when silent; `"0"` for a
+    /// reference), as `region.set_gain` takes it.
+    pub gain_db: String,
+    /// Fade in, in whole milliseconds (as `region.set_fades` takes it).
+    pub fade_in_ms: u64,
+    /// Fade out, in whole milliseconds.
+    pub fade_out_ms: u64,
     /// Fade in shape, as `region.set_fade_shape` spells it (empty for a
     /// reference).
     pub fade_in_shape: String,
@@ -122,6 +123,15 @@ fn thousandths(x: f64) -> f64 {
     (x * 1000.0).round() / 1000.0
 }
 
+/// A gain as text: thousandths, `-inf` at the floor.
+fn db_text(db: f32) -> String {
+    if f64::from(db) <= -144.0 {
+        "-inf".into()
+    } else {
+        format!("{}", thousandths(f64::from(db)))
+    }
+}
+
 /// The regions and references of `seq`'s tracks' active takes (`lane`:
 /// that one track), by track then start. An unknown sequence or track, or
 /// a track not in that sequence, is `Model` naming the parameter.
@@ -160,7 +170,7 @@ pub fn regions_of(
                         .media()
                         .get(media)
                         .map_or(48_000.0, |m| f64::from(m.sample_rate.max(1)));
-                    let ms = |frames: u64| thousandths(frames as f64 * 1000.0 / rate);
+                    let ms = |frames: u64| (frames as f64 * 1000.0 / rate).round() as u64;
                     rows.push(RegionReadRow {
                         event: e.id.0,
                         lane: l.id.0,
@@ -169,7 +179,7 @@ pub fn regions_of(
                         tick: e.tick.0,
                         length: *length,
                         source_offset: *source_offset,
-                        gain_db: thousandths(f64::from(*gain_db)),
+                        gain_db: db_text(*gain_db),
                         fade_in_ms: ms(fade_in.length_frames),
                         fade_out_ms: ms(fade_out.length_frames),
                         fade_in_shape: shape_word(fade_in.shape).into(),
@@ -203,9 +213,9 @@ pub fn regions_of(
                         tick: e.tick.0,
                         length: u64::try_from(used).unwrap_or(0),
                         source_offset: 0,
-                        gain_db: 0.0,
-                        fade_in_ms: 0.0,
-                        fade_out_ms: 0.0,
+                        gain_db: "0".into(),
+                        fade_in_ms: 0,
+                        fade_out_ms: 0,
                         fade_in_shape: String::new(),
                         fade_out_shape: String::new(),
                         reference: Some(ReferenceReadRow {
@@ -213,8 +223,8 @@ pub fn regions_of(
                             target_name: name,
                             length: length.map(|t| t.0),
                             loop_count: match loop_count {
-                                LoopCount::Fill => "fill".into(),
-                                LoopCount::Count(n) => n.to_string(),
+                                LoopCount::Fill => 0,
+                                LoopCount::Count(n) => *n,
                             },
                             transpose: *transpose,
                         }),

@@ -1613,7 +1613,6 @@ fn tree_json(nodes: &[UiNodeRow]) -> Vec<Value> {
     roots
 }
 
-/// A lane's input as the channel spells it (`channel`s from 1).
 /// The maps the document read holds for sequence `seq`.
 fn maps_of(
     read: &crate::regions_read::DocumentReadRow,
@@ -1659,6 +1658,7 @@ fn song_info_json(i: &crate::interchange::SongInfoRow) -> Value {
     })
 }
 
+/// A lane's input as the channel spells it (`channel`s from 1).
 fn lane_input_json(i: &crate::edit::LaneInputRow) -> Value {
     match i {
         crate::edit::LaneInputRow::Audio {

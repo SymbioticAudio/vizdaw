@@ -3952,9 +3952,9 @@ fn region_row(event: u64, lane: u64, name: &str) -> vizdaw_ffi::regions_read::Re
         tick: 0,
         length: 48_000,
         source_offset: 0,
-        gain_db: -3.0,
-        fade_in_ms: 10.0,
-        fade_out_ms: 20.0,
+        gain_db: "-3".into(),
+        fade_in_ms: 10,
+        fade_out_ms: 20,
         fade_in_shape: "linear".into(),
         fade_out_shape: "s_curve".into(),
         reference: None,
@@ -3986,7 +3986,7 @@ fn state_get_regions_answers(cx: &mut TestAppContext) {
     assert_eq!(rows[0]["event"], json!(500));
     assert_eq!(rows[0]["name"], json!("Verse bass"));
     assert_eq!(rows[0]["fade_out_shape"], json!("s_curve"));
-    assert_eq!(rows[0]["gain_db"], json!(-3.0));
+    assert_eq!(rows[0]["gain_db"], json!("-3"));
     assert_eq!(rows[0]["reference"], Value::Null);
     // One track only.
     let one = ok(call(

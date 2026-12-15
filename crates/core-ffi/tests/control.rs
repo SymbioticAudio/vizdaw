@@ -1656,9 +1656,9 @@ mod read_backs {
         assert!(region["media"].is_u64());
         assert_eq!(region["tick"], json!(0));
         assert_eq!(region["length"], json!(192_000));
-        assert_eq!(region["gain_db"], json!(0.0));
+        assert_eq!(region["gain_db"], json!("0"));
         // 4 800 frames at 48 kHz is 100 ms.
-        assert_eq!(region["fade_in_ms"], json!(100.0));
+        assert_eq!(region["fade_in_ms"], json!(100));
         assert_eq!(region["fade_in_shape"], json!("linear"));
         assert_eq!(region["fade_out_shape"], json!("s_curve"));
         assert_eq!(region["reference"], Value::Null);
@@ -1674,7 +1674,7 @@ mod read_backs {
             reference["reference"],
             json!({
                 "target": bridge, "target_name": "Bridge", "length": 30_720,
-                "loop_count": "fill", "transpose": -2,
+                "loop_count": 0, "transpose": -2,
             })
         );
         // One track only.
@@ -1682,6 +1682,50 @@ mod read_backs {
         let one = one["regions"].as_array().unwrap();
         assert_eq!(one.len(), 1);
         assert!(one[0]["reference"].is_object());
+        // Every read-back value goes straight back into its command.
+        s.run_translated(
+            "region.set_gain".into(),
+            vec![
+                int("event", fx.composers_region),
+                text("gain_db", region["gain_db"].as_str().unwrap()),
+            ],
+        )
+        .unwrap();
+        s.run_translated(
+            "region.set_fades".into(),
+            vec![
+                int("event", fx.composers_region),
+                int("fade_in_ms", region["fade_in_ms"].as_u64().unwrap()),
+                int("fade_out_ms", region["fade_out_ms"].as_u64().unwrap()),
+            ],
+        )
+        .unwrap();
+        s.run_translated(
+            "sequence.set_reference".into(),
+            vec![
+                int("event", reference["event"].as_u64().unwrap()),
+                int("length", reference["reference"]["length"].as_u64().unwrap()),
+                int(
+                    "loop_count",
+                    reference["reference"]["loop_count"].as_u64().unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+        // Silence reads back as -inf, and that goes back too.
+        s.run_translated(
+            "region.set_gain".into(),
+            vec![int("event", fx.composers_region), text("gain_db", "-inf")],
+        )
+        .unwrap();
+        let silent = regions_json(&s, fx.seq, Some(fx.composers_audio));
+        let silent = silent["regions"][0]["gain_db"].as_str().unwrap().to_owned();
+        assert_eq!(silent, "-inf");
+        s.run_translated(
+            "region.set_gain".into(),
+            vec![int("event", fx.composers_region), text("gain_db", &silent)],
+        )
+        .unwrap();
         // The shape words go straight back into the fade command.
         s.run_translated(
             "region.set_fade_shape".into(),

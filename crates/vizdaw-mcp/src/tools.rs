@@ -45,6 +45,8 @@ pub const SCREENSHOT: &str = "screenshot";
 pub const STARTER_PROJECT: &str = "starter_project";
 /// Reads a track's notes (plan 8e Ruling 7).
 pub const READ_MIDI_NOTES: &str = "read_midi_notes";
+/// Reads a sequence's regions and references (gap slice Task 18).
+pub const READ_REGIONS: &str = "read_regions";
 /// Shows a planned automation curve over the one there now (plan 8e
 /// Ruling 7).
 pub const PREVIEW_AUTOMATION: &str = "preview_automation";
@@ -487,6 +489,22 @@ fn own_tools() -> Vec<Value> {
                 ),
             ],
             &["seq", "lane"],
+            json!({"readOnlyHint": true}),
+        ),
+        own_tool(
+            READ_REGIONS,
+            "Read a sequence's audio regions and references: the event ID, track, name, media, start tick, length, gain, fades and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
+            &[
+                (
+                    "seq",
+                    id_schema("The sequence's ID, from the document state."),
+                ),
+                (
+                    "lane",
+                    id_schema("Only this track's, from the document state."),
+                ),
+            ],
+            &["seq"],
             json!({"readOnlyHint": true}),
         ),
         own_tool(
@@ -1609,6 +1627,25 @@ pub fn midi_notes_params(args: &Map<String, Value>) -> Result<Value, String> {
         }
         (Some(_), Some(_)) => return Err("`end` must be after `start`".into()),
         _ => return Err("give `start` and `end` together, or neither".into()),
+    }
+    if let Some(w) = args.get("window").map(window_arg).transpose()?.flatten() {
+        p.insert("window".into(), json!(w));
+    }
+    Ok(Value::Object(p))
+}
+
+/// `read_regions`' arguments as `state.get`'s params for target regions.
+pub fn regions_params(args: &Map<String, Value>) -> Result<Value, String> {
+    unknown_arg(args, &["seq", "lane", "window"])?;
+    let id_max = core_control::registry::MAX_EXACT_ID;
+    let mut p = Map::new();
+    p.insert("target".into(), json!("regions"));
+    p.insert(
+        "seq".into(),
+        json!(required(int_arg(args, "seq", 0, id_max)?, "seq")?),
+    );
+    if let Some(lane) = int_arg(args, "lane", 0, id_max)? {
+        p.insert("lane".into(), json!(lane));
     }
     if let Some(w) = args.get("window").map(window_arg).transpose()?.flatten() {
         p.insert("window".into(), json!(w));

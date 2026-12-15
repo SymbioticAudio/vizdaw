@@ -6,6 +6,7 @@
 mod fake_app;
 
 use core_control::registry::ArgValue;
+use core_control::request::StateTarget;
 use core_control::{Command, ControlError, ErrorCode};
 use fake_app::{Answer, DroppingApp, FakeApp, PNG, preview_token, support_dir, two_items};
 use serde_json::{Value, json};
@@ -3093,6 +3094,46 @@ fn notes_reach_the_app() {
 }
 
 #[test]
+fn regions_reach_the_app() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    app.script(Answer::Ok(json!({"doc": "D", "seq": 1, "regions": []})));
+    let r = m.call("read_regions", json!({"seq": 1}));
+    assert!(!is_error(&r), "{r}");
+    app.script(Answer::Ok(json!({"doc": "D", "seq": 1, "regions": []})));
+    let r = m.call("read_regions", json!({"seq": 1, "lane": 2, "window": 3}));
+    assert!(!is_error(&r), "{r}");
+    assert!(text(&r).contains("\"regions\""), "{}", text(&r));
+    let seen = app.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(matches!(
+        &seen[0],
+        Command::StateGet {
+            target: StateTarget::Regions { seq: 1, lane: None },
+            window: None
+        }
+    ));
+    assert!(matches!(
+        &seen[1],
+        Command::StateGet {
+            target: StateTarget::Regions {
+                seq: 1,
+                lane: Some(2)
+            },
+            window: Some(_)
+        }
+    ));
+    // A missing or hostile `seq` is refused before the app sees it.
+    for args in [json!({}), json!({"seq": -1}), json!({"seq": "x"})] {
+        let r = m.call("read_regions", args.clone());
+        assert!(is_error(&r), "{args}");
+        assert!(text(&r).contains("seq"), "{}", text(&r));
+    }
+    assert_eq!(app.seen().len(), 2);
+}
+
+#[test]
 fn automation_previews_both_curves() {
     let d = support_dir();
     let app = FakeApp::start(d.path());
@@ -3362,6 +3403,14 @@ fn creative_tools_refuse_hostile_arguments() {
         ("read_midi_notes", json!({"seq": 1, "lane": 2, "extra": 1})),
         ("read_midi_notes", json!({"seq": 1, "lane": 2, "window": 0})),
         ("read_midi_notes", json!({"seq": 1, "lane": 1u64 << 60})),
+        ("read_regions", json!({})),
+        ("read_regions", json!({"lane": 2})),
+        ("read_regions", json!({"seq": -1})),
+        ("read_regions", json!({"seq": "1"})),
+        ("read_regions", json!({"seq": 1u64 << 60})),
+        ("read_regions", json!({"seq": 1, "lane": -1})),
+        ("read_regions", json!({"seq": 1, "extra": 1})),
+        ("read_regions", json!({"seq": 1, "window": 0})),
         (
             "preview_automation",
             json!({"seq": 1, "target": "fader:3", "start": 5, "end": 5, "points": ""}),
