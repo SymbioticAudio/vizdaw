@@ -300,68 +300,65 @@ fn import_files() -> (tempfile::TempDir, String, String) {
 }
 
 #[test]
-fn import_midi_is_refused_in_every_form() {
-    // Release gate B2: Co-Producer writes no notes in this version, and an
-    // import lands notes on the composer's track.
+fn import_midi_is_an_add_or_a_change() {
+    // Release gate B2 is lifted: a new project is an add, an import onto a
+    // track (`lane`) a change.
     let spec = registry::find("file.import_midi").unwrap();
     let path = ("path".to_string(), ArgValue::Text("/tmp/a.mid".into()));
     assert_eq!(
         effective_class(spec, std::slice::from_ref(&path)),
-        Class::Refused
+        Class::Add
     );
-    assert_eq!(effective_class(spec, &[]), Class::Refused);
+    assert_eq!(effective_class(spec, &[]), Class::Add);
     assert_eq!(
         effective_class(spec, &[path, ("new_project".into(), ArgValue::Flag(true))]),
-        Class::Refused
+        Class::Add
     );
     let (_dir, mid, _) = import_files();
     for params in [
         json!({"path": mid}),
-        json!({"path": mid, "seq": 1, "lane": 2, "tick": 0}),
         json!({"path": mid, "new_project": true}),
         json!({"path": mid, "new_project": false}),
     ] {
-        let m = assert_code(
-            "command.run",
-            run("file.import_midi", params.clone()),
-            ErrorCode::NotAllowed,
-        );
-        assert!(m.contains("cannot run file.import_midi"), "{params}: {m}");
-        let e = preview(json!([{"id": "file.import_midi", "params": params}])).unwrap_err();
-        assert!(
-            e.message.contains("cannot run file.import_midi"),
-            "{}",
-            e.message
-        );
+        gate("command.run", run("file.import_midi", params.clone()))
+            .unwrap_or_else(|e| panic!("{params}: {e:?}"));
     }
+    let onto = json!({"path": mid, "seq": 1, "lane": 2, "tick": 0});
+    let m = assert_code(
+        "command.run",
+        run("file.import_midi", onto.clone()),
+        ErrorCode::NotAllowed,
+    );
+    assert!(m.contains("changes your work"), "{m}");
+    // Not previewable until its translator lands.
+    assert!(preview(json!([{"id": "file.import_midi", "params": onto}])).is_err());
     // The developer channel's class is unchanged.
     assert_eq!(spec.class, Class::Add);
 }
 
-/// A stems import writes notes, and Co-Producer writes none.
+/// A stems import makes a new project: for Co-Producer it is an add.
 #[test]
-fn co_producer_cannot_import_stems() {
+fn co_producer_imports_stems_as_an_add() {
     let id = "file.import_stems";
     let spec = registry::find(id).expect("registered");
-    assert_eq!(spec.class, Class::Refused);
-    assert_eq!(effective_class(spec, &[]), Class::Refused);
+    assert_eq!(spec.class, Class::Refused, "the registry class stays");
+    assert_eq!(effective_class(spec, &[]), Class::Add);
     let list = co_producer::list_json();
-    let commands = list["commands"].as_array().unwrap();
-    assert!(commands.iter().all(|c| c["id"] != id), "it is listed");
+    let listed = list["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .expect("listed")
+        .clone();
+    assert_eq!(listed["class"], "add");
     assert!(!PREVIEWABLE.contains(&id));
     let dir = tempfile::tempdir().unwrap();
     for params in [
         json!({"path": dir.path()}),
         json!({"path": dir.path(), "tempo": "120", "leave_out": "Bass"}),
     ] {
-        let m = assert_code(
-            "command.run",
-            run(id, params.clone()),
-            ErrorCode::NotAllowed,
-        );
-        assert!(m.contains("cannot run file.import_stems"), "{params}: {m}");
-        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
-        assert!(e.message.contains("cannot run file.import_stems"), "{e:?}");
+        gate("command.run", run(id, params.clone())).unwrap_or_else(|e| panic!("{params}: {e:?}"));
     }
 }
 
@@ -421,46 +418,43 @@ fn media_import_onto_an_existing_track_is_refused() {
 }
 
 #[test]
-fn track_duplicate_is_refused() {
-    // A duplicate copies the composer's notes onto a new track.
+fn track_duplicate_is_an_add() {
     let spec = registry::find("track.duplicate").unwrap();
-    assert_eq!(effective_class(spec, &[]), Class::Refused);
+    assert_eq!(effective_class(spec, &[]), Class::Add);
     for params in [json!({}), json!({"seq": 1, "lane": 2})] {
-        let m = assert_code(
-            "command.run",
-            run("track.duplicate", params.clone()),
-            ErrorCode::NotAllowed,
-        );
-        assert!(m.contains("cannot run track.duplicate"), "{params}: {m}");
+        gate("command.run", run("track.duplicate", params.clone()))
+            .unwrap_or_else(|e| panic!("{params}: {e:?}"));
     }
     let list = co_producer::list_json();
-    for id in co_producer::REFUSED_IN_26 {
-        assert!(
-            list["commands"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|c| c["id"] != *id),
-            "{id} is listed"
-        );
-    }
+    let listed = list["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "track.duplicate")
+        .expect("listed")
+        .clone();
+    assert_eq!(listed["class"], "add");
     assert_eq!(spec.class, Class::Add);
 }
 
-/// The adds Co-Producer may run, sorted. None of them creates notes:
-/// the new tracks start empty, `media.import` (without `lane`) puts audio
-/// on new tracks, `mixer.new_bus` (without `strip`) is a free bus,
-/// `mixer.new_group` and `mixer.new_vca` (without `strips`) an empty group
-/// or VCA, and `marker.add` is a marker. The adds that do create notes,
-/// `file.import_midi` and `track.duplicate`, are refused (release gate
-/// B2). A new add fails `no_add_command_writes_notes` until a reviewer
-/// classifies it here or refuses it.
-const NOTELESS_ADDS: &[&str] = &[
+/// The adds Co-Producer may run, sorted. The new tracks start empty,
+/// `media.import` (without `lane`) puts audio on new tracks,
+/// `mixer.new_bus` (without `strip`) is a free bus, `mixer.new_group` and
+/// `mixer.new_vca` (without `strips`) an empty group or VCA, and
+/// `marker.add` is a marker. `file.import_midi` and `track.duplicate` copy
+/// notes (Task 10 adds `sequence.duplicate` and `sequence.new`). A new add
+/// fails `every_add_is_classified` until a reviewer classifies it here.
+const CLASSIFIED_ADDS: &[&str] = &[
+    "file.import_aaf",
+    "file.import_dawproject",
+    "file.import_midi",
+    "file.import_stems",
     "marker.add",
     "media.import",
     "mixer.new_bus",
     "mixer.new_group",
     "mixer.new_vca",
+    "track.duplicate",
     "track.new_audio",
     "track.new_instrument",
     "track.new_midi",
@@ -468,28 +462,20 @@ const NOTELESS_ADDS: &[&str] = &[
 ];
 
 #[test]
-fn no_add_command_writes_notes() {
+fn every_add_is_classified() {
     let mut adds: Vec<&str> = COMMANDS
         .iter()
         .filter(|c| effective_class(c, &[]) == Class::Add)
         .map(|c| c.id)
         .collect();
     adds.sort_unstable();
-    assert_eq!(adds, NOTELESS_ADDS, "classify every new add here");
-    let mut sorted = NOTELESS_ADDS.to_vec();
+    assert_eq!(adds, CLASSIFIED_ADDS, "classify every new add here");
+    let mut sorted = CLASSIFIED_ADDS.to_vec();
     sorted.sort_unstable();
-    assert_eq!(sorted, NOTELESS_ADDS, "keep the list sorted");
-    // Every add of the registry is either one of these or refused.
+    assert_eq!(sorted, CLASSIFIED_ADDS, "keep the list sorted");
+    // Every add of the registry is classified.
     for c in COMMANDS.iter().filter(|c| c.class == Class::Add) {
-        assert!(
-            NOTELESS_ADDS.contains(&c.id) || co_producer::REFUSED_IN_26.contains(&c.id),
-            "{}",
-            c.id
-        );
-    }
-    for id in ["file.import_midi", "track.duplicate"] {
-        let spec = registry::find(id).unwrap();
-        assert_eq!(effective_class(spec, &[]), Class::Refused, "{id}");
+        assert!(CLASSIFIED_ADDS.contains(&c.id), "{}", c.id);
     }
 }
 
@@ -585,13 +571,16 @@ fn the_gate_admits_only_the_allow_list() {
         ErrorCode::NotAllowed,
     );
     assert!(m.contains("Co-Producer never replaces a file."), "{m}");
-    assert_code(
-        "command.run",
-        run(
-            "file.import_midi",
-            json!({"path": existing, "new_project": true}),
+    // A MIDI import into a new project is an add, so it is admitted.
+    assert_eq!(
+        gate(
+            "command.run",
+            run(
+                "file.import_midi",
+                json!({"path": existing, "new_project": true}),
+            ),
         ),
-        ErrorCode::NotAllowed,
+        Ok(())
     );
     // An outward path that exists never reaches the app.
     let m = assert_code(
@@ -1097,15 +1086,15 @@ fn the_filtered_list_has_classes() {
     let commands = list["commands"].as_array().unwrap();
     let want = COMMANDS
         .iter()
-        .filter(|c| c.class != Class::Refused && !co_producer::REFUSED_IN_26.contains(&c.id))
+        .filter(|c| effective_class(c, &[]) != Class::Refused)
         .count();
     assert_eq!(commands.len(), want);
     let mut previewable = Vec::new();
     for c in commands {
         let id = c["id"].as_str().unwrap();
         let spec = registry::find(id).unwrap();
-        assert_ne!(spec.class, Class::Refused, "{id}");
-        assert_eq!(c["class"], spec.class.name(), "{id}");
+        assert_ne!(effective_class(spec, &[]), Class::Refused, "{id}");
+        assert_eq!(c["class"], effective_class(spec, &[]).name(), "{id}");
         assert!(c["params"].is_array() && c["title"].is_string(), "{c}");
         if c["previewable"] == json!(true) {
             previewable.push(id);
@@ -1167,15 +1156,19 @@ fn new_registry_entries_have_their_class() {
     for id in ["track.make_mine", "mixer.make_mine", "window.song_notes"] {
         assert_eq!(registry::find(id).unwrap().class, Class::Refused, "{id}");
     }
+    // Make Mine stays refused; Song Notes is a read for Co-Producer.
+    let song_notes = registry::find("window.song_notes").unwrap();
+    assert_eq!(effective_class(song_notes, &[]), Class::Read);
     assert_eq!(
         registry::find("mixer.set_colour").unwrap().class,
         Class::Change
     );
     let list = co_producer::list_json();
     let commands = list["commands"].as_array().unwrap();
-    for id in ["track.make_mine", "mixer.make_mine", "window.song_notes"] {
+    for id in ["track.make_mine", "mixer.make_mine"] {
         assert!(commands.iter().all(|c| c["id"] != id), "{id} is listed");
     }
+    assert!(commands.iter().any(|c| c["id"] == "window.song_notes"));
     let colour = commands
         .iter()
         .find(|c| c["id"] == "mixer.set_colour")
@@ -2872,33 +2865,6 @@ fn creative_commands_have_their_class() {
 }
 
 #[test]
-fn co_producer_writes_no_notes() {
-    // Owner, 2026-11-16: no Co-Producer notes in 1.0.
-    assert_eq!(
-        registry::CREATIVE_IDS,
-        &["automation.write", "automation.set_shape"]
-    );
-    for id in ["midi.new_part", "midi.add_notes"] {
-        assert!(registry::find(id).is_none(), "{id} is registered");
-        assert!(!PREVIEWABLE.contains(&id), "{id}");
-        let params = json!({"seq": 1, "lane": 2, "notes": "0:60:3840:100"});
-        let e = refused("command.run", run(id, params.clone()));
-        assert_eq!(e.code, ErrorCode::UnknownId, "{id}: {}", e.message);
-        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
-        assert_eq!(e.code, ErrorCode::UnknownId, "{id}: {}", e.message);
-        // As any unregistered id is.
-        let other = refused("command.run", run("midi.no_such", json!({})));
-        assert_eq!(e.code, other.code);
-    }
-    assert!(
-        !COMMANDS
-            .iter()
-            .any(|c| c.id.starts_with("midi.") && c.id != "midi.inject"),
-        "no midi.* writer"
-    );
-}
-
-#[test]
 fn creative_changes_only_through_a_preview() {
     let m = assert_code(
         "command.run",
@@ -4190,19 +4156,23 @@ fn lane_toggles_run_without_a_preview() {
         assert_eq!(e.code, ErrorCode::NotAllowed, "{id}");
         assert_eq!(registry::find(id).unwrap().class, Class::Read);
     }
-    // Every other ui.* command stays refused: only these two are let through.
+    // Every other ui.* command stays refused: only these two lanes and the
+    // two view switches (read for Co-Producer) are let through.
     let open: Vec<&str> = COMMANDS
         .iter()
-        .filter(|c| c.id.starts_with("ui.") && c.class != Class::Refused)
+        .filter(|c| c.id.starts_with("ui.") && effective_class(c, &[]) != Class::Refused)
         .map(|c| c.id)
         .collect();
-    assert_eq!(open, ["ui.tempo_lane", "ui.automation_lane"]);
-    for id in [
-        "ui.view_arrange",
-        "ui.view_mix",
-        "ui.toggle_left",
-        "ui.toggle_right",
-    ] {
+    assert_eq!(
+        open,
+        [
+            "ui.view_arrange",
+            "ui.view_mix",
+            "ui.tempo_lane",
+            "ui.automation_lane"
+        ]
+    );
+    for id in ["ui.toggle_left", "ui.toggle_right"] {
         assert_code("command.run", run(id, json!({})), ErrorCode::NotAllowed);
     }
 }
@@ -4239,4 +4209,36 @@ fn previewable_is_the_table_and_the_branches() {
     let mut want: Vec<&str> = co_producer::TRANSLATED.to_vec();
     want.extend(co_producer::OWN_BRANCHES);
     assert_eq!(*PREVIEWABLE, want);
+}
+
+#[test]
+fn b2_is_lifted() {
+    let f = |id| registry::find(id).unwrap();
+    assert_eq!(effective_class(f("track.duplicate"), &[]), Class::Add);
+    assert_eq!(effective_class(f("file.import_midi"), &[]), Class::Add);
+    assert_eq!(
+        effective_class(f("file.import_midi"), &[("lane".into(), ArgValue::Int(2))]),
+        Class::Change
+    );
+}
+
+#[test]
+fn co_producer_only_classes_leave_the_registry_alone() {
+    for (id, want) in [
+        ("ui.view_mix", Class::Read),
+        ("window.song_notes", Class::Read),
+        ("editors.close_detail", Class::Read),
+        ("file.import_stems", Class::Add),
+        ("file.import_aaf", Class::Add),
+        ("surface.add", Class::Change),
+        ("surface.learn", Class::Change),
+        ("surface.inject", Class::Refused),
+        ("file.open", Class::Refused),
+    ] {
+        let spec = registry::find(id).unwrap();
+        assert_eq!(effective_class(spec, &[]), want, "{id}");
+        if want != Class::Refused {
+            assert_eq!(spec.class, Class::Refused, "{id}: the registry class stays");
+        }
+    }
 }

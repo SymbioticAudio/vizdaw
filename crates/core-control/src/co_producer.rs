@@ -187,11 +187,19 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("settings.co_producer", NOT_FOR_CO_PRODUCER),
     ("settings.co_producer_answer", NOT_FOR_CO_PRODUCER),
     ("surface.inject", NOT_FOR_CO_PRODUCER),
+    (
+        "surface.learn",
+        "waits for a hardware message; nothing to preview",
+    ),
 ];
 
 /// The change and remove commands a later task of the gap slice
 /// translates. Task 17 empties this list and deletes it.
 pub const PENDING: &[&str] = &[
+    "file.import_midi",
+    "surface.add",
+    "surface.remove",
+    "surface.unlearn",
     "file.project_settings",
     "media.convert",
     "media.relink",
@@ -290,14 +298,6 @@ pub const TARGETS: &[Target] = &[
     },
 ];
 
-/// The adds Co-Producer cannot run in any form in this version (release gate
-/// B2): each writes notes, and Co-Producer writes none. `file.import_midi`
-/// lands a file's notes on a track and `track.duplicate` copies a track's
-/// notes. The developer channel keeps their registry class; the
-/// Co-Producer gate ([`effective_class`]) and its list ([`list_json`])
-/// both read this one list, so they cannot disagree.
-pub const REFUSED_IN_26: &[&str] = &["file.import_midi", "track.duplicate"];
-
 /// The most IDs in one [`id_list`] (plan 8c Rulings 1 and 2).
 pub const MAX_IDS: usize = 64;
 
@@ -382,12 +382,35 @@ fn flag(args: &[(String, ArgValue)], name: &str) -> bool {
 /// 5, P3): a new bus with a send from the composer's `strip` is a change,
 /// and so is a new group or VCA given `strips` (groups-vcas-transport
 /// Ruling 10): an empty one is an add.
-/// Release gate B2 refuses [`REFUSED_IN_26`] in every form, and an audio
-/// import with a `lane`, whose region would play over what is on that
-/// track; without one it goes on new tracks.
+/// Release gate B2 is lifted: a MIDI import with a `lane` is a change
+/// (without one it is an add), and `track.duplicate` is an add. Some
+/// commands the registry refuses are Co-Producer's own: the view-only
+/// window and editor switches are reads, the three imports that make a new
+/// project are adds, and the surface edits are changes (only
+/// `surface.inject` stays refused). An audio import with a `lane`, whose
+/// region would play over what is on that track, stays refused; without
+/// one it goes on new tracks. The registry class never changes.
 pub fn effective_class(spec: &CommandSpec, args: &[(String, ArgValue)]) -> Class {
     match spec.id {
-        id if REFUSED_IN_26.contains(&id) => Class::Refused,
+        "file.import_midi" if arg(args, "lane").is_some() => Class::Change,
+        "file.import_midi" | "track.duplicate" => Class::Add,
+        "ui.view_arrange"
+        | "ui.view_mix"
+        | "editors.piano_roll"
+        | "editors.list"
+        | "editors.strip_chart"
+        | "editors.drum_grid"
+        | "editors.audio_editor"
+        | "editors.piano_roll_window"
+        | "editors.list_window"
+        | "editors.strip_chart_window"
+        | "editors.drum_grid_window"
+        | "editors.close_detail"
+        | "window.mixer"
+        | "window.media_pool"
+        | "window.song_notes" => Class::Read,
+        "file.import_stems" | "file.import_dawproject" | "file.import_aaf" => Class::Add,
+        "surface.add" | "surface.remove" | "surface.unlearn" | "surface.learn" => Class::Change,
         "mixer.new_bus" if arg(args, "strip").is_some() => Class::Change,
         "mixer.new_group" | "mixer.new_vca" if arg(args, "strips").is_some() => Class::Change,
         "media.import" if arg(args, "lane").is_some() => Class::Refused,
@@ -679,7 +702,7 @@ pub fn admit(c: &Command) -> Result<(), ControlError> {
 
 /// The Co-Producer's `commands.list`: every command it may run, each with
 /// its `class` and whether 8a can preview it. A command [`effective_class`]
-/// refuses with no args ([`REFUSED_IN_26`]) is not listed.
+/// refuses with no args is not listed.
 pub fn list_json() -> Value {
     let commands: Vec<Value> = COMMANDS
         .iter()
@@ -687,6 +710,7 @@ pub fn list_json() -> Value {
         .map(|c| {
             let mut v = registry::command_json(c);
             if let Some(o) = v.as_object_mut() {
+                o.insert("class".into(), json!(effective_class(c, &[]).name()));
                 o.insert("previewable".into(), json!(PREVIEWABLE.contains(&c.id)));
             }
             v

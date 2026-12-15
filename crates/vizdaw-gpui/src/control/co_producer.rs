@@ -40,8 +40,8 @@ use vizdaw_app::co_producer::approval::{
 use vizdaw_app::co_producer::commands::{
     self as rules, ANSWER_HOOK, CANNOT_CALL, DELETE_TIME_RECORDS, HOST_BUSY, METRICS_SETTING,
     NEW_SONG_CLOSED, NEW_SONG_NO_WINDOW, NO_DOCUMENT, NO_WINDOW, NOT_RUN, SETTING, STARTER_BUSY,
-    STARTER_NOT_OBJECT, STARTER_WINDOW_WAIT, changes_work, failure, outward_path, refused_in_26,
-    starter_title,
+    STARTER_NOT_OBJECT, STARTER_WINDOW_WAIT, changes_work, failure, outward_path,
+    refused_for_co_producer, starter_title,
 };
 use vizdaw_app::co_producer::settings::IDLE_MS;
 use vizdaw_app::interchange_commands::local_offset;
@@ -746,7 +746,10 @@ fn run(command: &Command, peer: Option<PeerRow>, cx: &mut App) -> Answer {
             // Release gate B2: the gate refuses these first; the app
             // refuses them again (`:48-52`). Nor may it run the developer
             // channel's settings or answer its own sheet.
-            if refused_in_26(id, args) || APP_WIDE_IDS.contains(&id.as_str()) || id == ANSWER_HOOK {
+            if refused_for_co_producer(id, args)
+                || APP_WIDE_IDS.contains(&id.as_str())
+                || id == ANSWER_HOOK
+            {
                 return now(Err(ControlError::not_allowed(format!(
                     "Co-Producer cannot run {id}."
                 ))));

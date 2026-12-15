@@ -12,8 +12,8 @@ use core_control::{ControlError, ErrorCode};
 use vizdaw_app::co_producer::commands::{
     ANSWER_HOOK, CANNOT_CALL, DELETE_TIME_RECORDS, HOST_BUSY, METRICS_SETTING, NO_DOCUMENT,
     NO_NEW_SONG, NO_WINDOW, NOT_RUN, OPEN_COPY, SETTING, STARTER_BUSY, STARTER_WINDOW_WAIT,
-    changes_work, failure, outward_path, refused_in_26, run_app_wide, stamp, starter_title,
-    written,
+    changes_work, failure, outward_path, refused_for_co_producer, run_app_wide, stamp,
+    starter_title, written,
 };
 use vizdaw_app::co_producer::metrics::MetricsRecording;
 use vizdaw_app::co_producer::{
@@ -246,22 +246,32 @@ fn time_settings_over_the_developer_channel() {
 }
 
 #[test]
-fn co_producer_import_onto_a_track_is_refused() {
-    let args: [(&str, Args); 7] = [
+fn co_producer_import_classes() {
+    let lane_import = vec![
+        text("path", "/tmp/a.mid"),
+        int("seq", 1),
+        int("lane", 2),
+        int("tick", 0),
+    ];
+    // A MIDI import onto a track is a change, not a refusal.
+    assert!(!refused_for_co_producer("file.import_midi", &lane_import));
+    assert!(changes_work("file.import_midi", &lane_import));
+    // Adds: a new project from a MIDI file, and both duplicate forms.
+    let adds: [(&str, Args); 4] = [
         ("file.import_midi", vec![text("path", "/tmp/a.mid")]),
-        (
-            "file.import_midi",
-            vec![
-                text("path", "/tmp/a.mid"),
-                int("seq", 1),
-                int("lane", 2),
-                int("tick", 0),
-            ],
-        ),
         (
             "file.import_midi",
             vec![text("path", "/tmp/a.mid"), flag("new_project", true)],
         ),
+        ("track.duplicate", vec![]),
+        ("track.duplicate", vec![int("seq", 1), int("lane", 2)]),
+    ];
+    for (id, a) in &adds {
+        assert!(!refused_for_co_producer(id, a), "{id} {a:?}");
+        assert!(!changes_work(id, a), "{id} {a:?}");
+    }
+    // An audio import onto a track stays refused.
+    let refused: [(&str, Args); 2] = [
         (
             "media.import",
             vec![
@@ -275,17 +285,15 @@ fn co_producer_import_onto_a_track_is_refused() {
             "media.import",
             vec![text("path", "/tmp/a.wav"), int("lane", 0)],
         ),
-        ("track.duplicate", vec![]),
-        ("track.duplicate", vec![int("seq", 1), int("lane", 2)]),
     ];
-    for (id, a) in &args {
-        assert!(refused_in_26(id, a), "{id} {a:?}");
+    for (id, a) in &refused {
+        assert!(refused_for_co_producer(id, a), "{id} {a:?}");
     }
-    assert!(!refused_in_26(
+    assert!(!refused_for_co_producer(
         "media.import",
         &[text("path", "/tmp/a.wav"), int("seq", 1)]
     ));
-    assert!(!refused_in_26("track.new_midi", &[]));
+    assert!(!refused_for_co_producer("track.new_midi", &[]));
 }
 
 #[test]
