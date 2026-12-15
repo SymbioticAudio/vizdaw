@@ -341,6 +341,14 @@ pub fn run(
         d.normalize_events_coded(&events, peak)?;
         return Ok(ran(d));
     }
+    // Gap slice Task 14: Remove Fades of the regions `events` names
+    // builds through the translator table, as Co-Producer's preview does.
+    if id == REMOVE_FADES && has(args, "events") {
+        if d.normalizing() {
+            return Err(running());
+        }
+        return crate::translated_commands::explicit_titled(id, args, d, "Remove Fades Failed");
+    }
     // `M/RegionCommands.swift:80-91`.
     let events = d.selection().events.clone();
     if events.is_empty() {
@@ -713,6 +721,18 @@ fn run_channel(
         }
         row
     };
+    // Gap slice Task 14: the explicit form (the ids, and for a crossfade
+    // its `length_ms`) builds through the translator table, as
+    // Co-Producer's preview does; without `length_ms` the default comes
+    // from Settings, which the table cannot read.
+    if crate::translated_commands::names_targets(id, args) {
+        let title = if id == CROSSFADE {
+            "Crossfade Failed"
+        } else {
+            "Remove Crossfade Failed"
+        };
+        return crate::translated_commands::explicit_titled(id, args, d, title);
+    }
     let (edit, title) = if id == CROSSFADE {
         let length = match length_ms {
             Some(ms) => CrossfadeLengthRow::Frames {

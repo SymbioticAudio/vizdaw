@@ -16,6 +16,7 @@ pub(crate) mod basic;
 pub(crate) mod content;
 pub(crate) mod lanes;
 pub(crate) mod midi;
+pub(crate) mod references;
 pub(crate) mod regions;
 pub(crate) mod routing;
 pub(crate) mod sequences;
@@ -181,6 +182,14 @@ pub const TABLE: &[Entry] = &[
     entry_of("destination.set_mpe", routing::set_destination_mpe),
     entry_of("destination.add_midi", routing::add_midi),
     entry_of("destination.edit_midi", routing::edit_midi),
+    entry_of("region.remove_fades", regions::remove_fades),
+    entry_of("region.crossfade", regions::crossfade),
+    entry_of("region.remove_crossfade", regions::remove_crossfade),
+    entry_of("sequence.make_reference", references::make_reference),
+    entry_of("sequence.set_reference", references::set_reference),
+    entry_of("sequence.make_private_copy", references::make_private_copy),
+    entry_of("sequence.flatten", references::flatten),
+    entry_of("sequence.re_point", references::re_point),
 ];
 
 /// The table's row for `id`.

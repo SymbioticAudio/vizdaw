@@ -56,7 +56,12 @@ use std::path::{Component, Path, PathBuf};
 /// `lane.set_input_fx`, `lane.set_mpe` and `lane.track_synth`) and the
 /// destinations (`destination.set_return_latency`,
 /// `destination.set_midi_mix`, `destination.set_mpe`,
-/// `destination.add_midi` and `destination.edit_midi`).
+/// `destination.add_midi` and `destination.edit_midi`); gap slice Task 14
+/// adds the fades and crossfades by region (`region.remove_fades`,
+/// `region.crossfade` and `region.remove_crossfade`) and the references
+/// (`sequence.make_reference` over named tracks and a range,
+/// `sequence.set_reference`, `sequence.make_private_copy`,
+/// `sequence.flatten` and `sequence.re_point`).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -151,6 +156,14 @@ pub const TRANSLATED: &[&str] = &[
     "destination.set_mpe",
     "destination.add_midi",
     "destination.edit_midi",
+    "region.remove_fades",
+    "region.crossfade",
+    "region.remove_crossfade",
+    "sequence.make_reference",
+    "sequence.set_reference",
+    "sequence.make_private_copy",
+    "sequence.flatten",
+    "sequence.re_point",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -274,11 +287,7 @@ pub const PENDING: &[&str] = &[
     "media.convert",
     "media.relink",
     "media.rename",
-    "sequence.make_reference",
     "region.normalize",
-    "region.remove_fades",
-    "region.crossfade",
-    "region.remove_crossfade",
     "automation.set_mode",
 ];
 
@@ -317,6 +326,13 @@ const DEST_MESSAGE: &str = "name the destination's `dest`";
 const NEW_DEST: &[&str] = &["name", "port"];
 const NEW_DEST_MESSAGE: &str = "name the new destination's `name` and `port`";
 const TAKE_MESSAGE: &str = "name the take's `seq`, `lane` and `take`";
+const LATER_REGION: &[&str] = &["seq", "lane", "event"];
+const LATER_REGION_MESSAGE: &str = "name the later region's `seq`, `lane` and `event`";
+const CROSSFADE: &[&str] = &["seq", "lane", "event", "length_ms"];
+const CROSSFADE_MESSAGE: &str =
+    "name the later region's `seq`, `lane` and `event`, and the crossfade's `length_ms`";
+const REFERENCE: &[&str] = &["event"];
+const REFERENCE_MESSAGE: &str = "name the reference's `event`";
 
 /// Every planned command's required targets ([`admit_planned`]).
 pub const TARGETS: &[Target] = &[
@@ -566,6 +582,51 @@ pub const TARGETS: &[Target] = &[
         id: "destination.add_midi",
         params: NEW_DEST,
         message: NEW_DEST_MESSAGE,
+    },
+    // Gap slice Task 14: fades and crossfades by region, not the
+    // selection's. A crossfade names its length: the menu's default is
+    // the composer's Settings, which the preview cannot read.
+    Target {
+        id: "region.remove_fades",
+        params: &["events"],
+        message: "name the regions' `events`",
+    },
+    Target {
+        id: "region.crossfade",
+        params: CROSSFADE,
+        message: CROSSFADE_MESSAGE,
+    },
+    Target {
+        id: "region.remove_crossfade",
+        params: LATER_REGION,
+        message: LATER_REGION_MESSAGE,
+    },
+    // References by their event; Make Reference over named tracks and a
+    // range, never the composer's selection.
+    Target {
+        id: "sequence.make_reference",
+        params: &["seq", "lanes", "start", "end"],
+        message: "name the sequence's `seq`, its `lanes` and the range's `start` and `end`",
+    },
+    Target {
+        id: "sequence.set_reference",
+        params: REFERENCE,
+        message: REFERENCE_MESSAGE,
+    },
+    Target {
+        id: "sequence.make_private_copy",
+        params: REFERENCE,
+        message: REFERENCE_MESSAGE,
+    },
+    Target {
+        id: "sequence.flatten",
+        params: REFERENCE,
+        message: REFERENCE_MESSAGE,
+    },
+    Target {
+        id: "sequence.re_point",
+        params: &["event", "target"],
+        message: "name the reference's `event` and its new `target`",
     },
 ];
 

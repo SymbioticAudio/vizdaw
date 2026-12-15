@@ -3430,3 +3430,146 @@ fn a_tracks_inputs_and_a_destinations_settings_are_listed() {
     );
     assert_eq!(describe(&with_mpe, &moved), vec![item(HW, "edited")]);
 }
+
+/// Gap slice Task 14 (M11): what a reference edit did is a part of its
+/// track's item, naming the sequence it plays; removed fades are one part.
+#[test]
+fn reference_edits_and_removed_fades_are_track_parts() {
+    use core_model::command::ReferenceCmd;
+    use core_model::event::LoopCount;
+    let mut d = song();
+    for name in ["Verse", "Chorus"] {
+        d = run(
+            &d,
+            Command::Sequence(SequenceCmd::New { name: name.into() }),
+        );
+    }
+    let verse = d.sequences().values().find(|s| s.name == "Verse").unwrap();
+    let (verse_id, verse_lane) = (verse.id, verse.lanes[0].id);
+    let chorus = d
+        .sequences()
+        .values()
+        .find(|s| s.name == "Chorus")
+        .unwrap()
+        .id;
+    d = run(
+        &d,
+        Command::Event(EventCmd::Insert {
+            seq: verse_id,
+            lane: verse_lane,
+            events: vec![EventSpec::new(
+                Tick(0),
+                EventBody::note(60, 0x8000, Tick(PPQ)),
+            )],
+        }),
+    );
+    d = run(
+        &d,
+        Command::Reference(ReferenceCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            tick: Tick(0),
+            target: verse_id,
+            length: None,
+            loop_count: LoopCount::Count(1),
+            transpose: 0,
+        }),
+    );
+    let reference = d.sequence(SeqId(0)).unwrap().lanes[0]
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .find(|e| matches!(e.body, EventBody::Reference { .. }))
+        .unwrap()
+        .id;
+    const KICK: &str = "Track 1, Kick";
+    let set = |length: Option<Tick>, loop_count, transpose| {
+        run(
+            &d,
+            Command::Reference(ReferenceCmd::SetParams {
+                event: reference,
+                length,
+                loop_count,
+                transpose,
+            }),
+        )
+    };
+    assert_eq!(
+        describe(&d, &set(None, LoopCount::Count(1), 3)),
+        vec![item(KICK, "reference to \"Verse\" changed (transpose)")]
+    );
+    assert_eq!(
+        describe(&d, &set(Some(Tick(PPQ)), LoopCount::Fill, 0)),
+        vec![item(KICK, "reference to \"Verse\" changed (length, loop)")]
+    );
+    let re_pointed = run(
+        &d,
+        Command::Reference(ReferenceCmd::RePoint {
+            event: reference,
+            target: chorus,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &re_pointed),
+        vec![item(
+            KICK,
+            "reference to \"Verse\" re-pointed to \"Chorus\""
+        )]
+    );
+    let copied = run(
+        &d,
+        Command::Reference(ReferenceCmd::MakePrivateCopy { event: reference }),
+    );
+    let items = describe(&d, &copied);
+    assert!(
+        items.contains(&item(KICK, "reference to \"Verse\" made a private copy")),
+        "{items:?}"
+    );
+    assert!(
+        items.contains(&item("Sequence 4, Verse (copy)", "added")),
+        "{items:?}"
+    );
+    let flat = run(
+        &d,
+        Command::Reference(ReferenceCmd::Flatten { event: reference }),
+    );
+    let items = describe(&d, &flat);
+    assert_eq!(
+        items[0],
+        item(KICK, "0 notes → 1 note, reference to \"Verse\" flattened"),
+        "{items:?}"
+    );
+
+    // Both fades of a region gone: one part, not one per fade.
+    let d = regions(&song(), 1, 1);
+    let event = region_on(&d, LaneId(1));
+    let faded = run(
+        &d,
+        Command::Audio(AudioCmd::SetFades {
+            event,
+            fade_in: Fade {
+                length_frames: 480,
+                shape: FadeShape::Linear,
+            },
+            fade_out: Fade {
+                length_frames: 240,
+                shape: FadeShape::Linear,
+            },
+        }),
+    );
+    let removed = run(
+        &faded,
+        Command::Audio(AudioCmd::RemoveFades {
+            events: vec![event],
+        }),
+    );
+    let items = describe(&faded, &removed);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].thing, "Track 2, Lead Vox");
+    assert!(
+        items[0].change.starts_with("fades removed from region \"")
+            && !items[0].change.contains(", "),
+        "{items:?}"
+    );
+}

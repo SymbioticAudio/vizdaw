@@ -352,3 +352,135 @@ fn region_edits_refuse_hostile_input() {
         assert_eq!(s.debug_document_json(), before, "{row:?} changed the song");
     }
 }
+
+fn remove_fades(events: &str) -> Vec<PlannedRow> {
+    planned("region.remove_fades", vec![text("events", events)])
+}
+
+fn crossfade(seq: u64, lane: u64, event: u64, ms: &str, shape: Option<&str>) -> Vec<PlannedRow> {
+    let mut args = vec![
+        int("seq", seq),
+        int("lane", lane),
+        int("event", event),
+        text("length_ms", ms),
+    ];
+    args.extend(shape.map(|s| text("shape", s)));
+    planned("region.crossfade", args)
+}
+
+fn remove_crossfade(seq: u64, lane: u64, event: u64) -> Vec<PlannedRow> {
+    planned(
+        "region.remove_crossfade",
+        vec![int("seq", seq), int("lane", lane), int("event", event)],
+    )
+}
+
+/// Gap slice Task 14 (M11): fades and crossfades by region.
+#[test]
+fn fades_and_crossfades_do_what_they_say() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane, later) = (fx.seq, fx.own_crossfade_audio, fx.own_crossfade_region);
+    run(&s, remove_fades(&fx.own_region.to_string()));
+    let r = the_region(&s, seq, fx.own_audio, fx.own_region);
+    assert_eq!((r.fade_in.length, r.fade_out.length), (0, 0));
+
+    let r = the_region(&s, seq, lane, later);
+    assert!(r.crossfade);
+    assert_eq!(r.fade_in.length, 480);
+    run(&s, crossfade(seq, lane, later, "20", Some("linear")));
+    let r = the_region(&s, seq, lane, later);
+    assert!(r.crossfade);
+    assert_eq!(r.fade_in.length, 960);
+    assert_eq!(r.fade_in.shape, vizdaw_ffi::events::FadeShapeRow::Linear);
+
+    run(&s, remove_crossfade(seq, lane, later));
+    let r = the_region(&s, seq, lane, later);
+    assert!(!r.crossfade, "the start is no longer a crossfade");
+    assert_eq!(r.fade_in.length, 960, "its fade in stays a plain one");
+
+    // The default shape is equal power.
+    run(&s, crossfade(seq, lane, later, "12.5", None));
+    let r = the_region(&s, seq, lane, later);
+    assert!(r.crossfade);
+    assert_eq!(r.fade_in.length, 600);
+    assert_eq!(
+        r.fade_in.shape,
+        vizdaw_ffi::events::FadeShapeRow::EqualPower
+    );
+}
+
+#[test]
+fn fades_and_crossfades_show_their_parts_on_the_sheet() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let media = s.media().unwrap()[0].name.clone();
+    let label = format!("region \"{media}\"");
+    let (seq, lane, later) = (fx.seq, fx.own_crossfade_audio, fx.own_crossfade_region);
+    let change = |plan| preview(&s, plan).items[0].change.clone();
+    assert_eq!(
+        change(remove_fades(&fx.own_region.to_string())),
+        format!("fades removed from {label}")
+    );
+    assert_eq!(
+        change(crossfade(seq, lane, later, "20", Some("s_curve"))),
+        format!("crossfade on {label} 20 ms s-curve")
+    );
+    assert_eq!(
+        change(remove_crossfade(seq, lane, later)),
+        format!("crossfade removed from {label}")
+    );
+}
+
+#[test]
+fn fades_and_crossfades_refuse_hostile_input() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let note = s
+        .lane_events(fx.seq, fx.own_midi)
+        .unwrap()
+        .events
+        .into_iter()
+        .find(|e| e.kind == EventKindRow::Note)
+        .expect("a note")
+        .id;
+    let before = s.debug_document_json();
+    let (seq, lane, later) = (fx.seq, fx.own_crossfade_audio, fx.own_crossfade_region);
+    let cases: Vec<(Vec<PlannedRow>, &str)> = vec![
+        (remove_fades(&note.to_string()), "`events`"),
+        (remove_fades("999999"), "`events`"),
+        (remove_fades("1,1"), "`events`"),
+        (remove_fades(""), "`events`"),
+        (planned("region.remove_fades", vec![]), "give `events`"),
+        (crossfade(seq, lane, note, "10", None), "`event`"),
+        (crossfade(seq, lane, 999_999, "10", None), "`event`"),
+        (crossfade(seq, fx.own_audio, later, "10", None), "`event`"),
+        (crossfade(seq, 999_999, later, "10", None), "`lane`"),
+        (crossfade(999_999, lane, later, "10", None), "`seq`"),
+        (crossfade(seq, lane, later, "0", None), "`length_ms`"),
+        (crossfade(seq, lane, later, "-5", None), "`length_ms`"),
+        (crossfade(seq, lane, later, "soon", None), "`length_ms`"),
+        (crossfade(seq, lane, later, "100000", None), "`length_ms`"),
+        (crossfade(seq, lane, later, "10", Some("wobbly")), "`shape`"),
+        // The first region starts inside nothing.
+        (
+            crossfade(seq, fx.own_audio, fx.own_region, "10", None),
+            "`event` does not start inside",
+        ),
+        (
+            remove_crossfade(seq, fx.own_audio, fx.own_region),
+            "`event` has no crossfade",
+        ),
+        (remove_crossfade(seq, lane, note), "`event`"),
+    ];
+    for (plan, words) in cases {
+        let row = plan.into_iter().next().unwrap();
+        match s.run_translated(row.id.clone(), row.args.clone()) {
+            Err(VizError::Model { message }) => {
+                assert!(message.contains(words), "{row:?}: {message}")
+            }
+            other => panic!("{row:?}: {other:?}"),
+        }
+        assert_eq!(s.debug_document_json(), before, "{row:?} changed the song");
+    }
+}

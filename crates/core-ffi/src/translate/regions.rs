@@ -1,17 +1,20 @@
 //! The region edits of the gap slice (Task 7, H2): a region's gain, name,
-//! place, trim, split, fades, and deleting it. Each names the region by
+//! place, trim, split, fades, and deleting it; Task 14 (M11) adds removing
+//! fades and a crossfade's set and remove. Each names the region by
 //! its `event` id, and its track and sequence are found from it. Each
 //! checks its targets against the song, so a hostile argument is a
 //! `Model` error naming it, never a panic.
 
-use super::args::{model, need_id, need_int, need_text, opt_db, opt_id, opt_int};
+use super::args::{
+    id_list, model, need_id, need_int, need_text, opt_db, opt_id, opt_int, opt_text,
+};
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
 use crate::tracks::TrackKindRow;
-use core_control::registry::{ArgValue, FADE_MS_MAX};
-use core_model::command::{AudioCmd, Command, EventCmd};
+use core_control::registry::{self, ArgValue, FADE_MS_MAX};
+use core_model::command::{AudioCmd, Command, CrossfadeLength, EventCmd};
 use core_model::document::{Document, EventLoc, MAX_INFO_BYTES};
-use core_model::event::{Event, EventBody, Fade};
+use core_model::event::{Event, EventBody, Fade, FadeShape};
 use core_model::ids::{EventId, LaneId};
 use core_model::tempo::TempoMap;
 use core_model::time::Tick;
@@ -315,4 +318,127 @@ pub(crate) fn set_fades(
         fade_in,
         fade_out,
     })])
+}
+
+/// `region.remove_fades`: both fades of each region `events` names go;
+/// each must be an audio region. A crossfaded start stays a crossfade
+/// (only its fade out goes), as the menu's Remove Fades leaves it.
+pub(crate) fn remove_fades(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let ids = id_list(id, args, "events")?;
+    let mut events = Vec::with_capacity(ids.len());
+    for e in ids {
+        let (ev, _) = doc
+            .event(EventId(e))
+            .map_err(|_| model(format!("{id}: `events` names no event ({e})")))?;
+        if !matches!(ev.body, EventBody::AudioRegion { .. }) {
+            return Err(model(format!(
+                "{id}: `events` must all be audio regions ({e} is not)"
+            )));
+        }
+        events.push(EventId(e));
+    }
+    Ok(vec![Command::Audio(AudioCmd::RemoveFades { events })])
+}
+
+/// The later region `seq`, `lane` and `event` name: `event` must be an
+/// audio region on that track of that sequence.
+fn later_region<'a>(
+    id: &str,
+    doc: &'a Document,
+    args: &[(String, ArgValue)],
+) -> Result<Region<'a>, VizError> {
+    let r = region(id, doc, args)?;
+    let (seq, lane) = super::args::track(id, doc, args)?;
+    if (r.loc.seq, r.loc.lane) != (seq, lane) {
+        return Err(model(format!("{id}: `event` is not on that track")));
+    }
+    Ok(r)
+}
+
+/// `region.crossfade`: the later region's start becomes a crossfade of
+/// `length_ms` (more than 0, as text, "12.5"), in `shape` (default equal
+/// power), with the region it starts inside.
+pub(crate) fn crossfade(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let r = later_region(id, doc, args)?;
+    let ms = registry::decimal(need_text(id, args, "length_ms")?, 0.0, MAX_CROSSFADE_MS)
+        .ok()
+        .filter(|ms| *ms > 0.0)
+        .ok_or_else(|| {
+            model(format!(
+                "{id}: `length_ms` must be milliseconds more than 0 and at most {MAX_CROSSFADE_MS}, as text (\"12.5\")"
+            ))
+        })?;
+    let shape = match opt_text(id, args, "shape")? {
+        None => FadeShape::EqualPower,
+        Some(t) => fade_shape(t).ok_or_else(|| {
+            model(format!(
+                "{id}: `shape` is linear, equal_power, exponential or s_curve"
+            ))
+        })?,
+    };
+    if core_model::crossfade::overlap(doc, r.id)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return Err(model(format!(
+            "{id}: `event` does not start inside another region on its track"
+        )));
+    }
+    // As the menu's: rounded, at least one frame; it must fit the overlap
+    // and the region with its fade out.
+    let frames = ((ms * r.rate / 1000.0).round() as u64).max(1);
+    let room = core_model::crossfade::room(doc, r.id).unwrap_or(0);
+    if frames > room {
+        return Err(model(format!(
+            "{id}: `length_ms` must fit the overlap and the region with its fade out ({} ms)",
+            (room as f64 * 1000.0 / r.rate).floor()
+        )));
+    }
+    Ok(vec![Command::Audio(AudioCmd::Crossfade {
+        event: r.id,
+        length: CrossfadeLength::Frames(frames),
+        shape,
+    })])
+}
+
+/// `region.remove_crossfade`: the later region's start is no longer a
+/// crossfade; its fade in stays as a plain one.
+pub(crate) fn remove_crossfade(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    _host: &dyn PluginLookup,
+) -> Result<Vec<Command>, VizError> {
+    let r = later_region(id, doc, args)?;
+    if !r.fades().2 {
+        return Err(model(format!("{id}: `event` has no crossfade")));
+    }
+    Ok(vec![Command::Audio(AudioCmd::RemoveCrossfade {
+        event: r.id,
+    })])
+}
+
+/// The longest crossfade, an hour in milliseconds, as the channel's.
+const MAX_CROSSFADE_MS: f64 = 3_600_000.0;
+
+/// The shape a `shape` argument names.
+fn fade_shape(text: &str) -> Option<FadeShape> {
+    Some(match text {
+        "linear" => FadeShape::Linear,
+        "equal_power" => FadeShape::EqualPower,
+        "exponential" => FadeShape::Exponential,
+        "s_curve" => FadeShape::SCurve,
+        _ => return None,
+    })
 }

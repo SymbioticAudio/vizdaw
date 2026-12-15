@@ -492,6 +492,91 @@ fn make_reference_from_selection_needs_range_and_lanes() {
     );
 }
 
+/// Gap slice Task 14: Make Reference over named tracks and a named range
+/// is Make Reference from the selection over the same notes, and it
+/// neither reads nor changes the document's selection.
+#[test]
+fn from_range_equals_from_selection_over_the_same_notes() {
+    let d = two_lane_song();
+    let filter = ViewFilter::default();
+    let sel = selection((4 * Q, 8 * Q), &[(0, 0), (0, 3)]);
+    let by_selection = apply_in(
+        &d,
+        Context {
+            selection: &sel,
+            filter: &filter,
+        },
+        &rc(ReferenceCmd::FromSelection {
+            seq: SeqId(0),
+            per_lane: true,
+            round_to_bars: false,
+            loop_count: LoopCount::Count(2),
+        }),
+    )
+    .unwrap();
+    let range_cmd = rc(ReferenceCmd::FromRange {
+        seq: SeqId(0),
+        lanes: vec![LaneId(3), LaneId(0)],
+        range: (Tick(4 * Q), Tick(8 * Q)),
+        per_lane: true,
+        round_to_bars: false,
+        loop_count: LoopCount::Count(2),
+    });
+    // An empty selection: the range form must not need it.
+    let by_range = apply_in(
+        &d,
+        Context {
+            selection: &Selection::default(),
+            filter: &filter,
+        },
+        &range_cmd,
+    )
+    .unwrap();
+    assert_eq!(by_range.doc, by_selection.doc);
+    assert_eq!(by_range.report.moved, by_selection.report.moved);
+    assert_eq!(by_range.report.moved.len(), 2);
+    // Each new track is a copy of its source (spec §12 C4).
+    assert_eq!(
+        by_range.report.copied,
+        vec![
+            (AnyId::Lane(LaneId(0)), AnyId::Lane(LaneId(4))),
+            (AnyId::Lane(LaneId(3)), AnyId::Lane(LaneId(5))),
+        ]
+    );
+    assert!(validate(&by_range.doc).is_empty());
+
+    // The document's selection, elsewhere, stays exactly as it was.
+    let mut h = core_model::history::History::new(d.clone());
+    let elsewhere = selection((0, 2 * Q), &[(0, 3)]);
+    h.set_selection(elsewhere.clone());
+    h.execute(&range_cmd, &filter).unwrap();
+    assert_eq!(h.selection(), &elsewhere);
+    assert_eq!(h.doc(), &by_selection.doc);
+}
+
+/// A named track not in the sequence, an empty range or no tracks is
+/// refused, and nothing changes.
+#[test]
+fn from_range_refuses_bad_tracks_and_ranges() {
+    let d = two_lane_song();
+    let cmd = |lanes: Vec<u64>, a: i64, b: i64| {
+        rc(ReferenceCmd::FromRange {
+            seq: SeqId(0),
+            lanes: lanes.into_iter().map(LaneId).collect(),
+            range: (Tick(a), Tick(b)),
+            per_lane: false,
+            round_to_bars: false,
+            loop_count: LoopCount::Count(1),
+        })
+    };
+    assert!(matches!(
+        run(&d, cmd(vec![1], 0, Q)),
+        Err(ModelError::Invalid { .. })
+    ));
+    assert!(run(&d, cmd(vec![0], Q, Q)).is_err());
+    assert!(run(&d, cmd(vec![], 0, Q)).is_err());
+}
+
 #[test]
 fn flattening_a_span_longer_than_its_events_keeps_the_length() {
     // Song references the empty "Fill" (one bar) twice: two bars long.

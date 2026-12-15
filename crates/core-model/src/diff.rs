@@ -7,7 +7,7 @@
 
 use crate::automation::{AutomationMode, AutomationTarget, strip_of};
 use crate::document::{DestKind, Document};
-use crate::event::{Event, EventBody, FadeShape};
+use crate::event::{Event, EventBody, FadeShape, LoopCount};
 use crate::groups::{heard_db, vca_muted, vca_offset_db};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId, StripId, VcaId};
 use crate::lane::{InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec};
@@ -146,11 +146,19 @@ fn fades(l: &Lane) -> BTreeMap<EventId, (FadeShape, FadeShape)> {
 /// changed (plan 8e Task 6b).
 fn changed_fades(before: &Lane, after: &Lane) -> Vec<String> {
     let old = fades(before);
+    let (was, now) = (regions_of(before), regions_of(after));
     let mut parts = Vec::new();
     for (id, (fin, fout)) in fades(after) {
         let Some((oin, oout)) = old.get(&id) else {
             continue;
         };
+        // Removed fades and crossfades say so in one part of their own
+        // ([`fade_event`]).
+        if let (Some(o), Some(e)) = (was.get(&id), now.get(&id))
+            && fade_event(o, e).is_some()
+        {
+            continue;
+        }
         for (edge, was, now) in [("in", *oin, fin), ("out", *oout, fout)] {
             if was != now {
                 parts.push(format!("fade {edge} {} → {}", shape(was), shape(now)));
@@ -233,6 +241,68 @@ fn region_ms(doc: &Document, e: &Event, frames: u64) -> String {
     format!("{} ms", (frames as f64 * 1000.0 / rate).round())
 }
 
+/// What happened to a region's fades as a whole (gap slice Task 14), said
+/// in one part instead of a part per fade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FadeEvent {
+    /// Both fades are gone.
+    Removed,
+    /// Its start is now a crossfade, or its crossfade changed.
+    Crossfade,
+    /// Its start is no longer a crossfade.
+    CrossfadeRemoved,
+}
+
+/// The [`FadeEvent`] between region `o` and its later version `e`, if any.
+fn fade_event(o: &Event, e: &Event) -> Option<FadeEvent> {
+    let fades = |e: &Event| match &e.body {
+        EventBody::AudioRegion {
+            fade_in,
+            fade_out,
+            crossfade,
+            ..
+        } => Some((*fade_in, *fade_out, *crossfade)),
+        _ => None,
+    };
+    let ((oi, oo, ox), (ni, no, nx)) = (fades(o)?, fades(e)?);
+    if ox != nx {
+        return Some(if nx {
+            FadeEvent::Crossfade
+        } else {
+            FadeEvent::CrossfadeRemoved
+        });
+    }
+    if ni.length_frames == 0
+        && no.length_frames == 0
+        && (oi.length_frames > 0 || oo.length_frames > 0)
+    {
+        return Some(FadeEvent::Removed);
+    }
+    (nx && oi != ni).then_some(FadeEvent::Crossfade)
+}
+
+/// The part a [`FadeEvent`] of region `o` (now `e`) makes: `fades removed
+/// from region "Gtr"`, `crossfade on region "Gtr" 10 ms equal power`,
+/// `crossfade removed from region "Gtr"`.
+fn fade_event_part(docs: (&Document, &Document), o: &Event, e: &Event, ev: FadeEvent) -> String {
+    let label = region_label(docs.0, o);
+    match ev {
+        FadeEvent::Removed => format!("fades removed from {label}"),
+        FadeEvent::CrossfadeRemoved => format!("crossfade removed from {label}"),
+        FadeEvent::Crossfade => {
+            let fade_in = match &e.body {
+                EventBody::AudioRegion { fade_in, .. } => *fade_in,
+                _ => crate::event::Fade::default(),
+            };
+            format!(
+                "crossfade on {label} {} {}",
+                region_ms(docs.1, e, fade_in.length_frames),
+                shape(fade_in.shape)
+            )
+        }
+    }
+}
+
 /// The parts for each region of `new` (gap slice Task 7): renamed, gain,
 /// split, trimmed, moved and fade lengths of the regions kept; "moved to"
 /// for one that came from another track; "deleted" when one region is
@@ -293,6 +363,10 @@ fn changed_regions(
         } else if o.tick != e.tick {
             parts.push(format!("{label} moved to {}", position(seq, e.tick)));
         }
+        if let Some(ev) = fade_event(o, e) {
+            parts.push(fade_event_part(docs, o, e, ev));
+            continue;
+        }
         for (edge, was_f, now_f) in [
             ("in", a.fade_in, b.fade_in),
             ("out", a.fade_out, b.fade_out),
@@ -314,6 +388,81 @@ fn changed_regions(
         .collect();
     if let [o] = gone.as_slice() {
         parts.push(format!("{} deleted", region_label(docs.0, o)));
+    }
+    parts
+}
+
+/// A lane's references over the takes it keeps, by ID: (target, length,
+/// loop count, transpose).
+fn references_of(l: &Lane) -> BTreeMap<EventId, (SeqId, Option<Tick>, LoopCount, i8)> {
+    l.takes
+        .iter()
+        .flat_map(|t| t.events.values())
+        .filter_map(|e| match &e.body {
+            EventBody::Reference {
+                seq,
+                length,
+                loop_count,
+                transpose,
+            } => Some((e.id, (*seq, *length, *loop_count, *transpose))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `reference to "Verse"`: a reference by the sequence it plays in `doc`.
+fn reference_words(doc: &Document, target: SeqId) -> String {
+    let name = doc
+        .sequence(target)
+        .map(|s| s.name.clone())
+        .unwrap_or_default();
+    format!("reference to \"{}\"", shown_name(&name))
+}
+
+/// The parts for each reference of `old` (gap slice Task 14, M11):
+/// re-pointed, made a private copy (its new sequence is new to the song),
+/// flattened (gone while the sequence it played stays), and changed,
+/// naming which of length, loop and transpose did. A reference that goes
+/// with its sequence, or with its take, is said by those items.
+fn changed_references(docs: (&Document, &Document), old: &Lane, new: &Lane) -> Vec<String> {
+    let kept = |id: &EventId| {
+        old.takes
+            .iter()
+            .any(|t| t.events.values().any(|e| e.id == *id) && new.take(t.id).is_some())
+    };
+    let now = references_of(new);
+    let mut parts = Vec::new();
+    for (id, (target, length, loops, transpose)) in references_of(old) {
+        let words = reference_words(docs.0, target);
+        let Some(&(to, l, lc, t)) = now.get(&id) else {
+            if kept(&id) && docs.1.sequence(target).is_ok() && docs.1.locate(id).is_err() {
+                parts.push(format!("{words} flattened"));
+            }
+            continue;
+        };
+        if to != target {
+            parts.push(if docs.0.sequence(to).is_err() {
+                format!("{words} made a private copy")
+            } else {
+                let name = docs
+                    .1
+                    .sequence(to)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                format!("{words} re-pointed to \"{}\"", shown_name(&name))
+            });
+        }
+        let what: Vec<&str> = [
+            (length != l).then_some("length"),
+            (loops != lc).then_some("loop"),
+            (transpose != t).then_some("transpose"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !what.is_empty() {
+            parts.push(format!("{words} changed ({})", what.join(", ")));
+        }
     }
     parts
 }
@@ -486,6 +635,9 @@ fn tracks(
         // Neither a fade shape, an output, an instrument nor a mute takes
         // work away.
         parts.extend(changed_fades(old, l));
+        // A reference re-pointed, copied, flattened or changed (gap
+        // slice Task 14).
+        parts.extend(changed_references(docs, old, l));
         if old.audio_out != l.audio_out {
             parts.push(format!(
                 "output {} → {}",

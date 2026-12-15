@@ -720,3 +720,39 @@ fn own_lane_input_settings_need_no_yes() {
         "{p:?}"
     );
 }
+
+/// Gap slice Task 14: fades are not content, so removing an own region's
+/// fades, or setting or removing an own crossfade, needs no yes; on the
+/// composer's region it asks.
+#[test]
+fn removing_own_fades_needs_no_yes() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let remove = |event: u64| {
+        planned(
+            "region.remove_fades",
+            vec![text("events", &event.to_string())],
+        )
+    };
+    let p = preview(&s, remove(fx.own_region));
+    assert!(!p.needs_yes, "{p:?}");
+    assert_eq!(p.items.len(), 1, "{p:?}");
+    let later = vec![
+        int("seq", fx.seq),
+        int("lane", fx.own_crossfade_audio),
+        int("event", fx.own_crossfade_region),
+    ];
+    let mut set = later.clone();
+    set.push(text("length_ms", "20"));
+    for plan in [
+        planned("region.crossfade", set),
+        planned("region.remove_crossfade", later),
+    ] {
+        let id = plan[0].id.clone();
+        let p = preview(&s, plan);
+        assert!(!p.needs_yes, "{id}: {p:?}");
+        assert!(!p.items.is_empty(), "{id}: {p:?}");
+    }
+    let p = preview(&s, remove(fx.composers_region));
+    assert!(asks_all(&p), "{p:?}");
+}

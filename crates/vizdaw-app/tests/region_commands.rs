@@ -331,14 +331,13 @@ fn crossfade_channel_builds_the_edit() {
         &mut m,
     );
     assert!(out.is_ok(), "{out:?}");
+    // Gap slice Task 14: with its length the ids' form is the translator
+    // table's (Co-Producer's preview builds the same).
     assert_eq!(
-        f.edits().last(),
-        Some(&xfade(
-            11,
-            CrossfadeLengthRow::Frames { frames: 4_800 },
-            FadeShapeRow::Linear
-        ))
+        f.translated_run().last().map(|(id, _)| id.as_str()),
+        Some(CROSSFADE)
     );
+    assert!(f.edits().is_empty());
     for (name, shape) in [
         ("equal_power", FadeShapeRow::EqualPower),
         ("exponential", FadeShapeRow::Exponential),
@@ -358,7 +357,10 @@ fn crossfade_channel_builds_the_edit() {
     // Remove, by ids.
     let r = region_commands::run(REMOVE_CROSSFADE, &by_ids, &mut m);
     assert!(r.is_ok(), "{r:?}");
-    assert_eq!(f.edits().last(), Some(&remove_xfade(11)));
+    assert_eq!(
+        f.translated_run().last().map(|(id, _)| id.as_str()),
+        Some(REMOVE_CROSSFADE)
+    );
 }
 
 #[test]
@@ -1004,5 +1006,35 @@ fn lengths_and_shapes_parse() {
     assert_eq!(
         region_commands::frames_for_ms(f64::INFINITY, &row, &m),
         1_000_000_000_000_000
+    );
+}
+
+/// Gap slice Task 14: Remove Fades of named regions, and a crossfade's
+/// explicit form with its length, build through the translator table;
+/// the selection's forms keep their edits.
+#[test]
+fn named_fades_and_crossfades_build_through_the_table() {
+    let (f, mut m) = model(crossfade_fake());
+    pick(&mut m, &[10, 11]);
+    let r = region_commands::run(REMOVE_FADES, &[text("events", "10,11")], &mut m);
+    assert!(r.is_ok(), "{r:?}");
+    let r = region_commands::run(
+        CROSSFADE,
+        &cat(&ids(3, 30, 11), &[text("length_ms", "20")]),
+        &mut m,
+    );
+    assert!(r.is_ok(), "{r:?}");
+    let r = region_commands::run(REMOVE_CROSSFADE, &ids(3, 30, 11), &mut m);
+    assert!(r.is_ok(), "{r:?}");
+    let ran: Vec<String> = f.translated_run().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ran, [REMOVE_FADES, CROSSFADE, REMOVE_CROSSFADE]);
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+    // No `events`: the selection, as the menu.
+    assert!(region_commands::run(REMOVE_FADES, &[], &mut m).is_ok());
+    assert_eq!(
+        f.edits(),
+        vec![audio(AudioEdit::RemoveFades {
+            events: vec![10, 11]
+        })]
     );
 }

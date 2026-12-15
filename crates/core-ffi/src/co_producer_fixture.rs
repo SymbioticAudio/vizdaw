@@ -80,6 +80,21 @@ pub struct Fixture {
     /// Co-Producer's second instrument track, plays nothing (gap slice
     /// Task 13: Track Synth sets its destination first).
     pub own_synth_midi: u64,
+    /// The demo's "Beat", the composer's, which `referenced_seq` plays
+    /// (gap slice Task 14: a reference re-pointed or inserted to it).
+    pub second_seq: u64,
+    /// The demo's first use of "Groove" in `seq`, at its start, on the
+    /// composer's "Groove" track (gap slice Task 14).
+    pub composers_reference: u64,
+    /// A reference to `second_seq` at the start of a Co-Producer MIDI
+    /// track of its own, which holds nothing else (gap slice Task 14).
+    pub own_reference: u64,
+    /// Co-Producer's third audio track (gap slice Task 14): two regions of
+    /// the media, the second starting a bar into the first, its start a
+    /// 10 ms equal-power crossfade.
+    pub own_crossfade_audio: u64,
+    /// The later of those two regions, whose start is the crossfade.
+    pub own_crossfade_region: u64,
 }
 
 /// A fixture's MIDI file, deleted when dropped.
@@ -246,6 +261,11 @@ fn add_notes(s: &Session, seq: u64, lane: u64) -> Result<(), VizError> {
 /// One region of `media` on `lane`, two bars long, with linear fades;
 /// its event ID.
 fn add_region(s: &Session, seq: u64, lane: u64, media: u64) -> Result<u64, VizError> {
+    add_region_at(s, seq, lane, media, 0)
+}
+
+/// [`add_region`] starting at `tick`, on a lane with no region there yet.
+fn add_region_at(s: &Session, seq: u64, lane: u64, media: u64, tick: i64) -> Result<u64, VizError> {
     let fade = FadeRow {
         length: 4_800,
         shape: FadeShapeRow::Linear,
@@ -255,7 +275,7 @@ fn add_region(s: &Session, seq: u64, lane: u64, media: u64) -> Result<u64, VizEr
             edit: AudioEdit::Insert {
                 seq,
                 lane,
-                tick: 0,
+                tick,
                 media,
                 source_offset: 0,
                 length: 192_000,
@@ -269,7 +289,7 @@ fn add_region(s: &Session, seq: u64, lane: u64, media: u64) -> Result<u64, VizEr
     s.lane_events(seq, lane)?
         .events
         .into_iter()
-        .find(|e| e.kind == EventKindRow::AudioRegion)
+        .find(|e| e.kind == EventKindRow::AudioRegion && e.tick == tick)
         .map(|e| e.id)
         .ok_or_else(|| bad("the fixture's region was not made"))
 }
@@ -293,6 +313,20 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
     };
     let seq = seq_named("Song")?;
     let referenced_seq = seq_named("Groove")?;
+    let second_seq = seq_named("Beat")?;
+    let composers_reference = s
+        .lanes(seq)?
+        .into_iter()
+        .find(|l| l.name == "Groove")
+        .map(|l| s.lane_events(seq, l.id))
+        .transpose()?
+        .and_then(|rows| {
+            rows.events
+                .into_iter()
+                .find(|e| e.kind == EventKindRow::Reference && e.tick == 0)
+        })
+        .map(|e| e.id)
+        .ok_or_else(|| bad("the demo has no Groove at the start of Song"))?;
     let media = s
         .media()?
         .first()
@@ -482,6 +516,43 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         _ => return Err(bad("the fixture's track has no two takes")),
     };
     let own_synth_midi = new_track(&s, seq, TrackKindRow::Midi)?;
+    // Gap slice Task 14: a reference on a track of its own, and two
+    // overlapping regions whose later one starts with a crossfade.
+    let own_ref_track = new_track(&s, seq, TrackKindRow::Midi)?;
+    s.edit(
+        EditCommand::Reference {
+            edit: crate::edit::ReferenceEdit::Insert {
+                seq,
+                lane: own_ref_track,
+                tick: 0,
+                target: second_seq,
+                length: None,
+                loop_count: 1,
+                transpose: 0,
+            },
+        },
+        None,
+    )?;
+    let own_reference = s
+        .lane_events(seq, own_ref_track)?
+        .events
+        .into_iter()
+        .find(|e| e.kind == EventKindRow::Reference)
+        .map(|e| e.id)
+        .ok_or_else(|| bad("the fixture's reference was not made"))?;
+    let own_crossfade_audio = new_track(&s, seq, TrackKindRow::Audio)?;
+    add_region_at(&s, seq, own_crossfade_audio, media, 0)?;
+    let own_crossfade_region = add_region_at(&s, seq, own_crossfade_audio, media, 4 * Q)?;
+    s.edit(
+        EditCommand::Audio {
+            edit: AudioEdit::Crossfade {
+                event: own_crossfade_region,
+                length: crate::edit::CrossfadeLengthRow::Frames { frames: 480 },
+                shape: FadeShapeRow::EqualPower,
+            },
+        },
+        None,
+    )?;
     s.co_producer_leave();
     s.co_producer_end()?;
     // An empty request's copy stores the running inserts' states, as
@@ -526,6 +597,11 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_take,
             ext_dest,
             own_synth_midi,
+            second_seq,
+            composers_reference,
+            own_reference,
+            own_crossfade_audio,
+            own_crossfade_region,
         },
     ))
 }
@@ -976,6 +1052,54 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
                 text("name", "Hardware Lead"),
                 text("port", core_engine::offline::FAKE_SYNTH_PORT),
                 int("channel", 3),
+            ],
+        ),
+        one(
+            "region.remove_fades",
+            vec![text("events", &fx.own_region.to_string())],
+        ),
+        one("region.crossfade", {
+            let mut a = track(fx.own_crossfade_audio);
+            a.extend([
+                int("event", fx.own_crossfade_region),
+                text("length_ms", "20"),
+                text("shape", "linear"),
+            ]);
+            a
+        }),
+        one("region.remove_crossfade", {
+            let mut a = track(fx.own_crossfade_audio);
+            a.push(int("event", fx.own_crossfade_region));
+            a
+        }),
+        one(
+            "sequence.make_reference",
+            vec![
+                seq.clone(),
+                text("lanes", &fx.own_midi.to_string()),
+                int("start", 0),
+                int("end", 2 * Q as u64),
+            ],
+        ),
+        one(
+            "sequence.set_reference",
+            vec![
+                int("event", fx.own_reference),
+                int("length", 8 * Q as u64),
+                int("loop_count", 2),
+                int("transpose", 3),
+            ],
+        ),
+        one(
+            "sequence.make_private_copy",
+            vec![int("event", fx.own_reference)],
+        ),
+        one("sequence.flatten", vec![int("event", fx.own_reference)]),
+        one(
+            "sequence.re_point",
+            vec![
+                int("event", fx.own_reference),
+                int("target", fx.referenced_seq),
             ],
         ),
     ]

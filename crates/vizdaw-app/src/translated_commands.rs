@@ -39,6 +39,10 @@ pub const IDS: &[&str] = &[
     "sequence.set_comment",
     "sequence.set_key_slot",
     "drum.rename_row",
+    "sequence.set_reference",
+    "sequence.make_private_copy",
+    "sequence.flatten",
+    "sequence.re_point",
 ];
 
 /// Runs `id` with the channel's `args` as one undo step through the

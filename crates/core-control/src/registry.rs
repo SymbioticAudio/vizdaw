@@ -3225,6 +3225,96 @@ const SEQUENCE_KEY_SLOT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// `sequence.make_reference` (gap slice Task 14, M11): named tracks and
+/// a named range, all four together, or none for the selection.
+const MAKE_REFERENCE_PARAMS: &[ParamSpec] = &[
+    opt_id_param(
+        "seq",
+        "The sequence (give `seq`, `lanes`, `start` and `end` together, or none: the selection).",
+    ),
+    ParamSpec {
+        name: "lanes",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Track IDs of `seq`, comma-separated: 1 to 64, each once (see state.get document).",
+    },
+    ParamSpec {
+        name: "start",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "The range's start tick (15360 per quarter note); the events from here move.",
+    },
+    ParamSpec {
+        name: "end",
+        kind: ParamKind::Int {
+            min: 1,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "The range's end tick, after `start`; the new sequence is `end` - `start` long.",
+    },
+];
+
+/// The longest loop count of a reference, as the model's.
+const MAX_REFERENCE_LOOPS: i64 = 1 << 20;
+
+/// `sequence.set_reference` (gap slice Task 14, M11): the reference
+/// sheet's fields; one not given stays.
+const SET_REFERENCE_PARAMS: &[ParamSpec] = &[
+    id_param("event", "The reference (see state.get events)."),
+    ParamSpec {
+        name: "length",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "Per-use length in ticks (15360 per quarter note); 0 uses the referenced sequence's own length.",
+    },
+    ParamSpec {
+        name: "loop_count",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_REFERENCE_LOOPS,
+        },
+        required: false,
+        help: "How many times it plays; 0 repeats it until the per-use length is filled.",
+    },
+    ParamSpec {
+        name: "transpose",
+        kind: ParamKind::Int {
+            min: -128,
+            max: 127,
+        },
+        required: false,
+        help: "Semitones (drum tracks' notes are never transposed).",
+    },
+];
+
+/// A reference by its event (gap slice Task 14, M11).
+const REFERENCE_PARAMS: &[ParamSpec] =
+    &[id_param("event", "The reference (see state.get events).")];
+
+/// `sequence.re_point` (gap slice Task 14, M11).
+const RE_POINT_PARAMS: &[ParamSpec] = &[
+    id_param("event", "The reference (see state.get events)."),
+    id_param(
+        "target",
+        "The sequence it plays instead; never one that plays the reference's own sequence.",
+    ),
+];
+
+/// `region.remove_fades` (gap slice Task 14, M11).
+const REMOVE_FADES_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "events",
+    kind: ParamKind::Text,
+    required: false,
+    help: "Audio region IDs, comma-separated: 1 to 64, each once (default: the selection).",
+}];
+
 const INJECT_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "port",
@@ -3876,6 +3966,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        params: MAKE_REFERENCE_PARAMS,
         ..cmd(
             "sequence.make_reference",
             "Sequence",
@@ -3964,6 +4055,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Remove,
+        params: REMOVE_FADES_PARAMS,
         ..cmd("region.remove_fades", "Region", "Remove Fades", None, true)
     },
     CommandSpec {
@@ -5044,6 +5136,51 @@ pub const COMMANDS: &[CommandSpec] = &[
             "sequence.set_key_slot",
             "Sequence",
             "Set Keyboard Slot",
+            None,
+            true,
+        ))
+    },
+    // Gap slice Task 14 (M11): a reference by its event.
+    CommandSpec {
+        class: Class::Change,
+        params: SET_REFERENCE_PARAMS,
+        ..key_only(cmd(
+            "sequence.set_reference",
+            "Sequence",
+            "Set Reference Parameters",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REFERENCE_PARAMS,
+        ..key_only(cmd(
+            "sequence.make_private_copy",
+            "Sequence",
+            "Make Private Copy",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REFERENCE_PARAMS,
+        ..key_only(cmd(
+            "sequence.flatten",
+            "Sequence",
+            "Flatten Reference",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: RE_POINT_PARAMS,
+        ..key_only(cmd(
+            "sequence.re_point",
+            "Sequence",
+            "Re-point Reference",
             None,
             true,
         ))
