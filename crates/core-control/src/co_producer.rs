@@ -61,7 +61,9 @@ use std::path::{Component, Path, PathBuf};
 /// `region.crossfade` and `region.remove_crossfade`) and the references
 /// (`sequence.make_reference` over named tracks and a range,
 /// `sequence.set_reference`, `sequence.make_private_copy`,
-/// `sequence.flatten` and `sequence.re_point`).
+/// `sequence.flatten` and `sequence.re_point`); gap slice Task 15 adds
+/// the media and song-wide settings (`media.rename` by `media`,
+/// `media.remove`, `file.set_song_info` and `transport.set_click`).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -164,6 +166,10 @@ pub const TRANSLATED: &[&str] = &[
     "sequence.make_private_copy",
     "sequence.flatten",
     "sequence.re_point",
+    "media.rename",
+    "media.remove",
+    "file.set_song_info",
+    "transport.set_click",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -286,7 +292,6 @@ pub const PENDING: &[&str] = &[
     "file.project_settings",
     "media.convert",
     "media.relink",
-    "media.rename",
     "region.normalize",
     "automation.set_mode",
 ];
@@ -627,6 +632,18 @@ pub const TARGETS: &[Target] = &[
         id: "sequence.re_point",
         params: &["event", "target"],
         message: "name the reference's `event` and its new `target`",
+    },
+    // Media by its ID, never the pool's selection. The song info and the
+    // click name no target: they are the song's own.
+    Target {
+        id: "media.rename",
+        params: &["media", "name"],
+        message: "name the media item's `media` and its new `name`",
+    },
+    Target {
+        id: "media.remove",
+        params: &["media"],
+        message: "name the media item's `media`",
     },
 ];
 

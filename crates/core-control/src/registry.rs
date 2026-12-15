@@ -3315,6 +3315,88 @@ const REMOVE_FADES_PARAMS: &[ParamSpec] = &[ParamSpec {
     help: "Audio region IDs, comma-separated: 1 to 64, each once (default: the selection).",
 }];
 
+/// `media.remove` (gap slice Task 15, M3): a media item by its ID. The
+/// item and the regions that use it go; the audio file stays where it is
+/// (the pool's retention rule trashes it only once no undo needs it).
+const MEDIA_REMOVE_PARAMS: &[ParamSpec] = &[id_param(
+    "media",
+    "The media item to remove, with every region that uses it (see state.get media).",
+)];
+
+/// `file.set_song_info` (gap slice Task 15, M6): the Song Info sheet's
+/// thirteen fields. A field not given stays; an empty text clears it.
+const SONG_INFO_PARAMS: &[ParamSpec] = &[
+    song_info_param("title", "The song's title."),
+    song_info_param("artist", "The artist."),
+    song_info_param("album", "The album."),
+    song_info_param("original_artist", "The original artist."),
+    song_info_param("composer", "The composer."),
+    song_info_param("songwriter", "The songwriter."),
+    song_info_param("producer", "The producer."),
+    song_info_param("arranger", "The arranger."),
+    song_info_param("year", "The year."),
+    song_info_param("genre", "The genre."),
+    song_info_param("copyright", "The copyright line."),
+    song_info_param("website", "The website."),
+    song_info_param("comment", "A free-form comment (may span lines)."),
+];
+
+/// The song info fields' names, in the Song Info sheet's order (the
+/// model's `SongInfo::fields`).
+pub const SONG_INFO_FIELDS: [&str; 13] = [
+    "title",
+    "artist",
+    "album",
+    "original_artist",
+    "composer",
+    "songwriter",
+    "producer",
+    "arranger",
+    "year",
+    "genre",
+    "copyright",
+    "website",
+    "comment",
+];
+
+const fn song_info_param(name: &'static str, help: &'static str) -> ParamSpec {
+    ParamSpec {
+        name,
+        kind: ParamKind::Text,
+        required: false,
+        help,
+    }
+}
+
+/// `file.set_song_info` with no field given.
+pub const SONG_INFO_NEEDS: &str = "give at least one song info field (`title`, `artist`, `album`, `original_artist`, `composer`, `songwriter`, `producer`, `arranger`, `year`, `genre`, `copyright`, `website` or `comment`)";
+
+/// `transport.set_click` (gap slice Task 15, L1): the metronome's three
+/// settings in one step; one not given stays.
+const SET_CLICK_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "on",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Whether the click sounds.",
+    },
+    ParamSpec {
+        name: "level_db",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The click level in dB as text, such as \"-12\" (-60 to 0).",
+    },
+    ParamSpec {
+        name: "mode",
+        kind: ParamKind::Choice(CLICK_MODES),
+        required: false,
+        help: "When it clicks: play_and_record (every beat while playing) or record_only (only while recording, pre-roll included).",
+    },
+];
+
+/// `transport.set_click` with nothing to change.
+pub const SET_CLICK_NEEDS: &str = "give at least one of `on`, `level_db` and `mode`";
+
 const INJECT_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "port",
@@ -5185,6 +5267,34 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    // Gap slice Task 15 (M3, M6, L1): media, song info and the click.
+    CommandSpec {
+        class: Class::Remove,
+        params: MEDIA_REMOVE_PARAMS,
+        ..key_only(cmd("media.remove", "Media", "Remove Media", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SONG_INFO_PARAMS,
+        ..key_only(cmd(
+            "file.set_song_info",
+            "File",
+            "Set Song Info",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_CLICK_PARAMS,
+        ..key_only(cmd(
+            "transport.set_click",
+            "Transport",
+            "Set Click",
+            None,
+            true,
+        ))
+    },
     // Plan 8c Ruling 4: markers; a rename or removal is previewable.
     CommandSpec {
         class: Class::Add,
@@ -5632,6 +5742,25 @@ pub fn validate_args(
     destination_rules(&p, spec.id, &out)?;
     mixer_rules(&p, spec.id, &out)?;
     group_rules(&p, spec.id, &out)?;
+    if spec.id == "file.set_song_info"
+        && !SONG_INFO_FIELDS
+            .iter()
+            .any(|k| out.iter().any(|(n, _)| n == k))
+    {
+        return Err(p.error(SONG_INFO_NEEDS));
+    }
+    if spec.id == "transport.set_click" {
+        if !["on", "level_db", "mode"]
+            .iter()
+            .any(|k| out.iter().any(|(n, _)| n == k))
+        {
+            return Err(p.error(SET_CLICK_NEEDS));
+        }
+        if let Some(t) = text_arg(&out, "level_db") {
+            let (min, max) = CLICK_LEVEL_DB;
+            decimal(t, min, max).map_err(|m| p.error(format!("`level_db` {m}")))?;
+        }
+    }
     if spec.id == "transport.set_click_level"
         && let Some(t) = text_arg(&out, "level_db")
     {

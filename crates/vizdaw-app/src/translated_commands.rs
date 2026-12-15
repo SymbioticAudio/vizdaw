@@ -43,6 +43,9 @@ pub const IDS: &[&str] = &[
     "sequence.make_private_copy",
     "sequence.flatten",
     "sequence.re_point",
+    "media.remove",
+    "file.set_song_info",
+    "transport.set_click",
 ];
 
 /// Runs `id` with the channel's `args` as one undo step through the
@@ -72,6 +75,11 @@ fn run_failing(
         .session()
         .run_translated(id.to_owned(), control_args(args));
     doc.apply_result(result).map_err(|e| fail(&e))?;
+    // The media pool's rows are read once per media version.
+    if id.starts_with("media.") {
+        doc.refresh_selection();
+        doc.media_version += 1;
+    }
     Ok(ran(doc))
 }
 

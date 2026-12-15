@@ -756,3 +756,44 @@ fn removing_own_fades_needs_no_yes() {
     let p = preview(&s, remove(fx.composers_region));
     assert!(asks_all(&p), "{p:?}");
 }
+
+/// Gap slice Task 15: removing media asks even when only Co-Producer's
+/// own track uses it, and the sheet counts the regions that go with it.
+#[test]
+fn removing_media_used_on_own_tracks_asks() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let p = preview(
+        &s,
+        planned("media.remove", vec![int("media", fx.own_media)]),
+    );
+    assert!(p.needs_yes, "{p:?}");
+    assert!(
+        p.items
+            .iter()
+            .any(|i| i.thing == "Media \"loop\"" && i.change == "removed, with 1 region"),
+        "{p:?}"
+    );
+    // Every item asks in its own right, the own track's region included.
+    assert!(p.items.iter().all(|i| i.composers_work), "{p:?}");
+}
+
+/// Gap slice Task 15: the song's own settings and the media pool are
+/// song-wide: each asks, whoever asked for it.
+#[test]
+fn song_wide_settings_always_ask() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    for plan in [
+        planned("file.set_song_info", vec![text("title", "Night Drive")]),
+        planned("transport.set_click", vec![flag("on", true)]),
+        planned(
+            "media.rename",
+            vec![int("media", fx.own_media), text("name", "Lead")],
+        ),
+    ] {
+        let id = plan[0].id.clone();
+        let p = preview(&s, plan);
+        assert!(asks_all(&p), "{id}: {p:?}");
+    }
+}

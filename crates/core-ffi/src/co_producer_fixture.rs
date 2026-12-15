@@ -35,6 +35,9 @@ pub struct Fixture {
     pub own_audio: u64,
     /// Its one region.
     pub own_region: u64,
+    /// A media item only `own_region` uses (gap slice Task 15), named
+    /// "loop": a real file in the song's package.
+    pub own_media: u64,
     /// The composer's audio track's strip, which sends to `own_bus`.
     pub composers_strip: u64,
     /// Co-Producer's bus.
@@ -137,6 +140,67 @@ fn write_midi_file() -> Result<(String, Arc<MidiFile>), VizError> {
         .map(str::to_owned)
         .ok_or_else(|| bad("the fixture's MIDI file has no text path"))?;
     Ok((text, guard))
+}
+
+/// Imports a silent mono file long enough for a two-bar region into `s`
+/// and names it "loop", as the demo's own item is (a region is shown by
+/// its media's name, so the cases that name `own_region` keep their
+/// wording); its media ID.
+fn add_media(s: &Session) -> Result<u64, VizError> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let io = |e: std::io::Error| VizError::Io {
+        message: e.to_string(),
+    };
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "vizdaw-co-producer-fixture-media-{}-{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    let path = dir.join("fixture-audio.wav");
+    // 16-bit PCM silence, mono, 48 kHz, four seconds.
+    let (rate, frames) = (48_000u32, 192_000u32);
+    let data = frames * 2;
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * 2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data.to_le_bytes());
+    b.resize(b.len() + data as usize, 0);
+    std::fs::write(&path, b).map_err(io)?;
+    let before: Vec<u64> = s.media()?.iter().map(|m| m.id).collect();
+    let job = s.import_audio(vec![path.display().to_string()], None)?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let done = loop {
+        let row = s.job(job)?;
+        if row.state != crate::jobs::JobStateRow::Running {
+            break row;
+        }
+        if std::time::Instant::now() > until {
+            return Err(bad("the fixture's media import did not finish"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    if done.state != crate::jobs::JobStateRow::Done {
+        return Err(bad(format!("the fixture's media import failed: {done:?}")));
+    }
+    let media = s
+        .media()?
+        .iter()
+        .map(|m| m.id)
+        .find(|id| !before.contains(id))
+        .ok_or_else(|| bad("the fixture's media was not made"))?;
+    s.rename_media(media, "loop".into())?;
+    Ok(media)
 }
 
 /// The stamp the fixture's request enters with.
@@ -338,6 +402,8 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         .find_map(|l| l.audio_out)
         .ok_or_else(|| bad("the demo has no audio output"))?;
 
+    let own_media = add_media(&s)?;
+
     // The composer's work.
     let mut composers_audio = 0;
     let made = new_strips(&s, || {
@@ -412,7 +478,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
     let own_midi = new_track(&s, seq, TrackKindRow::Instrument)?;
     add_notes(&s, seq, own_midi)?;
     let own_audio = new_track(&s, seq, TrackKindRow::Audio)?;
-    let own_region = add_region(&s, seq, own_audio, media)?;
+    let own_region = add_region(&s, seq, own_audio, own_media)?;
     let buses = new_strips(&s, || s.add_bus("Fixture Bus".into()).map(|_| ()))?;
     let own_bus = *buses
         .first()
@@ -579,6 +645,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_midi,
             own_audio,
             own_region,
+            own_media,
             composers_strip,
             own_bus,
             synth_dest,
@@ -1100,6 +1167,26 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             vec![
                 int("event", fx.own_reference),
                 int("target", fx.referenced_seq),
+            ],
+        ),
+        one(
+            "media.rename",
+            vec![int("media", fx.own_media), text("name", "Lead Take")],
+        ),
+        one("media.remove", vec![int("media", fx.own_media)]),
+        one(
+            "file.set_song_info",
+            vec![
+                text("title", "Fixture Song"),
+                text("artist", "Fixture Band"),
+            ],
+        ),
+        one(
+            "transport.set_click",
+            vec![
+                flag("on", true),
+                text("level_db", "-12"),
+                text("mode", "record_only"),
             ],
         ),
     ]

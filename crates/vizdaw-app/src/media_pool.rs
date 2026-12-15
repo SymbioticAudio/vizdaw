@@ -580,9 +580,7 @@ fn run_rename(
     if name == row_name {
         return Ok(ran(doc));
     }
-    let snapshot = doc
-        .session()
-        .rename_media(media, name.to_owned())
-        .map_err(|e| from_viz(&e))?;
-    applied(doc, snapshot)
+    // The model edit is the translator table's, as Co-Producer's preview
+    // builds it (gap slice Task 15).
+    crate::translated_commands::explicit(id, args, doc)
 }

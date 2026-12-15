@@ -20,6 +20,7 @@ pub(crate) mod references;
 pub(crate) mod regions;
 pub(crate) mod routing;
 pub(crate) mod sequences;
+pub(crate) mod song;
 
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
@@ -190,6 +191,10 @@ pub const TABLE: &[Entry] = &[
     entry_of("sequence.make_private_copy", references::make_private_copy),
     entry_of("sequence.flatten", references::flatten),
     entry_of("sequence.re_point", references::re_point),
+    entry_of("media.rename", song::rename_media),
+    entry_of("media.remove", song::remove_media),
+    entry_of("file.set_song_info", song::set_song_info),
+    entry_of("transport.set_click", song::set_click),
 ];
 
 /// The table's row for `id`.
@@ -224,6 +229,11 @@ pub fn step_label(doc: &Document, id: &str, cmds: &[Command]) -> String {
     // first (a rename, then the port and channel).
     if id == "destination.edit_midi" {
         return "Edit Destination".to_string();
+    }
+    // The pool's Delete: the regions go inside the one step "Remove
+    // Media", as `Session::remove_media` names it.
+    if id == "media.remove" {
+        return "Remove Media".to_string();
     }
     cmds.first()
         .map(|c| c.label(doc).to_string())

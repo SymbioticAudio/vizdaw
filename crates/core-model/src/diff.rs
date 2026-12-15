@@ -6,7 +6,7 @@
 //! that list.
 
 use crate::automation::{AutomationMode, AutomationTarget, strip_of};
-use crate::document::{DestKind, Document};
+use crate::document::{ClickMode, DestKind, Document};
 use crate::event::{Event, EventBody, FadeShape, LoopCount};
 use crate::groups::{heard_db, vca_muted, vca_offset_db};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId, StripId, VcaId};
@@ -1003,15 +1003,129 @@ fn changed_controllers(before: &Lane, after: &Lane) -> Vec<String> {
 /// "Marker … added" the pairing found included, and any sequence item
 /// but a new sequence, which is an add (§12 C3). A destination is
 /// song-wide too, and every item of one asks, a new one included (gap
-/// slice Task 13; only `destinations` makes a thing that starts so).
+/// slice Task 13; only `destinations` makes a thing that starts so), as
+/// is every media item and every "The song" item (Task 15; only
+/// `media_items` and `song_settings`, and the "other changes" the
+/// description falls back to, make things that start so).
 pub fn sequence_level(item: &ChangeItem) -> bool {
     item.thing.starts_with("Marker ")
         || (item.thing.starts_with("Sequence ") && item.change != "added")
         || item.thing.starts_with(DESTINATION_PREFIX)
+        || item.thing.starts_with(MEDIA_PREFIX)
+        || item.thing.starts_with(SONG_THING)
 }
 
 /// What every destination item's thing starts with.
 const DESTINATION_PREFIX: &str = "Destination \"";
+
+/// What every media item's thing starts with.
+const MEDIA_PREFIX: &str = "Media \"";
+
+/// The song's own settings' thing.
+const SONG_THING: &str = "The song";
+
+/// A media item's thing: its name before the change.
+fn media_thing(name: &str) -> String {
+    format!("{MEDIA_PREFIX}{}\"", shown_name(name))
+}
+
+/// The media items (gap slice Task 15) present before and after with a new
+/// name ("renamed to \"Lead\""), and those gone: "removed", with the
+/// regions of `before` that used it ("removed, with 2 regions"). A new
+/// item is no item of its own. Every media item is song-wide.
+fn media_items(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
+    for (id, old) in before.media().iter() {
+        let Some(new) = after.media().get(id) else {
+            let used = before
+                .all_events()
+                .filter(
+                    |(_, e)| matches!(e.body, EventBody::AudioRegion { media, .. } if media == *id),
+                )
+                .count();
+            let change = if used == 0 {
+                "removed".to_string()
+            } else {
+                format!("removed, with {}", count(used, "region", "regions"))
+            };
+            out.push(item(media_thing(&old.name), change));
+            continue;
+        };
+        if old.name != new.name {
+            out.push(item(media_thing(&old.name), renamed(&new.name)));
+        }
+    }
+}
+
+/// The song info's fields as the list names them, in the sheet's order.
+const SONG_INFO_WORDS: [&str; 13] = [
+    "title",
+    "artist",
+    "album",
+    "original artist",
+    "composer",
+    "songwriter",
+    "producer",
+    "arranger",
+    "year",
+    "genre",
+    "copyright",
+    "website",
+    "comment",
+];
+
+fn click_mode(m: ClickMode) -> &'static str {
+    match m {
+        ClickMode::PlayAndRecord => "play and record",
+        ClickMode::RecordOnly => "record only",
+    }
+}
+
+/// The song's own settings (gap slice Task 15): "The song" / "song info
+/// changed (title, artist)" naming the fields that changed, and "click on
+/// → off, level −12.0 dB → −6.0 dB, mode play and record → record only"
+/// naming what changed.
+fn song_settings(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
+    let (old, new) = (&before.settings().info, &after.settings().info);
+    let fields: Vec<&str> = old
+        .fields()
+        .into_iter()
+        .zip(new.fields())
+        .zip(SONG_INFO_WORDS)
+        .filter(|((a, b), _)| a != b)
+        .map(|(_, name)| name)
+        .collect();
+    if !fields.is_empty() {
+        out.push(item(
+            SONG_THING.into(),
+            format!("song info changed ({})", fields.join(", ")),
+        ));
+    }
+    let (old, new) = (before.settings().click, after.settings().click);
+    let on = |v: bool| if v { "on" } else { "off" };
+    let mut parts = Vec::new();
+    if old.on != new.on {
+        parts.push(format!("click {} → {}", on(old.on), on(new.on)));
+    }
+    if old.level_db != new.level_db {
+        parts.push(format!(
+            "{}level {} → {}",
+            if parts.is_empty() { "click " } else { "" },
+            db(old.level_db),
+            db(new.level_db)
+        ));
+    }
+    if old.mode != new.mode {
+        parts.push(format!(
+            "{}mode {} → {}",
+            if parts.is_empty() { "click " } else { "" },
+            click_mode(old.mode),
+            click_mode(new.mode)
+        ));
+    }
+    if !parts.is_empty() {
+        out.push(item(SONG_THING.into(), parts.join(", ")));
+    }
+}
 
 fn destination(name: &str) -> String {
     format!("{DESTINATION_PREFIX}{}\"", shown_name(name))
@@ -2291,6 +2405,11 @@ fn automation_parts(
 /// external MIDI destination is an item of its own (`Destination "Synth"`:
 /// `added`, `edited`, `return latency 0 ms → 12 ms`, `MIDI mix volume 100
 /// → 90`, `MPE changed`) after the Built-in Synth's (gap slice Task 13).
+/// A media item renamed or removed is a `Media "a.caf"` item (`renamed to
+/// "Lead"`, `removed, with 2 regions`), and the song's own settings are
+/// "The song" items (`song info changed (title, artist)`, `click on →
+/// off, level −12.0 dB → −6.0 dB, mode play and record → record only`),
+/// both after the destinations (gap slice Task 15).
 pub fn describe(before: &Document, after: &Document) -> Vec<ChangeItem> {
     describe_with(before, after, &|_, _| None)
 }
@@ -2309,6 +2428,8 @@ pub fn describe_with(before: &Document, after: &Document, params: ParamLookup) -
     vcas(before, after, &mut automation, &mut out);
     synth_sounds(before, after, &mut out);
     destinations(before, after, &mut out);
+    media_items(before, after, &mut out);
+    song_settings(before, after, &mut out);
     if out.is_empty() {
         out.push(item("The song".into(), "other changes".into()));
     }

@@ -3573,3 +3573,133 @@ fn reference_edits_and_removed_fades_are_track_parts() {
         "{items:?}"
     );
 }
+
+/// Gap slice Task 15: a media item's rename and removal, the song info
+/// and the click are items of their own, naming only what changed.
+#[test]
+fn media_song_info_and_click_are_items_of_their_own() {
+    use core_model::command::SettingsCmd;
+    use core_model::document::{ClickMode, ClickSettings, SongInfo};
+
+    let d = regions(&song(), 1, 2);
+    let media = MediaId(0);
+    assert_eq!(d.media()[&media].name, "a");
+
+    // A rename names the item as it was.
+    let renamed = run(
+        &d,
+        Command::Media(MediaCmd::Rename {
+            media,
+            name: "Lead".into(),
+        }),
+    );
+    assert_eq!(
+        describe(&d, &renamed),
+        vec![item("Media \"a\"", "renamed to \"Lead\"")]
+    );
+
+    // A removal counts the regions that used it (here deleted first), and
+    // an item nothing used is just "removed".
+    let events = d
+        .all_events()
+        .filter(|(_, e)| matches!(e.body, EventBody::AudioRegion { .. }))
+        .map(|(_, e)| e.id)
+        .collect::<Vec<_>>();
+    let gone = run(&d, Command::Event(EventCmd::Delete { events }));
+    let gone = run(
+        &gone,
+        Command::Media(MediaCmd::Remove {
+            media,
+            replacement: None,
+        }),
+    );
+    let items = describe(&d, &gone);
+    assert!(
+        items.contains(&item("Media \"a\"", "removed, with 2 regions")),
+        "{items:?}"
+    );
+    let unused = run(
+        &gone,
+        Command::Media(MediaCmd::Add {
+            path: "Media/b.caf".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            length_frames: 1,
+            content_hash: None,
+            name: Some("Spare".into()),
+            origin: None,
+        }),
+    );
+    let removed = run(
+        &unused,
+        Command::Media(MediaCmd::Remove {
+            media: MediaId(1),
+            replacement: None,
+        }),
+    );
+    assert_eq!(
+        describe(&unused, &removed),
+        vec![item("Media \"Spare\"", "removed")]
+    );
+
+    // Song info: the fields that changed, in the sheet's order.
+    let info = run(
+        &d,
+        Command::Settings(SettingsCmd::SetInfo {
+            info: SongInfo {
+                title: Some("Night Drive".into()),
+                original_artist: Some("Them".into()),
+                artist: Some("Us".into()),
+                ..SongInfo::default()
+            },
+        }),
+    );
+    assert_eq!(
+        describe(&d, &info),
+        vec![item(
+            "The song",
+            "song info changed (title, artist, original artist)"
+        )]
+    );
+    // Clearing one is a change of that field alone.
+    let cleared = run(
+        &info,
+        Command::Settings(SettingsCmd::SetInfo {
+            info: SongInfo {
+                title: Some("Night Drive".into()),
+                artist: Some("Us".into()),
+                ..SongInfo::default()
+            },
+        }),
+    );
+    assert_eq!(
+        describe(&info, &cleared),
+        vec![item("The song", "song info changed (original artist)")]
+    );
+
+    // The click: only what changed.
+    let click = |on: bool, level_db: f64, mode: ClickMode| {
+        Command::Settings(SettingsCmd::SetClick {
+            click: ClickSettings { on, level_db, mode },
+        })
+    };
+    let base = run(&d, click(false, -12.0, ClickMode::PlayAndRecord));
+    let all = run(&base, click(true, -6.0, ClickMode::RecordOnly));
+    assert_eq!(
+        describe(&all, &base),
+        vec![item(
+            "The song",
+            "click on → off, level −6.0 dB → −12.0 dB, mode record only → play and record"
+        )]
+    );
+    let level = run(&base, click(false, -30.0, ClickMode::PlayAndRecord));
+    assert_eq!(
+        describe(&base, &level),
+        vec![item("The song", "click level −12.0 dB → −30.0 dB")]
+    );
+    let on = run(&base, click(true, -12.0, ClickMode::PlayAndRecord));
+    assert_eq!(
+        describe(&base, &on),
+        vec![item("The song", "click off → on")]
+    );
+}

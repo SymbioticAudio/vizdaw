@@ -580,6 +580,35 @@ mod tests {
         );
     }
 
+    /// Gap slice Task 15: a media item and the song's own settings are
+    /// song-wide, so each of their items asks, a new one included.
+    #[test]
+    fn base_rule_asks_for_every_media_and_song_item() {
+        let it = |thing: &str, change: &str| ChangeItem {
+            thing: thing.into(),
+            change: change.into(),
+            co_producers: false,
+        };
+        assert_eq!(
+            base_rule(vec![
+                it("Media \"a.caf\"", "renamed to \"Lead\""),
+                it("Media \"b.caf\"", "added"),
+                it("The song", "song info changed (title)"),
+                it("The song", "added"),
+                it("Track 1, Media \"x\"", "added"),
+                it("Strip The song", "added"),
+            ]),
+            vec![
+                row("Media \"a.caf\"", "renamed to \"Lead\"", true),
+                row("Media \"b.caf\"", "added", true),
+                row("The song", "song info changed (title)", true),
+                row("The song", "added", true),
+                row("Track 1, Media \"x\"", "added", false),
+                row("Strip The song", "added", false),
+            ]
+        );
+    }
+
     /// Gap slice Task 13: a destination is song-wide, so each of its
     /// items asks, a new one included; no other kind of thing starts so.
     #[test]
