@@ -63,8 +63,8 @@ Roadmap: this is item 2 of the post-27.2.0 order (owner 2026-12-12), "MIDI effec
   - Input Quantize acts only on what is recorded, in both modes. In playback mode it quantises the dry recording, and it does nothing on playback or in Print. It never touches what you hear today, so this keeps that. *(my call)*
 - **Flipping the switch, or editing the chain, while playing** flushes the chain, ending every note it sounded.
   - **Stop and locate** flush too. Loop wrap flushes the chain at the wrap.
-  - **After a flush, the chain sees again any note already sounding at that point.** Playback re-sends notes that are sounding at the start point or the loop start. *(Builder: check how the renderer chases notes across a locate today, and do the same into the chain.)*
-- **Mute and solo** act on the chain's output, as they do on a lane today.
+  - **After a flush, the chain sees only notes that start at or after the new position.** The renderer chases no notes today, only bank, program, volume, pan and bend, so a note already sounding at a locate stays silent until its next start, as on any other track. Print follows the same rule at its range start. *(my call, after recon)*
+- **Mute and solo** silence the chain's output, as they do on a lane today. An "own" Euclidean on a muted or soloed-out lane is silent.
 
 ### The Euclidean effect
 
@@ -101,10 +101,11 @@ Roadmap: this is item 2 of the post-27.2.0 order (owner 2026-12-12), "MIDI effec
 - **If the output is empty**, Print says "Nothing to print in that range" and changes nothing.
 - **Print is offered only in playback mode.** In input mode the recorded notes already carry the effects, so printing would double them. The menu item is disabled, with a tooltip saying "Switch MIDI Effects to Playback to print". *(my call)*
 - **Range edges:**
-  - Notes already sounding at the range start are chased into the chain, as playback chases them.
+  - Only notes starting inside the range feed the chain, as playback does after a locate.
   - Output notes still sounding at the range end are cut at the range end.
-  - The output is **one region** on the new track spanning the range. Source regions and takes are not mirrored.
-- **What carries over:** the chain's output notes, controllers, pitch bend and per-note expression are printed. The new track copies the source lane's destination, MIDI channel and MPE settings, so it sounds the same.
+  - The output goes into the new track's take; MIDI has no regions. Source takes are not mirrored.
+- **What carries over:** the chain's output notes, controllers, pitch bend and per-note expression are printed. The new track copies the source lane's destination and MPE settings, so it sounds the same.
+- **Events with their own destination or channel override** skip the chain and play dry, in playback and in Print, because the chain's output goes to the lane's destination. *(my call, after recon)*
 - **Re-printing** adds another track, "<source> (printed 2)" and so on. A muted source stays muted. Earlier prints are never replaced. *(my call)*
 - **Several lanes:** Print acts on one MIDI lane, the one whose chain it is. The new track has one lane. The **source lane** is muted, not the whole track. *(my call)*
 
@@ -125,7 +126,7 @@ Roadmap: this is item 2 of the post-27.2.0 order (owner 2026-12-12), "MIDI effec
 └────────────────────────────────────────────────┘
 ```
 
-- The track header's existing MIDI-effects badge gains a "▶" mark in playback mode.
+- **Where it lives (after recon):** the per-effect popover stays as it is, on the mixer strip's MIDI FX section. The "Acts on" switch is a small Input / Playback toggle beside that section's heading, and the heading shows "MIDI FX ▶" in playback mode. "Print MIDI Effects…" goes in the track header's context menu and the Track menu. In input mode it reads "Print MIDI Effects… (needs Playback)" and is disabled; menus have no tooltips.
 
 ### Co-Producer
 
@@ -133,10 +134,15 @@ Roadmap: this is item 2 of the post-27.2.0 order (owner 2026-12-12), "MIDI effec
 - **New `track.print_midi_fx {seq, lane, range}`:**
   - The new track is an add.
   - Muting the source is a change, so it **asks on the composer's track** and is free on its own.
-  - The preview names the new track, the note count and the mute.
+  - The preview names the new track ("added") and the source's mute.
   - It goes through the shared translator path, so preview equals apply.
 - **Read-back:** the chain with `acts_on` and the Euclidean settings appears in the state Co-Producer already reads. Every value round-trips into its command.
 - **Manual-check rows** for each of the above.
+
+## File format
+
+- `acts_on` and the Euclidean kind bump the document format to version 15, with a no-op migration (house rule). Old songs open unchanged; saving writes version 15.
+- MIDI, DAWproject and AAF exports carry the dry notes. In playback mode the export report notes that MIDI effects were left out.
 
 ## Constraints
 
