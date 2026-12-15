@@ -4557,7 +4557,7 @@ impl Session {
                 .lock_inner()
                 .history
                 .last_modify()
-                .map(crate::modify::modify_row))
+                .and_then(crate::modify::modify_row))
         })
     }
 

@@ -2010,6 +2010,12 @@ const QUANTIZE_NOTES_PARAMS: &[ParamSpec] = &[
         required: false,
         help: "How far each note moves toward the grid, in percent (default 100).",
     },
+    ParamSpec {
+        name: "groove",
+        kind: ParamKind::Text,
+        required: false,
+        help: "A groove: 1 to 16 tick offsets, comma-separated (like \"0,20,0,-20\"); grid line k takes offset k modulo the count.",
+    },
 ];
 
 /// `modify.transpose_notes` (plan 8c Ruling 2).
@@ -2026,7 +2032,8 @@ const TRANSPOSE_NOTES_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-/// `modify.velocity_notes` (plan 8c Ruling 2).
+/// `modify.velocity_notes` (plan 8c Ruling 2; gap slice Task 9 adds
+/// `release`, `limit` and `compress`).
 const VELOCITY_NOTES_PARAMS: &[ParamSpec] = &[
     NOTE_TARGET_PARAMS[0],
     NOTE_TARGET_PARAMS[1],
@@ -2035,8 +2042,8 @@ const VELOCITY_NOTES_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "op",
         kind: ParamKind::Choice(&["set", "add", "scale"]),
-        required: true,
-        help: "set: every velocity to `amount`; add: `amount` to each; scale: each to `amount` percent.",
+        required: false,
+        help: "set: every velocity to `amount`; add: `amount` to each; scale: each to `amount` percent. Give `op` and `amount`, or `limit`, or `compress`.",
     },
     ParamSpec {
         name: "amount",
@@ -2044,8 +2051,112 @@ const VELOCITY_NOTES_PARAMS: &[ParamSpec] = &[
             min: -126,
             max: 400,
         },
-        required: true,
+        required: false,
         help: "set: 1 to 127; add: -126 to 126, not 0; scale: 10 to 400.",
+    },
+    ParamSpec {
+        name: "release",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "true: change the release velocities instead of the attack velocities.",
+    },
+    ParamSpec {
+        name: "limit",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Keep velocities inside \"min,max\" (1 to 127, min not above max), instead of `op` and `amount`.",
+    },
+    ParamSpec {
+        name: "compress",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Squeeze velocities into \"low,high\" (1 to 127, low not above high), the softest to low and the loudest to high, instead of `op` and `amount`.",
+    },
+];
+
+/// `modify.move_notes` (gap slice Task 9, H9).
+const MODIFY_MOVE_NOTES_PARAMS: &[ParamSpec] = &[
+    NOTE_TARGET_PARAMS[0],
+    NOTE_TARGET_PARAMS[1],
+    NOTE_TARGET_PARAMS[2],
+    NOTE_TARGET_PARAMS[3],
+    ParamSpec {
+        name: "ticks",
+        kind: ParamKind::Int {
+            min: -MAX_TICK,
+            max: MAX_TICK,
+        },
+        required: true,
+        help: "Ticks later (positive) or earlier (negative), 15360 to a quarter note, not 0.",
+    },
+];
+
+/// `modify.length_notes` (gap slice Task 9, H9).
+const MODIFY_LENGTH_NOTES_PARAMS: &[ParamSpec] = &[
+    NOTE_TARGET_PARAMS[0],
+    NOTE_TARGET_PARAMS[1],
+    NOTE_TARGET_PARAMS[2],
+    NOTE_TARGET_PARAMS[3],
+    ParamSpec {
+        name: "op",
+        kind: ParamKind::Choice(&["set", "add", "scale", "legato"]),
+        required: true,
+        help: "set: every length to `amount` ticks; add: `amount` ticks to each; scale: each to `amount` percent; legato: each note to the next one's start (no `amount`).",
+    },
+    ParamSpec {
+        name: "amount",
+        kind: ParamKind::Int {
+            min: -MAX_TICK,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "set: 1 to the largest tick; add: ticks, not 0; scale: 10 to 400; legato: leave out.",
+    },
+];
+
+/// `modify.humanize_notes` (gap slice Task 9, H9).
+const MODIFY_HUMANIZE_NOTES_PARAMS: &[ParamSpec] = &[
+    NOTE_TARGET_PARAMS[0],
+    NOTE_TARGET_PARAMS[1],
+    NOTE_TARGET_PARAMS[2],
+    NOTE_TARGET_PARAMS[3],
+    ParamSpec {
+        name: "timing_ticks",
+        kind: ParamKind::Int {
+            min: 0,
+            max: 15_360,
+        },
+        required: true,
+        help: "The most each note's start may move, earlier or later, in ticks (0 keeps the starts).",
+    },
+    ParamSpec {
+        name: "velocity",
+        kind: ParamKind::Int { min: 0, max: 127 },
+        required: true,
+        help: "The most each note's velocity may change, up or down, 0 to 127 (0 keeps them).",
+    },
+    ParamSpec {
+        name: "seed",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: false,
+        help: "A number that fixes the result: the same seed gives the same loosening (default 0).",
+    },
+];
+
+/// `modify.thin_notes` (gap slice Task 9, H9): deletes notes.
+const MODIFY_THIN_NOTES_PARAMS: &[ParamSpec] = &[
+    NOTE_TARGET_PARAMS[0],
+    NOTE_TARGET_PARAMS[1],
+    NOTE_TARGET_PARAMS[2],
+    NOTE_TARGET_PARAMS[3],
+    ParamSpec {
+        name: "keep_every",
+        kind: ParamKind::Int { min: 2, max: 64 },
+        required: false,
+        help: "Keep one note in this many on each track, by start, and delete the rest (default 2).",
     },
 ];
 
@@ -4640,6 +4751,39 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    // Gap slice Task 9 (H9): the rest of the explicit note family.
+    CommandSpec {
+        class: Class::Change,
+        params: MODIFY_MOVE_NOTES_PARAMS,
+        ..key_only(cmd("modify.move_notes", "Modify", "Move Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MODIFY_LENGTH_NOTES_PARAMS,
+        ..key_only(cmd(
+            "modify.length_notes",
+            "Modify",
+            "Change Note Length",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MODIFY_HUMANIZE_NOTES_PARAMS,
+        ..key_only(cmd(
+            "modify.humanize_notes",
+            "Modify",
+            "Humanize Notes",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MODIFY_THIN_NOTES_PARAMS,
+        ..key_only(cmd("modify.thin_notes", "Modify", "Thin Notes", None, true))
+    },
     // Plan 8c Ruling 4: markers; a rename or removal is previewable.
     CommandSpec {
         class: Class::Add,
@@ -5127,10 +5271,7 @@ fn chore_rules(
     id: &str,
     out: &mut [(String, ArgValue)],
 ) -> Result<(), ControlError> {
-    let note_chore = matches!(
-        id,
-        "modify.quantize_notes" | "modify.transpose_notes" | "modify.velocity_notes"
-    );
+    let note_chore = id.starts_with("modify.") && id.ends_with("_notes");
     if note_chore {
         if let Some(lanes) = text_arg(out, "lanes") {
             crate::co_producer::id_list(lanes).map_err(|m| p.error(format!("`lanes`: {m}")))?;
@@ -5145,7 +5286,66 @@ fn chore_rules(
     if id == "modify.transpose_notes" && int_arg(out, "semitones") == Some(0) {
         return Err(p.error("`semitones` must not be 0"));
     }
+    if id == "modify.quantize_notes"
+        && let Some(t) = text_arg(out, "groove")
+    {
+        let offsets =
+            crate::co_producer::whole_numbers(t).map_err(|m| p.error(format!("`groove`: {m}")))?;
+        if !(1..=16).contains(&offsets.len()) || offsets.iter().any(|o| o.abs() > 15_360) {
+            return Err(
+                p.error("`groove` is 1 to 16 offsets, each within 15360 ticks of its grid line")
+            );
+        }
+    }
+    if id == "modify.humanize_notes"
+        && int_arg(out, "timing_ticks") == Some(0)
+        && int_arg(out, "velocity") == Some(0)
+    {
+        return Err(p.error("give a `timing_ticks` or a `velocity` above 0"));
+    }
+    if id == "modify.move_notes" && int_arg(out, "ticks") == Some(0) {
+        return Err(p.error("`ticks` must not be 0"));
+    }
+    if id == "modify.length_notes" {
+        let amount = int_arg(out, "amount");
+        let ok = match (text_arg(out, "op"), amount) {
+            (Some("set"), Some(a)) => a >= 1,
+            (Some("add"), Some(a)) => a != 0,
+            (Some("scale"), Some(a)) => (10..=400).contains(&a),
+            (Some("legato"), None) => true,
+            _ => false,
+        };
+        if !ok {
+            return Err(p.error(
+                "`amount` must be 1 or more for set, not 0 for add, 10 to 400 for scale, and absent for legato",
+            ));
+        }
+    }
     if id == "modify.velocity_notes" {
+        let given = [
+            text_arg(out, "limit").is_some(),
+            text_arg(out, "compress").is_some(),
+            text_arg(out, "op").is_some() || int_arg(out, "amount").is_some(),
+        ];
+        if given.iter().filter(|g| **g).count() > 1 {
+            return Err(p.error("give `op` and `amount`, or `limit`, or `compress`, not more"));
+        }
+        for name in ["limit", "compress"] {
+            if let Some(t) = text_arg(out, name) {
+                let pair = crate::co_producer::whole_numbers(t)
+                    .map_err(|m| p.error(format!("`{name}`: {m}")))?;
+                match pair.as_slice() {
+                    [a, b] if (1..=127).contains(a) && (1..=127).contains(b) && a <= b => {}
+                    _ => {
+                        return Err(p.error(format!(
+                            "`{name}` is two velocities, 1 to 127, the first not above the second"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    if id == "modify.velocity_notes" && !out.iter().any(|(n, _)| n == "limit" || n == "compress") {
         let amount = int_arg(out, "amount").unwrap_or(0);
         let ok = match text_arg(out, "op") {
             Some("set") => (1..=127).contains(&amount),

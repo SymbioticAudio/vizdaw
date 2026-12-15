@@ -285,7 +285,7 @@ fn every_modify_row_round_trips() {
         ModifyRow::Delete,
     ];
     for m in all {
-        assert_eq!(modify_row(&modify(&m).unwrap()), m);
+        assert_eq!(modify_row(&modify(&m).unwrap()), Some(m));
     }
 }
 
@@ -329,35 +329,35 @@ fn every_condition_round_trips() {
 fn legacy_modifications_read_as_change_rows() {
     assert_eq!(
         modify_row(&Modify::Velocity(ValueOp::Add(-5))),
-        ModifyRow::Change {
+        Some(ModifyRow::Change {
             target: ValueTargetRow::Velocity,
             op: ChangeOpRow::Add,
             amount: AmountRow::Constant { value: -5 },
-        }
+        })
     );
     assert_eq!(
         modify_row(&Modify::Duration(DurationOp::ScalePercent(50))),
-        ModifyRow::Change {
+        Some(ModifyRow::Change {
             target: ValueTargetRow::Duration,
             op: ChangeOpRow::Scale,
             amount: AmountRow::Constant { value: 50 },
-        }
+        })
     );
     assert_eq!(
         modify_row(&Modify::Legato),
-        ModifyRow::Change {
+        Some(ModifyRow::Change {
             target: ValueTargetRow::Duration,
             op: ChangeOpRow::Legato,
             amount: AmountRow::Constant { value: 0 },
-        }
+        })
     );
     assert_eq!(
         modify_row(&Modify::ControllerValue(ValueOp::Set(9))),
-        ModifyRow::Change {
+        Some(ModifyRow::Change {
             target: ValueTargetRow::Value,
             op: ChangeOpRow::Set,
             amount: AmountRow::Constant { value: 9 },
-        }
+        })
     );
 }
 

@@ -139,7 +139,7 @@ fn line_rows_round_trip_and_bad_lines_are_refused() {
                 line: line(0, Q, 3, 4, shape.clone()),
             };
             let core = vizdaw_ffi::modify::modify(&row).unwrap();
-            assert_eq!(vizdaw_ffi::modify::modify_row(&core), row);
+            assert_eq!(vizdaw_ffi::modify::modify_row(&core), Some(row));
         }
     }
     let s = Session::new_demo().unwrap();
@@ -221,5 +221,5 @@ fn a_tempo_line_draws_ramps_in_the_selected_lanes_sequence() {
         unreachable!()
     };
     let core = vizdaw_ffi::modify::modify(&row).unwrap();
-    assert_eq!(vizdaw_ffi::modify::modify_row(&core), row);
+    assert_eq!(vizdaw_ffi::modify::modify_row(&core), Some(row));
 }

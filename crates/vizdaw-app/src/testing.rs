@@ -4764,6 +4764,9 @@ impl DocSession for FakeSession {
             "marker.remove" => Some("Remove Marker"),
             "transport.insert_tempo" => Some("Insert Tempo Change"),
             "transport.insert_meter" => Some("Insert Meter Change"),
+            "modify.move_notes" => Some("Move"),
+            "modify.humanize_notes" => Some("Humanize"),
+            "modify.thin_notes" => Some("Thin Notes"),
             _ => None,
         };
         match id.as_str() {

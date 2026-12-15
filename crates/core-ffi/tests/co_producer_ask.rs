@@ -72,6 +72,17 @@ fn velocity(seq: u64, lane: u64) -> Vec<PlannedRow> {
     )
 }
 
+fn explicit(
+    id: &str,
+    seq: u64,
+    lane: u64,
+    more: Vec<vizdaw_ffi::control::ControlArg>,
+) -> Vec<PlannedRow> {
+    let mut args = vec![int("seq", seq), text("lanes", &lane.to_string())];
+    args.extend(more);
+    planned(id, args)
+}
+
 fn delete(seq: u64, lane: u64) -> Vec<PlannedRow> {
     planned("track.delete", vec![int("seq", seq), int("lane", lane)])
 }
@@ -279,4 +290,107 @@ fn lane_settings_on_an_own_track_need_no_yes_and_on_a_composers_track_ask() {
         let p = preview(&s, plan);
         assert!(asks_all(&p), "{p:?}");
     }
+}
+
+#[test]
+fn moving_own_notes_by_modify_needs_no_yes() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let plans = [
+        explicit(
+            "modify.move_notes",
+            fx.seq,
+            fx.own_midi,
+            vec![int("ticks", 240)],
+        ),
+        explicit(
+            "modify.length_notes",
+            fx.seq,
+            fx.own_midi,
+            vec![text("op", "scale"), int("amount", 50)],
+        ),
+        explicit(
+            "modify.humanize_notes",
+            fx.seq,
+            fx.own_midi,
+            vec![int("timing_ticks", 40), int("velocity", 10), int("seed", 3)],
+        ),
+        explicit(
+            "modify.velocity_notes",
+            fx.seq,
+            fx.own_midi,
+            vec![flag("release", true), text("op", "set"), int("amount", 40)],
+        ),
+        explicit(
+            "modify.quantize_notes",
+            fx.seq,
+            fx.own_midi,
+            vec![text("grid", "1/16"), text("groove", "0,30")],
+        ),
+        explicit(
+            "modify.velocity_notes",
+            fx.seq,
+            fx.own_midi,
+            vec![text("limit", "5,20")],
+        ),
+        explicit(
+            "modify.velocity_notes",
+            fx.seq,
+            fx.own_midi,
+            vec![text("compress", "10,30")],
+        ),
+    ];
+    for plan in plans {
+        let id = plan[0].id.clone();
+        let p = preview(&s, plan);
+        assert!(!p.needs_yes, "{id}: {p:?}");
+        assert_eq!(p.items.len(), 1, "{id}: {p:?}");
+        assert!(p.items[0].change.contains("changed"), "{id}: {p:?}");
+        assert!(!p.items[0].composers_work, "{id}: {p:?}");
+    }
+    // The release velocity change is named.
+    let p = preview(
+        &s,
+        explicit(
+            "modify.velocity_notes",
+            fx.seq,
+            fx.own_midi,
+            vec![flag("release", true), text("op", "set"), int("amount", 40)],
+        ),
+    );
+    assert!(p.items[0].change.contains("release velocity"), "{p:?}");
+    // The same moves on the composer's track ask.
+    let p = preview(
+        &s,
+        explicit(
+            "modify.move_notes",
+            fx.seq,
+            fx.composers_midi,
+            vec![int("ticks", 240)],
+        ),
+    );
+    assert!(asks_all(&p), "{p:?}");
+}
+
+#[test]
+fn thinning_own_notes_asks() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let p = preview(
+        &s,
+        explicit(
+            "modify.thin_notes",
+            fx.seq,
+            fx.own_midi,
+            vec![int("keep_every", 2)],
+        ),
+    );
+    assert!(asks_all(&p), "{p:?}");
+    assert_eq!(p.items.len(), 1, "{p:?}");
+    assert_eq!(p.items[0].change, "4 notes → 2 notes");
+    let p = preview(
+        &s,
+        explicit("modify.thin_notes", fx.seq, fx.composers_midi, vec![]),
+    );
+    assert!(asks_all(&p), "{p:?}");
 }

@@ -847,9 +847,10 @@ fn legacy(target: ValueTargetRow, op: ValueOp) -> ModifyRow {
 }
 
 /// The row of a core modification; the legacy value variants read as
-/// `Change` rows (Plan Ruling 2).
-pub fn modify_row(m: &Modify) -> ModifyRow {
-    match m {
+/// `Change` rows (Plan Ruling 2). `None` for the note chores the panel has
+/// no form for (`Humanize` and `ThinNotes`, gap slice Task 9).
+pub fn modify_row(m: &Modify) -> Option<ModifyRow> {
+    Some(match m {
         Modify::Transpose(Transpose::Interval { semitones }) => ModifyRow::TransposeInterval {
             semitones: *semitones,
         },
@@ -920,7 +921,8 @@ pub fn modify_row(m: &Modify) -> ModifyRow {
             let (target, op, line) = crate::strip::line_change_row(c);
             ModifyRow::Line { target, op, line }
         }
-    }
+        Modify::Humanize { .. } | Modify::ThinNotes { .. } => return None,
+    })
 }
 
 /// The core template of a row; a blank name is refused.
@@ -946,7 +948,7 @@ pub fn template_row(name: &str, t: &ModifyTemplate) -> Option<ModifyTemplateRow>
         name: name.to_string(),
         rule,
         mode: mode_row(t.mode),
-        modify: t.modify.as_ref().map(modify_row),
+        modify: t.modify.as_ref().and_then(modify_row),
         to_copy: t.to_copy,
     })
 }

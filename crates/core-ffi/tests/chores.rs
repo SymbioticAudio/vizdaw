@@ -135,6 +135,13 @@ fn int(name: &str, value: i64) -> ControlArg {
     }
 }
 
+fn flag(name: &str, value: bool) -> ControlArg {
+    ControlArg {
+        name: name.into(),
+        value: ControlValue::Flag { value },
+    }
+}
+
 fn text(name: &str, value: &str) -> ControlArg {
     ControlArg {
         name: name.into(),
@@ -282,6 +289,385 @@ fn chores_build_the_right_commands() {
             .contains("There is already a marker \"Verse\" there."),
         "{twice}"
     );
+}
+
+#[test]
+fn modify_explicit_family_builds_the_right_commands() {
+    use core_model::modify::{Amount, ChangeOp, DurationOp, ValueTarget};
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _pkg, [a, _]) = saved(dir.path());
+    let seq = first_seq(&s);
+    let d = doc(&s);
+    let lanes = a.to_string();
+    let build = |id: &str, extra: Vec<ControlArg>| {
+        let mut args = vec![int("seq", seq as i64), text("lanes", &lanes)];
+        args.extend(extra);
+        command_for(&d, id, &arg_values(&args)).unwrap()
+    };
+    for id in [
+        "modify.move_notes",
+        "modify.length_notes",
+        "modify.humanize_notes",
+        "modify.thin_notes",
+    ] {
+        assert!(
+            CHORE_IDS.contains(&id) && PREVIEWABLE_CHORES.contains(&id),
+            "{id}"
+        );
+    }
+    let up = |v: u8| i64::from(upscale_velocity(v));
+    // move
+    assert_eq!(
+        build("modify.move_notes", vec![int("ticks", -240)]),
+        notes_cmd(seq, a, Modify::Move { delta: Tick(-240) })
+    );
+    // length: each op
+    assert_eq!(
+        build(
+            "modify.length_notes",
+            vec![text("op", "set"), int("amount", 960)]
+        ),
+        notes_cmd(seq, a, Modify::Duration(DurationOp::Set(Tick(960))))
+    );
+    assert_eq!(
+        build(
+            "modify.length_notes",
+            vec![text("op", "add"), int("amount", -120)]
+        ),
+        notes_cmd(
+            seq,
+            a,
+            Modify::Change {
+                target: ValueTarget::Duration,
+                op: ChangeOp::Add,
+                amount: Amount::Constant { value: -120 },
+            }
+        )
+    );
+    assert_eq!(
+        build(
+            "modify.length_notes",
+            vec![text("op", "scale"), int("amount", 50)]
+        ),
+        notes_cmd(seq, a, Modify::Duration(DurationOp::ScalePercent(50)))
+    );
+    assert_eq!(
+        build("modify.length_notes", vec![text("op", "legato")]),
+        notes_cmd(seq, a, Modify::Legato)
+    );
+    // humanize
+    assert_eq!(
+        build(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 30), int("velocity", 10), int("seed", 7)]
+        ),
+        notes_cmd(
+            seq,
+            a,
+            Modify::Humanize {
+                timing: Tick(30),
+                velocity: 10 << 9,
+                seed: 7,
+            }
+        )
+    );
+    assert_eq!(
+        build(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 0), int("velocity", 5)]
+        ),
+        notes_cmd(
+            seq,
+            a,
+            Modify::Humanize {
+                timing: Tick(0),
+                velocity: 5 << 9,
+                seed: 0,
+            }
+        )
+    );
+    // thin: the default keeps every second note
+    assert_eq!(
+        build("modify.thin_notes", vec![]),
+        notes_cmd(seq, a, Modify::ThinNotes { keep_every: 2 })
+    );
+    assert_eq!(
+        build("modify.thin_notes", vec![int("keep_every", 4)]),
+        notes_cmd(seq, a, Modify::ThinNotes { keep_every: 4 })
+    );
+    // quantize with a groove
+    assert_eq!(
+        build(
+            "modify.quantize_notes",
+            vec![
+                text("grid", "1/16"),
+                int("strength", 80),
+                text("groove", "0, 20,-20")
+            ]
+        ),
+        notes_cmd(
+            seq,
+            a,
+            Modify::Quantize(Quantize::Groove {
+                grid: Tick(3840),
+                offsets: vec![Tick(0), Tick(20), Tick(-20)],
+                strength: 80,
+            })
+        )
+    );
+    // velocity: release, limit, compress
+    let change = |target, op, value| {
+        notes_cmd(
+            seq,
+            a,
+            Modify::Change {
+                target,
+                op,
+                amount: Amount::Constant { value },
+            },
+        )
+    };
+    assert_eq!(
+        build(
+            "modify.velocity_notes",
+            vec![flag("release", true), text("op", "set"), int("amount", 64)]
+        ),
+        change(ValueTarget::ReleaseVelocity, ChangeOp::Set, up(64))
+    );
+    assert_eq!(
+        build(
+            "modify.velocity_notes",
+            vec![flag("release", true), text("op", "add"), int("amount", -10)]
+        ),
+        change(ValueTarget::ReleaseVelocity, ChangeOp::Add, -10 << 9)
+    );
+    assert_eq!(
+        build(
+            "modify.velocity_notes",
+            vec![
+                flag("release", true),
+                text("op", "scale"),
+                int("amount", 150)
+            ]
+        ),
+        change(ValueTarget::ReleaseVelocity, ChangeOp::Scale, 150)
+    );
+    assert_eq!(
+        build("modify.velocity_notes", vec![text("limit", "40,100")]),
+        change(
+            ValueTarget::Velocity,
+            ChangeOp::Limit {
+                min: up(40),
+                max: up(100)
+            },
+            0
+        )
+    );
+    assert_eq!(
+        build(
+            "modify.velocity_notes",
+            vec![flag("release", true), text("limit", "40,100")]
+        ),
+        change(
+            ValueTarget::ReleaseVelocity,
+            ChangeOp::Limit {
+                min: up(40),
+                max: up(100)
+            },
+            0
+        )
+    );
+    assert_eq!(
+        build("modify.velocity_notes", vec![text("compress", "50, 90")]),
+        change(
+            ValueTarget::Velocity,
+            ChangeOp::Compress {
+                low: up(50),
+                high: up(90)
+            },
+            0
+        )
+    );
+}
+
+#[test]
+fn modify_explicit_family_refuses_hostile_input() {
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _pkg, [a, _]) = saved(dir.path());
+    let seq = first_seq(&s) as i64;
+    let lanes = a.to_string();
+    // An audio track has no notes to change.
+    s.new_track(first_seq(&s), TrackKindRow::Audio, None)
+        .unwrap();
+    let audio = *lane_ids(&s).iter().max().unwrap();
+    assert_ne!(audio, a);
+    let before = s.debug_document_json();
+    let on = |id: &'static str, extra: Vec<ControlArg>| {
+        let mut args = vec![int("seq", seq), text("lanes", &lanes)];
+        args.extend(extra);
+        (id, args)
+    };
+    let mut cases = vec![
+        // unknown seq and lane, audio lane, for every new id
+        (
+            "modify.thin_notes",
+            vec![int("seq", 999), text("lanes", &lanes)],
+        ),
+        (
+            "modify.thin_notes",
+            vec![int("seq", seq), text("lanes", "999")],
+        ),
+        (
+            "modify.thin_notes",
+            vec![int("seq", seq), text("lanes", &audio.to_string())],
+        ),
+        (
+            "modify.move_notes",
+            vec![
+                int("seq", seq),
+                text("lanes", &audio.to_string()),
+                int("ticks", 10),
+            ],
+        ),
+        (
+            "modify.humanize_notes",
+            vec![
+                int("seq", 999),
+                text("lanes", &lanes),
+                int("timing_ticks", 10),
+                int("velocity", 0),
+            ],
+        ),
+        // move
+        on("modify.move_notes", vec![]),
+        on("modify.move_notes", vec![int("ticks", 0)]),
+        on("modify.move_notes", vec![int("ticks", i64::MAX)]),
+        on("modify.move_notes", vec![text("ticks", "10")]),
+        on("modify.move_notes", vec![int("ticks", -1_000_000)]),
+        // length
+        on(
+            "modify.length_notes",
+            vec![text("op", "x"), int("amount", 5)],
+        ),
+        on("modify.length_notes", vec![text("op", "set")]),
+        on(
+            "modify.length_notes",
+            vec![text("op", "set"), int("amount", 0)],
+        ),
+        on(
+            "modify.length_notes",
+            vec![text("op", "add"), int("amount", 0)],
+        ),
+        on(
+            "modify.length_notes",
+            vec![text("op", "scale"), int("amount", 9)],
+        ),
+        on(
+            "modify.length_notes",
+            vec![text("op", "scale"), int("amount", 401)],
+        ),
+        on(
+            "modify.length_notes",
+            vec![text("op", "legato"), int("amount", 5)],
+        ),
+        on("modify.length_notes", vec![int("amount", 5)]),
+        // humanize
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 0), int("velocity", 0)],
+        ),
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", -1), int("velocity", 5)],
+        ),
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 15_361), int("velocity", 5)],
+        ),
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 5), int("velocity", 128)],
+        ),
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 5), int("velocity", 5), int("seed", -1)],
+        ),
+        on("modify.humanize_notes", vec![int("velocity", 5)]),
+        // thin
+        on("modify.thin_notes", vec![int("keep_every", 0)]),
+        on("modify.thin_notes", vec![int("keep_every", 1)]),
+        on("modify.thin_notes", vec![int("keep_every", 65)]),
+        on("modify.thin_notes", vec![text("keep_every", "2")]),
+        // groove
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), text("groove", "a,b")],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), text("groove", "")],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), text("groove", "1,,2")],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), text("groove", "99999")],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![
+                text("grid", "1/16"),
+                text("groove", "1,".repeat(17).trim_end_matches(',')),
+            ],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), int("groove", 5)],
+        ),
+        // velocity: limit, compress, release
+        on("modify.velocity_notes", vec![text("limit", "100,40")]),
+        on("modify.velocity_notes", vec![text("limit", "0,100")]),
+        on("modify.velocity_notes", vec![text("limit", "40,128")]),
+        on("modify.velocity_notes", vec![text("limit", "40")]),
+        on("modify.velocity_notes", vec![text("limit", "40,50,60")]),
+        on("modify.velocity_notes", vec![text("limit", "a,b")]),
+        on("modify.velocity_notes", vec![text("compress", "90,40")]),
+        on("modify.velocity_notes", vec![text("compress", "1,200")]),
+        on(
+            "modify.velocity_notes",
+            vec![text("limit", "40,90"), text("compress", "40,90")],
+        ),
+        on(
+            "modify.velocity_notes",
+            vec![text("limit", "40,90"), text("op", "set"), int("amount", 64)],
+        ),
+        on(
+            "modify.velocity_notes",
+            vec![text("op", "set"), int("amount", 64), text("release", "yes")],
+        ),
+        on("modify.velocity_notes", vec![flag("release", true)]),
+        on(
+            "modify.velocity_notes",
+            vec![flag("release", true), text("op", "set"), int("amount", 0)],
+        ),
+        on("modify.velocity_notes", vec![]),
+    ];
+    // The same rules reach a plain run, with the id unknown too.
+    cases.push((
+        "modify.nudge_notes",
+        vec![int("seq", seq), text("lanes", &lanes)],
+    ));
+    for (id, args) in cases {
+        match s.run_chore(id.into(), args.clone()) {
+            Err(VizError::Model { .. }) => {}
+            other => panic!("{id} {args:?}: {other:?}"),
+        }
+        assert_eq!(s.debug_document_json(), before, "{id} {args:?}");
+    }
 }
 
 /// One Co-Producer call that takes `token` for `plan` and runs it.

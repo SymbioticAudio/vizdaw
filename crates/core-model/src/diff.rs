@@ -510,12 +510,12 @@ fn notes(l: &Lane) -> BTreeMap<EventId, &Event> {
 
 /// Ruling 5: "N notes changed (start, pitch, velocity, length)" for the
 /// notes of both versions whose values differ, naming only the values
-/// that do (gap slice Task 8 adds mute and channel); empty when none
+/// that do (gap slice Task 8 adds mute and channel, Task 9 release velocity); empty when none
 /// differ.
 fn changed_notes(before: &Lane, after: &Lane) -> String {
     let after_notes = notes(after);
     let mut n = 0;
-    let mut what = [false; 6];
+    let mut what = [false; 7];
     for (id, b) in notes(before) {
         let Some(a) = after_notes.get(&id) else {
             continue;
@@ -524,12 +524,14 @@ fn changed_notes(before: &Lane, after: &Lane) -> String {
             EventBody::Note {
                 pitch: p0,
                 velocity: v0,
+                release_velocity: r0,
                 duration: d0,
                 ..
             },
             EventBody::Note {
                 pitch: p1,
                 velocity: v1,
+                release_velocity: r1,
                 duration: d1,
                 ..
             },
@@ -544,6 +546,7 @@ fn changed_notes(before: &Lane, after: &Lane) -> String {
             d0 != d1,
             b.mute != a.mute,
             b.group_channel != a.group_channel,
+            r0 != r1,
         ];
         if diffs.iter().any(|d| *d) {
             n += 1;
@@ -555,11 +558,19 @@ fn changed_notes(before: &Lane, after: &Lane) -> String {
     if n == 0 {
         return String::new();
     }
-    let names: Vec<&str> = ["start", "pitch", "velocity", "length", "mute", "channel"]
-        .into_iter()
-        .zip(what)
-        .filter_map(|(name, d)| d.then_some(name))
-        .collect();
+    let names: Vec<&str> = [
+        "start",
+        "pitch",
+        "velocity",
+        "length",
+        "mute",
+        "channel",
+        "release velocity",
+    ]
+    .into_iter()
+    .zip(what)
+    .filter_map(|(name, d)| d.then_some(name))
+    .collect();
     format!(
         "{} changed ({})",
         count(n, "note", "notes"),

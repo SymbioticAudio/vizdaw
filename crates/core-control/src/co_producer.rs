@@ -41,7 +41,9 @@ use std::path::{Component, Path, PathBuf};
 /// `region.delete` and `region.set_fades`); gap slice Task 8 adds the MIDI
 /// writes (`midi.write_notes`, `midi.delete_notes`, `midi.move_notes`,
 /// `midi.set_notes` and `midi.write_controller`) and `file.import_midi`
-/// onto a track (its `lane` form; see its [`TARGETS`] row).
+/// onto a track (its `lane` form; see its [`TARGETS`] row); gap slice Task 9
+/// adds the explicit note family (`modify.move_notes`, `modify.length_notes`,
+/// `modify.humanize_notes` and `modify.thin_notes`).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -49,6 +51,10 @@ pub const TRANSLATED: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
     "marker.rename",
     "marker.remove",
     "mixer.new_bus",
@@ -421,6 +427,25 @@ pub const TARGETS: &[Target] = &[
         message: TRACK_MESSAGE,
     },
 ];
+
+/// "0,20,-20": whole numbers, comma-separated, spaces around each allowed;
+/// the message names the rule broken (gap slice Task 9's `groove`, `limit`
+/// and `compress`).
+pub fn whole_numbers(text: &str) -> Result<Vec<i64>, String> {
+    text.split(',')
+        .map(|part| {
+            let part = part.trim();
+            let digits = part.strip_prefix('-').unwrap_or(part);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!(
+                    "{part:?} is not a whole number: give whole numbers, comma-separated"
+                ));
+            }
+            part.parse::<i64>()
+                .map_err(|_| format!("{part:?} is too large"))
+        })
+        .collect()
+}
 
 /// The most IDs in one [`id_list`] (plan 8c Rulings 1 and 2).
 pub const MAX_IDS: usize = 64;

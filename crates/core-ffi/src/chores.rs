@@ -18,18 +18,24 @@ use core_model::command::{Command, SequenceCmd};
 use core_model::document::Document;
 use core_model::ids::{LaneId, SeqId, StripId};
 use core_model::meter::{Meter, MeterEntry, MeterMap};
-use core_model::modify::{Modify, Quantize, Transpose, ValueOp};
+use core_model::modify::{
+    Amount, ChangeOp, DurationOp, Modify, Quantize, Transpose, ValueOp, ValueTarget,
+};
 use core_model::sequence::Marker;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::Tick;
 use std::path::Path;
 
-/// The eight chores: three note chores, the marker commands, then Insert
+/// The twelve chores: seven note chores (gap slice Task 9 adds four), the marker commands, then Insert
 /// Tempo Change and Insert Meter Change (slice s88 Task 10b).
 pub const CHORE_IDS: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
     "marker.add",
     "marker.rename",
     "marker.remove",
@@ -42,6 +48,10 @@ pub const PREVIEWABLE_CHORES: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
     "marker.rename",
     "marker.remove",
     "transport.insert_tempo",
@@ -76,6 +86,49 @@ fn need_text<'a>(
         _ => Err(bad(format!("{id}: give `{name}` as text"))),
     }
 }
+
+fn flag(id: &str, args: &[(String, ArgValue)], name: &str) -> Result<bool, VizError> {
+    match args.iter().find(|(n, _)| n == name) {
+        None => Ok(false),
+        Some((_, ArgValue::Flag(f))) => Ok(*f),
+        Some(_) => Err(bad(format!("{id}: `{name}` is true or false"))),
+    }
+}
+
+fn opt_text<'a>(
+    id: &str,
+    args: &'a [(String, ArgValue)],
+    name: &str,
+) -> Result<Option<&'a str>, VizError> {
+    match args.iter().find(|(n, _)| n == name) {
+        None => Ok(None),
+        Some((_, ArgValue::Text(t))) => Ok(Some(t)),
+        Some(_) => Err(bad(format!("{id}: give `{name}` as text"))),
+    }
+}
+
+/// `limit` or `compress`: two velocities "a,b", 1 to 127, `a` not above
+/// `b`, on the 16-bit scale.
+fn velocity_pair(id: &str, name: &str, text: &str) -> Result<(i64, i64), VizError> {
+    let pair = core_control::co_producer::whole_numbers(text)
+        .map_err(|m| bad(format!("{id}: `{name}`: {m}")))?;
+    match pair.as_slice() {
+        [a, b] if (1..=127).contains(a) && (1..=127).contains(b) && a <= b => {
+            let up = |v: i64| {
+                i64::from(crate::input::upscale_velocity(
+                    u8::try_from(v).unwrap_or(127),
+                ))
+            };
+            Ok((up(*a), up(*b)))
+        }
+        _ => Err(bad(format!(
+            "{id}: `{name}` is two velocities, 1 to 127, the first not above the second"
+        ))),
+    }
+}
+
+/// The largest tick amount, as the registry's.
+const MAX_TICK: i64 = 1 << 40;
 
 fn out_of_range(id: &str, name: &str) -> VizError {
     bad(format!("{id}: `{name}` is out of range"))
@@ -125,10 +178,80 @@ fn note_modify(id: &str, args: &[(String, ArgValue)]) -> Result<Modify, VizError
                 .ok()
                 .filter(|s| (1..=100).contains(s))
                 .ok_or_else(|| out_of_range(id, "strength"))?;
-            Ok(Modify::Quantize(Quantize::Grid {
+            let Some(groove) = opt_text(id, args, "groove")? else {
+                return Ok(Modify::Quantize(Quantize::Grid {
+                    grid: Tick(ticks),
+                    strength,
+                }));
+            };
+            let offsets = core_control::co_producer::whole_numbers(groove)
+                .map_err(|m| bad(format!("{id}: `groove`: {m}")))?;
+            if !(1..=16).contains(&offsets.len()) || offsets.iter().any(|o| o.abs() > 15_360) {
+                return Err(out_of_range(id, "groove"));
+            }
+            Ok(Modify::Quantize(Quantize::Groove {
                 grid: Tick(ticks),
+                offsets: offsets.into_iter().map(Tick).collect(),
                 strength,
             }))
+        }
+        "modify.move_notes" => {
+            let ticks = need_int(id, args, "ticks")?;
+            if ticks == 0 || ticks.abs() > MAX_TICK {
+                return Err(out_of_range(id, "ticks"));
+            }
+            Ok(Modify::Move { delta: Tick(ticks) })
+        }
+        "modify.length_notes" => {
+            let amount = int(id, args, "amount")?;
+            let op = need_text(id, args, "op")?;
+            match (op, amount) {
+                ("legato", None) => Ok(Modify::Legato),
+                ("legato", Some(_)) => Err(bad(format!("{id}: legato takes no `amount`"))),
+                ("set" | "add" | "scale", None) => Err(bad(format!("{id}: give `amount`"))),
+                ("set", Some(a)) if (1..=MAX_TICK).contains(&a) => {
+                    Ok(Modify::Duration(DurationOp::Set(Tick(a))))
+                }
+                ("add", Some(a)) if a != 0 && a.abs() <= MAX_TICK => Ok(Modify::Change {
+                    target: ValueTarget::Duration,
+                    op: ChangeOp::Add,
+                    amount: Amount::Constant { value: a },
+                }),
+                ("scale", Some(a)) if (10..=400).contains(&a) => Ok(Modify::Duration(
+                    DurationOp::ScalePercent(u32::try_from(a).unwrap_or(100)),
+                )),
+                ("set" | "add" | "scale", Some(_)) => Err(out_of_range(id, "amount")),
+                _ => Err(bad(format!("{id}: `op` is set, add, scale or legato"))),
+            }
+        }
+        "modify.humanize_notes" => {
+            let timing = need_int(id, args, "timing_ticks")?;
+            let velocity = need_int(id, args, "velocity")?;
+            let seed = int(id, args, "seed")?.unwrap_or(0);
+            if !(0..=15_360).contains(&timing) {
+                return Err(out_of_range(id, "timing_ticks"));
+            }
+            if !(0..=127).contains(&velocity) {
+                return Err(out_of_range(id, "velocity"));
+            }
+            if timing == 0 && velocity == 0 {
+                return Err(bad(format!(
+                    "{id}: give a `timing_ticks` or a `velocity` above 0"
+                )));
+            }
+            Ok(Modify::Humanize {
+                timing: Tick(timing),
+                velocity: u16::try_from(velocity << 9).unwrap_or(u16::MAX),
+                seed: u64::try_from(seed).map_err(|_| out_of_range(id, "seed"))?,
+            })
+        }
+        "modify.thin_notes" => {
+            let keep_every = int(id, args, "keep_every")?.unwrap_or(2);
+            let keep_every = u32::try_from(keep_every)
+                .ok()
+                .filter(|k| (2..=64).contains(k))
+                .ok_or_else(|| out_of_range(id, "keep_every"))?;
+            Ok(Modify::ThinNotes { keep_every })
         }
         "modify.transpose_notes" => {
             let semitones = i8::try_from(need_int(id, args, "semitones")?)
@@ -138,7 +261,67 @@ fn note_modify(id: &str, args: &[(String, ArgValue)]) -> Result<Modify, VizError
             Ok(Modify::Transpose(Transpose::Interval { semitones }))
         }
         _ => {
+            let release = flag(id, args, "release")?;
+            let target = if release {
+                ValueTarget::ReleaseVelocity
+            } else {
+                ValueTarget::Velocity
+            };
+            let limit = opt_text(id, args, "limit")?;
+            let compress = opt_text(id, args, "compress")?;
+            let explicit =
+                int(id, args, "amount")?.is_some() || opt_text(id, args, "op")?.is_some();
+            if [limit.is_some(), compress.is_some(), explicit]
+                .iter()
+                .filter(|g| **g)
+                .count()
+                > 1
+            {
+                return Err(bad(format!(
+                    "{id}: give `op` and `amount`, or `limit`, or `compress`, not more"
+                )));
+            }
+            let change = |op| Modify::Change {
+                target,
+                op,
+                amount: Amount::Constant { value: 0 },
+            };
+            if let Some(t) = limit {
+                let (min, max) = velocity_pair(id, "limit", t)?;
+                return Ok(change(ChangeOp::Limit { min, max }));
+            }
+            if let Some(t) = compress {
+                let (low, high) = velocity_pair(id, "compress", t)?;
+                return Ok(change(ChangeOp::Compress { low, high }));
+            }
             let amount = need_int(id, args, "amount")?;
+            if release {
+                let (op, value) = match need_text(id, args, "op")? {
+                    "set" => (
+                        ChangeOp::Set,
+                        u8::try_from(amount)
+                            .ok()
+                            .filter(|a| (1..=127).contains(a))
+                            .map(|a| i64::from(crate::input::upscale_velocity(a))),
+                    ),
+                    "add" => (
+                        ChangeOp::Add,
+                        ((-126..=126).contains(&amount) && amount != 0).then_some(amount << 9),
+                    ),
+                    "scale" => (
+                        ChangeOp::Scale,
+                        (10..=400).contains(&amount).then_some(amount),
+                    ),
+                    _ => return Err(bad(format!("{id}: `op` is set, add or scale"))),
+                };
+                return Ok(Modify::Change {
+                    target,
+                    op,
+                    amount: Amount::Constant {
+                        value: value.ok_or_else(|| out_of_range(id, "amount"))?,
+                    },
+                });
+            }
             let op = match need_text(id, args, "op")? {
                 "set" => u8::try_from(amount)
                     .ok()

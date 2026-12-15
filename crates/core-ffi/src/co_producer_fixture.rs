@@ -451,6 +451,20 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             "modify.velocity_notes",
             notes(vec![text("op", "set"), int("amount", 90)]),
         ),
+        one("modify.move_notes", notes(vec![int("ticks", 240)])),
+        one(
+            "modify.length_notes",
+            notes(vec![text("op", "scale"), int("amount", 50)]),
+        ),
+        one(
+            "modify.humanize_notes",
+            notes(vec![
+                int("timing_ticks", 30),
+                int("velocity", 8),
+                int("seed", 5),
+            ]),
+        ),
+        one("modify.thin_notes", notes(vec![int("keep_every", 2)])),
         one(
             "marker.rename",
             vec![seq.clone(), int("index", 1), text("name", "Chorus")],

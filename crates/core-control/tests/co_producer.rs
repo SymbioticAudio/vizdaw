@@ -246,8 +246,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        265 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller"
+        269 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -1764,6 +1764,10 @@ const NOTE_CHORES: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
 ];
 
 #[test]
@@ -1780,6 +1784,10 @@ fn chore_commands_have_their_class() {
         ("modify.quantize_notes", "Modify", "Quantize Notes"),
         ("modify.transpose_notes", "Modify", "Transpose Notes"),
         ("modify.velocity_notes", "Modify", "Change Velocity"),
+        ("modify.move_notes", "Modify", "Move Notes"),
+        ("modify.length_notes", "Modify", "Change Note Length"),
+        ("modify.humanize_notes", "Modify", "Humanize Notes"),
+        ("modify.thin_notes", "Modify", "Thin Notes"),
         ("marker.add", "Transport", "Add Marker"),
         ("marker.rename", "Transport", "Rename Marker"),
         ("marker.remove", "Transport", "Remove Marker"),
@@ -1953,10 +1961,18 @@ fn note_chores_refuse_hostile_input() {
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
         .join(",");
+    let mv = json!({"seq": 1, "lanes": "1", "ticks": 240});
+    let length = json!({"seq": 1, "lanes": "1", "op": "set", "amount": 480});
+    let humanize = json!({"seq": 1, "lanes": "1", "timing_ticks": 20, "velocity": 5});
+    let thin = json!({"seq": 1, "lanes": "1"});
     for (id, base) in [
         ("modify.quantize_notes", &quantize),
         ("modify.transpose_notes", &transpose),
         ("modify.velocity_notes", &velocity),
+        ("modify.move_notes", &mv),
+        ("modify.length_notes", &length),
+        ("modify.humanize_notes", &humanize),
+        ("modify.thin_notes", &thin),
     ] {
         let mut cases = vec![];
         for lanes in [
@@ -2010,6 +2026,64 @@ fn note_chores_refuse_hostile_input() {
             with(&transpose, "semitones", json!(-49)),
             with(&transpose, "semitones", Value::Null),
             with(&transpose, "semitones", json!(1.5)),
+        ],
+    );
+    all_invalid(
+        "modify.quantize_notes",
+        &[
+            with(&quantize, "groove", json!("a,b")),
+            with(&quantize, "groove", json!("")),
+            with(&quantize, "groove", json!("99999")),
+            with(&quantize, "groove", json!(5)),
+        ],
+    );
+    all_invalid(
+        "modify.move_notes",
+        &[
+            with(&mv, "ticks", json!(0)),
+            with(&mv, "ticks", Value::Null),
+            with(&mv, "ticks", json!(i64::MAX)),
+        ],
+    );
+    all_invalid(
+        "modify.length_notes",
+        &[
+            with(&length, "op", json!("x")),
+            with(&length, "amount", json!(0)),
+            with(&length, "amount", Value::Null),
+            with(&with(&length, "op", json!("scale")), "amount", json!(9)),
+            with(&with(&length, "op", json!("legato")), "amount", json!(5)),
+        ],
+    );
+    all_invalid(
+        "modify.humanize_notes",
+        &[
+            with(&humanize, "timing_ticks", json!(15361)),
+            with(&humanize, "velocity", json!(128)),
+            with(
+                &with(&humanize, "timing_ticks", json!(0)),
+                "velocity",
+                json!(0),
+            ),
+            with(&humanize, "seed", json!(-1)),
+        ],
+    );
+    all_invalid(
+        "modify.thin_notes",
+        &[
+            with(&thin, "keep_every", json!(0)),
+            with(&thin, "keep_every", json!(1)),
+            with(&thin, "keep_every", json!(65)),
+        ],
+    );
+    all_invalid(
+        "modify.velocity_notes",
+        &[
+            with(&velocity, "limit", json!("40,90")),
+            with(&with(&velocity, "op", Value::Null), "limit", json!("90,40")),
+            with(&with(&velocity, "op", Value::Null), "limit", json!("0,90")),
+            with(&with(&velocity, "op", Value::Null), "compress", json!("40")),
+            with(&with(&velocity, "op", Value::Null), "release", json!("yes")),
         ],
     );
     let op = |o: &str, a: i64| with(&with(&velocity, "op", json!(o)), "amount", json!(a));
@@ -2957,8 +3031,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        66,
-        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track"
+        70,
+        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]
