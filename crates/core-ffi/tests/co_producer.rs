@@ -1551,6 +1551,7 @@ fn marks_reach_the_rows_and_state() {
         markers: vec![],
         loop_range: None,
         destinations: vec![],
+        read: Default::default(),
         alert: None,
     });
     let l = v["lanes"].as_array().unwrap();
@@ -1874,4 +1875,17 @@ fn inserting_tempo_and_meter_previews_what_runs() {
         "transport.insert_tempo: name the sequence's `seq` and the `tick`"
     );
     s.close().unwrap();
+}
+
+#[test]
+fn the_table_is_the_gates_translated_list() {
+    use std::collections::BTreeSet;
+    let ids: Vec<&str> = vizdaw_ffi::translate::TABLE.iter().map(|e| e.id).collect();
+    let set: BTreeSet<&str> = ids.iter().copied().collect();
+    assert_eq!(set.len(), ids.len(), "an id twice");
+    let want: BTreeSet<&str> = core_control::co_producer::TRANSLATED
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(set, want);
 }

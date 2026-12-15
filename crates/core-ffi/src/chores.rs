@@ -1,5 +1,6 @@
 //! Co-Producer's note chores and markers (plan 8c Task 2; Rulings 2 and
-//! 4), and Insert Tempo and Meter Change (slice s88 Task 10b): the
+//! 4), Insert Tempo and Meter Change (slice s88 Task 10b), and the tempo,
+//! meter and marker edits (gap slice Task 11): the
 //! core-model command each of [`CHORE_IDS`] builds from its
 //! registry arguments. The preview (`co_producer::preview_items`) and the
 //! apply (`Session::run_chore`) both build through [`command_for`], so
@@ -18,23 +19,35 @@ use core_model::command::{Command, SequenceCmd};
 use core_model::document::Document;
 use core_model::ids::{LaneId, SeqId, StripId};
 use core_model::meter::{Meter, MeterEntry, MeterMap};
-use core_model::modify::{Modify, Quantize, Transpose, ValueOp};
+use core_model::modify::{
+    Amount, ChangeOp, DurationOp, Modify, Quantize, Transpose, ValueOp, ValueTarget,
+};
 use core_model::sequence::Marker;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::Tick;
 use std::path::Path;
 
-/// The eight chores: three note chores, the marker commands, then Insert
-/// Tempo Change and Insert Meter Change (slice s88 Task 10b).
+/// The seventeen chores: seven note chores (gap slice Task 9 adds four), the marker commands, then Insert
+/// Tempo Change and Insert Meter Change (slice s88 Task 10b), then the
+/// tempo, meter and marker edits (gap slice Task 11).
 pub const CHORE_IDS: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
     "marker.add",
     "marker.rename",
     "marker.remove",
     "transport.insert_tempo",
     "transport.insert_meter",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "transport.remove_tempo",
+    "transport.remove_meter",
+    "marker.move",
 ];
 
 /// The chores a preview can list (all but `marker.add`, which only adds).
@@ -42,10 +55,30 @@ pub const PREVIEWABLE_CHORES: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
     "marker.rename",
     "marker.remove",
     "transport.insert_tempo",
     "transport.insert_meter",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "transport.remove_tempo",
+    "transport.remove_meter",
+    "marker.move",
+];
+
+/// The chores that change a tempo or meter map: each waits for Stop
+/// while recording (slice s88 final review I1; gap slice Task 11).
+pub const MAP_CHORES: &[&str] = &[
+    "transport.insert_tempo",
+    "transport.insert_meter",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "transport.remove_tempo",
+    "transport.remove_meter",
 ];
 
 fn bad(message: impl Into<String>) -> VizError {
@@ -76,6 +109,49 @@ fn need_text<'a>(
         _ => Err(bad(format!("{id}: give `{name}` as text"))),
     }
 }
+
+fn flag(id: &str, args: &[(String, ArgValue)], name: &str) -> Result<bool, VizError> {
+    match args.iter().find(|(n, _)| n == name) {
+        None => Ok(false),
+        Some((_, ArgValue::Flag(f))) => Ok(*f),
+        Some(_) => Err(bad(format!("{id}: `{name}` is true or false"))),
+    }
+}
+
+fn opt_text<'a>(
+    id: &str,
+    args: &'a [(String, ArgValue)],
+    name: &str,
+) -> Result<Option<&'a str>, VizError> {
+    match args.iter().find(|(n, _)| n == name) {
+        None => Ok(None),
+        Some((_, ArgValue::Text(t))) => Ok(Some(t)),
+        Some(_) => Err(bad(format!("{id}: give `{name}` as text"))),
+    }
+}
+
+/// `limit` or `compress`: two velocities "a,b", 1 to 127, `a` not above
+/// `b`, on the 16-bit scale.
+fn velocity_pair(id: &str, name: &str, text: &str) -> Result<(i64, i64), VizError> {
+    let pair = core_control::co_producer::whole_numbers(text)
+        .map_err(|m| bad(format!("{id}: `{name}`: {m}")))?;
+    match pair.as_slice() {
+        [a, b] if (1..=127).contains(a) && (1..=127).contains(b) && a <= b => {
+            let up = |v: i64| {
+                i64::from(crate::input::upscale_velocity(
+                    u8::try_from(v).unwrap_or(127),
+                ))
+            };
+            Ok((up(*a), up(*b)))
+        }
+        _ => Err(bad(format!(
+            "{id}: `{name}` is two velocities, 1 to 127, the first not above the second"
+        ))),
+    }
+}
+
+/// The largest tick amount, as the registry's.
+const MAX_TICK: i64 = 1 << 40;
 
 fn out_of_range(id: &str, name: &str) -> VizError {
     bad(format!("{id}: `{name}` is out of range"))
@@ -111,7 +187,7 @@ fn target(id: &str, args: &[(String, ArgValue)]) -> Result<Target, VizError> {
     Ok((lanes, range))
 }
 
-fn note_modify(id: &str, args: &[(String, ArgValue)]) -> Result<Modify, VizError> {
+fn note_modify(id: &str, args: &[(String, ArgValue)], floor: Tick) -> Result<Modify, VizError> {
     match id {
         "modify.quantize_notes" => {
             let grid = need_text(id, args, "grid")?;
@@ -125,10 +201,81 @@ fn note_modify(id: &str, args: &[(String, ArgValue)]) -> Result<Modify, VizError
                 .ok()
                 .filter(|s| (1..=100).contains(s))
                 .ok_or_else(|| out_of_range(id, "strength"))?;
-            Ok(Modify::Quantize(Quantize::Grid {
+            let Some(groove) = opt_text(id, args, "groove")? else {
+                return Ok(Modify::Quantize(Quantize::Grid {
+                    grid: Tick(ticks),
+                    strength,
+                }));
+            };
+            let offsets = core_control::co_producer::whole_numbers(groove)
+                .map_err(|m| bad(format!("{id}: `groove`: {m}")))?;
+            if !(1..=16).contains(&offsets.len()) || offsets.iter().any(|o| o.abs() > 15_360) {
+                return Err(out_of_range(id, "groove"));
+            }
+            Ok(Modify::Quantize(Quantize::Groove {
                 grid: Tick(ticks),
+                offsets: offsets.into_iter().map(Tick).collect(),
                 strength,
             }))
+        }
+        "modify.move_notes" => {
+            let ticks = need_int(id, args, "ticks")?;
+            if ticks == 0 || ticks.abs() > MAX_TICK {
+                return Err(out_of_range(id, "ticks"));
+            }
+            Ok(Modify::Move { delta: Tick(ticks) })
+        }
+        "modify.length_notes" => {
+            let amount = int(id, args, "amount")?;
+            let op = need_text(id, args, "op")?;
+            match (op, amount) {
+                ("legato", None) => Ok(Modify::Legato),
+                ("legato", Some(_)) => Err(bad(format!("{id}: legato takes no `amount`"))),
+                ("set" | "add" | "scale", None) => Err(bad(format!("{id}: give `amount`"))),
+                ("set", Some(a)) if (1..=MAX_TICK).contains(&a) => {
+                    Ok(Modify::Duration(DurationOp::Set(Tick(a))))
+                }
+                ("add", Some(a)) if a != 0 && a.abs() <= MAX_TICK => Ok(Modify::Change {
+                    target: ValueTarget::Duration,
+                    op: ChangeOp::Add,
+                    amount: Amount::Constant { value: a },
+                }),
+                ("scale", Some(a)) if (10..=400).contains(&a) => Ok(Modify::Duration(
+                    DurationOp::ScalePercent(u32::try_from(a).unwrap_or(100)),
+                )),
+                ("set" | "add" | "scale", Some(_)) => Err(out_of_range(id, "amount")),
+                _ => Err(bad(format!("{id}: `op` is set, add, scale or legato"))),
+            }
+        }
+        "modify.humanize_notes" => {
+            let timing = need_int(id, args, "timing_ticks")?;
+            let velocity = need_int(id, args, "velocity")?;
+            let seed = int(id, args, "seed")?.unwrap_or(0);
+            if !(0..=15_360).contains(&timing) {
+                return Err(out_of_range(id, "timing_ticks"));
+            }
+            if !(0..=127).contains(&velocity) {
+                return Err(out_of_range(id, "velocity"));
+            }
+            if timing == 0 && velocity == 0 {
+                return Err(bad(format!(
+                    "{id}: give a `timing_ticks` or a `velocity` above 0"
+                )));
+            }
+            Ok(Modify::Humanize {
+                timing: Tick(timing),
+                velocity: u16::try_from(velocity << 9).unwrap_or(u16::MAX),
+                seed: u64::try_from(seed).map_err(|_| out_of_range(id, "seed"))?,
+                floor,
+            })
+        }
+        "modify.thin_notes" => {
+            let keep_every = int(id, args, "keep_every")?.unwrap_or(2);
+            let keep_every = u32::try_from(keep_every)
+                .ok()
+                .filter(|k| (2..=64).contains(k))
+                .ok_or_else(|| out_of_range(id, "keep_every"))?;
+            Ok(Modify::ThinNotes { keep_every })
         }
         "modify.transpose_notes" => {
             let semitones = i8::try_from(need_int(id, args, "semitones")?)
@@ -138,7 +285,67 @@ fn note_modify(id: &str, args: &[(String, ArgValue)]) -> Result<Modify, VizError
             Ok(Modify::Transpose(Transpose::Interval { semitones }))
         }
         _ => {
+            let release = flag(id, args, "release")?;
+            let target = if release {
+                ValueTarget::ReleaseVelocity
+            } else {
+                ValueTarget::Velocity
+            };
+            let limit = opt_text(id, args, "limit")?;
+            let compress = opt_text(id, args, "compress")?;
+            let explicit =
+                int(id, args, "amount")?.is_some() || opt_text(id, args, "op")?.is_some();
+            if [limit.is_some(), compress.is_some(), explicit]
+                .iter()
+                .filter(|g| **g)
+                .count()
+                > 1
+            {
+                return Err(bad(format!(
+                    "{id}: give `op` and `amount`, or `limit`, or `compress`, not more"
+                )));
+            }
+            let change = |op| Modify::Change {
+                target,
+                op,
+                amount: Amount::Constant { value: 0 },
+            };
+            if let Some(t) = limit {
+                let (min, max) = velocity_pair(id, "limit", t)?;
+                return Ok(change(ChangeOp::Limit { min, max }));
+            }
+            if let Some(t) = compress {
+                let (low, high) = velocity_pair(id, "compress", t)?;
+                return Ok(change(ChangeOp::Compress { low, high }));
+            }
             let amount = need_int(id, args, "amount")?;
+            if release {
+                let (op, value) = match need_text(id, args, "op")? {
+                    "set" => (
+                        ChangeOp::Set,
+                        u8::try_from(amount)
+                            .ok()
+                            .filter(|a| (1..=127).contains(a))
+                            .map(|a| i64::from(crate::input::upscale_velocity(a))),
+                    ),
+                    "add" => (
+                        ChangeOp::Add,
+                        ((-126..=126).contains(&amount) && amount != 0).then_some(amount << 9),
+                    ),
+                    "scale" => (
+                        ChangeOp::Scale,
+                        (10..=400).contains(&amount).then_some(amount),
+                    ),
+                    _ => return Err(bad(format!("{id}: `op` is set, add or scale"))),
+                };
+                return Ok(Modify::Change {
+                    target,
+                    op,
+                    amount: Amount::Constant {
+                        value: value.ok_or_else(|| out_of_range(id, "amount"))?,
+                    },
+                });
+            }
             let op = match need_text(id, args, "op")? {
                 "set" => u8::try_from(amount)
                     .ok()
@@ -157,6 +364,46 @@ fn note_modify(id: &str, args: &[(String, ArgValue)]) -> Result<Modify, VizError
             ))
         }
     }
+}
+
+/// The earliest tick content may start at in `seq`: `-start_offset` (0 for
+/// a sequence the song lacks).
+fn floor_of(doc: &Document, seq: SeqId) -> Tick {
+    doc.sequence(seq)
+        .map(|s| Tick(-s.start_offset.0))
+        .unwrap_or(Tick(0))
+}
+
+/// Refuses a `modify.move_notes` that would put a note of `lanes` in
+/// `range` before the sequence's pickup (`-start_offset`).
+fn check_move(
+    doc: &Document,
+    seq: SeqId,
+    lanes: &[LaneId],
+    range: Option<(Tick, Tick)>,
+    ticks: i64,
+) -> Result<(), VizError> {
+    let floor = floor_of(doc, seq).0;
+    let Ok(s) = doc.sequence(seq) else {
+        return Ok(());
+    };
+    for lane in lanes {
+        let Some(take) = s.lane(*lane).and_then(|l| l.active()) else {
+            continue;
+        };
+        for e in take.events.values() {
+            let inside = range.is_none_or(|(a, b)| e.tick >= a && e.tick < b);
+            if matches!(e.body, core_model::event::EventBody::Note { .. })
+                && inside
+                && e.tick.0.saturating_add(ticks) < floor
+            {
+                return Err(bad(
+                    "modify.move_notes: `ticks` would move a note before the start of the song",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A 1-based marker `index` of `markers`, as a position: `Model`
@@ -202,24 +449,8 @@ fn insert_tempo(
     map: &TempoMap,
 ) -> Result<Command, VizError> {
     let tick = insert_tick(id, args)?;
-    let bpm = match args.iter().find(|(n, _)| n == "bpm") {
-        None => None,
-        Some((_, ArgValue::Text(t))) => {
-            let v = core_control::registry::stems_tempo(t)
-                .map_err(|m| bad(format!("{id}: `bpm` {m}")))?;
-            // 5 to 999: always a u32.
-            Some(Bpm((v * 1000.0).round() as u32))
-        }
-        Some(_) => return Err(bad(format!("{id}: give `bpm` as text"))),
-    };
-    let shape = match args.iter().find(|(n, _)| n == "shape") {
-        None => None,
-        Some((_, ArgValue::Text(t))) => Some(
-            crate::creative::shape_named(t)
-                .ok_or_else(|| bad(format!("{id}: {}", core_control::registry::SHAPE_REFUSED)))?,
-        ),
-        Some(_) => return Err(bad(format!("{id}: give `shape` as text"))),
-    };
+    let bpm = bpm_arg(id, args)?;
+    let shape = shape_arg(id, args)?;
     let mut points: Vec<TempoPoint> = map.points().iter().copied().collect();
     match (points.iter_mut().find(|p| p.tick == tick), bpm) {
         (Some(p), Some(bpm)) => {
@@ -290,6 +521,163 @@ fn insert_meter(
     }))
 }
 
+/// A 0-based tempo point or meter entry `index` into a map of `n`
+/// (gap slice Task 11): `Model` naming `index` past the end.
+fn map_index(
+    id: &str,
+    args: &[(String, ArgValue)],
+    n: usize,
+    what: &str,
+) -> Result<usize, VizError> {
+    let index = need_int(id, args, "index")?;
+    usize::try_from(index)
+        .ok()
+        .filter(|i| *i < n)
+        .ok_or_else(|| {
+            bad(format!(
+                "{id}: `index` is 0 to {}: the sequence has {n} {what}{}",
+                n.saturating_sub(1),
+                if n == 1 { "" } else { "s" }
+            ))
+        })
+}
+
+/// A `bpm` text as milli-BPM, checked as Insert Tempo Change checks it.
+fn bpm_arg(id: &str, args: &[(String, ArgValue)]) -> Result<Option<Bpm>, VizError> {
+    opt_text(id, args, "bpm")?
+        .map(|t| {
+            let v = core_control::registry::stems_tempo(t)
+                .map_err(|m| bad(format!("{id}: `bpm` {m}")))?;
+            // 5 to 999: always a u32.
+            Ok(Bpm((v * 1000.0).round() as u32))
+        })
+        .transpose()
+}
+
+/// A `shape` text as the segment shape it names.
+fn shape_arg(
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<Option<core_model::shape::SegmentShape>, VizError> {
+    opt_text(id, args, "shape")?
+        .map(|t| {
+            crate::creative::shape_named(t)
+                .ok_or_else(|| bad(format!("{id}: {}", core_control::registry::SHAPE_REFUSED)))
+        })
+        .transpose()
+}
+
+/// Change Tempo (gap slice Task 11): point `index` takes `bpm`, moves to
+/// `tick` and takes `shape`, each kept when not given; at least one is
+/// given. The first point stays at the start; a point can't land on
+/// another's tick.
+fn set_tempo(
+    id: &str,
+    args: &[(String, ArgValue)],
+    seq: SeqId,
+    map: &TempoMap,
+) -> Result<Command, VizError> {
+    let mut points: Vec<TempoPoint> = map.points().iter().copied().collect();
+    let i = map_index(id, args, points.len(), "tempo point")?;
+    let bpm = bpm_arg(id, args)?;
+    let shape = shape_arg(id, args)?;
+    let tick = match int(id, args, "tick")? {
+        Some(t) if t < 0 => return Err(out_of_range(id, "tick")),
+        t => t.map(Tick),
+    };
+    if bpm.is_none() && tick.is_none() && shape.is_none() {
+        return Err(bad(format!(
+            "{id}: {}",
+            core_control::registry::SET_TEMPO_NEEDS
+        )));
+    }
+    if let Some(t) = tick {
+        if i == 0 && t != Tick::ZERO {
+            return Err(bad(format!(
+                "{id}: `tick`: the first tempo stays at the start of the song"
+            )));
+        }
+        if points
+            .iter()
+            .enumerate()
+            .any(|(j, p)| j != i && p.tick == t)
+        {
+            return Err(bad(format!(
+                "{id}: `tick`: there is already a tempo change there"
+            )));
+        }
+    }
+    let mut point = points.remove(i);
+    if let Some(bpm) = bpm {
+        point.bpm = bpm;
+    }
+    if let Some(shape) = shape {
+        point.shape = shape;
+    }
+    if let Some(t) = tick {
+        point.tick = t;
+    }
+    let at = points.partition_point(|p| p.tick < point.tick);
+    points.insert(at, point);
+    Ok(Command::Sequence(SequenceCmd::SetTempo {
+        seq,
+        tempo: TempoMap::new(points)?,
+    }))
+}
+
+/// Change Meter (gap slice Task 11): entry `index` takes `meter`, its
+/// tick and key kept. A later change it leaves off a barline is refused.
+fn set_meter(
+    id: &str,
+    args: &[(String, ArgValue)],
+    seq: SeqId,
+    map: &MeterMap,
+) -> Result<Command, VizError> {
+    let mut entries: Vec<MeterEntry> = map.entries().iter().copied().collect();
+    let i = map_index(id, args, entries.len(), "meter entry")?;
+    let (num, den) = core_control::starter::meter_text(need_text(id, args, "meter")?)
+        .map_err(|m| bad(format!("{id}: `meter` {m}")))?;
+    if let Some(e) = entries.get_mut(i) {
+        e.meter = Meter { num, den };
+    }
+    Ok(Command::Sequence(SequenceCmd::SetMeter {
+        seq,
+        meter: MeterMap::new(entries).map_err(|_| bad(METER_OFF_BARLINE))?,
+    }))
+}
+
+/// Remove Tempo Change or Remove Meter Change (gap slice Task 11): point
+/// or entry `index`, never the first.
+fn remove_map_point(
+    id: &str,
+    args: &[(String, ArgValue)],
+    seq: SeqId,
+    s: &core_model::sequence::Sequence,
+) -> Result<Command, VizError> {
+    if id == "transport.remove_tempo" {
+        let mut points: Vec<TempoPoint> = s.tempo.points().iter().copied().collect();
+        let i = map_index(id, args, points.len(), "tempo point")?;
+        if i == 0 {
+            return Err(bad(FIRST_TEMPO_STAYS));
+        }
+        points.remove(i);
+        return Ok(Command::Sequence(SequenceCmd::SetTempo {
+            seq,
+            tempo: TempoMap::new(points)?,
+        }));
+    }
+    let mut entries: Vec<MeterEntry> = s.meter.entries().iter().copied().collect();
+    let i = map_index(id, args, entries.len(), "meter entry")?;
+    if i == 0 {
+        return Err(bad(FIRST_METER_STAYS));
+    }
+    entries.remove(i);
+    Ok(Command::Sequence(SequenceCmd::SetMeter {
+        seq,
+        meter: MeterMap::new(entries).map_err(|_| bad(METER_OFF_BARLINE))?,
+    }))
+}
+
 /// The core-model command for one of [`CHORE_IDS`], built from `doc`
 /// (markers need it). `Model` for an unknown ID, a missing or wrong
 /// argument, a sequence `doc` lacks, a marker index past the end, or a
@@ -308,11 +696,14 @@ pub fn command_for(
     let seq = seq_of(id, args)?;
     if id.starts_with("modify.") {
         let (lanes, range) = target(id, args)?;
+        if id == "modify.move_notes" {
+            check_move(doc, seq, &lanes, range, need_int(id, args, "ticks")?)?;
+        }
         return Ok(Command::ModifyNotes {
             seq,
             lanes,
             range,
-            modify: note_modify(id, args)?,
+            modify: note_modify(id, args, floor_of(doc, seq))?,
         });
     }
     let s = doc
@@ -321,6 +712,11 @@ pub fn command_for(
     match id {
         "transport.insert_tempo" => return insert_tempo(id, args, seq, &s.tempo),
         "transport.insert_meter" => return insert_meter(id, args, seq, &s.meter),
+        "transport.set_tempo" => return set_tempo(id, args, seq, &s.tempo),
+        "transport.set_meter" => return set_meter(id, args, seq, &s.meter),
+        "transport.remove_tempo" | "transport.remove_meter" => {
+            return remove_map_point(id, args, seq, s);
+        }
         _ => {}
     }
     let mut markers: Vec<Marker> = s.markers.iter().cloned().collect();
@@ -352,6 +748,22 @@ pub fn command_for(
                 m.name = name;
             }
         }
+        // Gap slice Task 11: after those already at its new tick, as a
+        // new one goes.
+        "marker.move" => {
+            let i = marker_at(id, args, seq, &markers)?;
+            let tick = need_int(id, args, "tick")?;
+            if tick < 0 {
+                return Err(out_of_range(id, "tick"));
+            }
+            let mut m = markers.remove(i);
+            m.tick = Tick(tick);
+            let at = markers
+                .iter()
+                .position(|n| n.tick > m.tick)
+                .unwrap_or(markers.len());
+            markers.insert(at, m);
+        }
         _ => {
             let i = marker_at(id, args, seq, &markers)?;
             markers.remove(i);
@@ -372,6 +784,11 @@ pub fn label(id: &str, cmd: &Command) -> String {
         "marker.remove" => "Remove Marker".into(),
         "transport.insert_tempo" => "Insert Tempo Change".into(),
         "transport.insert_meter" => "Insert Meter Change".into(),
+        "transport.set_tempo" => "Change Tempo".into(),
+        "transport.set_meter" => "Change Meter".into(),
+        "transport.remove_tempo" => "Remove Tempo Change".into(),
+        "transport.remove_meter" => "Remove Meter Change".into(),
+        "marker.move" => "Move Marker".into(),
         _ => cmd.name().into(),
     }
 }
@@ -379,6 +796,19 @@ pub fn label(id: &str, cmd: &Command) -> String {
 /// Insert Meter Change where the barline already has a meter change
 /// (slice s88 Task 10b; the List's own refusal too).
 pub const METER_TAKEN: &str = "There is already a meter change at the next barline.";
+
+/// Remove Tempo Change on the first point (gap slice Task 11).
+pub const FIRST_TEMPO_STAYS: &str =
+    "The first tempo can't be removed; change it with transport.set_tempo.";
+
+/// Remove Meter Change on the first entry (gap slice Task 11).
+pub const FIRST_METER_STAYS: &str =
+    "The first meter can't be removed; change it with transport.set_meter.";
+
+/// A meter edit that would leave a later meter change off a barline (gap
+/// slice Task 11).
+pub const METER_OFF_BARLINE: &str =
+    "That would leave a later meter change off a barline: change or remove that one first.";
 
 /// Stems with no strip that plays audio (Ruling 1).
 pub const NOTHING_TO_BOUNCE: &str = "There is nothing to bounce: no strip plays audio.";

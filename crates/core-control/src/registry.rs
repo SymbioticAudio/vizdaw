@@ -471,6 +471,10 @@ pub const MIXER_IDS: &[&str] = &[
     "mixer.set_eq",
     "mixer.set_param",
     "mixer.remove_bus",
+    // Gap slice Task 16.
+    "mixer.set_sidechain",
+    "mixer.replace_insert",
+    "automation.set_mode",
     "track.set_instrument",
     "track.new_plugin_instrument",
 ];
@@ -682,11 +686,31 @@ const MIXER_SET_BYPASS_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-/// `mixer.set_eq` (plan 8d Ruling 1).
+/// `mixer.set_eq` (plan 8d Ruling 1; gap slice M9: `none` removes it).
 const MIXER_SET_EQ_PARAMS: &[ParamSpec] = &[
     MIXER_STRIP,
     ParamSpec {
-        help: "The strip's EQ: multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins).",
+        help: "The strip's EQ: multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins); `none` removes the EQ.",
+        ..PLUGIN_REF
+    },
+];
+
+/// `mixer.set_sidechain` (gap slice H7).
+const MIXER_SET_SIDECHAIN_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        name: "source",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The strip whose post-fader output feeds the plug-in's sidechain input (a strip ID), or `none` for no sidechain.",
+    },
+];
+
+/// `mixer.replace_insert` (gap slice M9).
+const MIXER_REPLACE_INSERT_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        help: "The effect that takes the insert's place: multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins).",
         ..PLUGIN_REF
     },
 ];
@@ -934,8 +958,8 @@ const NEW_PLUGIN_INSTRUMENT_PARAMS: &[ParamSpec] = &[
     INSTRUMENT_PLUGIN,
 ];
 
-/// Plan 8e Ruling 1's creative commands. No command writes notes (owner,
-/// 2026-11-16): `midi.new_part` and `midi.add_notes` move to 27.1.0.
+/// Plan 8e Ruling 1's creative commands: automation writes. Note writing
+/// has its own `midi.*` commands (gap slice), not listed here.
 pub const CREATIVE_IDS: &[&str] = &["automation.write", "automation.set_shape"];
 
 /// The most points in one point list (plan 8e Ruling 1).
@@ -1751,11 +1775,187 @@ const RENAME_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-const NORMALIZE_PARAMS: &[ParamSpec] = &[ParamSpec {
-    name: "peak_db",
-    kind: ParamKind::Text,
+const NORMALIZE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "peak_db",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The peak level in dBFS, -96 to 0, as text (\"-0.3\"); answers the Normalize dialog.",
+    },
+    ParamSpec {
+        name: "events",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Audio region IDs, comma-separated: 1 to 64, each once (default: the selection); with them, give `peak_db` too.",
+    },
+];
+
+/// `plugins.set_enabled` (gap slice Task 17, L3): a plug-in turned on or
+/// off in every open song, as the Plugin Manager's switch does.
+const PLUGINS_SET_ENABLED_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "plugin",
+        kind: ParamKind::Text,
+        required: true,
+        help: "clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed plug-in (see the Plugin Manager).",
+    },
+    ParamSpec {
+        name: "on",
+        kind: ParamKind::Flag,
+        required: true,
+        help: "Turn it on (true) or off (false).",
+    },
+];
+
+/// The most events `selection.set` selects (gap slice Task 19, M1).
+pub const SELECTION_EVENTS_MAX: usize = 256;
+
+/// `selection.set` (gap slice Task 19, M1): what the window shows as
+/// selected, so the composer sees what Co-Producer means. A read: no song
+/// change and no undo step.
+const SELECTION_SET_PARAMS: &[ParamSpec] = &[
+    id_param(
+        "seq",
+        "The sequence; the window shows it (see state.get document).",
+    ),
+    ParamSpec {
+        name: "lanes",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Track IDs of `seq` to select, comma-separated: 1 to 64, each once.",
+    },
+    ParamSpec {
+        name: "start",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "The selected range's first tick (15360 per quarter note); give `end` too.",
+    },
+    ParamSpec {
+        name: "end",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "The selected range's end tick, after `start`; give `start` too.",
+    },
+    ParamSpec {
+        name: "events",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Event IDs in `seq` to select (notes, regions, controller points), comma-separated: 1 to 256, each once.",
+    },
+];
+
+/// `sequence.show` (gap slice Task 19, M2): the sequence the window
+/// shows. A read.
+const SEQUENCE_SHOW_PARAMS: &[ParamSpec] = &[id_param(
+    "seq",
+    "The sequence to show (see state.get document).",
+)];
+
+/// `media.users` (gap slice Task 19, M6): the regions that use a media
+/// item. A read.
+const MEDIA_USERS_PARAMS: &[ParamSpec] =
+    &[id_param("media", "The media item (see state.get media).")];
+
+/// `plugins.rescan`'s scopes (gap slice Task 19, M5).
+pub const RESCAN_SCOPES: &[&str] = &["all", "new"];
+
+/// `plugins.rescan` (gap slice Task 19, M5): the Plugin Manager's scan;
+/// it refreshes the plug-in list and changes no song.
+const PLUGINS_RESCAN_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "scope",
+    kind: ParamKind::Choice(RESCAN_SCOPES),
+    required: true,
+    help: "new: scan the plug-ins that are new or changed since the last scan; all: scan every plug-in again.",
+}];
+
+/// `text`, a comma-separated list of IDs (0 or more each), as
+/// `selection.set` takes its `lanes` and `events`: 1 to `max`, each once.
+/// Err is the reason.
+pub fn id_text_list(text: &str, max: usize) -> Result<Vec<u64>, String> {
+    let mut ids = Vec::new();
+    for part in text.split(',') {
+        if ids.len() == max {
+            return Err(format!("give at most {max} IDs"));
+        }
+        let part = part.trim();
+        let id = (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u64>().ok())
+            .flatten()
+            .filter(|i| *i <= MAX_EXACT_ID as u64);
+        let Some(id) = id else {
+            return Err(format!(
+                "{:?} is not an ID: give 1 to {max} IDs, comma-separated",
+                crate::protocol::truncate(part, 32)
+            ));
+        };
+        if ids.contains(&id) {
+            return Err(format!("ID {id} is given twice"));
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// `transport.set_overdub` (gap slice Task 17).
+const SET_OVERDUB_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "on",
+    kind: ParamKind::Flag,
+    required: true,
+    help: "Overdub (true) or replace (false) what the record range holds.",
+}];
+
+/// A tick of the layout's marks (gap slice Task 17).
+const fn mark_tick(name: &'static str, help: &'static str) -> ParamSpec {
+    ParamSpec {
+        name,
+        kind: ParamKind::Int {
+            min: -(1 << 40),
+            max: 1 << 40,
+        },
+        required: true,
+        help,
+    }
+}
+
+/// `transport.set_punch` (gap slice Task 17).
+const SET_PUNCH_PARAMS: &[ParamSpec] = &[
+    mark_tick("start", "The punch-in tick, 15 360 per quarter note."),
+    mark_tick("end", "The punch-out tick, after `start`."),
+];
+
+/// A locator's number (gap slice Task 17).
+const LOCATOR_INDEX: ParamSpec = ParamSpec {
+    name: "index",
+    kind: ParamKind::Int { min: 0, max: 9 },
+    required: true,
+    help: "The locator, 0 to 9.",
+};
+
+/// `locator.set` (gap slice Task 17).
+const LOCATOR_SET_PARAMS: &[ParamSpec] = &[
+    LOCATOR_INDEX,
+    mark_tick("tick", "Where it goes, 15 360 per quarter note."),
+];
+
+/// `locator.clear` (gap slice Task 17).
+const LOCATOR_CLEAR_PARAMS: &[ParamSpec] = &[LOCATOR_INDEX];
+
+/// `media.convert` (gap slice Task 17): one item by its ID, or every item
+/// not in the project format.
+const CONVERT_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "media",
+    kind: ParamKind::Int {
+        min: 0,
+        max: i64::MAX / 2,
+    },
     required: false,
-    help: "The peak level in dBFS, -96 to 0, as text (\"-0.3\"); answers the Normalize dialog.",
+    help: "The media item to convert, as a new file beside the original (see state.get media); default: every item not in the project format.",
 }];
 
 /// `region.open_external` (plan 5f-3 Ruling 5).
@@ -2010,6 +2210,12 @@ const QUANTIZE_NOTES_PARAMS: &[ParamSpec] = &[
         required: false,
         help: "How far each note moves toward the grid, in percent (default 100).",
     },
+    ParamSpec {
+        name: "groove",
+        kind: ParamKind::Text,
+        required: false,
+        help: "A groove: 1 to 16 tick offsets, comma-separated (like \"0,20,0,-20\"); grid line k takes offset k modulo the count.",
+    },
 ];
 
 /// `modify.transpose_notes` (plan 8c Ruling 2).
@@ -2026,7 +2232,8 @@ const TRANSPOSE_NOTES_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-/// `modify.velocity_notes` (plan 8c Ruling 2).
+/// `modify.velocity_notes` (plan 8c Ruling 2; gap slice Task 9 adds
+/// `release`, `limit` and `compress`).
 const VELOCITY_NOTES_PARAMS: &[ParamSpec] = &[
     NOTE_TARGET_PARAMS[0],
     NOTE_TARGET_PARAMS[1],
@@ -2035,8 +2242,8 @@ const VELOCITY_NOTES_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "op",
         kind: ParamKind::Choice(&["set", "add", "scale"]),
-        required: true,
-        help: "set: every velocity to `amount`; add: `amount` to each; scale: each to `amount` percent.",
+        required: false,
+        help: "set: every velocity to `amount`; add: `amount` to each; scale: each to `amount` percent. Give `op` and `amount`, or `limit`, or `compress`.",
     },
     ParamSpec {
         name: "amount",
@@ -2044,8 +2251,112 @@ const VELOCITY_NOTES_PARAMS: &[ParamSpec] = &[
             min: -126,
             max: 400,
         },
-        required: true,
+        required: false,
         help: "set: 1 to 127; add: -126 to 126, not 0; scale: 10 to 400.",
+    },
+    ParamSpec {
+        name: "release",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "true: change the release velocities instead of the attack velocities.",
+    },
+    ParamSpec {
+        name: "limit",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Keep velocities inside \"min,max\" (1 to 127, min not above max), instead of `op` and `amount`.",
+    },
+    ParamSpec {
+        name: "compress",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Squeeze velocities into \"low,high\" (1 to 127, low not above high), the softest to low and the loudest to high, instead of `op` and `amount`.",
+    },
+];
+
+/// `modify.move_notes` (gap slice Task 9, H9).
+const MODIFY_MOVE_NOTES_PARAMS: &[ParamSpec] = &[
+    NOTE_TARGET_PARAMS[0],
+    NOTE_TARGET_PARAMS[1],
+    NOTE_TARGET_PARAMS[2],
+    NOTE_TARGET_PARAMS[3],
+    ParamSpec {
+        name: "ticks",
+        kind: ParamKind::Int {
+            min: -MAX_TICK,
+            max: MAX_TICK,
+        },
+        required: true,
+        help: "Ticks later (positive) or earlier (negative), 15360 to a quarter note, not 0.",
+    },
+];
+
+/// `modify.length_notes` (gap slice Task 9, H9).
+const MODIFY_LENGTH_NOTES_PARAMS: &[ParamSpec] = &[
+    NOTE_TARGET_PARAMS[0],
+    NOTE_TARGET_PARAMS[1],
+    NOTE_TARGET_PARAMS[2],
+    NOTE_TARGET_PARAMS[3],
+    ParamSpec {
+        name: "op",
+        kind: ParamKind::Choice(&["set", "add", "scale", "legato"]),
+        required: true,
+        help: "set: every length to `amount` ticks; add: `amount` ticks to each; scale: each to `amount` percent; legato: each note to the next one's start (no `amount`).",
+    },
+    ParamSpec {
+        name: "amount",
+        kind: ParamKind::Int {
+            min: -MAX_TICK,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "set: 1 to the largest tick; add: ticks, not 0; scale: 10 to 400; legato: leave out.",
+    },
+];
+
+/// `modify.humanize_notes` (gap slice Task 9, H9).
+const MODIFY_HUMANIZE_NOTES_PARAMS: &[ParamSpec] = &[
+    NOTE_TARGET_PARAMS[0],
+    NOTE_TARGET_PARAMS[1],
+    NOTE_TARGET_PARAMS[2],
+    NOTE_TARGET_PARAMS[3],
+    ParamSpec {
+        name: "timing_ticks",
+        kind: ParamKind::Int {
+            min: 0,
+            max: 15_360,
+        },
+        required: true,
+        help: "The most each note's start may move, earlier or later, in ticks (0 keeps the starts).",
+    },
+    ParamSpec {
+        name: "velocity",
+        kind: ParamKind::Int { min: 0, max: 127 },
+        required: true,
+        help: "The most each note's velocity may change, up or down, 0 to 127 (0 keeps them).",
+    },
+    ParamSpec {
+        name: "seed",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: false,
+        help: "A number that fixes the result: the same seed gives the same loosening (default 0).",
+    },
+];
+
+/// `modify.thin_notes` (gap slice Task 9, H9): deletes notes.
+const MODIFY_THIN_NOTES_PARAMS: &[ParamSpec] = &[
+    NOTE_TARGET_PARAMS[0],
+    NOTE_TARGET_PARAMS[1],
+    NOTE_TARGET_PARAMS[2],
+    NOTE_TARGET_PARAMS[3],
+    ParamSpec {
+        name: "keep_every",
+        kind: ParamKind::Int { min: 2, max: 64 },
+        required: false,
+        help: "Keep one note in this many on each track, by start, and delete the rest (default 2).",
     },
 ];
 
@@ -2090,6 +2401,81 @@ const MARKER_RENAME_PARAMS: &[ParamSpec] = &[CHORE_SEQ, MARKER_INDEX, MARKER_NAM
 /// `marker.remove` (plan 8c Ruling 4).
 const MARKER_REMOVE_PARAMS: &[ParamSpec] = &[CHORE_SEQ, MARKER_INDEX];
 
+/// A tempo point or meter entry by its place in its map (gap slice Task
+/// 11): 0 is the first, at the start of the song.
+const MAP_INDEX: ParamSpec = ParamSpec {
+    name: "index",
+    kind: ParamKind::Int {
+        min: 0,
+        max: i64::MAX / 2,
+    },
+    required: true,
+    help: "The point, from 0 (the start of the song) in tick order (see read-back `tempo` or `meter`).",
+};
+
+/// `transport.set_tempo` (gap slice Task 11): at least one of `bpm`,
+/// `tick` and `shape`, so a point can be re-shaped without restating its
+/// tempo.
+const SET_TEMPO_PARAMS: &[ParamSpec] = &[
+    CHORE_SEQ,
+    MAP_INDEX,
+    ParamSpec {
+        name: "bpm",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The tempo in BPM, a plain decimal from 5 to 999 (default: as it is).",
+    },
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "Where the point moves, in ticks (default: where it is). The first point stays at 0.",
+    },
+    ParamSpec {
+        name: "shape",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The `shape` of the segment from the point to the next: straight, hold, ease_in, ease_out or s_curve (default: as it is).",
+    },
+];
+
+/// `transport.set_tempo` with nothing to change.
+pub const SET_TEMPO_NEEDS: &str = "give at least one of `bpm`, `tick` and `shape`";
+
+/// `transport.set_meter` (gap slice Task 11).
+const SET_METER_PARAMS: &[ParamSpec] = &[
+    CHORE_SEQ,
+    MAP_INDEX,
+    ParamSpec {
+        name: "meter",
+        kind: ParamKind::Text,
+        required: true,
+        help: "\"<beats>/<value>\", such as \"3/4\".",
+    },
+];
+
+/// `transport.remove_tempo` and `transport.remove_meter` (gap slice Task
+/// 11): the first point stays.
+const MAP_REMOVE_PARAMS: &[ParamSpec] = &[CHORE_SEQ, MAP_INDEX];
+
+/// `marker.move` (gap slice Task 11).
+const MARKER_MOVE_PARAMS: &[ParamSpec] = &[
+    CHORE_SEQ,
+    MARKER_INDEX,
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: true,
+        help: "Where the marker moves, in ticks.",
+    },
+];
+
 /// `track.new_*` (plan tracks Ruling 5).
 const NEW_TRACK_PARAMS: &[ParamSpec] = &[
     opt_id_param("seq", "The sequence (default: the selected one)."),
@@ -2103,6 +2489,45 @@ const NEW_TRACK_PARAMS: &[ParamSpec] = &[
 const TRACK_PARAMS: &[ParamSpec] = &[
     opt_id_param("seq", "The sequence (default: the selected one)."),
     opt_id_param("lane", "The track (default: the selection's first track)."),
+];
+
+/// `drum.add_row` (gap slice Task 12): the menu form names nothing; Co-Producer
+/// names the track.
+const DRUM_ADD_ROW_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the grid's)."),
+    opt_id_param("lane", "The drum track (default: the grid's)."),
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The row's name (default: the next free kit note's).",
+    },
+    ParamSpec {
+        name: "pitch",
+        kind: ParamKind::Int { min: 0, max: 127 },
+        required: false,
+        help: "The row's note, 0 to 127 (default: the next free kit note).",
+    },
+];
+
+/// `drum.split_row` and `drum.remove_row` (gap slice Task 12).
+const DRUM_ROW_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the grid's)."),
+    opt_id_param("lane", "The drum track (default: the grid's)."),
+    opt_id_param("row", "The row (default: the grid's selected row)."),
+];
+
+/// `drum.rename_row` (gap slice Task 12, M10).
+const DRUM_RENAME_ROW_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The sequence."),
+    id_param("lane", "The drum track."),
+    id_param("row", "The row."),
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The row's new name: not empty, no control or zero-width characters.",
+    },
 ];
 
 /// `track.rename`.
@@ -2576,6 +3001,608 @@ const SET_OUTPUT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// `track.set_flags` (gap slice Task 6, H1): no `arm`.
+const TRACK_FLAGS_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The track."),
+    ParamSpec {
+        name: "mute",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Mute (true) or unmute (false) the track. At least one of mute and solo is required.",
+    },
+    ParamSpec {
+        name: "solo",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Solo (true) or unsolo (false) the track. At least one of mute and solo is required.",
+    },
+];
+
+/// `mixer.rename_strip` (gap slice Task 6, H6).
+const RENAME_STRIP_PARAMS: &[ParamSpec] = &[
+    // From 0, so the master (strip 0) gets the app's own refusal.
+    ParamSpec {
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        help: "The strip (see state.get mixer); not the master.",
+        ..STRIP_PARAM
+    },
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The strip's new name (not the master's).",
+    },
+];
+
+/// `lane.set_destination` (gap slice Task 6, M7).
+const SET_DESTINATION_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The MIDI or instrument track."),
+    ParamSpec {
+        name: "destination",
+        kind: ParamKind::IntOrNull {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "The MIDI destination's id (state.get document), or null for none.",
+    },
+];
+
+/// The play quantize grids `lane.set_play_quantize` takes: off, then
+/// [`GRIDS`]' names.
+const PLAY_QUANTIZE_NAMES: &[&str] = &["off", "1/4", "1/8", "1/16", "1/32", "1/8t", "1/16t"];
+
+/// `lane.set_play_quantize` (gap slice Task 6, M10).
+const SET_PLAY_QUANTIZE_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The track."),
+    ParamSpec {
+        name: "grid",
+        kind: ParamKind::Choice(PLAY_QUANTIZE_NAMES),
+        required: true,
+        help: "The grid the track's notes play on, at full strength (the notes stay where they are); off plays them as written.",
+    },
+];
+
+/// The furthest a play shift moves a track: a quarter note either way.
+pub const PLAY_SHIFT_MAX: i64 = 15_360;
+
+/// `lane.set_play_shift` (gap slice Task 6, M10).
+const SET_PLAY_SHIFT_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The track."),
+    ParamSpec {
+        name: "ticks",
+        kind: ParamKind::Int {
+            min: -PLAY_SHIFT_MAX,
+            max: PLAY_SHIFT_MAX,
+        },
+        required: true,
+        help: "How far the track plays early (negative) or late, in ticks (15360 per quarter note), -15360 to 15360.",
+    },
+];
+
+/// The audio region a region edit names (gap slice Task 7, H2): its
+/// track and sequence are found from it.
+const REGION_EVENT: ParamSpec = id_param(
+    "event",
+    "The audio region's event id (state.get document); its track and sequence are found from it.",
+);
+
+/// The longest fade `region.set_fades` takes: ten minutes.
+pub const FADE_MS_MAX: i64 = 600_000;
+
+/// `region.set_gain` (gap slice Task 7, H2).
+const REGION_GAIN_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "gain_db",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The region's gain in dB as text, -144 (silent) to 12, such as \"-3\", or \"-inf\".",
+    },
+];
+
+/// `region.rename` (gap slice Task 7, H2).
+const REGION_RENAME_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The region's new name; empty clears it, so it shows its media's name.",
+    },
+];
+
+/// `region.move` (gap slice Task 7, H2).
+const REGION_MOVE_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "Where the region starts, in ticks (15360 per quarter note).",
+    },
+    opt_id_param(
+        "lane",
+        "An audio track of the same sequence to move the region to; none keeps its track.",
+    ),
+];
+
+/// `region.trim` (gap slice Task 7, H2).
+const REGION_TRIM_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "start_frames",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "Where in its media the region starts playing, in frames from the media's start.",
+    },
+    ParamSpec {
+        name: "length_frames",
+        kind: ParamKind::Int {
+            min: 1,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "How many frames of its media the region plays (at least 1, within the media).",
+    },
+];
+
+/// `region.split` (gap slice Task 7, H2).
+const REGION_SPLIT_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "Where to split, in ticks (15360 per quarter note), strictly inside the region.",
+    },
+];
+
+/// `region.delete` (gap slice Task 7, H2).
+const REGION_DELETE_PARAMS: &[ParamSpec] = &[REGION_EVENT];
+
+/// `region.set_fades` (gap slice Task 7, H2): the shapes stay.
+const REGION_FADES_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "fade_in_ms",
+        kind: ParamKind::Int {
+            min: 0,
+            max: FADE_MS_MAX,
+        },
+        required: false,
+        help: "The fade in's length in milliseconds. At least one of fade_in_ms and fade_out_ms is required; together they fit the region.",
+    },
+    ParamSpec {
+        name: "fade_out_ms",
+        kind: ParamKind::Int {
+            min: 0,
+            max: FADE_MS_MAX,
+        },
+        required: false,
+        help: "The fade out's length in milliseconds. At least one of fade_in_ms and fade_out_ms is required; together they fit the region.",
+    },
+];
+
+/// The most notes `midi.write_notes` and the most points
+/// `midi.write_controller` take in one call (gap slice Task 8, H3).
+pub const MAX_NOTES: usize = 4096;
+
+/// The longest note list or controller point list, in bytes (gap slice
+/// Task 8): room for [`MAX_NOTES`] entries.
+pub const NOTE_TEXT_MAX: usize = 131_072;
+
+/// The track a MIDI write names (gap slice Task 8, H3). Optional in the
+/// registry so a plan without it is refused naming both `seq` and `lane`
+/// (`co_producer::TARGETS`); every MIDI write needs it.
+const MIDI_SEQ: ParamSpec = opt_id_param("seq", "The track's sequence (required).");
+const MIDI_LANE: ParamSpec = opt_id_param(
+    "lane",
+    "The MIDI or instrument track (required); its active take is written.",
+);
+
+/// A note range's first tick (gap slice Task 8, H3).
+const NOTE_START: ParamSpec = ParamSpec {
+    name: "start",
+    kind: ParamKind::Int {
+        min: 0,
+        max: MAX_TICK,
+    },
+    required: true,
+    help: "The range's first tick (15360 per quarter note): notes that start at or after it.",
+};
+
+/// A note range's end tick (gap slice Task 8, H3).
+const NOTE_END: ParamSpec = ParamSpec {
+    name: "end",
+    kind: ParamKind::Int {
+        min: 0,
+        max: MAX_TICK,
+    },
+    required: true,
+    help: "The range's end tick, exclusive and after `start`: notes that start before it.",
+};
+
+/// A note range's pitches (gap slice Task 8, H3).
+const NOTE_PITCHES: ParamSpec = ParamSpec {
+    name: "pitches",
+    kind: ParamKind::Text,
+    required: false,
+    help: "Only notes of these note numbers, comma-separated, such as \"60,62\" (default: every pitch).",
+};
+
+/// `midi.write_notes` (gap slice Task 8, H3).
+const WRITE_NOTES_PARAMS: &[ParamSpec] = &[
+    MIDI_SEQ,
+    MIDI_LANE,
+    ParamSpec {
+        name: "notes",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The notes to add, tick:pitch:length:velocity separated by semicolons, such as \"0:60:7680:100;7680:64:7680:90\": tick from 0, pitch 0-127, length at least 1 tick, velocity 1-127; at most 4096 notes.",
+    },
+];
+
+/// `midi.delete_notes` (gap slice Task 8, H3).
+const DELETE_NOTES_PARAMS: &[ParamSpec] =
+    &[MIDI_SEQ, MIDI_LANE, NOTE_START, NOTE_END, NOTE_PITCHES];
+
+/// `midi.move_notes` (gap slice Task 8, H3).
+const MOVE_NOTES_PARAMS: &[ParamSpec] = &[
+    MIDI_SEQ,
+    MIDI_LANE,
+    NOTE_START,
+    NOTE_END,
+    ParamSpec {
+        name: "ticks",
+        kind: ParamKind::Int {
+            min: -MAX_TICK,
+            max: MAX_TICK,
+        },
+        required: true,
+        help: "How far to move the notes, in ticks (negative: earlier); no note may move before 0.",
+    },
+    ParamSpec {
+        name: "semitones",
+        kind: ParamKind::Int { min: -48, max: 48 },
+        required: false,
+        help: "Semitones up (positive) or down, -48 to 48 (default 0); pitches stop at 0 and 127.",
+    },
+    NOTE_PITCHES,
+];
+
+/// `midi.set_notes` (gap slice Task 8, H3).
+const SET_NOTES_PARAMS: &[ParamSpec] = &[
+    MIDI_SEQ,
+    MIDI_LANE,
+    NOTE_START,
+    NOTE_END,
+    NOTE_PITCHES,
+    ParamSpec {
+        name: "length",
+        kind: ParamKind::Int {
+            min: 1,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "Every note's length in ticks. At least one of length, velocity, mute and channel is required.",
+    },
+    ParamSpec {
+        name: "velocity",
+        kind: ParamKind::Int { min: 1, max: 127 },
+        required: false,
+        help: "Every note's velocity, 1-127.",
+    },
+    ParamSpec {
+        name: "mute",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Mute (true) or unmute (false) the notes.",
+    },
+    ParamSpec {
+        name: "channel",
+        kind: ParamKind::Int { min: 1, max: 16 },
+        required: false,
+        help: "The MIDI channel the notes play on, 1-16.",
+    },
+];
+
+/// `midi.write_controller`'s kinds (gap slice Task 8, H3).
+pub const CONTROLLER_KINDS: &[&str] = &["cc", "bend", "pressure", "program"];
+
+/// `midi.write_controller` (gap slice Task 8, H3).
+const WRITE_CONTROLLER_PARAMS: &[ParamSpec] = &[
+    MIDI_SEQ,
+    MIDI_LANE,
+    ParamSpec {
+        name: "kind",
+        kind: ParamKind::Choice(CONTROLLER_KINDS),
+        required: true,
+        help: "cc (a control change), bend (pitch bend), pressure (channel pressure) or program (program change).",
+    },
+    ParamSpec {
+        name: "number",
+        kind: ParamKind::Int { min: 0, max: 127 },
+        required: false,
+        help: "The controller number, 0-127: required for cc, not given for the other kinds.",
+    },
+    ParamSpec {
+        name: "channel",
+        kind: ParamKind::Int { min: 1, max: 16 },
+        required: false,
+        help: "The MIDI channel, 1-16, as midi.notes reads it: the points go on it, and only its points of the kind are replaced. Leave it out to write on the track's channel and replace the kind's points on every channel.",
+    },
+    ParamSpec {
+        name: "points",
+        kind: ParamKind::Text,
+        required: true,
+        help: "tick:value points separated by semicolons, ticks rising, such as \"0:0;7680:127\": values 0-127 (bend -8192 to 8191, 0 the centre); at most 4096. The kind's points already between the first and last tick are replaced.",
+    },
+];
+
+/// The templates `sequence.new` takes (gap slice Task 10, H4).
+pub const SEQUENCE_TEMPLATES: &[&str] = &["empty", "drum_kit", "same_tracks"];
+
+/// `sequence.new` (gap slice Task 10, H4).
+const SEQUENCE_NEW_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The new sequence's name.",
+    },
+    ParamSpec {
+        name: "template",
+        kind: ParamKind::Choice(SEQUENCE_TEMPLATES),
+        required: true,
+        help: "empty (no tracks), drum_kit (one drum track with General MIDI rows) or same_tracks (the tracks, tempo and meter of `from`, without their notes and regions).",
+    },
+    opt_id_param(
+        "from",
+        "The sequence whose tracks same_tracks copies (required for same_tracks, not given otherwise).",
+    ),
+];
+
+/// `sequence.duplicate` (gap slice Task 10, H4).
+const SEQUENCE_DUPLICATE_PARAMS: &[ParamSpec] = &[id_param(
+    "seq",
+    "The sequence to copy, with everything on it.",
+)];
+
+/// `sequence.rename` (gap slice Task 10, H4).
+const SEQUENCE_RENAME_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The sequence."),
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The sequence's new name.",
+    },
+];
+
+/// `sequence.delete` (gap slice Task 10, H4).
+const SEQUENCE_DELETE_PARAMS: &[ParamSpec] = &[id_param(
+    "seq",
+    "The sequence; every reference to it goes too. Not the song's last sequence.",
+)];
+
+/// `sequence.set_comment` (gap slice Task 10, L7).
+const SEQUENCE_COMMENT_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The sequence."),
+    ParamSpec {
+        name: "text",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The sequence's comment; empty clears it.",
+    },
+];
+
+/// `sequence.set_key_slot` (gap slice Task 10, L7): the Key Slot
+/// sheet's fields.
+const SEQUENCE_KEY_SLOT_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The sequence."),
+    ParamSpec {
+        name: "key",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The slot's key, as the Key Slot sheet takes it (\"a\", \"3\", \"F5\"), or none to clear the slot. A key a command or the system holds is refused, as is another sequence's slot.",
+    },
+    ParamSpec {
+        name: "modifiers",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Any of shift, ctrl, opt and cmd, '+'-separated, in any order (\"cmd+opt\"); none when not given. Not given with key none.",
+    },
+];
+
+/// `sequence.make_reference` (gap slice Task 14, M11): named tracks and
+/// a named range, all four together, or none for the selection.
+const MAKE_REFERENCE_PARAMS: &[ParamSpec] = &[
+    opt_id_param(
+        "seq",
+        "The sequence (give `seq`, `lanes`, `start` and `end` together, or none: the selection).",
+    ),
+    ParamSpec {
+        name: "lanes",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Track IDs of `seq`, comma-separated: 1 to 64, each once (see state.get document).",
+    },
+    ParamSpec {
+        name: "start",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "The range's start tick (15360 per quarter note); the events from here move.",
+    },
+    ParamSpec {
+        name: "end",
+        kind: ParamKind::Int {
+            min: 1,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "The range's end tick, after `start`; the new sequence is `end` - `start` long.",
+    },
+];
+
+/// The longest loop count of a reference, as the model's.
+const MAX_REFERENCE_LOOPS: i64 = 1 << 20;
+
+/// `sequence.set_reference` (gap slice Task 14, M11): the reference
+/// sheet's fields; one not given stays.
+const SET_REFERENCE_PARAMS: &[ParamSpec] = &[
+    id_param("event", "The reference (see state.get events)."),
+    ParamSpec {
+        name: "length",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "Per-use length in ticks (15360 per quarter note); 0 uses the referenced sequence's own length.",
+    },
+    ParamSpec {
+        name: "loop_count",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_REFERENCE_LOOPS,
+        },
+        required: false,
+        help: "How many times it plays; 0 repeats it until the per-use length is filled.",
+    },
+    ParamSpec {
+        name: "transpose",
+        kind: ParamKind::Int {
+            min: -128,
+            max: 127,
+        },
+        required: false,
+        help: "Semitones (drum tracks' notes are never transposed).",
+    },
+];
+
+/// A reference by its event (gap slice Task 14, M11).
+const REFERENCE_PARAMS: &[ParamSpec] =
+    &[id_param("event", "The reference (see state.get events).")];
+
+/// `sequence.re_point` (gap slice Task 14, M11).
+const RE_POINT_PARAMS: &[ParamSpec] = &[
+    id_param("event", "The reference (see state.get events)."),
+    id_param(
+        "target",
+        "The sequence it plays instead; never one that plays the reference's own sequence.",
+    ),
+];
+
+/// `region.remove_fades` (gap slice Task 14, M11).
+const REMOVE_FADES_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "events",
+    kind: ParamKind::Text,
+    required: false,
+    help: "Audio region IDs, comma-separated: 1 to 64, each once (default: the selection).",
+}];
+
+/// `media.remove` (gap slice Task 15, M3): a media item by its ID. The
+/// item and the regions that use it go; the audio file stays where it is
+/// (the pool's retention rule trashes it only once no undo needs it).
+const MEDIA_REMOVE_PARAMS: &[ParamSpec] = &[id_param(
+    "media",
+    "The media item to remove, with every region that uses it (see state.get media).",
+)];
+
+/// `file.set_song_info` (gap slice Task 15, M6): the Song Info sheet's
+/// thirteen fields. A field not given stays; an empty text clears it.
+const SONG_INFO_PARAMS: &[ParamSpec] = &[
+    song_info_param("title", "The song's title."),
+    song_info_param("artist", "The artist."),
+    song_info_param("album", "The album."),
+    song_info_param("original_artist", "The original artist."),
+    song_info_param("composer", "The composer."),
+    song_info_param("songwriter", "The songwriter."),
+    song_info_param("producer", "The producer."),
+    song_info_param("arranger", "The arranger."),
+    song_info_param("year", "The year."),
+    song_info_param("genre", "The genre."),
+    song_info_param("copyright", "The copyright line."),
+    song_info_param("website", "The website."),
+    song_info_param("comment", "A free-form comment (may span lines)."),
+];
+
+/// The song info fields' names, in the Song Info sheet's order (the
+/// model's `SongInfo::fields`).
+pub const SONG_INFO_FIELDS: [&str; 13] = [
+    "title",
+    "artist",
+    "album",
+    "original_artist",
+    "composer",
+    "songwriter",
+    "producer",
+    "arranger",
+    "year",
+    "genre",
+    "copyright",
+    "website",
+    "comment",
+];
+
+const fn song_info_param(name: &'static str, help: &'static str) -> ParamSpec {
+    ParamSpec {
+        name,
+        kind: ParamKind::Text,
+        required: false,
+        help,
+    }
+}
+
+/// `file.set_song_info` with no field given.
+pub const SONG_INFO_NEEDS: &str = "give at least one song info field (`title`, `artist`, `album`, `original_artist`, `composer`, `songwriter`, `producer`, `arranger`, `year`, `genre`, `copyright`, `website` or `comment`)";
+
+/// `transport.set_click` (gap slice Task 15, L1): the metronome's three
+/// settings in one step; one not given stays.
+const SET_CLICK_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "on",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Whether the click sounds.",
+    },
+    ParamSpec {
+        name: "level_db",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The click level in dB as text, such as \"-12\" (-60 to 0).",
+    },
+    ParamSpec {
+        name: "mode",
+        kind: ParamKind::Choice(CLICK_MODES),
+        required: false,
+        help: "When it clicks: play_and_record (every beat while playing) or record_only (only while recording, pre-roll included).",
+    },
+];
+
+/// `transport.set_click` with nothing to change.
+pub const SET_CLICK_NEEDS: &str = "give at least one of `on`, `level_db` and `mode`";
+
 const INJECT_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "port",
@@ -2917,6 +3944,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         menu_item: false,
+        params: CONVERT_PARAMS,
         ..cmd(
             "media.convert",
             "File",
@@ -3227,6 +4255,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        params: MAKE_REFERENCE_PARAMS,
         ..cmd(
             "sequence.make_reference",
             "Sequence",
@@ -3244,7 +4273,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     CommandSpec {
         class: Class::Change,
+        params: DRUM_ADD_ROW_PARAMS,
         ..cmd("drum.add_row", "Drum", "Add Drum Row", None, true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: DRUM_RENAME_ROW_PARAMS,
+        ..key_only(cmd(
+            "drum.rename_row",
+            "Drum",
+            "Rename Drum Row",
+            None,
+            true,
+        ))
     },
     CommandSpec {
         params: ON,
@@ -3252,6 +4293,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        params: DRUM_ROW_PARAMS,
         ..cmd(
             "drum.split_row",
             "Drum",
@@ -3262,6 +4304,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Remove,
+        params: DRUM_ROW_PARAMS,
         ..cmd("drum.remove_row", "Drum", "Remove Drum Row", None, true)
     },
     CommandSpec {
@@ -3301,6 +4344,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Remove,
+        params: REMOVE_FADES_PARAMS,
         ..cmd("region.remove_fades", "Region", "Remove Fades", None, true)
     },
     CommandSpec {
@@ -3685,6 +4729,142 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    // Gap slice Task 6: the track and strip edits.
+    CommandSpec {
+        class: Class::Change,
+        params: TRACK_FLAGS_PARAMS,
+        ..key_only(cmd(
+            "track.set_flags",
+            "Track",
+            "Set Track Mute and Solo",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: RENAME_STRIP_PARAMS,
+        ..key_only(cmd(
+            "mixer.rename_strip",
+            "Mixer",
+            "Rename Strip",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_DESTINATION_PARAMS,
+        ..key_only(cmd(
+            "lane.set_destination",
+            "Track",
+            "Set Track MIDI Destination",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_PLAY_QUANTIZE_PARAMS,
+        ..key_only(cmd(
+            "lane.set_play_quantize",
+            "Track",
+            "Set Play Quantize",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_PLAY_SHIFT_PARAMS,
+        ..key_only(cmd(
+            "lane.set_play_shift",
+            "Track",
+            "Set Play Shift",
+            None,
+            true,
+        ))
+    },
+    // Gap slice Task 7: the region edits (H2).
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_GAIN_PARAMS,
+        ..key_only(cmd(
+            "region.set_gain",
+            "Region",
+            "Set Region Gain",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_RENAME_PARAMS,
+        ..key_only(cmd("region.rename", "Region", "Rename Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_MOVE_PARAMS,
+        ..key_only(cmd("region.move", "Region", "Move Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_TRIM_PARAMS,
+        ..key_only(cmd("region.trim", "Region", "Trim Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_SPLIT_PARAMS,
+        ..key_only(cmd("region.split", "Region", "Split Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: REGION_DELETE_PARAMS,
+        ..key_only(cmd("region.delete", "Region", "Delete Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_FADES_PARAMS,
+        ..key_only(cmd(
+            "region.set_fades",
+            "Region",
+            "Set Region Fades",
+            None,
+            true,
+        ))
+    },
+    // Gap slice Task 8: the MIDI writes (H3).
+    CommandSpec {
+        class: Class::Change,
+        params: WRITE_NOTES_PARAMS,
+        ..key_only(cmd("midi.write_notes", "MIDI", "Write Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: DELETE_NOTES_PARAMS,
+        ..key_only(cmd("midi.delete_notes", "MIDI", "Delete Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MOVE_NOTES_PARAMS,
+        ..key_only(cmd("midi.move_notes", "MIDI", "Move Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_NOTES_PARAMS,
+        ..key_only(cmd("midi.set_notes", "MIDI", "Set Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: WRITE_CONTROLLER_PARAMS,
+        ..key_only(cmd(
+            "midi.write_controller",
+            "MIDI",
+            "Write Controller",
+            None,
+            true,
+        ))
+    },
     CommandSpec {
         class: Class::Change,
         params: SET_INPUT_FX_PARAMS,
@@ -3951,6 +5131,45 @@ pub const COMMANDS: &[CommandSpec] = &[
     locator(Class::Change, "locator.clear_7", "Clear Locator 7", "⌥⇧7"),
     locator(Class::Change, "locator.clear_8", "Clear Locator 8", "⌥⇧8"),
     locator(Class::Change, "locator.clear_9", "Clear Locator 9", "⌥⇧9"),
+    // Gap slice Task 17: the layout's marks and record modes, named.
+    CommandSpec {
+        class: Class::Change,
+        params: SET_OVERDUB_PARAMS,
+        ..key_only(cmd(
+            "transport.set_overdub",
+            "Transport",
+            "Set Overdub",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_PUNCH_PARAMS,
+        ..key_only(cmd(
+            "transport.set_punch",
+            "Transport",
+            "Set Punch Range",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: LOCATOR_SET_PARAMS,
+        ..key_only(cmd("locator.set", "Transport", "Set Locator", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: LOCATOR_CLEAR_PARAMS,
+        ..key_only(cmd(
+            "locator.clear",
+            "Transport",
+            "Clear Locator",
+            None,
+            true,
+        ))
+    },
     CommandSpec {
         params: KEYS_PATH,
         dialogs: &[DialogSpec {
@@ -4105,6 +5324,52 @@ pub const COMMANDS: &[CommandSpec] = &[
             false,
         ))
     },
+    // Gap slice Task 19 (M1, M2, M5, M6): reads that show the composer
+    // what Co-Producer means, and the plug-in scan.
+    CommandSpec {
+        class: Class::Read,
+        params: SELECTION_SET_PARAMS,
+        ..key_only(cmd("selection.set", "Edit", "Set Selection", None, true))
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: SEQUENCE_SHOW_PARAMS,
+        ..key_only(cmd(
+            "sequence.show",
+            "Sequence",
+            "Show Sequence",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: MEDIA_USERS_PARAMS,
+        ..key_only(cmd("media.users", "Media", "Media Users", None, true))
+    },
+    // Refused here; a read for Co-Producer only (spec §12 C5).
+    CommandSpec {
+        params: PLUGINS_RESCAN_PARAMS,
+        ..key_only(cmd(
+            "plugins.rescan",
+            "Settings",
+            "Rescan Plug-ins",
+            None,
+            false,
+        ))
+    },
+    // Gap slice Task 17 (L3): the Plugin Manager's enable switch, named.
+    CommandSpec {
+        class: Class::Change,
+        params: PLUGINS_SET_ENABLED_PARAMS,
+        ..key_only(cmd(
+            "plugins.set_enabled",
+            "Settings",
+            "Enable Plug-in",
+            None,
+            false,
+        ))
+    },
     CommandSpec {
         class: Class::Add,
         params: MIXER_NEW_BUS_PARAMS,
@@ -4155,6 +5420,173 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    // Gap slice Task 9 (H9): the rest of the explicit note family.
+    CommandSpec {
+        class: Class::Change,
+        params: MODIFY_MOVE_NOTES_PARAMS,
+        ..key_only(cmd("modify.move_notes", "Modify", "Move Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MODIFY_LENGTH_NOTES_PARAMS,
+        ..key_only(cmd(
+            "modify.length_notes",
+            "Modify",
+            "Change Note Length",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MODIFY_HUMANIZE_NOTES_PARAMS,
+        ..key_only(cmd(
+            "modify.humanize_notes",
+            "Modify",
+            "Humanize Notes",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MODIFY_THIN_NOTES_PARAMS,
+        ..key_only(cmd("modify.thin_notes", "Modify", "Thin Notes", None, true))
+    },
+    // Gap slice Task 10 (H4, L7): sequences. New and Duplicate are adds.
+    CommandSpec {
+        class: Class::Add,
+        params: SEQUENCE_NEW_PARAMS,
+        ..key_only(cmd("sequence.new", "Sequence", "New Sequence", None, true))
+    },
+    CommandSpec {
+        class: Class::Add,
+        params: SEQUENCE_DUPLICATE_PARAMS,
+        ..key_only(cmd(
+            "sequence.duplicate",
+            "Sequence",
+            "Duplicate Sequence",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SEQUENCE_RENAME_PARAMS,
+        ..key_only(cmd(
+            "sequence.rename",
+            "Sequence",
+            "Rename Sequence",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: SEQUENCE_DELETE_PARAMS,
+        ..key_only(cmd(
+            "sequence.delete",
+            "Sequence",
+            "Delete Sequence",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SEQUENCE_COMMENT_PARAMS,
+        ..key_only(cmd(
+            "sequence.set_comment",
+            "Sequence",
+            "Set Sequence Comment",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SEQUENCE_KEY_SLOT_PARAMS,
+        ..key_only(cmd(
+            "sequence.set_key_slot",
+            "Sequence",
+            "Set Keyboard Slot",
+            None,
+            true,
+        ))
+    },
+    // Gap slice Task 14 (M11): a reference by its event.
+    CommandSpec {
+        class: Class::Change,
+        params: SET_REFERENCE_PARAMS,
+        ..key_only(cmd(
+            "sequence.set_reference",
+            "Sequence",
+            "Set Reference Parameters",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REFERENCE_PARAMS,
+        ..key_only(cmd(
+            "sequence.make_private_copy",
+            "Sequence",
+            "Make Private Copy",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REFERENCE_PARAMS,
+        ..key_only(cmd(
+            "sequence.flatten",
+            "Sequence",
+            "Flatten Reference",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: RE_POINT_PARAMS,
+        ..key_only(cmd(
+            "sequence.re_point",
+            "Sequence",
+            "Re-point Reference",
+            None,
+            true,
+        ))
+    },
+    // Gap slice Task 15 (M3, M6, L1): media, song info and the click.
+    CommandSpec {
+        class: Class::Remove,
+        params: MEDIA_REMOVE_PARAMS,
+        ..key_only(cmd("media.remove", "Media", "Remove Media", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SONG_INFO_PARAMS,
+        ..key_only(cmd(
+            "file.set_song_info",
+            "File",
+            "Set Song Info",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_CLICK_PARAMS,
+        ..key_only(cmd(
+            "transport.set_click",
+            "Transport",
+            "Set Click",
+            None,
+            true,
+        ))
+    },
     // Plan 8c Ruling 4: markers; a rename or removal is previewable.
     CommandSpec {
         class: Class::Add,
@@ -4179,6 +5611,57 @@ pub const COMMANDS: &[CommandSpec] = &[
             "marker.remove",
             "Transport",
             "Remove Marker",
+            None,
+            true,
+        ))
+    },
+    // Gap slice Task 11 (H5): a tempo point, meter entry or marker by its
+    // place, for Co-Producer and the channel.
+    CommandSpec {
+        class: Class::Change,
+        params: MARKER_MOVE_PARAMS,
+        ..key_only(cmd("marker.move", "Transport", "Move Marker", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_TEMPO_PARAMS,
+        ..key_only(cmd(
+            "transport.set_tempo",
+            "Transport",
+            "Change Tempo",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_METER_PARAMS,
+        ..key_only(cmd(
+            "transport.set_meter",
+            "Transport",
+            "Change Meter",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: MAP_REMOVE_PARAMS,
+        ..key_only(cmd(
+            "transport.remove_tempo",
+            "Transport",
+            "Remove Tempo Change",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: MAP_REMOVE_PARAMS,
+        ..key_only(cmd(
+            "transport.remove_meter",
+            "Transport",
+            "Remove Meter Change",
             None,
             true,
         ))
@@ -4252,6 +5735,28 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         params: MIXER_SET_EQ_PARAMS,
         ..key_only(cmd("mixer.set_eq", "Mixer", "Set EQ", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MIXER_SET_SIDECHAIN_PARAMS,
+        ..key_only(cmd(
+            "mixer.set_sidechain",
+            "Mixer",
+            "Set Sidechain",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MIXER_REPLACE_INSERT_PARAMS,
+        ..key_only(cmd(
+            "mixer.replace_insert",
+            "Mixer",
+            "Replace Insert",
+            None,
+            true,
+        ))
     },
     CommandSpec {
         class: Class::Change,
@@ -4551,6 +6056,25 @@ pub fn validate_args(
     destination_rules(&p, spec.id, &out)?;
     mixer_rules(&p, spec.id, &out)?;
     group_rules(&p, spec.id, &out)?;
+    if spec.id == "file.set_song_info"
+        && !SONG_INFO_FIELDS
+            .iter()
+            .any(|k| out.iter().any(|(n, _)| n == k))
+    {
+        return Err(p.error(SONG_INFO_NEEDS));
+    }
+    if spec.id == "transport.set_click" {
+        if !["on", "level_db", "mode"]
+            .iter()
+            .any(|k| out.iter().any(|(n, _)| n == k))
+        {
+            return Err(p.error(SET_CLICK_NEEDS));
+        }
+        if let Some(t) = text_arg(&out, "level_db") {
+            let (min, max) = CLICK_LEVEL_DB;
+            decimal(t, min, max).map_err(|m| p.error(format!("`level_db` {m}")))?;
+        }
+    }
     if spec.id == "transport.set_click_level"
         && let Some(t) = text_arg(&out, "level_db")
     {
@@ -4561,6 +6085,21 @@ pub fn validate_args(
         && let Some(t) = text_arg(&out, "tempo")
     {
         stems_tempo(t).map_err(|m| p.error(format!("`tempo` {m}")))?;
+    }
+    if spec.id == "selection.set" {
+        if let Some(t) = text_arg(&out, "lanes") {
+            id_text_list(t, crate::co_producer::MAX_IDS)
+                .map_err(|m| p.error(format!("`lanes`: {m}")))?;
+        }
+        if let Some(t) = text_arg(&out, "events") {
+            id_text_list(t, SELECTION_EVENTS_MAX).map_err(|m| p.error(format!("`events`: {m}")))?;
+        }
+        match (int_arg(&out, "start"), int_arg(&out, "end")) {
+            (None, None) => {}
+            (Some(start), Some(end)) if end > start => {}
+            (Some(_), Some(_)) => return Err(p.error("`end` must be after `start`")),
+            _ => return Err(p.error("give `start` and `end` together, or neither")),
+        }
     }
     chore_rules(&p, spec.id, &mut out)?;
     creative_rules(&p, spec.id, &out)?;
@@ -4574,9 +6113,15 @@ pub fn validate_args(
 
 /// The longest text parameter `name` of command `id` takes, in
 /// characters: [`MAX_STRING`], but a point list's own limit (plan 8e
-/// Ruling 1; [`point_list`] counts its bytes).
+/// Ruling 1; [`point_list`] counts its bytes), and [`NOTE_TEXT_MAX`] for
+/// the MIDI writes' note and point lists (gap slice Task 8).
 fn text_limit(id: &str, name: &str) -> usize {
-    if CREATIVE_IDS.contains(&id) && name == "points" {
+    if matches!(
+        (id, name),
+        ("midi.write_notes", "notes") | ("midi.write_controller", "points")
+    ) {
+        NOTE_TEXT_MAX
+    } else if CREATIVE_IDS.contains(&id) && name == "points" {
         LIST_TEXT_MAX
     } else {
         MAX_STRING
@@ -4636,10 +6181,7 @@ fn chore_rules(
     id: &str,
     out: &mut [(String, ArgValue)],
 ) -> Result<(), ControlError> {
-    let note_chore = matches!(
-        id,
-        "modify.quantize_notes" | "modify.transpose_notes" | "modify.velocity_notes"
-    );
+    let note_chore = id.starts_with("modify.") && id.ends_with("_notes");
     if note_chore {
         if let Some(lanes) = text_arg(out, "lanes") {
             crate::co_producer::id_list(lanes).map_err(|m| p.error(format!("`lanes`: {m}")))?;
@@ -4654,7 +6196,66 @@ fn chore_rules(
     if id == "modify.transpose_notes" && int_arg(out, "semitones") == Some(0) {
         return Err(p.error("`semitones` must not be 0"));
     }
+    if id == "modify.quantize_notes"
+        && let Some(t) = text_arg(out, "groove")
+    {
+        let offsets =
+            crate::co_producer::whole_numbers(t).map_err(|m| p.error(format!("`groove`: {m}")))?;
+        if !(1..=16).contains(&offsets.len()) || offsets.iter().any(|o| o.abs() > 15_360) {
+            return Err(
+                p.error("`groove` is 1 to 16 offsets, each within 15360 ticks of its grid line")
+            );
+        }
+    }
+    if id == "modify.humanize_notes"
+        && int_arg(out, "timing_ticks") == Some(0)
+        && int_arg(out, "velocity") == Some(0)
+    {
+        return Err(p.error("give a `timing_ticks` or a `velocity` above 0"));
+    }
+    if id == "modify.move_notes" && int_arg(out, "ticks") == Some(0) {
+        return Err(p.error("`ticks` must not be 0"));
+    }
+    if id == "modify.length_notes" {
+        let amount = int_arg(out, "amount");
+        let ok = match (text_arg(out, "op"), amount) {
+            (Some("set"), Some(a)) => a >= 1,
+            (Some("add"), Some(a)) => a != 0,
+            (Some("scale"), Some(a)) => (10..=400).contains(&a),
+            (Some("legato"), None) => true,
+            _ => false,
+        };
+        if !ok {
+            return Err(p.error(
+                "`amount` must be 1 or more for set, not 0 for add, 10 to 400 for scale, and absent for legato",
+            ));
+        }
+    }
     if id == "modify.velocity_notes" {
+        let given = [
+            text_arg(out, "limit").is_some(),
+            text_arg(out, "compress").is_some(),
+            text_arg(out, "op").is_some() || int_arg(out, "amount").is_some(),
+        ];
+        if given.iter().filter(|g| **g).count() > 1 {
+            return Err(p.error("give `op` and `amount`, or `limit`, or `compress`, not more"));
+        }
+        for name in ["limit", "compress"] {
+            if let Some(t) = text_arg(out, name) {
+                let pair = crate::co_producer::whole_numbers(t)
+                    .map_err(|m| p.error(format!("`{name}`: {m}")))?;
+                match pair.as_slice() {
+                    [a, b] if (1..=127).contains(a) && (1..=127).contains(b) && a <= b => {}
+                    _ => {
+                        return Err(p.error(format!(
+                            "`{name}` is two velocities, 1 to 127, the first not above the second"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    if id == "modify.velocity_notes" && !out.iter().any(|(n, _)| n == "limit" || n == "compress") {
         let amount = int_arg(out, "amount").unwrap_or(0);
         let ok = match text_arg(out, "op") {
             Some("set") => (1..=127).contains(&amount),
@@ -4668,12 +6269,19 @@ fn chore_rules(
             ));
         }
     }
-    if id == "transport.insert_tempo"
+    if id == "transport.set_tempo"
+        && !out
+            .iter()
+            .any(|(n, _)| matches!(n.as_str(), "bpm" | "tick" | "shape"))
+    {
+        return Err(p.error(SET_TEMPO_NEEDS));
+    }
+    if matches!(id, "transport.insert_tempo" | "transport.set_tempo")
         && let Some(t) = text_arg(out, "bpm")
     {
         stems_tempo(t).map_err(|m| p.error(format!("`bpm` {m}")))?;
     }
-    if id == "transport.insert_tempo"
+    if matches!(id, "transport.insert_tempo" | "transport.set_tempo")
         && let Some(t) = text_arg(out, "shape")
         && !SHAPE_NAMES.contains(&t)
     {
@@ -4684,7 +6292,7 @@ fn chore_rules(
     {
         automation_target(t).map_err(|m| p.error(format!("`target` {m}")))?;
     }
-    if id == "transport.insert_meter"
+    if matches!(id, "transport.insert_meter" | "transport.set_meter")
         && let Some(t) = text_arg(out, "meter")
     {
         crate::starter::meter_text(t).map_err(|m| p.error(format!("`meter` {m}")))?;
@@ -4722,8 +6330,18 @@ fn mixer_rules(p: &Params<'_>, id: &str, out: &[(String, ArgValue)]) -> Result<(
             decimal(t, min, max).map_err(|m| p.error(format!("`{name}` {m}")))?;
         }
     }
+    if id == "mixer.set_sidechain"
+        && let Some(t) = text_arg(out, "source")
+        && t != NULL_TEXT
+        && (t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(p.error("`source` is a strip ID or `none`"));
+    }
     if let Some(t) = text_arg(out, "plugin") {
         let instrument = matches!(id, "track.set_instrument" | "track.new_plugin_instrument");
+        if id == "mixer.set_eq" && t == NULL_TEXT {
+            return Ok(());
+        }
         plugin_ref(t, instrument).map_err(|m| p.error(format!("`plugin` {m}")))?;
     }
     Ok(())

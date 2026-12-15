@@ -332,7 +332,8 @@ pub fn run_record(
         "record.recover" => doc.recover_from_channel(id, args)?,
         "midi.inject" => doc.inject_midi(id, args)?,
         _ => {
-            // A marker chore (plan 8c Ruling 4): one undo step, the
+            // A marker chore (plan 8c Ruling 4), or a tempo, meter or
+            // marker edit (gap slice Task 11): one undo step, the
             // arguments as given; the core checks them.
             if doc.gesture_open() {
                 return Err(unavailable(GESTURE_OPEN));

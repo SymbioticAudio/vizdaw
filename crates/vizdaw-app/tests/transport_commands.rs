@@ -478,8 +478,8 @@ fn the_text_editing_owners_gate_the_keys() {
 fn every_transport_command_is_in_the_registry() {
     assert_eq!(
         TRANSPORT_COMMANDS.len(),
-        61,
-        "slice s88 adds the three loop range commands, and Task 10b the two inserts"
+        65,
+        "slice s88 adds the three loop range commands, and Task 10b the two inserts; gap slice Task 17 adds transport.set_overdub, transport.set_punch, locator.set and locator.clear"
     );
     for id in TRANSPORT_COMMANDS {
         assert!(registry::find(id).is_some(), "{id}");
@@ -1634,4 +1634,144 @@ fn inserts_wait_while_recording() {
     m.poll_transport().unwrap();
     go(INSERT_TEMPO, &mut m).unwrap();
     assert_eq!(f.chores_run().len(), 1);
+}
+
+// ---- Gap slice Task 11: the tempo, meter and marker edits ----
+
+/// The channel's tempo, meter and marker edits are chores: each is one
+/// `run_chore` with its arguments as given and the core's undo step;
+/// while recording the tempo and meter ones are `busy`, as the inserts
+/// are, and nothing runs.
+#[test]
+fn map_edits_run_as_chores() {
+    use vizdaw_app::transport_fields::READOUT_RECORDING;
+    use vizdaw_ffi::edit::LaneInputRow;
+    let (f, mut m) = song_at(0);
+    type Case = (&'static str, Vec<(String, ArgValue)>, &'static str);
+    let cases: [Case; 5] = [
+        (
+            "transport.set_tempo",
+            vec![int("seq", 3), int("index", 0), text("shape", "s_curve")],
+            "Change Tempo",
+        ),
+        (
+            "transport.set_meter",
+            vec![int("seq", 3), int("index", 0), text("meter", "3/4")],
+            "Change Meter",
+        ),
+        (
+            "transport.remove_tempo",
+            vec![int("seq", 3), int("index", 1)],
+            "Remove Tempo Change",
+        ),
+        (
+            "transport.remove_meter",
+            vec![int("seq", 3), int("index", 1)],
+            "Remove Meter Change",
+        ),
+        (
+            "marker.move",
+            vec![int("seq", 3), int("index", 1), int("tick", BAR)],
+            "Move Marker",
+        ),
+    ];
+    for (id, args, step) in &cases {
+        assert!(enabled(id, &m), "{id}");
+        run(id, args, &mut m).unwrap();
+        let (ran, given) = last_chore(&f);
+        assert_eq!(ran, *id);
+        assert_eq!(given.len(), args.len(), "{id}: {given:?}");
+        assert_eq!(given[0], int_value("seq", 3), "{id}");
+        assert_eq!(m.snapshot().undo_label.as_deref(), Some(*step), "{id}");
+    }
+    assert_eq!(f.chores_run().len(), 5);
+    // Recording: the tempo and meter edits wait for Stop.
+    let mut l = support::lane_row(30, "Vocal", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.toggle_record().unwrap();
+    for (id, args, _) in cases.iter().take(4) {
+        let e = failure(run(id, args, &mut m));
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            (ErrorCode::Busy, READOUT_RECORDING),
+            "{id}"
+        );
+    }
+    assert_eq!(f.chores_run().len(), 5, "nothing more ran");
+}
+
+fn ints(pairs: &[(&str, i64)]) -> Vec<(String, ArgValue)> {
+    pairs
+        .iter()
+        .map(|(n, v)| (n.to_string(), ArgValue::Int(*v)))
+        .collect()
+}
+
+/// Gap slice Task 17: the layout's marks and record modes by name, as
+/// Co-Producer's preview describes them. Every value is given; none
+/// falls back to the playhead, and a partly named form changes nothing.
+#[test]
+fn named_marks_take_every_value_and_never_the_playhead() {
+    let (f, mut m) = demo();
+    f.set_transport(|t| t.tick = 12_345);
+    run("locator.set", &ints(&[("index", 3), ("tick", BAR)]), &mut m).unwrap();
+    assert_eq!(
+        m.layout().transport.locator(3),
+        Some(BAR),
+        "not the playhead"
+    );
+    run("locator.clear", &ints(&[("index", 3)]), &mut m).unwrap();
+    assert_eq!(m.layout().transport.locator(3), None);
+    run(
+        "transport.set_punch",
+        &ints(&[("start", BAR), ("end", 2 * BAR)]),
+        &mut m,
+    )
+    .unwrap();
+    let t = &m.layout().transport;
+    assert_eq!((t.punch_in, t.punch_out), (BAR, 2 * BAR));
+    run("transport.set_overdub", &on(false), &mut m).unwrap();
+    assert!(!m.layout().transport.overdub);
+    run("transport.set_overdub", &on(true), &mut m).unwrap();
+    assert!(m.layout().transport.overdub);
+    assert!(!m.can_undo(), "the layout's marks are no undo step");
+    // Partly named or bad: refused, nothing changes.
+    let marks = m.layout().transport.clone();
+    for (id, args) in [
+        ("locator.set", ints(&[("index", 4)])),
+        ("locator.set", ints(&[("tick", BAR)])),
+        ("locator.set", ints(&[("index", 10), ("tick", BAR)])),
+        ("locator.clear", vec![]),
+        ("transport.set_punch", ints(&[("start", BAR)])),
+        (
+            "transport.set_punch",
+            ints(&[("start", 2 * BAR), ("end", BAR)]),
+        ),
+        ("transport.set_overdub", vec![]),
+    ] {
+        let e = failure(run(id, &args, &mut m));
+        assert_eq!(
+            e.code,
+            ErrorCode::InvalidParams,
+            "{id} {args:?}: {}",
+            e.message
+        );
+        assert_eq!(
+            m.layout().transport,
+            marks,
+            "{id} {args:?} changed the marks"
+        );
+    }
+    // A text field holding the keyboard does not stand in their way.
+    m.begin_text_editing("a");
+    run("locator.set", &ints(&[("index", 5), ("tick", 0)]), &mut m).unwrap();
+    assert_eq!(m.layout().transport.locator(5), Some(0));
+    m.end_text_editing("a");
 }

@@ -12,8 +12,8 @@ use core_control::{ControlError, ErrorCode};
 use vizdaw_app::co_producer::commands::{
     ANSWER_HOOK, CANNOT_CALL, DELETE_TIME_RECORDS, HOST_BUSY, METRICS_SETTING, NO_DOCUMENT,
     NO_NEW_SONG, NO_WINDOW, NOT_RUN, OPEN_COPY, SETTING, STARTER_BUSY, STARTER_WINDOW_WAIT,
-    changes_work, failure, outward_path, refused_in_26, run_app_wide, stamp, starter_title,
-    written,
+    changes_work, failure, outward_path, refused_for_co_producer, run_app_wide, stamp,
+    starter_title, written,
 };
 use vizdaw_app::co_producer::metrics::MetricsRecording;
 use vizdaw_app::co_producer::{
@@ -246,22 +246,32 @@ fn time_settings_over_the_developer_channel() {
 }
 
 #[test]
-fn co_producer_import_onto_a_track_is_refused() {
-    let args: [(&str, Args); 7] = [
+fn co_producer_import_classes() {
+    let lane_import = vec![
+        text("path", "/tmp/a.mid"),
+        int("seq", 1),
+        int("lane", 2),
+        int("tick", 0),
+    ];
+    // A MIDI import onto a track is a change, not a refusal.
+    assert!(!refused_for_co_producer("file.import_midi", &lane_import));
+    assert!(changes_work("file.import_midi", &lane_import));
+    // Adds: a new project from a MIDI file, and both duplicate forms.
+    let adds: [(&str, Args); 4] = [
         ("file.import_midi", vec![text("path", "/tmp/a.mid")]),
-        (
-            "file.import_midi",
-            vec![
-                text("path", "/tmp/a.mid"),
-                int("seq", 1),
-                int("lane", 2),
-                int("tick", 0),
-            ],
-        ),
         (
             "file.import_midi",
             vec![text("path", "/tmp/a.mid"), flag("new_project", true)],
         ),
+        ("track.duplicate", vec![]),
+        ("track.duplicate", vec![int("seq", 1), int("lane", 2)]),
+    ];
+    for (id, a) in &adds {
+        assert!(!refused_for_co_producer(id, a), "{id} {a:?}");
+        assert!(!changes_work(id, a), "{id} {a:?}");
+    }
+    // An audio import onto a track stays refused.
+    let refused: [(&str, Args); 2] = [
         (
             "media.import",
             vec![
@@ -275,17 +285,15 @@ fn co_producer_import_onto_a_track_is_refused() {
             "media.import",
             vec![text("path", "/tmp/a.wav"), int("lane", 0)],
         ),
-        ("track.duplicate", vec![]),
-        ("track.duplicate", vec![int("seq", 1), int("lane", 2)]),
     ];
-    for (id, a) in &args {
-        assert!(refused_in_26(id, a), "{id} {a:?}");
+    for (id, a) in &refused {
+        assert!(refused_for_co_producer(id, a), "{id} {a:?}");
     }
-    assert!(!refused_in_26(
+    assert!(!refused_for_co_producer(
         "media.import",
         &[text("path", "/tmp/a.wav"), int("seq", 1)]
     ));
-    assert!(!refused_in_26("track.new_midi", &[]));
+    assert!(!refused_for_co_producer("track.new_midi", &[]));
 }
 
 #[test]
@@ -460,7 +468,7 @@ fn every_seam_reaches_the_fake() {
     f.co_producer_drop_export("/tmp/folder".into()).unwrap();
     f.co_producer_params(1).unwrap();
     f.co_producer_starter(r#"{"title":"T"}"#.into()).unwrap();
-    f.co_producer_midi_notes(1, 2, None, None).unwrap();
+    f.co_producer_midi_notes(1, 2, None, None, vec![]).unwrap();
     f.co_producer_automation(1, "fader:1".into(), 0, 100)
         .unwrap();
     f.run_creative("automation.write".into(), vec![]).unwrap();
@@ -565,4 +573,380 @@ fn a_loop_range_applies_as_one_step() {
     assert_eq!(f.calls(), ["edit"], "one step, Loop untouched");
     assert_eq!(f.sequence_info(3).unwrap().loop_range, range);
     assert!(!m.looping());
+}
+
+// ---------------------------------------------------------------------
+// Gap slice Task 2: explicit forms run through the translator table.
+
+/// `f`'s `run_translated` calls, by id.
+fn translated_ids(f: &vizdaw_app::testing::FakeSession) -> Vec<String> {
+    f.translated_run().into_iter().map(|(id, _)| id).collect()
+}
+
+#[test]
+fn explicit_forms_run_through_the_table() {
+    use vizdaw_app::DocumentModel;
+    use vizdaw_app::commands;
+    use vizdaw_app::testing::{fade_shape_fake, routing_fake};
+    use vizdaw_ffi::control::{ControlArg, ControlValue};
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneRef};
+    use vizdaw_ffi::selection::SelectionRow;
+
+    let as_control = |args: &Args| -> Vec<ControlArg> {
+        args.iter()
+            .map(|(name, v)| ControlArg {
+                name: name.clone(),
+                value: match v {
+                    ArgValue::Text(value) => ControlValue::Text {
+                        value: value.clone(),
+                    },
+                    ArgValue::Flag(value) => ControlValue::Flag { value: *value },
+                    ArgValue::Int(value) => ControlValue::Int { value: *value },
+                },
+            })
+            .collect()
+    };
+    let cases: Vec<(vizdaw_app::testing::FakeSession, &str, Args)> = vec![
+        (
+            fade_shape_fake(),
+            "region.set_fade_shape",
+            vec![
+                int("seq", 3),
+                int("lane", 30),
+                int("event", 13),
+                text("fade", "out"),
+                text("shape", "s_curve"),
+            ],
+        ),
+        (
+            routing_fake(),
+            "lane.set_output",
+            vec![int("seq", 3), int("lane", 31), int("output", 6)],
+        ),
+        (
+            demo_fake(),
+            "track.rename",
+            vec![int("seq", 3), int("lane", 30), text("name", "Lead")],
+        ),
+    ];
+    for (fake, id, args) in cases {
+        let f = Arc::new(fake);
+        let mut m = DocumentModel::new(f.clone()).unwrap();
+        f.clear_calls();
+        let out = commands::run(id, &args, &mut m);
+        assert!(out.is_ok(), "{id}: {out:?}");
+        assert!(
+            f.calls().contains(&format!("run_translated({id})")),
+            "{id}: {:?}",
+            f.calls()
+        );
+        assert_eq!(
+            f.translated_run(),
+            vec![(id.to_owned(), as_control(&args))],
+            "{id}"
+        );
+        assert!(f.edits().is_empty(), "{id}: {:?}", f.edits());
+    }
+
+    // Without `seq` and `lane`, each keeps its menu path: the selection
+    // or the selected track, through `edit`.
+    let f = Arc::new(fade_shape_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.set_selection(SelectionRow {
+        time_range: None,
+        lanes: vec![LaneRef { seq: 3, lane: 30 }],
+        events: vec![13],
+    });
+    let out = commands::run(
+        "region.set_fade_shape",
+        &[text("fade", "out"), text("shape", "s_curve")],
+        &mut m,
+    );
+    assert!(out.is_ok(), "{out:?}");
+    assert!(translated_ids(&f).is_empty());
+    assert_eq!(f.edits().len(), 1, "{:?}", f.edits());
+
+    let f = Arc::new(routing_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    let out = commands::run(
+        "lane.set_output",
+        &[int("lane", 31), int("output", 6)],
+        &mut m,
+    );
+    assert!(out.is_ok(), "{out:?}");
+    assert!(translated_ids(&f).is_empty());
+    assert_eq!(f.edits().len(), 1, "{:?}", f.edits());
+
+    let f = Arc::new(demo_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.select_track(30, false);
+    let out = commands::run("track.rename", &[text("name", "Lead")], &mut m);
+    assert!(out.is_ok(), "{out:?}");
+    assert!(translated_ids(&f).is_empty());
+    assert_eq!(
+        f.edits(),
+        vec![EditCommand::Lane {
+            edit: LaneEdit::Rename {
+                seq: 3,
+                lane: 30,
+                name: "Lead".into()
+            }
+        }]
+    );
+}
+
+/// Gap slice Task 19 (M1, M2, M5, M6), on the real core: `sequence.show`
+/// and `selection.set` change only what the window shows, `media.users`
+/// lists the regions that use a media item, and `plugins.rescan` only
+/// starts the catalog's scan (no document idles, so no plug-in reloads).
+/// None changes the song or the undo history; a sequence, track, event or
+/// media item the song does not have is refused naming its parameter,
+/// and the window stays as it was.
+#[test]
+fn the_new_reads_change_nothing() {
+    use vizdaw_app::commands::run;
+    use vizdaw_app::view::media_users;
+    use vizdaw_app::{DocumentModel, DocumentStore};
+    use vizdaw_ffi::edit::LaneRef;
+    use vizdaw_ffi::selection::{SelectionRow, TickRange};
+    let session = vizdaw_ffi::Session::new_demo_audio().unwrap();
+    let mut m = DocumentModel::new(session.clone() as Arc<dyn DocSession>).unwrap();
+    let snap = session.snapshot().unwrap();
+    let seq_of = |name: &str| snap.sequences.iter().find(|q| q.name == name).unwrap().id;
+    let (song, beat) = (seq_of("Song"), seq_of("Beat"));
+    let lanes = session.lanes(beat).unwrap();
+    let picked: Vec<u64> = lanes.iter().take(2).map(|l| l.id).collect();
+    let a = picked[0];
+    let event = session
+        .lane_events(beat, a)
+        .unwrap()
+        .events
+        .first()
+        .map(|e| e.id)
+        .expect("Beat's first track has events");
+    let media = session.media().unwrap()[0].id;
+    let users = session.media_users(media).unwrap();
+    assert!(!users.is_empty());
+    let json = session.debug_document_json();
+    let history = |s: &vizdaw_ffi::Session| {
+        let snap = s.snapshot().unwrap();
+        (snap.version, snap.undo_label, snap.redo_label)
+    };
+    let before = history(&session);
+
+    run("sequence.show", &[int("seq", beat as i64)], &mut m).unwrap();
+    assert_eq!(m.selected_seq(), Some(beat));
+    let args = vec![
+        int("seq", beat as i64),
+        text(
+            "lanes",
+            &picked
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        int("start", 0),
+        int("end", 15_360),
+        text("events", &event.to_string()),
+    ];
+    run("selection.set", &args, &mut m).unwrap();
+    let want = SelectionRow {
+        time_range: Some(TickRange {
+            start: 0,
+            end: 15_360,
+        }),
+        lanes: picked
+            .iter()
+            .map(|&lane| LaneRef { seq: beat, lane })
+            .collect(),
+        events: vec![event],
+    };
+    assert_eq!(*m.selection(), want);
+    assert_eq!(session.selection().unwrap(), want);
+    // Ids in any order read back sorted, as the document keeps them.
+    let mut two: Vec<u64> = session
+        .lane_events(beat, a)
+        .unwrap()
+        .events
+        .iter()
+        .map(|e| e.id)
+        .take(2)
+        .collect();
+    assert_eq!(two.len(), 2, "Beat's first track has two events");
+    let mut both = picked.clone();
+    both.reverse();
+    two.sort_unstable();
+    let backwards = vec![
+        int("seq", beat as i64),
+        text(
+            "lanes",
+            &both
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        text("events", &format!("{},{}", two[1], two[0])),
+    ];
+    run("selection.set", &backwards, &mut m).unwrap();
+    let mut sorted = picked.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        *m.selection(),
+        SelectionRow {
+            time_range: None,
+            lanes: sorted
+                .iter()
+                .map(|&lane| LaneRef { seq: beat, lane })
+                .collect(),
+            events: two.clone(),
+        }
+    );
+    // A repeated id is refused naming the parameter.
+    for (name, list) in [
+        ("events", format!("{},{},{}", two[1], two[0], two[1])),
+        ("lanes", format!("{a},{a}")),
+    ] {
+        let e = run(
+            "selection.set",
+            &[int("seq", beat as i64), text(name, &list)],
+            &mut m,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{}", e.message);
+        assert!(e.message.contains(name), "{}", e.message);
+    }
+    run("selection.set", &args, &mut m).unwrap();
+    assert_eq!(*m.selection(), want);
+    // Another sequence's selection shows that sequence.
+    run("selection.set", &[int("seq", song as i64)], &mut m).unwrap();
+    assert_eq!(m.selected_seq(), Some(song));
+    assert!(m.selection().lanes.is_empty() && m.selection().events.is_empty());
+    run("selection.set", &args, &mut m).unwrap();
+    // The regions that use the media item.
+    let got = media_users(&[int("media", media as i64)], &m).unwrap();
+    let regions = got["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), users.len());
+    for (r, u) in regions.iter().zip(&users) {
+        assert_eq!(r["event"], u.event);
+        assert_eq!(
+            (r["seq"].clone(), r["lane"].clone()),
+            (u.seq.into(), u.lane.into())
+        );
+        assert_eq!(r["name"], u.lane_name.as_str());
+    }
+
+    // Refusals name the parameter and leave the window as it was.
+    let other_lane = session.lanes(song).unwrap()[0].id;
+    let foreign_event = session
+        .lane_events(song, other_lane)
+        .unwrap()
+        .events
+        .iter()
+        .map(|e| e.id)
+        .find(|e| *e != event)
+        .expect("Song's first track has an event");
+    assert!(
+        !lanes.iter().any(|l| l.id == other_lane),
+        "Song's first track is not in Beat"
+    );
+    let mut refusals = vec![
+        ("sequence.show", vec![int("seq", 999_999)], "seq"),
+        ("selection.set", vec![int("seq", 999_999)], "seq"),
+        (
+            "selection.set",
+            vec![int("seq", beat as i64), text("lanes", "999999")],
+            "lanes",
+        ),
+        (
+            "selection.set",
+            vec![int("seq", beat as i64), text("events", "999999")],
+            "events",
+        ),
+        (
+            "selection.set",
+            vec![int("seq", beat as i64), int("start", 10)],
+            "start",
+        ),
+    ];
+    refusals.push((
+        "selection.set",
+        vec![
+            int("seq", beat as i64),
+            text("events", &foreign_event.to_string()),
+        ],
+        "events",
+    ));
+    refusals.push((
+        "selection.set",
+        vec![
+            int("seq", beat as i64),
+            text("lanes", &other_lane.to_string()),
+        ],
+        "lanes",
+    ));
+    for (id, args, name) in refusals {
+        let e = run(id, &args, &mut m).unwrap_err();
+        assert_eq!(
+            e.code,
+            ErrorCode::InvalidParams,
+            "{id} {args:?}: {}",
+            e.message
+        );
+        assert!(e.message.contains(name), "{id} {args:?}: {}", e.message);
+        assert_eq!(m.selected_seq(), Some(beat), "{id} {args:?}");
+        assert_eq!(*m.selection(), want, "{id} {args:?}");
+    }
+    let e = media_users(&[int("media", 999_999)], &m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    assert!(e.message.contains("media"), "{}", e.message);
+    // Nothing in the song or its undo history changed.
+    assert_eq!(session.debug_document_json(), json);
+    assert_eq!(history(&session), before);
+
+    // plugins.rescan starts the catalog's scan and idles no document.
+    use vizdaw_app::plugin_manager::run_rescan;
+    use vizdaw_app::plugins::AppPlugins;
+    use vizdaw_app::testing::{FakeCatalog, FakeSession};
+    let cat = Arc::new(FakeCatalog::new());
+    let mut plugins = AppPlugins::new(cat.clone());
+    plugins.start(false);
+    let open = Arc::new(FakeSession::new(vec![]));
+    let fopen = open.clone();
+    let mut store = DocumentStore::new(
+        Box::new(move || Ok(fopen.clone() as Arc<dyn DocSession>)),
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(|_| Ok(Arc::new(FakeSession::new(vec![])))),
+    );
+    store.new_empty().expect("a document");
+    let idles = open.idle_calls();
+    let status = run_rescan(&[text("scope", "new")], &mut plugins).unwrap();
+    assert_eq!(status, "Scanning new or changed plug-ins.");
+    run_rescan(&[text("scope", "all")], &mut plugins).unwrap();
+    assert_eq!(cat.state().scans, vec![false, true]);
+    assert_eq!(open.idle_calls(), idles, "a rescan reloads no song");
+    for bad in [vec![], vec![text("scope", "some")], vec![int("scope", 1)]] {
+        let e = run_rescan(&bad, &mut plugins).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{bad:?}");
+    }
+    cat.state().progress = std::collections::VecDeque::from([vizdaw_ffi::ScanProgress {
+        running: true,
+        done: 1,
+        total: 3,
+    }]);
+    plugins.poll();
+    let e = run_rescan(&[text("scope", "new")], &mut plugins).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Busy);
+    cat.state().fail_scan = Some(VizError::Engine {
+        message: "no".into(),
+    });
+    cat.state().progress.clear();
+    plugins.poll();
+    let e = run_rescan(&[text("scope", "new")], &mut plugins).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Failed);
+    assert_eq!(cat.state().scans, vec![false, true]);
+    let e = run_rescan(&[text("scope", "new")], &mut AppPlugins::default()).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unavailable);
+    assert_eq!(open.idle_calls(), idles);
 }

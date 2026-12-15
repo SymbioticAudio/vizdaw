@@ -53,6 +53,7 @@ mod co_producer_creative;
 pub mod co_producer_mixer;
 mod fixes;
 mod groups;
+mod translated;
 
 /// Package extension.
 pub const EXTENSION: &str = "vizdaw";
@@ -307,6 +308,10 @@ pub(crate) struct Inner {
     /// The call now inside took a preview that needed a yes: its items
     /// are logged "(yes in chat)" (plan 8b Ruling 5).
     co_producer_yes: bool,
+    /// The MIDI files the taken preview read onto tracks, with their
+    /// digests: the call's apply reads the same bytes or is refused
+    /// (final review I2). Emptied when the call leaves.
+    co_producer_files: Vec<crate::translate::midi::FileDigest>,
     /// The open request's log for its notes entry (plan 8b Ruling 5).
     co_producer_log: Option<crate::notes::RequestLog>,
     /// The document as the call now inside found it, after the work owed
@@ -467,6 +472,7 @@ impl Inner {
             co_producer_copied: false,
             co_producer_preview: None,
             co_producer_yes: false,
+            co_producer_files: Vec::new(),
             co_producer_log: None,
             co_producer_entered: None,
             copy_title: None,
@@ -3866,7 +3872,7 @@ impl Session {
 /// Destination and the destination editor share: name and port 1 to 255
 /// characters with no control characters (the port matched as given: a
 /// CoreMIDI name may have edge spaces, Task 11 review m5), channel 0–15.
-fn check_midi_fields(name: &str, port: &str, channel: u8) -> Result<(), VizError> {
+pub(crate) fn check_midi_fields(name: &str, port: &str, channel: u8) -> Result<(), VizError> {
     for (what, v) in [("name", name), ("port", port)] {
         if v.trim().is_empty() || v.chars().count() > 255 || v.chars().any(char::is_control) {
             return Err(crate::events::bad(&format!(
@@ -3886,7 +3892,7 @@ fn check_midi_fields(name: &str, port: &str, channel: u8) -> Result<(), VizError
 /// device named like one would play the built-in synth or the virtual
 /// output, Task 11 review m5), and one
 /// [`crate::host::midi_destination_ports`] lists.
-fn check_new_port(port: &str) -> Result<(), VizError> {
+pub(crate) fn check_new_port(port: &str) -> Result<(), VizError> {
     if port == core_model::mixer::BUILTIN_SYNTH_REF
         || port == core_engine::schedule::targets::VIRTUAL_OUT_REF
     {
@@ -3907,7 +3913,7 @@ fn check_new_port(port: &str) -> Result<(), VizError> {
 
 /// The destination editor's refusal of a destination whose port and
 /// channel it does not edit (R4).
-fn not_external_midi(name: &str) -> VizError {
+pub(crate) fn not_external_midi(name: &str) -> VizError {
     crate::events::bad(&format!(
         "{name:?} is not an external MIDI destination; only its name can be changed"
     ))
@@ -4556,13 +4562,29 @@ impl Session {
                 .lock_inner()
                 .history
                 .last_modify()
-                .map(crate::modify::modify_row))
+                .and_then(crate::modify::modify_row))
         })
     }
 
     /// Tempo, meter, markers, start offset and length of sequence `seq`.
     pub fn sequence_info(&self, seq: u64) -> Result<crate::events::SequenceInfo, VizError> {
         ffi_guard(|| crate::events::sequence_info(self.lock_inner().doc(), SeqId(seq)))
+    }
+
+    /// The regions and references of sequence `seq` (track `lane` only,
+    /// when given), read only; `Model` for an unknown `seq` or `lane`.
+    pub fn regions(
+        &self,
+        seq: u64,
+        lane: Option<u64>,
+    ) -> Result<Vec<crate::regions_read::RegionReadRow>, VizError> {
+        ffi_guard(|| crate::regions_read::regions_of(self.lock_inner().doc(), seq, lane))
+    }
+
+    /// The maps and play settings `state.get document`
+    /// adds, read only.
+    pub fn document_read(&self) -> Result<crate::regions_read::DocumentReadRow, VizError> {
+        ffi_guard(|| crate::regions_read::document_read(self.lock_inner().doc()))
     }
 
     /// The arrangement blocks of lane `lane` under `rule` (spec §3.1).
@@ -4888,9 +4910,11 @@ impl Session {
     /// [`crate::chores::command_for`] (as the preview builds it), and it is
     /// one undo step. A marker command's step is "Add Marker", "Rename
     /// Marker" or "Remove Marker" (Ruling 4); an insert's is "Insert Tempo
-    /// Change" or "Insert Meter Change" (slice s88 Task 10b). `Model` for an unknown or
+    /// Change" or "Insert Meter Change" (slice s88 Task 10b); the gap
+    /// slice's edits' (Task 11) "Change Tempo", "Change Meter", "Remove
+    /// Tempo Change", "Remove Meter Change" and "Move Marker". `Model` for an unknown or
     /// other ID, a refused argument or a target that is not there; `Busy`
-    /// as `edit` is, and [`RECORDING_TEMPO`] for an insert while recording.
+    /// as `edit` is, and [`RECORDING_TEMPO`] for a tempo or meter chore while recording.
     /// Inside a Co-Producer call it is Co-Producer's step.
     pub fn run_chore(
         &self,
@@ -4908,14 +4932,35 @@ impl Session {
             }
             let args = crate::co_producer::validated(&id, &args)?;
             // Slice s88 final review I1: a tempo or meter insert waits for
-            // Stop.
-            if matches!(
-                id.as_str(),
-                "transport.insert_tempo" | "transport.insert_meter"
-            ) {
+            // Stop, as the tempo and meter edits do (gap slice Task 11).
+            if crate::chores::MAP_CHORES.contains(&id.as_str()) {
                 busy_while_recording(&self.lock_inner(), RECORDING_TEMPO)?;
             }
-            let cmd = crate::chores::command_for(self.lock_inner().doc(), &id, &args)?;
+            // A table command builds through the table the preview builds
+            // through (gap slice spec §5.2); `marker.add` only adds.
+            let cmd = {
+                let inner = self.lock_inner();
+                if crate::translate::entry(&id).is_some() {
+                    let host = co_producer_mixer::LiveLookup(self.id);
+                    let cmds = crate::translate::translate(inner.doc(), &id, &args, &host)?;
+                    // Every chore in the table builds through
+                    // `translate::chore_commands`, which makes exactly one
+                    // command (gap slice Task 17 checked each id of
+                    // `CHORE_IDS`); one that made more is refused, never
+                    // cut to its first.
+                    if cmds.len() > 1 {
+                        return Err(crate::events::bad(&format!(
+                            "{id} built {} commands; a chore runs one",
+                            cmds.len()
+                        )));
+                    }
+                    cmds.into_iter()
+                        .next()
+                        .ok_or_else(|| crate::events::bad("This chore changes nothing."))?
+                } else {
+                    crate::chores::command_for(inner.doc(), &id, &args)?
+                }
+            };
             let label = crate::chores::label(&id, &cmd);
             match cmd {
                 Command::Sequence(SequenceCmd::SetMarkers { seq, markers }) => self.edit_all(
@@ -5359,6 +5404,7 @@ impl Session {
         let _ = ffi_guard(|| {
             let mut inner = lock(&self.inner);
             inner.co_producer_thread = None;
+            inner.co_producer_files.clear();
             inner.set_acting(false);
             if inner.history.request().is_some() {
                 inner.co_producer_seen = Instant::now();
@@ -5408,6 +5454,18 @@ impl Session {
         &self,
         plan: Vec<crate::co_producer::PlannedRow>,
     ) -> Result<crate::co_producer::PreviewRow, VizError> {
+        self.co_producer_preview_shown(plan, None)
+    }
+
+    /// [`Session::co_producer_preview`] with `shown`, the sequence the
+    /// window's transport counts in (gap slice Task 17): the punch range
+    /// and locators are said in its meter. `None`, or a sequence the song
+    /// does not have, is its lowest-id sequence.
+    pub fn co_producer_preview_shown(
+        &self,
+        plan: Vec<crate::co_producer::PlannedRow>,
+        shown: Option<u64>,
+    ) -> Result<crate::co_producer::PreviewRow, VizError> {
         use crate::co_producer as cp;
         ffi_guard(|| {
             let mut inner = self.lock_inner();
@@ -5422,7 +5480,10 @@ impl Session {
             }
             let plan = cp::plan_of(&plan)?;
             let host = co_producer_mixer::LiveLookup(self.id);
-            let items = cp::preview_items(&inner.history, inner.path.as_deref(), &plan, &host)?;
+            let (items, files) = crate::translate::midi::recording_reads(|| {
+                cp::preview_items_shown(&inner.history, inner.path.as_deref(), shown, &plan, &host)
+            });
+            let items = items?;
             let token = cp::fresh_token()?;
             let needs_yes = items.iter().any(|i| i.composers_work);
             let pending = cp::PendingPreview {
@@ -5433,6 +5494,7 @@ impl Session {
                 canonical: cp::canonical(&plan),
                 needs_yes,
                 items,
+                files,
             };
             let row = pending.row();
             inner.co_producer_preview = Some(pending);
@@ -5469,6 +5531,10 @@ impl Session {
             let mut inner = self.lock_inner();
             let pending = inner.co_producer_preview.take();
             let yes = pending.as_ref().is_some_and(|p| p.needs_yes);
+            let files = pending
+                .as_ref()
+                .map(|p| p.files.clone())
+                .unwrap_or_default();
             if inner.history.request().is_some() {
                 inner.co_producer_seen = Instant::now();
             }
@@ -5492,6 +5558,7 @@ impl Session {
             }
             // This call's items were the composer's yes (Ruling 5).
             inner.co_producer_yes = yes;
+            inner.co_producer_files = files;
             Ok(())
         })
     }
@@ -6541,10 +6608,14 @@ impl Session {
                         ),
                     }
                 }
-                Work::ImportMidi { result, place } => {
+                Work::ImportMidi {
+                    result,
+                    place,
+                    co_producer,
+                } => {
                     let applied = result
                         .map_err(|message| VizError::Model { message })
-                        .and_then(|imp| apply_midi_import(inner, &imp, place));
+                        .and_then(|imp| apply_midi_import(inner, &imp, place, co_producer));
                     match applied {
                         Ok(report) => {
                             changed = true;
@@ -6684,7 +6755,10 @@ impl Session {
 /// "Import MIDI File", or as a new project through a scratch history that
 /// then replaces the session's, leaving nothing to undo (Ruling 6). Into a
 /// sequence without events the file's tempo and meter are used whatever
-/// `use_tempo` says. On an error (or a panic) nothing changes.
+/// `use_tempo` says, unless `co_producer` asked for the import: the song's
+/// tempo map and meter are the composer's, so Co-Producer's import never
+/// takes the file's without `use_tempo` (final review C1). On an error
+/// (or a panic) nothing changes.
 ///
 /// A new-project import replaces the whole history: edits made to the
 /// empty project while the job ran (song info, tempo) stay in the document
@@ -6694,6 +6768,7 @@ fn apply_midi_import(
     inner: &mut Inner,
     imp: &core_io::midi_in::MidiImport,
     mut place: core_io::midi_in::Placement,
+    co_producer: bool,
 ) -> Result<core_io::report::Report, VizError> {
     const LABEL: &str = "Import MIDI File";
     // A one-track file dropped on a track lands there: only on a MIDI or
@@ -6710,10 +6785,10 @@ fn apply_midi_import(
         )?;
     }
     let s = inner.doc().sequence(place.seq)?;
-    place.use_tempo |= s
-        .lanes
-        .iter()
-        .all(|l| l.takes.iter().all(|t| t.events.is_empty()));
+    place.use_tempo |= !co_producer
+        && s.lanes
+            .iter()
+            .all(|l| l.takes.iter().all(|t| t.events.is_empty()));
     let mut report = core_io::report::Report::default();
     let run = |h: &mut History, report: &mut core_io::report::Report| -> Result<(), VizError> {
         h.begin(LABEL)?;
@@ -7786,6 +7861,28 @@ impl Session {
         events: Vec<u64>,
         peak_db: f32,
     ) -> Result<DocSnapshot, VizError> {
+        self.normalize_regions_joined(events, peak_db, false)
+    }
+
+    /// Whether Co-Producer acts now, on this thread (between
+    /// `co_producer_enter` and `co_producer_leave`): what the app reads
+    /// when it queues work that lands later (gap slice Task 17).
+    pub fn co_producer_acting(&self) -> bool {
+        let me = std::thread::current().id();
+        self.lock_inner().co_producer_thread == Some(me)
+    }
+
+    /// [`Session::normalize_regions`], Co-Producer's when `co_producer`
+    /// (queued while it acted, gap slice Task 17): it lands in the request
+    /// still open, acting for this landing alone, as a job Co-Producer
+    /// started does (plan 8c Ruling 6). With the request ended, or while
+    /// Co-Producer acts on another call, it lands as it otherwise would.
+    pub fn normalize_regions_joined(
+        &self,
+        events: Vec<u64>,
+        peak_db: f32,
+        co_producer: bool,
+    ) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
             use core_media::overview::{Overview, Stamp, exact_peak};
             use core_model::event::EventBody;
@@ -7905,7 +8002,19 @@ impl Session {
                 }
             }
             // Normalize removes no plugin: nothing to capture first.
-            let report = inner.history.execute(&cmd, &ViewFilter::default())?;
+            let joined = (co_producer
+                && !inner.history.acting()
+                && inner.history.request().is_some()
+                && inner.history.set_acting(true).is_ok())
+            .then(|| inner.doc().clone());
+            let report = inner.history.execute(&cmd, &ViewFilter::default());
+            if let Some(before) = &joined {
+                inner.set_acting(false);
+                if report.is_ok() {
+                    Self::log_changes(&mut inner, before, false);
+                }
+            }
+            let report = report?;
             // The model's notes ("silent", "gain limited") name the event
             // ID: the user reads the media name in the next `idle`'s
             // problems (final review m3 / T5 m2).
@@ -11751,13 +11860,29 @@ impl Session {
     /// (another rate or depth, or not a VizDAW CAF) into it, as new files
     /// (the banner's "Convert"; a job, one undo step "Convert Media").
     pub fn convert_media(&self) -> Result<u64, VizError> {
-        ffi_guard(|| {
+        ffi_guard(|| self.start_convert(None))
+    }
+
+    /// [`Session::convert_media`] of media item `media` alone (gap slice
+    /// Task 17: Co-Producer's `media.convert` names its item). `Model`
+    /// when the song has no such item, or when it is already in the
+    /// project format; the old file is only read, as always.
+    pub fn convert_media_item(&self, media: u64) -> Result<u64, VizError> {
+        ffi_guard(|| self.start_convert(Some(core_model::ids::MediaId(media))))
+    }
+}
+
+impl Session {
+    /// The convert job of every item not in the project format, or of
+    /// `only`.
+    fn start_convert(&self, only: Option<core_model::ids::MediaId>) -> Result<u64, VizError> {
+        {
             let mut inner = self.lock_inner();
             self.apply_jobs_after_edit(&mut inner);
             inner.media_jobs_idle()?;
             inner.refresh_media(self.id, false);
             let offline = inner.offline.clone();
-            let items = convert_list(&inner, self.id, |m| {
+            let needs = |m: core_model::ids::MediaId| {
                 matches!(
                     offline.get(&m),
                     Some(
@@ -11765,7 +11890,21 @@ impl Session {
                             | crate::media::OfflineReasonRow::Unreadable
                     )
                 )
-            });
+            };
+            if let Some(m) = only {
+                if !inner.doc().media().contains_key(&m) {
+                    return Err(crate::events::bad(&format!(
+                        "there is no media item {}",
+                        m.0
+                    )));
+                }
+                if !needs(m) {
+                    return Err(crate::events::bad(
+                        "the media item is already in the project's format",
+                    ));
+                }
+            }
+            let items = convert_list(&inner, self.id, |m| needs(m) && only.is_none_or(|o| o == m));
             let f = inner.doc().settings().format;
             let root = if items.is_empty() {
                 inner.root(self.id)
@@ -11784,9 +11923,12 @@ impl Session {
                     crate::jobs::JobKindRow::Convert,
                 )
             })
-        })
+        }
     }
+}
 
+#[uniffi::export]
+impl Session {
     /// Job `id`, applying it first when it just finished.
     pub fn job(&self, id: u64) -> Result<crate::jobs::JobRow, VizError> {
         ffi_guard(|| {
@@ -11922,7 +12064,10 @@ impl Session {
             // Finished jobs apply first, so the request is checked against
             // the document the job will land in.
             self.interchange_idle(&mut inner)?;
-            let plan = crate::interchange::import_plan(inner.doc(), &req)?;
+            let mut plan = crate::interchange::import_plan(inner.doc(), &req)?;
+            // Read here, under the lock already held (`co_producer_acting`
+            // would lock again; final review C1).
+            plan.co_producer = inner.co_producer_thread == Some(std::thread::current().id());
             inner.spawn_job(
                 crate::jobs::JobKindRow::ImportMidi,
                 crate::interchange::import_job(plan),

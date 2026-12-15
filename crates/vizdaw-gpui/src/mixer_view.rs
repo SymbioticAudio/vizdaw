@@ -1502,6 +1502,8 @@ pub(crate) struct VcaParts {
     pub(crate) drawn_name: String,
     pub(crate) drawn_kind: String,
     pub(crate) colour: Rgba,
+    /// Co-Producer made it: it shows the Co-Producer mark.
+    pub(crate) co_producer: bool,
     pub(crate) fader: ControlBinding,
     pub(crate) level: NumberBinding,
     pub(crate) mute: Toggle,
@@ -1945,6 +1947,7 @@ fn vca_parts(m: &MixerModel, mixer: &MixerRef, vca: u64, index: usize) -> Option
         drawn_kind: drawn(&kind_line),
         kind_line,
         colour: t.swatch(v.colour),
+        co_producer: v.co_producer,
         fader: ControlBinding::vca(mixer, m, vca)?,
         level: NumberBinding::vca(mixer, m, vca)?,
         mute: Toggle {
@@ -2939,6 +2942,7 @@ fn strip(
         .column(s.index)
         .child(out)
         .child(edge(s.selected))
+        .children(s.co_producer.then(|| crate::co_producer_badge::edge(scope)))
         .into_any_element()
 }
 
@@ -3041,10 +3045,6 @@ fn header(
                 .text_color(rgb(t.text_primary))
                 .gap(px(2.))
                 .child(s.drawn_name.clone())
-                .children(
-                    s.co_producer
-                        .then(|| crate::co_producer_badge::badge(scope)),
-                )
                 .child(scope.control("text", &s.name, true))
                 .on_mouse_down(MouseButton::Right, {
                     let weak = weak.clone();
@@ -3099,7 +3099,19 @@ fn header(
                 .text_ellipsis()
                 .legend_type(type_scale().caption, None)
                 .text_color(rgb(t.text_secondary))
-                .child(s.drawn_kind.clone())
+                .gap(px(4.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(s.drawn_kind.clone()),
+                )
+                .children(
+                    s.co_producer
+                        .then(|| crate::co_producer_badge::label(scope)),
+                )
                 .child(scope.control("text", &s.kind_label, true)),
         )
         .into_any_element()

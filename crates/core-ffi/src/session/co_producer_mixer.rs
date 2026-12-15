@@ -8,8 +8,7 @@ use crate::error::VizError;
 use crate::guard::ffi_guard;
 use crate::host;
 use crate::mixer_chores::{
-    BUILT_IN_SYNTH, MAX_PARAMS, PluginLookup, commands_for, plugin_ref_text, resolve_plugin,
-    step_label,
+    BUILT_IN_SYNTH, MAX_PARAMS, PluginLookup, plugin_ref_text, resolve_plugin, step_label,
 };
 use crate::plugins;
 use crate::snapshot::{DocSnapshot, ParamRow};
@@ -60,6 +59,15 @@ impl PluginLookup for LiveLookup {
 
     fn params(&self, slot: PluginInstanceId) -> Option<Vec<ParamRow>> {
         running_params(self.0, slot).ok().flatten()
+    }
+
+    fn has_sidechain_input(&self, slot: PluginInstanceId) -> Option<bool> {
+        plugins::with(self.0, |h| {
+            let inst = h.and_then(|h| h.instance(slot))?;
+            Some(inst.info().sidechain_input().is_some())
+        })
+        .ok()
+        .flatten()
     }
 }
 
@@ -130,7 +138,7 @@ impl Session {
     /// Runs one of [`MIXER_IDS`] or [`GROUP_IDS`] as one step named by
     /// [`step_label`] (its title, Ruling 1; a group command's own name; a
     /// group's fader move "Move Group ‹name›"), as the preview built it
-    /// ([`commands_for`]): `args` are validated by
+    /// ([`crate::translate::translate`]): `args` are validated by
     /// the registry and checked again; a refusal changes nothing. Inside a
     /// Co-Producer call the step is Co-Producer's, and joins the request's.
     /// `mixer.set_param` sends the value to the running plug-in first, as
@@ -161,8 +169,10 @@ impl Session {
 }
 
 impl Session {
-    /// [`Session::run_mixer`] for a mixer edit.
-    fn run_mixer_edit(
+    /// [`Session::run_mixer`] for a mixer edit, built through the
+    /// translator table ([`crate::translate::translate`]) the preview
+    /// builds through.
+    pub(super) fn run_mixer_edit(
         &self,
         id: &str,
         title: &str,
@@ -175,7 +185,7 @@ impl Session {
                 return Err(edit_open_busy());
             }
             waits_for_recording(id, &inner)?;
-            let cmds = commands_for(inner.doc(), id, args, &host)?;
+            let cmds = crate::translate::translate(inner.doc(), id, args, &host)?;
             (cmds, inner.doc().clone())
         };
         // Running plug-ins the edit removes (an insert, a replaced EQ, a
@@ -219,7 +229,7 @@ impl Session {
         }
         waits_for_recording(id, &inner)?;
         // Built again under the lock the step runs under.
-        let cmds = match commands_for(inner.doc(), id, args, &host) {
+        let cmds = match crate::translate::translate(inner.doc(), id, args, &host) {
             Ok(c) => c,
             Err(e) => {
                 put_back();

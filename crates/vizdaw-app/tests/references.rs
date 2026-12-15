@@ -263,3 +263,96 @@ fn the_back_title_names_the_nearest_live_parent() {
     m.back();
     assert_eq!(m.selected_seq(), Some(3));
 }
+
+fn arg_int(name: &str, v: i64) -> (String, ArgValue) {
+    (name.to_owned(), ArgValue::Int(v))
+}
+
+fn arg_text(name: &str, v: &str) -> (String, ArgValue) {
+    (name.to_owned(), ArgValue::Text(v.to_owned()))
+}
+
+/// Gap slice Task 14: Make Reference over named tracks and a range builds
+/// through the translator table and leaves the selection as it was.
+#[test]
+fn make_reference_by_name_builds_through_the_table() {
+    let (f, mut m) = doc();
+    m.select_range(TickRange { start: 0, end: BAR });
+    let selection = m.selection().clone();
+    let args = vec![
+        arg_int("seq", 3),
+        arg_text("lanes", "31"),
+        arg_int("start", 0),
+        arg_int("end", BAR),
+    ];
+    assert!(commands::run("sequence.make_reference", &args, &mut m).is_ok());
+    let ran = f.translated_run();
+    assert_eq!(ran.len(), 1);
+    assert_eq!(ran[0].0, "sequence.make_reference");
+    assert_eq!(ran[0].1.len(), 4);
+    assert!(f.edits().is_empty(), "not the selection's edit");
+    assert_eq!(m.selection(), &selection);
+}
+
+/// A partly named Make Reference is refused and edits nothing: it never
+/// falls back to the selection.
+#[test]
+fn a_partly_named_make_reference_is_refused_and_edits_nothing() {
+    let (f, mut m) = doc();
+    m.select_range(TickRange { start: 0, end: BAR });
+    let all = [
+        arg_int("seq", 3),
+        arg_text("lanes", "31"),
+        arg_int("start", 0),
+        arg_int("end", BAR),
+    ];
+    for missing in 0..all.len() {
+        let part: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != missing)
+            .map(|(_, a)| a.clone())
+            .collect();
+        let e = commands::run("sequence.make_reference", &part, &mut m).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+        assert!(
+            e.message.contains(&format!("`{}`", all[missing].0)),
+            "{e:?}"
+        );
+    }
+    let e = commands::run("sequence.make_reference", &all[..1], &mut m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    assert!(f.edits().is_empty());
+    assert!(f.translated_run().is_empty());
+}
+
+/// The reference commands by event are the table's own.
+#[test]
+fn reference_commands_by_event_run_through_the_table() {
+    let (f, mut m) = doc();
+    for (id, args) in [
+        (
+            "sequence.set_reference",
+            vec![arg_int("event", 7), arg_int("transpose", 3)],
+        ),
+        ("sequence.make_private_copy", vec![arg_int("event", 7)]),
+        ("sequence.flatten", vec![arg_int("event", 7)]),
+        (
+            "sequence.re_point",
+            vec![arg_int("event", 7), arg_int("target", 1)],
+        ),
+    ] {
+        assert!(commands::run(id, &args, &mut m).is_ok(), "{id}");
+    }
+    let ids: Vec<String> = f.translated_run().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        ids,
+        [
+            "sequence.set_reference",
+            "sequence.make_private_copy",
+            "sequence.flatten",
+            "sequence.re_point"
+        ]
+    );
+    assert!(f.edits().is_empty());
+}

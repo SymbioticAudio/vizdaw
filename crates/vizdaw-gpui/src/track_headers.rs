@@ -1001,6 +1001,38 @@ pub(crate) mod place {
     pub const LANE_ADD: (f32, f32, f32, f32) = (176., 24., 18., 17.);
 }
 
+/// A Co-Producer header row's wash: a flat accent fill over the row with a
+/// 1-point accent line along its top and bottom, painted behind the
+/// content and drawing no control.
+fn wash() -> AnyElement {
+    use crate::co_producer_mark::{WASH_LINE, line_colour, wash_colour};
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .bg(wash_colour())
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(WASH_LINE))
+                .bg(line_colour()),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .w_full()
+                .h(px(WASH_LINE))
+                .bg(line_colour()),
+        )
+        .into_any_element()
+}
+
 pub(crate) fn at(r: (f32, f32, f32, f32)) -> gpui::Div {
     div()
         .absolute()
@@ -1186,8 +1218,8 @@ impl TrackHeaders {
                 .gap(px(4.))
                 .overflow_hidden()
                 .type_size(ty.name)
-                // The name gives the badge its room (Swift
-                // `LaneHeaderView`: `SIDE` and 4 points).
+                // The compact label takes its own width; the name keeps
+                // the rest.
                 .child(
                     div()
                         .flex_1()
@@ -1199,7 +1231,7 @@ impl TrackHeaders {
                 )
                 .children(
                     lane.co_producer
-                        .then(|| crate::co_producer_badge::badge(&mut rs)),
+                        .then(|| crate::co_producer_badge::compact_label(&mut rs)),
                 )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     let m = e.modifiers();
@@ -1330,7 +1362,7 @@ impl TrackHeaders {
                 })),
             AUTOMATION_HELP,
         );
-        let mut row = div()
+        let row = div()
             .id(("track-row", id))
             .relative()
             .w_full()
@@ -1345,6 +1377,20 @@ impl TrackHeaders {
                 ))
             })
             .child(rs.this("button", &row_label(lane, input), true))
+            // Behind the content: the flat wash and its two lines.
+            .children(lane.co_producer.then(wash));
+        // A Co-Producer row's content starts right of the edge.
+        let shift = if lane.co_producer {
+            crate::co_producer_badge::EDGE_WIDTH
+        } else {
+            0.
+        };
+        let mut inner = div()
+            .absolute()
+            .left(px(shift))
+            .top_0()
+            .w(px(WIDTH - shift))
+            .h_full()
             .children(bar.map(|b| {
                 let (x, y, w, h) = BAR;
                 at((x, y, w, (ROW_HEIGHT - h).max(0.))).bg(tokens().resolve(b))
@@ -1398,10 +1444,13 @@ impl TrackHeaders {
             .child(routing)
             .child(input_row);
         if let Some(m) = input.meter.filter(|_| shows_meter(ROW_HEIGHT)) {
-            row = row.children(meter(lane, &m, ROW_HEIGHT, &mut rs));
+            inner = inner.children(meter(lane, &m, ROW_HEIGHT, &mut rs));
         }
         // Last, so the row's other children keep their order in the tree.
-        let row = row.child(automation);
+        let row = row.child(inner.child(automation)).children(
+            lane.co_producer
+                .then(|| crate::co_producer_badge::edge(&mut rs)),
+        );
         row.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -1565,6 +1614,27 @@ impl TrackHeaders {
                     this.add_arrange_lane(id, cx);
                 }))
         });
+        // A Co-Producer track's lane keeps the plain background and carries
+        // only the edge; its content starts right of it.
+        let shift = if lane.co_producer {
+            crate::co_producer_badge::EDGE_WIDTH
+        } else {
+            0.
+        };
+        let inner = div()
+            .absolute()
+            .left(px(shift))
+            .top_0()
+            .w(px(WIDTH - shift))
+            .h_full()
+            .children(bar.map(|b| {
+                let (x, y, w, hh) = BAR;
+                at((x, y, w, (ROW_HEIGHT - hh).max(0.))).bg(tokens().resolve(b))
+            }))
+            .child(value)
+            .child(close)
+            .children(mode)
+            .children(add);
         div()
             .id(("lane-row", (id << 8) | slot as u64))
             .relative()
@@ -1574,14 +1644,11 @@ impl TrackHeaders {
             .border_b_1()
             .border_color(colors::border())
             .child(rs.this("group", &lane_header_label(&lane.name, &h.title), true))
-            .children(bar.map(|b| {
-                let (x, y, w, hh) = BAR;
-                at((x, y, w, (ROW_HEIGHT - hh).max(0.))).bg(tokens().resolve(b))
-            }))
-            .child(value)
-            .child(close)
-            .children(mode)
-            .children(add)
+            .child(inner)
+            .children(
+                lane.co_producer
+                    .then(|| crate::co_producer_badge::edge(&mut rs)),
+            )
             .into_any_element()
     }
 

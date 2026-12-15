@@ -87,6 +87,7 @@ fn columns_put_midi_strips_before_the_first_bus_and_vcas_last() {
             mute: false,
             solo: false,
             automation: AutomationModeRow::Read,
+            co_producer: false,
         }];
     });
     let mut ext = dest_row(7, "Ext Keys");

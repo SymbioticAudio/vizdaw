@@ -269,6 +269,7 @@ pub fn routed(id: &str) -> bool {
         || SEQUENCE_COMMANDS.contains(&id)
         || DESTINATION_COMMANDS.contains(&id)
         || MEDIA_POOL_COMMANDS.contains(&id)
+        || vizdaw_app::view::SHOW_COMMANDS.contains(&id)
         || is_region(id)
 }
 

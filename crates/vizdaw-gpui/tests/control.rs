@@ -599,6 +599,65 @@ fn track_commands_answer_with_the_undo_label(cx: &mut TestAppContext) {
     assert_eq!(after["status"], Value::Null, "{after}");
 }
 
+/// Gap slice Task 10: the sequence adds run on the channel through the
+/// Sequences pane's paths.
+#[gpui::test]
+fn sequence_adds_run_on_the_channel(cx: &mut TestAppContext) {
+    let s = setup(cx, demo_fake());
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let seq = s.fake.snap().sequences[0].id;
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "sequence.duplicate", "params": {"seq": seq}}),
+    ));
+    assert_eq!(
+        s.fake.edits(),
+        [vizdaw_ffi::edit::EditCommand::Sequence {
+            edit: vizdaw_ffi::edit::SequenceEdit::Duplicate { seq }
+        }]
+    );
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "sequence.new", "params": {"name": "Verse", "template": "same_tracks", "from": seq}}),
+    ));
+    assert_eq!(
+        s.fake.templates(),
+        [(
+            "Verse".to_string(),
+            vizdaw_ffi::SequenceTemplate::SameLanesAs { seq }
+        )]
+    );
+    let e = call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "sequence.new", "params": {"name": "Verse", "template": "same_tracks"}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{}", e.message);
+    assert_eq!(s.fake.templates().len(), 1);
+    // A keyboard slot the live keymap holds is refused before any call, in
+    // the Key Slot sheet's words.
+    let calls = s.fake.calls().len();
+    let e = call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "sequence.set_key_slot", "params": {"seq": seq, "key": "3"}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Failed);
+    assert_eq!(
+        e.message,
+        "3 is the key of \u{201C}Go to Locator 3\u{201D}."
+    );
+    assert_eq!(s.fake.calls().len(), calls, "{:?}", s.fake.calls());
+}
+
 #[gpui::test]
 fn hostile_track_params_keep_the_list(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());
@@ -3067,47 +3126,30 @@ fn state_get_input_and_the_meters_both_see_a_scripted_peak(cx: &mut TestAppConte
 /// `invalid_params`; an input change while a pass records is `busy`.
 #[gpui::test]
 fn lane_set_input_and_monitor_over_the_channel(cx: &mut TestAppContext) {
-    use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneInputRow, MonitorModeRow};
     let s = setup(cx, armed_fake());
     ok(call(&s, cx, "app.new_demo", json!({})));
-    let r = ok(run_id(
+    // The model edit is the translator table's (gap slice Task 13), which
+    // `translate_routing` checks value by value: the channel forwards the
+    // command and its arguments.
+    ok(run_id(
         &s,
         cx,
         "lane.set_input",
         json!({"seq": 3, "lane": 31, "kind": "midi", "port": "Keys", "midi_channel": 2}),
     ));
-    assert_eq!(r["undo"], "Set Track Input", "{r}");
-    assert_eq!(
-        s.fake.edits().last(),
-        Some(&EditCommand::Lane {
-            edit: LaneEdit::SetInput {
-                seq: 3,
-                lane: 31,
-                input: Some(LaneInputRow::Midi {
-                    port: Some("Keys".into()),
-                    channel: Some(1)
-                })
-            }
-        })
-    );
-    let r = ok(run_id(
+    ok(run_id(
         &s,
         cx,
         "lane.set_monitor",
         json!({"seq": 3, "lane": 30, "mode": "input"}),
     ));
-    assert_eq!(r["undo"], "Set Track Monitor", "{r}");
+    let made = s.fake.translated_run();
     assert_eq!(
-        s.fake.edits().last(),
-        Some(&EditCommand::Lane {
-            edit: LaneEdit::SetMonitor {
-                seq: 3,
-                lane: 30,
-                monitor: MonitorModeRow::Input
-            }
-        })
+        made.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["lane.set_input", "lane.set_monitor"]
     );
-    let edits = s.fake.edits().len();
+    assert!(s.fake.edits().is_empty(), "no edit of the app's own");
+    let edits = s.fake.translated_run().len();
     for params in [
         json!({"seq": 3, "lane": 30, "kind": "video"}),
         json!({"seq": 3, "lane": 30, "kind": "audio", "channel": 0}),
@@ -3131,7 +3173,7 @@ fn lane_set_input_and_monitor_over_the_channel(cx: &mut TestAppContext) {
         .0,
         ErrorCode::InvalidParams
     );
-    assert_eq!(s.fake.edits().len(), edits);
+    assert_eq!(s.fake.translated_run().len(), edits);
     // While a scripted pass records, the core refuses an input change.
     ok(run_id(&s, cx, "transport.record", json!({})));
     assert_eq!(
@@ -3146,7 +3188,7 @@ fn lane_set_input_and_monitor_over_the_channel(cx: &mut TestAppContext) {
             vizdaw_ffi::session::RECORDING_LANES.to_owned()
         )
     );
-    assert_eq!(s.fake.edits().len(), edits);
+    assert_eq!(s.fake.translated_run().len(), edits);
     ok(run_id(&s, cx, "transport.record", json!({})));
     no_alert(&s, cx);
 }
@@ -3898,4 +3940,188 @@ fn no_test_reaches_the_desktops_trash() {
         vizdaw_ffi::retention::trash(None, &missing),
         Err("no trash folder in tests".to_string())
     );
+}
+
+/// A region row of the fake's script.
+fn region_row(event: u64, lane: u64, name: &str) -> vizdaw_ffi::regions_read::RegionReadRow {
+    vizdaw_ffi::regions_read::RegionReadRow {
+        event,
+        lane,
+        name: name.into(),
+        media: Some(4),
+        tick: 0,
+        length: 48_000,
+        source_offset: 0,
+        gain_db: "-3".into(),
+        fade_in_ms: 10,
+        fade_out_ms: 20,
+        fade_in_shape: "linear".into(),
+        fade_out_shape: "s_curve".into(),
+        reference: None,
+    }
+}
+
+#[gpui::test]
+fn state_get_regions_answers(cx: &mut TestAppContext) {
+    let s = setup(cx, demo_fake());
+    s.fake.set_regions(
+        3,
+        vec![
+            region_row(500, 30, "Verse bass"),
+            region_row(501, 31, "Pad"),
+        ],
+    );
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let doc_before = ok(call(&s, cx, "state.get", json!({"target": "document"})));
+    let edits = s.fake.edits().len();
+    let all = ok(call(
+        &s,
+        cx,
+        "state.get",
+        json!({"target": "regions", "seq": 3}),
+    ));
+    assert_eq!(all["seq"], json!(3));
+    let rows = all["regions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["event"], json!(500));
+    assert_eq!(rows[0]["name"], json!("Verse bass"));
+    assert_eq!(rows[0]["fade_out_shape"], json!("s_curve"));
+    assert_eq!(rows[0]["gain_db"], json!("-3"));
+    assert_eq!(rows[0]["reference"], Value::Null);
+    // One track only.
+    let one = ok(call(
+        &s,
+        cx,
+        "state.get",
+        json!({"target": "regions", "seq": 3, "lane": 31}),
+    ));
+    assert_eq!(one["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(one["regions"][0]["event"], json!(501));
+    // A sequence with none.
+    let none = ok(call(
+        &s,
+        cx,
+        "state.get",
+        json!({"target": "regions", "seq": 1}),
+    ));
+    assert_eq!(none["regions"], json!([]));
+    // Hostile input is refused with the parameter named, and changes
+    // nothing.
+    for (params, param) in [
+        (json!({"target": "regions", "seq": 99}), "seq"),
+        (json!({"target": "regions", "seq": 3, "lane": 99}), "lane"),
+        // Track 10 is sequence 1's.
+        (json!({"target": "regions", "seq": 3, "lane": 10}), "lane"),
+        (json!({"target": "regions", "seq": -1}), "seq"),
+        (json!({"target": "regions", "seq": "3"}), "seq"),
+        (json!({"target": "regions"}), "seq"),
+        (json!({"target": "regions", "seq": 3, "lane": -2}), "lane"),
+        (json!({"target": "mixer", "seq": 3}), "seq"),
+    ] {
+        let e = call(&s, cx, "state.get", params.clone()).unwrap_err();
+        assert!(
+            e.message.contains(&format!("`{param}`")),
+            "{params}: {}",
+            e.message
+        );
+    }
+    let doc_after = ok(call(&s, cx, "state.get", json!({"target": "document"})));
+    assert_eq!(doc_after, doc_before);
+    assert_eq!(s.fake.edits().len(), edits);
+}
+
+/// Gap slice Task 19 (M1, M2, M6): `command.run` of `sequence.show` and
+/// `selection.set` changes only what the window shows, `media.users`
+/// answers the regions that use a media item; none edits the song, and a
+/// sequence, track, event or media item the song lacks is refused naming
+/// its parameter.
+#[gpui::test]
+fn the_new_reads_answer_on_the_channel(cx: &mut TestAppContext) {
+    use vizdaw_ffi::{MediaOriginRow, MediaRow, MediaUseRow};
+    let s = setup(cx, demo_fake());
+    s.fake
+        .set_events(1, 10, vec![vizdaw_app::testing::note_row(77, 0, 36)]);
+    s.fake.set_media(vec![MediaRow {
+        id: 4,
+        name: "Vox".into(),
+        path: "Media/Vox.caf".into(),
+        channels: 1,
+        frames: 4_800,
+        sample_rate: 48_000,
+        origin: MediaOriginRow::Imported,
+        original_name: None,
+        offline: None,
+        uses: 1,
+        used_percent: 100.0,
+        peak: None,
+    }]);
+    s.fake.set_media_users(
+        4,
+        vec![MediaUseRow {
+            seq: 3,
+            lane: 31,
+            event: 500,
+            tick: 0,
+            sequence: "Song".into(),
+            lane_name: "Chords".into(),
+        }],
+    );
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let edits = s.fake.edits().len();
+    let run = |id: &str, params: Value| json!({"id": id, "params": params});
+    let shown = |cx: &mut TestAppContext| {
+        ok(call(&s, cx, "state.get", json!({"target": "document"})))["selected_seq"].clone()
+    };
+    let r = ok(call(
+        &s,
+        cx,
+        "command.run",
+        run("sequence.show", json!({"seq": 1})),
+    ));
+    assert_eq!(r["command"], "sequence.show");
+    assert_eq!(shown(cx), json!(1));
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        run(
+            "selection.set",
+            json!({"seq": 1, "lanes": "10", "start": 0, "end": 15360, "events": "77"}),
+        ),
+    ));
+    let sel = ok(call(&s, cx, "state.get", json!({"target": "selection"})));
+    assert_eq!(sel["events"], json!([77]), "{sel}");
+    let users = ok(call(
+        &s,
+        cx,
+        "command.run",
+        run("media.users", json!({"media": 4})),
+    ));
+    assert_eq!(
+        users["regions"],
+        json!([{"event": 500, "seq": 3, "lane": 31, "name": "Chords"}])
+    );
+    assert_eq!(users["undo"], Value::Null);
+    for (id, params, name) in [
+        ("sequence.show", json!({"seq": 99}), "seq"),
+        ("selection.set", json!({"seq": 99}), "seq"),
+        ("selection.set", json!({"seq": 1, "lanes": "31"}), "lanes"),
+        (
+            "selection.set",
+            json!({"seq": 1, "events": "500"}),
+            "events",
+        ),
+        ("media.users", json!({"media": 99}), "media"),
+    ] {
+        let e = call(&s, cx, "command.run", run(id, params.clone())).unwrap_err();
+        assert_eq!(
+            e.code,
+            ErrorCode::InvalidParams,
+            "{id} {params}: {}",
+            e.message
+        );
+        assert!(e.message.contains(name), "{id} {params}: {}", e.message);
+    }
+    assert_eq!(shown(cx), json!(1));
+    assert_eq!(s.fake.edits().len(), edits, "no read edits the song");
 }

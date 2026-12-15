@@ -201,7 +201,13 @@ fn relink_needs_a_path_and_a_known_media_item() {
         ..media_row()
     }]);
     let m = DocumentModel::new(f.clone()).unwrap();
+    // Gap slice Task 17: a named item without its file is a partly named
+    // form, refused rather than asked about; with nothing named the
+    // channel still names the dialog.
     let d = relink_request(&args(&[("media", ArgValue::Int(7))]), &m).unwrap_err();
+    assert_eq!(d.code, ErrorCode::InvalidParams);
+    assert!(d.message.contains("give `path`"), "{}", d.message);
+    let d = relink_request(&args(&[]), &m).unwrap_err();
     assert_eq!(d.dialog.as_deref(), Some("Relink"));
     for bad in [
         vec![],
@@ -277,5 +283,25 @@ fn media_row() -> MediaRow {
         uses: 0,
         used_percent: 0.0,
         peak: None,
+    }
+}
+
+/// Gap slice Task 17: `media.convert` converts the item `media` names, or
+/// every item not in the project format when it names none.
+#[test]
+fn convert_takes_its_named_item() {
+    use vizdaw_app::jobs::convert_request;
+    let f = Arc::new(demo_fake());
+    let m = DocumentModel::new(f.clone()).unwrap();
+    assert!(matches!(convert_request(&args(&[])), Ok(FileJob::Convert)));
+    let j = convert_request(&args(&[("media", ArgValue::Int(7))])).unwrap();
+    assert!(matches!(j, FileJob::ConvertItem(7)));
+    assert_eq!(j.kind(), JobKindRow::Convert);
+    assert_eq!(j.refusal_title(), "Convert Failed");
+    j.start(m.session().as_ref()).unwrap();
+    assert_eq!(f.jobs_started().pop().unwrap().kind, JobKindRow::Convert);
+    for bad in [ArgValue::Int(-1), ArgValue::Text("7".into())] {
+        let e = convert_request(&args(&[("media", bad)])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams);
     }
 }

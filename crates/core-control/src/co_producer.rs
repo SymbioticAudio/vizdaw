@@ -21,26 +21,62 @@ use crate::request::{Command, StateTarget};
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 
-/// The change and remove commands Co-Producer can preview (8a Ruling 6;
-/// 8b Ruling 9 adds `mixer.set_colour`; 8c Rulings 2 and 4 add the note
-/// chores and the marker changes; 8d Ruling 1 adds `mixer.new_bus` with a
-/// `strip` and the twelve mixer edits; 8e Ruling 1 adds `automation.write`;
+/// The change and remove commands core-ffi's translator table holds
+/// (gap slice spec §5.2), each previewed by running its translated model
+/// commands on a clone. Its history: 8a Ruling 6 starts it (without
+/// undo, redo and save, now [`OWN_BRANCHES`]); 8b Ruling 9 adds
+/// `mixer.set_colour`; 8c Rulings 2 and 4 add the note chores and the
+/// marker changes; 8d Ruling 1 adds `mixer.new_bus` with a `strip` and
+/// the twelve mixer edits; 8e Ruling 1 adds `automation.write`;
 /// 8e Task 6b adds the release-fixes fade shape, Built-in Synth sound and
 /// track output; groups-vcas-transport Task 7 adds the fourteen group and
 /// VCA commands, `registry::GROUP_IDS`, whose new group and new VCA preview
 /// only with `strips`; stems-import adds `track.set_instrument`; slice
 /// s88 adds the loop range's set and clear, then Insert Tempo Change and
-/// Insert Meter Change; automation-curves adds `automation.set_shape`).
-pub const PREVIEWABLE: &[&str] = &[
+/// Insert Meter Change; automation-curves adds `automation.set_shape`;
+/// gap slice Task 6 adds the track and strip edits (`track.set_flags`,
+/// `mixer.rename_strip`, `lane.set_destination` and the play settings);
+/// gap slice Task 7 adds the region edits by event (`region.set_gain`,
+/// `region.rename`, `region.move`, `region.trim`, `region.split`,
+/// `region.delete` and `region.set_fades`); gap slice Task 8 adds the MIDI
+/// writes (`midi.write_notes`, `midi.delete_notes`, `midi.move_notes`,
+/// `midi.set_notes` and `midi.write_controller`) and `file.import_midi`
+/// onto a track (its `lane` form; see its [`TARGETS`] row); gap slice Task 9
+/// adds the explicit note family (`modify.move_notes`, `modify.length_notes`,
+/// `modify.humanize_notes` and `modify.thin_notes`); gap slice Task 10
+/// adds the sequence edits (`sequence.rename`, `sequence.delete`,
+/// `sequence.set_comment` and `sequence.set_key_slot`); gap slice Task 11
+/// adds the tempo, meter and marker edits (`transport.set_tempo`,
+/// `transport.set_meter`, `transport.remove_tempo`,
+/// `transport.remove_meter` and `marker.move`); gap slice Task 12 adds the
+/// drum rows (`drum.add_row`, `drum.rename_row`, `drum.split_row` and
+/// `drum.remove_row`) and the takes (`track.choose_take`,
+/// `track.rename_take` and `track.delete_take`); gap slice Task 13 adds the
+/// lane inputs (`lane.set_input`, `lane.set_monitor`,
+/// `lane.set_input_fx`, `lane.set_mpe` and `lane.track_synth`) and the
+/// destinations (`destination.set_return_latency`,
+/// `destination.set_midi_mix`, `destination.set_mpe`,
+/// `destination.add_midi` and `destination.edit_midi`); gap slice Task 14
+/// adds the fades and crossfades by region (`region.remove_fades`,
+/// `region.crossfade` and `region.remove_crossfade`) and the references
+/// (`sequence.make_reference` over named tracks and a range,
+/// `sequence.set_reference`, `sequence.make_private_copy`,
+/// `sequence.flatten` and `sequence.re_point`); gap slice Task 15 adds
+/// the media and song-wide settings (`media.rename` by `media`,
+/// `media.remove`, `file.set_song_info` and `transport.set_click`); gap
+/// slice Task 16 adds the mixer extras (`mixer.set_sidechain`,
+/// `mixer.replace_insert` and `automation.set_mode`).
+pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
-    "edit.undo",
-    "edit.redo",
-    "file.save",
     "mixer.set_colour",
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
     "marker.rename",
     "marker.remove",
     "mixer.new_bus",
@@ -80,15 +116,586 @@ pub const PREVIEWABLE: &[&str] = &[
     "transport.clear_loop_range",
     "transport.insert_tempo",
     "transport.insert_meter",
+    "track.set_flags",
+    "mixer.rename_strip",
+    "lane.set_destination",
+    "lane.set_play_quantize",
+    "lane.set_play_shift",
+    "region.set_gain",
+    "region.rename",
+    "region.move",
+    "region.trim",
+    "region.split",
+    "region.delete",
+    "region.set_fades",
+    "midi.write_notes",
+    "midi.delete_notes",
+    "midi.move_notes",
+    "midi.set_notes",
+    "midi.write_controller",
+    "file.import_midi",
+    "sequence.rename",
+    "sequence.delete",
+    "sequence.set_comment",
+    "sequence.set_key_slot",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "transport.remove_tempo",
+    "transport.remove_meter",
+    "marker.move",
+    "drum.add_row",
+    "drum.rename_row",
+    "drum.split_row",
+    "drum.remove_row",
+    "track.choose_take",
+    "track.rename_take",
+    "track.delete_take",
+    "lane.set_input",
+    "lane.set_monitor",
+    "lane.set_input_fx",
+    "lane.set_mpe",
+    "lane.track_synth",
+    "destination.set_return_latency",
+    "destination.set_midi_mix",
+    "destination.set_mpe",
+    "destination.add_midi",
+    "destination.edit_midi",
+    "region.remove_fades",
+    "region.crossfade",
+    "region.remove_crossfade",
+    "sequence.make_reference",
+    "sequence.set_reference",
+    "sequence.make_private_copy",
+    "sequence.flatten",
+    "sequence.re_point",
+    "media.rename",
+    "media.remove",
+    "file.set_song_info",
+    "transport.set_click",
+    "mixer.set_sidechain",
+    "mixer.replace_insert",
+    "automation.set_mode",
 ];
 
-/// The adds Co-Producer cannot run in any form in this version (release gate
-/// B2): each writes notes, and Co-Producer writes none. `file.import_midi`
-/// lands a file's notes on a track and `track.duplicate` copies a track's
-/// notes. The developer channel keeps their registry class; the
-/// Co-Producer gate ([`effective_class`]) and its list ([`list_json`])
-/// both read this one list, so they cannot disagree.
-pub const REFUSED_IN_26: &[&str] = &["file.import_midi", "track.duplicate"];
+/// The change and remove commands with their own preview branch, not a
+/// translated model edit (gap slice spec §5.2): undo, redo and save; then
+/// spec §12 C1's commands that are not pure model edits (gap slice Task
+/// 17: background jobs that write files, audio measured outside the lock,
+/// app-wide plug-in and surface settings); then the window layout's marks
+/// and record modes, which are not the document, so no model translator
+/// exists for them. Each branch describes its outcome in words without
+/// running it, and always asks.
+pub const OWN_BRANCHES: &[&str] = &[
+    "edit.undo",
+    "edit.redo",
+    "file.save",
+    "media.convert",
+    "media.relink",
+    "file.project_settings",
+    "region.normalize",
+    "plugins.set_enabled",
+    "surface.add",
+    "surface.remove",
+    "surface.unlearn",
+    "transport.set_overdub",
+    "transport.set_punch",
+    "locator.set",
+    "locator.clear",
+];
+
+/// Every command Co-Producer can preview: [`TRANSLATED`], then
+/// [`OWN_BRANCHES`] (gap slice spec §5.2: derived, not hand-kept).
+pub static PREVIEWABLE: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| TRANSLATED.iter().chain(OWN_BRANCHES).copied().collect());
+
+const NUDGE: &str = "nudges the selection: use midi.move_notes or region.move";
+const MODIFY: &str = "modifies the selection: use the matching modify.*_notes command";
+const PANEL: &str = "panel memory, not an edit of named notes";
+const FADE_TO_CURSOR: &str = "fades the selection to the playhead: use region.set_fades";
+const SET_LOCATOR: &str = "sets a locator at the playhead: use locator.set";
+const CLEAR_LOCATOR: &str = "clears a locator by its key: use locator.clear";
+const AUTOMATION_MODE: &str = "sets the selected strips' mode: use automation.set_mode";
+const MAKE_MINE: &str = "only the composer takes a track over";
+const NOT_FOR_CO_PRODUCER: &str =
+    "a non-goal of the gap slice (spec §3): Co-Producer never runs it";
+
+/// The commands Co-Producer never previews, each with its reason (gap
+/// slice spec §6): the selection and playhead forms, pointing at their
+/// explicit replacements (§5.4), Make Mine, and §3's non-goals.
+pub const EXCLUDED: &[(&str, &str)] = &[
+    (
+        "editors.insert_event",
+        "acts at the list editor's cursor: use midi.write_notes or midi.write_controller",
+    ),
+    ("editors.nudge_earlier", NUDGE),
+    ("editors.nudge_later", NUDGE),
+    ("editors.nudge_up", NUDGE),
+    ("editors.nudge_down", NUDGE),
+    ("modify.transpose", MODIFY),
+    ("modify.quantize", MODIFY),
+    ("modify.change", MODIFY),
+    ("modify.move", MODIFY),
+    ("modify.again", PANEL),
+    ("modify.template", PANEL),
+    ("modify.exact_mode", PANEL),
+    (
+        "modify.select_by_rule",
+        "changes what is selected, not named notes",
+    ),
+    ("region.fade_in_to_cursor", FADE_TO_CURSOR),
+    ("region.fade_out_from_cursor", FADE_TO_CURSOR),
+    ("locator.set_0", SET_LOCATOR),
+    ("locator.set_1", SET_LOCATOR),
+    ("locator.set_2", SET_LOCATOR),
+    ("locator.set_3", SET_LOCATOR),
+    ("locator.set_4", SET_LOCATOR),
+    ("locator.set_5", SET_LOCATOR),
+    ("locator.set_6", SET_LOCATOR),
+    ("locator.set_7", SET_LOCATOR),
+    ("locator.set_8", SET_LOCATOR),
+    ("locator.set_9", SET_LOCATOR),
+    ("locator.clear_0", CLEAR_LOCATOR),
+    ("locator.clear_1", CLEAR_LOCATOR),
+    ("locator.clear_2", CLEAR_LOCATOR),
+    ("locator.clear_3", CLEAR_LOCATOR),
+    ("locator.clear_4", CLEAR_LOCATOR),
+    ("locator.clear_5", CLEAR_LOCATOR),
+    ("locator.clear_6", CLEAR_LOCATOR),
+    ("locator.clear_7", CLEAR_LOCATOR),
+    ("locator.clear_8", CLEAR_LOCATOR),
+    ("locator.clear_9", CLEAR_LOCATOR),
+    (
+        "automation.gesture",
+        "a live control gesture: use automation.write",
+    ),
+    ("automation.mode.off", AUTOMATION_MODE),
+    ("automation.mode.read", AUTOMATION_MODE),
+    ("automation.mode.touch", AUTOMATION_MODE),
+    ("automation.mode.latch", AUTOMATION_MODE),
+    ("automation.mode.write", AUTOMATION_MODE),
+    ("automation.mode.trim", AUTOMATION_MODE),
+    (
+        "automation.suspend",
+        "app-wide: suspends automation in every open song",
+    ),
+    ("track.make_mine", MAKE_MINE),
+    ("mixer.make_mine", MAKE_MINE),
+    ("transport.record", NOT_FOR_CO_PRODUCER),
+    ("record.keep_pass", NOT_FOR_CO_PRODUCER),
+    ("record.discard_pass", NOT_FOR_CO_PRODUCER),
+    ("record.set", NOT_FOR_CO_PRODUCER),
+    ("record.recover", NOT_FOR_CO_PRODUCER),
+    ("media.compact", NOT_FOR_CO_PRODUCER),
+    ("region.reload_external", NOT_FOR_CO_PRODUCER),
+    ("keys.save", NOT_FOR_CO_PRODUCER),
+    ("keys.load", NOT_FOR_CO_PRODUCER),
+    ("keys.reset", NOT_FOR_CO_PRODUCER),
+    ("file.close", NOT_FOR_CO_PRODUCER),
+    ("file.save_as", NOT_FOR_CO_PRODUCER),
+    ("audio.set", NOT_FOR_CO_PRODUCER),
+    ("ui.theme", NOT_FOR_CO_PRODUCER),
+    ("plugins.new_channel_eq", NOT_FOR_CO_PRODUCER),
+    #[cfg(feature = "multiq-install")]
+    ("plugins.install_multiq", NOT_FOR_CO_PRODUCER),
+    ("plugins.default_eq", NOT_FOR_CO_PRODUCER),
+    ("ui.customize_transport", NOT_FOR_CO_PRODUCER),
+    ("ui.set_transport_bar", NOT_FOR_CO_PRODUCER),
+    ("ui.reset_transport_bar", NOT_FOR_CO_PRODUCER),
+    ("settings.co_producer", NOT_FOR_CO_PRODUCER),
+    ("settings.co_producer_answer", NOT_FOR_CO_PRODUCER),
+    ("surface.inject", NOT_FOR_CO_PRODUCER),
+    (
+        "surface.learn",
+        "waits for a hardware message; nothing to preview",
+    ),
+];
+
+/// Why Co-Producer never previews `id`, if it is on [`EXCLUDED`].
+pub fn excluded_reason(id: &str) -> Option<&'static str> {
+    EXCLUDED.iter().find(|(e, _)| *e == id).map(|(_, why)| *why)
+}
+
+/// The arguments a planned command must name, so it acts on explicit
+/// targets and not on the composer's selection, sequence or playhead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    /// Registry ID.
+    pub id: &'static str,
+    /// The parameters every plan must give it.
+    pub params: &'static [&'static str],
+    /// The refusal's words when one is missing.
+    pub message: &'static str,
+}
+
+const TRACK: &[&str] = &["seq", "lane"];
+const TRACK_MESSAGE: &str = "name the track's `seq` and `lane`";
+const SEQ_MESSAGE: &str = "name the sequence's `seq`";
+const INSERT: &[&str] = &["seq", "tick"];
+const INSERT_MESSAGE: &str = "name the sequence's `seq` and the `tick`";
+const REGION: &[&str] = &["event"];
+const REGION_MESSAGE: &str = "name the region's `event`";
+const REGION_AT: &[&str] = &["event", "tick"];
+const REGION_AT_MESSAGE: &str = "name the region's `event` and the `tick`";
+const SEQ: &[&str] = &["seq"];
+const DRUM_ROW: &[&str] = &["seq", "lane", "row"];
+const DRUM_ROW_MESSAGE: &str = "name the drum row's `seq`, `lane` and `row`";
+const TAKE: &[&str] = &["seq", "lane", "take"];
+const DEST: &[&str] = &["dest"];
+const DEST_MESSAGE: &str = "name the destination's `dest`";
+const NEW_DEST: &[&str] = &["name", "port"];
+const NEW_DEST_MESSAGE: &str = "name the new destination's `name` and `port`";
+const TAKE_MESSAGE: &str = "name the take's `seq`, `lane` and `take`";
+const LATER_REGION: &[&str] = &["seq", "lane", "event"];
+const LATER_REGION_MESSAGE: &str = "name the later region's `seq`, `lane` and `event`";
+const CROSSFADE: &[&str] = &["seq", "lane", "event", "length_ms"];
+const CROSSFADE_MESSAGE: &str =
+    "name the later region's `seq`, `lane` and `event`, and the crossfade's `length_ms`";
+const REFERENCE: &[&str] = &["event"];
+const REFERENCE_MESSAGE: &str = "name the reference's `event`";
+
+/// Every planned command's required targets ([`admit_planned`]).
+pub const TARGETS: &[Target] = &[
+    Target {
+        id: "track.rename",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "track.delete",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_output",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    // Not the composer's selection (plan 8e Task 6b).
+    Target {
+        id: "region.set_fade_shape",
+        params: &["seq", "lane", "event"],
+        message: "name the region's `seq`, `lane` and `event`",
+    },
+    // Slice s88: not whichever sequence the composer shows.
+    Target {
+        id: "transport.set_loop_range",
+        params: &["seq"],
+        message: SEQ_MESSAGE,
+    },
+    Target {
+        id: "transport.clear_loop_range",
+        params: &["seq"],
+        message: SEQ_MESSAGE,
+    },
+    // Slice s88 Task 10b: not the composer's sequence or playhead.
+    Target {
+        id: "transport.insert_tempo",
+        params: INSERT,
+        message: INSERT_MESSAGE,
+    },
+    Target {
+        id: "transport.insert_meter",
+        params: INSERT,
+        message: INSERT_MESSAGE,
+    },
+    // Gap slice Task 6: the track and strip edits.
+    Target {
+        id: "track.set_flags",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "mixer.rename_strip",
+        params: &["strip"],
+        message: "name the `strip`",
+    },
+    Target {
+        id: "lane.set_destination",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_play_quantize",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_play_shift",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    // Gap slice Task 7: the region edits, by the region's event.
+    Target {
+        id: "region.set_gain",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    Target {
+        id: "region.rename",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    Target {
+        id: "region.move",
+        params: REGION_AT,
+        message: REGION_AT_MESSAGE,
+    },
+    Target {
+        id: "region.trim",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    Target {
+        id: "region.split",
+        params: REGION_AT,
+        message: REGION_AT_MESSAGE,
+    },
+    Target {
+        id: "region.delete",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    Target {
+        id: "region.set_fades",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    // Gap slice Task 8: the MIDI writes, on a named track.
+    Target {
+        id: "midi.write_notes",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "midi.delete_notes",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "midi.move_notes",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "midi.set_notes",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "midi.write_controller",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    // Only the import onto a named track previews (a plain import is an
+    // add); its `use_tempo` form is refused ([`USE_TEMPO_REFUSED`]).
+    Target {
+        id: "file.import_midi",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    // Gap slice Task 10: the sequence edits, on a named sequence.
+    Target {
+        id: "sequence.rename",
+        params: SEQ,
+        message: SEQ_MESSAGE,
+    },
+    Target {
+        id: "sequence.delete",
+        params: SEQ,
+        message: SEQ_MESSAGE,
+    },
+    Target {
+        id: "sequence.set_comment",
+        params: SEQ,
+        message: SEQ_MESSAGE,
+    },
+    Target {
+        id: "sequence.set_key_slot",
+        params: SEQ,
+        message: SEQ_MESSAGE,
+    },
+    // Gap slice Task 12: the drum rows and takes, on named targets, not
+    // the grid's selected row or the composer's selected track.
+    Target {
+        id: "drum.add_row",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "drum.rename_row",
+        params: DRUM_ROW,
+        message: DRUM_ROW_MESSAGE,
+    },
+    Target {
+        id: "drum.split_row",
+        params: DRUM_ROW,
+        message: DRUM_ROW_MESSAGE,
+    },
+    Target {
+        id: "drum.remove_row",
+        params: DRUM_ROW,
+        message: DRUM_ROW_MESSAGE,
+    },
+    Target {
+        id: "track.choose_take",
+        params: TAKE,
+        message: TAKE_MESSAGE,
+    },
+    Target {
+        id: "track.rename_take",
+        params: TAKE,
+        message: TAKE_MESSAGE,
+    },
+    Target {
+        id: "track.delete_take",
+        params: TAKE,
+        message: TAKE_MESSAGE,
+    },
+    // Gap slice Task 13: the lane inputs and the destinations.
+    Target {
+        id: "lane.set_input",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_monitor",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_input_fx",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_mpe",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.track_synth",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "destination.set_return_latency",
+        params: DEST,
+        message: DEST_MESSAGE,
+    },
+    Target {
+        id: "destination.set_midi_mix",
+        params: DEST,
+        message: DEST_MESSAGE,
+    },
+    Target {
+        id: "destination.set_mpe",
+        params: DEST,
+        message: DEST_MESSAGE,
+    },
+    Target {
+        id: "destination.edit_midi",
+        params: DEST,
+        message: DEST_MESSAGE,
+    },
+    Target {
+        id: "destination.add_midi",
+        params: NEW_DEST,
+        message: NEW_DEST_MESSAGE,
+    },
+    // Gap slice Task 14: fades and crossfades by region, not the
+    // selection's. A crossfade names its length: the menu's default is
+    // the composer's Settings, which the preview cannot read.
+    Target {
+        id: "region.remove_fades",
+        params: &["events"],
+        message: "name the regions' `events`",
+    },
+    Target {
+        id: "region.crossfade",
+        params: CROSSFADE,
+        message: CROSSFADE_MESSAGE,
+    },
+    Target {
+        id: "region.remove_crossfade",
+        params: LATER_REGION,
+        message: LATER_REGION_MESSAGE,
+    },
+    // References by their event; Make Reference over named tracks and a
+    // range, never the composer's selection.
+    Target {
+        id: "sequence.make_reference",
+        params: &["seq", "lanes", "start", "end"],
+        message: "name the sequence's `seq`, its `lanes` and the range's `start` and `end`",
+    },
+    Target {
+        id: "sequence.set_reference",
+        params: REFERENCE,
+        message: REFERENCE_MESSAGE,
+    },
+    Target {
+        id: "sequence.make_private_copy",
+        params: REFERENCE,
+        message: REFERENCE_MESSAGE,
+    },
+    Target {
+        id: "sequence.flatten",
+        params: REFERENCE,
+        message: REFERENCE_MESSAGE,
+    },
+    Target {
+        id: "sequence.re_point",
+        params: &["event", "target"],
+        message: "name the reference's `event` and its new `target`",
+    },
+    // Media by its ID, never the pool's selection. The song info and the
+    // click name no target: they are the song's own.
+    Target {
+        id: "media.rename",
+        params: &["media", "name"],
+        message: "name the media item's `media` and its new `name`",
+    },
+    Target {
+        id: "media.remove",
+        params: &["media"],
+        message: "name the media item's `media`",
+    },
+    // Gap slice Task 17: the branches name their targets too, never the
+    // composer's selection or the pool's.
+    Target {
+        id: "media.convert",
+        params: &["media"],
+        message: "name the media item's `media`",
+    },
+    Target {
+        id: "media.relink",
+        params: &["media", "path"],
+        message: "name the media item's `media` and the file's `path`",
+    },
+    Target {
+        id: "region.normalize",
+        params: &["events", "peak_db"],
+        message: "name the regions' `events` and the `peak_db`",
+    },
+];
+
+/// "0,20,-20": whole numbers, comma-separated, spaces around each allowed;
+/// the message names the rule broken (gap slice Task 9's `groove`, `limit`
+/// and `compress`).
+pub fn whole_numbers(text: &str) -> Result<Vec<i64>, String> {
+    text.split(',')
+        .map(|part| {
+            let part = part.trim();
+            let digits = part.strip_prefix('-').unwrap_or(part);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!(
+                    "{part:?} is not a whole number: give whole numbers, comma-separated"
+                ));
+            }
+            part.parse::<i64>()
+                .map_err(|_| format!("{part:?} is too large"))
+        })
+        .collect()
+}
 
 /// The most IDs in one [`id_list`] (plan 8c Rulings 1 and 2).
 pub const MAX_IDS: usize = 64;
@@ -174,12 +781,55 @@ fn flag(args: &[(String, ArgValue)], name: &str) -> bool {
 /// 5, P3): a new bus with a send from the composer's `strip` is a change,
 /// and so is a new group or VCA given `strips` (groups-vcas-transport
 /// Ruling 10): an empty one is an add.
-/// Release gate B2 refuses [`REFUSED_IN_26`] in every form, and an audio
-/// import with a `lane`, whose region would play over what is on that
-/// track; without one it goes on new tracks.
+/// Release gate B2 is lifted: a MIDI import with a `lane` is a change
+/// (without one it is an add), and `track.duplicate` is an add; one that
+/// takes the file's tempo into the open song is refused (gap slice Task
+/// 17: it changes the song's tempo map from a file). Some
+/// commands the registry refuses are Co-Producer's own: the view-only
+/// window and editor switches and the plug-in rescan are reads, the three imports that make a new
+/// project are adds, and the surface edits are changes (only
+/// `surface.inject` stays refused). An audio import with a `lane`, whose
+/// region would play over what is on that track, stays refused; without
+/// one it goes on new tracks. The registry class never changes.
 pub fn effective_class(spec: &CommandSpec, args: &[(String, ArgValue)]) -> Class {
     match spec.id {
-        id if REFUSED_IN_26.contains(&id) => Class::Refused,
+        // Taking the file's tempo and meter into the open song changes its
+        // tempo map from a file: Co-Producer never does it (gap slice Task
+        // 17, as the DAWproject merge below).
+        "file.import_midi" if flag(args, "use_tempo") && !flag(args, "new_project") => {
+            Class::Refused
+        }
+        // Onto a track changes the composer's work.
+        "file.import_midi" if arg(args, "lane").is_some() => Class::Change,
+        "file.import_midi" | "track.duplicate" => Class::Add,
+        "ui.view_arrange"
+        | "ui.view_mix"
+        | "editors.piano_roll"
+        | "editors.list"
+        | "editors.strip_chart"
+        | "editors.drum_grid"
+        | "editors.audio_editor"
+        | "editors.piano_roll_window"
+        | "editors.list_window"
+        | "editors.strip_chart_window"
+        | "editors.drum_grid_window"
+        | "editors.close_detail"
+        | "window.mixer"
+        | "window.media_pool"
+        | "window.song_notes"
+        // Gap slice Task 19 (M5): a scan refreshes the plug-in list and
+        // changes no song (running plug-ins keep running).
+        | "plugins.rescan" => Class::Read,
+        // A DAWproject merge (or a merge source) changes an existing project.
+        "file.import_dawproject"
+            if text(args, "mode") == Some("merge")
+                || arg(args, "project").is_some()
+                || arg(args, "snapshot").is_some() =>
+        {
+            Class::Refused
+        }
+        "file.import_stems" | "file.import_dawproject" | "file.import_aaf" => Class::Add,
+        "surface.add" | "surface.remove" | "surface.unlearn" | "surface.learn" => Class::Change,
         "mixer.new_bus" if arg(args, "strip").is_some() => Class::Change,
         "mixer.new_group" | "mixer.new_vca" if arg(args, "strips").is_some() => Class::Change,
         "media.import" if arg(args, "lane").is_some() => Class::Refused,
@@ -345,6 +995,9 @@ fn spec_of(id: &str) -> Result<&'static CommandSpec, ControlError> {
 fn admit_run(id: &str, args: &[(String, ArgValue)]) -> Result<(), ControlError> {
     let spec = spec_of(id)?;
     let class = effective_class(spec, args);
+    if takes_file_tempo(id, args) {
+        return Err(ControlError::not_allowed(USE_TEMPO_REFUSED));
+    }
     if class == Class::Refused {
         return Err(cannot_run(id));
     }
@@ -364,11 +1017,26 @@ fn admit_run(id: &str, args: &[(String, ArgValue)]) -> Result<(), ControlError> 
     }
 }
 
+/// The refusal of `file.import_midi` with `use_tempo` into the open song
+/// (gap slice Tasks 8 and 17), run or planned.
+pub const USE_TEMPO_REFUSED: &str = "Co-Producer cannot run file.import_midi with `use_tempo` on the open song: it changes the song's tempo map from a file. Leave out use_tempo to import the file's notes onto a track (`seq` and `lane`), or give `new_project`.";
+
+/// Whether `id` with `args` is the MIDI import that takes the file's tempo
+/// into the open song ([`USE_TEMPO_REFUSED`]).
+fn takes_file_tempo(id: &str, args: &[(String, ArgValue)]) -> bool {
+    id == "file.import_midi" && flag(args, "use_tempo") && !flag(args, "new_project")
+}
+
 /// One planned command (Ruling 6, P2, P3).
 fn admit_planned(p: &Planned) -> Result<(), ControlError> {
     let id = p.id.as_str();
     let spec = spec_of(id)?;
     never_replaces(&p.args)?;
+    // Gap slice Tasks 8 and 17: the file's tempo map never enters the
+    // open song.
+    if takes_file_tempo(id, &p.args) {
+        return Err(ControlError::not_allowed(USE_TEMPO_REFUSED));
+    }
     // A free bus is an add (8d Ruling 1): only its `strip` form previews.
     // So is an empty group or VCA (groups-vcas-transport Ruling 10).
     let free_add = effective_class(spec, &p.args) == Class::Add;
@@ -383,46 +1051,17 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
             )),
         });
     }
-    match id {
-        "track.rename" | "track.delete" | "lane.set_output"
-            if arg(&p.args, "seq").is_none() || arg(&p.args, "lane").is_none() =>
-        {
-            Err(ControlError::params(
-                id,
-                "name the track's `seq` and `lane`",
-            ))
-        }
-        // Not the composer's selection (plan 8e Task 6b).
-        "region.set_fade_shape"
-            if ["seq", "lane", "event"]
-                .iter()
-                .any(|n| arg(&p.args, n).is_none()) =>
-        {
-            Err(ControlError::params(
-                id,
-                "name the region's `seq`, `lane` and `event`",
-            ))
-        }
-        // Slice s88: not whichever sequence the composer shows.
-        "transport.set_loop_range" | "transport.clear_loop_range"
-            if arg(&p.args, "seq").is_none() =>
-        {
-            Err(ControlError::params(id, "name the sequence's `seq`"))
-        }
-        // Slice s88 Task 10b: not the composer's sequence or playhead.
-        "transport.insert_tempo" | "transport.insert_meter"
-            if arg(&p.args, "seq").is_none() || arg(&p.args, "tick").is_none() =>
-        {
-            Err(ControlError::params(
-                id,
-                "name the sequence's `seq` and the `tick`",
-            ))
-        }
-        "file.save" if arg(&p.args, "path").is_some() => Err(ControlError::not_allowed(
-            "Co-Producer saves only over the song's own file.",
-        )),
-        _ => Ok(()),
+    if let Some(t) = TARGETS.iter().find(|t| t.id == id)
+        && t.params.iter().any(|n| arg(&p.args, n).is_none())
+    {
+        return Err(ControlError::params(id, t.message));
     }
+    if id == "file.save" && arg(&p.args, "path").is_some() {
+        return Err(ControlError::not_allowed(
+            "Co-Producer saves only over the song's own file.",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the Co-Producer socket admits `c`, a validated command
@@ -500,7 +1139,7 @@ pub fn admit(c: &Command) -> Result<(), ControlError> {
 
 /// The Co-Producer's `commands.list`: every command it may run, each with
 /// its `class` and whether 8a can preview it. A command [`effective_class`]
-/// refuses with no args ([`REFUSED_IN_26`]) is not listed.
+/// refuses with no args is not listed.
 pub fn list_json() -> Value {
     let commands: Vec<Value> = COMMANDS
         .iter()
@@ -508,6 +1147,7 @@ pub fn list_json() -> Value {
         .map(|c| {
             let mut v = registry::command_json(c);
             if let Some(o) = v.as_object_mut() {
+                o.insert("class".into(), json!(effective_class(c, &[]).name()));
                 o.insert("previewable".into(), json!(PREVIEWABLE.contains(&c.id)));
             }
             v

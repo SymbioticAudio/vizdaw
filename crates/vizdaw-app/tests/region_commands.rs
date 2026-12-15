@@ -331,14 +331,13 @@ fn crossfade_channel_builds_the_edit() {
         &mut m,
     );
     assert!(out.is_ok(), "{out:?}");
+    // Gap slice Task 14: with its length the ids' form is the translator
+    // table's (Co-Producer's preview builds the same).
     assert_eq!(
-        f.edits().last(),
-        Some(&xfade(
-            11,
-            CrossfadeLengthRow::Frames { frames: 4_800 },
-            FadeShapeRow::Linear
-        ))
+        f.translated_run().last().map(|(id, _)| id.as_str()),
+        Some(CROSSFADE)
     );
+    assert!(f.edits().is_empty());
     for (name, shape) in [
         ("equal_power", FadeShapeRow::EqualPower),
         ("exponential", FadeShapeRow::Exponential),
@@ -358,7 +357,10 @@ fn crossfade_channel_builds_the_edit() {
     // Remove, by ids.
     let r = region_commands::run(REMOVE_CROSSFADE, &by_ids, &mut m);
     assert!(r.is_ok(), "{r:?}");
-    assert_eq!(f.edits().last(), Some(&remove_xfade(11)));
+    assert_eq!(
+        f.translated_run().last().map(|(id, _)| id.as_str()),
+        Some(REMOVE_CROSSFADE)
+    );
 }
 
 #[test]
@@ -628,6 +630,11 @@ fn set_fades(event: u64, fade_in: FadeRow, fade_out: FadeRow) -> EditCommand {
     })
 }
 
+/// The ids of `f`'s `run_translated` calls.
+fn translated(f: &FakeSession) -> Vec<String> {
+    f.translated_run().into_iter().map(|(id, _)| id).collect()
+}
+
 #[test]
 fn set_fade_shape_keeps_the_length() {
     let (f, mut m) = model(fade_shape_fake());
@@ -644,14 +651,10 @@ fn set_fade_shape_keeps_the_length() {
         Some("Fade Out: S-Curve"),
         "{out:?}"
     );
-    assert_eq!(
-        f.edits(),
-        vec![set_fades(
-            13,
-            fade(96, FadeShapeRow::Linear),
-            fade(480, FadeShapeRow::SCurve)
-        )]
-    );
+    // Gap slice Task 2: the explicit form (`seq`, `lane`, `event`) builds
+    // through the translator table, which keeps the length in the core.
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+    assert_eq!(translated(&f), vec![SET_FADE_SHAPE.to_owned()]);
     // The selection, without ids; the fade in of a region that is not
     // crossfaded.
     pick(&mut m, &[13]);
@@ -682,14 +685,7 @@ fn set_fade_shape_keeps_the_length() {
         ),
         &mut m,
     );
-    assert_eq!(
-        f.edits().last(),
-        Some(&set_fades(
-            11,
-            fade(0, FadeShapeRow::Linear),
-            fade(0, FadeShapeRow::EqualPower)
-        ))
-    );
+    assert_eq!(translated(&f).len(), 2, "the crossfaded region's fade out");
     // Through the channel's dispatch.
     let routed = commands::run(
         SET_FADE_SHAPE,
@@ -1011,4 +1007,65 @@ fn lengths_and_shapes_parse() {
         region_commands::frames_for_ms(f64::INFINITY, &row, &m),
         1_000_000_000_000_000
     );
+}
+
+/// Gap slice Task 14: Remove Fades of named regions, and a crossfade's
+/// explicit form with its length, build through the translator table;
+/// the selection's forms keep their edits.
+#[test]
+fn named_fades_and_crossfades_build_through_the_table() {
+    let (f, mut m) = model(crossfade_fake());
+    pick(&mut m, &[10, 11]);
+    let r = region_commands::run(REMOVE_FADES, &[text("events", "10,11")], &mut m);
+    assert!(r.is_ok(), "{r:?}");
+    let r = region_commands::run(
+        CROSSFADE,
+        &cat(&ids(3, 30, 11), &[text("length_ms", "20")]),
+        &mut m,
+    );
+    assert!(r.is_ok(), "{r:?}");
+    let r = region_commands::run(REMOVE_CROSSFADE, &ids(3, 30, 11), &mut m);
+    assert!(r.is_ok(), "{r:?}");
+    let ran: Vec<String> = f.translated_run().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ran, [REMOVE_FADES, CROSSFADE, REMOVE_CROSSFADE]);
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+    // No `events`: the selection, as the menu.
+    assert!(region_commands::run(REMOVE_FADES, &[], &mut m).is_ok());
+    assert_eq!(
+        f.edits(),
+        vec![audio(AudioEdit::RemoveFades {
+            events: vec![10, 11]
+        })]
+    );
+}
+
+/// Gap slice Task 17: Normalize of the regions `events` names, never the
+/// selection; with `events`, the level must be named too, and a partly
+/// named form normalizes nothing.
+#[test]
+fn normalize_of_named_regions_ignores_the_selection() {
+    let (f, mut m) = model(region_fake());
+    select(&mut m, &[71, 72]);
+    let ran = region_commands::run(
+        NORMALIZE,
+        &[text("peak_db", "-1"), text("events", "72")],
+        &mut m,
+    );
+    assert!(ran.is_ok(), "{ran:?}");
+    run_normalize(&mut m);
+    assert_eq!(f.normalizations().last(), Some(&(vec![72], -1.0)));
+    for (args, words) in [
+        (vec![text("events", "72")], "give `peak_db`"),
+        (
+            vec![text("peak_db", "-1"), text("events", "72,72")],
+            "`events`",
+        ),
+        (vec![text("peak_db", "-1"), int("events", 72)], "`events`"),
+    ] {
+        let e = region_commands::run(NORMALIZE, &args, &mut m).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{args:?}");
+        assert!(e.message.contains(words), "{args:?}: {}", e.message);
+        assert!(m.take_normalize_read().is_none(), "{args:?} normalized");
+    }
+    assert_eq!(f.normalizations().len(), 1);
 }

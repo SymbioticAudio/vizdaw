@@ -217,7 +217,15 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     }
 }
 
-/// Runs Sequence command `id` on `doc`; neither takes parameters.
+/// Make Reference's explicit targets (gap slice Task 14): all four, or
+/// none for the selection.
+const MAKE_TARGETS: [&str; 4] = ["seq", "lanes", "start", "end"];
+
+/// Runs Sequence command `id` on `doc`. Back takes no parameters; Make
+/// Reference takes none (the selection, as the menu) or all of `seq`,
+/// `lanes`, `start` and `end`, which build through the translator table
+/// as Co-Producer's preview does (gap slice Task 14). A partly named form
+/// is refused: it never falls back to the selection.
 pub fn run(
     id: &str,
     args: &[(String, ArgValue)],
@@ -225,6 +233,20 @@ pub fn run(
 ) -> Result<Ran, ControlError> {
     check_names(id, args)?;
     match id {
+        "sequence.make_reference" if !args.is_empty() => {
+            if let Some(missing) = MAKE_TARGETS
+                .iter()
+                .find(|p| !args.iter().any(|(n, _)| n == *p))
+            {
+                return Err(ControlError::params(
+                    id,
+                    format!(
+                        "`{missing}` is missing: give `seq`, `lanes`, `start` and `end` together, or none for the selection"
+                    ),
+                ));
+            }
+            return crate::translated_commands::explicit(id, args, doc);
+        }
         "sequence.make_reference" => {
             let Some(seq) = doc.selected_seq().filter(|_| !doc.gesture_open()) else {
                 return Err(unavailable(MAKE_UNAVAILABLE));

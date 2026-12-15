@@ -128,7 +128,12 @@ impl SequenceCmd {
 
 /// Copies sequence `src` under a new ID with fresh lane, take, event and
 /// drum-row IDs. Returns the new ID.
-pub(crate) fn clone_sequence(d: &mut Document, src: SeqId, name: String) -> Result<SeqId> {
+pub(crate) fn clone_sequence(
+    d: &mut Document,
+    src: SeqId,
+    name: String,
+    r: &mut Report,
+) -> Result<SeqId> {
     let s = d.sequence(src)?.clone();
     let c = d.counters_mut();
     let new_id = c.alloc_seq();
@@ -136,6 +141,7 @@ pub(crate) fn clone_sequence(d: &mut Document, src: SeqId, name: String) -> Resu
     for l in &s.lanes {
         let mut nl = l.clone();
         nl.id = c.alloc_lane();
+        r.copied.push((AnyId::Lane(l.id), AnyId::Lane(nl.id)));
         let mut takes = Vector::new();
         for t in &l.takes {
             let tid = c.alloc_take();
@@ -197,7 +203,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &SequenceCmd, r: &mut Report) -> Resu
         }
         SequenceCmd::Duplicate { seq } => {
             let name = format!("{} copy", d.sequence(*seq)?.name);
-            let id = clone_sequence(d, *seq, name)?;
+            let id = clone_sequence(d, *seq, name, r)?;
             r.created.push(AnyId::Seq(id));
         }
         SequenceCmd::Rename { seq, name } => d.seq_mut(*seq)?.name = name.clone(),

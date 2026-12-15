@@ -33,6 +33,81 @@ pub const RESERVED: [(&str, u8, &str); 7] = [
     ("tab", COMMAND, "Switch Apps"),
 ];
 
+/// A keyboard slot as the menus show it ("⌃⌥⇧⌘A", "F5"): the modifier
+/// glyphs in the menus' order, then the key (one letter upper-cased).
+pub fn slot_text(key: &str, modifiers: u8) -> String {
+    let mut s = String::new();
+    for (bit, glyph) in [(CONTROL, '⌃'), (OPTION, '⌥'), (SHIFT, '⇧'), (COMMAND, '⌘')] {
+        if modifiers & bit != 0 {
+            s.push(glyph);
+        }
+    }
+    if key.chars().count() == 1 {
+        s.push_str(&key.to_uppercase());
+    } else {
+        s.push_str(key);
+    }
+    s
+}
+
+/// What a refused keyboard slot says (the Key Slot sheet's words): the
+/// slot as menus show it, and the command (by its title) or reserved key
+/// that `holder` ([`Keymap::slot_clash`]) names.
+pub fn clash_message(key: &str, modifiers: u8, holder: &str) -> String {
+    let title = crate::registry::find(holder).map_or(holder, |s| s.title);
+    format!(
+        "{} is the key of \u{201C}{}\u{201D}.",
+        slot_text(key, modifiers),
+        title
+    )
+}
+
+/// A keyboard slot's modifiers as text ("cmd+opt"): any of shift, ctrl,
+/// opt and cmd, `+`-separated, in any order, each once; empty text is
+/// none. The bits are the slot's (shift 1, ctrl 2, opt 4, cmd 8). The
+/// message names the word that is wrong.
+pub fn slot_modifiers(text: &str) -> Result<u8, String> {
+    if text.trim().is_empty() {
+        return Ok(0);
+    }
+    let mut bits = 0;
+    for word in text.split('+') {
+        let bit = match word.trim() {
+            "shift" => SHIFT,
+            "ctrl" => CONTROL,
+            "opt" => OPTION,
+            "cmd" => COMMAND,
+            other => {
+                return Err(format!(
+                    "{:?} is not a modifier: give shift, ctrl, opt or cmd, '+'-separated",
+                    truncate(other, 16)
+                ));
+            }
+        };
+        if bits & bit != 0 {
+            return Err(format!("{} is given twice", word.trim()));
+        }
+        bits |= bit;
+    }
+    Ok(bits)
+}
+
+/// A keyboard slot's modifiers as [`slot_modifiers`] reads them: "shift",
+/// "ctrl", "opt" and "cmd" in that order, `+`-separated; none is empty text.
+pub fn slot_modifiers_text(bits: u8) -> String {
+    [
+        (SHIFT, "shift"),
+        (CONTROL, "ctrl"),
+        (OPTION, "opt"),
+        (COMMAND, "cmd"),
+    ]
+    .iter()
+    .filter(|(bit, _)| bits & bit != 0)
+    .map(|(_, w)| *w)
+    .collect::<Vec<_>>()
+    .join("+")
+}
+
 /// The most keys one command may have.
 pub const MAX_CHORDS: usize = 4;
 /// The largest bindings document read (bytes).

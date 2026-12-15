@@ -481,6 +481,7 @@ fn duplicate(d: &mut Document, seq: SeqId, lane: LaneId, r: &mut Report) -> Resu
     copy.name = format!("{} copy", src.name);
     copy.arm = false;
     r.created.push(AnyId::Lane(copy.id));
+    r.copied.push((AnyId::Lane(src.id), AnyId::Lane(copy.id)));
     let mut takes = im::Vector::new();
     for t in &src.takes {
         let tid = c.alloc_take();

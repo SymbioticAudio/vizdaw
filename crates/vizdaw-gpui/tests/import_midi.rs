@@ -420,3 +420,61 @@ fn the_sheet_goes_when_the_document_hides_it(cx: &mut TestAppContext) {
     s.cx.run_until_parked();
     assert_eq!(s.sheet(), None);
 }
+
+/// Gap slice Task 8 (fix round 1): the composer's own `file.import_midi`
+/// onto a named track (`seq` and `lane`, from the control channel) is
+/// still the import job with every choice, so the importer keeps the
+/// file's controllers, its channel map and its tempo; only Co-Producer's
+/// apply runs the translator.
+#[gpui::test]
+fn a_composers_import_onto_a_track_is_still_the_job(cx: &mut TestAppContext) {
+    use core_control::registry::ArgValue;
+    let f = busy();
+    let mut s = setup_with(cx, f, true);
+    let doc = s.doc();
+    let seq = s.app.read_with(&s.cx, |a, _| {
+        a.store.document(doc).unwrap().selected_seq().unwrap()
+    });
+    let args = vec![
+        ("path".to_string(), ArgValue::Text("/tmp/Song.mid".into())),
+        ("seq".to_string(), ArgValue::Int(seq as i64)),
+        ("lane".to_string(), ArgValue::Int(30)),
+        ("tick".to_string(), ArgValue::Int(7680)),
+        (
+            "channel_map".to_string(),
+            ArgValue::Text("[{\"group\":0,\"channel\":9,\"dest\":null}]".into()),
+        ),
+        ("split_channels".to_string(), ArgValue::Flag(true)),
+        ("use_tempo".to_string(), ArgValue::Flag(true)),
+    ];
+    let command = core_control::request::Command::CommandRun {
+        id: "file.import_midi".into(),
+        args,
+        window: None,
+    };
+    let handled =
+        s.cx.update(|_, cx| vizdaw_gpui::control::handle(&command, cx));
+    s.cx.run_until_parked();
+    assert!(
+        matches!(handled, vizdaw_gpui::control::Handled::Job { .. }),
+        "the composer's import is a job"
+    );
+    assert_eq!(
+        Setup::imports(&s.fake),
+        vec![MidiImportRequestRow {
+            path: "/tmp/Song.mid".into(),
+            new_project: false,
+            seq,
+            lane: Some(30),
+            tick: 7680,
+            channel_map: vec![ChannelMapRow {
+                group: 0,
+                channel: 9,
+                dest: None
+            }],
+            split_channels: Some(true),
+            mpe: false,
+            use_tempo: true,
+        }]
+    );
+}

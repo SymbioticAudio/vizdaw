@@ -74,6 +74,8 @@ use vizdaw_ffi::selection::TickRange;
 use vizdaw_ffi::{LaneRow, OverviewRows, OverviewStateRow};
 
 use crate::cascade_menu::{CascadeEntry, cascade};
+use crate::co_producer_badge::EDGE_LABEL;
+use crate::co_producer_mark::{MarkRects, MarkRow, WASH_LABEL, mark_rects};
 use crate::icons::{self, Face};
 use crate::region_drawing::{RegionDraw, paint_region, paint_waveform, wave_rect};
 use crate::registry::{ChildRecorder, RegistryScope};
@@ -1749,6 +1751,8 @@ pub struct LaneRowState {
     pub blocks: Arc<[BlockRow]>,
     /// Its track's colour.
     pub colour: Hsla,
+    /// Its track is Co-Producer's: the lane carries the edge.
+    pub co_producer: bool,
 }
 
 /// The tree label of an automation lane's row in the canvas.
@@ -1785,6 +1789,9 @@ pub struct RowState {
     /// Its strip's colour, which its blocks and regions take whether the
     /// colour bars show or not (Swift `ArrangementView.tint`).
     pub tint: Option<Bar>,
+    /// Co-Producer added the track: its row gets the wash and edge
+    /// (spec §8 C1).
+    pub co_producer: bool,
 }
 
 /// An audio region as drawn: its row, its name and its waveform (and,
@@ -1915,6 +1922,7 @@ impl ArrangementState {
                     blocks,
                     regions,
                     tint,
+                    co_producer: l.co_producer,
                 }
             })
             .collect();
@@ -2023,10 +2031,8 @@ impl ArrangementState {
                     }
                     _ => vec![],
                 };
-                let track = lanes
-                    .iter()
-                    .find(|l| l.id == lane)
-                    .map_or("", |l| l.name.as_str());
+                let track_row = lanes.iter().find(|l| l.id == lane);
+                let track = track_row.map_or("", |l| l.name.as_str());
                 LaneRowState {
                     index,
                     lane,
@@ -2038,6 +2044,7 @@ impl ArrangementState {
                     stroke,
                     blocks: doc.blocks(lane),
                     colour: colour_of(lane).unwrap_or_else(|| Hsla::from(rgb(colors::swatch(0)))),
+                    co_producer: track_row.is_some_and(|l| l.co_producer),
                 }
             })
             .collect();
@@ -2059,6 +2066,8 @@ struct Scene {
 struct Prepared {
     time: TimeLayer,
     separators: Vec<f32>,
+    /// The Co-Producer rows' marks, under the blocks.
+    marks: Vec<MarkRects>,
     blocks: Vec<BlockDraw>,
     /// The waveforms to ask for (not held for the slice in view).
     wants: Vec<RegionWant>,
@@ -2317,6 +2326,7 @@ impl Scene {
         };
         let light = self.light(state, bounds);
         let mut separators = vec![];
+        let mut marks = vec![];
         let mut blocks = vec![];
         for row in &state.rows {
             let i = row.index;
@@ -2325,6 +2335,20 @@ impl Scene {
                 continue;
             }
             separators.push(top + g.lane_height - 1.);
+            // Co-Producer's row: wash and edge, recorded before its blocks.
+            if row.co_producer {
+                let m = mark_rects(
+                    Rect {
+                        x: 0.,
+                        y: top,
+                        width: w,
+                        height: g.lane_height,
+                    },
+                    MarkRow::Track,
+                );
+                record_mark(&m, recorder, &window_rect);
+                marks.push(m);
+            }
             // The row's blocks, then its regions (Swift
             // `ArrangementView.accessibilityItems`).
             let mut regions = vec![];
@@ -2376,6 +2400,11 @@ impl Scene {
                 width: w,
                 height: g.lane_height,
             };
+            if l.co_producer {
+                let m = mark_rects(row, MarkRow::AutomationLane);
+                record_mark(&m, recorder, &window_rect);
+                marks.push(m);
+            }
             recorder.record("group", &l.label, window_rect(&row), true, false);
             lanes.push(self.lane(l, top, w, &body, state));
         }
@@ -2424,6 +2453,7 @@ impl Scene {
         Prepared {
             time,
             separators,
+            marks,
             blocks,
             wants: self.wants(state, bounds),
             takes,
@@ -2775,6 +2805,12 @@ impl Prepared {
             for y in &self.separators {
                 window.paint_quad(fill(rect(0., *y, w, 1.), colors::separator()));
             }
+            // Co-Producer's rows: the wash and lines first, so every block,
+            // region (its offline hatching too), take, selection shade and
+            // the playhead paint over them.
+            for m in &self.marks {
+                paint_mark(m, o, window);
+            }
             for l in &self.lanes {
                 paint_lane(l, o, window);
             }
@@ -2810,6 +2846,34 @@ impl Prepared {
         });
         self.time.paint_ruler(o, window, cx);
     }
+}
+
+/// Records a mark's wash (a track's) and edge, as images, in the order the
+/// tree lists them: the wash, then the edge.
+fn record_mark(
+    m: &MarkRects,
+    recorder: &mut ChildRecorder,
+    window_rect: &impl Fn(&Rect) -> Bounds<Pixels>,
+) {
+    if let Some(w) = &m.wash {
+        recorder.record("image", WASH_LABEL, window_rect(w), true, false);
+    }
+    recorder.record("image", EDGE_LABEL, window_rect(&m.edge), true, false);
+}
+
+/// A row's mark: the wash and its two lines (a track's), then the edge.
+fn paint_mark(m: &MarkRects, o: Point<Pixels>, window: &mut Window) {
+    let rect = |r: &Rect| canvas_rect(o, r.x, r.y, r.width, r.height);
+    if let Some(w) = &m.wash {
+        window.paint_quad(fill(rect(w), crate::co_producer_mark::wash_colour()));
+    }
+    for l in &m.lines {
+        window.paint_quad(fill(rect(l), crate::co_producer_mark::line_colour()));
+    }
+    window.paint_quad(fill(
+        rect(&m.edge),
+        rgb(crate::strip_palette::tokens().accent),
+    ));
 }
 
 /// An automation lane: its track's blocks faint (their fill, no outline),

@@ -6,16 +6,16 @@
 //! that list.
 
 use crate::automation::{AutomationMode, AutomationTarget, strip_of};
-use crate::document::{DestKind, Document};
-use crate::event::{Event, EventBody, FadeShape};
+use crate::document::{ClickMode, DestKind, Document};
+use crate::event::{Event, EventBody, FadeShape, LoopCount};
 use crate::groups::{heard_db, vca_muted, vca_offset_db};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId, StripId, VcaId};
-use crate::lane::Lane;
+use crate::lane::{InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec};
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
 use crate::sequence::{Marker, Sequence};
 use crate::shape::SegmentShape;
 use crate::tempo::TempoPoint;
-use crate::time::Tick;
+use crate::time::{PPQ, Tick};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One thing a change does.
@@ -27,7 +27,9 @@ pub struct ChangeItem {
     pub change: String,
     /// The track or strip it names was Co-Producer's (marked before the
     /// change), and the change takes away none of its regions or notes
-    /// (plan 8b Ruling 2): Co-Producer may do it without a yes.
+    /// (plan 8b Ruling 2; for a track, none of its events, takes or drum
+    /// rows, gap slice spec §5.3): Co-Producer may do it without a yes.
+    /// Song-wide items are never Co-Producer's.
     pub co_producers: bool,
 }
 
@@ -91,17 +93,65 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// A lane's audio regions and notes, over all its takes (deleting the
-/// track removes every take).
-fn held(l: &Lane) -> (usize, usize) {
-    l.takes
-        .iter()
-        .flat_map(|t| t.events.values())
-        .fold((0, 0), |(r, n), e| match e.body {
-            EventBody::AudioRegion { .. } => (r + 1, n),
-            EventBody::Note { .. } => (r, n + 1),
-            _ => (r, n),
-        })
+/// What a lane holds over all its takes (deleting the track removes
+/// every take): every event but automation, by kind.
+#[derive(Default)]
+struct Held {
+    regions: usize,
+    notes: usize,
+    /// Controller points, program changes included (as
+    /// [`changed_controllers`] counts them).
+    controllers: usize,
+    references: usize,
+    /// System exclusive and text events.
+    others: usize,
+}
+
+impl Held {
+    /// "deleted"'s parts (final review I3): regions and notes as before,
+    /// then controller points or references in their words, or "N
+    /// events" where those kinds mix.
+    fn parts(&self) -> Vec<String> {
+        let rest = [
+            (self.controllers, "controller point", "controller points"),
+            (self.references, "reference", "references"),
+            (self.others, "event", "events"),
+        ];
+        let kinds = rest.iter().filter(|(n, ..)| *n > 0).count();
+        let mut parts: Vec<String> = [
+            (self.regions > 0).then(|| count(self.regions, "region", "regions")),
+            (self.notes > 0).then(|| count(self.notes, "note", "notes")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if kinds > 1 {
+            let n = rest.iter().map(|(n, ..)| n).sum();
+            parts.push(count(n, "event", "events"));
+        } else {
+            parts.extend(
+                rest.iter()
+                    .filter(|(n, ..)| *n > 0)
+                    .map(|(n, one, many)| count(*n, one, many)),
+            );
+        }
+        parts
+    }
+}
+
+fn held(l: &Lane) -> Held {
+    let mut h = Held::default();
+    for e in l.takes.iter().flat_map(|t| t.events.values()) {
+        match e.body {
+            EventBody::AudioRegion { .. } => h.regions += 1,
+            EventBody::Note { .. } => h.notes += 1,
+            EventBody::Automation { .. } => {}
+            EventBody::Reference { .. } => h.references += 1,
+            _ if Controller::of(&e.body).is_some() => h.controllers += 1,
+            _ => h.others += 1,
+        }
+    }
+    h
 }
 
 fn track(i: usize, name: &str) -> String {
@@ -144,15 +194,336 @@ fn fades(l: &Lane) -> BTreeMap<EventId, (FadeShape, FadeShape)> {
 /// changed (plan 8e Task 6b).
 fn changed_fades(before: &Lane, after: &Lane) -> Vec<String> {
     let old = fades(before);
+    let (was, now) = (regions_of(before), regions_of(after));
     let mut parts = Vec::new();
     for (id, (fin, fout)) in fades(after) {
         let Some((oin, oout)) = old.get(&id) else {
             continue;
         };
+        // Removed fades and crossfades say so in one part of their own
+        // ([`fade_event`]).
+        if let (Some(o), Some(e)) = (was.get(&id), now.get(&id))
+            && fade_event(o, e).is_some()
+        {
+            continue;
+        }
         for (edge, was, now) in [("in", *oin, fin), ("out", *oout, fout)] {
             if was != now {
                 parts.push(format!("fade {edge} {} → {}", shape(was), shape(now)));
             }
+        }
+    }
+    parts
+}
+
+/// A lane's audio regions over all its takes, by ID.
+fn regions_of(l: &Lane) -> BTreeMap<EventId, &Event> {
+    l.takes
+        .iter()
+        .flat_map(|t| t.events.values())
+        .filter(|e| matches!(e.body, EventBody::AudioRegion { .. }))
+        .map(|e| (e.id, e))
+        .collect()
+}
+
+/// What the list compares of a region.
+#[derive(Clone, Copy)]
+struct RegionFields<'a> {
+    /// Start in its media (frames).
+    offset: u64,
+    /// Length (frames).
+    length: u64,
+    gain_db: f32,
+    name: Option<&'a str>,
+    media: crate::ids::MediaId,
+    /// Fade lengths (frames).
+    fade_in: u64,
+    fade_out: u64,
+}
+
+/// `e`'s [`RegionFields`]; `None` for anything but a region.
+fn region_fields(e: &Event) -> Option<RegionFields<'_>> {
+    match &e.body {
+        EventBody::AudioRegion {
+            source_offset,
+            length,
+            gain_db,
+            name,
+            media,
+            fade_in,
+            fade_out,
+            ..
+        } => Some(RegionFields {
+            offset: *source_offset,
+            length: *length,
+            gain_db: *gain_db,
+            name: name.as_deref(),
+            media: *media,
+            fade_in: fade_in.length_frames,
+            fade_out: fade_out.length_frames,
+        }),
+        _ => None,
+    }
+}
+
+/// How the list names a region: `region "Gtr"`, by its name, else its
+/// media's name.
+fn region_label(doc: &Document, e: &Event) -> String {
+    format!("region \"{}\"", region_name(doc, e))
+}
+
+/// A region's name as the list shows it: its own, else its media's
+/// (gap slice Task 17's branches name regions so too); empty for an
+/// event that is no region.
+pub fn region_name(doc: &Document, e: &Event) -> String {
+    let name = match region_fields(e) {
+        Some(RegionFields { name: Some(n), .. }) => n.to_string(),
+        Some(f) => doc
+            .media()
+            .get(&f.media)
+            .map(|m| m.name.clone())
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    shown_name(&name)
+}
+
+/// `frames` of region `e`'s media in whole milliseconds.
+fn region_ms(doc: &Document, e: &Event, frames: u64) -> String {
+    let rate = region_fields(e)
+        .and_then(|f| doc.media().get(&f.media))
+        .map_or(48_000.0, |m| f64::from(m.sample_rate.max(1)));
+    format!("{} ms", (frames as f64 * 1000.0 / rate).round())
+}
+
+/// What happened to a region's fades as a whole (gap slice Task 14), said
+/// in one part instead of a part per fade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FadeEvent {
+    /// Both fades are gone.
+    Removed,
+    /// Its start is now a crossfade, or its crossfade changed.
+    Crossfade,
+    /// Its start is no longer a crossfade.
+    CrossfadeRemoved,
+}
+
+/// The [`FadeEvent`] between region `o` and its later version `e`, if any.
+fn fade_event(o: &Event, e: &Event) -> Option<FadeEvent> {
+    let fades = |e: &Event| match &e.body {
+        EventBody::AudioRegion {
+            fade_in,
+            fade_out,
+            crossfade,
+            ..
+        } => Some((*fade_in, *fade_out, *crossfade)),
+        _ => None,
+    };
+    let ((oi, oo, ox), (ni, no, nx)) = (fades(o)?, fades(e)?);
+    if ox != nx {
+        return Some(if nx {
+            FadeEvent::Crossfade
+        } else {
+            FadeEvent::CrossfadeRemoved
+        });
+    }
+    if ni.length_frames == 0
+        && no.length_frames == 0
+        && (oi.length_frames > 0 || oo.length_frames > 0)
+    {
+        return Some(FadeEvent::Removed);
+    }
+    (nx && oi != ni).then_some(FadeEvent::Crossfade)
+}
+
+/// The part a [`FadeEvent`] of region `o` (now `e`) makes: `fades removed
+/// from region "Gtr"`, `crossfade on region "Gtr" 10 ms equal power`,
+/// `crossfade removed from region "Gtr"`.
+fn fade_event_part(docs: (&Document, &Document), o: &Event, e: &Event, ev: FadeEvent) -> String {
+    let label = region_label(docs.0, o);
+    match ev {
+        FadeEvent::Removed => format!("fades removed from {label}"),
+        FadeEvent::CrossfadeRemoved => format!("crossfade removed from {label}"),
+        FadeEvent::Crossfade => {
+            let fade_in = match &e.body {
+                EventBody::AudioRegion { fade_in, .. } => *fade_in,
+                _ => crate::event::Fade::default(),
+            };
+            format!(
+                "crossfade on {label} {} {}",
+                region_ms(docs.1, e, fade_in.length_frames),
+                shape(fade_in.shape)
+            )
+        }
+    }
+}
+
+/// The parts for each region of `new` (gap slice Task 7): renamed, gain,
+/// split, trimmed, moved and fade lengths of the regions kept; "moved to"
+/// for one that came from another track; "deleted" when one region is
+/// gone from the song (for more, the region count says it). Positions
+/// are in `seq`'s meter.
+fn changed_regions(
+    docs: (&Document, &Document),
+    seq: &Sequence,
+    old: &Lane,
+    new: &Lane,
+) -> Vec<String> {
+    let (was, now) = (regions_of(old), regions_of(new));
+    let mut parts = Vec::new();
+    for (id, e) in &now {
+        let Some(o) = was.get(id) else {
+            if let Ok((o, _)) = docs.0.event(*id) {
+                parts.push(format!(
+                    "{} moved to {}",
+                    region_label(docs.0, o),
+                    position(seq, e.tick)
+                ));
+            }
+            continue;
+        };
+        let (Some(a), Some(b)) = (region_fields(o), region_fields(e)) else {
+            continue;
+        };
+        let label = region_label(docs.0, o);
+        if a.name != b.name {
+            parts.push(match b.name {
+                Some(n) => format!("{label} {}", renamed(n)),
+                None => format!("{label} name cleared"),
+            });
+        }
+        if a.gain_db != b.gain_db {
+            parts.push(format!(
+                "{label} gain {} → {}",
+                db(f64::from(a.gain_db)),
+                db(f64::from(b.gain_db))
+            ));
+        }
+        // A split keeps the first part's ID and gives the rest a new one,
+        // which plays on from where the first part stops.
+        let split = now.values().find(|y| {
+            !was.contains_key(&y.id)
+                && docs.0.locate(y.id).is_err()
+                && region_fields(y).is_some_and(|c| {
+                    c.media == b.media
+                        && b.offset == a.offset
+                        && b.offset.checked_add(b.length) == Some(c.offset)
+                        && b.length.checked_add(c.length) == Some(a.length)
+                })
+        });
+        if let Some(y) = split {
+            parts.push(format!("{label} split at {}", position(seq, y.tick)));
+        } else if (a.offset, a.length) != (b.offset, b.length) {
+            parts.push(format!("{label} trimmed"));
+        } else if o.tick != e.tick {
+            parts.push(format!("{label} moved to {}", position(seq, e.tick)));
+        }
+        // A crossfade says the fade in; the fade out is still its own part.
+        let event = fade_event(o, e);
+        if let Some(ev) = event {
+            parts.push(fade_event_part(docs, o, e, ev));
+            if ev == FadeEvent::Removed {
+                continue;
+            }
+        }
+        for (edge, was_f, now_f) in [
+            ("in", a.fade_in, b.fade_in),
+            ("out", a.fade_out, b.fade_out),
+        ] {
+            if event.is_some() && edge == "in" {
+                continue;
+            }
+            if was_f != now_f {
+                parts.push(format!(
+                    "{label} fade {edge} {} → {}",
+                    region_ms(docs.0, o, was_f),
+                    region_ms(docs.1, e, now_f)
+                ));
+            }
+        }
+    }
+    // One region gone is named; for more, the count says it.
+    let gone: Vec<&&Event> = was
+        .iter()
+        .filter(|(id, _)| !now.contains_key(id) && docs.1.locate(**id).is_err())
+        .map(|(_, o)| o)
+        .collect();
+    if let [o] = gone.as_slice() {
+        parts.push(format!("{} deleted", region_label(docs.0, o)));
+    }
+    parts
+}
+
+/// A lane's references over the takes it keeps, by ID: (target, length,
+/// loop count, transpose).
+fn references_of(l: &Lane) -> BTreeMap<EventId, (SeqId, Option<Tick>, LoopCount, i8)> {
+    l.takes
+        .iter()
+        .flat_map(|t| t.events.values())
+        .filter_map(|e| match &e.body {
+            EventBody::Reference {
+                seq,
+                length,
+                loop_count,
+                transpose,
+            } => Some((e.id, (*seq, *length, *loop_count, *transpose))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `reference to "Verse"`: a reference by the sequence it plays in `doc`.
+fn reference_words(doc: &Document, target: SeqId) -> String {
+    let name = doc
+        .sequence(target)
+        .map(|s| s.name.clone())
+        .unwrap_or_default();
+    format!("reference to \"{}\"", shown_name(&name))
+}
+
+/// The parts for each reference of `old` (gap slice Task 14, M11):
+/// re-pointed, made a private copy (its new sequence is new to the song),
+/// flattened (gone while the sequence it played stays), and changed,
+/// naming which of length, loop and transpose did. A reference that goes
+/// with its sequence, or with its take, is said by those items.
+fn changed_references(docs: (&Document, &Document), old: &Lane, new: &Lane) -> Vec<String> {
+    let kept = |id: &EventId| {
+        old.takes
+            .iter()
+            .any(|t| t.events.values().any(|e| e.id == *id) && new.take(t.id).is_some())
+    };
+    let now = references_of(new);
+    let mut parts = Vec::new();
+    for (id, (target, length, loops, transpose)) in references_of(old) {
+        let words = reference_words(docs.0, target);
+        let Some(&(to, l, lc, t)) = now.get(&id) else {
+            if kept(&id) && docs.1.sequence(target).is_ok() && docs.1.locate(id).is_err() {
+                parts.push(format!("{words} flattened"));
+            }
+            continue;
+        };
+        if to != target {
+            parts.push(if docs.0.sequence(to).is_err() {
+                format!("{words} made a private copy")
+            } else {
+                let name = docs
+                    .1
+                    .sequence(to)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                format!("{words} re-pointed to \"{}\"", shown_name(&name))
+            });
+        }
+        let what: Vec<&str> = [
+            (length != l).then_some("length"),
+            (loops != lc).then_some("loop"),
+            (transpose != t).then_some("transpose"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !what.is_empty() {
+            parts.push(format!("{words} changed ({})", what.join(", ")));
         }
     }
     parts
@@ -180,6 +551,76 @@ fn dest_name(doc: &Document, d: Option<DestId>) -> String {
     }
 }
 
+/// A track's input as the list shows it: "none", "In 1", "In 1-2" (with
+/// "(return of <synth>)" for a synth's return) or "MIDI from <port>, ch 3".
+fn input_name(doc: &Document, input: Option<&LaneInput>) -> String {
+    match input {
+        None => "none".into(),
+        Some(LaneInput::Audio {
+            channels,
+            return_of,
+        }) => {
+            let first = channels.first();
+            let mut text = match channels {
+                InputChannels::Mono(_) => format!("In {}", u32::from(first) + 1),
+                InputChannels::Stereo(_) => {
+                    format!("In {}-{}", u32::from(first) + 1, u32::from(first) + 2)
+                }
+            };
+            if return_of.is_some() {
+                text.push_str(&format!(" (return of {})", dest_name(doc, *return_of)));
+            }
+            text
+        }
+        Some(LaneInput::Midi { port, channel }) => format!(
+            "MIDI from {}, {}",
+            port.as_deref()
+                .map_or_else(|| "any source".to_string(), shown_name),
+            channel.map_or_else(|| "any channel".to_string(), |c| format!("ch {}", c + 1))
+        ),
+    }
+}
+
+/// A monitor mode as the list shows it.
+fn monitor_name(m: MonitorMode) -> &'static str {
+    match m {
+        MonitorMode::Auto => "auto",
+        MonitorMode::Input => "input",
+        MonitorMode::Off => "off",
+    }
+}
+
+/// Whether Track Synth set up a lane to record the synth `lane` plays:
+/// `after` has one recording its return and `before` had none (gap slice
+/// Task 13).
+fn tracks_its_synth(before: &Sequence, after: &Sequence, old: &Lane, new: &Lane) -> bool {
+    new.midi_dest.is_some_and(|d| {
+        old.midi_dest == Some(d)
+            && before.return_lane(d, Some(new.id)).is_none()
+            && after.return_lane(d, Some(new.id)).is_some()
+    })
+}
+
+/// A play quantize's name (gap slice Task 6): "off" for none, a plain
+/// full-strength grid by its name, anything else "custom".
+fn quantize_name(q: Option<&QuantizeSpec>) -> String {
+    const GRIDS: [(&str, i64); 6] = [
+        ("1/4", PPQ),
+        ("1/8", PPQ / 2),
+        ("1/16", PPQ / 4),
+        ("1/32", PPQ / 8),
+        ("1/8t", PPQ / 3),
+        ("1/16t", PPQ / 6),
+    ];
+    let Some(q) = q else {
+        return "off".into();
+    };
+    GRIDS
+        .iter()
+        .find(|(_, g)| q.strength == 100 && q.groove.is_empty() && q.grid.0 == *g)
+        .map_or_else(|| "custom".into(), |(n, _)| (*n).into())
+}
+
 /// The track items of one sequence present before and after.
 fn tracks(
     docs: (&Document, &Document),
@@ -192,14 +633,7 @@ fn tracks(
         if a.contains_key(&l.id) {
             continue;
         }
-        let (r, n) = held(l);
-        let parts: Vec<String> = [
-            (r > 0).then(|| count(r, "region", "regions")),
-            (n > 0).then(|| count(n, "note", "notes")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let parts = held(l).parts();
         let change = if parts.is_empty() {
             "deleted".to_string()
         } else {
@@ -223,16 +657,22 @@ fn tracks(
                 old.co_producer,
             ));
         }
-        let ((r0, n0), (r1, n1)) = (held(old), held(l));
+        let (was, now) = (held(old), held(l));
+        let ((r0, n0), (r1, n1)) = ((was.regions, was.notes), (now.regions, now.notes));
         let mut parts = Vec::new();
-        if r0 != r1 {
+        // Drum rows and takes (gap slice Task 12): a row or take taken
+        // away says so with what it held, so its notes are not counted
+        // again below.
+        let (content, took) = rows_and_takes(after, old, l);
+        parts.extend(content);
+        if r0 != r1 && !took {
             parts.push(format!(
                 "{} → {}",
                 count(r0, "region", "regions"),
                 count(r1, "region", "regions")
             ));
         }
-        if n0 != n1 {
+        if n0 != n1 && !took {
             parts.push(format!(
                 "{} → {}",
                 count(n0, "note", "notes"),
@@ -240,13 +680,20 @@ fn tracks(
             ));
         }
         let changed = changed_notes(old, l);
-        let kept = changed.is_empty();
-        if !kept {
+        if !changed.is_empty() {
             parts.push(changed);
         }
+        // Controller points added and removed, by kind (gap slice Task 8).
+        parts.extend(changed_controllers(old, l));
+        // A region's gain, name, place, trim, split and fade lengths,
+        // each named by the region (gap slice Task 7).
+        parts.extend(changed_regions(docs, after, old, l));
         // Neither a fade shape, an output, an instrument nor a mute takes
         // work away.
         parts.extend(changed_fades(old, l));
+        // A reference re-pointed, copied, flattened or changed (gap
+        // slice Task 14).
+        parts.extend(changed_references(docs, old, l));
         if old.audio_out != l.audio_out {
             parts.push(format!(
                 "output {} → {}",
@@ -264,13 +711,197 @@ fn tracks(
         if old.mute != l.mute {
             parts.push(if l.mute { "muted" } else { "unmuted" }.into());
         }
+        if old.solo != l.solo {
+            parts.push(if l.solo { "soloed" } else { "unsoloed" }.into());
+        }
+        if old.play_quantize != l.play_quantize {
+            parts.push(format!(
+                "play quantize {} → {}",
+                quantize_name(old.play_quantize.as_ref()),
+                quantize_name(l.play_quantize.as_ref())
+            ));
+        }
+        if old.play_shift != l.play_shift {
+            parts.push(format!(
+                "play shift {} → {} ticks",
+                old.play_shift.0, l.play_shift.0
+            ));
+        }
+        // What the track records and hears (gap slice Task 13); none of
+        // it takes work away.
+        if old.input != l.input {
+            parts.push(format!(
+                "input {} → {}",
+                input_name(docs.0, old.input.as_ref()),
+                input_name(docs.1, l.input.as_ref())
+            ));
+        }
+        if old.monitor != l.monitor {
+            parts.push(format!(
+                "monitor {} → {}",
+                monitor_name(old.monitor),
+                monitor_name(l.monitor)
+            ));
+        }
+        if old.input_fx != l.input_fx {
+            parts.push("input effects changed".into());
+        }
+        if old.mpe != l.mpe {
+            parts.push(
+                match (old.mpe, l.mpe) {
+                    (None, Some(_)) => "MPE on",
+                    (Some(_), None) => "MPE off",
+                    _ => "MPE changed",
+                }
+                .into(),
+            );
+        }
+        if tracks_its_synth(before, after, old, l) {
+            parts.push("tracks its synth".into());
+        }
         if !parts.is_empty() {
-            // A falling count, or a changed note, takes the composer's work
-            // away.
-            let ours = old.co_producer && r1 >= r0 && n1 >= n0 && kept;
+            // Gap slice spec §5.3: adding, moving and changing on
+            // Co-Producer's own track stay its own; taking anything away
+            // does not.
+            let ours = old.co_producer && !removes(old, l);
             out.push(item_of(track(i, &old.name), parts.join(", "), ours));
         }
     }
+}
+
+/// A drum row's words: `drum row "Kick"`.
+fn drum_row(name: &str) -> String {
+    format!("drum row \"{}\"", shown_name(name))
+}
+
+/// A take's words: `take "Take 2"`.
+fn take_words(name: &str) -> String {
+    format!("take \"{}\"", shown_name(name))
+}
+
+/// What a lane's drum rows and takes did between `old` and `new` (gap
+/// slice Task 12), and whether a row or take was taken away, whose
+/// notes the words then count. A row gone from `old` that another track
+/// of `after`'s sequences holds moved ("to its own track"); else it is
+/// removed.
+fn rows_and_takes(after: &Sequence, old: &Lane, new: &Lane) -> (Vec<String>, bool) {
+    let mut parts = Vec::new();
+    let mut took = false;
+    let rows = |l: &Lane| -> Vec<crate::lane::DrumRow> {
+        l.drum.iter().flat_map(|d| d.rows.iter().cloned()).collect()
+    };
+    let (old_rows, new_rows) = (rows(old), rows(new));
+    for r in &new_rows {
+        match old_rows.iter().find(|o| o.id == r.id) {
+            None => parts.push(format!("{} added", drum_row(&r.name))),
+            Some(o) if o.name != r.name => {
+                parts.push(format!("{} {}", drum_row(&o.name), renamed(&r.name)))
+            }
+            Some(_) => {}
+        }
+    }
+    for o in &old_rows {
+        if new_rows.iter().any(|r| r.id == o.id) {
+            continue;
+        }
+        took = true;
+        let moved = after.lanes.iter().any(|l| {
+            l.id != new.id
+                && l.drum
+                    .iter()
+                    .flat_map(|d| d.rows.iter())
+                    .any(|r| r.id == o.id)
+        });
+        // The row's notes go with it, in every take.
+        let notes = old
+            .takes
+            .iter()
+            .flat_map(|t| t.events.values())
+            .filter(|e| matches!(e.body, EventBody::Note { pitch, .. } if o.matches(pitch, e.dest)))
+            .count();
+        parts.push(if moved {
+            format!("{} moved to its own track", drum_row(&o.name))
+        } else if notes == 0 {
+            format!("{} removed", drum_row(&o.name))
+        } else {
+            format!(
+                "{} removed, with {}",
+                drum_row(&o.name),
+                count(notes, "note", "notes")
+            )
+        });
+    }
+    // Deleting the playing take moves play on by itself: that is not a
+    // choice.
+    if old.active_take != new.active_take && new.take(old.active_take).is_some() {
+        if let Some(t) = new.take(new.active_take) {
+            parts.push(format!("{} chosen", take_words(&t.name)));
+        }
+    }
+    for t in &new.takes {
+        if let Some(o) = old.take(t.id) {
+            if o.name != t.name {
+                parts.push(format!("{} {}", take_words(&o.name), renamed(&t.name)));
+            }
+        }
+    }
+    for o in &old.takes {
+        if new.take(o.id).is_some() {
+            continue;
+        }
+        took = true;
+        let notes = o
+            .events
+            .values()
+            .filter(|e| matches!(e.body, EventBody::Note { .. }))
+            .count();
+        let regions = o
+            .events
+            .values()
+            .filter(|e| matches!(e.body, EventBody::AudioRegion { .. }))
+            .count();
+        let held: Vec<String> = [
+            (regions > 0).then(|| count(regions, "region", "regions")),
+            (notes > 0).then(|| count(notes, "note", "notes")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        parts.push(if held.is_empty() {
+            format!("{} deleted", take_words(&o.name))
+        } else {
+            format!(
+                "{} deleted, with {}",
+                take_words(&o.name),
+                held.join(" and ")
+            )
+        });
+    }
+    (parts, took)
+}
+
+/// Whether going from `old` to `new` takes something away (gap slice
+/// spec §5.3): an event of any take of `old` is missing from `new`, a
+/// take is gone, or a drum row is gone.
+pub(crate) fn removes(old: &Lane, new: &Lane) -> bool {
+    let events: std::collections::BTreeSet<EventId> = new
+        .takes
+        .iter()
+        .flat_map(|t| t.events.values().map(|e| e.id))
+        .collect();
+    let rows = |l: &Lane| -> Vec<crate::ids::DrumRowId> {
+        l.drum
+            .iter()
+            .flat_map(|d| d.rows.iter().map(|r| r.id))
+            .collect()
+    };
+    let new_rows = rows(new);
+    old.takes
+        .iter()
+        .flat_map(|t| t.events.values())
+        .any(|e| !events.contains(&e.id))
+        || old.takes.iter().any(|t| new.take(t.id).is_none())
+        || rows(old).iter().any(|r| !new_rows.contains(r))
 }
 
 /// A lane's notes over all its takes, by ID.
@@ -285,11 +916,12 @@ fn notes(l: &Lane) -> BTreeMap<EventId, &Event> {
 
 /// Ruling 5: "N notes changed (start, pitch, velocity, length)" for the
 /// notes of both versions whose values differ, naming only the values
-/// that do; empty when none differ.
+/// that do (gap slice Task 8 adds mute and channel, Task 9 release velocity); empty when none
+/// differ.
 fn changed_notes(before: &Lane, after: &Lane) -> String {
     let after_notes = notes(after);
     let mut n = 0;
-    let mut what = [false; 4];
+    let mut what = [false; 7];
     for (id, b) in notes(before) {
         let Some(a) = after_notes.get(&id) else {
             continue;
@@ -298,12 +930,14 @@ fn changed_notes(before: &Lane, after: &Lane) -> String {
             EventBody::Note {
                 pitch: p0,
                 velocity: v0,
+                release_velocity: r0,
                 duration: d0,
                 ..
             },
             EventBody::Note {
                 pitch: p1,
                 velocity: v1,
+                release_velocity: r1,
                 duration: d1,
                 ..
             },
@@ -311,7 +945,15 @@ fn changed_notes(before: &Lane, after: &Lane) -> String {
         else {
             continue;
         };
-        let diffs = [b.tick != a.tick, p0 != p1, v0 != v1, d0 != d1];
+        let diffs = [
+            b.tick != a.tick,
+            p0 != p1,
+            v0 != v1,
+            d0 != d1,
+            b.mute != a.mute,
+            b.group_channel != a.group_channel,
+            r0 != r1,
+        ];
         if diffs.iter().any(|d| *d) {
             n += 1;
             for (w, d) in what.iter_mut().zip(diffs) {
@@ -322,16 +964,297 @@ fn changed_notes(before: &Lane, after: &Lane) -> String {
     if n == 0 {
         return String::new();
     }
-    let names: Vec<&str> = ["start", "pitch", "velocity", "length"]
-        .into_iter()
-        .zip(what)
-        .filter_map(|(name, d)| d.then_some(name))
-        .collect();
+    let names: Vec<&str> = [
+        "start",
+        "pitch",
+        "velocity",
+        "length",
+        "mute",
+        "channel",
+        "release velocity",
+    ]
+    .into_iter()
+    .zip(what)
+    .filter_map(|(name, d)| d.then_some(name))
+    .collect();
     format!(
         "{} changed ({})",
         count(n, "note", "notes"),
         names.join(", ")
     )
+}
+
+/// A controller point's kind, as the sheet names it (gap slice Task 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Controller {
+    Cc(u8),
+    Bend,
+    Pressure,
+    PolyPressure,
+    Program,
+}
+
+impl Controller {
+    fn of(body: &EventBody) -> Option<Controller> {
+        match body {
+            EventBody::Cc { index, .. } => Some(Controller::Cc(*index)),
+            EventBody::PitchBend { .. } => Some(Controller::Bend),
+            EventBody::ChannelPressure { .. } => Some(Controller::Pressure),
+            EventBody::PolyPressure { .. } => Some(Controller::PolyPressure),
+            EventBody::Program { .. } => Some(Controller::Program),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Controller::Cc(n) => format!("CC {n}"),
+            Controller::Bend => "pitch bend".into(),
+            Controller::Pressure => "pressure".into(),
+            Controller::PolyPressure => "poly pressure".into(),
+            Controller::Program => "program".into(),
+        }
+    }
+}
+
+/// A lane's controller points over all its takes, by ID.
+fn controllers(l: &Lane) -> BTreeMap<EventId, Controller> {
+    l.takes
+        .iter()
+        .flat_map(|t| t.events.values())
+        .filter_map(|e| Controller::of(&e.body).map(|k| (e.id, k)))
+        .collect()
+}
+
+/// "N controller points removed (CC 1)" and "N controller points added
+/// (CC 1)" for each kind whose points came or went, removals first.
+fn changed_controllers(before: &Lane, after: &Lane) -> Vec<String> {
+    let (b, a) = (controllers(before), controllers(after));
+    let mut counts: BTreeMap<Controller, (usize, usize)> = BTreeMap::new();
+    for (id, k) in &b {
+        if !a.contains_key(id) {
+            counts.entry(*k).or_default().0 += 1;
+        }
+    }
+    for (id, k) in &a {
+        if !b.contains_key(id) {
+            counts.entry(*k).or_default().1 += 1;
+        }
+    }
+    let mut parts = Vec::new();
+    for (k, (removed, added)) in counts {
+        let points = |n| count(n, "controller point", "controller points");
+        if removed > 0 {
+            parts.push(format!("{} removed ({})", points(removed), k.name()));
+        }
+        if added > 0 {
+            parts.push(format!("{} added ({})", points(added), k.name()));
+        }
+    }
+    parts
+}
+
+/// Whether `item` is about a sequence-level thing, which carries no owner
+/// flag and so always asks (gap slice spec §12 C4): any marker item, a
+/// "Marker … added" the pairing found included, and any sequence item
+/// but a new sequence, which is an add (§12 C3). A destination is
+/// song-wide too, and every item of one asks, a new one included (gap
+/// slice Task 13; only `destinations` makes a thing that starts so), as
+/// is every media item and every "The song" item (Task 15; only
+/// `media_items` and `song_settings`, and the "other changes" the
+/// description falls back to, make things that start so).
+pub fn sequence_level(item: &ChangeItem) -> bool {
+    item.thing.starts_with("Marker ")
+        || (item.thing.starts_with("Sequence ") && item.change != "added")
+        || item.thing.starts_with(DESTINATION_PREFIX)
+        || item.thing.starts_with(MEDIA_PREFIX)
+        || item.thing.starts_with(SONG_THING)
+}
+
+/// What every destination item's thing starts with.
+const DESTINATION_PREFIX: &str = "Destination \"";
+
+/// What every media item's thing starts with.
+const MEDIA_PREFIX: &str = "Media \"";
+
+/// The song's own settings' thing.
+const SONG_THING: &str = "The song";
+
+/// A media item's thing: its name before the change.
+fn media_thing(name: &str) -> String {
+    format!("{MEDIA_PREFIX}{}\"", shown_name(name))
+}
+
+/// The media items (gap slice Task 15) present before and after with a new
+/// name ("renamed to \"Lead\""), and those gone: "removed", with the
+/// regions of `before` that used it ("removed, with 2 regions"). A new
+/// item is no item of its own. Every media item is song-wide.
+fn media_items(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
+    for (id, old) in before.media().iter() {
+        let Some(new) = after.media().get(id) else {
+            let used = before
+                .all_events()
+                .filter(
+                    |(_, e)| matches!(e.body, EventBody::AudioRegion { media, .. } if media == *id),
+                )
+                .count();
+            let change = if used == 0 {
+                "removed".to_string()
+            } else {
+                format!("removed, with {}", count(used, "region", "regions"))
+            };
+            out.push(item(media_thing(&old.name), change));
+            continue;
+        };
+        if old.name != new.name {
+            out.push(item(media_thing(&old.name), renamed(&new.name)));
+        }
+    }
+}
+
+/// The song info's fields as the list names them, in the sheet's order.
+const SONG_INFO_WORDS: [&str; 13] = [
+    "title",
+    "artist",
+    "album",
+    "original artist",
+    "composer",
+    "songwriter",
+    "producer",
+    "arranger",
+    "year",
+    "genre",
+    "copyright",
+    "website",
+    "comment",
+];
+
+fn click_mode(m: ClickMode) -> &'static str {
+    match m {
+        ClickMode::PlayAndRecord => "play and record",
+        ClickMode::RecordOnly => "record only",
+    }
+}
+
+/// The song's own settings (gap slice Task 15): "The song" / "song info
+/// changed (title, artist)" naming the fields that changed, and "click on
+/// → off, level −12.0 dB → −6.0 dB, mode play and record → record only"
+/// naming what changed.
+fn song_settings(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
+    let (old, new) = (&before.settings().info, &after.settings().info);
+    let fields: Vec<&str> = old
+        .fields()
+        .into_iter()
+        .zip(new.fields())
+        .zip(SONG_INFO_WORDS)
+        .filter(|((a, b), _)| a != b)
+        .map(|(_, name)| name)
+        .collect();
+    if !fields.is_empty() {
+        out.push(item(
+            SONG_THING.into(),
+            format!("song info changed ({})", fields.join(", ")),
+        ));
+    }
+    let (old, new) = (before.settings().click, after.settings().click);
+    let on = |v: bool| if v { "on" } else { "off" };
+    let mut parts = Vec::new();
+    if old.on != new.on {
+        parts.push(format!("click {} → {}", on(old.on), on(new.on)));
+    }
+    if old.level_db != new.level_db {
+        parts.push(format!(
+            "{}level {} → {}",
+            if parts.is_empty() { "click " } else { "" },
+            db(old.level_db),
+            db(new.level_db)
+        ));
+    }
+    if old.mode != new.mode {
+        parts.push(format!(
+            "{}mode {} → {}",
+            if parts.is_empty() { "click " } else { "" },
+            click_mode(old.mode),
+            click_mode(new.mode)
+        ));
+    }
+    if !parts.is_empty() {
+        out.push(item(SONG_THING.into(), parts.join(", ")));
+    }
+}
+
+fn destination(name: &str) -> String {
+    format!("{DESTINATION_PREFIX}{}\"", shown_name(name))
+}
+
+/// A millisecond count as the list shows it: "12", "12.5".
+fn ms(v: f32) -> String {
+    format!("{v}")
+}
+
+/// A MIDI mix controller as the list shows it: "none" or 0 to 127.
+fn controller(v: Option<u8>) -> String {
+    v.map_or_else(|| "none".into(), |v| v.to_string())
+}
+
+/// The destinations (gap slice Task 13) that are external MIDI endpoints
+/// or whose MPE output changed: a new one "added"; one present before
+/// and after with its return latency, MIDI mix, MPE output, or name,
+/// port and channel changed. The Built-in Synth's sound is the
+/// "Built-in Synth" item's ([`synth_sounds`]), and a plug-in instrument
+/// comes with its strip's items. Every destination is song-wide, so no
+/// item is Co-Producer's alone.
+fn destinations(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
+    for (id, new) in after.instruments().iter() {
+        let Some(old) = before.instruments().get(id) else {
+            if new.kind.is_external() {
+                out.push(item(destination(&new.name), "added".into()));
+            }
+            continue;
+        };
+        let mut parts = Vec::new();
+        if old.kind.is_external()
+            && new.kind.is_external()
+            && (old.name != new.name || old.kind != new.kind)
+        {
+            parts.push("edited".to_string());
+        }
+        if old.return_latency_ms != new.return_latency_ms {
+            parts.push(format!(
+                "return latency {} ms → {} ms",
+                ms(old.return_latency_ms),
+                ms(new.return_latency_ms)
+            ));
+        }
+        if old.midi_mix.volume != new.midi_mix.volume {
+            parts.push(format!(
+                "MIDI mix volume {} → {}",
+                controller(old.midi_mix.volume),
+                controller(new.midi_mix.volume)
+            ));
+        }
+        if old.midi_mix.pan != new.midi_mix.pan {
+            parts.push(format!(
+                "MIDI mix pan {} → {}",
+                controller(old.midi_mix.pan),
+                controller(new.midi_mix.pan)
+            ));
+        }
+        if old.midi_mix.mute != new.midi_mix.mute {
+            let on = |m: bool| if m { "on" } else { "off" };
+            parts.push(format!(
+                "MIDI mix mute {} → {}",
+                on(old.midi_mix.mute),
+                on(new.midi_mix.mute)
+            ));
+        }
+        if old.mpe != new.mpe && !new.kind.is_builtin_synth() {
+            parts.push("MPE changed".into());
+        }
+        if !parts.is_empty() {
+            out.push(item(destination(&old.name), parts.join(", ")));
+        }
+    }
 }
 
 fn marker(i: usize, m: &Marker) -> String {
@@ -340,8 +1263,9 @@ fn marker(i: usize, m: &Marker) -> String {
 
 /// Ruling 5's marker items of one sequence: markers equal in tick and
 /// name match first; of the rest, a pair at the same index and tick is a
-/// rename, and at the same index and name a move; the others are
-/// deletions (before's position) and additions (after's).
+/// rename, and one with the same name (the nearest index) a move, "moved
+/// to <bar.beat.unit>" (gap slice Task 11); the others are deletions
+/// (before's position) and additions (after's).
 fn markers(before: &Sequence, after: &Sequence, out: &mut Vec<ChangeItem>) {
     let (b, a) = (&before.markers, &after.markers);
     let mut b_left = vec![true; b.len()];
@@ -362,16 +1286,27 @@ fn markers(before: &Sequence, after: &Sequence, out: &mut Vec<ChangeItem>) {
         if !b_left.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let other = a.get(i).filter(|_| a_left.get(i).copied().unwrap_or(false));
-        let change = match other {
-            Some(n) if n.tick == m.tick => renamed(&n.name),
-            Some(n) if n.name == m.name => "moved".to_string(),
-            _ => {
-                out.push(item(marker(i, m), "deleted".into()));
-                continue;
-            }
+        let left = |j: &usize| a_left.get(*j).copied().unwrap_or(false);
+        let renamed_at = a
+            .get(i)
+            .filter(|n| left(&i) && n.tick == m.tick)
+            .map(|n| (i, renamed(&n.name)));
+        // A move keeps the name; it may pass other markers (gap slice
+        // Task 11), so the nearest one left of that name pairs.
+        let moved = || {
+            (0..a.len())
+                .filter(|j| left(j) && a.get(*j).is_some_and(|n| n.name == m.name))
+                .min_by_key(|j| j.abs_diff(i))
+                .and_then(|j| {
+                    a.get(j)
+                        .map(|n| (j, format!("moved to {}", position(after, n.tick))))
+                })
         };
-        if let Some(y) = a_left.get_mut(i) {
+        let Some((j, change)) = renamed_at.or_else(moved) else {
+            out.push(item(marker(i, m), "deleted".into()));
+            continue;
+        };
+        if let Some(y) = a_left.get_mut(j) {
             *y = false;
         }
         out.push(item(marker(i, m), change));
@@ -409,48 +1344,126 @@ fn sequence(i: usize, name: &str) -> String {
     format!("Sequence {}, {}", i + 1, shown_name(name))
 }
 
-/// What a sequence's tempo and meter map changes say (slice s88 Task
-/// 10b): "tempo change added at <bar.beat.unit>: <bpm> BPM" for each point
-/// at a new tick, "meter change added at <bar.beat.unit>: <num>/<den>" for
-/// each entry at a new tick (positions in `after`'s meter), and "tempo map
-/// changed" or "meter map changed" once for any other difference.
+/// A keyboard slot as the menus show it ("⇧⌘A", "3"); "none" for none.
+fn key_slot(slot: Option<&crate::sequence::KeySlot>) -> String {
+    let Some(slot) = slot else {
+        return "none".into();
+    };
+    let mut s = String::new();
+    for (bit, glyph) in [(2, '⌃'), (4, '⌥'), (1, '⇧'), (8, '⌘')] {
+        if slot.modifiers & bit != 0 {
+            s.push(glyph);
+        }
+    }
+    if slot.key.chars().count() == 1 {
+        s.push_str(&slot.key.to_uppercase());
+    } else {
+        s.push_str(&slot.key);
+    }
+    shown_name(&s)
+}
+
+/// A tempo segment's shape in plain words, with its bend when it is not
+/// the plain one ("s-curve (bend 700)").
+fn tempo_shape(s: SegmentShape) -> String {
+    let (name, bend) = match s {
+        SegmentShape::Straight => return "straight".into(),
+        SegmentShape::Hold => return "hold".into(),
+        SegmentShape::EaseIn { bend } => ("ease in", bend),
+        SegmentShape::EaseOut { bend } => ("ease out", bend),
+        SegmentShape::SCurve { bend } => ("s-curve", bend),
+    };
+    if bend == crate::shape::DEFAULT_BEND {
+        name.into()
+    } else {
+        format!("{name} (bend {bend})")
+    }
+}
+
+/// What a sequence's tempo and meter map changes say, each map in tick
+/// order (slice s88 Task 10b; gap slice Task 11): a point at a new tick
+/// is "tempo change added at <bar.beat.unit>: <bpm> BPM", one gone is
+/// "tempo change at <pos> removed", and one kept whose BPM or shape
+/// changed is "tempo at <pos> 120 BPM → 96 BPM" or "tempo at <pos>
+/// straight → s-curve"; the meter's are "meter change added at <pos>:
+/// <num>/<den>", "meter change at <pos> removed" and "meter at <pos> 4/4
+/// → 3/4". Positions are in `after`'s meter, a removal's in `before`'s.
+/// Any other meter difference (a key) is "meter map changed", once.
 fn map_changes(before: &Sequence, after: &Sequence) -> Vec<String> {
     let mut out = Vec::new();
     if before.tempo != after.tempo {
         let old: BTreeMap<Tick, &TempoPoint> =
             before.tempo.points().iter().map(|p| (p.tick, p)).collect();
-        let mut kept = Vec::new();
-        for p in after.tempo.points() {
-            if old.contains_key(&p.tick) {
-                kept.push(p);
-            } else {
-                out.push(format!(
+        let new: BTreeMap<Tick, &TempoPoint> =
+            after.tempo.points().iter().map(|p| (p.tick, p)).collect();
+        let ticks: BTreeSet<Tick> = old.keys().chain(new.keys()).copied().collect();
+        for t in ticks {
+            match (old.get(&t), new.get(&t)) {
+                (None, Some(p)) => out.push(format!(
                     "tempo change added at {}: {} BPM",
-                    position(after, p.tick),
+                    position(after, t),
                     value(p.bpm.as_f64())
-                ));
+                )),
+                (Some(_), None) => {
+                    out.push(format!("tempo change at {} removed", position(before, t)));
+                }
+                (Some(b), Some(a)) => {
+                    if b.bpm != a.bpm {
+                        out.push(format!(
+                            "tempo at {} {} BPM → {} BPM",
+                            position(after, t),
+                            value(b.bpm.as_f64()),
+                            value(a.bpm.as_f64())
+                        ));
+                    }
+                    if b.shape != a.shape {
+                        out.push(format!(
+                            "tempo at {} {} → {}",
+                            position(after, t),
+                            tempo_shape(b.shape),
+                            tempo_shape(a.shape)
+                        ));
+                    }
+                }
+                (None, None) => {}
             }
-        }
-        if !before.tempo.points().iter().eq(kept) {
-            out.push("tempo map changed".into());
         }
     }
     if before.meter != after.meter {
-        let old: BTreeSet<Tick> = before.meter.entries().iter().map(|e| e.tick).collect();
-        let mut kept = Vec::new();
-        for e in after.meter.entries() {
-            if old.contains(&e.tick) {
-                kept.push(e);
-            } else {
-                out.push(format!(
+        let old: BTreeMap<Tick, &crate::meter::MeterEntry> =
+            before.meter.entries().iter().map(|e| (e.tick, e)).collect();
+        let new: BTreeMap<Tick, &crate::meter::MeterEntry> =
+            after.meter.entries().iter().map(|e| (e.tick, e)).collect();
+        let ticks: BTreeSet<Tick> = old.keys().chain(new.keys()).copied().collect();
+        let mut other = false;
+        for t in ticks {
+            match (old.get(&t), new.get(&t)) {
+                (None, Some(e)) => out.push(format!(
                     "meter change added at {}: {}/{}",
-                    position(after, e.tick),
+                    position(after, t),
                     e.meter.num,
                     e.meter.den
-                ));
+                )),
+                (Some(_), None) => {
+                    out.push(format!("meter change at {} removed", position(before, t)));
+                }
+                (Some(b), Some(a)) => {
+                    if b.meter != a.meter {
+                        out.push(format!(
+                            "meter at {} {}/{} → {}/{}",
+                            position(after, t),
+                            b.meter.num,
+                            b.meter.den,
+                            a.meter.num,
+                            a.meter.den
+                        ));
+                    }
+                    other |= b.key != a.key;
+                }
+                (None, None) => {}
             }
         }
-        if !before.meter.entries().iter().eq(kept) {
+        if other {
             out.push("meter map changed".into());
         }
     }
@@ -471,7 +1484,17 @@ fn sequences(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
         match (before.sequence(id), after.sequence(id)) {
             (Ok(b), Err(_)) => {
                 let i = bp.get(&id).copied().unwrap_or_default();
-                out.push(item(sequence(i, &b.name), "deleted".into()));
+                // The references that go with it (gap slice spec H4).
+                let refs = crate::rules::references_to(before, id)
+                    .into_iter()
+                    .filter(|e| after.locate(*e).is_err())
+                    .count();
+                let change = if refs == 0 {
+                    "deleted".to_string()
+                } else {
+                    format!("deleted, with {}", count(refs, "reference", "references"))
+                };
+                out.push(item(sequence(i, &b.name), change));
             }
             (Err(_), Ok(a)) => {
                 let i = ap.get(&id).copied().unwrap_or_default();
@@ -491,6 +1514,20 @@ fn sequences(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
                     }
                     if let Some(change) = loop_change(b, a) {
                         out.push(item(sequence(i, &b.name), change));
+                    }
+                    // Gap slice Task 10 (L7).
+                    if b.comment != a.comment {
+                        out.push(item(sequence(i, &b.name), "comment changed".into()));
+                    }
+                    if b.keyboard_slot != a.keyboard_slot {
+                        out.push(item(
+                            sequence(i, &b.name),
+                            format!(
+                                "key slot {} → {}",
+                                key_slot(b.keyboard_slot.as_ref()),
+                                key_slot(a.keyboard_slot.as_ref())
+                            ),
+                        ));
                     }
                 }
             }
@@ -988,6 +2025,13 @@ fn mixer_parts(
     if old.solo != new.solo {
         parts.push(if new.solo { "soloed" } else { "unsoloed" }.into());
     }
+    if old.automation != new.automation {
+        parts.push(format!(
+            "automation mode {} → {}",
+            mode(old.automation),
+            mode(new.automation)
+        ));
+    }
     if old.output != new.output {
         parts.push(format!(
             "output {} → {}",
@@ -1409,9 +2453,26 @@ fn automation_parts(
 ///
 /// A track's item also lists its regions' fade shapes ("fade in linear →
 /// s-curve"), its output ("output Audio 1 → none"), its instrument
-/// ("instrument none → Built-in Synth") and its mute; a Built-in Synth
+/// ("instrument none → Built-in Synth"), its mute, its play settings
+/// ("play quantize off → 1/16", "play shift 0 → 120 ticks"), and each
+/// region's edits by the region's name, else its media's (`region "Gtr"
+/// gain 0.0 dB → −3.0 dB`, `renamed to "Lead"`, `moved to 5.1.0`,
+/// `trimmed`, `split at 3.1.0`, `fade in 0 ms → 10 ms`, `deleted`) after
+/// its region count (gap slice Task 7), and its controller points added
+/// and removed by kind after the note changes (`8 controller points added
+/// (CC 1)`, gap slice Task 8); a Built-in Synth
 /// whose sound changed is one "Built-in Synth" / "sound Piano → Pad" item
-/// after the strips (plan 8e Task 6b).
+/// after the strips (plan 8e Task 6b). A track's item also lists its input,
+/// monitor, input effects and MPE (`input In 1 → In 2`, `monitor off →
+/// input`, `input effects changed`, `MPE on`, `tracks its synth`), and an
+/// external MIDI destination is an item of its own (`Destination "Synth"`:
+/// `added`, `edited`, `return latency 0 ms → 12 ms`, `MIDI mix volume 100
+/// → 90`, `MPE changed`) after the Built-in Synth's (gap slice Task 13).
+/// A media item renamed or removed is a `Media "a.caf"` item (`renamed to
+/// "Lead"`, `removed, with 2 regions`), and the song's own settings are
+/// "The song" items (`song info changed (title, artist)`, `click on →
+/// off, level −12.0 dB → −6.0 dB, mode play and record → record only`),
+/// both after the destinations (gap slice Task 15).
 pub fn describe(before: &Document, after: &Document) -> Vec<ChangeItem> {
     describe_with(before, after, &|_, _| None)
 }
@@ -1429,6 +2490,9 @@ pub fn describe_with(before: &Document, after: &Document, params: ParamLookup) -
     groups(before, after, &mut out);
     vcas(before, after, &mut automation, &mut out);
     synth_sounds(before, after, &mut out);
+    destinations(before, after, &mut out);
+    media_items(before, after, &mut out);
+    song_settings(before, after, &mut out);
     if out.is_empty() {
         out.push(item("The song".into(), "other changes".into()));
     }

@@ -40,8 +40,8 @@ use vizdaw_app::co_producer::approval::{
 use vizdaw_app::co_producer::commands::{
     self as rules, ANSWER_HOOK, CANNOT_CALL, DELETE_TIME_RECORDS, HOST_BUSY, METRICS_SETTING,
     NEW_SONG_CLOSED, NEW_SONG_NO_WINDOW, NO_DOCUMENT, NO_WINDOW, NOT_RUN, SETTING, STARTER_BUSY,
-    STARTER_NOT_OBJECT, STARTER_WINDOW_WAIT, changes_work, failure, outward_path, refused_in_26,
-    starter_title,
+    STARTER_NOT_OBJECT, STARTER_WINDOW_WAIT, changes_work, failure, outward_path,
+    refused_for_co_producer, starter_title,
 };
 use vizdaw_app::co_producer::settings::IDLE_MS;
 use vizdaw_app::interchange_commands::local_offset;
@@ -743,10 +743,13 @@ fn run(command: &Command, peer: Option<PeerRow>, cx: &mut App) -> Answer {
             if control_command_reads(id.clone()) {
                 return Answer::Now(super::handle(command, cx));
             }
-            // Release gate B2: the gate refuses these first; the app
-            // refuses them again (`:48-52`). Nor may it run the developer
+            // What the gate refuses (`effective_class`) it refuses first; the
+            // app refuses it again (`:48-52`). Nor may it run the developer
             // channel's settings or answer its own sheet.
-            if refused_in_26(id, args) || APP_WIDE_IDS.contains(&id.as_str()) || id == ANSWER_HOOK {
+            if refused_for_co_producer(id, args)
+                || APP_WIDE_IDS.contains(&id.as_str())
+                || id == ANSWER_HOOK
+            {
                 return now(Err(ControlError::not_allowed(format!(
                     "Co-Producer cannot run {id}."
                 ))));
@@ -804,7 +807,16 @@ fn run(command: &Command, peer: Option<PeerRow>, cx: &mut App) -> Answer {
         Command::CoProducerPreview { plan, window } => now(doc(window, cx).and_then(|e| {
             let s = session_of(e.doc, cx).ok_or_else(no_document)?;
             let plan = plan.iter().cloned().map(planned_row).collect();
-            let preview = s.co_producer_preview(plan).map_err(|e| failure(&e))?;
+            // Gap slice Task 17: the layout branches say positions in the
+            // meter the window's transport counts in.
+            let shown = AppState::global(cx)
+                .read(cx)
+                .store
+                .document(e.doc)
+                .and_then(|d| d.selected_seq());
+            let preview = s
+                .co_producer_preview_shown(plan, shown)
+                .map_err(|e| failure(&e))?;
             Ok(result_json(&ControlResult::CoProducerPreview {
                 doc: doc_id(e.doc),
                 preview,
@@ -900,11 +912,18 @@ fn run(command: &Command, peer: Option<PeerRow>, cx: &mut App) -> Answer {
             seq,
             lane,
             range,
+            kinds,
             window,
         } => now(doc(window, cx).and_then(|e| {
             let s = session_of(e.doc, cx).ok_or_else(no_document)?;
             let row = s
-                .co_producer_midi_notes(*seq, *lane, range.map(|r| r.0), range.map(|r| r.1))
+                .co_producer_midi_notes(
+                    *seq,
+                    *lane,
+                    range.map(|r| r.0),
+                    range.map(|r| r.1),
+                    kinds.clone(),
+                )
                 .map_err(|e| failure(&e))?;
             Ok(result_json(&ControlResult::CoProducerMidiNotes {
                 doc: doc_id(e.doc),
@@ -973,7 +992,14 @@ fn command_in(id: &str, args: &[(String, ArgValue)], entry: &WindowEntry, cx: &m
         args: args.to_vec(),
         window: Some(WindowRef::Number(number(entry.handle))),
     };
-    let handled = super::handle(&command, cx);
+    // Gap slice Task 8: Co-Producer's MIDI import onto a named track runs
+    // the translator its preview ran (the file's channel events on that
+    // track); the composer's own import keeps its job.
+    let handled = if vizdaw_app::interchange_commands::imports_onto_track(id, args) {
+        Handled::Reply(super::run_translated(id, args, entry, cx))
+    } else {
+        super::handle(&command, cx)
+    };
     let handled = match before.take_new(doc, cx) {
         Some(_) if matches!(handled, Handled::Reply(Err(_))) => handled,
         Some(a) => Handled::Reply(Err(alert_failure(&a))),

@@ -12,7 +12,7 @@
 
 use crate::document::{DestKind, Document};
 use crate::error::Result;
-use crate::ids::{DestId, GroupId, LaneId, PluginInstanceId, SeqId, StripId, VcaId};
+use crate::ids::{AnyId, DestId, GroupId, LaneId, PluginInstanceId, SeqId, StripId, VcaId};
 use crate::lane::Lane;
 use crate::mixer::{PluginSlot, Strip, StripKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,8 +52,18 @@ fn settled(
         Some((old_name, true)) if !acting && old_name != name => false,
         Some(_) => marked,
     };
-    let name = (acting && marked && !name.ends_with(SUFFIX)).then(|| format!("{name}{SUFFIX}"));
+    let name = (acting && marked && !name.ends_with(SUFFIX)).then(|| suffixed(name));
     (marked, name)
+}
+
+/// `name` with the [`SUFFIX`] at its end, said once: the copy of a marked
+/// thing is "Bass (Co-Producer) copy", which becomes "Bass copy (Co-Producer)".
+fn suffixed(name: &str) -> String {
+    let stem = name.strip_suffix(" copy").unwrap_or(name);
+    match stem.strip_suffix(SUFFIX) {
+        Some(base) if stem.len() < name.len() => format!("{base} copy{SUFFIX}"),
+        _ => format!("{name}{SUFFIX}"),
+    }
 }
 
 /// A lane by ID in any sequence.
@@ -61,7 +71,15 @@ fn find_lane(doc: &Document, lane: LaneId) -> Option<&Lane> {
     doc.sequences().values().find_map(|s| s.lane(lane))
 }
 
-fn settle_lanes(before: &Document, after: &mut Document, acting: bool) {
+fn settle_lanes(before: &Document, after: &mut Document, acting: bool, copied: &[(AnyId, AnyId)]) {
+    // A new lane a command copied takes its source's owner flag.
+    let sources: BTreeMap<LaneId, LaneId> = copied
+        .iter()
+        .filter_map(|(s, c)| match (s, c) {
+            (AnyId::Lane(s), AnyId::Lane(c)) => Some((*c, *s)),
+            _ => None,
+        })
+        .collect();
     let seqs: Vec<SeqId> = after
         .sequences()
         .changed_keys(before.sequences())
@@ -83,7 +101,18 @@ fn settle_lanes(before: &Document, after: &mut Document, acting: bool) {
                 .copied()
                 .or_else(|| find_lane(before, l.id))
                 .map(|o| (o.name.as_str(), o.co_producer));
-            let (marked, name) = settled(o, &l.name, l.co_producer, acting);
+            let (marked, name) = match (o, sources.get(&l.id)) {
+                (None, Some(src)) => {
+                    // The source's mark is as it was before the step.
+                    // A hand step never makes a marked thing.
+                    let from =
+                        acting && find_lane(before, *src).map_or(l.co_producer, |s| s.co_producer);
+                    let name =
+                        (acting && from && !l.name.ends_with(SUFFIX)).then(|| suffixed(&l.name));
+                    (from, name)
+                }
+                _ => settled(o, &l.name, l.co_producer, acting),
+            };
             if marked != l.co_producer || name.is_some() {
                 changes.push((seq, l.id, marked, name));
             }
@@ -256,14 +285,14 @@ pub fn settles(before: &Document, acting: bool) -> bool {
 }
 
 /// Ruling 1's settling of `after` against `before`.
-pub fn settle(before: &Document, after: &mut Document, acting: bool) {
+pub fn settle(before: &Document, after: &mut Document, acting: bool, copied: &[(AnyId, AnyId)]) {
     if !settles(before, acting) {
         return;
     }
     if acting {
         after.set_may_have_marks();
     }
-    settle_lanes(before, after, acting);
+    settle_lanes(before, after, acting, copied);
     settle_groups(before, after, acting);
     let mixer = !after.mixer().strips().ptr_eq(before.mixer().strips());
     let insts = !after.instruments().ptr_eq(before.instruments());

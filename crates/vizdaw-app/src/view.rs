@@ -483,3 +483,166 @@ pub fn pane_insert_plugin(doc: &mut DocumentModel, plugin: &PluginRefRow) -> Opt
         }
     }
 }
+
+/// The reads that change only what the window shows (gap slice Task 19,
+/// M1 and M2): `selection.set` and `sequence.show`. Neither changes the
+/// song or makes an undo step.
+pub const SHOW_COMMANDS: &[&str] = &["selection.set", "sequence.show"];
+
+/// `media.users`' ID (gap slice Task 19, M6).
+pub const MEDIA_USERS: &str = "media.users";
+
+/// The whole number `name`, which the registry made required.
+fn need_id(id: &str, args: &[(String, ArgValue)], name: &str) -> Result<u64, ControlError> {
+    crate::commands::number(id, args, name)?
+        .ok_or_else(|| ControlError::params(id, format!("missing `{name}`")))
+}
+
+/// The text `name`, if given.
+fn text_of<'a>(
+    id: &str,
+    args: &'a [(String, ArgValue)],
+    name: &str,
+) -> Result<Option<&'a str>, ControlError> {
+    match args.iter().find(|(n, _)| n == name) {
+        None => Ok(None),
+        Some((_, ArgValue::Text(t))) => Ok(Some(t)),
+        Some(_) => Err(ControlError::params(id, format!("`{name}` is text"))),
+    }
+}
+
+/// Runs a [`SHOW_COMMANDS`] read. `sequence.show` shows sequence `seq`.
+/// `selection.set` shows `seq` and selects in it the tracks `lanes`, the
+/// range `start..end` and the events `events` (each optional; none
+/// clears the selection). A sequence, track or event the song does not
+/// have is refused naming its parameter, and nothing changes; neither
+/// read changes the song or the undo history.
+pub(crate) fn run_show(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    use vizdaw_ffi::edit::LaneRef;
+    use vizdaw_ffi::selection::{SelectionRow, TickRange};
+    check_names(id, args)?;
+    let seq = need_id(id, args, "seq")?;
+    if !doc.snapshot().sequences.iter().any(|q| q.id == seq) {
+        return Err(ControlError::params(
+            id,
+            format!("`seq`: this song has no sequence {seq}"),
+        ));
+    }
+    if id == "sequence.show" {
+        doc.select(Some(seq));
+        return Ok(crate::commands::ran(doc));
+    }
+    let rows = doc
+        .session()
+        .lanes(seq)
+        .map_err(|e| crate::commands::from_viz(&e))?;
+    let lanes = match text_of(id, args, "lanes")? {
+        None => vec![],
+        Some(t) => core_control::registry::id_text_list(t, core_control::co_producer::MAX_IDS)
+            .map_err(|m| ControlError::params(id, format!("`lanes`: {m}")))?,
+    };
+    if let Some(l) = lanes.iter().find(|l| !rows.iter().any(|r| r.id == **l)) {
+        return Err(ControlError::params(
+            id,
+            format!("`lanes`: sequence {seq} has no track {l}"),
+        ));
+    }
+    let events = match text_of(id, args, "events")? {
+        None => vec![],
+        Some(t) => {
+            core_control::registry::id_text_list(t, core_control::registry::SELECTION_EVENTS_MAX)
+                .map_err(|m| ControlError::params(id, format!("`events`: {m}")))?
+        }
+    };
+    if !events.is_empty() {
+        let mut have = std::collections::BTreeSet::new();
+        for r in &rows {
+            let lane = doc
+                .session()
+                .lane_events(seq, r.id)
+                .map_err(|e| crate::commands::from_viz(&e))?;
+            have.extend(lane.events.iter().map(|e| e.id));
+        }
+        if let Some(e) = events.iter().find(|e| !have.contains(*e)) {
+            return Err(ControlError::params(
+                id,
+                format!("`events`: sequence {seq} has no event {e}"),
+            ));
+        }
+    }
+    let range = match (
+        crate::commands::number(id, args, "start")?,
+        crate::commands::number(id, args, "end")?,
+    ) {
+        (None, None) => None,
+        (Some(start), Some(end)) if end > start => Some(TickRange {
+            start: i64::try_from(start).unwrap_or(i64::MAX),
+            end: i64::try_from(end).unwrap_or(i64::MAX),
+        }),
+        (Some(_), Some(_)) => return Err(ControlError::params(id, "`end` must be after `start`")),
+        _ => {
+            return Err(ControlError::params(
+                id,
+                "give `start` and `end` together, or neither",
+            ));
+        }
+    };
+    // The document keeps selections as sorted sets, so ask for them sorted.
+    let mut lanes = lanes;
+    lanes.sort_unstable();
+    lanes.dedup();
+    let mut events = events;
+    events.sort_unstable();
+    events.dedup();
+    let want = SelectionRow {
+        time_range: range,
+        lanes: lanes.iter().map(|&lane| LaneRef { seq, lane }).collect(),
+        events,
+    };
+    doc.select(Some(seq));
+    doc.set_selection(want.clone());
+    if *doc.selection() != want {
+        return Err(crate::commands::failed(format!(
+            "The window could not show that selection in sequence {seq}."
+        )));
+    }
+    Ok(crate::commands::ran(doc))
+}
+
+/// `media.users`: `{"regions": [{event, seq, lane, name}]}`, the regions
+/// that use media item `media` (in any take), by sequence, track and
+/// time; `name` is the track's, safe to show. A media item the song does
+/// not have is refused naming `media`. Changes nothing.
+pub fn media_users(
+    args: &[(String, ArgValue)],
+    doc: &DocumentModel,
+) -> Result<serde_json::Value, ControlError> {
+    let id = MEDIA_USERS;
+    check_names(id, args)?;
+    let media = need_id(id, args, "media")?;
+    let session = doc.session();
+    let pool = session.media().map_err(|e| crate::commands::from_viz(&e))?;
+    if !pool.iter().any(|m| m.id == media) {
+        return Err(ControlError::params(
+            id,
+            format!("`media`: this song has no media item {media}"),
+        ));
+    }
+    let users = session
+        .media_users(media)
+        .map_err(|e| crate::commands::from_viz(&e))?;
+    let regions: Vec<serde_json::Value> = users
+        .iter()
+        .map(|u| {
+            serde_json::json!({
+                "event": u.event, "seq": u.seq, "lane": u.lane,
+                "name": core_model::diff::shown_name(&u.lane_name),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({ "regions": regions }))
+}

@@ -11,6 +11,7 @@ use core_model::ids::{LaneId, SeqId};
 use core_model::meter::KeySig;
 use core_model::modify::{Modify, Quantize, ValueOp};
 use core_model::sequence::Marker;
+use core_model::shape::SegmentShape;
 use core_model::tempo::Bpm;
 use core_model::time::Tick;
 use std::path::{Path, PathBuf};
@@ -132,6 +133,13 @@ fn int(name: &str, value: i64) -> ControlArg {
     ControlArg {
         name: name.into(),
         value: ControlValue::Int { value },
+    }
+}
+
+fn flag(name: &str, value: bool) -> ControlArg {
+    ControlArg {
+        name: name.into(),
+        value: ControlValue::Flag { value },
     }
 }
 
@@ -284,6 +292,387 @@ fn chores_build_the_right_commands() {
     );
 }
 
+#[test]
+fn modify_explicit_family_builds_the_right_commands() {
+    use core_model::modify::{Amount, ChangeOp, DurationOp, ValueTarget};
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _pkg, [a, _]) = saved(dir.path());
+    let seq = first_seq(&s);
+    let d = doc(&s);
+    let lanes = a.to_string();
+    let build = |id: &str, extra: Vec<ControlArg>| {
+        let mut args = vec![int("seq", seq as i64), text("lanes", &lanes)];
+        args.extend(extra);
+        command_for(&d, id, &arg_values(&args)).unwrap()
+    };
+    for id in [
+        "modify.move_notes",
+        "modify.length_notes",
+        "modify.humanize_notes",
+        "modify.thin_notes",
+    ] {
+        assert!(
+            CHORE_IDS.contains(&id) && PREVIEWABLE_CHORES.contains(&id),
+            "{id}"
+        );
+    }
+    let up = |v: u8| i64::from(upscale_velocity(v));
+    // move
+    assert_eq!(
+        build("modify.move_notes", vec![int("ticks", -100)]),
+        notes_cmd(seq, a, Modify::Move { delta: Tick(-100) })
+    );
+    // length: each op
+    assert_eq!(
+        build(
+            "modify.length_notes",
+            vec![text("op", "set"), int("amount", 960)]
+        ),
+        notes_cmd(seq, a, Modify::Duration(DurationOp::Set(Tick(960))))
+    );
+    assert_eq!(
+        build(
+            "modify.length_notes",
+            vec![text("op", "add"), int("amount", -120)]
+        ),
+        notes_cmd(
+            seq,
+            a,
+            Modify::Change {
+                target: ValueTarget::Duration,
+                op: ChangeOp::Add,
+                amount: Amount::Constant { value: -120 },
+            }
+        )
+    );
+    assert_eq!(
+        build(
+            "modify.length_notes",
+            vec![text("op", "scale"), int("amount", 50)]
+        ),
+        notes_cmd(seq, a, Modify::Duration(DurationOp::ScalePercent(50)))
+    );
+    assert_eq!(
+        build("modify.length_notes", vec![text("op", "legato")]),
+        notes_cmd(seq, a, Modify::Legato)
+    );
+    // humanize
+    assert_eq!(
+        build(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 30), int("velocity", 10), int("seed", 7)]
+        ),
+        notes_cmd(
+            seq,
+            a,
+            Modify::Humanize {
+                timing: Tick(30),
+                velocity: 10 << 9,
+                seed: 7,
+                floor: Tick(0),
+            }
+        )
+    );
+    assert_eq!(
+        build(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 0), int("velocity", 5)]
+        ),
+        notes_cmd(
+            seq,
+            a,
+            Modify::Humanize {
+                timing: Tick(0),
+                velocity: 5 << 9,
+                seed: 0,
+                floor: Tick(0),
+            }
+        )
+    );
+    // thin: the default keeps every second note
+    assert_eq!(
+        build("modify.thin_notes", vec![]),
+        notes_cmd(seq, a, Modify::ThinNotes { keep_every: 2 })
+    );
+    assert_eq!(
+        build("modify.thin_notes", vec![int("keep_every", 4)]),
+        notes_cmd(seq, a, Modify::ThinNotes { keep_every: 4 })
+    );
+    // quantize with a groove
+    assert_eq!(
+        build(
+            "modify.quantize_notes",
+            vec![
+                text("grid", "1/16"),
+                int("strength", 80),
+                text("groove", "0, 20,-20")
+            ]
+        ),
+        notes_cmd(
+            seq,
+            a,
+            Modify::Quantize(Quantize::Groove {
+                grid: Tick(3840),
+                offsets: vec![Tick(0), Tick(20), Tick(-20)],
+                strength: 80,
+            })
+        )
+    );
+    // velocity: release, limit, compress
+    let change = |target, op, value| {
+        notes_cmd(
+            seq,
+            a,
+            Modify::Change {
+                target,
+                op,
+                amount: Amount::Constant { value },
+            },
+        )
+    };
+    assert_eq!(
+        build(
+            "modify.velocity_notes",
+            vec![flag("release", true), text("op", "set"), int("amount", 64)]
+        ),
+        change(ValueTarget::ReleaseVelocity, ChangeOp::Set, up(64))
+    );
+    assert_eq!(
+        build(
+            "modify.velocity_notes",
+            vec![flag("release", true), text("op", "add"), int("amount", -10)]
+        ),
+        change(ValueTarget::ReleaseVelocity, ChangeOp::Add, -10 << 9)
+    );
+    assert_eq!(
+        build(
+            "modify.velocity_notes",
+            vec![
+                flag("release", true),
+                text("op", "scale"),
+                int("amount", 150)
+            ]
+        ),
+        change(ValueTarget::ReleaseVelocity, ChangeOp::Scale, 150)
+    );
+    assert_eq!(
+        build("modify.velocity_notes", vec![text("limit", "40,100")]),
+        change(
+            ValueTarget::Velocity,
+            ChangeOp::Limit {
+                min: up(40),
+                max: up(100)
+            },
+            0
+        )
+    );
+    assert_eq!(
+        build(
+            "modify.velocity_notes",
+            vec![flag("release", true), text("limit", "40,100")]
+        ),
+        change(
+            ValueTarget::ReleaseVelocity,
+            ChangeOp::Limit {
+                min: up(40),
+                max: up(100)
+            },
+            0
+        )
+    );
+    assert_eq!(
+        build("modify.velocity_notes", vec![text("compress", "50, 90")]),
+        change(
+            ValueTarget::Velocity,
+            ChangeOp::Compress {
+                low: up(50),
+                high: up(90)
+            },
+            0
+        )
+    );
+}
+
+#[test]
+fn modify_explicit_family_refuses_hostile_input() {
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _pkg, [a, _]) = saved(dir.path());
+    let seq = first_seq(&s) as i64;
+    let lanes = a.to_string();
+    // An audio track has no notes to change.
+    s.new_track(first_seq(&s), TrackKindRow::Audio, None)
+        .unwrap();
+    let audio = *lane_ids(&s).iter().max().unwrap();
+    assert_ne!(audio, a);
+    let before = s.debug_document_json();
+    let on = |id: &'static str, extra: Vec<ControlArg>| {
+        let mut args = vec![int("seq", seq), text("lanes", &lanes)];
+        args.extend(extra);
+        (id, args)
+    };
+    let mut cases = vec![
+        // unknown seq and lane, audio lane, for every new id
+        (
+            "modify.thin_notes",
+            vec![int("seq", 999), text("lanes", &lanes)],
+        ),
+        (
+            "modify.thin_notes",
+            vec![int("seq", seq), text("lanes", "999")],
+        ),
+        (
+            "modify.thin_notes",
+            vec![int("seq", seq), text("lanes", &audio.to_string())],
+        ),
+        (
+            "modify.move_notes",
+            vec![
+                int("seq", seq),
+                text("lanes", &audio.to_string()),
+                int("ticks", 10),
+            ],
+        ),
+        (
+            "modify.humanize_notes",
+            vec![
+                int("seq", 999),
+                text("lanes", &lanes),
+                int("timing_ticks", 10),
+                int("velocity", 0),
+            ],
+        ),
+        // move
+        on("modify.move_notes", vec![]),
+        on("modify.move_notes", vec![int("ticks", 0)]),
+        on("modify.move_notes", vec![int("ticks", i64::MAX)]),
+        on("modify.move_notes", vec![text("ticks", "10")]),
+        on("modify.move_notes", vec![int("ticks", -1_000_000)]),
+        // length
+        on(
+            "modify.length_notes",
+            vec![text("op", "x"), int("amount", 5)],
+        ),
+        on("modify.length_notes", vec![text("op", "set")]),
+        on(
+            "modify.length_notes",
+            vec![text("op", "set"), int("amount", 0)],
+        ),
+        on(
+            "modify.length_notes",
+            vec![text("op", "add"), int("amount", 0)],
+        ),
+        on(
+            "modify.length_notes",
+            vec![text("op", "scale"), int("amount", 9)],
+        ),
+        on(
+            "modify.length_notes",
+            vec![text("op", "scale"), int("amount", 401)],
+        ),
+        on(
+            "modify.length_notes",
+            vec![text("op", "legato"), int("amount", 5)],
+        ),
+        on("modify.length_notes", vec![int("amount", 5)]),
+        // humanize
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 0), int("velocity", 0)],
+        ),
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", -1), int("velocity", 5)],
+        ),
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 15_361), int("velocity", 5)],
+        ),
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 5), int("velocity", 128)],
+        ),
+        on(
+            "modify.humanize_notes",
+            vec![int("timing_ticks", 5), int("velocity", 5), int("seed", -1)],
+        ),
+        on("modify.humanize_notes", vec![int("velocity", 5)]),
+        // thin
+        on("modify.thin_notes", vec![int("keep_every", 0)]),
+        on("modify.thin_notes", vec![int("keep_every", 1)]),
+        on("modify.thin_notes", vec![int("keep_every", 65)]),
+        on("modify.thin_notes", vec![text("keep_every", "2")]),
+        // groove
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), text("groove", "a,b")],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), text("groove", "")],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), text("groove", "1,,2")],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), text("groove", "99999")],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![
+                text("grid", "1/16"),
+                text("groove", "1,".repeat(17).trim_end_matches(',')),
+            ],
+        ),
+        on(
+            "modify.quantize_notes",
+            vec![text("grid", "1/16"), int("groove", 5)],
+        ),
+        // velocity: limit, compress, release
+        on("modify.velocity_notes", vec![text("limit", "100,40")]),
+        on("modify.velocity_notes", vec![text("limit", "0,100")]),
+        on("modify.velocity_notes", vec![text("limit", "40,128")]),
+        on("modify.velocity_notes", vec![text("limit", "40")]),
+        on("modify.velocity_notes", vec![text("limit", "40,50,60")]),
+        on("modify.velocity_notes", vec![text("limit", "a,b")]),
+        on("modify.velocity_notes", vec![text("compress", "90,40")]),
+        on("modify.velocity_notes", vec![text("compress", "1,200")]),
+        on(
+            "modify.velocity_notes",
+            vec![text("limit", "40,90"), text("compress", "40,90")],
+        ),
+        on(
+            "modify.velocity_notes",
+            vec![text("limit", "40,90"), text("op", "set"), int("amount", 64)],
+        ),
+        on(
+            "modify.velocity_notes",
+            vec![text("op", "set"), int("amount", 64), text("release", "yes")],
+        ),
+        on("modify.velocity_notes", vec![flag("release", true)]),
+        on(
+            "modify.velocity_notes",
+            vec![flag("release", true), text("op", "set"), int("amount", 0)],
+        ),
+        on("modify.velocity_notes", vec![]),
+    ];
+    // The same rules reach a plain run, with the id unknown too.
+    cases.push((
+        "modify.nudge_notes",
+        vec![int("seq", seq), text("lanes", &lanes)],
+    ));
+    for (id, args) in cases {
+        match s.run_chore(id.into(), args.clone()) {
+            Err(VizError::Model { .. }) => {}
+            other => panic!("{id} {args:?}: {other:?}"),
+        }
+        assert_eq!(s.debug_document_json(), before, "{id} {args:?}");
+    }
+}
+
 /// One Co-Producer call that takes `token` for `plan` and runs it.
 fn take_and_run(s: &Session, token: String, plan: &[PlannedRow]) -> Result<(), VizError> {
     s.co_producer_enter(STAMP.into()).unwrap();
@@ -351,9 +740,29 @@ fn previews_match_what_the_apply_does() {
     for chore in chores {
         let plan = vec![chore];
         let p = s.co_producer_preview(plan.clone()).unwrap();
-        assert!(p.needs_yes, "{}", plan[0].id);
         assert!(!p.items.is_empty(), "{}", plan[0].id);
-        assert!(p.items.iter().all(|i| i.composers_work), "{p:?}");
+        // Gap slice spec §5.3: changing notes on Co-Producer's own track
+        // needs no yes; on the composer's track, or on a marker, it asks.
+        match plan[0].id.as_str() {
+            "modify.transpose_notes" | "modify.velocity_notes" => {
+                assert!(!p.needs_yes, "{p:?}");
+                assert!(p.items.iter().all(|i| !i.composers_work), "{p:?}");
+            }
+            "modify.quantize_notes" => {
+                assert!(p.needs_yes, "{p:?}");
+                let asks: Vec<(&str, bool)> = p
+                    .items
+                    .iter()
+                    .map(|i| (i.thing.as_str(), i.composers_work))
+                    .collect();
+                assert_eq!(asks.len(), 2, "{p:?}");
+                assert!(asks.iter().all(|(t, w)| t.contains("(Co-Producer)") != *w));
+            }
+            _ => {
+                assert!(p.needs_yes, "{}", plan[0].id);
+                assert!(p.items.iter().all(|i| i.composers_work), "{p:?}");
+            }
+        }
         let before = doc(&s);
         take_and_run(&s, p.token, &plan).unwrap();
         let said: Vec<(String, String)> = core_model::diff::describe(&before, &doc(&s))
@@ -458,6 +867,7 @@ fn markers_reach_the_state() {
         markers: s.sequence_info(seq).unwrap().markers,
         loop_range: None,
         destinations: vec![],
+        read: Default::default(),
         alert: None,
     });
     assert_eq!(
@@ -742,6 +1152,353 @@ fn insert_tempo_and_meter_build_from_the_song() {
             assert_eq!(e.to_string(), m, "{which} {args:?}");
         }
         assert_eq!(s.debug_document_json(), before, "{which} {args:?}");
+    }
+    s.close().unwrap();
+}
+
+// ---- Gap slice Task 11: tempo, meter and marker edits (H5) ----
+
+const SET_TEMPO: &str = "transport.set_tempo";
+const SET_METER: &str = "transport.set_meter";
+const REMOVE_TEMPO: &str = "transport.remove_tempo";
+const REMOVE_METER: &str = "transport.remove_meter";
+const MOVE_MARKER: &str = "marker.move";
+const MAP_EDITS: [&str; 5] = [
+    SET_TEMPO,
+    SET_METER,
+    REMOVE_TEMPO,
+    REMOVE_METER,
+    MOVE_MARKER,
+];
+
+/// The Song's tempo points as (tick, milli-BPM, shape).
+fn shaped_tempo_of(s: &Session, seq: u64) -> Vec<(i64, u32, SegmentShape)> {
+    doc(s)
+        .sequence(SeqId(seq))
+        .unwrap()
+        .tempo
+        .points()
+        .iter()
+        .map(|p| (p.tick.0, p.bpm.0, p.shape))
+        .collect()
+}
+
+/// The Song's markers as (tick, name).
+fn markers_of(s: &Session, seq: u64) -> Vec<(i64, String)> {
+    doc(s)
+        .sequence(SeqId(seq))
+        .unwrap()
+        .markers
+        .iter()
+        .map(|m| (m.tick.0, m.name.clone()))
+        .collect()
+}
+
+/// The demo's Song with a meter change to 3/4 at bar 3 and markers
+/// "Intro"@0 and "Verse"@bar 2, as the composer made them.
+fn map_song() -> (Arc<Session>, u64) {
+    let (s, seq) = demo_song();
+    let id = seq as i64;
+    s.run_chore(
+        "transport.insert_meter".into(),
+        vec![int("seq", id), int("tick", 2 * BAR), text("meter", "3/4")],
+    )
+    .unwrap();
+    for (tick, name) in [(0, "Intro"), (BAR, "Verse")] {
+        s.run_chore(
+            "marker.add".into(),
+            vec![int("seq", id), int("tick", tick), text("name", name)],
+        )
+        .unwrap();
+    }
+    (s, seq)
+}
+
+#[test]
+fn map_edits_build_from_the_song() {
+    let _g = serial();
+    let (s, seq) = map_song();
+    let id = seq as i64;
+    for e in MAP_EDITS {
+        assert!(
+            CHORE_IDS.contains(&e) && PREVIEWABLE_CHORES.contains(&e),
+            "{e}"
+        );
+    }
+    let start = shaped_tempo_of(&s, seq);
+    assert!(
+        start.len() >= 2,
+        "the demo has a later tempo point: {start:?}"
+    );
+    let (t1, bpm1, shape1) = start[1];
+    let before = s.debug_document_json();
+    let args = |more: Vec<ControlArg>| {
+        let mut a = vec![int("seq", id)];
+        a.extend(more);
+        a
+    };
+    // Each run is one undo step with its own label.
+    let step = |which: &str, a: Vec<ControlArg>, want_label: &str| {
+        s.run_chore(which.into(), a).unwrap();
+        assert_eq!(undo_label(&s).as_deref(), Some(want_label), "{which}");
+    };
+    let undo = || {
+        s.undo().unwrap();
+        assert_eq!(s.debug_document_json(), before, "one undo step");
+    };
+
+    // The command the preview and the run build.
+    let cmd = command_for(
+        &doc(&s),
+        SET_TEMPO,
+        &arg_values(&args(vec![int("index", 1), text("bpm", "96")])),
+    )
+    .unwrap();
+    let Command::Sequence(SequenceCmd::SetTempo { seq: built, tempo }) = &cmd else {
+        panic!("{cmd:?}");
+    };
+    assert_eq!(*built, SeqId(seq));
+    assert_eq!(tempo.points()[1].bpm, Bpm(96_000));
+    assert_eq!(label(SET_TEMPO, &cmd), "Change Tempo");
+
+    // `bpm` alone: the point's tempo, its tick and shape kept.
+    step(
+        SET_TEMPO,
+        args(vec![int("index", 1), text("bpm", "96")]),
+        "Change Tempo",
+    );
+    let mut want = start.clone();
+    want[1] = (t1, 96_000, shape1);
+    assert_eq!(shaped_tempo_of(&s, seq), want);
+    undo();
+    // `shape` alone re-shapes it without restating its tempo.
+    step(
+        SET_TEMPO,
+        args(vec![int("index", 1), text("shape", "s_curve")]),
+        "Change Tempo",
+    );
+    let mut want = start.clone();
+    want[1] = (t1, bpm1, SegmentShape::SCurve { bend: 500 });
+    assert_eq!(shaped_tempo_of(&s, seq), want);
+    undo();
+    // `tick` alone moves it.
+    step(
+        SET_TEMPO,
+        args(vec![int("index", 1), int("tick", t1 + 960)]),
+        "Change Tempo",
+    );
+    let mut want = start.clone();
+    want[1] = (t1 + 960, bpm1, shape1);
+    assert_eq!(shaped_tempo_of(&s, seq), want);
+    undo();
+    // The first point takes a tempo, and may "move" to where it is.
+    step(
+        SET_TEMPO,
+        args(vec![int("index", 0), int("tick", 0), text("bpm", "100")]),
+        "Change Tempo",
+    );
+    assert_eq!(shaped_tempo_of(&s, seq)[0].1, 100_000);
+    undo();
+    // Remove: the point goes.
+    step(
+        REMOVE_TEMPO,
+        args(vec![int("index", 1)]),
+        "Remove Tempo Change",
+    );
+    let mut want = start.clone();
+    want.remove(1);
+    assert_eq!(shaped_tempo_of(&s, seq), want);
+    undo();
+
+    // Meter: entry 1 is the 3/4 at bar 3.
+    let meter = meter_of(&s, seq);
+    assert_eq!((meter[1].0, meter[1].1, meter[1].2), (2 * BAR, 3, 4));
+    step(
+        SET_METER,
+        args(vec![int("index", 1), text("meter", "6/8")]),
+        "Change Meter",
+    );
+    let now = meter_of(&s, seq);
+    assert_eq!(
+        (now[1].0, now[1].1, now[1].2, now[1].3),
+        (2 * BAR, 6, 8, meter[1].3)
+    );
+    assert_eq!(now.len(), meter.len());
+    undo();
+    step(
+        SET_METER,
+        args(vec![int("index", 0), text("meter", "2/4")]),
+        "Change Meter",
+    );
+    assert_eq!((meter_of(&s, seq)[0].1, meter_of(&s, seq)[0].2), (2, 4));
+    undo();
+    step(
+        REMOVE_METER,
+        args(vec![int("index", 1)]),
+        "Remove Meter Change",
+    );
+    let mut want = meter.clone();
+    want.remove(1);
+    assert_eq!(meter_of(&s, seq), want);
+    undo();
+
+    // A marker moves, past another: the list stays in tick order.
+    step(
+        MOVE_MARKER,
+        args(vec![int("index", 1), int("tick", 3 * BAR)]),
+        "Move Marker",
+    );
+    assert_eq!(
+        markers_of(&s, seq),
+        vec![(BAR, "Verse".to_string()), (3 * BAR, "Intro".to_string())]
+    );
+    undo();
+    s.close().unwrap();
+}
+
+#[test]
+fn map_edits_refuse_hostile_input() {
+    let _g = serial();
+    let (s, seq) = map_song();
+    let id = seq as i64;
+    let tempo = shaped_tempo_of(&s, seq);
+    let past = tempo.len() as i64;
+    let meter_past = meter_of(&s, seq).len() as i64;
+    let before = s.debug_document_json();
+    let on = |more: Vec<ControlArg>| {
+        let mut a = vec![int("seq", id)];
+        a.extend(more);
+        a
+    };
+    let cases: Vec<(&str, Vec<ControlArg>, Option<&str>)> = vec![
+        // An unknown sequence.
+        (
+            SET_TEMPO,
+            vec![int("seq", 999), int("index", 0), text("bpm", "90")],
+            None,
+        ),
+        (
+            SET_METER,
+            vec![int("seq", 999), int("index", 0), text("meter", "3/4")],
+            None,
+        ),
+        (REMOVE_TEMPO, vec![int("seq", 999), int("index", 1)], None),
+        (REMOVE_METER, vec![int("seq", 999), int("index", 1)], None),
+        (
+            MOVE_MARKER,
+            vec![int("seq", 999), int("index", 1), int("tick", 0)],
+            None,
+        ),
+        // An index past the map.
+        (
+            SET_TEMPO,
+            on(vec![int("index", past), text("bpm", "90")]),
+            None,
+        ),
+        (
+            SET_METER,
+            on(vec![int("index", meter_past), text("meter", "3/4")]),
+            None,
+        ),
+        (REMOVE_TEMPO, on(vec![int("index", past)]), None),
+        (REMOVE_METER, on(vec![int("index", meter_past)]), None),
+        (MOVE_MARKER, on(vec![int("index", 3), int("tick", 0)]), None),
+        (MOVE_MARKER, on(vec![int("index", 0), int("tick", 0)]), None),
+        (
+            SET_TEMPO,
+            on(vec![int("index", -1), text("bpm", "90")]),
+            None,
+        ),
+        // The first point or entry stays.
+        (
+            REMOVE_TEMPO,
+            on(vec![int("index", 0)]),
+            Some("The first tempo can't be removed; change it with transport.set_tempo."),
+        ),
+        (
+            REMOVE_METER,
+            on(vec![int("index", 0)]),
+            Some("The first meter can't be removed; change it with transport.set_meter."),
+        ),
+        (SET_TEMPO, on(vec![int("index", 0), int("tick", BAR)]), None),
+        // Onto another point.
+        (SET_TEMPO, on(vec![int("index", 1), int("tick", 0)]), None),
+        // Bad values.
+        (
+            SET_TEMPO,
+            on(vec![int("index", 1), text("bpm", "fast")]),
+            None,
+        ),
+        (
+            SET_TEMPO,
+            on(vec![int("index", 1), text("shape", "wobble")]),
+            None,
+        ),
+        (SET_TEMPO, on(vec![int("index", 1), int("tick", -1)]), None),
+        (
+            SET_METER,
+            on(vec![int("index", 1), text("meter", "3/0")]),
+            None,
+        ),
+        (SET_METER, on(vec![int("index", 1)]), None),
+        (
+            MOVE_MARKER,
+            on(vec![int("index", 1), int("tick", -1)]),
+            None,
+        ),
+        (MOVE_MARKER, on(vec![int("index", 1)]), None),
+        // No field given.
+        (SET_TEMPO, on(vec![int("index", 1)]), None),
+        // Wrong kinds.
+        (
+            SET_TEMPO,
+            on(vec![text("index", "1"), text("bpm", "90")]),
+            None,
+        ),
+        (SET_TEMPO, on(vec![int("index", 1), int("bpm", 90)]), None),
+    ];
+    for (which, args, message) in cases {
+        let doc_now = doc(&s);
+        let built = command_for(&doc_now, which, &arg_values(&args));
+        assert!(
+            matches!(built, Err(VizError::Model { .. })),
+            "{which} {args:?}: {built:?}"
+        );
+        let e = s.run_chore(which.into(), args.clone()).unwrap_err();
+        assert!(
+            matches!(e, VizError::Model { .. }),
+            "{which} {args:?}: {e:?}"
+        );
+        if let Some(m) = message {
+            assert_eq!(e.to_string(), m, "{which} {args:?}");
+        }
+        assert_eq!(s.debug_document_json(), before, "{which} {args:?}");
+    }
+    // Each refusal of a parameter names it.
+    for (which, args, name) in [
+        (
+            SET_TEMPO,
+            on(vec![int("index", past), text("bpm", "90")]),
+            "`index`",
+        ),
+        (
+            SET_TEMPO,
+            on(vec![int("index", 1), text("bpm", "fast")]),
+            "`bpm`",
+        ),
+        (
+            SET_METER,
+            on(vec![int("index", 1), text("meter", "3/0")]),
+            "`meter`",
+        ),
+        (
+            MOVE_MARKER,
+            on(vec![int("index", 1), int("tick", -1)]),
+            "`tick`",
+        ),
+    ] {
+        let e = command_for(&doc(&s), which, &arg_values(&args)).unwrap_err();
+        assert!(e.to_string().contains(name), "{which}: {e}");
     }
     s.close().unwrap();
 }

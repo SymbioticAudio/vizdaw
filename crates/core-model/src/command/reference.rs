@@ -51,6 +51,24 @@ pub enum ReferenceCmd {
         /// Loop count of the new reference(s).
         loop_count: LoopCount,
     },
+    /// [`ReferenceCmd::FromSelection`] over named tracks and a named
+    /// range (gap slice Task 14): the document's selection and the view
+    /// filter are neither read nor changed, so every event in the range
+    /// moves.
+    FromRange {
+        /// The sequence the tracks are in.
+        seq: SeqId,
+        /// The tracks, each of `seq`.
+        lanes: Vec<LaneId>,
+        /// The range `[start, end)`.
+        range: (Tick, Tick),
+        /// One reference per lane instead of one multi-lane reference.
+        per_lane: bool,
+        /// Widen the range to barlines.
+        round_to_bars: bool,
+        /// Loop count of the new reference(s).
+        loop_count: LoopCount,
+    },
     /// Point a reference at another sequence.
     RePoint {
         /// The reference event.
@@ -89,6 +107,7 @@ impl ReferenceCmd {
         match self {
             ReferenceCmd::Insert { .. } => "Insert Reference",
             ReferenceCmd::FromSelection { .. } => "Make Reference from Selection",
+            ReferenceCmd::FromRange { .. } => "Make Reference",
             ReferenceCmd::RePoint { .. } => "Re-point Reference",
             ReferenceCmd::MakePrivateCopy { .. } => "Make Private Copy",
             ReferenceCmd::Flatten { .. } => "Flatten Reference",
@@ -206,6 +225,16 @@ fn flatten_ref(d: &mut Document, event: EventId, r: &mut Report) -> Result<()> {
     Ok(())
 }
 
+/// Where [`make_reference`] takes its events from: the tracks, the range
+/// and the view filter, and the parameter a bad range is named by.
+struct Source<'a> {
+    lanes: &'a [LaneId],
+    range: (Tick, Tick),
+    filter: &'a ViewFilter,
+    range_name: &'static str,
+}
+
+/// [`ReferenceCmd::FromSelection`] with the selection's tracks and range.
 fn from_selection(
     d: &mut Document,
     ctx: Context<'_>,
@@ -215,30 +244,89 @@ fn from_selection(
     loop_count: LoopCount,
     r: &mut Report,
 ) -> Result<()> {
-    let parent = d.sequence(seq)?.clone();
-    let (mut a, mut b) = ctx
+    let range = ctx
         .selection
         .time_range
         .ok_or_else(|| ModelError::invalid("selection has no time range"))?;
+    let lanes: Vec<LaneId> = ctx
+        .selection
+        .lanes
+        .iter()
+        .filter(|(s, _)| *s == seq)
+        .map(|(_, l)| *l)
+        .collect();
+    let src = Source {
+        lanes: &lanes,
+        range,
+        filter: ctx.filter,
+        range_name: "selection.time_range",
+    };
+    make_reference(d, seq, &src, per_lane, round_to_bars, loop_count, r)
+}
+
+/// [`ReferenceCmd::FromRange`]: every named track must be one of `seq`'s.
+#[allow(clippy::too_many_arguments)]
+fn from_range(
+    d: &mut Document,
+    seq: SeqId,
+    lanes: &[LaneId],
+    range: (Tick, Tick),
+    per_lane: bool,
+    round_to_bars: bool,
+    loop_count: LoopCount,
+    r: &mut Report,
+) -> Result<()> {
+    let parent = d.sequence(seq)?;
+    if let Some(l) = lanes.iter().find(|l| parent.lane(**l).is_none()) {
+        return Err(ModelError::invalid(format!(
+            "track {} is not in that sequence",
+            l.0
+        )));
+    }
+    let filter = ViewFilter::default();
+    let src = Source {
+        lanes,
+        range,
+        filter: &filter,
+        range_name: "range",
+    };
+    make_reference(d, seq, &src, per_lane, round_to_bars, loop_count, r)
+}
+
+/// The body both Make Reference forms share: the source tracks'
+/// active-take events in the range move into new sequence(s), and
+/// reference(s) take their place. Each new track is a copy of its source
+/// ([`Report::copied`]), so it keeps the source's owner flag (gap slice
+/// spec §12 C4).
+fn make_reference(
+    d: &mut Document,
+    seq: SeqId,
+    src: &Source<'_>,
+    per_lane: bool,
+    round_to_bars: bool,
+    loop_count: LoopCount,
+    r: &mut Report,
+) -> Result<()> {
+    let parent = d.sequence(seq)?.clone();
+    let (mut a, mut b) = src.range;
     if round_to_bars {
         a = parent.meter.barline_at_or_before(a);
         b = parent.meter.barline_at_or_after(b);
     }
     if b <= a {
         return Err(ModelError::range(
-            "selection.time_range",
+            src.range_name,
             format!("{}..{}", a.0, b.0),
         ));
     }
-    crate::rules::check_ticks("selection.time_range", a.0)?;
-    crate::rules::check_ticks("selection.time_range", b.0)?;
+    crate::rules::check_ticks(src.range_name, a.0)?;
+    crate::rules::check_ticks(src.range_name, b.0)?;
     crate::rules::check_ticks("length", b.0 - a.0)?;
+    let filter = src.filter;
     let lanes: Vec<Lane> = parent
         .lanes
         .iter()
-        .filter(|l| {
-            ctx.selection.lanes.contains(&(seq, l.id)) && !ctx.filter.hidden_lanes.contains(&l.id)
-        })
+        .filter(|l| src.lanes.contains(&l.id) && !filter.hidden_lanes.contains(&l.id))
         .cloned()
         .collect();
     let any_solo = parent.lanes.iter().any(|l| l.solo);
@@ -260,6 +348,7 @@ fn from_selection(
         for l in &group {
             let (nl_id, take) = (c.alloc_lane(), c.alloc_take());
             r.created.extend([AnyId::Lane(nl_id), AnyId::Take(take)]);
+            r.copied.push((AnyId::Lane(l.id), AnyId::Lane(nl_id)));
             let mut nl = Lane::new(nl_id, take, l.name.clone());
             nl.midi_dest = l.midi_dest;
             nl.audio_out = l.audio_out;
@@ -284,7 +373,7 @@ fn from_selection(
                 for e in t
                     .events
                     .values()
-                    .filter(|e| e.tick >= a && e.tick < b && ctx.filter.allows(l.id, e.body.kind()))
+                    .filter(|e| e.tick >= a && e.tick < b && filter.allows(l.id, e.body.kind()))
                 {
                     moves.push((e.id, nl_id));
                 }
@@ -362,6 +451,23 @@ pub(crate) fn apply(
             round_to_bars,
             loop_count,
         } => from_selection(d, ctx, *seq, *per_lane, *round_to_bars, *loop_count, r)?,
+        ReferenceCmd::FromRange {
+            seq,
+            lanes,
+            range,
+            per_lane,
+            round_to_bars,
+            loop_count,
+        } => from_range(
+            d,
+            *seq,
+            lanes,
+            *range,
+            *per_lane,
+            *round_to_bars,
+            *loop_count,
+            r,
+        )?,
         ReferenceCmd::RePoint { event, target } => {
             target_of(d, *event)?;
             set_target(d, *event, *target)?;
@@ -369,7 +475,7 @@ pub(crate) fn apply(
         ReferenceCmd::MakePrivateCopy { event } => {
             let target = target_of(d, *event)?;
             let name = format!("{} (copy)", d.sequence(target)?.name);
-            let copy = clone_sequence(d, target, name)?;
+            let copy = clone_sequence(d, target, name, r)?;
             r.created.push(AnyId::Seq(copy));
             r.created
                 .extend(d.sequence(copy)?.lanes.iter().map(|l| AnyId::Lane(l.id)));

@@ -387,7 +387,15 @@ fn destination_commands_are_routed(cx: &mut TestAppContext) {
     )
     .unwrap();
     assert_eq!(r["undo"], json!("Set Return Latency"));
-    assert_eq!(s.fake.return_latencies(), vec![(7, 3.)]);
+    // The model edit is the translator table's (gap slice Task 13).
+    assert_eq!(
+        s.fake
+            .translated_run()
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["destination.set_return_latency"]
+    );
     let r = run(
         &s,
         cx,
@@ -403,7 +411,8 @@ fn destination_commands_are_routed(cx: &mut TestAppContext) {
         json!({"name": "Rack", "port": "Fake Synth"}),
     )
     .unwrap();
-    assert_eq!(s.fake.added_destinations().len(), 1);
+    assert_eq!(s.fake.translated_run().len(), 2);
+    assert_eq!(s.fake.translated_run()[1].0, "destination.add_midi");
     run(
         &s,
         cx,
@@ -411,5 +420,6 @@ fn destination_commands_are_routed(cx: &mut TestAppContext) {
         json!({"dest": 7, "name": "Rack", "port": "Fake Synth", "channel": 2}),
     )
     .unwrap();
-    assert_eq!(s.fake.edited_destinations().len(), 1);
+    assert_eq!(s.fake.translated_run().len(), 3);
+    assert_eq!(s.fake.translated_run()[2].0, "destination.edit_midi");
 }

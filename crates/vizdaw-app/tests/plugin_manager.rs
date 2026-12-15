@@ -494,3 +494,69 @@ fn a_format_that_is_off_says_so_and_is_not_rescanned() {
         Some("AU, CLAP and VST3")
     );
 }
+
+/// Gap slice Task 17 (L3): `plugins.set_enabled` names its plug-in and
+/// goes through the window's own switch, so every open document reloads
+/// at once; a bad name is `invalid_params` and touches nothing.
+#[test]
+fn set_enabled_by_name_reinitialises_every_document_as_the_switch_does() {
+    use core_control::ErrorCode;
+    use core_control::registry::ArgValue;
+    use vizdaw_app::plugin_manager::run_set_enabled;
+    let cat = Arc::new(FakeCatalog::with_rows(vec![catalog_row(
+        "plug-in A",
+        "",
+        PluginFormatTag::Clap,
+        PluginKindTag::Effect,
+        PluginStatusRow::Ok,
+    )]));
+    let mut plugins = AppPlugins::new(cat.clone());
+    plugins.start(false);
+    let a = Arc::new(FakeSession::new(vec![]));
+    let fa = a.clone();
+    let mut store = DocumentStore::new(
+        Box::new(move || Ok(fa.clone() as Arc<dyn vizdaw_app::DocSession>)),
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(|_| Ok(Arc::new(FakeSession::new(vec![])))),
+    );
+    store.new_empty().expect("a document");
+    let args = |plugin: &str, on: bool| {
+        vec![
+            ("plugin".to_string(), ArgValue::Text(plugin.into())),
+            ("on".to_string(), ArgValue::Flag(on)),
+        ]
+    };
+    let idles = a.idle_calls();
+    run_set_enabled(&args("clap:x.plug-in A", false), &mut plugins, &mut store).unwrap();
+    let calls = cat.state().enabled_calls.clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!((calls[0].0.id.as_str(), calls[0].1), ("x.plug-in A", false));
+    assert_eq!(a.idle_calls(), idles + 1, "the document reloads at once");
+    run_set_enabled(&args("clap:x.plug-in A", true), &mut plugins, &mut store).unwrap();
+    assert_eq!(a.idle_calls(), idles + 2);
+    for bad in [
+        args("clap:x.plug-in B", false),
+        args("au:x.plug-in A", false),
+        vec![(
+            "plugin".to_string(),
+            ArgValue::Text("clap:x.plug-in A".into()),
+        )],
+        vec![("on".to_string(), ArgValue::Flag(false))],
+    ] {
+        let e = run_set_enabled(&bad, &mut plugins, &mut store).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{bad:?}: {}", e.message);
+    }
+    assert_eq!(
+        cat.state().enabled_calls.len(),
+        2,
+        "a refusal turns nothing"
+    );
+    assert_eq!(a.idle_calls(), idles + 2);
+    // The catalog's refusal is the call's failure.
+    cat.state().fail_set_enabled = Some(VizError::Busy {
+        message: "editor opening".into(),
+    });
+    let e =
+        run_set_enabled(&args("clap:x.plug-in A", false), &mut plugins, &mut store).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Failed);
+}

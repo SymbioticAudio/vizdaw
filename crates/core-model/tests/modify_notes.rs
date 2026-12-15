@@ -210,3 +210,98 @@ fn transposing_clamps() {
     let after = run(&d, transpose(vec![0], 2));
     assert_eq!(notes_of(&after, 0).last(), Some(&(30000, 127)));
 }
+
+fn notes_cmd(lane: u64, modify: Modify) -> Command {
+    Command::ModifyNotes {
+        seq: SeqId(0),
+        lanes: vec![LaneId(lane)],
+        range: None,
+        modify,
+    }
+}
+
+#[test]
+fn thin_notes_keeps_every_nth_note_of_each_track() {
+    let d = song();
+    let out = run(&d, notes_cmd(0, Modify::ThinNotes { keep_every: 2 }));
+    assert_eq!(notes_of(&out, 0), vec![(100, 60), (16000, 64)]);
+    assert_eq!(notes_of(&out, 1), notes_of(&d, 1), "the other track stays");
+    let out = run(&d, notes_cmd(0, Modify::ThinNotes { keep_every: 3 }));
+    assert_eq!(notes_of(&out, 0), vec![(100, 60), (20000, 65)]);
+    for keep_every in [0, 1] {
+        assert!(apply(&d, &notes_cmd(0, Modify::ThinNotes { keep_every })).is_err());
+    }
+}
+
+#[test]
+fn humanize_is_seeded_and_bounded() {
+    let d = song();
+    let h = |seed| Modify::Humanize {
+        timing: Tick(50),
+        velocity: 1000,
+        seed,
+        floor: Tick(0),
+    };
+    let a = run(&d, notes_cmd(0, h(7)));
+    assert_eq!(
+        a,
+        run(&d, notes_cmd(0, h(7))),
+        "the same seed, the same result"
+    );
+    assert_ne!(
+        a,
+        run(&d, notes_cmd(0, h(8))),
+        "another seed moves them elsewhere"
+    );
+    let before = notes_of(&d, 0);
+    let after = notes_of(&a, 0);
+    assert_ne!(before, after);
+    for ((t0, p0), (t1, p1)) in before.iter().zip(&after) {
+        assert_eq!(p0, p1);
+        assert!((t0 - t1).abs() <= 50, "{t0} -> {t1}");
+    }
+    let vel = |d: &Document| -> Vec<u16> {
+        d.lane(SeqId(0), LaneId(0))
+            .unwrap()
+            .active()
+            .unwrap()
+            .events
+            .values()
+            .filter_map(|e| match e.body {
+                EventBody::Note { velocity, .. } => Some(velocity),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(vel(&a).iter().all(|v| v.abs_diff(0x8000) <= 1000));
+    assert!(vel(&a).iter().any(|v| *v != 0x8000));
+    let none = Modify::Humanize {
+        timing: Tick(0),
+        velocity: 0,
+        seed: 3,
+        floor: Tick(0),
+    };
+    assert_eq!(run(&d, notes_cmd(0, none)), d, "no range, no change");
+    let bad = Modify::Humanize {
+        timing: Tick(-1),
+        velocity: 0,
+        seed: 3,
+        floor: Tick(0),
+    };
+    assert!(apply(&d, &notes_cmd(0, bad)).is_err());
+}
+
+#[test]
+fn humanize_never_goes_before_its_floor() {
+    let d = song();
+    for seed in 0..20 {
+        let m = Modify::Humanize {
+            timing: Tick(500),
+            velocity: 0,
+            seed,
+            floor: Tick(0),
+        };
+        let out = run(&d, notes_cmd(0, m));
+        assert!(notes_of(&out, 0).iter().all(|(t, _)| *t >= 0), "{seed}");
+    }
+}

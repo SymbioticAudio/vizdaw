@@ -25,9 +25,11 @@ use vizdaw_ffi::bundled::{debug_clear_multiq, debug_set_multiq};
 use vizdaw_ffi::co_producer::{CoProducerApproval, PlannedRow, PreviewRow, plan_of, preview_items};
 use vizdaw_ffi::control::{ControlArg, ControlResult, ControlValue, result_json};
 use vizdaw_ffi::creative::{
-    CoProducerCurveRow, CoProducerNotesRow, CurvePointRow, MAX_READ, NoteRow, commands_for,
+    CoProducerCurveRow, CoProducerNotesRow, ControllerRow, CurvePointRow, MAX_READ, NoteRow,
+    PerNoteRow, commands_for,
 };
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, SequenceEdit};
+use vizdaw_ffi::events::{PerNoteKindRow, PerNotePoint};
 use vizdaw_ffi::host::{force_offline, reset_host};
 use vizdaw_ffi::input::upscale_velocity;
 use vizdaw_ffi::mixer_chores::{PluginLookup, resolve_plugin};
@@ -1112,6 +1114,9 @@ fn reads_change_nothing() {
             pitch,
             length: 480,
             velocity,
+            channel: 1,
+            mute: false,
+            per_note: vec![],
         })
         .collect();
     want.sort_by_key(|n| (n.start, n.pitch));
@@ -1122,6 +1127,7 @@ fn reads_change_nothing() {
             lane: t.piano_lane,
             name: "Piano".into(),
             notes: want.clone(),
+            controllers: vec![],
             truncated: false,
         }
     );
@@ -1131,8 +1137,8 @@ fn reads_change_nothing() {
         .unwrap();
     let inside: Vec<NoteRow> = want
         .iter()
-        .copied()
         .filter(|n| (40_960..122_880).contains(&n.start))
+        .cloned()
         .collect();
     assert_eq!(inside.len(), 4);
     assert_eq!(row.notes, inside);
@@ -1385,14 +1391,32 @@ fn creative_results_json() {
                     pitch: 60,
                     length: 480,
                     velocity: 100,
+                    channel: 1,
+                    mute: false,
+                    per_note: vec![],
                 },
                 NoteRow {
                     start: 15_360,
                     pitch: 64,
                     length: 960,
                     velocity: 1,
+                    channel: 10,
+                    mute: true,
+                    per_note: vec![PerNoteRow {
+                        offset: 120,
+                        kind: "registered".into(),
+                        number: Some(7),
+                        value: 42,
+                    }],
                 },
             ],
+            controllers: vec![ControllerRow {
+                tick: 0,
+                kind: "bend".into(),
+                number: None,
+                value: -8192,
+                channel: 2,
+            }],
             truncated: true,
         },
     });
@@ -1400,7 +1424,14 @@ fn creative_results_json() {
         j,
         serde_json::json!({
             "doc": "d1", "seq": 1, "lane": 4, "name": "Piano",
-            "notes": [[0, 60, 480, 100], [15360, 64, 960, 1]], "truncated": true,
+            "notes": [[0, 60, 480, 100, 1, false], [15360, 64, 960, 1, 10, true]],
+            "per_note": [
+                {"note": 1, "offset": 120, "kind": "registered", "number": 7, "value": 42},
+            ],
+            "controllers": [
+                {"tick": 0, "kind": "bend", "number": null, "value": -8192, "channel": 2},
+            ],
+            "truncated": true,
         })
     );
     let j = result_json(&ControlResult::CoProducerAutomation {
@@ -1518,4 +1549,301 @@ fn automation_writes_in_a_new_songs_first_sequence() {
     let row = s.co_producer_midi_notes(seq, lane, None, None).unwrap();
     assert!(row.notes.is_empty());
     s.close().unwrap();
+}
+
+fn flag(name: &str, value: bool) -> ControlArg {
+    ControlArg {
+        name: name.into(),
+        value: ControlValue::Flag { value },
+    }
+}
+
+fn kinds(list: &[&str]) -> Vec<String> {
+    list.iter().map(|k| (*k).to_string()).collect()
+}
+
+/// Gap slice Task 19 (H3): `co_producer.midi_notes` reads the kinds asked
+/// for: each note's channel (1-16, as `midi.set_notes` takes it), mute and
+/// per-note values, and the controllers in `midi.write_controller`'s
+/// words and ranges, so a read point goes straight back. Notes and
+/// controllers share the read's cap. A read changes nothing; a bad kind
+/// is refused naming `kinds`.
+#[test]
+fn midi_notes_reads_kinds_channel_mute_and_per_note() {
+    if !in_temp_home("midi_notes_reads_kinds_channel_mute_and_per_note") {
+        return;
+    }
+    let _g = serial();
+    let t = song();
+    let s = &t.s;
+    let (seq, lane) = (t.seq, track(s, t.seq, TrackKindRow::Midi, "Keys"));
+    let at = |id: &str, mut args: Vec<ControlArg>| {
+        args.splice(0..0, [self::id("seq", seq), self::id("lane", lane)]);
+        s.run_translated(id.into(), args).unwrap();
+    };
+    at(
+        "midi.write_notes",
+        vec![text("notes", "0:60:480:100;15360:64:960:90")],
+    );
+    at(
+        "midi.set_notes",
+        vec![
+            int("start", 15_360),
+            int("end", 15_361),
+            int("channel", 3),
+            flag("mute", true),
+        ],
+    );
+    // A note with per-note values (only the editors write them).
+    let mut row = EventRow::blank(0, 30_720, EventKindRow::Note);
+    row.pitch = 67;
+    row.velocity = upscale_velocity(80);
+    row.duration = 480;
+    row.per_note = vec![
+        PerNotePoint {
+            kind: PerNoteKindRow::PitchBend,
+            offset: 120,
+            value: 0x9000_0000,
+        },
+        PerNotePoint {
+            kind: PerNoteKindRow::Registered { index: 7 },
+            offset: 0,
+            value: 42,
+        },
+    ];
+    s.edit(
+        EditCommand::Event {
+            edit: EventEdit::Insert {
+                seq,
+                lane,
+                events: vec![row],
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let on = |kind: &str, number: Option<i64>, channel: Option<i64>, points: &str| {
+        let mut a = vec![text("kind", kind), text("points", points)];
+        if let Some(n) = number {
+            a.push(int("number", n));
+        }
+        if let Some(c) = channel {
+            a.push(int("channel", c));
+        }
+        at("midi.write_controller", a);
+    };
+    let points = |kind: &str, number: Option<i64>, points: &str| on(kind, number, None, points);
+    points("cc", Some(7), "0:100;7680:64");
+    // The same CC on channel 2 at the same ticks leaves channel 1's alone.
+    on("cc", Some(7), Some(2), "0:11;7680:22");
+    points("bend", None, "0:-8192;7680:8191;15360:0");
+    points("pressure", None, "3840:5");
+    points("program", None, "0:12");
+    let json = s.debug_document_json();
+    let snap = s.snapshot().unwrap();
+    let undo = (
+        snap.version,
+        snap.undo_label.clone(),
+        snap.redo_label.clone(),
+    );
+
+    // No kinds: the notes alone, with channel, mute and per-note values.
+    let row = s
+        .co_producer_midi_read(seq, lane, None, None, vec![])
+        .unwrap();
+    assert!(row.controllers.is_empty());
+    assert!(!row.truncated);
+    let got: Vec<(u64, u8, u8, bool, usize)> = row
+        .notes
+        .iter()
+        .map(|n| (n.start, n.pitch, n.channel, n.mute, n.per_note.len()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (0, 60, 1, false, 0),
+            (15_360, 64, 3, true, 0),
+            (30_720, 67, 1, false, 2)
+        ]
+    );
+    assert_eq!(row.notes[1].velocity, 90);
+    assert_eq!(
+        row.notes[2].per_note,
+        [
+            PerNoteRow {
+                offset: 0,
+                kind: "registered".into(),
+                number: Some(7),
+                value: 42,
+            },
+            PerNoteRow {
+                offset: 120,
+                kind: "bend".into(),
+                number: None,
+                value: 0x9000_0000,
+            },
+        ]
+    );
+    assert_eq!(
+        row,
+        s.co_producer_midi_read(seq, lane, None, None, kinds(&["notes"]))
+            .unwrap()
+    );
+    assert_eq!(
+        row,
+        s.co_producer_midi_notes(seq, lane, None, None).unwrap(),
+        "the old read is the notes alone"
+    );
+
+    // Every kind: controllers by tick, then kind, in the write's words.
+    let all = kinds(&["notes", "cc", "bend", "pressure", "program"]);
+    let row = s
+        .co_producer_midi_read(seq, lane, None, None, all.clone())
+        .unwrap();
+    assert_eq!(row.notes.len(), 3);
+    let c = |tick, kind: &str, number, value| ControllerRow {
+        tick,
+        kind: kind.into(),
+        number,
+        value,
+        channel: 1,
+    };
+    let two = |tick, value| ControllerRow {
+        channel: 2,
+        ..c(tick, "cc", Some(7), value)
+    };
+    assert_eq!(
+        row.controllers,
+        [
+            c(0, "cc", Some(7), 100),
+            two(0, 11),
+            c(0, "bend", None, -8192),
+            c(0, "program", None, 12),
+            c(3840, "pressure", None, 5),
+            c(7680, "cc", Some(7), 64),
+            two(7680, 22),
+            c(7680, "bend", None, 8191),
+            c(15_360, "bend", None, 0),
+        ]
+    );
+    // One kind: only it, and no notes.
+    let cc = s
+        .co_producer_midi_read(seq, lane, None, None, kinds(&["cc"]))
+        .unwrap();
+    assert!(cc.notes.is_empty());
+    assert_eq!(cc.controllers.len(), 4);
+    assert!(cc.controllers.iter().all(|p| p.kind == "cc"));
+    // A range reads events starting inside it.
+    let part = s
+        .co_producer_midi_read(seq, lane, Some(1), Some(15_360), all.clone())
+        .unwrap();
+    assert_eq!(part.notes.len(), 0);
+    assert_eq!(part.controllers.len(), 4);
+    // The reads changed nothing.
+    assert_eq!(s.debug_document_json(), json);
+    let snap = s.snapshot().unwrap();
+    assert_eq!(
+        (
+            snap.version,
+            snap.undo_label.clone(),
+            snap.redo_label.clone()
+        ),
+        undo
+    );
+
+    // Every read controller goes straight back into midi.write_controller,
+    // and every read channel into midi.set_notes; the read is the same.
+    let mut groups: Vec<(String, Option<u8>, u8, Vec<String>)> = Vec::new();
+    for p in &row.controllers {
+        let entry = format!("{}:{}", p.tick, p.value);
+        match groups
+            .iter_mut()
+            .find(|(k, n, c, _)| *k == p.kind && *n == p.number && *c == p.channel)
+        {
+            Some(g) => g.3.push(entry),
+            None => groups.push((p.kind.clone(), p.number, p.channel, vec![entry])),
+        }
+    }
+    assert!(
+        groups
+            .iter()
+            .any(|(k, n, c, _)| k == "cc" && *n == Some(7) && *c == 2)
+    );
+    for (kind, number, channel, list) in &groups {
+        on(
+            kind,
+            number.map(i64::from),
+            Some(i64::from(*channel)),
+            &list.join(";"),
+        );
+    }
+    for n in &row.notes {
+        at(
+            "midi.set_notes",
+            vec![
+                id("start", n.start),
+                id("end", n.start + 1),
+                int("channel", i64::from(n.channel)),
+                flag("mute", n.mute),
+            ],
+        );
+    }
+    let again = s
+        .co_producer_midi_read(seq, lane, None, None, all.clone())
+        .unwrap();
+    assert_eq!(again.controllers, row.controllers);
+    assert_eq!(again.notes, row.notes);
+
+    // Notes and controllers share the cap: the notes first.
+    let big = track(s, seq, TrackKindRow::Midi, "Big");
+    let many: Vec<(i64, u8, u8)> = (0..4000).map(|i| (i * 10, 60, 100)).collect();
+    add_notes(s, seq, big, &many);
+    let list: Vec<String> = (0..200)
+        .map(|i| format!("{}:{}", i * 10, i % 128))
+        .collect();
+    s.run_translated(
+        "midi.write_controller".into(),
+        vec![
+            id("seq", seq),
+            id("lane", big),
+            text("kind", "cc"),
+            int("number", 1),
+            text("points", &list.join(";")),
+        ],
+    )
+    .unwrap();
+    let capped = s
+        .co_producer_midi_read(seq, big, None, None, all.clone())
+        .unwrap();
+    assert!(capped.truncated);
+    assert_eq!(capped.notes.len(), 4000);
+    assert_eq!(capped.controllers.len(), MAX_READ - 4000);
+
+    // A channel outside 1-16 is refused naming `channel`.
+    for c in [0, 17] {
+        let m = message(s.run_translated(
+            "midi.write_controller".into(),
+            vec![
+                id("seq", seq),
+                id("lane", lane),
+                text("kind", "cc"),
+                int("number", 7),
+                int("channel", c),
+                text("points", "0:1"),
+            ],
+        ));
+        assert!(m.contains("channel"), "{c}: {m}");
+    }
+    // A bad kind is refused naming `kinds`.
+    for bad in [
+        kinds(&["poly"]),
+        kinds(&[""]),
+        kinds(&["cc", "cc"]),
+        kinds(&["notes", "x".repeat(70_000).as_str()]),
+    ] {
+        let m = message(s.co_producer_midi_read(seq, lane, None, None, bad));
+        assert!(m.contains("kinds"), "{m}");
+        assert!(m.chars().count() < 200, "{}", m.len());
+    }
+    t.s.close().unwrap();
 }

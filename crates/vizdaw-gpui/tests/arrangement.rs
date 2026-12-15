@@ -3545,3 +3545,66 @@ fn the_ruler_menus_items_are_disabled_while_recording(cx: &mut TestAppContext) {
             .all(|e| e.enabled)
     );
 }
+
+/// Spec §8 C1: a Co-Producer track's row gets the edge, the wash and the
+/// two 1-point lines; its automation lane only the edge.
+#[test]
+fn a_track_row_gets_edge_wash_and_lines_and_a_lane_only_the_edge() {
+    use vizdaw_gpui::co_producer_badge::EDGE_WIDTH;
+    use vizdaw_gpui::co_producer_mark::{MarkRow, mark_rects};
+    let row = Rect {
+        x: 0.,
+        y: 40.,
+        width: 800.,
+        height: 60.,
+    };
+    let t = mark_rects(row, MarkRow::Track);
+    assert_eq!(
+        t.edge,
+        Rect {
+            x: 0.,
+            y: 40.,
+            width: EDGE_WIDTH,
+            height: 60.
+        }
+    );
+    assert_eq!(t.wash, Some(row));
+    assert_eq!(
+        t.lines,
+        vec![
+            Rect {
+                x: 0.,
+                y: 40.,
+                width: 800.,
+                height: 1.
+            },
+            Rect {
+                x: 0.,
+                y: 99.,
+                width: 800.,
+                height: 1.
+            }
+        ]
+    );
+    let l = mark_rects(row, MarkRow::AutomationLane);
+    assert_eq!(l.edge, t.edge);
+    assert!(l.wash.is_none() && l.lines.is_empty());
+}
+
+/// The wash is faint in every theme, and the theme table has a value for
+/// each of the six.
+#[test]
+fn the_wash_is_faint_in_every_theme() {
+    use vizdaw_gpui::co_producer_mark::wash_alpha;
+    for id in [
+        "classic-light",
+        "studio-dark",
+        "flat",
+        "console",
+        "symbiotic",
+        "eg13",
+    ] {
+        let a = wash_alpha(id);
+        assert!(a > 0.0 && a <= 0.12, "{id}: {a}");
+    }
+}

@@ -289,9 +289,9 @@ impl AppPlugins {
     }
 
     /// Scans the new or changed plug-ins (silent when a scan already
-    /// runs; `AppPlugins.swift:109-111`).
-    pub fn scan_new(&mut self) {
-        self.perform(SCAN_FAILED_TITLE, true, |c| c.scan(false));
+    /// runs; `AppPlugins.swift:109-111`). True when the scan started.
+    pub fn scan_new(&mut self) -> bool {
+        self.perform(SCAN_FAILED_TITLE, true, |c| c.scan(false))
     }
 
     /// A format was switched `on` or off in Settings (the core knows): the
@@ -304,9 +304,10 @@ impl AppPlugins {
         self.poll();
     }
 
-    /// Scans every plug-in again ("Rescan All").
-    pub fn scan_all(&mut self) {
-        self.perform(SCAN_FAILED_TITLE, false, |c| c.scan(true));
+    /// Scans every plug-in again ("Rescan All"). True when the scan
+    /// started.
+    pub fn scan_all(&mut self) -> bool {
+        self.perform(SCAN_FAILED_TITLE, false, |c| c.scan(true))
     }
 
     /// Scans `keys` again.

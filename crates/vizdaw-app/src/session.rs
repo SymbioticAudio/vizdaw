@@ -150,6 +150,15 @@ pub trait DocSession: Send + Sync {
     fn selection_span(&self, seq: u64) -> Result<Option<TickRange>, VizError>;
     /// What rulers and readouts need about `seq` (meter map, markers).
     fn sequence_info(&self, seq: u64) -> Result<SequenceInfo, VizError>;
+    /// The regions and references of `seq` (track `lane` only, when given);
+    /// `Model` for an unknown `seq` or `lane`. Read only.
+    fn regions(
+        &self,
+        seq: u64,
+        lane: Option<u64>,
+    ) -> Result<Vec<vizdaw_ffi::regions_read::RegionReadRow>, VizError>;
+    /// The tempo and meter maps and play settings of every sequence.
+    fn document_read(&self) -> Result<vizdaw_ffi::regions_read::DocumentReadRow, VizError>;
     /// The arrangement blocks of one track.
     fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError>;
     /// One track's events, in time order (the arrangement's note sketch).
@@ -322,6 +331,8 @@ pub trait DocSession: Send + Sync {
     fn set_project_format(&self, format: ProjectFormatRow) -> Result<u64, VizError>;
     /// Starts converting media to the project format (a `Convert` job).
     fn convert_media(&self) -> Result<u64, VizError>;
+    /// Starts converting media item `media` alone (a `Convert` job).
+    fn convert_media_item(&self, media: u64) -> Result<u64, VizError>;
     /// Starts importing `paths` (an `Import` job); `target` places regions.
     fn import_audio(
         &self,
@@ -463,6 +474,16 @@ pub trait DocSession: Send + Sync {
     /// reaches `peak_db` (−96…0 dBFS), one undo step; `Busy` while an
     /// overview is still being built.
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError>;
+    /// [`Session::normalize_regions_joined`]: Co-Producer's Normalize
+    /// lands in its open request (gap slice Task 17).
+    fn normalize_regions_joined(
+        &self,
+        events: Vec<u64>,
+        peak_db: f32,
+        co_producer: bool,
+    ) -> Result<DocSnapshot, VizError>;
+    /// [`Session::co_producer_acting`].
+    fn co_producer_acting(&self) -> bool;
     /// Open in External Editor: writes region `event`'s span as a WAV
     /// copy under `Media/Edits` and keeps it as the region's copy while
     /// the project is open.
@@ -496,6 +517,9 @@ pub trait DocSession: Send + Sync {
     ) -> Result<StepResultRow, VizError>;
     /// Runs a note or marker chore (`marker.add`, …) as one undo step.
     fn run_chore(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError>;
+    /// Runs one of the translator table's commands (gap slice Task 2) as
+    /// one undo step, built as Co-Producer's preview builds it.
+    fn run_translated(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError>;
     /// What the audio input offers while this document holds the engine.
     fn input_info(&self) -> Result<InputInfoRow, VizError>;
     /// Each input channel's peak since the last call, linear.
@@ -653,6 +677,13 @@ pub trait DocSession: Send + Sync {
     fn co_producer_idle(&self, idle_ms: u64) -> Option<String>;
     /// What `plan` would change, and the token to apply it with.
     fn co_producer_preview(&self, plan: Vec<PlannedRow>) -> Result<PreviewRow, VizError>;
+    /// [`Session::co_producer_preview_shown`]: positions in the meter of
+    /// `shown`, the sequence the transport counts in (gap slice Task 17).
+    fn co_producer_preview_shown(
+        &self,
+        plan: Vec<PlannedRow>,
+        shown: Option<u64>,
+    ) -> Result<PreviewRow, VizError>;
     /// The preview a take needs, checked again.
     fn co_producer_pending(
         &self,
@@ -695,13 +726,15 @@ pub trait DocSession: Send + Sync {
     fn co_producer_params(&self, slot: u64) -> Result<CoProducerParamsRow, VizError>;
     /// Builds a starter project in a new song.
     fn co_producer_starter(&self, spec: String) -> Result<CoProducerStarterRow, VizError>;
-    /// A track's notes in `start..=end`.
+    /// A track's notes in `start..end`, and the controllers of `kinds`
+    /// (gap slice Task 19).
     fn co_producer_midi_notes(
         &self,
         seq: u64,
         lane: u64,
         start: Option<u64>,
         end: Option<u64>,
+        kinds: Vec<String>,
     ) -> Result<CoProducerNotesRow, VizError>;
     /// A target's automation in `start..=end`.
     fn co_producer_automation(
@@ -841,6 +874,16 @@ impl DocSession for Session {
     }
     fn sequence_info(&self, seq: u64) -> Result<SequenceInfo, VizError> {
         Session::sequence_info(self, seq)
+    }
+    fn regions(
+        &self,
+        seq: u64,
+        lane: Option<u64>,
+    ) -> Result<Vec<vizdaw_ffi::regions_read::RegionReadRow>, VizError> {
+        Session::regions(self, seq, lane)
+    }
+    fn document_read(&self) -> Result<vizdaw_ffi::regions_read::DocumentReadRow, VizError> {
+        Session::document_read(self)
     }
     fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError> {
         Session::blocks(self, seq, lane, rule)
@@ -1051,6 +1094,9 @@ impl DocSession for Session {
     fn convert_media(&self) -> Result<u64, VizError> {
         Session::convert_media(self)
     }
+    fn convert_media_item(&self, media: u64) -> Result<u64, VizError> {
+        Session::convert_media_item(self, media)
+    }
     fn import_audio(
         &self,
         paths: Vec<String>,
@@ -1223,6 +1269,17 @@ impl DocSession for Session {
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
         Session::normalize_regions(self, events, peak_db)
     }
+    fn normalize_regions_joined(
+        &self,
+        events: Vec<u64>,
+        peak_db: f32,
+        co_producer: bool,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::normalize_regions_joined(self, events, peak_db, co_producer)
+    }
+    fn co_producer_acting(&self) -> bool {
+        Session::co_producer_acting(self)
+    }
     fn open_external(&self, event: u64) -> Result<ExternalEditRow, VizError> {
         Session::open_external(self, event)
     }
@@ -1258,6 +1315,9 @@ impl DocSession for Session {
     }
     fn run_chore(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
         Session::run_chore(self, id, args)
+    }
+    fn run_translated(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
+        Session::run_translated(self, id, args)
     }
     fn input_info(&self) -> Result<InputInfoRow, VizError> {
         Session::input_info(self)
@@ -1421,6 +1481,13 @@ impl DocSession for Session {
     fn co_producer_preview(&self, plan: Vec<PlannedRow>) -> Result<PreviewRow, VizError> {
         Session::co_producer_preview(self, plan)
     }
+    fn co_producer_preview_shown(
+        &self,
+        plan: Vec<PlannedRow>,
+        shown: Option<u64>,
+    ) -> Result<PreviewRow, VizError> {
+        Session::co_producer_preview_shown(self, plan, shown)
+    }
     fn co_producer_pending(
         &self,
         token: String,
@@ -1480,8 +1547,9 @@ impl DocSession for Session {
         lane: u64,
         start: Option<u64>,
         end: Option<u64>,
+        kinds: Vec<String>,
     ) -> Result<CoProducerNotesRow, VizError> {
-        Session::co_producer_midi_notes(self, seq, lane, start, end)
+        Session::co_producer_midi_read(self, seq, lane, start, end, kinds)
     }
     fn co_producer_automation(
         &self,

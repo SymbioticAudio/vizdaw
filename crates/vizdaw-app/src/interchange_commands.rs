@@ -55,6 +55,15 @@ pub const IDS: [&str; 10] = [
     REPORT,
 ];
 
+/// Whether `id` with `args` is `file.import_midi` onto a named track
+/// (`seq` and `lane` given, gap slice Task 8). Co-Producer's apply of it
+/// runs the translator table's model edit
+/// ([`crate::translated_commands::explicit`]), as its preview built it;
+/// every other caller keeps the import job ([`request`]).
+pub fn imports_onto_track(id: &str, args: &[(String, ArgValue)]) -> bool {
+    id == IMPORT_MIDI && crate::translated_commands::names_targets(id, args)
+}
+
 /// The title of a failed dry run.
 pub const CHECK_FAILED: &str = "Export Check Failed";
 /// The title of a failed `file.interchange_report` read.

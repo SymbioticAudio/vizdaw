@@ -110,11 +110,7 @@ fn apply_output(
     if let Some(e) = output_wait(doc) {
         return Err(e);
     }
-    let name = match output {
-        None => NO_OUTPUT.to_owned(),
-        Some(id) => path_name(doc, id)?
-            .ok_or_else(|| ControlError::new(ErrorCode::UnknownId, unknown_output(id)))?,
-    };
+    let name = output_name(doc, output)?;
     if !doc.edit(EditCommand::Lane {
         edit: LaneEdit::SetOutput { seq, lane, output },
     }) {
@@ -123,6 +119,16 @@ fn apply_output(
     }
     doc.set_status(Some(name));
     Ok(ran(doc))
+}
+
+/// What the status line says for `output`: "No Output", or the path's
+/// name; an unknown path is refused.
+fn output_name(doc: &mut DocumentModel, output: Option<u64>) -> Result<String, ControlError> {
+    match output {
+        None => Ok(NO_OUTPUT.to_owned()),
+        Some(id) => path_name(doc, id)?
+            .ok_or_else(|| ControlError::new(ErrorCode::UnknownId, unknown_output(id))),
+    }
 }
 
 /// Why the output cannot change now: an open drag first, then a
@@ -216,6 +222,17 @@ fn run_set_output(
     if row.kind != TrackKindRow::Audio {
         return Err(ControlError::new(ErrorCode::Failed, NOT_AUDIO));
     }
+    // The explicit form (`seq` and `lane` given) builds through the
+    // translator table, as Co-Producer's preview does.
+    if crate::translated_commands::names_targets(id, args) {
+        if let Some(e) = output_wait(doc) {
+            return Err(e);
+        }
+        let name = output_name(doc, output)?;
+        crate::translated_commands::explicit(id, args, doc)?;
+        doc.set_status(Some(name));
+        return Ok(ran(doc));
+    }
     apply_output(doc, seq, row.id, output)
 }
 
@@ -272,22 +289,12 @@ fn run_mpe(
     } else {
         id_arg(args, "dest").map(|d| (d, 0))
     };
-    let (Some(ids), Some(setting)) = (ids, mpe_from_args(args)) else {
+    if ids.is_none() || mpe_from_args(args).is_none() {
         return Err(refuse());
-    };
-    let result = if lane_cmd {
-        let (seq, lane) = ids;
-        doc.session().edit(EditCommand::Lane {
-            edit: LaneEdit::SetMpe {
-                seq,
-                lane,
-                mpe: setting,
-            },
-        })
-    } else {
-        doc.session().set_destination_mpe(ids.0, setting)
-    };
-    applied(doc, result)
+    }
+    // Both targets and the setting are checked: the model edit is the
+    // translator table's, as Co-Producer's preview builds it.
+    crate::translated_commands::explicit(id, args, doc)
 }
 
 /// `lane.set_input_fx` (`M/InputFxCommands.swift:25-46`): `seq` or `lane`
@@ -301,19 +308,17 @@ fn run_input_fx(
     args: &[(String, ArgValue)],
     doc: &mut DocumentModel,
 ) -> Result<Ran, ControlError> {
-    let (seq, lane) = track_ids(id, args, "`seq` and `lane` name the track")?;
+    track_ids(id, args, "`seq` and `lane` name the track")?;
     let Some((_, ArgValue::Text(text))) = args.iter().find(|(n, _)| n == "chain") else {
         return Err(ControlError::params(
             id,
             "`chain` is the effect chain as JSON",
         ));
     };
-    let chain = input_fx_from_json(text.clone())
-        .map_err(|e| ControlError::params(id, error_message(&e)))?;
-    let result = doc.session().edit(EditCommand::Lane {
-        edit: LaneEdit::SetInputFx { seq, lane, chain },
-    });
-    applied(doc, result)
+    input_fx_from_json(text.clone()).map_err(|e| ControlError::params(id, error_message(&e)))?;
+    // The track and the chain are checked: the model edit is the
+    // translator table's, as Co-Producer's preview builds it.
+    crate::translated_commands::explicit(id, args, doc)
 }
 
 /// A flag argument of `lane.track_synth`: absent is false.

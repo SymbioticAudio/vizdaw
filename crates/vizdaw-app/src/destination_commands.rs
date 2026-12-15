@@ -166,7 +166,7 @@ fn run_set_return_latency(
     doc: &mut DocumentModel,
 ) -> Result<Ran, ControlError> {
     check_names(SET_RETURN_LATENCY, args)?;
-    let (Some(dest), Some(ms)) = (
+    let (Some(dest), Some(_)) = (
         id_arg(args, "dest"),
         text_arg(args, "ms").and_then(parse_ms),
     ) else {
@@ -178,10 +178,14 @@ fn run_set_return_latency(
     if is_external(dest, doc) == Some(false) {
         return Err(not_external(SET_RETURN_LATENCY, dest));
     }
-    let session = doc.session().clone();
-    doc.apply_result(session.set_return_latency(dest, ms))
-        .map_err(|e| thrown(&e, "Set Return Latency Failed"))?;
-    Ok(ran(doc))
+    // The dest and the value are checked: the model edit is the
+    // translator table's, as Co-Producer's preview builds it.
+    crate::translated_commands::explicit_titled(
+        SET_RETURN_LATENCY,
+        args,
+        doc,
+        "Set Return Latency Failed",
+    )
 }
 
 /// `destination.edit_midi` (`M/SynthCommands.swift:166-186`): every key is
@@ -195,7 +199,7 @@ fn run_edit_midi(
     let name = text_arg(args, "name").unwrap_or("").trim();
     let port = text_arg(args, "port").unwrap_or("");
     let channel = int_arg(args, "channel").filter(|c| (1..=16).contains(c));
-    let (Some(dest), Some(channel)) = (id_arg(args, "dest"), channel) else {
+    let (Some(dest), Some(_)) = (id_arg(args, "dest"), channel) else {
         return Err(edit_usage());
     };
     if name.is_empty() || port.trim().is_empty() || !fits_core(name) || !fits_core(port) {
@@ -204,15 +208,7 @@ fn run_edit_midi(
     if is_external(dest, doc) == Some(false) {
         return Err(not_external(EDIT_MIDI, dest));
     }
-    let session = doc.session().clone();
-    doc.apply_result(session.edit_midi_destination(
-        dest,
-        name.to_owned(),
-        port.to_owned(),
-        (channel - 1) as u8,
-    ))
-    .map_err(|e| thrown(&e, "Edit Destination Failed"))?;
-    Ok(ran(doc))
+    crate::translated_commands::explicit_titled(EDIT_MIDI, args, doc, "Edit Destination Failed")
 }
 
 fn edit_usage() -> ControlError {
@@ -233,23 +229,16 @@ fn run_add_midi(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<
         Some((_, ArgValue::Int(c))) => Some(*c),
         Some(_) => None,
     };
-    let Some(channel) = channel.filter(|c| (1..=16).contains(c)) else {
+    if channel.is_none_or(|c| !(1..=16).contains(&c)) {
         return Err(add_usage());
-    };
+    }
     if name.is_empty() || port.trim().is_empty() || !fits_core(name) || !fits_core(port) {
         return Err(add_usage());
     }
     if doc.gesture_open() {
         return Err(unavailable(GESTURE_OPEN));
     }
-    let session = doc.session().clone();
-    doc.apply_result(session.add_midi_destination(
-        name.to_owned(),
-        port.to_owned(),
-        (channel - 1) as u8,
-    ))
-    .map_err(|e| thrown(&e, "New MIDI Destination Failed"))?;
-    Ok(ran(doc))
+    crate::translated_commands::explicit_titled(ADD_MIDI, args, doc, "New MIDI Destination Failed")
 }
 
 fn add_usage() -> ControlError {

@@ -84,6 +84,8 @@ pub const STRIP_EDITS: &[&str] = &[
     "mixer.move_insert",
     "mixer.set_bypass",
     "mixer.set_eq",
+    "mixer.set_sidechain",
+    "mixer.replace_insert",
     "mixer.set_param",
     "mixer.remove_bus",
     "track.set_instrument",
@@ -565,25 +567,14 @@ fn set_midi_mix(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<
             format!("{SET_MIDI_MIX_FAILED}: the destinations cannot be read"),
         )
     })?;
-    let Some(row) = all.iter().find(|d| d.external && d.id == dest) else {
+    if !all.iter().any(|d| d.external && d.id == dest) {
         return Err(invalid(format!(
             "{SET_MIDI_MIX}: destination {dest} is not an external MIDI destination"
         )));
-    };
-    let mut mix = row.midi_mix.clone();
-    if let Some(v) = volume {
-        mix.volume = v;
     }
-    if let Some(p) = pan {
-        mix.pan = p;
-    }
-    if let Some(m) = mute {
-        mix.mute = m;
-    }
-    let result = doc.session().set_midi_mix(dest, mix);
-    doc.apply_result(result)
-        .map_err(|e| thrown(&e, SET_MIDI_MIX_FAILED))?;
-    Ok(ran(doc))
+    // The dest and the values are checked: the model edit is the
+    // translator table's, as Co-Producer's preview builds it.
+    crate::translated_commands::explicit_titled(SET_MIDI_MIX, args, doc, SET_MIDI_MIX_FAILED)
 }
 
 /// `automation.mode.<mode>` from the menu, a key or the channel: the

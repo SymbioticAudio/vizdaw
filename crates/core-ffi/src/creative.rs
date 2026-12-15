@@ -22,9 +22,10 @@ use core_model::automation::{
 use core_model::command::{AutomationWrite, Command, EventCmd};
 use core_model::diff::{bar_of, shown_name};
 use core_model::document::Document;
-use core_model::event::EventBody;
+use core_model::event::{Event, EventBody, PerNoteKind};
 use core_model::ids::{LaneId, SeqId};
 use core_model::mixer::{GAIN_FLOOR_DB, GAIN_MAX_DB};
+use core_model::query::routing::resolve;
 use core_model::shape::{DEFAULT_BEND, SegmentShape};
 use core_model::time::Tick;
 
@@ -35,7 +36,7 @@ pub const MAX_READ: usize = 4096;
 const MAX_LANE_NAME: usize = 64;
 
 /// One note of a read, in ticks at 15 360 per quarter note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NoteRow {
     /// Its start tick.
     pub start: u64,
@@ -45,6 +46,44 @@ pub struct NoteRow {
     pub length: u64,
     /// Its attack velocity, 7-bit.
     pub velocity: u8,
+    /// The MIDI channel it plays on, 1–16, as `midi.set_notes` takes it
+    /// (gap slice Task 19): its own, else its destination's, else 1.
+    pub channel: u8,
+    /// It is muted.
+    pub mute: bool,
+    /// Its per-note values, by offset.
+    pub per_note: Vec<PerNoteRow>,
+}
+
+/// One per-note value of a note (gap slice Task 19).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PerNoteRow {
+    /// Ticks from the note's start.
+    pub offset: u64,
+    /// `registered`, `assignable` or `bend`.
+    pub kind: String,
+    /// The controller's number (registered and assignable).
+    pub number: Option<u8>,
+    /// The 32-bit value.
+    pub value: u32,
+}
+
+/// One controller point of a read (gap slice Task 19), in
+/// `midi.write_controller`'s words and ranges: `kind` cc, bend, pressure
+/// or program; `number` for cc only; `value` 0–127 (bend −8192 to 8191,
+/// 0 the centre).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ControllerRow {
+    /// Its tick.
+    pub tick: u64,
+    /// `cc`, `bend`, `pressure` or `program`.
+    pub kind: String,
+    /// The CC's number; None for the other kinds.
+    pub number: Option<u8>,
+    /// Its value in the write's range.
+    pub value: i32,
+    /// The MIDI channel it plays on, 1–16.
+    pub channel: u8,
 }
 
 /// A track's notes for Co-Producer (plan 8e Ruling 3).
@@ -56,9 +95,13 @@ pub struct CoProducerNotesRow {
     pub lane: u64,
     /// The track's name, safe to show.
     pub name: String,
-    /// The active take's notes, by start then pitch, at most [`MAX_READ`].
+    /// The active take's notes, by start then pitch.
     pub notes: Vec<NoteRow>,
-    /// More notes were in range than listed.
+    /// Its controller points of the kinds asked for, by tick then kind
+    /// (gap slice Task 19). Notes, their per-note values and controllers
+    /// together are at most [`MAX_READ`], the notes first.
+    pub controllers: Vec<ControllerRow>,
+    /// More was in range than listed.
     pub truncated: bool,
 }
 
@@ -515,13 +558,17 @@ pub fn commands_for(
 
 /// Ruling 3's read: the notes of track `lane` of sequence `seq`'s active
 /// take, those starting in `[start, end)` when a range is given, by start
-/// then pitch, at most [`MAX_READ`]. Changes nothing.
+/// then pitch, and (gap slice Task 19) the controller points of `kinds`
+/// (words of `core_control::request::MIDI_READ_KINDS`, each once; empty:
+/// the notes alone). Notes with their per-note values, then controllers,
+/// at most [`MAX_READ`] in all. Changes nothing.
 pub fn notes_of(
     doc: &Document,
     seq: u64,
     lane: u64,
     start: Option<u64>,
     end: Option<u64>,
+    kinds: &[String],
 ) -> Result<CoProducerNotesRow, VizError> {
     let id = "co_producer.midi_notes";
     let s = top_seq(doc, seq)?;
@@ -535,6 +582,21 @@ pub fn notes_of(
             )));
         }
     };
+    let kinds: Vec<&str> = if kinds.is_empty() {
+        vec!["notes"]
+    } else {
+        let joined = kinds.join(",");
+        if joined.len() > registry::LIST_TEXT_MAX {
+            return Err(bad(format!("{id}: `kinds` is too long")));
+        }
+        let words = core_control::request::midi_kinds(&joined)
+            .map_err(|m| bad(format!("{id}: `kinds` {m}")))?;
+        core_control::request::MIDI_READ_KINDS
+            .iter()
+            .copied()
+            .filter(|k| words.iter().any(|w| w == k))
+            .collect()
+    };
     let l = doc
         .sequence(s)?
         .lane(LaneId(lane))
@@ -545,38 +607,126 @@ pub fn notes_of(
             shown_name(&l.name)
         )));
     }
-    let mut notes: Vec<NoteRow> = l
+    let channel_of = |e: &Event| {
+        resolve(doc, l, e)
+            .group_channel
+            .map_or(1, |(_, c)| c.min(15) + 1)
+    };
+    // A take's events are in time order.
+    let events: Vec<&Event> = l
         .active()
         .map(|take| {
             take.events
                 .values()
                 .filter(|e| range.is_none_or(|(a, b)| e.tick >= a && e.tick < b))
-                .filter_map(|e| match &e.body {
-                    EventBody::Note {
-                        pitch,
-                        velocity,
-                        duration,
-                        ..
-                    } => Some(NoteRow {
-                        start: u64::try_from(e.tick.0).ok()?,
-                        pitch: *pitch,
-                        length: u64::try_from(duration.0).unwrap_or(0),
-                        // The inverse of `input::upscale_velocity`.
-                        velocity: u8::try_from(velocity >> 9).unwrap_or(127),
-                    }),
-                    _ => None,
-                })
                 .collect()
         })
         .unwrap_or_default();
+    let mut notes: Vec<NoteRow> = Vec::new();
+    let mut controllers: Vec<ControllerRow> = Vec::new();
+    for e in events {
+        let Ok(at) = u64::try_from(e.tick.0) else {
+            continue;
+        };
+        match &e.body {
+            EventBody::Note {
+                pitch,
+                velocity,
+                duration,
+                per_note,
+                ..
+            } if kinds.contains(&"notes") => {
+                let mut points: Vec<PerNoteRow> = per_note
+                    .iter()
+                    .map(|p| {
+                        let (kind, number) = match p.kind {
+                            PerNoteKind::Registered(n) => ("registered", Some(n)),
+                            PerNoteKind::Assignable(n) => ("assignable", Some(n)),
+                            PerNoteKind::PitchBend => ("bend", None),
+                        };
+                        PerNoteRow {
+                            offset: u64::try_from(p.offset.0).unwrap_or(0),
+                            kind: kind.into(),
+                            number,
+                            value: p.value,
+                        }
+                    })
+                    .collect();
+                points.sort_by(|a, b| {
+                    (a.offset, &a.kind, a.number).cmp(&(b.offset, &b.kind, b.number))
+                });
+                notes.push(NoteRow {
+                    start: at,
+                    pitch: *pitch,
+                    length: u64::try_from(duration.0).unwrap_or(0),
+                    // The inverse of `input::upscale_velocity`.
+                    velocity: u8::try_from(velocity >> 9).unwrap_or(127),
+                    channel: channel_of(e),
+                    mute: e.mute,
+                    per_note: points,
+                });
+            }
+            body => {
+                // The inverse of `passes::up32` at 7 and 14 bits.
+                let seven = |v: u32| (v >> 25) as i32;
+                let point = match body {
+                    EventBody::Cc { index, value } => Some(("cc", Some(*index), seven(*value))),
+                    EventBody::PitchBend { value } => {
+                        Some(("bend", None, (value >> 18) as i32 - 8192))
+                    }
+                    EventBody::ChannelPressure { value } => Some(("pressure", None, seven(*value))),
+                    EventBody::Program { program, .. } => {
+                        Some(("program", None, i32::from(*program)))
+                    }
+                    _ => None,
+                };
+                if let Some((kind, number, value)) = point
+                    && kinds.contains(&kind)
+                {
+                    controllers.push(ControllerRow {
+                        tick: at,
+                        kind: kind.into(),
+                        number,
+                        value,
+                        channel: channel_of(e),
+                    });
+                }
+            }
+        }
+    }
     notes.sort_by_key(|n| (n.start, n.pitch));
-    let truncated = notes.len() > MAX_READ;
-    notes.truncate(MAX_READ);
+    let rank = |k: &str| {
+        core_control::request::MIDI_READ_KINDS
+            .iter()
+            .position(|w| *w == k)
+            .unwrap_or(usize::MAX)
+    };
+    controllers.sort_by_key(|a| (a.tick, rank(&a.kind), a.number, a.channel));
+    // Notes first, each with its per-note values, then controllers.
+    let mut room = MAX_READ;
+    let mut kept = 0;
+    for n in &notes {
+        let cost = 1 + n.per_note.len();
+        if cost > room {
+            break;
+        }
+        room -= cost;
+        kept += 1;
+    }
+    let mut truncated = kept < notes.len();
+    notes.truncate(kept);
+    if truncated {
+        controllers.clear();
+    } else if controllers.len() > room {
+        truncated = true;
+        controllers.truncate(room);
+    }
     Ok(CoProducerNotesRow {
         seq,
         lane,
         name: shown_name(&l.name),
         notes,
+        controllers,
         truncated,
     })
 }

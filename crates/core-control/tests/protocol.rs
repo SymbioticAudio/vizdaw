@@ -481,6 +481,7 @@ fn co_producer_creative_calls_round_trip() {
             seq: 1,
             lane: 2,
             range: Some((0, 61440)),
+            kinds: vec!["notes".into()],
             window: None
         }
     );
@@ -493,9 +494,41 @@ fn co_producer_creative_calls_round_trip() {
             seq: 1,
             lane: 2,
             range: None,
+            kinds: vec!["notes".into()],
             window: Some(WindowRef::Main)
         }
     );
+    // Gap slice Task 19 (H3): `kinds` picks what is read, in one order.
+    assert_eq!(
+        parse(
+            "co_producer.midi_notes",
+            json!({"seq": 1, "lane": 2, "kinds": "program, cc,notes"})
+        ),
+        Command::CoProducerMidiNotes {
+            seq: 1,
+            lane: 2,
+            range: None,
+            kinds: vec!["notes".into(), "cc".into(), "program".into()],
+            window: None
+        }
+    );
+    for bad in [
+        json!(""),
+        json!("notes,"),
+        json!("poly"),
+        json!("cc,cc"),
+        json!(3),
+        json!(["cc"]),
+    ] {
+        let line = request_line(
+            &RequestId::Num(9),
+            "co_producer.midi_notes",
+            &json!({"seq": 1, "lane": 2, "kinds": bad}),
+        );
+        let raw = read_request(line.as_bytes()).unwrap();
+        let e = validate(&raw).unwrap_err();
+        assert!(e.message.contains("kinds"), "{bad}: {}", e.message);
+    }
     assert_eq!(
         parse(
             "co_producer.automation",

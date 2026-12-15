@@ -32,6 +32,9 @@ pub struct NormalizeRequest {
     peak_db: f32,
     session: Arc<dyn DocSession>,
     generation: u64,
+    /// Queued while Co-Producer acted: it lands in its request (gap slice
+    /// Task 17).
+    co_producer: bool,
 }
 
 impl std::fmt::Debug for NormalizeRequest {
@@ -61,7 +64,7 @@ impl NormalizeRequest {
     pub fn run(self) -> NormalizeReply {
         let result = self
             .session
-            .normalize_regions(self.events, self.peak_db)
+            .normalize_regions_joined(self.events, self.peak_db, self.co_producer)
             .map(drop);
         NormalizeReply {
             generation: self.generation,
@@ -82,7 +85,8 @@ pub struct NormalizeReply {
 #[derive(Debug, Default)]
 pub(crate) struct NormalizeState {
     next: u64,
-    waiting: Option<(Vec<u64>, f32)>,
+    /// The regions, the level, and whether Co-Producer queued it.
+    waiting: Option<(Vec<u64>, f32, bool)>,
     running: Option<u64>,
 }
 
@@ -114,13 +118,16 @@ impl crate::DocumentModel {
     /// Queues a Normalize of `events` to `peak_db` and shows
     /// [`NORMALIZING`] (the caller checked the selection, drag and level).
     pub(crate) fn queue_normalize(&mut self, events: &[u64], peak_db: f32) {
-        self.normalize.waiting = Some((events.to_vec(), peak_db));
+        // Co-Producer's apply queues it while it acts: the measure lands
+        // after it left, in its request still (gap slice Task 17).
+        let co_producer = self.session.co_producer_acting();
+        self.normalize.waiting = Some((events.to_vec(), peak_db, co_producer));
         self.say(NORMALIZING.into());
     }
 
     /// The Normalize waiting, taken (the store runs it).
     pub fn take_normalize_read(&mut self) -> Option<NormalizeRequest> {
-        let (events, peak_db) = self.normalize.waiting.take()?;
+        let (events, peak_db, co_producer) = self.normalize.waiting.take()?;
         self.normalize.next += 1;
         let generation = self.normalize.next;
         self.normalize.running = Some(generation);
@@ -129,6 +136,7 @@ impl crate::DocumentModel {
             peak_db,
             session: self.session.clone(),
             generation,
+            co_producer,
         })
     }
 

@@ -369,3 +369,159 @@ fn a_slot_press_finds_its_sequence() {
     );
     assert_eq!(slot_at(Chord::of_slot("h", OPTION).unwrap(), &r), None);
 }
+
+fn arg(
+    name: &str,
+    v: core_control::registry::ArgValue,
+) -> (String, core_control::registry::ArgValue) {
+    (name.into(), v)
+}
+
+fn word(name: &str, t: &str) -> (String, core_control::registry::ArgValue) {
+    arg(name, core_control::registry::ArgValue::Text(t.into()))
+}
+
+fn id(name: &str, n: i64) -> (String, core_control::registry::ArgValue) {
+    arg(name, core_control::registry::ArgValue::Int(n))
+}
+
+#[test]
+fn the_channel_adds_sequences_through_the_panes_paths() {
+    let (f, mut m) = model();
+    let mut s = f.snap();
+    s.sequences.push(seq(4, "Verse", true, 0));
+    f.bump(s);
+    let args = [
+        word("name", "Verse"),
+        word("template", "same_tracks"),
+        id("from", 3),
+    ];
+    let shown = m.selected_seq();
+    vizdaw_app::commands::run("sequence.new", &args, &mut m).unwrap();
+    assert_eq!(
+        f.templates(),
+        [(
+            "Verse".to_string(),
+            SequenceTemplate::SameLanesAs { seq: 3 }
+        )]
+    );
+    assert_ne!(shown, Some(4));
+    assert_eq!(
+        m.selected_seq(),
+        shown,
+        "an add leaves the composer's shown sequence"
+    );
+    vizdaw_app::commands::run(
+        "sequence.new",
+        &[word("name", " Drums "), word("template", "drum_kit")],
+        &mut m,
+    )
+    .unwrap();
+    assert_eq!(
+        f.templates().last(),
+        Some(&("Drums".to_string(), SequenceTemplate::DrumKit))
+    );
+    vizdaw_app::commands::run("sequence.duplicate", &[id("seq", 1)], &mut m).unwrap();
+    assert_eq!(f.edits(), [seq_edit(SequenceEdit::Duplicate { seq: 1 })]);
+}
+
+#[test]
+fn the_channels_sequence_adds_refuse_bad_arguments() {
+    let (f, mut m) = model();
+    let cases = [
+        (
+            "sequence.new",
+            vec![word("name", "Verse"), word("template", "same_tracks")],
+            "`from`",
+        ),
+        (
+            "sequence.new",
+            vec![
+                word("name", "Verse"),
+                word("template", "drum_kit"),
+                id("from", 3),
+            ],
+            "`from`",
+        ),
+        (
+            "sequence.new",
+            vec![
+                word("name", "Verse"),
+                word("template", "same_tracks"),
+                id("from", 99),
+            ],
+            "`from`",
+        ),
+        (
+            "sequence.new",
+            vec![word("name", "  "), word("template", "empty")],
+            "`name`",
+        ),
+        ("sequence.new", vec![word("name", "Verse")], "`template`"),
+        ("sequence.duplicate", vec![id("seq", 99)], "`seq`"),
+        (
+            "sequence.duplicate",
+            vec![id("seq", 1), id("lane", 0)],
+            "`lane`",
+        ),
+    ];
+    for (cmd, args, words) in cases {
+        let e = vizdaw_app::commands::run(cmd, &args, &mut m).unwrap_err();
+        assert_eq!(
+            e.code,
+            core_control::ErrorCode::InvalidParams,
+            "{cmd} {args:?}"
+        );
+        assert!(e.message.contains(words), "{cmd} {args:?}: {}", e.message);
+    }
+    assert!(f.templates().is_empty());
+    assert!(f.edits().is_empty());
+}
+
+#[test]
+fn the_channels_key_slot_is_the_sheets() {
+    // The slot core-ffi's `sequence_edits_do_what_they_say` stores for key
+    // " 3 " and modifiers "opt + ctrl" is the one the sheet makes.
+    let draft = vizdaw_app::sequences::KeySlotDraft {
+        seq: 3,
+        key: " 3 ".into(),
+        shift: false,
+        control: true,
+        option: true,
+        command: false,
+        problem: None,
+    };
+    assert_eq!(
+        draft.slot(),
+        Some(KeySlotRow {
+            key: "3".into(),
+            modifiers: 2 | 4
+        })
+    );
+}
+
+#[test]
+fn the_channels_key_slot_is_refused_on_the_live_keymap() {
+    use vizdaw_app::sequences::key_slot_refusal;
+    let mut keys = Keymap::default();
+    let slot = |key: &str, modifiers: Option<&str>| {
+        let mut a = vec![id("seq", 3), word("key", key)];
+        a.extend(modifiers.map(|m| word("modifiers", m)));
+        a
+    };
+    let e = key_slot_refusal(&slot("3", None), &keys).expect("Go to Locator's key");
+    assert_eq!(
+        e.message,
+        "3 is the key of \u{201C}Go to Locator 3\u{201D}."
+    );
+    assert!(key_slot_refusal(&slot("3", Some("ctrl+opt")), &keys).is_none());
+    assert!(key_slot_refusal(&slot("none", None), &keys).is_none());
+    // A key the composer bound is theirs.
+    let chord = Chord::of_slot("3", 2 | 4).unwrap();
+    keys.bind("file.save", &[chord], false).unwrap();
+    let e = key_slot_refusal(&slot("3", Some("opt+ctrl")), &keys).expect("the composer's key");
+    assert_eq!(
+        e.message,
+        "\u{2303}\u{2325}3 is the key of \u{201C}Save\u{201D}."
+    );
+}
