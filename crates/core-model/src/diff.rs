@@ -573,6 +573,7 @@ enum Controller {
     Cc(u8),
     Bend,
     Pressure,
+    PolyPressure,
     Program,
 }
 
@@ -582,6 +583,7 @@ impl Controller {
             EventBody::Cc { index, .. } => Some(Controller::Cc(*index)),
             EventBody::PitchBend { .. } => Some(Controller::Bend),
             EventBody::ChannelPressure { .. } => Some(Controller::Pressure),
+            EventBody::PolyPressure { .. } => Some(Controller::PolyPressure),
             EventBody::Program { .. } => Some(Controller::Program),
             _ => None,
         }
@@ -592,6 +594,7 @@ impl Controller {
             Controller::Cc(n) => format!("CC {n}"),
             Controller::Bend => "pitch bend".into(),
             Controller::Pressure => "pressure".into(),
+            Controller::PolyPressure => "poly pressure".into(),
             Controller::Program => "program".into(),
         }
     }

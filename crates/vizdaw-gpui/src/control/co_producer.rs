@@ -976,7 +976,14 @@ fn command_in(id: &str, args: &[(String, ArgValue)], entry: &WindowEntry, cx: &m
         args: args.to_vec(),
         window: Some(WindowRef::Number(number(entry.handle))),
     };
-    let handled = super::handle(&command, cx);
+    // Gap slice Task 8: Co-Producer's MIDI import onto a named track runs
+    // the translator its preview ran (the file's channel events on that
+    // track); the composer's own import keeps its job.
+    let handled = if vizdaw_app::interchange_commands::imports_onto_track(id, args) {
+        Handled::Reply(super::run_translated(id, args, entry, cx))
+    } else {
+        super::handle(&command, cx)
+    };
     let handled = match before.take_new(doc, cx) {
         Some(_) if matches!(handled, Handled::Reply(Err(_))) => handled,
         Some(a) => Handled::Reply(Err(alert_failure(&a))),

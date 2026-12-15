@@ -52,42 +52,55 @@ pub struct Fixture {
     /// Co-Producer's second audio track, empty (gap slice Task 7: a region
     /// moves onto it).
     pub own_audio_2: u64,
-    /// A Standard MIDI File of two notes, C4 then E4, a quarter each from
-    /// its start (gap slice Task 8: `file.import_midi` onto a track).
+    /// A Standard MIDI File of one track: CC 1 at 64 and a centred pitch
+    /// bend at its start, then C4 and E4, a quarter each (gap slice Task 8:
+    /// `file.import_midi` onto a track). Deleted when the last clone of
+    /// this fixture goes ([`MidiFile`]).
     pub midi_file: String,
+    /// Keeps [`Fixture::midi_file`] on disk while a clone holds it.
+    pub midi_file_guard: Arc<MidiFile>,
 }
 
-/// [`Fixture::midi_file`]'s bytes: type 0, 480 per quarter, C4 at 0 and E4
-/// at a quarter, each a quarter long.
+/// A fixture's MIDI file, deleted when dropped.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MidiFile(std::path::PathBuf);
+
+impl Drop for MidiFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// [`Fixture::midi_file`]'s bytes: type 0, 480 per quarter, CC 1 at 64 and
+/// a centred pitch bend at 0, then C4 at 0 and E4 at a quarter, each a
+/// quarter long.
 const MIDI_FILE: &[u8] = &[
     b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0, // header
-    b'M', b'T', b'r', b'k', 0, 0, 0, 22, // one track of 22 bytes
+    b'M', b'T', b'r', b'k', 0, 0, 0, 30, // one track of 30 bytes
+    0x00, 0xB0, 1, 64, // CC 1 = 64
+    0x00, 0xE0, 0x00, 0x40, // pitch bend, centred
     0x00, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 64, // C4
     0x00, 0x90, 64, 100, 0x83, 0x60, 0x80, 64, 64, // E4
     0x00, 0xFF, 0x2F, 0x00, // end of track
 ];
 
-/// Writes [`MIDI_FILE`] where every fixture of this process finds it (the
-/// same bytes each time, renamed into place): its path.
-fn write_midi_file() -> Result<String, VizError> {
-    let dir = std::env::temp_dir();
-    let path = dir.join(format!(
-        "vizdaw-co-producer-fixture-{}.mid",
+/// Writes [`MIDI_FILE`] to a file of its own in the temp folder.
+fn write_midi_file() -> Result<(String, Arc<MidiFile>), VizError> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "vizdaw-co-producer-fixture-{}-{n}.mid",
         std::process::id()
     ));
-    let partial = dir.join(format!(
-        "vizdaw-co-producer-fixture-{}-{:?}.mid.partial",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let io = |e: std::io::Error| VizError::Io {
+    std::fs::write(&path, MIDI_FILE).map_err(|e| VizError::Io {
         message: e.to_string(),
-    };
-    std::fs::write(&partial, MIDI_FILE).map_err(io)?;
-    std::fs::rename(&partial, &path).map_err(io)?;
-    path.to_str()
+    })?;
+    let guard = Arc::new(MidiFile(path.clone()));
+    let text = path
+        .to_str()
         .map(str::to_owned)
-        .ok_or_else(|| bad("the fixture's MIDI file has no text path"))
+        .ok_or_else(|| bad("the fixture's MIDI file has no text path"))?;
+    Ok((text, guard))
 }
 
 /// The stamp the fixture's request enters with.
@@ -381,7 +394,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         .find(|l| l.id == own_midi)
         .and_then(|l| l.midi_dest)
         .ok_or_else(|| bad("Co-Producer's instrument track plays nothing"))?;
-    let midi_file = write_midi_file()?;
+    let (midi_file, midi_file_guard) = write_midi_file()?;
     Ok((
         s,
         Fixture {
@@ -401,6 +414,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_vca,
             own_audio_2,
             midi_file,
+            midi_file_guard,
         },
     ))
 }

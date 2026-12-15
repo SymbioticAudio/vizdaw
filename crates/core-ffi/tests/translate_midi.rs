@@ -360,7 +360,10 @@ fn importing_a_midi_file_onto_a_track_adds_its_notes() {
     // Onto Co-Producer's own track: an add, no yes.
     let p = preview(&s, import(&fx, fx.own_midi, 4 * Q));
     assert!(!p.needs_yes, "{p:?}");
-    assert_eq!(p.items[0].change, "4 notes → 6 notes");
+    assert_eq!(
+        p.items[0].change,
+        "4 notes → 6 notes, 1 controller point added (CC 1), 1 controller point added (pitch bend)"
+    );
     // Onto the composer's track: asks.
     assert!(preview(&s, import(&fx, fx.composers_midi, 0)).needs_yes);
 
@@ -380,6 +383,81 @@ fn importing_a_midi_file_onto_a_track_adds_its_notes() {
             ((5 * Q) as i64, 64, Q as i64)
         ]
     );
+    // Its controllers come too: CC 1 at 64 and a centred bend, at 4Q.
+    let cc: Vec<(i64, i64, i64)> = events(&s, fx.seq, fx.own_midi, EventKindRow::Cc)
+        .iter()
+        .map(|e| (e.tick, e.value2, e.value))
+        .collect();
+    assert_eq!(cc, vec![((4 * Q) as i64, 1, 0x8000_0000)]);
+    let bend: Vec<(i64, i64)> = events(&s, fx.seq, fx.own_midi, EventKindRow::PitchBend)
+        .iter()
+        .map(|e| (e.tick, e.value))
+        .collect();
+    assert_eq!(bend, vec![((4 * Q) as i64, 0x8000_0000)]);
+}
+
+/// The composer's own import onto a track is the job (fix round 1): the
+/// real importer keeps the file's controllers there too.
+#[test]
+fn the_composers_import_job_keeps_controllers() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let job = s
+        .import_midi(vizdaw_ffi::MidiImportRequestRow {
+            path: fx.midi_file.clone(),
+            new_project: false,
+            seq: fx.seq,
+            lane: Some(fx.composers_midi),
+            tick: 0,
+            channel_map: vec![],
+            split_channels: None,
+            mpe: false,
+            use_tempo: false,
+        })
+        .expect("the job");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        s.idle().unwrap();
+        if s.job(job).unwrap().state != vizdaw_ffi::jobs::JobStateRow::Running {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "the import still runs");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        events(&s, fx.seq, fx.composers_midi, EventKindRow::Cc).len(),
+        1
+    );
+    assert_eq!(
+        events(&s, fx.seq, fx.composers_midi, EventKindRow::PitchBend).len(),
+        1
+    );
+}
+
+/// A type 1 file of two tracks, a note each, written for one test: its
+/// path, deleted when the guard goes.
+struct TwoTracks(std::path::PathBuf);
+
+impl Drop for TwoTracks {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn two_tracks() -> TwoTracks {
+    let track: &[u8] = &[
+        b'M', b'T', b'r', b'k', 0, 0, 0, 13, 0x00, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 64, 0x00,
+        0xFF, 0x2F, 0x00,
+    ];
+    let mut bytes = vec![b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 1, 0, 2, 0x01, 0xE0];
+    bytes.extend_from_slice(track);
+    bytes.extend_from_slice(track);
+    let path = std::env::temp_dir().join(format!(
+        "vizdaw-translate-midi-two-tracks-{}.mid",
+        std::process::id()
+    ));
+    std::fs::write(&path, bytes).unwrap();
+    TwoTracks(path)
 }
 
 #[test]
@@ -395,6 +473,20 @@ fn midi_writes_refuse_hostile_input() {
     tempo[0].args.push(flag("use_tempo", true));
     let mut map = import(&fx, own, 0);
     map[0].args.push(text("channel_map", "[]"));
+    let mut split = import(&fx, own, 0);
+    split[0].args.push(flag("split_channels", false));
+    // The file's E4 starts a quarter in: from the last tick it is past the
+    // end of the timeline.
+    let mut late = import(&fx, own, 0);
+    late[0].args.retain(|a| a.name != "tick");
+    late[0].args.push(int("tick", 1 << 40));
+    let two = two_tracks();
+    let mut several = import(&fx, own, 0);
+    for a in &mut several[0].args {
+        if a.name == "path" {
+            *a = text("path", two.0.to_str().unwrap());
+        }
+    }
     let mut bad_pitches = delete_notes(seq, own, 0, Q);
     bad_pitches[0].args.push(text("pitches", "60,200"));
     let before = s.debug_document_json();
@@ -432,6 +524,9 @@ fn midi_writes_refuse_hostile_input() {
         ),
         (tempo, "`use_tempo`"),
         (map, "`channel_map`"),
+        (split, "`split_channels`"),
+        (late, "past the end of the timeline"),
+        (several, "several tracks"),
         (import(&fx, fx.own_audio, 0), "`lane`"),
     ];
     for (plan, words) in cases {

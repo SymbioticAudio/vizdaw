@@ -789,10 +789,6 @@ pub fn run_in(
     if crate::translated_commands::IDS.contains(&id) {
         return crate::translated_commands::run(id, args, doc);
     }
-    // A MIDI import onto a named track builds through the table too.
-    if crate::interchange_commands::imports_onto_track(id, args) {
-        return crate::translated_commands::explicit(id, args, doc);
-    }
     if TRANSPORT_COMMANDS.contains(&id) {
         return run_transport(id, args, doc);
     }

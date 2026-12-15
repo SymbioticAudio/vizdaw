@@ -508,20 +508,6 @@ pub fn handle(command: &Command, cx: &mut App) -> Handled {
         {
             co_producer::developer(id, args, window.as_ref(), cx)
         }
-        // A MIDI import onto a named track (`seq` and `lane`) is a model
-        // edit through the translator table, as Co-Producer's preview
-        // builds it (gap slice Task 8): answered at once, no job.
-        Command::CommandRun { id, args, window }
-            if vizdaw_app::interchange_commands::imports_onto_track(id, args) =>
-        {
-            match target(window.as_ref(), cx).and_then(|entry| {
-                let ran = run_routed(id, args, &entry, cx)?;
-                Ok(ran_json(id, entry.doc, &entry, ran.undo, ran.status))
-            }) {
-                Ok(v) => Handled::Reply(Ok(v)),
-                Err(e) => Handled::Reply(Err(e)),
-            }
-        }
         Command::CommandRun { id, args, window } if files::DOC_IDS.contains(&id.as_str()) => {
             match target(window.as_ref(), cx) {
                 Ok(entry) => files::run(id, args, &entry, cx),
@@ -822,10 +808,6 @@ fn run_command(
         // for its dialog, which is the answer. One that would start a job
         // or a background read is refused before it starts: nobody waits
         // for its reply.
-        _ if vizdaw_app::interchange_commands::imports_onto_track(id, args) => {
-            let ran = run_routed(id, args, entry, cx)?;
-            return Ok(ran_json(id, doc, entry, ran.undo, ran.status));
-        }
         _ if files::DOC_IDS.contains(&id) => return files::run_now(id, args, entry, cx),
         // `surface.inject` and the learns, in the window's document; they
         // answer at once and raise no alert.
@@ -903,6 +885,33 @@ fn run_command(
 /// `commands::run_in` runs it; what it asks the UI for (an editor window,
 /// the Mixer window, the Modify panel) opens here. An alert it raised is
 /// the call's failure.
+/// Co-Producer's apply of `id`'s explicit-target form whose model edit is
+/// the translator table's (`vizdaw_app::translated_commands::explicit`),
+/// as its preview built it: one undo step, answered at once (gap slice
+/// Task 8: `file.import_midi` onto a named track).
+pub(super) fn run_translated(
+    id: &str,
+    args: &[(String, ArgValue)],
+    entry: &WindowEntry,
+    cx: &mut App,
+) -> Result<Value, ControlError> {
+    let app = AppState::global(cx);
+    let doc = entry.doc;
+    let before = alert_id(cx);
+    let ran = app.update(cx, |s, cx| {
+        cx.notify();
+        s.store.with_document(doc, |d, _| {
+            d.set_status(None);
+            vizdaw_app::translated_commands::explicit(id, args, d)
+        })
+    });
+    let ran = ran.ok_or_else(closed)??;
+    if alert_id(cx) != before {
+        return Err(failure(before, "the command failed", cx));
+    }
+    Ok(ran_json(id, doc, entry, ran.undo, ran.status))
+}
+
 fn run_routed(
     id: &str,
     args: &[(String, ArgValue)],

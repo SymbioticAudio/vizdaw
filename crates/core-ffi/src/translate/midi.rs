@@ -461,10 +461,29 @@ pub(crate) fn write_controller(
     Ok(out)
 }
 
-/// `file.import_midi` onto a track (`seq` and `lane`): the file's notes,
-/// read by the importer the app's import uses, inserted from `tick` (a
-/// negative tick is 0). Onto a track the file's tempo and meter, its
-/// channel map and a new project do not apply, so each is refused.
+/// Whether `body` is a channel-voice event the import onto a track
+/// carries: a note, a CC, pitch bend, channel or poly pressure, or a
+/// program change.
+fn channel_voice(body: &EventBody) -> bool {
+    matches!(
+        body,
+        EventBody::Note { .. }
+            | EventBody::Cc { .. }
+            | EventBody::PitchBend { .. }
+            | EventBody::ChannelPressure { .. }
+            | EventBody::PolyPressure { .. }
+            | EventBody::Program { .. }
+    )
+}
+
+/// `file.import_midi` onto a track (`seq` and `lane`, Co-Producer's form):
+/// the channel-voice events (notes, CCs, pitch bend, channel and poly
+/// pressure, program changes) of a one-track file, read by the importer
+/// the app's import uses, inserted from `tick` (a negative tick is 0),
+/// each on its own channel. Onto a track the file's tempo and meter, a
+/// channel map, a channel split and a new project do not apply, so each
+/// is refused, as are a file of several tracks and an event past the end
+/// of the timeline.
 pub(crate) fn import_onto_track(
     doc: &Document,
     id: &str,
@@ -483,9 +502,14 @@ pub(crate) fn import_onto_track(
             return Err(model(format!("{id}: `{name}`: {why}")));
         }
     }
+    if opt_flag(id, args, "split_channels")?.is_some() {
+        return Err(model(format!(
+            "{id}: `split_channels` is not used onto a track: the file's events all go on the one track"
+        )));
+    }
     if opt_text(id, args, "channel_map")?.is_some() {
         return Err(model(format!(
-            "{id}: `channel_map` is not used onto a track: the notes play on the track's instrument"
+            "{id}: `channel_map` is not used onto a track: the events play on the track's instrument"
         )));
     }
     let tick = opt_int(id, args, "tick")?.unwrap_or(0);
@@ -510,25 +534,36 @@ pub(crate) fn import_onto_track(
             )
         })
         .map_err(|e| model(format!("{id}: `path`: {e}")))?;
-    let events: Vec<EventSpec> = imp
+    let mut with_events = imp
         .tracks
         .iter()
-        .flat_map(|t| t.events.iter())
-        .filter(|e| matches!(e.body, EventBody::Note { .. }))
-        .filter_map(|e| {
-            let at = e.tick.0.checked_add(base)?;
-            (0..=MAX_TICKS).contains(&at).then(|| {
-                let mut e = e.clone();
-                e.tick = Tick(at);
-                e.dest = None;
-                e
-            })
-        })
-        .collect();
-    if events.is_empty() {
+        .filter(|t| t.events.iter().any(|e| channel_voice(&e.body)));
+    let Some(one) = with_events.next() else {
         return Err(model(format!(
-            "{id}: `path`: the file has no notes to place on the track"
+            "{id}: `path`: the file has no notes or controllers to place on the track"
         )));
+    };
+    if with_events.next().is_some() {
+        return Err(model(format!(
+            "{id}: `path`: the file has several tracks; onto one track Co-Producer imports a file of one track"
+        )));
+    }
+    let mut events = Vec::with_capacity(one.events.len());
+    for e in one.events.iter().filter(|e| channel_voice(&e.body)) {
+        let at = e
+            .tick
+            .0
+            .checked_add(base)
+            .filter(|t| (0..=MAX_TICKS).contains(t))
+            .ok_or_else(|| {
+                model(format!(
+                    "{id}: `tick`: the file's events would go past the end of the timeline"
+                ))
+            })?;
+        let mut e = e.clone();
+        e.tick = Tick(at);
+        e.dest = None;
+        events.push(e);
     }
     Ok(vec![Command::Event(EventCmd::Insert { seq, lane, events })])
 }
