@@ -16,6 +16,7 @@ pub(crate) mod basic;
 pub(crate) mod lanes;
 pub(crate) mod midi;
 pub(crate) mod regions;
+pub(crate) mod sequences;
 
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
@@ -149,6 +150,10 @@ pub const TABLE: &[Entry] = &[
     entry_of("midi.set_notes", midi::set_notes),
     entry_of("midi.write_controller", midi::write_controller),
     entry_of("file.import_midi", midi::import_onto_track),
+    entry_of("sequence.rename", sequences::rename),
+    entry_of("sequence.delete", sequences::delete),
+    entry_of("sequence.set_comment", sequences::set_comment),
+    entry_of("sequence.set_key_slot", sequences::set_key_slot),
 ];
 
 /// The table's row for `id`.

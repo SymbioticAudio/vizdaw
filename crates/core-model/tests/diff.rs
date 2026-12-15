@@ -3006,3 +3006,99 @@ fn region_edits_are_track_parts() {
         ]
     );
 }
+
+/// `d` with `n` references in Song's lane 0 to sequence `target`.
+fn references(d: &Document, target: u64, n: usize) -> Document {
+    let mut d = d.clone();
+    for i in 0..n {
+        d = run(
+            &d,
+            Command::Reference(core_model::command::reference::ReferenceCmd::Insert {
+                seq: SeqId(0),
+                lane: LaneId(0),
+                tick: Tick(i as i64 * 4 * PPQ),
+                target: SeqId(target),
+                length: None,
+                loop_count: core_model::event::LoopCount::Count(1),
+                transpose: 0,
+            }),
+        );
+    }
+    d
+}
+
+#[test]
+fn a_deleted_sequence_names_the_references_that_go_with_it() {
+    let two = run(
+        &song(),
+        Command::Sequence(SequenceCmd::New {
+            name: "Verse".into(),
+        }),
+    );
+    let delete = |d: &Document| {
+        run(
+            d,
+            Command::Sequence(SequenceCmd::Delete {
+                seq: SeqId(1),
+                delete_references: true,
+            }),
+        )
+    };
+    let used = references(&two, 1, 3);
+    assert_eq!(
+        describe(&used, &delete(&used)),
+        vec![item("Sequence 2, Verse", "deleted, with 3 references")]
+    );
+    let once = references(&two, 1, 1);
+    assert_eq!(
+        describe(&once, &delete(&once)),
+        vec![item("Sequence 2, Verse", "deleted, with 1 reference")]
+    );
+    assert_eq!(
+        describe(&two, &delete(&two)),
+        vec![item("Sequence 2, Verse", "deleted")]
+    );
+}
+
+#[test]
+fn a_sequences_comment_and_key_slot_are_named() {
+    let d = song();
+    let commented = run(
+        &d,
+        Command::Sequence(SequenceCmd::SetComment {
+            seq: SeqId(0),
+            comment: "rough".into(),
+        }),
+    );
+    assert_eq!(
+        describe(&d, &commented),
+        vec![item("Sequence 1, Song", "comment changed")]
+    );
+    let slot = |d: &Document, slot: Option<(&str, u8)>| {
+        run(
+            d,
+            Command::Sequence(SequenceCmd::SetKeyboardSlot {
+                seq: SeqId(0),
+                slot: slot.map(|(key, modifiers)| core_model::sequence::KeySlot {
+                    key: key.into(),
+                    modifiers,
+                }),
+            }),
+        )
+    };
+    let three = slot(&d, Some(("3", 0)));
+    assert_eq!(
+        describe(&d, &three),
+        vec![item("Sequence 1, Song", "key slot none → 3")]
+    );
+    // Shift and command, in the menus' order.
+    let chord = slot(&three, Some(("a", 9)));
+    assert_eq!(
+        describe(&three, &chord),
+        vec![item("Sequence 1, Song", "key slot 3 → ⇧⌘A")]
+    );
+    assert_eq!(
+        describe(&chord, &slot(&chord, None)),
+        vec![item("Sequence 1, Song", "key slot ⇧⌘A → none")]
+    );
+}

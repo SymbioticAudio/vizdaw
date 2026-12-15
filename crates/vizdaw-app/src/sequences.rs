@@ -4,8 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use core_control::ControlError;
 use core_control::bindings::{Chord, Keymap};
-use core_control::registry;
+use core_control::registry::{self, ArgValue};
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
 use vizdaw_ffi::snapshot::{KeySlotRow, SeqRow};
@@ -13,6 +14,7 @@ use vizdaw_ffi::step::StepInputRow;
 
 use crate::DocumentModel;
 use crate::alerts::AlertItem;
+use crate::commands::{Ran, check_names, from_viz, number, ran, wait_refusal};
 
 /// The first section's heading.
 pub const TOP_LEVEL: &str = "Top-level";
@@ -180,11 +182,20 @@ impl DocumentModel {
 
     /// A new sequence from `template` (one undo step), then shown.
     pub fn new_sequence(&mut self, template: SequenceTemplate) {
-        let before: HashSet<u64> = self.snapshot().sequences.iter().map(|q| q.id).collect();
+        let before = self.sequence_ids();
         let name = self.unique_name("Sequence");
         if !self.change(|s| s.new_sequence_from_template(name, template)) {
             return;
         }
+        self.show_new_sequence(&before);
+    }
+
+    fn sequence_ids(&self) -> HashSet<u64> {
+        self.snapshot().sequences.iter().map(|q| q.id).collect()
+    }
+
+    /// Shows the sequence that is not one of `before`, if there is one.
+    fn show_new_sequence(&mut self, before: &HashSet<u64>) {
         let made = self
             .snapshot()
             .sequences
@@ -464,4 +475,87 @@ impl DocumentModel {
         self.start_playing(Some(0), None)
             .map_err(|e| AlertItem::from_error(&e, "").message)
     }
+}
+
+/// The sequence adds the control channel runs (gap slice Task 10, H4):
+/// both take named targets, so no key runs them.
+pub const SEQUENCE_ADDS: &[&str] = &["sequence.new", "sequence.duplicate"];
+
+/// Runs `sequence.new` or `sequence.duplicate` with the channel's `args`
+/// through the pane's own paths: New from Template (the new sequence is
+/// shown) and Duplicate. A parameter it does not take, an unknown
+/// sequence or a bad name is refused before any call, as is an open drag
+/// or a recording; the core's refusal is the answer.
+pub fn run_add(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    check_names(id, args)?;
+    let known = |doc: &DocumentModel, name: &str| -> Result<Option<u64>, ControlError> {
+        let Some(seq) = number(id, args, name)? else {
+            return Ok(None);
+        };
+        if doc.snapshot().sequences.iter().any(|q| q.id == seq) {
+            Ok(Some(seq))
+        } else {
+            Err(ControlError::params(
+                id,
+                format!("`{name}` names no sequence"),
+            ))
+        }
+    };
+    let text = |name: &str| {
+        args.iter().find_map(|(n, v)| match v {
+            ArgValue::Text(t) if n == name => Some(t.as_str()),
+            _ => None,
+        })
+    };
+    if id == "sequence.duplicate" {
+        let seq = known(doc, "seq")?
+            .ok_or_else(|| ControlError::params(id, "give the sequence's `seq`"))?;
+        if let Some(e) = wait_refusal(doc) {
+            return Err(e);
+        }
+        let result = doc.session().edit(EditCommand::Sequence {
+            edit: SequenceEdit::Duplicate { seq },
+        });
+        doc.apply_result(result).map_err(|e| from_viz(&e))?;
+        return Ok(ran(doc));
+    }
+    let name = text("name")
+        .and_then(core_model::lane::valid_name)
+        .ok_or_else(|| {
+            ControlError::params(
+                id,
+                "`name` cannot be empty or hold control or zero-width characters",
+            )
+        })?
+        .to_owned();
+    let from = known(doc, "from")?;
+    let template = match (text("template"), from) {
+        (Some("same_tracks"), Some(seq)) => SequenceTemplate::SameLanesAs { seq },
+        (Some("same_tracks"), None) => {
+            return Err(ControlError::params(id, "same_tracks needs `from`"));
+        }
+        (_, Some(_)) => {
+            return Err(ControlError::params(id, "`from` is only for same_tracks"));
+        }
+        (Some("drum_kit"), None) => SequenceTemplate::DrumKit,
+        (Some("empty"), None) => SequenceTemplate::Empty,
+        _ => {
+            return Err(ControlError::params(
+                id,
+                "`template` is empty, drum_kit or same_tracks",
+            ));
+        }
+    };
+    if let Some(e) = wait_refusal(doc) {
+        return Err(e);
+    }
+    let before = doc.sequence_ids();
+    let result = doc.session().new_sequence_from_template(name, template);
+    doc.apply_result(result).map_err(|e| from_viz(&e))?;
+    doc.show_new_sequence(&before);
+    Ok(ran(doc))
 }

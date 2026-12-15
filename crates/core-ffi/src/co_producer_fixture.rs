@@ -59,6 +59,9 @@ pub struct Fixture {
     pub midi_file: String,
     /// Keeps [`Fixture::midi_file`] on disk while a clone holds it.
     pub midi_file_guard: Arc<MidiFile>,
+    /// The demo's "Groove", the composer's, used twice in `seq` (gap
+    /// slice Task 10: a sequence deleted with its references).
+    pub referenced_seq: u64,
 }
 
 /// A fixture's MIDI file, deleted when dropped.
@@ -262,13 +265,16 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
     let s = Session::new_demo_audio()?;
     // A Co-Producer copy of an untitled song reads its media from here.
     s.make_scratch_root()?;
-    let seq = s
-        .snapshot()?
-        .sequences
-        .into_iter()
-        .find(|q| q.name == "Song")
-        .map(|q| q.id)
-        .ok_or_else(|| bad("the demo has no Song"))?;
+    let seq_named = |name: &str| -> Result<u64, VizError> {
+        s.snapshot()?
+            .sequences
+            .into_iter()
+            .find(|q| q.name == name)
+            .map(|q| q.id)
+            .ok_or_else(|| bad(format!("the demo has no {name}")))
+    };
+    let seq = seq_named("Song")?;
+    let referenced_seq = seq_named("Groove")?;
     let media = s
         .media()?
         .first()
@@ -415,6 +421,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_audio_2,
             midi_file,
             midi_file_guard,
+            referenced_seq,
         },
     ))
 }
@@ -747,5 +754,12 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             a.push(int("tick", 4 * Q as u64));
             a
         }),
+        one("sequence.rename", vec![seq.clone(), text("name", "Verse")]),
+        one("sequence.delete", vec![int("seq", fx.referenced_seq)]),
+        one(
+            "sequence.set_comment",
+            vec![seq.clone(), text("text", "rough")],
+        ),
+        one("sequence.set_key_slot", vec![seq.clone(), int("slot", 3)]),
     ]
 }

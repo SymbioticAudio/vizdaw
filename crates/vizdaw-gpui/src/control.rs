@@ -785,10 +785,12 @@ fn run_command(
         // the panel afterwards.
         // The gap slice's new commands (the translator table's own,
         // `vizdaw_app::translated_commands::IDS`) run as the document's
-        // too; they take named targets, so no key runs them.
+        // too, as do the sequence adds (gap slice Task 10); they take named
+        // targets, so no key runs them.
         _ if menus::routed(id)
             || MODIFY_COMMANDS.contains(&id)
-            || vizdaw_app::translated_commands::IDS.contains(&id) =>
+            || vizdaw_app::translated_commands::IDS.contains(&id)
+            || vizdaw_app::sequences::SEQUENCE_ADDS.contains(&id) =>
         {
             let ran = run_routed(id, args, entry, cx)?;
             return Ok(ran_json(id, doc, entry, ran.undo, ran.status));

@@ -599,6 +599,49 @@ fn track_commands_answer_with_the_undo_label(cx: &mut TestAppContext) {
     assert_eq!(after["status"], Value::Null, "{after}");
 }
 
+/// Gap slice Task 10: the sequence adds run on the channel through the
+/// Sequences pane's paths.
+#[gpui::test]
+fn sequence_adds_run_on_the_channel(cx: &mut TestAppContext) {
+    let s = setup(cx, demo_fake());
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let seq = s.fake.snap().sequences[0].id;
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "sequence.duplicate", "params": {"seq": seq}}),
+    ));
+    assert_eq!(
+        s.fake.edits(),
+        [vizdaw_ffi::edit::EditCommand::Sequence {
+            edit: vizdaw_ffi::edit::SequenceEdit::Duplicate { seq }
+        }]
+    );
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "sequence.new", "params": {"name": "Verse", "template": "same_tracks", "from": seq}}),
+    ));
+    assert_eq!(
+        s.fake.templates(),
+        [(
+            "Verse".to_string(),
+            vizdaw_ffi::SequenceTemplate::SameLanesAs { seq }
+        )]
+    );
+    let e = call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "sequence.new", "params": {"name": "Verse", "template": "same_tracks"}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{}", e.message);
+    assert_eq!(s.fake.templates().len(), 1);
+}
+
 #[gpui::test]
 fn hostile_track_params_keep_the_list(cx: &mut TestAppContext) {
     let s = setup(cx, demo_fake());

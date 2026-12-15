@@ -789,6 +789,9 @@ pub fn run_in(
     if crate::translated_commands::IDS.contains(&id) {
         return crate::translated_commands::run(id, args, doc);
     }
+    if crate::sequences::SEQUENCE_ADDS.contains(&id) {
+        return crate::sequences::run_add(id, args, doc);
+    }
     if TRANSPORT_COMMANDS.contains(&id) {
         return run_transport(id, args, doc);
     }

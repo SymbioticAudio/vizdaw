@@ -43,7 +43,9 @@ use std::path::{Component, Path, PathBuf};
 /// `midi.set_notes` and `midi.write_controller`) and `file.import_midi`
 /// onto a track (its `lane` form; see its [`TARGETS`] row); gap slice Task 9
 /// adds the explicit note family (`modify.move_notes`, `modify.length_notes`,
-/// `modify.humanize_notes` and `modify.thin_notes`).
+/// `modify.humanize_notes` and `modify.thin_notes`); gap slice Task 10
+/// adds the sequence edits (`sequence.rename`, `sequence.delete`,
+/// `sequence.set_comment` and `sequence.set_key_slot`).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -112,6 +114,10 @@ pub const TRANSLATED: &[&str] = &[
     "midi.set_notes",
     "midi.write_controller",
     "file.import_midi",
+    "sequence.rename",
+    "sequence.delete",
+    "sequence.set_comment",
+    "sequence.set_key_slot",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -278,13 +284,14 @@ pub struct Target {
 
 const TRACK: &[&str] = &["seq", "lane"];
 const TRACK_MESSAGE: &str = "name the track's `seq` and `lane`";
-const LOOP_MESSAGE: &str = "name the sequence's `seq`";
+const SEQ_MESSAGE: &str = "name the sequence's `seq`";
 const INSERT: &[&str] = &["seq", "tick"];
 const INSERT_MESSAGE: &str = "name the sequence's `seq` and the `tick`";
 const REGION: &[&str] = &["event"];
 const REGION_MESSAGE: &str = "name the region's `event`";
 const REGION_AT: &[&str] = &["event", "tick"];
 const REGION_AT_MESSAGE: &str = "name the region's `event` and the `tick`";
+const SEQ: &[&str] = &["seq"];
 
 /// Every planned command's required targets ([`admit_planned`]).
 pub const TARGETS: &[Target] = &[
@@ -313,12 +320,12 @@ pub const TARGETS: &[Target] = &[
     Target {
         id: "transport.set_loop_range",
         params: &["seq"],
-        message: LOOP_MESSAGE,
+        message: SEQ_MESSAGE,
     },
     Target {
         id: "transport.clear_loop_range",
         params: &["seq"],
-        message: LOOP_MESSAGE,
+        message: SEQ_MESSAGE,
     },
     // Slice s88 Task 10b: not the composer's sequence or playhead.
     Target {
@@ -425,6 +432,27 @@ pub const TARGETS: &[Target] = &[
         id: "file.import_midi",
         params: TRACK,
         message: TRACK_MESSAGE,
+    },
+    // Gap slice Task 10: the sequence edits, on a named sequence.
+    Target {
+        id: "sequence.rename",
+        params: SEQ,
+        message: SEQ_MESSAGE,
+    },
+    Target {
+        id: "sequence.delete",
+        params: SEQ,
+        message: SEQ_MESSAGE,
+    },
+    Target {
+        id: "sequence.set_comment",
+        params: SEQ,
+        message: SEQ_MESSAGE,
+    },
+    Target {
+        id: "sequence.set_key_slot",
+        params: SEQ,
+        message: SEQ_MESSAGE,
     },
 ];
 

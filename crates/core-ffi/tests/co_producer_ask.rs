@@ -394,3 +394,57 @@ fn thinning_own_notes_asks() {
     );
     assert!(asks_all(&p), "{p:?}");
 }
+
+#[test]
+fn a_same_tracks_copy_of_the_composers_tracks_is_the_composers() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let source = s.lanes(fx.seq).unwrap();
+    let before: Vec<u64> = s
+        .snapshot()
+        .unwrap()
+        .sequences
+        .iter()
+        .map(|q| q.id)
+        .collect();
+    s.co_producer_begin("same tracks".into()).unwrap();
+    s.co_producer_enter("2026-12-14 13-00".into()).unwrap();
+    s.new_sequence_from_template(
+        "Verse".into(),
+        vizdaw_ffi::SequenceTemplate::SameLanesAs { seq: fx.seq },
+    )
+    .unwrap();
+    s.co_producer_leave();
+    s.co_producer_end().unwrap();
+    let made = s
+        .snapshot()
+        .unwrap()
+        .sequences
+        .into_iter()
+        .find(|q| !before.contains(&q.id))
+        .expect("the new sequence");
+    let copies = s.lanes(made.id).unwrap();
+    assert_eq!(copies.len(), source.len());
+    // The copies are in the source's order, each with its source's name
+    // and owner.
+    for (src, copy) in source.iter().zip(&copies) {
+        assert_eq!(copy.name, src.name, "{copy:?}");
+        assert_eq!(copy.co_producer, src.co_producer, "{copy:?}");
+    }
+    let at = |lane: u64| source.iter().position(|l| l.id == lane).unwrap();
+    let composers = &copies[at(fx.composers_midi)];
+    assert!(!composers.co_producer, "{composers:?}");
+    assert!(!composers.name.ends_with(" (Co-Producer)"), "{composers:?}");
+    // Lane 0 (the new sequence's own first track) follows its source too.
+    assert!(!copies[0].co_producer, "{:?}", copies[0]);
+    let own = &copies[at(fx.own_midi)];
+    assert!(own.co_producer, "{own:?}");
+    assert!(own.name.ends_with(" (Co-Producer)"), "{own:?}");
+    // Editing the copy of the composer's track asks; the own copy does not.
+    let p = preview(&s, flags(made.id, composers.id, Some(true), None));
+    assert!(asks_all(&p), "{p:?}");
+    let p = preview(&s, flags(made.id, own.id, Some(true), None));
+    assert!(!p.needs_yes, "{p:?}");
+    let p = preview(&s, flags(made.id, composers.id, Some(true), None));
+    assert!(asks_all(&p), "{p:?}");
+}

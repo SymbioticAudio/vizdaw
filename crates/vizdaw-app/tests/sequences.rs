@@ -369,3 +369,105 @@ fn a_slot_press_finds_its_sequence() {
     );
     assert_eq!(slot_at(Chord::of_slot("h", OPTION).unwrap(), &r), None);
 }
+
+fn arg(
+    name: &str,
+    v: core_control::registry::ArgValue,
+) -> (String, core_control::registry::ArgValue) {
+    (name.into(), v)
+}
+
+fn word(name: &str, t: &str) -> (String, core_control::registry::ArgValue) {
+    arg(name, core_control::registry::ArgValue::Text(t.into()))
+}
+
+fn id(name: &str, n: i64) -> (String, core_control::registry::ArgValue) {
+    arg(name, core_control::registry::ArgValue::Int(n))
+}
+
+#[test]
+fn the_channel_adds_sequences_through_the_panes_paths() {
+    let (f, mut m) = model();
+    let mut s = f.snap();
+    s.sequences.push(seq(4, "Verse", true, 0));
+    f.bump(s);
+    let args = [
+        word("name", "Verse"),
+        word("template", "same_tracks"),
+        id("from", 3),
+    ];
+    vizdaw_app::commands::run("sequence.new", &args, &mut m).unwrap();
+    assert_eq!(
+        f.templates(),
+        [(
+            "Verse".to_string(),
+            SequenceTemplate::SameLanesAs { seq: 3 }
+        )]
+    );
+    assert_eq!(m.selected_seq(), Some(4), "the new sequence is shown");
+    vizdaw_app::commands::run(
+        "sequence.new",
+        &[word("name", " Drums "), word("template", "drum_kit")],
+        &mut m,
+    )
+    .unwrap();
+    assert_eq!(
+        f.templates().last(),
+        Some(&("Drums".to_string(), SequenceTemplate::DrumKit))
+    );
+    vizdaw_app::commands::run("sequence.duplicate", &[id("seq", 1)], &mut m).unwrap();
+    assert_eq!(f.edits(), [seq_edit(SequenceEdit::Duplicate { seq: 1 })]);
+}
+
+#[test]
+fn the_channels_sequence_adds_refuse_bad_arguments() {
+    let (f, mut m) = model();
+    let cases = [
+        (
+            "sequence.new",
+            vec![word("name", "Verse"), word("template", "same_tracks")],
+            "`from`",
+        ),
+        (
+            "sequence.new",
+            vec![
+                word("name", "Verse"),
+                word("template", "drum_kit"),
+                id("from", 3),
+            ],
+            "`from`",
+        ),
+        (
+            "sequence.new",
+            vec![
+                word("name", "Verse"),
+                word("template", "same_tracks"),
+                id("from", 99),
+            ],
+            "`from`",
+        ),
+        (
+            "sequence.new",
+            vec![word("name", "  "), word("template", "empty")],
+            "`name`",
+        ),
+        ("sequence.new", vec![word("name", "Verse")], "`template`"),
+        ("sequence.duplicate", vec![id("seq", 99)], "`seq`"),
+        (
+            "sequence.duplicate",
+            vec![id("seq", 1), id("lane", 0)],
+            "`lane`",
+        ),
+    ];
+    for (cmd, args, words) in cases {
+        let e = vizdaw_app::commands::run(cmd, &args, &mut m).unwrap_err();
+        assert_eq!(
+            e.code,
+            core_control::ErrorCode::InvalidParams,
+            "{cmd} {args:?}"
+        );
+        assert!(e.message.contains(words), "{cmd} {args:?}: {}", e.message);
+    }
+    assert!(f.templates().is_empty());
+    assert!(f.edits().is_empty());
+}

@@ -33,6 +33,10 @@ pub const IDS: &[&str] = &[
     "midi.move_notes",
     "midi.set_notes",
     "midi.write_controller",
+    "sequence.rename",
+    "sequence.delete",
+    "sequence.set_comment",
+    "sequence.set_key_slot",
 ];
 
 /// Runs `id` with the channel's `args` as one undo step through the

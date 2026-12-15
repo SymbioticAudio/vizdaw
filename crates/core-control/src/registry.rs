@@ -3036,6 +3036,81 @@ const WRITE_CONTROLLER_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// The templates `sequence.new` takes (gap slice Task 10, H4).
+pub const SEQUENCE_TEMPLATES: &[&str] = &["empty", "drum_kit", "same_tracks"];
+
+/// The largest keyboard slot `sequence.set_key_slot` takes: slots 0-9
+/// are the number keys (gap slice Task 10, L7).
+pub const KEY_SLOT_MAX: i64 = 9;
+
+/// `sequence.new` (gap slice Task 10, H4).
+const SEQUENCE_NEW_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The new sequence's name.",
+    },
+    ParamSpec {
+        name: "template",
+        kind: ParamKind::Choice(SEQUENCE_TEMPLATES),
+        required: true,
+        help: "empty (no tracks), drum_kit (one drum track with General MIDI rows) or same_tracks (the tracks, tempo and meter of `from`, without their notes and regions).",
+    },
+    opt_id_param(
+        "from",
+        "The sequence whose tracks same_tracks copies (required for same_tracks, not given otherwise).",
+    ),
+];
+
+/// `sequence.duplicate` (gap slice Task 10, H4).
+const SEQUENCE_DUPLICATE_PARAMS: &[ParamSpec] = &[id_param(
+    "seq",
+    "The sequence to copy, with everything on it.",
+)];
+
+/// `sequence.rename` (gap slice Task 10, H4).
+const SEQUENCE_RENAME_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The sequence."),
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The sequence's new name.",
+    },
+];
+
+/// `sequence.delete` (gap slice Task 10, H4).
+const SEQUENCE_DELETE_PARAMS: &[ParamSpec] = &[id_param(
+    "seq",
+    "The sequence; every reference to it goes too. Not the song's last sequence.",
+)];
+
+/// `sequence.set_comment` (gap slice Task 10, L7).
+const SEQUENCE_COMMENT_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The sequence."),
+    ParamSpec {
+        name: "text",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The sequence's comment; empty clears it.",
+    },
+];
+
+/// `sequence.set_key_slot` (gap slice Task 10, L7).
+const SEQUENCE_KEY_SLOT_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The sequence."),
+    ParamSpec {
+        name: "slot",
+        kind: ParamKind::IntOrNull {
+            min: 0,
+            max: KEY_SLOT_MAX,
+        },
+        required: true,
+        help: "The keyboard slot, 0-9 (that number key), or null for none. Another sequence's slot is refused.",
+    },
+];
+
 const INJECT_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "port",
@@ -4783,6 +4858,67 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         params: MODIFY_THIN_NOTES_PARAMS,
         ..key_only(cmd("modify.thin_notes", "Modify", "Thin Notes", None, true))
+    },
+    // Gap slice Task 10 (H4, L7): sequences. New and Duplicate are adds.
+    CommandSpec {
+        class: Class::Add,
+        params: SEQUENCE_NEW_PARAMS,
+        ..key_only(cmd("sequence.new", "Sequence", "New Sequence", None, true))
+    },
+    CommandSpec {
+        class: Class::Add,
+        params: SEQUENCE_DUPLICATE_PARAMS,
+        ..key_only(cmd(
+            "sequence.duplicate",
+            "Sequence",
+            "Duplicate Sequence",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SEQUENCE_RENAME_PARAMS,
+        ..key_only(cmd(
+            "sequence.rename",
+            "Sequence",
+            "Rename Sequence",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: SEQUENCE_DELETE_PARAMS,
+        ..key_only(cmd(
+            "sequence.delete",
+            "Sequence",
+            "Delete Sequence",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SEQUENCE_COMMENT_PARAMS,
+        ..key_only(cmd(
+            "sequence.set_comment",
+            "Sequence",
+            "Set Sequence Comment",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SEQUENCE_KEY_SLOT_PARAMS,
+        ..key_only(cmd(
+            "sequence.set_key_slot",
+            "Sequence",
+            "Set Keyboard Slot",
+            None,
+            true,
+        ))
     },
     // Plan 8c Ruling 4: markers; a rename or removal is previewable.
     CommandSpec {

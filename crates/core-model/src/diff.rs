@@ -723,6 +723,25 @@ fn sequence(i: usize, name: &str) -> String {
     format!("Sequence {}, {}", i + 1, shown_name(name))
 }
 
+/// A keyboard slot as the menus show it ("⇧⌘A", "3"); "none" for none.
+fn key_slot(slot: Option<&crate::sequence::KeySlot>) -> String {
+    let Some(slot) = slot else {
+        return "none".into();
+    };
+    let mut s = String::new();
+    for (bit, glyph) in [(2, '⌃'), (4, '⌥'), (1, '⇧'), (8, '⌘')] {
+        if slot.modifiers & bit != 0 {
+            s.push(glyph);
+        }
+    }
+    if slot.key.chars().count() == 1 {
+        s.push_str(&slot.key.to_uppercase());
+    } else {
+        s.push_str(&slot.key);
+    }
+    shown_name(&s)
+}
+
 /// What a sequence's tempo and meter map changes say (slice s88 Task
 /// 10b): "tempo change added at <bar.beat.unit>: <bpm> BPM" for each point
 /// at a new tick, "meter change added at <bar.beat.unit>: <num>/<den>" for
@@ -785,7 +804,17 @@ fn sequences(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
         match (before.sequence(id), after.sequence(id)) {
             (Ok(b), Err(_)) => {
                 let i = bp.get(&id).copied().unwrap_or_default();
-                out.push(item(sequence(i, &b.name), "deleted".into()));
+                // The references that go with it (gap slice spec H4).
+                let refs = crate::rules::references_to(before, id)
+                    .into_iter()
+                    .filter(|e| after.locate(*e).is_err())
+                    .count();
+                let change = if refs == 0 {
+                    "deleted".to_string()
+                } else {
+                    format!("deleted, with {}", count(refs, "reference", "references"))
+                };
+                out.push(item(sequence(i, &b.name), change));
             }
             (Err(_), Ok(a)) => {
                 let i = ap.get(&id).copied().unwrap_or_default();
@@ -805,6 +834,20 @@ fn sequences(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
                     }
                     if let Some(change) = loop_change(b, a) {
                         out.push(item(sequence(i, &b.name), change));
+                    }
+                    // Gap slice Task 10 (L7).
+                    if b.comment != a.comment {
+                        out.push(item(sequence(i, &b.name), "comment changed".into()));
+                    }
+                    if b.keyboard_slot != a.keyboard_slot {
+                        out.push(item(
+                            sequence(i, &b.name),
+                            format!(
+                                "key slot {} → {}",
+                                key_slot(b.keyboard_slot.as_ref()),
+                                key_slot(a.keyboard_slot.as_ref())
+                            ),
+                        ));
                     }
                 }
             }
