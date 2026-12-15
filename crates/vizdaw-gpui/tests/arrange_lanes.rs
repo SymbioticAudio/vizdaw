@@ -16,6 +16,7 @@ use vizdaw_app::editor::Tool;
 use vizdaw_app::strip_chart::v32;
 use vizdaw_app::testing::{FakeSession, demo_fake, roll_fake, strip_row};
 use vizdaw_app::theme::themes;
+use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{EditCommand, EventEdit};
 use vizdaw_ffi::events::{
     AutomationRow, AutomationTargetRow as T, EventKindRow, EventRow, SegmentShapeRow as S,
@@ -547,4 +548,99 @@ fn tempo_lane_paints_in_every_theme(cx: &mut TestAppContext) {
         s.use_theme(&t.id);
         assert!(s.find("group", TEMPO_LANE).is_some(), "{}", t.id);
     }
+}
+
+/// Spec §8 C1: a Co-Producer track's row is washed in the accent, recorded
+/// before its blocks (so painted under them); its automation lane carries
+/// the edge only; another track's row carries neither; Make Mine (the flag
+/// off) clears both.
+#[gpui::test]
+fn a_co_producer_lane_paints_the_wash_under_its_blocks(cx: &mut TestAppContext) {
+    use vizdaw_gpui::co_producer_badge::{EDGE_LABEL, EDGE_WIDTH};
+    use vizdaw_gpui::co_producer_mark::WASH_LABEL;
+    let f = with_ramp();
+    f.set_blocks(
+        3,
+        31,
+        vec![BlockRow {
+            start: 0,
+            end: BAR,
+            kind: BlockKind::Events,
+            events: vec![1],
+            label: None,
+            ref_seq: None,
+            muted: false,
+        }],
+    );
+    let mut s = setup(cx, f);
+    let reread = |s: &mut Setup, version: u64| {
+        let mut n = s.fake.snap();
+        n.version += version;
+        s.update_model(|d| d.apply(n));
+    };
+    // Nothing is marked on the canvas of a composer's track.
+    let canvas = s.canvas();
+    let mark = |s: &mut Setup, label: &str| -> Vec<(usize, Element)> {
+        let canvas = s.canvas();
+        s.elements()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.role == "image" && e.label == label && e.path.starts_with(&canvas.path)
+            })
+            .collect()
+    };
+    assert!(mark(&mut s, WASH_LABEL).is_empty() && mark(&mut s, EDGE_LABEL).is_empty());
+    s.click("button", AUTOMATION);
+    assert!(mark(&mut s, WASH_LABEL).is_empty() && mark(&mut s, EDGE_LABEL).is_empty());
+
+    s.fake.set_co_producer(3, 31, true);
+    reread(&mut s, 1);
+    // The wash covers Chords' row (the second), and only that.
+    let washes = mark(&mut s, WASH_LABEL);
+    assert_eq!(washes.len(), 1, "{washes:#?}");
+    let (wash_at, wash) = &washes[0];
+    let top = canvas.bounds.origin.y + px(RULER + ROW);
+    assert_eq!(wash.bounds.origin.y, top);
+    assert_eq!(wash.bounds.origin.x, canvas.bounds.origin.x);
+    assert_eq!(wash.bounds.size.height, px(ROW));
+    assert_eq!(wash.bounds.size.width, canvas.bounds.size.width);
+    // It precedes the row's block buttons in the tree (and so is painted
+    // before them).
+    let block = s
+        .elements()
+        .into_iter()
+        .position(|e| e.role == "button" && e.label.starts_with("Block on Chords"))
+        .expect("Chords' block");
+    assert!(*wash_at < block, "wash {wash_at} after block {block}");
+    // The track's edge, then its lane's: both 4 points wide, at the left,
+    // the lane's on the lane's own row (the third), with no second wash.
+    let edges = mark(&mut s, EDGE_LABEL);
+    assert_eq!(edges.len(), 2, "{edges:#?}");
+    assert!(edges[0].0 < block);
+    assert_eq!(edges[0].1.bounds.origin.y, top);
+    for (_, e) in &edges {
+        assert_eq!(e.bounds.size.width, px(EDGE_WIDTH));
+        assert_eq!(e.bounds.size.height, px(ROW));
+        assert_eq!(e.bounds.origin.x, canvas.bounds.origin.x);
+    }
+    assert_eq!(edges[1].1.bounds.origin.y, top + px(ROW));
+    // The lane header carries the edge too, with its content right of it.
+    let header = s.element("group", FADER_HEADER);
+    let header_edge: Vec<_> = s
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.label == EDGE_LABEL && e.path.starts_with(&header.path) && e.path != header.path
+        })
+        .collect();
+    assert_eq!(header_edge.len(), 1, "{header_edge:#?}");
+    assert_eq!(header_edge[0].bounds.left(), header.bounds.left());
+    let value = s.element("menu", "Value of Chords lane 1");
+    assert!(value.bounds.left() >= header.bounds.left() + px(EDGE_WIDTH));
+
+    // Make Mine clears the flag, and both marks go.
+    s.fake.set_co_producer(3, 31, false);
+    reread(&mut s, 2);
+    assert!(mark(&mut s, WASH_LABEL).is_empty() && mark(&mut s, EDGE_LABEL).is_empty());
 }

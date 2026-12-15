@@ -69,10 +69,17 @@ impl Win {
             .collect()
     }
 
+    /// The edges of headers and strips; the arrangement's own (Task 22)
+    /// are not counted.
     fn edges(&mut self) -> Vec<Element> {
-        self.elements()
-            .into_iter()
+        let all = self.elements();
+        let canvas = all
+            .iter()
+            .find(|e| e.role == "group" && e.label == "Arrangement")
+            .map(|e| e.path.clone());
+        all.into_iter()
             .filter(|e| e.role == "image" && e.label == EDGE_LABEL)
+            .filter(|e| canvas.as_ref().is_none_or(|c| !e.path.starts_with(c)))
             .collect()
     }
 

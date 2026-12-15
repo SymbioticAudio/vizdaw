@@ -11,6 +11,7 @@ mod cascade_menu;
 mod channel_strip_pane;
 pub mod co_producer;
 pub mod co_producer_badge;
+pub mod co_producer_mark;
 pub mod control;
 pub mod controls;
 pub mod detail_pane;
