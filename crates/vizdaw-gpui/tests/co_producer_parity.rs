@@ -394,6 +394,18 @@ fn the_parity_cases_cover_the_table(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(ids, want);
     assert_eq!(cases(&p.fx).len(), want.len(), "one case per id");
+    // Gap slice Task 17: the parity run skips exactly the own branches,
+    // which describe their outcome without running it (spec §12 C1).
+    let previewable: std::collections::BTreeSet<&str> = core_control::co_producer::PREVIEWABLE
+        .iter()
+        .copied()
+        .collect();
+    let skipped: std::collections::BTreeSet<&str> = previewable.difference(&ids).copied().collect();
+    let branches: std::collections::BTreeSet<&str> = core_control::co_producer::OWN_BRANCHES
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(skipped, branches);
 }
 
 #[gpui::test]

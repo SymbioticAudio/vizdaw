@@ -221,6 +221,13 @@ fn region_fields(e: &Event) -> Option<RegionFields<'_>> {
 /// How the list names a region: `region "Gtr"`, by its name, else its
 /// media's name.
 fn region_label(doc: &Document, e: &Event) -> String {
+    format!("region \"{}\"", region_name(doc, e))
+}
+
+/// A region's name as the list shows it: its own, else its media's
+/// (gap slice Task 17's branches name regions so too); empty for an
+/// event that is no region.
+pub fn region_name(doc: &Document, e: &Event) -> String {
     let name = match region_fields(e) {
         Some(RegionFields { name: Some(n), .. }) => n.to_string(),
         Some(f) => doc
@@ -230,7 +237,7 @@ fn region_label(doc: &Document, e: &Event) -> String {
             .unwrap_or_default(),
         None => String::new(),
     };
-    format!("region \"{}\"", shown_name(&name))
+    shown_name(&name)
 }
 
 /// `frames` of region `e`'s media in whole milliseconds.

@@ -8,9 +8,6 @@
 //! of event or track, or an out-of-range value is `VizError::Model` with
 //! words naming the parameter.
 
-// Some readers wait for the gap slice's later translators: drop this
-// `allow` once every one is used.
-#[allow(dead_code)]
 pub(crate) mod args;
 pub(crate) mod basic;
 pub(crate) mod content;

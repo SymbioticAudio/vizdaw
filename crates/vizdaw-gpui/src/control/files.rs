@@ -545,7 +545,7 @@ fn request(
         let session: Arc<dyn DocSession> = d.session().clone();
         Ok(match id {
             "media.import" => Ask::Job(jobs::media_import_request(args)?),
-            "media.convert" => Ask::Job(FileJob::Convert),
+            "media.convert" => Ask::Job(jobs::convert_request(args)?),
             "media.relink" => Ask::Job(jobs::relink_request(args, d)?),
             "file.project_settings" => {
                 let base = session.project_info().map_or(default, |i| i.format);

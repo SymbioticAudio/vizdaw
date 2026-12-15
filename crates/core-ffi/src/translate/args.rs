@@ -89,6 +89,15 @@ pub(crate) fn opt_flag(
     }
 }
 
+/// A required true or false.
+pub(crate) fn need_flag(
+    id: &str,
+    args: &[(String, ArgValue)],
+    name: &str,
+) -> Result<bool, VizError> {
+    opt_flag(id, args, name)?.ok_or_else(|| model(format!("{id}: give `{name}`")))
+}
+
 /// A level in dB as text, if given: a plain decimal from −144 to 12, or
 /// `-inf`, which is the floor (silence).
 pub(crate) fn opt_db(

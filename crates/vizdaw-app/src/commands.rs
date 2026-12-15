@@ -229,6 +229,19 @@ pub const TRANSPORT_COMMANDS: &[&str] = &[
     "locator.go_9",
     "locator.set_9",
     "locator.clear_9",
+    "transport.set_overdub",
+    "transport.set_punch",
+    "locator.set",
+    "locator.clear",
+];
+
+/// The layout's marks and record modes by name (gap slice Task 17): the
+/// channel gives every value, so no key or text field is in the way.
+const NAMED_MARKS: &[&str] = &[
+    "transport.set_overdub",
+    "transport.set_punch",
+    "locator.set",
+    "locator.clear",
 ];
 
 /// The record commands only the channel sends (Swift `ControlCommands`'
@@ -1226,6 +1239,7 @@ fn transport_enabled(id: &str, doc: &DocumentModel) -> bool {
         "transport.return_to_start" => seq && doc.return_key_enabled(),
         "transport.go_position" | "transport.go_edit_in" | "transport.go_punch" => true,
         "transport.overdub" | "transport.punch" => true,
+        _ if NAMED_MARKS.contains(&id) => true,
         "transport.clear_loop_range" => doc.loop_range().is_some(),
         "transport.loop_to_selection" => seq && doc.selection().time_range.is_some(),
         _ if MAP_CHANGE_COMMANDS.contains(&id) => {
@@ -1361,12 +1375,13 @@ fn run_transport(
         }
         _ if LOOP_RANGE_COMMANDS.contains(&id) => run_loop_range(id, args, doc)?,
         _ if MAP_CHANGE_COMMANDS.contains(&id) => run_map_change(id, args, doc)?,
+        _ if NAMED_MARKS.contains(&id) => run_named_mark(id, args, doc)?,
         _ if locator(id).is_some() => {
             if let Some(e) = text_gate(doc) {
                 return Err(e);
             }
             if let Some((op, n)) = locator(id) {
-                run_locator(op, n, doc)?;
+                run_locator(op, n, None, doc)?;
             }
         }
         _ => run_key_command(id, doc)?,
@@ -1537,9 +1552,68 @@ fn move_record_arm(forward: bool, doc: &mut DocumentModel) -> Result<(), Control
     })
 }
 
-/// Go to, set (at the transport's tick, read first) or clear locator
-/// `n`: the layout's marks, no undo step and no sequence needed.
-fn run_locator(op: &str, n: usize, doc: &mut DocumentModel) -> Result<(), ControlError> {
+/// The layout's marks and record modes by name (gap slice Task 17), as
+/// Co-Producer's preview described them: Overdub set from `on`, the punch
+/// range from `start` and `end`, locator `index` set at `tick` or
+/// cleared. Every value is required; none falls back to the playhead.
+/// No undo step, as with the keys.
+fn run_named_mark(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<(), ControlError> {
+    let int = |name: &str| -> Result<i64, ControlError> {
+        match args.iter().find(|(n, _)| n == name) {
+            Some((_, ArgValue::Int(i))) => Ok(*i),
+            Some(_) => Err(ControlError::params(
+                id,
+                format!("`{name}` is a whole number"),
+            )),
+            None => Err(ControlError::params(id, format!("give `{name}`"))),
+        }
+    };
+    let index = || -> Result<usize, ControlError> {
+        usize::try_from(int("index")?)
+            .ok()
+            .filter(|n| *n < crate::editor::TransportMarks::LOCATOR_COUNT)
+            .ok_or_else(|| ControlError::params(id, "`index` is a locator from 0 to 9"))
+    };
+    match id {
+        "transport.set_overdub" => {
+            let Some(on) = on_flag(id, args)? else {
+                return Err(ControlError::params(id, "give `on`"));
+            };
+            doc.update_layout(|l| l.transport.overdub = on);
+            Ok(())
+        }
+        "transport.set_punch" => {
+            let (start, end) = (int("start")?, int("end")?);
+            let mut marks = doc.layout().transport.clone();
+            if !marks.set_punch(start, end) {
+                return Err(ControlError::params(
+                    id,
+                    "`end` must be after `start`, both within the timeline",
+                ));
+            }
+            doc.update_layout(|l| l.transport = marks);
+            Ok(())
+        }
+        "locator.set" => {
+            let n = index()?;
+            run_locator("set", n, Some(int("tick")?), doc)
+        }
+        _ => run_locator("clear", index()?, None, doc),
+    }
+}
+
+/// Go to, set (at `tick`, else the transport's tick, read first) or clear
+/// locator `n`: the layout's marks, no undo step and no sequence needed.
+fn run_locator(
+    op: &str,
+    n: usize,
+    tick: Option<i64>,
+    doc: &mut DocumentModel,
+) -> Result<(), ControlError> {
     let mut marks = doc.layout().transport.clone();
     match op {
         "go" => {
@@ -1549,8 +1623,14 @@ fn run_locator(op: &str, n: usize, doc: &mut DocumentModel) -> Result<(), Contro
             return doc.move_to(t).map_err(|e| from_viz(&e));
         }
         "set" => {
-            let _ = doc.poll_transport();
-            if !marks.set_locator(n, Some(doc.last_transport().tick)) {
+            let tick = match tick {
+                Some(t) => t,
+                None => {
+                    let _ = doc.poll_transport();
+                    doc.last_transport().tick
+                }
+            };
+            if !marks.set_locator(n, Some(tick)) {
                 return Err(failed(format!(
                     "Locator {n} cannot be set at this position."
                 )));

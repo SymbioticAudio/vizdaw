@@ -478,8 +478,8 @@ fn the_text_editing_owners_gate_the_keys() {
 fn every_transport_command_is_in_the_registry() {
     assert_eq!(
         TRANSPORT_COMMANDS.len(),
-        61,
-        "slice s88 adds the three loop range commands, and Task 10b the two inserts"
+        65,
+        "slice s88 adds the three loop range commands, and Task 10b the two inserts; gap slice Task 17 adds transport.set_overdub, transport.set_punch, locator.set and locator.clear"
     );
     for id in TRANSPORT_COMMANDS {
         assert!(registry::find(id).is_some(), "{id}");
@@ -1705,4 +1705,73 @@ fn map_edits_run_as_chores() {
         );
     }
     assert_eq!(f.chores_run().len(), 5, "nothing more ran");
+}
+
+fn ints(pairs: &[(&str, i64)]) -> Vec<(String, ArgValue)> {
+    pairs
+        .iter()
+        .map(|(n, v)| (n.to_string(), ArgValue::Int(*v)))
+        .collect()
+}
+
+/// Gap slice Task 17: the layout's marks and record modes by name, as
+/// Co-Producer's preview describes them. Every value is given; none
+/// falls back to the playhead, and a partly named form changes nothing.
+#[test]
+fn named_marks_take_every_value_and_never_the_playhead() {
+    let (f, mut m) = demo();
+    f.set_transport(|t| t.tick = 12_345);
+    run("locator.set", &ints(&[("index", 3), ("tick", BAR)]), &mut m).unwrap();
+    assert_eq!(
+        m.layout().transport.locator(3),
+        Some(BAR),
+        "not the playhead"
+    );
+    run("locator.clear", &ints(&[("index", 3)]), &mut m).unwrap();
+    assert_eq!(m.layout().transport.locator(3), None);
+    run(
+        "transport.set_punch",
+        &ints(&[("start", BAR), ("end", 2 * BAR)]),
+        &mut m,
+    )
+    .unwrap();
+    let t = &m.layout().transport;
+    assert_eq!((t.punch_in, t.punch_out), (BAR, 2 * BAR));
+    run("transport.set_overdub", &on(false), &mut m).unwrap();
+    assert!(!m.layout().transport.overdub);
+    run("transport.set_overdub", &on(true), &mut m).unwrap();
+    assert!(m.layout().transport.overdub);
+    assert!(!m.can_undo(), "the layout's marks are no undo step");
+    // Partly named or bad: refused, nothing changes.
+    let marks = m.layout().transport.clone();
+    for (id, args) in [
+        ("locator.set", ints(&[("index", 4)])),
+        ("locator.set", ints(&[("tick", BAR)])),
+        ("locator.set", ints(&[("index", 10), ("tick", BAR)])),
+        ("locator.clear", vec![]),
+        ("transport.set_punch", ints(&[("start", BAR)])),
+        (
+            "transport.set_punch",
+            ints(&[("start", 2 * BAR), ("end", BAR)]),
+        ),
+        ("transport.set_overdub", vec![]),
+    ] {
+        let e = failure(run(id, &args, &mut m));
+        assert_eq!(
+            e.code,
+            ErrorCode::InvalidParams,
+            "{id} {args:?}: {}",
+            e.message
+        );
+        assert_eq!(
+            m.layout().transport,
+            marks,
+            "{id} {args:?} changed the marks"
+        );
+    }
+    // A text field holding the keyboard does not stand in their way.
+    m.begin_text_editing("a");
+    run("locator.set", &ints(&[("index", 5), ("tick", 0)]), &mut m).unwrap();
+    assert_eq!(m.layout().transport.locator(5), Some(0));
+    m.end_text_editing("a");
 }

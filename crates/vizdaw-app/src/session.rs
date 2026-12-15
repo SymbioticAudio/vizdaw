@@ -322,6 +322,8 @@ pub trait DocSession: Send + Sync {
     fn set_project_format(&self, format: ProjectFormatRow) -> Result<u64, VizError>;
     /// Starts converting media to the project format (a `Convert` job).
     fn convert_media(&self) -> Result<u64, VizError>;
+    /// Starts converting media item `media` alone (a `Convert` job).
+    fn convert_media_item(&self, media: u64) -> Result<u64, VizError>;
     /// Starts importing `paths` (an `Import` job); `target` places regions.
     fn import_audio(
         &self,
@@ -1053,6 +1055,9 @@ impl DocSession for Session {
     }
     fn convert_media(&self) -> Result<u64, VizError> {
         Session::convert_media(self)
+    }
+    fn convert_media_item(&self, media: u64) -> Result<u64, VizError> {
+        Session::convert_media_item(self, media)
     }
     fn import_audio(
         &self,

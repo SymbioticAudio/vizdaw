@@ -1775,11 +1775,92 @@ const RENAME_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-const NORMALIZE_PARAMS: &[ParamSpec] = &[ParamSpec {
-    name: "peak_db",
-    kind: ParamKind::Text,
+const NORMALIZE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "peak_db",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The peak level in dBFS, -96 to 0, as text (\"-0.3\"); answers the Normalize dialog.",
+    },
+    ParamSpec {
+        name: "events",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Audio region IDs, comma-separated: 1 to 64, each once (default: the selection); with them, give `peak_db` too.",
+    },
+];
+
+/// `plugins.set_enabled` (gap slice Task 17, L3): a plug-in turned on or
+/// off in every open song, as the Plugin Manager's switch does.
+const PLUGINS_SET_ENABLED_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "plugin",
+        kind: ParamKind::Text,
+        required: true,
+        help: "clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed plug-in (see the Plugin Manager).",
+    },
+    ParamSpec {
+        name: "on",
+        kind: ParamKind::Flag,
+        required: true,
+        help: "Turn it on (true) or off (false).",
+    },
+];
+
+/// `transport.set_overdub` (gap slice Task 17).
+const SET_OVERDUB_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "on",
+    kind: ParamKind::Flag,
+    required: true,
+    help: "Overdub (true) or replace (false) what the record range holds.",
+}];
+
+/// A tick of the layout's marks (gap slice Task 17).
+const fn mark_tick(name: &'static str, help: &'static str) -> ParamSpec {
+    ParamSpec {
+        name,
+        kind: ParamKind::Int {
+            min: -(1 << 40),
+            max: 1 << 40,
+        },
+        required: true,
+        help,
+    }
+}
+
+/// `transport.set_punch` (gap slice Task 17).
+const SET_PUNCH_PARAMS: &[ParamSpec] = &[
+    mark_tick("start", "The punch-in tick, 15 360 per quarter note."),
+    mark_tick("end", "The punch-out tick, after `start`."),
+];
+
+/// A locator's number (gap slice Task 17).
+const LOCATOR_INDEX: ParamSpec = ParamSpec {
+    name: "index",
+    kind: ParamKind::Int { min: 0, max: 9 },
+    required: true,
+    help: "The locator, 0 to 9.",
+};
+
+/// `locator.set` (gap slice Task 17).
+const LOCATOR_SET_PARAMS: &[ParamSpec] = &[
+    LOCATOR_INDEX,
+    mark_tick("tick", "Where it goes, 15 360 per quarter note."),
+];
+
+/// `locator.clear` (gap slice Task 17).
+const LOCATOR_CLEAR_PARAMS: &[ParamSpec] = &[LOCATOR_INDEX];
+
+/// `media.convert` (gap slice Task 17): one item by its ID, or every item
+/// not in the project format.
+const CONVERT_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "media",
+    kind: ParamKind::Int {
+        min: 0,
+        max: i64::MAX / 2,
+    },
     required: false,
-    help: "The peak level in dBFS, -96 to 0, as text (\"-0.3\"); answers the Normalize dialog.",
+    help: "The media item to convert, as a new file beside the original (see state.get media); default: every item not in the project format.",
 }];
 
 /// `region.open_external` (plan 5f-3 Ruling 5).
@@ -3762,6 +3843,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         menu_item: false,
+        params: CONVERT_PARAMS,
         ..cmd(
             "media.convert",
             "File",
@@ -4948,6 +5030,45 @@ pub const COMMANDS: &[CommandSpec] = &[
     locator(Class::Change, "locator.clear_7", "Clear Locator 7", "⌥⇧7"),
     locator(Class::Change, "locator.clear_8", "Clear Locator 8", "⌥⇧8"),
     locator(Class::Change, "locator.clear_9", "Clear Locator 9", "⌥⇧9"),
+    // Gap slice Task 17: the layout's marks and record modes, named.
+    CommandSpec {
+        class: Class::Change,
+        params: SET_OVERDUB_PARAMS,
+        ..key_only(cmd(
+            "transport.set_overdub",
+            "Transport",
+            "Set Overdub",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_PUNCH_PARAMS,
+        ..key_only(cmd(
+            "transport.set_punch",
+            "Transport",
+            "Set Punch Range",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: LOCATOR_SET_PARAMS,
+        ..key_only(cmd("locator.set", "Transport", "Set Locator", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: LOCATOR_CLEAR_PARAMS,
+        ..key_only(cmd(
+            "locator.clear",
+            "Transport",
+            "Clear Locator",
+            None,
+            true,
+        ))
+    },
     CommandSpec {
         params: KEYS_PATH,
         dialogs: &[DialogSpec {
@@ -5098,6 +5219,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             "plugins.default_eq",
             "Settings",
             "EQ for New Channels",
+            None,
+            false,
+        ))
+    },
+    // Gap slice Task 17 (L3): the Plugin Manager's enable switch, named.
+    CommandSpec {
+        class: Class::Change,
+        params: PLUGINS_SET_ENABLED_PARAMS,
+        ..key_only(cmd(
+            "plugins.set_enabled",
+            "Settings",
+            "Enable Plug-in",
             None,
             false,
         ))

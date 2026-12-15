@@ -4921,8 +4921,14 @@ impl Session {
                 let inner = self.lock_inner();
                 if crate::translate::entry(&id).is_some() {
                     let host = co_producer_mixer::LiveLookup(self.id);
-                    crate::translate::translate(inner.doc(), &id, &args, &host)?
-                        .into_iter()
+                    let cmds = crate::translate::translate(inner.doc(), &id, &args, &host)?;
+                    // Every chore in the table builds through
+                    // `translate::chore_commands`, which makes exactly one
+                    // command (gap slice Task 17 checked each id of
+                    // `CHORE_IDS`); a translator that made more would need
+                    // them run as one step here, not just the first.
+                    debug_assert!(cmds.len() <= 1, "{id} built {} commands", cmds.len());
+                    cmds.into_iter()
                         .next()
                         .ok_or_else(|| crate::events::bad("This chore changes nothing."))?
                 } else {
@@ -11764,13 +11770,29 @@ impl Session {
     /// (another rate or depth, or not a VizDAW CAF) into it, as new files
     /// (the banner's "Convert"; a job, one undo step "Convert Media").
     pub fn convert_media(&self) -> Result<u64, VizError> {
-        ffi_guard(|| {
+        ffi_guard(|| self.start_convert(None))
+    }
+
+    /// [`Session::convert_media`] of media item `media` alone (gap slice
+    /// Task 17: Co-Producer's `media.convert` names its item). `Model`
+    /// when the song has no such item, or when it is already in the
+    /// project format; the old file is only read, as always.
+    pub fn convert_media_item(&self, media: u64) -> Result<u64, VizError> {
+        ffi_guard(|| self.start_convert(Some(core_model::ids::MediaId(media))))
+    }
+}
+
+impl Session {
+    /// The convert job of every item not in the project format, or of
+    /// `only`.
+    fn start_convert(&self, only: Option<core_model::ids::MediaId>) -> Result<u64, VizError> {
+        {
             let mut inner = self.lock_inner();
             self.apply_jobs_after_edit(&mut inner);
             inner.media_jobs_idle()?;
             inner.refresh_media(self.id, false);
             let offline = inner.offline.clone();
-            let items = convert_list(&inner, self.id, |m| {
+            let needs = |m: core_model::ids::MediaId| {
                 matches!(
                     offline.get(&m),
                     Some(
@@ -11778,7 +11800,21 @@ impl Session {
                             | crate::media::OfflineReasonRow::Unreadable
                     )
                 )
-            });
+            };
+            if let Some(m) = only {
+                if !inner.doc().media().contains_key(&m) {
+                    return Err(crate::events::bad(&format!(
+                        "there is no media item {}",
+                        m.0
+                    )));
+                }
+                if !needs(m) {
+                    return Err(crate::events::bad(
+                        "the media item is already in the project's format",
+                    ));
+                }
+            }
+            let items = convert_list(&inner, self.id, |m| needs(m) && only.is_none_or(|o| o == m));
             let f = inner.doc().settings().format;
             let root = if items.is_empty() {
                 inner.root(self.id)
@@ -11797,9 +11833,12 @@ impl Session {
                     crate::jobs::JobKindRow::Convert,
                 )
             })
-        })
+        }
     }
+}
 
+#[uniffi::export]
+impl Session {
     /// Job `id`, applying it first when it just finished.
     pub fn job(&self, id: u64) -> Result<crate::jobs::JobRow, VizError> {
         ffi_guard(|| {

@@ -1038,3 +1038,34 @@ fn named_fades_and_crossfades_build_through_the_table() {
         })]
     );
 }
+
+/// Gap slice Task 17: Normalize of the regions `events` names, never the
+/// selection; with `events`, the level must be named too, and a partly
+/// named form normalizes nothing.
+#[test]
+fn normalize_of_named_regions_ignores_the_selection() {
+    let (f, mut m) = model(region_fake());
+    select(&mut m, &[71, 72]);
+    let ran = region_commands::run(
+        NORMALIZE,
+        &[text("peak_db", "-1"), text("events", "72")],
+        &mut m,
+    );
+    assert!(ran.is_ok(), "{ran:?}");
+    run_normalize(&mut m);
+    assert_eq!(f.normalizations().last(), Some(&(vec![72], -1.0)));
+    for (args, words) in [
+        (vec![text("events", "72")], "give `peak_db`"),
+        (
+            vec![text("peak_db", "-1"), text("events", "72,72")],
+            "`events`",
+        ),
+        (vec![text("peak_db", "-1"), int("events", 72)], "`events`"),
+    ] {
+        let e = region_commands::run(NORMALIZE, &args, &mut m).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{args:?}");
+        assert!(e.message.contains(words), "{args:?}: {}", e.message);
+        assert!(m.take_normalize_read().is_none(), "{args:?} normalized");
+    }
+    assert_eq!(f.normalizations().len(), 1);
+}

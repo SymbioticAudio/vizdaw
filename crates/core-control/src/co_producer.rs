@@ -178,8 +178,30 @@ pub const TRANSLATED: &[&str] = &[
 ];
 
 /// The change and remove commands with their own preview branch, not a
-/// translated model edit (gap slice spec §5.2): undo, redo and save.
-pub const OWN_BRANCHES: &[&str] = &["edit.undo", "edit.redo", "file.save"];
+/// translated model edit (gap slice spec §5.2): undo, redo and save; then
+/// spec §12 C1's commands that are not pure model edits (gap slice Task
+/// 17: background jobs that write files, audio measured outside the lock,
+/// app-wide plug-in and surface settings); then the window layout's marks
+/// and record modes, which are not the document, so no model translator
+/// exists for them. Each branch describes its outcome in words without
+/// running it, and always asks.
+pub const OWN_BRANCHES: &[&str] = &[
+    "edit.undo",
+    "edit.redo",
+    "file.save",
+    "media.convert",
+    "media.relink",
+    "file.project_settings",
+    "region.normalize",
+    "plugins.set_enabled",
+    "surface.add",
+    "surface.remove",
+    "surface.unlearn",
+    "transport.set_overdub",
+    "transport.set_punch",
+    "locator.set",
+    "locator.clear",
+];
 
 /// Every command Co-Producer can preview: [`TRANSLATED`], then
 /// [`OWN_BRANCHES`] (gap slice spec §5.2: derived, not hand-kept).
@@ -286,18 +308,6 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "surface.learn",
         "waits for a hardware message; nothing to preview",
     ),
-];
-
-/// The change and remove commands a later task of the gap slice
-/// translates. Task 17 empties this list and deletes it.
-pub const PENDING: &[&str] = &[
-    "surface.add",
-    "surface.remove",
-    "surface.unlearn",
-    "file.project_settings",
-    "media.convert",
-    "media.relink",
-    "region.normalize",
 ];
 
 /// Why Co-Producer never previews `id`, if it is on [`EXCLUDED`].
@@ -649,6 +659,23 @@ pub const TARGETS: &[Target] = &[
         params: &["media"],
         message: "name the media item's `media`",
     },
+    // Gap slice Task 17: the branches name their targets too, never the
+    // composer's selection or the pool's.
+    Target {
+        id: "media.convert",
+        params: &["media"],
+        message: "name the media item's `media`",
+    },
+    Target {
+        id: "media.relink",
+        params: &["media", "path"],
+        message: "name the media item's `media` and the file's `path`",
+    },
+    Target {
+        id: "region.normalize",
+        params: &["events", "peak_db"],
+        message: "name the regions' `events` and the `peak_db`",
+    },
 ];
 
 /// "0,20,-20": whole numbers, comma-separated, spaces around each allowed;
@@ -755,7 +782,9 @@ fn flag(args: &[(String, ArgValue)], name: &str) -> bool {
 /// and so is a new group or VCA given `strips` (groups-vcas-transport
 /// Ruling 10): an empty one is an add.
 /// Release gate B2 is lifted: a MIDI import with a `lane` is a change
-/// (without one it is an add), and `track.duplicate` is an add. Some
+/// (without one it is an add), and `track.duplicate` is an add; one that
+/// takes the file's tempo into the open song is refused (gap slice Task
+/// 17: it changes the song's tempo map from a file). Some
 /// commands the registry refuses are Co-Producer's own: the view-only
 /// window and editor switches are reads, the three imports that make a new
 /// project are adds, and the surface edits are changes (only
@@ -764,14 +793,14 @@ fn flag(args: &[(String, ArgValue)], name: &str) -> bool {
 /// one it goes on new tracks. The registry class never changes.
 pub fn effective_class(spec: &CommandSpec, args: &[(String, ArgValue)]) -> Class {
     match spec.id {
-        // Onto a track, or taking the file's tempo and meter into the open
-        // sequence, changes the composer's work.
-        "file.import_midi"
-            if arg(args, "lane").is_some()
-                || (flag(args, "use_tempo") && !flag(args, "new_project")) =>
-        {
-            Class::Change
+        // Taking the file's tempo and meter into the open song changes its
+        // tempo map from a file: Co-Producer never does it (gap slice Task
+        // 17, as the DAWproject merge below).
+        "file.import_midi" if flag(args, "use_tempo") && !flag(args, "new_project") => {
+            Class::Refused
         }
+        // Onto a track changes the composer's work.
+        "file.import_midi" if arg(args, "lane").is_some() => Class::Change,
         "file.import_midi" | "track.duplicate" => Class::Add,
         "ui.view_arrange"
         | "ui.view_mix"
@@ -963,6 +992,9 @@ fn spec_of(id: &str) -> Result<&'static CommandSpec, ControlError> {
 fn admit_run(id: &str, args: &[(String, ArgValue)]) -> Result<(), ControlError> {
     let spec = spec_of(id)?;
     let class = effective_class(spec, args);
+    if takes_file_tempo(id, args) {
+        return Err(ControlError::not_allowed(USE_TEMPO_REFUSED));
+    }
     if class == Class::Refused {
         return Err(cannot_run(id));
     }
@@ -982,15 +1014,26 @@ fn admit_run(id: &str, args: &[(String, ArgValue)]) -> Result<(), ControlError> 
     }
 }
 
-/// The refusal of a planned `file.import_midi` with `use_tempo` (gap
-/// slice Task 8).
-pub const USE_TEMPO_REFUSED: &str = "Co-Producer cannot preview file.import_midi with `use_tempo`: the file's tempo and meter cannot be previewed in this version. Leave out use_tempo to import the file's notes onto a track (`seq` and `lane`).";
+/// The refusal of `file.import_midi` with `use_tempo` into the open song
+/// (gap slice Tasks 8 and 17), run or planned.
+pub const USE_TEMPO_REFUSED: &str = "Co-Producer cannot run file.import_midi with `use_tempo` on the open song: it changes the song's tempo map from a file. Leave out use_tempo to import the file's notes onto a track (`seq` and `lane`), or give `new_project`.";
+
+/// Whether `id` with `args` is the MIDI import that takes the file's tempo
+/// into the open song ([`USE_TEMPO_REFUSED`]).
+fn takes_file_tempo(id: &str, args: &[(String, ArgValue)]) -> bool {
+    id == "file.import_midi" && flag(args, "use_tempo") && !flag(args, "new_project")
+}
 
 /// One planned command (Ruling 6, P2, P3).
 fn admit_planned(p: &Planned) -> Result<(), ControlError> {
     let id = p.id.as_str();
     let spec = spec_of(id)?;
     never_replaces(&p.args)?;
+    // Gap slice Tasks 8 and 17: the file's tempo map never enters the
+    // open song.
+    if takes_file_tempo(id, &p.args) {
+        return Err(ControlError::not_allowed(USE_TEMPO_REFUSED));
+    }
     // A free bus is an add (8d Ruling 1): only its `strip` form previews.
     // So is an empty group or VCA (groups-vcas-transport Ruling 10).
     let free_add = effective_class(spec, &p.args) == Class::Add;
@@ -1004,11 +1047,6 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
                 "{id} needs no preview: run it with command.run."
             )),
         });
-    }
-    // Gap slice Task 8: the import onto a track previews its notes only;
-    // the file's tempo and meter maps are not translated.
-    if id == "file.import_midi" && flag(&p.args, "use_tempo") {
-        return Err(ControlError::not_allowed(USE_TEMPO_REFUSED));
     }
     if let Some(t) = TARGETS.iter().find(|t| t.id == id)
         && t.params.iter().any(|n| arg(&p.args, n).is_none())

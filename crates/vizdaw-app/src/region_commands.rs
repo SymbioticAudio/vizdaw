@@ -329,15 +329,32 @@ pub fn run(
         return run_external(id, args, d);
     }
     if id == NORMALIZE {
+        // Gap slice Task 17: with `events` the regions are named, and the
+        // level must be too: a partly named form is refused, never run on
+        // the selection or opening the dialog.
+        let named = has(args, "events");
         // `M/ControlCommands.swift:620-625`: no text level names the
         // dialog.
         let Some(text) = text_arg(args, "peak_db") else {
+            if named {
+                return Err(ControlError::params(
+                    id,
+                    "with `events`, give `peak_db` too",
+                ));
+            }
             return Err(normalize_dialog());
         };
         let Some(peak) = parse_peak(text) else {
             return Err(ControlError::new(ErrorCode::InvalidParams, BAD_PEAK));
         };
-        let events = d.selection().events.clone();
+        let events = if named {
+            let list = text_arg(args, "events")
+                .ok_or_else(|| ControlError::params(id, "`events` is a list of region IDs"))?;
+            core_control::co_producer::id_list(list)
+                .map_err(|m| ControlError::params(id, format!("`events`: {m}")))?
+        } else {
+            d.selection().events.clone()
+        };
         d.normalize_events_coded(&events, peak)?;
         return Ok(ran(d));
     }

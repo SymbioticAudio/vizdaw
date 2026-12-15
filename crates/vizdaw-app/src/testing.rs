@@ -3945,6 +3945,14 @@ impl DocSession for FakeSession {
             JobRequest::Convert,
         )
     }
+    fn convert_media_item(&self, media: u64) -> Result<u64, VizError> {
+        self.start_job(
+            "convert_media_item",
+            format!("convert_media_item {media}"),
+            JobKindRow::Convert,
+            JobRequest::Convert,
+        )
+    }
     fn import_audio(
         &self,
         paths: Vec<String>,

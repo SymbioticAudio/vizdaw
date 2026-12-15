@@ -358,15 +358,14 @@ pub fn preview_document(
                     composers_work: !ours,
                 }));
             }
-            "file.save" => {
-                let name = package.and_then(Path::file_name).ok_or_else(|| {
-                    model("The song has no file yet: ask the composer to save it (File › Save).")
-                })?;
-                out.push(ChangeItemRow {
-                    thing: diff::shown_name(&name.to_string_lossy()),
-                    change: "saved over the file on disk".to_string(),
-                    composers_work: true,
-                });
+            // Save, then spec §12 C1's commands and the layout's marks
+            // (gap slice Task 17): described in words, never run.
+            id if gate::OWN_BRANCHES.contains(&id) => {
+                out.extend(crate::co_producer_branches::branch_items(
+                    h.doc(),
+                    package,
+                    p,
+                )?);
             }
             id => {
                 // Every other command is the table's (gap slice spec

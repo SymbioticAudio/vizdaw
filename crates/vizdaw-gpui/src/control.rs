@@ -1106,6 +1106,25 @@ fn app_wide(
             "undo": Value::Null, "status": Value::Null,
         })));
     }
+    if id == vizdaw_app::plugin_manager::SET_ENABLED {
+        // Gap slice Task 17 (L3): the Plugin Manager's own switch, so
+        // every open song reloads the plug-in at once; answered with no
+        // document, as the window's verb.
+        let app = AppState::global(cx);
+        let ran = app.update(cx, |s, cx| {
+            let s = &mut *s;
+            let ran =
+                vizdaw_app::plugin_manager::run_set_enabled(args, &mut s.app_plugins, &mut s.store);
+            cx.notify();
+            ran
+        });
+        return Some(ran.map(|()| {
+            json!({
+                "command": id, "doc": Value::Null, "window": Value::Null,
+                "undo": Value::Null, "status": Value::Null,
+            })
+        }));
+    }
     if let Some(r) = co_producer::run_app_wide(id, args, cx) {
         return Some(r);
     }
