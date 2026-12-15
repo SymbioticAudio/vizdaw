@@ -701,7 +701,7 @@ pub fn notes_of(
             .position(|w| *w == k)
             .unwrap_or(usize::MAX)
     };
-    controllers.sort_by_key(|a| (a.tick, rank(&a.kind), a.number));
+    controllers.sort_by_key(|a| (a.tick, rank(&a.kind), a.number, a.channel));
     // Notes first, each with its per-note values, then controllers.
     let mut room = MAX_READ;
     let mut kept = 0;

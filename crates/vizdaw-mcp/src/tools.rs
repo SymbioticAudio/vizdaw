@@ -469,7 +469,7 @@ fn own_tools() -> Vec<Value> {
         starter_tool(),
         own_tool(
             READ_MIDI_NOTES,
-            "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, to advise on the composer's part in chat. Co-Producer writes no notes. Changes nothing.",
+            "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, with each note's channel, mute and per-note values, and with kinds its controllers. Notes and controllers read back in the form midi.write_notes, midi.set_notes and midi.write_controller take, so you can write a part from what you read: a change to the composer's notes goes through the change tool and their yes. Changes nothing.",
             &[
                 (
                     "seq",
@@ -1232,14 +1232,32 @@ pub fn check_plugin_args(tool: &str, args: &Map<String, Value>) -> Result<(), St
 /// The head of `list_plugins`' text.
 const PLUGINS_HEAD: &str = "Plug-ins you may use (pass the first part as plugin):";
 
+/// The heading of `list_plugins`' installed plug-ins Co-Producer may not
+/// use (gap slice Task 19, M5).
+const PLUGINS_NOT_USABLE: &str = "Installed but not usable now (do not pass these):";
+
 /// Ruling 5: `list_plugins`' text, from `co_producer.plugins`' result.
+/// Gap slice Task 19 (M5): the ones that are not usable come after their
+/// own heading, each with why.
 pub fn plugins_answer(result: &Value) -> String {
-    let rows: &[Value] = result
+    let all: &[Value] = result
         .get("plugins")
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice);
+    let usable = |r: &Value| r.get("usable").and_then(Value::as_bool) != Some(false);
+    let rows: Vec<&Value> = all
+        .iter()
+        .filter(|r| usable(r))
+        .chain(all.iter().filter(|r| !usable(r)))
+        .collect();
     let mut text = String::from(PLUGINS_HEAD);
+    let mut headed = false;
     for r in rows.iter().take(MAX_SHOWN) {
+        if !usable(r) && !headed {
+            headed = true;
+            text.push('\n');
+            text.push_str(PLUGINS_NOT_USABLE);
+        }
         let kind = shown(r.get("kind"), "?");
         let name = shown(r.get("name"), "?");
         let maker = shown(r.get("maker"), "");
@@ -1254,10 +1272,13 @@ pub fn plugins_answer(result: &Value) -> String {
             "\n- {}: {who}, {kind}",
             shown(r.get("plugin"), "?")
         ));
-        // Gap slice Task 19 (M5): how its scan went, when not plain ok.
+        // Gap slice Task 19 (M5): its catalog status, when not plain ok.
         match str_of(r, "status") {
             "not scanned" => text.push_str(", not scanned yet (checked when first used)"),
             "failed" => text.push_str(", its scan failed"),
+            "disabled" => text.push_str(", turned off in the Plugin Manager"),
+            "missing" => text.push_str(", missing"),
+            _ if !usable(r) => text.push_str(", its format is switched off in Settings"),
             _ => {}
         }
         if r.get("blocklisted").and_then(Value::as_bool) == Some(true) {

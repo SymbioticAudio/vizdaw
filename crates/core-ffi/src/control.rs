@@ -2194,7 +2194,7 @@ pub fn result_json(r: &ControlResult) -> Value {
                     crate::catalog::PluginKindTag::Instrument => "instrument",
                     crate::catalog::PluginKindTag::Effect => "effect",
                 },
-                "version": p.version, "status": p.status, "blocklisted": p.blocklisted,
+                "version": p.version, "status": p.status, "blocklisted": p.blocklisted, "usable": p.usable,
             })).collect::<Vec<_>>(),
             "truncated": truncated,
         }),

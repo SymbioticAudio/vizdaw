@@ -706,6 +706,7 @@ fn plugins_answer_the_list(cx: &mut TestAppContext) {
                         version: "1".into(),
                         status: "ok".into(),
                         blocklisted: false,
+                        usable: true,
                     }],
                     truncated: true,
                 }

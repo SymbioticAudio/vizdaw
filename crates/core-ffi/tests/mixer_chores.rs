@@ -335,8 +335,10 @@ fn the_list_offers_only_usable_plugins() {
         );
     }
 
-    // Disabled, blocklisted and unknown-kind plug-ins are left out; a
-    // not-yet-validated AU is in, with the AU form.
+    // Gap slice Task 19 (M5): disabled and blocklisted plug-ins are
+    // listed after the usable ones, marked not usable, with their status;
+    // unknown-kind plug-ins are left out; a not-yet-validated AU is
+    // usable, with the AU form.
     enable(GAIN_ID, false);
     fake_au(
         "aufx/Bad1/Test",
@@ -355,9 +357,22 @@ fn the_list_offers_only_usable_plugins() {
     );
     let rows = co_producer_plugins(None).plugins;
     let got = refs(&rows);
-    assert!(!got.contains(&"clap:vizdaw.test.gain"), "{got:?}");
-    assert!(!got.contains(&"au:aufx/Bad1/Test"), "{got:?}");
+    let row = |p: &str| rows.iter().find(|r| r.plugin == p).unwrap();
+    let gain = row("clap:vizdaw.test.gain");
+    assert_eq!(
+        (gain.status.as_str(), gain.blocklisted, gain.usable),
+        ("disabled", false, false)
+    );
+    let bad = row("au:aufx/Bad1/Test");
+    assert_eq!(
+        (bad.status.as_str(), bad.blocklisted, bad.usable),
+        ("failed", true, false)
+    );
     assert!(!got.contains(&"au:aufx/Huh1/Test"), "{got:?}");
+    // The usable ones come first.
+    let first_unusable = rows.iter().position(|r| !r.usable).unwrap();
+    assert!(rows[first_unusable..].iter().all(|r| !r.usable), "{got:?}");
+    assert_eq!(rows.len() - first_unusable, 2, "{got:?}");
     // Effects by name, ignoring case: "A New Three" comes first.
     assert_eq!(got[3], "au:aufx/New3/Test", "{got:?}");
     assert_eq!(rows[3].format, "au");
@@ -370,6 +385,7 @@ fn the_list_offers_only_usable_plugins() {
     // Instruments only, the Built-in Synth first.
     let inst = co_producer_plugins(Some(PluginKindTag::Instrument)).plugins;
     assert_eq!(refs(&inst), ["built-in-synth", "clap:vizdaw.test.synth4"]);
+    assert!(inst.iter().all(|r| r.usable));
 
     // Without a usable Multi-Q, it is not offered.
     debug_set_multiq(None);
@@ -377,11 +393,10 @@ fn the_list_offers_only_usable_plugins() {
     assert_eq!(rows[0].plugin, "built-in-synth");
 }
 
-/// Gap slice Task 19 (M5): each row says how its scan went: `ok`, `not
-/// scanned` (an AU checked on first use) or `failed`, and whether the
-/// catalog blocklisted it. A blocklisted plug-in stays out of the list,
-/// which offers only what Co-Producer may use; its status words are
-/// `failed` and blocklisted.
+/// Gap slice Task 19 (M5): each row has its catalog status: `ok`, `not
+/// scanned` (an AU checked on first use), `failed`, `disabled` or
+/// `missing`, whether the catalog blocklisted it, and whether it is
+/// usable. A blocklisted plug-in is listed, not usable.
 #[test]
 fn plugin_rows_have_status_and_blocklisted() {
     let _g = serial();
@@ -409,13 +424,15 @@ fn plugin_rows_have_status_and_blocklisted() {
     assert_eq!(of("built-in-synth"), Some(("ok", false)));
     assert_eq!(of("clap:vizdaw.test.gain"), Some(("ok", false)));
     assert_eq!(of("au:aufx/New3/Test"), Some(("not scanned", false)));
-    assert_eq!(of("au:aufx/Bad1/Test"), None);
+    assert_eq!(of("au:aufx/Bad1/Test"), Some(("failed", true)));
+    use core_host::catalog::PluginStatus;
+    use vizdaw_ffi::mixer_chores::status_words;
     assert_eq!(
-        vizdaw_ffi::mixer_chores::scan_status_of(&ScanStatus::Blocklisted {
-            reason: "timed out".into()
-        }),
+        status_words(&PluginStatus::Blocklisted("timed out".into())),
         ("failed", true)
     );
+    assert_eq!(status_words(&PluginStatus::Disabled), ("disabled", false));
+    assert_eq!(status_words(&PluginStatus::Missing), ("missing", false));
     let j = result_json(&ControlResult::CoProducerPlugins {
         plugins: rows.clone(),
         truncated: false,
@@ -428,12 +445,15 @@ fn plugin_rows_have_status_and_blocklisted() {
         .unwrap();
     assert_eq!(new3["status"], "not scanned");
     assert_eq!(new3["blocklisted"], false);
+    assert_eq!(new3["usable"], true);
     assert!(
         j["plugins"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|r| r["status"].is_string() && r["blocklisted"].is_boolean())
+            .all(|r| r["status"].is_string()
+                && r["blocklisted"].is_boolean()
+                && r["usable"].is_boolean())
     );
 }
 
@@ -479,17 +499,36 @@ fn reference_text_round_trips() {
         Some(PluginKind::Effect),
         ScanStatus::NotValidated,
     );
+    fake_au(
+        "aufx/Bad1/Test",
+        "plug-in B",
+        Some(PluginKind::Effect),
+        ScanStatus::Blocklisted {
+            reason: "timed out".into(),
+        },
+    );
+    enable(GAIN_ID, false);
     let rows = co_producer_plugins(None).plugins;
     assert!(rows.len() > 3);
+    assert_eq!(rows.iter().filter(|r| !r.usable).count(), 2, "{rows:?}");
     for row in &rows {
         if row.plugin == "built-in-synth" {
             // Not a plug-in: `track.new_plugin_instrument` takes it as it
             // is (Ruling 1), and it is not resolved.
             continue;
         }
-        let got = resolve_plugin(&row.plugin, kind_of(row.kind))
-            .unwrap_or_else(|e| panic!("{}: {e}", row.plugin));
-        assert_eq!(plugin_ref_text(&got), row.plugin);
+        // Only the usable ones are offered: the others are refused in
+        // plain words.
+        match resolve_plugin(&row.plugin, kind_of(row.kind)) {
+            Ok(got) if row.usable => assert_eq!(plugin_ref_text(&got), row.plugin),
+            Err(VizError::Model { message }) if !row.usable => {
+                assert!(
+                    message.contains("cannot be used") || message.contains("turned off"),
+                    "{message}"
+                );
+            }
+            other => panic!("{}: {other:?}", row.plugin),
+        }
     }
     assert_eq!(
         plugin_ref_text(&PluginRef {
@@ -635,7 +674,7 @@ fn plugin_results_json() {
         serde_json::json!({
             "plugin": "built-in-synth", "name": "Built-in Synth", "maker": "",
             "format": "built_in", "kind": "instrument", "version": "",
-            "status": "ok", "blocklisted": false,
+            "status": "ok", "blocklisted": false, "usable": true,
         })
     );
     assert_eq!(j["plugins"][1]["kind"], "instrument");
@@ -1184,6 +1223,55 @@ mod task4 {
                 params: vec![(ParamId(0), 0.75)],
             })]
         );
+        t.s.close().unwrap();
+    }
+
+    /// Gap slice Task 19 (M5): `mixer.add_insert` naming a listed but
+    /// unusable plug-in is refused in plain words before anything loads.
+    #[test]
+    fn an_unusable_plugin_is_refused_before_it_loads() {
+        if !in_temp_home("task4::an_unusable_plugin_is_refused_before_it_loads") {
+            return;
+        }
+        let _g = serial();
+        super::fake_au(
+            "aufx/Bad1/Test",
+            "plug-in B",
+            Some(PluginKind::Effect),
+            core_host::catalog::ScanStatus::Blocklisted {
+                reason: "timed out".into(),
+            },
+        );
+        super::enable(GAIN_ID, false);
+        let listed = vizdaw_ffi::co_producer_plugins(None).plugins;
+        let t = song();
+        let s = &t.s;
+        let json = s.debug_document_json();
+        let slots = s.plugin_slots().unwrap().len();
+        for (plugin, words) in [
+            (
+                "au:aufx/Bad1/Test",
+                "plug-in B cannot be used: it is blocklisted (timed out).",
+            ),
+            (
+                "clap:vizdaw.test.gain",
+                "Test Gain is turned off in the Plugin Manager.",
+            ),
+        ] {
+            assert!(
+                listed.iter().any(|r| r.plugin == plugin && !r.usable),
+                "{plugin}: {listed:?}"
+            );
+            let e = s
+                .run_translated(
+                    "mixer.add_insert".into(),
+                    vec![id("strip", t.drums), text("plugin", plugin)],
+                )
+                .unwrap_err();
+            assert!(e.to_string().contains(words), "{plugin}: {e}");
+            assert_eq!(s.debug_document_json(), json, "{plugin}");
+            assert_eq!(s.plugin_slots().unwrap().len(), slots, "{plugin}");
+        }
         t.s.close().unwrap();
     }
 

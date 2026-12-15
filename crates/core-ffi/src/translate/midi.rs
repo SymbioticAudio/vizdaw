@@ -428,6 +428,8 @@ fn of_kind(e: &Event, kind: &str, number_of: Option<u8>) -> bool {
 
 /// `midi.write_controller`: the points of `kind` already in the new
 /// points' span (first to last tick) deleted, then the points added.
+/// With `channel` (1–16, midi.notes' base) the points go on that channel
+/// and only that channel's points are deleted.
 pub(crate) fn write_controller(
     doc: &Document,
     id: &str,
@@ -444,13 +446,36 @@ pub(crate) fn write_controller(
                 .ok_or_else(|| model(format!("{id}: `number` must be 0 to 127")))
         })
         .transpose()?;
-    let events = parse_points(id, kind, number_of, need_text(id, args, "points")?)?;
+    let channel = opt_int(id, args, "channel")?
+        .map(|c| {
+            u8::try_from(c)
+                .ok()
+                .filter(|c| (1..=16).contains(c))
+                .ok_or_else(|| model(format!("{id}: `channel` must be 1 to 16")))
+        })
+        .transpose()?;
+    let mut events = parse_points(id, kind, number_of, need_text(id, args, "points")?)?;
+    if let Some(c) = channel {
+        for e in &mut events {
+            e.group_channel = Some((0, c - 1));
+        }
+    }
     let (Some(first), Some(last)) = (events.first(), events.last()) else {
         return Ok(vec![]);
     };
     let span = first.tick..=last.tick;
+    let l = doc.lane(seq, lane)?;
+    // The channel as midi.notes reads it (1 when nothing sets one).
+    let on_channel = |e: &Event| {
+        channel.is_none_or(|c| {
+            core_model::query::routing::resolve(doc, l, e)
+                .group_channel
+                .map_or(0, |(_, ch)| ch.min(15))
+                == c - 1
+        })
+    };
     let old: Vec<EventId> = active_events(doc, seq, lane)?
-        .filter(|e| span.contains(&e.tick) && of_kind(e, kind, number_of))
+        .filter(|e| span.contains(&e.tick) && of_kind(e, kind, number_of) && on_channel(e))
         .map(|e| e.id)
         .collect();
     let mut out = Vec::with_capacity(2);

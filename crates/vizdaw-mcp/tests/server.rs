@@ -2504,6 +2504,8 @@ fn plugin_tools_are_listed() {
     );
 }
 
+const PLUGINS_NOT_USABLE: &str = "Installed but not usable now (do not pass these):";
+
 fn plugin_row(plugin: &str, name: &str, maker: &str, format: &str, kind: &str) -> Value {
     json!({"plugin": plugin, "name": name, "maker": maker, "format": format, "kind": kind, "version": "1"})
 }
@@ -2535,6 +2537,48 @@ fn plugins_reach_the_app() {
     );
     assert!(t.contains("\n- au:aufx/gain/Acme: Plain, effect"), "{t}");
     assert!(!t.contains("Plain by"), "{t}");
+}
+
+/// Gap slice Task 19 (M5): each row's status words, blocklisted and
+/// usable reach Co-Producer in `list_plugins`' text; the ones it may not
+/// use are listed apart, with why.
+#[test]
+fn plugin_status_reaches_co_producer() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let with = |plugin: &str, name: &str, status: &str, blocklisted: bool, usable: bool| {
+        let mut r = plugin_row(plugin, name, "Maker", "au", "effect");
+        r["status"] = json!(status);
+        r["blocklisted"] = json!(blocklisted);
+        r["usable"] = json!(usable);
+        r
+    };
+    app.script(Answer::Ok(json!({"plugins": [
+        with("au:aufx/PlgA/Test", "plug-in A", "ok", false, true),
+        with("au:aufx/PlgB/Test", "plug-in B", "not scanned", false, true),
+        with("au:aufx/PlgC/Test", "plug-in C", "failed", true, false),
+        with("au:aufx/PlgD/Test", "plug-in D", "disabled", false, false),
+        with("au:aufx/PlgE/Test", "plug-in E", "missing", false, false),
+        with("au:aufx/PlgF/Test", "plug-in F", "ok", false, false),
+    ], "truncated": false})));
+    let r = m.call("list_plugins", json!({}));
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(app.seen(), vec![Command::CoProducerPlugins { kind: None }]);
+    let t = text(&r);
+    let (usable, not) = t
+        .split_once(PLUGINS_NOT_USABLE)
+        .unwrap_or_else(|| panic!("{t}"));
+    assert_eq!(
+        usable,
+        format!(
+            "{PLUGINS_HEAD}\n- au:aufx/PlgA/Test: plug-in A by Maker, effect\n- au:aufx/PlgB/Test: plug-in B by Maker, effect, not scanned yet (checked when first used)\n"
+        )
+    );
+    assert_eq!(
+        not,
+        "\n- au:aufx/PlgC/Test: plug-in C by Maker, effect, its scan failed, blocklisted\n- au:aufx/PlgD/Test: plug-in D by Maker, effect, turned off in the Plugin Manager\n- au:aufx/PlgE/Test: plug-in E by Maker, effect, missing\n- au:aufx/PlgF/Test: plug-in F by Maker, effect, its format is switched off in Settings"
+    );
 }
 
 fn param_row(id: u64, name: &str, value: f64, stepped: bool) -> Value {
@@ -2810,7 +2854,7 @@ fn mixer_view_draws_names_as_text() {
 // --- Creative tools, recipes and prompts (plan 8e Task 6, Rulings 6 and 7) ---
 
 const STARTER_DESCRIPTION: &str = "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Multi-Q, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.";
-const NOTES_DESCRIPTION: &str = "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, to advise on the composer's part in chat. Co-Producer writes no notes. Changes nothing.";
+const NOTES_DESCRIPTION: &str = "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, with each note's channel, mute and per-note values, and with kinds its controllers. Notes and controllers read back in the form midi.write_notes, midi.set_notes and midi.write_controller take, so you can write a part from what you read: a change to the composer's notes goes through the change tool and their yes. Changes nothing.";
 const AUTOMATION_DESCRIPTION: &str = "Show the automation curve you plan to write over the one that is there now, before writing it with automation.write through change. Values are in the target's own units: dB for fader and send, percent for pan (negative is left), 0 or 1 for mute and solo, and the plug-in's own range for a param. Changes nothing.";
 const RECIPES_DESCRIPTION: &str = "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves, synths for imported stems and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.";
 const CHANGE_ADDED: &str = "creative writes: automation points with automation.write, and the curve shape of points already written with automation.set_shape. On Co-Producer's own tracks and buses these apply without asking.";

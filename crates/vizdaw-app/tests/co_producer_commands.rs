@@ -764,6 +764,61 @@ fn the_new_reads_change_nothing() {
     };
     assert_eq!(*m.selection(), want);
     assert_eq!(session.selection().unwrap(), want);
+    // Ids in any order read back sorted, as the document keeps them.
+    let mut two: Vec<u64> = session
+        .lane_events(beat, a)
+        .unwrap()
+        .events
+        .iter()
+        .map(|e| e.id)
+        .take(2)
+        .collect();
+    assert_eq!(two.len(), 2, "Beat's first track has two events");
+    let mut both = picked.clone();
+    both.reverse();
+    two.sort_unstable();
+    let backwards = vec![
+        int("seq", beat as i64),
+        text(
+            "lanes",
+            &both
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        text("events", &format!("{},{}", two[1], two[0])),
+    ];
+    run("selection.set", &backwards, &mut m).unwrap();
+    let mut sorted = picked.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        *m.selection(),
+        SelectionRow {
+            time_range: None,
+            lanes: sorted
+                .iter()
+                .map(|&lane| LaneRef { seq: beat, lane })
+                .collect(),
+            events: two.clone(),
+        }
+    );
+    // A repeated id is refused naming the parameter.
+    for (name, list) in [
+        ("events", format!("{},{},{}", two[1], two[0], two[1])),
+        ("lanes", format!("{a},{a}")),
+    ] {
+        let e = run(
+            "selection.set",
+            &[int("seq", beat as i64), text(name, &list)],
+            &mut m,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{}", e.message);
+        assert!(e.message.contains(name), "{}", e.message);
+    }
+    run("selection.set", &args, &mut m).unwrap();
+    assert_eq!(*m.selection(), want);
     // Another sequence's selection shows that sequence.
     run("selection.set", &[int("seq", song as i64)], &mut m).unwrap();
     assert_eq!(m.selected_seq(), Some(song));
@@ -790,7 +845,12 @@ fn the_new_reads_change_nothing() {
         .events
         .iter()
         .map(|e| e.id)
-        .find(|e| *e != event);
+        .find(|e| *e != event)
+        .expect("Song's first track has an event");
+    assert!(
+        !lanes.iter().any(|l| l.id == other_lane),
+        "Song's first track is not in Beat"
+    );
     let mut refusals = vec![
         ("sequence.show", vec![int("seq", 999_999)], "seq"),
         ("selection.set", vec![int("seq", 999_999)], "seq"),
@@ -810,23 +870,22 @@ fn the_new_reads_change_nothing() {
             "start",
         ),
     ];
-    if let Some(e) = foreign_event {
-        refusals.push((
-            "selection.set",
-            vec![int("seq", beat as i64), text("events", &e.to_string())],
-            "events",
-        ));
-    }
-    if !lanes.iter().any(|l| l.id == other_lane) {
-        refusals.push((
-            "selection.set",
-            vec![
-                int("seq", beat as i64),
-                text("lanes", &other_lane.to_string()),
-            ],
-            "lanes",
-        ));
-    }
+    refusals.push((
+        "selection.set",
+        vec![
+            int("seq", beat as i64),
+            text("events", &foreign_event.to_string()),
+        ],
+        "events",
+    ));
+    refusals.push((
+        "selection.set",
+        vec![
+            int("seq", beat as i64),
+            text("lanes", &other_lane.to_string()),
+        ],
+        "lanes",
+    ));
     for (id, args, name) in refusals {
         let e = run(id, &args, &mut m).unwrap_err();
         assert_eq!(

@@ -3343,6 +3343,12 @@ const WRITE_CONTROLLER_PARAMS: &[ParamSpec] = &[
         help: "The controller number, 0-127: required for cc, not given for the other kinds.",
     },
     ParamSpec {
+        name: "channel",
+        kind: ParamKind::Int { min: 1, max: 16 },
+        required: false,
+        help: "The MIDI channel, 1-16, as midi.notes reads it: the points go on it, and only its points of the kind are replaced. Leave it out to write on the track's channel and replace the kind's points on every channel.",
+    },
+    ParamSpec {
         name: "points",
         kind: ParamKind::Text,
         required: true,

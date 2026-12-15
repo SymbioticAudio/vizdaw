@@ -173,7 +173,11 @@ fn a_format_switched_off_is_neither_scanned_nor_offered_but_songs_keep_it() {
     wait_scan(&c);
     assert_eq!(c.rows().unwrap(), known, "nothing is forgotten");
     let listed = vizdaw_ffi::mixer_chores::co_producer_plugins(None).plugins;
-    assert!(listed.iter().all(|p| p.format == "built_in"), "{listed:?}");
+    // Listed (gap slice Task 19, M5) but not usable while its format is off.
+    assert!(
+        listed.iter().all(|p| p.format == "built_in" || !p.usable),
+        "{listed:?}"
+    );
 
     // A song with one: it loads and lives through undo and a duplicate.
     let gain = PluginRefRow {

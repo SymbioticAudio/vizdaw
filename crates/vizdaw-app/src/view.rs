@@ -591,6 +591,13 @@ pub(crate) fn run_show(
             ));
         }
     };
+    // The document keeps selections as sorted sets, so ask for them sorted.
+    let mut lanes = lanes;
+    lanes.sort_unstable();
+    lanes.dedup();
+    let mut events = events;
+    events.sort_unstable();
+    events.dedup();
     let want = SelectionRow {
         time_range: range,
         lanes: lanes.iter().map(|&lane| LaneRef { seq, lane }).collect(),

@@ -1622,14 +1622,20 @@ fn midi_notes_reads_kinds_channel_mute_and_per_note() {
         None,
     )
     .unwrap();
-    let points = |kind: &str, number: Option<i64>, points: &str| {
+    let on = |kind: &str, number: Option<i64>, channel: Option<i64>, points: &str| {
         let mut a = vec![text("kind", kind), text("points", points)];
         if let Some(n) = number {
             a.push(int("number", n));
         }
+        if let Some(c) = channel {
+            a.push(int("channel", c));
+        }
         at("midi.write_controller", a);
     };
+    let points = |kind: &str, number: Option<i64>, points: &str| on(kind, number, None, points);
     points("cc", Some(7), "0:100;7680:64");
+    // The same CC on channel 2 at the same ticks leaves channel 1's alone.
+    on("cc", Some(7), Some(2), "0:11;7680:22");
     points("bend", None, "0:-8192;7680:8191;15360:0");
     points("pressure", None, "3840:5");
     points("program", None, "0:12");
@@ -1702,14 +1708,20 @@ fn midi_notes_reads_kinds_channel_mute_and_per_note() {
         value,
         channel: 1,
     };
+    let two = |tick, value| ControllerRow {
+        channel: 2,
+        ..c(tick, "cc", Some(7), value)
+    };
     assert_eq!(
         row.controllers,
         [
             c(0, "cc", Some(7), 100),
+            two(0, 11),
             c(0, "bend", None, -8192),
             c(0, "program", None, 12),
             c(3840, "pressure", None, 5),
             c(7680, "cc", Some(7), 64),
+            two(7680, 22),
             c(7680, "bend", None, 8191),
             c(15_360, "bend", None, 0),
         ]
@@ -1719,14 +1731,14 @@ fn midi_notes_reads_kinds_channel_mute_and_per_note() {
         .co_producer_midi_read(seq, lane, None, None, kinds(&["cc"]))
         .unwrap();
     assert!(cc.notes.is_empty());
-    assert_eq!(cc.controllers.len(), 2);
+    assert_eq!(cc.controllers.len(), 4);
     assert!(cc.controllers.iter().all(|p| p.kind == "cc"));
     // A range reads events starting inside it.
     let part = s
         .co_producer_midi_read(seq, lane, Some(1), Some(15_360), all.clone())
         .unwrap();
     assert_eq!(part.notes.len(), 0);
-    assert_eq!(part.controllers.len(), 3);
+    assert_eq!(part.controllers.len(), 4);
     // The reads changed nothing.
     assert_eq!(s.debug_document_json(), json);
     let snap = s.snapshot().unwrap();
@@ -1741,19 +1753,29 @@ fn midi_notes_reads_kinds_channel_mute_and_per_note() {
 
     // Every read controller goes straight back into midi.write_controller,
     // and every read channel into midi.set_notes; the read is the same.
-    let mut groups: Vec<(String, Option<u8>, Vec<String>)> = Vec::new();
+    let mut groups: Vec<(String, Option<u8>, u8, Vec<String>)> = Vec::new();
     for p in &row.controllers {
         let entry = format!("{}:{}", p.tick, p.value);
         match groups
             .iter_mut()
-            .find(|(k, n, _)| *k == p.kind && *n == p.number)
+            .find(|(k, n, c, _)| *k == p.kind && *n == p.number && *c == p.channel)
         {
-            Some(g) => g.2.push(entry),
-            None => groups.push((p.kind.clone(), p.number, vec![entry])),
+            Some(g) => g.3.push(entry),
+            None => groups.push((p.kind.clone(), p.number, p.channel, vec![entry])),
         }
     }
-    for (kind, number, list) in &groups {
-        points(kind, number.map(i64::from), &list.join(";"));
+    assert!(
+        groups
+            .iter()
+            .any(|(k, n, c, _)| k == "cc" && *n == Some(7) && *c == 2)
+    );
+    for (kind, number, channel, list) in &groups {
+        on(
+            kind,
+            number.map(i64::from),
+            Some(i64::from(*channel)),
+            &list.join(";"),
+        );
     }
     for n in &row.notes {
         at(
@@ -1797,6 +1819,21 @@ fn midi_notes_reads_kinds_channel_mute_and_per_note() {
     assert_eq!(capped.notes.len(), 4000);
     assert_eq!(capped.controllers.len(), MAX_READ - 4000);
 
+    // A channel outside 1-16 is refused naming `channel`.
+    for c in [0, 17] {
+        let m = message(s.run_translated(
+            "midi.write_controller".into(),
+            vec![
+                id("seq", seq),
+                id("lane", lane),
+                text("kind", "cc"),
+                int("number", 7),
+                int("channel", c),
+                text("points", "0:1"),
+            ],
+        ));
+        assert!(m.contains("channel"), "{c}: {m}");
+    }
     // A bad kind is refused naming `kinds`.
     for bad in [
         kinds(&["poly"]),
