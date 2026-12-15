@@ -155,12 +155,17 @@ impl Session {
             self.send_mix_changes(&mut inner, &before);
             let snapshot = inner.snapshot_with(notes)?;
             drop(inner);
-            // A track's input or monitor claims the engine, as
-            // `Session::edit` has it (plan 5d-1 Ruling 16).
+            // A track's input, monitor or arm claims the engine, as
+            // `Session::edit` has it ([`crate::edit::claims_engine`]; plan
+            // 5d-1 Ruling 16).
             for seq in cmds.iter().filter_map(|c| match c {
-                Command::Lane(LaneCmd::SetInput { seq, .. } | LaneCmd::SetMonitor { seq, .. }) => {
-                    Some(*seq)
-                }
+                Command::Lane(
+                    LaneCmd::SetInput { seq, .. }
+                    | LaneCmd::SetMonitor { seq, .. }
+                    | LaneCmd::SetFlags {
+                        seq, arm: Some(_), ..
+                    },
+                ) => Some(*seq),
                 _ => None,
             }) {
                 self.claim_for_input(seq);

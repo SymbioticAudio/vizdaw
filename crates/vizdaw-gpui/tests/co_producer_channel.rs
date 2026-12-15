@@ -2198,14 +2198,13 @@ fn lane_toggles_run_without_a_preview(cx: &mut TestAppContext) {
         r.f.calls()
     );
 
-    // The rest of ui.* stays refused to Co-Producer.
-    for id in ["ui.view_mix", "ui.toggle_left"] {
-        assert_eq!(
-            err(r.run(cx, id, json!({}))).code,
-            ErrorCode::NotAllowed,
-            "{id}"
-        );
-    }
+    // The two view switches are reads for Co-Producer (Task 4); the rest
+    // of ui.* stays refused.
+    ok(r.run(cx, "ui.view_mix", json!({})));
+    assert_eq!(
+        err(r.run(cx, "ui.toggle_left", json!({}))).code,
+        ErrorCode::NotAllowed
+    );
 }
 
 /// `automation.set_shape` is creative: on Co-Producer's socket it runs only
