@@ -227,6 +227,9 @@ pub struct VcaRow {
     pub solo: bool,
     /// Its fader's automation mode: Off, Read, Touch or Latch.
     pub automation: crate::automation::AutomationModeRow,
+    /// Co-Producer made it (spec §8: it shows the Co-Producer mark).
+    #[uniffi(default)]
+    pub co_producer: bool,
 }
 
 /// A fader group (groups-vcas-transport Ruling 1).
@@ -544,6 +547,7 @@ pub fn snapshot(doc: &Document, version: u64, mut host: Option<&mut PluginHost>)
             mute: v.mute,
             solo: v.solo,
             automation: v.automation.into(),
+            co_producer: v.co_producer,
         })
         .collect();
     MixerSnapshot {

@@ -12,10 +12,11 @@ use gpui::{
     rgb, size,
 };
 use vizdaw_app::app_icon::AppIcon;
-use vizdaw_app::testing::{FakeSession, mixer_fake, takes_fake};
+use vizdaw_app::mixer::layout::StripLayout;
+use vizdaw_app::testing::{FakeSession, groups_fake, mixer_fake, takes_fake, vca_row};
 use vizdaw_app::{DocumentModel, DocumentStore};
 use vizdaw_gpui::co_producer_badge::{
-    EDGE_LABEL, EDGE_WIDTH, EXPLANATION, LABEL, PILL_TEXT, spoken,
+    COMPACT_WIDTH, EDGE_LABEL, EDGE_WIDTH, EXPLANATION, LABEL, spoken,
 };
 use vizdaw_gpui::registry::{DrawnIcon, Element};
 use vizdaw_gpui::{AppState, DocumentWindow, strip_palette};
@@ -113,7 +114,20 @@ fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
 
 const TOOLTIP: &str = "Made by Co-Producer\nCo-Producer can edit this track without asking; it asks before deleting anything. Choose Make Mine to take it over.";
 
-/// Spec §8 A and D: the header carries the edge down its left and the label.
+/// The left of the leftmost control under `row`, apart from `row` and its
+/// edge, from the row's own left.
+fn content_left(w: &mut Win, row: &Element) -> f32 {
+    let left = w
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.starts_with(&row.path) && e.path != row.path && e.label != EDGE_LABEL)
+        .map(|e| f32::from(e.bounds.left()))
+        .fold(f32::MAX, f32::min);
+    left - f32::from(row.bounds.left())
+}
+
+/// Spec §8 A and D: the header carries the edge down its left and a compact
+/// label in the name's box.
 #[gpui::test]
 fn a_co_producer_track_shows_the_edge_and_the_label(cx: &mut TestAppContext) {
     let mut w = setup(cx, takes_fake());
@@ -137,15 +151,26 @@ fn a_co_producer_track_shows_the_edge_and_the_label(cx: &mut TestAppContext) {
     assert_eq!(labels.len(), 1, "{labels:#?}");
     let label = &labels[0];
     assert!(label.path.starts_with(&groove.path));
-    assert!(
-        inside(label.bounds, groove.bounds),
-        "{label:?} in {groove:?}"
-    );
+    assert_eq!(f32::from(label.bounds.size.width), COMPACT_WIDTH);
+    assert_eq!(f32::from(label.bounds.size.height), 14.);
+    // It lies in the name's box (x 28 to 89, shifted past the edge), and
+    // the name keeps most of that box.
+    let shift = EDGE_WIDTH;
+    let name_left = groove.bounds.left() + px(28. + shift);
+    let name_right = name_left + px(61.);
+    assert!(label.bounds.left() >= name_left, "{label:?}");
+    assert!(label.bounds.right() <= name_right, "{label:?}");
+    let name_room = f32::from(label.bounds.left() - name_left);
+    assert!(name_room >= 30., "the name keeps {name_room} pt");
     assert_eq!(label.value.as_deref(), Some(TOOLTIP));
     assert_eq!(
         label.value.as_deref(),
         Some(format!("{LABEL}\n{EXPLANATION}").as_str())
     );
+    // The row's content starts right of the edge; another row's does not.
+    let (g, c) = (content_left(&mut w, &groove), content_left(&mut w, &chords));
+    assert_eq!(g - c, EDGE_WIDTH, "content {g} against {c}");
+    assert!(g >= EDGE_WIDTH);
 }
 
 /// The strip has the edge and the label, and its own colour bar stays.
@@ -163,11 +188,33 @@ fn a_co_producer_strip_has_the_edge_and_label_and_keeps_its_colour(cx: &mut Test
     assert_eq!(s.all("image", EDGE_LABEL).len(), 1);
     let label = s.element("image", &spoken());
     assert_eq!(label.value.as_deref(), Some(TOOLTIP));
+    // The label is the full pill, on the kind line under the name, which
+    // keeps the strip's whole inner width.
     let name = s.element("text", "Bus 1");
-    assert!(inside(label.bounds, name.bounds), "{label:?} {name:?}");
+    assert_eq!(
+        f64::from(f32::from(name.bounds.size.width)),
+        StripLayout::inner()
+    );
+    assert!(!inside(label.bounds, name.bounds), "{label:?} {name:?}");
+    assert!(
+        label.bounds.top() >= name.bounds.bottom(),
+        "{label:?} {name:?}"
+    );
+    let kind = s
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "text" && e.label != "Bus 1" && inside(label.bounds, e.bounds))
+        .expect("the kind line holds the pill");
     assert_eq!(label.bounds.size.height, px(14.));
-    // The edge runs down the strip's own left side.
-    assert!(edge.bounds.left() <= name.bounds.left());
+    // The full pill, with its text: wider than the icon-only one.
+    assert!(
+        f32::from(label.bounds.size.width) > 2. * COMPACT_WIDTH,
+        "{label:?}"
+    );
+    assert!(inside(label.bounds, kind.bounds));
+    // The edge is the column's left, down its whole height.
+    let column_left = name.bounds.left() - px(StripLayout::SIDE_PADDING as f32);
+    assert_eq!(edge.bounds.left(), column_left);
     assert!(edge.bounds.size.height > px(100.));
     // The colour bar keeps the strip's colour.
     let mut row = None;
@@ -239,6 +286,7 @@ fn the_mark_draws_in_every_theme(cx: &mut TestAppContext) {
     let mut w = setup(cx, takes_fake());
     w.fake.set_co_producer(3, 30, true);
     w.relanes();
+    let mut accents = std::collections::BTreeSet::new();
     for id in [
         "classic-light",
         "studio-dark",
@@ -249,6 +297,9 @@ fn the_mark_draws_in_every_theme(cx: &mut TestAppContext) {
     ] {
         w.app.update(&mut w.cx, |a, cx| a.set_theme(id, cx));
         w.cx.run_until_parked();
+        let shown = w.app.read_with(&w.cx, |a, _| a.theme_id().to_owned());
+        assert_eq!(shown, id, "the theme changed");
+        accents.insert(strip_palette::tokens().accent);
         assert_eq!(w.labels().len(), 1, "{id}");
         assert_eq!(w.edges().len(), 1, "{id}");
         // The pill's icon is on the label and in the theme's on-accent.
@@ -265,6 +316,10 @@ fn the_mark_draws_in_every_theme(cx: &mut TestAppContext) {
         let on = strip_palette::tokens().on_accent;
         assert_eq!(held[0].color, Hsla::from(rgb(on)), "{id}");
     }
+    assert!(
+        accents.len() >= 2,
+        "the accent follows the theme: {accents:?}"
+    );
 }
 
 /// The label holds its icon inside the pill, 10 × 10, in the on-accent
@@ -281,7 +336,6 @@ fn holds_its_icon(icons: &[DrawnIcon], label: &Element) {
     assert_eq!(held[0].bounds.size, size(px(10.), px(10.)));
     let on = strip_palette::tokens().on_accent;
     assert_eq!(held[0].color, Hsla::from(rgb(on)));
-    assert!(!PILL_TEXT.is_empty());
 }
 
 #[gpui::test]
@@ -305,4 +359,30 @@ fn the_label_draws_the_icon(cx: &mut TestAppContext) {
         .read_with(&s.cx, |v, _| v.registry().borrow().icons().to_vec())
         .unwrap();
     holds_its_icon(&icons, &label);
+}
+
+/// A VCA's column carries the edge and the full pill on its kind line.
+#[gpui::test]
+fn a_co_producer_vca_has_the_edge_and_label(cx: &mut TestAppContext) {
+    let f = groups_fake(vec![vca_row(9, "Drums", &[2, 3], -3.0)], vec![]);
+    f.set_vca_co_producer(9, true);
+    let mut s = mixer_support::setup(cx, f);
+    let edge = s.element("image", EDGE_LABEL);
+    assert_eq!(f32::from(edge.bounds.size.width), EDGE_WIDTH);
+    let label = s.element("image", &spoken());
+    assert_eq!(label.value.as_deref(), Some(TOOLTIP));
+    let name = s.element("text", "VCA Drums");
+    assert_eq!(
+        f64::from(f32::from(name.bounds.size.width)),
+        StripLayout::inner()
+    );
+    let kind = s.element("text", "VCA \u{b7} 2 members");
+    assert!(inside(label.bounds, kind.bounds), "{label:?} {kind:?}");
+    assert!(f32::from(label.bounds.size.width) > 2. * COMPACT_WIDTH);
+    assert_eq!(
+        edge.bounds.left(),
+        name.bounds.left() - px(StripLayout::SIDE_PADDING as f32)
+    );
+    // The other strips carry none.
+    assert_eq!(s.all("image", EDGE_LABEL).len(), 1);
 }

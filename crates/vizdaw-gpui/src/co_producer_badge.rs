@@ -3,6 +3,7 @@
 //! on an accent-filled pill, whose tooltip and screen-reader name explain
 //! it. Every colour is the theme's accent.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, Styled, div, px, rgb,
 };
@@ -24,6 +25,9 @@ pub const EDGE_WIDTH: f32 = 4.0;
 /// What the edge is recorded as.
 pub const EDGE_LABEL: &str = "Co-Producer edge";
 
+/// The compact label's width, in points.
+pub const COMPACT_WIDTH: f32 = 18.;
+
 /// The icon's side on the pill, in points.
 const ICON_SIDE: f32 = 10.;
 
@@ -35,6 +39,16 @@ pub fn spoken() -> String {
 /// The label: the icon and [`PILL_TEXT`] on an accent pill, with the
 /// explanation as its tooltip.
 pub fn label(scope: &mut RegistryScope) -> AnyElement {
+    pill(scope, false)
+}
+
+/// The label for a narrow place (a track header): the icon alone on an
+/// [`COMPACT_WIDTH`]-wide accent pill; same tooltip and name.
+pub fn compact_label(scope: &mut RegistryScope) -> AnyElement {
+    pill(scope, true)
+}
+
+fn pill(scope: &mut RegistryScope, compact: bool) -> AnyElement {
     let t = strip_palette::tokens();
     let help = format!("{LABEL}\n{EXPLANATION}");
     let id = ElementId::Name(format!("co-producer-label:{:?}", scope.path()).into());
@@ -44,16 +58,18 @@ pub fn label(scope: &mut RegistryScope) -> AnyElement {
         .flex_none()
         .flex()
         .items_center()
+        .justify_center()
         .gap(px(3.))
         .h(px(14.))
-        .px(px(6.))
         .rounded(px(7.))
         .bg(rgb(t.accent))
         .text_color(rgb(t.on_accent))
         .text_size(px(9.))
         .whitespace_nowrap()
+        .when(compact, |d| d.w(px(COMPACT_WIDTH)))
+        .when(!compact, |d| d.px(px(6.)))
         .child(icon(scope, AppIcon::CoProducerBadge, ICON_SIDE))
-        .child(PILL_TEXT)
+        .when(!compact, |d| d.child(PILL_TEXT))
         .child(scope.control_with("image", &spoken(), true, Some(&help), false));
     with_help(pill, help).into_any_element()
 }

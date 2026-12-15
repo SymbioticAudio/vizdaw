@@ -1186,7 +1186,8 @@ impl TrackHeaders {
                 .gap(px(4.))
                 .overflow_hidden()
                 .type_size(ty.name)
-                // The name gives the label its room.
+                // The compact label takes its own width; the name keeps
+                // the rest.
                 .child(
                     div()
                         .flex_1()
@@ -1198,7 +1199,7 @@ impl TrackHeaders {
                 )
                 .children(
                     lane.co_producer
-                        .then(|| crate::co_producer_badge::label(&mut rs)),
+                        .then(|| crate::co_producer_badge::compact_label(&mut rs)),
                 )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     let m = e.modifiers();
@@ -1329,7 +1330,7 @@ impl TrackHeaders {
                 })),
             AUTOMATION_HELP,
         );
-        let mut row = div()
+        let row = div()
             .id(("track-row", id))
             .relative()
             .w_full()
@@ -1343,7 +1344,19 @@ impl TrackHeaders {
                     SELECTED_ALPHA,
                 ))
             })
-            .child(rs.this("button", &row_label(lane, input), true))
+            .child(rs.this("button", &row_label(lane, input), true));
+        // A Co-Producer row's content starts right of the edge.
+        let shift = if lane.co_producer {
+            crate::co_producer_badge::EDGE_WIDTH
+        } else {
+            0.
+        };
+        let mut inner = div()
+            .absolute()
+            .left(px(shift))
+            .top_0()
+            .w(px(WIDTH - shift))
+            .h_full()
             .children(bar.map(|b| {
                 let (x, y, w, h) = BAR;
                 at((x, y, w, (ROW_HEIGHT - h).max(0.))).bg(tokens().resolve(b))
@@ -1397,10 +1410,10 @@ impl TrackHeaders {
             .child(routing)
             .child(input_row);
         if let Some(m) = input.meter.filter(|_| shows_meter(ROW_HEIGHT)) {
-            row = row.children(meter(lane, &m, ROW_HEIGHT, &mut rs));
+            inner = inner.children(meter(lane, &m, ROW_HEIGHT, &mut rs));
         }
         // Last, so the row's other children keep their order in the tree.
-        let row = row.child(automation).children(
+        let row = row.child(inner.child(automation)).children(
             lane.co_producer
                 .then(|| crate::co_producer_badge::edge(&mut rs)),
         );

@@ -875,6 +875,13 @@ impl FakeSession {
         }
     }
 
+    /// Marks VCA `vca` as Co-Producer's (or not).
+    pub fn set_vca_co_producer(&self, vca: u64, on: bool) {
+        if let Some(v) = self.st().mixer.vcas.iter_mut().find(|v| v.id == vca) {
+            v.co_producer = on;
+        }
+    }
+
     /// Sequence `seq`'s lanes as the session holds them now.
     pub fn lanes_of(&self, seq: u64) -> Vec<LaneRow> {
         self.st().lanes.get(&seq).cloned().unwrap_or_default()
@@ -5895,6 +5902,7 @@ pub fn vca_row(id: u64, name: &str, members: &[u64], db: f64) -> VcaRow {
         mute: false,
         solo: false,
         automation: AutomationModeRow::Read,
+        co_producer: false,
     }
 }
 
