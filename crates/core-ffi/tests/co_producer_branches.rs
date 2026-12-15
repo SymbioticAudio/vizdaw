@@ -70,6 +70,14 @@ fn convert(media: u64) -> Vec<PlannedRow> {
     planned("media.convert", vec![int("media", media)])
 }
 
+/// An absolute path on every platform (`/tmp/...` is not absolute on Windows).
+fn abs(name: &str) -> String {
+    std::env::temp_dir()
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn relink(media: u64, path: &str) -> Vec<PlannedRow> {
     planned(
         "media.relink",
@@ -207,7 +215,7 @@ fn branches_say_what_the_apply_will_do() {
             )],
         ),
         (
-            relink(fx.own_media, "/tmp/take two.wav"),
+            relink(fx.own_media, &abs("take two.wav")),
             vec![pair("Media \"loop\"", "relinked to take two.wav")],
         ),
         (
@@ -287,7 +295,10 @@ fn branches_refuse_hostile_input() {
     let before = s.debug_document_json();
     let cases: Vec<(Vec<PlannedRow>, &str)> = vec![
         (convert(999_999), "`media` names no media item"),
-        (relink(999_999, "/tmp/a.wav"), "`media` names no media item"),
+        (
+            relink(999_999, &abs("a.wav")),
+            "`media` names no media item",
+        ),
         (normalize(&[999_999], "-1"), "`events`"),
         (normalize(&[fx.own_region], "-97"), "`peak_db`"),
         (normalize(&[fx.own_region], "loud"), "`peak_db`"),
@@ -371,7 +382,7 @@ fn partly_named_branch_forms_are_refused() {
             "pass `path`",
         ),
         (
-            planned("media.relink", vec![text("path", "/tmp/a.wav")]),
+            planned("media.relink", vec![text("path", &abs("a.wav"))]),
             "name the media item's `media` and the file's `path`",
         ),
         (
