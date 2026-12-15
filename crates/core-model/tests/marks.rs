@@ -558,3 +558,65 @@ fn an_unmarked_song_skips_the_settling() {
     );
     assert!(!strip_of(&h2, strip).co_producer);
 }
+
+fn duplicate_lane(h: &mut History, lane: LaneId) -> LaneId {
+    created_lane(&exec(
+        h,
+        Command::Lane(LaneCmd::Duplicate { seq: SEQ, lane }),
+    ))
+}
+
+#[test]
+fn an_acting_duplicate_of_a_composers_track_stays_the_composers() {
+    let mut h = fixture();
+    let copy = acting(&mut h, |h| duplicate_lane(h, LaneId(0)));
+    let l = lane_of(&h, copy);
+    assert!(!l.co_producer);
+    assert!(!l.name.ends_with(SUFFIX), "{}", l.name);
+    assert_eq!(l.name, "Audio 1 copy");
+}
+
+#[test]
+fn an_acting_duplicate_of_an_own_track_is_its_own() {
+    let mut h = fixture();
+    let (own, _) = acting(&mut h, new_audio_track);
+    let copy = acting(&mut h, |h| duplicate_lane(h, own));
+    let l = lane_of(&h, copy);
+    assert!(l.co_producer);
+    assert!(l.name.ends_with(SUFFIX), "{}", l.name);
+}
+
+#[test]
+fn a_duplicated_sequence_keeps_each_lanes_owner() {
+    let mut h = fixture();
+    let (own, _) = acting(&mut h, new_audio_track);
+    let r = acting(&mut h, |h| {
+        exec(h, Command::Sequence(SequenceCmd::Duplicate { seq: SEQ }))
+    });
+    let seq = r
+        .created
+        .iter()
+        .find_map(|i| match i {
+            AnyId::Seq(s) => Some(*s),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(r.copied.len(), 2, "{r:?}");
+    let copy_of = |src: LaneId| {
+        let id = r
+            .copied
+            .iter()
+            .find_map(|(s, c)| match (s, c) {
+                (AnyId::Lane(s), AnyId::Lane(c)) if *s == src => Some(*c),
+                _ => None,
+            })
+            .unwrap();
+        h.doc().lane(seq, id).unwrap().clone()
+    };
+    let hand = copy_of(LaneId(0));
+    assert!(!hand.co_producer);
+    assert_eq!(hand.name, "Audio 1");
+    let mine = copy_of(own);
+    assert!(mine.co_producer);
+    assert!(mine.name.ends_with(SUFFIX), "{}", mine.name);
+}

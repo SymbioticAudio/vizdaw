@@ -185,3 +185,27 @@ fn the_named_rules_are_carried_over() {
         ]
     );
 }
+
+#[test]
+fn editing_a_copy_of_the_composers_track_asks() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let before: Vec<u64> = s.lanes(fx.seq).unwrap().iter().map(|l| l.id).collect();
+    s.co_producer_begin("a copy".into()).unwrap();
+    s.co_producer_enter("2026-12-14 13-00".into()).unwrap();
+    s.duplicate_track(fx.seq, fx.composers_midi).unwrap();
+    s.co_producer_leave();
+    s.co_producer_end().unwrap();
+    let copy = s
+        .lanes(fx.seq)
+        .unwrap()
+        .into_iter()
+        .find(|l| !before.contains(&l.id))
+        .expect("the copy");
+    assert!(
+        !copy.co_producer,
+        "a copy of the composer's track stays theirs"
+    );
+    let p = preview(&s, transpose(fx.seq, copy.id, 2));
+    assert!(asks_all(&p), "{p:?}");
+}

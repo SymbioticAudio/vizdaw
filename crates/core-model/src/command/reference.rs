@@ -369,7 +369,7 @@ pub(crate) fn apply(
         ReferenceCmd::MakePrivateCopy { event } => {
             let target = target_of(d, *event)?;
             let name = format!("{} (copy)", d.sequence(target)?.name);
-            let copy = clone_sequence(d, target, name)?;
+            let copy = clone_sequence(d, target, name, r)?;
             r.created.push(AnyId::Seq(copy));
             r.created
                 .extend(d.sequence(copy)?.lanes.iter().map(|l| AnyId::Lane(l.id)));

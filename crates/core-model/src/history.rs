@@ -490,7 +490,12 @@ impl History {
                 applied.report.warnings.push(note.clone());
             }
         }
-        crate::marks::settle(&self.present.doc, &mut applied.doc, self.acting);
+        crate::marks::settle(
+            &self.present.doc,
+            &mut applied.doc,
+            self.acting,
+            &applied.report.copied,
+        );
         // Only a select-and-modify is remembered for Modify Again: a
         // `ModifyNotes` (plan 8c Ruling 2) leaves it, and the selection,
         // as they were.
@@ -574,7 +579,12 @@ impl History {
             cmd,
         )?;
         // Never acting here (see above).
-        crate::marks::settle(&self.present.doc, &mut applied.doc, false);
+        crate::marks::settle(
+            &self.present.doc,
+            &mut applied.doc,
+            false,
+            &applied.report.copied,
+        );
         if applied.doc != self.present.doc {
             self.present.doc = applied.doc;
             self.present.at = Timestamp::now();

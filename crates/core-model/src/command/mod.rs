@@ -49,6 +49,9 @@ pub struct Report {
     /// IDs that kept their identity but moved (to another lane or
     /// sequence).
     pub moved: Vec<AnyId>,
+    /// (source, copy) for each lane and strip a command copies: the copy
+    /// keeps its source's `co_producer` flag ([`crate::marks::settle`]).
+    pub copied: Vec<(AnyId, AnyId)>,
     /// Non-fatal notes for the user.
     pub warnings: Vec<String>,
     /// The warnings that are about one event (a crossfade settled), each
