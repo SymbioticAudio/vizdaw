@@ -2326,7 +2326,7 @@ const DRUM_RENAME_ROW_PARAMS: &[ParamSpec] = &[
         name: "name",
         kind: ParamKind::Text,
         required: true,
-        help: "The row's new name: 1 to 64 characters, no control characters.",
+        help: "The row's new name: not empty, no control or zero-width characters.",
     },
 ];
 

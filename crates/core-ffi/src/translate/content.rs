@@ -47,7 +47,7 @@ fn row_of(
     Ok((seq, lane, row))
 }
 
-/// A row's name, by the track rename rule.
+/// A row's or take's name, by the track rename rule.
 fn row_name(id: &str, name: &str) -> Result<String, VizError> {
     valid_name(name).map(str::to_owned).ok_or_else(|| {
         model(format!(

@@ -3,7 +3,7 @@
 
 use core_model::automation::{AutomationTarget, SendIndex};
 use core_model::command::{
-    AudioCmd, AutomationWrite, Command, EventCmd, LaneCmd, MediaCmd, MixerCmd, RoutingCmd,
+    AudioCmd, AutomationWrite, Command, DrumCmd, EventCmd, LaneCmd, MediaCmd, MixerCmd, RoutingCmd,
     SequenceCmd, apply,
 };
 use core_model::diff::{ChangeItem, MAX_PARTS, bar_of, describe, describe_with, instrument_strip};
@@ -191,6 +191,61 @@ fn a_removed_track_says_what_it_held() {
             item("Track 1, Kick", "deleted, with 2 regions and 1 note"),
             item("Strip Audio 1", "deleted"),
         ]
+    );
+}
+
+#[test]
+fn drum_rows_and_takes_are_worded_with_what_goes() {
+    let d = song();
+    let kick = LaneId(0);
+    let drum = |d: &Document, c: DrumCmd| run(d, Command::Drum(c));
+    let d = drum(
+        &d,
+        DrumCmd::MarkDrumLane {
+            seq: SeqId(0),
+            lane: kick,
+            drum: true,
+        },
+    );
+    let d = drum(
+        &d,
+        DrumCmd::AddRow {
+            seq: SeqId(0),
+            lane: kick,
+            name: "Kick".into(),
+            note: 60,
+            dest: None,
+        },
+    );
+    let row = d.lane(SeqId(0), kick).unwrap().drum.as_ref().unwrap().rows[0].id;
+    let with_notes = notes(&d, kick.0, 3);
+    let gone = drum(
+        &with_notes,
+        DrumCmd::RemoveRow {
+            seq: SeqId(0),
+            lane: kick,
+            row,
+        },
+    );
+    assert_eq!(
+        describe(&with_notes, &gone),
+        vec![item(
+            "Track 1, Kick",
+            "drum row \"Kick\" removed, with 3 notes"
+        )]
+    );
+    // No notes: only the row.
+    let gone = drum(
+        &d,
+        DrumCmd::RemoveRow {
+            seq: SeqId(0),
+            lane: kick,
+            row,
+        },
+    );
+    assert_eq!(
+        describe(&d, &gone),
+        vec![item("Track 1, Kick", "drum row \"Kick\" removed")]
     );
 }
 

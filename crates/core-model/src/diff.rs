@@ -522,15 +522,24 @@ fn rows_and_takes(after: &Sequence, old: &Lane, new: &Lane) -> (Vec<String>, boo
                     .flat_map(|d| d.rows.iter())
                     .any(|r| r.id == o.id)
         });
-        parts.push(format!(
-            "{} {}",
-            drum_row(&o.name),
-            if moved {
-                "moved to its own track"
-            } else {
-                "removed"
-            }
-        ));
+        // The row's notes go with it, in every take.
+        let notes = old
+            .takes
+            .iter()
+            .flat_map(|t| t.events.values())
+            .filter(|e| matches!(e.body, EventBody::Note { pitch, .. } if o.matches(pitch, e.dest)))
+            .count();
+        parts.push(if moved {
+            format!("{} moved to its own track", drum_row(&o.name))
+        } else if notes == 0 {
+            format!("{} removed", drum_row(&o.name))
+        } else {
+            format!(
+                "{} removed, with {}",
+                drum_row(&o.name),
+                count(notes, "note", "notes")
+            )
+        });
     }
     // Deleting the playing take moves play on by itself: that is not a
     // choice.
