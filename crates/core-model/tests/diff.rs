@@ -719,6 +719,99 @@ fn note_changes_are_items() {
     );
 }
 
+/// Gap slice Task 8: a note's mute and channel are named, and controller
+/// points added and removed are counted by kind.
+#[test]
+fn note_mutes_channels_and_controller_points_are_parts() {
+    let d = bass_song();
+    let ids = bass_notes(&d);
+    let muted = run(
+        &d,
+        Command::Event(EventCmd::SetMute {
+            events: ids.clone(),
+            mute: true,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &muted),
+        vec![item("Track 2, Bass", "4 notes changed (mute)")]
+    );
+    let moved = run(
+        &d,
+        Command::Event(EventCmd::SetGroupChannel {
+            events: vec![ids[0]],
+            group_channel: Some((0, 9)),
+        }),
+    );
+    assert_eq!(
+        describe(&d, &moved),
+        vec![item("Track 2, Bass", "1 note changed (channel)")]
+    );
+    let cc = |index: u8, ticks: &[i64]| -> Vec<EventSpec> {
+        ticks
+            .iter()
+            .map(|t| {
+                EventSpec::new(
+                    Tick(*t),
+                    EventBody::Cc {
+                        index,
+                        value: 1 << 31,
+                    },
+                )
+            })
+            .collect()
+    };
+    let insert = |d: &Document, events: Vec<EventSpec>| {
+        run(
+            d,
+            Command::Event(EventCmd::Insert {
+                seq: SeqId(0),
+                lane: LaneId(1),
+                events,
+            }),
+        )
+    };
+    let eight = insert(&d, cc(1, &[0, 1, 2, 3, 4, 5, 6, 7]));
+    assert_eq!(
+        describe(&d, &eight),
+        vec![item("Track 2, Bass", "8 controller points added (CC 1)")]
+    );
+    // Three CC 1 points out, one in, and one of each other kind.
+    let old: Vec<core_model::ids::EventId> = eight
+        .lane(SeqId(0), LaneId(1))
+        .unwrap()
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .filter(|e| matches!(e.body, EventBody::Cc { .. }) && e.tick < Tick(3))
+        .map(|e| e.id)
+        .collect();
+    let replaced = run(&eight, Command::Event(EventCmd::Delete { events: old }));
+    let mut more = cc(1, &[0]);
+    more.extend([
+        EventSpec::new(Tick(0), EventBody::PitchBend { value: 0 }),
+        EventSpec::new(Tick(0), EventBody::ChannelPressure { value: 0 }),
+        EventSpec::new(
+            Tick(0),
+            EventBody::Program {
+                program: 1,
+                bank: None,
+            },
+        ),
+    ]);
+    let replaced = insert(&replaced, more);
+    assert_eq!(
+        describe(&eight, &replaced),
+        vec![item(
+            "Track 2, Bass",
+            "3 controller points removed (CC 1), 1 controller point added (CC 1), \
+             1 controller point added (pitch bend), 1 controller point added (pressure), \
+             1 controller point added (program)"
+        )]
+    );
+}
+
 fn with_markers(d: &Document, markers: &[(i64, &str)]) -> Document {
     run(
         d,

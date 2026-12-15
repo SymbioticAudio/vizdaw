@@ -423,6 +423,8 @@ fn tracks(
         if !changed.is_empty() {
             parts.push(changed);
         }
+        // Controller points added and removed, by kind (gap slice Task 8).
+        parts.extend(changed_controllers(old, l));
         // A region's gain, name, place, trim, split and fade lengths,
         // each named by the region (gap slice Task 7).
         parts.extend(changed_regions(docs, after, old, l));
@@ -508,11 +510,12 @@ fn notes(l: &Lane) -> BTreeMap<EventId, &Event> {
 
 /// Ruling 5: "N notes changed (start, pitch, velocity, length)" for the
 /// notes of both versions whose values differ, naming only the values
-/// that do; empty when none differ.
+/// that do (gap slice Task 8 adds mute and channel); empty when none
+/// differ.
 fn changed_notes(before: &Lane, after: &Lane) -> String {
     let after_notes = notes(after);
     let mut n = 0;
-    let mut what = [false; 4];
+    let mut what = [false; 6];
     for (id, b) in notes(before) {
         let Some(a) = after_notes.get(&id) else {
             continue;
@@ -534,7 +537,14 @@ fn changed_notes(before: &Lane, after: &Lane) -> String {
         else {
             continue;
         };
-        let diffs = [b.tick != a.tick, p0 != p1, v0 != v1, d0 != d1];
+        let diffs = [
+            b.tick != a.tick,
+            p0 != p1,
+            v0 != v1,
+            d0 != d1,
+            b.mute != a.mute,
+            b.group_channel != a.group_channel,
+        ];
         if diffs.iter().any(|d| *d) {
             n += 1;
             for (w, d) in what.iter_mut().zip(diffs) {
@@ -545,7 +555,7 @@ fn changed_notes(before: &Lane, after: &Lane) -> String {
     if n == 0 {
         return String::new();
     }
-    let names: Vec<&str> = ["start", "pitch", "velocity", "length"]
+    let names: Vec<&str> = ["start", "pitch", "velocity", "length", "mute", "channel"]
         .into_iter()
         .zip(what)
         .filter_map(|(name, d)| d.then_some(name))
@@ -555,6 +565,73 @@ fn changed_notes(before: &Lane, after: &Lane) -> String {
         count(n, "note", "notes"),
         names.join(", ")
     )
+}
+
+/// A controller point's kind, as the sheet names it (gap slice Task 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Controller {
+    Cc(u8),
+    Bend,
+    Pressure,
+    Program,
+}
+
+impl Controller {
+    fn of(body: &EventBody) -> Option<Controller> {
+        match body {
+            EventBody::Cc { index, .. } => Some(Controller::Cc(*index)),
+            EventBody::PitchBend { .. } => Some(Controller::Bend),
+            EventBody::ChannelPressure { .. } => Some(Controller::Pressure),
+            EventBody::Program { .. } => Some(Controller::Program),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Controller::Cc(n) => format!("CC {n}"),
+            Controller::Bend => "pitch bend".into(),
+            Controller::Pressure => "pressure".into(),
+            Controller::Program => "program".into(),
+        }
+    }
+}
+
+/// A lane's controller points over all its takes, by ID.
+fn controllers(l: &Lane) -> BTreeMap<EventId, Controller> {
+    l.takes
+        .iter()
+        .flat_map(|t| t.events.values())
+        .filter_map(|e| Controller::of(&e.body).map(|k| (e.id, k)))
+        .collect()
+}
+
+/// "N controller points removed (CC 1)" and "N controller points added
+/// (CC 1)" for each kind whose points came or went, removals first.
+fn changed_controllers(before: &Lane, after: &Lane) -> Vec<String> {
+    let (b, a) = (controllers(before), controllers(after));
+    let mut counts: BTreeMap<Controller, (usize, usize)> = BTreeMap::new();
+    for (id, k) in &b {
+        if !a.contains_key(id) {
+            counts.entry(*k).or_default().0 += 1;
+        }
+    }
+    for (id, k) in &a {
+        if !b.contains_key(id) {
+            counts.entry(*k).or_default().1 += 1;
+        }
+    }
+    let mut parts = Vec::new();
+    for (k, (removed, added)) in counts {
+        let points = |n| count(n, "controller point", "controller points");
+        if removed > 0 {
+            parts.push(format!("{} removed ({})", points(removed), k.name()));
+        }
+        if added > 0 {
+            parts.push(format!("{} added ({})", points(added), k.name()));
+        }
+    }
+    parts
 }
 
 fn marker(i: usize, m: &Marker) -> String {
@@ -1637,7 +1714,9 @@ fn automation_parts(
 /// region's edits by the region's name, else its media's (`region "Gtr"
 /// gain 0.0 dB → −3.0 dB`, `renamed to "Lead"`, `moved to 5.1.0`,
 /// `trimmed`, `split at 3.1.0`, `fade in 0 ms → 10 ms`, `deleted`) after
-/// its region count (gap slice Task 7); a Built-in Synth
+/// its region count (gap slice Task 7), and its controller points added
+/// and removed by kind after the note changes (`8 controller points added
+/// (CC 1)`, gap slice Task 8); a Built-in Synth
 /// whose sound changed is one "Built-in Synth" / "sound Piano → Pad" item
 /// after the strips (plan 8e Task 6b).
 pub fn describe(before: &Document, after: &Document) -> Vec<ChangeItem> {

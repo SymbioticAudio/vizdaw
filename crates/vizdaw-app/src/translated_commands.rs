@@ -28,6 +28,11 @@ pub const IDS: &[&str] = &[
     "region.split",
     "region.delete",
     "region.set_fades",
+    "midi.write_notes",
+    "midi.delete_notes",
+    "midi.move_notes",
+    "midi.set_notes",
+    "midi.write_controller",
 ];
 
 /// Runs `id` with the channel's `args` as one undo step through the

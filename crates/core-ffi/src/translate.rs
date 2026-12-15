@@ -14,6 +14,7 @@
 pub(crate) mod args;
 pub(crate) mod basic;
 pub(crate) mod lanes;
+pub(crate) mod midi;
 pub(crate) mod regions;
 
 use crate::error::VizError;
@@ -138,6 +139,12 @@ pub const TABLE: &[Entry] = &[
     entry_of("region.split", regions::split),
     entry_of("region.delete", regions::delete),
     entry_of("region.set_fades", regions::set_fades),
+    entry_of("midi.write_notes", midi::write_notes),
+    entry_of("midi.delete_notes", midi::delete_notes),
+    entry_of("midi.move_notes", midi::move_notes),
+    entry_of("midi.set_notes", midi::set_notes),
+    entry_of("midi.write_controller", midi::write_controller),
+    entry_of("file.import_midi", midi::import_onto_track),
 ];
 
 /// The table's row for `id`.

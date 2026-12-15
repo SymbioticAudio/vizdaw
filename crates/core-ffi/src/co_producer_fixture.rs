@@ -52,6 +52,42 @@ pub struct Fixture {
     /// Co-Producer's second audio track, empty (gap slice Task 7: a region
     /// moves onto it).
     pub own_audio_2: u64,
+    /// A Standard MIDI File of two notes, C4 then E4, a quarter each from
+    /// its start (gap slice Task 8: `file.import_midi` onto a track).
+    pub midi_file: String,
+}
+
+/// [`Fixture::midi_file`]'s bytes: type 0, 480 per quarter, C4 at 0 and E4
+/// at a quarter, each a quarter long.
+const MIDI_FILE: &[u8] = &[
+    b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0, // header
+    b'M', b'T', b'r', b'k', 0, 0, 0, 22, // one track of 22 bytes
+    0x00, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 64, // C4
+    0x00, 0x90, 64, 100, 0x83, 0x60, 0x80, 64, 64, // E4
+    0x00, 0xFF, 0x2F, 0x00, // end of track
+];
+
+/// Writes [`MIDI_FILE`] where every fixture of this process finds it (the
+/// same bytes each time, renamed into place): its path.
+fn write_midi_file() -> Result<String, VizError> {
+    let dir = std::env::temp_dir();
+    let path = dir.join(format!(
+        "vizdaw-co-producer-fixture-{}.mid",
+        std::process::id()
+    ));
+    let partial = dir.join(format!(
+        "vizdaw-co-producer-fixture-{}-{:?}.mid.partial",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let io = |e: std::io::Error| VizError::Io {
+        message: e.to_string(),
+    };
+    std::fs::write(&partial, MIDI_FILE).map_err(io)?;
+    std::fs::rename(&partial, &path).map_err(io)?;
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| bad("the fixture's MIDI file has no text path"))
 }
 
 /// The stamp the fixture's request enters with.
@@ -345,6 +381,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         .find(|l| l.id == own_midi)
         .and_then(|l| l.midi_dest)
         .ok_or_else(|| bad("Co-Producer's instrument track plays nothing"))?;
+    let midi_file = write_midi_file()?;
     Ok((
         s,
         Fixture {
@@ -363,6 +400,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_group,
             own_vca,
             own_audio_2,
+            midi_file,
         },
     ))
 }
@@ -634,5 +672,52 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             "region.set_fades",
             vec![region, int("fade_in_ms", 10), int("fade_out_ms", 0)],
         ),
+        one("midi.write_notes", {
+            let mut a = track(fx.own_midi);
+            a.push(text("notes", &format!("0:72:{Q}:100;{Q}:74:{Q}:90")));
+            a
+        }),
+        one("midi.delete_notes", {
+            let mut a = track(fx.own_midi);
+            a.extend([int("start", 0), int("end", 2 * Q as u64)]);
+            a
+        }),
+        one("midi.move_notes", {
+            let mut a = track(fx.own_midi);
+            a.extend([
+                int("start", 0),
+                int("end", 4 * Q as u64),
+                int("ticks", 960),
+                int("semitones", 2),
+            ]);
+            a
+        }),
+        one("midi.set_notes", {
+            let mut a = track(fx.own_midi);
+            a.extend([
+                int("start", 0),
+                int("end", 4 * Q as u64),
+                int("velocity", 90),
+                int("length", 960),
+                flag("mute", true),
+                int("channel", 2),
+            ]);
+            a
+        }),
+        one("midi.write_controller", {
+            let mut a = track(fx.own_midi);
+            a.extend([
+                text("kind", "cc"),
+                int("number", 1),
+                text("points", &format!("0:0;{Q}:64;{}:127", 2 * Q)),
+            ]);
+            a
+        }),
+        one("file.import_midi", {
+            let mut a = vec![text("path", &fx.midi_file)];
+            a.extend(track(fx.own_midi));
+            a.push(int("tick", 4 * Q as u64));
+            a
+        }),
     ]
 }

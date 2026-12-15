@@ -492,3 +492,96 @@ fn selection_between_preview_and_apply_changes_nothing(cx: &mut TestAppContext) 
         );
     }
 }
+
+/// The ticks of the notes on track `lane`, in order.
+fn note_ticks(p: &Parity, lane: u64) -> Vec<i64> {
+    p.session
+        .lane_events(p.fx.seq, lane)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|e| e.kind == EventKindRow::Note)
+        .map(|e| e.tick)
+        .collect()
+}
+
+/// Gap slice Task 8: `midi.move_notes` names its track and range, so the
+/// composer selecting other notes between the preview and the apply moves
+/// nothing else.
+#[gpui::test]
+fn note_moves_ignore_the_selection_between_preview_and_apply(cx: &mut TestAppContext) {
+    let p = parity(cx);
+    let fx = p.fx.clone();
+    let plan = json!([{
+        "id": "midi.move_notes",
+        "params": {
+            "seq": fx.seq, "lane": fx.own_midi, "start": 0, "end": 61_440, "ticks": 960,
+        },
+    }]);
+    let (own_before, composers_before) = (
+        note_ticks(&p, fx.own_midi),
+        note_ticks(&p, fx.composers_midi),
+    );
+    let previewed = p
+        .session
+        .debug_preview_document_json(rows_of(&plan))
+        .unwrap();
+    let preview = ok(p.call(cx, "co_producer.preview", json!({ "commands": plan })));
+    // The composer selects the notes of their own track.
+    let composers_notes: Vec<u64> = p
+        .session
+        .lane_events(fx.seq, fx.composers_midi)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|e| e.kind == EventKindRow::Note)
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(composers_notes.len(), 4);
+    let selection = SelectionRow {
+        time_range: None,
+        lanes: vec![LaneRef {
+            seq: fx.seq,
+            lane: fx.composers_midi,
+        }],
+        events: composers_notes,
+    };
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |s, _| {
+            s.store
+                .with_document(p.doc, |d, _| d.set_selection(selection.clone()))
+                .expect("the document")
+        })
+    });
+    cx.run_until_parked();
+    let t = p.send(
+        cx,
+        "co_producer.apply",
+        json!({ "token": preview["token"], "commands": plan }),
+    );
+    if p.co.reply_to(t).is_none() && p.sheet_open(cx) {
+        ok(p.dev_call(
+            cx,
+            "command.run",
+            json!({ "id": "settings.co_producer_answer", "params": { "allow": true } }),
+        ));
+        cx.update(|cx| co_producer::pump(&p.co, cx));
+        cx.run_until_parked();
+    }
+    ok(p.co.reply_to(t).expect("the apply was answered"));
+    let applied = p.session.debug_document_json();
+    if applied != previewed {
+        let (a, b): (Value, Value) = (
+            serde_json::from_str(&previewed).unwrap(),
+            serde_json::from_str(&applied).unwrap(),
+        );
+        panic!("{}", first_difference(&a, &b, ""));
+    }
+    let moved: Vec<i64> = own_before.iter().map(|t| t + 960).collect();
+    assert_eq!(note_ticks(&p, fx.own_midi), moved, "the named notes moved");
+    assert_eq!(
+        note_ticks(&p, fx.composers_midi),
+        composers_before,
+        "the selected notes did not"
+    );
+}

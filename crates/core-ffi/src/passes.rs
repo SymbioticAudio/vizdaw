@@ -354,7 +354,7 @@ fn window(p: &Piece, range: &RecordRange) -> Option<(i64, i64)> {
 }
 
 /// MIDI 2.0 min-center-max upscale of a `bits`-bit value to 32 bits.
-fn up32(v: u32, bits: u32) -> u32 {
+pub(crate) fn up32(v: u32, bits: u32) -> u32 {
     let scale = 32 - bits;
     let shifted = v << scale;
     let center = 1u32 << (bits - 1);

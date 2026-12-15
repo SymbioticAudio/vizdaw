@@ -2775,6 +2775,156 @@ const REGION_FADES_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// The most notes `midi.write_notes` and the most points
+/// `midi.write_controller` take in one call (gap slice Task 8, H3).
+pub const MAX_NOTES: usize = 4096;
+
+/// The longest note list or controller point list, in bytes (gap slice
+/// Task 8): room for [`MAX_NOTES`] entries.
+pub const NOTE_TEXT_MAX: usize = 131_072;
+
+/// The track a MIDI write names (gap slice Task 8, H3). Optional in the
+/// registry so a plan without it is refused naming both `seq` and `lane`
+/// (`co_producer::TARGETS`); every MIDI write needs it.
+const MIDI_SEQ: ParamSpec = opt_id_param("seq", "The track's sequence (required).");
+const MIDI_LANE: ParamSpec = opt_id_param(
+    "lane",
+    "The MIDI or instrument track (required); its active take is written.",
+);
+
+/// A note range's first tick (gap slice Task 8, H3).
+const NOTE_START: ParamSpec = ParamSpec {
+    name: "start",
+    kind: ParamKind::Int {
+        min: 0,
+        max: MAX_TICK,
+    },
+    required: true,
+    help: "The range's first tick (15360 per quarter note): notes that start at or after it.",
+};
+
+/// A note range's end tick (gap slice Task 8, H3).
+const NOTE_END: ParamSpec = ParamSpec {
+    name: "end",
+    kind: ParamKind::Int {
+        min: 0,
+        max: MAX_TICK,
+    },
+    required: true,
+    help: "The range's end tick, exclusive and after `start`: notes that start before it.",
+};
+
+/// A note range's pitches (gap slice Task 8, H3).
+const NOTE_PITCHES: ParamSpec = ParamSpec {
+    name: "pitches",
+    kind: ParamKind::Text,
+    required: false,
+    help: "Only notes of these note numbers, comma-separated, such as \"60,62\" (default: every pitch).",
+};
+
+/// `midi.write_notes` (gap slice Task 8, H3).
+const WRITE_NOTES_PARAMS: &[ParamSpec] = &[
+    MIDI_SEQ,
+    MIDI_LANE,
+    ParamSpec {
+        name: "notes",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The notes to add, tick:pitch:length:velocity separated by semicolons, such as \"0:60:7680:100;7680:64:7680:90\": tick from 0, pitch 0-127, length at least 1 tick, velocity 1-127; at most 4096 notes.",
+    },
+];
+
+/// `midi.delete_notes` (gap slice Task 8, H3).
+const DELETE_NOTES_PARAMS: &[ParamSpec] =
+    &[MIDI_SEQ, MIDI_LANE, NOTE_START, NOTE_END, NOTE_PITCHES];
+
+/// `midi.move_notes` (gap slice Task 8, H3).
+const MOVE_NOTES_PARAMS: &[ParamSpec] = &[
+    MIDI_SEQ,
+    MIDI_LANE,
+    NOTE_START,
+    NOTE_END,
+    ParamSpec {
+        name: "ticks",
+        kind: ParamKind::Int {
+            min: -MAX_TICK,
+            max: MAX_TICK,
+        },
+        required: true,
+        help: "How far to move the notes, in ticks (negative: earlier); no note may move before 0.",
+    },
+    ParamSpec {
+        name: "semitones",
+        kind: ParamKind::Int { min: -48, max: 48 },
+        required: false,
+        help: "Semitones up (positive) or down, -48 to 48 (default 0); pitches stop at 0 and 127.",
+    },
+    NOTE_PITCHES,
+];
+
+/// `midi.set_notes` (gap slice Task 8, H3).
+const SET_NOTES_PARAMS: &[ParamSpec] = &[
+    MIDI_SEQ,
+    MIDI_LANE,
+    NOTE_START,
+    NOTE_END,
+    NOTE_PITCHES,
+    ParamSpec {
+        name: "length",
+        kind: ParamKind::Int {
+            min: 1,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "Every note's length in ticks. At least one of length, velocity, mute and channel is required.",
+    },
+    ParamSpec {
+        name: "velocity",
+        kind: ParamKind::Int { min: 1, max: 127 },
+        required: false,
+        help: "Every note's velocity, 1-127.",
+    },
+    ParamSpec {
+        name: "mute",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Mute (true) or unmute (false) the notes.",
+    },
+    ParamSpec {
+        name: "channel",
+        kind: ParamKind::Int { min: 1, max: 16 },
+        required: false,
+        help: "The MIDI channel the notes play on, 1-16.",
+    },
+];
+
+/// `midi.write_controller`'s kinds (gap slice Task 8, H3).
+pub const CONTROLLER_KINDS: &[&str] = &["cc", "bend", "pressure", "program"];
+
+/// `midi.write_controller` (gap slice Task 8, H3).
+const WRITE_CONTROLLER_PARAMS: &[ParamSpec] = &[
+    MIDI_SEQ,
+    MIDI_LANE,
+    ParamSpec {
+        name: "kind",
+        kind: ParamKind::Choice(CONTROLLER_KINDS),
+        required: true,
+        help: "cc (a control change), bend (pitch bend), pressure (channel pressure) or program (program change).",
+    },
+    ParamSpec {
+        name: "number",
+        kind: ParamKind::Int { min: 0, max: 127 },
+        required: false,
+        help: "The controller number, 0-127: required for cc, not given for the other kinds.",
+    },
+    ParamSpec {
+        name: "points",
+        kind: ParamKind::Text,
+        required: true,
+        help: "tick:value points separated by semicolons, ticks rising, such as \"0:0;7680:127\": values 0-127 (bend -8192 to 8191, 0 the centre); at most 4096. The kind's points already between the first and last tick are replaced.",
+    },
+];
+
 const INJECT_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "port",
@@ -3988,6 +4138,38 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    // Gap slice Task 8: the MIDI writes (H3).
+    CommandSpec {
+        class: Class::Change,
+        params: WRITE_NOTES_PARAMS,
+        ..key_only(cmd("midi.write_notes", "MIDI", "Write Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: DELETE_NOTES_PARAMS,
+        ..key_only(cmd("midi.delete_notes", "MIDI", "Delete Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MOVE_NOTES_PARAMS,
+        ..key_only(cmd("midi.move_notes", "MIDI", "Move Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_NOTES_PARAMS,
+        ..key_only(cmd("midi.set_notes", "MIDI", "Set Notes", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: WRITE_CONTROLLER_PARAMS,
+        ..key_only(cmd(
+            "midi.write_controller",
+            "MIDI",
+            "Write Controller",
+            None,
+            true,
+        ))
+    },
     CommandSpec {
         class: Class::Change,
         params: SET_INPUT_FX_PARAMS,
@@ -4877,9 +5059,15 @@ pub fn validate_args(
 
 /// The longest text parameter `name` of command `id` takes, in
 /// characters: [`MAX_STRING`], but a point list's own limit (plan 8e
-/// Ruling 1; [`point_list`] counts its bytes).
+/// Ruling 1; [`point_list`] counts its bytes), and [`NOTE_TEXT_MAX`] for
+/// the MIDI writes' note and point lists (gap slice Task 8).
 fn text_limit(id: &str, name: &str) -> usize {
-    if CREATIVE_IDS.contains(&id) && name == "points" {
+    if matches!(
+        (id, name),
+        ("midi.write_notes", "notes") | ("midi.write_controller", "points")
+    ) {
+        NOTE_TEXT_MAX
+    } else if CREATIVE_IDS.contains(&id) && name == "points" {
         LIST_TEXT_MAX
     } else {
         MAX_STRING

@@ -508,6 +508,20 @@ pub fn handle(command: &Command, cx: &mut App) -> Handled {
         {
             co_producer::developer(id, args, window.as_ref(), cx)
         }
+        // A MIDI import onto a named track (`seq` and `lane`) is a model
+        // edit through the translator table, as Co-Producer's preview
+        // builds it (gap slice Task 8): answered at once, no job.
+        Command::CommandRun { id, args, window }
+            if vizdaw_app::interchange_commands::imports_onto_track(id, args) =>
+        {
+            match target(window.as_ref(), cx).and_then(|entry| {
+                let ran = run_routed(id, args, &entry, cx)?;
+                Ok(ran_json(id, entry.doc, &entry, ran.undo, ran.status))
+            }) {
+                Ok(v) => Handled::Reply(Ok(v)),
+                Err(e) => Handled::Reply(Err(e)),
+            }
+        }
         Command::CommandRun { id, args, window } if files::DOC_IDS.contains(&id.as_str()) => {
             match target(window.as_ref(), cx) {
                 Ok(entry) => files::run(id, args, &entry, cx),
@@ -808,6 +822,10 @@ fn run_command(
         // for its dialog, which is the answer. One that would start a job
         // or a background read is refused before it starts: nobody waits
         // for its reply.
+        _ if vizdaw_app::interchange_commands::imports_onto_track(id, args) => {
+            let ran = run_routed(id, args, entry, cx)?;
+            return Ok(ran_json(id, doc, entry, ran.undo, ran.status));
+        }
         _ if files::DOC_IDS.contains(&id) => return files::run_now(id, args, entry, cx),
         // `surface.inject` and the learns, in the window's document; they
         // answer at once and raise no alert.

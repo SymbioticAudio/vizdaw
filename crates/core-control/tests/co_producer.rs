@@ -168,9 +168,14 @@ const CHANGE: &[&str] = &[
     "region.trim",
     "region.split",
     "region.set_fades",
+    "midi.write_notes",
+    "midi.move_notes",
+    "midi.set_notes",
+    "midi.write_controller",
 ];
 const REMOVE: &[&str] = &[
     "region.delete",
+    "midi.delete_notes",
     "track.delete",
     "track.delete_take",
     "region.remove_fades",
@@ -241,8 +246,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        260 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades"
+        265 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -342,10 +347,101 @@ fn import_midi_is_an_add_or_a_change() {
         ErrorCode::NotAllowed,
     );
     assert!(m.contains("changes your work"), "{m}");
-    // Not previewable until its translator lands.
-    assert!(preview(json!([{"id": "file.import_midi", "params": onto}])).is_err());
+    // Gap slice Task 8: its translator previews the file's notes onto the
+    // named track; without `seq` the track is not named, and the file's
+    // tempo and meter are not previewed.
+    assert_eq!(
+        preview(json!([{"id": "file.import_midi", "params": onto}])),
+        Ok(())
+    );
+    let e = preview(json!([
+        {"id": "file.import_midi", "params": {"path": mid, "lane": 2}}
+    ]))
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+    assert!(e.message.contains("`seq` and `lane`"), "{e:?}");
+    for params in [
+        json!({"path": mid, "use_tempo": true}),
+        json!({"path": mid, "seq": 1, "lane": 2, "use_tempo": true}),
+    ] {
+        let e = preview(json!([{"id": "file.import_midi", "params": params}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+        assert_eq!(e.message, co_producer::USE_TEMPO_REFUSED);
+    }
     // The developer channel's class is unchanged.
     assert_eq!(spec.class, Class::Add);
+}
+
+/// Gap slice Task 8 (H3): the MIDI writes change the composer's work, so
+/// they run only through a preview, and a plan names their track.
+#[test]
+fn co_producer_writes_notes_only_through_a_preview() {
+    let writes = [
+        (
+            "midi.write_notes",
+            json!({"seq": 1, "lane": 2, "notes": "0:60:3840:100"}),
+        ),
+        (
+            "midi.delete_notes",
+            json!({"seq": 1, "lane": 2, "start": 0, "end": 61_440}),
+        ),
+        (
+            "midi.move_notes",
+            json!({"seq": 1, "lane": 2, "start": 0, "end": 61_440, "ticks": 960}),
+        ),
+        (
+            "midi.set_notes",
+            json!({"seq": 1, "lane": 2, "start": 0, "end": 61_440, "velocity": 90}),
+        ),
+        (
+            "midi.write_controller",
+            json!({"seq": 1, "lane": 2, "kind": "cc", "number": 1, "points": "0:10;960:20"}),
+        ),
+    ];
+    for (id, params) in &writes {
+        let m = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::NotAllowed,
+        );
+        assert_eq!(
+            m,
+            format!(
+                "{id} changes your work: preview it with co_producer.preview and apply it with the composer's yes."
+            )
+        );
+        assert_eq!(
+            preview(json!([{"id": id, "params": params}])),
+            Ok(()),
+            "{id}"
+        );
+        let mut untargeted = params.clone();
+        untargeted.as_object_mut().unwrap().remove("lane");
+        let e = preview(json!([{"id": id, "params": untargeted}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{id}: {e:?}");
+        assert!(
+            e.message.contains("`seq`") && e.message.contains("`lane`"),
+            "{id}: {e:?}"
+        );
+    }
+    // The registry checks each value's type and range.
+    for (id, params) in [
+        (
+            "midi.set_notes",
+            json!({"seq": 1, "lane": 2, "start": 0, "end": 1, "channel": 17}),
+        ),
+        (
+            "midi.write_controller",
+            json!({"seq": 1, "lane": 2, "kind": "cc", "number": 128, "points": "0:1"}),
+        ),
+        (
+            "midi.write_controller",
+            json!({"seq": 1, "lane": 2, "kind": "aftertouch", "points": "0:1"}),
+        ),
+    ] {
+        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{id}: {e:?}");
+    }
 }
 
 /// A stems import makes a new project: for Co-Producer it is an add.
@@ -2861,8 +2957,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        60,
-        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades"
+        66,
+        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]

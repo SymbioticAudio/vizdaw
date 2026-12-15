@@ -7360,13 +7360,16 @@ fn co_producer_time_over_mcp() {
     app.quit();
 }
 
-/// Release gate B2 (Task 2): in this version Co-Producer writes no MIDI notes,
-/// so `file.import_midi` is refused in every form. Through `vizdaw-mcp` it
-/// is no tool and not on the command list, and the Co-Producer socket
-/// itself refuses it. No track, note or window appears.
+/// Release gate B2 is lifted (gap slice Tasks 4 and 8): a MIDI import into
+/// a new project or onto new tracks is an add, offered as a tool without
+/// its `lane` and `use_tempo` forms. The import onto a named track (`seq`
+/// and `lane`) changes the composer's work, so it is previewed through
+/// `change` and never runs as a plain call; the `use_tempo` form is not
+/// previewed in this version. Nothing is written until the composer says
+/// yes: no track, note, undo step or window appears here.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
-fn co_producer_import_midi_is_refused() {
+fn co_producer_import_midi_forms() {
     use core_control::ErrorCode;
     let mut app = App::start();
     let home = app.launched.home.clone();
@@ -7398,71 +7401,73 @@ fn co_producer_import_midi_is_refused() {
             .map(|l| l["events"].as_u64().unwrap_or(0))
             .sum()
     };
+    // The composer's first track with notes: a MIDI track.
+    let seq = before["selected_seq"].clone();
+    let lane = before["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["events"].as_u64().unwrap_or(0) > 0)
+        .expect("a demo track with notes")["id"]
+        .clone();
     let windows = window_numbers(&mut app);
     let path = smf.display().to_string();
-    let forms = [
-        json!({"path": path}),
-        json!({"path": path, "tick": 0}),
-        json!({"path": path, "new_project": true}),
-        json!({"path": path, "new_project": false}),
-    ];
+    let onto = json!({"path": path, "seq": seq, "lane": lane, "tick": 0});
+    let tempo = json!({"path": path, "use_tempo": true});
+    let plain = json!({"path": path});
 
-    // Through vizdaw-mcp: not a tool, not on the list, not a change.
+    // Through vizdaw-mcp: a tool without the forms that change the song.
     let mut mcp = McpProc::start(&app, json!({}));
     let listed = mcp.request("tools/list", json!({}));
-    let names: Vec<&str> = listed["result"]["tools"]
+    let tool = listed["result"]["tools"]
         .as_array()
         .unwrap_or_else(|| panic!("{listed}"))
         .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert!(!names.contains(&"file_import_midi"), "{names:?}");
-    mcp.ok("begin_request", json!({"name": "import a MIDI file"}));
-    for params in &forms {
-        let r = mcp.request(
-            "tools/call",
-            json!({"name": "file_import_midi", "arguments": params}),
-        );
-        assert!(r.get("error").is_some(), "no such tool: {r}");
-        let r = mcp.tool(
-            "change",
-            json!({"commands": [{"id": "file.import_midi", "params": params}], "window": w}),
-        );
-        assert_eq!(r["isError"], true, "{r}");
+        .find(|t| t["name"] == "file_import_midi")
+        .unwrap_or_else(|| panic!("file_import_midi is not a tool: {listed}"))
+        .clone();
+    for p in ["lane", "use_tempo"] {
         assert!(
-            mcp_text(&r).contains("Co-Producer has no command file.import_midi"),
-            "{r}"
+            tool["inputSchema"]["properties"].get(p).is_none(),
+            "the tool offers {p}: {tool}"
         );
     }
+    mcp.ok("begin_request", json!({"name": "import a MIDI file"}));
+    // Onto the composer's track: a preview with a token, nothing applied.
+    let preview = mcp.ok(
+        "change",
+        json!({"commands": [{"id": "file.import_midi", "params": onto}], "window": w}),
+    );
+    assert!(preview.contains("token"), "{preview}");
+    // The file's tempo is not previewed; a plain import needs no preview.
+    let r = mcp.tool(
+        "change",
+        json!({"commands": [{"id": "file.import_midi", "params": tempo}], "window": w}),
+    );
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(mcp_text(&r).contains("use_tempo"), "{r}");
+    let r = mcp.tool(
+        "change",
+        json!({"commands": [{"id": "file.import_midi", "params": plain}], "window": w}),
+    );
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(mcp_text(&r).contains("needs no preview"), "{r}");
     mcp.ok("end_request", json!({}));
     drop(mcp);
 
-    // The Co-Producer socket's own gate, past vizdaw-mcp.
+    // The Co-Producer socket's own gate, past vizdaw-mcp: the import onto
+    // a track never runs without a preview.
     let mut raw = Client::connect(&sock).expect("the Co-Producer socket");
-    for params in &forms {
-        for (cmd, q) in [
-            (
-                "command.run",
-                json!({"id": "file.import_midi", "params": params, "window": w}),
-            ),
-            (
-                "co_producer.preview",
-                json!({"commands": [{"id": "file.import_midi", "params": params}], "window": w}),
-            ),
-        ] {
-            match raw.call(cmd, q.clone(), Duration::from_secs(30)) {
-                Err(CallError::Reply(e)) => {
-                    if cmd == "command.run" {
-                        assert_eq!(e.code, ErrorCode::NotAllowed, "{cmd} {q}: {e:?}");
-                    }
-                    assert!(
-                        e.message.contains("cannot run file.import_midi"),
-                        "{cmd} {q}: {e:?}"
-                    );
-                }
-                other => panic!("{cmd} {q}: expected a refusal, got {other:?}"),
-            }
+    match raw.call(
+        "command.run",
+        json!({"id": "file.import_midi", "params": onto, "window": w}),
+        Duration::from_secs(30),
+    ) {
+        Err(CallError::Reply(e)) => {
+            assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+            assert!(e.message.contains("changes your work"), "{e:?}");
         }
+        other => panic!("expected a refusal, got {other:?}"),
     }
     drop(raw);
     assert_no_sheet(&mut app);

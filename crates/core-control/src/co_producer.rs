@@ -38,7 +38,10 @@ use std::path::{Component, Path, PathBuf};
 /// `mixer.rename_strip`, `lane.set_destination` and the play settings);
 /// gap slice Task 7 adds the region edits by event (`region.set_gain`,
 /// `region.rename`, `region.move`, `region.trim`, `region.split`,
-/// `region.delete` and `region.set_fades`).
+/// `region.delete` and `region.set_fades`); gap slice Task 8 adds the MIDI
+/// writes (`midi.write_notes`, `midi.delete_notes`, `midi.move_notes`,
+/// `midi.set_notes` and `midi.write_controller`) and `file.import_midi`
+/// onto a track (its `lane` form; see its [`TARGETS`] row).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -97,6 +100,12 @@ pub const TRANSLATED: &[&str] = &[
     "region.split",
     "region.delete",
     "region.set_fades",
+    "midi.write_notes",
+    "midi.delete_notes",
+    "midi.move_notes",
+    "midi.set_notes",
+    "midi.write_controller",
+    "file.import_midi",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -213,7 +222,6 @@ pub const EXCLUDED: &[(&str, &str)] = &[
 /// The change and remove commands a later task of the gap slice
 /// translates. Task 17 empties this list and deletes it.
 pub const PENDING: &[&str] = &[
-    "file.import_midi",
     "surface.add",
     "surface.remove",
     "surface.unlearn",
@@ -378,6 +386,39 @@ pub const TARGETS: &[Target] = &[
         id: "region.set_fades",
         params: REGION,
         message: REGION_MESSAGE,
+    },
+    // Gap slice Task 8: the MIDI writes, on a named track.
+    Target {
+        id: "midi.write_notes",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "midi.delete_notes",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "midi.move_notes",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "midi.set_notes",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "midi.write_controller",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    // Only the import onto a named track previews (a plain import is an
+    // add); its `use_tempo` form is refused ([`USE_TEMPO_REFUSED`]).
+    Target {
+        id: "file.import_midi",
+        params: TRACK,
+        message: TRACK_MESSAGE,
     },
 ];
 
@@ -693,6 +734,10 @@ fn admit_run(id: &str, args: &[(String, ArgValue)]) -> Result<(), ControlError> 
     }
 }
 
+/// The refusal of a planned `file.import_midi` with `use_tempo` (gap
+/// slice Task 8).
+pub const USE_TEMPO_REFUSED: &str = "Co-Producer cannot preview file.import_midi with `use_tempo`: the file's tempo and meter cannot be previewed in this version. Leave out use_tempo to import the file's notes onto a track (`seq` and `lane`).";
+
 /// One planned command (Ruling 6, P2, P3).
 fn admit_planned(p: &Planned) -> Result<(), ControlError> {
     let id = p.id.as_str();
@@ -711,6 +756,11 @@ fn admit_planned(p: &Planned) -> Result<(), ControlError> {
                 "{id} needs no preview: run it with command.run."
             )),
         });
+    }
+    // Gap slice Task 8: the import onto a track previews its notes only;
+    // the file's tempo and meter maps are not translated.
+    if id == "file.import_midi" && flag(&p.args, "use_tempo") {
+        return Err(ControlError::not_allowed(USE_TEMPO_REFUSED));
     }
     if let Some(t) = TARGETS.iter().find(|t| t.id == id)
         && t.params.iter().any(|n| arg(&p.args, n).is_none())

@@ -132,8 +132,10 @@ fn string_limit(name: &str) -> usize {
 /// `mixer.new_vca`'s `strips` (groups-vcas-transport Ruling 10), so they go
 /// through `change`; `media.import`'s `lane` form is refused (its region
 /// would play over what is on that track). `file.import_midi`'s `lane` and
-/// `use_tempo` forms change the open project, and `file.import_dawproject`'s
-/// merge forms (`mode`, `project`, `snapshot`) are refused.
+/// `use_tempo` forms change the open project: the `lane` form (with `seq`)
+/// previews through `change` (gap slice Task 8), and the `use_tempo` form
+/// is refused there too. `file.import_dawproject`'s merge forms (`mode`,
+/// `project`, `snapshot`) are refused.
 fn barred(spec: &Value, param: &str) -> bool {
     matches!(
         (str_of(spec, "id"), param),
