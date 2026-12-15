@@ -3941,3 +3941,91 @@ fn no_test_reaches_the_desktops_trash() {
         Err("no trash folder in tests".to_string())
     );
 }
+
+/// A region row of the fake's script.
+fn region_row(event: u64, lane: u64, name: &str) -> vizdaw_ffi::regions_read::RegionReadRow {
+    vizdaw_ffi::regions_read::RegionReadRow {
+        event,
+        lane,
+        name: name.into(),
+        media: Some(4),
+        tick: 0,
+        length: 48_000,
+        source_offset: 0,
+        gain_db: -3.0,
+        fade_in_ms: 10.0,
+        fade_out_ms: 20.0,
+        fade_in_shape: "linear".into(),
+        fade_out_shape: "s_curve".into(),
+        reference: None,
+    }
+}
+
+#[gpui::test]
+fn state_get_regions_answers(cx: &mut TestAppContext) {
+    let s = setup(cx, demo_fake());
+    s.fake.set_regions(
+        3,
+        vec![
+            region_row(500, 30, "Verse bass"),
+            region_row(501, 31, "Pad"),
+        ],
+    );
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let doc_before = ok(call(&s, cx, "state.get", json!({"target": "document"})));
+    let edits = s.fake.edits().len();
+    let all = ok(call(
+        &s,
+        cx,
+        "state.get",
+        json!({"target": "regions", "seq": 3}),
+    ));
+    assert_eq!(all["seq"], json!(3));
+    let rows = all["regions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["event"], json!(500));
+    assert_eq!(rows[0]["name"], json!("Verse bass"));
+    assert_eq!(rows[0]["fade_out_shape"], json!("s_curve"));
+    assert_eq!(rows[0]["gain_db"], json!(-3.0));
+    assert_eq!(rows[0]["reference"], Value::Null);
+    // One track only.
+    let one = ok(call(
+        &s,
+        cx,
+        "state.get",
+        json!({"target": "regions", "seq": 3, "lane": 31}),
+    ));
+    assert_eq!(one["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(one["regions"][0]["event"], json!(501));
+    // A sequence with none.
+    let none = ok(call(
+        &s,
+        cx,
+        "state.get",
+        json!({"target": "regions", "seq": 1}),
+    ));
+    assert_eq!(none["regions"], json!([]));
+    // Hostile input is refused with the parameter named, and changes
+    // nothing.
+    for (params, param) in [
+        (json!({"target": "regions", "seq": 99}), "seq"),
+        (json!({"target": "regions", "seq": 3, "lane": 99}), "lane"),
+        // Track 10 is sequence 1's.
+        (json!({"target": "regions", "seq": 3, "lane": 10}), "lane"),
+        (json!({"target": "regions", "seq": -1}), "seq"),
+        (json!({"target": "regions", "seq": "3"}), "seq"),
+        (json!({"target": "regions"}), "seq"),
+        (json!({"target": "regions", "seq": 3, "lane": -2}), "lane"),
+        (json!({"target": "mixer", "seq": 3}), "seq"),
+    ] {
+        let e = call(&s, cx, "state.get", params.clone()).unwrap_err();
+        assert!(
+            e.message.contains(&format!("`{param}`")),
+            "{params}: {}",
+            e.message
+        );
+    }
+    let doc_after = ok(call(&s, cx, "state.get", json!({"target": "document"})));
+    assert_eq!(doc_after, doc_before);
+    assert_eq!(s.fake.edits().len(), edits);
+}

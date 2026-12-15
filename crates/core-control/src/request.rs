@@ -189,6 +189,14 @@ pub enum StateTarget {
     /// The audio editor: the shown region, its zoom and its typed boxes
     /// (plan 7c Ruling 10).
     AudioEditor,
+    /// A sequence's audio regions and references: `seq`, and `lane` for
+    /// one track only (gap slice Task 18).
+    Regions {
+        /// The sequence.
+        seq: u64,
+        /// One track of it; absent: every track.
+        lane: Option<u64>,
+    },
 }
 
 /// Where a click or drag lands.
@@ -516,8 +524,14 @@ pub fn validate(raw: &RawRequest) -> Result<Command, ControlError> {
         }
         "command.run" => command_run(&p, &raw.params),
         "state.get" => {
-            p.only(&["target", "window"])?;
+            p.only(&["target", "window", "seq", "lane"])?;
             let target = match p.str("target", 32)?.as_str() {
+                "regions" => StateTarget::Regions {
+                    seq: p.int("seq", 0, registry::MAX_EXACT_ID)? as u64,
+                    lane: p
+                        .opt_int("lane", 0, registry::MAX_EXACT_ID)?
+                        .map(|l| l as u64),
+                },
                 "transport" => StateTarget::Transport,
                 "document" => StateTarget::Document,
                 "editor" => StateTarget::Editor,
@@ -534,10 +548,13 @@ pub fn validate(raw: &RawRequest) -> Result<Command, ControlError> {
                 "audio_editor" => StateTarget::AudioEditor,
                 _ => {
                     return Err(p.error(
-                        "`target` must be transport, document, editor, selection, windows, media, project, record, input, automation, surfaces, layout, mixer or audio_editor",
+                        "`target` must be transport, document, editor, selection, windows, media, project, record, input, automation, surfaces, layout, mixer or audio_editor (or regions, with `seq`)",
                     ));
                 }
             };
+            if !matches!(target, StateTarget::Regions { .. }) && (p.has("seq") || p.has("lane")) {
+                return Err(p.error("`seq` and `lane` are for target regions only"));
+            }
             Ok(Command::StateGet {
                 target,
                 window: p.window()?,

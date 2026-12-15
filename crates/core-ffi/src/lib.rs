@@ -66,6 +66,7 @@ pub mod plugins;
 pub mod project_id;
 pub mod record;
 pub mod recovery;
+pub mod regions_read;
 pub mod relink;
 pub mod rescue;
 pub mod retention;

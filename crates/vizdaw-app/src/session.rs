@@ -150,6 +150,15 @@ pub trait DocSession: Send + Sync {
     fn selection_span(&self, seq: u64) -> Result<Option<TickRange>, VizError>;
     /// What rulers and readouts need about `seq` (meter map, markers).
     fn sequence_info(&self, seq: u64) -> Result<SequenceInfo, VizError>;
+    /// The regions and references of `seq` (track `lane` only, when given);
+    /// `Model` for an unknown `seq` or `lane`. Read only.
+    fn regions(
+        &self,
+        seq: u64,
+        lane: Option<u64>,
+    ) -> Result<Vec<vizdaw_ffi::regions_read::RegionReadRow>, VizError>;
+    /// The tempo and meter maps and play settings of every sequence.
+    fn document_read(&self) -> Result<vizdaw_ffi::regions_read::DocumentReadRow, VizError>;
     /// The arrangement blocks of one track.
     fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError>;
     /// One track's events, in time order (the arrangement's note sketch).
@@ -863,6 +872,16 @@ impl DocSession for Session {
     }
     fn sequence_info(&self, seq: u64) -> Result<SequenceInfo, VizError> {
         Session::sequence_info(self, seq)
+    }
+    fn regions(
+        &self,
+        seq: u64,
+        lane: Option<u64>,
+    ) -> Result<Vec<vizdaw_ffi::regions_read::RegionReadRow>, VizError> {
+        Session::regions(self, seq, lane)
+    }
+    fn document_read(&self) -> Result<vizdaw_ffi::regions_read::DocumentReadRow, VizError> {
+        Session::document_read(self)
     }
     fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError> {
         Session::blocks(self, seq, lane, rule)

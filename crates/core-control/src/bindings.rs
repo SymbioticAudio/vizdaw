@@ -92,6 +92,22 @@ pub fn slot_modifiers(text: &str) -> Result<u8, String> {
     Ok(bits)
 }
 
+/// A keyboard slot's modifiers as [`slot_modifiers`] reads them: "shift",
+/// "ctrl", "opt" and "cmd" in that order, `+`-separated; none is empty text.
+pub fn slot_modifiers_text(bits: u8) -> String {
+    [
+        (SHIFT, "shift"),
+        (CONTROL, "ctrl"),
+        (OPTION, "opt"),
+        (COMMAND, "cmd"),
+    ]
+    .iter()
+    .filter(|(bit, _)| bits & bit != 0)
+    .map(|(_, w)| *w)
+    .collect::<Vec<_>>()
+    .join("+")
+}
+
 /// The most keys one command may have.
 pub const MAX_CHORDS: usize = 4;
 /// The largest bindings document read (bytes).

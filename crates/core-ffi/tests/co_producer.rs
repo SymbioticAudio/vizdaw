@@ -1551,6 +1551,7 @@ fn marks_reach_the_rows_and_state() {
         markers: vec![],
         loop_range: None,
         destinations: vec![],
+        read: Default::default(),
         alert: None,
     });
     let l = v["lanes"].as_array().unwrap();

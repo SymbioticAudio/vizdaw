@@ -867,6 +867,7 @@ fn markers_reach_the_state() {
         markers: s.sequence_info(seq).unwrap().markers,
         loop_range: None,
         destinations: vec![],
+        read: Default::default(),
         alert: None,
     });
     assert_eq!(

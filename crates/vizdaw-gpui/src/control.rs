@@ -641,6 +641,13 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
             record_state(*what, entry.doc, cx)
         }
         Command::StateGet {
+            target: StateTarget::Regions { seq, lane },
+            window,
+        } => {
+            let entry = target(window.as_ref(), cx)?;
+            regions_state(entry.doc, *seq, *lane, cx)
+        }
+        Command::StateGet {
             target: StateTarget::Surfaces,
             window,
         } => surfaces_state(window.as_ref(), cx),
@@ -1201,6 +1208,7 @@ fn document_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
             .and_then(|i| i.loop_range),
         destinations: session.destinations().unwrap_or_default(),
         alert,
+        read: session.document_read().unwrap_or_default(),
     }))
 }
 
@@ -1314,9 +1322,30 @@ fn file_state(target: StateTarget, doc: DocId, cx: &App) -> Result<Value, Contro
             info: session.project_info().map_err(|_| {
                 ControlError::new(ErrorCode::NoDocument, "No document is open in that window.")
             })?,
+            song_info: session.song_info().unwrap_or_default(),
         },
     };
     Ok(result_json(&result))
+}
+
+/// `state.get regions` (gap slice Task 18): the regions and references of
+/// `seq`'s tracks (or of track `lane`), read only. An unknown `seq` or
+/// `lane` is a refusal naming the parameter.
+fn regions_state(doc: DocId, seq: u64, lane: Option<u64>, cx: &App) -> Result<Value, ControlError> {
+    let s = AppState::global(cx);
+    let s = s.read(cx);
+    let d = s.store.document(doc).ok_or_else(closed)?;
+    let rows = d.session().regions(seq, lane).map_err(|e| match e {
+        vizdaw_ffi::VizError::Model { message } => {
+            ControlError::new(ErrorCode::InvalidParams, message)
+        }
+        _ => ControlError::new(ErrorCode::NoDocument, "No document is open in that window."),
+    })?;
+    Ok(result_json(&ControlResult::Regions {
+        doc: doc_id(doc),
+        seq,
+        rows,
+    }))
 }
 
 /// `state.get selection`: the time range, tracks and events selected.

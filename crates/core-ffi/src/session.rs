@@ -4566,6 +4566,22 @@ impl Session {
         ffi_guard(|| crate::events::sequence_info(self.lock_inner().doc(), SeqId(seq)))
     }
 
+    /// The regions and references of sequence `seq` (track `lane` only,
+    /// when given), read only; `Model` for an unknown `seq` or `lane`.
+    pub fn regions(
+        &self,
+        seq: u64,
+        lane: Option<u64>,
+    ) -> Result<Vec<crate::regions_read::RegionReadRow>, VizError> {
+        ffi_guard(|| crate::regions_read::regions_of(self.lock_inner().doc(), seq, lane))
+    }
+
+    /// The maps and play settings `state.get document`
+    /// adds, read only.
+    pub fn document_read(&self) -> Result<crate::regions_read::DocumentReadRow, VizError> {
+        ffi_guard(|| crate::regions_read::document_read(self.lock_inner().doc()))
+    }
+
     /// The arrangement blocks of lane `lane` under `rule` (spec §3.1).
     pub fn blocks(
         &self,

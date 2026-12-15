@@ -4353,3 +4353,59 @@ fn plugin_refs_take_vst3_class_ids() {
         assert!(why.contains("vst3:<class ID>"), "{why}");
     }
 }
+
+#[test]
+fn state_get_regions_takes_seq_and_lane() {
+    assert_eq!(
+        ok(
+            "state.get",
+            json!({"target": "regions", "seq": 1, "lane": 2})
+        ),
+        Command::StateGet {
+            target: StateTarget::Regions {
+                seq: 1,
+                lane: Some(2)
+            },
+            window: None
+        }
+    );
+    // The lane is optional.
+    assert_eq!(
+        ok("state.get", json!({"target": "regions", "seq": 0})),
+        Command::StateGet {
+            target: StateTarget::Regions { seq: 0, lane: None },
+            window: None
+        }
+    );
+    // Only regions takes seq and lane.
+    err("state.get", json!({"target": "mixer", "seq": 1}));
+    err("state.get", json!({"target": "document", "lane": 1}));
+    // Regions needs its seq, and takes whole ids only.
+    for bad in [
+        json!({"target": "regions"}),
+        json!({"target": "regions", "seq": -1}),
+        json!({"target": "regions", "seq": "1"}),
+        json!({"target": "regions", "seq": 1.5}),
+        json!({"target": "regions", "seq": 1, "lane": -1}),
+        json!({"target": "regions", "seq": 1, "lane": "x"}),
+        json!({"target": "regions", "seq": 1, "extra": 1}),
+    ] {
+        let (code, msg) = err("state.get", bad.clone());
+        assert_eq!(code, ErrorCode::InvalidParams, "{bad}");
+        assert!(
+            msg.contains("seq") || msg.contains("lane") || msg.contains("extra"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn slot_modifiers_text_reads_back_into_the_parser() {
+    use core_control::bindings::{slot_modifiers, slot_modifiers_text};
+    assert_eq!(slot_modifiers_text(0), "");
+    assert_eq!(slot_modifiers_text(2 | 4), "ctrl+opt");
+    assert_eq!(slot_modifiers_text(1 | 2 | 4 | 8), "shift+ctrl+opt+cmd");
+    for bits in 0..16u8 {
+        assert_eq!(slot_modifiers(&slot_modifiers_text(bits)), Ok(bits));
+    }
+}

@@ -180,6 +180,13 @@ pub enum StateTargetRow {
     Mixer,
     /// The audio editor (plan 7c Ruling 10).
     AudioEditor,
+    /// A sequence's regions and references (gap slice Task 18).
+    Regions {
+        /// The sequence.
+        seq: u64,
+        /// One track of it.
+        lane: Option<u64>,
+    },
 }
 
 /// One pane of a main view (plan 7a).
@@ -829,6 +836,8 @@ pub enum ControlResult {
         doc: String,
         /// Format, mismatched media, device rate.
         info: crate::format::ProjectInfoRow,
+        /// The song info.
+        song_info: crate::interchange::SongInfoRow,
     },
     /// `state.get record` (plan 5c).
     Record {
@@ -949,6 +958,17 @@ pub enum ControlResult {
         destinations: Vec<crate::mixer::DestRow>,
         /// The alert its window would show.
         alert: Option<AlertRow>,
+        /// Tempo and meter maps, comments, key slots and play settings.
+        read: crate::regions_read::DocumentReadRow,
+    },
+    /// `state.get regions` (gap slice Task 18).
+    Regions {
+        /// Document ID.
+        doc: String,
+        /// The sequence read.
+        seq: u64,
+        /// The regions and references.
+        rows: Vec<crate::regions_read::RegionReadRow>,
     },
     /// `state.get editor`.
     Editor {
@@ -1429,6 +1449,7 @@ pub fn request_of(c: Command, screenshot: impl FnOnce() -> PathBuf) -> Option<Co
                 StateTarget::Layout => StateTargetRow::Layout,
                 StateTarget::Mixer => StateTargetRow::Mixer,
                 StateTarget::AudioEditor => StateTargetRow::AudioEditor,
+                StateTarget::Regions { seq, lane } => StateTargetRow::Regions { seq, lane },
             },
             window: window_row(window),
         },
@@ -1593,6 +1614,51 @@ fn tree_json(nodes: &[UiNodeRow]) -> Vec<Value> {
 }
 
 /// A lane's input as the channel spells it (`channel`s from 1).
+/// The maps the document read holds for sequence `seq`.
+fn maps_of(
+    read: &crate::regions_read::DocumentReadRow,
+    seq: u64,
+) -> Option<&crate::regions_read::SeqMapsRow> {
+    read.maps.iter().find(|m| m.seq == seq)
+}
+
+/// The play settings the document read holds for track `lane` of `seq`.
+fn play_of(
+    read: &crate::regions_read::DocumentReadRow,
+    seq: Option<u64>,
+    lane: u64,
+) -> Option<&crate::regions_read::LanePlayRow> {
+    read.play
+        .iter()
+        .find(|p| Some(p.seq) == seq && p.lane == lane)
+}
+
+/// One row of `state.get regions`.
+fn region_json(r: &crate::regions_read::RegionReadRow) -> Value {
+    json!({
+        "event": r.event, "lane": r.lane, "name": r.name, "media": r.media,
+        "tick": r.tick, "length": r.length, "source_offset": r.source_offset,
+        "gain_db": r.gain_db, "fade_in_ms": r.fade_in_ms, "fade_out_ms": r.fade_out_ms,
+        "fade_in_shape": r.fade_in_shape, "fade_out_shape": r.fade_out_shape,
+        "reference": r.reference.as_ref().map(|x| json!({
+            "target": x.target, "target_name": x.target_name, "length": x.length,
+            "loop_count": x.loop_count, "transpose": x.transpose,
+        })),
+    })
+}
+
+/// The song info's 13 fields, empty text when unset.
+fn song_info_json(i: &crate::interchange::SongInfoRow) -> Value {
+    let t = |f: &Option<String>| f.clone().unwrap_or_default();
+    json!({
+        "title": t(&i.title), "artist": t(&i.artist), "album": t(&i.album),
+        "original_artist": t(&i.original_artist), "composer": t(&i.composer),
+        "songwriter": t(&i.songwriter), "producer": t(&i.producer),
+        "arranger": t(&i.arranger), "year": t(&i.year), "genre": t(&i.genre),
+        "copyright": t(&i.copyright), "website": t(&i.website), "comment": t(&i.comment),
+    })
+}
+
 fn lane_input_json(i: &crate::edit::LaneInputRow) -> Value {
     match i {
         crate::edit::LaneInputRow::Audio {
@@ -1921,7 +1987,11 @@ pub fn result_json(r: &ControlResult) -> Value {
                 "mpe_stolen": info.mpe_stolen,
             })
         }
-        ControlResult::Project { doc, info } => json!({
+        ControlResult::Project {
+            doc,
+            info,
+            song_info,
+        } => json!({
             "doc": doc,
             "rate": info.format.sample_rate,
             "depth": match info.format.depth {
@@ -1933,6 +2003,7 @@ pub fn result_json(r: &ControlResult) -> Value {
             "mismatched": info.mismatched,
             "rate_mismatch": info.rate_mismatch,
             "device_rate": info.device_rate,
+            "song_info": song_info_json(song_info),
         }),
         ControlResult::Document {
             doc,
@@ -1944,12 +2015,27 @@ pub fn result_json(r: &ControlResult) -> Value {
             loop_range,
             destinations,
             alert,
+            read,
         } => json!({
             "doc": doc, "title": s.title, "path": path, "dirty": s.dirty, "version": s.version,
             "undo": s.undo_label, "redo": s.redo_label, "selected_seq": selected_seq,
             "sequences": s.sequences.iter().map(|q| json!({
                 "id": q.id, "name": q.name, "top_level": q.top_level, "uses": q.use_count,
                 "length": q.length_ticks, "lanes": q.lane_count,
+                "tempo": maps_of(read, q.id).map(|m| m.tempo.iter().enumerate().map(|(i, p)| json!({
+                    // `index` is what transport.set_tempo takes: 0 is the
+                    // point at the start of the song.
+                    "index": i, "tick": p.tick, "bpm": p.bpm,
+                    "shape": crate::regions_read::segment_word(crate::events::shape_of(p.shape)),
+                })).collect::<Vec<_>>()).unwrap_or_default(),
+                "meter": maps_of(read, q.id).map(|m| m.meter.iter().enumerate().map(|(i, e)| json!({
+                    "index": i, "tick": e.tick, "meter": format!("{}/{}", e.num, e.den),
+                })).collect::<Vec<_>>()).unwrap_or_default(),
+                "comment": q.comment,
+                "key_slot": q.keyboard_slot.as_ref().map(|k| json!({
+                    "key": k.key,
+                    "modifiers": core_control::bindings::slot_modifiers_text(k.modifiers),
+                })),
             })).collect::<Vec<_>>(),
             "lanes": lanes.iter().map(|l| json!({
                 "id": l.id, "name": l.name, "destination": l.destination,
@@ -1958,6 +2044,8 @@ pub fn result_json(r: &ControlResult) -> Value {
                 "references": l.reference_count, "mute": l.mute, "solo": l.solo, "arm": l.arm,
                 "takes": l.take_count, "active_take": l.active_take,
                 "audio_out": l.audio_out,
+                "play_quantize": play_of(read, *selected_seq, l.id).map_or("off", |p| p.play_quantize.as_str()),
+                "play_shift": play_of(read, *selected_seq, l.id).map_or(0, |p| p.play_shift),
                 "take_list": l.takes.iter().map(|t| json!({
                     "id": t.id, "name": t.name, "active": t.id == l.active_take_id,
                 })).collect::<Vec<_>>(),
@@ -1988,6 +2076,10 @@ pub fn result_json(r: &ControlResult) -> Value {
             "warnings": s.warnings,
             "edit_notes": s.edit_notes,
             "alert": alert.as_ref().map(alert_json),
+        }),
+        ControlResult::Regions { doc, seq, rows } => json!({
+            "doc": doc, "seq": seq,
+            "regions": rows.iter().map(region_json).collect::<Vec<_>>(),
         }),
         ControlResult::Editor { doc, editor: e } => json!({
             "doc": doc,

@@ -81,6 +81,8 @@ struct State {
     /// Whether `snapshot()` is listed in `calls`.
     log_snapshots: bool,
     lanes: HashMap<u64, Vec<LaneRow>>,
+    /// What `regions(seq, _)` answers (gap slice Task 18).
+    region_rows: HashMap<u64, Vec<vizdaw_ffi::regions_read::RegionReadRow>>,
     edits: Vec<EditCommand>,
     /// Every `new_sequence_from_template` that went through.
     templates: Vec<(String, SequenceTemplate)>,
@@ -691,6 +693,7 @@ impl FakeSession {
             calls: vec![],
             co_acting: false,
             lanes: HashMap::new(),
+            region_rows: HashMap::new(),
             edits: vec![],
             templates: vec![],
             edit_error: None,
@@ -850,6 +853,11 @@ impl FakeSession {
     /// Scripts the lanes `lanes(seq)` returns.
     pub fn set_lanes(&self, seq: u64, rows: Vec<LaneRow>) {
         self.st().lanes.insert(seq, rows);
+    }
+
+    /// Scripts the regions `regions(seq, _)` returns.
+    pub fn set_regions(&self, seq: u64, rows: Vec<vizdaw_ffi::regions_read::RegionReadRow>) {
+        self.st().region_rows.insert(seq, rows);
     }
 
     /// Marks track `lane` of `seq` as Co-Producer's (or not), as the
@@ -3210,6 +3218,37 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         s.info_reads += 1;
         Self::info_of(&s, seq)
+    }
+    fn regions(
+        &self,
+        seq: u64,
+        lane: Option<u64>,
+    ) -> Result<Vec<vizdaw_ffi::regions_read::RegionReadRow>, VizError> {
+        let s = self.st();
+        let bad = |message: String| VizError::Model { message };
+        if !s.snap.sequences.iter().any(|q| q.id == seq) {
+            return Err(bad(format!("state.get: `seq` {seq} names no sequence")));
+        }
+        if let Some(l) = lane
+            && !s
+                .lanes
+                .get(&seq)
+                .is_some_and(|ls| ls.iter().any(|r| r.id == l))
+        {
+            return Err(bad(format!(
+                "state.get: `lane` {l} is not a track of sequence {seq}"
+            )));
+        }
+        Ok(s.region_rows
+            .get(&seq)
+            .into_iter()
+            .flatten()
+            .filter(|r| lane.is_none_or(|l| r.lane == l))
+            .cloned()
+            .collect())
+    }
+    fn document_read(&self) -> Result<vizdaw_ffi::regions_read::DocumentReadRow, VizError> {
+        Ok(vizdaw_ffi::regions_read::DocumentReadRow::default())
     }
     fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError> {
         let mut s = self.st();
