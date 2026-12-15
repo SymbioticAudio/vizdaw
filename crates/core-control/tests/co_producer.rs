@@ -69,6 +69,10 @@ const READ: &[&str] = &[
     // View toggles of the arrange window: nothing in the song changes.
     "ui.tempo_lane",
     "ui.automation_lane",
+    // Gap slice Task 19: what the window shows, and a media item's users.
+    "selection.set",
+    "sequence.show",
+    "media.users",
 ];
 const ADD: &[&str] = &[
     "track.new_audio",
@@ -82,6 +86,8 @@ const ADD: &[&str] = &[
     "track.new_plugin_instrument",
     "mixer.new_group",
     "mixer.new_vca",
+    "sequence.new",
+    "sequence.duplicate",
 ];
 const OUTWARD: &[&str] = &[
     "file.bounce",
@@ -140,6 +146,8 @@ const CHANGE: &[&str] = &[
     "mixer.move_insert",
     "mixer.set_bypass",
     "mixer.set_eq",
+    "mixer.set_sidechain",
+    "mixer.replace_insert",
     "mixer.set_param",
     "track.set_instrument",
     "automation.write",
@@ -157,8 +165,43 @@ const CHANGE: &[&str] = &[
     "transport.set_loop_range",
     "transport.insert_tempo",
     "transport.insert_meter",
+    "track.set_flags",
+    "mixer.rename_strip",
+    "lane.set_destination",
+    "lane.set_play_quantize",
+    "lane.set_play_shift",
+    "region.set_gain",
+    "region.rename",
+    "region.move",
+    "region.trim",
+    "region.split",
+    "region.set_fades",
+    "midi.write_notes",
+    "midi.move_notes",
+    "midi.set_notes",
+    "midi.write_controller",
+    "sequence.rename",
+    "sequence.set_comment",
+    "sequence.set_key_slot",
+    "sequence.set_reference",
+    "sequence.make_private_copy",
+    "sequence.flatten",
+    "sequence.re_point",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "marker.move",
+    "drum.rename_row",
+    "file.set_song_info",
+    "transport.set_click",
+    "plugins.set_enabled",
+    "transport.set_overdub",
+    "transport.set_punch",
+    "locator.set",
+    "locator.clear",
 ];
 const REMOVE: &[&str] = &[
+    "region.delete",
+    "midi.delete_notes",
     "track.delete",
     "track.delete_take",
     "region.remove_fades",
@@ -171,9 +214,16 @@ const REMOVE: &[&str] = &[
     "mixer.delete_group",
     "mixer.delete_vca",
     "transport.clear_loop_range",
+    "sequence.delete",
+    "transport.remove_tempo",
+    "transport.remove_meter",
+    "media.remove",
 ];
 /// Spec §6.5's refused commands (the layout `ui.*` included).
 const SPEC_REFUSED: &[&str] = &[
+    // A read for Co-Producer only, through `effective_class` (gap slice
+    // Task 19, spec §12 C5).
+    "plugins.rescan",
     "media.compact",
     "region.reload_external",
     "keys.save",
@@ -229,8 +279,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        248 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane"
+        299 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -300,68 +350,164 @@ fn import_files() -> (tempfile::TempDir, String, String) {
 }
 
 #[test]
-fn import_midi_is_refused_in_every_form() {
-    // Release gate B2: Co-Producer writes no notes in this version, and an
-    // import lands notes on the composer's track.
+fn import_midi_is_an_add_or_a_change() {
+    // Release gate B2 is lifted: a new project is an add, an import onto a
+    // track (`lane`) a change.
     let spec = registry::find("file.import_midi").unwrap();
     let path = ("path".to_string(), ArgValue::Text("/tmp/a.mid".into()));
     assert_eq!(
         effective_class(spec, std::slice::from_ref(&path)),
-        Class::Refused
+        Class::Add
     );
-    assert_eq!(effective_class(spec, &[]), Class::Refused);
+    assert_eq!(effective_class(spec, &[]), Class::Add);
     assert_eq!(
         effective_class(spec, &[path, ("new_project".into(), ArgValue::Flag(true))]),
-        Class::Refused
+        Class::Add
     );
     let (_dir, mid, _) = import_files();
     for params in [
         json!({"path": mid}),
-        json!({"path": mid, "seq": 1, "lane": 2, "tick": 0}),
         json!({"path": mid, "new_project": true}),
         json!({"path": mid, "new_project": false}),
     ] {
+        gate("command.run", run("file.import_midi", params.clone()))
+            .unwrap_or_else(|e| panic!("{params}: {e:?}"));
+    }
+    let onto = json!({"path": mid, "seq": 1, "lane": 2, "tick": 0});
+    let m = assert_code(
+        "command.run",
+        run("file.import_midi", onto.clone()),
+        ErrorCode::NotAllowed,
+    );
+    assert!(m.contains("changes your work"), "{m}");
+    // Gap slice Task 8: its translator previews the file's notes onto the
+    // named track; without `seq` the track is not named, and the file's
+    // tempo and meter are not previewed.
+    assert_eq!(
+        preview(json!([{"id": "file.import_midi", "params": onto}])),
+        Ok(())
+    );
+    let e = preview(json!([
+        {"id": "file.import_midi", "params": {"path": mid, "lane": 2}}
+    ]))
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+    assert!(e.message.contains("`seq` and `lane`"), "{e:?}");
+    for params in [
+        json!({"path": mid, "use_tempo": true}),
+        json!({"path": mid, "seq": 1, "lane": 2, "use_tempo": true}),
+    ] {
+        let e = preview(json!([{"id": "file.import_midi", "params": params}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+        assert_eq!(e.message, co_producer::USE_TEMPO_REFUSED);
+        // Gap slice Task 17: nor does it run, with the same words.
         let m = assert_code(
             "command.run",
-            run("file.import_midi", params.clone()),
+            run("file.import_midi", params),
             ErrorCode::NotAllowed,
         );
-        assert!(m.contains("cannot run file.import_midi"), "{params}: {m}");
-        let e = preview(json!([{"id": "file.import_midi", "params": params}])).unwrap_err();
-        assert!(
-            e.message.contains("cannot run file.import_midi"),
-            "{}",
-            e.message
-        );
+        assert_eq!(m, co_producer::USE_TEMPO_REFUSED);
     }
+    assert!(co_producer::USE_TEMPO_REFUSED.contains("changes the song's tempo map from a file"));
     // The developer channel's class is unchanged.
     assert_eq!(spec.class, Class::Add);
 }
 
-/// A stems import writes notes, and Co-Producer writes none.
+/// Gap slice Task 8 (H3): the MIDI writes change the composer's work, so
+/// they run only through a preview, and a plan names their track.
 #[test]
-fn co_producer_cannot_import_stems() {
+fn co_producer_writes_notes_only_through_a_preview() {
+    let writes = [
+        (
+            "midi.write_notes",
+            json!({"seq": 1, "lane": 2, "notes": "0:60:3840:100"}),
+        ),
+        (
+            "midi.delete_notes",
+            json!({"seq": 1, "lane": 2, "start": 0, "end": 61_440}),
+        ),
+        (
+            "midi.move_notes",
+            json!({"seq": 1, "lane": 2, "start": 0, "end": 61_440, "ticks": 960}),
+        ),
+        (
+            "midi.set_notes",
+            json!({"seq": 1, "lane": 2, "start": 0, "end": 61_440, "velocity": 90}),
+        ),
+        (
+            "midi.write_controller",
+            json!({"seq": 1, "lane": 2, "kind": "cc", "number": 1, "points": "0:10;960:20"}),
+        ),
+    ];
+    for (id, params) in &writes {
+        let m = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::NotAllowed,
+        );
+        assert_eq!(
+            m,
+            format!(
+                "{id} changes your work: preview it with co_producer.preview and apply it with the composer's yes."
+            )
+        );
+        assert_eq!(
+            preview(json!([{"id": id, "params": params}])),
+            Ok(()),
+            "{id}"
+        );
+        let mut untargeted = params.clone();
+        untargeted.as_object_mut().unwrap().remove("lane");
+        let e = preview(json!([{"id": id, "params": untargeted}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{id}: {e:?}");
+        assert!(
+            e.message.contains("`seq`") && e.message.contains("`lane`"),
+            "{id}: {e:?}"
+        );
+    }
+    // The registry checks each value's type and range.
+    for (id, params) in [
+        (
+            "midi.set_notes",
+            json!({"seq": 1, "lane": 2, "start": 0, "end": 1, "channel": 17}),
+        ),
+        (
+            "midi.write_controller",
+            json!({"seq": 1, "lane": 2, "kind": "cc", "number": 128, "points": "0:1"}),
+        ),
+        (
+            "midi.write_controller",
+            json!({"seq": 1, "lane": 2, "kind": "aftertouch", "points": "0:1"}),
+        ),
+    ] {
+        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{id}: {e:?}");
+    }
+}
+
+/// A stems import makes a new project: for Co-Producer it is an add.
+#[test]
+fn co_producer_imports_stems_as_an_add() {
     let id = "file.import_stems";
     let spec = registry::find(id).expect("registered");
-    assert_eq!(spec.class, Class::Refused);
-    assert_eq!(effective_class(spec, &[]), Class::Refused);
+    assert_eq!(spec.class, Class::Refused, "the registry class stays");
+    assert_eq!(effective_class(spec, &[]), Class::Add);
     let list = co_producer::list_json();
-    let commands = list["commands"].as_array().unwrap();
-    assert!(commands.iter().all(|c| c["id"] != id), "it is listed");
+    let listed = list["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .expect("listed")
+        .clone();
+    assert_eq!(listed["class"], "add");
     assert!(!PREVIEWABLE.contains(&id));
     let dir = tempfile::tempdir().unwrap();
     for params in [
         json!({"path": dir.path()}),
         json!({"path": dir.path(), "tempo": "120", "leave_out": "Bass"}),
     ] {
-        let m = assert_code(
-            "command.run",
-            run(id, params.clone()),
-            ErrorCode::NotAllowed,
-        );
-        assert!(m.contains("cannot run file.import_stems"), "{params}: {m}");
-        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
-        assert!(e.message.contains("cannot run file.import_stems"), "{e:?}");
+        gate("command.run", run(id, params.clone())).unwrap_or_else(|e| panic!("{params}: {e:?}"));
     }
 }
 
@@ -421,46 +567,46 @@ fn media_import_onto_an_existing_track_is_refused() {
 }
 
 #[test]
-fn track_duplicate_is_refused() {
-    // A duplicate copies the composer's notes onto a new track.
+fn track_duplicate_is_an_add() {
     let spec = registry::find("track.duplicate").unwrap();
-    assert_eq!(effective_class(spec, &[]), Class::Refused);
+    assert_eq!(effective_class(spec, &[]), Class::Add);
     for params in [json!({}), json!({"seq": 1, "lane": 2})] {
-        let m = assert_code(
-            "command.run",
-            run("track.duplicate", params.clone()),
-            ErrorCode::NotAllowed,
-        );
-        assert!(m.contains("cannot run track.duplicate"), "{params}: {m}");
+        gate("command.run", run("track.duplicate", params.clone()))
+            .unwrap_or_else(|e| panic!("{params}: {e:?}"));
     }
     let list = co_producer::list_json();
-    for id in co_producer::REFUSED_IN_26 {
-        assert!(
-            list["commands"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|c| c["id"] != *id),
-            "{id} is listed"
-        );
-    }
+    let listed = list["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "track.duplicate")
+        .expect("listed")
+        .clone();
+    assert_eq!(listed["class"], "add");
     assert_eq!(spec.class, Class::Add);
 }
 
-/// The adds Co-Producer may run, sorted. None of them creates notes:
-/// the new tracks start empty, `media.import` (without `lane`) puts audio
-/// on new tracks, `mixer.new_bus` (without `strip`) is a free bus,
-/// `mixer.new_group` and `mixer.new_vca` (without `strips`) an empty group
-/// or VCA, and `marker.add` is a marker. The adds that do create notes,
-/// `file.import_midi` and `track.duplicate`, are refused (release gate
-/// B2). A new add fails `no_add_command_writes_notes` until a reviewer
-/// classifies it here or refuses it.
-const NOTELESS_ADDS: &[&str] = &[
+/// The adds Co-Producer may run, sorted. The new tracks start empty,
+/// `media.import` (without `lane`) puts audio on new tracks,
+/// `mixer.new_bus` (without `strip`) is a free bus, `mixer.new_group` and
+/// `mixer.new_vca` (without `strips`) an empty group or VCA, and
+/// `marker.add` is a marker. `file.import_midi` and `track.duplicate` copy
+/// notes; gap slice Task 10's `sequence.duplicate` and `sequence.new` copy
+/// tracks (a copy keeps its source's owner). A new add
+/// fails `every_add_is_classified` until a reviewer classifies it here.
+const CLASSIFIED_ADDS: &[&str] = &[
+    "file.import_aaf",
+    "file.import_dawproject",
+    "file.import_midi",
+    "file.import_stems",
     "marker.add",
     "media.import",
     "mixer.new_bus",
     "mixer.new_group",
     "mixer.new_vca",
+    "sequence.duplicate",
+    "sequence.new",
+    "track.duplicate",
     "track.new_audio",
     "track.new_instrument",
     "track.new_midi",
@@ -468,28 +614,20 @@ const NOTELESS_ADDS: &[&str] = &[
 ];
 
 #[test]
-fn no_add_command_writes_notes() {
+fn every_add_is_classified() {
     let mut adds: Vec<&str> = COMMANDS
         .iter()
         .filter(|c| effective_class(c, &[]) == Class::Add)
         .map(|c| c.id)
         .collect();
     adds.sort_unstable();
-    assert_eq!(adds, NOTELESS_ADDS, "classify every new add here");
-    let mut sorted = NOTELESS_ADDS.to_vec();
+    assert_eq!(adds, CLASSIFIED_ADDS, "classify every new add here");
+    let mut sorted = CLASSIFIED_ADDS.to_vec();
     sorted.sort_unstable();
-    assert_eq!(sorted, NOTELESS_ADDS, "keep the list sorted");
-    // Every add of the registry is either one of these or refused.
+    assert_eq!(sorted, CLASSIFIED_ADDS, "keep the list sorted");
+    // Every add of the registry is classified.
     for c in COMMANDS.iter().filter(|c| c.class == Class::Add) {
-        assert!(
-            NOTELESS_ADDS.contains(&c.id) || co_producer::REFUSED_IN_26.contains(&c.id),
-            "{}",
-            c.id
-        );
-    }
-    for id in ["file.import_midi", "track.duplicate"] {
-        let spec = registry::find(id).unwrap();
-        assert_eq!(effective_class(spec, &[]), Class::Refused, "{id}");
+        assert!(CLASSIFIED_ADDS.contains(&c.id), "{}", c.id);
     }
 }
 
@@ -585,13 +723,16 @@ fn the_gate_admits_only_the_allow_list() {
         ErrorCode::NotAllowed,
     );
     assert!(m.contains("Co-Producer never replaces a file."), "{m}");
-    assert_code(
-        "command.run",
-        run(
-            "file.import_midi",
-            json!({"path": existing, "new_project": true}),
+    // A MIDI import into a new project is an add, so it is admitted.
+    assert_eq!(
+        gate(
+            "command.run",
+            run(
+                "file.import_midi",
+                json!({"path": existing, "new_project": true}),
+            ),
         ),
-        ErrorCode::NotAllowed,
+        Ok(())
     );
     // An outward path that exists never reaches the app.
     let m = assert_code(
@@ -712,11 +853,19 @@ fn plans_check_every_command() {
     }
     let e = preview(json!([{"id": "track.delete", "params": {"seq": 1}}])).unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidParams, "{}", e.message);
+    // Gap slice Task 17: Normalize previews in its own branch, on named
+    // regions only, never the composer's selection.
     let e = preview(json!([{"id": "region.normalize", "params": {"peak_db": "-1"}}])).unwrap_err();
-    assert_eq!(e.code, ErrorCode::NotAllowed);
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    assert!(
+        e.message
+            .contains("name the regions' `events` and the `peak_db`"),
+        "{}",
+        e.message
+    );
     assert_eq!(
-        e.message,
-        "Co-Producer cannot preview region.normalize yet."
+        preview(json!([{"id": "region.normalize", "params": {"events": "4", "peak_db": "-1"}}])),
+        Ok(())
     );
     // Plan 8d Ruling 1: a new bus fed by a strip now previews.
     assert_eq!(
@@ -735,7 +884,7 @@ fn plans_check_every_command() {
         json!([{"id": "edit.undo"}, {"id": "region.normalize", "params": {"peak_db": "-1"}}]),
     )
     .unwrap_err();
-    assert_eq!(e.code, ErrorCode::NotAllowed);
+    assert_eq!(e.code, ErrorCode::InvalidParams);
     // Apply checks its plan the same way.
     let token = "0123456789abcdef0123456789abcdef";
     assert_eq!(
@@ -750,7 +899,7 @@ fn plans_check_every_command() {
         json!({"token": token, "commands": [{"id": "region.normalize", "params": {"peak_db": "-1"}}]}),
     )
     .unwrap_err();
-    assert_eq!(e.code, ErrorCode::NotAllowed);
+    assert_eq!(e.code, ErrorCode::InvalidParams);
     for (cmd, params) in [
         ("co_producer.preview", json!({})),
         (
@@ -1097,15 +1246,15 @@ fn the_filtered_list_has_classes() {
     let commands = list["commands"].as_array().unwrap();
     let want = COMMANDS
         .iter()
-        .filter(|c| c.class != Class::Refused && !co_producer::REFUSED_IN_26.contains(&c.id))
+        .filter(|c| effective_class(c, &[]) != Class::Refused)
         .count();
     assert_eq!(commands.len(), want);
     let mut previewable = Vec::new();
     for c in commands {
         let id = c["id"].as_str().unwrap();
         let spec = registry::find(id).unwrap();
-        assert_ne!(spec.class, Class::Refused, "{id}");
-        assert_eq!(c["class"], spec.class.name(), "{id}");
+        assert_ne!(effective_class(spec, &[]), Class::Refused, "{id}");
+        assert_eq!(c["class"], effective_class(spec, &[]).name(), "{id}");
         assert!(c["params"].is_array() && c["title"].is_string(), "{c}");
         if c["previewable"] == json!(true) {
             previewable.push(id);
@@ -1167,15 +1316,19 @@ fn new_registry_entries_have_their_class() {
     for id in ["track.make_mine", "mixer.make_mine", "window.song_notes"] {
         assert_eq!(registry::find(id).unwrap().class, Class::Refused, "{id}");
     }
+    // Make Mine stays refused; Song Notes is a read for Co-Producer.
+    let song_notes = registry::find("window.song_notes").unwrap();
+    assert_eq!(effective_class(song_notes, &[]), Class::Read);
     assert_eq!(
         registry::find("mixer.set_colour").unwrap().class,
         Class::Change
     );
     let list = co_producer::list_json();
     let commands = list["commands"].as_array().unwrap();
-    for id in ["track.make_mine", "mixer.make_mine", "window.song_notes"] {
+    for id in ["track.make_mine", "mixer.make_mine"] {
         assert!(commands.iter().all(|c| c["id"] != id), "{id} is listed");
     }
+    assert!(commands.iter().any(|c| c["id"] == "window.song_notes"));
     let colour = commands
         .iter()
         .find(|c| c["id"] == "mixer.set_colour")
@@ -1663,6 +1816,10 @@ const NOTE_CHORES: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
 ];
 
 #[test]
@@ -1679,6 +1836,10 @@ fn chore_commands_have_their_class() {
         ("modify.quantize_notes", "Modify", "Quantize Notes"),
         ("modify.transpose_notes", "Modify", "Transpose Notes"),
         ("modify.velocity_notes", "Modify", "Change Velocity"),
+        ("modify.move_notes", "Modify", "Move Notes"),
+        ("modify.length_notes", "Modify", "Change Note Length"),
+        ("modify.humanize_notes", "Modify", "Humanize Notes"),
+        ("modify.thin_notes", "Modify", "Thin Notes"),
         ("marker.add", "Transport", "Add Marker"),
         ("marker.rename", "Transport", "Rename Marker"),
         ("marker.remove", "Transport", "Remove Marker"),
@@ -1708,58 +1869,141 @@ fn chore_commands_have_their_class() {
     assert!(!PREVIEWABLE.contains(&"marker.add"));
     assert_eq!(listed("marker.add")["previewable"], json!(false));
     assert_eq!(listed("marker.add")["class"], "add");
-    assert_eq!(
-        PREVIEWABLE,
+}
+
+/// Gap slice Task 11 (H5): the tempo, meter and marker edits are
+/// key-only Transport chores, previewed before they run, and the registry
+/// refuses their bad values on both sockets.
+#[test]
+fn map_edits_have_their_class_and_refuse_bad_values() {
+    for (id, class, title) in [
+        ("transport.set_tempo", Class::Change, "Change Tempo"),
+        ("transport.set_meter", Class::Change, "Change Meter"),
+        (
+            "transport.remove_tempo",
+            Class::Remove,
+            "Remove Tempo Change",
+        ),
+        (
+            "transport.remove_meter",
+            Class::Remove,
+            "Remove Meter Change",
+        ),
+        ("marker.move", Class::Change, "Move Marker"),
+    ] {
+        let c = registry::find(id).unwrap();
+        assert_eq!(
+            (c.class, c.menu, c.title),
+            (class, "Transport", title),
+            "{id}"
+        );
+        assert!(!c.menu_item && c.document && c.shortcut.is_none(), "{id}");
+        assert!(PREVIEWABLE.contains(&id), "{id}");
+    }
+    let tempo = json!({"seq": 1, "index": 1, "bpm": "96"});
+    for params in [
+        tempo.clone(),
+        json!({"seq": 1, "index": 1, "shape": "s_curve"}),
+        json!({"seq": 1, "index": 1, "tick": 15360}),
+    ] {
+        assert_eq!(
+            preview(json!([{"id": "transport.set_tempo", "params": params}])),
+            Ok(()),
+            "{params}"
+        );
+        assert_code(
+            "command.run",
+            run("transport.set_tempo", params),
+            ErrorCode::NotAllowed,
+        );
+    }
+    all_invalid(
+        "transport.set_tempo",
         &[
-            "track.rename",
-            "track.delete",
-            "edit.undo",
-            "edit.redo",
-            "file.save",
-            "mixer.set_colour",
-            "modify.quantize_notes",
-            "modify.transpose_notes",
-            "modify.velocity_notes",
-            "marker.rename",
-            "marker.remove",
-            "mixer.new_bus",
-            "mixer.set_strip",
-            "mixer.set_output",
-            "mixer.add_send",
-            "mixer.set_send",
-            "mixer.remove_send",
-            "mixer.add_insert",
-            "mixer.remove_insert",
-            "mixer.move_insert",
-            "mixer.set_bypass",
-            "mixer.set_eq",
-            "mixer.set_param",
-            "mixer.remove_bus",
-            "track.set_instrument",
-            "automation.write",
-            "automation.set_shape",
-            "region.set_fade_shape",
-            "destination.set_sound",
-            "lane.set_output",
-            "mixer.new_group",
-            "mixer.rename_group",
-            "mixer.set_group_colour",
-            "mixer.add_to_group",
-            "mixer.remove_from_group",
-            "mixer.set_group_links",
-            "mixer.delete_group",
-            "mixer.new_vca",
-            "mixer.rename_vca",
-            "mixer.set_vca_colour",
-            "mixer.assign_vca",
-            "mixer.unassign_vca",
-            "mixer.set_vca",
-            "mixer.delete_vca",
-            "transport.set_loop_range",
-            "transport.clear_loop_range",
-            "transport.insert_tempo",
-            "transport.insert_meter",
-        ]
+            with(&tempo, "bpm", Value::Null),
+            with(&tempo, "bpm", json!("fast")),
+            with(&tempo, "bpm", json!("1000")),
+            with(&tempo, "shape", json!("wobble")),
+            with(&tempo, "index", json!(-1)),
+            with(&tempo, "tick", json!(-1)),
+            with(&tempo, "seq", Value::Null),
+        ],
+    );
+    let meter = json!({"seq": 1, "index": 1, "meter": "3/4"});
+    all_invalid(
+        "transport.set_meter",
+        &[
+            with(&meter, "meter", json!("3/0")),
+            with(&meter, "meter", Value::Null),
+            with(&meter, "index", Value::Null),
+        ],
+    );
+    for id in ["transport.remove_tempo", "transport.remove_meter"] {
+        all_invalid(id, &[json!({"seq": 1}), json!({"seq": 1, "index": -1})]);
+    }
+    let mv = json!({"seq": 1, "index": 1, "tick": 0});
+    all_invalid(
+        "marker.move",
+        &[
+            with(&mv, "index", json!(0)),
+            with(&mv, "tick", json!(-1)),
+            with(&mv, "tick", Value::Null),
+        ],
+    );
+}
+
+#[test]
+fn drum_rows_and_takes_have_their_class_and_refuse_bad_values() {
+    let c = registry::find("drum.rename_row").unwrap();
+    assert_eq!(
+        (c.class, c.menu, c.title),
+        (Class::Change, "Drum", "Rename Drum Row")
+    );
+    assert!(!c.menu_item && c.document && c.shortcut.is_none());
+    for (id, class) in [
+        ("drum.add_row", Class::Change),
+        ("drum.rename_row", Class::Change),
+        ("drum.split_row", Class::Change),
+        ("drum.remove_row", Class::Remove),
+        ("track.choose_take", Class::Change),
+        ("track.rename_take", Class::Change),
+        ("track.delete_take", Class::Remove),
+    ] {
+        assert_eq!(registry::find(id).unwrap().class, class, "{id}");
+        assert!(PREVIEWABLE.contains(&id), "{id}");
+    }
+    // The gate's own refusal: the targets must be named.
+    let named = json!({"seq": 1, "lane": 2, "row": 3});
+    assert_eq!(
+        preview(json!([{"id": "drum.remove_row", "params": named}])),
+        Ok(())
+    );
+    assert!(preview(json!([{"id": "drum.remove_row", "params": {"row": 3}}])).is_err());
+    assert!(preview(json!([{"id": "track.delete_take", "params": {"take": 3}}])).is_err());
+    all_invalid(
+        "drum.add_row",
+        &[
+            json!({"seq": 1, "lane": 2, "pitch": 128}),
+            json!({"seq": 1, "lane": 2, "pitch": -1}),
+            json!({"seq": 1, "lane": -2}),
+        ],
+    );
+    let rename = json!({"seq": 1, "lane": 2, "row": 3, "name": "Kick 2"});
+    all_invalid(
+        "drum.rename_row",
+        &[
+            with(&rename, "name", Value::Null),
+            with(&rename, "row", Value::Null),
+            with(&rename, "row", json!(-1)),
+        ],
+    );
+    let take = json!({"seq": 1, "lane": 2, "take": 3, "name": "Best"});
+    all_invalid(
+        "track.rename_take",
+        &[
+            with(&take, "name", Value::Null),
+            with(&take, "take", json!(-1)),
+        ],
     );
 }
 
@@ -1905,10 +2149,18 @@ fn note_chores_refuse_hostile_input() {
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
         .join(",");
+    let mv = json!({"seq": 1, "lanes": "1", "ticks": 240});
+    let length = json!({"seq": 1, "lanes": "1", "op": "set", "amount": 480});
+    let humanize = json!({"seq": 1, "lanes": "1", "timing_ticks": 20, "velocity": 5});
+    let thin = json!({"seq": 1, "lanes": "1"});
     for (id, base) in [
         ("modify.quantize_notes", &quantize),
         ("modify.transpose_notes", &transpose),
         ("modify.velocity_notes", &velocity),
+        ("modify.move_notes", &mv),
+        ("modify.length_notes", &length),
+        ("modify.humanize_notes", &humanize),
+        ("modify.thin_notes", &thin),
     ] {
         let mut cases = vec![];
         for lanes in [
@@ -1962,6 +2214,64 @@ fn note_chores_refuse_hostile_input() {
             with(&transpose, "semitones", json!(-49)),
             with(&transpose, "semitones", Value::Null),
             with(&transpose, "semitones", json!(1.5)),
+        ],
+    );
+    all_invalid(
+        "modify.quantize_notes",
+        &[
+            with(&quantize, "groove", json!("a,b")),
+            with(&quantize, "groove", json!("")),
+            with(&quantize, "groove", json!("99999")),
+            with(&quantize, "groove", json!(5)),
+        ],
+    );
+    all_invalid(
+        "modify.move_notes",
+        &[
+            with(&mv, "ticks", json!(0)),
+            with(&mv, "ticks", Value::Null),
+            with(&mv, "ticks", json!(i64::MAX)),
+        ],
+    );
+    all_invalid(
+        "modify.length_notes",
+        &[
+            with(&length, "op", json!("x")),
+            with(&length, "amount", json!(0)),
+            with(&length, "amount", Value::Null),
+            with(&with(&length, "op", json!("scale")), "amount", json!(9)),
+            with(&with(&length, "op", json!("legato")), "amount", json!(5)),
+        ],
+    );
+    all_invalid(
+        "modify.humanize_notes",
+        &[
+            with(&humanize, "timing_ticks", json!(15361)),
+            with(&humanize, "velocity", json!(128)),
+            with(
+                &with(&humanize, "timing_ticks", json!(0)),
+                "velocity",
+                json!(0),
+            ),
+            with(&humanize, "seed", json!(-1)),
+        ],
+    );
+    all_invalid(
+        "modify.thin_notes",
+        &[
+            with(&thin, "keep_every", json!(0)),
+            with(&thin, "keep_every", json!(1)),
+            with(&thin, "keep_every", json!(65)),
+        ],
+    );
+    all_invalid(
+        "modify.velocity_notes",
+        &[
+            with(&velocity, "limit", json!("40,90")),
+            with(&with(&velocity, "op", Value::Null), "limit", json!("90,40")),
+            with(&with(&velocity, "op", Value::Null), "limit", json!("0,90")),
+            with(&with(&velocity, "op", Value::Null), "compress", json!("40")),
+            with(&with(&velocity, "op", Value::Null), "release", json!("yes")),
         ],
     );
     let op = |o: &str, a: i64| with(&with(&velocity, "op", json!(o)), "amount", json!(a));
@@ -2343,12 +2653,21 @@ fn mixer_edits() -> Vec<(&'static str, Value)> {
             json!({"slot": 4, "param": 0, "value": "0.5"}),
         ),
         ("mixer.remove_bus", json!({"strip": 3})),
+        ("mixer.set_sidechain", json!({"slot": 4, "source": "2"})),
+        (
+            "mixer.replace_insert",
+            json!({"slot": 4, "plugin": "multi-q"}),
+        ),
+        (
+            "automation.set_mode",
+            json!({"strips": "2,3", "mode": "touch"}),
+        ),
     ]
 }
 
 #[test]
 fn mixer_commands_have_their_class() {
-    assert_eq!(registry::MIXER_IDS.len(), 14);
+    assert_eq!(registry::MIXER_IDS.len(), 17);
     assert_eq!(registry::PLUGIN_REF_MAX, 512);
     let edits = mixer_edits();
     let ids: Vec<&str> = edits.iter().map(|(id, _)| *id).collect();
@@ -2386,6 +2705,9 @@ fn mixer_commands_have_their_class() {
         ("mixer.set_eq", "Set EQ"),
         ("mixer.set_param", "Set Plug-in Parameter"),
         ("mixer.remove_bus", "Remove Bus"),
+        ("mixer.set_sidechain", "Set Sidechain"),
+        ("mixer.replace_insert", "Replace Insert"),
+        ("automation.set_mode", "Set Automation Mode"),
         ("track.set_instrument", "Set Track Instrument"),
         (
             "track.new_plugin_instrument",
@@ -2551,8 +2873,9 @@ fn mixer_commands_refuse_hostile_input() {
     let big = json!(1u64 << 53);
     let edits = mixer_edits();
     // A missing, negative, text or too-large target, or strip zero (a
-    // song's first plug-in is slot 0).
-    for (id, base) in &edits {
+    // song's first plug-in is slot 0). `automation.set_mode` names strips
+    // in a list, so it has its own cases below.
+    for (id, base) in edits.iter().filter(|(id, _)| *id != "automation.set_mode") {
         let target = if base.get("strip").is_some() {
             "strip"
         } else {
@@ -2568,6 +2891,39 @@ fn mixer_commands_refuse_hostile_input() {
         cases.push(with(base, "extra", json!(1)));
         all_invalid(id, &cases);
     }
+    // Gap slice Task 16: the sidechain's source is a strip ID or `none`;
+    // the mode is one of six; the strips are given.
+    let sidechain = json!({"slot": 4, "source": "2"});
+    all_invalid(
+        "mixer.set_sidechain",
+        &[
+            with(&sidechain, "source", json!("abc")),
+            with(&sidechain, "source", json!("-1")),
+            with(&sidechain, "source", json!("")),
+            with(&sidechain, "source", json!(2)),
+            with(&sidechain, "source", Value::Null),
+        ],
+    );
+    let mode = json!({"strips": "2,3", "mode": "touch"});
+    all_invalid(
+        "automation.set_mode",
+        &[
+            with(&mode, "mode", json!("x")),
+            with(&mode, "mode", Value::Null),
+            with(&mode, "strips", Value::Null),
+            with(&mode, "extra", json!(1)),
+        ],
+    );
+    // `none` removes an EQ, and is not a plug-in anywhere else.
+    assert_eq!(
+        preview(json!([{"id": "mixer.set_eq", "params": {"strip": 2, "plugin": "none"}}])),
+        Ok(())
+    );
+    all_invalid("mixer.add_insert", &[json!({"strip": 2, "plugin": "none"})]);
+    all_invalid(
+        "mixer.replace_insert",
+        &[json!({"slot": 4, "plugin": "none"})],
+    );
     // Strip, slot and index at 2^53 - 1 still pass the registry.
     let top = json!((1u64 << 53) - 1);
     assert_eq!(
@@ -2909,8 +3265,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        48,
-        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change"
+        123,
+        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.add_row, drum.rename_row, drum.split_row, drum.remove_row, track.choose_take, track.rename_take and track.delete_take; gap slice Task 13 adds lane.set_input, lane.set_monitor, lane.set_input_fx, lane.set_mpe, lane.track_synth, destination.set_return_latency, destination.set_midi_mix, destination.set_mpe, destination.add_midi and destination.edit_midi; gap slice Task 14 adds region.remove_fades, region.crossfade, region.remove_crossfade, sequence.make_reference, sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.rename by media, media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain, mixer.replace_insert and automation.set_mode; gap slice Task 17 adds the own branches media.convert, media.relink, file.project_settings, region.normalize, plugins.set_enabled, surface.add, surface.remove and surface.unlearn, and the layout branches transport.set_overdub, transport.set_punch, locator.set and locator.clear"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]
@@ -2922,33 +3278,6 @@ fn creative_commands_have_their_class() {
         .clone();
     assert_eq!(listed["previewable"], json!(true));
     assert_eq!(listed["class"], "change");
-}
-
-#[test]
-fn co_producer_writes_no_notes() {
-    // Owner, 2026-11-16: no Co-Producer notes in 1.0.
-    assert_eq!(
-        registry::CREATIVE_IDS,
-        &["automation.write", "automation.set_shape"]
-    );
-    for id in ["midi.new_part", "midi.add_notes"] {
-        assert!(registry::find(id).is_none(), "{id} is registered");
-        assert!(!PREVIEWABLE.contains(&id), "{id}");
-        let params = json!({"seq": 1, "lane": 2, "notes": "0:60:3840:100"});
-        let e = refused("command.run", run(id, params.clone()));
-        assert_eq!(e.code, ErrorCode::UnknownId, "{id}: {}", e.message);
-        let e = preview(json!([{"id": id, "params": params}])).unwrap_err();
-        assert_eq!(e.code, ErrorCode::UnknownId, "{id}: {}", e.message);
-        // As any unregistered id is.
-        let other = refused("command.run", run("midi.no_such", json!({})));
-        assert_eq!(e.code, other.code);
-    }
-    assert!(
-        !COMMANDS
-            .iter()
-            .any(|c| c.id.starts_with("midi.") && c.id != "midi.inject"),
-        "no midi.* writer"
-    );
 }
 
 #[test]
@@ -4243,19 +4572,199 @@ fn lane_toggles_run_without_a_preview() {
         assert_eq!(e.code, ErrorCode::NotAllowed, "{id}");
         assert_eq!(registry::find(id).unwrap().class, Class::Read);
     }
-    // Every other ui.* command stays refused: only these two are let through.
+    // Every other ui.* command stays refused: only these two lanes and the
+    // two view switches (read for Co-Producer) are let through.
     let open: Vec<&str> = COMMANDS
         .iter()
-        .filter(|c| c.id.starts_with("ui.") && c.class != Class::Refused)
+        .filter(|c| c.id.starts_with("ui.") && effective_class(c, &[]) != Class::Refused)
         .map(|c| c.id)
         .collect();
-    assert_eq!(open, ["ui.tempo_lane", "ui.automation_lane"]);
-    for id in [
-        "ui.view_arrange",
-        "ui.view_mix",
-        "ui.toggle_left",
-        "ui.toggle_right",
-    ] {
+    assert_eq!(
+        open,
+        [
+            "ui.view_arrange",
+            "ui.view_mix",
+            "ui.tempo_lane",
+            "ui.automation_lane"
+        ]
+    );
+    for id in ["ui.toggle_left", "ui.toggle_right"] {
         assert_code("command.run", run(id, json!({})), ErrorCode::NotAllowed);
+    }
+}
+
+/// Gap slice Task 17: every change or remove command is translated,
+/// branched or excluded, exactly one of them; nothing is left for later.
+#[test]
+fn nothing_is_pending() {
+    use core_control::co_producer::{OWN_BRANCHES, TRANSLATED, excluded_reason};
+    for c in COMMANDS {
+        let k = [c.class, effective_class(c, &[])];
+        if !k.iter().any(|k| matches!(k, Class::Change | Class::Remove)) {
+            continue;
+        }
+        let homes = [
+            TRANSLATED.contains(&c.id),
+            OWN_BRANCHES.contains(&c.id),
+            excluded_reason(c.id).is_some(),
+        ];
+        assert_eq!(homes.iter().filter(|h| **h).count(), 1, "{}", c.id);
+    }
+    for id in OWN_BRANCHES {
+        assert!(registry::find(id).is_some(), "{id} is not registered");
+        assert!(!TRANSLATED.contains(id), "{id}");
+        assert!(excluded_reason(id).is_none(), "{id}");
+    }
+}
+
+#[test]
+fn the_exclusion_list_names_real_commands_with_reasons() {
+    for (id, why) in co_producer::EXCLUDED {
+        assert!(registry::find(id).is_some(), "{id}");
+        assert!(why.len() >= 12, "{id}: give a reason");
+        assert!(!co_producer::TRANSLATED.contains(id), "{id}");
+    }
+}
+
+#[test]
+fn previewable_is_the_table_and_the_branches() {
+    let mut want: Vec<&str> = co_producer::TRANSLATED.to_vec();
+    want.extend(co_producer::OWN_BRANCHES);
+    assert_eq!(*PREVIEWABLE, want);
+}
+
+#[test]
+fn b2_is_lifted() {
+    let f = |id| registry::find(id).unwrap();
+    assert_eq!(effective_class(f("track.duplicate"), &[]), Class::Add);
+    assert_eq!(effective_class(f("file.import_midi"), &[]), Class::Add);
+    assert_eq!(
+        effective_class(f("file.import_midi"), &[("lane".into(), ArgValue::Int(2))]),
+        Class::Change
+    );
+    // Taking the file's tempo into the open sequence changes it.
+    let midi = f("file.import_midi");
+    let flag = |n: &str, v| (n.to_string(), ArgValue::Flag(v));
+    // Gap slice Task 17: it changes the song's tempo map from a file, so
+    // Co-Producer never runs it.
+    assert_eq!(
+        effective_class(midi, &[flag("use_tempo", true)]),
+        Class::Refused
+    );
+    assert_eq!(
+        effective_class(midi, &[flag("use_tempo", true), flag("new_project", true)]),
+        Class::Add
+    );
+    assert_eq!(
+        effective_class(midi, &[flag("use_tempo", false)]),
+        Class::Add
+    );
+    // A DAWproject merge is refused; the new-project form is an add.
+    let dp = f("file.import_dawproject");
+    let t = |n: &str, v: &str| (n.to_string(), ArgValue::Text(v.into()));
+    assert_eq!(effective_class(dp, &[t("mode", "new")]), Class::Add);
+    for a in [
+        t("mode", "merge"),
+        t("project", "/tmp/a.vizdaw"),
+        t("snapshot", "3"),
+    ] {
+        assert_eq!(
+            effective_class(dp, std::slice::from_ref(&a)),
+            Class::Refused
+        );
+    }
+    let m = assert_code(
+        "command.run",
+        run(
+            "file.import_dawproject",
+            json!({"path": "/tmp/a.dawproject", "mode": "merge"}),
+        ),
+        ErrorCode::NotAllowed,
+    );
+    assert!(m.contains("cannot run file.import_dawproject"), "{m}");
+}
+
+#[test]
+fn co_producer_only_classes_leave_the_registry_alone() {
+    for (id, want) in [
+        ("ui.view_mix", Class::Read),
+        ("window.song_notes", Class::Read),
+        ("editors.close_detail", Class::Read),
+        ("file.import_stems", Class::Add),
+        ("file.import_aaf", Class::Add),
+        ("surface.add", Class::Change),
+        ("surface.learn", Class::Change),
+        ("surface.inject", Class::Refused),
+        ("file.open", Class::Refused),
+    ] {
+        let spec = registry::find(id).unwrap();
+        assert_eq!(effective_class(spec, &[]), want, "{id}");
+        if want != Class::Refused {
+            assert_eq!(spec.class, Class::Refused, "{id}: the registry class stays");
+        }
+    }
+}
+
+/// Gap slice Task 19 (M1, M2, M5, M6): `selection.set`, `sequence.show`
+/// and `media.users` are reads; `plugins.rescan` stays refused in the
+/// registry and is a read for Co-Producer only (spec §12 C5). Each is let
+/// through `command.run` on the Co-Producer socket with its arguments; a
+/// bad argument is refused before the app sees it, naming the parameter.
+#[test]
+fn the_new_reads_are_let_through() {
+    let rescan = registry::find("plugins.rescan").unwrap();
+    assert_eq!(rescan.class, Class::Refused);
+    assert_eq!(effective_class(rescan, &[]), Class::Read);
+    for id in ["selection.set", "sequence.show", "media.users"] {
+        assert_eq!(registry::find(id).unwrap().class, Class::Read, "{id}");
+        assert!(!PREVIEWABLE.contains(&id), "{id}");
+    }
+    for (id, params) in [
+        ("selection.set", json!({"seq": 0})),
+        (
+            "selection.set",
+            json!({"seq": 1, "lanes": "0, 4", "start": 0, "end": 15360, "events": "7,9"}),
+        ),
+        ("sequence.show", json!({"seq": 0})),
+        ("media.users", json!({"media": 3})),
+        ("plugins.rescan", json!({"scope": "new"})),
+        ("plugins.rescan", json!({"scope": "all"})),
+    ] {
+        assert_eq!(
+            gate("command.run", run(id, params.clone())),
+            Ok(()),
+            "{id} {params}"
+        );
+    }
+    let many = (1..=257)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for (id, params, name) in [
+        ("selection.set", json!({}), "seq"),
+        ("selection.set", json!({"seq": -1}), "seq"),
+        ("selection.set", json!({"seq": 1, "lanes": ""}), "lanes"),
+        ("selection.set", json!({"seq": 1, "lanes": "1,1"}), "lanes"),
+        ("selection.set", json!({"seq": 1, "lanes": "x"}), "lanes"),
+        ("selection.set", json!({"seq": 1, "events": many}), "events"),
+        ("selection.set", json!({"seq": 1, "events": "-3"}), "events"),
+        ("selection.set", json!({"seq": 1, "start": 5}), "start"),
+        (
+            "selection.set",
+            json!({"seq": 1, "start": 5, "end": 5}),
+            "end",
+        ),
+        ("sequence.show", json!({}), "seq"),
+        ("sequence.show", json!({"seq": "1"}), "seq"),
+        ("media.users", json!({"media": -1}), "media"),
+        ("plugins.rescan", json!({}), "scope"),
+        ("plugins.rescan", json!({"scope": "everything"}), "scope"),
+    ] {
+        let m = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::InvalidParams,
+        );
+        assert!(m.contains(name), "{id} {params}: {m}");
     }
 }

@@ -85,6 +85,7 @@ pub mod take_commands;
 pub mod testing;
 pub mod theme;
 pub mod track_routing;
+pub mod translated_commands;
 pub mod transport;
 pub mod transport_bar;
 pub mod transport_customize;

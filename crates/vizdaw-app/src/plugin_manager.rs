@@ -371,14 +371,7 @@ impl PluginManagerModel {
         row: &ManagerRow,
         on: bool,
     ) -> bool {
-        if !row.has_plugin() {
-            return false;
-        }
-        let took = plugins.set_enabled(row.key(), on);
-        if took {
-            store.idle_every_document();
-        }
-        took
+        set_row_enabled(plugins, store, row, on)
     }
 
     /// Scans the selected plug-ins again.
@@ -431,4 +424,136 @@ impl PluginManagerModel {
             None => false,
         }
     }
+}
+
+/// The Plugin Manager's switch: turns `row`'s plug-in on or off (a
+/// bundle with no plug-in has nothing to turn). When the catalog took it,
+/// every open document idles at once, so the plug-in unloads (its slots
+/// become "Disabled in Plugin Manager", keeping their settings) or its
+/// waiting slots load (owner rule). True when the catalog took it. The
+/// window's switch and `plugins.set_enabled` both come here.
+pub fn set_row_enabled(
+    plugins: &mut AppPlugins,
+    store: &mut DocumentStore,
+    row: &ManagerRow,
+    on: bool,
+) -> bool {
+    if !row.has_plugin() {
+        return false;
+    }
+    let took = plugins.set_enabled(row.key(), on);
+    if took {
+        store.idle_every_document();
+    }
+    took
+}
+
+/// `plugins.set_enabled`'s ID (gap slice Task 17, L3).
+pub const SET_ENABLED: &str = "plugins.set_enabled";
+
+/// `plugins.set_enabled` from the channel: the plug-in `plugin` names
+/// (`clap:`, `au:` or `vst3:` and its id, as the Plugin Manager lists
+/// it) turned on or off by `on`, through the window's own switch
+/// ([`set_row_enabled`]), so every open song reloads at once. An
+/// argument that is missing or names no listed plug-in is
+/// `invalid_params`; the catalog's refusal is `failed`.
+pub fn run_set_enabled(
+    args: &[(String, core_control::registry::ArgValue)],
+    plugins: &mut AppPlugins,
+    store: &mut DocumentStore,
+) -> Result<(), core_control::ControlError> {
+    use core_control::registry::ArgValue;
+    use core_control::{ControlError, ErrorCode};
+    let id = SET_ENABLED;
+    crate::commands::check_names(id, args)?;
+    let arg = |name: &str| args.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+    let Some(ArgValue::Text(text)) = arg("plugin") else {
+        return Err(ControlError::params(id, "give `plugin` as text"));
+    };
+    let Some(ArgValue::Flag(on)) = arg("on") else {
+        return Err(ControlError::params(id, "give `on` as true or false"));
+    };
+    let row = plugins
+        .rows()
+        .iter()
+        .map(|r| ManagerRow { row: r.clone() })
+        .find(|r| r.has_plugin() && plugin_text(r) == *text)
+        .ok_or_else(|| ControlError::params(id, "`plugin` names no installed plug-in"))?;
+    if set_row_enabled(plugins, store, &row, *on) {
+        Ok(())
+    } else {
+        Err(ControlError::new(
+            ErrorCode::Failed,
+            format!(
+                "The Plugin Manager could not turn {} {}.",
+                row.name(),
+                if *on { "on" } else { "off" }
+            ),
+        ))
+    }
+}
+
+/// `"clap:<id>"`, `"au:<id>"` or `"vst3:<id>"`: how `plugins.set_enabled`
+/// names `row`'s plug-in.
+fn plugin_text(row: &ManagerRow) -> String {
+    let format = match row.row.plugin.format {
+        PluginFormatTag::Au => "au",
+        PluginFormatTag::Clap => "clap",
+        PluginFormatTag::Vst3 => "vst3",
+    };
+    format!("{format}:{}", row.row.plugin.id)
+}
+
+/// `plugins.rescan`'s ID (gap slice Task 19, M5).
+pub const RESCAN: &str = "plugins.rescan";
+
+/// `plugins.rescan` from the channel: the Plugin Manager's scan, of the
+/// new or changed plug-ins (`scope` new) or of every one (`all`, "Rescan
+/// All"). It only starts the background scan, which refreshes the
+/// catalog: no document idles and no running plug-in reloads (a
+/// plug-in a scan blocklists keeps running until it next loads; only the
+/// enable switch stops instances). Answers the status line's text. A bad
+/// `scope` is `invalid_params`; no catalog is `unavailable`; a scan that
+/// runs is `busy`; the catalog's refusal is `failed`.
+pub fn run_rescan(
+    args: &[(String, core_control::registry::ArgValue)],
+    plugins: &mut AppPlugins,
+) -> Result<String, core_control::ControlError> {
+    use core_control::registry::ArgValue;
+    use core_control::{ControlError, ErrorCode};
+    let id = RESCAN;
+    crate::commands::check_names(id, args)?;
+    let all = match args.iter().find(|(n, _)| n == "scope").map(|(_, v)| v) {
+        Some(ArgValue::Text(t)) if t == "all" => true,
+        Some(ArgValue::Text(t)) if t == "new" => false,
+        _ => return Err(ControlError::params(id, "give `scope` as all or new")),
+    };
+    if !plugins.is_open() {
+        return Err(ControlError::new(
+            ErrorCode::Unavailable,
+            "The plug-in catalog is not open.",
+        ));
+    }
+    if plugins.progress().running {
+        return Err(ControlError::new(
+            ErrorCode::Busy,
+            "A plug-in scan is already running.",
+        ));
+    }
+    let started = if all {
+        plugins.scan_all()
+    } else {
+        plugins.scan_new()
+    };
+    if !started {
+        return Err(ControlError::new(
+            ErrorCode::Failed,
+            "The Plugin Manager could not start the scan.",
+        ));
+    }
+    Ok(if all {
+        "Scanning every plug-in again.".into()
+    } else {
+        "Scanning new or changed plug-ins.".into()
+    })
 }

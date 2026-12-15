@@ -372,6 +372,10 @@ pub(crate) fn apply(d: &mut Document, cmd: &DrumCmd, r: &mut Report) -> Result<(
             let at = s.lane_index(*lane).map_or(s.lanes.len(), |i| i + 1);
             s.lanes.insert(at, nl);
             r.created.extend([AnyId::Lane(new_lane), AnyId::Take(take)]);
+            // The new lane holds the source's notes, so it keeps the
+            // source's owner flag (final review I1): Co-Producer's split
+            // of the composer's row is not Co-Producer's track.
+            r.copied.push((AnyId::Lane(*lane), AnyId::Lane(new_lane)));
             move_row(d, *seq, *lane, *row, new_lane, r)?;
         }
         DrumCmd::Paint {

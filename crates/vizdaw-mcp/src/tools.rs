@@ -9,7 +9,7 @@ use core_control::request::{ExportWhat, MAX_ASKED, MAX_NOTE, MAX_REQUEST_NAME, T
 use serde_json::{Map, Value, json};
 
 /// The server's instructions (Ruling 12).
-pub const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer writes no notes: for an arpeggio, a reharmonisation or a variation, read the notes with read_midi_notes and describe the idea in chat. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself.";
+pub const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are in the editor state resource (vizdaw://state/editor), under transport.";
 
 /// Starts a request.
 pub const BEGIN_REQUEST: &str = "begin_request";
@@ -45,6 +45,8 @@ pub const SCREENSHOT: &str = "screenshot";
 pub const STARTER_PROJECT: &str = "starter_project";
 /// Reads a track's notes (plan 8e Ruling 7).
 pub const READ_MIDI_NOTES: &str = "read_midi_notes";
+/// Reads a sequence's regions and references (gap slice Task 18).
+pub const READ_REGIONS: &str = "read_regions";
 /// Shows a planned automation curve over the one there now (plan 8e
 /// Ruling 7).
 pub const PREVIEW_AUTOMATION: &str = "preview_automation";
@@ -130,8 +132,12 @@ fn string_limit(name: &str) -> usize {
 /// A param Co-Producer's tool does not offer: `mixer.new_bus`'s `strip`
 /// form changes the composer's routing, and so do `mixer.new_group`'s and
 /// `mixer.new_vca`'s `strips` (groups-vcas-transport Ruling 10), so they go
-/// through `change`; `media.import`'s `lane` form is refused (release gate
-/// B2: its region would play over what is on that track).
+/// through `change`; `media.import`'s `lane` form is refused (its region
+/// would play over what is on that track). `file.import_midi`'s `lane` and
+/// `use_tempo` forms change the open project: the `lane` form (with `seq`)
+/// previews through `change` (gap slice Task 8), and the `use_tempo` form
+/// is refused there too. `file.import_dawproject`'s merge forms (`mode`,
+/// `project`, `snapshot`) are refused.
 fn barred(spec: &Value, param: &str) -> bool {
     matches!(
         (str_of(spec, "id"), param),
@@ -139,6 +145,8 @@ fn barred(spec: &Value, param: &str) -> bool {
             | ("mixer.new_group", "strips")
             | ("mixer.new_vca", "strips")
             | ("media.import", "lane")
+            | ("file.import_midi", "lane" | "use_tempo")
+            | ("file.import_dawproject", "mode" | "project" | "snapshot")
     )
 }
 
@@ -461,7 +469,7 @@ fn own_tools() -> Vec<Value> {
         starter_tool(),
         own_tool(
             READ_MIDI_NOTES,
-            "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, to advise on the composer's part in chat. Co-Producer writes no notes. Changes nothing.",
+            "Read a track's notes, and with kinds its controllers, as start:pitch:length:velocity, in ticks at 15360 per quarter note. Changes nothing.",
             &[
                 (
                     "seq",
@@ -479,8 +487,28 @@ fn own_tools() -> Vec<Value> {
                     "end",
                     tick_schema("Only notes starting before this tick; give start too."),
                 ),
+                (
+                    "kinds",
+                    json!({"type": "string", "maxLength": 64, "description": "What to read, comma-separated: notes, cc, bend, pressure, program (default: notes). Controllers read as midi.write_controller takes them: kind, number (cc only) and tick:value points (values 0-127, bend -8192 to 8191)."}),
+                ),
             ],
             &["seq", "lane"],
+            json!({"readOnlyHint": true}),
+        ),
+        own_tool(
+            READ_REGIONS,
+            "Read a sequence's audio regions and references: the event ID, track, name, media, start tick, length, gain, fades and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
+            &[
+                (
+                    "seq",
+                    id_schema("The sequence's ID, from the document state."),
+                ),
+                (
+                    "lane",
+                    id_schema("Only this track's, from the document state."),
+                ),
+            ],
+            &["seq"],
             json!({"readOnlyHint": true}),
         ),
         own_tool(
@@ -1204,14 +1232,32 @@ pub fn check_plugin_args(tool: &str, args: &Map<String, Value>) -> Result<(), St
 /// The head of `list_plugins`' text.
 const PLUGINS_HEAD: &str = "Plug-ins you may use (pass the first part as plugin):";
 
+/// The heading of `list_plugins`' installed plug-ins Co-Producer may not
+/// use (gap slice Task 19, M5).
+const PLUGINS_NOT_USABLE: &str = "Installed but not usable now (do not pass these):";
+
 /// Ruling 5: `list_plugins`' text, from `co_producer.plugins`' result.
+/// Gap slice Task 19 (M5): the ones that are not usable come after their
+/// own heading, each with why.
 pub fn plugins_answer(result: &Value) -> String {
-    let rows: &[Value] = result
+    let all: &[Value] = result
         .get("plugins")
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice);
+    let usable = |r: &Value| r.get("usable").and_then(Value::as_bool) != Some(false);
+    let rows: Vec<&Value> = all
+        .iter()
+        .filter(|r| usable(r))
+        .chain(all.iter().filter(|r| !usable(r)))
+        .collect();
     let mut text = String::from(PLUGINS_HEAD);
+    let mut headed = false;
     for r in rows.iter().take(MAX_SHOWN) {
+        if !usable(r) && !headed {
+            headed = true;
+            text.push('\n');
+            text.push_str(PLUGINS_NOT_USABLE);
+        }
         let kind = shown(r.get("kind"), "?");
         let name = shown(r.get("name"), "?");
         let maker = shown(r.get("maker"), "");
@@ -1226,6 +1272,18 @@ pub fn plugins_answer(result: &Value) -> String {
             "\n- {}: {who}, {kind}",
             shown(r.get("plugin"), "?")
         ));
+        // Gap slice Task 19 (M5): its catalog status, when not plain ok.
+        match str_of(r, "status") {
+            "not scanned" => text.push_str(", not scanned yet (checked when first used)"),
+            "failed" => text.push_str(", its scan failed"),
+            "disabled" => text.push_str(", turned off in the Plugin Manager"),
+            "missing" => text.push_str(", missing"),
+            _ if !usable(r) => text.push_str(", its format is switched off in Settings"),
+            _ => {}
+        }
+        if r.get("blocklisted").and_then(Value::as_bool) == Some(true) {
+            text.push_str(", blocklisted");
+        }
     }
     let more = rows.len().saturating_sub(MAX_SHOWN);
     if more > 0 {
@@ -1325,10 +1383,19 @@ fn flag_of(v: &Value, key: &str) -> bool {
 
 /// A strip's slot (EQ or insert) as the view has it.
 fn slot_view(s: &Value) -> Value {
+    // Gap slice Task 19 (H7): the strip feeding its sidechain, as text
+    // `mixer.set_sidechain` takes back ("none" for none), when given.
+    let sidechain = s
+        .get("sidechain")
+        .and_then(Value::as_str)
+        .filter(|t| *t == "none" || (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())))
+        .map(|t| safe(t, 32, false));
     json!({
         "slot": s.get("slot").cloned().filter(Value::is_u64).unwrap_or(Value::Null),
         "name": shown(s.get("name"), "?"),
         "bypass": flag_of(s, "bypass"),
+        "sidechain": sidechain,
+        "has_sidechain_input": flag_of(s, "has_sidechain_input"),
     })
 }
 
@@ -1338,7 +1405,11 @@ fn slot_text(s: &Value) -> String {
     } else {
         ""
     };
-    format!("{}{bypassed}", s["name"].as_str().unwrap_or("?"))
+    let sidechain = match s["sidechain"].as_str() {
+        Some(t) if t != "none" => format!(" (sidechain from strip {t})"),
+        _ => String::new(),
+    };
+    format!("{}{bypassed}{sidechain}", s["name"].as_str().unwrap_or("?"))
 }
 
 /// `items` joined by ", ", or "none"; at most [`MAX_SHOWN`], then "and N more".
@@ -1384,6 +1455,10 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
             .and_then(Value::as_str)
             .map(|o| safe(o, MAX_ITEM_PART, false));
         let eq = s.get("eq").filter(|e| e.is_object()).map(slot_view);
+        // Gap slice Task 19 (H8).
+        let instrument = s.get("instrument").filter(|e| e.is_object()).map(slot_view);
+        let free_outputs = s.get("free_outputs").and_then(Value::as_u64).unwrap_or(0);
+        let solo_muted = flag_of(s, "solo_muted");
         let list = |key: &str| -> &[Value] {
             s.get(key)
                 .and_then(Value::as_array)
@@ -1425,6 +1500,9 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
         if soloed {
             line.push_str(", soloed");
         }
+        if solo_muted {
+            line.push_str(", silent while another strip is soloed");
+        }
         line.push_str(&format!(
             ", to {}",
             output_name.as_deref().unwrap_or("the main output")
@@ -1459,6 +1537,14 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
             joined(&ins, list("inserts").len()),
             joined(&snd, list("sends").len()),
         ));
+        if let Some(i) = &instrument {
+            line.push_str(&format!("; instrument slot {} {}", i["slot"], slot_text(i)));
+        }
+        if free_outputs > 0 {
+            line.push_str(&format!(
+                "; {free_outputs} instrument outputs without a strip"
+            ));
+        }
         if flag(s) {
             line.push_str(ADDED);
         }
@@ -1468,6 +1554,7 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
             "gain_db": gain, "pan": pan, "mute": muted, "solo": soloed,
             "output": s.get("output").cloned().filter(Value::is_u64).unwrap_or(Value::Null),
             "output_name": output_name, "eq": eq, "inserts": inserts, "sends": sends,
+            "instrument": instrument, "free_outputs": free_outputs, "solo_muted": solo_muted,
             "co_producer": flag(s),
         }));
     }
@@ -1581,7 +1668,7 @@ pub fn starter_params(args: &Map<String, Value>) -> Result<Value, String> {
 
 /// `read_midi_notes`' arguments as `co_producer.midi_notes`' params.
 pub fn midi_notes_params(args: &Map<String, Value>) -> Result<Value, String> {
-    unknown_arg(args, &["seq", "lane", "start", "end", "window"])?;
+    unknown_arg(args, &["seq", "lane", "start", "end", "kinds", "window"])?;
     let id_max = core_control::registry::MAX_EXACT_ID;
     let mut p = Map::new();
     p.insert(
@@ -1603,6 +1690,40 @@ pub fn midi_notes_params(args: &Map<String, Value>) -> Result<Value, String> {
         }
         (Some(_), Some(_)) => return Err("`end` must be after `start`".into()),
         _ => return Err("give `start` and `end` together, or neither".into()),
+    }
+    // Gap slice Task 19 (H3): the kinds to read, checked as the app's gate
+    // checks them.
+    match args.get("kinds") {
+        None => {}
+        Some(Value::String(k)) if k.len() <= MAX_STRING => {
+            let words = core_control::request::midi_kinds(k).map_err(|m| format!("`kinds` {m}"))?;
+            p.insert("kinds".into(), json!(words.join(",")));
+        }
+        Some(_) => {
+            return Err(format!(
+                "`kinds` is a comma-separated list of {}",
+                core_control::request::MIDI_READ_KINDS.join(", ")
+            ));
+        }
+    }
+    if let Some(w) = args.get("window").map(window_arg).transpose()?.flatten() {
+        p.insert("window".into(), json!(w));
+    }
+    Ok(Value::Object(p))
+}
+
+/// `read_regions`' arguments as `state.get`'s params for target regions.
+pub fn regions_params(args: &Map<String, Value>) -> Result<Value, String> {
+    unknown_arg(args, &["seq", "lane", "window"])?;
+    let id_max = core_control::registry::MAX_EXACT_ID;
+    let mut p = Map::new();
+    p.insert("target".into(), json!("regions"));
+    p.insert(
+        "seq".into(),
+        json!(required(int_arg(args, "seq", 0, id_max)?, "seq")?),
+    );
+    if let Some(lane) = int_arg(args, "lane", 0, id_max)? {
+        p.insert("lane".into(), json!(lane));
     }
     if let Some(w) = args.get("window").map(window_arg).transpose()?.flatten() {
         p.insert("window".into(), json!(w));
@@ -1721,13 +1842,30 @@ pub fn notes_answer(result: &Value) -> String {
     let notes: Vec<String> = rows(result, "notes")
         .iter()
         .take(MAX_CURVE)
-        .map(|n| {
+        .enumerate()
+        .map(|(i, n)| {
             let part = |i: usize| {
                 n.get(i)
                     .and_then(Value::as_u64)
                     .map_or("?".to_string(), |v| v.to_string())
             };
-            format!("{}:{}:{}:{}", part(0), part(1), part(2), part(3))
+            let mut entry = format!("{}:{}:{}:{}", part(0), part(1), part(2), part(3));
+            // Gap slice Task 19: what differs from a plain note, so the
+            // plain notes read as before.
+            if let Some(c) = n.get(4).and_then(Value::as_u64).filter(|c| *c != 1) {
+                entry.push_str(&format!("/ch{c}"));
+            }
+            if n.get(5).and_then(Value::as_bool) == Some(true) {
+                entry.push_str("/muted");
+            }
+            let per_note = rows(result, "per_note")
+                .iter()
+                .filter(|p| p.get("note").and_then(Value::as_u64) == Some(i as u64))
+                .count();
+            if per_note > 0 {
+                entry.push_str(&format!("/per-note:{per_note}"));
+            }
+            entry
         })
         .collect();
     let lane = result
@@ -1742,6 +1880,41 @@ pub fn notes_answer(result: &Value) -> String {
     for line in notes.chunks(NOTES_PER_LINE) {
         text.push('\n');
         text.push_str(&line.join(" "));
+    }
+    // Controllers, one line per kind, number and channel, as tick:value
+    // points that midi.write_controller takes back.
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for c in rows(result, "controllers").iter().take(MAX_CURVE) {
+        let kind = str_of(c, "kind");
+        if !core_control::registry::CONTROLLER_KINDS.contains(&kind) {
+            continue;
+        }
+        let (Some(tick), Some(value)) = (
+            c.get("tick").and_then(Value::as_u64),
+            c.get("value").and_then(Value::as_i64),
+        ) else {
+            continue;
+        };
+        let mut head = kind.to_string();
+        if let Some(n) = c.get("number").and_then(Value::as_u64) {
+            head.push_str(&format!(" number {n}"));
+        }
+        if let Some(ch) = c.get("channel").and_then(Value::as_u64) {
+            head.push_str(&format!(", channel {ch}"));
+        }
+        let point = format!("{tick}:{value}");
+        match groups.iter_mut().find(|(h, _)| *h == head) {
+            Some((_, points)) => points.push(point),
+            None => groups.push((head, vec![point])),
+        }
+    }
+    if !groups.is_empty() {
+        text.push_str("\nControllers (tick:value):");
+        for (head, points) in &groups {
+            for line in points.chunks(NOTES_PER_LINE) {
+                text.push_str(&format!("\n{head}: {}", line.join(" ")));
+            }
+        }
     }
     if result.get("truncated").and_then(Value::as_bool) == Some(true) {
         text.push_str("\n- and more; read a shorter range");
@@ -2144,22 +2317,36 @@ mod tests {
 
     #[test]
     fn refused_imports_are_not_offered_as_tools() {
-        // Release gate B2: Co-Producer writes no notes in this version.
+        // B2 is lifted: the plain imports and a duplicate are offered, but
+        // not the forms that change or merge into the open project.
         let list = list_json();
-        let ids: Vec<&str> = list["commands"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| str_of(c, "id"))
-            .collect();
         let tools = command_tools(&list);
-        for id in ["file.import_midi", "track.duplicate"] {
-            assert!(!ids.contains(&id), "{id} is listed");
+        for id in [
+            "file.import_midi",
+            "track.duplicate",
+            "file.import_dawproject",
+        ] {
             assert!(
-                tools.iter().all(|(n, _)| *n != tool_name(id)),
-                "{id} is a tool"
+                tools.iter().any(|(n, _)| *n == tool_name(id)),
+                "{id} is not a tool"
             );
-            assert!(listed(&list, &json!([{"id": id}])).is_err(), "{id}");
+        }
+        for (id, barred) in [
+            ("file.import_midi", ["lane", "use_tempo"].as_slice()),
+            (
+                "file.import_dawproject",
+                ["mode", "project", "snapshot"].as_slice(),
+            ),
+        ] {
+            let (_, spec) = tools.iter().find(|(n, _)| *n == tool_name(id)).unwrap();
+            let tool = command_tool(spec);
+            for p in barred {
+                assert!(
+                    tool["inputSchema"]["properties"].get(*p).is_none(),
+                    "{id} offers {p}"
+                );
+            }
+            assert!(tool["inputSchema"]["properties"].get("path").is_some());
         }
         // An audio import goes on new tracks only: its tool has no `lane`.
         let (_, import) = tools

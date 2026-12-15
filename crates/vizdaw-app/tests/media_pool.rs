@@ -549,20 +549,27 @@ fn media_commands_refuse_hostile_input() {
     let e = media_pool::run("media.rename", &[int("media", 999_999)], &mut m).unwrap_err();
     assert_eq!(e, ControlError::dialog("Rename Media", &["name"]));
     // The good form.
-    let r = media_pool::run(
+    media_pool::run(
         "media.rename",
         &[int("media", 3), text("name", "Kick 2")],
         &mut m,
     )
     .unwrap();
-    assert_eq!(r.undo.as_deref(), Some("Rename Media"));
-    assert!(f.calls().contains(&"rename_media(3,Kick 2)".to_string()));
+    // Gap slice Task 15: the model edit is the translator table's, the
+    // one Co-Producer's preview builds; the pool's own rename is not it.
+    assert_eq!(f.translated_run().len(), 1);
+    assert_eq!(f.translated_run()[0].0, "media.rename");
+    assert!(
+        f.calls()
+            .contains(&"run_translated(media.rename)".to_string())
+    );
+    assert!(!f.calls().iter().any(|c| c.starts_with("rename_media")));
     // Unchanged: no new step.
     let before = f.calls();
     let version = m.snapshot().version;
     media_pool::run(
         "media.rename",
-        &[int("media", 3), text("name", " Kick 2 ")],
+        &[int("media", 3), text("name", " kick ")],
         &mut m,
     )
     .unwrap();
@@ -574,6 +581,9 @@ fn media_commands_refuse_hostile_input() {
     }));
     let e = media_pool::run("media.compact", &[], &mut m).unwrap_err();
     assert_eq!(e.code, ErrorCode::Busy);
+    f.set_edit_error(Some(VizError::Busy {
+        message: "busy".into(),
+    }));
     let e = media_pool::run(
         "media.rename",
         &[int("media", 3), text("name", "Kick 3")],
@@ -582,6 +592,7 @@ fn media_commands_refuse_hostile_input() {
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::Busy);
     assert!(m.alert.is_none());
+    f.set_edit_error(None);
     f.set_pool_error(Some(refused("no")));
     let e = media_pool::run("media.compact", &[], &mut m).unwrap_err();
     assert_eq!((e.code, e.message.as_str()), (ErrorCode::Failed, "no"));
@@ -856,4 +867,52 @@ fn copies_offer_only_from_the_menu() {
         m.alert.as_ref().map(|a| a.title.as_str()),
         Some("Compact Failed")
     );
+}
+
+/// Gap slice Task 15: Remove Media, the song info and the click run
+/// through the translator table (Co-Producer's preview builds the same),
+/// and the pool's rows are read again after a media edit.
+#[test]
+fn media_song_info_and_click_run_through_the_table() {
+    let (f, mut m) = model(media_fake());
+    let version = m.media_version();
+    for (id, args) in [
+        ("media.remove", vec![int("media", 3)]),
+        (
+            "file.set_song_info",
+            vec![text("title", "Night Drive"), text("artist", "The Band")],
+        ),
+        (
+            "transport.set_click",
+            vec![("on".to_owned(), ArgValue::Flag(true))],
+        ),
+    ] {
+        let r = commands::run(id, &args, &mut m);
+        assert!(r.is_ok(), "{id}: {r:?}");
+    }
+    let ran: Vec<String> = f.translated_run().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        ran,
+        ["media.remove", "file.set_song_info", "transport.set_click"]
+    );
+    // Only the media edit reads the pool again.
+    assert_eq!(m.media_version(), version + 1);
+    // A parameter the command does not take is refused, with nothing run.
+    let before = f.translated_run().len();
+    let e = commands::run("media.remove", &[int("seq", 1)], &mut m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    assert_eq!(f.translated_run().len(), before);
+}
+
+/// A rename that does not name its item or its name is refused and edits
+/// nothing: it never falls back to the pool's selection.
+#[test]
+fn a_partly_named_media_rename_is_refused_and_edits_nothing() {
+    let (f, mut m) = model(media_fake());
+    let e = commands::run("media.rename", &[text("name", "Lead")], &mut m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    let e = commands::run("media.rename", &[int("media", 3)], &mut m).unwrap_err();
+    assert_eq!(e, ControlError::dialog("Rename Media", &["name"]));
+    assert!(f.translated_run().is_empty());
+    assert!(!f.calls().iter().any(|c| c.starts_with("rename_media")));
 }

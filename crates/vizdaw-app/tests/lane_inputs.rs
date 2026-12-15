@@ -937,81 +937,77 @@ fn with(extra: &[(&'static str, ArgValue)]) -> Vec<(&'static str, ArgValue)> {
     v
 }
 
+/// The `run_translated` calls `f` was given: the model edit of both
+/// commands is the translator table's (gap slice Task 13), which
+/// `translate_routing` checks value by value.
+fn translated(f: &FakeSession) -> Vec<(String, Vec<(String, ArgValue)>)> {
+    f.translated_run()
+        .into_iter()
+        .map(|(id, args)| {
+            let args = args
+                .into_iter()
+                .map(|a| {
+                    let v = match a.value {
+                        vizdaw_ffi::control::ControlValue::Text { value } => ArgValue::Text(value),
+                        vizdaw_ffi::control::ControlValue::Flag { value } => ArgValue::Flag(value),
+                        vizdaw_ffi::control::ControlValue::Int { value } => ArgValue::Int(value),
+                    };
+                    (a.name, v)
+                })
+                .collect();
+            (id, args)
+        })
+        .collect()
+}
+
+/// `id` and `extra` on the track, as the channel forwards them.
+fn forwarded(id: &str, extra: &[(&'static str, ArgValue)]) -> (String, Vec<(String, ArgValue)>) {
+    (
+        id.to_owned(),
+        with(extra)
+            .into_iter()
+            .map(|(n, v)| (n.to_owned(), v))
+            .collect(),
+    )
+}
+
 #[test]
 fn lane_inputs_and_monitors_are_lane_edits() {
     let mut d = Doc::new(vec![lane_row(30, "Groove", false), keys(None)]);
     let f = d.fake.clone();
     let m = d.m();
-    let ran = run(
-        "lane.set_input",
-        &with(&[
-            ("kind", text("audio")),
-            ("channel", int(3)),
-            ("stereo", flag(true)),
-        ]),
-        m,
-    )
-    .unwrap();
-    assert_eq!(ran.undo.as_deref(), Some("Set Track Input"));
+    let audio = [
+        ("kind", text("audio")),
+        ("channel", int(3)),
+        ("stereo", flag(true)),
+    ];
+    run("lane.set_input", &with(&audio), m).unwrap();
+    assert!(f.edits().is_empty(), "no edit of the app's own");
     assert_eq!(
-        f.edits().last(),
-        Some(&EditCommand::Lane {
-            edit: LaneEdit::SetInput {
-                seq: 3,
-                lane: 31,
-                input: Some(LaneInputRow::Audio {
-                    first: 2,
-                    stereo: true,
-                    return_of: None
-                })
-            }
-        })
+        translated(&f).last(),
+        Some(&forwarded("lane.set_input", &audio))
     );
-    run(
-        "lane.set_input",
-        &with(&[
-            ("kind", text("midi")),
-            ("port", text("Keys")),
-            ("midi_channel", int(16)),
-        ]),
-        m,
-    )
-    .unwrap();
+    let midi = [
+        ("kind", text("midi")),
+        ("port", text("Keys")),
+        ("midi_channel", int(16)),
+    ];
+    run("lane.set_input", &with(&midi), m).unwrap();
     assert_eq!(
-        f.edits().last(),
-        Some(&EditCommand::Lane {
-            edit: LaneEdit::SetInput {
-                seq: 3,
-                lane: 31,
-                input: Some(LaneInputRow::Midi {
-                    port: Some("Keys".into()),
-                    channel: Some(15)
-                })
-            }
-        })
+        translated(&f).last(),
+        Some(&forwarded("lane.set_input", &midi))
     );
-    run("lane.set_input", &with(&[("kind", text("none"))]), m).unwrap();
+    let none = [("kind", text("none"))];
+    run("lane.set_input", &with(&none), m).unwrap();
     assert_eq!(
-        f.edits().last(),
-        Some(&EditCommand::Lane {
-            edit: LaneEdit::SetInput {
-                seq: 3,
-                lane: 31,
-                input: None
-            }
-        })
+        translated(&f).last(),
+        Some(&forwarded("lane.set_input", &none))
     );
-    let ran = run("lane.set_monitor", &with(&[("mode", text("off"))]), m).unwrap();
-    assert_eq!(ran.undo.as_deref(), Some("Set Track Monitor"));
+    let off = [("mode", text("off"))];
+    run("lane.set_monitor", &with(&off), m).unwrap();
     assert_eq!(
-        f.edits().last(),
-        Some(&EditCommand::Lane {
-            edit: LaneEdit::SetMonitor {
-                seq: 3,
-                lane: 31,
-                monitor: MonitorModeRow::Off
-            }
-        })
+        translated(&f).last(),
+        Some(&forwarded("lane.set_monitor", &off))
     );
     // A synth's return must be an external destination.
     f.set_destinations(vec![
@@ -1154,7 +1150,7 @@ fn lane_input_params_must_fit_the_kind() {
         let e = run("lane.set_input", &with(&extra), m).unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidParams, "{extra:?}");
     }
-    assert!(f.edits().is_empty());
+    assert!(translated(&f).is_empty());
     assert!(commands::enabled("lane.set_input", m));
     run(
         "lane.set_input",
@@ -1162,5 +1158,42 @@ fn lane_input_params_must_fit_the_kind() {
         m,
     )
     .unwrap();
-    assert_eq!(f.edits().len(), 1);
+    assert_eq!(translated(&f).len(), 1);
+}
+
+/// Gap slice Task 13: a track input or monitor that names only part of
+/// its track (or none of it) is refused: it never acts on the lane the
+/// composer has selected, and nothing is edited.
+#[test]
+fn a_partly_named_track_is_refused_and_nothing_is_edited() {
+    let mut d = Doc::new(vec![keys(None)]);
+    let f = d.fake.clone();
+    let m = d.m();
+    m.select(Some(31));
+    let (edits, calls) = (f.edits(), f.calls());
+    for (id, extra) in [
+        ("lane.set_input", vec![("kind", text("none"))]),
+        (
+            "lane.set_input",
+            vec![("lane", int(31)), ("kind", text("none"))],
+        ),
+        (
+            "lane.set_input",
+            vec![("seq", int(3)), ("kind", text("none"))],
+        ),
+        ("lane.set_monitor", vec![("mode", text("off"))]),
+        (
+            "lane.set_monitor",
+            vec![("lane", int(31)), ("mode", text("off"))],
+        ),
+        (
+            "lane.set_monitor",
+            vec![("seq", int(3)), ("mode", text("off"))],
+        ),
+    ] {
+        let e = run(id, &extra, m).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{id} {extra:?}");
+    }
+    assert!(translated(&f).is_empty());
+    assert_eq!((f.edits(), f.calls()), (edits, calls));
 }

@@ -28,6 +28,10 @@ pub mod catalog;
 pub mod chores;
 pub mod clock;
 pub mod co_producer;
+pub mod co_producer_ask;
+pub mod co_producer_branches;
+#[doc(hidden)]
+pub mod co_producer_fixture;
 pub mod control;
 pub mod creative;
 pub mod dawproject;
@@ -62,6 +66,7 @@ pub mod plugins;
 pub mod project_id;
 pub mod record;
 pub mod recovery;
+pub mod regions_read;
 pub mod relink;
 pub mod rescue;
 pub mod retention;
@@ -83,6 +88,7 @@ pub mod templates;
 #[cfg(test)]
 mod test_support;
 pub mod tracks;
+pub mod translate;
 #[cfg(unix)]
 pub mod trash_xdg;
 

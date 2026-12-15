@@ -710,7 +710,7 @@ fn set_midi_mix_checks_its_arguments() {
         let e = run(&args, &mut d).expect_err("refused");
         assert_eq!(e.code, ErrorCode::InvalidParams, "{args:?}");
     }
-    assert!(f.midi_mixes().is_empty());
+    assert!(f.translated_run().is_empty());
     assert_eq!(
         run(&[i("dest", 1), b("mute", true)], &mut d)
             .unwrap_err()
@@ -718,7 +718,7 @@ fn set_midi_mix_checks_its_arguments() {
         "destination.set_midi_mix: destination 1 is not an external MIDI destination"
     );
     f.fail_next(
-        "set_midi_mix",
+        "run_translated",
         VizError::Model {
             message: "MIDI mix out of range".into(),
         },
@@ -727,7 +727,7 @@ fn set_midi_mix_checks_its_arguments() {
     assert_eq!(e.code, ErrorCode::Failed);
     assert_eq!(e.message, "Set MIDI Mix Failed: MIDI mix out of range");
     f.fail_next(
-        "set_midi_mix",
+        "run_translated",
         VizError::Busy {
             message: "Release the touched control first.".into(),
         },
@@ -748,29 +748,36 @@ fn set_midi_mix_checks_its_arguments() {
     );
 }
 
+/// The model edit is the translator table's (gap slice Task 13): the
+/// channel's arguments go to it as given, and it keeps an absent value and
+/// unsets a null one (`translate_routing`).
 #[test]
-fn set_midi_mix_sets_and_keeps_absent_values() {
+fn set_midi_mix_hands_its_values_to_the_translator_table() {
     let (f, mut d) = command_fake();
     let dest = i("dest", 7);
-    let mut set = |args: Vec<(String, ArgValue)>| {
+    let mut sets = Vec::new();
+    for args in [
+        vec![i("volume", 90)],
+        vec![i("pan", 20)],
+        vec![b("mute", true)],
+        // The channel's null reaches the app as the text `none`: unset.
+        vec![t("volume", "none")],
+        vec![i("pan", 0), i("volume", 127), b("mute", false)],
+    ] {
         let mut all = vec![dest.clone()];
         all.extend(args);
         run(&all, &mut d).expect("ran");
-    };
-    let now = |f: &FakeSession| f.midi_mixes().last().unwrap().1.clone();
-    set(vec![i("volume", 90)]);
-    assert_eq!(now(&f), mix(Some(90), None, false));
-    set(vec![i("pan", 20)]);
-    assert_eq!(now(&f), mix(Some(90), Some(20), false));
-    set(vec![b("mute", true)]);
-    assert_eq!(now(&f), mix(Some(90), Some(20), true));
-    // The channel's null reaches the app as the text `none`: unset.
-    set(vec![t("volume", "none")]);
-    assert_eq!(now(&f), mix(None, Some(20), true));
-    set(vec![i("pan", 0), i("volume", 127), b("mute", false)]);
-    assert_eq!(now(&f), mix(Some(127), Some(0), false));
-    assert_eq!(f.midi_mixes().len(), 5);
-    assert!(f.midi_mixes().iter().all(|(dest, _)| *dest == 7));
+        sets.push(all);
+    }
+    let made = f.translated_run();
+    assert_eq!(made.len(), 5);
+    assert!(made.iter().all(|(id, _)| id == "destination.set_midi_mix"));
+    assert!(f.midi_mixes().is_empty(), "no mix call of the app's own");
+    for ((_, got), want) in made.iter().zip(&sets) {
+        let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();
+        let wanted: Vec<&str> = want.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, wanted);
+    }
     assert_eq!(d.snapshot().version, f.snap().version, "each step applied");
 }
 

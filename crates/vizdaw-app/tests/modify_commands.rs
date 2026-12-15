@@ -64,15 +64,19 @@ fn up_template() -> ModifyTemplateRow {
     }
 }
 
-const CHORES: [&str; 3] = [
+const CHORES: [&str; 7] = [
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
 ];
 
 #[test]
 fn the_list_names_every_modify_id_in_the_registry() {
-    assert_eq!(MODIFY_COMMANDS.len(), 11);
+    assert_eq!(MODIFY_COMMANDS.len(), 15);
     for id in MODIFY_COMMANDS {
         assert!(registry::find(id).is_some(), "{id}");
     }
@@ -235,6 +239,16 @@ fn each_chore_makes_one_run_chore_call() {
             text("op", "set"),
             (String::from("amount"), ArgValue::Int(100)),
         ],
+        vec![(String::from("ticks"), ArgValue::Int(-240))],
+        vec![
+            text("op", "add"),
+            (String::from("amount"), ArgValue::Int(120)),
+        ],
+        vec![
+            (String::from("timing_ticks"), ArgValue::Int(30)),
+            (String::from("velocity"), ArgValue::Int(8)),
+        ],
+        vec![(String::from("keep_every"), ArgValue::Int(3))],
     ];
     for (i, (id, args)) in CHORES.iter().zip(args).enumerate() {
         commands::run(id, &args, &mut m).unwrap();
@@ -246,11 +260,11 @@ fn each_chore_makes_one_run_chore_call() {
         let want: Vec<&str> = args.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, want, "{id}: the arguments as given");
     }
-    assert_eq!(f.chores_run().len(), 3);
+    assert_eq!(f.chores_run().len(), CHORES.len());
     // An unknown parameter never reaches the core.
     let e = commands::run(CHORES[0], &[text("bogus", "x")], &mut m).unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidParams);
-    assert_eq!(f.chores_run().len(), 3);
+    assert_eq!(f.chores_run().len(), CHORES.len());
 }
 
 #[test]

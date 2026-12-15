@@ -329,17 +329,42 @@ pub fn run(
         return run_external(id, args, d);
     }
     if id == NORMALIZE {
+        // Gap slice Task 17: with `events` the regions are named, and the
+        // level must be too: a partly named form is refused, never run on
+        // the selection or opening the dialog.
+        let named = has(args, "events");
         // `M/ControlCommands.swift:620-625`: no text level names the
         // dialog.
         let Some(text) = text_arg(args, "peak_db") else {
+            if named {
+                return Err(ControlError::params(
+                    id,
+                    "with `events`, give `peak_db` too",
+                ));
+            }
             return Err(normalize_dialog());
         };
         let Some(peak) = parse_peak(text) else {
             return Err(ControlError::new(ErrorCode::InvalidParams, BAD_PEAK));
         };
-        let events = d.selection().events.clone();
+        let events = if named {
+            let list = text_arg(args, "events")
+                .ok_or_else(|| ControlError::params(id, "`events` is a list of region IDs"))?;
+            core_control::co_producer::id_list(list)
+                .map_err(|m| ControlError::params(id, format!("`events`: {m}")))?
+        } else {
+            d.selection().events.clone()
+        };
         d.normalize_events_coded(&events, peak)?;
         return Ok(ran(d));
+    }
+    // Gap slice Task 14: Remove Fades of the regions `events` names
+    // builds through the translator table, as Co-Producer's preview does.
+    if id == REMOVE_FADES && has(args, "events") {
+        if d.normalizing() {
+            return Err(running());
+        }
+        return crate::translated_commands::explicit_titled(id, args, d, "Remove Fades Failed");
     }
     // `M/RegionCommands.swift:80-91`.
     let events = d.selection().events.clone();
@@ -713,6 +738,18 @@ fn run_channel(
         }
         row
     };
+    // Gap slice Task 14: the explicit form (the ids, and for a crossfade
+    // its `length_ms`) builds through the translator table, as
+    // Co-Producer's preview does; without `length_ms` the default comes
+    // from Settings, which the table cannot read.
+    if crate::translated_commands::names_targets(id, args) {
+        let title = if id == CROSSFADE {
+            "Crossfade Failed"
+        } else {
+            "Remove Crossfade Failed"
+        };
+        return crate::translated_commands::explicit_titled(id, args, d, title);
+    }
     let (edit, title) = if id == CROSSFADE {
         let length = match length_ms {
             Some(ms) => CrossfadeLengthRow::Frames {
@@ -823,14 +860,20 @@ fn run_set_fade_shape(
         new_out.shape = new_shape;
     }
     if new_in != row.fade_in || new_out != row.fade_out {
-        let edit = AudioEdit::SetFades {
-            event: row.id,
-            fade_in: new_in,
-            fade_out: new_out,
-        };
-        let result = d.session().edit(EditCommand::Audio { edit });
-        d.apply_result(result)
-            .map_err(|e| thrown(&e, "Set Fade Shape Failed"))?;
+        // The explicit form (`seq`, `lane` and `event` given) builds
+        // through the translator table, as Co-Producer's preview does.
+        if crate::translated_commands::names_targets(id, args) {
+            crate::translated_commands::explicit(id, args, d)?;
+        } else {
+            let edit = AudioEdit::SetFades {
+                event: row.id,
+                fade_in: new_in,
+                fade_out: new_out,
+            };
+            let result = d.session().edit(EditCommand::Audio { edit });
+            d.apply_result(result)
+                .map_err(|e| thrown(&e, "Set Fade Shape Failed"))?;
+        }
     }
     let title = FADE_SHAPES
         .iter()

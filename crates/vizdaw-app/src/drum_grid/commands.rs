@@ -78,6 +78,23 @@ pub fn run_drum(
             format!("There is no command {id}."),
         ));
     }
+    // Some targets named but not all: refused, not run on the grid's
+    // selection with the arguments ignored.
+    if let Some(t) = core_control::co_producer::TARGETS
+        .iter()
+        .find(|t| t.id == id)
+        && !args.is_empty()
+        && !crate::translated_commands::names_targets(id, args)
+    {
+        return Err(ControlError::params(id, t.message));
+    }
+    // The explicit form (every target named) builds through the
+    // translator table, as Co-Producer's preview does, on the named
+    // track and not the grid's.
+    if on.is_none() && crate::translated_commands::names_targets(id, args) {
+        crate::translated_commands::explicit(id, args, doc)?;
+        return Ok(ran(doc));
+    }
     let Some(g) = doc.drum_command_slot() else {
         return Err(unavailable(NO_GRID));
     };

@@ -285,7 +285,7 @@ fn every_modify_row_round_trips() {
         ModifyRow::Delete,
     ];
     for m in all {
-        assert_eq!(modify_row(&modify(&m).unwrap()), m);
+        assert_eq!(modify_row(&modify(&m).unwrap()), Some(m));
     }
 }
 
@@ -329,35 +329,35 @@ fn every_condition_round_trips() {
 fn legacy_modifications_read_as_change_rows() {
     assert_eq!(
         modify_row(&Modify::Velocity(ValueOp::Add(-5))),
-        ModifyRow::Change {
+        Some(ModifyRow::Change {
             target: ValueTargetRow::Velocity,
             op: ChangeOpRow::Add,
             amount: AmountRow::Constant { value: -5 },
-        }
+        })
     );
     assert_eq!(
         modify_row(&Modify::Duration(DurationOp::ScalePercent(50))),
-        ModifyRow::Change {
+        Some(ModifyRow::Change {
             target: ValueTargetRow::Duration,
             op: ChangeOpRow::Scale,
             amount: AmountRow::Constant { value: 50 },
-        }
+        })
     );
     assert_eq!(
         modify_row(&Modify::Legato),
-        ModifyRow::Change {
+        Some(ModifyRow::Change {
             target: ValueTargetRow::Duration,
             op: ChangeOpRow::Legato,
             amount: AmountRow::Constant { value: 0 },
-        }
+        })
     );
     assert_eq!(
         modify_row(&Modify::ControllerValue(ValueOp::Set(9))),
-        ModifyRow::Change {
+        Some(ModifyRow::Change {
             target: ValueTargetRow::Value,
             op: ChangeOpRow::Set,
             amount: AmountRow::Constant { value: 9 },
-        }
+        })
     );
 }
 
@@ -680,4 +680,120 @@ fn save_refuses_to_overwrite_a_template_that_is_not_listed() {
     again.to_copy = false;
     save(again.clone()).unwrap();
     assert_eq!(s.modify_templates().unwrap(), vec![again]);
+}
+
+/// A song with a 960-tick pickup and notes at -480 and 0.
+fn pickup_session() -> (Arc<Session>, u64, u64, Vec<u64>) {
+    let mut b = Builder::new();
+    let piano = b.dest("Piano", "builtin:synth", 0).unwrap();
+    // A first sequence, so the pickup song's ids are 1 or more.
+    b.sequence("A", "B", Some(piano)).unwrap();
+    let (s, l) = b.sequence("S", "L", Some(piano)).unwrap();
+    let ids = b
+        .notes(s, l, &[(-480, 60, 0x8000, 240), (0, 64, 0x8000, 240)])
+        .unwrap();
+    let session = Session::from_document(b.finish()).unwrap();
+    session
+        .edit(
+            EditCommand::Sequence {
+                edit: vizdaw_ffi::edit::SequenceEdit::SetStartOffset {
+                    seq: s.0,
+                    offset: 960,
+                },
+            },
+            None,
+        )
+        .unwrap();
+    (session, s.0, l.0, ids.iter().map(|e| e.0).collect())
+}
+
+fn ticks(s: &Session, seq: u64, lane: u64) -> Vec<i64> {
+    s.lane_events(seq, lane)
+        .unwrap()
+        .events
+        .iter()
+        .map(|r| r.tick)
+        .collect()
+}
+
+fn chore_args(
+    seq: u64,
+    lane: u64,
+    more: Vec<vizdaw_ffi::control::ControlArg>,
+) -> Vec<vizdaw_ffi::control::ControlArg> {
+    use vizdaw_ffi::control::{ControlArg, ControlValue};
+    let mut a = vec![
+        ControlArg {
+            name: "seq".into(),
+            value: ControlValue::Int { value: seq as i64 },
+        },
+        ControlArg {
+            name: "lanes".into(),
+            value: ControlValue::Text {
+                value: lane.to_string(),
+            },
+        },
+    ];
+    a.extend(more);
+    a
+}
+
+fn int_arg(name: &str, value: i64) -> vizdaw_ffi::control::ControlArg {
+    vizdaw_ffi::control::ControlArg {
+        name: name.into(),
+        value: vizdaw_ffi::control::ControlValue::Int { value },
+    }
+}
+
+#[test]
+fn the_panel_move_still_takes_pickup_notes_below_zero() {
+    let (s, seq, lane, ids) = pickup_session();
+    select(&s, seq, lane, ids);
+    s.edit(sm(None, Some(ModifyRow::Move { delta: -240 })), None)
+        .unwrap();
+    assert_eq!(ticks(&s, seq, lane), vec![-720, -240]);
+}
+
+#[test]
+fn modify_move_notes_keeps_to_the_pickup() {
+    let (s, seq, lane, _) = pickup_session();
+    let before = s.debug_document_json();
+    // The first note is at -480 and the pickup is 960: -480 is the room.
+    let e = s
+        .run_chore(
+            "modify.move_notes".into(),
+            chore_args(seq, lane, vec![int_arg("ticks", -481)]),
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("ticks"), "{e}");
+    assert_eq!(s.debug_document_json(), before);
+    s.run_chore(
+        "modify.move_notes".into(),
+        chore_args(seq, lane, vec![int_arg("ticks", -480)]),
+    )
+    .unwrap();
+    assert_eq!(ticks(&s, seq, lane), vec![-960, -480]);
+}
+
+#[test]
+fn humanize_near_a_pickup_stays_within_its_range_and_the_pickup() {
+    for seed in 0..10 {
+        let (s, seq, lane, _) = pickup_session();
+        s.run_chore(
+            "modify.humanize_notes".into(),
+            chore_args(
+                seq,
+                lane,
+                vec![
+                    int_arg("timing_ticks", 100),
+                    int_arg("velocity", 5),
+                    int_arg("seed", seed),
+                ],
+            ),
+        )
+        .unwrap();
+        let t = ticks(&s, seq, lane);
+        assert!((t[0] + 480).abs() <= 100 && (t[1]).abs() <= 100, "{t:?}");
+        assert!(t.iter().all(|t| *t >= -960), "{t:?}");
+    }
 }

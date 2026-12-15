@@ -232,8 +232,10 @@ pub enum FileJob {
         paths: Vec<String>,
         target: Option<ImportTargetRow>,
     },
-    /// `media.convert`.
+    /// `media.convert`: every item not in the project format.
     Convert,
+    /// `media.convert` of the one item named (gap slice Task 17).
+    ConvertItem(u64),
     /// `file.project_settings` with a new format.
     Format(ProjectFormatRow),
     /// `media.relink`.
@@ -268,7 +270,7 @@ impl FileJob {
         use JobKindRow as K;
         match self {
             FileJob::Import { .. } => K::Import,
-            FileJob::Convert => K::Convert,
+            FileJob::Convert | FileJob::ConvertItem(_) => K::Convert,
             FileJob::Format(_) => K::Format,
             FileJob::Relink { .. } => K::Relink,
             FileJob::Bounce(_) => K::Bounce,
@@ -294,7 +296,7 @@ impl FileJob {
             | FileJob::ImportDawproject(_)
             | FileJob::ImportAaf(_)
             | FileJob::ImportStems(_) => "Import Failed",
-            FileJob::Convert => "Convert Failed",
+            FileJob::Convert | FileJob::ConvertItem(_) => "Convert Failed",
             FileJob::Format(_) => "Project Settings Failed",
             FileJob::Relink { .. } => "Relink Failed",
             FileJob::Bounce(_) => "Bounce Failed",
@@ -312,6 +314,7 @@ impl FileJob {
         match self.clone() {
             FileJob::Import { paths, target } => s.import_audio(paths, target),
             FileJob::Convert => s.convert_media(),
+            FileJob::ConvertItem(m) => s.convert_media_item(m),
             FileJob::Format(f) => s.set_project_format(f),
             FileJob::Relink { media, path } => s.relink_media(media, path),
             FileJob::Bounce(r) => s.bounce(r),
@@ -362,6 +365,19 @@ pub fn media_import_request(args: &[(String, ArgValue)]) -> Result<FileJob, Cont
     })
 }
 
+/// `media.convert` over the channel: the item `media` names (gap slice
+/// Task 17: Co-Producer names it), else every item not in the project
+/// format.
+pub fn convert_request(args: &[(String, ArgValue)]) -> Result<FileJob, ControlError> {
+    let id = "media.convert";
+    Ok(match int(id, args, "media")? {
+        None => FileJob::Convert,
+        Some(m) => FileJob::ConvertItem(
+            u64::try_from(m).map_err(|_| ControlError::params(id, "`media` is an ID"))?,
+        ),
+    })
+}
+
 /// `media.relink` over the channel: `media` (an item `doc`'s session
 /// lists) relinked to `path` (none is the "Relink" dialog).
 pub fn relink_request(
@@ -370,6 +386,11 @@ pub fn relink_request(
 ) -> Result<FileJob, ControlError> {
     let id = "media.relink";
     let Some(path) = text(id, args, "path")? else {
+        // Gap slice Task 17: a named item without its file is refused,
+        // not asked about.
+        if int(id, args, "media")?.is_some() {
+            return Err(ControlError::params(id, "with `media`, give `path` too"));
+        }
         return Err(ControlError::dialog("Relink", &["path"]));
     };
     let media = int(id, args, "media")?

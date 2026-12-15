@@ -67,10 +67,29 @@ pub fn build(
         _ => None,
     };
     let filter = ViewFilter::default();
-    let mut run = |cmd: Command| history.execute(&cmd, &filter).map_err(VizError::from);
-    let r = run(Command::Sequence(SequenceCmd::New {
-        name: name.to_string(),
-    }))?;
+    // `copy_of`: the source lane of the one lane the step makes. The
+    // template builds same_tracks' lanes fresh, not by copying, so it
+    // names each copy (predicted from the counters) and the copy keeps its
+    // source's owner flag (gap slice spec §12 C4).
+    let mut run = |cmd: Command, copy_of: Option<LaneId>| {
+        let copied: Vec<(AnyId, AnyId)> = copy_of
+            .map(|src| {
+                let next = LaneId(history.doc().counters().lane);
+                (AnyId::Lane(src), AnyId::Lane(next))
+            })
+            .into_iter()
+            .collect();
+        history
+            .execute_copying(&cmd, &filter, &copied)
+            .map_err(VizError::from)
+    };
+    let first_source = source.as_ref().and_then(|s| s.lanes.front().map(|l| l.id));
+    let r = run(
+        Command::Sequence(SequenceCmd::New {
+            name: name.to_string(),
+        }),
+        first_source,
+    )?;
     let seq = r
         .created
         .iter()
@@ -82,39 +101,57 @@ pub fn build(
     let first = lane_of(&r)?;
     match (template, source) {
         (SequenceTemplate::DrumKit, _) => {
-            run(Command::Lane(LaneCmd::Rename {
-                seq,
-                lane: first,
-                name: "Drums".into(),
-            }))?;
-            run(Command::Drum(DrumCmd::MarkDrumLane {
-                seq,
-                lane: first,
-                drum: true,
-            }))?;
-            for (row, note) in DRUM_KIT {
-                run(Command::Drum(DrumCmd::AddRow {
+            run(
+                Command::Lane(LaneCmd::Rename {
                     seq,
                     lane: first,
-                    name: row.into(),
-                    note,
-                    dest: None,
-                }))?;
+                    name: "Drums".into(),
+                }),
+                None,
+            )?;
+            run(
+                Command::Drum(DrumCmd::MarkDrumLane {
+                    seq,
+                    lane: first,
+                    drum: true,
+                }),
+                None,
+            )?;
+            for (row, note) in DRUM_KIT {
+                run(
+                    Command::Drum(DrumCmd::AddRow {
+                        seq,
+                        lane: first,
+                        name: row.into(),
+                        note,
+                        dest: None,
+                    }),
+                    None,
+                )?;
             }
         }
         (SequenceTemplate::SameLanesAs { .. }, Some(src)) => {
-            run(Command::Sequence(SequenceCmd::SetTempo {
-                seq,
-                tempo: src.tempo.clone(),
-            }))?;
-            run(Command::Sequence(SequenceCmd::SetMeter {
-                seq,
-                meter: src.meter.clone(),
-            }))?;
-            run(Command::Sequence(SequenceCmd::SetStartOffset {
-                seq,
-                offset: src.start_offset,
-            }))?;
+            run(
+                Command::Sequence(SequenceCmd::SetTempo {
+                    seq,
+                    tempo: src.tempo.clone(),
+                }),
+                None,
+            )?;
+            run(
+                Command::Sequence(SequenceCmd::SetMeter {
+                    seq,
+                    meter: src.meter.clone(),
+                }),
+                None,
+            )?;
+            run(
+                Command::Sequence(SequenceCmd::SetStartOffset {
+                    seq,
+                    offset: src.start_offset,
+                }),
+                None,
+            )?;
             for (i, l) in src.lanes.iter().enumerate() {
                 // A source name Rename would refuse (an old file's blank
                 // name) becomes "Track N".
@@ -123,53 +160,74 @@ pub fn build(
                 let lane = if i == 0 {
                     first
                 } else {
-                    lane_of(&run(Command::Lane(LaneCmd::Add {
-                        seq,
-                        name: name.clone(),
-                        index: None,
-                    }))?)?
+                    lane_of(&run(
+                        Command::Lane(LaneCmd::Add {
+                            seq,
+                            name: name.clone(),
+                            index: None,
+                        }),
+                        Some(l.id),
+                    )?)?
                 };
-                run(Command::Lane(LaneCmd::Rename { seq, lane, name }))?;
-                run(Command::Lane(LaneCmd::SetDest {
-                    seq,
-                    lane,
-                    dest: l.midi_dest,
-                }))?;
-                run(Command::Lane(LaneCmd::SetOutput {
-                    seq,
-                    lane,
-                    output: l.audio_out,
-                }))?;
+                run(Command::Lane(LaneCmd::Rename { seq, lane, name }), None)?;
+                run(
+                    Command::Lane(LaneCmd::SetDest {
+                        seq,
+                        lane,
+                        dest: l.midi_dest,
+                    }),
+                    None,
+                )?;
+                run(
+                    Command::Lane(LaneCmd::SetOutput {
+                        seq,
+                        lane,
+                        output: l.audio_out,
+                    }),
+                    None,
+                )?;
                 if let Some(length) = l.length {
-                    run(Command::Lane(LaneCmd::SetLength {
-                        seq,
-                        lane,
-                        length: Some(length),
-                        looped: l.looped,
-                        locked: l.length_locked,
-                    }))?;
-                }
-                if let Some(drum) = &l.drum {
-                    run(Command::Drum(DrumCmd::MarkDrumLane {
-                        seq,
-                        lane,
-                        drum: true,
-                    }))?;
-                    for row in &drum.rows {
-                        let made = run(Command::Drum(DrumCmd::AddRow {
+                    run(
+                        Command::Lane(LaneCmd::SetLength {
                             seq,
                             lane,
-                            name: row.name.clone(),
-                            note: row.note,
-                            dest: row.dest,
-                        }))?;
-                        if row.show_velocity {
-                            run(Command::Drum(DrumCmd::SetRowShowVelocity {
+                            length: Some(length),
+                            looped: l.looped,
+                            locked: l.length_locked,
+                        }),
+                        None,
+                    )?;
+                }
+                if let Some(drum) = &l.drum {
+                    run(
+                        Command::Drum(DrumCmd::MarkDrumLane {
+                            seq,
+                            lane,
+                            drum: true,
+                        }),
+                        None,
+                    )?;
+                    for row in &drum.rows {
+                        let made = run(
+                            Command::Drum(DrumCmd::AddRow {
                                 seq,
                                 lane,
-                                row: drum_row_of(&made)?,
-                                show: true,
-                            }))?;
+                                name: row.name.clone(),
+                                note: row.note,
+                                dest: row.dest,
+                            }),
+                            None,
+                        )?;
+                        if row.show_velocity {
+                            run(
+                                Command::Drum(DrumCmd::SetRowShowVelocity {
+                                    seq,
+                                    lane,
+                                    row: drum_row_of(&made)?,
+                                    show: true,
+                                }),
+                                None,
+                            )?;
                         }
                     }
                 }
@@ -178,7 +236,7 @@ pub fn build(
         (SequenceTemplate::Empty, _) => {
             // Like a new project's "Sequence 1": no tracks. Inside the same
             // transaction, so it stays one undo step.
-            run(Command::Lane(LaneCmd::Remove { seq, lane: first }))?;
+            run(Command::Lane(LaneCmd::Remove { seq, lane: first }), None)?;
         }
         _ => {}
     }

@@ -1313,6 +1313,7 @@ dependencies = [
 name = "core-ffi"
 version = "27.2.0"
 dependencies = [
+ "blake3",
  "core-control",
  "core-editor",
  "core-engine",
@@ -6726,6 +6727,7 @@ dependencies = [
  "raw-window-handle",
  "serde_json",
  "tempfile",
+ "test-plugins",
  "unicode-segmentation",
  "url",
  "vizdaw-app",

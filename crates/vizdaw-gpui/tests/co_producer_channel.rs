@@ -623,7 +623,7 @@ fn begin_end_and_preview_pass_through(cx: &mut TestAppContext) {
         vec![
             "co_producer_begin(drum bus)".to_owned(),
             format!("co_producer_set_stamp({})", the_stamp()),
-            "co_producer_preview(2 commands)".to_owned(),
+            "co_producer_preview(2 commands, shown Some(3))".to_owned(),
             "co_producer_end".to_owned(),
         ]
     );
@@ -704,6 +704,9 @@ fn plugins_answer_the_list(cx: &mut TestAppContext) {
                         format: "clap".into(),
                         kind: PluginKindTag::Effect,
                         version: "1".into(),
+                        status: "ok".into(),
+                        blocklisted: false,
+                        usable: true,
                     }],
                     truncated: true,
                 }
@@ -2198,14 +2201,13 @@ fn lane_toggles_run_without_a_preview(cx: &mut TestAppContext) {
         r.f.calls()
     );
 
-    // The rest of ui.* stays refused to Co-Producer.
-    for id in ["ui.view_mix", "ui.toggle_left"] {
-        assert_eq!(
-            err(r.run(cx, id, json!({}))).code,
-            ErrorCode::NotAllowed,
-            "{id}"
-        );
-    }
+    // The two view switches are reads for Co-Producer (Task 4); the rest
+    // of ui.* stays refused.
+    ok(r.run(cx, "ui.view_mix", json!({})));
+    assert_eq!(
+        err(r.run(cx, "ui.toggle_left", json!({}))).code,
+        ErrorCode::NotAllowed
+    );
 }
 
 /// `automation.set_shape` is creative: on Co-Producer's socket it runs only

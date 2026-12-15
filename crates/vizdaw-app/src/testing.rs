@@ -76,9 +76,13 @@ struct State {
     step_error: Option<VizError>,
     save_error: Option<VizError>,
     calls: Vec<String>,
+    /// Between `co_producer_enter` and `co_producer_leave`.
+    co_acting: bool,
     /// Whether `snapshot()` is listed in `calls`.
     log_snapshots: bool,
     lanes: HashMap<u64, Vec<LaneRow>>,
+    /// What `regions(seq, _)` answers (gap slice Task 18).
+    region_rows: HashMap<u64, Vec<vizdaw_ffi::regions_read::RegionReadRow>>,
     edits: Vec<EditCommand>,
     /// Every `new_sequence_from_template` that went through.
     templates: Vec<(String, SequenceTemplate)>,
@@ -338,6 +342,8 @@ struct Rec {
     steps: VecDeque<StepResultRow>,
     step_inputs: Vec<(u64, u64, StepInputRow)>,
     chores: Vec<(String, Vec<ControlArg>)>,
+    /// Every `run_translated(id, args)` the session took, in order.
+    translated: Vec<(String, Vec<ControlArg>)>,
     injected: Vec<(String, Vec<u8>)>,
     /// What `inject_midi` answers: false is "nothing took them".
     inject_taken: bool,
@@ -685,7 +691,9 @@ impl FakeSession {
             step_error: None,
             save_error: None,
             calls: vec![],
+            co_acting: false,
             lanes: HashMap::new(),
+            region_rows: HashMap::new(),
             edits: vec![],
             templates: vec![],
             edit_error: None,
@@ -847,6 +855,11 @@ impl FakeSession {
         self.st().lanes.insert(seq, rows);
     }
 
+    /// Scripts the regions `regions(seq, _)` returns.
+    pub fn set_regions(&self, seq: u64, rows: Vec<vizdaw_ffi::regions_read::RegionReadRow>) {
+        self.st().region_rows.insert(seq, rows);
+    }
+
     /// Marks track `lane` of `seq` as Co-Producer's (or not), as the
     /// core's `co_producer` flag reads.
     pub fn set_co_producer(&self, seq: u64, lane: u64, on: bool) {
@@ -859,6 +872,13 @@ impl FakeSession {
     pub fn set_strip_co_producer(&self, strip: u64, on: bool) {
         if let Some(s) = self.st().mixer.strips.iter_mut().find(|s| s.id == strip) {
             s.co_producer = on;
+        }
+    }
+
+    /// Marks VCA `vca` as Co-Producer's (or not).
+    pub fn set_vca_co_producer(&self, vca: u64, on: bool) {
+        if let Some(v) = self.st().mixer.vcas.iter_mut().find(|v| v.id == vca) {
+            v.co_producer = on;
         }
     }
 
@@ -2360,6 +2380,11 @@ impl FakeSession {
         self.st().rec.chores.clone()
     }
 
+    /// Every `run_translated(id, args)`, in order.
+    pub fn translated_run(&self) -> Vec<(String, Vec<ControlArg>)> {
+        self.st().rec.translated.clone()
+    }
+
     /// Every `inject_midi(port, bytes)`, in order.
     pub fn injected(&self) -> Vec<(String, Vec<u8>)> {
         self.st().rec.injected.clone()
@@ -3201,6 +3226,37 @@ impl DocSession for FakeSession {
         s.info_reads += 1;
         Self::info_of(&s, seq)
     }
+    fn regions(
+        &self,
+        seq: u64,
+        lane: Option<u64>,
+    ) -> Result<Vec<vizdaw_ffi::regions_read::RegionReadRow>, VizError> {
+        let s = self.st();
+        let bad = |message: String| VizError::Model { message };
+        if !s.snap.sequences.iter().any(|q| q.id == seq) {
+            return Err(bad(format!("state.get: `seq` {seq} names no sequence")));
+        }
+        if let Some(l) = lane
+            && !s
+                .lanes
+                .get(&seq)
+                .is_some_and(|ls| ls.iter().any(|r| r.id == l))
+        {
+            return Err(bad(format!(
+                "state.get: `lane` {l} is not a track of sequence {seq}"
+            )));
+        }
+        Ok(s.region_rows
+            .get(&seq)
+            .into_iter()
+            .flatten()
+            .filter(|r| lane.is_none_or(|l| r.lane == l))
+            .cloned()
+            .collect())
+    }
+    fn document_read(&self) -> Result<vizdaw_ffi::regions_read::DocumentReadRow, VizError> {
+        Ok(vizdaw_ffi::regions_read::DocumentReadRow::default())
+    }
     fn blocks(&self, seq: u64, lane: u64, rule: BlockRule) -> Result<Vec<BlockRow>, VizError> {
         let mut s = self.st();
         s.block_rules.push(rule);
@@ -3938,6 +3994,14 @@ impl DocSession for FakeSession {
             JobRequest::Convert,
         )
     }
+    fn convert_media_item(&self, media: u64) -> Result<u64, VizError> {
+        self.start_job(
+            "convert_media_item",
+            format!("convert_media_item {media}"),
+            JobKindRow::Convert,
+            JobRequest::Convert,
+        )
+    }
     fn import_audio(
         &self,
         paths: Vec<String>,
@@ -4462,6 +4526,19 @@ impl DocSession for FakeSession {
         }
         answer
     }
+    fn normalize_regions_joined(
+        &self,
+        events: Vec<u64>,
+        peak_db: f32,
+        co_producer: bool,
+    ) -> Result<DocSnapshot, VizError> {
+        if co_producer {
+            self.st()
+                .calls
+                .push("normalize_regions(co_producer)".into());
+        }
+        self.normalize_regions(events, peak_db)
+    }
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
         let (answer, hold) = {
             let mut s = self.st();
@@ -4737,14 +4814,9 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "run_chore")?;
         s.calls.push(format!("run_chore({id})"));
-        // As the core's: a tempo or meter insert waits for Stop (slice s88
-        // final review I1).
-        if s.rec.pass.is_some()
-            && matches!(
-                id.as_str(),
-                "transport.insert_tempo" | "transport.insert_meter"
-            )
-        {
+        // As the core's: a tempo or meter insert or edit waits for Stop
+        // (slice s88 final review I1; gap slice Task 11).
+        if s.rec.pass.is_some() && vizdaw_ffi::chores::MAP_CHORES.contains(&id.as_str()) {
             return Err(VizError::Busy {
                 message: vizdaw_ffi::session::RECORDING_TEMPO.into(),
             });
@@ -4757,6 +4829,14 @@ impl DocSession for FakeSession {
             "marker.remove" => Some("Remove Marker"),
             "transport.insert_tempo" => Some("Insert Tempo Change"),
             "transport.insert_meter" => Some("Insert Meter Change"),
+            "modify.move_notes" => Some("Move"),
+            "modify.humanize_notes" => Some("Humanize"),
+            "modify.thin_notes" => Some("Thin Notes"),
+            "transport.set_tempo" => Some("Change Tempo"),
+            "transport.set_meter" => Some("Change Meter"),
+            "transport.remove_tempo" => Some("Remove Tempo Change"),
+            "transport.remove_meter" => Some("Remove Meter Change"),
+            "marker.move" => Some("Move Marker"),
             _ => None,
         };
         match id.as_str() {
@@ -4772,6 +4852,18 @@ impl DocSession for FakeSession {
             s.snap.undo_label = Some(label.into());
         }
         Ok(s.snap.clone())
+    }
+    fn run_translated(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "run_translated")?;
+        // A model edit, as `edit` is: the scripted edit refusal is its,
+        // and a refused one is not logged.
+        if let Some(e) = s.edit_error.clone() {
+            return Err(e);
+        }
+        s.calls.push(format!("run_translated({id})"));
+        s.rec.translated.push((id, args));
+        Ok(Self::command_result(&mut s))
     }
     fn input_info(&self) -> Result<InputInfoRow, VizError> {
         let (answer, hold) = {
@@ -4922,10 +5014,16 @@ impl DocSession for FakeSession {
     }
     fn co_producer_enter(&self, stamp: String) -> Result<Option<String>, VizError> {
         self.co_call("co_producer_enter", format!("co_producer_enter({stamp})"))?;
+        self.st().co_acting = true;
         Ok(None)
     }
     fn co_producer_leave(&self) {
-        self.st().calls.push("co_producer_leave".into());
+        let mut s = self.st();
+        s.calls.push("co_producer_leave".into());
+        s.co_acting = false;
+    }
+    fn co_producer_acting(&self) -> bool {
+        self.st().co_acting
     }
     fn co_producer_idle(&self, idle_ms: u64) -> Option<String> {
         let mut s = self.st();
@@ -4941,6 +5039,19 @@ impl DocSession for FakeSession {
         Self::scripted(&mut s, "co_producer_preview")?;
         s.calls
             .push(format!("co_producer_preview({} commands)", plan.len()));
+        Self::scripted_preview(&s)
+    }
+    fn co_producer_preview_shown(
+        &self,
+        plan: Vec<PlannedRow>,
+        shown: Option<u64>,
+    ) -> Result<PreviewRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "co_producer_preview")?;
+        s.calls.push(format!(
+            "co_producer_preview({} commands, shown {shown:?})",
+            plan.len()
+        ));
         Self::scripted_preview(&s)
     }
     fn co_producer_pending(
@@ -5069,6 +5180,7 @@ impl DocSession for FakeSession {
         lane: u64,
         _start: Option<u64>,
         _end: Option<u64>,
+        _kinds: Vec<String>,
     ) -> Result<vizdaw_ffi::creative::CoProducerNotesRow, VizError> {
         self.co_call(
             "co_producer_midi_notes",
@@ -5079,6 +5191,7 @@ impl DocSession for FakeSession {
             lane,
             name: String::new(),
             notes: vec![],
+            controllers: vec![],
             truncated: false,
         })
     }
@@ -5789,6 +5902,7 @@ pub fn vca_row(id: u64, name: &str, members: &[u64], db: f64) -> VcaRow {
         mute: false,
         solo: false,
         automation: AutomationModeRow::Read,
+        co_producer: false,
     }
 }
 

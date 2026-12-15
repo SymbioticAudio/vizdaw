@@ -96,6 +96,7 @@ fn a_state_call_round_trips_as_typed_rows() {
         markers: vec![],
         loop_range: None,
         destinations: vec![],
+        read: Default::default(),
         alert: Some(AlertRow {
             title: "Play Failed".into(),
             message: "no device".into(),
@@ -444,6 +445,7 @@ fn media_and_project_results_as_json() {
             rate_mismatch: true,
             device_rate: 48_000.0,
         },
+        song_info: Default::default(),
     });
     assert_eq!(p["rate"], json!(44_100));
     assert_eq!(p["depth"], json!("32f"));
@@ -660,6 +662,7 @@ fn lanes_show_takes_input_and_monitor() {
         markers: vec![],
         loop_range: None,
         destinations: vec![],
+        read: Default::default(),
         alert: None,
     });
     let l = v["lanes"].as_array().unwrap();
@@ -708,6 +711,7 @@ fn document_state_lanes_carry_kind() {
         markers: vec![],
         loop_range: None,
         destinations: vec![],
+        read: Default::default(),
         alert: None,
     });
     let l = v["lanes"].as_array().unwrap();
@@ -731,6 +735,7 @@ fn document_state_carries_the_loop_range() {
             markers: vec![],
             loop_range,
             destinations: vec![],
+            read: Default::default(),
             alert: None,
         })
     };
@@ -783,6 +788,7 @@ fn document_state_reports_the_midi_mix_per_destination() {
             ),
             row(5, false, MidiMixRow::default()),
         ],
+        read: Default::default(),
         alert: None,
     });
     let d = v["destinations"].as_array().unwrap();
@@ -828,6 +834,7 @@ fn document_state_shows_outputs_and_synth_sounds() {
         markers: vec![],
         loop_range: None,
         destinations: vec![row(1, Some(BuiltinSound::Drums)), row(2, None)],
+        read: Default::default(),
         alert: None,
     });
     let l = v["lanes"].as_array().unwrap();
@@ -1068,6 +1075,9 @@ fn state_get_mixer_answers_json() {
         "vcas",
         "vca_offset_db",
         "vca_mark",
+        "instrument",
+        "free_outputs",
+        "solo_muted",
     ];
     assert_eq!(j["groups"], json!([]), "groups-vcas-transport Task 2");
     assert_eq!(j["vcas"], json!([]), "groups-vcas-transport Task 5");
@@ -1149,7 +1159,8 @@ fn state_get_mixer_spells_slots_sends_and_colours() {
     assert_eq!(
         s["eq"],
         json!({"slot": 9, "name": "Tone", "plugin": "clap:x", "bypass": true,
-            "status": "live", "reason": null})
+            "status": "live", "reason": null, "sidechain": "none",
+            "has_sidechain_input": false})
     );
     // Slice 10a: each slot says whether it runs, loads or is a
     // placeholder, and why.
@@ -1157,11 +1168,14 @@ fn state_get_mixer_spells_slots_sends_and_colours() {
         s["inserts"],
         json!([
             {"slot": 10, "name": "Gain", "plugin": "clap:x", "bypass": false,
-                "status": "live", "reason": null},
+                "status": "live", "reason": null, "sidechain": "none",
+                "has_sidechain_input": false},
             {"slot": 11, "name": "Off", "plugin": "clap:x", "bypass": false,
-                "status": "placeholder", "reason": "Disabled in Plugin Manager"},
+                "status": "placeholder", "reason": "Disabled in Plugin Manager",
+                "sidechain": "none", "has_sidechain_input": false},
             {"slot": 12, "name": "Slow", "plugin": "clap:x", "bypass": false,
-                "status": "loading", "reason": null},
+                "status": "loading", "reason": null, "sidechain": "none",
+                "has_sidechain_input": false},
         ])
     );
     assert_eq!(
@@ -1173,6 +1187,79 @@ fn state_get_mixer_spells_slots_sends_and_colours() {
     // No strip 7 in this snapshot: its ID stands in for the name.
     assert_eq!(s["output_name"], "Strip 7");
     assert_eq!(j["strips"][1]["kind_colour"], "aux_return");
+}
+
+/// Gap slice Task 19 (H7, H8): each slot names the strip feeding its
+/// sidechain ("none" for none, as `mixer.set_sidechain` takes it) and
+/// whether it has a sidechain input; each strip carries its instrument's
+/// slot (or null), how many outputs have no strip yet, and whether
+/// another strip's solo silences it. The sidechain read goes straight
+/// back into `mixer.set_sidechain`'s `source`.
+#[test]
+fn slot_and_strip_json_have_the_new_fields() {
+    use vizdaw_ffi::{MixerSnapshot, PluginFormatTag, PluginRefRow, SlotRow, SlotStatus};
+    let session = Session::new_demo().unwrap();
+    let mut m: MixerSnapshot = session.mixer().unwrap();
+    let slot = |id: u64, name: &str, sidechain: Option<u64>, input: bool| SlotRow {
+        id,
+        plugin: PluginRefRow {
+            format: PluginFormatTag::Clap,
+            id: "x".into(),
+            name: name.into(),
+            vendor: "V".into(),
+            version: "1".into(),
+        },
+        instrument: false,
+        bypass: false,
+        sidechain,
+        status: SlotStatus::Live,
+        latency: 0,
+        has_sidechain_input: input,
+        outputs: 1,
+        has_editor: false,
+    };
+    let mut synth = slot(20, "plug-in A", None, false);
+    synth.instrument = true;
+    synth.outputs = 4;
+    m.strips[0].instrument = Some(synth);
+    m.strips[0].inserts = vec![
+        slot(21, "plug-in B", Some(1), true),
+        slot(22, "plug-in C", None, true),
+        slot(23, "plug-in D", None, false),
+    ];
+    m.strips[0].free_outputs = vec![3, 4];
+    m.strips[0].solo_muted = true;
+    let j = result_json(&ControlResult::Mixer {
+        doc: "D".into(),
+        mixer: m,
+    });
+    let s = &j["strips"][0];
+    assert_eq!(
+        s["instrument"],
+        json!({"slot": 20, "name": "plug-in A", "plugin": "clap:x", "bypass": false,
+            "status": "live", "reason": null, "sidechain": "none",
+            "has_sidechain_input": false})
+    );
+    assert_eq!(s["free_outputs"], 2);
+    assert_eq!(s["solo_muted"], true);
+    let ins = s["inserts"].as_array().unwrap();
+    assert_eq!(ins[0]["sidechain"], "1");
+    assert_eq!(ins[0]["has_sidechain_input"], true);
+    assert_eq!(ins[1]["sidechain"], "none");
+    assert_eq!(ins[1]["has_sidechain_input"], true);
+    assert_eq!(ins[2]["has_sidechain_input"], false);
+    // Master has no instrument, no free outputs and is not silenced.
+    let master = &j["strips"][1];
+    assert_eq!(master["instrument"], Value::Null);
+    assert_eq!(master["free_outputs"], 0);
+    assert_eq!(master["solo_muted"], false);
+    // Each read sidechain is a `source` the command takes.
+    let spec = core_control::registry::find("mixer.set_sidechain").unwrap();
+    for i in ins {
+        let params = json!({"slot": i["slot"], "source": i["sidechain"]});
+        core_control::registry::validate_args(spec, params.as_object().unwrap())
+            .unwrap_or_else(|e| panic!("{params}: {e:?}"));
+    }
 }
 
 /// Plan 7b Ruling 11: `state.get windows` names the app's theme, which is
@@ -1412,6 +1499,7 @@ fn document_state_reports_mpe_per_track_and_destination() {
         markers: vec![],
         loop_range: None,
         destinations: vec![dest(4, Some(setting)), dest(5, None)],
+        read: Default::default(),
         alert: None,
     });
     let want = json!({"zone": "upper", "members": 7, "bend_range": 24});
@@ -1525,4 +1613,421 @@ fn state_get_mixer_lists_groups_and_vcas() {
         (&json!(0.0), &json!(false)),
         "the VCA leaves the strip's own fader and mute"
     );
+}
+
+// Gap slice Task 18: read-backs of regions, the document's maps and play
+// settings, and the song info.
+
+mod read_backs {
+    use super::*;
+    use std::sync::{Mutex, MutexGuard};
+    use vizdaw_ffi::co_producer_fixture::{self, Fixture, int, text};
+    use vizdaw_ffi::edit::{EditCommand, ReferenceEdit, SequenceEdit};
+    use vizdaw_ffi::events::{MeterEntryRow, SegmentShapeRow, TempoPointRow};
+    use vizdaw_ffi::{SequenceTemplate, VizError};
+
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> MutexGuard<'static, ()> {
+        let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        vizdaw_ffi::host::force_offline();
+        vizdaw_ffi::host::set_offline_rate(48_000.0);
+        vizdaw_ffi::catalog::add_test_bundle(&test_plugins::bundle()).unwrap();
+        g
+    }
+
+    fn fixture() -> (Arc<Session>, Fixture) {
+        co_producer_fixture::build().expect("the fixture song")
+    }
+
+    fn regions_json(s: &Session, seq: u64, lane: Option<u64>) -> Value {
+        result_json(&ControlResult::Regions {
+            doc: "D".into(),
+            seq,
+            rows: s.regions(seq, lane).unwrap(),
+        })
+    }
+
+    fn document_json(s: &Session, seq: u64) -> Value {
+        result_json(&ControlResult::Document {
+            doc: "D".into(),
+            path: None,
+            snapshot: s.snapshot().unwrap(),
+            selected_seq: Some(seq),
+            lanes: s.lanes(seq).unwrap(),
+            markers: vec![],
+            loop_range: None,
+            destinations: vec![],
+            read: s.document_read().unwrap(),
+            alert: None,
+        })
+    }
+
+    #[test]
+    fn regions_json_has_every_field() {
+        let _g = serial();
+        let (s, fx) = fixture();
+        // A second sequence for the reference to play, and a reference to it
+        // on the composer's MIDI track.
+        s.new_sequence_from_template("Bridge".into(), SequenceTemplate::Empty)
+            .unwrap();
+        let bridge = s
+            .snapshot()
+            .unwrap()
+            .sequences
+            .iter()
+            .find(|q| q.name == "Bridge")
+            .unwrap()
+            .id;
+        s.edit(
+            EditCommand::Reference {
+                edit: ReferenceEdit::Insert {
+                    seq: fx.seq,
+                    lane: fx.composers_midi,
+                    tick: 61_440,
+                    target: bridge,
+                    length: Some(30_720),
+                    loop_count: 0,
+                    transpose: -2,
+                },
+            },
+            None,
+        )
+        .unwrap();
+        // The out fade gets another shape, in the word the command takes.
+        s.run_translated(
+            "region.set_fade_shape".into(),
+            vec![
+                int("seq", fx.seq),
+                int("lane", fx.composers_audio),
+                int("event", fx.composers_region),
+                text("fade", "out"),
+                text("shape", "s_curve"),
+            ],
+        )
+        .unwrap();
+        let before = s.debug_document_json();
+        let v = regions_json(&s, fx.seq, None);
+        assert_eq!(s.debug_document_json(), before, "a read changes nothing");
+        assert_eq!(v["seq"], json!(fx.seq));
+        let rows = v["regions"].as_array().unwrap();
+        let region = rows
+            .iter()
+            .find(|r| r["event"] == json!(fx.composers_region))
+            .expect("the composer's region");
+        for key in [
+            "event",
+            "lane",
+            "name",
+            "media",
+            "tick",
+            "length",
+            "source_offset",
+            "gain_db",
+            "fade_in_ms",
+            "fade_out_ms",
+            "fade_in_shape",
+            "fade_out_shape",
+            "reference",
+        ] {
+            assert!(region.get(key).is_some(), "region lacks {key}: {region}");
+        }
+        assert_eq!(region["lane"], json!(fx.composers_audio));
+        assert!(region["media"].is_u64());
+        assert_eq!(region["tick"], json!(0));
+        assert_eq!(region["length"], json!(192_000));
+        assert_eq!(region["gain_db"], json!("0"));
+        // 4 800 frames at 48 kHz is 100 ms.
+        assert_eq!(region["fade_in_ms"], json!(100));
+        assert_eq!(region["fade_in_shape"], json!("linear"));
+        assert_eq!(region["fade_out_shape"], json!("s_curve"));
+        assert_eq!(region["reference"], Value::Null);
+        let reference = rows
+            .iter()
+            .find(|r| r["reference"]["target"] == json!(bridge))
+            .expect("the reference");
+        assert_eq!(reference["lane"], json!(fx.composers_midi));
+        assert_eq!(reference["media"], Value::Null);
+        assert_eq!(reference["tick"], json!(61_440));
+        assert_eq!(reference["name"], json!("Bridge"));
+        assert_eq!(
+            reference["reference"],
+            json!({
+                "target": bridge, "target_name": "Bridge", "length": 30_720,
+                "loop_count": 0, "transpose": -2,
+            })
+        );
+        // One track only.
+        let one = regions_json(&s, fx.seq, Some(fx.composers_midi));
+        let one = one["regions"].as_array().unwrap();
+        assert_eq!(one.len(), 1);
+        assert!(one[0]["reference"].is_object());
+        // Every read-back value goes straight back into its command.
+        s.run_translated(
+            "region.set_gain".into(),
+            vec![
+                int("event", fx.composers_region),
+                text("gain_db", region["gain_db"].as_str().unwrap()),
+            ],
+        )
+        .unwrap();
+        s.run_translated(
+            "region.set_fades".into(),
+            vec![
+                int("event", fx.composers_region),
+                int("fade_in_ms", region["fade_in_ms"].as_u64().unwrap()),
+                int("fade_out_ms", region["fade_out_ms"].as_u64().unwrap()),
+            ],
+        )
+        .unwrap();
+        s.run_translated(
+            "sequence.set_reference".into(),
+            vec![
+                int("event", reference["event"].as_u64().unwrap()),
+                int("length", reference["reference"]["length"].as_u64().unwrap()),
+                int(
+                    "loop_count",
+                    reference["reference"]["loop_count"].as_u64().unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+        // Silence reads back as -inf, and that goes back too.
+        s.run_translated(
+            "region.set_gain".into(),
+            vec![int("event", fx.composers_region), text("gain_db", "-inf")],
+        )
+        .unwrap();
+        let silent = regions_json(&s, fx.seq, Some(fx.composers_audio));
+        let silent = silent["regions"][0]["gain_db"].as_str().unwrap().to_owned();
+        assert_eq!(silent, "-inf");
+        s.run_translated(
+            "region.set_gain".into(),
+            vec![int("event", fx.composers_region), text("gain_db", &silent)],
+        )
+        .unwrap();
+        // The shape words go straight back into the fade command.
+        s.run_translated(
+            "region.set_fade_shape".into(),
+            vec![
+                int("seq", fx.seq),
+                int("lane", fx.composers_audio),
+                int("event", fx.composers_region),
+                text("fade", "in"),
+                text("shape", region["fade_out_shape"].as_str().unwrap()),
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn regions_read_refuses_what_is_not_there() {
+        let _g = serial();
+        let (s, fx) = fixture();
+        s.new_sequence_from_template("Bridge".into(), SequenceTemplate::Empty)
+            .unwrap();
+        let bridge = s
+            .snapshot()
+            .unwrap()
+            .sequences
+            .iter()
+            .find(|q| q.name == "Bridge")
+            .unwrap()
+            .id;
+        let before = s.debug_document_json();
+        let refused = |seq: u64, lane: Option<u64>, param: &str| match s.regions(seq, lane) {
+            Err(VizError::Model { message }) => {
+                assert!(message.contains(&format!("`{param}`")), "{message}");
+            }
+            other => panic!("expected a refusal naming {param}: {other:?}"),
+        };
+        refused(9_999_999, None, "seq");
+        refused(u64::MAX, None, "seq");
+        refused(fx.seq, Some(9_999_999), "lane");
+        refused(fx.seq, Some(u64::MAX), "lane");
+        // A real track, but of another sequence.
+        refused(bridge, Some(fx.composers_audio), "lane");
+        assert_eq!(s.debug_document_json(), before);
+    }
+
+    #[test]
+    fn document_json_has_maps_and_play_settings() {
+        let _g = serial();
+        let (s, fx) = fixture();
+        let tempo = |tick: i64, bpm: f64, shape| TempoPointRow { tick, bpm, shape };
+        s.edit(
+            EditCommand::Sequence {
+                edit: SequenceEdit::SetTempo {
+                    seq: fx.seq,
+                    tempo: vec![
+                        tempo(0, 120.0, SegmentShapeRow::Straight),
+                        tempo(61_440, 90.0, SegmentShapeRow::Hold),
+                        tempo(122_880, 140.0, SegmentShapeRow::SCurve { bend: 500 }),
+                    ],
+                },
+            },
+            None,
+        )
+        .unwrap();
+        let meter = |tick: i64, num: u8| MeterEntryRow {
+            tick,
+            num,
+            den: 4,
+            sharps: 0,
+            minor: false,
+        };
+        s.edit(
+            EditCommand::Sequence {
+                edit: SequenceEdit::SetMeter {
+                    seq: fx.seq,
+                    meter: vec![meter(0, 4), meter(61_440, 3)],
+                },
+            },
+            None,
+        )
+        .unwrap();
+        let run = |id: &str, args| s.run_translated(id.into(), args).unwrap();
+        run(
+            "sequence.set_comment",
+            vec![int("seq", fx.seq), text("text", "rough mix")],
+        );
+        run(
+            "sequence.set_key_slot",
+            vec![
+                int("seq", fx.seq),
+                text("key", "3"),
+                text("modifiers", "opt+ctrl"),
+            ],
+        );
+        run(
+            "lane.set_play_quantize",
+            vec![
+                int("seq", fx.seq),
+                int("lane", fx.composers_midi),
+                text("grid", "1/8"),
+            ],
+        );
+        run(
+            "lane.set_play_shift",
+            vec![
+                int("seq", fx.seq),
+                int("lane", fx.composers_midi),
+                int("ticks", 120),
+            ],
+        );
+        let before = s.debug_document_json();
+        let v = document_json(&s, fx.seq);
+        assert_eq!(s.debug_document_json(), before, "a read changes nothing");
+        let q = v["sequences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["id"] == json!(fx.seq))
+            .unwrap();
+        // Index 0 is the point at the start of the song, as the edits count.
+        assert_eq!(
+            q["tempo"],
+            json!([
+                {"index": 0, "tick": 0, "bpm": 120.0, "shape": "straight"},
+                {"index": 1, "tick": 61_440, "bpm": 90.0, "shape": "hold"},
+                {"index": 2, "tick": 122_880, "bpm": 140.0, "shape": "s_curve"},
+            ])
+        );
+        assert_eq!(
+            q["meter"],
+            json!([
+                {"index": 0, "tick": 0, "meter": "4/4"},
+                {"index": 1, "tick": 61_440, "meter": "3/4"},
+            ])
+        );
+        assert_eq!(q["comment"], json!("rough mix"));
+        // The slot reads back as `sequence.set_key_slot` takes it.
+        assert_eq!(q["key_slot"], json!({"key": "3", "modifiers": "ctrl+opt"}));
+        let slot = &q["key_slot"];
+        run(
+            "sequence.set_key_slot",
+            vec![
+                int("seq", fx.seq),
+                text("key", slot["key"].as_str().unwrap()),
+                text("modifiers", slot["modifiers"].as_str().unwrap()),
+            ],
+        );
+        let lanes = v["lanes"].as_array().unwrap();
+        let midi = lanes
+            .iter()
+            .find(|l| l["id"] == json!(fx.composers_midi))
+            .unwrap();
+        assert_eq!(midi["play_quantize"], json!("1/8"));
+        assert_eq!(midi["play_shift"], json!(120));
+        let audio = lanes
+            .iter()
+            .find(|l| l["id"] == json!(fx.composers_audio))
+            .unwrap();
+        assert_eq!(audio["play_quantize"], json!("off"));
+        assert_eq!(audio["play_shift"], json!(0));
+        // The punch range, overdub and locators are one per document and
+        // read back by `state.get editor`.
+        for key in ["punch", "overdub", "locators"] {
+            assert!(v.get(key).is_none(), "{key} is not in the document");
+            assert!(q.get(key).is_none(), "{key} is not in a sequence");
+        }
+        // No slot reads back as null.
+        run(
+            "sequence.set_key_slot",
+            vec![int("seq", fx.seq), text("key", "none")],
+        );
+        let v = document_json(&s, fx.seq);
+        let q = v["sequences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["id"] == json!(fx.seq))
+            .unwrap();
+        assert_eq!(q["key_slot"], Value::Null);
+    }
+
+    #[test]
+    fn project_json_has_song_info() {
+        let _g = serial();
+        let (s, _fx) = fixture();
+        let project = |s: &Session| {
+            result_json(&ControlResult::Project {
+                doc: "D".into(),
+                info: s.project_info().unwrap(),
+                song_info: s.song_info().unwrap(),
+            })
+        };
+        let fields = [
+            "title",
+            "artist",
+            "album",
+            "original_artist",
+            "composer",
+            "songwriter",
+            "producer",
+            "arranger",
+            "year",
+            "genre",
+            "copyright",
+            "website",
+            "comment",
+        ];
+        let before = s.debug_document_json();
+        let v = project(&s);
+        assert_eq!(s.debug_document_json(), before, "a read changes nothing");
+        assert_eq!(v["song_info"].as_object().unwrap().len(), 13);
+        for f in fields {
+            assert_eq!(v["song_info"][f], json!(""), "{f} is empty when unset");
+        }
+        s.run_translated(
+            "file.set_song_info".into(),
+            vec![text("title", "Night Drive"), text("year", "2026")],
+        )
+        .unwrap();
+        let v = project(&s);
+        assert_eq!(v["song_info"]["title"], json!("Night Drive"));
+        assert_eq!(v["song_info"]["year"], json!("2026"));
+        assert_eq!(v["song_info"]["artist"], json!(""));
+        assert_eq!(v["rate"], json!(48_000));
+    }
 }

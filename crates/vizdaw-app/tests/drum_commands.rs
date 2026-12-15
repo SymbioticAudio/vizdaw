@@ -247,3 +247,78 @@ fn the_drum_menu_acts_on_the_grid_last_pressed_in() {
     let e = commands::run("drum.remove_row", &[], &mut m).unwrap_err();
     assert_eq!(e.message, NO_GRID);
 }
+
+/// Gap slice Task 12: with every target named the Drum commands build
+/// through the translator table, on the named track and not the grid's
+/// (no grid is open here); `drum.rename_row` has no menu form.
+#[test]
+fn the_explicit_forms_run_through_the_table() {
+    let (f, mut m) = new();
+    let int = |n: &str, v: i64| (n.to_string(), ArgValue::Int(v));
+    let track = vec![int("seq", 3), int("lane", 40)];
+    let row = [track.clone(), vec![int("row", 7)]].concat();
+    let rename = [
+        row.clone(),
+        vec![("name".into(), ArgValue::Text("Kick 2".into()))],
+    ]
+    .concat();
+    for (id, args) in [
+        ("drum.add_row", track),
+        ("drum.split_row", row.clone()),
+        ("drum.remove_row", row),
+        ("drum.rename_row", rename),
+    ] {
+        f.clear_calls();
+        let ran = commands::run(id, &args, &mut m);
+        assert!(ran.is_ok(), "{id}: {ran:?}");
+        assert_eq!(f.calls(), vec![format!("run_translated({id})")], "{id}");
+    }
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+    // The menu form still needs the grid.
+    let err = commands::run("drum.add_row", &[], &mut m).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unavailable);
+    assert_eq!(err.message, NO_GRID);
+}
+
+/// Gap slice Task 12 fix: some targets named but not all is refused, not
+/// run on the grid's selected row with the arguments ignored.
+#[test]
+fn partly_named_targets_are_refused() {
+    let (f, mut m) = grid();
+    m.drum_select(0, 1);
+    f.clear_calls();
+    let before = m.drum_selected_in(DetailSlot::Pane).map(|(l, r)| (l, r.id));
+    assert!(before.is_some(), "the grid selects a row");
+    let int = |n: &str, v: i64| (n.to_string(), ArgValue::Int(v));
+    for (id, args, words) in [
+        (
+            "drum.remove_row",
+            vec![int("row", 7)],
+            "`seq`, `lane` and `row`",
+        ),
+        (
+            "drum.remove_row",
+            vec![int("seq", 3), int("lane", 40)],
+            "`seq`, `lane` and `row`",
+        ),
+        (
+            "drum.split_row",
+            vec![int("row", 7)],
+            "`seq`, `lane` and `row`",
+        ),
+        ("drum.add_row", vec![int("pitch", 42)], "`seq` and `lane`"),
+        ("drum.add_row", vec![int("lane", 40)], "`seq` and `lane`"),
+    ] {
+        f.clear_calls();
+        let err = commands::run(id, &args, &mut m).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidParams, "{id} {args:?}");
+        assert!(err.message.contains(words), "{id}: {}", err.message);
+        assert!(f.calls().is_empty(), "{id}: {:?}", f.calls());
+        assert!(f.edits().is_empty(), "{id}");
+        assert_eq!(
+            m.drum_selected_in(DetailSlot::Pane).map(|(l, r)| (l, r.id)),
+            before,
+            "{id}"
+        );
+    }
+}

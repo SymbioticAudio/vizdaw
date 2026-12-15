@@ -6,6 +6,7 @@
 mod fake_app;
 
 use core_control::registry::ArgValue;
+use core_control::request::StateTarget;
 use core_control::{Command, ControlError, ErrorCode};
 use fake_app::{Answer, DroppingApp, FakeApp, PNG, preview_token, support_dir, two_items};
 use serde_json::{Value, json};
@@ -144,7 +145,7 @@ fn run_of(id: &str, args: Vec<(&str, ArgValue)>) -> Command {
     }
 }
 
-const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer writes no notes: for an arpeggio, a reharmonisation or a variation, read the notes with read_midi_notes and describe the idea in chat. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself.";
+const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are in the editor state resource (vizdaw://state/editor), under transport.";
 
 #[test]
 fn initialize_era_handshake() {
@@ -1276,14 +1277,11 @@ fn notes_tools_are_listed() {
         find("read_notes").unwrap()["annotations"]["readOnlyHint"],
         true
     );
-    for n in [
-        "track_make_mine",
-        "mixer_make_mine",
-        "mixer_set_colour",
-        "window_song_notes",
-    ] {
+    for n in ["track_make_mine", "mixer_make_mine", "mixer_set_colour"] {
         assert!(find(n).is_none(), "{n} is not a tool");
     }
+    // A read for Co-Producer since B2 was lifted.
+    assert!(find("window_song_notes").is_some());
 }
 
 #[test]
@@ -1426,7 +1424,7 @@ fn instructions_say_read_the_notes() {
     );
     assert!(
         r["instructions"].as_str().unwrap().contains(
-            "Read the song's notes first (read_notes) and follow what the composer wrote there."
+            "Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there."
         ),
         "{r}"
     );
@@ -2506,6 +2504,8 @@ fn plugin_tools_are_listed() {
     );
 }
 
+const PLUGINS_NOT_USABLE: &str = "Installed but not usable now (do not pass these):";
+
 fn plugin_row(plugin: &str, name: &str, maker: &str, format: &str, kind: &str) -> Value {
     json!({"plugin": plugin, "name": name, "maker": maker, "format": format, "kind": kind, "version": "1"})
 }
@@ -2537,6 +2537,48 @@ fn plugins_reach_the_app() {
     );
     assert!(t.contains("\n- au:aufx/gain/Acme: Plain, effect"), "{t}");
     assert!(!t.contains("Plain by"), "{t}");
+}
+
+/// Gap slice Task 19 (M5): each row's status words, blocklisted and
+/// usable reach Co-Producer in `list_plugins`' text; the ones it may not
+/// use are listed apart, with why.
+#[test]
+fn plugin_status_reaches_co_producer() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let with = |plugin: &str, name: &str, status: &str, blocklisted: bool, usable: bool| {
+        let mut r = plugin_row(plugin, name, "Maker", "au", "effect");
+        r["status"] = json!(status);
+        r["blocklisted"] = json!(blocklisted);
+        r["usable"] = json!(usable);
+        r
+    };
+    app.script(Answer::Ok(json!({"plugins": [
+        with("au:aufx/PlgA/Test", "plug-in A", "ok", false, true),
+        with("au:aufx/PlgB/Test", "plug-in B", "not scanned", false, true),
+        with("au:aufx/PlgC/Test", "plug-in C", "failed", true, false),
+        with("au:aufx/PlgD/Test", "plug-in D", "disabled", false, false),
+        with("au:aufx/PlgE/Test", "plug-in E", "missing", false, false),
+        with("au:aufx/PlgF/Test", "plug-in F", "ok", false, false),
+    ], "truncated": false})));
+    let r = m.call("list_plugins", json!({}));
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(app.seen(), vec![Command::CoProducerPlugins { kind: None }]);
+    let t = text(&r);
+    let (usable, not) = t
+        .split_once(PLUGINS_NOT_USABLE)
+        .unwrap_or_else(|| panic!("{t}"));
+    assert_eq!(
+        usable,
+        format!(
+            "{PLUGINS_HEAD}\n- au:aufx/PlgA/Test: plug-in A by Maker, effect\n- au:aufx/PlgB/Test: plug-in B by Maker, effect, not scanned yet (checked when first used)\n"
+        )
+    );
+    assert_eq!(
+        not,
+        "\n- au:aufx/PlgC/Test: plug-in C by Maker, effect, its scan failed, blocklisted\n- au:aufx/PlgD/Test: plug-in D by Maker, effect, turned off in the Plugin Manager\n- au:aufx/PlgE/Test: plug-in E by Maker, effect, missing\n- au:aufx/PlgF/Test: plug-in F by Maker, effect, its format is switched off in Settings"
+    );
 }
 
 fn param_row(id: u64, name: &str, value: f64, stepped: bool) -> Value {
@@ -2812,11 +2854,11 @@ fn mixer_view_draws_names_as_text() {
 // --- Creative tools, recipes and prompts (plan 8e Task 6, Rulings 6 and 7) ---
 
 const STARTER_DESCRIPTION: &str = "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Multi-Q, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.";
-const NOTES_DESCRIPTION: &str = "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, to advise on the composer's part in chat. Co-Producer writes no notes. Changes nothing.";
+const NOTES_DESCRIPTION: &str = "Read a track's notes, and with kinds its controllers, as start:pitch:length:velocity, in ticks at 15360 per quarter note. Changes nothing.";
 const AUTOMATION_DESCRIPTION: &str = "Show the automation curve you plan to write over the one that is there now, before writing it with automation.write through change. Values are in the target's own units: dB for fader and send, percent for pan (negative is left), 0 or 1 for mute and solo, and the plug-in's own range for a param. Changes nothing.";
 const RECIPES_DESCRIPTION: &str = "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves, synths for imported stems and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.";
 const CHANGE_ADDED: &str = "creative writes: automation points with automation.write, and the curve shape of points already written with automation.set_shape. On Co-Producer's own tracks and buses these apply without asking.";
-const CREATIVE_INSTRUCTIONS: &str = "For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer writes no notes: for an arpeggio, a reharmonisation or a variation, read the notes with read_midi_notes and describe the idea in chat.";
+const CREATIVE_INSTRUCTIONS: &str = "For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted.";
 const RECIPE_NAMES: [&str; 8] = [
     "starter_project",
     "mix_drums",
@@ -3063,6 +3105,7 @@ fn notes_reach_the_app() {
             seq: 1,
             lane: 2,
             range: None,
+            kinds: vec!["notes".into()],
             window: None
         }]
     );
@@ -3093,6 +3136,46 @@ fn notes_reach_the_app() {
             ..
         })
     ));
+}
+
+#[test]
+fn regions_reach_the_app() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    app.script(Answer::Ok(json!({"doc": "D", "seq": 1, "regions": []})));
+    let r = m.call("read_regions", json!({"seq": 1}));
+    assert!(!is_error(&r), "{r}");
+    app.script(Answer::Ok(json!({"doc": "D", "seq": 1, "regions": []})));
+    let r = m.call("read_regions", json!({"seq": 1, "lane": 2, "window": 3}));
+    assert!(!is_error(&r), "{r}");
+    assert!(text(&r).contains("\"regions\""), "{}", text(&r));
+    let seen = app.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(matches!(
+        &seen[0],
+        Command::StateGet {
+            target: StateTarget::Regions { seq: 1, lane: None },
+            window: None
+        }
+    ));
+    assert!(matches!(
+        &seen[1],
+        Command::StateGet {
+            target: StateTarget::Regions {
+                seq: 1,
+                lane: Some(2)
+            },
+            window: Some(_)
+        }
+    ));
+    // A missing or hostile `seq` is refused before the app sees it.
+    for args in [json!({}), json!({"seq": -1}), json!({"seq": "x"})] {
+        let r = m.call("read_regions", args.clone());
+        assert!(is_error(&r), "{args}");
+        assert!(text(&r).contains("seq"), "{}", text(&r));
+    }
+    assert_eq!(app.seen().len(), 2);
 }
 
 #[test]
@@ -3365,6 +3448,14 @@ fn creative_tools_refuse_hostile_arguments() {
         ("read_midi_notes", json!({"seq": 1, "lane": 2, "extra": 1})),
         ("read_midi_notes", json!({"seq": 1, "lane": 2, "window": 0})),
         ("read_midi_notes", json!({"seq": 1, "lane": 1u64 << 60})),
+        ("read_regions", json!({})),
+        ("read_regions", json!({"lane": 2})),
+        ("read_regions", json!({"seq": -1})),
+        ("read_regions", json!({"seq": "1"})),
+        ("read_regions", json!({"seq": 1u64 << 60})),
+        ("read_regions", json!({"seq": 1, "lane": -1})),
+        ("read_regions", json!({"seq": 1, "extra": 1})),
+        ("read_regions", json!({"seq": 1, "window": 0})),
         (
             "preview_automation",
             json!({"seq": 1, "target": "fader:3", "start": 5, "end": 5, "points": ""}),
@@ -4265,4 +4356,206 @@ fn lane_toggles_are_tools_and_set_shape_is_not() {
     assert!(!tool_named(&mut m, "ui_tempo_lane").is_null());
     assert!(!tool_named(&mut m, "ui_automation_lane").is_null());
     assert!(tool_named(&mut m, "automation_set_shape").is_null());
+}
+
+/// Gap slice Task 19 (H8): `show_mixer` names each strip's instrument
+/// slot, how many of its outputs have no strip yet, and whether another
+/// strip's solo silences it, in the text and in `structuredContent`; a
+/// slot's sidechain comes as `mixer.set_sidechain` takes it back.
+#[test]
+fn show_mixer_has_instrument_free_outputs_and_solo_muted() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    m.result(
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": ui_caps(MIME)}),
+    );
+    let slot = |id: u64, name: &str, sidechain: &str, input: bool| {
+        json!({"slot": id, "name": name, "plugin": "clap:x", "bypass": false,
+            "status": "live", "reason": null, "sidechain": sidechain,
+            "has_sidechain_input": input})
+    };
+    app.script(mixer_state(json!([
+        strip_row(
+            3,
+            "Keys",
+            "plug-in A",
+            json!({
+                "instrument": slot(20, "plug-in A", "none", false),
+                "free_outputs": 2, "solo_muted": true,
+                "inserts": [slot(21, "plug-in B", "4", true)],
+            })
+        ),
+        strip_row(
+            4,
+            "Kick",
+            "Audio",
+            json!({"instrument": null, "free_outputs": 0, "solo_muted": false})
+        ),
+    ])));
+    let r = m.call("show_mixer", json!({}));
+    assert!(!is_error(&r), "{r}");
+    let t = text(&r);
+    let keys = t.lines().find(|l| l.starts_with("- [3]")).unwrap();
+    assert!(
+        keys.contains(", silent while another strip is soloed"),
+        "{keys}"
+    );
+    assert!(keys.contains("; instrument slot 20 plug-in A"), "{keys}");
+    assert!(
+        keys.contains("; 2 instrument outputs without a strip"),
+        "{keys}"
+    );
+    assert!(
+        keys.contains("inserts slot 21 plug-in B (sidechain from strip 4)"),
+        "{keys}"
+    );
+    let kick = t.lines().find(|l| l.starts_with("- [4]")).unwrap();
+    assert!(
+        !kick.contains("instrument") && !kick.contains("silent"),
+        "{kick}"
+    );
+    let sc = &r["structuredContent"]["strips"];
+    assert_eq!(sc[0]["instrument"]["slot"], 20);
+    assert_eq!(sc[0]["instrument"]["name"], "plug-in A");
+    assert_eq!(sc[0]["instrument"]["sidechain"], "none");
+    assert_eq!(sc[0]["free_outputs"], 2);
+    assert_eq!(sc[0]["solo_muted"], true);
+    assert_eq!(sc[0]["inserts"][0]["sidechain"], "4");
+    assert_eq!(sc[0]["inserts"][0]["has_sidechain_input"], true);
+    assert_eq!(sc[1]["instrument"], Value::Null);
+    assert_eq!(sc[1]["free_outputs"], 0);
+    assert_eq!(sc[1]["solo_muted"], false);
+}
+
+/// Gap slice Task 19 (M1, M2, M5, M6): Co-Producer reaches the new reads
+/// through their tools, which `command.run` admits on the Co-Producer
+/// socket (`plugins.rescan` as a read through `effective_class`), and the
+/// app gets each with its arguments; `media.users` answers its regions.
+/// A bad argument is refused before the app sees it.
+#[test]
+fn the_new_reads_reach_the_app() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    for name in [
+        "selection_set",
+        "sequence_show",
+        "media_users",
+        "plugins_rescan",
+    ] {
+        let tool = tool_named(&mut m, name);
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{name}: {tool}");
+    }
+    let rescan = tool_named(&mut m, "plugins_rescan");
+    assert_eq!(
+        rescan["inputSchema"]["properties"]["scope"]["enum"],
+        json!(["all", "new"])
+    );
+    let r = m.call(
+        "selection_set",
+        json!({"seq": 1, "lanes": "2,3", "start": 0, "end": 15360, "events": "7"}),
+    );
+    assert!(!is_error(&r), "{r}");
+    let r = m.call("sequence_show", json!({"seq": 0, "window": 2}));
+    assert!(!is_error(&r), "{r}");
+    app.script(Answer::Ok(json!({
+        "command": "media.users", "doc": "d1", "window": 1, "undo": null, "status": null,
+        "regions": [{"event": 9, "seq": 1, "lane": 2, "name": "Vox"}],
+    })));
+    let r = m.call("media_users", json!({"media": 4}));
+    assert!(!is_error(&r), "{r}");
+    assert!(text(&r).contains("\"regions\""), "{}", text(&r));
+    assert!(text(&r).contains("\"event\":9"), "{}", text(&r));
+    let r = m.call("plugins_rescan", json!({"scope": "new"}));
+    assert!(!is_error(&r), "{r}");
+    let runs = app.runs();
+    assert_eq!(
+        runs,
+        vec![
+            run_of(
+                "selection.set",
+                vec![
+                    ("seq", ArgValue::Int(1)),
+                    ("lanes", ArgValue::Text("2,3".into())),
+                    ("start", ArgValue::Int(0)),
+                    ("end", ArgValue::Int(15360)),
+                    ("events", ArgValue::Text("7".into())),
+                ]
+            ),
+            Command::CommandRun {
+                id: "sequence.show".into(),
+                args: vec![("seq".into(), ArgValue::Int(0))],
+                window: Some(core_control::params::WindowRef::Number(2)),
+            },
+            run_of("media.users", vec![("media", ArgValue::Int(4))]),
+            run_of(
+                "plugins.rescan",
+                vec![("scope", ArgValue::Text("new".into()))]
+            ),
+        ]
+    );
+    for (tool, args) in [
+        ("selection_set", json!({})),
+        ("selection_set", json!({"seq": 1, "start": 5})),
+        ("selection_set", json!({"seq": 1, "lanes": "1,1"})),
+        ("sequence_show", json!({"seq": -1})),
+        ("media_users", json!({})),
+        ("plugins_rescan", json!({"scope": "some"})),
+        ("plugins_rescan", json!({})),
+    ] {
+        let r = m.call(tool, args.clone());
+        assert!(is_error(&r), "{tool} {args}: {r}");
+    }
+    assert_eq!(app.runs().len(), 4, "no refused call reached the app");
+}
+
+/// Gap slice Task 19 (H3): `read_midi_notes` takes `kinds` to the app;
+/// the text marks a note's channel, mute and per-note values, and lists
+/// the controllers as `midi.write_controller` takes them back.
+#[test]
+fn notes_with_kinds_reach_the_app() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    app.script(Answer::Ok(json!({
+        "doc": "d1", "seq": 1, "lane": 2, "name": "Keys",
+        "notes": [[0, 60, 480, 100, 1, false], [15360, 64, 960, 90, 3, true]],
+        "per_note": [{"note": 1, "offset": 0, "kind": "bend", "number": null, "value": 7}],
+        "controllers": [
+            {"tick": 0, "kind": "cc", "number": 7, "value": 100, "channel": 1},
+            {"tick": 0, "kind": "bend", "number": null, "value": -8192, "channel": 1},
+            {"tick": 7680, "kind": "cc", "number": 7, "value": 64, "channel": 1},
+        ],
+        "truncated": false,
+    })));
+    let r = m.call(
+        "read_midi_notes",
+        json!({"seq": 1, "lane": 2, "kinds": "cc, notes,bend"}),
+    );
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(
+        app.seen(),
+        vec![Command::CoProducerMidiNotes {
+            seq: 1,
+            lane: 2,
+            range: None,
+            kinds: vec!["notes".into(), "cc".into(), "bend".into()],
+            window: None
+        }]
+    );
+    assert_eq!(
+        text(&r),
+        "Track 2, Keys: 2 notes (start:pitch:length:velocity, 15360 ticks per quarter note):\n0:60:480:100 15360:64:960:90/ch3/muted/per-note:1\nControllers (tick:value):\ncc number 7, channel 1: 0:100 7680:64\nbend, channel 1: 0:-8192"
+    );
+    for kinds in [json!("poly"), json!("cc,cc"), json!(""), json!(3)] {
+        let r = m.call(
+            "read_midi_notes",
+            json!({"seq": 1, "lane": 2, "kinds": kinds}),
+        );
+        assert!(is_error(&r), "{kinds}: {r}");
+        assert!(text(&r).contains("kinds"), "{}", text(&r));
+    }
+    assert_eq!(app.seen().len(), 1);
 }

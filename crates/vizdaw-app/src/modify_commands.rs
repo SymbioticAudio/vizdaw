@@ -27,6 +27,10 @@ pub const MODIFY_COMMANDS: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
 ];
 
 /// The key-only chores (Swift `ControlCommands.chores`), each one
@@ -35,6 +39,10 @@ const CHORES: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
     "modify.velocity_notes",
+    "modify.move_notes",
+    "modify.length_notes",
+    "modify.humanize_notes",
+    "modify.thin_notes",
 ];
 
 /// Modify Again refused with no word from the core.

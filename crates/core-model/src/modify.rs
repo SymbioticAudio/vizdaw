@@ -77,6 +77,25 @@ pub enum Modify {
     },
     /// A Strip Chart line (Plan 4d Ruling 15).
     Line(LineChange),
+    /// Loosen notes (gap slice Task 9): each note's start moves, and its
+    /// velocity changes, by a value in `-range..=range` fixed by `seed` and
+    /// the note.
+    Humanize {
+        /// Largest start shift in ticks (0 leaves the starts).
+        timing: Tick,
+        /// Largest velocity change on the 16-bit scale (0 leaves them).
+        velocity: u16,
+        /// Seed.
+        seed: u64,
+        /// Earliest start allowed (`-start_offset` of the sequence).
+        floor: Tick,
+    },
+    /// Keep every `keep_every`-th note of each track (by start), delete the
+    /// rest (gap slice Task 9).
+    ThinNotes {
+        /// Keep one note in this many (>= 2).
+        keep_every: u32,
+    },
 }
 
 /// What [`Modify::Substitute`] turns events into (Plan 4c Ruling 5).
@@ -430,6 +449,8 @@ impl Modify {
                 ValueTarget::Value => "Change Values",
             },
             Modify::Line(c) => c.name(),
+            Modify::Humanize { .. } => "Humanize",
+            Modify::ThinNotes { .. } => "Thin Notes",
         }
     }
 }
@@ -545,7 +566,33 @@ fn modify_one(e: &mut Event, m: &Modify) -> Result<()> {
             }
         }
         // Applied to the whole set in `apply_modify` (lines in `strip`).
-        Modify::Change { .. } | Modify::Density(_) | Modify::Delete | Modify::Line(_) => {}
+        Modify::Change { .. }
+        | Modify::Density(_)
+        | Modify::Delete
+        | Modify::Line(_)
+        | Modify::ThinNotes { .. } => {}
+        Modify::Humanize {
+            timing,
+            velocity,
+            seed,
+            floor,
+        } => {
+            if let EventBody::Note { velocity: v, .. } = &mut e.body {
+                let h = splitmix(seed ^ splitmix(e.id.0));
+                let jitter = |range: i64, bits: u64| {
+                    let span = i128::from(range) * 2 + 1;
+                    i64::try_from(
+                        i128::from(splitmix(h ^ bits) % u64::try_from(span).unwrap_or(1))
+                            - i128::from(range),
+                    )
+                    .unwrap_or(0)
+                };
+                e.tick = Tick((e.tick.0 + jitter(timing.0, 1)).max(floor.0.min(e.tick.0)));
+                let dv = jitter(i64::from(*velocity), 2);
+                *v = u16::try_from((i64::from(*v) + dv).clamp(1, i64::from(u16::MAX)))
+                    .unwrap_or(u16::MAX);
+            }
+        }
         Modify::TrimStart { delta } => {
             if let EventBody::Note { duration, .. } = &mut e.body {
                 if duration.0 > 0 {
@@ -935,6 +982,12 @@ fn validate(m: &Modify) -> Result<()> {
             Err(ModelError::range("substitute.pitch", pitch))
         }
         Modify::Line(c) => c.check(),
+        Modify::Humanize { timing, .. } if !(0..=(1 << 40)).contains(&timing.0) => {
+            Err(ModelError::range("humanize.timing", timing.0))
+        }
+        Modify::ThinNotes { keep_every } if *keep_every < 2 => {
+            Err(ModelError::range("thin.keep_every", keep_every))
+        }
         _ => Ok(()),
     }
 }
@@ -963,6 +1016,35 @@ pub(crate) fn apply_modify(
             return Ok(Vec::new());
         }
         Modify::Change { target, op, amount } => apply_change(d, ids, *target, *op, amount, r)?,
+        Modify::ThinNotes { keep_every } => {
+            let mut by_lane: BTreeMap<_, Vec<(Tick, EventId)>> = BTreeMap::new();
+            for id in ids
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                let (ev, loc) = d.event(id)?;
+                if let EventBody::Note { .. } = ev.body {
+                    by_lane
+                        .entry((loc.seq, loc.lane))
+                        .or_default()
+                        .push((ev.tick, id));
+                }
+            }
+            let mut kept = Vec::new();
+            for notes in by_lane.values_mut() {
+                notes.sort();
+                for (i, (_, id)) in notes.iter().enumerate() {
+                    if i % usize::try_from(*keep_every).unwrap_or(usize::MAX) == 0 {
+                        kept.push(*id);
+                    } else {
+                        d.remove_event(*id)?;
+                        r.removed.push(AnyId::Event(*id));
+                    }
+                }
+            }
+            return Ok(kept);
+        }
         // Without the selection's lanes (select-and-modify passes them, see
         // `command::select`), a draw is refused.
         Modify::Line(c) => return crate::strip::apply_line(d, &OrdSet::new(), ids, c, r),

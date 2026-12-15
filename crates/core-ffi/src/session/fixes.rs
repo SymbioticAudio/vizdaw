@@ -7,6 +7,7 @@ use crate::automation::TouchHolder;
 use crate::error::VizError;
 use crate::events::{AutomationTargetRow, automation_target_of};
 use crate::guard::ffi_guard;
+use core_control::registry::ArgValue;
 use core_model::automation::AutomationTarget;
 
 /// The most targets one [`Session::heard_values`] call reads.
@@ -229,6 +230,18 @@ fn nearest_crossing(r: &core_media::caf::CafReader, frame: u64, radius: u64) -> 
     })
 }
 
+/// `sound`'s name in `destination.set_sound` ("piano" … "drums").
+fn sound_name(sound: crate::builtin_sound::BuiltinSound) -> &'static str {
+    use crate::builtin_sound::BuiltinSound;
+    match sound {
+        BuiltinSound::Piano => "piano",
+        BuiltinSound::Bass => "bass",
+        BuiltinSound::Pad => "pad",
+        BuiltinSound::Lead => "lead",
+        BuiltinSound::Drums => "drums",
+    }
+}
+
 /// Release fixes (plan release-fixes Task 8).
 #[uniffi::export]
 impl Session {
@@ -248,22 +261,33 @@ impl Session {
             if inner.edit_label.is_some() || inner.history.in_transaction() {
                 return Err(super::edit_open_busy());
             }
-            let cmd = crate::builtin_sound::sound_command(
-                inner.doc(),
-                core_model::ids::DestId(dest),
-                sound,
-            )?;
-            inner.history.begin("Set Built-in Synth Sound")?;
-            match inner
-                .history
-                .execute(&cmd, &core_model::selection::ViewFilter::default())
-            {
-                Ok(_) => inner.history.commit()?,
-                Err(e) => {
+            // Built through the table Co-Producer's preview builds
+            // through (gap slice spec §5.2).
+            let id = "destination.set_sound";
+            let dest = i64::try_from(dest).map_err(|_| VizError::Model {
+                message: format!("{id}: `dest` is out of range"),
+            })?;
+            let args = [
+                ("dest".to_string(), ArgValue::Int(dest)),
+                (
+                    "sound".to_string(),
+                    ArgValue::Text(sound_name(sound).into()),
+                ),
+            ];
+            let host = super::co_producer_mixer::LiveLookup(self.id);
+            let cmds = crate::translate::translate(inner.doc(), id, &args, &host)?;
+            let label = crate::translate::step_label(inner.doc(), id, &cmds);
+            inner.history.begin(label)?;
+            for cmd in &cmds {
+                if let Err(e) = inner
+                    .history
+                    .execute(cmd, &core_model::selection::ViewFilter::default())
+                {
                     inner.history.abort()?;
                     return Err(e.into());
                 }
             }
+            inner.history.commit()?;
             inner.version += 1;
             inner.reload_host(self.id);
             self.mark(&mut inner);

@@ -3,7 +3,7 @@
 
 use core_model::automation::{AutomationTarget, SendIndex};
 use core_model::command::{
-    AudioCmd, AutomationWrite, Command, EventCmd, LaneCmd, MediaCmd, MixerCmd, RoutingCmd,
+    AudioCmd, AutomationWrite, Command, DrumCmd, EventCmd, LaneCmd, MediaCmd, MixerCmd, RoutingCmd,
     SequenceCmd, apply,
 };
 use core_model::diff::{ChangeItem, MAX_PARTS, bar_of, describe, describe_with, instrument_strip};
@@ -16,6 +16,7 @@ use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, Swatch};
 use core_model::selection::ViewFilter;
 use core_model::sequence::LoopRange;
+use core_model::shape::SegmentShape;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::{PPQ, Tick};
 
@@ -190,6 +191,61 @@ fn a_removed_track_says_what_it_held() {
             item("Track 1, Kick", "deleted, with 2 regions and 1 note"),
             item("Strip Audio 1", "deleted"),
         ]
+    );
+}
+
+#[test]
+fn drum_rows_and_takes_are_worded_with_what_goes() {
+    let d = song();
+    let kick = LaneId(0);
+    let drum = |d: &Document, c: DrumCmd| run(d, Command::Drum(c));
+    let d = drum(
+        &d,
+        DrumCmd::MarkDrumLane {
+            seq: SeqId(0),
+            lane: kick,
+            drum: true,
+        },
+    );
+    let d = drum(
+        &d,
+        DrumCmd::AddRow {
+            seq: SeqId(0),
+            lane: kick,
+            name: "Kick".into(),
+            note: 60,
+            dest: None,
+        },
+    );
+    let row = d.lane(SeqId(0), kick).unwrap().drum.as_ref().unwrap().rows[0].id;
+    let with_notes = notes(&d, kick.0, 3);
+    let gone = drum(
+        &with_notes,
+        DrumCmd::RemoveRow {
+            seq: SeqId(0),
+            lane: kick,
+            row,
+        },
+    );
+    assert_eq!(
+        describe(&with_notes, &gone),
+        vec![item(
+            "Track 1, Kick",
+            "drum row \"Kick\" removed, with 3 notes"
+        )]
+    );
+    // No notes: only the row.
+    let gone = drum(
+        &d,
+        DrumCmd::RemoveRow {
+            seq: SeqId(0),
+            lane: kick,
+            row,
+        },
+    );
+    assert_eq!(
+        describe(&d, &gone),
+        vec![item("Track 1, Kick", "drum row \"Kick\" removed")]
     );
 }
 
@@ -467,6 +523,95 @@ fn items_know_co_producers_things() {
     );
 }
 
+/// Spec §5.3: changed notes on Co-Producer's own track stay its own; a
+/// note taken away, even with one put in its place, does not.
+#[test]
+fn an_own_tracks_changed_notes_are_its_own() {
+    let d = acting(
+        &song(),
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Bass".into(),
+            index: None,
+        }),
+    );
+    let bass = lane_id(&d, "Bass (Co-Producer)");
+    let d = notes(&d, bass.0, 4);
+    let ids: Vec<_> = d
+        .all_events()
+        .filter(|(loc, _)| loc.lane == bass)
+        .map(|(_, e)| e.id)
+        .collect();
+    assert_eq!(ids.len(), 4);
+    let louder = run(
+        &d,
+        Command::Event(EventCmd::SetVelocity {
+            events: ids.clone(),
+            velocity: 0x9000,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &louder),
+        vec![ours(
+            "Track 3, Bass (Co-Producer)",
+            "4 notes changed (velocity)"
+        )]
+    );
+    let fewer = run(
+        &d,
+        Command::Event(EventCmd::Delete {
+            events: vec![ids[0]],
+        }),
+    );
+    let swapped = run(
+        &fewer,
+        Command::Event(EventCmd::Insert {
+            seq: SeqId(0),
+            lane: bass,
+            events: vec![EventSpec::new(
+                Tick(500),
+                EventBody::note(64, 0x8000, Tick(5)),
+            )],
+        }),
+    );
+    // A solo takes nothing away: the item lists it.
+    let soloed = run(
+        &d,
+        Command::Lane(LaneCmd::SetFlags {
+            seq: SeqId(0),
+            lane: bass,
+            mute: None,
+            solo: Some(true),
+            arm: None,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &soloed),
+        vec![ours("Track 3, Bass (Co-Producer)", "soloed")]
+    );
+    // The same count, nothing changed in place: the track lists no part,
+    // and the song's catch-all item is the composer's.
+    assert_eq!(
+        describe(&d, &swapped),
+        vec![item("The song", "other changes")]
+    );
+    // With a part to list, the track's item is not Co-Producer's.
+    let moved = run(
+        &swapped,
+        Command::Event(EventCmd::SetVelocity {
+            events: vec![ids[1]],
+            velocity: 0x9000,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &moved),
+        vec![item(
+            "Track 3, Bass (Co-Producer)",
+            "1 note changed (velocity)"
+        )]
+    );
+}
+
 #[test]
 fn strip_colour_is_an_item() {
     let d = run(
@@ -626,6 +771,99 @@ fn note_changes_are_items() {
         vec![item(
             "Track 2, Bass",
             "4 notes → 3 notes, 3 notes changed (start)"
+        )]
+    );
+}
+
+/// Gap slice Task 8: a note's mute and channel are named, and controller
+/// points added and removed are counted by kind.
+#[test]
+fn note_mutes_channels_and_controller_points_are_parts() {
+    let d = bass_song();
+    let ids = bass_notes(&d);
+    let muted = run(
+        &d,
+        Command::Event(EventCmd::SetMute {
+            events: ids.clone(),
+            mute: true,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &muted),
+        vec![item("Track 2, Bass", "4 notes changed (mute)")]
+    );
+    let moved = run(
+        &d,
+        Command::Event(EventCmd::SetGroupChannel {
+            events: vec![ids[0]],
+            group_channel: Some((0, 9)),
+        }),
+    );
+    assert_eq!(
+        describe(&d, &moved),
+        vec![item("Track 2, Bass", "1 note changed (channel)")]
+    );
+    let cc = |index: u8, ticks: &[i64]| -> Vec<EventSpec> {
+        ticks
+            .iter()
+            .map(|t| {
+                EventSpec::new(
+                    Tick(*t),
+                    EventBody::Cc {
+                        index,
+                        value: 1 << 31,
+                    },
+                )
+            })
+            .collect()
+    };
+    let insert = |d: &Document, events: Vec<EventSpec>| {
+        run(
+            d,
+            Command::Event(EventCmd::Insert {
+                seq: SeqId(0),
+                lane: LaneId(1),
+                events,
+            }),
+        )
+    };
+    let eight = insert(&d, cc(1, &[0, 1, 2, 3, 4, 5, 6, 7]));
+    assert_eq!(
+        describe(&d, &eight),
+        vec![item("Track 2, Bass", "8 controller points added (CC 1)")]
+    );
+    // Three CC 1 points out, one in, and one of each other kind.
+    let old: Vec<core_model::ids::EventId> = eight
+        .lane(SeqId(0), LaneId(1))
+        .unwrap()
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .filter(|e| matches!(e.body, EventBody::Cc { .. }) && e.tick < Tick(3))
+        .map(|e| e.id)
+        .collect();
+    let replaced = run(&eight, Command::Event(EventCmd::Delete { events: old }));
+    let mut more = cc(1, &[0]);
+    more.extend([
+        EventSpec::new(Tick(0), EventBody::PitchBend { value: 0 }),
+        EventSpec::new(Tick(0), EventBody::ChannelPressure { value: 0 }),
+        EventSpec::new(
+            Tick(0),
+            EventBody::Program {
+                program: 1,
+                bank: None,
+            },
+        ),
+    ]);
+    let replaced = insert(&replaced, more);
+    assert_eq!(
+        describe(&eight, &replaced),
+        vec![item(
+            "Track 2, Bass",
+            "3 controller points removed (CC 1), 1 controller point added (CC 1), \
+             1 controller point added (pitch bend), 1 controller point added (pressure), \
+             1 controller point added (program)"
         )]
     );
 }
@@ -802,16 +1040,23 @@ fn the_diff_names_tempo_and_meter_changes() {
         describe(&waltz, &six),
         vec![item(SONG, "meter change added at 3.1.0: 6/8")]
     );
-    // An existing point's BPM, or an existing entry's meter, changed.
+    // An existing point's BPM, or an existing entry's meter, changed (gap
+    // slice Task 11 names them; once "tempo map changed").
     let slower = with_tempo(&tempo, &[(0, 120_000), (2 * BAR, 80_000)]);
     assert_eq!(
         describe(&tempo, &slower),
-        vec![item(SONG, "tempo map changed")]
+        vec![item(SONG, "tempo at 3.1.0 90 BPM → 80 BPM")]
     );
-    assert_eq!(describe(&d, &waltz), vec![item(SONG, "meter map changed")]);
-    // A point removed is a change, not an add.
-    assert_eq!(describe(&tempo, &d), vec![item(SONG, "tempo map changed")]);
-    // Both kinds at once: the add and the change, tempo first.
+    assert_eq!(
+        describe(&d, &waltz),
+        vec![item(SONG, "meter at 1.1.0 4/4 → 3/4")]
+    );
+    // A point removed is a removal, not an add.
+    assert_eq!(
+        describe(&tempo, &d),
+        vec![item(SONG, "tempo change at 3.1.0 removed")]
+    );
+    // Both kinds at once, tempo first, each map in tick order.
     let both = with_meter(
         &with_tempo(&d, &[(0, 100_000), (BAR, 90_000)]),
         &[(0, 4, 4), (BAR, 3, 4)],
@@ -819,10 +1064,124 @@ fn the_diff_names_tempo_and_meter_changes() {
     assert_eq!(
         describe(&d, &both),
         vec![
+            item(SONG, "tempo at 1.1.0 120 BPM → 100 BPM"),
             item(SONG, "tempo change added at 2.1.0: 90 BPM"),
-            item(SONG, "tempo map changed"),
             item(SONG, "meter change added at 2.1.0: 3/4"),
         ]
+    );
+    // A key change alone is still the plain item.
+    let mut keyed: Vec<MeterEntry> = d
+        .sequence(SeqId(0))
+        .unwrap()
+        .meter
+        .entries()
+        .iter()
+        .copied()
+        .collect();
+    keyed[0].key = KeySig {
+        sharps: 2,
+        minor: false,
+    };
+    let keyed = run(
+        &d,
+        Command::Sequence(SequenceCmd::SetMeter {
+            seq: SeqId(0),
+            meter: MeterMap::new(keyed).unwrap(),
+        }),
+    );
+    assert_eq!(describe(&d, &keyed), vec![item(SONG, "meter map changed")]);
+}
+
+fn with_shaped(d: &Document, points: &[(i64, u32, SegmentShape)]) -> Document {
+    run(
+        d,
+        Command::Sequence(SequenceCmd::SetTempo {
+            seq: SeqId(0),
+            tempo: TempoMap::new(
+                points
+                    .iter()
+                    .map(|(t, milli, shape)| TempoPoint {
+                        tick: Tick(*t),
+                        bpm: Bpm(*milli),
+                        shape: *shape,
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        }),
+    )
+}
+
+/// Gap slice Task 11: each tempo, meter and marker edit by its own words.
+#[test]
+fn the_diff_names_each_map_edit() {
+    const BAR: i64 = 4 * PPQ;
+    const SONG: &str = "Sequence 1, Song";
+    let d = song();
+    // Tempo: a BPM, a shape, a removal.
+    let tempo = with_tempo(&d, &[(0, 120_000), (4 * BAR, 120_000)]);
+    let slower = with_tempo(&d, &[(0, 120_000), (4 * BAR, 96_000)]);
+    assert_eq!(
+        describe(&tempo, &slower),
+        vec![item(SONG, "tempo at 5.1.0 120 BPM → 96 BPM")]
+    );
+    let straight = with_shaped(
+        &d,
+        &[
+            (0, 120_000, SegmentShape::Hold),
+            (4 * BAR, 120_000, SegmentShape::Straight),
+        ],
+    );
+    let curve = with_shaped(
+        &d,
+        &[
+            (0, 120_000, SegmentShape::Hold),
+            (4 * BAR, 120_000, SegmentShape::SCurve { bend: 500 }),
+        ],
+    );
+    assert_eq!(
+        describe(&straight, &curve),
+        vec![item(SONG, "tempo at 5.1.0 straight → s-curve")]
+    );
+    // A bend that is not the plain one is named.
+    let bent = with_shaped(
+        &d,
+        &[
+            (0, 120_000, SegmentShape::Hold),
+            (4 * BAR, 120_000, SegmentShape::SCurve { bend: 700 }),
+        ],
+    );
+    assert_eq!(
+        describe(&curve, &bent),
+        vec![item(SONG, "tempo at 5.1.0 s-curve → s-curve (bend 700)")]
+    );
+    assert_eq!(
+        describe(&tempo, &d),
+        vec![item(SONG, "tempo change at 5.1.0 removed")]
+    );
+    // Meter: a meter, a removal.
+    let meter = with_meter(&d, &[(0, 4, 4), (8 * BAR, 4, 4)]);
+    let waltz = with_meter(&d, &[(0, 4, 4), (8 * BAR, 3, 4)]);
+    assert_eq!(
+        describe(&meter, &waltz),
+        vec![item(SONG, "meter at 9.1.0 4/4 → 3/4")]
+    );
+    assert_eq!(
+        describe(&meter, &d),
+        vec![item(SONG, "meter change at 9.1.0 removed")]
+    );
+    // A marker moved, past another: one item, where it now is.
+    let marks = with_markers(&d, &[(0, "Intro"), (4 * BAR, "Verse"), (6 * BAR, "Outro")]);
+    let moved = with_markers(&d, &[(0, "Intro"), (6 * BAR, "Outro"), (8 * BAR, "Verse")]);
+    assert_eq!(
+        describe(&marks, &moved),
+        vec![item("Marker 2, Verse", "moved to 9.1.0")]
+    );
+    // Not past another: the same words.
+    let nudged = with_markers(&d, &[(0, "Intro"), (5 * BAR, "Verse"), (6 * BAR, "Outro")]);
+    assert_eq!(
+        describe(&marks, &nudged),
+        vec![item("Marker 2, Verse", "moved to 6.1.0")]
     );
 }
 
@@ -1156,6 +1515,29 @@ fn inserts_are_items() {
                 "insert Test Comp sidechain Drums (Co-Producer) → none"
             ),
         ]
+    );
+}
+
+/// Task 16: a strip's automation mode is a part of its item.
+#[test]
+fn a_strips_automation_mode_is_a_part() {
+    use core_model::automation::AutomationMode;
+    let d = mix();
+    let bass = bus(&d, "Bass");
+    let touched = exec(
+        &d,
+        vec![MixerCmd::SetAutomationMode {
+            strips: vec![bass],
+            mode: AutomationMode::Touch,
+        }],
+    );
+    assert_eq!(
+        describe(&d, &touched),
+        vec![item("Strip Bass", "automation mode Read → Touch")]
+    );
+    assert_eq!(
+        describe(&touched, &d),
+        vec![item("Strip Bass", "automation mode Touch → Read")]
     );
 }
 
@@ -2596,4 +2978,819 @@ fn a_hand_rename_takes_a_group_or_vca_over() {
         describe(&taken, &renamed),
         vec![ours("Group Other", "renamed Other → Mine")]
     );
+}
+
+/// Gap slice Task 6 (M10): a track's play quantize, by its grid name
+/// ("off" for none, "custom" for anything else), and its play shift in
+/// ticks, are parts of its item and take nothing away.
+#[test]
+fn a_tracks_play_settings_are_listed() {
+    use core_model::lane::QuantizeSpec;
+    let quantize = |d: &Document, lane: LaneId, q: Option<QuantizeSpec>| {
+        run(
+            d,
+            Command::Lane(LaneCmd::SetPlayQuantize {
+                seq: SeqId(0),
+                lane,
+                quantize: q,
+            }),
+        )
+    };
+    let shift = |d: &Document, lane: LaneId, t: i64| {
+        run(
+            d,
+            Command::Lane(LaneCmd::SetPlayShift {
+                seq: SeqId(0),
+                lane,
+                shift: Tick(t),
+            }),
+        )
+    };
+    let d = song();
+    let vox = lane_id(&d, "Lead Vox");
+    const VOX: &str = "Track 2, Lead Vox";
+    let sixteenth = Some(QuantizeSpec::grid(Tick(PPQ / 4), 100));
+    let q = quantize(&d, vox, sixteenth.clone());
+    assert_eq!(
+        describe(&d, &q),
+        vec![item(VOX, "play quantize off → 1/16")]
+    );
+    let triplet = quantize(&q, vox, Some(QuantizeSpec::grid(Tick(PPQ / 3), 100)));
+    assert_eq!(
+        describe(&q, &triplet),
+        vec![item(VOX, "play quantize 1/16 → 1/8t")]
+    );
+    let half = quantize(&q, vox, Some(QuantizeSpec::grid(Tick(PPQ / 4), 50)));
+    assert_eq!(
+        describe(&q, &half),
+        vec![item(VOX, "play quantize 1/16 → custom")]
+    );
+    assert_eq!(
+        describe(&q, &quantize(&q, vox, None)),
+        vec![item(VOX, "play quantize 1/16 → off")]
+    );
+    assert_eq!(
+        describe(&d, &shift(&d, vox, 120)),
+        vec![item(VOX, "play shift 0 → 120 ticks")]
+    );
+    assert_eq!(
+        describe(&d, &shift(&q, vox, -1)),
+        vec![item(
+            VOX,
+            "play quantize off → 1/16, play shift 0 → -1 ticks"
+        )]
+    );
+    let made = acting(
+        &d,
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Bass".into(),
+            index: None,
+        }),
+    );
+    let bass = lane_id(&made, "Bass (Co-Producer)");
+    assert_eq!(
+        describe(&made, &shift(&made, bass, 240)),
+        vec![ours(
+            "Track 3, Bass (Co-Producer)",
+            "play shift 0 → 240 ticks"
+        )]
+    );
+}
+
+/// Gap slice Task 7: a region's edits are parts of its track's item,
+/// naming the region by its name, else its media's; the counts stay.
+#[test]
+fn region_edits_are_track_parts() {
+    let d = regions(&song(), 1, 0);
+    let d = run(
+        &d,
+        Command::Audio(AudioCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(1),
+            tick: Tick(0),
+            media: MediaId(0),
+            source_offset: 0,
+            length: 192_000,
+            gain_db: 0.0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
+        }),
+    );
+    let event = region_on(&d, LaneId(1));
+    // Unnamed: its media's name.
+    let louder = run(
+        &d,
+        Command::Audio(AudioCmd::SetGain {
+            event,
+            gain_db: -3.0,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &louder),
+        vec![item(
+            "Track 2, Lead Vox",
+            "region \"a\" gain 0.0 dB → −3.0 dB"
+        )]
+    );
+    let d = run(
+        &d,
+        Command::Audio(AudioCmd::SetName {
+            event,
+            name: Some("Gtr".into()),
+        }),
+    );
+    let one = |after: Document, change: &str| {
+        assert_eq!(
+            describe(&d, &after),
+            vec![item("Track 2, Lead Vox", change)]
+        );
+    };
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::SetGain {
+                event,
+                gain_db: -3.0,
+            }),
+        ),
+        "region \"Gtr\" gain 0.0 dB → −3.0 dB",
+    );
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::SetName {
+                event,
+                name: Some("Lead".into()),
+            }),
+        ),
+        "region \"Gtr\" renamed to \"Lead\"",
+    );
+    one(
+        run(&d, Command::Audio(AudioCmd::SetName { event, name: None })),
+        "region \"Gtr\" name cleared",
+    );
+    one(
+        run(
+            &d,
+            Command::Event(EventCmd::Move {
+                events: vec![event],
+                delta: Tick(16 * PPQ),
+                to_lane: None,
+            }),
+        ),
+        "region \"Gtr\" moved to 5.1.0",
+    );
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::Trim {
+                event,
+                front_frames: 4_800,
+                back_frames: 0,
+            }),
+        ),
+        "region \"Gtr\" trimmed",
+    );
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::SetFades {
+                event,
+                fade_in: Fade {
+                    length_frames: 480,
+                    ..Fade::default()
+                },
+                fade_out: Fade::default(),
+            }),
+        ),
+        "region \"Gtr\" fade in 0 ms → 10 ms",
+    );
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::Split {
+                event,
+                at: Tick(4 * PPQ),
+            }),
+        ),
+        "1 region → 2 regions, region \"Gtr\" split at 2.1.0",
+    );
+    one(
+        run(
+            &d,
+            Command::Event(EventCmd::Delete {
+                events: vec![event],
+            }),
+        ),
+        "1 region → 0 regions, region \"Gtr\" deleted",
+    );
+    // Onto another track: the counts on the track it left, "moved to" on
+    // the track it reaches.
+    let moved = run(
+        &d,
+        Command::Event(EventCmd::Move {
+            events: vec![event],
+            delta: Tick(0),
+            to_lane: Some((SeqId(0), LaneId(0))),
+        }),
+    );
+    assert_eq!(
+        describe(&d, &moved),
+        vec![
+            item(
+                "Track 1, Kick",
+                "0 regions → 1 region, region \"Gtr\" moved to 1.1.0"
+            ),
+            item("Track 2, Lead Vox", "1 region → 0 regions"),
+        ]
+    );
+}
+
+/// `d` with `n` references in Song's lane 0 to sequence `target`.
+fn references(d: &Document, target: u64, n: usize) -> Document {
+    let mut d = d.clone();
+    for i in 0..n {
+        d = run(
+            &d,
+            Command::Reference(core_model::command::reference::ReferenceCmd::Insert {
+                seq: SeqId(0),
+                lane: LaneId(0),
+                tick: Tick(i as i64 * 4 * PPQ),
+                target: SeqId(target),
+                length: None,
+                loop_count: core_model::event::LoopCount::Count(1),
+                transpose: 0,
+            }),
+        );
+    }
+    d
+}
+
+#[test]
+fn a_deleted_sequence_names_the_references_that_go_with_it() {
+    let two = run(
+        &song(),
+        Command::Sequence(SequenceCmd::New {
+            name: "Verse".into(),
+        }),
+    );
+    let delete = |d: &Document| {
+        run(
+            d,
+            Command::Sequence(SequenceCmd::Delete {
+                seq: SeqId(1),
+                delete_references: true,
+            }),
+        )
+    };
+    let used = references(&two, 1, 3);
+    assert_eq!(
+        describe(&used, &delete(&used)),
+        vec![item("Sequence 2, Verse", "deleted, with 3 references")]
+    );
+    let once = references(&two, 1, 1);
+    assert_eq!(
+        describe(&once, &delete(&once)),
+        vec![item("Sequence 2, Verse", "deleted, with 1 reference")]
+    );
+    assert_eq!(
+        describe(&two, &delete(&two)),
+        vec![item("Sequence 2, Verse", "deleted")]
+    );
+}
+
+#[test]
+fn a_sequences_comment_and_key_slot_are_named() {
+    let d = song();
+    let commented = run(
+        &d,
+        Command::Sequence(SequenceCmd::SetComment {
+            seq: SeqId(0),
+            comment: "rough".into(),
+        }),
+    );
+    assert_eq!(
+        describe(&d, &commented),
+        vec![item("Sequence 1, Song", "comment changed")]
+    );
+    let slot = |d: &Document, slot: Option<(&str, u8)>| {
+        run(
+            d,
+            Command::Sequence(SequenceCmd::SetKeyboardSlot {
+                seq: SeqId(0),
+                slot: slot.map(|(key, modifiers)| core_model::sequence::KeySlot {
+                    key: key.into(),
+                    modifiers,
+                }),
+            }),
+        )
+    };
+    let three = slot(&d, Some(("3", 0)));
+    assert_eq!(
+        describe(&d, &three),
+        vec![item("Sequence 1, Song", "key slot none → 3")]
+    );
+    // Shift and command, in the menus' order.
+    let chord = slot(&three, Some(("a", 9)));
+    assert_eq!(
+        describe(&three, &chord),
+        vec![item("Sequence 1, Song", "key slot 3 → ⇧⌘A")]
+    );
+    assert_eq!(
+        describe(&chord, &slot(&chord, None)),
+        vec![item("Sequence 1, Song", "key slot ⇧⌘A → none")]
+    );
+}
+
+/// Gap slice Task 13: a track's input, monitor, input effects and MPE
+/// are parts of its item; a destination is its own song-wide item.
+#[test]
+fn a_tracks_inputs_and_a_destinations_settings_are_listed() {
+    use core_model::document::MidiMix;
+    use core_model::ids::DestId;
+    use core_model::input_fx::{InputFx, InputFxKind};
+    use core_model::lane::{InputChannels, LaneInput, MonitorMode};
+    use core_model::mpe::MpeConfig;
+    let lane_cmd = |d: &Document, lane: LaneId, c: fn(SeqId, LaneId) -> LaneCmd| {
+        run(d, Command::Lane(c(SeqId(0), lane)))
+    };
+    let d = song();
+    let vox = lane_id(&d, "Lead Vox");
+    const VOX: &str = "Track 2, Lead Vox";
+    let mono = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetInput {
+        seq,
+        lane,
+        input: Some(LaneInput::Audio {
+            channels: InputChannels::Mono(0),
+            return_of: None,
+        }),
+    });
+    let stereo = lane_cmd(&mono, vox, |seq, lane| LaneCmd::SetInput {
+        seq,
+        lane,
+        input: Some(LaneInput::Audio {
+            channels: InputChannels::Stereo(2),
+            return_of: None,
+        }),
+    });
+    assert_eq!(describe(&d, &mono), vec![item(VOX, "input none → In 1")]);
+    assert_eq!(
+        describe(&mono, &stereo),
+        vec![item(VOX, "input In 1 → In 3-4")]
+    );
+    let midi = lane_cmd(&stereo, vox, |seq, lane| LaneCmd::SetInput {
+        seq,
+        lane,
+        input: Some(LaneInput::Midi {
+            port: Some("Keys".into()),
+            channel: Some(2),
+        }),
+    });
+    assert_eq!(
+        describe(&stereo, &midi),
+        vec![item(VOX, "input In 3-4 → MIDI from Keys, ch 3")]
+    );
+    let off = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetMonitor {
+        seq,
+        lane,
+        monitor: MonitorMode::Off,
+    });
+    assert_eq!(describe(&d, &off), vec![item(VOX, "monitor auto → off")]);
+    let fx = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetInputFx {
+        seq,
+        lane,
+        chain: vec![InputFx {
+            kind: InputFxKind::Transpose { semitones: 12 },
+            bypass: false,
+        }],
+    });
+    assert_eq!(describe(&d, &fx), vec![item(VOX, "input effects changed")]);
+    let mpe = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetMpe {
+        seq,
+        lane,
+        mpe: Some(MpeConfig::default()),
+    });
+    assert_eq!(describe(&d, &mpe), vec![item(VOX, "MPE on")]);
+    let none = lane_cmd(&mpe, vox, |seq, lane| LaneCmd::SetMpe {
+        seq,
+        lane,
+        mpe: None,
+    });
+    assert_eq!(describe(&mpe, &none), vec![item(VOX, "MPE off")]);
+
+    // A destination: added, then each setting, then edited.
+    let dest = DestId(d.counters().dest);
+    let kind = |channel| DestKind::MidiEndpoint {
+        endpoint_ref: "Port".into(),
+        group: 0,
+        channel,
+    };
+    let added = run(
+        &d,
+        Command::Routing(RoutingCmd::AddDestination {
+            name: "Hardware".into(),
+            kind: kind(0),
+            default_patch: None,
+        }),
+    );
+    const HW: &str = "Destination \"Hardware\"";
+    assert_eq!(describe(&d, &added), vec![item(HW, "added")]);
+    let routing = |d: &Document, c: RoutingCmd| run(d, Command::Routing(c));
+    let latency = routing(&added, RoutingCmd::SetReturnLatency { dest, ms: 12.5 });
+    assert_eq!(
+        describe(&added, &latency),
+        vec![item(HW, "return latency 0 ms → 12.5 ms")]
+    );
+    let mix = routing(
+        &latency,
+        RoutingCmd::SetMidiMix {
+            dest,
+            mix: MidiMix {
+                volume: Some(100),
+                pan: Some(64),
+                mute: true,
+            },
+        },
+    );
+    assert_eq!(
+        describe(&latency, &mix),
+        vec![item(
+            HW,
+            "MIDI mix volume none → 100, MIDI mix pan none → 64, MIDI mix mute off → on"
+        )]
+    );
+    let quieter = routing(
+        &mix,
+        RoutingCmd::SetMidiMix {
+            dest,
+            mix: MidiMix {
+                volume: Some(90),
+                pan: Some(64),
+                mute: true,
+            },
+        },
+    );
+    assert_eq!(
+        describe(&mix, &quieter),
+        vec![item(HW, "MIDI mix volume 100 → 90")]
+    );
+    let with_mpe = routing(
+        &quieter,
+        RoutingCmd::SetMpe {
+            dest,
+            mpe: Some(MpeConfig::default()),
+        },
+    );
+    assert_eq!(describe(&quieter, &with_mpe), vec![item(HW, "MPE changed")]);
+    let moved = routing(
+        &with_mpe,
+        RoutingCmd::EditDestination {
+            dest,
+            kind: kind(3),
+            default_patch: None,
+        },
+    );
+    assert_eq!(describe(&with_mpe, &moved), vec![item(HW, "edited")]);
+}
+
+/// Gap slice Task 14 (M11): what a reference edit did is a part of its
+/// track's item, naming the sequence it plays; removed fades are one part.
+#[test]
+fn reference_edits_and_removed_fades_are_track_parts() {
+    use core_model::command::ReferenceCmd;
+    use core_model::event::LoopCount;
+    let mut d = song();
+    for name in ["Verse", "Chorus"] {
+        d = run(
+            &d,
+            Command::Sequence(SequenceCmd::New { name: name.into() }),
+        );
+    }
+    let verse = d.sequences().values().find(|s| s.name == "Verse").unwrap();
+    let (verse_id, verse_lane) = (verse.id, verse.lanes[0].id);
+    let chorus = d
+        .sequences()
+        .values()
+        .find(|s| s.name == "Chorus")
+        .unwrap()
+        .id;
+    d = run(
+        &d,
+        Command::Event(EventCmd::Insert {
+            seq: verse_id,
+            lane: verse_lane,
+            events: vec![EventSpec::new(
+                Tick(0),
+                EventBody::note(60, 0x8000, Tick(PPQ)),
+            )],
+        }),
+    );
+    d = run(
+        &d,
+        Command::Reference(ReferenceCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            tick: Tick(0),
+            target: verse_id,
+            length: None,
+            loop_count: LoopCount::Count(1),
+            transpose: 0,
+        }),
+    );
+    let reference = d.sequence(SeqId(0)).unwrap().lanes[0]
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .find(|e| matches!(e.body, EventBody::Reference { .. }))
+        .unwrap()
+        .id;
+    const KICK: &str = "Track 1, Kick";
+    let set = |length: Option<Tick>, loop_count, transpose| {
+        run(
+            &d,
+            Command::Reference(ReferenceCmd::SetParams {
+                event: reference,
+                length,
+                loop_count,
+                transpose,
+            }),
+        )
+    };
+    assert_eq!(
+        describe(&d, &set(None, LoopCount::Count(1), 3)),
+        vec![item(KICK, "reference to \"Verse\" changed (transpose)")]
+    );
+    assert_eq!(
+        describe(&d, &set(Some(Tick(PPQ)), LoopCount::Fill, 0)),
+        vec![item(KICK, "reference to \"Verse\" changed (length, loop)")]
+    );
+    let re_pointed = run(
+        &d,
+        Command::Reference(ReferenceCmd::RePoint {
+            event: reference,
+            target: chorus,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &re_pointed),
+        vec![item(
+            KICK,
+            "reference to \"Verse\" re-pointed to \"Chorus\""
+        )]
+    );
+    let copied = run(
+        &d,
+        Command::Reference(ReferenceCmd::MakePrivateCopy { event: reference }),
+    );
+    let items = describe(&d, &copied);
+    assert!(
+        items.contains(&item(KICK, "reference to \"Verse\" made a private copy")),
+        "{items:?}"
+    );
+    assert!(
+        items.contains(&item("Sequence 4, Verse (copy)", "added")),
+        "{items:?}"
+    );
+    let flat = run(
+        &d,
+        Command::Reference(ReferenceCmd::Flatten { event: reference }),
+    );
+    let items = describe(&d, &flat);
+    assert_eq!(
+        items[0],
+        item(KICK, "0 notes → 1 note, reference to \"Verse\" flattened"),
+        "{items:?}"
+    );
+
+    // Both fades of a region gone: one part, not one per fade.
+    let d = regions(&song(), 1, 1);
+    let event = region_on(&d, LaneId(1));
+    let faded = run(
+        &d,
+        Command::Audio(AudioCmd::SetFades {
+            event,
+            fade_in: Fade {
+                length_frames: 480,
+                shape: FadeShape::Linear,
+            },
+            fade_out: Fade {
+                length_frames: 240,
+                shape: FadeShape::Linear,
+            },
+        }),
+    );
+    let removed = run(
+        &faded,
+        Command::Audio(AudioCmd::RemoveFades {
+            events: vec![event],
+        }),
+    );
+    let items = describe(&faded, &removed);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].thing, "Track 2, Lead Vox");
+    assert!(
+        items[0].change.starts_with("fades removed from region \"")
+            && !items[0].change.contains(", "),
+        "{items:?}"
+    );
+}
+
+/// Gap slice Task 15: a media item's rename and removal, the song info
+/// and the click are items of their own, naming only what changed.
+#[test]
+fn media_song_info_and_click_are_items_of_their_own() {
+    use core_model::command::SettingsCmd;
+    use core_model::document::{ClickMode, ClickSettings, SongInfo};
+
+    let d = regions(&song(), 1, 2);
+    let media = MediaId(0);
+    assert_eq!(d.media()[&media].name, "a");
+
+    // A rename names the item as it was.
+    let renamed = run(
+        &d,
+        Command::Media(MediaCmd::Rename {
+            media,
+            name: "Lead".into(),
+        }),
+    );
+    assert_eq!(
+        describe(&d, &renamed),
+        vec![item("Media \"a\"", "renamed to \"Lead\"")]
+    );
+
+    // A removal counts the regions that used it (here deleted first), and
+    // an item nothing used is just "removed".
+    let events = d
+        .all_events()
+        .filter(|(_, e)| matches!(e.body, EventBody::AudioRegion { .. }))
+        .map(|(_, e)| e.id)
+        .collect::<Vec<_>>();
+    let gone = run(&d, Command::Event(EventCmd::Delete { events }));
+    let gone = run(
+        &gone,
+        Command::Media(MediaCmd::Remove {
+            media,
+            replacement: None,
+        }),
+    );
+    let items = describe(&d, &gone);
+    assert!(
+        items.contains(&item("Media \"a\"", "removed, with 2 regions")),
+        "{items:?}"
+    );
+    let unused = run(
+        &gone,
+        Command::Media(MediaCmd::Add {
+            path: "Media/b.caf".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            length_frames: 1,
+            content_hash: None,
+            name: Some("Spare".into()),
+            origin: None,
+        }),
+    );
+    let removed = run(
+        &unused,
+        Command::Media(MediaCmd::Remove {
+            media: MediaId(1),
+            replacement: None,
+        }),
+    );
+    assert_eq!(
+        describe(&unused, &removed),
+        vec![item("Media \"Spare\"", "removed")]
+    );
+
+    // Song info: the fields that changed, in the sheet's order.
+    let info = run(
+        &d,
+        Command::Settings(SettingsCmd::SetInfo {
+            info: SongInfo {
+                title: Some("Night Drive".into()),
+                original_artist: Some("Them".into()),
+                artist: Some("Us".into()),
+                ..SongInfo::default()
+            },
+        }),
+    );
+    assert_eq!(
+        describe(&d, &info),
+        vec![item(
+            "The song",
+            "song info changed (title, artist, original artist)"
+        )]
+    );
+    // Clearing one is a change of that field alone.
+    let cleared = run(
+        &info,
+        Command::Settings(SettingsCmd::SetInfo {
+            info: SongInfo {
+                title: Some("Night Drive".into()),
+                artist: Some("Us".into()),
+                ..SongInfo::default()
+            },
+        }),
+    );
+    assert_eq!(
+        describe(&info, &cleared),
+        vec![item("The song", "song info changed (original artist)")]
+    );
+
+    // The click: only what changed.
+    let click = |on: bool, level_db: f64, mode: ClickMode| {
+        Command::Settings(SettingsCmd::SetClick {
+            click: ClickSettings { on, level_db, mode },
+        })
+    };
+    let base = run(&d, click(false, -12.0, ClickMode::PlayAndRecord));
+    let all = run(&base, click(true, -6.0, ClickMode::RecordOnly));
+    assert_eq!(
+        describe(&all, &base),
+        vec![item(
+            "The song",
+            "click on → off, level −6.0 dB → −12.0 dB, mode record only → play and record"
+        )]
+    );
+    let level = run(&base, click(false, -30.0, ClickMode::PlayAndRecord));
+    assert_eq!(
+        describe(&base, &level),
+        vec![item("The song", "click level −12.0 dB → −30.0 dB")]
+    );
+    let on = run(&base, click(true, -12.0, ClickMode::PlayAndRecord));
+    assert_eq!(
+        describe(&base, &on),
+        vec![item("The song", "click off → on")]
+    );
+}
+
+/// Gap slice Task 20: a crossfade change on a region does not hide a
+/// fade-out change made in the same plan.
+#[test]
+fn a_crossfade_change_still_says_the_fade_out() {
+    use core_model::command::CrossfadeLength;
+
+    let d = regions(&song(), 1, 1);
+    let fade = Fade {
+        length_frames: 0,
+        shape: FadeShape::Linear,
+    };
+    let d = run(
+        &d,
+        Command::Audio(AudioCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(1),
+            tick: Tick(500),
+            media: MediaId(0),
+            source_offset: 0,
+            length: 1000,
+            gain_db: 0.0,
+            fade_in: fade,
+            fade_out: fade,
+        }),
+    );
+    let later = d
+        .sequence(SeqId(0))
+        .unwrap()
+        .lane(LaneId(1))
+        .unwrap()
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .filter(|e| matches!(e.body, EventBody::AudioRegion { .. }))
+        .max_by_key(|e| e.tick)
+        .unwrap()
+        .id;
+    let crossfade = |frames| {
+        Command::Audio(AudioCmd::Crossfade {
+            event: later,
+            length: CrossfadeLength::Frames(frames),
+            shape: FadeShape::Linear,
+        })
+    };
+    let one = run(&d, crossfade(100));
+    let two = run(&one, crossfade(200));
+    let EventBody::AudioRegion { fade_in, .. } = two.event(later).unwrap().0.body else {
+        panic!("a region");
+    };
+    // The same plan also gives the region a fade out.
+    let both = run(
+        &two,
+        Command::Audio(AudioCmd::SetFades {
+            event: later,
+            fade_in,
+            fade_out: Fade {
+                length_frames: 240,
+                shape: FadeShape::Linear,
+            },
+        }),
+    );
+    let items = describe(&one, &both);
+    let said: Vec<&str> = items.iter().map(|i| i.change.as_str()).collect();
+    assert!(said.iter().any(|c| c.contains("crossfade on")), "{items:?}");
+    assert!(said.iter().any(|c| c.contains("fade out")), "{items:?}");
 }

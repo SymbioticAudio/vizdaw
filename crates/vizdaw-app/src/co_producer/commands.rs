@@ -3,8 +3,8 @@
 //! Co-Producer may not run, what changes the composer's work, the stamp of
 //! a saved copy, and the three settings of the developer channel.
 //!
-//! The registry's lists are core-control's (one source): this version's
-//! refusals are its `REFUSED_IN_26` through `effective_class`, and the
+//! The registry's lists are core-control's (one source): what it
+//! refuses is what `effective_class` marks Refused, and the
 //! chores, mixer edits, group and VCA commands, fixes and `automation.write`
 //! are the commands its registry classes Change or Remove.
 
@@ -59,11 +59,10 @@ fn spec(id: &str) -> Option<&'static registry::CommandSpec> {
     registry::find(id)
 }
 
-/// Whether Co-Producer may not run `id` with `args` at all in this version
-/// (release gate B2): a MIDI import, a track duplicate, or an audio import
-/// onto a track (`lane`), whose region would play over what is there
-/// (`:251-260`).
-pub fn refused_in_26(id: &str, args: &[(String, ArgValue)]) -> bool {
+/// Whether Co-Producer may not run `id` with `args` at all: what
+/// `effective_class` refuses, such as an audio import onto a track
+/// (`lane`), whose region would play over what is there (`:251-260`).
+pub fn refused_for_co_producer(id: &str, args: &[(String, ArgValue)]) -> bool {
     spec(id).is_some_and(|s| effective_class(s, args) == Class::Refused)
 }
 

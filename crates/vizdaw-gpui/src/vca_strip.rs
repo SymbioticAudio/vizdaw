@@ -109,7 +109,10 @@ pub(crate) fn vca_strip(
             .collect();
         mode = mode.children(popup(view, "mixer-vca-mode-menu", items, scope, window, cx));
     }
-    out.child(mode).child(edge(false)).into_any_element()
+    out.child(mode)
+        .child(edge(false))
+        .children(v.co_producer.then(|| crate::co_producer_badge::edge(scope)))
+        .into_any_element()
 }
 
 /// The colour bar, the name (its menu, its rename popover) and the
@@ -186,7 +189,19 @@ fn header(
                 .text_ellipsis()
                 .legend_type(type_scale().caption, None)
                 .text_color(rgb(t.text_secondary))
-                .child(v.drawn_kind.clone())
+                .gap(px(4.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(v.drawn_kind.clone()),
+                )
+                .children(
+                    v.co_producer
+                        .then(|| crate::co_producer_badge::label(scope)),
+                )
                 .child(scope.control("text", &v.kind_line, true)),
         )
         .into_any_element()

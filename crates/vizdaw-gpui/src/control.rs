@@ -641,6 +641,13 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
             record_state(*what, entry.doc, cx)
         }
         Command::StateGet {
+            target: StateTarget::Regions { seq, lane },
+            window,
+        } => {
+            let entry = target(window.as_ref(), cx)?;
+            regions_state(entry.doc, *seq, *lane, cx)
+        }
+        Command::StateGet {
             target: StateTarget::Surfaces,
             window,
         } => surfaces_state(window.as_ref(), cx),
@@ -772,7 +779,27 @@ fn run_command(
         ("path", ArgValue::Text(p)) => Some(PathBuf::from(p)),
         _ => None,
     });
+    // Gap slice Task 10: a keyboard slot the live keymap holds is refused
+    // in the Key Slot sheet's words, as the sheet refuses it.
+    if id == "sequence.set_key_slot"
+        && let Some(e) = vizdaw_app::sequences::key_slot_refusal(args, app.read(cx).keys.keymap())
+    {
+        return Err(e);
+    }
     match id {
+        // Gap slice Task 19 (M6): the regions that use a media item, read
+        // from the document; nothing changes.
+        vizdaw_app::view::MEDIA_USERS => {
+            let users = app
+                .read(cx)
+                .store
+                .document(doc)
+                .ok_or_else(closed)
+                .and_then(|d| vizdaw_app::view::media_users(args, d))?;
+            let mut out = ran_json(id, doc, entry, None, None);
+            out["regions"] = users["regions"].clone();
+            return Ok(out);
+        }
         // Close Detail Editor aimed at an editor window closes that window
         // too (owner ruling 2026-12-01).
         "editors.close_detail" if matches!(entry.kind, WindowKind::Editor(_)) => {
@@ -783,7 +810,15 @@ fn run_command(
         }
         // The Modify commands run as the document's; a panel task opens
         // the panel afterwards.
-        _ if menus::routed(id) || MODIFY_COMMANDS.contains(&id) => {
+        // The gap slice's new commands (the translator table's own,
+        // `vizdaw_app::translated_commands::IDS`) run as the document's
+        // too, as do the sequence adds (gap slice Task 10); they take named
+        // targets, so no key runs them.
+        _ if menus::routed(id)
+            || MODIFY_COMMANDS.contains(&id)
+            || vizdaw_app::translated_commands::IDS.contains(&id)
+            || vizdaw_app::sequences::SEQUENCE_ADDS.contains(&id) =>
+        {
             let ran = run_routed(id, args, entry, cx)?;
             return Ok(ran_json(id, doc, entry, ran.undo, ran.status));
         }
@@ -873,6 +908,33 @@ fn run_command(
         .document(doc)
         .and_then(|d| d.snapshot().undo_label.clone());
     Ok(ran_json(id, doc, entry, undo, None))
+}
+
+/// Co-Producer's apply of `id`'s explicit-target form whose model edit is
+/// the translator table's (`vizdaw_app::translated_commands::explicit`),
+/// as its preview built it: one undo step, answered at once (gap slice
+/// Task 8: `file.import_midi` onto a named track).
+pub(super) fn run_translated(
+    id: &str,
+    args: &[(String, ArgValue)],
+    entry: &WindowEntry,
+    cx: &mut App,
+) -> Result<Value, ControlError> {
+    let app = AppState::global(cx);
+    let doc = entry.doc;
+    let before = alert_id(cx);
+    let ran = app.update(cx, |s, cx| {
+        cx.notify();
+        s.store.with_document(doc, |d, _| {
+            d.set_status(None);
+            vizdaw_app::translated_commands::explicit(id, args, d)
+        })
+    });
+    let ran = ran.ok_or_else(closed)??;
+    if alert_id(cx) != before {
+        return Err(failure(before, "the command failed", cx));
+    }
+    Ok(ran_json(id, doc, entry, ran.undo, ran.status))
 }
 
 /// A routed command (`menus::routed`) on `entry`'s document, as
@@ -1064,6 +1126,41 @@ fn app_wide(
             "undo": Value::Null, "status": Value::Null,
         })));
     }
+    if id == vizdaw_app::plugin_manager::SET_ENABLED {
+        // Gap slice Task 17 (L3): the Plugin Manager's own switch, so
+        // every open song reloads the plug-in at once; answered with no
+        // document, as the window's verb.
+        let app = AppState::global(cx);
+        let ran = app.update(cx, |s, cx| {
+            let s = &mut *s;
+            let ran =
+                vizdaw_app::plugin_manager::run_set_enabled(args, &mut s.app_plugins, &mut s.store);
+            cx.notify();
+            ran
+        });
+        return Some(ran.map(|()| {
+            json!({
+                "command": id, "doc": Value::Null, "window": Value::Null,
+                "undo": Value::Null, "status": Value::Null,
+            })
+        }));
+    }
+    if id == vizdaw_app::plugin_manager::RESCAN {
+        // Gap slice Task 19 (M5): the Plugin Manager's scan; it refreshes
+        // the catalog and reloads nothing. Answered with no document.
+        let app = AppState::global(cx);
+        let ran = app.update(cx, |s, cx| {
+            let ran = vizdaw_app::plugin_manager::run_rescan(args, &mut s.app_plugins);
+            cx.notify();
+            ran
+        });
+        return Some(ran.map(|status| {
+            json!({
+                "command": id, "doc": Value::Null, "window": Value::Null,
+                "undo": Value::Null, "status": status,
+            })
+        }));
+    }
     if let Some(r) = co_producer::run_app_wide(id, args, cx) {
         return Some(r);
     }
@@ -1140,6 +1237,7 @@ fn document_state(doc: DocId, cx: &App) -> Result<Value, ControlError> {
             .and_then(|i| i.loop_range),
         destinations: session.destinations().unwrap_or_default(),
         alert,
+        read: session.document_read().map_err(read_error)?,
     }))
 }
 
@@ -1253,9 +1351,30 @@ fn file_state(target: StateTarget, doc: DocId, cx: &App) -> Result<Value, Contro
             info: session.project_info().map_err(|_| {
                 ControlError::new(ErrorCode::NoDocument, "No document is open in that window.")
             })?,
+            song_info: session.song_info().map_err(read_error)?,
         },
     };
     Ok(result_json(&result))
+}
+
+/// `state.get regions` (gap slice Task 18): the regions and references of
+/// `seq`'s tracks (or of track `lane`), read only. An unknown `seq` or
+/// `lane` is a refusal naming the parameter.
+fn regions_state(doc: DocId, seq: u64, lane: Option<u64>, cx: &App) -> Result<Value, ControlError> {
+    let s = AppState::global(cx);
+    let s = s.read(cx);
+    let d = s.store.document(doc).ok_or_else(closed)?;
+    let rows = d.session().regions(seq, lane).map_err(|e| match e {
+        vizdaw_ffi::VizError::Model { message } => {
+            ControlError::new(ErrorCode::InvalidParams, message)
+        }
+        _ => ControlError::new(ErrorCode::NoDocument, "No document is open in that window."),
+    })?;
+    Ok(result_json(&ControlResult::Regions {
+        doc: doc_id(doc),
+        seq,
+        rows,
+    }))
 }
 
 /// `state.get selection`: the time range, tracks and events selected.

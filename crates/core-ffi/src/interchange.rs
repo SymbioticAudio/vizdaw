@@ -356,6 +356,9 @@ pub(crate) struct ImportPlan {
     path: PathBuf,
     opts: ImportOptions,
     place: Placement,
+    /// Co-Producer asked for it (final review C1): an import into a
+    /// sequence without events then keeps the song's tempo and meter.
+    pub(crate) co_producer: bool,
 }
 
 /// Checks `req` against `doc` (nothing is read yet).
@@ -418,6 +421,7 @@ pub(crate) fn import_plan(
             use_tempo: req.use_tempo,
             new_project: req.new_project,
         },
+        co_producer: false,
     })
 }
 
@@ -731,7 +735,12 @@ pub(crate) fn import_job(
         if cancel.load(Ordering::Relaxed) {
             return Work::Cancelled;
         }
-        let ImportPlan { path, opts, place } = plan;
+        let ImportPlan {
+            path,
+            opts,
+            place,
+            co_producer,
+        } = plan;
         let parsed = catch_unwind(AssertUnwindSafe(|| {
             let bytes = core_io::read::read_regular(&path, MAX_MIDI_FILE_BYTES)?;
             midi_in::parse(&bytes, &opts, &Limits::default(), cancel)
@@ -743,7 +752,11 @@ pub(crate) fn import_job(
             Err(p) => Err(internal(p.as_ref())),
         };
         progress.store(1f32.to_bits(), Ordering::Relaxed);
-        Work::ImportMidi { result, place }
+        Work::ImportMidi {
+            result,
+            place,
+            co_producer,
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use crate::command::strips::fill_new_eqs;
 use crate::command::{Command, Context, Report, apply_in};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
-use crate::ids::{PluginInstanceId, StateBlobId};
+use crate::ids::{AnyId, PluginInstanceId, StateBlobId};
 use crate::mixer::PluginRef;
 use crate::modify::Modify;
 use crate::rule::SelectMode;
@@ -471,6 +471,21 @@ impl History {
     /// Then Co-Producer's marks settle ([`crate::marks::settle`]): undo
     /// and redo restore whole versions, so they need nothing.
     pub fn execute(&mut self, cmd: &Command, filter: &ViewFilter) -> Result<Report> {
+        self.execute_copying(cmd, filter, &[])
+    }
+
+    /// [`History::execute`], with `copied` (source, copy) pairs added to
+    /// the step's [`Report::copied`] before the marks settle: a step that
+    /// builds a copy from fresh commands (New from Template's same tracks,
+    /// gap slice Task 10) names the copy it makes, so the copy keeps its
+    /// source's owner flag (spec §12 C4). A pair whose copy the step does
+    /// not make changes nothing.
+    pub fn execute_copying(
+        &mut self,
+        cmd: &Command,
+        filter: &ViewFilter,
+        copied: &[(AnyId, AnyId)],
+    ) -> Result<Report> {
         if !self.acting {
             self.before_hand_action();
         }
@@ -482,6 +497,7 @@ impl History {
             },
             cmd,
         )?;
+        applied.report.copied.extend_from_slice(copied);
         if let Some(p) = &self.new_strip_eq {
             let filled = fill_new_eqs(&mut applied.doc, &mut applied.report, p);
             if filled > 0
@@ -490,7 +506,12 @@ impl History {
                 applied.report.warnings.push(note.clone());
             }
         }
-        crate::marks::settle(&self.present.doc, &mut applied.doc, self.acting);
+        crate::marks::settle(
+            &self.present.doc,
+            &mut applied.doc,
+            self.acting,
+            &applied.report.copied,
+        );
         // Only a select-and-modify is remembered for Modify Again: a
         // `ModifyNotes` (plan 8c Ruling 2) leaves it, and the selection,
         // as they were.
@@ -574,7 +595,12 @@ impl History {
             cmd,
         )?;
         // Never acting here (see above).
-        crate::marks::settle(&self.present.doc, &mut applied.doc, false);
+        crate::marks::settle(
+            &self.present.doc,
+            &mut applied.doc,
+            false,
+            &applied.report.copied,
+        );
         if applied.doc != self.present.doc {
             self.present.doc = applied.doc;
             self.present.at = Timestamp::now();

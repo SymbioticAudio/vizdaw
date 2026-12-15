@@ -25,11 +25,10 @@ use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneInputRow, MonitorModeRow};
 use vizdaw_ffi::live::InputChannelsRow;
 use vizdaw_ffi::snapshot::LaneRow;
 
-use crate::commands::{Ran, check_names, ran};
+use crate::commands::{Ran, check_names};
 use crate::document::DocumentModel;
 use crate::editor::GESTURE_OPEN;
 use crate::mixer::MixerMath;
-use crate::mixer::commands::thrown;
 use crate::session::{CoreCalls, LiveCore};
 use crate::track_routing::mpe::{MpeSection, mpe_input_sections};
 
@@ -937,13 +936,13 @@ pub fn run_lane_input(
     doc: &mut DocumentModel,
 ) -> Result<Ran, ControlError> {
     check_names(id, args)?;
-    let Some((seq, lane)) = track_of(args) else {
+    if track_of(args).is_none() {
         return Err(invalid(format!("{id}: `seq` and `lane` name the track")));
-    };
+    }
     if doc.gesture_open() {
         return Err(ControlError::new(ErrorCode::Unavailable, GESTURE_OPEN));
     }
-    let (edit, title) = if id == "lane.set_input" {
+    if id == "lane.set_input" {
         let Some(input) = input_of(args) else {
             return Err(invalid(
                 "lane.set_input: `kind` is none, audio or midi".into(),
@@ -960,25 +959,20 @@ pub fn run_lane_input(
                 "{id}: destination {dest} is not an external MIDI destination"
             )));
         }
-        (LaneEdit::SetInput { seq, lane, input }, "Set Input Failed")
+    } else if !matches!(arg(args, "mode"), Some(ArgValue::Text(t)) if monitor_of(Some(t)).is_some())
+    {
+        return Err(invalid(
+            "lane.set_monitor: `mode` is auto, input or off".into(),
+        ));
+    }
+    // The track and the values are checked: the model edit is the
+    // translator table's, as Co-Producer's preview builds it.
+    let title = if id == "lane.set_input" {
+        "Set Input Failed"
     } else {
-        let mode = match arg(args, "mode") {
-            Some(ArgValue::Text(t)) => monitor_of(Some(t)),
-            _ => None,
-        };
-        let Some(monitor) = mode else {
-            return Err(invalid(
-                "lane.set_monitor: `mode` is auto, input or off".into(),
-            ));
-        };
-        (
-            LaneEdit::SetMonitor { seq, lane, monitor },
-            "Set Monitor Failed",
-        )
+        "Set Monitor Failed"
     };
-    let result = doc.session().edit(EditCommand::Lane { edit });
-    doc.apply_result(result).map_err(|e| thrown(&e, title))?;
-    Ok(ran(doc))
+    crate::translated_commands::explicit_titled(id, args, doc, title)
 }
 
 #[cfg(test)]

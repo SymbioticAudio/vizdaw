@@ -26,6 +26,7 @@ use core_control::registry::{
 use core_host::PluginKind;
 use core_host::bundled::{MULTIQ_AU_ID, MULTIQ_CLAP_ID};
 use core_host::catalog::{Catalog, CatalogEntry, PluginStatus};
+use core_model::automation::AutomationMode;
 use core_model::command::{Command, GroupCmd, LaneCmd, MixerCmd};
 use core_model::diff::shown_name;
 use core_model::document::{Document, SlotOwner};
@@ -182,6 +183,27 @@ pub struct CoProducerPluginRow {
     pub kind: PluginKindTag,
     /// Its version, as the catalog has it.
     pub version: String,
+    /// Its catalog status (gap slice Task 19, M5): `ok`, `not scanned`
+    /// (checked on first use), `failed` (blocklisted), `disabled` (turned
+    /// off in the Plugin Manager) or `missing`; the built-ins are `ok`.
+    pub status: String,
+    /// The catalog blocklisted it (a scan crashed, hung or failed).
+    pub blocklisted: bool,
+    /// Co-Producer may use it: [`resolve_plugin`] gives it. The others are
+    /// listed so Co-Producer can say why they are not offered.
+    pub usable: bool,
+}
+
+/// The status word and blocklist flag of a catalog status (gap slice
+/// Task 19, M5).
+pub fn status_words(s: &PluginStatus) -> (&'static str, bool) {
+    match s {
+        PluginStatus::Ok => ("ok", false),
+        PluginStatus::NotValidated => ("not scanned", false),
+        PluginStatus::Blocklisted(_) => ("failed", true),
+        PluginStatus::Disabled => ("disabled", false),
+        PluginStatus::Missing => ("missing", false),
+    }
 }
 
 /// The plug-ins Co-Producer may use, and whether the list stopped at
@@ -190,14 +212,16 @@ pub struct CoProducerPluginRow {
 pub struct CoProducerPluginsRow {
     /// Built-ins first, then instruments, then effects, each by name.
     pub plugins: Vec<CoProducerPluginRow>,
-    /// More were usable than listed.
+    /// More were listed than fit.
     pub truncated: bool,
 }
 
 /// The plug-ins Co-Producer may use (Ruling 3): the built-ins, then the
-/// catalog's usable plug-ins of a known kind, instruments first, each by
-/// name ignoring case, then reference; at most [`MAX_PLUGINS`]. `kind`
-/// keeps only that kind. Never fails: empty if anything goes wrong.
+/// catalog's usable plug-ins of a known kind, then (gap slice Task 19,
+/// M5) the ones it may not use, marked `usable: false` with their status;
+/// in each part instruments first, each by name ignoring case, then
+/// reference; at most [`MAX_PLUGINS`]. `kind` keeps only that kind. Never
+/// fails: empty if anything goes wrong.
 #[uniffi::export]
 pub fn co_producer_plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
     ffi_guard(|| Ok(plugins(kind))).unwrap_or(CoProducerPluginsRow {
@@ -218,6 +242,9 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                 format: "built_in".into(),
                 kind: PluginKindTag::Effect,
                 version: shown_name(&mq.version),
+                status: "ok".into(),
+                blocklisted: false,
+                usable: true,
             });
         }
     }
@@ -229,17 +256,21 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
             format: "built_in".into(),
             kind: PluginKindTag::Instrument,
             version: String::new(),
+            status: "ok".into(),
+            blocklisted: false,
+            usable: true,
         });
     }
     let mut found: Vec<CoProducerPluginRow> = crate::catalog::with(|c| {
         c.entries()
             .iter()
-            .filter(|e| usable(c, e))
+            .filter(|e| listable(c, e))
             .filter_map(|e| {
                 let k = PluginKindTag::from(e.kind?);
                 let plugin = plugin_ref_text(&e.plugin);
                 // Only what the registry takes back (Ruling 3's shape).
                 core_control::registry::plugin_ref(&plugin, false).ok()?;
+                let (status, blocklisted) = status_words(&c.status_of(e));
                 wants(k).then(|| CoProducerPluginRow {
                     plugin,
                     name: shown_name(&e.plugin.name),
@@ -251,14 +282,18 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                     },
                     kind: k,
                     version: shown_name(&e.plugin.version),
+                    status: status.into(),
+                    blocklisted,
+                    usable: usable(c, e),
                 })
             })
             .collect()
     });
     found.sort_by(|a, b| {
         let rank = |k: PluginKindTag| u8::from(k != PluginKindTag::Instrument);
-        rank(a.kind)
-            .cmp(&rank(b.kind))
+        b.usable
+            .cmp(&a.usable)
+            .then_with(|| rank(a.kind).cmp(&rank(b.kind)))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.plugin.cmp(&b.plugin))
     });
@@ -271,23 +306,29 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
     }
 }
 
-/// Whether `e` is a plug-in [`resolve_plugin`] gives: the preferred entry
-/// of its ID, of a format that is on, not Multi-Q (listed once, as a
-/// built-in), OK or not yet validated, of a known kind.
+/// Whether `e` is a plug-in [`resolve_plugin`] gives: listable, of a
+/// format that is on, OK or not yet validated.
 fn usable(c: &Catalog, e: &CatalogEntry) -> bool {
+    listable(c, e)
+        && !c.format_off(e)
+        && matches!(
+            c.status_of(e),
+            PluginStatus::Ok | PluginStatus::NotValidated
+        )
+}
+
+/// Whether `e` is listed: the preferred entry of its ID (so each
+/// reference is listed once), not Multi-Q (listed once, as a built-in),
+/// of a known kind.
+fn listable(c: &Catalog, e: &CatalogEntry) -> bool {
     let p = &e.plugin;
     !p.id.is_empty()
         && e.kind.is_some()
-        && !c.format_off(e)
         && !is_multiq(p.format, &p.id)
         && !(p.format == PluginFormat::Clap && p.id == MULTIQ_AU_ID)
         && !(p.format == PluginFormat::Au && p.id == MULTIQ_CLAP_ID)
         && c.preferred(p.format, &p.id)
             .is_some_and(|x| std::ptr::eq(x, e))
-        && matches!(
-            c.status_of(e),
-            PluginStatus::Ok | PluginStatus::NotValidated
-        )
 }
 
 /// What [`commands_for`] asks of the plug-in host; the Session's reads the
@@ -298,6 +339,11 @@ pub trait PluginLookup {
     /// Slot `slot`'s parameters with their present values, hidden ones
     /// included; `None` while its plug-in is not running.
     fn params(&self, slot: PluginInstanceId) -> Option<Vec<ParamRow>>;
+    /// Whether slot `slot`'s plug-in has a sidechain input; `None` while
+    /// its plug-in is not running (so it is not known).
+    fn has_sidechain_input(&self, _slot: PluginInstanceId) -> Option<bool> {
+        None
+    }
 }
 
 /// Whether [`commands_for`] builds `id`: one of [`MIXER_IDS`] but
@@ -617,6 +663,71 @@ fn need_text<'a>(
     name: &str,
 ) -> Result<&'a str, VizError> {
     opt_text(id, args, name)?.ok_or_else(|| bad(format!("{id}: give `{name}` as text")))
+}
+
+/// A slot that is an insert's or an EQ's, with its strip: an instrument's
+/// own slot is refused in words.
+fn chain_slot_of(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<(PluginInstanceId, StripId), VizError> {
+    match slot_of(doc, id, args)? {
+        (slot, SlotOwner::Insert(strip, _) | SlotOwner::Eq(strip)) => Ok((slot, strip)),
+        (_, SlotOwner::Instrument(_)) => {
+            Err(bad("An instrument's own slot has no sidechain input."))
+        }
+    }
+}
+
+/// Words refusing `slot`'s plug-in while automation rides its parameters:
+/// the lanes would point at an instance the edit takes away.
+fn automated_refusal(doc: &Document, slot: PluginInstanceId) -> Result<(), VizError> {
+    if core_model::automation::automated_params(doc, slot).is_empty() {
+        return Ok(());
+    }
+    let name = doc
+        .plugin_slot(slot)
+        .map(|p| shown_name(&p.plugin.name))
+        .unwrap_or_default();
+    Err(bad(format!(
+        "{name} has automation on its parameters; clear it first."
+    )))
+}
+
+/// `strips` of `automation.set_mode`: `all` (every strip, master too) or
+/// strip IDs separated by commas, each of the song, a repeat kept once.
+fn mode_strips(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<Vec<StripId>, VizError> {
+    let text = need_text(id, args, "strips")?;
+    let mut out: Vec<StripId> = Vec::new();
+    if text == "all" {
+        out.extend(doc.mixer().order().iter().copied());
+        out.push(doc.mixer().master());
+        return Ok(out);
+    }
+    let refuse = || {
+        bad(format!(
+            "{id}: `strips` is `all` or strip IDs, comma-separated"
+        ))
+    };
+    if text.is_empty() || text.len() > 4096 {
+        return Err(refuse());
+    }
+    for item in text.split(',') {
+        if item.is_empty() || !item.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(refuse());
+        }
+        let n: u64 = item.parse().map_err(|_| refuse())?;
+        let strip = strip_of(doc, StripId(n))?.id;
+        if !out.contains(&strip) {
+            out.push(strip);
+        }
+    }
+    Ok(out)
 }
 
 /// A fader or send level in dB (Ruling 1's decimal, −144 to 12).
@@ -996,12 +1107,95 @@ pub fn commands_for(
             vec![mix(MixerCmd::SetBypass { slot, bypass })]
         }
         "mixer.set_eq" => {
-            let strip = strip_of(doc, need_strip(id, args)?)?.id;
+            let s = strip_of(doc, need_strip(id, args)?)?;
+            let text = need_text(id, args, "plugin")?;
+            if text == NULL_TEXT {
+                // Removing the EQ takes its instance away, with its saved
+                // state (Undo brings both back); automation riding it
+                // would point at nothing.
+                let eq =
+                    s.eq.as_ref()
+                        .ok_or_else(|| bad(format!("Strip {} has no EQ.", shown_name(&s.name))))?;
+                automated_refusal(doc, eq.id)?;
+                vec![mix(MixerCmd::SetEq {
+                    strip: s.id,
+                    plugin: None,
+                })]
+            } else {
+                let plugin = host.resolve(text, PluginKind::Effect)?;
+                vec![mix(MixerCmd::SetEq {
+                    strip: s.id,
+                    plugin: Some(plugin),
+                })]
+            }
+        }
+        "mixer.set_sidechain" => {
+            let (slot, owner) = chain_slot_of(doc, id, args)?;
+            let source = match need_text(id, args, "source")? {
+                NULL_TEXT => None,
+                t if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => {
+                    let n: u64 = t
+                        .parse()
+                        .map_err(|_| bad(format!("{id}: `source` is out of range")))?;
+                    let src = strip_of(doc, StripId(n))?.id;
+                    if src == owner {
+                        return Err(bad("A strip cannot be its own sidechain."));
+                    }
+                    Some(src)
+                }
+                _ => return Err(bad(format!("{id}: `source` is a strip ID or `none`"))),
+            };
+            // Clearing needs no input; setting needs a plug-in that has one.
+            if source.is_some() {
+                match host.has_sidechain_input(slot) {
+                    Some(true) => {}
+                    Some(false) => return Err(bad("That plug-in has no sidechain input.")),
+                    None => {
+                        return Err(bad(
+                            "That plug-in is not running, so its sidechain input is not known.",
+                        ));
+                    }
+                }
+            }
+            vec![mix(MixerCmd::SetSidechain { slot, source })]
+        }
+        "mixer.replace_insert" => {
+            let (slot, strip) = insert_of(doc, id, args)?;
+            let s = strip_of(doc, strip)?;
+            let index = s
+                .inserts
+                .iter()
+                .position(|p| p.id == slot)
+                .ok_or_else(|| bad(format!("Slot {} is not an insert.", slot.0)))?;
+            // The old instance goes, and its state, bypass and sidechain
+            // with it; automation on it would point at nothing.
+            automated_refusal(doc, slot)?;
             let plugin = host.resolve(need_text(id, args, "plugin")?, PluginKind::Effect)?;
-            vec![mix(MixerCmd::SetEq {
-                strip,
-                plugin: Some(plugin),
-            })]
+            vec![
+                mix(MixerCmd::RemoveInsert { slot }),
+                mix(MixerCmd::AddInsert {
+                    strip,
+                    index: Some(index),
+                    plugin,
+                }),
+            ]
+        }
+        "automation.set_mode" => {
+            let mode = match need_text(id, args, "mode")? {
+                "off" => AutomationMode::Off,
+                "read" => AutomationMode::Read,
+                "touch" => AutomationMode::Touch,
+                "latch" => AutomationMode::Latch,
+                "write" => AutomationMode::Write,
+                "trim" => AutomationMode::Trim,
+                _ => {
+                    return Err(bad(format!(
+                        "{id}: `mode` is off, read, touch, latch, write or trim"
+                    )));
+                }
+            };
+            let strips = mode_strips(doc, id, args)?;
+            vec![mix(MixerCmd::SetAutomationMode { strips, mode })]
         }
         "mixer.set_param" => {
             let (slot, _) = slot_of(doc, id, args)?;

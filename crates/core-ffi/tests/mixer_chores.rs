@@ -335,8 +335,10 @@ fn the_list_offers_only_usable_plugins() {
         );
     }
 
-    // Disabled, blocklisted and unknown-kind plug-ins are left out; a
-    // not-yet-validated AU is in, with the AU form.
+    // Gap slice Task 19 (M5): disabled and blocklisted plug-ins are
+    // listed after the usable ones, marked not usable, with their status;
+    // unknown-kind plug-ins are left out; a not-yet-validated AU is
+    // usable, with the AU form.
     enable(GAIN_ID, false);
     fake_au(
         "aufx/Bad1/Test",
@@ -355,9 +357,22 @@ fn the_list_offers_only_usable_plugins() {
     );
     let rows = co_producer_plugins(None).plugins;
     let got = refs(&rows);
-    assert!(!got.contains(&"clap:vizdaw.test.gain"), "{got:?}");
-    assert!(!got.contains(&"au:aufx/Bad1/Test"), "{got:?}");
+    let row = |p: &str| rows.iter().find(|r| r.plugin == p).unwrap();
+    let gain = row("clap:vizdaw.test.gain");
+    assert_eq!(
+        (gain.status.as_str(), gain.blocklisted, gain.usable),
+        ("disabled", false, false)
+    );
+    let bad = row("au:aufx/Bad1/Test");
+    assert_eq!(
+        (bad.status.as_str(), bad.blocklisted, bad.usable),
+        ("failed", true, false)
+    );
     assert!(!got.contains(&"au:aufx/Huh1/Test"), "{got:?}");
+    // The usable ones come first.
+    let first_unusable = rows.iter().position(|r| !r.usable).unwrap();
+    assert!(rows[first_unusable..].iter().all(|r| !r.usable), "{got:?}");
+    assert_eq!(rows.len() - first_unusable, 2, "{got:?}");
     // Effects by name, ignoring case: "A New Three" comes first.
     assert_eq!(got[3], "au:aufx/New3/Test", "{got:?}");
     assert_eq!(rows[3].format, "au");
@@ -370,11 +385,76 @@ fn the_list_offers_only_usable_plugins() {
     // Instruments only, the Built-in Synth first.
     let inst = co_producer_plugins(Some(PluginKindTag::Instrument)).plugins;
     assert_eq!(refs(&inst), ["built-in-synth", "clap:vizdaw.test.synth4"]);
+    assert!(inst.iter().all(|r| r.usable));
 
     // Without a usable Multi-Q, it is not offered.
     debug_set_multiq(None);
     let rows = co_producer_plugins(None).plugins;
     assert_eq!(rows[0].plugin, "built-in-synth");
+}
+
+/// Gap slice Task 19 (M5): each row has its catalog status: `ok`, `not
+/// scanned` (an AU checked on first use), `failed`, `disabled` or
+/// `missing`, whether the catalog blocklisted it, and whether it is
+/// usable. A blocklisted plug-in is listed, not usable.
+#[test]
+fn plugin_rows_have_status_and_blocklisted() {
+    let _g = serial();
+    fake_au(
+        "aufx/New3/Test",
+        "plug-in A",
+        Some(PluginKind::Effect),
+        ScanStatus::NotValidated,
+    );
+    fake_au(
+        "aufx/Bad1/Test",
+        "plug-in B",
+        Some(PluginKind::Effect),
+        ScanStatus::Blocklisted {
+            reason: "crashed (signal 11)".into(),
+        },
+    );
+    let rows = co_producer_plugins(None).plugins;
+    let of = |plugin: &str| {
+        rows.iter()
+            .find(|r| r.plugin == plugin)
+            .map(|r| (r.status.as_str(), r.blocklisted))
+    };
+    assert_eq!(of("multi-q"), Some(("ok", false)));
+    assert_eq!(of("built-in-synth"), Some(("ok", false)));
+    assert_eq!(of("clap:vizdaw.test.gain"), Some(("ok", false)));
+    assert_eq!(of("au:aufx/New3/Test"), Some(("not scanned", false)));
+    assert_eq!(of("au:aufx/Bad1/Test"), Some(("failed", true)));
+    use core_host::catalog::PluginStatus;
+    use vizdaw_ffi::mixer_chores::status_words;
+    assert_eq!(
+        status_words(&PluginStatus::Blocklisted("timed out".into())),
+        ("failed", true)
+    );
+    assert_eq!(status_words(&PluginStatus::Disabled), ("disabled", false));
+    assert_eq!(status_words(&PluginStatus::Missing), ("missing", false));
+    let j = result_json(&ControlResult::CoProducerPlugins {
+        plugins: rows.clone(),
+        truncated: false,
+    });
+    let new3 = j["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["plugin"] == "au:aufx/New3/Test")
+        .unwrap();
+    assert_eq!(new3["status"], "not scanned");
+    assert_eq!(new3["blocklisted"], false);
+    assert_eq!(new3["usable"], true);
+    assert!(
+        j["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"].is_string()
+                && r["blocklisted"].is_boolean()
+                && r["usable"].is_boolean())
+    );
 }
 
 #[test]
@@ -419,17 +499,36 @@ fn reference_text_round_trips() {
         Some(PluginKind::Effect),
         ScanStatus::NotValidated,
     );
+    fake_au(
+        "aufx/Bad1/Test",
+        "plug-in B",
+        Some(PluginKind::Effect),
+        ScanStatus::Blocklisted {
+            reason: "timed out".into(),
+        },
+    );
+    enable(GAIN_ID, false);
     let rows = co_producer_plugins(None).plugins;
     assert!(rows.len() > 3);
+    assert_eq!(rows.iter().filter(|r| !r.usable).count(), 2, "{rows:?}");
     for row in &rows {
         if row.plugin == "built-in-synth" {
             // Not a plug-in: `track.new_plugin_instrument` takes it as it
             // is (Ruling 1), and it is not resolved.
             continue;
         }
-        let got = resolve_plugin(&row.plugin, kind_of(row.kind))
-            .unwrap_or_else(|e| panic!("{}: {e}", row.plugin));
-        assert_eq!(plugin_ref_text(&got), row.plugin);
+        // Only the usable ones are offered: the others are refused in
+        // plain words.
+        match resolve_plugin(&row.plugin, kind_of(row.kind)) {
+            Ok(got) if row.usable => assert_eq!(plugin_ref_text(&got), row.plugin),
+            Err(VizError::Model { message }) if !row.usable => {
+                assert!(
+                    message.contains("cannot be used") || message.contains("turned off"),
+                    "{message}"
+                );
+            }
+            other => panic!("{}: {other:?}", row.plugin),
+        }
     }
     assert_eq!(
         plugin_ref_text(&PluginRef {
@@ -575,6 +674,7 @@ fn plugin_results_json() {
         serde_json::json!({
             "plugin": "built-in-synth", "name": "Built-in Synth", "maker": "",
             "format": "built_in", "kind": "instrument", "version": "",
+            "status": "ok", "blocklisted": false, "usable": true,
         })
     );
     assert_eq!(j["plugins"][1]["kind"], "instrument");
@@ -1123,6 +1223,55 @@ mod task4 {
                 params: vec![(ParamId(0), 0.75)],
             })]
         );
+        t.s.close().unwrap();
+    }
+
+    /// Gap slice Task 19 (M5): `mixer.add_insert` naming a listed but
+    /// unusable plug-in is refused in plain words before anything loads.
+    #[test]
+    fn an_unusable_plugin_is_refused_before_it_loads() {
+        if !in_temp_home("task4::an_unusable_plugin_is_refused_before_it_loads") {
+            return;
+        }
+        let _g = serial();
+        super::fake_au(
+            "aufx/Bad1/Test",
+            "plug-in B",
+            Some(PluginKind::Effect),
+            core_host::catalog::ScanStatus::Blocklisted {
+                reason: "timed out".into(),
+            },
+        );
+        super::enable(GAIN_ID, false);
+        let listed = vizdaw_ffi::co_producer_plugins(None).plugins;
+        let t = song();
+        let s = &t.s;
+        let json = s.debug_document_json();
+        let slots = s.plugin_slots().unwrap().len();
+        for (plugin, words) in [
+            (
+                "au:aufx/Bad1/Test",
+                "plug-in B cannot be used: it is blocklisted (timed out).",
+            ),
+            (
+                "clap:vizdaw.test.gain",
+                "Test Gain is turned off in the Plugin Manager.",
+            ),
+        ] {
+            assert!(
+                listed.iter().any(|r| r.plugin == plugin && !r.usable),
+                "{plugin}: {listed:?}"
+            );
+            let e = s
+                .run_translated(
+                    "mixer.add_insert".into(),
+                    vec![id("strip", t.drums), text("plugin", plugin)],
+                )
+                .unwrap_err();
+            assert!(e.to_string().contains(words), "{plugin}: {e}");
+            assert_eq!(s.debug_document_json(), json, "{plugin}");
+            assert_eq!(s.plugin_slots().unwrap().len(), slots, "{plugin}");
+        }
         t.s.close().unwrap();
     }
 
@@ -2076,6 +2225,608 @@ mod task4 {
         }
         let shown = message(s.run_mixer(format!("mixer.{}", "x".repeat(70_000)), vec![]));
         assert!(shown.chars().count() < 200, "{shown}");
+        t.s.close().unwrap();
+    }
+
+    // ---- Gap slice Task 16: sidechain, EQ removal, replace insert, mode ----
+
+    const DUCKER_ID: &str = "vizdaw.test.ducker";
+
+    /// Answers a sidechain input (or none) for every slot, so the
+    /// translator's refusal can be asked without a running plug-in.
+    struct Sidechain(Option<bool>);
+
+    impl PluginLookup for Sidechain {
+        fn resolve(&self, text: &str, want: PluginKind) -> Result<PluginRef, VizError> {
+            resolve_plugin(text, want)
+        }
+        fn params(&self, _slot: PluginInstanceId) -> Option<Vec<ParamRow>> {
+            None
+        }
+        fn has_sidechain_input(&self, _slot: PluginInstanceId) -> Option<bool> {
+            self.0
+        }
+    }
+
+    /// The ID of the one insert `strip` has that `known` lacks.
+    fn new_insert(s: &Session, strip: u64, known: &[u64]) -> u64 {
+        strip_row(s, strip)
+            .inserts
+            .iter()
+            .map(|x| x.id)
+            .find(|x| !known.contains(x))
+            .expect("a new insert")
+    }
+
+    /// The song, a composer's ducker on Bass and Co-Producer's ducker and
+    /// gain on Drums, all running; a request begun. Returns the song and
+    /// those three slots.
+    fn song_with_duckers() -> (Song, u64, u64, u64) {
+        let t = song();
+        let s = &t.s;
+        let ducker = PluginRefRow::from(&catalog_ref(PluginFormat::Clap, DUCKER_ID));
+        let known: Vec<u64> = strip_row(s, t.bass).inserts.iter().map(|x| x.id).collect();
+        s.add_insert(t.bass, None, ducker).unwrap();
+        let theirs = new_insert(s, t.bass, &known);
+        s.co_producer_begin("duck the drums".into()).unwrap();
+        for plugin in ["clap:vizdaw.test.ducker", "clap:vizdaw.test.gain"] {
+            apply(
+                s,
+                vec![planned(
+                    "mixer.add_insert",
+                    vec![id("strip", t.drums), text("plugin", plugin)],
+                )],
+            );
+        }
+        let drums = strip_row(s, t.drums);
+        let (own_ducker, own_gain) = (drums.inserts[0].id, drums.inserts[1].id);
+        for slot in [theirs, own_ducker, own_gain] {
+            wait_live(s, slot);
+        }
+        (t, theirs, own_ducker, own_gain)
+    }
+
+    #[test]
+    fn sidechain_eq_removal_and_replace_build_and_preview() {
+        if !in_temp_home("task4::sidechain_eq_removal_and_replace_build_and_preview") {
+            return;
+        }
+        let _g = serial();
+        let (t, theirs, own_ducker, own_gain) = song_with_duckers();
+        let s = &t.s;
+        let d = doc(s);
+        let live = Sidechain(Some(true));
+        let slot = PluginInstanceId;
+        // Commands: a sidechain from a strip, and none.
+        assert_eq!(
+            built(
+                &d,
+                "mixer.set_sidechain",
+                vec![id("slot", own_ducker), text("source", &t.kick.to_string())],
+                &live
+            )
+            .unwrap(),
+            vec![Command::Mixer(MixerCmd::SetSidechain {
+                slot: slot(own_ducker),
+                source: Some(StripId(t.kick)),
+            })]
+        );
+        // Clearing needs no sidechain input: nothing is asked of the plug-in.
+        assert_eq!(
+            built(
+                &d,
+                "mixer.set_sidechain",
+                vec![id("slot", own_gain), text("source", "none")],
+                &Sidechain(Some(false))
+            )
+            .unwrap(),
+            vec![Command::Mixer(MixerCmd::SetSidechain {
+                slot: slot(own_gain),
+                source: None,
+            })]
+        );
+        // An EQ's slot takes a sidechain as an insert's does.
+        assert_eq!(
+            built(
+                &d,
+                "mixer.set_sidechain",
+                vec![id("slot", t.bass_eq), text("source", &t.kick.to_string())],
+                &live
+            )
+            .unwrap(),
+            vec![Command::Mixer(MixerCmd::SetSidechain {
+                slot: slot(t.bass_eq),
+                source: Some(StripId(t.kick)),
+            })]
+        );
+        // `none` removes the EQ.
+        assert_eq!(
+            built(
+                &d,
+                "mixer.set_eq",
+                vec![id("strip", t.bass), text("plugin", "none")],
+                &live
+            )
+            .unwrap(),
+            vec![Command::Mixer(MixerCmd::SetEq {
+                strip: StripId(t.bass),
+                plugin: None,
+            })]
+        );
+        // Replace: out and in at the slot's own place.
+        let gain = catalog_ref(PluginFormat::Clap, GAIN_ID);
+        let two = core_model::command::apply(
+            &d,
+            &Command::Mixer(MixerCmd::AddInsert {
+                strip: StripId(t.bass),
+                index: None,
+                plugin: gain.clone(),
+            }),
+        )
+        .unwrap()
+        .doc;
+        let ids: Vec<u64> = two
+            .mixer()
+            .strip(StripId(t.bass))
+            .unwrap()
+            .inserts
+            .iter()
+            .map(|x| x.id.0)
+            .collect();
+        assert_eq!(ids.len(), 3);
+        for (index, old) in ids.iter().enumerate() {
+            assert_eq!(
+                built(
+                    &two,
+                    "mixer.replace_insert",
+                    vec![id("slot", *old), text("plugin", "clap:vizdaw.test.gain")],
+                    &live
+                )
+                .unwrap(),
+                vec![
+                    Command::Mixer(MixerCmd::RemoveInsert { slot: slot(*old) }),
+                    Command::Mixer(MixerCmd::AddInsert {
+                        strip: StripId(t.bass),
+                        index: Some(index),
+                        plugin: gain.clone(),
+                    }),
+                ],
+                "slot {old}"
+            );
+        }
+        // The mode: every strip (master last), or the ones named.
+        let every: Vec<StripId> = {
+            let m = d.mixer();
+            m.order().iter().copied().chain([m.master()]).collect()
+        };
+        assert_eq!(
+            built(
+                &d,
+                "automation.set_mode",
+                vec![text("strips", "all"), text("mode", "touch")],
+                &live
+            )
+            .unwrap(),
+            vec![Command::Mixer(MixerCmd::SetAutomationMode {
+                strips: every,
+                mode: core_model::automation::AutomationMode::Touch,
+            })]
+        );
+        assert_eq!(
+            built(
+                &d,
+                "automation.set_mode",
+                vec![
+                    text("strips", &format!("{},{}", t.kick, t.drums)),
+                    text("mode", "off")
+                ],
+                &live
+            )
+            .unwrap(),
+            vec![Command::Mixer(MixerCmd::SetAutomationMode {
+                strips: vec![StripId(t.kick), StripId(t.drums)],
+                mode: core_model::automation::AutomationMode::Off,
+            })]
+        );
+
+        // Who says yes: the strip decides.
+        let ask = |plan: PlannedRow| s.co_producer_preview(vec![plan]).unwrap();
+        let sidechain = |slot: u64| {
+            planned(
+                "mixer.set_sidechain",
+                vec![id("slot", slot), text("source", &t.kick.to_string())],
+            )
+        };
+        // Free on Co-Producer's own bus.
+        let p = ask(sidechain(own_ducker));
+        assert!(!p.needs_yes, "{p:?}");
+        assert_eq!(
+            items(&p),
+            vec![(
+                "Strip Drums (Co-Producer)".into(),
+                "insert Test Ducker sidechain none → Kick".into(),
+                false
+            )]
+        );
+        // Asks on the composer's strip.
+        let p = ask(sidechain(theirs));
+        assert!(p.needs_yes, "{p:?}");
+        assert_eq!(
+            items(&p),
+            vec![(
+                "Strip Bass".into(),
+                "insert Test Ducker sidechain none → Kick".into(),
+                true
+            )]
+        );
+        // A plug-in with no sidechain input is refused at the preview.
+        let refused = message(s.co_producer_preview(vec![sidechain(own_gain)]));
+        assert!(
+            refused.contains("That plug-in has no sidechain input."),
+            "{refused}"
+        );
+        // EQ removal.
+        let none = |strip: u64| {
+            planned(
+                "mixer.set_eq",
+                vec![id("strip", strip), text("plugin", "none")],
+            )
+        };
+        let p = ask(none(t.bass));
+        assert!(p.needs_yes, "{p:?}");
+        assert_eq!(
+            items(&p),
+            vec![("Strip Bass".into(), "EQ Multi-Q deleted".into(), true)]
+        );
+        // Replace.
+        let replace = |slot: u64| {
+            planned(
+                "mixer.replace_insert",
+                vec![id("slot", slot), text("plugin", "multi-q")],
+            )
+        };
+        let p = ask(replace(own_gain));
+        assert!(!p.needs_yes, "{p:?}");
+        assert_eq!(
+            items(&p),
+            vec![(
+                "Strip Drums (Co-Producer)".into(),
+                "insert Multi-Q added at 2, insert Test Gain deleted".into(),
+                false
+            )]
+        );
+        let p = ask(replace(t.bass_insert));
+        assert!(p.needs_yes, "{p:?}");
+        s.co_producer_end().unwrap();
+        t.s.close().unwrap();
+    }
+
+    /// Replacing an insert with saved state takes it away and Undo brings
+    /// it back with that state, at its place; a slot with automation on it
+    /// is refused, so no lane is left pointing at a removed instance.
+    #[test]
+    fn replace_insert_undoes_with_its_state_and_leaves_no_dangling_automation() {
+        if !in_temp_home(
+            "task4::replace_insert_undoes_with_its_state_and_leaves_no_dangling_automation",
+        ) {
+            return;
+        }
+        let _g = serial();
+        let t = song();
+        let s = &t.s;
+        wait_live(s, t.bass_insert);
+        // A value the insert holds.
+        s.run_mixer(
+            "mixer.set_param".into(),
+            vec![
+                id("slot", t.bass_insert),
+                int("param", 0),
+                text("value", "0.25"),
+            ],
+        )
+        .unwrap();
+        let before = doc(s);
+        let old = before
+            .plugin_slot(PluginInstanceId(t.bass_insert))
+            .unwrap()
+            .clone();
+        s.run_mixer(
+            "mixer.replace_insert".into(),
+            vec![id("slot", t.bass_insert), text("plugin", "multi-q")],
+        )
+        .unwrap();
+        let after = doc(s);
+        assert!(after.plugin_slot(PluginInstanceId(t.bass_insert)).is_none());
+        let row = strip_row(s, t.bass);
+        assert_eq!(row.inserts.len(), 1);
+        assert_ne!(row.inserts[0].id, t.bass_insert);
+        assert_eq!(row.inserts[0].plugin.name, "Multi-Q");
+        assert_eq!(
+            s.snapshot().unwrap().undo_label.as_deref(),
+            Some("Replace Insert")
+        );
+        s.undo().unwrap();
+        let back = doc(s);
+        let restored = back
+            .plugin_slot(PluginInstanceId(t.bass_insert))
+            .expect("the old instance is back");
+        assert_eq!(restored.plugin, old.plugin);
+        assert_eq!(restored.params, old.params);
+        assert!(restored.state.is_some(), "its state came back");
+        assert_eq!(strip_row(s, t.bass).inserts[0].id, t.bass_insert);
+        // Automation riding the insert, or the EQ: refused.
+        let seq = *back.sequences().keys().next().unwrap();
+        let mut automated = back.clone();
+        for slot in [t.bass_insert, t.bass_eq] {
+            automated = core_model::command::apply(
+                &automated,
+                &Command::WriteAutomation(core_model::command::AutomationWrite {
+                    seq,
+                    target: core_model::automation::AutomationTarget::PluginParam(
+                        PluginInstanceId(slot),
+                        ParamId(0),
+                    ),
+                    start: core_model::time::Tick(0),
+                    end: core_model::time::Tick(100),
+                    points: vec![
+                        (core_model::time::Tick(0), 0.5),
+                        (core_model::time::Tick(100), 0.25),
+                    ],
+                    shape: core_model::shape::SegmentShape::Straight,
+                    end_shape: core_model::shape::SegmentShape::Straight,
+                    lane_name: format!("Param {slot}"),
+                }),
+            )
+            .unwrap()
+            .doc;
+        }
+        let host = Sidechain(Some(true));
+        for (which, args) in [
+            (
+                "mixer.replace_insert",
+                vec![id("slot", t.bass_insert), text("plugin", "multi-q")],
+            ),
+            (
+                "mixer.set_eq",
+                vec![id("strip", t.bass), text("plugin", "none")],
+            ),
+        ] {
+            let e = message(built(&automated, which, args, &host));
+            assert!(
+                e.contains("has automation on its parameters"),
+                "{which}: {e}"
+            );
+        }
+        t.s.close().unwrap();
+    }
+
+    #[test]
+    fn automation_mode_on_own_strips_needs_no_yes() {
+        if !in_temp_home("task4::automation_mode_on_own_strips_needs_no_yes") {
+            return;
+        }
+        let _g = serial();
+        let t = song();
+        let s = &t.s;
+        s.co_producer_begin("arm the drums".into()).unwrap();
+        let mode = |strips: String, mode: &str| {
+            planned(
+                "automation.set_mode",
+                vec![text("strips", &strips), text("mode", mode)],
+            )
+        };
+        // Co-Producer's own strip: free, and said plainly.
+        let own = mode(t.drums.to_string(), "touch");
+        let p = s.co_producer_preview(vec![own.clone()]).unwrap();
+        assert!(!p.needs_yes, "{p:?}");
+        assert_eq!(
+            items(&p),
+            vec![(
+                "Strip Drums (Co-Producer)".into(),
+                "automation mode Read → Touch".into(),
+                false
+            )]
+        );
+        // The composer's strip, alone or among its own, and `all`: asks.
+        for strips in [
+            t.kick.to_string(),
+            format!("{},{}", t.drums, t.kick),
+            "all".to_string(),
+        ] {
+            let p = s
+                .co_producer_preview(vec![mode(strips.clone(), "touch")])
+                .unwrap();
+            assert!(p.needs_yes, "{strips}: {p:?}");
+            assert!(
+                p.items
+                    .iter()
+                    .any(|i| i.composers_work && i.thing == "Strip Kick"),
+                "{strips}: {p:?}"
+            );
+        }
+        // The run is the preview's: the drums take the mode, nothing else.
+        apply(s, vec![own]);
+        let d = doc(s);
+        use core_model::automation::AutomationMode::{Read, Touch};
+        assert_eq!(d.mixer().strip(StripId(t.drums)).unwrap().automation, Touch);
+        assert_eq!(d.mixer().strip(StripId(t.kick)).unwrap().automation, Read);
+        s.co_producer_end().unwrap();
+        t.s.close().unwrap();
+    }
+
+    #[test]
+    fn mixer_extras_refuse_hostile_input() {
+        if !in_temp_home("task4::mixer_extras_refuse_hostile_input") {
+            return;
+        }
+        let _g = serial();
+        let (t, theirs, _own_ducker, own_gain) = song_with_duckers();
+        let s = &t.s;
+        let before = s.debug_document_json();
+        let (kick, bass) = (t.kick.to_string(), t.bass.to_string());
+        // Kick's own slot: an instrument's, not a chain's.
+        let instrument = s
+            .plugin_slots()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.instrument)
+            .unwrap()
+            .id;
+        let cases: Vec<(&str, Vec<ControlArg>, &str)> = vec![
+            // An unknown slot, a slot that is not an insert or a chain slot.
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", 9999), text("source", &kick)],
+                "slot",
+            ),
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", instrument), text("source", &kick)],
+                "instrument",
+            ),
+            (
+                "mixer.replace_insert",
+                vec![id("slot", 9999), text("plugin", "multi-q")],
+                "slot",
+            ),
+            (
+                "mixer.replace_insert",
+                vec![id("slot", t.bass_eq), text("plugin", "multi-q")],
+                "not an insert",
+            ),
+            // An unknown strip as the source, a non-ID, a negative one.
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", theirs), text("source", "9999")],
+                "strip",
+            ),
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", theirs), text("source", "abc")],
+                "source",
+            ),
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", theirs), text("source", "-1")],
+                "source",
+            ),
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", theirs), text("source", "")],
+                "source",
+            ),
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", theirs), int("source", 1)],
+                "source",
+            ),
+            // A strip as its own sidechain.
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", theirs), text("source", &bass)],
+                "own sidechain",
+            ),
+            // A plug-in with no sidechain input.
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", own_gain), text("source", &kick)],
+                "no sidechain input",
+            ),
+            (
+                "mixer.set_sidechain",
+                vec![id("slot", t.bass_insert), text("source", &kick)],
+                "no sidechain input",
+            ),
+            // An unknown plug-in, an instrument, `none` as a replacement.
+            (
+                "mixer.replace_insert",
+                vec![
+                    id("slot", own_gain),
+                    text("plugin", "clap:vizdaw.test.none"),
+                ],
+                "plug-in",
+            ),
+            (
+                "mixer.replace_insert",
+                vec![
+                    id("slot", own_gain),
+                    text("plugin", "clap:vizdaw.test.synth4"),
+                ],
+                "instrument",
+            ),
+            (
+                "mixer.replace_insert",
+                vec![id("slot", own_gain), text("plugin", "none")],
+                "plugin",
+            ),
+            // An unknown strip.
+            (
+                "mixer.set_eq",
+                vec![id("strip", 9999), text("plugin", "none")],
+                "strip",
+            ),
+            // The mode.
+            (
+                "automation.set_mode",
+                vec![text("strips", &kick), text("mode", "x")],
+                "mode",
+            ),
+            (
+                "automation.set_mode",
+                vec![text("strips", "9999"), text("mode", "touch")],
+                "strip",
+            ),
+            (
+                "automation.set_mode",
+                vec![
+                    text("strips", &format!("{kick},9999")),
+                    text("mode", "touch"),
+                ],
+                "strip",
+            ),
+            (
+                "automation.set_mode",
+                vec![text("strips", "kick"), text("mode", "touch")],
+                "strips",
+            ),
+            (
+                "automation.set_mode",
+                vec![text("strips", ""), text("mode", "touch")],
+                "strips",
+            ),
+            ("automation.set_mode", vec![text("mode", "touch")], "strips"),
+        ];
+        for (which, args, words) in cases {
+            match s.run_mixer(which.into(), args.clone()) {
+                Err(VizError::Model { message }) => {
+                    assert!(message.contains(words), "{which} {args:?}: {message}");
+                }
+                other => panic!("{which} {args:?}: {other:?}"),
+            }
+            assert_eq!(s.debug_document_json(), before, "{which} {args:?}");
+        }
+        // The EQ goes once; a second removal is refused and changes nothing.
+        s.run_mixer(
+            "mixer.set_eq".into(),
+            vec![id("strip", t.bass), text("plugin", "none")],
+        )
+        .unwrap();
+        assert!(strip_row(s, t.bass).eq.is_none());
+        let after = s.debug_document_json();
+        match s.run_mixer(
+            "mixer.set_eq".into(),
+            vec![id("strip", t.bass), text("plugin", "none")],
+        ) {
+            Err(VizError::Model { message }) => {
+                assert!(message.contains("has no EQ"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(s.debug_document_json(), after);
+        // Undo puts the EQ back.
+        s.undo().unwrap();
+        assert!(strip_row(s, t.bass).eq.is_some());
+        s.co_producer_end().unwrap();
         t.s.close().unwrap();
     }
 

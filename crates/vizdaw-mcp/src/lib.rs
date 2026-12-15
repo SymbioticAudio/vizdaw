@@ -555,6 +555,7 @@ impl Server {
             tools::SCREENSHOT => done(self.screenshot(args)),
             tools::STARTER_PROJECT => done(self.starter_project(args)),
             tools::READ_MIDI_NOTES => done(self.read_midi_notes(args)),
+            tools::READ_REGIONS => done(self.read_regions(args)),
             tools::PREVIEW_AUTOMATION => done(self.preview_automation(args, views)),
             tools::RECIPES => done(
                 match tools::recipe_name(args).and_then(recipes::recipes_answer) {
@@ -1126,6 +1127,18 @@ impl Server {
         };
         match self.app.call("co_producer.midi_notes", params) {
             Ok(r) => tool_text(tools::notes_answer(&r), false),
+            Err(e) => self.failed(&e),
+        }
+    }
+
+    /// Gap slice Task 18: a sequence's regions and references, read only.
+    fn read_regions(&mut self, args: &Map<String, Value>) -> Value {
+        let params = match tools::regions_params(args) {
+            Ok(p) => p,
+            Err(m) => return tool_error(m),
+        };
+        match self.app.call("state.get", params) {
+            Ok(r) => tool_text(r.to_string(), false),
             Err(e) => self.failed(&e),
         }
     }
