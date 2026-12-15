@@ -33,7 +33,9 @@ use std::path::{Component, Path, PathBuf};
 /// VCA commands, `registry::GROUP_IDS`, whose new group and new VCA preview
 /// only with `strips`; stems-import adds `track.set_instrument`; slice
 /// s88 adds the loop range's set and clear, then Insert Tempo Change and
-/// Insert Meter Change; automation-curves adds `automation.set_shape`.
+/// Insert Meter Change; automation-curves adds `automation.set_shape`;
+/// gap slice Task 6 adds the track and strip edits (`track.set_flags`,
+/// `mixer.rename_strip`, `lane.set_destination` and the play settings).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -80,6 +82,11 @@ pub const TRANSLATED: &[&str] = &[
     "transport.clear_loop_range",
     "transport.insert_tempo",
     "transport.insert_meter",
+    "track.set_flags",
+    "mixer.rename_strip",
+    "lane.set_destination",
+    "lane.set_play_quantize",
+    "lane.set_play_shift",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -295,6 +302,32 @@ pub const TARGETS: &[Target] = &[
         id: "transport.insert_meter",
         params: INSERT,
         message: INSERT_MESSAGE,
+    },
+    // Gap slice Task 6: the track and strip edits.
+    Target {
+        id: "track.set_flags",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "mixer.rename_strip",
+        params: &["strip"],
+        message: "name the `strip`",
+    },
+    Target {
+        id: "lane.set_destination",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_play_quantize",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_play_shift",
+        params: TRACK,
+        message: TRACK_MESSAGE,
     },
 ];
 

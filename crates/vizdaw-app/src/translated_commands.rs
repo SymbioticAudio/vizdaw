@@ -15,7 +15,13 @@ use crate::mixer::commands::control_args;
 
 /// The new commands `run` handles (each later task of the slice appends
 /// its own).
-pub const IDS: &[&str] = &[];
+pub const IDS: &[&str] = &[
+    "track.set_flags",
+    "mixer.rename_strip",
+    "lane.set_destination",
+    "lane.set_play_quantize",
+    "lane.set_play_shift",
+];
 
 /// Runs `id` with the channel's `args` as one undo step through the
 /// table: a parameter it does not take is refused, an open drag or a

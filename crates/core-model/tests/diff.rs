@@ -2686,3 +2686,81 @@ fn a_hand_rename_takes_a_group_or_vca_over() {
         vec![ours("Group Other", "renamed Other → Mine")]
     );
 }
+
+/// Gap slice Task 6 (M10): a track's play quantize, by its grid name
+/// ("off" for none, "custom" for anything else), and its play shift in
+/// ticks, are parts of its item and take nothing away.
+#[test]
+fn a_tracks_play_settings_are_listed() {
+    use core_model::lane::QuantizeSpec;
+    let quantize = |d: &Document, lane: LaneId, q: Option<QuantizeSpec>| {
+        run(
+            d,
+            Command::Lane(LaneCmd::SetPlayQuantize {
+                seq: SeqId(0),
+                lane,
+                quantize: q,
+            }),
+        )
+    };
+    let shift = |d: &Document, lane: LaneId, t: i64| {
+        run(
+            d,
+            Command::Lane(LaneCmd::SetPlayShift {
+                seq: SeqId(0),
+                lane,
+                shift: Tick(t),
+            }),
+        )
+    };
+    let d = song();
+    let vox = lane_id(&d, "Lead Vox");
+    const VOX: &str = "Track 2, Lead Vox";
+    let sixteenth = Some(QuantizeSpec::grid(Tick(PPQ / 4), 100));
+    let q = quantize(&d, vox, sixteenth.clone());
+    assert_eq!(
+        describe(&d, &q),
+        vec![item(VOX, "play quantize off → 1/16")]
+    );
+    let triplet = quantize(&q, vox, Some(QuantizeSpec::grid(Tick(PPQ / 3), 100)));
+    assert_eq!(
+        describe(&q, &triplet),
+        vec![item(VOX, "play quantize 1/16 → 1/8t")]
+    );
+    let half = quantize(&q, vox, Some(QuantizeSpec::grid(Tick(PPQ / 4), 50)));
+    assert_eq!(
+        describe(&q, &half),
+        vec![item(VOX, "play quantize 1/16 → custom")]
+    );
+    assert_eq!(
+        describe(&q, &quantize(&q, vox, None)),
+        vec![item(VOX, "play quantize 1/16 → off")]
+    );
+    assert_eq!(
+        describe(&d, &shift(&d, vox, 120)),
+        vec![item(VOX, "play shift 0 → 120 ticks")]
+    );
+    assert_eq!(
+        describe(&d, &shift(&q, vox, -1)),
+        vec![item(
+            VOX,
+            "play quantize off → 1/16, play shift 0 → -1 ticks"
+        )]
+    );
+    let made = acting(
+        &d,
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Bass".into(),
+            index: None,
+        }),
+    );
+    let bass = lane_id(&made, "Bass (Co-Producer)");
+    assert_eq!(
+        describe(&made, &shift(&made, bass, 240)),
+        vec![ours(
+            "Track 3, Bass (Co-Producer)",
+            "play shift 0 → 240 ticks"
+        )]
+    );
+}

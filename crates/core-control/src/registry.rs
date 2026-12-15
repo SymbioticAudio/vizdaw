@@ -2576,6 +2576,92 @@ const SET_OUTPUT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// `track.set_flags` (gap slice Task 6, H1): no `arm`.
+const TRACK_FLAGS_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The track."),
+    ParamSpec {
+        name: "mute",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Mute (true) or unmute (false) the track. At least one of mute and solo is required.",
+    },
+    ParamSpec {
+        name: "solo",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Solo (true) or unsolo (false) the track. At least one of mute and solo is required.",
+    },
+];
+
+/// `mixer.rename_strip` (gap slice Task 6, H6).
+const RENAME_STRIP_PARAMS: &[ParamSpec] = &[
+    // From 0, so the master (strip 0) gets the app's own refusal.
+    ParamSpec {
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        help: "The strip (see state.get mixer); not the master.",
+        ..STRIP_PARAM
+    },
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The strip's new name (not the master's).",
+    },
+];
+
+/// `lane.set_destination` (gap slice Task 6, M7).
+const SET_DESTINATION_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The MIDI or instrument track."),
+    ParamSpec {
+        name: "destination",
+        kind: ParamKind::IntOrNull {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "The MIDI destination's id (state.get document), or null for none.",
+    },
+];
+
+/// The play quantize grids `lane.set_play_quantize` takes: off, then
+/// [`GRIDS`]' names.
+const PLAY_QUANTIZE_NAMES: &[&str] = &["off", "1/4", "1/8", "1/16", "1/32", "1/8t", "1/16t"];
+
+/// `lane.set_play_quantize` (gap slice Task 6, M10).
+const SET_PLAY_QUANTIZE_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The track."),
+    ParamSpec {
+        name: "grid",
+        kind: ParamKind::Choice(PLAY_QUANTIZE_NAMES),
+        required: true,
+        help: "The grid the track's notes play on, at full strength (the notes stay where they are); off plays them as written.",
+    },
+];
+
+/// The furthest a play shift moves a track: a quarter note either way.
+pub const PLAY_SHIFT_MAX: i64 = 15_360;
+
+/// `lane.set_play_shift` (gap slice Task 6, M10).
+const SET_PLAY_SHIFT_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The track's sequence."),
+    id_param("lane", "The track."),
+    ParamSpec {
+        name: "ticks",
+        kind: ParamKind::Int {
+            min: -PLAY_SHIFT_MAX,
+            max: PLAY_SHIFT_MAX,
+        },
+        required: true,
+        help: "How far the track plays early (negative) or late, in ticks (15360 per quarter note), -15360 to 15360.",
+    },
+];
+
 const INJECT_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "port",
@@ -3681,6 +3767,62 @@ pub const COMMANDS: &[CommandSpec] = &[
             "lane.set_output",
             "Track",
             "Set Track Output",
+            None,
+            true,
+        ))
+    },
+    // Gap slice Task 6: the track and strip edits.
+    CommandSpec {
+        class: Class::Change,
+        params: TRACK_FLAGS_PARAMS,
+        ..key_only(cmd(
+            "track.set_flags",
+            "Track",
+            "Set Track Mute and Solo",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: RENAME_STRIP_PARAMS,
+        ..key_only(cmd(
+            "mixer.rename_strip",
+            "Mixer",
+            "Rename Strip",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_DESTINATION_PARAMS,
+        ..key_only(cmd(
+            "lane.set_destination",
+            "Track",
+            "Set Track MIDI Destination",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_PLAY_QUANTIZE_PARAMS,
+        ..key_only(cmd(
+            "lane.set_play_quantize",
+            "Track",
+            "Set Play Quantize",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_PLAY_SHIFT_PARAMS,
+        ..key_only(cmd(
+            "lane.set_play_shift",
+            "Track",
+            "Set Play Shift",
             None,
             true,
         ))

@@ -783,7 +783,13 @@ fn run_command(
         }
         // The Modify commands run as the document's; a panel task opens
         // the panel afterwards.
-        _ if menus::routed(id) || MODIFY_COMMANDS.contains(&id) => {
+        // The gap slice's new commands (the translator table's own,
+        // `vizdaw_app::translated_commands::IDS`) run as the document's
+        // too; they take named targets, so no key runs them.
+        _ if menus::routed(id)
+            || MODIFY_COMMANDS.contains(&id)
+            || vizdaw_app::translated_commands::IDS.contains(&id) =>
+        {
             let ran = run_routed(id, args, entry, cx)?;
             return Ok(ran_json(id, doc, entry, ran.undo, ran.status));
         }

@@ -13,6 +13,7 @@
 #[allow(dead_code)]
 pub(crate) mod args;
 pub(crate) mod basic;
+pub(crate) mod lanes;
 
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
@@ -124,6 +125,11 @@ pub const TABLE: &[Entry] = &[
     entry_of("transport.clear_loop_range", basic::loop_range),
     chore("transport.insert_tempo"),
     chore("transport.insert_meter"),
+    entry_of("track.set_flags", lanes::set_flags),
+    entry_of("mixer.rename_strip", lanes::rename_strip),
+    entry_of("lane.set_destination", lanes::set_destination),
+    entry_of("lane.set_play_quantize", lanes::set_play_quantize),
+    entry_of("lane.set_play_shift", lanes::set_play_shift),
 ];
 
 /// The table's row for `id`.

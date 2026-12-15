@@ -10,12 +10,12 @@ use crate::document::{DestKind, Document};
 use crate::event::{Event, EventBody, FadeShape};
 use crate::groups::{heard_db, vca_muted, vca_offset_db};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId, StripId, VcaId};
-use crate::lane::Lane;
+use crate::lane::{Lane, QuantizeSpec};
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
 use crate::sequence::{Marker, Sequence};
 use crate::shape::SegmentShape;
 use crate::tempo::TempoPoint;
-use crate::time::Tick;
+use crate::time::{PPQ, Tick};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One thing a change does.
@@ -182,6 +182,26 @@ fn dest_name(doc: &Document, d: Option<DestId>) -> String {
     }
 }
 
+/// A play quantize's name (gap slice Task 6): "off" for none, a plain
+/// full-strength grid by its name, anything else "custom".
+fn quantize_name(q: Option<&QuantizeSpec>) -> String {
+    const GRIDS: [(&str, i64); 6] = [
+        ("1/4", PPQ),
+        ("1/8", PPQ / 2),
+        ("1/16", PPQ / 4),
+        ("1/32", PPQ / 8),
+        ("1/8t", PPQ / 3),
+        ("1/16t", PPQ / 6),
+    ];
+    let Some(q) = q else {
+        return "off".into();
+    };
+    GRIDS
+        .iter()
+        .find(|(_, g)| q.strength == 100 && q.groove.is_empty() && q.grid.0 == *g)
+        .map_or_else(|| "custom".into(), |(n, _)| (*n).into())
+}
+
 /// The track items of one sequence present before and after.
 fn tracks(
     docs: (&Document, &Document),
@@ -267,6 +287,19 @@ fn tracks(
         }
         if old.solo != l.solo {
             parts.push(if l.solo { "soloed" } else { "unsoloed" }.into());
+        }
+        if old.play_quantize != l.play_quantize {
+            parts.push(format!(
+                "play quantize {} → {}",
+                quantize_name(old.play_quantize.as_ref()),
+                quantize_name(l.play_quantize.as_ref())
+            ));
+        }
+        if old.play_shift != l.play_shift {
+            parts.push(format!(
+                "play shift {} → {} ticks",
+                old.play_shift.0, l.play_shift.0
+            ));
         }
         if !parts.is_empty() {
             // Gap slice spec §5.3: adding, moving and changing on
@@ -1438,7 +1471,8 @@ fn automation_parts(
 ///
 /// A track's item also lists its regions' fade shapes ("fade in linear →
 /// s-curve"), its output ("output Audio 1 → none"), its instrument
-/// ("instrument none → Built-in Synth") and its mute; a Built-in Synth
+/// ("instrument none → Built-in Synth"), its mute, and its play settings
+/// ("play quantize off → 1/16", "play shift 0 → 120 ticks"); a Built-in Synth
 /// whose sound changed is one "Built-in Synth" / "sound Piano → Pad" item
 /// after the strips (plan 8e Task 6b).
 pub fn describe(before: &Document, after: &Document) -> Vec<ChangeItem> {

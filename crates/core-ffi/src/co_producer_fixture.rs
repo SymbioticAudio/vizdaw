@@ -574,5 +574,29 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             "transport.insert_meter",
             vec![seq.clone(), int("tick", 8 * Q as u64), text("meter", "3/4")],
         ),
+        one("track.set_flags", {
+            let mut a = track(fx.own_midi);
+            a.extend([flag("mute", true), flag("solo", true)]);
+            a
+        }),
+        one(
+            "mixer.rename_strip",
+            vec![strip(fx.own_bus), text("name", "Room")],
+        ),
+        one("lane.set_destination", {
+            let mut a = track(fx.composers_midi);
+            a.push(int("destination", fx.synth_dest));
+            a
+        }),
+        one("lane.set_play_quantize", {
+            let mut a = track(fx.own_midi);
+            a.push(text("grid", "1/16"));
+            a
+        }),
+        one("lane.set_play_shift", {
+            let mut a = track(fx.own_midi);
+            a.push(int("ticks", 120));
+            a
+        }),
     ]
 }

@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use vizdaw_ffi::co_producer::{PlannedRow, PreviewRow};
-use vizdaw_ffi::co_producer_fixture::{self, Fixture, int, text};
+use vizdaw_ffi::co_producer_fixture::{self, Fixture, flag, int, text};
 use vizdaw_ffi::{Session, TrackKindRow};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -74,6 +74,13 @@ fn velocity(seq: u64, lane: u64) -> Vec<PlannedRow> {
 
 fn delete(seq: u64, lane: u64) -> Vec<PlannedRow> {
     planned("track.delete", vec![int("seq", seq), int("lane", lane)])
+}
+
+fn flags(seq: u64, lane: u64, mute: Option<bool>, solo: Option<bool>) -> Vec<PlannedRow> {
+    let mut args = vec![int("seq", seq), int("lane", lane)];
+    args.extend(mute.map(|m| flag("mute", m)));
+    args.extend(solo.map(|s| flag("solo", s)));
+    planned("track.set_flags", args)
 }
 
 fn asks_all(p: &PreviewRow) -> bool {
@@ -208,4 +215,68 @@ fn editing_a_copy_of_the_composers_track_asks() {
     );
     let p = preview(&s, transpose(fx.seq, copy.id, 2));
     assert!(asks_all(&p), "{p:?}");
+}
+
+#[test]
+fn soloing_any_track_asks_and_muting_an_own_track_does_not() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let p = preview(&s, flags(fx.seq, fx.own_midi, None, Some(true)));
+    assert!(p.needs_yes);
+    assert!(
+        p.items
+            .iter()
+            .any(|i| i.change == "soloed: other tracks are silent while it's on"),
+        "{p:?}"
+    );
+    let p = preview(&s, flags(fx.seq, fx.own_midi, Some(true), None));
+    assert!(!p.needs_yes, "{p:?}");
+    assert_eq!(p.items[0].change, "muted");
+    let p = preview(&s, flags(fx.seq, fx.composers_midi, Some(true), None));
+    assert!(asks_all(&p), "{p:?}");
+}
+
+#[test]
+fn renaming_a_composers_strip_asks() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let rename = |strip: u64| {
+        planned(
+            "mixer.rename_strip",
+            vec![int("strip", strip), text("name", "Room")],
+        )
+    };
+    let p = preview(&s, rename(fx.composers_strip));
+    assert!(asks_all(&p), "{p:?}");
+    assert!(p.items[0].change.contains("Room"), "{p:?}");
+    let p = preview(&s, rename(fx.own_bus));
+    assert!(!p.needs_yes, "{p:?}");
+}
+
+#[test]
+fn lane_settings_on_an_own_track_need_no_yes_and_on_a_composers_track_ask() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let shift = |lane: u64| {
+        planned(
+            "lane.set_play_shift",
+            vec![int("seq", fx.seq), int("lane", lane), int("ticks", 120)],
+        )
+    };
+    let quantize = |lane: u64| {
+        planned(
+            "lane.set_play_quantize",
+            vec![int("seq", fx.seq), int("lane", lane), text("grid", "1/16")],
+        )
+    };
+    let p = preview(&s, shift(fx.own_midi));
+    assert!(!p.needs_yes, "{p:?}");
+    assert_eq!(p.items[0].change, "play shift 0 → 120 ticks");
+    let p = preview(&s, quantize(fx.own_midi));
+    assert!(!p.needs_yes, "{p:?}");
+    assert_eq!(p.items[0].change, "play quantize off → 1/16");
+    for plan in [shift(fx.composers_midi), quantize(fx.composers_midi)] {
+        let p = preview(&s, plan);
+        assert!(asks_all(&p), "{p:?}");
+    }
 }
