@@ -26,24 +26,6 @@ use core_model::document::Document;
 pub type Translator =
     fn(&Document, &str, &[(String, ArgValue)], &dyn PluginLookup) -> Result<Vec<Command>, VizError>;
 
-/// Which of the preview's per-group ask rules an entry's rows follow until
-/// the shared ask rule replaces them (gap slice Task 3 deletes this).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegacyAsk {
-    /// Each item's own flag decides (8b Ruling 2).
-    Own,
-    /// Every item is the composer's work.
-    Composers,
-    /// The strip an item names decides, with the solo and cut-line rules
-    /// (plan 8d Ruling 2, 8e Task 6c).
-    Mixer,
-    /// As [`LegacyAsk::Mixer`], for automation (plan 8e Ruling 4).
-    Creative,
-    /// Each item's own flag, and routing into a composer's strip asks
-    /// (plan 8e Task 6b).
-    Fixes,
-}
-
 /// One row of the table.
 #[derive(Debug, Clone, Copy)]
 pub struct Entry {
@@ -54,11 +36,9 @@ pub struct Entry {
     /// New strips get the EQ the apply gives them, so the clone is armed
     /// first (`bundled::arm`, plan 8d Ruling 1).
     pub arm_eq: bool,
-    /// Its rows' ask rule until Task 3.
-    pub legacy: LegacyAsk,
 }
 
-fn chore(
+fn chore_commands(
     doc: &Document,
     id: &str,
     args: &[(String, ArgValue)],
@@ -67,12 +47,11 @@ fn chore(
     Ok(vec![crate::chores::command_for(doc, id, args)?])
 }
 
-const fn entry_of(id: &'static str, translate: Translator, legacy: LegacyAsk) -> Entry {
+const fn entry_of(id: &'static str, translate: Translator) -> Entry {
     Entry {
         id,
         translate,
         arm_eq: false,
-        legacy,
     }
 }
 
@@ -81,36 +60,33 @@ const fn mixer(id: &'static str) -> Entry {
         id,
         translate: crate::mixer_chores::commands_for,
         arm_eq: true,
-        legacy: LegacyAsk::Mixer,
     }
 }
 
 const fn creative(id: &'static str) -> Entry {
-    entry_of(id, crate::creative::commands_for, LegacyAsk::Creative)
+    entry_of(id, crate::creative::commands_for)
 }
 
-const fn composers(id: &'static str) -> Entry {
-    entry_of(id, chore, LegacyAsk::Composers)
+const fn chore(id: &'static str) -> Entry {
+    entry_of(id, chore_commands)
 }
 
 const fn fixes(id: &'static str) -> Entry {
-    entry_of(id, basic::fixes, LegacyAsk::Fixes)
+    entry_of(id, basic::fixes)
 }
 
 /// Every translated command, in the gate's [`TRANSLATED`] order.
 ///
 /// [`TRANSLATED`]: core_control::co_producer::TRANSLATED
 pub const TABLE: &[Entry] = &[
-    entry_of("track.rename", basic::track, LegacyAsk::Own),
-    entry_of("track.delete", basic::track, LegacyAsk::Own),
-    entry_of("mixer.set_colour", basic::colour, LegacyAsk::Own),
-    // Ruling 3: every note or marker change is the composer's work, even
-    // on Co-Producer's own track.
-    composers("modify.quantize_notes"),
-    composers("modify.transpose_notes"),
-    composers("modify.velocity_notes"),
-    composers("marker.rename"),
-    composers("marker.remove"),
+    entry_of("track.rename", basic::track),
+    entry_of("track.delete", basic::track),
+    entry_of("mixer.set_colour", basic::colour),
+    chore("modify.quantize_notes"),
+    chore("modify.transpose_notes"),
+    chore("modify.velocity_notes"),
+    chore("marker.rename"),
+    chore("marker.remove"),
     mixer("mixer.new_bus"),
     mixer("mixer.set_strip"),
     mixer("mixer.set_output"),
@@ -144,20 +120,10 @@ pub const TABLE: &[Entry] = &[
     mixer("mixer.unassign_vca"),
     mixer("mixer.set_vca"),
     mixer("mixer.delete_vca"),
-    // Slice s88 Task 10: the sequence's item ("loop set to …"), which is
-    // the composer's work.
-    entry_of(
-        "transport.set_loop_range",
-        basic::loop_range,
-        LegacyAsk::Composers,
-    ),
-    entry_of(
-        "transport.clear_loop_range",
-        basic::loop_range,
-        LegacyAsk::Composers,
-    ),
-    composers("transport.insert_tempo"),
-    composers("transport.insert_meter"),
+    entry_of("transport.set_loop_range", basic::loop_range),
+    entry_of("transport.clear_loop_range", basic::loop_range),
+    chore("transport.insert_tempo"),
+    chore("transport.insert_meter"),
 ];
 
 /// The table's row for `id`.

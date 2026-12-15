@@ -467,6 +467,95 @@ fn items_know_co_producers_things() {
     );
 }
 
+/// Spec §5.3: changed notes on Co-Producer's own track stay its own; a
+/// note taken away, even with one put in its place, does not.
+#[test]
+fn an_own_tracks_changed_notes_are_its_own() {
+    let d = acting(
+        &song(),
+        Command::Lane(LaneCmd::Add {
+            seq: SeqId(0),
+            name: "Bass".into(),
+            index: None,
+        }),
+    );
+    let bass = lane_id(&d, "Bass (Co-Producer)");
+    let d = notes(&d, bass.0, 4);
+    let ids: Vec<_> = d
+        .all_events()
+        .filter(|(loc, _)| loc.lane == bass)
+        .map(|(_, e)| e.id)
+        .collect();
+    assert_eq!(ids.len(), 4);
+    let louder = run(
+        &d,
+        Command::Event(EventCmd::SetVelocity {
+            events: ids.clone(),
+            velocity: 0x9000,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &louder),
+        vec![ours(
+            "Track 3, Bass (Co-Producer)",
+            "4 notes changed (velocity)"
+        )]
+    );
+    let fewer = run(
+        &d,
+        Command::Event(EventCmd::Delete {
+            events: vec![ids[0]],
+        }),
+    );
+    let swapped = run(
+        &fewer,
+        Command::Event(EventCmd::Insert {
+            seq: SeqId(0),
+            lane: bass,
+            events: vec![EventSpec::new(
+                Tick(500),
+                EventBody::note(64, 0x8000, Tick(5)),
+            )],
+        }),
+    );
+    // A solo takes nothing away: the item lists it.
+    let soloed = run(
+        &d,
+        Command::Lane(LaneCmd::SetFlags {
+            seq: SeqId(0),
+            lane: bass,
+            mute: None,
+            solo: Some(true),
+            arm: None,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &soloed),
+        vec![ours("Track 3, Bass (Co-Producer)", "soloed")]
+    );
+    // The same count, nothing changed in place: the track lists no part,
+    // and the song's catch-all item is the composer's.
+    assert_eq!(
+        describe(&d, &swapped),
+        vec![item("The song", "other changes")]
+    );
+    // With a part to list, the track's item is not Co-Producer's.
+    let moved = run(
+        &swapped,
+        Command::Event(EventCmd::SetVelocity {
+            events: vec![ids[1]],
+            velocity: 0x9000,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &moved),
+        vec![item(
+            "Track 3, Bass (Co-Producer)",
+            "1 note changed (velocity)"
+        )]
+    );
+}
+
 #[test]
 fn strip_colour_is_an_item() {
     let d = run(

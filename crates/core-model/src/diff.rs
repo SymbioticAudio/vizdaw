@@ -27,7 +27,9 @@ pub struct ChangeItem {
     pub change: String,
     /// The track or strip it names was Co-Producer's (marked before the
     /// change), and the change takes away none of its regions or notes
-    /// (plan 8b Ruling 2): Co-Producer may do it without a yes.
+    /// (plan 8b Ruling 2; for a track, none of its events, takes or drum
+    /// rows, gap slice spec §5.3): Co-Producer may do it without a yes.
+    /// Song-wide items are never Co-Producer's.
     pub co_producers: bool,
 }
 
@@ -240,8 +242,7 @@ fn tracks(
             ));
         }
         let changed = changed_notes(old, l);
-        let kept = changed.is_empty();
-        if !kept {
+        if !changed.is_empty() {
             parts.push(changed);
         }
         // Neither a fade shape, an output, an instrument nor a mute takes
@@ -264,13 +265,41 @@ fn tracks(
         if old.mute != l.mute {
             parts.push(if l.mute { "muted" } else { "unmuted" }.into());
         }
+        if old.solo != l.solo {
+            parts.push(if l.solo { "soloed" } else { "unsoloed" }.into());
+        }
         if !parts.is_empty() {
-            // A falling count, or a changed note, takes the composer's work
-            // away.
-            let ours = old.co_producer && r1 >= r0 && n1 >= n0 && kept;
+            // Gap slice spec §5.3: adding, moving and changing on
+            // Co-Producer's own track stay its own; taking anything away
+            // does not.
+            let ours = old.co_producer && !removes(old, l);
             out.push(item_of(track(i, &old.name), parts.join(", "), ours));
         }
     }
+}
+
+/// Whether going from `old` to `new` takes something away (gap slice
+/// spec §5.3): an event of any take of `old` is missing from `new`, a
+/// take is gone, or a drum row is gone.
+pub(crate) fn removes(old: &Lane, new: &Lane) -> bool {
+    let events: std::collections::BTreeSet<EventId> = new
+        .takes
+        .iter()
+        .flat_map(|t| t.events.values().map(|e| e.id))
+        .collect();
+    let rows = |l: &Lane| -> Vec<crate::ids::DrumRowId> {
+        l.drum
+            .iter()
+            .flat_map(|d| d.rows.iter().map(|r| r.id))
+            .collect()
+    };
+    let new_rows = rows(new);
+    old.takes
+        .iter()
+        .flat_map(|t| t.events.values())
+        .any(|e| !events.contains(&e.id))
+        || old.takes.iter().any(|t| new.take(t.id).is_none())
+        || rows(old).iter().any(|r| !new_rows.contains(r))
 }
 
 /// A lane's notes over all its takes, by ID.

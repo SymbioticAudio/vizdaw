@@ -28,6 +28,7 @@ pub mod catalog;
 pub mod chores;
 pub mod clock;
 pub mod co_producer;
+pub mod co_producer_ask;
 #[doc(hidden)]
 pub mod co_producer_fixture;
 pub mod control;

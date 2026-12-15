@@ -351,9 +351,29 @@ fn previews_match_what_the_apply_does() {
     for chore in chores {
         let plan = vec![chore];
         let p = s.co_producer_preview(plan.clone()).unwrap();
-        assert!(p.needs_yes, "{}", plan[0].id);
         assert!(!p.items.is_empty(), "{}", plan[0].id);
-        assert!(p.items.iter().all(|i| i.composers_work), "{p:?}");
+        // Gap slice spec §5.3: changing notes on Co-Producer's own track
+        // needs no yes; on the composer's track, or on a marker, it asks.
+        match plan[0].id.as_str() {
+            "modify.transpose_notes" | "modify.velocity_notes" => {
+                assert!(!p.needs_yes, "{p:?}");
+                assert!(p.items.iter().all(|i| !i.composers_work), "{p:?}");
+            }
+            "modify.quantize_notes" => {
+                assert!(p.needs_yes, "{p:?}");
+                let asks: Vec<(&str, bool)> = p
+                    .items
+                    .iter()
+                    .map(|i| (i.thing.as_str(), i.composers_work))
+                    .collect();
+                assert_eq!(asks.len(), 2, "{p:?}");
+                assert!(asks.iter().all(|(t, w)| t.contains("(Co-Producer)") != *w));
+            }
+            _ => {
+                assert!(p.needs_yes, "{}", plan[0].id);
+                assert!(p.items.iter().all(|i| i.composers_work), "{p:?}");
+            }
+        }
         let before = doc(&s);
         take_and_run(&s, p.token, &plan).unwrap();
         let said: Vec<(String, String)> = core_model::diff::describe(&before, &doc(&s))
