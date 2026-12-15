@@ -580,6 +580,40 @@ mod tests {
         );
     }
 
+    /// Gap slice Task 13: a destination is song-wide, so each of its
+    /// items asks, a new one included; no other kind of thing starts so.
+    #[test]
+    fn base_rule_asks_for_every_destination_item() {
+        let it = |thing: &str, change: &str| ChangeItem {
+            thing: thing.into(),
+            change: change.into(),
+            co_producers: false,
+        };
+        assert_eq!(
+            base_rule(vec![
+                it("Destination \"Hardware Synth\"", "added"),
+                it(
+                    "Destination \"Hardware Synth\"",
+                    "return latency 0 ms → 12 ms"
+                ),
+                it("Track 1, Destination \"x\"", "added"),
+                it("Strip Destination \"x\"", "added"),
+                it("Built-in Synth", "sound Piano → Pad"),
+            ]),
+            vec![
+                row("Destination \"Hardware Synth\"", "added", true),
+                row(
+                    "Destination \"Hardware Synth\"",
+                    "return latency 0 ms → 12 ms",
+                    true
+                ),
+                row("Track 1, Destination \"x\"", "added", false),
+                row("Strip Destination \"x\"", "added", false),
+                row("Built-in Synth", "sound Piano → Pad", true),
+            ]
+        );
+    }
+
     #[test]
     fn solo_rule_asks_for_a_strip_solo() {
         let b = Builder::new();

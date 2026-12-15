@@ -289,22 +289,12 @@ fn run_mpe(
     } else {
         id_arg(args, "dest").map(|d| (d, 0))
     };
-    let (Some(ids), Some(setting)) = (ids, mpe_from_args(args)) else {
+    if ids.is_none() || mpe_from_args(args).is_none() {
         return Err(refuse());
-    };
-    let result = if lane_cmd {
-        let (seq, lane) = ids;
-        doc.session().edit(EditCommand::Lane {
-            edit: LaneEdit::SetMpe {
-                seq,
-                lane,
-                mpe: setting,
-            },
-        })
-    } else {
-        doc.session().set_destination_mpe(ids.0, setting)
-    };
-    applied(doc, result)
+    }
+    // Both targets and the setting are checked: the model edit is the
+    // translator table's, as Co-Producer's preview builds it.
+    crate::translated_commands::explicit(id, args, doc)
 }
 
 /// `lane.set_input_fx` (`M/InputFxCommands.swift:25-46`): `seq` or `lane`
@@ -318,19 +308,17 @@ fn run_input_fx(
     args: &[(String, ArgValue)],
     doc: &mut DocumentModel,
 ) -> Result<Ran, ControlError> {
-    let (seq, lane) = track_ids(id, args, "`seq` and `lane` name the track")?;
+    track_ids(id, args, "`seq` and `lane` name the track")?;
     let Some((_, ArgValue::Text(text))) = args.iter().find(|(n, _)| n == "chain") else {
         return Err(ControlError::params(
             id,
             "`chain` is the effect chain as JSON",
         ));
     };
-    let chain = input_fx_from_json(text.clone())
-        .map_err(|e| ControlError::params(id, error_message(&e)))?;
-    let result = doc.session().edit(EditCommand::Lane {
-        edit: LaneEdit::SetInputFx { seq, lane, chain },
-    });
-    applied(doc, result)
+    input_fx_from_json(text.clone()).map_err(|e| ControlError::params(id, error_message(&e)))?;
+    // The track and the chain are checked: the model edit is the
+    // translator table's, as Co-Producer's preview builds it.
+    crate::translated_commands::explicit(id, args, doc)
 }
 
 /// A flag argument of `lane.track_synth`: absent is false.

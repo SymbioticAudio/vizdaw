@@ -131,6 +131,9 @@ struct Parity {
 /// inserts run.
 fn offline() {
     vizdaw_ffi::host::force_offline();
+    // A new MIDI destination may play the fake synth's port
+    // (`destination.add_midi`).
+    vizdaw_ffi::host::set_fake_synth(Some(0.0));
     vizdaw_ffi::host::set_offline_rate(48_000.0);
     vizdaw_ffi::catalog::add_test_bundle(&test_plugins::bundle()).unwrap();
 }

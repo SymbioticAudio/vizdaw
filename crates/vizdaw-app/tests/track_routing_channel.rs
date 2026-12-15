@@ -17,10 +17,8 @@ use vizdaw_app::editor::GESTURE_OPEN;
 use vizdaw_app::testing::{FakeSession, editor_fake, mixer_fake};
 use vizdaw_app::track_routing::ROUTING_COMMANDS;
 use vizdaw_ffi::VizError;
-use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+use vizdaw_ffi::control::ControlValue;
 use vizdaw_ffi::events::AutomationTargetRow;
-use vizdaw_ffi::input_fx::{InputFxKindRow, InputFxRow};
-use vizdaw_ffi::mpe::{MpeRow, MpeZoneRow};
 
 const SET_LANE: &str = "lane.set_mpe";
 const SET_DEST: &str = "destination.set_mpe";
@@ -64,31 +62,28 @@ fn busy_err(m: &str) -> VizError {
     VizError::Busy { message: m.into() }
 }
 
-fn mpe(zone: MpeZoneRow, members: u8, bend_range: u8) -> Option<MpeRow> {
-    Some(MpeRow {
-        zone,
-        members,
-        bend_range,
-    })
-}
-
-fn set_mpe(seq: u64, lane: u64, mpe: Option<MpeRow>) -> EditCommand {
-    EditCommand::Lane {
-        edit: LaneEdit::SetMpe { seq, lane, mpe },
-    }
-}
-
-fn set_input_fx(seq: u64, lane: u64, chain: Vec<InputFxRow>) -> EditCommand {
-    EditCommand::Lane {
-        edit: LaneEdit::SetInputFx { seq, lane, chain },
-    }
-}
-
-fn transpose(semitones: i8) -> InputFxRow {
-    InputFxRow {
-        kind: InputFxKindRow::Transpose { semitones },
-        bypass: false,
-    }
+/// What `f`'s `run_translated` calls were given, in the channel's own
+/// terms: the model edit of the MPE and input effect commands is the
+/// translator table's (gap slice Task 13; `translate_routing` checks the
+/// values).
+fn translated(f: &FakeSession) -> Vec<(String, Args)> {
+    f.translated_run()
+        .into_iter()
+        .map(|(id, args)| {
+            let args = args
+                .into_iter()
+                .map(|a| {
+                    let v = match a.value {
+                        ControlValue::Text { value } => ArgValue::Text(value),
+                        ControlValue::Flag { value } => ArgValue::Flag(value),
+                        ControlValue::Int { value } => ArgValue::Int(value),
+                    };
+                    (a.name, v)
+                })
+                .collect();
+            (id, args)
+        })
+        .collect()
 }
 
 fn with(mut base: Args, more: Args) -> Args {
@@ -105,35 +100,35 @@ fn mpe_commands_check_their_arguments() {
     };
     let dest =
         |a: Args, m: &mut DocumentModel| commands::run(SET_DEST, &with(vec![int("dest", 4)], a), m);
+    let last = |f: &FakeSession| translated(f).pop().unwrap();
+    let on_lane = |a: Args| {
+        (
+            SET_LANE.to_owned(),
+            with(vec![int("seq", 3), int("lane", 31)], a),
+        )
+    };
     assert_eq!(code(lane(vec![text("zone", "lower")], &mut m)), None);
-    assert_eq!(
-        f.edits().last(),
-        Some(&set_mpe(3, 31, mpe(MpeZoneRow::Lower, 15, 48)))
-    );
-    assert_eq!(
-        code(lane(
-            vec![
-                text("zone", "upper"),
-                int("members", 7),
-                int("bend_range", 24)
-            ],
-            &mut m
-        )),
-        None
-    );
-    assert_eq!(
-        f.edits().last(),
-        Some(&set_mpe(3, 31, mpe(MpeZoneRow::Upper, 7, 24)))
-    );
+    assert_eq!(last(&f), on_lane(vec![text("zone", "lower")]));
+    let upper = vec![
+        text("zone", "upper"),
+        int("members", 7),
+        int("bend_range", 24),
+    ];
+    assert_eq!(code(lane(upper.clone(), &mut m)), None);
+    assert_eq!(last(&f), on_lane(upper));
     assert_eq!(code(lane(vec![text("zone", "off")], &mut m)), None);
-    assert_eq!(f.edits().last(), Some(&set_mpe(3, 31, None)));
+    assert_eq!(last(&f), on_lane(vec![text("zone", "off")]));
+    assert!(f.edits().is_empty(), "no edit of the app's own");
     assert_eq!(
         code(dest(vec![text("zone", "upper"), int("members", 2)], &mut m)),
         None
     );
     assert_eq!(
-        f.calls().last().map(String::as_str),
-        Some("set_destination_mpe(4,Some(Upper,2,48))")
+        last(&f),
+        (
+            SET_DEST.to_owned(),
+            vec![int("dest", 4), text("zone", "upper"), int("members", 2)]
+        )
     );
     let (edits, calls) = (f.edits(), f.calls());
     for bad in [
@@ -190,22 +185,24 @@ fn mpe_commands_check_their_arguments() {
     );
     assert_eq!(f.edits(), edits, "nothing reached the core");
     assert_eq!(f.calls(), calls, "nothing reached the core");
+    let made = translated(&f).len();
     f.set_edit_error(Some(model_err("unknown lane")));
     assert_eq!(
         failure(lane(vec![text("zone", "lower")], &mut m)),
         Some((ErrorCode::Failed, "unknown lane".into()))
     );
     f.set_edit_error(None);
-    f.set_call_error("set_destination_mpe", Some(model_err("no destination 4")));
+    f.set_call_error("run_translated", Some(model_err("no destination 4")));
     assert_eq!(
         failure(dest(vec![text("zone", "lower")], &mut m)),
         Some((ErrorCode::Failed, "no destination 4".into()))
     );
-    f.set_call_error("set_destination_mpe", Some(busy_err("Busy now.")));
+    f.set_call_error("run_translated", Some(busy_err("Busy now.")));
     assert_eq!(
         code(dest(vec![text("zone", "lower")], &mut m)),
         Some(ErrorCode::Busy)
     );
+    assert_eq!(translated(&f).len(), made, "refused ones made no edit");
 }
 
 /// `T/InputFxCommandsTests.swift:26-50`.
@@ -221,10 +218,13 @@ fn input_fx_commands_check_their_arguments() {
         )),
         None
     );
-    assert_eq!(
-        f.edits().last(),
-        Some(&set_input_fx(3, 31, vec![transpose(12)]))
-    );
+    let on = |chain: &str| {
+        (
+            SET_INPUT_FX.to_owned(),
+            vec![int("seq", 3), int("lane", 31), text("chain", chain)],
+        )
+    };
+    assert_eq!(translated(&f).last(), Some(&on(chain)));
     assert_eq!(
         code(run(
             vec![int("seq", 3), int("lane", 31), text("chain", "[]")],
@@ -232,7 +232,7 @@ fn input_fx_commands_check_their_arguments() {
         )),
         None
     );
-    assert_eq!(f.edits().last(), Some(&set_input_fx(3, 31, vec![])));
+    assert_eq!(translated(&f).last(), Some(&on("[]")));
     let (edits, calls) = (f.edits(), f.calls());
     for bad in [
         "",
@@ -309,25 +309,37 @@ fn input_fx_commands_check_their_arguments() {
 }
 
 /// A chain that parses but breaks the model's rules (nine effects, one
-/// over the eight) reaches the core, whose refusal is `failed`.
+/// over the eight) reaches the translator table, whose refusal is
+/// `failed` (`translate_routing` checks the refusal itself).
 #[test]
 fn nine_effects_reach_the_core_and_fail() {
     let (f, mut m) = model(editor_fake());
     let one = r#"{"kind": {"transpose": {"semitones": 1}}}"#;
     let chain = format!("[{}]", [one; 9].join(", "));
-    let before = f.edits().len();
+    f.set_call_error("run_translated", Some(model_err("too many input effects")));
+    let before = translated(&f).len();
     let e = failure(commands::run(
         SET_INPUT_FX,
         &[int("seq", 3), int("lane", 31), text("chain", &chain)],
         &mut m,
     ));
-    assert_eq!(e.map(|e| e.0), Some(ErrorCode::Failed));
-    assert_eq!(f.edits().len(), before + 1, "the edit reached the core");
     assert_eq!(
-        f.edits().last(),
-        Some(&set_input_fx(3, 31, vec![transpose(1); 9]))
+        e,
+        Some((ErrorCode::Failed, "too many input effects".into()))
     );
-    assert_eq!(m.snapshot().undo_label, None, "nothing applied");
+    assert_eq!(translated(&f).len(), before, "refused: no edit made");
+    f.set_call_error("run_translated", None);
+    commands::run(
+        SET_INPUT_FX,
+        &[int("seq", 3), int("lane", 31), text("chain", &chain)],
+        &mut m,
+    )
+    .unwrap();
+    assert_eq!(
+        translated(&f).last().map(|c| c.0.as_str()),
+        Some(SET_INPUT_FX),
+        "the nine effects went to the table whole"
+    );
 }
 
 /// `T/InputFxCommandsTests.swift:52-60`, for every routing command: an

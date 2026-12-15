@@ -74,6 +74,12 @@ pub struct Fixture {
     pub own_first_take: u64,
     /// "Take 2", the playing one.
     pub own_take: u64,
+    /// The composer's external MIDI destination, "Hardware Synth" (gap
+    /// slice Task 13), playing the fake synth's port on channel 1.
+    pub ext_dest: u64,
+    /// Co-Producer's second instrument track, plays nothing (gap slice
+    /// Task 13: Track Synth sets its destination first).
+    pub own_synth_midi: u64,
 }
 
 /// A fixture's MIDI file, deleted when dropped.
@@ -327,6 +333,13 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
     };
     let composers_midi = new_track(&s, seq, TrackKindRow::Midi)?;
     add_notes(&s, seq, composers_midi)?;
+    // Gap slice Task 13: an external MIDI destination, so the tracks made
+    // from here on play it, and its return latency, mix and MPE edit.
+    let ext_dest = s.debug_add_external_destination(
+        "Hardware Synth".into(),
+        core_engine::offline::FAKE_SYNTH_PORT.into(),
+        0,
+    )?;
     s.run_chore(
         "marker.add".into(),
         vec![
@@ -468,6 +481,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         [first, second] => (*first, *second),
         _ => return Err(bad("the fixture's track has no two takes")),
     };
+    let own_synth_midi = new_track(&s, seq, TrackKindRow::Midi)?;
     s.co_producer_leave();
     s.co_producer_end()?;
     // An empty request's copy stores the running inserts' states, as
@@ -510,6 +524,8 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_takes,
             own_first_take,
             own_take,
+            ext_dest,
+            own_synth_midi,
         },
     ))
 }
@@ -535,6 +551,7 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
         int("row", fx.own_drum_row),
     ];
     let take = |t: u64| vec![seq.clone(), int("lane", fx.own_takes), int("take", t)];
+    let ext = || int("dest", fx.ext_dest);
     vec![
         one("track.rename", {
             let mut a = track(fx.own_midi);
@@ -900,5 +917,66 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             a
         }),
         one("track.delete_take", take(fx.own_take)),
+        one("lane.set_input", {
+            let mut a = track(fx.own_audio);
+            a.extend([
+                text("kind", "audio"),
+                int("channel", 2),
+                flag("stereo", true),
+            ]);
+            a
+        }),
+        one("lane.set_monitor", {
+            let mut a = track(fx.own_audio);
+            a.push(text("mode", "input"));
+            a
+        }),
+        one("lane.set_input_fx", {
+            let mut a = track(fx.own_midi);
+            a.push(text(
+                "chain",
+                r#"[{"kind": {"transpose": {"semitones": 12}}}]"#,
+            ));
+            a
+        }),
+        one("lane.set_mpe", {
+            let mut a = track(fx.own_midi);
+            a.extend([text("zone", "lower"), int("members", 8)]);
+            a
+        }),
+        one("lane.track_synth", {
+            let mut a = track(fx.own_synth_midi);
+            a.extend([int("channel", 3), flag("stereo", true)]);
+            a
+        }),
+        one(
+            "destination.set_return_latency",
+            vec![ext(), text("ms", "12")],
+        ),
+        one(
+            "destination.set_midi_mix",
+            vec![ext(), int("volume", 90), int("pan", 40), flag("mute", true)],
+        ),
+        one(
+            "destination.set_mpe",
+            vec![ext(), text("zone", "upper"), int("bend_range", 24)],
+        ),
+        one(
+            "destination.add_midi",
+            vec![
+                text("name", "Second Synth"),
+                text("port", core_engine::offline::FAKE_SYNTH_PORT),
+                int("channel", 2),
+            ],
+        ),
+        one(
+            "destination.edit_midi",
+            vec![
+                ext(),
+                text("name", "Hardware Lead"),
+                text("port", core_engine::offline::FAKE_SYNTH_PORT),
+                int("channel", 3),
+            ],
+        ),
     ]
 }

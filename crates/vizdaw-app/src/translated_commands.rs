@@ -8,10 +8,11 @@
 
 use core_control::ControlError;
 use core_control::registry::ArgValue;
+use vizdaw_ffi::VizError;
 
 use crate::commands::{Ran, check_names, from_viz, ran, wait_refusal};
 use crate::document::DocumentModel;
-use crate::mixer::commands::control_args;
+use crate::mixer::commands::{control_args, thrown};
 
 /// The new commands `run` handles (each later task of the slice appends
 /// its own).
@@ -49,6 +50,16 @@ pub fn run(
     args: &[(String, ArgValue)],
     doc: &mut DocumentModel,
 ) -> Result<Ran, ControlError> {
+    run_failing(id, args, doc, &from_viz)
+}
+
+/// [`run`] with the core's refusal worded by `fail`.
+fn run_failing(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+    fail: &dyn Fn(&VizError) -> ControlError,
+) -> Result<Ran, ControlError> {
     check_names(id, args)?;
     if let Some(e) = wait_refusal(doc) {
         return Err(e);
@@ -56,7 +67,7 @@ pub fn run(
     let result = doc
         .session()
         .run_translated(id.to_owned(), control_args(args));
-    doc.apply_result(result).map_err(|e| from_viz(&e))?;
+    doc.apply_result(result).map_err(|e| fail(&e))?;
     Ok(ran(doc))
 }
 
@@ -68,6 +79,17 @@ pub fn explicit(
     doc: &mut DocumentModel,
 ) -> Result<Ran, ControlError> {
     run(id, args, doc)
+}
+
+/// [`explicit`] for a handler whose own refusals are worded "<title>:
+/// <the core's words>" (`thrown`), as its menu path words them.
+pub fn explicit_titled(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+    title: &str,
+) -> Result<Ran, ControlError> {
+    run_failing(id, args, doc, &|e| thrown(e, title))
 }
 
 /// Whether `args` give every parameter of `id`'s

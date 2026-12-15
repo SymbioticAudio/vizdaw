@@ -3279,3 +3279,154 @@ fn a_sequences_comment_and_key_slot_are_named() {
         vec![item("Sequence 1, Song", "key slot ⇧⌘A → none")]
     );
 }
+
+/// Gap slice Task 13: a track's input, monitor, input effects and MPE
+/// are parts of its item; a destination is its own song-wide item.
+#[test]
+fn a_tracks_inputs_and_a_destinations_settings_are_listed() {
+    use core_model::document::MidiMix;
+    use core_model::ids::DestId;
+    use core_model::input_fx::{InputFx, InputFxKind};
+    use core_model::lane::{InputChannels, LaneInput, MonitorMode};
+    use core_model::mpe::MpeConfig;
+    let lane_cmd = |d: &Document, lane: LaneId, c: fn(SeqId, LaneId) -> LaneCmd| {
+        run(d, Command::Lane(c(SeqId(0), lane)))
+    };
+    let d = song();
+    let vox = lane_id(&d, "Lead Vox");
+    const VOX: &str = "Track 2, Lead Vox";
+    let mono = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetInput {
+        seq,
+        lane,
+        input: Some(LaneInput::Audio {
+            channels: InputChannels::Mono(0),
+            return_of: None,
+        }),
+    });
+    let stereo = lane_cmd(&mono, vox, |seq, lane| LaneCmd::SetInput {
+        seq,
+        lane,
+        input: Some(LaneInput::Audio {
+            channels: InputChannels::Stereo(2),
+            return_of: None,
+        }),
+    });
+    assert_eq!(describe(&d, &mono), vec![item(VOX, "input none → In 1")]);
+    assert_eq!(
+        describe(&mono, &stereo),
+        vec![item(VOX, "input In 1 → In 3-4")]
+    );
+    let midi = lane_cmd(&stereo, vox, |seq, lane| LaneCmd::SetInput {
+        seq,
+        lane,
+        input: Some(LaneInput::Midi {
+            port: Some("Keys".into()),
+            channel: Some(2),
+        }),
+    });
+    assert_eq!(
+        describe(&stereo, &midi),
+        vec![item(VOX, "input In 3-4 → MIDI from Keys, ch 3")]
+    );
+    let off = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetMonitor {
+        seq,
+        lane,
+        monitor: MonitorMode::Off,
+    });
+    assert_eq!(describe(&d, &off), vec![item(VOX, "monitor auto → off")]);
+    let fx = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetInputFx {
+        seq,
+        lane,
+        chain: vec![InputFx {
+            kind: InputFxKind::Transpose { semitones: 12 },
+            bypass: false,
+        }],
+    });
+    assert_eq!(describe(&d, &fx), vec![item(VOX, "input effects changed")]);
+    let mpe = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetMpe {
+        seq,
+        lane,
+        mpe: Some(MpeConfig::default()),
+    });
+    assert_eq!(describe(&d, &mpe), vec![item(VOX, "MPE on")]);
+    let none = lane_cmd(&mpe, vox, |seq, lane| LaneCmd::SetMpe {
+        seq,
+        lane,
+        mpe: None,
+    });
+    assert_eq!(describe(&mpe, &none), vec![item(VOX, "MPE off")]);
+
+    // A destination: added, then each setting, then edited.
+    let dest = DestId(d.counters().dest);
+    let kind = |channel| DestKind::MidiEndpoint {
+        endpoint_ref: "Port".into(),
+        group: 0,
+        channel,
+    };
+    let added = run(
+        &d,
+        Command::Routing(RoutingCmd::AddDestination {
+            name: "Hardware".into(),
+            kind: kind(0),
+            default_patch: None,
+        }),
+    );
+    const HW: &str = "Destination \"Hardware\"";
+    assert_eq!(describe(&d, &added), vec![item(HW, "added")]);
+    let routing = |d: &Document, c: RoutingCmd| run(d, Command::Routing(c));
+    let latency = routing(&added, RoutingCmd::SetReturnLatency { dest, ms: 12.5 });
+    assert_eq!(
+        describe(&added, &latency),
+        vec![item(HW, "return latency 0 ms → 12.5 ms")]
+    );
+    let mix = routing(
+        &latency,
+        RoutingCmd::SetMidiMix {
+            dest,
+            mix: MidiMix {
+                volume: Some(100),
+                pan: Some(64),
+                mute: true,
+            },
+        },
+    );
+    assert_eq!(
+        describe(&latency, &mix),
+        vec![item(
+            HW,
+            "MIDI mix volume none → 100, MIDI mix pan none → 64, MIDI mix mute off → on"
+        )]
+    );
+    let quieter = routing(
+        &mix,
+        RoutingCmd::SetMidiMix {
+            dest,
+            mix: MidiMix {
+                volume: Some(90),
+                pan: Some(64),
+                mute: true,
+            },
+        },
+    );
+    assert_eq!(
+        describe(&mix, &quieter),
+        vec![item(HW, "MIDI mix volume 100 → 90")]
+    );
+    let with_mpe = routing(
+        &quieter,
+        RoutingCmd::SetMpe {
+            dest,
+            mpe: Some(MpeConfig::default()),
+        },
+    );
+    assert_eq!(describe(&quieter, &with_mpe), vec![item(HW, "MPE changed")]);
+    let moved = routing(
+        &with_mpe,
+        RoutingCmd::EditDestination {
+            dest,
+            kind: kind(3),
+            default_patch: None,
+        },
+    );
+    assert_eq!(describe(&with_mpe, &moved), vec![item(HW, "edited")]);
+}

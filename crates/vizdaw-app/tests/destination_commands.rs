@@ -21,6 +21,7 @@ use vizdaw_app::editor::GESTURE_OPEN;
 use vizdaw_app::testing::{FakeSession, dest_row, editor_fake, ext_dest, synth_fake};
 use vizdaw_ffi::BuiltinSound;
 use vizdaw_ffi::VizError;
+use vizdaw_ffi::control::ControlValue;
 use vizdaw_ffi::synth::MeasureRow;
 
 type Args = Vec<(String, ArgValue)>;
@@ -52,6 +53,28 @@ fn busy_err(m: &str) -> VizError {
     VizError::Busy { message: m.into() }
 }
 
+/// What `f`'s `run_translated` calls were given, as `id` and the
+/// arguments' names and values in the channel's own terms.
+fn translated(f: &FakeSession) -> Vec<(String, Args)> {
+    f.translated_run()
+        .into_iter()
+        .map(|(id, args)| {
+            let args = args
+                .into_iter()
+                .map(|a| {
+                    let v = match a.value {
+                        ControlValue::Text { value } => ArgValue::Text(value),
+                        ControlValue::Flag { value } => ArgValue::Flag(value),
+                        ControlValue::Int { value } => ArgValue::Int(value),
+                    };
+                    (a.name, v)
+                })
+                .collect();
+            (id, args)
+        })
+        .collect()
+}
+
 /// `args` without `key`, then with `v` when given (Swift's `with`).
 fn with(good: &Args, key: &str, v: Option<(String, ArgValue)>) -> Args {
     let mut a: Args = good.iter().filter(|(n, _)| n != key).cloned().collect();
@@ -60,8 +83,9 @@ fn with(good: &Args, key: &str, v: Option<(String, ArgValue)>) -> Args {
 }
 
 /// `T/SynthCommandsTests.swift:109-135`: `destination.edit_midi` takes
-/// every key, a 1-based channel and an external MIDI destination; the core
-/// gets the trimmed name and the 0-based channel.
+/// every key, a 1-based channel and an external MIDI destination; the
+/// model edit is the translator table's (gap slice Task 13), which trims
+/// the name and counts the channel from 0 (`translate_routing`).
 #[test]
 fn edit_midi_takes_a_name_port_and_channel() {
     let (f, mut m) = model(synth_fake());
@@ -72,10 +96,7 @@ fn edit_midi_takes_a_name_port_and_channel() {
         int("channel", 16),
     ];
     assert_eq!(code(commands::run(EDIT_MIDI, &good, &mut m)), None);
-    assert_eq!(
-        f.edited_destinations().last(),
-        Some(&(7, "Fake Synth 2".into(), "Fake Synth".into(), 15))
-    );
+    assert_eq!(translated(&f), vec![(EDIT_MIDI.to_owned(), good.clone())]);
     let long = "x".repeat(256);
     for bad in [
         with(&good, "dest", None),
@@ -100,15 +121,15 @@ fn edit_midi_takes_a_name_port_and_channel() {
             "{bad:?}"
         );
     }
-    assert_eq!(f.edited_destinations().len(), 1);
+    assert_eq!(translated(&f).len(), 1);
     f.set_call_error(
-        "edit_midi_destination",
+        "run_translated",
         Some(model_err("no MIDI destination named \"Gone\"")),
     );
     let e = commands::run(EDIT_MIDI, &good, &mut m).unwrap_err();
     assert_eq!(e.code, ErrorCode::Failed);
     assert!(e.message.starts_with("Edit Destination Failed"), "{e:?}");
-    assert_eq!(f.edited_destinations().len(), 1);
+    assert_eq!(translated(&f).len(), 1);
 }
 
 /// `T/SynthCommandsTests.swift:137-173`.
@@ -120,7 +141,13 @@ fn return_latency_is_text_milliseconds_from_0_to_500() {
         code(run(vec![int("dest", 7), text("ms", "12.5")], &mut m)),
         None
     );
-    assert_eq!(f.return_latencies().last(), Some(&(7, 12.5)));
+    assert_eq!(
+        translated(&f),
+        vec![(
+            SET_RETURN_LATENCY.to_owned(),
+            vec![int("dest", 7), text("ms", "12.5")]
+        )]
+    );
     let forty = "1".repeat(40);
     let huge = "9".repeat(100_000);
     for bad in [
@@ -152,28 +179,25 @@ fn return_latency_is_text_milliseconds_from_0_to_500() {
             "{args:?}"
         );
     }
-    assert_eq!(f.return_latencies().len(), 1);
+    assert_eq!(translated(&f).len(), 1);
     assert_eq!(parse_ms(" 0 "), Some(0.));
     assert_eq!(parse_ms("500"), Some(500.));
     assert_eq!(parse_ms("0.001"), Some(0.001));
     assert_eq!(parse_ms("500.0001"), None);
     f.set_call_error(
-        "set_return_latency",
+        "run_translated",
         Some(model_err("return_latency_ms out of range")),
     );
     let e = run(vec![int("dest", 7), text("ms", "3")], &mut m).unwrap_err();
     assert_eq!(e.code, ErrorCode::Failed);
     assert!(e.message.starts_with("Set Return Latency Failed"), "{e:?}");
-    f.set_call_error(
-        "set_return_latency",
-        Some(busy_err("Stop recording first.")),
-    );
+    f.set_call_error("run_translated", Some(busy_err("Stop recording first.")));
     let e = run(vec![int("dest", 7), text("ms", "3")], &mut m).unwrap_err();
     assert_eq!(
         (e.code, e.message.as_str()),
         (ErrorCode::Busy, "Stop recording first.")
     );
-    assert_eq!(f.return_latencies().len(), 1);
+    assert_eq!(translated(&f).len(), 1);
 }
 
 /// `T/AudioCommandsTests.swift:94-134` (its `noDocument` line is the
@@ -193,10 +217,21 @@ fn add_midi_destination_checks_its_values() {
         )),
         None
     );
-    let last = f.added_destinations().last().cloned().unwrap();
-    assert_eq!((last.0.as_str(), last.2), ("Fake Synth", 2));
-    // The port goes to the core as given: a port name may have edge
-    // spaces, and the core matches it untrimmed.
+    // The values go to the translator table as given: it trims the name,
+    // keeps the port untrimmed (a port name may have edge spaces, and the
+    // core matches it so) and counts the channel from 0.
+    let last = translated(&f).pop().unwrap();
+    assert_eq!(
+        last,
+        (
+            ADD_MIDI.to_owned(),
+            vec![
+                text("name", " Fake Synth "),
+                text("port", "Fake Synth"),
+                int("channel", 3)
+            ]
+        )
+    );
     assert_eq!(
         code(run(
             vec![text("name", "J"), text("port", " Fake Synth ")],
@@ -204,17 +239,20 @@ fn add_midi_destination_checks_its_values() {
         )),
         None
     );
-    assert_eq!(f.added_destinations().last().unwrap().1, " Fake Synth ");
+    assert_eq!(
+        translated(&f).last().unwrap().1,
+        vec![text("name", "J"), text("port", " Fake Synth ")]
+    );
     assert_eq!(
         code(run(vec![text("name", "A"), text("port", "P")], &mut m)),
         None
     );
     assert_eq!(
-        f.added_destinations().last().unwrap().2,
-        0,
-        "channel 1 by default"
+        translated(&f).last().unwrap().1,
+        vec![text("name", "A"), text("port", "P")],
+        "no channel: the translator's default, 1"
     );
-    let before = f.added_destinations().len();
+    let before = translated(&f).len();
     let (edits, calls) = (f.edits(), f.calls());
     let long = "x".repeat(256);
     let combining = "e\u{301}".repeat(200);
@@ -237,11 +275,11 @@ fn add_midi_destination_checks_its_values() {
             "{bad:?}"
         );
     }
-    assert_eq!(f.added_destinations().len(), before);
+    assert_eq!(translated(&f).len(), before);
     assert_eq!(f.edits(), edits);
     assert_eq!(f.calls(), calls);
     f.set_call_error(
-        "add_midi_destination",
+        "run_translated",
         Some(model_err("the destination's name is 1 to 255 characters")),
     );
     let e = run(vec![text("name", "A"), text("port", "P")], &mut m).unwrap_err();
@@ -356,12 +394,15 @@ fn an_unreadable_destination_list_leaves_the_check_to_the_core() {
         )),
         None
     );
-    assert_eq!(f.return_latencies().last().map(|r| r.0), Some(7));
+    assert_eq!(
+        translated(&f).last().map(|r| r.0.as_str()),
+        Some(SET_RETURN_LATENCY)
+    );
     assert_eq!(measure_target(&[int("dest", 5)], &m), Ok(5));
     assert_eq!(external_destinations(&m), vec![], "a failed read is empty");
     // The core's own refusal is then the answer.
     f.set_call_error(
-        "set_return_latency",
+        "run_translated",
         Some(model_err("Piano is not an external MIDI destination")),
     );
     assert_eq!(
@@ -418,9 +459,7 @@ fn the_destination_commands_wait_for_a_drag() {
     );
     assert_eq!(f.edits(), edits);
     assert_eq!(f.calls(), calls);
-    assert!(f.return_latencies().is_empty());
-    assert!(f.added_destinations().is_empty());
-    assert!(f.edited_destinations().is_empty());
+    assert!(translated(&f).is_empty());
     assert!(f.measures().is_empty());
     assert!(f.builtin_sounds().is_empty());
 }
@@ -460,7 +499,7 @@ fn the_destination_commands_route_through_commands() {
         )
     );
     assert!(f.measures().is_empty());
-    assert!(f.return_latencies().is_empty());
+    assert!(translated(&f).is_empty());
 }
 
 /// Measure's checks run before the core: bad ids are `invalid_params`,
@@ -600,4 +639,33 @@ fn measure_failure_keeps_the_cores_words() {
         assert!(e.message.starts_with("Measure Failed: "), "{}", e.message);
         assert_eq!(e.dialog, None);
     }
+}
+
+/// Gap slice Task 13: a destination command that names only some of its
+/// targets is refused; it is never completed from anything else, and
+/// nothing is edited.
+#[test]
+fn partly_named_destination_forms_are_refused() {
+    let (f, mut m) = model(synth_fake());
+    let (edits, calls) = (f.edits(), f.calls());
+    for (id, args) in [
+        (EDIT_MIDI, vec![int("dest", 7)]),
+        (EDIT_MIDI, vec![int("dest", 7), text("name", "Synth 2")]),
+        (
+            EDIT_MIDI,
+            vec![text("name", "Synth 2"), text("port", "Fake Synth")],
+        ),
+        (SET_RETURN_LATENCY, vec![int("dest", 7)]),
+        (SET_RETURN_LATENCY, vec![text("ms", "3")]),
+        (ADD_MIDI, vec![text("name", "Synth 2")]),
+        (ADD_MIDI, vec![text("port", "Fake Synth")]),
+    ] {
+        assert_eq!(
+            code(commands::run(id, &args, &mut m)),
+            Some(ErrorCode::InvalidParams),
+            "{id} {args:?}"
+        );
+    }
+    assert!(translated(&f).is_empty());
+    assert_eq!((f.edits(), f.calls()), (edits, calls));
 }

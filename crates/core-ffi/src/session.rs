@@ -3867,7 +3867,7 @@ impl Session {
 /// Destination and the destination editor share: name and port 1 to 255
 /// characters with no control characters (the port matched as given: a
 /// CoreMIDI name may have edge spaces, Task 11 review m5), channel 0–15.
-fn check_midi_fields(name: &str, port: &str, channel: u8) -> Result<(), VizError> {
+pub(crate) fn check_midi_fields(name: &str, port: &str, channel: u8) -> Result<(), VizError> {
     for (what, v) in [("name", name), ("port", port)] {
         if v.trim().is_empty() || v.chars().count() > 255 || v.chars().any(char::is_control) {
             return Err(crate::events::bad(&format!(
@@ -3887,7 +3887,7 @@ fn check_midi_fields(name: &str, port: &str, channel: u8) -> Result<(), VizError
 /// device named like one would play the built-in synth or the virtual
 /// output, Task 11 review m5), and one
 /// [`crate::host::midi_destination_ports`] lists.
-fn check_new_port(port: &str) -> Result<(), VizError> {
+pub(crate) fn check_new_port(port: &str) -> Result<(), VizError> {
     if port == core_model::mixer::BUILTIN_SYNTH_REF
         || port == core_engine::schedule::targets::VIRTUAL_OUT_REF
     {
@@ -3908,7 +3908,7 @@ fn check_new_port(port: &str) -> Result<(), VizError> {
 
 /// The destination editor's refusal of a destination whose port and
 /// channel it does not edit (R4).
-fn not_external_midi(name: &str) -> VizError {
+pub(crate) fn not_external_midi(name: &str) -> VizError {
     crate::events::bad(&format!(
         "{name:?} is not an external MIDI destination; only its name can be changed"
     ))

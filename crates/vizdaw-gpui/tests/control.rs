@@ -3126,47 +3126,30 @@ fn state_get_input_and_the_meters_both_see_a_scripted_peak(cx: &mut TestAppConte
 /// `invalid_params`; an input change while a pass records is `busy`.
 #[gpui::test]
 fn lane_set_input_and_monitor_over_the_channel(cx: &mut TestAppContext) {
-    use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneInputRow, MonitorModeRow};
     let s = setup(cx, armed_fake());
     ok(call(&s, cx, "app.new_demo", json!({})));
-    let r = ok(run_id(
+    // The model edit is the translator table's (gap slice Task 13), which
+    // `translate_routing` checks value by value: the channel forwards the
+    // command and its arguments.
+    ok(run_id(
         &s,
         cx,
         "lane.set_input",
         json!({"seq": 3, "lane": 31, "kind": "midi", "port": "Keys", "midi_channel": 2}),
     ));
-    assert_eq!(r["undo"], "Set Track Input", "{r}");
-    assert_eq!(
-        s.fake.edits().last(),
-        Some(&EditCommand::Lane {
-            edit: LaneEdit::SetInput {
-                seq: 3,
-                lane: 31,
-                input: Some(LaneInputRow::Midi {
-                    port: Some("Keys".into()),
-                    channel: Some(1)
-                })
-            }
-        })
-    );
-    let r = ok(run_id(
+    ok(run_id(
         &s,
         cx,
         "lane.set_monitor",
         json!({"seq": 3, "lane": 30, "mode": "input"}),
     ));
-    assert_eq!(r["undo"], "Set Track Monitor", "{r}");
+    let made = s.fake.translated_run();
     assert_eq!(
-        s.fake.edits().last(),
-        Some(&EditCommand::Lane {
-            edit: LaneEdit::SetMonitor {
-                seq: 3,
-                lane: 30,
-                monitor: MonitorModeRow::Input
-            }
-        })
+        made.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["lane.set_input", "lane.set_monitor"]
     );
-    let edits = s.fake.edits().len();
+    assert!(s.fake.edits().is_empty(), "no edit of the app's own");
+    let edits = s.fake.translated_run().len();
     for params in [
         json!({"seq": 3, "lane": 30, "kind": "video"}),
         json!({"seq": 3, "lane": 30, "kind": "audio", "channel": 0}),
@@ -3190,7 +3173,7 @@ fn lane_set_input_and_monitor_over_the_channel(cx: &mut TestAppContext) {
         .0,
         ErrorCode::InvalidParams
     );
-    assert_eq!(s.fake.edits().len(), edits);
+    assert_eq!(s.fake.translated_run().len(), edits);
     // While a scripted pass records, the core refuses an input change.
     ok(run_id(&s, cx, "transport.record", json!({})));
     assert_eq!(
@@ -3205,7 +3188,7 @@ fn lane_set_input_and_monitor_over_the_channel(cx: &mut TestAppContext) {
             vizdaw_ffi::session::RECORDING_LANES.to_owned()
         )
     );
-    assert_eq!(s.fake.edits().len(), edits);
+    assert_eq!(s.fake.translated_run().len(), edits);
     ok(run_id(&s, cx, "transport.record", json!({})));
     no_alert(&s, cx);
 }

@@ -10,7 +10,7 @@ use crate::document::{DestKind, Document};
 use crate::event::{Event, EventBody, FadeShape};
 use crate::groups::{heard_db, vca_muted, vca_offset_db};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId, StripId, VcaId};
-use crate::lane::{Lane, QuantizeSpec};
+use crate::lane::{InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec};
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
 use crate::sequence::{Marker, Sequence};
 use crate::shape::SegmentShape;
@@ -340,6 +340,56 @@ fn dest_name(doc: &Document, d: Option<DestId>) -> String {
     }
 }
 
+/// A track's input as the list shows it: "none", "In 1", "In 1-2" (with
+/// "(return of <synth>)" for a synth's return) or "MIDI from <port>, ch 3".
+fn input_name(doc: &Document, input: Option<&LaneInput>) -> String {
+    match input {
+        None => "none".into(),
+        Some(LaneInput::Audio {
+            channels,
+            return_of,
+        }) => {
+            let first = channels.first();
+            let mut text = match channels {
+                InputChannels::Mono(_) => format!("In {}", u32::from(first) + 1),
+                InputChannels::Stereo(_) => {
+                    format!("In {}-{}", u32::from(first) + 1, u32::from(first) + 2)
+                }
+            };
+            if return_of.is_some() {
+                text.push_str(&format!(" (return of {})", dest_name(doc, *return_of)));
+            }
+            text
+        }
+        Some(LaneInput::Midi { port, channel }) => format!(
+            "MIDI from {}, {}",
+            port.as_deref()
+                .map_or_else(|| "any source".to_string(), shown_name),
+            channel.map_or_else(|| "any channel".to_string(), |c| format!("ch {}", c + 1))
+        ),
+    }
+}
+
+/// A monitor mode as the list shows it.
+fn monitor_name(m: MonitorMode) -> &'static str {
+    match m {
+        MonitorMode::Auto => "auto",
+        MonitorMode::Input => "input",
+        MonitorMode::Off => "off",
+    }
+}
+
+/// Whether Track Synth set up a lane to record the synth `lane` plays:
+/// `after` has one recording its return and `before` had none (gap slice
+/// Task 13).
+fn tracks_its_synth(before: &Sequence, after: &Sequence, old: &Lane, new: &Lane) -> bool {
+    new.midi_dest.is_some_and(|d| {
+        old.midi_dest == Some(d)
+            && before.return_lane(d, Some(new.id)).is_none()
+            && after.return_lane(d, Some(new.id)).is_some()
+    })
+}
+
 /// A play quantize's name (gap slice Task 6): "off" for none, a plain
 /// full-strength grid by its name, anything else "custom".
 fn quantize_name(q: Option<&QuantizeSpec>) -> String {
@@ -468,6 +518,38 @@ fn tracks(
                 "play shift {} → {} ticks",
                 old.play_shift.0, l.play_shift.0
             ));
+        }
+        // What the track records and hears (gap slice Task 13); none of
+        // it takes work away.
+        if old.input != l.input {
+            parts.push(format!(
+                "input {} → {}",
+                input_name(docs.0, old.input.as_ref()),
+                input_name(docs.1, l.input.as_ref())
+            ));
+        }
+        if old.monitor != l.monitor {
+            parts.push(format!(
+                "monitor {} → {}",
+                monitor_name(old.monitor),
+                monitor_name(l.monitor)
+            ));
+        }
+        if old.input_fx != l.input_fx {
+            parts.push("input effects changed".into());
+        }
+        if old.mpe != l.mpe {
+            parts.push(
+                match (old.mpe, l.mpe) {
+                    (None, Some(_)) => "MPE on",
+                    (Some(_), None) => "MPE off",
+                    _ => "MPE changed",
+                }
+                .into(),
+            );
+        }
+        if tracks_its_synth(before, after, old, l) {
+            parts.push("tracks its synth".into());
         }
         if !parts.is_empty() {
             // Gap slice spec §5.3: adding, moving and changing on
@@ -767,10 +849,90 @@ fn changed_controllers(before: &Lane, after: &Lane) -> Vec<String> {
 /// Whether `item` is about a sequence-level thing, which carries no owner
 /// flag and so always asks (gap slice spec §12 C4): any marker item, a
 /// "Marker … added" the pairing found included, and any sequence item
-/// but a new sequence, which is an add (§12 C3).
+/// but a new sequence, which is an add (§12 C3). A destination is
+/// song-wide too, and every item of one asks, a new one included (gap
+/// slice Task 13; only `destinations` makes a thing that starts so).
 pub fn sequence_level(item: &ChangeItem) -> bool {
     item.thing.starts_with("Marker ")
         || (item.thing.starts_with("Sequence ") && item.change != "added")
+        || item.thing.starts_with(DESTINATION_PREFIX)
+}
+
+/// What every destination item's thing starts with.
+const DESTINATION_PREFIX: &str = "Destination \"";
+
+fn destination(name: &str) -> String {
+    format!("{DESTINATION_PREFIX}{}\"", shown_name(name))
+}
+
+/// A millisecond count as the list shows it: "12", "12.5".
+fn ms(v: f32) -> String {
+    format!("{v}")
+}
+
+/// A MIDI mix controller as the list shows it: "none" or 0 to 127.
+fn controller(v: Option<u8>) -> String {
+    v.map_or_else(|| "none".into(), |v| v.to_string())
+}
+
+/// The destinations (gap slice Task 13) that are external MIDI endpoints
+/// or whose MPE output changed: a new one "added"; one present before
+/// and after with its return latency, MIDI mix, MPE output, or name,
+/// port and channel changed. The Built-in Synth's sound is the
+/// "Built-in Synth" item's ([`synth_sounds`]), and a plug-in instrument
+/// comes with its strip's items. Every destination is song-wide, so no
+/// item is Co-Producer's alone.
+fn destinations(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
+    for (id, new) in after.instruments().iter() {
+        let Some(old) = before.instruments().get(id) else {
+            if new.kind.is_external() {
+                out.push(item(destination(&new.name), "added".into()));
+            }
+            continue;
+        };
+        let mut parts = Vec::new();
+        if old.kind.is_external()
+            && new.kind.is_external()
+            && (old.name != new.name || old.kind != new.kind)
+        {
+            parts.push("edited".to_string());
+        }
+        if old.return_latency_ms != new.return_latency_ms {
+            parts.push(format!(
+                "return latency {} ms → {} ms",
+                ms(old.return_latency_ms),
+                ms(new.return_latency_ms)
+            ));
+        }
+        if old.midi_mix.volume != new.midi_mix.volume {
+            parts.push(format!(
+                "MIDI mix volume {} → {}",
+                controller(old.midi_mix.volume),
+                controller(new.midi_mix.volume)
+            ));
+        }
+        if old.midi_mix.pan != new.midi_mix.pan {
+            parts.push(format!(
+                "MIDI mix pan {} → {}",
+                controller(old.midi_mix.pan),
+                controller(new.midi_mix.pan)
+            ));
+        }
+        if old.midi_mix.mute != new.midi_mix.mute {
+            let on = |m: bool| if m { "on" } else { "off" };
+            parts.push(format!(
+                "MIDI mix mute {} → {}",
+                on(old.midi_mix.mute),
+                on(new.midi_mix.mute)
+            ));
+        }
+        if old.mpe != new.mpe && !new.kind.is_builtin_synth() {
+            parts.push("MPE changed".into());
+        }
+        if !parts.is_empty() {
+            out.push(item(destination(&old.name), parts.join(", ")));
+        }
+    }
 }
 
 fn marker(i: usize, m: &Marker) -> String {
@@ -1971,7 +2133,12 @@ fn automation_parts(
 /// and removed by kind after the note changes (`8 controller points added
 /// (CC 1)`, gap slice Task 8); a Built-in Synth
 /// whose sound changed is one "Built-in Synth" / "sound Piano → Pad" item
-/// after the strips (plan 8e Task 6b).
+/// after the strips (plan 8e Task 6b). A track's item also lists its input,
+/// monitor, input effects and MPE (`input In 1 → In 2`, `monitor off →
+/// input`, `input effects changed`, `MPE on`, `tracks its synth`), and an
+/// external MIDI destination is an item of its own (`Destination "Synth"`:
+/// `added`, `edited`, `return latency 0 ms → 12 ms`, `MIDI mix volume 100
+/// → 90`, `MPE changed`) after the Built-in Synth's (gap slice Task 13).
 pub fn describe(before: &Document, after: &Document) -> Vec<ChangeItem> {
     describe_with(before, after, &|_, _| None)
 }
@@ -1989,6 +2156,7 @@ pub fn describe_with(before: &Document, after: &Document, params: ParamLookup) -
     groups(before, after, &mut out);
     vcas(before, after, &mut automation, &mut out);
     synth_sounds(before, after, &mut out);
+    destinations(before, after, &mut out);
     if out.is_empty() {
         out.push(item("The song".into(), "other changes".into()));
     }

@@ -51,7 +51,12 @@ use std::path::{Component, Path, PathBuf};
 /// `transport.remove_meter` and `marker.move`); gap slice Task 12 adds the
 /// drum rows (`drum.add_row`, `drum.rename_row`, `drum.split_row` and
 /// `drum.remove_row`) and the takes (`track.choose_take`,
-/// `track.rename_take` and `track.delete_take`).
+/// `track.rename_take` and `track.delete_take`); gap slice Task 13 adds the
+/// lane inputs (`lane.set_input`, `lane.set_monitor`,
+/// `lane.set_input_fx`, `lane.set_mpe` and `lane.track_synth`) and the
+/// destinations (`destination.set_return_latency`,
+/// `destination.set_midi_mix`, `destination.set_mpe`,
+/// `destination.add_midi` and `destination.edit_midi`).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -136,6 +141,16 @@ pub const TRANSLATED: &[&str] = &[
     "track.choose_take",
     "track.rename_take",
     "track.delete_take",
+    "lane.set_input",
+    "lane.set_monitor",
+    "lane.set_input_fx",
+    "lane.set_mpe",
+    "lane.track_synth",
+    "destination.set_return_latency",
+    "destination.set_midi_mix",
+    "destination.set_mpe",
+    "destination.add_midi",
+    "destination.edit_midi",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -264,16 +279,6 @@ pub const PENDING: &[&str] = &[
     "region.remove_fades",
     "region.crossfade",
     "region.remove_crossfade",
-    "lane.set_input",
-    "lane.set_monitor",
-    "lane.set_input_fx",
-    "lane.set_mpe",
-    "lane.track_synth",
-    "destination.set_return_latency",
-    "destination.set_midi_mix",
-    "destination.set_mpe",
-    "destination.add_midi",
-    "destination.edit_midi",
     "automation.set_mode",
 ];
 
@@ -307,6 +312,10 @@ const SEQ: &[&str] = &["seq"];
 const DRUM_ROW: &[&str] = &["seq", "lane", "row"];
 const DRUM_ROW_MESSAGE: &str = "name the drum row's `seq`, `lane` and `row`";
 const TAKE: &[&str] = &["seq", "lane", "take"];
+const DEST: &[&str] = &["dest"];
+const DEST_MESSAGE: &str = "name the destination's `dest`";
+const NEW_DEST: &[&str] = &["name", "port"];
+const NEW_DEST_MESSAGE: &str = "name the new destination's `name` and `port`";
 const TAKE_MESSAGE: &str = "name the take's `seq`, `lane` and `take`";
 
 /// Every planned command's required targets ([`admit_planned`]).
@@ -506,6 +515,57 @@ pub const TARGETS: &[Target] = &[
         id: "track.delete_take",
         params: TAKE,
         message: TAKE_MESSAGE,
+    },
+    // Gap slice Task 13: the lane inputs and the destinations.
+    Target {
+        id: "lane.set_input",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_monitor",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_input_fx",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.set_mpe",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "lane.track_synth",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "destination.set_return_latency",
+        params: DEST,
+        message: DEST_MESSAGE,
+    },
+    Target {
+        id: "destination.set_midi_mix",
+        params: DEST,
+        message: DEST_MESSAGE,
+    },
+    Target {
+        id: "destination.set_mpe",
+        params: DEST,
+        message: DEST_MESSAGE,
+    },
+    Target {
+        id: "destination.edit_midi",
+        params: DEST,
+        message: DEST_MESSAGE,
+    },
+    Target {
+        id: "destination.add_midi",
+        params: NEW_DEST,
+        message: NEW_DEST_MESSAGE,
     },
 ];
 

@@ -16,7 +16,7 @@ use crate::host;
 use crate::snapshot::DocSnapshot;
 use crate::translate;
 use core_control::registry::{self, GROUP_IDS, MIXER_IDS};
-use core_model::command::Command;
+use core_model::command::{Command, LaneCmd};
 use core_model::diff::shown_name;
 use core_model::selection::ViewFilter;
 
@@ -138,12 +138,34 @@ impl Session {
             if cmds.iter().any(crate::edit::retries_input_cmd) {
                 host::clear_input_failure_of(self.id);
             }
+            // The user's own MPE setting wins over a controller's MCM
+            // still waiting to be written back, as `Session::edit` has it.
+            for c in &cmds {
+                if let Command::Lane(LaneCmd::SetMpe { lane, .. }) = c {
+                    for (l, cfg) in host::take_mpe_reports(self.id) {
+                        inner.mpe_owed.insert(l, cfg);
+                    }
+                    inner.mpe_owed.remove(lane);
+                }
+            }
             inner.reload_host(self.id);
             self.mark(&mut inner);
             self.release_vanished(&mut inner);
             self.resync_plugin_automation(&mut inner, Some(&before));
             self.send_mix_changes(&mut inner, &before);
-            inner.snapshot_with(notes)
+            let snapshot = inner.snapshot_with(notes)?;
+            drop(inner);
+            // A track's input or monitor claims the engine, as
+            // `Session::edit` has it (plan 5d-1 Ruling 16).
+            for seq in cmds.iter().filter_map(|c| match c {
+                Command::Lane(LaneCmd::SetInput { seq, .. } | LaneCmd::SetMonitor { seq, .. }) => {
+                    Some(*seq)
+                }
+                _ => None,
+            }) {
+                self.claim_for_input(seq);
+            }
+            Ok(snapshot)
         })
     }
 }
@@ -155,6 +177,33 @@ impl Session {
     /// [`crate::co_producer_fixture`]).
     pub(crate) fn make_scratch_root(&self) -> Result<(), VizError> {
         crate::media::make_scratch_root(self.id).map(|_| ())
+    }
+
+    /// Adds an external MIDI destination playing `port` on `channel` (0 to
+    /// 15) without asking the host which ports exist, so the fixture song
+    /// has one whatever the machine's MIDI is; its ID.
+    #[doc(hidden)]
+    pub fn debug_add_external_destination(
+        &self,
+        name: String,
+        port: String,
+        channel: u8,
+    ) -> Result<u64, VizError> {
+        ffi_guard(|| {
+            let id = self.lock_inner().doc().counters().dest;
+            self.execute(Command::Routing(
+                core_model::command::RoutingCmd::AddDestination {
+                    name,
+                    kind: core_model::document::DestKind::MidiEndpoint {
+                        endpoint_ref: port,
+                        group: 0,
+                        channel,
+                    },
+                    default_patch: None,
+                },
+            ))?;
+            Ok(id)
+        })
     }
 
     /// The document `plan` would leave, as `debug_document_json` writes

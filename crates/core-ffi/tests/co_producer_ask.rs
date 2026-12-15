@@ -571,3 +571,152 @@ fn own_rows_and_takes_change_freely_and_removals_ask() {
     );
     assert!(asks_all(&p), "{p:?}");
 }
+
+/// Lists the fake synth's MIDI port for a test, and takes it away again.
+struct FakeSynth;
+
+impl FakeSynth {
+    fn listed() -> Self {
+        vizdaw_ffi::host::set_fake_synth(Some(0.0));
+        FakeSynth
+    }
+}
+
+impl Drop for FakeSynth {
+    fn drop(&mut self) {
+        vizdaw_ffi::host::set_fake_synth(None);
+    }
+}
+
+/// Gap slice Task 13: a destination is song-wide, so every one of its
+/// items asks in its own right, a new one ("added") included.
+#[test]
+fn destination_edits_always_ask() {
+    let _g = serial();
+    let _synth = FakeSynth::listed();
+    let (s, fx) = fixture();
+    let ext = || int("dest", fx.ext_dest);
+    let port = core_engine::offline::FAKE_SYNTH_PORT;
+    let thing = "Destination \"Hardware Synth\"";
+    for (id, args, change) in [
+        (
+            "destination.set_return_latency",
+            vec![ext(), text("ms", "12")],
+            "return latency 0 ms → 12 ms",
+        ),
+        (
+            "destination.set_midi_mix",
+            vec![ext(), int("volume", 90)],
+            "MIDI mix volume none → 90",
+        ),
+        (
+            "destination.set_midi_mix",
+            vec![ext(), int("pan", 20), flag("mute", true)],
+            "MIDI mix pan none → 20, MIDI mix mute off → on",
+        ),
+        (
+            "destination.set_mpe",
+            vec![ext(), text("zone", "lower")],
+            "MPE changed",
+        ),
+        (
+            "destination.edit_midi",
+            vec![
+                ext(),
+                text("name", "Hardware Synth"),
+                text("port", port),
+                int("channel", 4),
+            ],
+            "edited",
+        ),
+    ] {
+        let p = preview(&s, planned(id, args));
+        assert!(asks_all(&p), "{id}: {p:?}");
+        assert_eq!(p.items.len(), 1, "{id}: {p:?}");
+        assert_eq!(
+            (p.items[0].thing.as_str(), p.items[0].change.as_str()),
+            (thing, change),
+            "{id}"
+        );
+    }
+    // A new destination is an add, and still asks.
+    let p = preview(
+        &s,
+        planned(
+            "destination.add_midi",
+            vec![text("name", "Second Synth"), text("port", port)],
+        ),
+    );
+    assert!(asks_all(&p), "{p:?}");
+    assert_eq!(p.items.len(), 1, "{p:?}");
+    assert_eq!(
+        (p.items[0].thing.as_str(), p.items[0].change.as_str()),
+        ("Destination \"Second Synth\"", "added")
+    );
+}
+
+/// Gap slice Task 13: a track's input, monitor, input effects, MPE and
+/// Track Synth follow the track's owner: Co-Producer's own need no yes,
+/// the composer's ask.
+#[test]
+fn own_lane_input_settings_need_no_yes() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let chain = r#"[{"kind": {"transpose": {"semitones": 12}}}]"#;
+    let on = |lane: u64, id: &'static str, more: Vec<vizdaw_ffi::control::ControlArg>| {
+        let mut args = vec![int("seq", fx.seq), int("lane", lane)];
+        args.extend(more);
+        planned(id, args)
+    };
+    let settings = |lane: u64| {
+        vec![
+            on(
+                lane,
+                "lane.set_input",
+                vec![text("kind", "audio"), int("channel", 2)],
+            ),
+            on(lane, "lane.set_monitor", vec![text("mode", "off")]),
+            on(lane, "lane.set_input_fx", vec![text("chain", chain)]),
+            on(lane, "lane.set_mpe", vec![text("zone", "lower")]),
+        ]
+    };
+    let words = [
+        "input In 1 → In 2",
+        "monitor auto → off",
+        "input effects changed",
+        "MPE on",
+    ];
+    // The audio track takes an audio input; the MIDI ones the others.
+    let own_audio = on(
+        fx.own_audio,
+        "lane.set_input",
+        vec![text("kind", "audio"), int("channel", 2)],
+    );
+    let p = preview(&s, own_audio);
+    assert!(!p.needs_yes, "{p:?}");
+    assert_eq!(p.items[0].change, words[0]);
+    for (i, plan) in settings(fx.own_midi).into_iter().enumerate().skip(1) {
+        let p = preview(&s, plan);
+        assert!(!p.needs_yes, "{p:?}");
+        assert_eq!(p.items.len(), 1, "{p:?}");
+        assert_eq!(p.items[0].change, words[i]);
+        assert!(!p.items[0].composers_work);
+    }
+    for plan in settings(fx.composers_midi)
+        .into_iter()
+        .chain(settings(fx.composers_audio))
+    {
+        let p = preview(&s, plan);
+        assert!(asks_all(&p), "{p:?}");
+    }
+    // Track Synth on Co-Producer's own MIDI track sets up an audio track
+    // of its own; no yes.
+    let p = preview(&s, on(fx.own_synth_midi, "lane.track_synth", vec![]));
+    assert!(!p.needs_yes, "{p:?}");
+    assert!(
+        p.items
+            .iter()
+            .any(|i| i.change.contains("tracks its synth")),
+        "{p:?}"
+    );
+}

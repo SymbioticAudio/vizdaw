@@ -17,6 +17,7 @@ pub(crate) mod content;
 pub(crate) mod lanes;
 pub(crate) mod midi;
 pub(crate) mod regions;
+pub(crate) mod routing;
 pub(crate) mod sequences;
 
 use crate::error::VizError;
@@ -167,6 +168,19 @@ pub const TABLE: &[Entry] = &[
     entry_of("track.choose_take", content::take),
     entry_of("track.rename_take", content::take),
     entry_of("track.delete_take", content::take),
+    entry_of("lane.set_input", routing::set_input),
+    entry_of("lane.set_monitor", routing::set_monitor),
+    entry_of("lane.set_input_fx", routing::set_input_fx),
+    entry_of("lane.set_mpe", routing::set_lane_mpe),
+    entry_of("lane.track_synth", routing::track_synth),
+    entry_of(
+        "destination.set_return_latency",
+        routing::set_return_latency,
+    ),
+    entry_of("destination.set_midi_mix", routing::set_midi_mix),
+    entry_of("destination.set_mpe", routing::set_destination_mpe),
+    entry_of("destination.add_midi", routing::add_midi),
+    entry_of("destination.edit_midi", routing::edit_midi),
 ];
 
 /// The table's row for `id`.
@@ -196,6 +210,11 @@ pub fn step_label(doc: &Document, id: &str, cmds: &[Command]) -> String {
     }
     if id == "destination.set_sound" {
         return SET_BUILTIN_SOUND.to_string();
+    }
+    // The destination editor's one step, whichever of its commands comes
+    // first (a rename, then the port and channel).
+    if id == "destination.edit_midi" {
+        return "Edit Destination".to_string();
     }
     cmds.first()
         .map(|c| c.label(doc).to_string())
