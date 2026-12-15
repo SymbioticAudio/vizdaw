@@ -62,6 +62,18 @@ pub struct Fixture {
     /// The demo's "Groove", the composer's, used twice in `seq` (gap
     /// slice Task 10: a sequence deleted with its references).
     pub referenced_seq: u64,
+    /// Co-Producer's drum track, with two rows, "Kick" and "Snare" (gap
+    /// slice Task 12).
+    pub own_drum: u64,
+    /// Its first row, "Kick".
+    pub own_drum_row: u64,
+    /// Co-Producer's instrument track with two takes (gap slice Task 12):
+    /// "Take 1", empty, then "Take 2", which plays and holds 4 notes.
+    pub own_takes: u64,
+    /// "Take 1".
+    pub own_first_take: u64,
+    /// "Take 2", the playing one.
+    pub own_take: u64,
 }
 
 /// A fixture's MIDI file, deleted when dropped.
@@ -404,6 +416,58 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         ],
     )?;
     let own_audio_2 = new_track(&s, seq, TrackKindRow::Audio)?;
+    // Gap slice Task 12: a drum track with two rows, and a track with two
+    // takes, the second playing and holding the notes.
+    let own_drum = new_track(&s, seq, TrackKindRow::Instrument)?;
+    let drum = |edit| EditCommand::Drum { edit };
+    s.edit(
+        drum(crate::drum::DrumEdit::MarkLane {
+            seq,
+            lane: own_drum,
+            drum: true,
+        }),
+        None,
+    )?;
+    for (name, note) in [("Kick", 36), ("Snare", 38)] {
+        s.edit(
+            drum(crate::drum::DrumEdit::AddRow {
+                seq,
+                lane: own_drum,
+                name: name.into(),
+                note,
+                dest: None,
+            }),
+            None,
+        )?;
+    }
+    let own_drum_row = s
+        .drum_lanes(seq)?
+        .into_iter()
+        .find(|l| l.lane == own_drum)
+        .and_then(|l| l.rows.first().map(|r| r.id))
+        .ok_or_else(|| bad("the fixture's drum row was not made"))?;
+    let own_takes = new_track(&s, seq, TrackKindRow::Instrument)?;
+    s.edit(
+        EditCommand::Lane {
+            edit: crate::edit::LaneEdit::AddTake {
+                seq,
+                lane: own_takes,
+                name: "Take 2".into(),
+            },
+        },
+        None,
+    )?;
+    add_notes(&s, seq, own_takes)?;
+    let take_ids: Vec<u64> = s
+        .lanes(seq)?
+        .into_iter()
+        .find(|l| l.id == own_takes)
+        .map(|l| l.takes.iter().map(|t| t.id).collect())
+        .unwrap_or_default();
+    let (own_first_take, own_take) = match take_ids.as_slice() {
+        [first, second] => (*first, *second),
+        _ => return Err(bad("the fixture's track has no two takes")),
+    };
     s.co_producer_leave();
     s.co_producer_end()?;
     // An empty request's copy stores the running inserts' states, as
@@ -441,6 +505,11 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             midi_file,
             midi_file_guard,
             referenced_seq,
+            own_drum,
+            own_drum_row,
+            own_takes,
+            own_first_take,
+            own_take,
         },
     ))
 }
@@ -460,6 +529,12 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
     let fader = format!("fader:{}", fx.own_bus);
     let region = int("event", fx.own_region);
     let one = |id: &'static str, args: Vec<ControlArg>| (id, vec![planned(id, args)]);
+    let drum_row = vec![
+        seq.clone(),
+        int("lane", fx.own_drum),
+        int("row", fx.own_drum_row),
+    ];
+    let take = |t: u64| vec![seq.clone(), int("lane", fx.own_takes), int("take", t)];
     vec![
         one("track.rename", {
             let mut a = track(fx.own_midi);
@@ -802,5 +877,28 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             "marker.move",
             vec![seq.clone(), int("index", 1), int("tick", 32 * Q as u64)],
         ),
+        one(
+            "drum.add_row",
+            vec![
+                seq.clone(),
+                int("lane", fx.own_drum),
+                text("name", "Hat"),
+                int("pitch", 42),
+            ],
+        ),
+        one("drum.rename_row", {
+            let mut a = drum_row.clone();
+            a.push(text("name", "Kick 2"));
+            a
+        }),
+        one("drum.split_row", drum_row.clone()),
+        one("drum.remove_row", drum_row),
+        one("track.choose_take", take(fx.own_first_take)),
+        one("track.rename_take", {
+            let mut a = take(fx.own_take);
+            a.push(text("name", "Best"));
+            a
+        }),
+        one("track.delete_take", take(fx.own_take)),
     ]
 }

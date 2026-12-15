@@ -211,7 +211,13 @@ pub fn run(
         .map(|t| t.name.clone())
         .unwrap_or_default();
     let answer = name.clone().unwrap_or(before);
-    let ran = execute(id, doc, seq, row.id, take, name)?;
+    // The explicit form (`seq`, `lane` and `take` given) builds through
+    // the translator table, as Co-Producer's preview does.
+    let ran = if crate::translated_commands::names_targets(id, args) {
+        crate::translated_commands::explicit(id, args, doc)?
+    } else {
+        execute(id, doc, seq, row.id, take, name)?
+    };
     Ok(Ran {
         status: Some(answer),
         ..ran

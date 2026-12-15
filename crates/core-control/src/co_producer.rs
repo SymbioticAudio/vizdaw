@@ -48,7 +48,10 @@ use std::path::{Component, Path, PathBuf};
 /// `sequence.set_comment` and `sequence.set_key_slot`); gap slice Task 11
 /// adds the tempo, meter and marker edits (`transport.set_tempo`,
 /// `transport.set_meter`, `transport.remove_tempo`,
-/// `transport.remove_meter` and `marker.move`).
+/// `transport.remove_meter` and `marker.move`); gap slice Task 12 adds the
+/// drum rows (`drum.add_row`, `drum.rename_row`, `drum.split_row` and
+/// `drum.remove_row`) and the takes (`track.choose_take`,
+/// `track.rename_take` and `track.delete_take`).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -126,6 +129,13 @@ pub const TRANSLATED: &[&str] = &[
     "transport.remove_tempo",
     "transport.remove_meter",
     "marker.move",
+    "drum.add_row",
+    "drum.rename_row",
+    "drum.split_row",
+    "drum.remove_row",
+    "track.choose_take",
+    "track.rename_take",
+    "track.delete_take",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -250,9 +260,6 @@ pub const PENDING: &[&str] = &[
     "media.relink",
     "media.rename",
     "sequence.make_reference",
-    "drum.add_row",
-    "drum.split_row",
-    "drum.remove_row",
     "region.normalize",
     "region.remove_fades",
     "region.crossfade",
@@ -267,9 +274,6 @@ pub const PENDING: &[&str] = &[
     "destination.set_mpe",
     "destination.add_midi",
     "destination.edit_midi",
-    "track.choose_take",
-    "track.rename_take",
-    "track.delete_take",
     "automation.set_mode",
 ];
 
@@ -300,6 +304,10 @@ const REGION_MESSAGE: &str = "name the region's `event`";
 const REGION_AT: &[&str] = &["event", "tick"];
 const REGION_AT_MESSAGE: &str = "name the region's `event` and the `tick`";
 const SEQ: &[&str] = &["seq"];
+const DRUM_ROW: &[&str] = &["seq", "lane", "row"];
+const DRUM_ROW_MESSAGE: &str = "name the drum row's `seq`, `lane` and `row`";
+const TAKE: &[&str] = &["seq", "lane", "take"];
+const TAKE_MESSAGE: &str = "name the take's `seq`, `lane` and `take`";
 
 /// Every planned command's required targets ([`admit_planned`]).
 pub const TARGETS: &[Target] = &[
@@ -461,6 +469,43 @@ pub const TARGETS: &[Target] = &[
         id: "sequence.set_key_slot",
         params: SEQ,
         message: SEQ_MESSAGE,
+    },
+    // Gap slice Task 12: the drum rows and takes, on named targets, not
+    // the grid's selected row or the composer's selected track.
+    Target {
+        id: "drum.add_row",
+        params: TRACK,
+        message: TRACK_MESSAGE,
+    },
+    Target {
+        id: "drum.rename_row",
+        params: DRUM_ROW,
+        message: DRUM_ROW_MESSAGE,
+    },
+    Target {
+        id: "drum.split_row",
+        params: DRUM_ROW,
+        message: DRUM_ROW_MESSAGE,
+    },
+    Target {
+        id: "drum.remove_row",
+        params: DRUM_ROW,
+        message: DRUM_ROW_MESSAGE,
+    },
+    Target {
+        id: "track.choose_take",
+        params: TAKE,
+        message: TAKE_MESSAGE,
+    },
+    Target {
+        id: "track.rename_take",
+        params: TAKE,
+        message: TAKE_MESSAGE,
+    },
+    Target {
+        id: "track.delete_take",
+        params: TAKE,
+        message: TAKE_MESSAGE,
     },
 ];
 

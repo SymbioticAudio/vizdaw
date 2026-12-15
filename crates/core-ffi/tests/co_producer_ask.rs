@@ -487,3 +487,87 @@ fn a_same_tracks_copy_of_the_composers_tracks_is_the_composers() {
     let p = preview(&s, flags(made.id, own.id, Some(true), None));
     assert!(!p.needs_yes, "{p:?}");
 }
+
+/// Gap slice Task 12: adding, renaming and choosing on Co-Producer's own
+/// drum rows and takes need no yes; removing a row or a take asks, and so
+/// does splitting a row (accepted, pre-flight F8: the row leaves the
+/// drum track, which reads as a removal; backlog: own to own moves need no
+/// yes). The composer's own tracks always ask.
+#[test]
+fn own_rows_and_takes_change_freely_and_removals_ask() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let row = vec![int("row", fx.own_drum_row)];
+    let on_drum = |more: Vec<vizdaw_ffi::control::ControlArg>| {
+        let mut args = vec![int("seq", fx.seq), int("lane", fx.own_drum)];
+        args.extend(more);
+        args
+    };
+    let on_takes = |take: u64, more: Vec<vizdaw_ffi::control::ControlArg>| {
+        let mut args = vec![
+            int("seq", fx.seq),
+            int("lane", fx.own_takes),
+            int("take", take),
+        ];
+        args.extend(more);
+        args
+    };
+    for (id, args) in [
+        (
+            "drum.add_row",
+            on_drum(vec![text("name", "Hat"), int("pitch", 42)]),
+        ),
+        ("drum.rename_row", {
+            let mut a = row.clone();
+            a.push(text("name", "Kick 2"));
+            on_drum(a)
+        }),
+        ("track.choose_take", on_takes(fx.own_first_take, vec![])),
+        (
+            "track.rename_take",
+            on_takes(fx.own_take, vec![text("name", "Best")]),
+        ),
+    ] {
+        let p = preview(&s, planned(id, args));
+        assert!(!p.needs_yes, "{id}: {p:?}");
+        assert!(p.items.iter().all(|i| !i.composers_work), "{id}: {p:?}");
+    }
+    for (id, args) in [
+        ("drum.remove_row", on_drum(row.clone())),
+        ("track.delete_take", on_takes(fx.own_take, vec![])),
+        // Accepted (F8): the row leaves the drum track.
+        ("drum.split_row", on_drum(row.clone())),
+    ] {
+        let p = preview(&s, planned(id, args));
+        assert!(p.needs_yes, "{id}: {p:?}");
+    }
+    // On the composer's tracks they ask: choosing a take there.
+    let lane = fx.composers_midi;
+    s.edit(
+        vizdaw_ffi::edit::EditCommand::Lane {
+            edit: vizdaw_ffi::edit::LaneEdit::AddTake {
+                seq: fx.seq,
+                lane,
+                name: "Take 2".into(),
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let t = s
+        .lanes(fx.seq)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.id == lane)
+        .unwrap()
+        .takes;
+    let first = t.first().unwrap().id;
+    let p = preview(
+        &s,
+        planned(
+            "track.choose_take",
+            vec![int("seq", fx.seq), int("lane", lane), int("take", first)],
+        ),
+    );
+    assert!(asks_all(&p), "{p:?}");
+}

@@ -247,3 +247,35 @@ fn the_drum_menu_acts_on_the_grid_last_pressed_in() {
     let e = commands::run("drum.remove_row", &[], &mut m).unwrap_err();
     assert_eq!(e.message, NO_GRID);
 }
+
+/// Gap slice Task 12: with every target named the Drum commands build
+/// through the translator table, on the named track and not the grid's
+/// (no grid is open here); `drum.rename_row` has no menu form.
+#[test]
+fn the_explicit_forms_run_through_the_table() {
+    let (f, mut m) = new();
+    let int = |n: &str, v: i64| (n.to_string(), ArgValue::Int(v));
+    let track = vec![int("seq", 3), int("lane", 40)];
+    let row = [track.clone(), vec![int("row", 7)]].concat();
+    let rename = [
+        row.clone(),
+        vec![("name".into(), ArgValue::Text("Kick 2".into()))],
+    ]
+    .concat();
+    for (id, args) in [
+        ("drum.add_row", track),
+        ("drum.split_row", row.clone()),
+        ("drum.remove_row", row),
+        ("drum.rename_row", rename),
+    ] {
+        f.clear_calls();
+        let ran = commands::run(id, &args, &mut m);
+        assert!(ran.is_ok(), "{id}: {ran:?}");
+        assert_eq!(f.calls(), vec![format!("run_translated({id})")], "{id}");
+    }
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+    // The menu form still needs the grid.
+    let err = commands::run("drum.add_row", &[], &mut m).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unavailable);
+    assert_eq!(err.message, NO_GRID);
+}

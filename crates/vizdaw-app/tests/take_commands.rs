@@ -361,3 +361,42 @@ fn the_take_commands_act_on_their_own_document() {
     );
     assert!(fb.edits().is_empty());
 }
+
+/// Gap slice Task 12: the explicit form (`seq`, `lane` and `take` given)
+/// builds through the translator table; the menu form keeps its edit.
+#[test]
+fn the_explicit_form_runs_through_the_table() {
+    let (f, mut m) = model(takes_fake());
+    let seq_lane_take = |extra: Vec<(String, ArgValue)>| {
+        let mut args = vec![int("seq", 3), int("lane", 30), int("take", 300)];
+        args.extend(extra);
+        args
+    };
+    for (id, args, status_is) in [
+        (CHOOSE, seq_lane_take(vec![]), "Take 1"),
+        (RENAME, seq_lane_take(vec![text("name", "Verse")]), "Verse"),
+        (DELETE, seq_lane_take(vec![]), "Take 1"),
+    ] {
+        f.clear_calls();
+        let ran = take_commands::run(id, &args, &mut m);
+        assert_eq!(status(ran).as_deref(), Some(status_is), "{id}");
+        assert!(
+            f.calls().contains(&format!("run_translated({id})")),
+            "{id}: {:?}",
+            f.calls()
+        );
+    }
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+    // The refusals before the table still hold: a take the track lacks.
+    f.clear_calls();
+    let bad = take_commands::run(
+        CHOOSE,
+        &[int("seq", 3), int("lane", 30), int("take", 999)],
+        &mut m,
+    );
+    assert_eq!(code(bad), Some(ErrorCode::UnknownId));
+    assert!(f.calls().iter().all(|c| !c.starts_with("run_translated")));
+    // Without `seq`, the menu form's edit.
+    let _ = take_commands::run(CHOOSE, &[int("lane", 30), int("take", 300)], &mut m);
+    assert!(!f.edits().is_empty());
+}

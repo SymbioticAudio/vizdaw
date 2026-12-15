@@ -2291,6 +2291,45 @@ const TRACK_PARAMS: &[ParamSpec] = &[
     opt_id_param("lane", "The track (default: the selection's first track)."),
 ];
 
+/// `drum.add_row` (gap slice Task 12): the menu form names nothing; Co-Producer
+/// names the track.
+const DRUM_ADD_ROW_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the grid's)."),
+    opt_id_param("lane", "The drum track (default: the grid's)."),
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The row's name (default: the next free kit note's).",
+    },
+    ParamSpec {
+        name: "pitch",
+        kind: ParamKind::Int { min: 0, max: 127 },
+        required: false,
+        help: "The row's note, 0 to 127 (default: the next free kit note).",
+    },
+];
+
+/// `drum.split_row` and `drum.remove_row` (gap slice Task 12).
+const DRUM_ROW_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the grid's)."),
+    opt_id_param("lane", "The drum track (default: the grid's)."),
+    opt_id_param("row", "The row (default: the grid's selected row)."),
+];
+
+/// `drum.rename_row` (gap slice Task 12, M10).
+const DRUM_RENAME_ROW_PARAMS: &[ParamSpec] = &[
+    id_param("seq", "The sequence."),
+    id_param("lane", "The drum track."),
+    id_param("row", "The row."),
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The row's new name: 1 to 64 characters, no control characters.",
+    },
+];
+
 /// `track.rename`.
 const TRACK_RENAME_PARAMS: &[ParamSpec] = &[
     opt_id_param("seq", "The sequence (default: the selected one)."),
@@ -3854,7 +3893,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     CommandSpec {
         class: Class::Change,
+        params: DRUM_ADD_ROW_PARAMS,
         ..cmd("drum.add_row", "Drum", "Add Drum Row", None, true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: DRUM_RENAME_ROW_PARAMS,
+        ..key_only(cmd(
+            "drum.rename_row",
+            "Drum",
+            "Rename Drum Row",
+            None,
+            true,
+        ))
     },
     CommandSpec {
         params: ON,
@@ -3862,6 +3913,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        params: DRUM_ROW_PARAMS,
         ..cmd(
             "drum.split_row",
             "Drum",
@@ -3872,6 +3924,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Remove,
+        params: DRUM_ROW_PARAMS,
         ..cmd("drum.remove_row", "Drum", "Remove Drum Row", None, true)
     },
     CommandSpec {

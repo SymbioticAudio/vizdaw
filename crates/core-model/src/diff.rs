@@ -405,14 +405,19 @@ fn tracks(
         }
         let ((r0, n0), (r1, n1)) = (held(old), held(l));
         let mut parts = Vec::new();
-        if r0 != r1 {
+        // Drum rows and takes (gap slice Task 12): a row or take taken
+        // away says so with what it held, so its notes are not counted
+        // again below.
+        let (content, took) = rows_and_takes(after, old, l);
+        parts.extend(content);
+        if r0 != r1 && !took {
             parts.push(format!(
                 "{} → {}",
                 count(r0, "region", "regions"),
                 count(r1, "region", "regions")
             ));
         }
-        if n0 != n1 {
+        if n0 != n1 && !took {
             parts.push(format!(
                 "{} → {}",
                 count(n0, "note", "notes"),
@@ -472,6 +477,108 @@ fn tracks(
             out.push(item_of(track(i, &old.name), parts.join(", "), ours));
         }
     }
+}
+
+/// A drum row's words: `drum row "Kick"`.
+fn drum_row(name: &str) -> String {
+    format!("drum row \"{}\"", shown_name(name))
+}
+
+/// A take's words: `take "Take 2"`.
+fn take_words(name: &str) -> String {
+    format!("take \"{}\"", shown_name(name))
+}
+
+/// What a lane's drum rows and takes did between `old` and `new` (gap
+/// slice Task 12), and whether a row or take was taken away, whose
+/// notes the words then count. A row gone from `old` that another track
+/// of `after`'s sequences holds moved ("to its own track"); else it is
+/// removed.
+fn rows_and_takes(after: &Sequence, old: &Lane, new: &Lane) -> (Vec<String>, bool) {
+    let mut parts = Vec::new();
+    let mut took = false;
+    let rows = |l: &Lane| -> Vec<crate::lane::DrumRow> {
+        l.drum.iter().flat_map(|d| d.rows.iter().cloned()).collect()
+    };
+    let (old_rows, new_rows) = (rows(old), rows(new));
+    for r in &new_rows {
+        match old_rows.iter().find(|o| o.id == r.id) {
+            None => parts.push(format!("{} added", drum_row(&r.name))),
+            Some(o) if o.name != r.name => {
+                parts.push(format!("{} {}", drum_row(&o.name), renamed(&r.name)))
+            }
+            Some(_) => {}
+        }
+    }
+    for o in &old_rows {
+        if new_rows.iter().any(|r| r.id == o.id) {
+            continue;
+        }
+        took = true;
+        let moved = after.lanes.iter().any(|l| {
+            l.id != new.id
+                && l.drum
+                    .iter()
+                    .flat_map(|d| d.rows.iter())
+                    .any(|r| r.id == o.id)
+        });
+        parts.push(format!(
+            "{} {}",
+            drum_row(&o.name),
+            if moved {
+                "moved to its own track"
+            } else {
+                "removed"
+            }
+        ));
+    }
+    // Deleting the playing take moves play on by itself: that is not a
+    // choice.
+    if old.active_take != new.active_take && new.take(old.active_take).is_some() {
+        if let Some(t) = new.take(new.active_take) {
+            parts.push(format!("{} chosen", take_words(&t.name)));
+        }
+    }
+    for t in &new.takes {
+        if let Some(o) = old.take(t.id) {
+            if o.name != t.name {
+                parts.push(format!("{} {}", take_words(&o.name), renamed(&t.name)));
+            }
+        }
+    }
+    for o in &old.takes {
+        if new.take(o.id).is_some() {
+            continue;
+        }
+        took = true;
+        let notes = o
+            .events
+            .values()
+            .filter(|e| matches!(e.body, EventBody::Note { .. }))
+            .count();
+        let regions = o
+            .events
+            .values()
+            .filter(|e| matches!(e.body, EventBody::AudioRegion { .. }))
+            .count();
+        let held: Vec<String> = [
+            (regions > 0).then(|| count(regions, "region", "regions")),
+            (notes > 0).then(|| count(notes, "note", "notes")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        parts.push(if held.is_empty() {
+            format!("{} deleted", take_words(&o.name))
+        } else {
+            format!(
+                "{} deleted, with {}",
+                take_words(&o.name),
+                held.join(" and ")
+            )
+        });
+    }
+    (parts, took)
 }
 
 /// Whether going from `old` to `new` takes something away (gap slice

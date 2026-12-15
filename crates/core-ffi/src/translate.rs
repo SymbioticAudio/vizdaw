@@ -13,6 +13,7 @@
 #[allow(dead_code)]
 pub(crate) mod args;
 pub(crate) mod basic;
+pub(crate) mod content;
 pub(crate) mod lanes;
 pub(crate) mod midi;
 pub(crate) mod regions;
@@ -159,6 +160,13 @@ pub const TABLE: &[Entry] = &[
     chore("transport.remove_tempo"),
     chore("transport.remove_meter"),
     chore("marker.move"),
+    entry_of("drum.add_row", content::add_row),
+    entry_of("drum.rename_row", content::rename_row),
+    entry_of("drum.split_row", content::split_or_remove_row),
+    entry_of("drum.remove_row", content::split_or_remove_row),
+    entry_of("track.choose_take", content::take),
+    entry_of("track.rename_take", content::take),
+    entry_of("track.delete_take", content::take),
 ];
 
 /// The table's row for `id`.
