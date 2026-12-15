@@ -3039,10 +3039,6 @@ const WRITE_CONTROLLER_PARAMS: &[ParamSpec] = &[
 /// The templates `sequence.new` takes (gap slice Task 10, H4).
 pub const SEQUENCE_TEMPLATES: &[&str] = &["empty", "drum_kit", "same_tracks"];
 
-/// The largest keyboard slot `sequence.set_key_slot` takes: slots 0-9
-/// are the number keys (gap slice Task 10, L7).
-pub const KEY_SLOT_MAX: i64 = 9;
-
 /// `sequence.new` (gap slice Task 10, H4).
 const SEQUENCE_NEW_PARAMS: &[ParamSpec] = &[
     ParamSpec {
@@ -3097,17 +3093,21 @@ const SEQUENCE_COMMENT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-/// `sequence.set_key_slot` (gap slice Task 10, L7).
+/// `sequence.set_key_slot` (gap slice Task 10, L7): the Key Slot
+/// sheet's fields.
 const SEQUENCE_KEY_SLOT_PARAMS: &[ParamSpec] = &[
     id_param("seq", "The sequence."),
     ParamSpec {
-        name: "slot",
-        kind: ParamKind::IntOrNull {
-            min: 0,
-            max: KEY_SLOT_MAX,
-        },
+        name: "key",
+        kind: ParamKind::Text,
         required: true,
-        help: "The keyboard slot, 0-9 (that number key), or null for none. Another sequence's slot is refused.",
+        help: "The slot's key, as the Key Slot sheet takes it (\"a\", \"3\", \"F5\"), or none to clear the slot. A key a command or the system holds is refused, as is another sequence's slot.",
+    },
+    ParamSpec {
+        name: "modifiers",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Any of shift, ctrl, opt and cmd, '+'-separated, in any order (\"cmd+opt\"); none when not given. Not given with key none.",
     },
 ];
 

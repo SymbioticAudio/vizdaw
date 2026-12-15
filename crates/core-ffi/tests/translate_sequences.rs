@@ -44,12 +44,13 @@ fn comment(seq: u64, words: &str) -> Vec<PlannedRow> {
     )
 }
 
-fn key_slot(seq: u64, slot: Option<u64>) -> Vec<PlannedRow> {
-    let slot = match slot {
-        Some(n) => int("slot", n),
-        None => text("slot", "none"),
-    };
-    planned("sequence.set_key_slot", vec![int("seq", seq), slot])
+/// A keyboard slot the default keymap leaves free: ⌃⌥ and a number.
+const FREE: &str = "ctrl+opt";
+
+fn key_slot(seq: u64, key: &str, modifiers: Option<&str>) -> Vec<PlannedRow> {
+    let mut args = vec![int("seq", seq), text("key", key)];
+    args.extend(modifiers.map(|m| text("modifiers", m)));
+    planned("sequence.set_key_slot", args)
 }
 
 fn delete_seq(seq: u64) -> Vec<PlannedRow> {
@@ -87,7 +88,7 @@ fn sequence_items_always_ask() {
     for plan in [
         rename_seq(fx.seq, "Verse"),
         comment(fx.seq, "rough"),
-        key_slot(fx.seq, Some(3)),
+        key_slot(fx.seq, "3", Some(FREE)),
     ] {
         let p = preview(&s, plan);
         assert!(asks_all(&p), "{p:?}");
@@ -98,8 +99,8 @@ fn sequence_items_always_ask() {
     assert_eq!(p.items[0].change, "renamed to \"Verse\"");
     let p = preview(&s, comment(fx.seq, "rough"));
     assert_eq!(p.items[0].change, "comment changed");
-    let p = preview(&s, key_slot(fx.seq, Some(3)));
-    assert_eq!(p.items[0].change, "key slot none → 3");
+    let p = preview(&s, key_slot(fx.seq, "3", Some(FREE)));
+    assert_eq!(p.items[0].change, "key slot none → ⌃⌥3");
 }
 
 #[test]
@@ -143,7 +144,7 @@ fn a_sequence_made_by_co_producer_is_still_asked_about() {
     for plan in [
         rename_seq(made.id, "Outro"),
         comment(made.id, "rough"),
-        key_slot(made.id, Some(4)),
+        key_slot(made.id, "4", Some(FREE)),
         delete_seq(made.id),
     ] {
         let p = preview(&s, plan);
@@ -168,20 +169,42 @@ fn sequence_edits_do_what_they_say() {
         vec![int("seq", fx.seq), text("text", "rough mix")],
     );
     assert_eq!(sequence(&s, fx.seq).unwrap().comment, "rough mix");
+    // Stored as the Key Slot sheet stores it (`KeySlotDraft::slot`): the
+    // trimmed key, shift 1, ctrl 2, opt 4, cmd 8 (vizdaw-app's
+    // `the_channels_key_slot_is_the_sheets` types the same slot).
     run(
         "sequence.set_key_slot",
-        vec![int("seq", fx.seq), int("slot", 3)],
+        vec![
+            int("seq", fx.seq),
+            text("key", " 3 "),
+            text("modifiers", "opt + ctrl"),
+        ],
     );
     assert_eq!(
         sequence(&s, fx.seq).unwrap().keyboard_slot,
         Some(KeySlotRow {
             key: "3".into(),
-            modifiers: 0
+            modifiers: 2 | 4
         })
     );
     run(
         "sequence.set_key_slot",
-        vec![int("seq", fx.seq), text("slot", "none")],
+        vec![
+            int("seq", fx.seq),
+            text("key", "F5"),
+            text("modifiers", "shift+cmd+ctrl"),
+        ],
+    );
+    assert_eq!(
+        sequence(&s, fx.seq).unwrap().keyboard_slot,
+        Some(KeySlotRow {
+            key: "F5".into(),
+            modifiers: 1 | 2 | 8
+        })
+    );
+    run(
+        "sequence.set_key_slot",
+        vec![int("seq", fx.seq), text("key", "none")],
     );
     assert_eq!(sequence(&s, fx.seq).unwrap().keyboard_slot, None);
     run("sequence.delete", vec![int("seq", fx.referenced_seq)]);
@@ -199,10 +222,14 @@ fn sequence_edits_do_what_they_say() {
 fn sequence_commands_refuse_hostile_input() {
     let _g = serial();
     let (s, fx) = fixture();
-    // Another sequence holds slot 5.
+    // Another sequence holds ⌃⌥5.
     s.run_translated(
         "sequence.set_key_slot".into(),
-        vec![int("seq", fx.referenced_seq), int("slot", 5)],
+        vec![
+            int("seq", fx.referenced_seq),
+            text("key", "5"),
+            text("modifiers", FREE),
+        ],
     )
     .unwrap();
     let before = s.debug_document_json();
@@ -233,28 +260,82 @@ fn sequence_commands_refuse_hostile_input() {
         ("sequence.set_comment", vec![int("seq", fx.seq)], "`text`"),
         (
             "sequence.set_key_slot",
-            vec![int("seq", 999), int("slot", 3)],
+            vec![int("seq", 999), text("key", "3"), text("modifiers", FREE)],
             "`seq`",
         ),
+        // A bare number is Go to Locator's key: the sheet's words.
         (
             "sequence.set_key_slot",
-            vec![int("seq", fx.seq), int("slot", 10)],
-            "`slot`",
+            vec![int("seq", fx.seq), text("key", "3")],
+            "3 is the key of \u{201C}Go to Locator 3\u{201D}.",
         ),
         (
             "sequence.set_key_slot",
-            vec![int("seq", fx.seq), signed("slot", -1)],
-            "`slot`",
+            vec![
+                int("seq", fx.seq),
+                text("key", "q"),
+                text("modifiers", "cmd"),
+            ],
+            "\u{2318}Q is the key of \u{201C}Quit VizDAW\u{201D}.",
         ),
         (
             "sequence.set_key_slot",
-            vec![int("seq", fx.seq), text("slot", "F5")],
-            "`slot`",
+            vec![
+                int("seq", fx.seq),
+                text("key", "3"),
+                text("modifiers", "alt"),
+            ],
+            "`modifiers`",
         ),
         (
             "sequence.set_key_slot",
-            vec![int("seq", fx.seq), int("slot", 5)],
-            "`slot`",
+            vec![
+                int("seq", fx.seq),
+                text("key", "3"),
+                text("modifiers", "cmd+cmd"),
+            ],
+            "`modifiers`",
+        ),
+        (
+            "sequence.set_key_slot",
+            vec![
+                int("seq", fx.seq),
+                text("key", "  "),
+                text("modifiers", FREE),
+            ],
+            "`key`",
+        ),
+        (
+            "sequence.set_key_slot",
+            vec![
+                int("seq", fx.seq),
+                text("key", "ab"),
+                text("modifiers", FREE),
+            ],
+            "`key`",
+        ),
+        (
+            "sequence.set_key_slot",
+            vec![
+                int("seq", fx.seq),
+                text("key", "none"),
+                text("modifiers", FREE),
+            ],
+            "`modifiers`",
+        ),
+        (
+            "sequence.set_key_slot",
+            vec![int("seq", fx.seq), int("key", 3)],
+            "`key`",
+        ),
+        (
+            "sequence.set_key_slot",
+            vec![
+                int("seq", fx.seq),
+                text("key", "5"),
+                text("modifiers", FREE),
+            ],
+            "`key` is another sequence's slot",
         ),
     ];
     for (id, args, words) in cases {

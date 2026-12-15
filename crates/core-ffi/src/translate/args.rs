@@ -138,6 +138,19 @@ pub(crate) fn id_list(
         .map_err(|m| model(format!("{id}: `{name}`: {m}")))
 }
 
+/// A keyboard slot's modifiers as text ("cmd+opt"), if given, by the
+/// slot's own rule ([`core_control::bindings::slot_modifiers`]): its
+/// bits; 0 when not given.
+pub(crate) fn opt_modifiers(
+    id: &str,
+    args: &[(String, ArgValue)],
+    name: &str,
+) -> Result<u8, VizError> {
+    opt_text(id, args, name)?
+        .map_or(Ok(0), core_control::bindings::slot_modifiers)
+        .map_err(|m| model(format!("{id}: `{name}`: {m}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

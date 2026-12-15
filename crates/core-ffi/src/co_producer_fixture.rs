@@ -760,6 +760,9 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             "sequence.set_comment",
             vec![seq.clone(), text("text", "rough")],
         ),
-        one("sequence.set_key_slot", vec![seq.clone(), int("slot", 3)]),
+        one(
+            "sequence.set_key_slot",
+            vec![seq.clone(), text("key", "3"), text("modifiers", "ctrl+opt")],
+        ),
     ]
 }

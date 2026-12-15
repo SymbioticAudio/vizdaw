@@ -5,10 +5,11 @@
 //! asks (spec §12 C4). Each checks its sequence against the song, so a
 //! hostile argument is a `Model` error naming it, never a panic.
 
-use super::args::{model, need_id, need_text};
+use super::args::{model, need_id, need_text, opt_modifiers, opt_text};
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
-use core_control::registry::{self, ArgValue, KEY_SLOT_MAX};
+use core_control::bindings::{Chord, Keymap, clash_message};
+use core_control::registry::{self, ArgValue};
 use core_model::command::{Command, SequenceCmd};
 use core_model::document::Document;
 use core_model::ids::SeqId;
@@ -78,8 +79,10 @@ pub(crate) fn set_comment(
     })])
 }
 
-/// `sequence.set_key_slot`: number key 0-9 with no modifier, or none.
-/// Another sequence's slot is refused.
+/// `sequence.set_key_slot`: the Key Slot sheet's slot (the trimmed
+/// `key` with its `modifiers` bits, shift 1, ctrl 2, opt 4, cmd 8), or
+/// none. A key the default keymap or the system holds is refused in the
+/// sheet's words, as is another sequence's slot.
 pub(crate) fn set_key_slot(
     doc: &Document,
     id: &str,
@@ -87,17 +90,28 @@ pub(crate) fn set_key_slot(
     _host: &dyn PluginLookup,
 ) -> Result<Vec<Command>, VizError> {
     let seq = seq_of(id, doc, args)?;
-    let slot = match args.iter().find(|(n, _)| n == "slot") {
-        Some((_, ArgValue::Text(t))) if t == registry::NULL_TEXT => None,
-        Some((_, ArgValue::Int(n))) if (0..=KEY_SLOT_MAX).contains(n) => Some(KeySlot {
-            key: n.to_string(),
-            modifiers: 0,
-        }),
-        _ => {
+    let key = need_text(id, args, "key")?.trim();
+    let slot = if key == registry::NULL_TEXT {
+        if opt_text(id, args, "modifiers")?.is_some() {
             return Err(model(format!(
-                "{id}: `slot` must be 0 to {KEY_SLOT_MAX}, or null"
+                "{id}: `modifiers` is not given with `key` none"
             )));
         }
+        None
+    } else {
+        let modifiers = opt_modifiers(id, args, "modifiers")?;
+        if Chord::of_slot(key, modifiers).is_none() {
+            return Err(model(format!(
+                "{id}: `key` must be one key (\"a\", \"3\", \"F5\"), or none"
+            )));
+        }
+        if let Some(holder) = Keymap::default().slot_clash(key, modifiers) {
+            return Err(model(clash_message(key, modifiers, holder)));
+        }
+        Some(KeySlot {
+            key: key.to_string(),
+            modifiers,
+        })
     };
     if let Some(k) = &slot
         && doc
@@ -105,7 +119,7 @@ pub(crate) fn set_key_slot(
             .values()
             .any(|s| s.id != seq && s.keyboard_slot.as_ref() == Some(k))
     {
-        return Err(model(format!("{id}: `slot` is another sequence's")));
+        return Err(model(format!("{id}: `key` is another sequence's slot")));
     }
     Ok(vec![Command::Sequence(SequenceCmd::SetKeyboardSlot {
         seq,

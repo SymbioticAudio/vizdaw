@@ -94,21 +94,9 @@ pub fn moved(
 
 /// A keyboard slot as menus show it ("⌃⌥⇧⌘A").
 pub fn key_slot_text(slot: Option<&KeySlotRow>) -> String {
-    let Some(slot) = slot else {
-        return String::new();
-    };
-    let mut s = String::new();
-    for (bit, glyph) in [(2, '⌃'), (4, '⌥'), (1, '⇧'), (8, '⌘')] {
-        if slot.modifiers & bit != 0 {
-            s.push(glyph);
-        }
-    }
-    if slot.key.chars().count() == 1 {
-        s.push_str(&slot.key.to_uppercase());
-    } else {
-        s.push_str(&slot.key);
-    }
-    s
+    slot.map_or_else(String::new, |s| {
+        core_control::bindings::slot_text(&s.key, s.modifiers)
+    })
 }
 
 impl DocumentModel {
@@ -346,12 +334,7 @@ impl KeySlotDraft {
 /// What a refused slot says: the slot as menus show it, and the command
 /// (by its title) that already has the key.
 pub fn clash_message(slot: &KeySlotRow, holder: &str) -> String {
-    let title = registry::find(holder).map_or(holder, |s| s.title);
-    format!(
-        "{} is the key of \u{201C}{}\u{201D}.",
-        key_slot_text(Some(slot)),
-        title
-    )
+    core_control::bindings::clash_message(&slot.key, slot.modifiers, holder)
 }
 
 /// The first sequence whose keyboard slot is `chord`.
@@ -482,8 +465,8 @@ impl DocumentModel {
 pub const SEQUENCE_ADDS: &[&str] = &["sequence.new", "sequence.duplicate"];
 
 /// Runs `sequence.new` or `sequence.duplicate` with the channel's `args`
-/// through the pane's own paths: New from Template (the new sequence is
-/// shown) and Duplicate. A parameter it does not take, an unknown
+/// through the pane's own paths: New from Template (the shown sequence
+/// stays) and Duplicate. A parameter it does not take, an unknown
 /// sequence or a bad name is refused before any call, as is an open drag
 /// or a recording; the core's refusal is the answer.
 pub fn run_add(
@@ -553,9 +536,31 @@ pub fn run_add(
     if let Some(e) = wait_refusal(doc) {
         return Err(e);
     }
-    let before = doc.sequence_ids();
+    // Unlike the pane's New, the composer's shown sequence stays: an add
+    // runs without the composer's yes.
     let result = doc.session().new_sequence_from_template(name, template);
     doc.apply_result(result).map_err(|e| from_viz(&e))?;
-    doc.show_new_sequence(&before);
     Ok(ran(doc))
+}
+
+/// `sequence.set_key_slot`'s refusal of a slot the live keymap `keys`
+/// holds (gap slice Task 10), in the Key Slot sheet's words; `None` for no
+/// clash, `none` or arguments the core refuses anyway.
+pub fn key_slot_refusal(args: &[(String, ArgValue)], keys: &Keymap) -> Option<ControlError> {
+    let text = |name: &str| {
+        args.iter().find_map(|(n, v)| match v {
+            ArgValue::Text(t) if n == name => Some(t.as_str()),
+            _ => None,
+        })
+    };
+    let key = text("key")?.trim();
+    if key == registry::NULL_TEXT {
+        return None;
+    }
+    let modifiers = core_control::bindings::slot_modifiers(text("modifiers").unwrap_or("")).ok()?;
+    let holder = keys.slot_clash(key, modifiers)?;
+    Some(ControlError::new(
+        core_control::ErrorCode::Failed,
+        core_control::bindings::clash_message(key, modifiers, holder),
+    ))
 }

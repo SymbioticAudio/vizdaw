@@ -640,6 +640,22 @@ fn sequence_adds_run_on_the_channel(cx: &mut TestAppContext) {
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidParams, "{}", e.message);
     assert_eq!(s.fake.templates().len(), 1);
+    // A keyboard slot the live keymap holds is refused before any call, in
+    // the Key Slot sheet's words.
+    let calls = s.fake.calls().len();
+    let e = call(
+        &s,
+        cx,
+        "command.run",
+        json!({"id": "sequence.set_key_slot", "params": {"seq": seq, "key": "3"}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Failed);
+    assert_eq!(
+        e.message,
+        "3 is the key of \u{201C}Go to Locator 3\u{201D}."
+    );
+    assert_eq!(s.fake.calls().len(), calls, "{:?}", s.fake.calls());
 }
 
 #[gpui::test]

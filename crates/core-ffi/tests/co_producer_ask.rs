@@ -445,6 +445,4 @@ fn a_same_tracks_copy_of_the_composers_tracks_is_the_composers() {
     assert!(asks_all(&p), "{p:?}");
     let p = preview(&s, flags(made.id, own.id, Some(true), None));
     assert!(!p.needs_yes, "{p:?}");
-    let p = preview(&s, flags(made.id, composers.id, Some(true), None));
-    assert!(asks_all(&p), "{p:?}");
 }

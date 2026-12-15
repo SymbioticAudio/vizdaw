@@ -772,6 +772,13 @@ fn run_command(
         ("path", ArgValue::Text(p)) => Some(PathBuf::from(p)),
         _ => None,
     });
+    // Gap slice Task 10: a keyboard slot the live keymap holds is refused
+    // in the Key Slot sheet's words, as the sheet refuses it.
+    if id == "sequence.set_key_slot"
+        && let Some(e) = vizdaw_app::sequences::key_slot_refusal(args, app.read(cx).keys.keymap())
+    {
+        return Err(e);
+    }
     match id {
         // Close Detail Editor aimed at an editor window closes that window
         // too (owner ruling 2026-12-01).
