@@ -14,6 +14,7 @@
 pub(crate) mod args;
 pub(crate) mod basic;
 pub(crate) mod lanes;
+pub(crate) mod regions;
 
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
@@ -130,6 +131,13 @@ pub const TABLE: &[Entry] = &[
     entry_of("lane.set_destination", lanes::set_destination),
     entry_of("lane.set_play_quantize", lanes::set_play_quantize),
     entry_of("lane.set_play_shift", lanes::set_play_shift),
+    entry_of("region.set_gain", regions::set_gain),
+    entry_of("region.rename", regions::rename),
+    entry_of("region.move", regions::move_region),
+    entry_of("region.trim", regions::trim),
+    entry_of("region.split", regions::split),
+    entry_of("region.delete", regions::delete),
+    entry_of("region.set_fades", regions::set_fades),
 ];
 
 /// The table's row for `id`.

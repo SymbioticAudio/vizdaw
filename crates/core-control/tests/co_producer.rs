@@ -162,8 +162,15 @@ const CHANGE: &[&str] = &[
     "lane.set_destination",
     "lane.set_play_quantize",
     "lane.set_play_shift",
+    "region.set_gain",
+    "region.rename",
+    "region.move",
+    "region.trim",
+    "region.split",
+    "region.set_fades",
 ];
 const REMOVE: &[&str] = &[
+    "region.delete",
     "track.delete",
     "track.delete_take",
     "region.remove_fades",
@@ -234,8 +241,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        253 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift"
+        260 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -2854,8 +2861,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        53,
-        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift"
+        60,
+        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]

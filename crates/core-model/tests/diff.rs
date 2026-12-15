@@ -2764,3 +2764,152 @@ fn a_tracks_play_settings_are_listed() {
         )]
     );
 }
+
+/// Gap slice Task 7: a region's edits are parts of its track's item,
+/// naming the region by its name, else its media's; the counts stay.
+#[test]
+fn region_edits_are_track_parts() {
+    let d = regions(&song(), 1, 0);
+    let d = run(
+        &d,
+        Command::Audio(AudioCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(1),
+            tick: Tick(0),
+            media: MediaId(0),
+            source_offset: 0,
+            length: 192_000,
+            gain_db: 0.0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
+        }),
+    );
+    let event = region_on(&d, LaneId(1));
+    // Unnamed: its media's name.
+    let louder = run(
+        &d,
+        Command::Audio(AudioCmd::SetGain {
+            event,
+            gain_db: -3.0,
+        }),
+    );
+    assert_eq!(
+        describe(&d, &louder),
+        vec![item(
+            "Track 2, Lead Vox",
+            "region \"a\" gain 0.0 dB → −3.0 dB"
+        )]
+    );
+    let d = run(
+        &d,
+        Command::Audio(AudioCmd::SetName {
+            event,
+            name: Some("Gtr".into()),
+        }),
+    );
+    let one = |after: Document, change: &str| {
+        assert_eq!(
+            describe(&d, &after),
+            vec![item("Track 2, Lead Vox", change)]
+        );
+    };
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::SetGain {
+                event,
+                gain_db: -3.0,
+            }),
+        ),
+        "region \"Gtr\" gain 0.0 dB → −3.0 dB",
+    );
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::SetName {
+                event,
+                name: Some("Lead".into()),
+            }),
+        ),
+        "region \"Gtr\" renamed to \"Lead\"",
+    );
+    one(
+        run(&d, Command::Audio(AudioCmd::SetName { event, name: None })),
+        "region \"Gtr\" name cleared",
+    );
+    one(
+        run(
+            &d,
+            Command::Event(EventCmd::Move {
+                events: vec![event],
+                delta: Tick(16 * PPQ),
+                to_lane: None,
+            }),
+        ),
+        "region \"Gtr\" moved to 5.1.0",
+    );
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::Trim {
+                event,
+                front_frames: 4_800,
+                back_frames: 0,
+            }),
+        ),
+        "region \"Gtr\" trimmed",
+    );
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::SetFades {
+                event,
+                fade_in: Fade {
+                    length_frames: 480,
+                    ..Fade::default()
+                },
+                fade_out: Fade::default(),
+            }),
+        ),
+        "region \"Gtr\" fade in 0 ms → 10 ms",
+    );
+    one(
+        run(
+            &d,
+            Command::Audio(AudioCmd::Split {
+                event,
+                at: Tick(4 * PPQ),
+            }),
+        ),
+        "1 region → 2 regions, region \"Gtr\" split at 2.1.0",
+    );
+    one(
+        run(
+            &d,
+            Command::Event(EventCmd::Delete {
+                events: vec![event],
+            }),
+        ),
+        "1 region → 0 regions, region \"Gtr\" deleted",
+    );
+    // Onto another track: the counts on the track it left, "moved to" on
+    // the track it reaches.
+    let moved = run(
+        &d,
+        Command::Event(EventCmd::Move {
+            events: vec![event],
+            delta: Tick(0),
+            to_lane: Some((SeqId(0), LaneId(0))),
+        }),
+    );
+    assert_eq!(
+        describe(&d, &moved),
+        vec![
+            item(
+                "Track 1, Kick",
+                "0 regions → 1 region, region \"Gtr\" moved to 1.1.0"
+            ),
+            item("Track 2, Lead Vox", "1 region → 0 regions"),
+        ]
+    );
+}

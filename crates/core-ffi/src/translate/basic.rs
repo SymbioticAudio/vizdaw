@@ -123,14 +123,12 @@ pub(crate) fn fixes(
 ) -> Result<Vec<Command>, VizError> {
     use core_model::command::{AudioCmd, LaneCmd};
     use core_model::event::{EventBody, Fade, FadeShape};
-    use core_model::ids::{DestId, EventId, LaneId, OutputPathId, SeqId};
+    use core_model::ids::{DestId, EventId, OutputPathId};
     match id {
         "region.set_fade_shape" => {
-            let (seq, lane) = (track_id(id, args, "seq")?, track_id(id, args, "lane")?);
+            let (seq, lane) = super::args::track(id, doc, args)?;
             let event = EventId(track_id(id, args, "event")?);
-            let l = doc
-                .lane(SeqId(seq), LaneId(lane))
-                .map_err(|_| model(format!("{id}: `lane` names no track of that sequence")))?;
+            let l = doc.lane(seq, lane)?;
             let ev = l
                 .active()
                 .and_then(|t| t.events.values().find(|e| e.id == event))
@@ -186,8 +184,8 @@ pub(crate) fn fixes(
             Ok(vec![crate::builtin_sound::sound_command(doc, dest, sound)?])
         }
         "lane.set_output" => {
-            let (seq, lane) = (track_id(id, args, "seq")?, track_id(id, args, "lane")?);
-            let kind = crate::tracks::track_kind(doc, SeqId(seq), LaneId(lane))?;
+            let (seq, lane) = super::args::track(id, doc, args)?;
+            let kind = crate::tracks::track_kind(doc, seq, lane)?;
             if kind != crate::tracks::TrackKindRow::Audio {
                 return Err(model("Only an audio track has an output."));
             }
@@ -204,8 +202,8 @@ pub(crate) fn fixes(
                 _ => return Err(model(format!("{id}: give the `output`, or null"))),
             };
             Ok(vec![Command::Lane(LaneCmd::SetOutput {
-                seq: SeqId(seq),
-                lane: LaneId(lane),
+                seq,
+                lane,
                 output,
             })])
         }

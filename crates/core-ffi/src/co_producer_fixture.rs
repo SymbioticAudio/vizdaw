@@ -49,6 +49,9 @@ pub struct Fixture {
     pub own_group: u64,
     /// Co-Producer's VCA, holding `own_bus`.
     pub own_vca: u64,
+    /// Co-Producer's second audio track, empty (gap slice Task 7: a region
+    /// moves onto it).
+    pub own_audio_2: u64,
 }
 
 /// The stamp the fixture's request enters with.
@@ -326,6 +329,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             text("points", &format!("0:-6 {}:0", 4 * Q)),
         ],
     )?;
+    let own_audio_2 = new_track(&s, seq, TrackKindRow::Audio)?;
     s.co_producer_leave();
     s.co_producer_end()?;
     // An empty request's copy stores the running inserts' states, as
@@ -358,6 +362,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             own_slot,
             own_group,
             own_vca,
+            own_audio_2,
         },
     ))
 }
@@ -375,6 +380,7 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
         args
     };
     let fader = format!("fader:{}", fx.own_bus);
+    let region = int("event", fx.own_region);
     let one = |id: &'static str, args: Vec<ControlArg>| (id, vec![planned(id, args)]);
     vec![
         one("track.rename", {
@@ -598,5 +604,35 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
             a.push(int("ticks", 120));
             a
         }),
+        one(
+            "region.set_gain",
+            vec![region.clone(), text("gain_db", "-3")],
+        ),
+        one("region.rename", vec![region.clone(), text("name", "Lead")]),
+        one(
+            "region.move",
+            vec![
+                region.clone(),
+                int("tick", 4 * Q as u64),
+                int("lane", fx.own_audio_2),
+            ],
+        ),
+        one(
+            "region.trim",
+            vec![
+                region.clone(),
+                int("start_frames", 24_000),
+                int("length_frames", 96_000),
+            ],
+        ),
+        one(
+            "region.split",
+            vec![region.clone(), int("tick", 2 * Q as u64)],
+        ),
+        one("region.delete", vec![region.clone()]),
+        one(
+            "region.set_fades",
+            vec![region, int("fade_in_ms", 10), int("fade_out_ms", 0)],
+        ),
     ]
 }

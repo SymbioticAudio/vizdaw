@@ -160,6 +160,164 @@ fn changed_fades(before: &Lane, after: &Lane) -> Vec<String> {
     parts
 }
 
+/// A lane's audio regions over all its takes, by ID.
+fn regions_of(l: &Lane) -> BTreeMap<EventId, &Event> {
+    l.takes
+        .iter()
+        .flat_map(|t| t.events.values())
+        .filter(|e| matches!(e.body, EventBody::AudioRegion { .. }))
+        .map(|e| (e.id, e))
+        .collect()
+}
+
+/// What the list compares of a region.
+#[derive(Clone, Copy)]
+struct RegionFields<'a> {
+    /// Start in its media (frames).
+    offset: u64,
+    /// Length (frames).
+    length: u64,
+    gain_db: f32,
+    name: Option<&'a str>,
+    media: crate::ids::MediaId,
+    /// Fade lengths (frames).
+    fade_in: u64,
+    fade_out: u64,
+}
+
+/// `e`'s [`RegionFields`]; `None` for anything but a region.
+fn region_fields(e: &Event) -> Option<RegionFields<'_>> {
+    match &e.body {
+        EventBody::AudioRegion {
+            source_offset,
+            length,
+            gain_db,
+            name,
+            media,
+            fade_in,
+            fade_out,
+            ..
+        } => Some(RegionFields {
+            offset: *source_offset,
+            length: *length,
+            gain_db: *gain_db,
+            name: name.as_deref(),
+            media: *media,
+            fade_in: fade_in.length_frames,
+            fade_out: fade_out.length_frames,
+        }),
+        _ => None,
+    }
+}
+
+/// How the list names a region: `region "Gtr"`, by its name, else its
+/// media's name.
+fn region_label(doc: &Document, e: &Event) -> String {
+    let name = match region_fields(e) {
+        Some(RegionFields { name: Some(n), .. }) => n.to_string(),
+        Some(f) => doc
+            .media()
+            .get(&f.media)
+            .map(|m| m.name.clone())
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    format!("region \"{}\"", shown_name(&name))
+}
+
+/// `frames` of region `e`'s media in whole milliseconds.
+fn region_ms(doc: &Document, e: &Event, frames: u64) -> String {
+    let rate = region_fields(e)
+        .and_then(|f| doc.media().get(&f.media))
+        .map_or(48_000.0, |m| f64::from(m.sample_rate.max(1)));
+    format!("{} ms", (frames as f64 * 1000.0 / rate).round())
+}
+
+/// The parts for each region of `new` (gap slice Task 7): renamed, gain,
+/// split, trimmed, moved and fade lengths of the regions kept; "moved to"
+/// for one that came from another track; "deleted" when one region is
+/// gone from the song (for more, the region count says it). Positions
+/// are in `seq`'s meter.
+fn changed_regions(
+    docs: (&Document, &Document),
+    seq: &Sequence,
+    old: &Lane,
+    new: &Lane,
+) -> Vec<String> {
+    let (was, now) = (regions_of(old), regions_of(new));
+    let mut parts = Vec::new();
+    for (id, e) in &now {
+        let Some(o) = was.get(id) else {
+            if let Ok((o, _)) = docs.0.event(*id) {
+                parts.push(format!(
+                    "{} moved to {}",
+                    region_label(docs.0, o),
+                    position(seq, e.tick)
+                ));
+            }
+            continue;
+        };
+        let (Some(a), Some(b)) = (region_fields(o), region_fields(e)) else {
+            continue;
+        };
+        let label = region_label(docs.0, o);
+        if a.name != b.name {
+            parts.push(match b.name {
+                Some(n) => format!("{label} {}", renamed(n)),
+                None => format!("{label} name cleared"),
+            });
+        }
+        if a.gain_db != b.gain_db {
+            parts.push(format!(
+                "{label} gain {} → {}",
+                db(f64::from(a.gain_db)),
+                db(f64::from(b.gain_db))
+            ));
+        }
+        // A split keeps the first part's ID and gives the rest a new one,
+        // which plays on from where the first part stops.
+        let split = now.values().find(|y| {
+            !was.contains_key(&y.id)
+                && docs.0.locate(y.id).is_err()
+                && region_fields(y).is_some_and(|c| {
+                    c.media == b.media
+                        && b.offset == a.offset
+                        && b.offset.checked_add(b.length) == Some(c.offset)
+                        && b.length.checked_add(c.length) == Some(a.length)
+                })
+        });
+        if let Some(y) = split {
+            parts.push(format!("{label} split at {}", position(seq, y.tick)));
+        } else if (a.offset, a.length) != (b.offset, b.length) {
+            parts.push(format!("{label} trimmed"));
+        } else if o.tick != e.tick {
+            parts.push(format!("{label} moved to {}", position(seq, e.tick)));
+        }
+        for (edge, was_f, now_f) in [
+            ("in", a.fade_in, b.fade_in),
+            ("out", a.fade_out, b.fade_out),
+        ] {
+            if was_f != now_f {
+                parts.push(format!(
+                    "{label} fade {edge} {} → {}",
+                    region_ms(docs.0, o, was_f),
+                    region_ms(docs.1, e, now_f)
+                ));
+            }
+        }
+    }
+    // One region gone is named; for more, the count says it.
+    let gone: Vec<&&Event> = was
+        .iter()
+        .filter(|(id, _)| !now.contains_key(id) && docs.1.locate(**id).is_err())
+        .map(|(_, o)| o)
+        .collect();
+    if let [o] = gone.as_slice() {
+        parts.push(format!("{} deleted", region_label(docs.0, o)));
+    }
+    parts
+}
+
 /// An output path's name as the list shows it; "none" for no output.
 fn path_name(doc: &Document, o: Option<OutputPathId>) -> String {
     match o {
@@ -265,6 +423,9 @@ fn tracks(
         if !changed.is_empty() {
             parts.push(changed);
         }
+        // A region's gain, name, place, trim, split and fade lengths,
+        // each named by the region (gap slice Task 7).
+        parts.extend(changed_regions(docs, after, old, l));
         // Neither a fade shape, an output, an instrument nor a mute takes
         // work away.
         parts.extend(changed_fades(old, l));
@@ -1471,8 +1632,12 @@ fn automation_parts(
 ///
 /// A track's item also lists its regions' fade shapes ("fade in linear →
 /// s-curve"), its output ("output Audio 1 → none"), its instrument
-/// ("instrument none → Built-in Synth"), its mute, and its play settings
-/// ("play quantize off → 1/16", "play shift 0 → 120 ticks"); a Built-in Synth
+/// ("instrument none → Built-in Synth"), its mute, its play settings
+/// ("play quantize off → 1/16", "play shift 0 → 120 ticks"), and each
+/// region's edits by the region's name, else its media's (`region "Gtr"
+/// gain 0.0 dB → −3.0 dB`, `renamed to "Lead"`, `moved to 5.1.0`,
+/// `trimmed`, `split at 3.1.0`, `fade in 0 ms → 10 ms`, `deleted`) after
+/// its region count (gap slice Task 7); a Built-in Synth
 /// whose sound changed is one "Built-in Synth" / "sound Piano → Pad" item
 /// after the strips (plan 8e Task 6b).
 pub fn describe(before: &Document, after: &Document) -> Vec<ChangeItem> {

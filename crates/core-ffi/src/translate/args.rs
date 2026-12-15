@@ -6,6 +6,8 @@
 
 use crate::error::VizError;
 use core_control::registry::{self, ArgValue};
+use core_model::document::Document;
+use core_model::ids::{LaneId, SeqId};
 use core_model::mixer::{GAIN_FLOOR_DB, GAIN_MAX_DB};
 
 pub(crate) fn model(message: impl Into<String>) -> VizError {
@@ -103,6 +105,26 @@ pub(crate) fn opt_db(
                 .map_err(|m| model(format!("{id}: `{name}` {m}, or \"-inf\"")))
         })
         .transpose()
+}
+
+/// The track `seq`, `lane` name, checked against `doc`: an unknown
+/// sequence names `seq`, a lane not in it names `lane`.
+pub(crate) fn track(
+    id: &str,
+    doc: &Document,
+    args: &[(String, ArgValue)],
+) -> Result<(SeqId, LaneId), VizError> {
+    let seq = SeqId(need_id(id, args, "seq")?);
+    let lane = LaneId(need_id(id, args, "lane")?);
+    let s = doc
+        .sequence(seq)
+        .map_err(|_| model(format!("{id}: `seq` names no sequence")))?;
+    if !s.lanes.iter().any(|l| l.id == lane) {
+        return Err(model(format!(
+            "{id}: `lane` names no track of that sequence"
+        )));
+    }
+    Ok((seq, lane))
 }
 
 /// A required list of IDs ("1,2,3"), by the gate's own rule

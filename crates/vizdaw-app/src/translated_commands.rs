@@ -21,6 +21,13 @@ pub const IDS: &[&str] = &[
     "lane.set_destination",
     "lane.set_play_quantize",
     "lane.set_play_shift",
+    "region.set_gain",
+    "region.rename",
+    "region.move",
+    "region.trim",
+    "region.split",
+    "region.delete",
+    "region.set_fades",
 ];
 
 /// Runs `id` with the channel's `args` as one undo step through the

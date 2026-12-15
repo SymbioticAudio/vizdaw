@@ -35,7 +35,10 @@ use std::path::{Component, Path, PathBuf};
 /// s88 adds the loop range's set and clear, then Insert Tempo Change and
 /// Insert Meter Change; automation-curves adds `automation.set_shape`;
 /// gap slice Task 6 adds the track and strip edits (`track.set_flags`,
-/// `mixer.rename_strip`, `lane.set_destination` and the play settings).
+/// `mixer.rename_strip`, `lane.set_destination` and the play settings);
+/// gap slice Task 7 adds the region edits by event (`region.set_gain`,
+/// `region.rename`, `region.move`, `region.trim`, `region.split`,
+/// `region.delete` and `region.set_fades`).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -87,6 +90,13 @@ pub const TRANSLATED: &[&str] = &[
     "lane.set_destination",
     "lane.set_play_quantize",
     "lane.set_play_shift",
+    "region.set_gain",
+    "region.rename",
+    "region.move",
+    "region.trim",
+    "region.split",
+    "region.delete",
+    "region.set_fades",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -257,6 +267,10 @@ const TRACK_MESSAGE: &str = "name the track's `seq` and `lane`";
 const LOOP_MESSAGE: &str = "name the sequence's `seq`";
 const INSERT: &[&str] = &["seq", "tick"];
 const INSERT_MESSAGE: &str = "name the sequence's `seq` and the `tick`";
+const REGION: &[&str] = &["event"];
+const REGION_MESSAGE: &str = "name the region's `event`";
+const REGION_AT: &[&str] = &["event", "tick"];
+const REGION_AT_MESSAGE: &str = "name the region's `event` and the `tick`";
 
 /// Every planned command's required targets ([`admit_planned`]).
 pub const TARGETS: &[Target] = &[
@@ -328,6 +342,42 @@ pub const TARGETS: &[Target] = &[
         id: "lane.set_play_shift",
         params: TRACK,
         message: TRACK_MESSAGE,
+    },
+    // Gap slice Task 7: the region edits, by the region's event.
+    Target {
+        id: "region.set_gain",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    Target {
+        id: "region.rename",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    Target {
+        id: "region.move",
+        params: REGION_AT,
+        message: REGION_AT_MESSAGE,
+    },
+    Target {
+        id: "region.trim",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    Target {
+        id: "region.split",
+        params: REGION_AT,
+        message: REGION_AT_MESSAGE,
+    },
+    Target {
+        id: "region.delete",
+        params: REGION,
+        message: REGION_MESSAGE,
+    },
+    Target {
+        id: "region.set_fades",
+        params: REGION,
+        message: REGION_MESSAGE,
     },
 ];
 

@@ -4,14 +4,14 @@
 //! checks its targets against the song, so a hostile argument is a
 //! `Model` error naming it, never a panic.
 
-use super::args::{model, need_id, need_int, need_text, opt_flag};
+use super::args::{model, need_id, need_int, need_text, opt_flag, track};
 use crate::error::VizError;
 use crate::mixer_chores::PluginLookup;
 use crate::tracks::TrackKindRow;
 use core_control::registry::{self, ArgValue, PLAY_SHIFT_MAX};
 use core_model::command::{Command, LaneCmd, MixerCmd};
 use core_model::document::Document;
-use core_model::ids::{DestId, LaneId, SeqId, StripId};
+use core_model::ids::{DestId, StripId};
 use core_model::lane::QuantizeSpec;
 use core_model::time::Tick;
 
@@ -20,25 +20,6 @@ pub const MASTER_NAME: &str = "The master can't be renamed.";
 
 /// The refusal of a MIDI destination on an audio track.
 pub const AUDIO_DESTINATION: &str = "Only a MIDI or instrument track has a MIDI destination.";
-
-/// The track `seq`, `lane` name, checked against `doc`.
-fn track(
-    id: &str,
-    doc: &Document,
-    args: &[(String, ArgValue)],
-) -> Result<(SeqId, LaneId), VizError> {
-    let seq = SeqId(need_id(id, args, "seq")?);
-    let lane = LaneId(need_id(id, args, "lane")?);
-    let s = doc
-        .sequence(seq)
-        .map_err(|_| model(format!("{id}: `seq` names no sequence")))?;
-    if !s.lanes.iter().any(|l| l.id == lane) {
-        return Err(model(format!(
-            "{id}: `lane` names no track of that sequence"
-        )));
-    }
-    Ok((seq, lane))
-}
 
 /// `track.set_flags`: the track's mute and solo (at least one), never
 /// its arm.

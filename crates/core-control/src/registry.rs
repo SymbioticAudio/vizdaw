@@ -2662,6 +2662,119 @@ const SET_PLAY_SHIFT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// The audio region a region edit names (gap slice Task 7, H2): its
+/// track and sequence are found from it.
+const REGION_EVENT: ParamSpec = id_param(
+    "event",
+    "The audio region's event id (state.get document); its track and sequence are found from it.",
+);
+
+/// The longest fade `region.set_fades` takes: ten minutes.
+pub const FADE_MS_MAX: i64 = 600_000;
+
+/// `region.set_gain` (gap slice Task 7, H2).
+const REGION_GAIN_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "gain_db",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The region's gain in dB as text, -144 (silent) to 12, such as \"-3\", or \"-inf\".",
+    },
+];
+
+/// `region.rename` (gap slice Task 7, H2).
+const REGION_RENAME_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The region's new name; empty clears it, so it shows its media's name.",
+    },
+];
+
+/// `region.move` (gap slice Task 7, H2).
+const REGION_MOVE_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "Where the region starts, in ticks (15360 per quarter note).",
+    },
+    opt_id_param(
+        "lane",
+        "An audio track of the same sequence to move the region to; none keeps its track.",
+    ),
+];
+
+/// `region.trim` (gap slice Task 7, H2).
+const REGION_TRIM_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "start_frames",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "Where in its media the region starts playing, in frames from the media's start.",
+    },
+    ParamSpec {
+        name: "length_frames",
+        kind: ParamKind::Int {
+            min: 1,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "How many frames of its media the region plays (at least 1, within the media).",
+    },
+];
+
+/// `region.split` (gap slice Task 7, H2).
+const REGION_SPLIT_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: i64::MAX / 2,
+        },
+        required: true,
+        help: "Where to split, in ticks (15360 per quarter note), strictly inside the region.",
+    },
+];
+
+/// `region.delete` (gap slice Task 7, H2).
+const REGION_DELETE_PARAMS: &[ParamSpec] = &[REGION_EVENT];
+
+/// `region.set_fades` (gap slice Task 7, H2): the shapes stay.
+const REGION_FADES_PARAMS: &[ParamSpec] = &[
+    REGION_EVENT,
+    ParamSpec {
+        name: "fade_in_ms",
+        kind: ParamKind::Int {
+            min: 0,
+            max: FADE_MS_MAX,
+        },
+        required: false,
+        help: "The fade in's length in milliseconds. At least one of fade_in_ms and fade_out_ms is required; together they fit the region.",
+    },
+    ParamSpec {
+        name: "fade_out_ms",
+        kind: ParamKind::Int {
+            min: 0,
+            max: FADE_MS_MAX,
+        },
+        required: false,
+        help: "The fade out's length in milliseconds. At least one of fade_in_ms and fade_out_ms is required; together they fit the region.",
+    },
+];
+
 const INJECT_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "port",
@@ -3823,6 +3936,54 @@ pub const COMMANDS: &[CommandSpec] = &[
             "lane.set_play_shift",
             "Track",
             "Set Play Shift",
+            None,
+            true,
+        ))
+    },
+    // Gap slice Task 7: the region edits (H2).
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_GAIN_PARAMS,
+        ..key_only(cmd(
+            "region.set_gain",
+            "Region",
+            "Set Region Gain",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_RENAME_PARAMS,
+        ..key_only(cmd("region.rename", "Region", "Rename Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_MOVE_PARAMS,
+        ..key_only(cmd("region.move", "Region", "Move Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_TRIM_PARAMS,
+        ..key_only(cmd("region.trim", "Region", "Trim Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_SPLIT_PARAMS,
+        ..key_only(cmd("region.split", "Region", "Split Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: REGION_DELETE_PARAMS,
+        ..key_only(cmd("region.delete", "Region", "Delete Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_FADES_PARAMS,
+        ..key_only(cmd(
+            "region.set_fades",
+            "Region",
+            "Set Region Fades",
             None,
             true,
         ))
