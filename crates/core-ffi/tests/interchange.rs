@@ -312,6 +312,76 @@ fn an_empty_sequence_takes_the_files_tempo_on_a_drop() {
     s.close().unwrap();
 }
 
+/// Gives `seq` a tempo of 90 and a meter of 3/4 by hand (the
+/// composer's), with no notes anywhere.
+fn composers_tempo_and_meter(s: &Session, seq: u64) {
+    use vizdaw_ffi::edit::{EditCommand, SequenceEdit};
+    use vizdaw_ffi::events::{MeterEntryRow, SegmentShapeRow, TempoPointRow};
+    for edit in [
+        SequenceEdit::SetTempo {
+            seq,
+            tempo: vec![TempoPointRow {
+                tick: 0,
+                bpm: 90.0,
+                shape: SegmentShapeRow::Hold,
+            }],
+        },
+        SequenceEdit::SetMeter {
+            seq,
+            meter: vec![MeterEntryRow {
+                tick: 0,
+                num: 3,
+                den: 4,
+                sharps: 0,
+                minor: false,
+            }],
+        },
+    ] {
+        s.edit(EditCommand::Sequence { edit }, None).unwrap();
+    }
+}
+
+/// Final review C1: Co-Producer's import (an add, no yes) into a
+/// sequence without notes never takes the file's tempo and meter, which
+/// are the composer's; the composer's own import still does.
+#[test]
+fn co_producers_import_keeps_the_songs_tempo_and_meter() {
+    let _g = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "one.mid", &type1(&[0]));
+
+    let s = Session::new_empty().unwrap();
+    let seq = first_seq(&s);
+    composers_tempo_and_meter(&s, seq);
+    let before = s.sequence_info(seq).unwrap();
+    let lanes = s.lanes(seq).unwrap().len();
+    s.co_producer_begin("import a file".into()).unwrap();
+    s.co_producer_enter("2026-12-15 10-00".into()).unwrap();
+    let id = s.import_midi(import_req(path.clone(), seq));
+    s.co_producer_leave();
+    let j = wait_job(&s, id.unwrap());
+    assert_eq!(j.state, JobStateRow::Done, "{:?}", j.message);
+    s.co_producer_end().unwrap();
+    assert_eq!(s.lanes(seq).unwrap().len(), lanes + 1, "the file landed");
+    let after = s.sequence_info(seq).unwrap();
+    assert_eq!(after.tempo, before.tempo);
+    assert_eq!(after.meter, before.meter);
+    s.close().unwrap();
+
+    // The composer's import in the same song takes the file's tempo.
+    let s = Session::new_empty().unwrap();
+    let seq = first_seq(&s);
+    composers_tempo_and_meter(&s, seq);
+    let id = s.import_midi(import_req(path, seq)).unwrap();
+    assert_eq!(wait_job(&s, id).state, JobStateRow::Done);
+    let tempo = s.sequence_info(seq).unwrap().tempo;
+    assert!(
+        (tempo.first().unwrap().bpm - 100.0).abs() < 1e-6,
+        "{tempo:?}"
+    );
+    s.close().unwrap();
+}
+
 #[test]
 fn new_project_import_has_nothing_to_undo() {
     let _g = serial();

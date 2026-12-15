@@ -177,17 +177,27 @@ pub fn feeds_composers_bus_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) 
 }
 
 /// Plan 8e final review Minor 2: routing a track into a strip that is
-/// not Co-Producer's makes that track's item ask.
+/// not Co-Producer's makes that track's item ask. So does pointing a
+/// track at a MIDI destination that is not Co-Producer's instrument (the
+/// slice's final review I4): the composer's instrument, an external MIDI
+/// destination or the Built-in Synth, which every track shares.
 // Every rule has the one signature, [`Rule`].
 #[allow(clippy::ptr_arg)]
 pub fn into_composers_strip_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
     use core_model::command::LaneCmd;
     for c in step.cmds {
-        if !into_composers_strip(step.before, c) {
-            continue;
-        }
-        let Command::Lane(LaneCmd::SetOutput { seq, lane, .. }) = c else {
-            continue;
+        let (seq, lane) = match c {
+            Command::Lane(LaneCmd::SetOutput { seq, lane, .. })
+                if into_composers_strip(step.before, c) =>
+            {
+                (seq, lane)
+            }
+            Command::Lane(LaneCmd::SetDest {
+                seq,
+                lane,
+                dest: Some(d),
+            }) if !own_instrument(step.after, *d) => (seq, lane),
+            _ => continue,
         };
         let Some(thing) = track_thing(step.before, step.after, *seq, *lane) else {
             continue;
@@ -206,6 +216,27 @@ pub fn synth_sound_rule(_step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
     for r in rows.iter_mut().filter(|r| r.thing == "Built-in Synth") {
         r.composers_work = true;
     }
+}
+
+/// True when destination `dest` is an instrument of Co-Producer's in
+/// `doc` (the song after the step, so an instrument the step made counts):
+/// a plug-in instrument whose slot or strip is Co-Producer's. An
+/// external MIDI destination and the Built-in Synth never are.
+fn own_instrument(doc: &core_model::document::Document, dest: core_model::ids::DestId) -> bool {
+    use core_model::document::DestKind;
+    use core_model::mixer::StripKind;
+    let Some(d) = doc.instruments().get(&dest) else {
+        return false;
+    };
+    let DestKind::PluginInstrument { slot } = &d.kind else {
+        return false;
+    };
+    slot.co_producer
+        || doc
+            .mixer()
+            .strips()
+            .values()
+            .any(|s| s.kind == StripKind::Instrument(dest) && s.co_producer)
 }
 
 /// True when `cmd` sets a track's output to a path whose strip in

@@ -21,6 +21,7 @@ crate-type = ["staticlib", "cdylib", "lib"]
 test-hooks = []
 
 [dependencies]
+blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 core-control = { path = "../core-control" }
 core-fsafe = { path = "../core-fsafe" }
 core-editor = { path = "../core-editor" }

@@ -308,6 +308,10 @@ pub(crate) struct Inner {
     /// The call now inside took a preview that needed a yes: its items
     /// are logged "(yes in chat)" (plan 8b Ruling 5).
     co_producer_yes: bool,
+    /// The MIDI files the taken preview read onto tracks, with their
+    /// digests: the call's apply reads the same bytes or is refused
+    /// (final review I2). Emptied when the call leaves.
+    co_producer_files: Vec<crate::translate::midi::FileDigest>,
     /// The open request's log for its notes entry (plan 8b Ruling 5).
     co_producer_log: Option<crate::notes::RequestLog>,
     /// The document as the call now inside found it, after the work owed
@@ -468,6 +472,7 @@ impl Inner {
             co_producer_copied: false,
             co_producer_preview: None,
             co_producer_yes: false,
+            co_producer_files: Vec::new(),
             co_producer_log: None,
             co_producer_entered: None,
             copy_title: None,
@@ -5399,6 +5404,7 @@ impl Session {
         let _ = ffi_guard(|| {
             let mut inner = lock(&self.inner);
             inner.co_producer_thread = None;
+            inner.co_producer_files.clear();
             inner.set_acting(false);
             if inner.history.request().is_some() {
                 inner.co_producer_seen = Instant::now();
@@ -5474,13 +5480,10 @@ impl Session {
             }
             let plan = cp::plan_of(&plan)?;
             let host = co_producer_mixer::LiveLookup(self.id);
-            let items = cp::preview_items_shown(
-                &inner.history,
-                inner.path.as_deref(),
-                shown,
-                &plan,
-                &host,
-            )?;
+            let (items, files) = crate::translate::midi::recording_reads(|| {
+                cp::preview_items_shown(&inner.history, inner.path.as_deref(), shown, &plan, &host)
+            });
+            let items = items?;
             let token = cp::fresh_token()?;
             let needs_yes = items.iter().any(|i| i.composers_work);
             let pending = cp::PendingPreview {
@@ -5491,6 +5494,7 @@ impl Session {
                 canonical: cp::canonical(&plan),
                 needs_yes,
                 items,
+                files,
             };
             let row = pending.row();
             inner.co_producer_preview = Some(pending);
@@ -5527,6 +5531,10 @@ impl Session {
             let mut inner = self.lock_inner();
             let pending = inner.co_producer_preview.take();
             let yes = pending.as_ref().is_some_and(|p| p.needs_yes);
+            let files = pending
+                .as_ref()
+                .map(|p| p.files.clone())
+                .unwrap_or_default();
             if inner.history.request().is_some() {
                 inner.co_producer_seen = Instant::now();
             }
@@ -5550,6 +5558,7 @@ impl Session {
             }
             // This call's items were the composer's yes (Ruling 5).
             inner.co_producer_yes = yes;
+            inner.co_producer_files = files;
             Ok(())
         })
     }
@@ -6599,10 +6608,14 @@ impl Session {
                         ),
                     }
                 }
-                Work::ImportMidi { result, place } => {
+                Work::ImportMidi {
+                    result,
+                    place,
+                    co_producer,
+                } => {
                     let applied = result
                         .map_err(|message| VizError::Model { message })
-                        .and_then(|imp| apply_midi_import(inner, &imp, place));
+                        .and_then(|imp| apply_midi_import(inner, &imp, place, co_producer));
                     match applied {
                         Ok(report) => {
                             changed = true;
@@ -6742,7 +6755,10 @@ impl Session {
 /// "Import MIDI File", or as a new project through a scratch history that
 /// then replaces the session's, leaving nothing to undo (Ruling 6). Into a
 /// sequence without events the file's tempo and meter are used whatever
-/// `use_tempo` says. On an error (or a panic) nothing changes.
+/// `use_tempo` says, unless `co_producer` asked for the import: the song's
+/// tempo map and meter are the composer's, so Co-Producer's import never
+/// takes the file's without `use_tempo` (final review C1). On an error
+/// (or a panic) nothing changes.
 ///
 /// A new-project import replaces the whole history: edits made to the
 /// empty project while the job ran (song info, tempo) stay in the document
@@ -6752,6 +6768,7 @@ fn apply_midi_import(
     inner: &mut Inner,
     imp: &core_io::midi_in::MidiImport,
     mut place: core_io::midi_in::Placement,
+    co_producer: bool,
 ) -> Result<core_io::report::Report, VizError> {
     const LABEL: &str = "Import MIDI File";
     // A one-track file dropped on a track lands there: only on a MIDI or
@@ -6768,10 +6785,10 @@ fn apply_midi_import(
         )?;
     }
     let s = inner.doc().sequence(place.seq)?;
-    place.use_tempo |= s
-        .lanes
-        .iter()
-        .all(|l| l.takes.iter().all(|t| t.events.is_empty()));
+    place.use_tempo |= !co_producer
+        && s.lanes
+            .iter()
+            .all(|l| l.takes.iter().all(|t| t.events.is_empty()));
     let mut report = core_io::report::Report::default();
     let run = |h: &mut History, report: &mut core_io::report::Report| -> Result<(), VizError> {
         h.begin(LABEL)?;
@@ -12047,7 +12064,10 @@ impl Session {
             // Finished jobs apply first, so the request is checked against
             // the document the job will land in.
             self.interchange_idle(&mut inner)?;
-            let plan = crate::interchange::import_plan(inner.doc(), &req)?;
+            let mut plan = crate::interchange::import_plan(inner.doc(), &req)?;
+            // Read here, under the lock already held (`co_producer_acting`
+            // would lock again; final review C1).
+            plan.co_producer = inner.co_producer_thread == Some(std::thread::current().id());
             inner.spawn_job(
                 crate::jobs::JobKindRow::ImportMidi,
                 crate::interchange::import_job(plan),

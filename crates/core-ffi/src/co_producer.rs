@@ -183,6 +183,9 @@ pub struct PendingPreview {
     pub needs_yes: bool,
     /// What it lists, for `co_producer_pending`.
     pub items: Vec<ChangeItemRow>,
+    /// The MIDI files it read onto tracks, with their digests (final
+    /// review I2): the take's apply must read the same bytes.
+    pub files: Vec<crate::translate::midi::FileDigest>,
 }
 
 impl PendingPreview {

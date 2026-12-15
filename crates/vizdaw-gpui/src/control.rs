@@ -910,10 +910,6 @@ fn run_command(
     Ok(ran_json(id, doc, entry, undo, None))
 }
 
-/// A routed command (`menus::routed`) on `entry`'s document, as
-/// `commands::run_in` runs it; what it asks the UI for (an editor window,
-/// the Mixer window, the Modify panel) opens here. An alert it raised is
-/// the call's failure.
 /// Co-Producer's apply of `id`'s explicit-target form whose model edit is
 /// the translator table's (`vizdaw_app::translated_commands::explicit`),
 /// as its preview built it: one undo step, answered at once (gap slice
@@ -941,6 +937,10 @@ pub(super) fn run_translated(
     Ok(ran_json(id, doc, entry, ran.undo, ran.status))
 }
 
+/// A routed command (`menus::routed`) on `entry`'s document, as
+/// `commands::run_in` runs it; what it asks the UI for (an editor window,
+/// the Mixer window, the Modify panel) opens here. An alert it raised is
+/// the call's failure.
 fn run_routed(
     id: &str,
     args: &[(String, ArgValue)],

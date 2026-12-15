@@ -158,6 +158,9 @@ pub enum Work {
         result: Result<Box<core_io::midi_in::MidiImport>, String>,
         /// Where and how it lands.
         place: core_io::midi_in::Placement,
+        /// Co-Producer asked for it (final review C1): into a sequence
+        /// without events the song's tempo and meter stay.
+        co_producer: bool,
     },
     /// A MIDI or DAWproject export's files (plans 6a, 6d): already in
     /// place; the row's kind says which export it was.

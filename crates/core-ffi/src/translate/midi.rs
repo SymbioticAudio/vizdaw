@@ -17,6 +17,82 @@ use core_model::ids::{EventId, LaneId, SeqId};
 use core_model::rules::MAX_TICKS;
 use core_model::time::Tick;
 
+/// The refusal of an import onto a track whose file changed after its
+/// preview was shown (final review I2).
+pub const MIDI_FILE_CHANGED: &str = "The MIDI file changed after it was shown; preview it again.";
+
+/// A MIDI file read onto a track and its bytes' BLAKE3 digest (final
+/// review I2): what a preview read, and what the apply must read again.
+pub type FileDigest = (std::path::PathBuf, [u8; 32]);
+
+thread_local! {
+    /// The files read while [`recording_reads`] runs, on this thread.
+    static READ: std::cell::RefCell<Option<Vec<FileDigest>>> =
+        const { std::cell::RefCell::new(None) };
+    /// The files [`expecting`] holds the reads to, on this thread.
+    static EXPECTED: std::cell::RefCell<Option<Vec<FileDigest>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The thread-local cell both [`READ`] and [`EXPECTED`] are.
+type Cell = std::cell::RefCell<Option<Vec<FileDigest>>>;
+
+/// Puts a thread-local back as it was when dropped (also on a panic).
+struct Restore {
+    key: &'static std::thread::LocalKey<Cell>,
+    was: Option<Vec<FileDigest>>,
+}
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let was = self.was.take();
+        self.key.with(|c| *c.borrow_mut() = was);
+    }
+}
+
+/// Sets `key` to `now` until the guard drops.
+fn set(key: &'static std::thread::LocalKey<Cell>, now: Vec<FileDigest>) -> Restore {
+    let was = key.with(|c| c.borrow_mut().replace(now));
+    Restore { key, was }
+}
+
+/// Runs `f`, and the files `file.import_midi` onto a track read in it,
+/// with their digests (a preview keeps them with its token).
+pub(crate) fn recording_reads<T>(f: impl FnOnce() -> T) -> (T, Vec<FileDigest>) {
+    let _guard = set(&READ, Vec::new());
+    let out = f();
+    let read = READ.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    (out, read)
+}
+
+/// Runs `f` with an import onto a track held to `files`: a file among
+/// them whose bytes now differ is refused with [`MIDI_FILE_CHANGED`].
+pub(crate) fn expecting<T>(files: &[FileDigest], f: impl FnOnce() -> T) -> T {
+    let _guard = set(&EXPECTED, files.to_vec());
+    f()
+}
+
+/// Notes `bytes`, read from `path`, for [`recording_reads`], and checks
+/// them against [`expecting`]'s digest of `path`.
+fn check_read(path: &std::path::Path, bytes: &[u8]) -> Result<(), VizError> {
+    let digest: [u8; 32] = *blake3::hash(bytes).as_bytes();
+    READ.with(|c| {
+        if let Some(read) = c.borrow_mut().as_mut() {
+            read.push((path.to_path_buf(), digest));
+        }
+    });
+    let changed = EXPECTED.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|files| files.iter().rev().find(|(p, _)| p == path))
+            .is_some_and(|(_, d)| *d != digest)
+    });
+    if changed {
+        return Err(model(MIDI_FILE_CHANGED.to_string()));
+    }
+    Ok(())
+}
+
 /// The track `seq`, `lane` name, which must be a MIDI or instrument track.
 fn midi_track(
     id: &str,
@@ -549,16 +625,16 @@ pub(crate) fn import_onto_track(
         split_channels: None,
         mpe: opt_flag(id, args, "mpe")?.unwrap_or(false),
     };
-    let imp = core_io::read::read_regular(&path, core_io::limits::MAX_MIDI_FILE_BYTES)
-        .and_then(|bytes| {
-            core_io::midi_in::parse(
-                &bytes,
-                &opts,
-                &core_io::limits::Limits::default(),
-                &std::sync::atomic::AtomicBool::new(false),
-            )
-        })
+    let bytes = core_io::read::read_regular(&path, core_io::limits::MAX_MIDI_FILE_BYTES)
         .map_err(|e| model(format!("{id}: `path`: {e}")))?;
+    check_read(&path, &bytes)?;
+    let imp = core_io::midi_in::parse(
+        &bytes,
+        &opts,
+        &core_io::limits::Limits::default(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .map_err(|e| model(format!("{id}: `path`: {e}")))?;
     let mut with_events = imp
         .tracks
         .iter()

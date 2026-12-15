@@ -88,7 +88,9 @@ impl Session {
                 if inner.edit_label.is_some() || inner.history.in_transaction() {
                     return Err(edit_open_busy());
                 }
-                let cmds = translate::translate(inner.doc(), entry.id, &args, &host)?;
+                let cmds = translate::midi::expecting(&inner.co_producer_files, || {
+                    translate::translate(inner.doc(), entry.id, &args, &host)
+                })?;
                 recording_refusal(entry.id, &cmds, &inner)?;
                 let mut next = inner.doc().clone();
                 for c in &cmds {
@@ -104,7 +106,9 @@ impl Session {
                 return Err(edit_open_busy());
             }
             // Built again under the lock the step runs under.
-            let cmds = translate::translate(inner.doc(), entry.id, &args, &host)?;
+            let cmds = translate::midi::expecting(&inner.co_producer_files, || {
+                translate::translate(inner.doc(), entry.id, &args, &host)
+            })?;
             recording_refusal(entry.id, &cmds, &inner)?;
             if cmds.is_empty() {
                 return inner.snapshot_with(Vec::new());

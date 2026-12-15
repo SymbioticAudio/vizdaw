@@ -1,6 +1,7 @@
 //! Co-Producer's recipes (plan 8e Ruling 6): written-down steps Claude
 //! follows with the Co-Producer commands, served from one table both as
-//! the `recipes` tool and as MCP prompts. No recipe writes notes, and no recipe names a plug-in, maker or product.
+//! the `recipes` tool and as MCP prompts. No recipe writes notes, and no
+//! recipe names a plug-in, maker or product.
 
 use crate::rpc::{self, RpcError};
 use serde_json::{Map, Value, json};

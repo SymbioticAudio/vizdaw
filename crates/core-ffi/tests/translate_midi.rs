@@ -396,6 +396,64 @@ fn importing_a_midi_file_onto_a_track_adds_its_notes() {
     assert_eq!(bend, vec![((4 * Q) as i64, 0x8000_0000)]);
 }
 
+/// Final review I2: the apply reads the file the preview showed. A file
+/// rewritten after the sheet was shown is refused in plain words, and
+/// nothing changes; previewed again, it lands.
+#[test]
+fn an_import_whose_file_changed_after_its_preview_is_refused() {
+    use vizdaw_ffi::co_producer::CoProducerApproval;
+    let _g = serial();
+    let (s, fx) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("riff.mid");
+    std::fs::copy(&fx.midi_file, &path).unwrap();
+    let mut args = vec![text("path", &path.display().to_string())];
+    args.extend(track(fx.seq, fx.own_midi));
+    let plan = planned("file.import_midi", args);
+    let apply = |token: String| {
+        s.co_producer_enter("2026-12-15 10-00".into()).unwrap();
+        let r = s
+            .co_producer_take(token, plan.clone(), CoProducerApproval::Sheet)
+            .and_then(|()| {
+                let row = &plan[0];
+                s.run_translated(row.id.clone(), row.args.clone())
+            });
+        s.co_producer_leave();
+        r
+    };
+    s.co_producer_begin("import a riff".into()).unwrap();
+    let p = preview(&s, plan.clone());
+    // Another file of one track, a note at another pitch, in its place.
+    let mut other = std::fs::read(&fx.midi_file).unwrap();
+    let at = other
+        .windows(2)
+        .position(|w| w == [0x90, 60])
+        .expect("the fixture's first note");
+    // C4's note on and off become C#4's.
+    other[at + 1] = 61;
+    assert_eq!(other[at + 5..at + 7], [0x80, 60]);
+    other[at + 6] = 61;
+    std::fs::write(&path, &other).unwrap();
+    let song = || {
+        let undo = s.snapshot().unwrap().undo_label;
+        let events = s.lane_events(fx.seq, fx.own_midi).unwrap().events;
+        format!("{undo:?} {events:?}")
+    };
+    let before = song();
+    let e = apply(p.token).expect_err("a changed file is refused");
+    assert!(
+        matches!(&e, VizError::Model { message }
+            if message == "The MIDI file changed after it was shown; preview it again."),
+        "{e:?}"
+    );
+    assert_eq!(song(), before, "nothing changed");
+    // Previewed again, the new file lands.
+    let p = preview(&s, plan.clone());
+    apply(p.token).expect("the file previewed again");
+    s.co_producer_end().unwrap();
+    assert!(notes(&s, fx.seq, fx.own_midi).iter().any(|n| n.pitch == 61));
+}
+
 /// The composer's own import onto a track is the job (fix round 1): the
 /// real importer keeps the file's controllers there too.
 #[test]

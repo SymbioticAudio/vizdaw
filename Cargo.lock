@@ -1313,6 +1313,7 @@ dependencies = [
 name = "core-ffi"
 version = "27.2.0"
 dependencies = [
+ "blake3",
  "core-control",
  "core-editor",
  "core-engine",

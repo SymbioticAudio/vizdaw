@@ -797,3 +797,219 @@ fn song_wide_settings_always_ask() {
         assert!(asks_all(&p), "{id}: {p:?}");
     }
 }
+
+/// Runs `id` through the translator table inside one Co-Producer request
+/// (begin, enter, run, leave, end): the step is Co-Producer's.
+fn as_co_producer(s: &Session, id: &str, args: Vec<vizdaw_ffi::control::ControlArg>) {
+    s.co_producer_begin("final review".into()).unwrap();
+    s.co_producer_enter("2026-12-15 10-00".into()).unwrap();
+    let r = s.run_translated(id.into(), args);
+    s.co_producer_leave();
+    s.co_producer_end().unwrap();
+    r.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+}
+
+/// The tracks of `seq` not in `before`.
+fn new_tracks(s: &Session, seq: u64, before: &[u64]) -> Vec<vizdaw_ffi::LaneRow> {
+    s.lanes(seq)
+        .unwrap()
+        .into_iter()
+        .filter(|l| !before.contains(&l.id))
+        .collect()
+}
+
+fn track_ids(s: &Session, seq: u64) -> Vec<u64> {
+    s.lanes(seq).unwrap().iter().map(|l| l.id).collect()
+}
+
+/// Final review I1: a row Co-Producer splits off the composer's drum
+/// track makes a track that holds the composer's notes, so it is the
+/// composer's: moving its notes asks. A split of Co-Producer's own row
+/// stays Co-Producer's.
+#[test]
+fn a_split_of_the_composers_drum_row_stays_the_composers() {
+    use vizdaw_ffi::drum::DrumEdit;
+    use vizdaw_ffi::edit::EditCommand;
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane) = (fx.seq, fx.composers_midi);
+    // The composer's MIDI track becomes a drum track: a row for each of
+    // its notes, C4 the first.
+    s.edit(
+        EditCommand::Drum {
+            edit: DrumEdit::MarkLane {
+                seq,
+                lane,
+                drum: true,
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let row = s
+        .drum_lanes(seq)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.lane == lane)
+        .and_then(|l| l.rows.into_iter().find(|r| r.note == 60))
+        .expect("the composer's row")
+        .id;
+    let split = |lane: u64, row: u64| {
+        let before = track_ids(&s, seq);
+        as_co_producer(
+            &s,
+            "drum.split_row",
+            vec![int("seq", seq), int("lane", lane), int("row", row)],
+        );
+        let mut made = new_tracks(&s, seq, &before);
+        assert_eq!(made.len(), 1, "{made:?}");
+        made.remove(0)
+    };
+    let theirs = split(lane, row);
+    assert!(!theirs.co_producer, "{theirs:?}");
+    let moved = planned(
+        "midi.move_notes",
+        vec![
+            int("seq", seq),
+            int("lane", theirs.id),
+            int("start", 0),
+            int("end", 4 * Q),
+            int("ticks", 120),
+        ],
+    );
+    let p = preview(&s, moved);
+    assert!(asks_all(&p), "{p:?}");
+
+    let own = split(fx.own_drum, fx.own_drum_row);
+    assert!(own.co_producer, "{own:?}");
+    let p = preview(
+        &s,
+        planned(
+            "midi.write_notes",
+            vec![
+                int("seq", seq),
+                int("lane", own.id),
+                text("notes", "0:36:960:100"),
+            ],
+        ),
+    );
+    assert!(!p.needs_yes, "{p:?}");
+}
+
+/// Final review I3: deleting a track of Co-Producer's that holds only
+/// controller points takes them away, so it asks and says what goes. An
+/// empty own track still goes without a yes.
+#[test]
+fn deleting_an_own_track_of_controller_points_asks() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let seq = fx.seq;
+    let before = track_ids(&s, seq);
+    s.co_producer_begin("a controller track".into()).unwrap();
+    s.co_producer_enter("2026-12-14 13-00".into()).unwrap();
+    s.new_track(seq, TrackKindRow::Midi, None).unwrap();
+    s.co_producer_leave();
+    s.co_producer_end().unwrap();
+    let made = new_tracks(&s, seq, &before);
+    let lane = made[0].id;
+    assert!(made[0].co_producer);
+    let p = preview(&s, delete(seq, lane));
+    assert!(!p.needs_yes, "an empty own track: {p:?}");
+
+    as_co_producer(
+        &s,
+        "midi.write_controller",
+        vec![
+            int("seq", seq),
+            int("lane", lane),
+            text("kind", "cc"),
+            int("number", 1),
+            text("points", "0:0;960:64;1920:127"),
+        ],
+    );
+    let p = preview(&s, delete(seq, lane));
+    assert!(asks_all(&p), "{p:?}");
+    assert_eq!(p.items.len(), 1, "{p:?}");
+    assert_eq!(p.items[0].change, "deleted, with 3 controller points");
+}
+
+/// Final review I4: pointing Co-Producer's own MIDI track at a MIDI
+/// destination that is not Co-Producer's instrument asks (the composer's
+/// instrument, an external destination, the Built-in Synth); at
+/// Co-Producer's own instrument it does not.
+#[test]
+fn pointing_an_own_track_at_the_composers_instrument_asks() {
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit};
+    let _g = serial();
+    let (s, fx) = fixture();
+    let seq = fx.seq;
+    // A new MIDI track with nothing to play, then an instrument of the
+    // test synth on it: the composer's, or inside a request Co-Producer's.
+    let instrument = |s: &Session| -> u64 {
+        let before = track_ids(s, seq);
+        s.new_track(seq, TrackKindRow::Midi, None).unwrap();
+        let lane = new_tracks(s, seq, &before)[0].id;
+        s.edit(
+            EditCommand::Lane {
+                edit: LaneEdit::SetDest {
+                    seq,
+                    lane,
+                    dest: None,
+                },
+            },
+            None,
+        )
+        .unwrap();
+        let dests: Vec<u64> = s.destinations().unwrap().iter().map(|d| d.id).collect();
+        s.run_mixer(
+            "track.set_instrument".into(),
+            vec![
+                int("seq", seq),
+                int("lane", lane),
+                text("plugin", "clap:vizdaw.test.synth4"),
+            ],
+        )
+        .unwrap();
+        s.destinations()
+            .unwrap()
+            .into_iter()
+            .find(|d| !dests.contains(&d.id))
+            .expect("the new instrument")
+            .id
+    };
+    let composers = instrument(&s);
+    s.co_producer_begin("an instrument".into()).unwrap();
+    s.co_producer_enter("2026-12-15 10-00".into()).unwrap();
+    let own = instrument(&s);
+    s.co_producer_leave();
+    s.co_producer_end().unwrap();
+    // Co-Producer's track plays nothing first (a new MIDI track plays the
+    // external destination).
+    as_co_producer(
+        &s,
+        "lane.set_destination",
+        vec![
+            int("seq", seq),
+            int("lane", fx.own_synth_midi),
+            text("destination", "none"),
+        ],
+    );
+
+    let point = |dest: u64| {
+        planned(
+            "lane.set_destination",
+            vec![
+                int("seq", seq),
+                int("lane", fx.own_synth_midi),
+                int("destination", dest),
+            ],
+        )
+    };
+    for dest in [composers, fx.ext_dest, fx.synth_dest] {
+        let p = preview(&s, point(dest));
+        assert!(asks_all(&p), "destination {dest}: {p:?}");
+    }
+    let p = preview(&s, point(own));
+    assert!(!p.needs_yes, "{p:?}");
+    assert!(p.items.iter().all(|i| !i.composers_work), "{p:?}");
+}

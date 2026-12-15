@@ -93,17 +93,65 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// A lane's audio regions and notes, over all its takes (deleting the
-/// track removes every take).
-fn held(l: &Lane) -> (usize, usize) {
-    l.takes
-        .iter()
-        .flat_map(|t| t.events.values())
-        .fold((0, 0), |(r, n), e| match e.body {
-            EventBody::AudioRegion { .. } => (r + 1, n),
-            EventBody::Note { .. } => (r, n + 1),
-            _ => (r, n),
-        })
+/// What a lane holds over all its takes (deleting the track removes
+/// every take): every event but automation, by kind.
+#[derive(Default)]
+struct Held {
+    regions: usize,
+    notes: usize,
+    /// Controller points, program changes included (as
+    /// [`changed_controllers`] counts them).
+    controllers: usize,
+    references: usize,
+    /// System exclusive and text events.
+    others: usize,
+}
+
+impl Held {
+    /// "deleted"'s parts (final review I3): regions and notes as before,
+    /// then controller points or references in their words, or "N
+    /// events" where those kinds mix.
+    fn parts(&self) -> Vec<String> {
+        let rest = [
+            (self.controllers, "controller point", "controller points"),
+            (self.references, "reference", "references"),
+            (self.others, "event", "events"),
+        ];
+        let kinds = rest.iter().filter(|(n, ..)| *n > 0).count();
+        let mut parts: Vec<String> = [
+            (self.regions > 0).then(|| count(self.regions, "region", "regions")),
+            (self.notes > 0).then(|| count(self.notes, "note", "notes")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if kinds > 1 {
+            let n = rest.iter().map(|(n, ..)| n).sum();
+            parts.push(count(n, "event", "events"));
+        } else {
+            parts.extend(
+                rest.iter()
+                    .filter(|(n, ..)| *n > 0)
+                    .map(|(n, one, many)| count(*n, one, many)),
+            );
+        }
+        parts
+    }
+}
+
+fn held(l: &Lane) -> Held {
+    let mut h = Held::default();
+    for e in l.takes.iter().flat_map(|t| t.events.values()) {
+        match e.body {
+            EventBody::AudioRegion { .. } => h.regions += 1,
+            EventBody::Note { .. } => h.notes += 1,
+            EventBody::Automation { .. } => {}
+            EventBody::Reference { .. } => h.references += 1,
+            _ if Controller::of(&e.body).is_some() => h.controllers += 1,
+            _ => h.others += 1,
+        }
+    }
+    h
 }
 
 fn track(i: usize, name: &str) -> String {
@@ -585,14 +633,7 @@ fn tracks(
         if a.contains_key(&l.id) {
             continue;
         }
-        let (r, n) = held(l);
-        let parts: Vec<String> = [
-            (r > 0).then(|| count(r, "region", "regions")),
-            (n > 0).then(|| count(n, "note", "notes")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let parts = held(l).parts();
         let change = if parts.is_empty() {
             "deleted".to_string()
         } else {
@@ -616,7 +657,8 @@ fn tracks(
                 old.co_producer,
             ));
         }
-        let ((r0, n0), (r1, n1)) = (held(old), held(l));
+        let (was, now) = (held(old), held(l));
+        let ((r0, n0), (r1, n1)) = ((was.regions, was.notes), (now.regions, now.notes));
         let mut parts = Vec::new();
         // Drum rows and takes (gap slice Task 12): a row or take taken
         // away says so with what it held, so its notes are not counted
