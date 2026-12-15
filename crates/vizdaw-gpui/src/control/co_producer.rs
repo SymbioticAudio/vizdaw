@@ -807,7 +807,16 @@ fn run(command: &Command, peer: Option<PeerRow>, cx: &mut App) -> Answer {
         Command::CoProducerPreview { plan, window } => now(doc(window, cx).and_then(|e| {
             let s = session_of(e.doc, cx).ok_or_else(no_document)?;
             let plan = plan.iter().cloned().map(planned_row).collect();
-            let preview = s.co_producer_preview(plan).map_err(|e| failure(&e))?;
+            // Gap slice Task 17: the layout branches say positions in the
+            // meter the window's transport counts in.
+            let shown = AppState::global(cx)
+                .read(cx)
+                .store
+                .document(e.doc)
+                .and_then(|d| d.selected_seq());
+            let preview = s
+                .co_producer_preview_shown(plan, shown)
+                .map_err(|e| failure(&e))?;
             Ok(result_json(&ControlResult::CoProducerPreview {
                 doc: doc_id(e.doc),
                 preview,

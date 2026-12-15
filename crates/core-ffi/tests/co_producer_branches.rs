@@ -520,3 +520,150 @@ fn relinking_overwrites_nothing() {
     }
     s.close().unwrap();
 }
+
+/// Review fix round 1: the punch range and locators are said in the meter
+/// of the sequence the window's transport counts in, not the lowest-id
+/// one; with none shown, the lowest-id one.
+#[test]
+fn marks_are_said_in_the_shown_sequences_meter() {
+    let _g = serial();
+    let (s, _fx) = fixture();
+    let mut ids: Vec<u64> = s
+        .snapshot()
+        .unwrap()
+        .sequences
+        .iter()
+        .map(|q| q.id)
+        .collect();
+    ids.sort_unstable();
+    let lowest = ids[0];
+    // A later sequence that takes 3/4 from its start (one whose later
+    // meter entries allow it).
+    let shown = ids[1..]
+        .iter()
+        .copied()
+        .find(|seq| {
+            s.run_chore(
+                "transport.set_meter".into(),
+                vec![int("seq", *seq), int("index", 0), text("meter", "3/4")],
+            )
+            .is_ok()
+        })
+        .expect("a sequence in 3/4");
+    let said = |shown: Option<u64>, plan: Vec<PlannedRow>| {
+        words(&s.co_producer_preview_shown(plan, shown).unwrap())
+    };
+    // A bar of 4/4 is a bar and a beat of 3/4.
+    assert_eq!(
+        said(Some(shown), locator_set(3, 61_440)),
+        vec![pair("The song", "locator 3 set to 2.2.0")]
+    );
+    assert_eq!(
+        said(Some(shown), punch(61_440, 122_880)),
+        vec![pair("The song", "punch range set to 2.2.0 to 3.3.0")]
+    );
+    assert_eq!(
+        said(Some(lowest), locator_set(3, 61_440)),
+        vec![pair("The song", "locator 3 set to 2.1.0")]
+    );
+    for none in [None, Some(999_999)] {
+        assert_eq!(
+            said(none, locator_set(3, 61_440)),
+            vec![pair("The song", "locator 3 set to 2.1.0")],
+            "{none:?}"
+        );
+    }
+}
+
+const STAMP: &str = "2026-12-15 12-00";
+
+/// Gap slice spec §12 C2, review fix round 1: work the apply starts that
+/// lands after Co-Producer left (a job, Normalize's measure) still lands
+/// in its open request, so its step is "Co-Producer: …".
+#[test]
+fn work_that_lands_after_leaving_is_co_producers_step() {
+    let _g = serial();
+    // The convert job.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _pkg, one) = song_to_convert(dir.path());
+    s.co_producer_begin("convert the loop".into()).unwrap();
+    s.co_producer_enter(STAMP.into()).unwrap();
+    let id = s.convert_media_item(one).unwrap();
+    s.co_producer_leave();
+    assert_eq!(wait(&s, id).state, JobStateRow::Done);
+    let label = s.co_producer_end().unwrap().expect("a step");
+    assert!(label.starts_with("Co-Producer: "), "{label}");
+    assert_eq!(
+        s.snapshot().unwrap().undo_label.as_deref(),
+        Some(label.as_str())
+    );
+    // The project format job.
+    s.co_producer_begin("change the rate".into()).unwrap();
+    s.co_producer_enter(STAMP.into()).unwrap();
+    let id = s
+        .set_project_format(vizdaw_ffi::ProjectFormatRow {
+            sample_rate: 44_100,
+            depth: vizdaw_ffi::BitDepthRow::Int24,
+        })
+        .unwrap();
+    s.co_producer_leave();
+    assert_eq!(wait(&s, id).state, JobStateRow::Done);
+    let label = s.co_producer_end().unwrap().expect("a step");
+    assert!(label.starts_with("Co-Producer: "), "{label}");
+    s.close().unwrap();
+
+    // Normalize, queued while acting, measured after leaving: a region of
+    // a quarter-level file.
+    let src = dir.path().join("quarter.caf");
+    caf(&src, 48_000, 48_000);
+    let s = Session::new_demo().unwrap();
+    let seq = s.snapshot().unwrap().sequences[0].id;
+    let id = s
+        .import_audio(
+            vec![src.display().to_string()],
+            Some(vizdaw_ffi::ImportTargetRow {
+                seq,
+                lane: None,
+                tick: 0,
+            }),
+        )
+        .unwrap();
+    assert_eq!(wait(&s, id).state, JobStateRow::Done);
+    s.save_as(dir.path().join("N.vizdaw").display().to_string())
+        .unwrap();
+    let lane = s.lanes(seq).unwrap().last().unwrap().id;
+    let region = s.lane_events(seq, lane).unwrap().events[0].id;
+    let normalize = |co_producer: bool, peak: f32| {
+        let until = Instant::now() + common::wait_limit();
+        loop {
+            match s.normalize_regions_joined(vec![region], peak, co_producer) {
+                Ok(_) => break,
+                Err(VizError::Busy { .. }) if Instant::now() < until => {
+                    let _ = s.idle();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    s.co_producer_begin("louder".into()).unwrap();
+    s.co_producer_enter(STAMP.into()).unwrap();
+    assert!(s.co_producer_acting());
+    s.co_producer_leave();
+    assert!(!s.co_producer_acting());
+    normalize(true, -1.0);
+    let label = s.co_producer_end().unwrap().expect("a step");
+    assert!(label.starts_with("Co-Producer: "), "{label}");
+    assert_eq!(
+        s.snapshot().unwrap().undo_label.as_deref(),
+        Some(label.as_str())
+    );
+    // Not queued by Co-Producer: the composer's own step.
+    s.co_producer_begin("quieter".into()).unwrap();
+    normalize(false, -3.0);
+    assert_eq!(s.co_producer_end().unwrap(), None);
+    assert_eq!(
+        s.snapshot().unwrap().undo_label.as_deref(),
+        Some("Normalize")
+    );
+}

@@ -4925,9 +4925,14 @@ impl Session {
                     // Every chore in the table builds through
                     // `translate::chore_commands`, which makes exactly one
                     // command (gap slice Task 17 checked each id of
-                    // `CHORE_IDS`); a translator that made more would need
-                    // them run as one step here, not just the first.
-                    debug_assert!(cmds.len() <= 1, "{id} built {} commands", cmds.len());
+                    // `CHORE_IDS`); one that made more is refused, never
+                    // cut to its first.
+                    if cmds.len() > 1 {
+                        return Err(crate::events::bad(&format!(
+                            "{id} built {} commands; a chore runs one",
+                            cmds.len()
+                        )));
+                    }
                     cmds.into_iter()
                         .next()
                         .ok_or_else(|| crate::events::bad("This chore changes nothing."))?
@@ -5427,6 +5432,18 @@ impl Session {
         &self,
         plan: Vec<crate::co_producer::PlannedRow>,
     ) -> Result<crate::co_producer::PreviewRow, VizError> {
+        self.co_producer_preview_shown(plan, None)
+    }
+
+    /// [`Session::co_producer_preview`] with `shown`, the sequence the
+    /// window's transport counts in (gap slice Task 17): the punch range
+    /// and locators are said in its meter. `None`, or a sequence the song
+    /// does not have, is its lowest-id sequence.
+    pub fn co_producer_preview_shown(
+        &self,
+        plan: Vec<crate::co_producer::PlannedRow>,
+        shown: Option<u64>,
+    ) -> Result<crate::co_producer::PreviewRow, VizError> {
         use crate::co_producer as cp;
         ffi_guard(|| {
             let mut inner = self.lock_inner();
@@ -5441,7 +5458,13 @@ impl Session {
             }
             let plan = cp::plan_of(&plan)?;
             let host = co_producer_mixer::LiveLookup(self.id);
-            let items = cp::preview_items(&inner.history, inner.path.as_deref(), &plan, &host)?;
+            let items = cp::preview_items_shown(
+                &inner.history,
+                inner.path.as_deref(),
+                shown,
+                &plan,
+                &host,
+            )?;
             let token = cp::fresh_token()?;
             let needs_yes = items.iter().any(|i| i.composers_work);
             let pending = cp::PendingPreview {
@@ -7805,6 +7828,28 @@ impl Session {
         events: Vec<u64>,
         peak_db: f32,
     ) -> Result<DocSnapshot, VizError> {
+        self.normalize_regions_joined(events, peak_db, false)
+    }
+
+    /// Whether Co-Producer acts now, on this thread (between
+    /// `co_producer_enter` and `co_producer_leave`): what the app reads
+    /// when it queues work that lands later (gap slice Task 17).
+    pub fn co_producer_acting(&self) -> bool {
+        let me = std::thread::current().id();
+        self.lock_inner().co_producer_thread == Some(me)
+    }
+
+    /// [`Session::normalize_regions`], Co-Producer's when `co_producer`
+    /// (queued while it acted, gap slice Task 17): it lands in the request
+    /// still open, acting for this landing alone, as a job Co-Producer
+    /// started does (plan 8c Ruling 6). With the request ended, or while
+    /// Co-Producer acts on another call, it lands as it otherwise would.
+    pub fn normalize_regions_joined(
+        &self,
+        events: Vec<u64>,
+        peak_db: f32,
+        co_producer: bool,
+    ) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
             use core_media::overview::{Overview, Stamp, exact_peak};
             use core_model::event::EventBody;
@@ -7924,7 +7969,19 @@ impl Session {
                 }
             }
             // Normalize removes no plugin: nothing to capture first.
-            let report = inner.history.execute(&cmd, &ViewFilter::default())?;
+            let joined = (co_producer
+                && !inner.history.acting()
+                && inner.history.request().is_some()
+                && inner.history.set_acting(true).is_ok())
+            .then(|| inner.doc().clone());
+            let report = inner.history.execute(&cmd, &ViewFilter::default());
+            if let Some(before) = &joined {
+                inner.set_acting(false);
+                if report.is_ok() {
+                    Self::log_changes(&mut inner, before, false);
+                }
+            }
+            let report = report?;
             // The model's notes ("silent", "gain limited") name the event
             // ID: the user reads the media name in the next `idle`'s
             // problems (final review m3 / T5 m2).

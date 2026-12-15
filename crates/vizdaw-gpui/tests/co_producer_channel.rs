@@ -623,7 +623,7 @@ fn begin_end_and_preview_pass_through(cx: &mut TestAppContext) {
         vec![
             "co_producer_begin(drum bus)".to_owned(),
             format!("co_producer_set_stamp({})", the_stamp()),
-            "co_producer_preview(2 commands)".to_owned(),
+            "co_producer_preview(2 commands, shown Some(3))".to_owned(),
             "co_producer_end".to_owned(),
         ]
     );

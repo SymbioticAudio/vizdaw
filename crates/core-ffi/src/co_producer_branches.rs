@@ -20,7 +20,7 @@ use core_model::diff::{region_name, shown_name};
 use core_model::document::Document;
 use core_model::event::EventBody;
 use core_model::format::{AudioFormat, BitDepth};
-use core_model::ids::{EventId, MediaId, PluginInstanceId, StripId, VcaId};
+use core_model::ids::{EventId, MediaId, PluginInstanceId, SeqId, StripId, VcaId};
 use core_model::meter::MeterMap;
 use core_model::time::Tick;
 use std::path::Path;
@@ -41,12 +41,15 @@ fn row(thing: impl Into<String>, change: impl Into<String>) -> ChangeItemRow {
 }
 
 /// What branch command `p` would do to `doc` (saved at `package`, if it
-/// is), described without running it. Every row is the composer's work.
+/// is), described without running it. `shown` is the sequence the
+/// window's transport counts in: the punch range and locators are said
+/// in its meter, as the transport shows them after the apply. Every row is the composer's work.
 /// An id with no branch here, a bad argument or an unknown target is
 /// `VizError::Model` naming the parameter.
 pub fn branch_items(
     doc: &Document,
     package: Option<&Path>,
+    shown: Option<SeqId>,
     p: &Planned,
 ) -> Result<Vec<ChangeItemRow>, VizError> {
     let id = p.id.as_str();
@@ -127,8 +130,8 @@ pub fn branch_items(
                 SONG,
                 format!(
                     "punch range set to {} to {}",
-                    position(doc, start),
-                    position(doc, end)
+                    position(doc, shown, start),
+                    position(doc, shown, end)
                 ),
             )]
         }
@@ -137,7 +140,7 @@ pub fn branch_items(
             let tick = mark(id, args, "tick")?;
             vec![row(
                 SONG,
-                format!("locator {n} set to {}", position(doc, tick)),
+                format!("locator {n} set to {}", position(doc, shown, tick)),
             )]
         }
         "locator.clear" => vec![row(SONG, format!("locator {} cleared", locator(id, args)?))],
@@ -329,15 +332,20 @@ fn locator(id: &str, args: &[(String, ArgValue)]) -> Result<u64, VizError> {
 }
 
 /// A tick as `bar.beat.unit`, 960 units to the beat, in the meter of the
-/// song's first sequence (the layout's marks are the window's, not one
-/// sequence's); 4/4 from bar 1 when it has none.
-fn position(doc: &Document, t: i64) -> String {
+/// sequence the transport counts in (`shown`, as the transport's fields
+/// do), else the song's lowest-id sequence; 4/4 from bar 1 when it has
+/// none.
+fn position(doc: &Document, shown: Option<SeqId>, t: i64) -> String {
     let default = MeterMap::default();
-    let meter = doc
-        .sequences()
-        .iter()
-        .min_by_key(|(id, _)| **id)
-        .map_or(&default, |(_, s)| &s.meter);
+    let meter = shown
+        .and_then(|id| doc.sequence(id).ok())
+        .or_else(|| {
+            doc.sequences()
+                .iter()
+                .min_by_key(|(id, _)| **id)
+                .map(|(_, s)| s)
+        })
+        .map_or(&default, |s| &s.meter);
     let p = meter.tick_to_bbu(Tick(t), 960);
     format!("{}.{}.{}", p.bar, p.beat, p.unit)
 }

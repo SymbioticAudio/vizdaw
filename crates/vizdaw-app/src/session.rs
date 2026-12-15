@@ -465,6 +465,16 @@ pub trait DocSession: Send + Sync {
     /// reaches `peak_db` (−96…0 dBFS), one undo step; `Busy` while an
     /// overview is still being built.
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError>;
+    /// [`Session::normalize_regions_joined`]: Co-Producer's Normalize
+    /// lands in its open request (gap slice Task 17).
+    fn normalize_regions_joined(
+        &self,
+        events: Vec<u64>,
+        peak_db: f32,
+        co_producer: bool,
+    ) -> Result<DocSnapshot, VizError>;
+    /// [`Session::co_producer_acting`].
+    fn co_producer_acting(&self) -> bool;
     /// Open in External Editor: writes region `event`'s span as a WAV
     /// copy under `Media/Edits` and keeps it as the region's copy while
     /// the project is open.
@@ -658,6 +668,13 @@ pub trait DocSession: Send + Sync {
     fn co_producer_idle(&self, idle_ms: u64) -> Option<String>;
     /// What `plan` would change, and the token to apply it with.
     fn co_producer_preview(&self, plan: Vec<PlannedRow>) -> Result<PreviewRow, VizError>;
+    /// [`Session::co_producer_preview_shown`]: positions in the meter of
+    /// `shown`, the sequence the transport counts in (gap slice Task 17).
+    fn co_producer_preview_shown(
+        &self,
+        plan: Vec<PlannedRow>,
+        shown: Option<u64>,
+    ) -> Result<PreviewRow, VizError>;
     /// The preview a take needs, checked again.
     fn co_producer_pending(
         &self,
@@ -1231,6 +1248,17 @@ impl DocSession for Session {
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
         Session::normalize_regions(self, events, peak_db)
     }
+    fn normalize_regions_joined(
+        &self,
+        events: Vec<u64>,
+        peak_db: f32,
+        co_producer: bool,
+    ) -> Result<DocSnapshot, VizError> {
+        Session::normalize_regions_joined(self, events, peak_db, co_producer)
+    }
+    fn co_producer_acting(&self) -> bool {
+        Session::co_producer_acting(self)
+    }
     fn open_external(&self, event: u64) -> Result<ExternalEditRow, VizError> {
         Session::open_external(self, event)
     }
@@ -1431,6 +1459,13 @@ impl DocSession for Session {
     }
     fn co_producer_preview(&self, plan: Vec<PlannedRow>) -> Result<PreviewRow, VizError> {
         Session::co_producer_preview(self, plan)
+    }
+    fn co_producer_preview_shown(
+        &self,
+        plan: Vec<PlannedRow>,
+        shown: Option<u64>,
+    ) -> Result<PreviewRow, VizError> {
+        Session::co_producer_preview_shown(self, plan, shown)
     }
     fn co_producer_pending(
         &self,

@@ -76,6 +76,8 @@ struct State {
     step_error: Option<VizError>,
     save_error: Option<VizError>,
     calls: Vec<String>,
+    /// Between `co_producer_enter` and `co_producer_leave`.
+    co_acting: bool,
     /// Whether `snapshot()` is listed in `calls`.
     log_snapshots: bool,
     lanes: HashMap<u64, Vec<LaneRow>>,
@@ -687,6 +689,7 @@ impl FakeSession {
             step_error: None,
             save_error: None,
             calls: vec![],
+            co_acting: false,
             lanes: HashMap::new(),
             edits: vec![],
             templates: vec![],
@@ -4477,6 +4480,19 @@ impl DocSession for FakeSession {
         }
         answer
     }
+    fn normalize_regions_joined(
+        &self,
+        events: Vec<u64>,
+        peak_db: f32,
+        co_producer: bool,
+    ) -> Result<DocSnapshot, VizError> {
+        if co_producer {
+            self.st()
+                .calls
+                .push("normalize_regions(co_producer)".into());
+        }
+        self.normalize_regions(events, peak_db)
+    }
     fn normalize_regions(&self, events: Vec<u64>, peak_db: f32) -> Result<DocSnapshot, VizError> {
         let (answer, hold) = {
             let mut s = self.st();
@@ -4952,10 +4968,16 @@ impl DocSession for FakeSession {
     }
     fn co_producer_enter(&self, stamp: String) -> Result<Option<String>, VizError> {
         self.co_call("co_producer_enter", format!("co_producer_enter({stamp})"))?;
+        self.st().co_acting = true;
         Ok(None)
     }
     fn co_producer_leave(&self) {
-        self.st().calls.push("co_producer_leave".into());
+        let mut s = self.st();
+        s.calls.push("co_producer_leave".into());
+        s.co_acting = false;
+    }
+    fn co_producer_acting(&self) -> bool {
+        self.st().co_acting
     }
     fn co_producer_idle(&self, idle_ms: u64) -> Option<String> {
         let mut s = self.st();
@@ -4971,6 +4993,19 @@ impl DocSession for FakeSession {
         Self::scripted(&mut s, "co_producer_preview")?;
         s.calls
             .push(format!("co_producer_preview({} commands)", plan.len()));
+        Self::scripted_preview(&s)
+    }
+    fn co_producer_preview_shown(
+        &self,
+        plan: Vec<PlannedRow>,
+        shown: Option<u64>,
+    ) -> Result<PreviewRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "co_producer_preview")?;
+        s.calls.push(format!(
+            "co_producer_preview({} commands, shown {shown:?})",
+            plan.len()
+        ));
         Self::scripted_preview(&s)
     }
     fn co_producer_pending(

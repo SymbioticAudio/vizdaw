@@ -301,7 +301,20 @@ pub fn preview_items(
     plan: &[Planned],
     host: &dyn crate::mixer_chores::PluginLookup,
 ) -> Result<Vec<ChangeItemRow>, VizError> {
-    preview_document(history, package, plan, host).map(|(items, _)| items)
+    preview_items_shown(history, package, None, plan, host)
+}
+
+/// [`preview_items`] with `shown`, the sequence the window's transport
+/// counts in (gap slice Task 17: the layout branches say positions in its
+/// meter; `None` is the song's lowest-id sequence).
+pub fn preview_items_shown(
+    history: &History,
+    package: Option<&Path>,
+    shown: Option<u64>,
+    plan: &[Planned],
+    host: &dyn crate::mixer_chores::PluginLookup,
+) -> Result<Vec<ChangeItemRow>, VizError> {
+    preview_document_shown(history, package, shown, plan, host).map(|(items, _)| items)
 }
 
 /// [`preview_items`], with the clone's document after the plan: what the
@@ -309,6 +322,17 @@ pub fn preview_items(
 pub fn preview_document(
     history: &History,
     package: Option<&Path>,
+    plan: &[Planned],
+    host: &dyn crate::mixer_chores::PluginLookup,
+) -> Result<(Vec<ChangeItemRow>, core_model::document::Document), VizError> {
+    preview_document_shown(history, package, None, plan, host)
+}
+
+/// [`preview_document`] with the shown sequence ([`preview_items_shown`]).
+pub fn preview_document_shown(
+    history: &History,
+    package: Option<&Path>,
+    shown: Option<u64>,
     plan: &[Planned],
     host: &dyn crate::mixer_chores::PluginLookup,
 ) -> Result<(Vec<ChangeItemRow>, core_model::document::Document), VizError> {
@@ -364,6 +388,7 @@ pub fn preview_document(
                 out.extend(crate::co_producer_branches::branch_items(
                     h.doc(),
                     package,
+                    shown.map(core_model::ids::SeqId),
                     p,
                 )?);
             }
