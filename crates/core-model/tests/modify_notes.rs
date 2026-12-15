@@ -240,6 +240,7 @@ fn humanize_is_seeded_and_bounded() {
         timing: Tick(50),
         velocity: 1000,
         seed,
+        floor: Tick(0),
     };
     let a = run(&d, notes_cmd(0, h(7)));
     assert_eq!(
@@ -278,21 +279,29 @@ fn humanize_is_seeded_and_bounded() {
         timing: Tick(0),
         velocity: 0,
         seed: 3,
+        floor: Tick(0),
     };
     assert_eq!(run(&d, notes_cmd(0, none)), d, "no range, no change");
     let bad = Modify::Humanize {
         timing: Tick(-1),
         velocity: 0,
         seed: 3,
+        floor: Tick(0),
     };
     assert!(apply(&d, &notes_cmd(0, bad)).is_err());
 }
 
 #[test]
-fn moving_notes_before_the_start_is_refused() {
+fn humanize_never_goes_before_its_floor() {
     let d = song();
-    let early = apply(&d, &notes_cmd(0, Modify::Move { delta: Tick(-101) }));
-    assert!(early.is_err(), "the first note is at 100");
-    let out = run(&d, notes_cmd(0, Modify::Move { delta: Tick(-100) }));
-    assert_eq!(notes_of(&out, 0)[0], (0, 60));
+    for seed in 0..20 {
+        let m = Modify::Humanize {
+            timing: Tick(500),
+            velocity: 0,
+            seed,
+            floor: Tick(0),
+        };
+        let out = run(&d, notes_cmd(0, m));
+        assert!(notes_of(&out, 0).iter().all(|(t, _)| *t >= 0), "{seed}");
+    }
 }

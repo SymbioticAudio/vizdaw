@@ -319,8 +319,8 @@ fn modify_explicit_family_builds_the_right_commands() {
     let up = |v: u8| i64::from(upscale_velocity(v));
     // move
     assert_eq!(
-        build("modify.move_notes", vec![int("ticks", -240)]),
-        notes_cmd(seq, a, Modify::Move { delta: Tick(-240) })
+        build("modify.move_notes", vec![int("ticks", -100)]),
+        notes_cmd(seq, a, Modify::Move { delta: Tick(-100) })
     );
     // length: each op
     assert_eq!(
@@ -369,6 +369,7 @@ fn modify_explicit_family_builds_the_right_commands() {
                 timing: Tick(30),
                 velocity: 10 << 9,
                 seed: 7,
+                floor: Tick(0),
             }
         )
     );
@@ -384,6 +385,7 @@ fn modify_explicit_family_builds_the_right_commands() {
                 timing: Tick(0),
                 velocity: 5 << 9,
                 seed: 0,
+                floor: Tick(0),
             }
         )
     );

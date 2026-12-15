@@ -164,7 +164,7 @@ fn target(id: &str, args: &[(String, ArgValue)]) -> Result<Target, VizError> {
     Ok((lanes, range))
 }
 
-fn note_modify(id: &str, args: &[(String, ArgValue)]) -> Result<Modify, VizError> {
+fn note_modify(id: &str, args: &[(String, ArgValue)], floor: Tick) -> Result<Modify, VizError> {
     match id {
         "modify.quantize_notes" => {
             let grid = need_text(id, args, "grid")?;
@@ -243,6 +243,7 @@ fn note_modify(id: &str, args: &[(String, ArgValue)]) -> Result<Modify, VizError
                 timing: Tick(timing),
                 velocity: u16::try_from(velocity << 9).unwrap_or(u16::MAX),
                 seed: u64::try_from(seed).map_err(|_| out_of_range(id, "seed"))?,
+                floor,
             })
         }
         "modify.thin_notes" => {
@@ -340,6 +341,46 @@ fn note_modify(id: &str, args: &[(String, ArgValue)]) -> Result<Modify, VizError
             ))
         }
     }
+}
+
+/// The earliest tick content may start at in `seq`: `-start_offset` (0 for
+/// a sequence the song lacks).
+fn floor_of(doc: &Document, seq: SeqId) -> Tick {
+    doc.sequence(seq)
+        .map(|s| Tick(-s.start_offset.0))
+        .unwrap_or(Tick(0))
+}
+
+/// Refuses a `modify.move_notes` that would put a note of `lanes` in
+/// `range` before the sequence's pickup (`-start_offset`).
+fn check_move(
+    doc: &Document,
+    seq: SeqId,
+    lanes: &[LaneId],
+    range: Option<(Tick, Tick)>,
+    ticks: i64,
+) -> Result<(), VizError> {
+    let floor = floor_of(doc, seq).0;
+    let Ok(s) = doc.sequence(seq) else {
+        return Ok(());
+    };
+    for lane in lanes {
+        let Some(take) = s.lane(*lane).and_then(|l| l.active()) else {
+            continue;
+        };
+        for e in take.events.values() {
+            let inside = range.is_none_or(|(a, b)| e.tick >= a && e.tick < b);
+            if matches!(e.body, core_model::event::EventBody::Note { .. })
+                && inside
+                && e.tick.0.saturating_add(ticks) < floor
+            {
+                return Err(bad(
+                    "modify.move_notes: `ticks` would move a note before the start of the song",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A 1-based marker `index` of `markers`, as a position: `Model`
@@ -491,11 +532,14 @@ pub fn command_for(
     let seq = seq_of(id, args)?;
     if id.starts_with("modify.") {
         let (lanes, range) = target(id, args)?;
+        if id == "modify.move_notes" {
+            check_move(doc, seq, &lanes, range, need_int(id, args, "ticks")?)?;
+        }
         return Ok(Command::ModifyNotes {
             seq,
             lanes,
             range,
-            modify: note_modify(id, args)?,
+            modify: note_modify(id, args, floor_of(doc, seq))?,
         });
     }
     let s = doc

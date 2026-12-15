@@ -87,6 +87,8 @@ pub enum Modify {
         velocity: u16,
         /// Seed.
         seed: u64,
+        /// Earliest start allowed (`-start_offset` of the sequence).
+        floor: Tick,
     },
     /// Keep every `keep_every`-th note of each track (by start), delete the
     /// rest (gap slice Task 9).
@@ -573,6 +575,7 @@ fn modify_one(e: &mut Event, m: &Modify) -> Result<()> {
             timing,
             velocity,
             seed,
+            floor,
         } => {
             if let EventBody::Note { velocity: v, .. } = &mut e.body {
                 let h = splitmix(seed ^ splitmix(e.id.0));
@@ -584,7 +587,7 @@ fn modify_one(e: &mut Event, m: &Modify) -> Result<()> {
                     )
                     .unwrap_or(0)
                 };
-                e.tick = Tick((e.tick.0 + jitter(timing.0, 1)).max(0));
+                e.tick = Tick((e.tick.0 + jitter(timing.0, 1)).max(floor.0.min(e.tick.0)));
                 let dv = jitter(i64::from(*velocity), 2);
                 *v = u16::try_from((i64::from(*v) + dv).clamp(1, i64::from(u16::MAX)))
                     .unwrap_or(u16::MAX);
@@ -665,13 +668,7 @@ fn modify_one(e: &mut Event, m: &Modify) -> Result<()> {
                 });
             }
         }
-        Modify::Move { delta } => {
-            let at = e.tick.0.saturating_add(delta.0);
-            if at < 0 {
-                return Err(ModelError::range("move", at));
-            }
-            e.tick = Tick(at);
-        }
+        Modify::Move { delta } => e.tick = e.tick + *delta,
         Modify::ControllerValue(op) => match &mut e.body {
             EventBody::Cc { value, .. }
             | EventBody::PitchBend { value }
