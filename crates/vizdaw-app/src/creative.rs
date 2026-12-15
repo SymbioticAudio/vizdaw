@@ -3,8 +3,8 @@
 //! run through one session call with the arguments as given (the core
 //! checks them), its snapshot applied, answering its title. On the
 //! Co-Producer socket it runs only through `co_producer.apply`, after its
-//! take. Note writing has its own commands and goes through the change tool. Nothing here
-//! opens a dialog or a sheet.
+//! take. Note writing has its own commands and goes through the change
+//! tool. Nothing here opens a dialog or a sheet.
 
 use core_control::registry::{ArgValue, CREATIVE_IDS};
 use core_control::{ControlError, ErrorCode};

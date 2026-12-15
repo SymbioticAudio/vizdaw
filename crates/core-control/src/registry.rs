@@ -958,8 +958,8 @@ const NEW_PLUGIN_INSTRUMENT_PARAMS: &[ParamSpec] = &[
     INSTRUMENT_PLUGIN,
 ];
 
-/// Plan 8e Ruling 1's creative commands. No command writes notes (owner,
-/// 2026-11-16): `midi.new_part` and `midi.add_notes` move to 27.1.0.
+/// Plan 8e Ruling 1's creative commands: automation writes. Note writing
+/// has its own `midi.*` commands (gap slice), not listed here.
 pub const CREATIVE_IDS: &[&str] = &["automation.write", "automation.set_shape"];
 
 /// The most points in one point list (plan 8e Ruling 1).
