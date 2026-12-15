@@ -195,6 +195,9 @@ pub const TABLE: &[Entry] = &[
     entry_of("media.remove", song::remove_media),
     entry_of("file.set_song_info", song::set_song_info),
     entry_of("transport.set_click", song::set_click),
+    mixer("mixer.set_sidechain"),
+    mixer("mixer.replace_insert"),
+    mixer("automation.set_mode"),
 ];
 
 /// The table's row for `id`.

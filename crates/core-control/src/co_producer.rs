@@ -63,7 +63,9 @@ use std::path::{Component, Path, PathBuf};
 /// `sequence.set_reference`, `sequence.make_private_copy`,
 /// `sequence.flatten` and `sequence.re_point`); gap slice Task 15 adds
 /// the media and song-wide settings (`media.rename` by `media`,
-/// `media.remove`, `file.set_song_info` and `transport.set_click`).
+/// `media.remove`, `file.set_song_info` and `transport.set_click`); gap
+/// slice Task 16 adds the mixer extras (`mixer.set_sidechain`,
+/// `mixer.replace_insert` and `automation.set_mode`).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -170,6 +172,9 @@ pub const TRANSLATED: &[&str] = &[
     "media.remove",
     "file.set_song_info",
     "transport.set_click",
+    "mixer.set_sidechain",
+    "mixer.replace_insert",
+    "automation.set_mode",
 ];
 
 /// The change and remove commands with their own preview branch, not a
@@ -293,7 +298,6 @@ pub const PENDING: &[&str] = &[
     "media.convert",
     "media.relink",
     "region.normalize",
-    "automation.set_mode",
 ];
 
 /// Why Co-Producer never previews `id`, if it is on [`EXCLUDED`].

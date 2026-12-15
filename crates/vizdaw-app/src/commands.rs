@@ -115,6 +115,8 @@ pub const MIXER_COMMANDS: &[&str] = &[
     "mixer.move_insert",
     "mixer.set_bypass",
     "mixer.set_eq",
+    "mixer.set_sidechain",
+    "mixer.replace_insert",
     "mixer.set_param",
     "track.set_instrument",
     "track.new_plugin_instrument",

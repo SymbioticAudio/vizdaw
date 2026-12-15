@@ -48,6 +48,9 @@ pub struct Fixture {
     pub output: u64,
     /// The first of the two inserts on `own_bus` ([`GAIN`]), running.
     pub own_slot: u64,
+    /// The second of the two inserts on `own_bus` ([`DUCKER`], gap slice
+    /// Task 16), running: it has a sidechain input.
+    pub own_ducker: u64,
     /// Co-Producer's group, holding `own_bus`.
     pub own_group: u64,
     /// Co-Producer's VCA, holding `own_bus`.
@@ -209,6 +212,10 @@ const STAMP: &str = "2026-12-14 12-00";
 /// The effect the fixture's inserts are: the test gain plug-in, which the
 /// caller puts in the catalog (`catalog::add_test_bundle`) so it runs.
 pub const GAIN: &str = "clap:vizdaw.test.gain";
+
+/// The fixture's second insert: the test ducker, which has a sidechain
+/// input.
+pub const DUCKER: &str = "clap:vizdaw.test.ducker";
 
 /// A quarter note in ticks.
 const Q: i64 = 15_360;
@@ -485,20 +492,25 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         .ok_or_else(|| bad("the fixture's bus was not made"))?;
     s.add_send(composers_strip, own_bus)?;
     // Two inserts, so the first can move.
-    for _ in 0..2 {
+    for plugin in [GAIN, DUCKER] {
         s.run_mixer(
             "mixer.add_insert".into(),
-            vec![int("strip", own_bus), text("plugin", GAIN)],
+            vec![int("strip", own_bus), text("plugin", plugin)],
         )?;
     }
-    let own_slot = s
+    let inserts = s
         .mixer()?
         .strips
         .into_iter()
         .find(|st| st.id == own_bus)
-        .and_then(|st| st.inserts.first().map(|i| i.id))
-        .ok_or_else(|| bad("the fixture's insert was not made"))?;
+        .map(|st| st.inserts)
+        .unwrap_or_default();
+    let (own_slot, own_ducker) = match inserts.as_slice() {
+        [first, second] => (first.id, second.id),
+        _ => return Err(bad("the fixture's inserts were not made")),
+    };
     wait_live(&s, own_slot)?;
+    wait_live(&s, own_ducker)?;
     s.run_mixer(
         "mixer.new_group".into(),
         vec![
@@ -651,6 +663,7 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
             synth_dest,
             output,
             own_slot,
+            own_ducker,
             own_group,
             own_vca,
             own_audio_2,
@@ -1188,6 +1201,23 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
                 text("level_db", "-12"),
                 text("mode", "record_only"),
             ],
+        ),
+        one(
+            "mixer.set_sidechain",
+            vec![
+                int("slot", fx.own_ducker),
+                text("source", &fx.composers_strip.to_string()),
+            ],
+        ),
+        one(
+            "mixer.replace_insert",
+            vec![int("slot", fx.own_slot), text("plugin", DUCKER)],
+        ),
+        // Every strip, the composer's too: the sheet asks, and the real
+        // run takes the app's own handler's `all`.
+        one(
+            "automation.set_mode",
+            vec![text("strips", "all"), text("mode", "touch")],
         ),
     ]
 }

@@ -26,6 +26,7 @@ use core_control::registry::{
 use core_host::PluginKind;
 use core_host::bundled::{MULTIQ_AU_ID, MULTIQ_CLAP_ID};
 use core_host::catalog::{Catalog, CatalogEntry, PluginStatus};
+use core_model::automation::AutomationMode;
 use core_model::command::{Command, GroupCmd, LaneCmd, MixerCmd};
 use core_model::diff::shown_name;
 use core_model::document::{Document, SlotOwner};
@@ -298,6 +299,11 @@ pub trait PluginLookup {
     /// Slot `slot`'s parameters with their present values, hidden ones
     /// included; `None` while its plug-in is not running.
     fn params(&self, slot: PluginInstanceId) -> Option<Vec<ParamRow>>;
+    /// Whether slot `slot`'s plug-in has a sidechain input; `None` while
+    /// its plug-in is not running (so it is not known).
+    fn has_sidechain_input(&self, _slot: PluginInstanceId) -> Option<bool> {
+        None
+    }
 }
 
 /// Whether [`commands_for`] builds `id`: one of [`MIXER_IDS`] but
@@ -617,6 +623,71 @@ fn need_text<'a>(
     name: &str,
 ) -> Result<&'a str, VizError> {
     opt_text(id, args, name)?.ok_or_else(|| bad(format!("{id}: give `{name}` as text")))
+}
+
+/// A slot that is an insert's or an EQ's, with its strip: an instrument's
+/// own slot is refused in words.
+fn chain_slot_of(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<(PluginInstanceId, StripId), VizError> {
+    match slot_of(doc, id, args)? {
+        (slot, SlotOwner::Insert(strip, _) | SlotOwner::Eq(strip)) => Ok((slot, strip)),
+        (_, SlotOwner::Instrument(_)) => {
+            Err(bad("An instrument's own slot has no sidechain input."))
+        }
+    }
+}
+
+/// Words refusing `slot`'s plug-in while automation rides its parameters:
+/// the lanes would point at an instance the edit takes away.
+fn automated_refusal(doc: &Document, slot: PluginInstanceId) -> Result<(), VizError> {
+    if core_model::automation::automated_params(doc, slot).is_empty() {
+        return Ok(());
+    }
+    let name = doc
+        .plugin_slot(slot)
+        .map(|p| shown_name(&p.plugin.name))
+        .unwrap_or_default();
+    Err(bad(format!(
+        "{name} has automation on its parameters; clear it first."
+    )))
+}
+
+/// `strips` of `automation.set_mode`: `all` (every strip, master too) or
+/// strip IDs separated by commas, each of the song, a repeat kept once.
+fn mode_strips(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<Vec<StripId>, VizError> {
+    let text = need_text(id, args, "strips")?;
+    let mut out: Vec<StripId> = Vec::new();
+    if text == "all" {
+        out.extend(doc.mixer().order().iter().copied());
+        out.push(doc.mixer().master());
+        return Ok(out);
+    }
+    let refuse = || {
+        bad(format!(
+            "{id}: `strips` is `all` or strip IDs, comma-separated"
+        ))
+    };
+    if text.is_empty() || text.len() > 4096 {
+        return Err(refuse());
+    }
+    for item in text.split(',') {
+        if item.is_empty() || !item.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(refuse());
+        }
+        let n: u64 = item.parse().map_err(|_| refuse())?;
+        let strip = strip_of(doc, StripId(n))?.id;
+        if !out.contains(&strip) {
+            out.push(strip);
+        }
+    }
+    Ok(out)
 }
 
 /// A fader or send level in dB (Ruling 1's decimal, −144 to 12).
@@ -996,12 +1067,95 @@ pub fn commands_for(
             vec![mix(MixerCmd::SetBypass { slot, bypass })]
         }
         "mixer.set_eq" => {
-            let strip = strip_of(doc, need_strip(id, args)?)?.id;
+            let s = strip_of(doc, need_strip(id, args)?)?;
+            let text = need_text(id, args, "plugin")?;
+            if text == NULL_TEXT {
+                // Removing the EQ takes its instance away, with its saved
+                // state (Undo brings both back); automation riding it
+                // would point at nothing.
+                let eq =
+                    s.eq.as_ref()
+                        .ok_or_else(|| bad(format!("Strip {} has no EQ.", shown_name(&s.name))))?;
+                automated_refusal(doc, eq.id)?;
+                vec![mix(MixerCmd::SetEq {
+                    strip: s.id,
+                    plugin: None,
+                })]
+            } else {
+                let plugin = host.resolve(text, PluginKind::Effect)?;
+                vec![mix(MixerCmd::SetEq {
+                    strip: s.id,
+                    plugin: Some(plugin),
+                })]
+            }
+        }
+        "mixer.set_sidechain" => {
+            let (slot, owner) = chain_slot_of(doc, id, args)?;
+            let source = match need_text(id, args, "source")? {
+                NULL_TEXT => None,
+                t if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => {
+                    let n: u64 = t
+                        .parse()
+                        .map_err(|_| bad(format!("{id}: `source` is out of range")))?;
+                    let src = strip_of(doc, StripId(n))?.id;
+                    if src == owner {
+                        return Err(bad("A strip cannot be its own sidechain."));
+                    }
+                    Some(src)
+                }
+                _ => return Err(bad(format!("{id}: `source` is a strip ID or `none`"))),
+            };
+            // Clearing needs no input; setting needs a plug-in that has one.
+            if source.is_some() {
+                match host.has_sidechain_input(slot) {
+                    Some(true) => {}
+                    Some(false) => return Err(bad("That plug-in has no sidechain input.")),
+                    None => {
+                        return Err(bad(
+                            "That plug-in is not running, so its sidechain input is not known.",
+                        ));
+                    }
+                }
+            }
+            vec![mix(MixerCmd::SetSidechain { slot, source })]
+        }
+        "mixer.replace_insert" => {
+            let (slot, strip) = insert_of(doc, id, args)?;
+            let s = strip_of(doc, strip)?;
+            let index = s
+                .inserts
+                .iter()
+                .position(|p| p.id == slot)
+                .ok_or_else(|| bad(format!("Slot {} is not an insert.", slot.0)))?;
+            // The old instance goes, and its state, bypass and sidechain
+            // with it; automation on it would point at nothing.
+            automated_refusal(doc, slot)?;
             let plugin = host.resolve(need_text(id, args, "plugin")?, PluginKind::Effect)?;
-            vec![mix(MixerCmd::SetEq {
-                strip,
-                plugin: Some(plugin),
-            })]
+            vec![
+                mix(MixerCmd::RemoveInsert { slot }),
+                mix(MixerCmd::AddInsert {
+                    strip,
+                    index: Some(index),
+                    plugin,
+                }),
+            ]
+        }
+        "automation.set_mode" => {
+            let mode = match need_text(id, args, "mode")? {
+                "off" => AutomationMode::Off,
+                "read" => AutomationMode::Read,
+                "touch" => AutomationMode::Touch,
+                "latch" => AutomationMode::Latch,
+                "write" => AutomationMode::Write,
+                "trim" => AutomationMode::Trim,
+                _ => {
+                    return Err(bad(format!(
+                        "{id}: `mode` is off, read, touch, latch, write or trim"
+                    )));
+                }
+            };
+            let strips = mode_strips(doc, id, args)?;
+            vec![mix(MixerCmd::SetAutomationMode { strips, mode })]
         }
         "mixer.set_param" => {
             let (slot, _) = slot_of(doc, id, args)?;

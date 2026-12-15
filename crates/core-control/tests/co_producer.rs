@@ -142,6 +142,8 @@ const CHANGE: &[&str] = &[
     "mixer.move_insert",
     "mixer.set_bypass",
     "mixer.set_eq",
+    "mixer.set_sidechain",
+    "mixer.replace_insert",
     "mixer.set_param",
     "track.set_instrument",
     "automation.write",
@@ -265,8 +267,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        288 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click"
+        290 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -2623,12 +2625,21 @@ fn mixer_edits() -> Vec<(&'static str, Value)> {
             json!({"slot": 4, "param": 0, "value": "0.5"}),
         ),
         ("mixer.remove_bus", json!({"strip": 3})),
+        ("mixer.set_sidechain", json!({"slot": 4, "source": "2"})),
+        (
+            "mixer.replace_insert",
+            json!({"slot": 4, "plugin": "multi-q"}),
+        ),
+        (
+            "automation.set_mode",
+            json!({"strips": "2,3", "mode": "touch"}),
+        ),
     ]
 }
 
 #[test]
 fn mixer_commands_have_their_class() {
-    assert_eq!(registry::MIXER_IDS.len(), 14);
+    assert_eq!(registry::MIXER_IDS.len(), 17);
     assert_eq!(registry::PLUGIN_REF_MAX, 512);
     let edits = mixer_edits();
     let ids: Vec<&str> = edits.iter().map(|(id, _)| *id).collect();
@@ -2666,6 +2677,9 @@ fn mixer_commands_have_their_class() {
         ("mixer.set_eq", "Set EQ"),
         ("mixer.set_param", "Set Plug-in Parameter"),
         ("mixer.remove_bus", "Remove Bus"),
+        ("mixer.set_sidechain", "Set Sidechain"),
+        ("mixer.replace_insert", "Replace Insert"),
+        ("automation.set_mode", "Set Automation Mode"),
         ("track.set_instrument", "Set Track Instrument"),
         (
             "track.new_plugin_instrument",
@@ -2831,8 +2845,9 @@ fn mixer_commands_refuse_hostile_input() {
     let big = json!(1u64 << 53);
     let edits = mixer_edits();
     // A missing, negative, text or too-large target, or strip zero (a
-    // song's first plug-in is slot 0).
-    for (id, base) in &edits {
+    // song's first plug-in is slot 0). `automation.set_mode` names strips
+    // in a list, so it has its own cases below.
+    for (id, base) in edits.iter().filter(|(id, _)| *id != "automation.set_mode") {
         let target = if base.get("strip").is_some() {
             "strip"
         } else {
@@ -2848,6 +2863,39 @@ fn mixer_commands_refuse_hostile_input() {
         cases.push(with(base, "extra", json!(1)));
         all_invalid(id, &cases);
     }
+    // Gap slice Task 16: the sidechain's source is a strip ID or `none`;
+    // the mode is one of six; the strips are given.
+    let sidechain = json!({"slot": 4, "source": "2"});
+    all_invalid(
+        "mixer.set_sidechain",
+        &[
+            with(&sidechain, "source", json!("abc")),
+            with(&sidechain, "source", json!("-1")),
+            with(&sidechain, "source", json!("")),
+            with(&sidechain, "source", json!(2)),
+            with(&sidechain, "source", Value::Null),
+        ],
+    );
+    let mode = json!({"strips": "2,3", "mode": "touch"});
+    all_invalid(
+        "automation.set_mode",
+        &[
+            with(&mode, "mode", json!("x")),
+            with(&mode, "mode", Value::Null),
+            with(&mode, "strips", Value::Null),
+            with(&mode, "extra", json!(1)),
+        ],
+    );
+    // `none` removes an EQ, and is not a plug-in anywhere else.
+    assert_eq!(
+        preview(json!([{"id": "mixer.set_eq", "params": {"strip": 2, "plugin": "none"}}])),
+        Ok(())
+    );
+    all_invalid("mixer.add_insert", &[json!({"strip": 2, "plugin": "none"})]);
+    all_invalid(
+        "mixer.replace_insert",
+        &[json!({"slot": 4, "plugin": "none"})],
+    );
     // Strip, slot and index at 2^53 - 1 still pass the registry.
     let top = json!((1u64 << 53) - 1);
     assert_eq!(
@@ -3189,8 +3237,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        108,
-        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.add_row, drum.rename_row, drum.split_row, drum.remove_row, track.choose_take, track.rename_take and track.delete_take; gap slice Task 13 adds lane.set_input, lane.set_monitor, lane.set_input_fx, lane.set_mpe, lane.track_synth, destination.set_return_latency, destination.set_midi_mix, destination.set_mpe, destination.add_midi and destination.edit_midi; gap slice Task 14 adds region.remove_fades, region.crossfade, region.remove_crossfade, sequence.make_reference, sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.rename by media, media.remove, file.set_song_info and transport.set_click"
+        111,
+        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.add_row, drum.rename_row, drum.split_row, drum.remove_row, track.choose_take, track.rename_take and track.delete_take; gap slice Task 13 adds lane.set_input, lane.set_monitor, lane.set_input_fx, lane.set_mpe, lane.track_synth, destination.set_return_latency, destination.set_midi_mix, destination.set_mpe, destination.add_midi and destination.edit_midi; gap slice Task 14 adds region.remove_fades, region.crossfade, region.remove_crossfade, sequence.make_reference, sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.rename by media, media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain, mixer.replace_insert and automation.set_mode"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]

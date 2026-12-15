@@ -471,6 +471,10 @@ pub const MIXER_IDS: &[&str] = &[
     "mixer.set_eq",
     "mixer.set_param",
     "mixer.remove_bus",
+    // Gap slice Task 16.
+    "mixer.set_sidechain",
+    "mixer.replace_insert",
+    "automation.set_mode",
     "track.set_instrument",
     "track.new_plugin_instrument",
 ];
@@ -682,11 +686,31 @@ const MIXER_SET_BYPASS_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-/// `mixer.set_eq` (plan 8d Ruling 1).
+/// `mixer.set_eq` (plan 8d Ruling 1; gap slice M9: `none` removes it).
 const MIXER_SET_EQ_PARAMS: &[ParamSpec] = &[
     MIXER_STRIP,
     ParamSpec {
-        help: "The strip's EQ: multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins).",
+        help: "The strip's EQ: multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins); `none` removes the EQ.",
+        ..PLUGIN_REF
+    },
+];
+
+/// `mixer.set_sidechain` (gap slice H7).
+const MIXER_SET_SIDECHAIN_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        name: "source",
+        kind: ParamKind::Text,
+        required: true,
+        help: "The strip whose post-fader output feeds the plug-in's sidechain input (a strip ID), or `none` for no sidechain.",
+    },
+];
+
+/// `mixer.replace_insert` (gap slice M9).
+const MIXER_REPLACE_INSERT_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        help: "The effect that takes the insert's place: multi-q, or clap:<id>, au:<type/subtype/manufacturer> or vst3:<class ID> of an installed effect (see co_producer.plugins).",
         ..PLUGIN_REF
     },
 ];
@@ -5446,6 +5470,28 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        params: MIXER_SET_SIDECHAIN_PARAMS,
+        ..key_only(cmd(
+            "mixer.set_sidechain",
+            "Mixer",
+            "Set Sidechain",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: MIXER_REPLACE_INSERT_PARAMS,
+        ..key_only(cmd(
+            "mixer.replace_insert",
+            "Mixer",
+            "Replace Insert",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
         params: MIXER_SET_PARAM_PARAMS,
         ..key_only(cmd(
             "mixer.set_param",
@@ -6001,8 +6047,18 @@ fn mixer_rules(p: &Params<'_>, id: &str, out: &[(String, ArgValue)]) -> Result<(
             decimal(t, min, max).map_err(|m| p.error(format!("`{name}` {m}")))?;
         }
     }
+    if id == "mixer.set_sidechain"
+        && let Some(t) = text_arg(out, "source")
+        && t != NULL_TEXT
+        && (t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(p.error("`source` is a strip ID or `none`"));
+    }
     if let Some(t) = text_arg(out, "plugin") {
         let instrument = matches!(id, "track.set_instrument" | "track.new_plugin_instrument");
+        if id == "mixer.set_eq" && t == NULL_TEXT {
+            return Ok(());
+        }
         plugin_ref(t, instrument).map_err(|m| p.error(format!("`plugin` {m}")))?;
     }
     Ok(())

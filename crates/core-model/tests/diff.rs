@@ -1518,6 +1518,29 @@ fn inserts_are_items() {
     );
 }
 
+/// Task 16: a strip's automation mode is a part of its item.
+#[test]
+fn a_strips_automation_mode_is_a_part() {
+    use core_model::automation::AutomationMode;
+    let d = mix();
+    let bass = bus(&d, "Bass");
+    let touched = exec(
+        &d,
+        vec![MixerCmd::SetAutomationMode {
+            strips: vec![bass],
+            mode: AutomationMode::Touch,
+        }],
+    );
+    assert_eq!(
+        describe(&d, &touched),
+        vec![item("Strip Bass", "automation mode Read → Touch")]
+    );
+    assert_eq!(
+        describe(&touched, &d),
+        vec![item("Strip Bass", "automation mode Touch → Read")]
+    );
+}
+
 #[test]
 fn eq_is_an_item() {
     let d = mix();

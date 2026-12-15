@@ -1969,6 +1969,13 @@ fn mixer_parts(
     if old.solo != new.solo {
         parts.push(if new.solo { "soloed" } else { "unsoloed" }.into());
     }
+    if old.automation != new.automation {
+        parts.push(format!(
+            "automation mode {} → {}",
+            mode(old.automation),
+            mode(new.automation)
+        ));
+    }
     if old.output != new.output {
         parts.push(format!(
             "output {} → {}",

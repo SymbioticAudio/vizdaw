@@ -60,6 +60,15 @@ impl PluginLookup for LiveLookup {
     fn params(&self, slot: PluginInstanceId) -> Option<Vec<ParamRow>> {
         running_params(self.0, slot).ok().flatten()
     }
+
+    fn has_sidechain_input(&self, slot: PluginInstanceId) -> Option<bool> {
+        plugins::with(self.0, |h| {
+            let inst = h.and_then(|h| h.instance(slot))?;
+            Some(inst.info().sidechain_input().is_some())
+        })
+        .ok()
+        .flatten()
+    }
 }
 
 /// `track.set_instrument` is `Busy` while `inner` records: it changes where
