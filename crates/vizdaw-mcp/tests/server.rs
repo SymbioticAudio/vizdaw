@@ -1276,14 +1276,11 @@ fn notes_tools_are_listed() {
         find("read_notes").unwrap()["annotations"]["readOnlyHint"],
         true
     );
-    for n in [
-        "track_make_mine",
-        "mixer_make_mine",
-        "mixer_set_colour",
-        "window_song_notes",
-    ] {
+    for n in ["track_make_mine", "mixer_make_mine", "mixer_set_colour"] {
         assert!(find(n).is_none(), "{n} is not a tool");
     }
+    // A read for Co-Producer since B2 was lifted.
+    assert!(find("window_song_notes").is_some());
 }
 
 #[test]

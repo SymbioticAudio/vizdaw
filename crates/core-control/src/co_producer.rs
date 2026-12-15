@@ -392,7 +392,14 @@ fn flag(args: &[(String, ArgValue)], name: &str) -> bool {
 /// one it goes on new tracks. The registry class never changes.
 pub fn effective_class(spec: &CommandSpec, args: &[(String, ArgValue)]) -> Class {
     match spec.id {
-        "file.import_midi" if arg(args, "lane").is_some() => Class::Change,
+        // Onto a track, or taking the file's tempo and meter into the open
+        // sequence, changes the composer's work.
+        "file.import_midi"
+            if arg(args, "lane").is_some()
+                || (flag(args, "use_tempo") && !flag(args, "new_project")) =>
+        {
+            Class::Change
+        }
         "file.import_midi" | "track.duplicate" => Class::Add,
         "ui.view_arrange"
         | "ui.view_mix"
@@ -409,6 +416,14 @@ pub fn effective_class(spec: &CommandSpec, args: &[(String, ArgValue)]) -> Class
         | "window.mixer"
         | "window.media_pool"
         | "window.song_notes" => Class::Read,
+        // A DAWproject merge (or a merge source) changes an existing project.
+        "file.import_dawproject"
+            if text(args, "mode") == Some("merge")
+                || arg(args, "project").is_some()
+                || arg(args, "snapshot").is_some() =>
+        {
+            Class::Refused
+        }
         "file.import_stems" | "file.import_dawproject" | "file.import_aaf" => Class::Add,
         "surface.add" | "surface.remove" | "surface.unlearn" | "surface.learn" => Class::Change,
         "mixer.new_bus" if arg(args, "strip").is_some() => Class::Change,

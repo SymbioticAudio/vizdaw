@@ -130,8 +130,10 @@ fn string_limit(name: &str) -> usize {
 /// A param Co-Producer's tool does not offer: `mixer.new_bus`'s `strip`
 /// form changes the composer's routing, and so do `mixer.new_group`'s and
 /// `mixer.new_vca`'s `strips` (groups-vcas-transport Ruling 10), so they go
-/// through `change`; `media.import`'s `lane` form is refused (release gate
-/// B2: its region would play over what is on that track).
+/// through `change`; `media.import`'s `lane` form is refused (its region
+/// would play over what is on that track). `file.import_midi`'s `lane` and
+/// `use_tempo` forms change the open project, and `file.import_dawproject`'s
+/// merge forms (`mode`, `project`, `snapshot`) are refused.
 fn barred(spec: &Value, param: &str) -> bool {
     matches!(
         (str_of(spec, "id"), param),
@@ -139,6 +141,8 @@ fn barred(spec: &Value, param: &str) -> bool {
             | ("mixer.new_group", "strips")
             | ("mixer.new_vca", "strips")
             | ("media.import", "lane")
+            | ("file.import_midi", "lane" | "use_tempo")
+            | ("file.import_dawproject", "mode" | "project" | "snapshot")
     )
 }
 
@@ -2144,22 +2148,36 @@ mod tests {
 
     #[test]
     fn refused_imports_are_not_offered_as_tools() {
-        // Release gate B2: Co-Producer writes no notes in this version.
+        // B2 is lifted: the plain imports and a duplicate are offered, but
+        // not the forms that change or merge into the open project.
         let list = list_json();
-        let ids: Vec<&str> = list["commands"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| str_of(c, "id"))
-            .collect();
         let tools = command_tools(&list);
-        for id in ["file.import_midi", "track.duplicate"] {
-            assert!(!ids.contains(&id), "{id} is listed");
+        for id in [
+            "file.import_midi",
+            "track.duplicate",
+            "file.import_dawproject",
+        ] {
             assert!(
-                tools.iter().all(|(n, _)| *n != tool_name(id)),
-                "{id} is a tool"
+                tools.iter().any(|(n, _)| *n == tool_name(id)),
+                "{id} is not a tool"
             );
-            assert!(listed(&list, &json!([{"id": id}])).is_err(), "{id}");
+        }
+        for (id, barred) in [
+            ("file.import_midi", ["lane", "use_tempo"].as_slice()),
+            (
+                "file.import_dawproject",
+                ["mode", "project", "snapshot"].as_slice(),
+            ),
+        ] {
+            let (_, spec) = tools.iter().find(|(n, _)| *n == tool_name(id)).unwrap();
+            let tool = command_tool(spec);
+            for p in barred {
+                assert!(
+                    tool["inputSchema"]["properties"].get(*p).is_none(),
+                    "{id} offers {p}"
+                );
+            }
+            assert!(tool["inputSchema"]["properties"].get("path").is_some());
         }
         // An audio import goes on new tracks only: its tool has no `lane`.
         let (_, import) = tools

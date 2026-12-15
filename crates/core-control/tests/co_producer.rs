@@ -4220,6 +4220,44 @@ fn b2_is_lifted() {
         effective_class(f("file.import_midi"), &[("lane".into(), ArgValue::Int(2))]),
         Class::Change
     );
+    // Taking the file's tempo into the open sequence changes it.
+    let midi = f("file.import_midi");
+    let flag = |n: &str, v| (n.to_string(), ArgValue::Flag(v));
+    assert_eq!(
+        effective_class(midi, &[flag("use_tempo", true)]),
+        Class::Change
+    );
+    assert_eq!(
+        effective_class(midi, &[flag("use_tempo", true), flag("new_project", true)]),
+        Class::Add
+    );
+    assert_eq!(
+        effective_class(midi, &[flag("use_tempo", false)]),
+        Class::Add
+    );
+    // A DAWproject merge is refused; the new-project form is an add.
+    let dp = f("file.import_dawproject");
+    let t = |n: &str, v: &str| (n.to_string(), ArgValue::Text(v.into()));
+    assert_eq!(effective_class(dp, &[t("mode", "new")]), Class::Add);
+    for a in [
+        t("mode", "merge"),
+        t("project", "/tmp/a.vizdaw"),
+        t("snapshot", "3"),
+    ] {
+        assert_eq!(
+            effective_class(dp, std::slice::from_ref(&a)),
+            Class::Refused
+        );
+    }
+    let m = assert_code(
+        "command.run",
+        run(
+            "file.import_dawproject",
+            json!({"path": "/tmp/a.dawproject", "mode": "merge"}),
+        ),
+        ErrorCode::NotAllowed,
+    );
+    assert!(m.contains("cannot run file.import_dawproject"), "{m}");
 }
 
 #[test]

@@ -743,8 +743,8 @@ fn run(command: &Command, peer: Option<PeerRow>, cx: &mut App) -> Answer {
             if control_command_reads(id.clone()) {
                 return Answer::Now(super::handle(command, cx));
             }
-            // Release gate B2: the gate refuses these first; the app
-            // refuses them again (`:48-52`). Nor may it run the developer
+            // What the gate refuses (`effective_class`) it refuses first; the
+            // app refuses it again (`:48-52`). Nor may it run the developer
             // channel's settings or answer its own sheet.
             if refused_for_co_producer(id, args)
                 || APP_WIDE_IDS.contains(&id.as_str())
