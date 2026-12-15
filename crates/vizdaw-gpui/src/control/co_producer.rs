@@ -912,11 +912,18 @@ fn run(command: &Command, peer: Option<PeerRow>, cx: &mut App) -> Answer {
             seq,
             lane,
             range,
+            kinds,
             window,
         } => now(doc(window, cx).and_then(|e| {
             let s = session_of(e.doc, cx).ok_or_else(no_document)?;
             let row = s
-                .co_producer_midi_notes(*seq, *lane, range.map(|r| r.0), range.map(|r| r.1))
+                .co_producer_midi_notes(
+                    *seq,
+                    *lane,
+                    range.map(|r| r.0),
+                    range.map(|r| r.1),
+                    kinds.clone(),
+                )
                 .map_err(|e| failure(&e))?;
             Ok(result_json(&ControlResult::CoProducerMidiNotes {
                 doc: doc_id(e.doc),

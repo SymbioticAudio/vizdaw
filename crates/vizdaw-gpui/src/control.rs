@@ -787,6 +787,19 @@ fn run_command(
         return Err(e);
     }
     match id {
+        // Gap slice Task 19 (M6): the regions that use a media item, read
+        // from the document; nothing changes.
+        vizdaw_app::view::MEDIA_USERS => {
+            let users = app
+                .read(cx)
+                .store
+                .document(doc)
+                .ok_or_else(closed)
+                .and_then(|d| vizdaw_app::view::media_users(args, d))?;
+            let mut out = ran_json(id, doc, entry, None, None);
+            out["regions"] = users["regions"].clone();
+            return Ok(out);
+        }
         // Close Detail Editor aimed at an editor window closes that window
         // too (owner ruling 2026-12-01).
         "editors.close_detail" if matches!(entry.kind, WindowKind::Editor(_)) => {
@@ -1129,6 +1142,22 @@ fn app_wide(
             json!({
                 "command": id, "doc": Value::Null, "window": Value::Null,
                 "undo": Value::Null, "status": Value::Null,
+            })
+        }));
+    }
+    if id == vizdaw_app::plugin_manager::RESCAN {
+        // Gap slice Task 19 (M5): the Plugin Manager's scan; it refreshes
+        // the catalog and reloads nothing. Answered with no document.
+        let app = AppState::global(cx);
+        let ran = app.update(cx, |s, cx| {
+            let ran = vizdaw_app::plugin_manager::run_rescan(args, &mut s.app_plugins);
+            cx.notify();
+            ran
+        });
+        return Some(ran.map(|status| {
+            json!({
+                "command": id, "doc": Value::Null, "window": Value::Null,
+                "undo": Value::Null, "status": status,
             })
         }));
     }

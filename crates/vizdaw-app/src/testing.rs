@@ -5173,6 +5173,7 @@ impl DocSession for FakeSession {
         lane: u64,
         _start: Option<u64>,
         _end: Option<u64>,
+        _kinds: Vec<String>,
     ) -> Result<vizdaw_ffi::creative::CoProducerNotesRow, VizError> {
         self.co_call(
             "co_producer_midi_notes",
@@ -5183,6 +5184,7 @@ impl DocSession for FakeSession {
             lane,
             name: String::new(),
             notes: vec![],
+            controllers: vec![],
             truncated: false,
         })
     }

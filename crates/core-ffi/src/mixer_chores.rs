@@ -25,7 +25,7 @@ use core_control::registry::{
 };
 use core_host::PluginKind;
 use core_host::bundled::{MULTIQ_AU_ID, MULTIQ_CLAP_ID};
-use core_host::catalog::{Catalog, CatalogEntry, PluginStatus};
+use core_host::catalog::{Catalog, CatalogEntry, PluginStatus, ScanStatus};
 use core_model::automation::AutomationMode;
 use core_model::command::{Command, GroupCmd, LaneCmd, MixerCmd};
 use core_model::diff::shown_name;
@@ -183,6 +183,21 @@ pub struct CoProducerPluginRow {
     pub kind: PluginKindTag,
     /// Its version, as the catalog has it.
     pub version: String,
+    /// How its scan went (gap slice Task 19, M5): `ok`, `failed` or `not
+    /// scanned` (checked on first use); the built-ins are `ok`.
+    pub status: String,
+    /// The catalog blocklisted it (a scan crashed, hung or failed).
+    pub blocklisted: bool,
+}
+
+/// The status word and blocklist flag of a scan result (gap slice Task
+/// 19, M5).
+pub fn scan_status_of(s: &ScanStatus) -> (&'static str, bool) {
+    match s {
+        ScanStatus::Ok => ("ok", false),
+        ScanStatus::Blocklisted { .. } => ("failed", true),
+        ScanStatus::NotValidated => ("not scanned", false),
+    }
 }
 
 /// The plug-ins Co-Producer may use, and whether the list stopped at
@@ -219,6 +234,8 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                 format: "built_in".into(),
                 kind: PluginKindTag::Effect,
                 version: shown_name(&mq.version),
+                status: "ok".into(),
+                blocklisted: false,
             });
         }
     }
@@ -230,6 +247,8 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
             format: "built_in".into(),
             kind: PluginKindTag::Instrument,
             version: String::new(),
+            status: "ok".into(),
+            blocklisted: false,
         });
     }
     let mut found: Vec<CoProducerPluginRow> = crate::catalog::with(|c| {
@@ -241,6 +260,7 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                 let plugin = plugin_ref_text(&e.plugin);
                 // Only what the registry takes back (Ruling 3's shape).
                 core_control::registry::plugin_ref(&plugin, false).ok()?;
+                let (status, blocklisted) = scan_status_of(&e.status);
                 wants(k).then(|| CoProducerPluginRow {
                     plugin,
                     name: shown_name(&e.plugin.name),
@@ -252,6 +272,8 @@ fn plugins(kind: Option<PluginKindTag>) -> CoProducerPluginsRow {
                     },
                     kind: k,
                     version: shown_name(&e.plugin.version),
+                    status: status.into(),
+                    blocklisted,
                 })
             })
             .collect()

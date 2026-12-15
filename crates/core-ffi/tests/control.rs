@@ -1075,6 +1075,9 @@ fn state_get_mixer_answers_json() {
         "vcas",
         "vca_offset_db",
         "vca_mark",
+        "instrument",
+        "free_outputs",
+        "solo_muted",
     ];
     assert_eq!(j["groups"], json!([]), "groups-vcas-transport Task 2");
     assert_eq!(j["vcas"], json!([]), "groups-vcas-transport Task 5");
@@ -1156,7 +1159,8 @@ fn state_get_mixer_spells_slots_sends_and_colours() {
     assert_eq!(
         s["eq"],
         json!({"slot": 9, "name": "Tone", "plugin": "clap:x", "bypass": true,
-            "status": "live", "reason": null})
+            "status": "live", "reason": null, "sidechain": "none",
+            "has_sidechain_input": false})
     );
     // Slice 10a: each slot says whether it runs, loads or is a
     // placeholder, and why.
@@ -1164,11 +1168,14 @@ fn state_get_mixer_spells_slots_sends_and_colours() {
         s["inserts"],
         json!([
             {"slot": 10, "name": "Gain", "plugin": "clap:x", "bypass": false,
-                "status": "live", "reason": null},
+                "status": "live", "reason": null, "sidechain": "none",
+                "has_sidechain_input": false},
             {"slot": 11, "name": "Off", "plugin": "clap:x", "bypass": false,
-                "status": "placeholder", "reason": "Disabled in Plugin Manager"},
+                "status": "placeholder", "reason": "Disabled in Plugin Manager",
+                "sidechain": "none", "has_sidechain_input": false},
             {"slot": 12, "name": "Slow", "plugin": "clap:x", "bypass": false,
-                "status": "loading", "reason": null},
+                "status": "loading", "reason": null, "sidechain": "none",
+                "has_sidechain_input": false},
         ])
     );
     assert_eq!(
@@ -1180,6 +1187,79 @@ fn state_get_mixer_spells_slots_sends_and_colours() {
     // No strip 7 in this snapshot: its ID stands in for the name.
     assert_eq!(s["output_name"], "Strip 7");
     assert_eq!(j["strips"][1]["kind_colour"], "aux_return");
+}
+
+/// Gap slice Task 19 (H7, H8): each slot names the strip feeding its
+/// sidechain ("none" for none, as `mixer.set_sidechain` takes it) and
+/// whether it has a sidechain input; each strip carries its instrument's
+/// slot (or null), how many outputs have no strip yet, and whether
+/// another strip's solo silences it. The sidechain read goes straight
+/// back into `mixer.set_sidechain`'s `source`.
+#[test]
+fn slot_and_strip_json_have_the_new_fields() {
+    use vizdaw_ffi::{MixerSnapshot, PluginFormatTag, PluginRefRow, SlotRow, SlotStatus};
+    let session = Session::new_demo().unwrap();
+    let mut m: MixerSnapshot = session.mixer().unwrap();
+    let slot = |id: u64, name: &str, sidechain: Option<u64>, input: bool| SlotRow {
+        id,
+        plugin: PluginRefRow {
+            format: PluginFormatTag::Clap,
+            id: "x".into(),
+            name: name.into(),
+            vendor: "V".into(),
+            version: "1".into(),
+        },
+        instrument: false,
+        bypass: false,
+        sidechain,
+        status: SlotStatus::Live,
+        latency: 0,
+        has_sidechain_input: input,
+        outputs: 1,
+        has_editor: false,
+    };
+    let mut synth = slot(20, "plug-in A", None, false);
+    synth.instrument = true;
+    synth.outputs = 4;
+    m.strips[0].instrument = Some(synth);
+    m.strips[0].inserts = vec![
+        slot(21, "plug-in B", Some(1), true),
+        slot(22, "plug-in C", None, true),
+        slot(23, "plug-in D", None, false),
+    ];
+    m.strips[0].free_outputs = vec![3, 4];
+    m.strips[0].solo_muted = true;
+    let j = result_json(&ControlResult::Mixer {
+        doc: "D".into(),
+        mixer: m,
+    });
+    let s = &j["strips"][0];
+    assert_eq!(
+        s["instrument"],
+        json!({"slot": 20, "name": "plug-in A", "plugin": "clap:x", "bypass": false,
+            "status": "live", "reason": null, "sidechain": "none",
+            "has_sidechain_input": false})
+    );
+    assert_eq!(s["free_outputs"], 2);
+    assert_eq!(s["solo_muted"], true);
+    let ins = s["inserts"].as_array().unwrap();
+    assert_eq!(ins[0]["sidechain"], "1");
+    assert_eq!(ins[0]["has_sidechain_input"], true);
+    assert_eq!(ins[1]["sidechain"], "none");
+    assert_eq!(ins[1]["has_sidechain_input"], true);
+    assert_eq!(ins[2]["has_sidechain_input"], false);
+    // Master has no instrument, no free outputs and is not silenced.
+    let master = &j["strips"][1];
+    assert_eq!(master["instrument"], Value::Null);
+    assert_eq!(master["free_outputs"], 0);
+    assert_eq!(master["solo_muted"], false);
+    // Each read sidechain is a `source` the command takes.
+    let spec = core_control::registry::find("mixer.set_sidechain").unwrap();
+    for i in ins {
+        let params = json!({"slot": i["slot"], "source": i["sidechain"]});
+        core_control::registry::validate_args(spec, params.as_object().unwrap())
+            .unwrap_or_else(|e| panic!("{params}: {e:?}"));
+    }
 }
 
 /// Plan 7b Ruling 11: `state.get windows` names the app's theme, which is

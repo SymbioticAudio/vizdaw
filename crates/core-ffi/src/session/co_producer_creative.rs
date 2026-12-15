@@ -96,7 +96,29 @@ impl Session {
             if inner.history.request().is_some() {
                 inner.co_producer_seen = Instant::now();
             }
-            notes_of(inner.doc(), seq, lane, start, end)
+            notes_of(inner.doc(), seq, lane, start, end, &[])
+        })
+    }
+
+    /// [`Session::co_producer_midi_notes`] reading `kinds` (gap slice Task
+    /// 19, H3): words of `core_control::request::MIDI_READ_KINDS`, each
+    /// once (none: the notes alone), so the controllers come too, in
+    /// `midi.write_controller`'s words. `Model` for a bad kind, naming
+    /// `kinds`. Changes nothing.
+    pub fn co_producer_midi_read(
+        &self,
+        seq: u64,
+        lane: u64,
+        start: Option<u64>,
+        end: Option<u64>,
+        kinds: Vec<String>,
+    ) -> Result<CoProducerNotesRow, VizError> {
+        ffi_guard(|| {
+            let mut inner = self.lock_inner();
+            if inner.history.request().is_some() {
+                inner.co_producer_seen = Instant::now();
+            }
+            notes_of(inner.doc(), seq, lane, start, end, &kinds)
         })
     }
 

@@ -487,6 +487,10 @@ fn own_tools() -> Vec<Value> {
                     "end",
                     tick_schema("Only notes starting before this tick; give start too."),
                 ),
+                (
+                    "kinds",
+                    json!({"type": "string", "maxLength": 64, "description": "What to read, comma-separated: notes, cc, bend, pressure, program (default: notes). Controllers read as midi.write_controller takes them: kind, number (cc only) and tick:value points (values 0-127, bend -8192 to 8191)."}),
+                ),
             ],
             &["seq", "lane"],
             json!({"readOnlyHint": true}),
@@ -1250,6 +1254,15 @@ pub fn plugins_answer(result: &Value) -> String {
             "\n- {}: {who}, {kind}",
             shown(r.get("plugin"), "?")
         ));
+        // Gap slice Task 19 (M5): how its scan went, when not plain ok.
+        match str_of(r, "status") {
+            "not scanned" => text.push_str(", not scanned yet (checked when first used)"),
+            "failed" => text.push_str(", its scan failed"),
+            _ => {}
+        }
+        if r.get("blocklisted").and_then(Value::as_bool) == Some(true) {
+            text.push_str(", blocklisted");
+        }
     }
     let more = rows.len().saturating_sub(MAX_SHOWN);
     if more > 0 {
@@ -1349,10 +1362,19 @@ fn flag_of(v: &Value, key: &str) -> bool {
 
 /// A strip's slot (EQ or insert) as the view has it.
 fn slot_view(s: &Value) -> Value {
+    // Gap slice Task 19 (H7): the strip feeding its sidechain, as text
+    // `mixer.set_sidechain` takes back ("none" for none), when given.
+    let sidechain = s
+        .get("sidechain")
+        .and_then(Value::as_str)
+        .filter(|t| *t == "none" || (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())))
+        .map(|t| safe(t, 32, false));
     json!({
         "slot": s.get("slot").cloned().filter(Value::is_u64).unwrap_or(Value::Null),
         "name": shown(s.get("name"), "?"),
         "bypass": flag_of(s, "bypass"),
+        "sidechain": sidechain,
+        "has_sidechain_input": flag_of(s, "has_sidechain_input"),
     })
 }
 
@@ -1362,7 +1384,11 @@ fn slot_text(s: &Value) -> String {
     } else {
         ""
     };
-    format!("{}{bypassed}", s["name"].as_str().unwrap_or("?"))
+    let sidechain = match s["sidechain"].as_str() {
+        Some(t) if t != "none" => format!(" (sidechain from strip {t})"),
+        _ => String::new(),
+    };
+    format!("{}{bypassed}{sidechain}", s["name"].as_str().unwrap_or("?"))
 }
 
 /// `items` joined by ", ", or "none"; at most [`MAX_SHOWN`], then "and N more".
@@ -1408,6 +1434,10 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
             .and_then(Value::as_str)
             .map(|o| safe(o, MAX_ITEM_PART, false));
         let eq = s.get("eq").filter(|e| e.is_object()).map(slot_view);
+        // Gap slice Task 19 (H8).
+        let instrument = s.get("instrument").filter(|e| e.is_object()).map(slot_view);
+        let free_outputs = s.get("free_outputs").and_then(Value::as_u64).unwrap_or(0);
+        let solo_muted = flag_of(s, "solo_muted");
         let list = |key: &str| -> &[Value] {
             s.get(key)
                 .and_then(Value::as_array)
@@ -1449,6 +1479,9 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
         if soloed {
             line.push_str(", soloed");
         }
+        if solo_muted {
+            line.push_str(", silent while another strip is soloed");
+        }
         line.push_str(&format!(
             ", to {}",
             output_name.as_deref().unwrap_or("the main output")
@@ -1483,6 +1516,14 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
             joined(&ins, list("inserts").len()),
             joined(&snd, list("sends").len()),
         ));
+        if let Some(i) = &instrument {
+            line.push_str(&format!("; instrument slot {} {}", i["slot"], slot_text(i)));
+        }
+        if free_outputs > 0 {
+            line.push_str(&format!(
+                "; {free_outputs} instrument outputs without a strip"
+            ));
+        }
         if flag(s) {
             line.push_str(ADDED);
         }
@@ -1492,6 +1533,7 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
             "gain_db": gain, "pan": pan, "mute": muted, "solo": soloed,
             "output": s.get("output").cloned().filter(Value::is_u64).unwrap_or(Value::Null),
             "output_name": output_name, "eq": eq, "inserts": inserts, "sends": sends,
+            "instrument": instrument, "free_outputs": free_outputs, "solo_muted": solo_muted,
             "co_producer": flag(s),
         }));
     }
@@ -1605,7 +1647,7 @@ pub fn starter_params(args: &Map<String, Value>) -> Result<Value, String> {
 
 /// `read_midi_notes`' arguments as `co_producer.midi_notes`' params.
 pub fn midi_notes_params(args: &Map<String, Value>) -> Result<Value, String> {
-    unknown_arg(args, &["seq", "lane", "start", "end", "window"])?;
+    unknown_arg(args, &["seq", "lane", "start", "end", "kinds", "window"])?;
     let id_max = core_control::registry::MAX_EXACT_ID;
     let mut p = Map::new();
     p.insert(
@@ -1627,6 +1669,21 @@ pub fn midi_notes_params(args: &Map<String, Value>) -> Result<Value, String> {
         }
         (Some(_), Some(_)) => return Err("`end` must be after `start`".into()),
         _ => return Err("give `start` and `end` together, or neither".into()),
+    }
+    // Gap slice Task 19 (H3): the kinds to read, checked as the app's gate
+    // checks them.
+    match args.get("kinds") {
+        None => {}
+        Some(Value::String(k)) if k.len() <= MAX_STRING => {
+            let words = core_control::request::midi_kinds(k).map_err(|m| format!("`kinds` {m}"))?;
+            p.insert("kinds".into(), json!(words.join(",")));
+        }
+        Some(_) => {
+            return Err(format!(
+                "`kinds` is a comma-separated list of {}",
+                core_control::request::MIDI_READ_KINDS.join(", ")
+            ));
+        }
     }
     if let Some(w) = args.get("window").map(window_arg).transpose()?.flatten() {
         p.insert("window".into(), json!(w));
@@ -1764,13 +1821,30 @@ pub fn notes_answer(result: &Value) -> String {
     let notes: Vec<String> = rows(result, "notes")
         .iter()
         .take(MAX_CURVE)
-        .map(|n| {
+        .enumerate()
+        .map(|(i, n)| {
             let part = |i: usize| {
                 n.get(i)
                     .and_then(Value::as_u64)
                     .map_or("?".to_string(), |v| v.to_string())
             };
-            format!("{}:{}:{}:{}", part(0), part(1), part(2), part(3))
+            let mut entry = format!("{}:{}:{}:{}", part(0), part(1), part(2), part(3));
+            // Gap slice Task 19: what differs from a plain note, so the
+            // plain notes read as before.
+            if let Some(c) = n.get(4).and_then(Value::as_u64).filter(|c| *c != 1) {
+                entry.push_str(&format!("/ch{c}"));
+            }
+            if n.get(5).and_then(Value::as_bool) == Some(true) {
+                entry.push_str("/muted");
+            }
+            let per_note = rows(result, "per_note")
+                .iter()
+                .filter(|p| p.get("note").and_then(Value::as_u64) == Some(i as u64))
+                .count();
+            if per_note > 0 {
+                entry.push_str(&format!("/per-note:{per_note}"));
+            }
+            entry
         })
         .collect();
     let lane = result
@@ -1785,6 +1859,41 @@ pub fn notes_answer(result: &Value) -> String {
     for line in notes.chunks(NOTES_PER_LINE) {
         text.push('\n');
         text.push_str(&line.join(" "));
+    }
+    // Controllers, one line per kind, number and channel, as tick:value
+    // points that midi.write_controller takes back.
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for c in rows(result, "controllers").iter().take(MAX_CURVE) {
+        let kind = str_of(c, "kind");
+        if !core_control::registry::CONTROLLER_KINDS.contains(&kind) {
+            continue;
+        }
+        let (Some(tick), Some(value)) = (
+            c.get("tick").and_then(Value::as_u64),
+            c.get("value").and_then(Value::as_i64),
+        ) else {
+            continue;
+        };
+        let mut head = kind.to_string();
+        if let Some(n) = c.get("number").and_then(Value::as_u64) {
+            head.push_str(&format!(" number {n}"));
+        }
+        if let Some(ch) = c.get("channel").and_then(Value::as_u64) {
+            head.push_str(&format!(", channel {ch}"));
+        }
+        let point = format!("{tick}:{value}");
+        match groups.iter_mut().find(|(h, _)| *h == head) {
+            Some((_, points)) => points.push(point),
+            None => groups.push((head, vec![point])),
+        }
+    }
+    if !groups.is_empty() {
+        text.push_str("\nControllers (tick:value):");
+        for (head, points) in &groups {
+            for line in points.chunks(NOTES_PER_LINE) {
+                text.push_str(&format!("\n{head}: {}", line.join(" ")));
+            }
+        }
     }
     if result.get("truncated").and_then(Value::as_bool) == Some(true) {
         text.push_str("\n- and more; read a shorter range");

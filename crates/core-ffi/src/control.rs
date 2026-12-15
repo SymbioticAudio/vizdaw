@@ -594,6 +594,9 @@ pub enum ControlRequest {
         start: Option<u64>,
         /// The end tick, after `start`.
         end: Option<u64>,
+        /// What to read (gap slice Task 19): words of
+        /// `core_control::request::MIDI_READ_KINDS`, each once.
+        kinds: Vec<String>,
         /// Whose document.
         window: Option<WindowRefRow>,
     },
@@ -1366,12 +1369,14 @@ pub fn request_of(c: Command, screenshot: impl FnOnce() -> PathBuf) -> Option<Co
             seq,
             lane,
             range,
+            kinds,
             window,
         } => ControlRequest::CoProducerMidiNotes {
             seq,
             lane,
             start: range.map(|r| r.0),
             end: range.map(|r| r.1),
+            kinds,
             window: window_row(window),
         },
         Command::CoProducerAutomation {
@@ -1761,9 +1766,15 @@ fn slot_json(s: &crate::snapshot::SlotRow) -> Value {
         SlotStatus::Live => ("live", None),
         SlotStatus::Placeholder { reason } => ("placeholder", Some(reason.as_str())),
     };
+    // Gap slice Task 19 (H7): the strip feeding its sidechain as
+    // `mixer.set_sidechain` takes it back: a strip ID as text, or "none".
+    let sidechain = s
+        .sidechain
+        .map_or_else(|| registry::NULL_TEXT.to_string(), |id| id.to_string());
     json!({
         "slot": s.id, "name": s.plugin.name, "plugin": plugin, "bypass": s.bypass,
-        "status": status, "reason": reason,
+        "status": status, "reason": reason, "sidechain": sidechain,
+        "has_sidechain_input": s.has_sidechain_input,
     })
 }
 
@@ -1815,6 +1826,10 @@ fn strip_json(s: &crate::mixer::StripRow, all: &[crate::mixer::StripRow]) -> Val
         "automation": crate::automation::mode_text(s.automation),
         "eq": s.eq.as_ref().map(slot_json),
         "inserts": s.inserts.iter().map(slot_json).collect::<Vec<_>>(),
+        // Gap slice Task 19 (H8).
+        "instrument": s.instrument.as_ref().map(slot_json),
+        "free_outputs": s.free_outputs.len(),
+        "solo_muted": s.solo_muted,
         "sends": s.sends.iter().map(|x| json!({
             "target": x.target, "level_db": x.level_db,
             "pre_fader": x.pre_fader, "enabled": x.enabled,
@@ -2179,7 +2194,7 @@ pub fn result_json(r: &ControlResult) -> Value {
                     crate::catalog::PluginKindTag::Instrument => "instrument",
                     crate::catalog::PluginKindTag::Effect => "effect",
                 },
-                "version": p.version,
+                "version": p.version, "status": p.status, "blocklisted": p.blocklisted,
             })).collect::<Vec<_>>(),
             "truncated": truncated,
         }),
@@ -2194,8 +2209,18 @@ pub fn result_json(r: &ControlResult) -> Value {
         ControlResult::CoProducerMidiNotes { doc, row } => json!({
             "doc": doc, "seq": row.seq, "lane": row.lane, "name": row.name,
             "notes": row.notes.iter()
-                .map(|n| json!([n.start, n.pitch, n.length, n.velocity]))
+                .map(|n| json!([n.start, n.pitch, n.length, n.velocity, n.channel, n.mute]))
                 .collect::<Vec<_>>(),
+            "per_note": row.notes.iter().enumerate()
+                .flat_map(|(i, n)| n.per_note.iter().map(move |p| json!({
+                    "note": i, "offset": p.offset, "kind": p.kind, "number": p.number,
+                    "value": p.value,
+                })))
+                .collect::<Vec<_>>(),
+            "controllers": row.controllers.iter().map(|c| json!({
+                "tick": c.tick, "kind": c.kind, "number": c.number, "value": c.value,
+                "channel": c.channel,
+            })).collect::<Vec<_>>(),
             "truncated": row.truncated,
         }),
         ControlResult::CoProducerAutomation { doc, row } => json!({

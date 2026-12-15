@@ -468,7 +468,7 @@ fn every_seam_reaches_the_fake() {
     f.co_producer_drop_export("/tmp/folder".into()).unwrap();
     f.co_producer_params(1).unwrap();
     f.co_producer_starter(r#"{"title":"T"}"#.into()).unwrap();
-    f.co_producer_midi_notes(1, 2, None, None).unwrap();
+    f.co_producer_midi_notes(1, 2, None, None, vec![]).unwrap();
     f.co_producer_automation(1, "fader:1".into(), 0, 100)
         .unwrap();
     f.run_creative("automation.write".into(), vec![]).unwrap();
@@ -693,4 +693,201 @@ fn explicit_forms_run_through_the_table() {
             }
         }]
     );
+}
+
+/// Gap slice Task 19 (M1, M2, M5, M6), on the real core: `sequence.show`
+/// and `selection.set` change only what the window shows, `media.users`
+/// lists the regions that use a media item, and `plugins.rescan` only
+/// starts the catalog's scan (no document idles, so no plug-in reloads).
+/// None changes the song or the undo history; a sequence, track, event or
+/// media item the song does not have is refused naming its parameter,
+/// and the window stays as it was.
+#[test]
+fn the_new_reads_change_nothing() {
+    use vizdaw_app::commands::run;
+    use vizdaw_app::view::media_users;
+    use vizdaw_app::{DocumentModel, DocumentStore};
+    use vizdaw_ffi::edit::LaneRef;
+    use vizdaw_ffi::selection::{SelectionRow, TickRange};
+    let session = vizdaw_ffi::Session::new_demo_audio().unwrap();
+    let mut m = DocumentModel::new(session.clone() as Arc<dyn DocSession>).unwrap();
+    let snap = session.snapshot().unwrap();
+    let seq_of = |name: &str| snap.sequences.iter().find(|q| q.name == name).unwrap().id;
+    let (song, beat) = (seq_of("Song"), seq_of("Beat"));
+    let lanes = session.lanes(beat).unwrap();
+    let picked: Vec<u64> = lanes.iter().take(2).map(|l| l.id).collect();
+    let a = picked[0];
+    let event = session
+        .lane_events(beat, a)
+        .unwrap()
+        .events
+        .first()
+        .map(|e| e.id)
+        .expect("Beat's first track has events");
+    let media = session.media().unwrap()[0].id;
+    let users = session.media_users(media).unwrap();
+    assert!(!users.is_empty());
+    let json = session.debug_document_json();
+    let history = |s: &vizdaw_ffi::Session| {
+        let snap = s.snapshot().unwrap();
+        (snap.version, snap.undo_label, snap.redo_label)
+    };
+    let before = history(&session);
+
+    run("sequence.show", &[int("seq", beat as i64)], &mut m).unwrap();
+    assert_eq!(m.selected_seq(), Some(beat));
+    let args = vec![
+        int("seq", beat as i64),
+        text(
+            "lanes",
+            &picked
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        int("start", 0),
+        int("end", 15_360),
+        text("events", &event.to_string()),
+    ];
+    run("selection.set", &args, &mut m).unwrap();
+    let want = SelectionRow {
+        time_range: Some(TickRange {
+            start: 0,
+            end: 15_360,
+        }),
+        lanes: picked
+            .iter()
+            .map(|&lane| LaneRef { seq: beat, lane })
+            .collect(),
+        events: vec![event],
+    };
+    assert_eq!(*m.selection(), want);
+    assert_eq!(session.selection().unwrap(), want);
+    // Another sequence's selection shows that sequence.
+    run("selection.set", &[int("seq", song as i64)], &mut m).unwrap();
+    assert_eq!(m.selected_seq(), Some(song));
+    assert!(m.selection().lanes.is_empty() && m.selection().events.is_empty());
+    run("selection.set", &args, &mut m).unwrap();
+    // The regions that use the media item.
+    let got = media_users(&[int("media", media as i64)], &m).unwrap();
+    let regions = got["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), users.len());
+    for (r, u) in regions.iter().zip(&users) {
+        assert_eq!(r["event"], u.event);
+        assert_eq!(
+            (r["seq"].clone(), r["lane"].clone()),
+            (u.seq.into(), u.lane.into())
+        );
+        assert_eq!(r["name"], u.lane_name.as_str());
+    }
+
+    // Refusals name the parameter and leave the window as it was.
+    let other_lane = session.lanes(song).unwrap()[0].id;
+    let foreign_event = session
+        .lane_events(song, other_lane)
+        .unwrap()
+        .events
+        .iter()
+        .map(|e| e.id)
+        .find(|e| *e != event);
+    let mut refusals = vec![
+        ("sequence.show", vec![int("seq", 999_999)], "seq"),
+        ("selection.set", vec![int("seq", 999_999)], "seq"),
+        (
+            "selection.set",
+            vec![int("seq", beat as i64), text("lanes", "999999")],
+            "lanes",
+        ),
+        (
+            "selection.set",
+            vec![int("seq", beat as i64), text("events", "999999")],
+            "events",
+        ),
+        (
+            "selection.set",
+            vec![int("seq", beat as i64), int("start", 10)],
+            "start",
+        ),
+    ];
+    if let Some(e) = foreign_event {
+        refusals.push((
+            "selection.set",
+            vec![int("seq", beat as i64), text("events", &e.to_string())],
+            "events",
+        ));
+    }
+    if !lanes.iter().any(|l| l.id == other_lane) {
+        refusals.push((
+            "selection.set",
+            vec![
+                int("seq", beat as i64),
+                text("lanes", &other_lane.to_string()),
+            ],
+            "lanes",
+        ));
+    }
+    for (id, args, name) in refusals {
+        let e = run(id, &args, &mut m).unwrap_err();
+        assert_eq!(
+            e.code,
+            ErrorCode::InvalidParams,
+            "{id} {args:?}: {}",
+            e.message
+        );
+        assert!(e.message.contains(name), "{id} {args:?}: {}", e.message);
+        assert_eq!(m.selected_seq(), Some(beat), "{id} {args:?}");
+        assert_eq!(*m.selection(), want, "{id} {args:?}");
+    }
+    let e = media_users(&[int("media", 999_999)], &m).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    assert!(e.message.contains("media"), "{}", e.message);
+    // Nothing in the song or its undo history changed.
+    assert_eq!(session.debug_document_json(), json);
+    assert_eq!(history(&session), before);
+
+    // plugins.rescan starts the catalog's scan and idles no document.
+    use vizdaw_app::plugin_manager::run_rescan;
+    use vizdaw_app::plugins::AppPlugins;
+    use vizdaw_app::testing::{FakeCatalog, FakeSession};
+    let cat = Arc::new(FakeCatalog::new());
+    let mut plugins = AppPlugins::new(cat.clone());
+    plugins.start(false);
+    let open = Arc::new(FakeSession::new(vec![]));
+    let fopen = open.clone();
+    let mut store = DocumentStore::new(
+        Box::new(move || Ok(fopen.clone() as Arc<dyn DocSession>)),
+        Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+        Box::new(|_| Ok(Arc::new(FakeSession::new(vec![])))),
+    );
+    store.new_empty().expect("a document");
+    let idles = open.idle_calls();
+    let status = run_rescan(&[text("scope", "new")], &mut plugins).unwrap();
+    assert_eq!(status, "Scanning new or changed plug-ins.");
+    run_rescan(&[text("scope", "all")], &mut plugins).unwrap();
+    assert_eq!(cat.state().scans, vec![false, true]);
+    assert_eq!(open.idle_calls(), idles, "a rescan reloads no song");
+    for bad in [vec![], vec![text("scope", "some")], vec![int("scope", 1)]] {
+        let e = run_rescan(&bad, &mut plugins).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams, "{bad:?}");
+    }
+    cat.state().progress = std::collections::VecDeque::from([vizdaw_ffi::ScanProgress {
+        running: true,
+        done: 1,
+        total: 3,
+    }]);
+    plugins.poll();
+    let e = run_rescan(&[text("scope", "new")], &mut plugins).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Busy);
+    cat.state().fail_scan = Some(VizError::Engine {
+        message: "no".into(),
+    });
+    cat.state().progress.clear();
+    plugins.poll();
+    let e = run_rescan(&[text("scope", "new")], &mut plugins).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Failed);
+    assert_eq!(cat.state().scans, vec![false, true]);
+    let e = run_rescan(&[text("scope", "new")], &mut AppPlugins::default()).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unavailable);
+    assert_eq!(open.idle_calls(), idles);
 }

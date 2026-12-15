@@ -69,6 +69,10 @@ const READ: &[&str] = &[
     // View toggles of the arrange window: nothing in the song changes.
     "ui.tempo_lane",
     "ui.automation_lane",
+    // Gap slice Task 19: what the window shows, and a media item's users.
+    "selection.set",
+    "sequence.show",
+    "media.users",
 ];
 const ADD: &[&str] = &[
     "track.new_audio",
@@ -217,6 +221,9 @@ const REMOVE: &[&str] = &[
 ];
 /// Spec §6.5's refused commands (the layout `ui.*` included).
 const SPEC_REFUSED: &[&str] = &[
+    // A read for Co-Producer only, through `effective_class` (gap slice
+    // Task 19, spec §12 C5).
+    "plugins.rescan",
     "media.compact",
     "region.reload_external",
     "keys.save",
@@ -272,8 +279,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        295 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear"
+        299 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -4695,5 +4702,69 @@ fn co_producer_only_classes_leave_the_registry_alone() {
         if want != Class::Refused {
             assert_eq!(spec.class, Class::Refused, "{id}: the registry class stays");
         }
+    }
+}
+
+/// Gap slice Task 19 (M1, M2, M5, M6): `selection.set`, `sequence.show`
+/// and `media.users` are reads; `plugins.rescan` stays refused in the
+/// registry and is a read for Co-Producer only (spec §12 C5). Each is let
+/// through `command.run` on the Co-Producer socket with its arguments; a
+/// bad argument is refused before the app sees it, naming the parameter.
+#[test]
+fn the_new_reads_are_let_through() {
+    let rescan = registry::find("plugins.rescan").unwrap();
+    assert_eq!(rescan.class, Class::Refused);
+    assert_eq!(effective_class(rescan, &[]), Class::Read);
+    for id in ["selection.set", "sequence.show", "media.users"] {
+        assert_eq!(registry::find(id).unwrap().class, Class::Read, "{id}");
+        assert!(!PREVIEWABLE.contains(&id), "{id}");
+    }
+    for (id, params) in [
+        ("selection.set", json!({"seq": 0})),
+        (
+            "selection.set",
+            json!({"seq": 1, "lanes": "0, 4", "start": 0, "end": 15360, "events": "7,9"}),
+        ),
+        ("sequence.show", json!({"seq": 0})),
+        ("media.users", json!({"media": 3})),
+        ("plugins.rescan", json!({"scope": "new"})),
+        ("plugins.rescan", json!({"scope": "all"})),
+    ] {
+        assert_eq!(
+            gate("command.run", run(id, params.clone())),
+            Ok(()),
+            "{id} {params}"
+        );
+    }
+    let many = (1..=257)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for (id, params, name) in [
+        ("selection.set", json!({}), "seq"),
+        ("selection.set", json!({"seq": -1}), "seq"),
+        ("selection.set", json!({"seq": 1, "lanes": ""}), "lanes"),
+        ("selection.set", json!({"seq": 1, "lanes": "1,1"}), "lanes"),
+        ("selection.set", json!({"seq": 1, "lanes": "x"}), "lanes"),
+        ("selection.set", json!({"seq": 1, "events": many}), "events"),
+        ("selection.set", json!({"seq": 1, "events": "-3"}), "events"),
+        ("selection.set", json!({"seq": 1, "start": 5}), "start"),
+        (
+            "selection.set",
+            json!({"seq": 1, "start": 5, "end": 5}),
+            "end",
+        ),
+        ("sequence.show", json!({}), "seq"),
+        ("sequence.show", json!({"seq": "1"}), "seq"),
+        ("media.users", json!({"media": -1}), "media"),
+        ("plugins.rescan", json!({}), "scope"),
+        ("plugins.rescan", json!({"scope": "everything"}), "scope"),
+    ] {
+        let m = assert_code(
+            "command.run",
+            run(id, params.clone()),
+            ErrorCode::InvalidParams,
+        );
+        assert!(m.contains(name), "{id} {params}: {m}");
     }
 }

@@ -726,13 +726,15 @@ pub trait DocSession: Send + Sync {
     fn co_producer_params(&self, slot: u64) -> Result<CoProducerParamsRow, VizError>;
     /// Builds a starter project in a new song.
     fn co_producer_starter(&self, spec: String) -> Result<CoProducerStarterRow, VizError>;
-    /// A track's notes in `start..=end`.
+    /// A track's notes in `start..end`, and the controllers of `kinds`
+    /// (gap slice Task 19).
     fn co_producer_midi_notes(
         &self,
         seq: u64,
         lane: u64,
         start: Option<u64>,
         end: Option<u64>,
+        kinds: Vec<String>,
     ) -> Result<CoProducerNotesRow, VizError>;
     /// A target's automation in `start..=end`.
     fn co_producer_automation(
@@ -1545,8 +1547,9 @@ impl DocSession for Session {
         lane: u64,
         start: Option<u64>,
         end: Option<u64>,
+        kinds: Vec<String>,
     ) -> Result<CoProducerNotesRow, VizError> {
-        Session::co_producer_midi_notes(self, seq, lane, start, end)
+        Session::co_producer_midi_read(self, seq, lane, start, end, kinds)
     }
     fn co_producer_automation(
         &self,

@@ -377,6 +377,66 @@ fn the_list_offers_only_usable_plugins() {
     assert_eq!(rows[0].plugin, "built-in-synth");
 }
 
+/// Gap slice Task 19 (M5): each row says how its scan went: `ok`, `not
+/// scanned` (an AU checked on first use) or `failed`, and whether the
+/// catalog blocklisted it. A blocklisted plug-in stays out of the list,
+/// which offers only what Co-Producer may use; its status words are
+/// `failed` and blocklisted.
+#[test]
+fn plugin_rows_have_status_and_blocklisted() {
+    let _g = serial();
+    fake_au(
+        "aufx/New3/Test",
+        "plug-in A",
+        Some(PluginKind::Effect),
+        ScanStatus::NotValidated,
+    );
+    fake_au(
+        "aufx/Bad1/Test",
+        "plug-in B",
+        Some(PluginKind::Effect),
+        ScanStatus::Blocklisted {
+            reason: "crashed (signal 11)".into(),
+        },
+    );
+    let rows = co_producer_plugins(None).plugins;
+    let of = |plugin: &str| {
+        rows.iter()
+            .find(|r| r.plugin == plugin)
+            .map(|r| (r.status.as_str(), r.blocklisted))
+    };
+    assert_eq!(of("multi-q"), Some(("ok", false)));
+    assert_eq!(of("built-in-synth"), Some(("ok", false)));
+    assert_eq!(of("clap:vizdaw.test.gain"), Some(("ok", false)));
+    assert_eq!(of("au:aufx/New3/Test"), Some(("not scanned", false)));
+    assert_eq!(of("au:aufx/Bad1/Test"), None);
+    assert_eq!(
+        vizdaw_ffi::mixer_chores::scan_status_of(&ScanStatus::Blocklisted {
+            reason: "timed out".into()
+        }),
+        ("failed", true)
+    );
+    let j = result_json(&ControlResult::CoProducerPlugins {
+        plugins: rows.clone(),
+        truncated: false,
+    });
+    let new3 = j["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["plugin"] == "au:aufx/New3/Test")
+        .unwrap();
+    assert_eq!(new3["status"], "not scanned");
+    assert_eq!(new3["blocklisted"], false);
+    assert!(
+        j["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"].is_string() && r["blocklisted"].is_boolean())
+    );
+}
+
 #[test]
 fn the_list_is_capped() {
     let _g = serial();
@@ -575,6 +635,7 @@ fn plugin_results_json() {
         serde_json::json!({
             "plugin": "built-in-synth", "name": "Built-in Synth", "maker": "",
             "format": "built_in", "kind": "instrument", "version": "",
+            "status": "ok", "blocklisted": false,
         })
     );
     assert_eq!(j["plugins"][1]["kind"], "instrument");

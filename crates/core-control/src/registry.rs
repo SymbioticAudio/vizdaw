@@ -1807,6 +1807,101 @@ const PLUGINS_SET_ENABLED_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+/// The most events `selection.set` selects (gap slice Task 19, M1).
+pub const SELECTION_EVENTS_MAX: usize = 256;
+
+/// `selection.set` (gap slice Task 19, M1): what the window shows as
+/// selected, so the composer sees what Co-Producer means. A read: no song
+/// change and no undo step.
+const SELECTION_SET_PARAMS: &[ParamSpec] = &[
+    id_param(
+        "seq",
+        "The sequence; the window shows it (see state.get document).",
+    ),
+    ParamSpec {
+        name: "lanes",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Track IDs of `seq` to select, comma-separated: 1 to 64, each once.",
+    },
+    ParamSpec {
+        name: "start",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "The selected range's first tick (15360 per quarter note); give `end` too.",
+    },
+    ParamSpec {
+        name: "end",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "The selected range's end tick, after `start`; give `start` too.",
+    },
+    ParamSpec {
+        name: "events",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Event IDs in `seq` to select (notes, regions, controller points), comma-separated: 1 to 256, each once.",
+    },
+];
+
+/// `sequence.show` (gap slice Task 19, M2): the sequence the window
+/// shows. A read.
+const SEQUENCE_SHOW_PARAMS: &[ParamSpec] = &[id_param(
+    "seq",
+    "The sequence to show (see state.get document).",
+)];
+
+/// `media.users` (gap slice Task 19, M6): the regions that use a media
+/// item. A read.
+const MEDIA_USERS_PARAMS: &[ParamSpec] =
+    &[id_param("media", "The media item (see state.get media).")];
+
+/// `plugins.rescan`'s scopes (gap slice Task 19, M5).
+pub const RESCAN_SCOPES: &[&str] = &["all", "new"];
+
+/// `plugins.rescan` (gap slice Task 19, M5): the Plugin Manager's scan;
+/// it refreshes the plug-in list and changes no song.
+const PLUGINS_RESCAN_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "scope",
+    kind: ParamKind::Choice(RESCAN_SCOPES),
+    required: true,
+    help: "new: scan the plug-ins that are new or changed since the last scan; all: scan every plug-in again.",
+}];
+
+/// `text`, a comma-separated list of IDs (0 or more each), as
+/// `selection.set` takes its `lanes` and `events`: 1 to `max`, each once.
+/// Err is the reason.
+pub fn id_text_list(text: &str, max: usize) -> Result<Vec<u64>, String> {
+    let mut ids = Vec::new();
+    for part in text.split(',') {
+        if ids.len() == max {
+            return Err(format!("give at most {max} IDs"));
+        }
+        let part = part.trim();
+        let id = (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u64>().ok())
+            .flatten()
+            .filter(|i| *i <= MAX_EXACT_ID as u64);
+        let Some(id) = id else {
+            return Err(format!(
+                "{:?} is not an ID: give 1 to {max} IDs, comma-separated",
+                crate::protocol::truncate(part, 32)
+            ));
+        };
+        if ids.contains(&id) {
+            return Err(format!("ID {id} is given twice"));
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 /// `transport.set_overdub` (gap slice Task 17).
 const SET_OVERDUB_PARAMS: &[ParamSpec] = &[ParamSpec {
     name: "on",
@@ -5223,6 +5318,40 @@ pub const COMMANDS: &[CommandSpec] = &[
             false,
         ))
     },
+    // Gap slice Task 19 (M1, M2, M5, M6): reads that show the composer
+    // what Co-Producer means, and the plug-in scan.
+    CommandSpec {
+        class: Class::Read,
+        params: SELECTION_SET_PARAMS,
+        ..key_only(cmd("selection.set", "Edit", "Set Selection", None, true))
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: SEQUENCE_SHOW_PARAMS,
+        ..key_only(cmd(
+            "sequence.show",
+            "Sequence",
+            "Show Sequence",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: MEDIA_USERS_PARAMS,
+        ..key_only(cmd("media.users", "Media", "Media Users", None, true))
+    },
+    // Refused here; a read for Co-Producer only (spec §12 C5).
+    CommandSpec {
+        params: PLUGINS_RESCAN_PARAMS,
+        ..key_only(cmd(
+            "plugins.rescan",
+            "Settings",
+            "Rescan Plug-ins",
+            None,
+            false,
+        ))
+    },
     // Gap slice Task 17 (L3): the Plugin Manager's enable switch, named.
     CommandSpec {
         class: Class::Change,
@@ -5950,6 +6079,21 @@ pub fn validate_args(
         && let Some(t) = text_arg(&out, "tempo")
     {
         stems_tempo(t).map_err(|m| p.error(format!("`tempo` {m}")))?;
+    }
+    if spec.id == "selection.set" {
+        if let Some(t) = text_arg(&out, "lanes") {
+            id_text_list(t, crate::co_producer::MAX_IDS)
+                .map_err(|m| p.error(format!("`lanes`: {m}")))?;
+        }
+        if let Some(t) = text_arg(&out, "events") {
+            id_text_list(t, SELECTION_EVENTS_MAX).map_err(|m| p.error(format!("`events`: {m}")))?;
+        }
+        match (int_arg(&out, "start"), int_arg(&out, "end")) {
+            (None, None) => {}
+            (Some(start), Some(end)) if end > start => {}
+            (Some(_), Some(_)) => return Err(p.error("`end` must be after `start`")),
+            _ => return Err(p.error("give `start` and `end` together, or neither")),
+        }
     }
     chore_rules(&p, spec.id, &mut out)?;
     creative_rules(&p, spec.id, &out)?;

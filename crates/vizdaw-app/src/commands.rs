@@ -512,7 +512,11 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if mode_of(id).is_some() {
         return !doc.selected_strips().is_empty();
     }
-    if id == SUSPEND || VIEW_COMMANDS.contains(&id) || MIXER_COMMANDS.contains(&id) {
+    if id == SUSPEND
+        || VIEW_COMMANDS.contains(&id)
+        || MIXER_COMMANDS.contains(&id)
+        || crate::view::SHOW_COMMANDS.contains(&id)
+    {
         return true;
     }
     if TRANSPORT_COMMANDS.contains(&id) {
@@ -839,6 +843,10 @@ pub fn run_in(
     }
     if crate::creative::IDS.contains(&id) {
         return crate::creative::run(id, args, doc);
+    }
+    // Gap slice Task 19: what the window shows, named.
+    if crate::view::SHOW_COMMANDS.contains(&id) {
+        return crate::view::run_show(id, args, doc);
     }
     if MEDIA_POOL_COMMANDS.contains(&id) {
         return crate::media_pool::run(id, args, doc);

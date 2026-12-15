@@ -503,3 +503,57 @@ fn plugin_text(row: &ManagerRow) -> String {
     };
     format!("{format}:{}", row.row.plugin.id)
 }
+
+/// `plugins.rescan`'s ID (gap slice Task 19, M5).
+pub const RESCAN: &str = "plugins.rescan";
+
+/// `plugins.rescan` from the channel: the Plugin Manager's scan, of the
+/// new or changed plug-ins (`scope` new) or of every one (`all`, "Rescan
+/// All"). It only starts the background scan, which refreshes the
+/// catalog: no document idles and no running plug-in reloads (a
+/// plug-in a scan blocklists keeps running until it next loads; only the
+/// enable switch stops instances). Answers the status line's text. A bad
+/// `scope` is `invalid_params`; no catalog is `unavailable`; a scan that
+/// runs is `busy`; the catalog's refusal is `failed`.
+pub fn run_rescan(
+    args: &[(String, core_control::registry::ArgValue)],
+    plugins: &mut AppPlugins,
+) -> Result<String, core_control::ControlError> {
+    use core_control::registry::ArgValue;
+    use core_control::{ControlError, ErrorCode};
+    let id = RESCAN;
+    crate::commands::check_names(id, args)?;
+    let all = match args.iter().find(|(n, _)| n == "scope").map(|(_, v)| v) {
+        Some(ArgValue::Text(t)) if t == "all" => true,
+        Some(ArgValue::Text(t)) if t == "new" => false,
+        _ => return Err(ControlError::params(id, "give `scope` as all or new")),
+    };
+    if !plugins.is_open() {
+        return Err(ControlError::new(
+            ErrorCode::Unavailable,
+            "The plug-in catalog is not open.",
+        ));
+    }
+    if plugins.progress().running {
+        return Err(ControlError::new(
+            ErrorCode::Busy,
+            "A plug-in scan is already running.",
+        ));
+    }
+    let started = if all {
+        plugins.scan_all()
+    } else {
+        plugins.scan_new()
+    };
+    if !started {
+        return Err(ControlError::new(
+            ErrorCode::Failed,
+            "The Plugin Manager could not start the scan.",
+        ));
+    }
+    Ok(if all {
+        "Scanning every plug-in again.".into()
+    } else {
+        "Scanning new or changed plug-ins.".into()
+    })
+}

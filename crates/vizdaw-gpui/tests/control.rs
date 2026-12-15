@@ -4029,3 +4029,99 @@ fn state_get_regions_answers(cx: &mut TestAppContext) {
     assert_eq!(doc_after, doc_before);
     assert_eq!(s.fake.edits().len(), edits);
 }
+
+/// Gap slice Task 19 (M1, M2, M6): `command.run` of `sequence.show` and
+/// `selection.set` changes only what the window shows, `media.users`
+/// answers the regions that use a media item; none edits the song, and a
+/// sequence, track, event or media item the song lacks is refused naming
+/// its parameter.
+#[gpui::test]
+fn the_new_reads_answer_on_the_channel(cx: &mut TestAppContext) {
+    use vizdaw_ffi::{MediaOriginRow, MediaRow, MediaUseRow};
+    let s = setup(cx, demo_fake());
+    s.fake
+        .set_events(1, 10, vec![vizdaw_app::testing::note_row(77, 0, 36)]);
+    s.fake.set_media(vec![MediaRow {
+        id: 4,
+        name: "Vox".into(),
+        path: "Media/Vox.caf".into(),
+        channels: 1,
+        frames: 4_800,
+        sample_rate: 48_000,
+        origin: MediaOriginRow::Imported,
+        original_name: None,
+        offline: None,
+        uses: 1,
+        used_percent: 100.0,
+        peak: None,
+    }]);
+    s.fake.set_media_users(
+        4,
+        vec![MediaUseRow {
+            seq: 3,
+            lane: 31,
+            event: 500,
+            tick: 0,
+            sequence: "Song".into(),
+            lane_name: "Chords".into(),
+        }],
+    );
+    ok(call(&s, cx, "app.new_demo", json!({})));
+    let edits = s.fake.edits().len();
+    let run = |id: &str, params: Value| json!({"id": id, "params": params});
+    let shown = |cx: &mut TestAppContext| {
+        ok(call(&s, cx, "state.get", json!({"target": "document"})))["selected_seq"].clone()
+    };
+    let r = ok(call(
+        &s,
+        cx,
+        "command.run",
+        run("sequence.show", json!({"seq": 1})),
+    ));
+    assert_eq!(r["command"], "sequence.show");
+    assert_eq!(shown(cx), json!(1));
+    ok(call(
+        &s,
+        cx,
+        "command.run",
+        run(
+            "selection.set",
+            json!({"seq": 1, "lanes": "10", "start": 0, "end": 15360, "events": "77"}),
+        ),
+    ));
+    let sel = ok(call(&s, cx, "state.get", json!({"target": "selection"})));
+    assert_eq!(sel["events"], json!([77]), "{sel}");
+    let users = ok(call(
+        &s,
+        cx,
+        "command.run",
+        run("media.users", json!({"media": 4})),
+    ));
+    assert_eq!(
+        users["regions"],
+        json!([{"event": 500, "seq": 3, "lane": 31, "name": "Chords"}])
+    );
+    assert_eq!(users["undo"], Value::Null);
+    for (id, params, name) in [
+        ("sequence.show", json!({"seq": 99}), "seq"),
+        ("selection.set", json!({"seq": 99}), "seq"),
+        ("selection.set", json!({"seq": 1, "lanes": "31"}), "lanes"),
+        (
+            "selection.set",
+            json!({"seq": 1, "events": "500"}),
+            "events",
+        ),
+        ("media.users", json!({"media": 99}), "media"),
+    ] {
+        let e = call(&s, cx, "command.run", run(id, params.clone())).unwrap_err();
+        assert_eq!(
+            e.code,
+            ErrorCode::InvalidParams,
+            "{id} {params}: {}",
+            e.message
+        );
+        assert!(e.message.contains(name), "{id} {params}: {}", e.message);
+    }
+    assert_eq!(shown(cx), json!(1));
+    assert_eq!(s.fake.edits().len(), edits, "no read edits the song");
+}

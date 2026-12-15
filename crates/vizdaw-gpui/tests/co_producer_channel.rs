@@ -704,6 +704,8 @@ fn plugins_answer_the_list(cx: &mut TestAppContext) {
                         format: "clap".into(),
                         kind: PluginKindTag::Effect,
                         version: "1".into(),
+                        status: "ok".into(),
+                        blocklisted: false,
                     }],
                     truncated: true,
                 }

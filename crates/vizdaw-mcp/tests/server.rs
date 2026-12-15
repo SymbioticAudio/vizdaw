@@ -3061,6 +3061,7 @@ fn notes_reach_the_app() {
             seq: 1,
             lane: 2,
             range: None,
+            kinds: vec!["notes".into()],
             window: None
         }]
     );
@@ -4311,4 +4312,206 @@ fn lane_toggles_are_tools_and_set_shape_is_not() {
     assert!(!tool_named(&mut m, "ui_tempo_lane").is_null());
     assert!(!tool_named(&mut m, "ui_automation_lane").is_null());
     assert!(tool_named(&mut m, "automation_set_shape").is_null());
+}
+
+/// Gap slice Task 19 (H8): `show_mixer` names each strip's instrument
+/// slot, how many of its outputs have no strip yet, and whether another
+/// strip's solo silences it, in the text and in `structuredContent`; a
+/// slot's sidechain comes as `mixer.set_sidechain` takes it back.
+#[test]
+fn show_mixer_has_instrument_free_outputs_and_solo_muted() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    m.result(
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": ui_caps(MIME)}),
+    );
+    let slot = |id: u64, name: &str, sidechain: &str, input: bool| {
+        json!({"slot": id, "name": name, "plugin": "clap:x", "bypass": false,
+            "status": "live", "reason": null, "sidechain": sidechain,
+            "has_sidechain_input": input})
+    };
+    app.script(mixer_state(json!([
+        strip_row(
+            3,
+            "Keys",
+            "plug-in A",
+            json!({
+                "instrument": slot(20, "plug-in A", "none", false),
+                "free_outputs": 2, "solo_muted": true,
+                "inserts": [slot(21, "plug-in B", "4", true)],
+            })
+        ),
+        strip_row(
+            4,
+            "Kick",
+            "Audio",
+            json!({"instrument": null, "free_outputs": 0, "solo_muted": false})
+        ),
+    ])));
+    let r = m.call("show_mixer", json!({}));
+    assert!(!is_error(&r), "{r}");
+    let t = text(&r);
+    let keys = t.lines().find(|l| l.starts_with("- [3]")).unwrap();
+    assert!(
+        keys.contains(", silent while another strip is soloed"),
+        "{keys}"
+    );
+    assert!(keys.contains("; instrument slot 20 plug-in A"), "{keys}");
+    assert!(
+        keys.contains("; 2 instrument outputs without a strip"),
+        "{keys}"
+    );
+    assert!(
+        keys.contains("inserts slot 21 plug-in B (sidechain from strip 4)"),
+        "{keys}"
+    );
+    let kick = t.lines().find(|l| l.starts_with("- [4]")).unwrap();
+    assert!(
+        !kick.contains("instrument") && !kick.contains("silent"),
+        "{kick}"
+    );
+    let sc = &r["structuredContent"]["strips"];
+    assert_eq!(sc[0]["instrument"]["slot"], 20);
+    assert_eq!(sc[0]["instrument"]["name"], "plug-in A");
+    assert_eq!(sc[0]["instrument"]["sidechain"], "none");
+    assert_eq!(sc[0]["free_outputs"], 2);
+    assert_eq!(sc[0]["solo_muted"], true);
+    assert_eq!(sc[0]["inserts"][0]["sidechain"], "4");
+    assert_eq!(sc[0]["inserts"][0]["has_sidechain_input"], true);
+    assert_eq!(sc[1]["instrument"], Value::Null);
+    assert_eq!(sc[1]["free_outputs"], 0);
+    assert_eq!(sc[1]["solo_muted"], false);
+}
+
+/// Gap slice Task 19 (M1, M2, M5, M6): Co-Producer reaches the new reads
+/// through their tools, which `command.run` admits on the Co-Producer
+/// socket (`plugins.rescan` as a read through `effective_class`), and the
+/// app gets each with its arguments; `media.users` answers its regions.
+/// A bad argument is refused before the app sees it.
+#[test]
+fn the_new_reads_reach_the_app() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    for name in [
+        "selection_set",
+        "sequence_show",
+        "media_users",
+        "plugins_rescan",
+    ] {
+        let tool = tool_named(&mut m, name);
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{name}: {tool}");
+    }
+    let rescan = tool_named(&mut m, "plugins_rescan");
+    assert_eq!(
+        rescan["inputSchema"]["properties"]["scope"]["enum"],
+        json!(["all", "new"])
+    );
+    let r = m.call(
+        "selection_set",
+        json!({"seq": 1, "lanes": "2,3", "start": 0, "end": 15360, "events": "7"}),
+    );
+    assert!(!is_error(&r), "{r}");
+    let r = m.call("sequence_show", json!({"seq": 0, "window": 2}));
+    assert!(!is_error(&r), "{r}");
+    app.script(Answer::Ok(json!({
+        "command": "media.users", "doc": "d1", "window": 1, "undo": null, "status": null,
+        "regions": [{"event": 9, "seq": 1, "lane": 2, "name": "Vox"}],
+    })));
+    let r = m.call("media_users", json!({"media": 4}));
+    assert!(!is_error(&r), "{r}");
+    assert!(text(&r).contains("\"regions\""), "{}", text(&r));
+    assert!(text(&r).contains("\"event\":9"), "{}", text(&r));
+    let r = m.call("plugins_rescan", json!({"scope": "new"}));
+    assert!(!is_error(&r), "{r}");
+    let runs = app.runs();
+    assert_eq!(
+        runs,
+        vec![
+            run_of(
+                "selection.set",
+                vec![
+                    ("seq", ArgValue::Int(1)),
+                    ("lanes", ArgValue::Text("2,3".into())),
+                    ("start", ArgValue::Int(0)),
+                    ("end", ArgValue::Int(15360)),
+                    ("events", ArgValue::Text("7".into())),
+                ]
+            ),
+            Command::CommandRun {
+                id: "sequence.show".into(),
+                args: vec![("seq".into(), ArgValue::Int(0))],
+                window: Some(core_control::params::WindowRef::Number(2)),
+            },
+            run_of("media.users", vec![("media", ArgValue::Int(4))]),
+            run_of(
+                "plugins.rescan",
+                vec![("scope", ArgValue::Text("new".into()))]
+            ),
+        ]
+    );
+    for (tool, args) in [
+        ("selection_set", json!({})),
+        ("selection_set", json!({"seq": 1, "start": 5})),
+        ("selection_set", json!({"seq": 1, "lanes": "1,1"})),
+        ("sequence_show", json!({"seq": -1})),
+        ("media_users", json!({})),
+        ("plugins_rescan", json!({"scope": "some"})),
+        ("plugins_rescan", json!({})),
+    ] {
+        let r = m.call(tool, args.clone());
+        assert!(is_error(&r), "{tool} {args}: {r}");
+    }
+    assert_eq!(app.runs().len(), 4, "no refused call reached the app");
+}
+
+/// Gap slice Task 19 (H3): `read_midi_notes` takes `kinds` to the app;
+/// the text marks a note's channel, mute and per-note values, and lists
+/// the controllers as `midi.write_controller` takes them back.
+#[test]
+fn notes_with_kinds_reach_the_app() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    app.script(Answer::Ok(json!({
+        "doc": "d1", "seq": 1, "lane": 2, "name": "Keys",
+        "notes": [[0, 60, 480, 100, 1, false], [15360, 64, 960, 90, 3, true]],
+        "per_note": [{"note": 1, "offset": 0, "kind": "bend", "number": null, "value": 7}],
+        "controllers": [
+            {"tick": 0, "kind": "cc", "number": 7, "value": 100, "channel": 1},
+            {"tick": 0, "kind": "bend", "number": null, "value": -8192, "channel": 1},
+            {"tick": 7680, "kind": "cc", "number": 7, "value": 64, "channel": 1},
+        ],
+        "truncated": false,
+    })));
+    let r = m.call(
+        "read_midi_notes",
+        json!({"seq": 1, "lane": 2, "kinds": "cc, notes,bend"}),
+    );
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(
+        app.seen(),
+        vec![Command::CoProducerMidiNotes {
+            seq: 1,
+            lane: 2,
+            range: None,
+            kinds: vec!["notes".into(), "cc".into(), "bend".into()],
+            window: None
+        }]
+    );
+    assert_eq!(
+        text(&r),
+        "Track 2, Keys: 2 notes (start:pitch:length:velocity, 15360 ticks per quarter note):\n0:60:480:100 15360:64:960:90/ch3/muted/per-note:1\nControllers (tick:value):\ncc number 7, channel 1: 0:100 7680:64\nbend, channel 1: 0:-8192"
+    );
+    for kinds in [json!("poly"), json!("cc,cc"), json!(""), json!(3)] {
+        let r = m.call(
+            "read_midi_notes",
+            json!({"seq": 1, "lane": 2, "kinds": kinds}),
+        );
+        assert!(is_error(&r), "{kinds}: {r}");
+        assert!(text(&r).contains("kinds"), "{}", text(&r));
+    }
+    assert_eq!(app.seen().len(), 1);
 }

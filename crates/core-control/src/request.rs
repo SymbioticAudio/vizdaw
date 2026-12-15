@@ -45,6 +45,36 @@ pub const COMMAND_NAMES: [&str; 28] = [
     "co_producer.metrics",
 ];
 
+/// What `co_producer.midi_notes` reads (gap slice Task 19, H3): the
+/// notes, and the controller kinds `midi.write_controller` writes.
+pub const MIDI_READ_KINDS: [&str; 5] = ["notes", "cc", "bend", "pressure", "program"];
+
+/// `kinds` of `co_producer.midi_notes`: words of [`MIDI_READ_KINDS`],
+/// comma-separated, each once; the words in [`MIDI_READ_KINDS`]' order.
+/// Err is the reason, to follow "`kinds` ".
+pub fn midi_kinds(text: &str) -> Result<Vec<String>, String> {
+    let mut seen = Vec::new();
+    for part in text.split(',') {
+        let part = part.trim();
+        if !MIDI_READ_KINDS.contains(&part) {
+            return Err(format!(
+                "is a comma-separated list of {}; got {:?}",
+                MIDI_READ_KINDS.join(", "),
+                truncate(part, 32)
+            ));
+        }
+        if seen.contains(&part) {
+            return Err(format!("names {part} twice"));
+        }
+        seen.push(part);
+    }
+    Ok(MIDI_READ_KINDS
+        .iter()
+        .filter(|k| seen.contains(k))
+        .map(|k| (*k).to_string())
+        .collect())
+}
+
 /// The most days `co_producer.metrics` reads back (plan 8f Ruling 6).
 pub const METRICS_DAYS_MAX: u32 = 3650;
 
@@ -450,8 +480,11 @@ pub enum Command {
         seq: u64,
         /// The track.
         lane: u64,
-        /// Only notes starting in `start..end`; None: all.
+        /// Only events starting in `start..end`; None: all.
         range: Option<(u64, u64)>,
+        /// What to read, each once, in [`MIDI_READ_KINDS`]' order (gap
+        /// slice Task 19, H3); `["notes"]` when not given.
+        kinds: Vec<String>,
         /// Whose document.
         window: Option<WindowRef>,
     },
@@ -786,7 +819,7 @@ pub fn validate(raw: &RawRequest) -> Result<Command, ControlError> {
             }
         }
         "co_producer.midi_notes" => {
-            p.only(&["seq", "lane", "start", "end", "window"])?;
+            p.only(&["seq", "lane", "start", "end", "kinds", "window"])?;
             // A new song's first sequence and track are 0.
             let seq = p.int("seq", 0, registry::MAX_EXACT_ID)? as u64;
             let lane = p.int("lane", 0, registry::MAX_EXACT_ID)? as u64;
@@ -799,10 +832,15 @@ pub fn validate(raw: &RawRequest) -> Result<Command, ControlError> {
                 (Some(_), Some(_)) => return Err(p.error("`end` must be after `start`")),
                 _ => return Err(p.error("give `start` and `end` together, or neither")),
             };
+            let kinds = match p.opt_str("kinds", MAX_STRING)? {
+                None => vec!["notes".to_string()],
+                Some(t) => midi_kinds(&t).map_err(|m| p.error(format!("`kinds` {m}")))?,
+            };
             Ok(Command::CoProducerMidiNotes {
                 seq,
                 lane,
                 range,
+                kinds,
                 window: p.window()?,
             })
         }

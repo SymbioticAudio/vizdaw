@@ -786,7 +786,7 @@ fn flag(args: &[(String, ArgValue)], name: &str) -> bool {
 /// takes the file's tempo into the open song is refused (gap slice Task
 /// 17: it changes the song's tempo map from a file). Some
 /// commands the registry refuses are Co-Producer's own: the view-only
-/// window and editor switches are reads, the three imports that make a new
+/// window and editor switches and the plug-in rescan are reads, the three imports that make a new
 /// project are adds, and the surface edits are changes (only
 /// `surface.inject` stays refused). An audio import with a `lane`, whose
 /// region would play over what is on that track, stays refused; without
@@ -816,7 +816,10 @@ pub fn effective_class(spec: &CommandSpec, args: &[(String, ArgValue)]) -> Class
         | "editors.close_detail"
         | "window.mixer"
         | "window.media_pool"
-        | "window.song_notes" => Class::Read,
+        | "window.song_notes"
+        // Gap slice Task 19 (M5): a scan refreshes the plug-in list and
+        // changes no song (running plug-ins keep running).
+        | "plugins.rescan" => Class::Read,
         // A DAWproject merge (or a merge source) changes an existing project.
         "file.import_dawproject"
             if text(args, "mode") == Some("merge")
