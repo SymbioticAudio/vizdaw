@@ -6,6 +6,12 @@
 //! is the real core's, offline; the client facts, the approval store, the
 //! sink and the recorder are fakes. Every case lives in
 //! `co_producer_fixture::cases`; no plan is written here.
+//!
+//! Each test starts with one warm-up request before any preview:
+//! `app.new_demo` on the developer socket opens the fixture's session as
+//! the app's document, then `co_producer.begin` on the Co-Producer socket
+//! starts the working session. Without them there is no document for the
+//! socket's preview and apply to act on.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};

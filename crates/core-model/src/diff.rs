@@ -370,14 +370,21 @@ fn changed_regions(
         } else if o.tick != e.tick {
             parts.push(format!("{label} moved to {}", position(seq, e.tick)));
         }
-        if let Some(ev) = fade_event(o, e) {
+        // A crossfade says the fade in; the fade out is still its own part.
+        let event = fade_event(o, e);
+        if let Some(ev) = event {
             parts.push(fade_event_part(docs, o, e, ev));
-            continue;
+            if ev == FadeEvent::Removed {
+                continue;
+            }
         }
         for (edge, was_f, now_f) in [
             ("in", a.fade_in, b.fade_in),
             ("out", a.fade_out, b.fade_out),
         ] {
+            if event.is_some() && edge == "in" {
+                continue;
+            }
             if was_f != now_f {
                 parts.push(format!(
                     "{label} fade {edge} {} → {}",

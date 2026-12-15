@@ -52,8 +52,18 @@ fn settled(
         Some((old_name, true)) if !acting && old_name != name => false,
         Some(_) => marked,
     };
-    let name = (acting && marked && !name.ends_with(SUFFIX)).then(|| format!("{name}{SUFFIX}"));
+    let name = (acting && marked && !name.ends_with(SUFFIX)).then(|| suffixed(name));
     (marked, name)
+}
+
+/// `name` with the [`SUFFIX`] at its end, said once: the copy of a marked
+/// thing is "Bass (Co-Producer) copy", which becomes "Bass copy (Co-Producer)".
+fn suffixed(name: &str) -> String {
+    let stem = name.strip_suffix(" copy").unwrap_or(name);
+    match stem.strip_suffix(SUFFIX) {
+        Some(base) if stem.len() < name.len() => format!("{base} copy{SUFFIX}"),
+        _ => format!("{name}{SUFFIX}"),
+    }
 }
 
 /// A lane by ID in any sequence.
@@ -97,8 +107,8 @@ fn settle_lanes(before: &Document, after: &mut Document, acting: bool, copied: &
                     // A hand step never makes a marked thing.
                     let from =
                         acting && find_lane(before, *src).map_or(l.co_producer, |s| s.co_producer);
-                    let name = (acting && from && !l.name.ends_with(SUFFIX))
-                        .then(|| format!("{}{SUFFIX}", l.name));
+                    let name =
+                        (acting && from && !l.name.ends_with(SUFFIX)).then(|| suffixed(&l.name));
                     (from, name)
                 }
                 _ => settled(o, &l.name, l.co_producer, acting),

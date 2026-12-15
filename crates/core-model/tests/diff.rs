@@ -3726,3 +3726,71 @@ fn media_song_info_and_click_are_items_of_their_own() {
         vec![item("The song", "click off → on")]
     );
 }
+
+/// Gap slice Task 20: a crossfade change on a region does not hide a
+/// fade-out change made in the same plan.
+#[test]
+fn a_crossfade_change_still_says_the_fade_out() {
+    use core_model::command::CrossfadeLength;
+
+    let d = regions(&song(), 1, 1);
+    let fade = Fade {
+        length_frames: 0,
+        shape: FadeShape::Linear,
+    };
+    let d = run(
+        &d,
+        Command::Audio(AudioCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(1),
+            tick: Tick(500),
+            media: MediaId(0),
+            source_offset: 0,
+            length: 1000,
+            gain_db: 0.0,
+            fade_in: fade,
+            fade_out: fade,
+        }),
+    );
+    let later = d
+        .sequence(SeqId(0))
+        .unwrap()
+        .lane(LaneId(1))
+        .unwrap()
+        .active()
+        .unwrap()
+        .events
+        .values()
+        .filter(|e| matches!(e.body, EventBody::AudioRegion { .. }))
+        .max_by_key(|e| e.tick)
+        .unwrap()
+        .id;
+    let crossfade = |frames| {
+        Command::Audio(AudioCmd::Crossfade {
+            event: later,
+            length: CrossfadeLength::Frames(frames),
+            shape: FadeShape::Linear,
+        })
+    };
+    let one = run(&d, crossfade(100));
+    let two = run(&one, crossfade(200));
+    let EventBody::AudioRegion { fade_in, .. } = two.event(later).unwrap().0.body else {
+        panic!("a region");
+    };
+    // The same plan also gives the region a fade out.
+    let both = run(
+        &two,
+        Command::Audio(AudioCmd::SetFades {
+            event: later,
+            fade_in,
+            fade_out: Fade {
+                length_frames: 240,
+                shape: FadeShape::Linear,
+            },
+        }),
+    );
+    let items = describe(&one, &both);
+    let said: Vec<&str> = items.iter().map(|i| i.change.as_str()).collect();
+    assert!(said.iter().any(|c| c.contains("crossfade on")), "{items:?}");
+    assert!(said.iter().any(|c| c.contains("fade out")), "{items:?}");
+}

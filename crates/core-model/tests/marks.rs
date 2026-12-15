@@ -587,6 +587,23 @@ fn an_acting_duplicate_of_an_own_track_is_its_own() {
 }
 
 #[test]
+fn a_copy_of_an_own_track_says_the_suffix_once() {
+    let mut h = fixture();
+    let (own, _) = acting(&mut h, new_audio_track);
+    let base = lane_of(&h, own).name.clone();
+    let stem = base.strip_suffix(SUFFIX).expect("an own track is marked");
+    let copy = acting(&mut h, |h| duplicate_lane(h, own));
+    let name = lane_of(&h, copy).name.clone();
+    assert_eq!(name, format!("{stem} copy{SUFFIX}"));
+    assert_eq!(name.matches("Co-Producer").count(), 1, "{name}");
+    // A copy of the copy keeps saying it once.
+    let again = acting(&mut h, |h| duplicate_lane(h, copy));
+    let name = lane_of(&h, again).name.clone();
+    assert_eq!(name.matches("Co-Producer").count(), 1, "{name}");
+    assert!(name.ends_with(SUFFIX), "{name}");
+}
+
+#[test]
 fn a_duplicated_sequence_keeps_each_lanes_owner() {
     let mut h = fixture();
     let (own, _) = acting(&mut h, new_audio_track);
