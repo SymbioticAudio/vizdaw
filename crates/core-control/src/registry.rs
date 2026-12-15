@@ -2201,6 +2201,81 @@ const MARKER_RENAME_PARAMS: &[ParamSpec] = &[CHORE_SEQ, MARKER_INDEX, MARKER_NAM
 /// `marker.remove` (plan 8c Ruling 4).
 const MARKER_REMOVE_PARAMS: &[ParamSpec] = &[CHORE_SEQ, MARKER_INDEX];
 
+/// A tempo point or meter entry by its place in its map (gap slice Task
+/// 11): 0 is the first, at the start of the song.
+const MAP_INDEX: ParamSpec = ParamSpec {
+    name: "index",
+    kind: ParamKind::Int {
+        min: 0,
+        max: i64::MAX / 2,
+    },
+    required: true,
+    help: "The point, from 0 (the start of the song) in tick order (see read-back `tempo` or `meter`).",
+};
+
+/// `transport.set_tempo` (gap slice Task 11): at least one of `bpm`,
+/// `tick` and `shape`, so a point can be re-shaped without restating its
+/// tempo.
+const SET_TEMPO_PARAMS: &[ParamSpec] = &[
+    CHORE_SEQ,
+    MAP_INDEX,
+    ParamSpec {
+        name: "bpm",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The tempo in BPM, a plain decimal from 5 to 999 (default: as it is).",
+    },
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: false,
+        help: "Where the point moves, in ticks (default: where it is). The first point stays at 0.",
+    },
+    ParamSpec {
+        name: "shape",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The `shape` of the segment from the point to the next: straight, hold, ease_in, ease_out or s_curve (default: as it is).",
+    },
+];
+
+/// `transport.set_tempo` with nothing to change.
+pub const SET_TEMPO_NEEDS: &str = "give at least one of `bpm`, `tick` and `shape`";
+
+/// `transport.set_meter` (gap slice Task 11).
+const SET_METER_PARAMS: &[ParamSpec] = &[
+    CHORE_SEQ,
+    MAP_INDEX,
+    ParamSpec {
+        name: "meter",
+        kind: ParamKind::Text,
+        required: true,
+        help: "\"<beats>/<value>\", such as \"3/4\".",
+    },
+];
+
+/// `transport.remove_tempo` and `transport.remove_meter` (gap slice Task
+/// 11): the first point stays.
+const MAP_REMOVE_PARAMS: &[ParamSpec] = &[CHORE_SEQ, MAP_INDEX];
+
+/// `marker.move` (gap slice Task 11).
+const MARKER_MOVE_PARAMS: &[ParamSpec] = &[
+    CHORE_SEQ,
+    MARKER_INDEX,
+    ParamSpec {
+        name: "tick",
+        kind: ParamKind::Int {
+            min: 0,
+            max: MAX_TICK,
+        },
+        required: true,
+        help: "Where the marker moves, in ticks.",
+    },
+];
+
 /// `track.new_*` (plan tracks Ruling 5).
 const NEW_TRACK_PARAMS: &[ParamSpec] = &[
     opt_id_param("seq", "The sequence (default: the selected one)."),
@@ -4948,6 +5023,57 @@ pub const COMMANDS: &[CommandSpec] = &[
             true,
         ))
     },
+    // Gap slice Task 11 (H5): a tempo point, meter entry or marker by its
+    // place, for Co-Producer and the channel.
+    CommandSpec {
+        class: Class::Change,
+        params: MARKER_MOVE_PARAMS,
+        ..key_only(cmd("marker.move", "Transport", "Move Marker", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_TEMPO_PARAMS,
+        ..key_only(cmd(
+            "transport.set_tempo",
+            "Transport",
+            "Change Tempo",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: SET_METER_PARAMS,
+        ..key_only(cmd(
+            "transport.set_meter",
+            "Transport",
+            "Change Meter",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: MAP_REMOVE_PARAMS,
+        ..key_only(cmd(
+            "transport.remove_tempo",
+            "Transport",
+            "Remove Tempo Change",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: MAP_REMOVE_PARAMS,
+        ..key_only(cmd(
+            "transport.remove_meter",
+            "Transport",
+            "Remove Meter Change",
+            None,
+            true,
+        ))
+    },
     // Plan 8d Ruling 1: Co-Producer's mixer edits, each previewable, and
     // a new track on a plug-in instrument.
     CommandSpec {
@@ -5495,12 +5621,19 @@ fn chore_rules(
             ));
         }
     }
-    if id == "transport.insert_tempo"
+    if id == "transport.set_tempo"
+        && !out
+            .iter()
+            .any(|(n, _)| matches!(n.as_str(), "bpm" | "tick" | "shape"))
+    {
+        return Err(p.error(SET_TEMPO_NEEDS));
+    }
+    if matches!(id, "transport.insert_tempo" | "transport.set_tempo")
         && let Some(t) = text_arg(out, "bpm")
     {
         stems_tempo(t).map_err(|m| p.error(format!("`bpm` {m}")))?;
     }
-    if id == "transport.insert_tempo"
+    if matches!(id, "transport.insert_tempo" | "transport.set_tempo")
         && let Some(t) = text_arg(out, "shape")
         && !SHAPE_NAMES.contains(&t)
     {
@@ -5511,7 +5644,7 @@ fn chore_rules(
     {
         automation_target(t).map_err(|m| p.error(format!("`target` {m}")))?;
     }
-    if id == "transport.insert_meter"
+    if matches!(id, "transport.insert_meter" | "transport.set_meter")
         && let Some(t) = text_arg(out, "meter")
     {
         crate::starter::meter_text(t).map_err(|m| p.error(format!("`meter` {m}")))?;

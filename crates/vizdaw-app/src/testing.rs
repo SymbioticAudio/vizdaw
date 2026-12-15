@@ -4744,14 +4744,9 @@ impl DocSession for FakeSession {
         let mut s = self.st();
         Self::scripted(&mut s, "run_chore")?;
         s.calls.push(format!("run_chore({id})"));
-        // As the core's: a tempo or meter insert waits for Stop (slice s88
-        // final review I1).
-        if s.rec.pass.is_some()
-            && matches!(
-                id.as_str(),
-                "transport.insert_tempo" | "transport.insert_meter"
-            )
-        {
+        // As the core's: a tempo or meter insert or edit waits for Stop
+        // (slice s88 final review I1; gap slice Task 11).
+        if s.rec.pass.is_some() && vizdaw_ffi::chores::MAP_CHORES.contains(&id.as_str()) {
             return Err(VizError::Busy {
                 message: vizdaw_ffi::session::RECORDING_TEMPO.into(),
             });
@@ -4767,6 +4762,11 @@ impl DocSession for FakeSession {
             "modify.move_notes" => Some("Move"),
             "modify.humanize_notes" => Some("Humanize"),
             "modify.thin_notes" => Some("Thin Notes"),
+            "transport.set_tempo" => Some("Change Tempo"),
+            "transport.set_meter" => Some("Change Meter"),
+            "transport.remove_tempo" => Some("Remove Tempo Change"),
+            "transport.remove_meter" => Some("Remove Meter Change"),
+            "marker.move" => Some("Move Marker"),
             _ => None,
         };
         match id.as_str() {

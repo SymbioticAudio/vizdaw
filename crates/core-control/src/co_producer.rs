@@ -45,7 +45,10 @@ use std::path::{Component, Path, PathBuf};
 /// adds the explicit note family (`modify.move_notes`, `modify.length_notes`,
 /// `modify.humanize_notes` and `modify.thin_notes`); gap slice Task 10
 /// adds the sequence edits (`sequence.rename`, `sequence.delete`,
-/// `sequence.set_comment` and `sequence.set_key_slot`).
+/// `sequence.set_comment` and `sequence.set_key_slot`); gap slice Task 11
+/// adds the tempo, meter and marker edits (`transport.set_tempo`,
+/// `transport.set_meter`, `transport.remove_tempo`,
+/// `transport.remove_meter` and `marker.move`).
 pub const TRANSLATED: &[&str] = &[
     "track.rename",
     "track.delete",
@@ -118,6 +121,11 @@ pub const TRANSLATED: &[&str] = &[
     "sequence.delete",
     "sequence.set_comment",
     "sequence.set_key_slot",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "transport.remove_tempo",
+    "transport.remove_meter",
+    "marker.move",
 ];
 
 /// The change and remove commands with their own preview branch, not a

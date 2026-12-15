@@ -16,6 +16,7 @@ use core_model::meter::{KeySig, Meter, MeterEntry, MeterMap};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, Swatch};
 use core_model::selection::ViewFilter;
 use core_model::sequence::LoopRange;
+use core_model::shape::SegmentShape;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::{PPQ, Tick};
 
@@ -984,16 +985,23 @@ fn the_diff_names_tempo_and_meter_changes() {
         describe(&waltz, &six),
         vec![item(SONG, "meter change added at 3.1.0: 6/8")]
     );
-    // An existing point's BPM, or an existing entry's meter, changed.
+    // An existing point's BPM, or an existing entry's meter, changed (gap
+    // slice Task 11 names them; once "tempo map changed").
     let slower = with_tempo(&tempo, &[(0, 120_000), (2 * BAR, 80_000)]);
     assert_eq!(
         describe(&tempo, &slower),
-        vec![item(SONG, "tempo map changed")]
+        vec![item(SONG, "tempo at 3.1.0 90 BPM → 80 BPM")]
     );
-    assert_eq!(describe(&d, &waltz), vec![item(SONG, "meter map changed")]);
-    // A point removed is a change, not an add.
-    assert_eq!(describe(&tempo, &d), vec![item(SONG, "tempo map changed")]);
-    // Both kinds at once: the add and the change, tempo first.
+    assert_eq!(
+        describe(&d, &waltz),
+        vec![item(SONG, "meter at 1.1.0 4/4 → 3/4")]
+    );
+    // A point removed is a removal, not an add.
+    assert_eq!(
+        describe(&tempo, &d),
+        vec![item(SONG, "tempo change at 3.1.0 removed")]
+    );
+    // Both kinds at once, tempo first, each map in tick order.
     let both = with_meter(
         &with_tempo(&d, &[(0, 100_000), (BAR, 90_000)]),
         &[(0, 4, 4), (BAR, 3, 4)],
@@ -1001,10 +1009,124 @@ fn the_diff_names_tempo_and_meter_changes() {
     assert_eq!(
         describe(&d, &both),
         vec![
+            item(SONG, "tempo at 1.1.0 120 BPM → 100 BPM"),
             item(SONG, "tempo change added at 2.1.0: 90 BPM"),
-            item(SONG, "tempo map changed"),
             item(SONG, "meter change added at 2.1.0: 3/4"),
         ]
+    );
+    // A key change alone is still the plain item.
+    let mut keyed: Vec<MeterEntry> = d
+        .sequence(SeqId(0))
+        .unwrap()
+        .meter
+        .entries()
+        .iter()
+        .copied()
+        .collect();
+    keyed[0].key = KeySig {
+        sharps: 2,
+        minor: false,
+    };
+    let keyed = run(
+        &d,
+        Command::Sequence(SequenceCmd::SetMeter {
+            seq: SeqId(0),
+            meter: MeterMap::new(keyed).unwrap(),
+        }),
+    );
+    assert_eq!(describe(&d, &keyed), vec![item(SONG, "meter map changed")]);
+}
+
+fn with_shaped(d: &Document, points: &[(i64, u32, SegmentShape)]) -> Document {
+    run(
+        d,
+        Command::Sequence(SequenceCmd::SetTempo {
+            seq: SeqId(0),
+            tempo: TempoMap::new(
+                points
+                    .iter()
+                    .map(|(t, milli, shape)| TempoPoint {
+                        tick: Tick(*t),
+                        bpm: Bpm(*milli),
+                        shape: *shape,
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        }),
+    )
+}
+
+/// Gap slice Task 11: each tempo, meter and marker edit by its own words.
+#[test]
+fn the_diff_names_each_map_edit() {
+    const BAR: i64 = 4 * PPQ;
+    const SONG: &str = "Sequence 1, Song";
+    let d = song();
+    // Tempo: a BPM, a shape, a removal.
+    let tempo = with_tempo(&d, &[(0, 120_000), (4 * BAR, 120_000)]);
+    let slower = with_tempo(&d, &[(0, 120_000), (4 * BAR, 96_000)]);
+    assert_eq!(
+        describe(&tempo, &slower),
+        vec![item(SONG, "tempo at 5.1.0 120 BPM → 96 BPM")]
+    );
+    let straight = with_shaped(
+        &d,
+        &[
+            (0, 120_000, SegmentShape::Hold),
+            (4 * BAR, 120_000, SegmentShape::Straight),
+        ],
+    );
+    let curve = with_shaped(
+        &d,
+        &[
+            (0, 120_000, SegmentShape::Hold),
+            (4 * BAR, 120_000, SegmentShape::SCurve { bend: 500 }),
+        ],
+    );
+    assert_eq!(
+        describe(&straight, &curve),
+        vec![item(SONG, "tempo at 5.1.0 straight → s-curve")]
+    );
+    // A bend that is not the plain one is named.
+    let bent = with_shaped(
+        &d,
+        &[
+            (0, 120_000, SegmentShape::Hold),
+            (4 * BAR, 120_000, SegmentShape::SCurve { bend: 700 }),
+        ],
+    );
+    assert_eq!(
+        describe(&curve, &bent),
+        vec![item(SONG, "tempo at 5.1.0 s-curve → s-curve (bend 700)")]
+    );
+    assert_eq!(
+        describe(&tempo, &d),
+        vec![item(SONG, "tempo change at 5.1.0 removed")]
+    );
+    // Meter: a meter, a removal.
+    let meter = with_meter(&d, &[(0, 4, 4), (8 * BAR, 4, 4)]);
+    let waltz = with_meter(&d, &[(0, 4, 4), (8 * BAR, 3, 4)]);
+    assert_eq!(
+        describe(&meter, &waltz),
+        vec![item(SONG, "meter at 9.1.0 4/4 → 3/4")]
+    );
+    assert_eq!(
+        describe(&meter, &d),
+        vec![item(SONG, "meter change at 9.1.0 removed")]
+    );
+    // A marker moved, past another: one item, where it now is.
+    let marks = with_markers(&d, &[(0, "Intro"), (4 * BAR, "Verse"), (6 * BAR, "Outro")]);
+    let moved = with_markers(&d, &[(0, "Intro"), (6 * BAR, "Outro"), (8 * BAR, "Verse")]);
+    assert_eq!(
+        describe(&marks, &moved),
+        vec![item("Marker 2, Verse", "moved to 9.1.0")]
+    );
+    // Not past another: the same words.
+    let nudged = with_markers(&d, &[(0, "Intro"), (5 * BAR, "Verse"), (6 * BAR, "Outro")]);
+    assert_eq!(
+        describe(&marks, &nudged),
+        vec![item("Marker 2, Verse", "moved to 6.1.0")]
     );
 }
 

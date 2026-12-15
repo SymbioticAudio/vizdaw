@@ -1,5 +1,6 @@
 //! Co-Producer's note chores and markers (plan 8c Task 2; Rulings 2 and
-//! 4), and Insert Tempo and Meter Change (slice s88 Task 10b): the
+//! 4), Insert Tempo and Meter Change (slice s88 Task 10b), and the tempo,
+//! meter and marker edits (gap slice Task 11): the
 //! core-model command each of [`CHORE_IDS`] builds from its
 //! registry arguments. The preview (`co_producer::preview_items`) and the
 //! apply (`Session::run_chore`) both build through [`command_for`], so
@@ -26,8 +27,9 @@ use core_model::tempo::{Bpm, TempoMap, TempoPoint};
 use core_model::time::Tick;
 use std::path::Path;
 
-/// The twelve chores: seven note chores (gap slice Task 9 adds four), the marker commands, then Insert
-/// Tempo Change and Insert Meter Change (slice s88 Task 10b).
+/// The seventeen chores: seven note chores (gap slice Task 9 adds four), the marker commands, then Insert
+/// Tempo Change and Insert Meter Change (slice s88 Task 10b), then the
+/// tempo, meter and marker edits (gap slice Task 11).
 pub const CHORE_IDS: &[&str] = &[
     "modify.quantize_notes",
     "modify.transpose_notes",
@@ -41,6 +43,11 @@ pub const CHORE_IDS: &[&str] = &[
     "marker.remove",
     "transport.insert_tempo",
     "transport.insert_meter",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "transport.remove_tempo",
+    "transport.remove_meter",
+    "marker.move",
 ];
 
 /// The chores a preview can list (all but `marker.add`, which only adds).
@@ -56,6 +63,22 @@ pub const PREVIEWABLE_CHORES: &[&str] = &[
     "marker.remove",
     "transport.insert_tempo",
     "transport.insert_meter",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "transport.remove_tempo",
+    "transport.remove_meter",
+    "marker.move",
+];
+
+/// The chores that change a tempo or meter map: each waits for Stop
+/// while recording (slice s88 final review I1; gap slice Task 11).
+pub const MAP_CHORES: &[&str] = &[
+    "transport.insert_tempo",
+    "transport.insert_meter",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "transport.remove_tempo",
+    "transport.remove_meter",
 ];
 
 fn bad(message: impl Into<String>) -> VizError {
@@ -426,24 +449,8 @@ fn insert_tempo(
     map: &TempoMap,
 ) -> Result<Command, VizError> {
     let tick = insert_tick(id, args)?;
-    let bpm = match args.iter().find(|(n, _)| n == "bpm") {
-        None => None,
-        Some((_, ArgValue::Text(t))) => {
-            let v = core_control::registry::stems_tempo(t)
-                .map_err(|m| bad(format!("{id}: `bpm` {m}")))?;
-            // 5 to 999: always a u32.
-            Some(Bpm((v * 1000.0).round() as u32))
-        }
-        Some(_) => return Err(bad(format!("{id}: give `bpm` as text"))),
-    };
-    let shape = match args.iter().find(|(n, _)| n == "shape") {
-        None => None,
-        Some((_, ArgValue::Text(t))) => Some(
-            crate::creative::shape_named(t)
-                .ok_or_else(|| bad(format!("{id}: {}", core_control::registry::SHAPE_REFUSED)))?,
-        ),
-        Some(_) => return Err(bad(format!("{id}: give `shape` as text"))),
-    };
+    let bpm = bpm_arg(id, args)?;
+    let shape = shape_arg(id, args)?;
     let mut points: Vec<TempoPoint> = map.points().iter().copied().collect();
     match (points.iter_mut().find(|p| p.tick == tick), bpm) {
         (Some(p), Some(bpm)) => {
@@ -514,6 +521,163 @@ fn insert_meter(
     }))
 }
 
+/// A 0-based tempo point or meter entry `index` into a map of `n`
+/// (gap slice Task 11): `Model` naming `index` past the end.
+fn map_index(
+    id: &str,
+    args: &[(String, ArgValue)],
+    n: usize,
+    what: &str,
+) -> Result<usize, VizError> {
+    let index = need_int(id, args, "index")?;
+    usize::try_from(index)
+        .ok()
+        .filter(|i| *i < n)
+        .ok_or_else(|| {
+            bad(format!(
+                "{id}: `index` is 0 to {}: the sequence has {n} {what}{}",
+                n.saturating_sub(1),
+                if n == 1 { "" } else { "s" }
+            ))
+        })
+}
+
+/// A `bpm` text as milli-BPM, checked as Insert Tempo Change checks it.
+fn bpm_arg(id: &str, args: &[(String, ArgValue)]) -> Result<Option<Bpm>, VizError> {
+    opt_text(id, args, "bpm")?
+        .map(|t| {
+            let v = core_control::registry::stems_tempo(t)
+                .map_err(|m| bad(format!("{id}: `bpm` {m}")))?;
+            // 5 to 999: always a u32.
+            Ok(Bpm((v * 1000.0).round() as u32))
+        })
+        .transpose()
+}
+
+/// A `shape` text as the segment shape it names.
+fn shape_arg(
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<Option<core_model::shape::SegmentShape>, VizError> {
+    opt_text(id, args, "shape")?
+        .map(|t| {
+            crate::creative::shape_named(t)
+                .ok_or_else(|| bad(format!("{id}: {}", core_control::registry::SHAPE_REFUSED)))
+        })
+        .transpose()
+}
+
+/// Change Tempo (gap slice Task 11): point `index` takes `bpm`, moves to
+/// `tick` and takes `shape`, each kept when not given; at least one is
+/// given. The first point stays at the start; a point can't land on
+/// another's tick.
+fn set_tempo(
+    id: &str,
+    args: &[(String, ArgValue)],
+    seq: SeqId,
+    map: &TempoMap,
+) -> Result<Command, VizError> {
+    let mut points: Vec<TempoPoint> = map.points().iter().copied().collect();
+    let i = map_index(id, args, points.len(), "tempo point")?;
+    let bpm = bpm_arg(id, args)?;
+    let shape = shape_arg(id, args)?;
+    let tick = match int(id, args, "tick")? {
+        Some(t) if t < 0 => return Err(out_of_range(id, "tick")),
+        t => t.map(Tick),
+    };
+    if bpm.is_none() && tick.is_none() && shape.is_none() {
+        return Err(bad(format!(
+            "{id}: {}",
+            core_control::registry::SET_TEMPO_NEEDS
+        )));
+    }
+    if let Some(t) = tick {
+        if i == 0 && t != Tick::ZERO {
+            return Err(bad(format!(
+                "{id}: `tick`: the first tempo stays at the start of the song"
+            )));
+        }
+        if points
+            .iter()
+            .enumerate()
+            .any(|(j, p)| j != i && p.tick == t)
+        {
+            return Err(bad(format!(
+                "{id}: `tick`: there is already a tempo change there"
+            )));
+        }
+    }
+    let mut point = points.remove(i);
+    if let Some(bpm) = bpm {
+        point.bpm = bpm;
+    }
+    if let Some(shape) = shape {
+        point.shape = shape;
+    }
+    if let Some(t) = tick {
+        point.tick = t;
+    }
+    let at = points.partition_point(|p| p.tick < point.tick);
+    points.insert(at, point);
+    Ok(Command::Sequence(SequenceCmd::SetTempo {
+        seq,
+        tempo: TempoMap::new(points)?,
+    }))
+}
+
+/// Change Meter (gap slice Task 11): entry `index` takes `meter`, its
+/// tick and key kept. A later change it leaves off a barline is refused.
+fn set_meter(
+    id: &str,
+    args: &[(String, ArgValue)],
+    seq: SeqId,
+    map: &MeterMap,
+) -> Result<Command, VizError> {
+    let mut entries: Vec<MeterEntry> = map.entries().iter().copied().collect();
+    let i = map_index(id, args, entries.len(), "meter entry")?;
+    let (num, den) = core_control::starter::meter_text(need_text(id, args, "meter")?)
+        .map_err(|m| bad(format!("{id}: `meter` {m}")))?;
+    if let Some(e) = entries.get_mut(i) {
+        e.meter = Meter { num, den };
+    }
+    Ok(Command::Sequence(SequenceCmd::SetMeter {
+        seq,
+        meter: MeterMap::new(entries).map_err(|_| bad(METER_OFF_BARLINE))?,
+    }))
+}
+
+/// Remove Tempo Change or Remove Meter Change (gap slice Task 11): point
+/// or entry `index`, never the first.
+fn remove_map_point(
+    id: &str,
+    args: &[(String, ArgValue)],
+    seq: SeqId,
+    s: &core_model::sequence::Sequence,
+) -> Result<Command, VizError> {
+    if id == "transport.remove_tempo" {
+        let mut points: Vec<TempoPoint> = s.tempo.points().iter().copied().collect();
+        let i = map_index(id, args, points.len(), "tempo point")?;
+        if i == 0 {
+            return Err(bad(FIRST_TEMPO_STAYS));
+        }
+        points.remove(i);
+        return Ok(Command::Sequence(SequenceCmd::SetTempo {
+            seq,
+            tempo: TempoMap::new(points)?,
+        }));
+    }
+    let mut entries: Vec<MeterEntry> = s.meter.entries().iter().copied().collect();
+    let i = map_index(id, args, entries.len(), "meter entry")?;
+    if i == 0 {
+        return Err(bad(FIRST_METER_STAYS));
+    }
+    entries.remove(i);
+    Ok(Command::Sequence(SequenceCmd::SetMeter {
+        seq,
+        meter: MeterMap::new(entries).map_err(|_| bad(METER_OFF_BARLINE))?,
+    }))
+}
+
 /// The core-model command for one of [`CHORE_IDS`], built from `doc`
 /// (markers need it). `Model` for an unknown ID, a missing or wrong
 /// argument, a sequence `doc` lacks, a marker index past the end, or a
@@ -548,6 +712,11 @@ pub fn command_for(
     match id {
         "transport.insert_tempo" => return insert_tempo(id, args, seq, &s.tempo),
         "transport.insert_meter" => return insert_meter(id, args, seq, &s.meter),
+        "transport.set_tempo" => return set_tempo(id, args, seq, &s.tempo),
+        "transport.set_meter" => return set_meter(id, args, seq, &s.meter),
+        "transport.remove_tempo" | "transport.remove_meter" => {
+            return remove_map_point(id, args, seq, s);
+        }
         _ => {}
     }
     let mut markers: Vec<Marker> = s.markers.iter().cloned().collect();
@@ -579,6 +748,22 @@ pub fn command_for(
                 m.name = name;
             }
         }
+        // Gap slice Task 11: after those already at its new tick, as a
+        // new one goes.
+        "marker.move" => {
+            let i = marker_at(id, args, seq, &markers)?;
+            let tick = need_int(id, args, "tick")?;
+            if tick < 0 {
+                return Err(out_of_range(id, "tick"));
+            }
+            let mut m = markers.remove(i);
+            m.tick = Tick(tick);
+            let at = markers
+                .iter()
+                .position(|n| n.tick > m.tick)
+                .unwrap_or(markers.len());
+            markers.insert(at, m);
+        }
         _ => {
             let i = marker_at(id, args, seq, &markers)?;
             markers.remove(i);
@@ -599,6 +784,11 @@ pub fn label(id: &str, cmd: &Command) -> String {
         "marker.remove" => "Remove Marker".into(),
         "transport.insert_tempo" => "Insert Tempo Change".into(),
         "transport.insert_meter" => "Insert Meter Change".into(),
+        "transport.set_tempo" => "Change Tempo".into(),
+        "transport.set_meter" => "Change Meter".into(),
+        "transport.remove_tempo" => "Remove Tempo Change".into(),
+        "transport.remove_meter" => "Remove Meter Change".into(),
+        "marker.move" => "Move Marker".into(),
         _ => cmd.name().into(),
     }
 }
@@ -606,6 +796,19 @@ pub fn label(id: &str, cmd: &Command) -> String {
 /// Insert Meter Change where the barline already has a meter change
 /// (slice s88 Task 10b; the List's own refusal too).
 pub const METER_TAKEN: &str = "There is already a meter change at the next barline.";
+
+/// Remove Tempo Change on the first point (gap slice Task 11).
+pub const FIRST_TEMPO_STAYS: &str =
+    "The first tempo can't be removed; change it with transport.set_tempo.";
+
+/// Remove Meter Change on the first entry (gap slice Task 11).
+pub const FIRST_METER_STAYS: &str =
+    "The first meter can't be removed; change it with transport.set_meter.";
+
+/// A meter edit that would leave a later meter change off a barline (gap
+/// slice Task 11).
+pub const METER_OFF_BARLINE: &str =
+    "That would leave a later meter change off a barline: change or remove that one first.";
 
 /// Stems with no strip that plays audio (Ruling 1).
 pub const NOTHING_TO_BOUNCE: &str = "There is nothing to bounce: no strip plays audio.";

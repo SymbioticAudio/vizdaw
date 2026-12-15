@@ -180,10 +180,51 @@ fn song_wide_items_always_ask() {
             "transport.insert_tempo",
             vec![seq.clone(), int("tick", 8 * Q), text("bpm", "100")],
         ),
+        planned("transport.clear_loop_range", vec![seq.clone()]),
+        planned(
+            "transport.insert_meter",
+            vec![seq.clone(), int("tick", 8 * Q), text("meter", "3/4")],
+        ),
+        // Gap slice Task 11.
+        planned(
+            "transport.set_tempo",
+            vec![seq.clone(), int("index", 1), text("shape", "s_curve")],
+        ),
+        planned(
+            "transport.set_meter",
+            vec![seq.clone(), int("index", 1), text("meter", "3/4")],
+        ),
+        planned("transport.remove_tempo", vec![seq.clone(), int("index", 1)]),
+        planned("transport.remove_meter", vec![seq.clone(), int("index", 1)]),
+        planned(
+            "marker.move",
+            vec![seq.clone(), int("index", 1), int("tick", 32 * Q)],
+        ),
     ] {
         let p = preview(&s, plan);
-        assert!(asks_all(&p), "{p:?}");
+        assert!(!p.items.is_empty() && asks_all(&p), "{p:?}");
     }
+}
+
+/// Gap slice Task 11 (Task 3 review carry): a marker item asks in its own
+/// right, alone on the sheet (spec §12 C4); `base_rule`'s unit tests
+/// cover one the diff pairs as added.
+#[test]
+fn a_marker_item_asks_on_its_own() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let seq = int("seq", fx.seq);
+    let p = preview(
+        &s,
+        planned(
+            "marker.move",
+            vec![seq.clone(), int("index", 1), int("tick", 32 * Q)],
+        ),
+    );
+    assert_eq!(p.items.len(), 1, "{p:?}");
+    assert_eq!(p.items[0].thing, "Marker 1, Verse");
+    assert_eq!(p.items[0].change, "moved to 9.1.0");
+    assert!(p.items[0].composers_work, "{p:?}");
 }
 
 #[test]

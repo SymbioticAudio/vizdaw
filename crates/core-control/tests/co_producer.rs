@@ -177,6 +177,9 @@ const CHANGE: &[&str] = &[
     "sequence.rename",
     "sequence.set_comment",
     "sequence.set_key_slot",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "marker.move",
 ];
 const REMOVE: &[&str] = &[
     "region.delete",
@@ -194,6 +197,8 @@ const REMOVE: &[&str] = &[
     "mixer.delete_vca",
     "transport.clear_loop_range",
     "sequence.delete",
+    "transport.remove_tempo",
+    "transport.remove_meter",
 ];
 /// Spec §6.5's refused commands (the layout `ui.*` included).
 const SPEC_REFUSED: &[&str] = &[
@@ -252,8 +257,8 @@ fn listed_class(id: &str) -> Option<Class> {
 fn every_command_has_the_spec_class() {
     assert_eq!(
         COMMANDS.len(),
-        275 - usize::from(!cfg!(feature = "multiq-install")),
-        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot"
+        280 - usize::from(!cfg!(feature = "multiq-install")),
+        "plan 8d adds thirteen; 8e adds automation.write; 8f adds the two time-record settings; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds the three loop range commands and Task 10b the two insert commands; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move"
     );
     for list in [READ, ADD, OUTWARD, CHANGE, REMOVE, SPEC_REFUSED] {
         for id in list {
@@ -1828,6 +1833,87 @@ fn chore_commands_have_their_class() {
     assert_eq!(listed("marker.add")["class"], "add");
 }
 
+/// Gap slice Task 11 (H5): the tempo, meter and marker edits are
+/// key-only Transport chores, previewed before they run, and the registry
+/// refuses their bad values on both sockets.
+#[test]
+fn map_edits_have_their_class_and_refuse_bad_values() {
+    for (id, class, title) in [
+        ("transport.set_tempo", Class::Change, "Change Tempo"),
+        ("transport.set_meter", Class::Change, "Change Meter"),
+        (
+            "transport.remove_tempo",
+            Class::Remove,
+            "Remove Tempo Change",
+        ),
+        (
+            "transport.remove_meter",
+            Class::Remove,
+            "Remove Meter Change",
+        ),
+        ("marker.move", Class::Change, "Move Marker"),
+    ] {
+        let c = registry::find(id).unwrap();
+        assert_eq!(
+            (c.class, c.menu, c.title),
+            (class, "Transport", title),
+            "{id}"
+        );
+        assert!(!c.menu_item && c.document && c.shortcut.is_none(), "{id}");
+        assert!(PREVIEWABLE.contains(&id), "{id}");
+    }
+    let tempo = json!({"seq": 1, "index": 1, "bpm": "96"});
+    for params in [
+        tempo.clone(),
+        json!({"seq": 1, "index": 1, "shape": "s_curve"}),
+        json!({"seq": 1, "index": 1, "tick": 15360}),
+    ] {
+        assert_eq!(
+            preview(json!([{"id": "transport.set_tempo", "params": params}])),
+            Ok(()),
+            "{params}"
+        );
+        assert_code(
+            "command.run",
+            run("transport.set_tempo", params),
+            ErrorCode::NotAllowed,
+        );
+    }
+    all_invalid(
+        "transport.set_tempo",
+        &[
+            with(&tempo, "bpm", Value::Null),
+            with(&tempo, "bpm", json!("fast")),
+            with(&tempo, "bpm", json!("1000")),
+            with(&tempo, "shape", json!("wobble")),
+            with(&tempo, "index", json!(-1)),
+            with(&tempo, "tick", json!(-1)),
+            with(&tempo, "seq", Value::Null),
+        ],
+    );
+    let meter = json!({"seq": 1, "index": 1, "meter": "3/4"});
+    all_invalid(
+        "transport.set_meter",
+        &[
+            with(&meter, "meter", json!("3/0")),
+            with(&meter, "meter", Value::Null),
+            with(&meter, "index", Value::Null),
+        ],
+    );
+    for id in ["transport.remove_tempo", "transport.remove_meter"] {
+        all_invalid(id, &[json!({"seq": 1}), json!({"seq": 1, "index": -1})]);
+    }
+    let mv = json!({"seq": 1, "index": 1, "tick": 0});
+    all_invalid(
+        "marker.move",
+        &[
+            with(&mv, "index", json!(0)),
+            with(&mv, "tick", json!(-1)),
+            with(&mv, "tick", Value::Null),
+        ],
+    );
+}
+
 #[test]
 fn chores_only_through_a_preview() {
     let direct = |id: &str| {
@@ -3040,8 +3126,8 @@ fn creative_commands_have_their_class() {
     assert!(PREVIEWABLE.contains(&"automation.write"));
     assert_eq!(
         PREVIEWABLE.len(),
-        74,
-        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot"
+        79,
+        "8e adds automation.write; automation-curves Task 12b adds automation.set_shape; Task 6b adds the three release-fixes changes; groups-vcas-transport Task 7 adds the fourteen group and VCA commands; stems-import Task 8 adds track.set_instrument; slice s88 Task 10 adds the loop range's set and clear; Task 10b adds Insert Tempo Change and Insert Meter Change; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes, midi.write_controller and file.import_midi onto a track; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move"
     );
     let list = co_producer::list_json();
     let listed = list["commands"]

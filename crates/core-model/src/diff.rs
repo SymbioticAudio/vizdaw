@@ -648,14 +648,24 @@ fn changed_controllers(before: &Lane, after: &Lane) -> Vec<String> {
     parts
 }
 
+/// Whether `item` is about a sequence-level thing, which carries no owner
+/// flag and so always asks (gap slice spec §12 C4): any marker item, a
+/// "Marker … added" the pairing found included, and any sequence item
+/// but a new sequence, which is an add (§12 C3).
+pub fn sequence_level(item: &ChangeItem) -> bool {
+    item.thing.starts_with("Marker ")
+        || (item.thing.starts_with("Sequence ") && item.change != "added")
+}
+
 fn marker(i: usize, m: &Marker) -> String {
     format!("Marker {}, {}", i + 1, shown_name(&m.name))
 }
 
 /// Ruling 5's marker items of one sequence: markers equal in tick and
 /// name match first; of the rest, a pair at the same index and tick is a
-/// rename, and at the same index and name a move; the others are
-/// deletions (before's position) and additions (after's).
+/// rename, and one with the same name (the nearest index) a move, "moved
+/// to <bar.beat.unit>" (gap slice Task 11); the others are deletions
+/// (before's position) and additions (after's).
 fn markers(before: &Sequence, after: &Sequence, out: &mut Vec<ChangeItem>) {
     let (b, a) = (&before.markers, &after.markers);
     let mut b_left = vec![true; b.len()];
@@ -676,16 +686,27 @@ fn markers(before: &Sequence, after: &Sequence, out: &mut Vec<ChangeItem>) {
         if !b_left.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let other = a.get(i).filter(|_| a_left.get(i).copied().unwrap_or(false));
-        let change = match other {
-            Some(n) if n.tick == m.tick => renamed(&n.name),
-            Some(n) if n.name == m.name => "moved".to_string(),
-            _ => {
-                out.push(item(marker(i, m), "deleted".into()));
-                continue;
-            }
+        let left = |j: &usize| a_left.get(*j).copied().unwrap_or(false);
+        let renamed_at = a
+            .get(i)
+            .filter(|n| left(&i) && n.tick == m.tick)
+            .map(|n| (i, renamed(&n.name)));
+        // A move keeps the name; it may pass other markers (gap slice
+        // Task 11), so the nearest one left of that name pairs.
+        let moved = || {
+            (0..a.len())
+                .filter(|j| left(j) && a.get(*j).is_some_and(|n| n.name == m.name))
+                .min_by_key(|j| j.abs_diff(i))
+                .and_then(|j| {
+                    a.get(j)
+                        .map(|n| (j, format!("moved to {}", position(after, n.tick))))
+                })
         };
-        if let Some(y) = a_left.get_mut(i) {
+        let Some((j, change)) = renamed_at.or_else(moved) else {
+            out.push(item(marker(i, m), "deleted".into()));
+            continue;
+        };
+        if let Some(y) = a_left.get_mut(j) {
             *y = false;
         }
         out.push(item(marker(i, m), change));
@@ -742,48 +763,107 @@ fn key_slot(slot: Option<&crate::sequence::KeySlot>) -> String {
     shown_name(&s)
 }
 
-/// What a sequence's tempo and meter map changes say (slice s88 Task
-/// 10b): "tempo change added at <bar.beat.unit>: <bpm> BPM" for each point
-/// at a new tick, "meter change added at <bar.beat.unit>: <num>/<den>" for
-/// each entry at a new tick (positions in `after`'s meter), and "tempo map
-/// changed" or "meter map changed" once for any other difference.
+/// A tempo segment's shape in plain words, with its bend when it is not
+/// the plain one ("s-curve (bend 700)").
+fn tempo_shape(s: SegmentShape) -> String {
+    let (name, bend) = match s {
+        SegmentShape::Straight => return "straight".into(),
+        SegmentShape::Hold => return "hold".into(),
+        SegmentShape::EaseIn { bend } => ("ease in", bend),
+        SegmentShape::EaseOut { bend } => ("ease out", bend),
+        SegmentShape::SCurve { bend } => ("s-curve", bend),
+    };
+    if bend == crate::shape::DEFAULT_BEND {
+        name.into()
+    } else {
+        format!("{name} (bend {bend})")
+    }
+}
+
+/// What a sequence's tempo and meter map changes say, each map in tick
+/// order (slice s88 Task 10b; gap slice Task 11): a point at a new tick
+/// is "tempo change added at <bar.beat.unit>: <bpm> BPM", one gone is
+/// "tempo change at <pos> removed", and one kept whose BPM or shape
+/// changed is "tempo at <pos> 120 BPM → 96 BPM" or "tempo at <pos>
+/// straight → s-curve"; the meter's are "meter change added at <pos>:
+/// <num>/<den>", "meter change at <pos> removed" and "meter at <pos> 4/4
+/// → 3/4". Positions are in `after`'s meter, a removal's in `before`'s.
+/// Any other meter difference (a key) is "meter map changed", once.
 fn map_changes(before: &Sequence, after: &Sequence) -> Vec<String> {
     let mut out = Vec::new();
     if before.tempo != after.tempo {
         let old: BTreeMap<Tick, &TempoPoint> =
             before.tempo.points().iter().map(|p| (p.tick, p)).collect();
-        let mut kept = Vec::new();
-        for p in after.tempo.points() {
-            if old.contains_key(&p.tick) {
-                kept.push(p);
-            } else {
-                out.push(format!(
+        let new: BTreeMap<Tick, &TempoPoint> =
+            after.tempo.points().iter().map(|p| (p.tick, p)).collect();
+        let ticks: BTreeSet<Tick> = old.keys().chain(new.keys()).copied().collect();
+        for t in ticks {
+            match (old.get(&t), new.get(&t)) {
+                (None, Some(p)) => out.push(format!(
                     "tempo change added at {}: {} BPM",
-                    position(after, p.tick),
+                    position(after, t),
                     value(p.bpm.as_f64())
-                ));
+                )),
+                (Some(_), None) => {
+                    out.push(format!("tempo change at {} removed", position(before, t)));
+                }
+                (Some(b), Some(a)) => {
+                    if b.bpm != a.bpm {
+                        out.push(format!(
+                            "tempo at {} {} BPM → {} BPM",
+                            position(after, t),
+                            value(b.bpm.as_f64()),
+                            value(a.bpm.as_f64())
+                        ));
+                    }
+                    if b.shape != a.shape {
+                        out.push(format!(
+                            "tempo at {} {} → {}",
+                            position(after, t),
+                            tempo_shape(b.shape),
+                            tempo_shape(a.shape)
+                        ));
+                    }
+                }
+                (None, None) => {}
             }
-        }
-        if !before.tempo.points().iter().eq(kept) {
-            out.push("tempo map changed".into());
         }
     }
     if before.meter != after.meter {
-        let old: BTreeSet<Tick> = before.meter.entries().iter().map(|e| e.tick).collect();
-        let mut kept = Vec::new();
-        for e in after.meter.entries() {
-            if old.contains(&e.tick) {
-                kept.push(e);
-            } else {
-                out.push(format!(
+        let old: BTreeMap<Tick, &crate::meter::MeterEntry> =
+            before.meter.entries().iter().map(|e| (e.tick, e)).collect();
+        let new: BTreeMap<Tick, &crate::meter::MeterEntry> =
+            after.meter.entries().iter().map(|e| (e.tick, e)).collect();
+        let ticks: BTreeSet<Tick> = old.keys().chain(new.keys()).copied().collect();
+        let mut other = false;
+        for t in ticks {
+            match (old.get(&t), new.get(&t)) {
+                (None, Some(e)) => out.push(format!(
                     "meter change added at {}: {}/{}",
-                    position(after, e.tick),
+                    position(after, t),
                     e.meter.num,
                     e.meter.den
-                ));
+                )),
+                (Some(_), None) => {
+                    out.push(format!("meter change at {} removed", position(before, t)));
+                }
+                (Some(b), Some(a)) => {
+                    if b.meter != a.meter {
+                        out.push(format!(
+                            "meter at {} {}/{} → {}/{}",
+                            position(after, t),
+                            b.meter.num,
+                            b.meter.den,
+                            a.meter.num,
+                            a.meter.den
+                        ));
+                    }
+                    other |= b.key != a.key;
+                }
+                (None, None) => {}
             }
         }
-        if !before.meter.entries().iter().eq(kept) {
+        if other {
             out.push("meter map changed".into());
         }
     }

@@ -4889,9 +4889,11 @@ impl Session {
     /// [`crate::chores::command_for`] (as the preview builds it), and it is
     /// one undo step. A marker command's step is "Add Marker", "Rename
     /// Marker" or "Remove Marker" (Ruling 4); an insert's is "Insert Tempo
-    /// Change" or "Insert Meter Change" (slice s88 Task 10b). `Model` for an unknown or
+    /// Change" or "Insert Meter Change" (slice s88 Task 10b); the gap
+    /// slice's edits' (Task 11) "Change Tempo", "Change Meter", "Remove
+    /// Tempo Change", "Remove Meter Change" and "Move Marker". `Model` for an unknown or
     /// other ID, a refused argument or a target that is not there; `Busy`
-    /// as `edit` is, and [`RECORDING_TEMPO`] for an insert while recording.
+    /// as `edit` is, and [`RECORDING_TEMPO`] for a tempo or meter chore while recording.
     /// Inside a Co-Producer call it is Co-Producer's step.
     pub fn run_chore(
         &self,
@@ -4909,11 +4911,8 @@ impl Session {
             }
             let args = crate::co_producer::validated(&id, &args)?;
             // Slice s88 final review I1: a tempo or meter insert waits for
-            // Stop.
-            if matches!(
-                id.as_str(),
-                "transport.insert_tempo" | "transport.insert_meter"
-            ) {
+            // Stop, as the tempo and meter edits do (gap slice Task 11).
+            if crate::chores::MAP_CHORES.contains(&id.as_str()) {
                 busy_while_recording(&self.lock_inner(), RECORDING_TEMPO)?;
             }
             // A table command builds through the table the preview builds

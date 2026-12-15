@@ -56,12 +56,14 @@ pub fn decide(
 /// Each item by its own flag (plan 8b Ruling 2, spec §5.3): it asks
 /// unless everything it changes was Co-Producer's and it takes nothing
 /// away, or it is new ("added": Co-Producer made it in this step, §12
-/// C3). Song-wide items carry no owner flag, so they always ask.
+/// C3). Song-wide items carry no owner flag, so they always ask; a
+/// sequence-level one ([`diff::sequence_level`]) asks in its own right,
+/// even a marker the diff pairs as added (§12 C4, gap slice Task 11).
 pub fn base_rule(items: Vec<ChangeItem>) -> Vec<ChangeItemRow> {
     items
         .into_iter()
         .map(|i| ChangeItemRow {
-            composers_work: i.change != "added" && !i.co_producers,
+            composers_work: diff::sequence_level(&i) || (i.change != "added" && !i.co_producers),
             thing: i.thing,
             change: i.change,
         })
@@ -548,6 +550,32 @@ mod tests {
                 row("Track 1, Keys", "renamed to \"Pad\"", false),
                 row("Track 2, Bass", "renamed to \"Sub\"", true),
                 row("Strip Verb", "added", false),
+            ]
+        );
+    }
+
+    /// Gap slice Task 11 (Task 3 review carry): every sequence-level item
+    /// asks in its own right (§12 C4): a marker the diff calls added, and
+    /// one wrongly flagged as Co-Producer's; a new sequence is an add.
+    #[test]
+    fn base_rule_asks_for_every_sequence_level_item() {
+        let it = |thing: &str, change: &str, ours: bool| ChangeItem {
+            thing: thing.into(),
+            change: change.into(),
+            co_producers: ours,
+        };
+        assert_eq!(
+            base_rule(vec![
+                it("Marker 2, Verse", "added", false),
+                it("Marker 1, Intro", "moved to 9.1.0", true),
+                it("Sequence 1, Song", "tempo at 5.1.0 120 BPM → 96 BPM", true),
+                it("Sequence 2, Sketch", "added", false),
+            ]),
+            vec![
+                row("Marker 2, Verse", "added", true),
+                row("Marker 1, Intro", "moved to 9.1.0", true),
+                row("Sequence 1, Song", "tempo at 5.1.0 120 BPM → 96 BPM", true),
+                row("Sequence 2, Sketch", "added", false),
             ]
         );
     }

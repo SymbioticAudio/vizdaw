@@ -154,6 +154,11 @@ pub const TABLE: &[Entry] = &[
     entry_of("sequence.delete", sequences::delete),
     entry_of("sequence.set_comment", sequences::set_comment),
     entry_of("sequence.set_key_slot", sequences::set_key_slot),
+    chore("transport.set_tempo"),
+    chore("transport.set_meter"),
+    chore("transport.remove_tempo"),
+    chore("transport.remove_meter"),
+    chore("marker.move"),
 ];
 
 /// The table's row for `id`.

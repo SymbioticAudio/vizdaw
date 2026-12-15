@@ -1635,3 +1635,74 @@ fn inserts_wait_while_recording() {
     go(INSERT_TEMPO, &mut m).unwrap();
     assert_eq!(f.chores_run().len(), 1);
 }
+
+// ---- Gap slice Task 11: the tempo, meter and marker edits ----
+
+/// The channel's tempo, meter and marker edits are chores: each is one
+/// `run_chore` with its arguments as given and the core's undo step;
+/// while recording the tempo and meter ones are `busy`, as the inserts
+/// are, and nothing runs.
+#[test]
+fn map_edits_run_as_chores() {
+    use vizdaw_app::transport_fields::READOUT_RECORDING;
+    use vizdaw_ffi::edit::LaneInputRow;
+    let (f, mut m) = song_at(0);
+    type Case = (&'static str, Vec<(String, ArgValue)>, &'static str);
+    let cases: [Case; 5] = [
+        (
+            "transport.set_tempo",
+            vec![int("seq", 3), int("index", 0), text("shape", "s_curve")],
+            "Change Tempo",
+        ),
+        (
+            "transport.set_meter",
+            vec![int("seq", 3), int("index", 0), text("meter", "3/4")],
+            "Change Meter",
+        ),
+        (
+            "transport.remove_tempo",
+            vec![int("seq", 3), int("index", 1)],
+            "Remove Tempo Change",
+        ),
+        (
+            "transport.remove_meter",
+            vec![int("seq", 3), int("index", 1)],
+            "Remove Meter Change",
+        ),
+        (
+            "marker.move",
+            vec![int("seq", 3), int("index", 1), int("tick", BAR)],
+            "Move Marker",
+        ),
+    ];
+    for (id, args, step) in &cases {
+        assert!(enabled(id, &m), "{id}");
+        run(id, args, &mut m).unwrap();
+        let (ran, given) = last_chore(&f);
+        assert_eq!(ran, *id);
+        assert_eq!(given.len(), args.len(), "{id}: {given:?}");
+        assert_eq!(given[0], int_value("seq", 3), "{id}");
+        assert_eq!(m.snapshot().undo_label.as_deref(), Some(*step), "{id}");
+    }
+    assert_eq!(f.chores_run().len(), 5);
+    // Recording: the tempo and meter edits wait for Stop.
+    let mut l = support::lane_row(30, "Vocal", false);
+    l.arm = true;
+    l.input = Some(LaneInputRow::Audio {
+        first: 0,
+        stereo: true,
+        return_of: None,
+    });
+    f.set_lanes(3, vec![l]);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.toggle_record().unwrap();
+    for (id, args, _) in cases.iter().take(4) {
+        let e = failure(run(id, args, &mut m));
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            (ErrorCode::Busy, READOUT_RECORDING),
+            "{id}"
+        );
+    }
+    assert_eq!(f.chores_run().len(), 5, "nothing more ran");
+}

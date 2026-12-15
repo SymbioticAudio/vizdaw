@@ -230,7 +230,8 @@ pub const TRANSPORT_COMMANDS: &[&str] = &[
 ];
 
 /// The record commands only the channel sends (Swift `ControlCommands`'
-/// arms): Record Options, recovery, the marker chores and MIDI injection.
+/// arms): Record Options, recovery, the marker chores, MIDI injection, and
+/// the tempo, meter and marker edits (gap slice Task 11), chores too.
 /// `run` handles them; see `record::run_record`.
 pub const RECORD_COMMANDS: &[&str] = &[
     "record.set",
@@ -239,6 +240,11 @@ pub const RECORD_COMMANDS: &[&str] = &[
     "marker.rename",
     "marker.remove",
     "midi.inject",
+    "marker.move",
+    "transport.set_tempo",
+    "transport.set_meter",
+    "transport.remove_tempo",
+    "transport.remove_meter",
 ];
 
 /// The click's three commands: Click toggles it; the level and mode take

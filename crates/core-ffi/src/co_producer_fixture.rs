@@ -327,6 +327,25 @@ pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
         "transport.set_loop_range".into(),
         vec![int("seq", seq), int("start", 0), int("end", 8 * Q as u64)],
     )?;
+    // Gap slice Task 11: a second tempo point and meter entry, at bar 21
+    // and changing nothing (120 BPM, 4/4), on a barline of a 3/4 change
+    // at bar 3 too.
+    s.run_chore(
+        "transport.insert_tempo".into(),
+        vec![
+            int("seq", seq),
+            int("tick", 80 * Q as u64),
+            text("bpm", "120"),
+        ],
+    )?;
+    s.run_chore(
+        "transport.insert_meter".into(),
+        vec![
+            int("seq", seq),
+            int("tick", 80 * Q as u64),
+            text("meter", "4/4"),
+        ],
+    )?;
 
     // Co-Producer's, inside a request.
     s.co_producer_begin("fixture".into())?;
@@ -763,6 +782,25 @@ pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
         one(
             "sequence.set_key_slot",
             vec![seq.clone(), text("key", "3"), text("modifiers", "ctrl+opt")],
+        ),
+        one(
+            "transport.set_tempo",
+            vec![
+                seq.clone(),
+                int("index", 1),
+                text("bpm", "96"),
+                text("shape", "s_curve"),
+            ],
+        ),
+        one(
+            "transport.set_meter",
+            vec![seq.clone(), int("index", 1), text("meter", "3/4")],
+        ),
+        one("transport.remove_tempo", vec![seq.clone(), int("index", 1)]),
+        one("transport.remove_meter", vec![seq.clone(), int("index", 1)]),
+        one(
+            "marker.move",
+            vec![seq.clone(), int("index", 1), int("tick", 32 * Q as u64)],
         ),
     ]
 }

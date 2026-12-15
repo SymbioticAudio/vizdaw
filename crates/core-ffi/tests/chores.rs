@@ -11,6 +11,7 @@ use core_model::ids::{LaneId, SeqId};
 use core_model::meter::KeySig;
 use core_model::modify::{Modify, Quantize, ValueOp};
 use core_model::sequence::Marker;
+use core_model::shape::SegmentShape;
 use core_model::tempo::Bpm;
 use core_model::time::Tick;
 use std::path::{Path, PathBuf};
@@ -1150,6 +1151,353 @@ fn insert_tempo_and_meter_build_from_the_song() {
             assert_eq!(e.to_string(), m, "{which} {args:?}");
         }
         assert_eq!(s.debug_document_json(), before, "{which} {args:?}");
+    }
+    s.close().unwrap();
+}
+
+// ---- Gap slice Task 11: tempo, meter and marker edits (H5) ----
+
+const SET_TEMPO: &str = "transport.set_tempo";
+const SET_METER: &str = "transport.set_meter";
+const REMOVE_TEMPO: &str = "transport.remove_tempo";
+const REMOVE_METER: &str = "transport.remove_meter";
+const MOVE_MARKER: &str = "marker.move";
+const MAP_EDITS: [&str; 5] = [
+    SET_TEMPO,
+    SET_METER,
+    REMOVE_TEMPO,
+    REMOVE_METER,
+    MOVE_MARKER,
+];
+
+/// The Song's tempo points as (tick, milli-BPM, shape).
+fn shaped_tempo_of(s: &Session, seq: u64) -> Vec<(i64, u32, SegmentShape)> {
+    doc(s)
+        .sequence(SeqId(seq))
+        .unwrap()
+        .tempo
+        .points()
+        .iter()
+        .map(|p| (p.tick.0, p.bpm.0, p.shape))
+        .collect()
+}
+
+/// The Song's markers as (tick, name).
+fn markers_of(s: &Session, seq: u64) -> Vec<(i64, String)> {
+    doc(s)
+        .sequence(SeqId(seq))
+        .unwrap()
+        .markers
+        .iter()
+        .map(|m| (m.tick.0, m.name.clone()))
+        .collect()
+}
+
+/// The demo's Song with a meter change to 3/4 at bar 3 and markers
+/// "Intro"@0 and "Verse"@bar 2, as the composer made them.
+fn map_song() -> (Arc<Session>, u64) {
+    let (s, seq) = demo_song();
+    let id = seq as i64;
+    s.run_chore(
+        "transport.insert_meter".into(),
+        vec![int("seq", id), int("tick", 2 * BAR), text("meter", "3/4")],
+    )
+    .unwrap();
+    for (tick, name) in [(0, "Intro"), (BAR, "Verse")] {
+        s.run_chore(
+            "marker.add".into(),
+            vec![int("seq", id), int("tick", tick), text("name", name)],
+        )
+        .unwrap();
+    }
+    (s, seq)
+}
+
+#[test]
+fn map_edits_build_from_the_song() {
+    let _g = serial();
+    let (s, seq) = map_song();
+    let id = seq as i64;
+    for e in MAP_EDITS {
+        assert!(
+            CHORE_IDS.contains(&e) && PREVIEWABLE_CHORES.contains(&e),
+            "{e}"
+        );
+    }
+    let start = shaped_tempo_of(&s, seq);
+    assert!(
+        start.len() >= 2,
+        "the demo has a later tempo point: {start:?}"
+    );
+    let (t1, bpm1, shape1) = start[1];
+    let before = s.debug_document_json();
+    let args = |more: Vec<ControlArg>| {
+        let mut a = vec![int("seq", id)];
+        a.extend(more);
+        a
+    };
+    // Each run is one undo step with its own label.
+    let step = |which: &str, a: Vec<ControlArg>, want_label: &str| {
+        s.run_chore(which.into(), a).unwrap();
+        assert_eq!(undo_label(&s).as_deref(), Some(want_label), "{which}");
+    };
+    let undo = || {
+        s.undo().unwrap();
+        assert_eq!(s.debug_document_json(), before, "one undo step");
+    };
+
+    // The command the preview and the run build.
+    let cmd = command_for(
+        &doc(&s),
+        SET_TEMPO,
+        &arg_values(&args(vec![int("index", 1), text("bpm", "96")])),
+    )
+    .unwrap();
+    let Command::Sequence(SequenceCmd::SetTempo { seq: built, tempo }) = &cmd else {
+        panic!("{cmd:?}");
+    };
+    assert_eq!(*built, SeqId(seq));
+    assert_eq!(tempo.points()[1].bpm, Bpm(96_000));
+    assert_eq!(label(SET_TEMPO, &cmd), "Change Tempo");
+
+    // `bpm` alone: the point's tempo, its tick and shape kept.
+    step(
+        SET_TEMPO,
+        args(vec![int("index", 1), text("bpm", "96")]),
+        "Change Tempo",
+    );
+    let mut want = start.clone();
+    want[1] = (t1, 96_000, shape1);
+    assert_eq!(shaped_tempo_of(&s, seq), want);
+    undo();
+    // `shape` alone re-shapes it without restating its tempo.
+    step(
+        SET_TEMPO,
+        args(vec![int("index", 1), text("shape", "s_curve")]),
+        "Change Tempo",
+    );
+    let mut want = start.clone();
+    want[1] = (t1, bpm1, SegmentShape::SCurve { bend: 500 });
+    assert_eq!(shaped_tempo_of(&s, seq), want);
+    undo();
+    // `tick` alone moves it.
+    step(
+        SET_TEMPO,
+        args(vec![int("index", 1), int("tick", t1 + 960)]),
+        "Change Tempo",
+    );
+    let mut want = start.clone();
+    want[1] = (t1 + 960, bpm1, shape1);
+    assert_eq!(shaped_tempo_of(&s, seq), want);
+    undo();
+    // The first point takes a tempo, and may "move" to where it is.
+    step(
+        SET_TEMPO,
+        args(vec![int("index", 0), int("tick", 0), text("bpm", "100")]),
+        "Change Tempo",
+    );
+    assert_eq!(shaped_tempo_of(&s, seq)[0].1, 100_000);
+    undo();
+    // Remove: the point goes.
+    step(
+        REMOVE_TEMPO,
+        args(vec![int("index", 1)]),
+        "Remove Tempo Change",
+    );
+    let mut want = start.clone();
+    want.remove(1);
+    assert_eq!(shaped_tempo_of(&s, seq), want);
+    undo();
+
+    // Meter: entry 1 is the 3/4 at bar 3.
+    let meter = meter_of(&s, seq);
+    assert_eq!((meter[1].0, meter[1].1, meter[1].2), (2 * BAR, 3, 4));
+    step(
+        SET_METER,
+        args(vec![int("index", 1), text("meter", "6/8")]),
+        "Change Meter",
+    );
+    let now = meter_of(&s, seq);
+    assert_eq!(
+        (now[1].0, now[1].1, now[1].2, now[1].3),
+        (2 * BAR, 6, 8, meter[1].3)
+    );
+    assert_eq!(now.len(), meter.len());
+    undo();
+    step(
+        SET_METER,
+        args(vec![int("index", 0), text("meter", "2/4")]),
+        "Change Meter",
+    );
+    assert_eq!((meter_of(&s, seq)[0].1, meter_of(&s, seq)[0].2), (2, 4));
+    undo();
+    step(
+        REMOVE_METER,
+        args(vec![int("index", 1)]),
+        "Remove Meter Change",
+    );
+    let mut want = meter.clone();
+    want.remove(1);
+    assert_eq!(meter_of(&s, seq), want);
+    undo();
+
+    // A marker moves, past another: the list stays in tick order.
+    step(
+        MOVE_MARKER,
+        args(vec![int("index", 1), int("tick", 3 * BAR)]),
+        "Move Marker",
+    );
+    assert_eq!(
+        markers_of(&s, seq),
+        vec![(BAR, "Verse".to_string()), (3 * BAR, "Intro".to_string())]
+    );
+    undo();
+    s.close().unwrap();
+}
+
+#[test]
+fn map_edits_refuse_hostile_input() {
+    let _g = serial();
+    let (s, seq) = map_song();
+    let id = seq as i64;
+    let tempo = shaped_tempo_of(&s, seq);
+    let past = tempo.len() as i64;
+    let meter_past = meter_of(&s, seq).len() as i64;
+    let before = s.debug_document_json();
+    let on = |more: Vec<ControlArg>| {
+        let mut a = vec![int("seq", id)];
+        a.extend(more);
+        a
+    };
+    let cases: Vec<(&str, Vec<ControlArg>, Option<&str>)> = vec![
+        // An unknown sequence.
+        (
+            SET_TEMPO,
+            vec![int("seq", 999), int("index", 0), text("bpm", "90")],
+            None,
+        ),
+        (
+            SET_METER,
+            vec![int("seq", 999), int("index", 0), text("meter", "3/4")],
+            None,
+        ),
+        (REMOVE_TEMPO, vec![int("seq", 999), int("index", 1)], None),
+        (REMOVE_METER, vec![int("seq", 999), int("index", 1)], None),
+        (
+            MOVE_MARKER,
+            vec![int("seq", 999), int("index", 1), int("tick", 0)],
+            None,
+        ),
+        // An index past the map.
+        (
+            SET_TEMPO,
+            on(vec![int("index", past), text("bpm", "90")]),
+            None,
+        ),
+        (
+            SET_METER,
+            on(vec![int("index", meter_past), text("meter", "3/4")]),
+            None,
+        ),
+        (REMOVE_TEMPO, on(vec![int("index", past)]), None),
+        (REMOVE_METER, on(vec![int("index", meter_past)]), None),
+        (MOVE_MARKER, on(vec![int("index", 3), int("tick", 0)]), None),
+        (MOVE_MARKER, on(vec![int("index", 0), int("tick", 0)]), None),
+        (
+            SET_TEMPO,
+            on(vec![int("index", -1), text("bpm", "90")]),
+            None,
+        ),
+        // The first point or entry stays.
+        (
+            REMOVE_TEMPO,
+            on(vec![int("index", 0)]),
+            Some("The first tempo can't be removed; change it with transport.set_tempo."),
+        ),
+        (
+            REMOVE_METER,
+            on(vec![int("index", 0)]),
+            Some("The first meter can't be removed; change it with transport.set_meter."),
+        ),
+        (SET_TEMPO, on(vec![int("index", 0), int("tick", BAR)]), None),
+        // Onto another point.
+        (SET_TEMPO, on(vec![int("index", 1), int("tick", 0)]), None),
+        // Bad values.
+        (
+            SET_TEMPO,
+            on(vec![int("index", 1), text("bpm", "fast")]),
+            None,
+        ),
+        (
+            SET_TEMPO,
+            on(vec![int("index", 1), text("shape", "wobble")]),
+            None,
+        ),
+        (SET_TEMPO, on(vec![int("index", 1), int("tick", -1)]), None),
+        (
+            SET_METER,
+            on(vec![int("index", 1), text("meter", "3/0")]),
+            None,
+        ),
+        (SET_METER, on(vec![int("index", 1)]), None),
+        (
+            MOVE_MARKER,
+            on(vec![int("index", 1), int("tick", -1)]),
+            None,
+        ),
+        (MOVE_MARKER, on(vec![int("index", 1)]), None),
+        // No field given.
+        (SET_TEMPO, on(vec![int("index", 1)]), None),
+        // Wrong kinds.
+        (
+            SET_TEMPO,
+            on(vec![text("index", "1"), text("bpm", "90")]),
+            None,
+        ),
+        (SET_TEMPO, on(vec![int("index", 1), int("bpm", 90)]), None),
+    ];
+    for (which, args, message) in cases {
+        let doc_now = doc(&s);
+        let built = command_for(&doc_now, which, &arg_values(&args));
+        assert!(
+            matches!(built, Err(VizError::Model { .. })),
+            "{which} {args:?}: {built:?}"
+        );
+        let e = s.run_chore(which.into(), args.clone()).unwrap_err();
+        assert!(
+            matches!(e, VizError::Model { .. }),
+            "{which} {args:?}: {e:?}"
+        );
+        if let Some(m) = message {
+            assert_eq!(e.to_string(), m, "{which} {args:?}");
+        }
+        assert_eq!(s.debug_document_json(), before, "{which} {args:?}");
+    }
+    // Each refusal of a parameter names it.
+    for (which, args, name) in [
+        (
+            SET_TEMPO,
+            on(vec![int("index", past), text("bpm", "90")]),
+            "`index`",
+        ),
+        (
+            SET_TEMPO,
+            on(vec![int("index", 1), text("bpm", "fast")]),
+            "`bpm`",
+        ),
+        (
+            SET_METER,
+            on(vec![int("index", 1), text("meter", "3/0")]),
+            "`meter`",
+        ),
+        (
+            MOVE_MARKER,
+            on(vec![int("index", 1), int("tick", -1)]),
+            "`tick`",
+        ),
+    ] {
+        let e = command_for(&doc(&s), which, &arg_values(&args)).unwrap_err();
+        assert!(e.to_string().contains(name), "{which}: {e}");
     }
     s.close().unwrap();
 }
