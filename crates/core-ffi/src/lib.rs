@@ -28,6 +28,8 @@ pub mod catalog;
 pub mod chores;
 pub mod clock;
 pub mod co_producer;
+#[doc(hidden)]
+pub mod co_producer_fixture;
 pub mod control;
 pub mod creative;
 pub mod dawproject;

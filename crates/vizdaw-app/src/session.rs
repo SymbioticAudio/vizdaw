@@ -496,6 +496,9 @@ pub trait DocSession: Send + Sync {
     ) -> Result<StepResultRow, VizError>;
     /// Runs a note or marker chore (`marker.add`, …) as one undo step.
     fn run_chore(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError>;
+    /// Runs one of the translator table's commands (gap slice Task 2) as
+    /// one undo step, built as Co-Producer's preview builds it.
+    fn run_translated(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError>;
     /// What the audio input offers while this document holds the engine.
     fn input_info(&self) -> Result<InputInfoRow, VizError>;
     /// Each input channel's peak since the last call, linear.
@@ -1258,6 +1261,9 @@ impl DocSession for Session {
     }
     fn run_chore(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
         Session::run_chore(self, id, args)
+    }
+    fn run_translated(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
+        Session::run_translated(self, id, args)
     }
     fn input_info(&self) -> Result<InputInfoRow, VizError> {
         Session::input_info(self)

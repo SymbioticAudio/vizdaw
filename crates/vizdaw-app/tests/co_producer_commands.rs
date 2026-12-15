@@ -566,3 +566,123 @@ fn a_loop_range_applies_as_one_step() {
     assert_eq!(f.sequence_info(3).unwrap().loop_range, range);
     assert!(!m.looping());
 }
+
+// ---------------------------------------------------------------------
+// Gap slice Task 2: explicit forms run through the translator table.
+
+/// `f`'s `run_translated` calls, by id.
+fn translated_ids(f: &vizdaw_app::testing::FakeSession) -> Vec<String> {
+    f.translated_run().into_iter().map(|(id, _)| id).collect()
+}
+
+#[test]
+fn explicit_forms_run_through_the_table() {
+    use vizdaw_app::DocumentModel;
+    use vizdaw_app::commands;
+    use vizdaw_app::testing::{fade_shape_fake, routing_fake};
+    use vizdaw_ffi::control::{ControlArg, ControlValue};
+    use vizdaw_ffi::edit::{EditCommand, LaneEdit, LaneRef};
+    use vizdaw_ffi::selection::SelectionRow;
+
+    let as_control = |args: &Args| -> Vec<ControlArg> {
+        args.iter()
+            .map(|(name, v)| ControlArg {
+                name: name.clone(),
+                value: match v {
+                    ArgValue::Text(value) => ControlValue::Text {
+                        value: value.clone(),
+                    },
+                    ArgValue::Flag(value) => ControlValue::Flag { value: *value },
+                    ArgValue::Int(value) => ControlValue::Int { value: *value },
+                },
+            })
+            .collect()
+    };
+    let cases: Vec<(vizdaw_app::testing::FakeSession, &str, Args)> = vec![
+        (
+            fade_shape_fake(),
+            "region.set_fade_shape",
+            vec![
+                int("seq", 3),
+                int("lane", 30),
+                int("event", 13),
+                text("fade", "out"),
+                text("shape", "s_curve"),
+            ],
+        ),
+        (
+            routing_fake(),
+            "lane.set_output",
+            vec![int("seq", 3), int("lane", 31), int("output", 6)],
+        ),
+        (
+            demo_fake(),
+            "track.rename",
+            vec![int("seq", 3), int("lane", 30), text("name", "Lead")],
+        ),
+    ];
+    for (fake, id, args) in cases {
+        let f = Arc::new(fake);
+        let mut m = DocumentModel::new(f.clone()).unwrap();
+        f.clear_calls();
+        let out = commands::run(id, &args, &mut m);
+        assert!(out.is_ok(), "{id}: {out:?}");
+        assert!(
+            f.calls().contains(&format!("run_translated({id})")),
+            "{id}: {:?}",
+            f.calls()
+        );
+        assert_eq!(
+            f.translated_run(),
+            vec![(id.to_owned(), as_control(&args))],
+            "{id}"
+        );
+        assert!(f.edits().is_empty(), "{id}: {:?}", f.edits());
+    }
+
+    // Without `seq` and `lane`, each keeps its menu path: the selection
+    // or the selected track, through `edit`.
+    let f = Arc::new(fade_shape_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.set_selection(SelectionRow {
+        time_range: None,
+        lanes: vec![LaneRef { seq: 3, lane: 30 }],
+        events: vec![13],
+    });
+    let out = commands::run(
+        "region.set_fade_shape",
+        &[text("fade", "out"), text("shape", "s_curve")],
+        &mut m,
+    );
+    assert!(out.is_ok(), "{out:?}");
+    assert!(translated_ids(&f).is_empty());
+    assert_eq!(f.edits().len(), 1, "{:?}", f.edits());
+
+    let f = Arc::new(routing_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    let out = commands::run(
+        "lane.set_output",
+        &[int("lane", 31), int("output", 6)],
+        &mut m,
+    );
+    assert!(out.is_ok(), "{out:?}");
+    assert!(translated_ids(&f).is_empty());
+    assert_eq!(f.edits().len(), 1, "{:?}", f.edits());
+
+    let f = Arc::new(demo_fake());
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    m.select_track(30, false);
+    let out = commands::run("track.rename", &[text("name", "Lead")], &mut m);
+    assert!(out.is_ok(), "{out:?}");
+    assert!(translated_ids(&f).is_empty());
+    assert_eq!(
+        f.edits(),
+        vec![EditCommand::Lane {
+            edit: LaneEdit::Rename {
+                seq: 3,
+                lane: 30,
+                name: "Lead".into()
+            }
+        }]
+    );
+}

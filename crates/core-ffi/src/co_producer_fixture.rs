@@ -1,0 +1,578 @@
+//! The fixture song every "preview equals apply" case starts from (gap
+//! slice spec §10), and the one home of those cases: one planned command
+//! per translated id ([`core_control::co_producer::TRANSLATED`]). The GPUI
+//! parity harness and the slice's final check both call [`cases`]; neither
+//! builds plans of its own. Each later task appends its ids' cases (and
+//! any fixture fields they need; none is removed).
+//!
+//! Built the same way every time, so its ids are the same in every fresh
+//! song.
+
+use crate::co_producer::PlannedRow;
+use crate::control::{ControlArg, ControlValue};
+use crate::edit::{AudioEdit, EditCommand, EventEdit};
+use crate::error::VizError;
+use crate::events::{EventKindRow, EventRow, FadeRow, FadeShapeRow};
+use crate::session::Session;
+use crate::tracks::TrackKindRow;
+use std::sync::Arc;
+
+/// The fixture's ids. The composer's tracks were made before any request;
+/// Co-Producer's inside one (begin, enter, leave, end).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixture {
+    /// The sequence every track is in ("Song").
+    pub seq: u64,
+    /// The composer's audio track.
+    pub composers_audio: u64,
+    /// Its one region.
+    pub composers_region: u64,
+    /// The composer's MIDI track, with 4 notes.
+    pub composers_midi: u64,
+    /// Co-Producer's instrument track, with 4 notes.
+    pub own_midi: u64,
+    /// Co-Producer's audio track.
+    pub own_audio: u64,
+    /// Its one region.
+    pub own_region: u64,
+    /// The composer's audio track's strip, which sends to `own_bus`.
+    pub composers_strip: u64,
+    /// Co-Producer's bus.
+    pub own_bus: u64,
+    /// The Built-in Synth destination Co-Producer's instrument track plays.
+    pub synth_dest: u64,
+    /// The demo's audio output, which the composer's tracks play out of.
+    pub output: u64,
+    /// The first of the two inserts on `own_bus` ([`GAIN`]), running.
+    pub own_slot: u64,
+    /// Co-Producer's group, holding `own_bus`.
+    pub own_group: u64,
+    /// Co-Producer's VCA, holding `own_bus`.
+    pub own_vca: u64,
+}
+
+/// The stamp the fixture's request enters with.
+const STAMP: &str = "2026-12-14 12-00";
+
+/// The effect the fixture's inserts are: the test gain plug-in, which the
+/// caller puts in the catalog (`catalog::add_test_bundle`) so it runs.
+pub const GAIN: &str = "clap:vizdaw.test.gain";
+
+/// A quarter note in ticks.
+const Q: i64 = 15_360;
+
+fn bad(message: impl Into<String>) -> VizError {
+    VizError::Model {
+        message: message.into(),
+    }
+}
+
+/// An integer argument.
+pub fn int(name: &str, value: u64) -> ControlArg {
+    ControlArg {
+        name: name.into(),
+        value: ControlValue::Int {
+            value: value as i64,
+        },
+    }
+}
+
+/// A text argument.
+pub fn text(name: &str, value: &str) -> ControlArg {
+    ControlArg {
+        name: name.into(),
+        value: ControlValue::Text {
+            value: value.into(),
+        },
+    }
+}
+
+/// A flag argument.
+pub fn flag(name: &str, value: bool) -> ControlArg {
+    ControlArg {
+        name: name.into(),
+        value: ControlValue::Flag { value },
+    }
+}
+
+fn planned(id: &str, args: Vec<ControlArg>) -> PlannedRow {
+    PlannedRow {
+        id: id.into(),
+        args,
+    }
+}
+
+/// The track `run` adds to `seq`: the lane that was not there before.
+fn new_track(s: &Session, seq: u64, kind: TrackKindRow) -> Result<u64, VizError> {
+    let before: Vec<u64> = s.lanes(seq)?.iter().map(|l| l.id).collect();
+    s.new_track(seq, kind, None)?;
+    s.lanes(seq)?
+        .into_iter()
+        .map(|l| l.id)
+        .find(|l| !before.contains(l))
+        .ok_or_else(|| bad("the fixture's track was not made"))
+}
+
+/// Waits until slot `slot`'s plug-in runs, so `mixer.set_param` can read
+/// its parameters.
+fn wait_live(s: &Session, slot: u64) -> Result<(), VizError> {
+    let start = std::time::Instant::now();
+    loop {
+        let live = s
+            .plugin_slots()?
+            .iter()
+            .any(|r| r.id == slot && r.status == crate::snapshot::SlotStatus::Live);
+        if live {
+            return Ok(());
+        }
+        if start.elapsed() > std::time::Duration::from_secs(20) {
+            return Err(bad(format!("the fixture's slot {slot} never ran")));
+        }
+        s.idle()?;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// The strips `run` adds.
+fn new_strips(
+    s: &Session,
+    run: impl FnOnce() -> Result<(), VizError>,
+) -> Result<Vec<u64>, VizError> {
+    let before: Vec<u64> = s.mixer()?.strips.iter().map(|st| st.id).collect();
+    run()?;
+    Ok(s.mixer()?
+        .strips
+        .into_iter()
+        .map(|st| st.id)
+        .filter(|st| !before.contains(st))
+        .collect())
+}
+
+/// 4 notes on `lane`, each a little after its beat (so a quantize moves
+/// them).
+fn add_notes(s: &Session, seq: u64, lane: u64) -> Result<(), VizError> {
+    let events = [(60u8, 0i64), (62, 1), (64, 2), (65, 3)]
+        .into_iter()
+        .map(|(pitch, beat)| {
+            let mut row = EventRow::blank(0, beat * Q + 100, EventKindRow::Note);
+            row.pitch = pitch;
+            row.velocity = crate::input::upscale_velocity(100);
+            row.duration = Q / 2;
+            row
+        })
+        .collect();
+    s.edit(
+        EditCommand::Event {
+            edit: EventEdit::Insert { seq, lane, events },
+        },
+        None,
+    )?;
+    Ok(())
+}
+
+/// One region of `media` on `lane`, two bars long, with linear fades;
+/// its event ID.
+fn add_region(s: &Session, seq: u64, lane: u64, media: u64) -> Result<u64, VizError> {
+    let fade = FadeRow {
+        length: 4_800,
+        shape: FadeShapeRow::Linear,
+    };
+    s.edit(
+        EditCommand::Audio {
+            edit: AudioEdit::Insert {
+                seq,
+                lane,
+                tick: 0,
+                media,
+                source_offset: 0,
+                length: 192_000,
+                gain_db: 0.0,
+                fade_in: fade,
+                fade_out: fade,
+            },
+        },
+        None,
+    )?;
+    s.lane_events(seq, lane)?
+        .events
+        .into_iter()
+        .find(|e| e.kind == EventKindRow::AudioRegion)
+        .map(|e| e.id)
+        .ok_or_else(|| bad("the fixture's region was not made"))
+}
+
+/// The fixture song, from [`Session::new_demo_audio`]: a composer's audio
+/// track with one region and a composer's MIDI track with 4 notes, a
+/// marker, then inside a Co-Producer request an instrument track with 4
+/// notes, an audio track with one region, and a bus the composer's audio
+/// strip sends to, with two inserts, in a group and on a VCA.
+pub fn build() -> Result<(Arc<Session>, Fixture), VizError> {
+    let s = Session::new_demo_audio()?;
+    // A Co-Producer copy of an untitled song reads its media from here.
+    s.make_scratch_root()?;
+    let seq = s
+        .snapshot()?
+        .sequences
+        .into_iter()
+        .find(|q| q.name == "Song")
+        .map(|q| q.id)
+        .ok_or_else(|| bad("the demo has no Song"))?;
+    let media = s
+        .media()?
+        .first()
+        .map(|m| m.id)
+        .ok_or_else(|| bad("the demo has no media"))?;
+    let output = s
+        .lanes(seq)?
+        .into_iter()
+        .find_map(|l| l.audio_out)
+        .ok_or_else(|| bad("the demo has no audio output"))?;
+
+    // The composer's work.
+    let mut composers_audio = 0;
+    let made = new_strips(&s, || {
+        composers_audio = new_track(&s, seq, TrackKindRow::Audio)?;
+        Ok(())
+    })?;
+    let composers_region = add_region(&s, seq, composers_audio, media)?;
+    s.edit(
+        EditCommand::Lane {
+            edit: crate::edit::LaneEdit::SetOutput {
+                seq,
+                lane: composers_audio,
+                output: Some(output),
+            },
+        },
+        None,
+    )?;
+    let composers_strip = match made.as_slice() {
+        [one] => *one,
+        _ => s
+            .mixer()?
+            .strips
+            .into_iter()
+            .find(|st| st.kind == crate::mixer::StripKindRow::AudioPath { path: output })
+            .map(|st| st.id)
+            .ok_or_else(|| bad("the composer's audio track has no strip"))?,
+    };
+    let composers_midi = new_track(&s, seq, TrackKindRow::Midi)?;
+    add_notes(&s, seq, composers_midi)?;
+    s.run_chore(
+        "marker.add".into(),
+        vec![
+            int("seq", seq),
+            int("tick", 4 * Q as u64),
+            text("name", "Verse"),
+        ],
+    )?;
+    s.run_translated(
+        "transport.set_loop_range".into(),
+        vec![int("seq", seq), int("start", 0), int("end", 8 * Q as u64)],
+    )?;
+
+    // Co-Producer's, inside a request.
+    s.co_producer_begin("fixture".into())?;
+    s.co_producer_enter(STAMP.into())?;
+    let own_midi = new_track(&s, seq, TrackKindRow::Instrument)?;
+    add_notes(&s, seq, own_midi)?;
+    let own_audio = new_track(&s, seq, TrackKindRow::Audio)?;
+    let own_region = add_region(&s, seq, own_audio, media)?;
+    let buses = new_strips(&s, || s.add_bus("Fixture Bus".into()).map(|_| ()))?;
+    let own_bus = *buses
+        .first()
+        .ok_or_else(|| bad("the fixture's bus was not made"))?;
+    s.add_send(composers_strip, own_bus)?;
+    // Two inserts, so the first can move.
+    for _ in 0..2 {
+        s.run_mixer(
+            "mixer.add_insert".into(),
+            vec![int("strip", own_bus), text("plugin", GAIN)],
+        )?;
+    }
+    let own_slot = s
+        .mixer()?
+        .strips
+        .into_iter()
+        .find(|st| st.id == own_bus)
+        .and_then(|st| st.inserts.first().map(|i| i.id))
+        .ok_or_else(|| bad("the fixture's insert was not made"))?;
+    wait_live(&s, own_slot)?;
+    s.run_mixer(
+        "mixer.new_group".into(),
+        vec![
+            text("strips", &own_bus.to_string()),
+            text("name", "Fixture Group"),
+        ],
+    )?;
+    s.run_mixer(
+        "mixer.new_vca".into(),
+        vec![
+            text("strips", &own_bus.to_string()),
+            text("name", "Fixture VCA"),
+        ],
+    )?;
+    let m = s.mixer()?;
+    let own_group = m.groups.first().map(|g| g.id);
+    let own_vca = m.vcas.first().map(|v| v.id);
+    let own_group = own_group.ok_or_else(|| bad("the fixture's group was not made"))?;
+    let own_vca = own_vca.ok_or_else(|| bad("the fixture's VCA was not made"))?;
+    s.run_creative(
+        "automation.write".into(),
+        vec![
+            int("seq", seq),
+            text("target", &format!("fader:{own_bus}")),
+            int("start", 0),
+            int("end", 8 * Q as u64),
+            text("points", &format!("0:-6 {}:0", 4 * Q)),
+        ],
+    )?;
+    s.co_producer_leave();
+    s.co_producer_end()?;
+    // An empty request's copy stores the running inserts' states, as
+    // every later request's copy will: a preview made before its enter
+    // then has them too.
+    s.co_producer_begin("fixture states".into())?;
+    s.co_producer_enter(STAMP.into())?;
+    s.co_producer_leave();
+    s.co_producer_end()?;
+    let synth_dest = s
+        .lanes(seq)?
+        .into_iter()
+        .find(|l| l.id == own_midi)
+        .and_then(|l| l.midi_dest)
+        .ok_or_else(|| bad("Co-Producer's instrument track plays nothing"))?;
+    Ok((
+        s,
+        Fixture {
+            seq,
+            composers_audio,
+            composers_region,
+            composers_midi,
+            own_midi,
+            own_audio,
+            own_region,
+            composers_strip,
+            own_bus,
+            synth_dest,
+            output,
+            own_slot,
+            own_group,
+            own_vca,
+        },
+    ))
+}
+
+/// One planned command per translated id, on the fixture `fx`: the single
+/// home of every "preview equals apply" case (gap slice spec §10).
+pub fn cases(fx: &Fixture) -> Vec<(&'static str, Vec<PlannedRow>)> {
+    let seq = int("seq", fx.seq);
+    let track = |lane: u64| vec![seq.clone(), int("lane", lane)];
+    let strip = |id: u64| int("strip", id);
+    let bus = fx.own_bus.to_string();
+    let notes = |more: Vec<ControlArg>| {
+        let mut args = vec![seq.clone(), text("lanes", &fx.own_midi.to_string())];
+        args.extend(more);
+        args
+    };
+    let fader = format!("fader:{}", fx.own_bus);
+    let one = |id: &'static str, args: Vec<ControlArg>| (id, vec![planned(id, args)]);
+    vec![
+        one("track.rename", {
+            let mut a = track(fx.own_midi);
+            a.push(text("name", "Lead"));
+            a
+        }),
+        one("track.delete", track(fx.own_audio)),
+        one(
+            "mixer.set_colour",
+            vec![strip(fx.own_bus), text("colour", "teal")],
+        ),
+        one("modify.quantize_notes", notes(vec![text("grid", "1/16")])),
+        one("modify.transpose_notes", notes(vec![int("semitones", 3)])),
+        one(
+            "modify.velocity_notes",
+            notes(vec![text("op", "set"), int("amount", 90)]),
+        ),
+        one(
+            "marker.rename",
+            vec![seq.clone(), int("index", 1), text("name", "Chorus")],
+        ),
+        one("marker.remove", vec![seq.clone(), int("index", 1)]),
+        one(
+            "mixer.new_bus",
+            vec![strip(fx.composers_strip), text("name", "Verb")],
+        ),
+        one(
+            "mixer.set_strip",
+            vec![strip(fx.own_bus), text("gain_db", "-3"), int("pan", 20)],
+        ),
+        one(
+            "mixer.set_output",
+            vec![strip(fx.composers_strip), int("bus", fx.own_bus)],
+        ),
+        one(
+            "mixer.add_send",
+            vec![
+                strip(fx.composers_strip),
+                int("bus", fx.own_bus),
+                text("level_db", "-6"),
+            ],
+        ),
+        one(
+            "mixer.set_send",
+            vec![
+                strip(fx.composers_strip),
+                int("index", 1),
+                text("level_db", "-12"),
+            ],
+        ),
+        one(
+            "mixer.remove_send",
+            vec![strip(fx.composers_strip), int("index", 1)],
+        ),
+        one(
+            "mixer.add_insert",
+            vec![strip(fx.own_bus), text("plugin", GAIN)],
+        ),
+        one("mixer.remove_insert", vec![int("slot", fx.own_slot)]),
+        one(
+            "mixer.move_insert",
+            vec![int("slot", fx.own_slot), int("index", 2)],
+        ),
+        one(
+            "mixer.set_bypass",
+            vec![int("slot", fx.own_slot), flag("bypass", true)],
+        ),
+        one(
+            "mixer.set_eq",
+            vec![strip(fx.own_bus), text("plugin", GAIN)],
+        ),
+        one(
+            "mixer.set_param",
+            vec![
+                int("slot", fx.own_slot),
+                int("param", 0),
+                text("value", "1"),
+            ],
+        ),
+        one("mixer.remove_bus", vec![strip(fx.own_bus)]),
+        one("track.set_instrument", {
+            let mut a = track(fx.composers_midi);
+            a.push(text("plugin", "built-in-synth"));
+            a
+        }),
+        one(
+            "automation.write",
+            vec![
+                seq.clone(),
+                text("target", &fader),
+                int("start", 0),
+                int("end", 4 * Q as u64),
+                text("points", &format!("0:-12 {}:-3", 2 * Q)),
+            ],
+        ),
+        one(
+            "automation.set_shape",
+            vec![
+                seq.clone(),
+                text("target", &fader),
+                int("start", 0),
+                int("end", 8 * Q as u64),
+                text("shape", "ease_in"),
+            ],
+        ),
+        one("region.set_fade_shape", {
+            let mut a = track(fx.own_audio);
+            a.extend([
+                int("event", fx.own_region),
+                text("fade", "in"),
+                text("shape", "s_curve"),
+            ]);
+            a
+        }),
+        one(
+            "destination.set_sound",
+            vec![int("dest", fx.synth_dest), text("sound", "pad")],
+        ),
+        one("lane.set_output", {
+            let mut a = track(fx.own_audio);
+            a.push(int("output", fx.output));
+            a
+        }),
+        one(
+            "mixer.new_group",
+            vec![
+                text("strips", &fx.composers_strip.to_string()),
+                text("name", "Keys"),
+            ],
+        ),
+        one(
+            "mixer.rename_group",
+            vec![int("group", fx.own_group), text("name", "Room")],
+        ),
+        one(
+            "mixer.set_group_colour",
+            vec![int("group", fx.own_group), text("colour", "blue")],
+        ),
+        one(
+            "mixer.add_to_group",
+            vec![
+                int("group", fx.own_group),
+                text("strips", &fx.composers_strip.to_string()),
+            ],
+        ),
+        one(
+            "mixer.remove_from_group",
+            vec![int("group", fx.own_group), text("strips", &bus)],
+        ),
+        one(
+            "mixer.set_group_links",
+            vec![int("group", fx.own_group), flag("mute", false)],
+        ),
+        one("mixer.delete_group", vec![int("group", fx.own_group)]),
+        one(
+            "mixer.new_vca",
+            vec![
+                text("strips", &fx.composers_strip.to_string()),
+                text("name", "Rhythm"),
+            ],
+        ),
+        one(
+            "mixer.rename_vca",
+            vec![int("vca", fx.own_vca), text("name", "Glue")],
+        ),
+        one(
+            "mixer.set_vca_colour",
+            vec![int("vca", fx.own_vca), text("colour", "pink")],
+        ),
+        one(
+            "mixer.assign_vca",
+            vec![
+                int("vca", fx.own_vca),
+                text("strips", &fx.composers_strip.to_string()),
+            ],
+        ),
+        one(
+            "mixer.unassign_vca",
+            vec![int("vca", fx.own_vca), text("strips", &bus)],
+        ),
+        one(
+            "mixer.set_vca",
+            vec![int("vca", fx.own_vca), text("gain_db", "-4")],
+        ),
+        one("mixer.delete_vca", vec![int("vca", fx.own_vca)]),
+        one(
+            "transport.set_loop_range",
+            vec![seq.clone(), int("start", 0), int("end", 16 * Q as u64)],
+        ),
+        one("transport.clear_loop_range", vec![seq.clone()]),
+        one(
+            "transport.insert_tempo",
+            vec![seq.clone(), int("tick", 8 * Q as u64), text("bpm", "100")],
+        ),
+        one(
+            "transport.insert_meter",
+            vec![seq.clone(), int("tick", 8 * Q as u64), text("meter", "3/4")],
+        ),
+    ]
+}

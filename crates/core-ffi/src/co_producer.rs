@@ -696,6 +696,17 @@ pub fn preview_items(
     plan: &[Planned],
     host: &dyn crate::mixer_chores::PluginLookup,
 ) -> Result<Vec<ChangeItemRow>, VizError> {
+    preview_document(history, package, plan, host).map(|(items, _)| items)
+}
+
+/// [`preview_items`], with the clone's document after the plan: what the
+/// apply must leave (gap slice spec §10, "preview equals apply").
+pub fn preview_document(
+    history: &History,
+    package: Option<&Path>,
+    plan: &[Planned],
+    host: &dyn crate::mixer_chores::PluginLookup,
+) -> Result<(Vec<ChangeItemRow>, core_model::document::Document), VizError> {
     let mut h = history.clone();
     if let Some(why) = h.acting_refusal() {
         return Err(VizError::Busy {
@@ -773,7 +784,7 @@ pub fn preview_items(
             }
         }
     }
-    Ok(out)
+    Ok((out, h.doc().clone()))
 }
 
 #[cfg(test)]

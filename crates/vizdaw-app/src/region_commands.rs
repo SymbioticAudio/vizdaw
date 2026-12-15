@@ -823,14 +823,20 @@ fn run_set_fade_shape(
         new_out.shape = new_shape;
     }
     if new_in != row.fade_in || new_out != row.fade_out {
-        let edit = AudioEdit::SetFades {
-            event: row.id,
-            fade_in: new_in,
-            fade_out: new_out,
-        };
-        let result = d.session().edit(EditCommand::Audio { edit });
-        d.apply_result(result)
-            .map_err(|e| thrown(&e, "Set Fade Shape Failed"))?;
+        // The explicit form (`seq`, `lane` and `event` given) builds
+        // through the translator table, as Co-Producer's preview does.
+        if crate::translated_commands::names_targets(id, args) {
+            crate::translated_commands::explicit(id, args, d)?;
+        } else {
+            let edit = AudioEdit::SetFades {
+                event: row.id,
+                fade_in: new_in,
+                fade_out: new_out,
+            };
+            let result = d.session().edit(EditCommand::Audio { edit });
+            d.apply_result(result)
+                .map_err(|e| thrown(&e, "Set Fade Shape Failed"))?;
+        }
     }
     let title = FADE_SHAPES
         .iter()

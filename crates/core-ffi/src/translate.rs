@@ -165,6 +165,37 @@ pub fn entry(id: &str) -> Option<&'static Entry> {
     TABLE.iter().find(|e| e.id == id)
 }
 
+/// The undo step `cmds` (built for `id` on `doc`, not empty) make, as
+/// the app's own handler names it: a chore's
+/// [`chores::label`](crate::chores::label); a mixer, group or creative
+/// edit's [`mixer_chores::step_label`](crate::mixer_chores::step_label)
+/// with its registry title; the Built-in Synth's sound "Set Built-in
+/// Synth Sound", as [`Session::set_builtin_sound`] names it; else the
+/// first command's label, as `Session::edit` names it.
+///
+/// [`Session::set_builtin_sound`]: crate::session::Session::set_builtin_sound
+pub fn step_label(doc: &Document, id: &str, cmds: &[Command]) -> String {
+    use core_control::registry::CREATIVE_IDS;
+    if crate::chores::CHORE_IDS.contains(&id) {
+        if let Some(cmd) = cmds.first() {
+            return crate::chores::label(id, cmd);
+        }
+    }
+    if crate::mixer_chores::builds(id) || CREATIVE_IDS.contains(&id) {
+        let title = core_control::registry::find(id).map_or("", |spec| spec.title);
+        return crate::mixer_chores::step_label(doc, id, title, cmds);
+    }
+    if id == "destination.set_sound" {
+        return SET_BUILTIN_SOUND.to_string();
+    }
+    cmds.first()
+        .map(|c| c.label(doc).to_string())
+        .unwrap_or_default()
+}
+
+/// The Built-in Synth sound's undo step (release-fixes Task 8).
+pub const SET_BUILTIN_SOUND: &str = "Set Built-in Synth Sound";
+
 /// `id`'s core-model commands on `doc`; an id the table does not hold is
 /// refused.
 pub fn translate(

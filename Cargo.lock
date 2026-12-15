@@ -6726,6 +6726,7 @@ dependencies = [
  "raw-window-handle",
  "serde_json",
  "tempfile",
+ "test-plugins",
  "unicode-segmentation",
  "url",
  "vizdaw-app",

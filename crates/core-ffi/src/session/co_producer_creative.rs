@@ -8,7 +8,7 @@
 use super::co_producer_mixer::LiveLookup;
 use super::{Session, edit_open_busy, records_busy};
 use crate::control::ControlArg;
-use crate::creative::{CoProducerCurveRow, CoProducerNotesRow, commands_for, curve_of, notes_of};
+use crate::creative::{CoProducerCurveRow, CoProducerNotesRow, curve_of, notes_of};
 use crate::error::VizError;
 use crate::guard::ffi_guard;
 use crate::snapshot::DocSnapshot;
@@ -31,7 +31,7 @@ fn bad(message: impl Into<String>) -> VizError {
 #[uniffi::export]
 impl Session {
     /// Runs one of [`CREATIVE_IDS`] as one step named its title (Ruling
-    /// 1), as the preview built it ([`commands_for`]): `args` are
+    /// 1), as the preview built it ([`crate::translate::translate`]): `args` are
     /// validated by the registry and checked again; a refusal changes
     /// nothing. Inside a Co-Producer call the step is Co-Producer's, and
     /// joins the request's. `Busy` while an edit is open.
@@ -53,7 +53,7 @@ impl Session {
             if inner.edit_label.is_some() || inner.history.in_transaction() {
                 return Err(edit_open_busy());
             }
-            let cmds = commands_for(inner.doc(), &id, &args, &host)?;
+            let cmds = crate::translate::translate(inner.doc(), &id, &args, &host)?;
             let before = inner.doc().clone();
             let filter = ViewFilter::default();
             let h = &mut inner.history;

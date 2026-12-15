@@ -53,6 +53,7 @@ mod co_producer_creative;
 pub mod co_producer_mixer;
 mod fixes;
 mod groups;
+mod translated;
 
 /// Package extension.
 pub const EXTENSION: &str = "vizdaw";
@@ -4915,7 +4916,20 @@ impl Session {
             ) {
                 busy_while_recording(&self.lock_inner(), RECORDING_TEMPO)?;
             }
-            let cmd = crate::chores::command_for(self.lock_inner().doc(), &id, &args)?;
+            // A table command builds through the table the preview builds
+            // through (gap slice spec §5.2); `marker.add` only adds.
+            let cmd = {
+                let inner = self.lock_inner();
+                if crate::translate::entry(&id).is_some() {
+                    let host = co_producer_mixer::LiveLookup(self.id);
+                    crate::translate::translate(inner.doc(), &id, &args, &host)?
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| crate::events::bad("This chore changes nothing."))?
+                } else {
+                    crate::chores::command_for(inner.doc(), &id, &args)?
+                }
+            };
             let label = crate::chores::label(&id, &cmd);
             match cmd {
                 Command::Sequence(SequenceCmd::SetMarkers { seq, markers }) => self.edit_all(

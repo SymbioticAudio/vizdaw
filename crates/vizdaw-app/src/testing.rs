@@ -338,6 +338,8 @@ struct Rec {
     steps: VecDeque<StepResultRow>,
     step_inputs: Vec<(u64, u64, StepInputRow)>,
     chores: Vec<(String, Vec<ControlArg>)>,
+    /// Every `run_translated(id, args)` the session took, in order.
+    translated: Vec<(String, Vec<ControlArg>)>,
     injected: Vec<(String, Vec<u8>)>,
     /// What `inject_midi` answers: false is "nothing took them".
     inject_taken: bool,
@@ -2358,6 +2360,11 @@ impl FakeSession {
     /// Every `run_chore(id, args)`, in order.
     pub fn chores_run(&self) -> Vec<(String, Vec<ControlArg>)> {
         self.st().rec.chores.clone()
+    }
+
+    /// Every `run_translated(id, args)`, in order.
+    pub fn translated_run(&self) -> Vec<(String, Vec<ControlArg>)> {
+        self.st().rec.translated.clone()
     }
 
     /// Every `inject_midi(port, bytes)`, in order.
@@ -4772,6 +4779,18 @@ impl DocSession for FakeSession {
             s.snap.undo_label = Some(label.into());
         }
         Ok(s.snap.clone())
+    }
+    fn run_translated(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "run_translated")?;
+        // A model edit, as `edit` is: the scripted edit refusal is its,
+        // and a refused one is not logged.
+        if let Some(e) = s.edit_error.clone() {
+            return Err(e);
+        }
+        s.calls.push(format!("run_translated({id})"));
+        s.rec.translated.push((id, args));
+        Ok(Self::command_result(&mut s))
     }
     fn input_info(&self) -> Result<InputInfoRow, VizError> {
         let (answer, hold) = {

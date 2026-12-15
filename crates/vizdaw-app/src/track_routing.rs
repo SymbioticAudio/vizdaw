@@ -110,11 +110,7 @@ fn apply_output(
     if let Some(e) = output_wait(doc) {
         return Err(e);
     }
-    let name = match output {
-        None => NO_OUTPUT.to_owned(),
-        Some(id) => path_name(doc, id)?
-            .ok_or_else(|| ControlError::new(ErrorCode::UnknownId, unknown_output(id)))?,
-    };
+    let name = output_name(doc, output)?;
     if !doc.edit(EditCommand::Lane {
         edit: LaneEdit::SetOutput { seq, lane, output },
     }) {
@@ -123,6 +119,16 @@ fn apply_output(
     }
     doc.set_status(Some(name));
     Ok(ran(doc))
+}
+
+/// What the status line says for `output`: "No Output", or the path's
+/// name; an unknown path is refused.
+fn output_name(doc: &mut DocumentModel, output: Option<u64>) -> Result<String, ControlError> {
+    match output {
+        None => Ok(NO_OUTPUT.to_owned()),
+        Some(id) => path_name(doc, id)?
+            .ok_or_else(|| ControlError::new(ErrorCode::UnknownId, unknown_output(id))),
+    }
 }
 
 /// Why the output cannot change now: an open drag first, then a
@@ -215,6 +221,17 @@ fn run_set_output(
     let (seq, row) = track_target(doc, seq_arg, lane_arg)?;
     if row.kind != TrackKindRow::Audio {
         return Err(ControlError::new(ErrorCode::Failed, NOT_AUDIO));
+    }
+    // The explicit form (`seq` and `lane` given) builds through the
+    // translator table, as Co-Producer's preview does.
+    if crate::translated_commands::names_targets(id, args) {
+        if let Some(e) = output_wait(doc) {
+            return Err(e);
+        }
+        let name = output_name(doc, output)?;
+        crate::translated_commands::explicit(id, args, doc)?;
+        doc.set_status(Some(name));
+        return Ok(ran(doc));
     }
     apply_output(doc, seq, row.id, output)
 }

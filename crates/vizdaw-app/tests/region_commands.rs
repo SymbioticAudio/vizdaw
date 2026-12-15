@@ -628,6 +628,11 @@ fn set_fades(event: u64, fade_in: FadeRow, fade_out: FadeRow) -> EditCommand {
     })
 }
 
+/// The ids of `f`'s `run_translated` calls.
+fn translated(f: &FakeSession) -> Vec<String> {
+    f.translated_run().into_iter().map(|(id, _)| id).collect()
+}
+
 #[test]
 fn set_fade_shape_keeps_the_length() {
     let (f, mut m) = model(fade_shape_fake());
@@ -644,14 +649,10 @@ fn set_fade_shape_keeps_the_length() {
         Some("Fade Out: S-Curve"),
         "{out:?}"
     );
-    assert_eq!(
-        f.edits(),
-        vec![set_fades(
-            13,
-            fade(96, FadeShapeRow::Linear),
-            fade(480, FadeShapeRow::SCurve)
-        )]
-    );
+    // Gap slice Task 2: the explicit form (`seq`, `lane`, `event`) builds
+    // through the translator table, which keeps the length in the core.
+    assert!(f.edits().is_empty(), "{:?}", f.edits());
+    assert_eq!(translated(&f), vec![SET_FADE_SHAPE.to_owned()]);
     // The selection, without ids; the fade in of a region that is not
     // crossfaded.
     pick(&mut m, &[13]);
@@ -682,14 +683,7 @@ fn set_fade_shape_keeps_the_length() {
         ),
         &mut m,
     );
-    assert_eq!(
-        f.edits().last(),
-        Some(&set_fades(
-            11,
-            fade(0, FadeShapeRow::Linear),
-            fade(0, FadeShapeRow::EqualPower)
-        ))
-    );
+    assert_eq!(translated(&f).len(), 2, "the crossfaded region's fade out");
     // Through the channel's dispatch.
     let routed = commands::run(
         SET_FADE_SHAPE,

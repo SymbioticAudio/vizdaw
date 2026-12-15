@@ -1,0 +1,58 @@
+//! Commands whose model edit is the translator table's (gap slice spec
+//! §5.2, §12 C2): the core builds them as Co-Producer's preview builds
+//! them (`Session::run_translated`), so what the composer says yes to is
+//! what runs. [`IDS`] are the new commands that have no other handler;
+//! an existing handler's explicit-target form (every parameter of its
+//! `core_control::co_producer::TARGETS` row given) calls [`explicit`] for
+//! its model edit and keeps its menu path otherwise.
+
+use core_control::ControlError;
+use core_control::registry::ArgValue;
+
+use crate::commands::{Ran, check_names, from_viz, ran, wait_refusal};
+use crate::document::DocumentModel;
+use crate::mixer::commands::control_args;
+
+/// The new commands `run` handles (each later task of the slice appends
+/// its own).
+pub const IDS: &[&str] = &[];
+
+/// Runs `id` with the channel's `args` as one undo step through the
+/// table: a parameter it does not take is refused, an open drag or a
+/// recording refuses first ([`wait_refusal`]), and the core's refusal is
+/// the answer.
+pub fn run(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    check_names(id, args)?;
+    if let Some(e) = wait_refusal(doc) {
+        return Err(e);
+    }
+    let result = doc
+        .session()
+        .run_translated(id.to_owned(), control_args(args));
+    doc.apply_result(result).map_err(|e| from_viz(&e))?;
+    Ok(ran(doc))
+}
+
+/// [`run`] for an existing handler's explicit-target form: its model
+/// edit, after the handler's own checks.
+pub fn explicit(
+    id: &str,
+    args: &[(String, ArgValue)],
+    doc: &mut DocumentModel,
+) -> Result<Ran, ControlError> {
+    run(id, args, doc)
+}
+
+/// Whether `args` give every parameter of `id`'s
+/// `core_control::co_producer::TARGETS` row (false for an id without
+/// one): the handler's model edit is then [`explicit`].
+pub fn names_targets(id: &str, args: &[(String, ArgValue)]) -> bool {
+    core_control::co_producer::TARGETS
+        .iter()
+        .find(|t| t.id == id)
+        .is_some_and(|t| t.params.iter().all(|p| args.iter().any(|(n, _)| n == p)))
+}

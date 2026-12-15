@@ -785,6 +785,10 @@ pub fn run_in(
     doc: &mut DocumentModel,
     window: Option<TornId>,
 ) -> Result<Ran, ControlError> {
+    // The gap slice's new commands run through the translator table.
+    if crate::translated_commands::IDS.contains(&id) {
+        return crate::translated_commands::run(id, args, doc);
+    }
     if TRANSPORT_COMMANDS.contains(&id) {
         return run_transport(id, args, doc);
     }
@@ -923,6 +927,14 @@ fn run_track(
     let Some(lane) = lane else {
         return Err(unavailable(NO_TRACK));
     };
+    // The explicit form (`seq` and `lane` given) builds through the
+    // translator table, as Co-Producer's preview does.
+    if matches!(id, "track.rename" | "track.delete")
+        && crate::translated_commands::names_targets(id, args)
+    {
+        crate::translated_commands::explicit(id, args, doc)?;
+        return Ok(ran(doc));
+    }
     match id {
         "track.duplicate" => {
             let result = doc.session().duplicate_track(seq, lane);
