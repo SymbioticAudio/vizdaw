@@ -2939,6 +2939,7 @@ fn strip(
         .column(s.index)
         .child(out)
         .child(edge(s.selected))
+        .children(s.co_producer.then(|| crate::co_producer_badge::edge(scope)))
         .into_any_element()
 }
 
@@ -3040,10 +3041,17 @@ fn header(
                 .legend_type(type_scale().body, Some(FontWeight::SEMIBOLD))
                 .text_color(rgb(t.text_primary))
                 .gap(px(2.))
-                .child(s.drawn_name.clone())
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(s.drawn_name.clone()),
+                )
                 .children(
                     s.co_producer
-                        .then(|| crate::co_producer_badge::badge(scope)),
+                        .then(|| crate::co_producer_badge::label(scope)),
                 )
                 .child(scope.control("text", &s.name, true))
                 .on_mouse_down(MouseButton::Right, {

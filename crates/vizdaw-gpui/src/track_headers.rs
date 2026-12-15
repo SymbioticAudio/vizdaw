@@ -1186,8 +1186,7 @@ impl TrackHeaders {
                 .gap(px(4.))
                 .overflow_hidden()
                 .type_size(ty.name)
-                // The name gives the badge its room (Swift
-                // `LaneHeaderView`: `SIDE` and 4 points).
+                // The name gives the label its room.
                 .child(
                     div()
                         .flex_1()
@@ -1199,7 +1198,7 @@ impl TrackHeaders {
                 )
                 .children(
                     lane.co_producer
-                        .then(|| crate::co_producer_badge::badge(&mut rs)),
+                        .then(|| crate::co_producer_badge::label(&mut rs)),
                 )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     let m = e.modifiers();
@@ -1401,7 +1400,10 @@ impl TrackHeaders {
             row = row.children(meter(lane, &m, ROW_HEIGHT, &mut rs));
         }
         // Last, so the row's other children keep their order in the tree.
-        let row = row.child(automation);
+        let row = row.child(automation).children(
+            lane.co_producer
+                .then(|| crate::co_producer_badge::edge(&mut rs)),
+        );
         row.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
