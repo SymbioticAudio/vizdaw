@@ -145,7 +145,7 @@ fn run_of(id: &str, args: Vec<(&str, ArgValue)>) -> Command {
     }
 }
 
-const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer writes no notes: for an arpeggio, a reharmonisation or a variation, read the notes with read_midi_notes and describe the idea in chat. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself.";
+const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are read with state.get editor (marks).";
 
 #[test]
 fn initialize_era_handshake() {
@@ -1424,7 +1424,7 @@ fn instructions_say_read_the_notes() {
     );
     assert!(
         r["instructions"].as_str().unwrap().contains(
-            "Read the song's notes first (read_notes) and follow what the composer wrote there."
+            "Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there."
         ),
         "{r}"
     );
@@ -2854,11 +2854,11 @@ fn mixer_view_draws_names_as_text() {
 // --- Creative tools, recipes and prompts (plan 8e Task 6, Rulings 6 and 7) ---
 
 const STARTER_DESCRIPTION: &str = "Make a new untitled song set up in a style: tempo, meter, section markers, instrument and audio tracks, buses, effects, outputs and sends. It writes no notes or beats. Use plug-ins from list_plugins; an instrument or effect that is not usable falls back to the Built-in Synth or Multi-Q, and the answer says which. Pass window from the answer to later tools to work in the new song. Read the starter_project recipe first.";
-const NOTES_DESCRIPTION: &str = "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, with each note's channel, mute and per-note values, and with kinds its controllers. Notes and controllers read back in the form midi.write_notes, midi.set_notes and midi.write_controller take, so you can write a part from what you read: a change to the composer's notes goes through the change tool and their yes. Changes nothing.";
+const NOTES_DESCRIPTION: &str = "Read a track's notes, and with kinds its controllers, as start:pitch:length:velocity, in ticks at 15360 per quarter note. Changes nothing.";
 const AUTOMATION_DESCRIPTION: &str = "Show the automation curve you plan to write over the one that is there now, before writing it with automation.write through change. Values are in the target's own units: dB for fader and send, percent for pan (negative is left), 0 or 1 for mute and solo, and the plug-in's own range for a param. Changes nothing.";
 const RECIPES_DESCRIPTION: &str = "Read Co-Producer's recipes for creative help: starter projects, mixing drums, a shared reverb, parallel compression, delay into reverb, automation moves, synths for imported stems and coaching on where the composer's time goes. Call it with no name for the list, then with a name for its steps, before you start. Changes nothing.";
 const CHANGE_ADDED: &str = "creative writes: automation points with automation.write, and the curve shape of points already written with automation.set_shape. On Co-Producer's own tracks and buses these apply without asking.";
-const CREATIVE_INSTRUCTIONS: &str = "For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer writes no notes: for an arpeggio, a reharmonisation or a variation, read the notes with read_midi_notes and describe the idea in chat.";
+const CREATIVE_INSTRUCTIONS: &str = "For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted.";
 const RECIPE_NAMES: [&str; 8] = [
     "starter_project",
     "mix_drums",

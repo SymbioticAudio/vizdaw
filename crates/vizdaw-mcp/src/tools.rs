@@ -9,7 +9,7 @@ use core_control::request::{ExportWhat, MAX_ASKED, MAX_NOTE, MAX_REQUEST_NAME, T
 use serde_json::{Map, Value, json};
 
 /// The server's instructions (Ruling 12).
-pub const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer writes no notes: for an arpeggio, a reharmonisation or a variation, read the notes with read_midi_notes and describe the idea in chat. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself.";
+pub const INSTRUCTIONS: &str = "VizDAW's Co-Producer. Adds are free; anything that changes or deletes the composer's own work goes through the change tool and their yes. Read the song's notes first (read_notes; regions with read_regions) and follow what the composer wrote there. Start every request with begin_request and finish it with end_request. For creative help (a starter project, mixing, automation), read the matching recipe with the recipes tool first. Co-Producer can write, move and delete notes and controllers through the change tool: read them first with read_midi_notes, and expect the composer's yes before anything on their tracks changes or anything is deleted. Only call time_report when the composer asks where their time goes or what you could help with; never raise it yourself. The punch range, overdub and locators are read with state.get editor (marks).";
 
 /// Starts a request.
 pub const BEGIN_REQUEST: &str = "begin_request";
@@ -469,7 +469,7 @@ fn own_tools() -> Vec<Value> {
         starter_tool(),
         own_tool(
             READ_MIDI_NOTES,
-            "Read a track's notes as start:pitch:length:velocity, in ticks at 15360 per quarter note, with each note's channel, mute and per-note values, and with kinds its controllers. Notes and controllers read back in the form midi.write_notes, midi.set_notes and midi.write_controller take, so you can write a part from what you read: a change to the composer's notes goes through the change tool and their yes. Changes nothing.",
+            "Read a track's notes, and with kinds its controllers, as start:pitch:length:velocity, in ticks at 15360 per quarter note. Changes nothing.",
             &[
                 (
                     "seq",
