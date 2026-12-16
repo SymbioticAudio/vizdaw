@@ -9,7 +9,7 @@ commands: [editors.list, editors.list_window, editors.insert_event]
 ## What the List shows
 
 The List shows every event as one row of text, in time order: notes, controllers, pitch bend, pressure, program changes, system exclusive, text, references, audio regions, tempo and meter changes, markers and automation points.
-It is the most exact editor. Use it to read or type precise values.
+It is the most exact editor. Use it to read or type precise values. [[cmd:editors.list]] opens it in the bottom pane, and [[cmd:editors.list_window]] in its own window.
 
 ## The columns
 

@@ -13,7 +13,7 @@ This page describes a feature that is still being built. Details may change befo
 ## What Print does
 
 Print turns what a track's MIDI effects play into ordinary notes on a new track, so you can edit them, export them or switch the effects off.
-It works on a track whose MIDI effects are set to **Playback**. See [MIDI Effects](midi-effects.md).
+It works on a track whose MIDI effects are set to **Playback** ([[cmd:lane.set_fx_acts_on]]). See [MIDI Effects](midi-effects.md).
 
 ## Print a track
 

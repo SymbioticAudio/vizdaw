@@ -17,10 +17,10 @@ The Mixer menu is removed from the menu bar on every platform. Everything it did
 ## The channel name menu
 
 Right-click a channel's name, or click it, for its menu. Below Rename… and Colour ▸ it will have:
-- **Group** and **Ungroup**
-- **New VCA from Selection**
-- **Assign to VCA ▸**: each VCA, then New VCA
-- **Remove from VCA ▸**
+- **Group** and **Ungroup** (today [[cmd:mixer.new_group]] and [[cmd:mixer.delete_group]])
+- **New VCA from Selection** (today [[cmd:mixer.new_vca]])
+- **Assign to VCA ▸**: each VCA, then New VCA (today [[cmd:mixer.assign_vca]])
+- **Remove from VCA ▸** (today [[cmd:mixer.unassign_vca]])
 
 These act on all the selected channels when the channel you clicked is one of them. A right-click on a channel outside the selection selects that channel first and acts on it alone.
 

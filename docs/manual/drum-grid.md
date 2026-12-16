@@ -9,7 +9,7 @@ commands: [editors.drum_grid, editors.drum_grid_window, drum.add_row, drum.renam
 ## What the Drum Grid shows
 
 The Drum Grid shows a drum track as one row per drum sound, with hits on a step grid.
-Each row plays one note, such as a kick or a snare, and can play on its own destination. Open it with Editors ▸ Drum Grid, in the bottom pane or a window. If the shown sequence has no drum track yet, the grid asks you to choose a MIDI or instrument track to use.
+Each row plays one note, such as a kick or a snare, and can play on its own destination. [[cmd:editors.drum_grid]] opens it in the bottom pane, and [[cmd:editors.drum_grid_window]] in its own window. If the shown sequence has no drum track yet, the grid asks you to choose a MIDI or instrument track to use.
 
 ## Rows
 
@@ -37,7 +37,7 @@ The **View** setting chooses how the grid draws hits.
 ## Velocity
 
 [[cmd:drum.show_velocity]] shows a velocity lane under each row. Draw in it to set the hits' velocities.
-While the lane is hidden, new hits take the bar's **Vel** value.
+While the velocity lane is hidden, new hits take the bar's **Vel** value.
 
 ## The track menu
 

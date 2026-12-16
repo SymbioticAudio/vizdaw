@@ -9,7 +9,7 @@ commands: [editors.strip_chart, editors.strip_chart_window]
 ## What the Strip Chart shows
 
 The Strip Chart shows values over time as stacked rows: velocity, note length, controllers, pitch bend, pressure, program changes, tempo and automation.
-Use it to draw or reshape a run of values, such as a crescendo of velocities, a modulation sweep or a fader ride. Open it with Editors ▸ Strip Chart, in the bottom pane or a window. The right pane's **Controllers** view is a Strip Chart of the focused track.
+Use it to draw or reshape a run of values, such as a crescendo of velocities, a modulation sweep or a fader ride. [[cmd:editors.strip_chart]] opens it in the bottom pane, and [[cmd:editors.strip_chart_window]] in its own window. The right pane's **Controllers** view is a Strip Chart of the focused track.
 
 ## Rows
 
