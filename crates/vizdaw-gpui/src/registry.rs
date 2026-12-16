@@ -50,6 +50,18 @@ pub struct Registry {
     clips: Vec<(Vec<u32>, Bounds<Pixels>)>,
     /// The pop-up lists (`popup_list`).
     popups: Vec<PopupArea>,
+    /// What a control does, by its path: the registered command it runs,
+    /// or that it opens a menu (mixer channel menu slice, design point 6).
+    does: Vec<(Vec<u32>, Does)>,
+}
+
+/// What a control does when pressed, as its draw records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    /// Runs this registered command.
+    Command(&'static str),
+    /// Opens a menu or submenu (no action of its own).
+    Opens,
 }
 
 /// A pop-up list: what it shows its rows in, and how it scrolls them.
@@ -70,6 +82,12 @@ impl Registry {
         self.icons.clear();
         self.clips.clear();
         self.popups.clear();
+        self.does.clear();
+    }
+
+    /// What the control at `path` does, when its draw said.
+    pub fn does(&self, path: &[u32]) -> Option<Does> {
+        self.does.iter().find(|(p, _)| p == path).map(|(_, d)| *d)
     }
 
     /// Records a pop-up list showing in `view` the elements recorded from
@@ -385,6 +403,25 @@ impl RegistryScope {
         let mut node = Node::new(role, label, enabled);
         node.value = value.map(str::to_owned);
         node.focused = focused;
+        overlay(self.registry.clone(), path, node)
+    }
+
+    /// As [`control_selected`](Self::control_selected), saying what the
+    /// control does ([`Registry::does`]) when `does` is given.
+    pub fn control_doing(
+        &mut self,
+        role: &str,
+        label: &str,
+        enabled: bool,
+        selected: bool,
+        does: Option<Does>,
+    ) -> impl IntoElement {
+        let path = self.take_index();
+        if let Some(d) = does {
+            self.registry.borrow_mut().does.push((path.clone(), d));
+        }
+        let mut node = Node::new(role, label, enabled);
+        node.selected = selected;
         overlay(self.registry.clone(), path, node)
     }
 

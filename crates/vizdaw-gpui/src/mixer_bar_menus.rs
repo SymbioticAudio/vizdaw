@@ -16,7 +16,7 @@ use vizdaw_ffi::mixer::DestRow;
 
 use crate::menus::RunCommand;
 use crate::mixer_view::{ADD_BUS, BAR_HEIGHT, MenuEntry, MixerView, browser_popover, popup};
-use crate::registry::RegistryScope;
+use crate::registry::{Does, RegistryScope};
 use crate::strip_palette::tokens;
 use crate::track_headers::ADD_TRACK_ITEMS;
 use vizdaw_app::app_icon::AppIcon;
@@ -84,6 +84,7 @@ pub(crate) fn bar(
         Some(AppIcon::AddBus),
         false,
         true,
+        None,
         scope,
     )
     .on_click(move |_, _, cx| {
@@ -92,11 +93,18 @@ pub(crate) fn bar(
     let add_bus = crate::sheet_host::with_help(add_bus, ADD_BUS_HELP);
 
     // New VCA from Selection: the selected strips, or an empty VCA.
-    let add_vca = button("mixer-add-vca", ADD_VCA, None, false, true, scope).on_click(
-        move |_, window, cx| {
-            window.dispatch_action(Box::new(RunCommand::new("mixer.new_vca")), cx);
-        },
-    );
+    let add_vca = button(
+        "mixer-add-vca",
+        ADD_VCA,
+        None,
+        false,
+        true,
+        Some(Does::Command("mixer.new_vca")),
+        scope,
+    )
+    .on_click(move |_, window, cx| {
+        window.dispatch_action(Box::new(RunCommand::new("mixer.new_vca")), cx);
+    });
     let add_vca = crate::sheet_host::with_help(add_vca, ADD_VCA_HELP);
 
     let weak = view.downgrade();
@@ -106,6 +114,7 @@ pub(crate) fn bar(
         None,
         true,
         has_sequence,
+        Some(Does::Opens),
         scope,
     )
     .when(has_sequence, |b| {
@@ -134,6 +143,7 @@ pub(crate) fn bar(
         Some(AppIcon::Instruments),
         true,
         true,
+        Some(Does::Opens),
         scope,
     )
     .on_click(move |_, _, cx| {
@@ -189,13 +199,16 @@ pub(crate) fn bar(
 }
 
 /// A bar button: `label` with its `icon` before it, a menu's chevron
-/// after it when `menu`, dimmed when not `enabled`.
+/// after it when `menu`, dimmed when not `enabled`; `does` says what it
+/// runs ([`crate::registry::Registry::does`]).
+#[allow(clippy::too_many_arguments)]
 fn button(
     id: &'static str,
     label: &str,
     icon: Option<AppIcon>,
     menu: bool,
     enabled: bool,
+    does: Option<Does>,
     scope: &mut RegistryScope,
 ) -> gpui::Stateful<gpui::Div> {
     let t = tokens();
@@ -220,7 +233,7 @@ fn button(
         .when(menu, |d| {
             d.child(div().text_color(rgb(t.text_secondary)).child("\u{25BE}"))
         })
-        .child(scope.control("button", label, enabled))
+        .child(scope.control_doing("button", label, enabled, false, does))
 }
 
 /// The Add Track menu: each item runs its track command on the window's
@@ -232,6 +245,7 @@ fn track_items() -> Vec<MenuEntry> {
             MenuEntry::item(title, move |window, cx| {
                 window.dispatch_action(Box::new(RunCommand::new(id)), cx);
             })
+            .runs(id)
             .with_icon(AppIcon::of_track(kind))
         })
         .collect()

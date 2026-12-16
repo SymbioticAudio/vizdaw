@@ -107,7 +107,7 @@ use crate::menus::{MixerMenuItem, MixerOp};
 use crate::mixer_bar_menus::BarMenu;
 use crate::plugin_browser;
 use crate::plugin_windows::{self, Subject};
-use crate::registry::RegistryScope;
+use crate::registry::{Does, RegistryScope};
 use crate::strip_palette::{KnobFunction, tokens};
 use crate::text_input::{TextInput, TextInputEvent};
 
@@ -4162,6 +4162,8 @@ pub(crate) enum MenuEntry {
         swatch: Option<Rgba>,
         /// A picture before the title.
         icon: Option<AppIcon>,
+        /// The registered command its pick runs, when it runs one.
+        command: Option<&'static str>,
         pick: Pick,
     },
     Separator,
@@ -4184,8 +4186,17 @@ impl MenuEntry {
             enabled: true,
             swatch: None,
             icon: None,
+            command: None,
             pick: Box::new(pick),
         }
+    }
+
+    /// The same item, saying its pick runs registered command `id`.
+    pub(crate) fn runs(mut self, id: &'static str) -> Self {
+        if let MenuEntry::Item { command, .. } = &mut self {
+            *command = Some(id);
+        }
+        self
     }
 
     /// The same item with `icon` before its title (no effect on a
@@ -4326,6 +4337,7 @@ fn op_entry(title: impl Into<String>, op: MixerOp) -> MenuEntry {
     MenuEntry::item(title, move |window, cx| {
         window.dispatch_action(Box::new(MixerMenuItem { op }), cx);
     })
+    .runs(op.command())
 }
 
 /// Assign to VCA's items for `strips` (each VCA, off when it holds them
@@ -4630,6 +4642,7 @@ fn menu_rows(
                 enabled,
                 swatch,
                 icon,
+                command,
                 pick,
             } => {
                 let closing = view.downgrade();
@@ -4643,7 +4656,13 @@ fn menu_rows(
                     .children(icon.map(|i| icons::menu_icon(scope, i)))
                     .children(swatch.map(|c| div().flex_none().size(px(8.)).rounded_full().bg(c)))
                     .child(title.clone())
-                    .child(scope.control_selected("menuitem", &title, enabled, None, checked));
+                    .child(scope.control_doing(
+                        "menuitem",
+                        &title,
+                        enabled,
+                        checked,
+                        command.map(Does::Command),
+                    ));
                 if enabled {
                     el = el.on_click(move |_, window, cx| {
                         closing.update(cx, |v, cx| v.close_menu(cx)).ok();
@@ -4662,7 +4681,13 @@ fn menu_rows(
                     .child(title.clone())
                     .child(div().flex_1())
                     .child(div().text_color(rgb(t.text_secondary)).child("\u{25B8}"))
-                    .child(scope.control("menuitem", &title, enabled));
+                    .child(scope.control_doing(
+                        "menuitem",
+                        &title,
+                        enabled,
+                        false,
+                        Some(Does::Opens),
+                    ));
                 if enabled {
                     let path: Vec<usize> = prefix.iter().copied().chain([row]).collect();
                     let (a, b) = (path.clone(), path);
