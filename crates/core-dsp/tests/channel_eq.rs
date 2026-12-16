@@ -588,3 +588,127 @@ fn switching_a_pass_or_its_slope_does_not_click() {
     }
     assert!(clicks.is_empty(), "{}", clicks.join("\n"));
 }
+
+#[test]
+fn two_switches_on_one_frame_still_crossfade() {
+    // A preset load applies On and then Slope on the same frame (ids in
+    // order). The second switch must keep the path that was playing as the
+    // one fading out. Telephone from the defaults turns both passes on and
+    // to 24 dB/oct; Flat afterwards turns them off and back to 12 dB/oct.
+    // A 50 Hz sine, switched at its peaks.
+    let d = descriptor(ID).expect("channel-eq is registered");
+    let n = SR as usize;
+    let x = sine(50.0, SR, n, -6.0);
+    let own = worst_step(&x);
+    let preset_at = |name: &str, frame: usize| -> Vec<Event> {
+        let p = d
+            .presets
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("no preset {name}"));
+        core_dsp::preset_values(d, p)
+            .into_iter()
+            .map(|(id, value)| Event {
+                frame,
+                index: (id - 1) as usize,
+                value,
+            })
+            .collect()
+    };
+    let mut clicks = Vec::new();
+    // Plain On + Slope on one frame, for each pass.
+    for (what, on, slope) in [("HPF", "HPF", "HPF Slope"), ("LPF", "LPF", "LPF Slope")] {
+        let mut ev = at_start(&[("HPF Freq", 400.0), ("LPF Freq", 1000.0)]);
+        let at = n / 2 + 240;
+        for (name, value) in [(on, 1.0), (slope, 3.0)] {
+            ev.push(Event {
+                frame: at,
+                index: idx(name),
+                value,
+            });
+        }
+        let sig = if what == "HPF" {
+            x.clone()
+        } else {
+            sine(2000.0, SR, n, -6.0)
+        };
+        let own = worst_step(&sig);
+        let mut fx = prepared(ID, SR);
+        let y = run(fx.as_mut(), &sig, &ev);
+        let worst = worst_step_in(&y, n / 4, n);
+        if worst > own + 0.002 {
+            clicks.push(format!(
+                "{what} on + slope: a step of {worst} against {own}"
+            ));
+        }
+    }
+    // Telephone at 0.25 s, Flat at 0.75 s.
+    let mut ev = preset_at("Telephone", n / 4 + 240);
+    ev.extend(preset_at("Flat", 3 * n / 4 + 240));
+    let mut fx = prepared(ID, SR);
+    let y = run(fx.as_mut(), &x, &ev);
+    let worst = worst_step(&y);
+    if worst > own + 0.002 {
+        clicks.push(format!(
+            "Telephone then Flat: a step of {worst} against {own}"
+        ));
+    }
+    assert!(clicks.is_empty(), "{}", clicks.join("\n"));
+}
+
+/// The largest pole radius of a section (first or second order).
+fn pole_radius(c: &Coeffs) -> f64 {
+    let disc = c.a1 * c.a1 - 4.0 * c.a2;
+    if disc < 0.0 {
+        c.a2.sqrt()
+    } else {
+        let s = disc.sqrt();
+        ((-c.a1 + s) / 2.0).abs().max(((-c.a1 - s) / 2.0).abs())
+    }
+}
+
+#[test]
+fn every_section_is_stable_up_to_nyquist() {
+    // Every kind the unit designs, at every rate, frequency up to just
+    // below Nyquist (the design clamps to 0.49·sr), Q over the widest
+    // range any parameter or Butterworth set uses, gain at ±24 and 0.
+    let kinds = [
+        FilterKind::Peak,
+        FilterKind::LowShelf,
+        FilterKind::HighShelf,
+        FilterKind::HighPass,
+        FilterKind::LowPass,
+        FilterKind::HighPass1,
+        FilterKind::LowPass1,
+    ];
+    let mut qs: Vec<f64> = (0..=40)
+        .map(|i| 0.1 * 100f64.powf(f64::from(i) / 40.0))
+        .collect();
+    qs.extend([
+        0.3,
+        0.541_196_100_146_197,
+        0.707,
+        1.306_562_964_876_376_5,
+        2.0,
+    ]);
+    let mut checked = 0;
+    for sr in [44_100.0f64, 48_000.0, 96_000.0, 192_000.0] {
+        for kind in kinds {
+            for fi in 0..=200 {
+                let f = 10.0 * (sr * 0.4999 / 10.0).powf(f64::from(fi) / 200.0);
+                for &q in &qs {
+                    for gain in [-24.0, 0.0, 24.0] {
+                        let c = Coeffs::design(kind, f, q, gain, sr);
+                        let r = pole_radius(&c);
+                        assert!(
+                            r < 1.0,
+                            "{kind:?} at {f} Hz, Q {q}, {gain} dB, {sr} Hz: pole radius {r}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 100_000, "{checked} designs checked");
+}

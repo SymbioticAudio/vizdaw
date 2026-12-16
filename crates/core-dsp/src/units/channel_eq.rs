@@ -388,13 +388,17 @@ impl Pass {
     }
 
     /// Switches on/off or the slope at this frame. The old path keeps its
-    /// state and fades out; the new one starts clear and fades in. A switch
-    /// during a fade starts a new fade from the path that was fading in.
+    /// state and fades out; the new one starts clear and fades in. A second
+    /// switch on the same frame (a preset load sets On, then Slope) keeps
+    /// the path that was playing as the old one. A switch during a fade
+    /// that has advanced starts a new fade from the path that was fading in.
     fn switch(&mut self, sr: f64, on: bool, slope: usize) {
         if on == self.cur.on && slope == self.slope {
             return;
         }
-        self.old = self.cur;
+        if self.fade_left != self.fade_len {
+            self.old = self.cur;
+        }
         self.cur.on = on;
         self.slope = slope;
         self.cur.clear();
