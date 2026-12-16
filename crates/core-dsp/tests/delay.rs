@@ -368,76 +368,146 @@ fn the_first_block_after_reset_lands_on_its_tempo() {
     }
 }
 
-/// Renders `x` (both sides) through `fx` at 120 bpm up to frame `jump`,
-/// then at 60 bpm, on the same instance (a tempo map's jump).
-fn across_a_tempo_jump(fx: &mut dyn Effect, x: &[f32], jump: usize) -> (Vec<f32>, Vec<f32>) {
-    let (mut l, mut r) = run(fx, &x[..jump], &x[..jump], &[], 120.0);
-    let (l2, r2) = run(fx, &x[jump..], &x[jump..], &[], 60.0);
+/// Renders `x` (both sides) through `fx` at `bpm.0` up to frame `jump`,
+/// then at `bpm.1`, on the same instance (a tempo map's jump).
+fn across_a_tempo_jump(
+    fx: &mut dyn Effect,
+    x: &[f32],
+    jump: usize,
+    bpm: (f64, f64),
+) -> (Vec<f32>, Vec<f32>) {
+    let (mut l, mut r) = run(fx, &x[..jump], &x[..jump], &[], bpm.0);
+    let (l2, r2) = run(fx, &x[jump..], &x[jump..], &[], bpm.1);
     l.extend(l2);
     r.extend(r2);
     (l, r)
 }
 
-#[test]
-fn synced_time_follows_a_tempo_jump_with_a_glide() {
-    // 1/8 at 120 bpm is 0.25 s; from frame 48 000 the tempo is 60, where
-    // 1/8 is 0.5 s. The time glides there over 100 ms (4800 frames), like
-    // tape, with no step larger than twice the input's.
+/// Checks a tone through a tempo jump: no step beyond the larger of
+/// `speed` and one, times the steady state's before the jump; and in
+/// `window` no more zero crossings than `speed` times the tone's (a pitch
+/// at most `speed` times the tone's). Returns the crossing ratio of the
+/// all-wet render.
+fn tone_through_a_jump(division: f64, bpm: (f64, f64), speed: f64, window: (usize, usize)) -> f64 {
     let jump = 48_000;
-    let glide = 4800;
     let n = 3 * SR as usize;
-    // 1 kHz is the brief's tone; 0.25 s and 0.5 s are both whole cycles of
-    // it, so a jump with no glide would pass unheard. At 1005 Hz the two
-    // times are a quarter cycle apart, and at the jump the old read is at
-    // a peak and the new one at a zero: a jump would step by the peak.
+    let mut ratio = 0.0;
+    // 1005 Hz: the old and new times are never whole cycles apart, so a
+    // jump would step.
     for freq in [1000.0, 1005.0] {
         let tone = sine(freq, SR, n, -6.0);
         let input_step = worst_step(&tone, 0, n);
-        for values in [
-            &[("Mix", 100.0), ("Feedback", 0.0)][..],
-            &[][..], // Mix 25, Feedback 35
-        ] {
-            let mut all = vec![("Sync", ON), ("Division", EIGHTH)];
+        let tone_c = crossings(&tone, window.0, window.1) as f64;
+        for values in [&[("Mix", 100.0), ("Feedback", 0.0)][..], &[][..]] {
+            let mut all = vec![("Sync", ON), ("Division", division)];
             all.extend_from_slice(values);
             let mut fx = configured(SR, &all);
-            let (l, r) = across_a_tempo_jump(fx.as_mut(), &tone, jump);
+            let (l, r) = across_a_tempo_jump(fx.as_mut(), &tone, jump, bpm);
             for y in [&l, &r] {
-                let step = worst_step(y, 0, n);
+                // Against the steady state before the jump (at the
+                // default Mix the repeats add up louder than the input).
+                let steady = worst_step(y, 30_000, jump).max(input_step);
+                let step = worst_step(y, jump - 1, n);
                 assert!(
-                    step <= 2.0 * input_step,
-                    "{freq} Hz, {values:?}: step {step} against the input's {input_step}"
+                    f64::from(step) <= speed.max(1.0) * f64::from(steady) * 1.01,
+                    "{freq} Hz, {values:?}: step {step} against {steady} before"
+                );
+                let c = crossings(y, window.0, window.1) as f64;
+                assert!(
+                    c <= speed * tone_c + 2.0,
+                    "{freq} Hz, {values:?}: {c} crossings against the tone's {tone_c}"
+                );
+                if values.len() == 2 {
+                    ratio = c / tone_c;
+                }
+            }
+        }
+    }
+    ratio
+}
+
+#[test]
+fn synced_time_follows_a_tempo_jump_with_a_glide() {
+    // 1/8 at 120 bpm is 0.25 s; from frame 48 000 the tempo is 60, where
+    // 1/8 is 0.5 s. A change of 0.25 s glides, like tape, at 0.5 s per
+    // second: 500 ms (24 000 frames), the read head at half speed, never
+    // backwards. No step beyond the input's, no pitch above it.
+    let jump = 48_000;
+    let ratio = tone_through_a_jump(EIGHTH, (120.0, 60.0), 1.0, (jump + 100, jump + 23_900));
+    assert!(
+        (0.45..=0.55).contains(&ratio),
+        "half speed through the glide: {ratio}"
+    );
+    // Where the read is: each impulse is heard once, in order. The read
+    // position climbs from 36 000 at frame 48 000 to 48 000 at 72 000 (half
+    // a frame per frame), so an impulse at p in between is heard at
+    // 2·p − 23 999; after the glide the time is 0.5 s. One at 34 000 was
+    // heard before the jump and never again: the read never runs back.
+    let n = 80_000;
+    let mut x = vec![0.0f32; n];
+    let heard = [
+        (34_000, 46_000),
+        (38_000, 52_001),
+        (42_000, 60_001),
+        (46_000, 68_001),
+        (50_000, 74_000),
+    ];
+    for (p, _) in heard {
+        x[p] = 1.0;
+    }
+    let mut fx = single_echo(SR, &[("Sync", ON), ("Division", EIGHTH)]);
+    let (l, r) = across_a_tempo_jump(fx.as_mut(), &x, jump, (120.0, 60.0));
+    for y in [&l, &r] {
+        for &(p, at) in &heard {
+            assert_eq!(loudest(y, at - 200, at + 200), at, "impulse at {p}");
+            assert!(y[at].abs() >= 0.9, "impulse at {p}: {}", y[at]);
+        }
+        for (i, &v) in y.iter().enumerate() {
+            if v.abs() > 0.05 {
+                assert!(
+                    heard.iter().any(|&(_, at)| i.abs_diff(at) <= 3),
+                    "frame {i} sounds ({v}): an impulse heard out of turn"
                 );
             }
         }
     }
-    // Where the time is: an impulse riding on a quieter tone at frame
-    // 28 800 echoes at 40 800 (0.25 s) before the jump. When the glide
-    // lands on 0.5 s, at frame 52 800, the read reaches frame 28 800 again,
-    // so the impulse is heard there. A slower glide would not reach it.
-    let mut x = sine(1000.0, SR, n, -12.0);
-    x[28_800] += 1.0;
-    // It glides (half to twice the time), rather than crossfading: on the
-    // way the read runs backwards through the memory, so a second impulse
-    // at 32 400 is heard mid-glide, near frame 50 400. A crossfade would
-    // not play it until 56 400.
-    x[32_400] += 1.0;
+}
+
+#[test]
+fn a_tempo_doubling_glides_at_one_and_a_half_speed() {
+    // 1/8 from 60 to 120 bpm: 0.5 s → 0.25 s glides over 500 ms with the
+    // read head at 1.5×, no faster; then the time is exactly 0.25 s.
+    let jump = 48_000;
+    let ratio = tone_through_a_jump(EIGHTH, (60.0, 120.0), 1.5, (jump + 100, jump + 23_900));
+    assert!(
+        (1.45..=1.55).contains(&ratio),
+        "one and a half speed through the glide: {ratio}"
+    );
+    let n = 3 * SR as usize;
+    let tone = sine(1005.0, SR, n, -6.0);
     let mut fx = single_echo(SR, &[("Sync", ON), ("Division", EIGHTH)]);
-    let (l, r) = across_a_tempo_jump(fx.as_mut(), &x, jump);
-    for y in [&l, &r] {
-        assert_eq!(loudest(y, 30_000, 42_000), 40_800, "0.25 s before the jump");
-        let mid = loudest(y, jump + 1000, jump + 3800);
-        assert!(
-            mid.abs_diff(50_400) <= 3 && y[mid].abs() >= 0.5,
-            "heard backwards mid-glide: {mid} ({})",
-            y[mid]
-        );
-        let at = loudest(y, jump + 4000, jump + 8000);
-        assert!(
-            at.abs_diff(jump + glide) <= 1,
-            "the delay is 0.5 s at frame {} (impulse heard at {at})",
-            jump + glide
-        );
-        assert!(y[at].abs() >= 0.9, "level {}", y[at]);
+    let (l, _) = across_a_tempo_jump(fx.as_mut(), &tone, jump, (60.0, 120.0));
+    for i in [jump - 1, jump + 23_999, jump + 30_000, n - 1] {
+        let d = if i < jump { 24_000 } else { 12_000 };
+        assert_eq!(l[i], tone[i - d], "frame {i}");
+    }
+    assert_ne!(l[jump + 12_000], tone[jump + 12_000 - 12_000], "mid-glide");
+}
+
+#[test]
+fn a_quarter_from_120_to_60_crossfades() {
+    // 1/4: 0.5 s → 1 s is more than 0.25 s, so it crossfades over 30 ms
+    // rather than gliding for a second: no step beyond twice the input's,
+    // no pitch above it, and from 30 ms on exactly 1 s.
+    let jump = 48_000;
+    tone_through_a_jump(QUARTER, (120.0, 60.0), 2.0, (jump, jump + 4800));
+    let n = 3 * SR as usize;
+    let tone = sine(1005.0, SR, n, -6.0);
+    let mut fx = single_echo(SR, &[("Sync", ON), ("Division", QUARTER)]);
+    let (l, _) = across_a_tempo_jump(fx.as_mut(), &tone, jump, (120.0, 60.0));
+    for i in [jump - 1, jump + 1440, jump + 2000, n - 1] {
+        let d = if i < jump { 24_000 } else { 48_000 };
+        assert_eq!(l[i], tone[i - d], "frame {i}");
     }
 }
 
@@ -488,7 +558,7 @@ fn a_big_time_jump_crossfades_instead_of_racing() {
                 );
                 let c = crossings(y, s, s + frames(0.1, SR));
                 assert!(
-                    c <= 2 * tone_crossings,
+                    c <= tone_crossings + tone_crossings / 2,
                     "{from}→{to} ms, {values:?}: {c} crossings against the tone's {tone_crossings}"
                 );
             }

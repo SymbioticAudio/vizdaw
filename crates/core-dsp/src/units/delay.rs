@@ -6,13 +6,13 @@
 //! - **Time.** With Sync on, the time is `60/bpm · quarters` of the
 //!   Division, clamped to 4.0 s; the tempo comes with each block
 //!   ([`Transport::tempo_bpm`]), and a missing one reads as 120 bpm. With
-//!   Sync off it is the Time parameter. Any change of the time (tempo,
-//!   Division, Time or Sync) to between half and twice the current time
-//!   glides linearly over 100 ms, like tape: the read head moves smoothly,
-//!   so there is no click, only a short pitch bend. A larger change
-//!   crossfades over 30 ms from the old read position to the new one, so
-//!   the head never races through the memory. The first block after
-//!   `reset` lands on its time at once.
+//!   Sync off it is the Time parameter. A change of the time (tempo,
+//!   Division, Time or Sync) of up to 0.25 s glides, like tape: the time
+//!   moves at 0.5 s per second, so the read head runs at 0.5× to 1.5×
+//!   speed, never backwards, and the glide takes |change| / 0.5 (at most
+//!   500 ms). A larger change crossfades over 30 ms from the old read
+//!   position to the new one. The first block after `reset` lands on its
+//!   time at once.
 //! - **The loop.** Each echo is the line's read (cubic Hermite, so a whole
 //!   delay is exact). The feedback path runs it through the Low Cut
 //!   (12 dB/oct Butterworth) and High Cut (one-pole) before it is written
@@ -92,9 +92,12 @@ const MIN_SECS: f64 = 0.001;
 const MOD_DEPTH_MS: f64 = 5.0;
 /// The tempo when the host gives none.
 const DEFAULT_BPM: f64 = 120.0;
-/// A time change to between these times the current one glides; any
-/// other crossfades between the two read positions.
-const GLIDE_RATIO: (f64, f64) = (0.5, 2.0);
+/// How fast a glide moves the time, in seconds per second: the read head
+/// runs at 1 ± this speed.
+const GLIDE_RATE: f64 = 0.5;
+/// The largest time change that glides, in seconds (a 500 ms glide); a
+/// larger one crossfades between the two read positions.
+const MAX_GLIDE_SECS: f64 = 0.25;
 /// The right side's LFO phase lead, in cycles.
 const RIGHT_PHASE: f64 = 0.25;
 
@@ -368,8 +371,6 @@ pub(crate) struct Delay {
     bpm: f64,
     /// Frames in a 20 ms glide (gains, filters).
     ramp_frames: u32,
-    /// Frames in a 100 ms glide (the delay time).
-    glide_frames: u32,
     /// Frames in a time crossfade (30 ms).
     jump_len: u32,
     /// Frames of the time crossfade still to run.
@@ -427,7 +428,6 @@ impl Delay {
             sr: 48_000.0,
             bpm: DEFAULT_BPM,
             ramp_frames: 960,
-            glide_frames: 4800,
             jump_len: 1440,
             jump_left: 0,
             old_time: 0.0,
@@ -480,22 +480,18 @@ impl Delay {
         self.move_time(want);
     }
 
-    /// Moves the time to `want` frames. To between half and twice where
-    /// the read is, it glides over 100 ms (a tempo change, a small tweak):
-    /// a short, musical bend. Further, a glide would race the read head
-    /// through the memory (0.25 s → 4 s in 100 ms reads backwards at 36×),
-    /// so the output crossfades over 30 ms from the old read position to
-    /// the new one instead. A second change on the frame a crossfade
-    /// starts keeps the position that was playing as the old one; a
-    /// change during a crossfade waits for it to end.
+    /// Moves the time to `want` frames. Up to [`MAX_GLIDE_SECS`] from
+    /// where the read is, it glides at [`GLIDE_RATE`] (a tempo change, a
+    /// tweak): the pitch bends between 0.5× and 1.5×, never backwards.
+    /// Further, the glide would drag on, so the output crossfades over
+    /// 30 ms from the old read position to the new one instead. A second
+    /// change on the frame a crossfade starts decides afresh from the
+    /// position that was playing; a change during a crossfade waits for it
+    /// to end.
     fn move_time(&mut self, want: f64) {
         if !want.is_finite() {
             return;
         }
-        let glides = |from: f64| {
-            let r = want / from;
-            (GLIDE_RATIO.0..=GLIDE_RATIO.1).contains(&r)
-        };
         if self.jump_left > 0 {
             if self.jump_left < self.jump_len {
                 self.pending = (want != self.time.target).then_some(want);
@@ -510,8 +506,11 @@ impl Delay {
             return;
         }
         let at = self.time.current;
-        if glides(at) {
-            self.time.set_target(want, self.glide_frames);
+        let change = (want - at).abs();
+        if change <= MAX_GLIDE_SECS * self.sr {
+            // Whole frames, rounded up: never faster than the rate.
+            let len = (change / GLIDE_RATE).ceil().clamp(1.0, f64::from(u32::MAX));
+            self.time.set_target(want, len as u32);
         } else {
             self.before = self.time;
             self.old_time = at;
@@ -611,7 +610,6 @@ impl Effect for Delay {
         let sr = sane_sr(sample_rate);
         self.sr = sr;
         self.ramp_frames = frames(0.02, sr);
-        self.glide_frames = frames(0.1, sr);
         self.jump_len = frames(0.03, sr);
         self.fade_len = frames(0.01, sr);
         self.fade_left = 0;
