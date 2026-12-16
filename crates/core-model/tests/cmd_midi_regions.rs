@@ -4,7 +4,9 @@
 //! Split cuts a region in two at a tick.
 
 use core_model::automation::AutomationTarget;
-use core_model::command::region::{NOTHING_TO_SPLIT, UNLOOP_TO_SPLIT};
+use core_model::command::region::{
+    NOTHING_TO_SPLIT, SPLIT_EVERY_MAX_PIECES, TOO_MANY_PIECES, UNLOOP_TO_SPLIT,
+};
 use core_model::command::{
     AudioCmd, Command, DrumCmd, EventCmd, LaneCmd, MediaCmd, RegionCmd, SequenceCmd, apply,
 };
@@ -713,4 +715,46 @@ fn split_every_cuts_audio_regions_too() {
     let parts = regions_on(&a.doc, L0);
     let starts: Vec<i64> = parts.iter().map(|(t, _)| t.0).collect();
     assert_eq!(starts, (0..8).map(|i| i * Q).collect::<Vec<_>>());
+}
+
+/// A song with one MIDI region of `length` ticks at 0 on lane 0.
+fn one_region(length: i64) -> (Document, EventId) {
+    let (d, ids) = insert(
+        &song(),
+        L0,
+        vec![EventSpec::new(
+            Tick(0),
+            EventBody::midi_region(Tick(length)),
+        )],
+    );
+    (d, ids[0])
+}
+
+#[test]
+fn split_every_makes_up_to_256_pieces() {
+    assert_eq!(SPLIT_EVERY_MAX_PIECES, 256);
+    let (d, region) = one_region(256 * 10);
+    let a = run(&d, split_every(region, 10));
+    assert_eq!(created_events(&a).len(), 255);
+    assert_eq!(regions_on(&a.doc, L0).len(), 256);
+}
+
+#[test]
+fn split_every_past_256_pieces_is_refused_and_changes_nothing() {
+    assert_eq!(TOO_MANY_PIECES, "too many pieces: at most 256 per region");
+    // 257 pieces: 256 whole ones and a one-tick tail.
+    let (d, region) = one_region(256 * 10 + 1);
+    let mut h = History::new(d.clone());
+    match h.execute(&split_every(region, 10), &ViewFilter::default()) {
+        Err(ModelError::Invalid { reason }) => assert_eq!(reason, TOO_MANY_PIECES),
+        other => panic!("expected the refusal, got {other:?}"),
+    }
+    assert_eq!(h.doc(), &d);
+    assert_eq!(h.undo_depth(), 0);
+}
+
+#[test]
+fn split_every_one_tick_on_a_long_audio_region_is_refused() {
+    let (d, audio, _) = mixed();
+    assert_eq!(refusal(&d, split_every(audio, 1)), TOO_MANY_PIECES);
 }

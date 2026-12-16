@@ -23,6 +23,13 @@ pub const NOTHING_TO_SPLIT: &str = "Nothing to split here";
 /// The refusal when a looped region would be split.
 pub const UNLOOP_TO_SPLIT: &str = "Unloop the region to split it";
 
+/// The most pieces SplitEvery makes of one region.
+pub const SPLIT_EVERY_MAX_PIECES: usize = 256;
+
+/// The refusal when SplitEvery would make more than
+/// [`SPLIT_EVERY_MAX_PIECES`] pieces.
+pub const TOO_MANY_PIECES: &str = "too many pieces: at most 256 per region";
+
 /// Region edits. Each is one undo step.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RegionCmd {
@@ -286,26 +293,35 @@ fn split_every(d: &mut Document, region: EventId, every: Tick, r: &mut Report) -
     if every < Tick(1) {
         return Err(nothing());
     }
-    let e = d.event(region)?.0;
-    if let Some((start, end)) = window(e) {
-        let cuts: Vec<Tick> = (1..)
-            .map(|k| start + Tick(every.0.saturating_mul(k)))
-            .take_while(|t| *t < end)
-            .collect();
-        if cuts.is_empty() {
-            return Err(nothing());
+    // The cuts strictly inside the region, counted before anything
+    // changes: more than the cap allows refuses.
+    let start = d.event(region)?.0.tick;
+    let mut cuts: Vec<Tick> = Vec::new();
+    loop {
+        let k = i64::try_from(cuts.len() + 1).unwrap_or(i64::MAX);
+        let at = start + Tick(every.0.saturating_mul(k));
+        if !splits(d, region, at)? {
+            break;
         }
+        if cuts.len() + 2 > SPLIT_EVERY_MAX_PIECES {
+            return Err(ModelError::invalid(TOO_MANY_PIECES));
+        }
+        cuts.push(at);
+    }
+    if cuts.is_empty() {
+        return Err(nothing());
+    }
+    if window(d.event(region)?.0).is_some() {
         split_midi_at(d, region, &cuts, r)?;
         return Ok(());
     }
-    // Audio: cut the last piece again until a cut no longer falls inside.
-    let (mut piece, mut at) = (region, e.tick + every);
-    if !splits(d, piece, at)? {
-        return Err(nothing());
-    }
-    while splits(d, piece, at)? {
+    // Audio: cut the last piece again at each cut still inside it.
+    let mut piece = region;
+    for at in cuts {
+        if !splits(d, piece, at)? {
+            break;
+        }
         piece = split_audio(d, piece, at, r)?;
-        at = at + every;
     }
     Ok(())
 }
