@@ -86,6 +86,7 @@ pub trait Effect: Send {
 /// Every registered unit, ordered by name.
 static REGISTRY: &[&UnitDescriptor] = &[
     &units::channel_eq::DESCRIPTOR,
+    &units::compressor::DESCRIPTOR,
     &units::delay::DESCRIPTOR,
     &units::limiter::DESCRIPTOR,
     &units::reverb::DESCRIPTOR,

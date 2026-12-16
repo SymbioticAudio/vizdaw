@@ -3,6 +3,7 @@
 use crate::Effect;
 
 pub(crate) mod channel_eq;
+pub(crate) mod compressor;
 pub(crate) mod delay;
 pub(crate) mod limiter;
 pub(crate) mod reverb;
@@ -14,6 +15,7 @@ pub(crate) mod utility;
 pub(crate) fn make(id: &str) -> Option<Box<dyn Effect>> {
     match id {
         "channel-eq" => Some(Box::new(channel_eq::ChannelEq::new())),
+        "compressor" => Some(Box::new(compressor::Compressor::new())),
         "delay" => Some(Box::new(delay::Delay::new())),
         "limiter" => Some(Box::new(limiter::Limiter::new())),
         "reverb" => Some(Box::new(reverb::Reverb::new())),
