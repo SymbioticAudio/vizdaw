@@ -6,6 +6,7 @@ use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, PerNoteCtl, PerNoteKind};
 use crate::ids::{AnyId, DestId, EventId, LaneId, SeqId};
 use crate::lane::DrumRow;
+use crate::midi_region::rehome;
 use crate::modify::scale_step;
 use crate::rules::{check_event, check_event_fields};
 use crate::shape::SegmentShape;
@@ -262,7 +263,48 @@ pub(crate) fn insert_specs(
         ensure_drum_row(d, id, r)?;
         ids.push(id);
     }
+    // The drawing rule: new ownable events join the region under them or
+    // get one of their own.
+    rehome(d, &ids, r)?;
     Ok(ids)
+}
+
+/// Each event's `(tick, note duration)`, to find which ones an edit moved
+/// or lengthened.
+pub(crate) fn spans(d: &Document, ids: &[EventId]) -> Result<Vec<(EventId, Tick, Option<Tick>)>> {
+    ids.iter()
+        .map(|id| {
+            let e = d.event(*id)?.0;
+            let dur = match e.body {
+                EventBody::Note { duration, .. } => Some(duration),
+                _ => None,
+            };
+            Ok((*id, e.tick, dur))
+        })
+        .collect()
+}
+
+/// Re-homes the events of `before` whose tick or note duration changed
+/// (those still in the document).
+pub(crate) fn rehome_changed(
+    d: &mut Document,
+    before: &[(EventId, Tick, Option<Tick>)],
+    r: &mut Report,
+) -> Result<()> {
+    let ids: Vec<EventId> = before
+        .iter()
+        .filter(|(id, tick, dur)| {
+            d.event(*id).is_ok_and(|(e, _)| {
+                let now = match e.body {
+                    EventBody::Note { duration, .. } => Some(duration),
+                    _ => None,
+                };
+                e.tick != *tick || now != *dur
+            })
+        })
+        .map(|(id, _, _)| *id)
+        .collect();
+    rehome(d, &ids, r)
 }
 
 pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<()> {
@@ -282,10 +324,14 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             delta,
             to_lane,
         } => match to_lane {
-            None => edit_events(d, events, r, |e| {
-                e.tick = e.tick + *delta;
-                Ok(())
-            })?,
+            None => {
+                let before = spans(d, events)?;
+                edit_events(d, events, r, |e| {
+                    e.tick = e.tick + *delta;
+                    Ok(())
+                })?;
+                rehome_changed(d, &before, r)?;
+            }
             Some((seq, lane)) => {
                 d.lane(*seq, *lane)?;
                 let unique: BTreeSet<EventId> = events.iter().copied().collect();
@@ -297,6 +343,8 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
                     r.moved.push(AnyId::Event(id));
                     ensure_drum_row(d, id, r)?;
                 }
+                // On another take the old owner no longer holds them.
+                rehome(d, events, r)?;
             }
         },
         EventCmd::Replace { event, spec } => {
@@ -308,8 +356,13 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
                 return Err(ModelError::invalid("an edit cannot change an event's kind"));
             }
             check_event(d, loc.seq, spec)?;
-            d.replace_event(spec.clone().with_id(*event))?;
+            let before = spans(d, &[*event])?;
+            let owner = d.event(*event)?.0.region;
+            let mut ev = spec.clone().with_id(*event);
+            ev.region = owner;
+            d.replace_event(ev)?;
             ensure_drum_row(d, *event, r)?;
+            rehome_changed(d, &before, r)?;
         }
         EventCmd::SetPitch { events, pitch } => edit_events(d, events, r, |e| {
             match &mut e.body {
@@ -377,24 +430,30 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             events,
             ticks,
             semitones,
-        } => edit_events(d, events, r, |e| {
-            e.tick = e.tick + *ticks;
-            match &mut e.body {
-                EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
-                    *pitch = shift_pitch(*pitch, i32::from(*semitones))
+        } => {
+            let before = spans(d, events)?;
+            edit_events(d, events, r, |e| {
+                e.tick = e.tick + *ticks;
+                match &mut e.body {
+                    EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
+                        *pitch = shift_pitch(*pitch, i32::from(*semitones))
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            Ok(())
-        })?,
+                Ok(())
+            })?;
+            rehome_changed(d, &before, r)?;
+        }
         EventCmd::Duplicate {
             events,
             ticks,
             semitones,
         } => {
             let unique: BTreeSet<EventId> = events.iter().copied().collect();
+            let mut copies = Vec::with_capacity(unique.len());
             for id in unique {
                 let (ev, loc) = d.event(id)?;
+                let owner = ev.region;
                 let mut spec = ev.spec();
                 spec.tick = spec.tick + *ticks;
                 match &mut spec.body {
@@ -405,19 +464,29 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
                 }
                 check_event(d, loc.seq, &spec)?;
                 let new_id = d.counters_mut().alloc_event();
-                d.insert_event(loc.seq, loc.lane, Some(loc.take), spec.with_id(new_id))?;
+                // The copy starts in its source's region, then is re-homed
+                // like a moved event.
+                let mut copy = spec.with_id(new_id);
+                copy.region = owner;
+                d.insert_event(loc.seq, loc.lane, Some(loc.take), copy)?;
                 r.created.push(AnyId::Event(new_id));
                 ensure_drum_row(d, new_id, r)?;
+                copies.push(new_id);
             }
+            rehome(d, &copies, r)?;
         }
-        EventCmd::Resize { events, delta } => edit_events(d, events, r, |e| {
-            if let EventBody::Note { duration, .. } = &mut e.body {
-                if delta.0 != 0 {
-                    *duration = Tick(duration.0.saturating_add(delta.0).max(1));
+        EventCmd::Resize { events, delta } => {
+            let before = spans(d, events)?;
+            edit_events(d, events, r, |e| {
+                if let EventBody::Note { duration, .. } = &mut e.body {
+                    if delta.0 != 0 {
+                        *duration = Tick(duration.0.saturating_add(delta.0).max(1));
+                    }
                 }
-            }
-            Ok(())
-        })?,
+                Ok(())
+            })?;
+            rehome_changed(d, &before, r)?;
+        }
         EventCmd::TransposeInScale {
             events,
             steps,

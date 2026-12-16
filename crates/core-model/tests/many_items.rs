@@ -233,7 +233,9 @@ fn many_events_in_one_take_fit_a_small_stack() {
         },
         |d| d.all_events().count(),
     );
-    // MANY bulk, one deleted, MANY - 3 singles.
-    assert_eq!(n, 2 * MANY - 4);
+    // MANY bulk, one deleted, MANY - 3 singles, and the whole-bar MIDI
+    // regions the bulk insert made: the notes reach tick 200 000, inside
+    // bar 4 of 4/4 (61 440 ticks a bar).
+    assert_eq!(n, 2 * MANY - 4 + 4);
     assert_eq!(again, n);
 }

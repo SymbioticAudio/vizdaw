@@ -64,10 +64,32 @@ fn cc(tick: i64) -> EventSpec {
     )
 }
 
-/// `d` saved as a version-15 file (it holds no regions, so it is one).
+/// `d` saved as a version-15 file: without the MIDI regions inserting
+/// its events made (the drawing rule) and without owners, as such a file
+/// was, and with the event counter just past the ids left.
 fn as_v15(d: &Document) -> String {
     let mut v: Value = serde_json::from_str(&to_json(d).unwrap()).unwrap();
     v["version"] = json!(15);
+    let region = |e: &Value| e["body"]["type"] == "midi_region" || e["type"] == "midi_region";
+    let mut next = 0;
+    let doc = &mut v["document"];
+    for s in doc["sequences"].as_array_mut().into_iter().flatten() {
+        for l in s["lanes"].as_array_mut().into_iter().flatten() {
+            for t in l["takes"].as_array_mut().into_iter().flatten() {
+                if let Some(events) = t["events"].as_array_mut() {
+                    events.retain(|e| !region(e));
+                    for e in events.iter_mut() {
+                        next = next.max(e["id"].as_u64().map_or(0, |i| i + 1));
+                        if let Some(o) = e.as_object_mut() {
+                            o.remove("region");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(doc["counters"]["event"].is_u64());
+    doc["counters"]["event"] = json!(next);
     v.to_string()
 }
 
@@ -252,21 +274,23 @@ fn every_take_is_grouped_and_a_take_switch_plays_its_notes() {
     assert_eq!(ts.len(), 2);
     let name = Some("Lead".to_string());
     let off = LoopCount::Count(1);
-    // Take 1 (active) gets the first new id, take 2 the next ones.
+    // Take 1 (active) gets the first new id, take 2 the next ones. Take 2's
+    // notes are 3 and 4: id 2 went to the region the first insert drew,
+    // which the old file does not hold.
     assert_eq!(
         regions(&ts[0]),
-        vec![(EventId(4), Tick(0), Tick(2 * PPQ), name.clone(), off)]
+        vec![(EventId(5), Tick(0), Tick(2 * PPQ), name.clone(), off)]
     );
-    assert_eq!(owned_by(&ts[0], EventId(4)), vec![EventId(0), EventId(1)]);
+    assert_eq!(owned_by(&ts[0], EventId(5)), vec![EventId(0), EventId(1)]);
     assert_eq!(
         regions(&ts[1]),
         vec![
-            (EventId(5), Tick(2 * BAR), Tick(PPQ), name.clone(), off),
-            (EventId(6), Tick(12 * BAR), Tick(2 * PPQ), name, off),
+            (EventId(6), Tick(2 * BAR), Tick(PPQ), name.clone(), off),
+            (EventId(7), Tick(12 * BAR), Tick(2 * PPQ), name, off),
         ]
     );
-    assert_eq!(owned_by(&ts[1], EventId(5)), vec![EventId(2)]);
     assert_eq!(owned_by(&ts[1], EventId(6)), vec![EventId(3)]);
+    assert_eq!(owned_by(&ts[1], EventId(7)), vec![EventId(4)]);
     for (old_t, new_t) in takes(&old).iter().zip(&ts) {
         assert_eq!(content(new_t), content(old_t));
         // No region owns an event of another take.
@@ -389,7 +413,8 @@ fn a_take_with_no_midi_gets_no_region_and_an_empty_name_none() {
 #[test]
 fn new_ids_do_not_collide() {
     let old = insert(&song("Bass"), vec![note(0, PPQ), note(8 * BAR, PPQ)]);
-    assert_eq!(old.counters().event, 2);
+    let v15: Value = serde_json::from_str(&as_v15(&old)).unwrap();
+    assert_eq!(v15["document"]["counters"]["event"], json!(2));
     let d = from_json(&as_v15(&old)).unwrap();
     let ids: Vec<EventId> = regions(&takes(&d)[0]).iter().map(|r| r.0).collect();
     assert_eq!(ids, vec![EventId(2), EventId(3)]);
@@ -404,8 +429,10 @@ fn new_ids_do_not_collide() {
     )
     .unwrap();
     let all: Vec<EventId> = takes(&after.doc)[0].events.values().map(|e| e.id).collect();
+    // The new note (4) and the region it was drawn into (5).
     assert!(all.contains(&EventId(4)), "{all:?}");
-    assert_eq!(all.len(), 5, "every id is distinct: {all:?}");
+    assert!(all.contains(&EventId(5)), "{all:?}");
+    assert_eq!(all.len(), 6, "every id is distinct: {all:?}");
 }
 
 /// The migration on raw JSON: regions are written in tick order among the

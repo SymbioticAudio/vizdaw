@@ -914,8 +914,10 @@ fn version_8_projects_migrate_to_version_9() {
 fn crossfade_survives_save_and_load() {
     let d = apply(
         &overlapping_doc(),
+        // The later audio region: after the note (0), its MIDI region
+        // (1) and the first audio region (2).
         &Command::Audio(AudioCmd::Crossfade {
-            event: core_model::ids::EventId(2),
+            event: core_model::ids::EventId(3),
             length: CrossfadeLength::Frames(1200),
             shape: FadeShape::SCurve,
         }),

@@ -2,12 +2,16 @@
 //! snapping and the shared silence-gap grouping used by the arrangement
 //! blocks, file migration and import.
 
-use crate::document::Document;
-use crate::event::{Event, EventBody, EventSpec};
-use crate::ids::{EventId, SeqId};
+use crate::command::Report;
+use crate::document::{Document, EventLoc};
+use crate::error::{ModelError, Result};
+use crate::event::{Event, EventBody, EventSpec, LoopCount};
+use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
 use crate::lane::Take;
 use crate::meter::MeterMap;
+use crate::rules::check_event_fields;
 use crate::time::{PPQ, Tick};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The silence that starts a new region when loose events are grouped:
 /// four beats.
@@ -142,7 +146,7 @@ pub fn wrap_loose(
         let body = EventBody::MidiRegion {
             length,
             name: name.clone(),
-            loop_count: crate::event::LoopCount::Count(1),
+            loop_count: LoopCount::Count(1),
         };
         events.push(EventSpec::new(start, body).with_id(id));
     }
@@ -157,4 +161,225 @@ pub fn has_loose(doc: &Document, seq: SeqId) -> bool {
             .flat_map(|l| l.takes.iter())
             .any(|t| t.events.values().any(loose))
     })
+}
+
+/// Checks an event's owner: it exists, is a MIDI region in the event's
+/// take, and the event is ownable. An event with no owner passes.
+pub(crate) fn check_owner(d: &Document, id: EventId) -> Result<()> {
+    let (e, loc) = d.event(id)?;
+    let Some(rid) = e.region else {
+        return Ok(());
+    };
+    if !ownable(&e.body) {
+        return Err(ModelError::invalid(format!(
+            "event {id} can't belong to a MIDI region"
+        )));
+    }
+    let bad = || ModelError::invalid(format!("event {id} has no MIDI region {rid} on its take"));
+    let (r, rloc) = d.event(rid).map_err(|_| bad())?;
+    if window(r).is_none() || (rloc.seq, rloc.lane, rloc.take) != (loc.seq, loc.lane, loc.take) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+/// Inserts a new MIDI region `[start, end)` on a take, named after the
+/// track (no name when the track's name is empty), and reports it created.
+pub(crate) fn new_region_for(
+    d: &mut Document,
+    seq: SeqId,
+    lane: LaneId,
+    take: TakeId,
+    start: Tick,
+    end: Tick,
+    r: &mut Report,
+) -> Result<EventId> {
+    let name = Some(d.lane(seq, lane)?.name.clone()).filter(|n| !n.is_empty());
+    let body = EventBody::MidiRegion {
+        length: (end - start).max(Tick(1)),
+        name,
+        loop_count: LoopCount::Count(1),
+    };
+    let spec = EventSpec::new(start, body);
+    check_event_fields(d, &spec)?;
+    let id = d.counters_mut().alloc_event();
+    d.insert_event(seq, lane, Some(take), spec.with_id(id))?;
+    r.created.push(AnyId::Event(id));
+    Ok(id)
+}
+
+/// The windows of the MIDI regions on one take, sorted by `(start, id)`,
+/// kept up to date while [`rehome`] runs so each event costs a short scan
+/// instead of a walk over the take.
+struct Windows {
+    /// `(start, id, end)`.
+    sorted: Vec<(Tick, EventId, Tick)>,
+    /// Each region's `(start, end)`.
+    by_id: BTreeMap<EventId, (Tick, Tick)>,
+    /// The longest window: no window starting before `t - longest` can
+    /// reach `t`.
+    longest: Tick,
+}
+
+impl Windows {
+    /// The take's windows, from the document's region index.
+    fn of(d: &Document, loc: &EventLoc) -> Windows {
+        let mut w = Windows {
+            sorted: Vec::new(),
+            by_id: BTreeMap::new(),
+            longest: Tick::ZERO,
+        };
+        for id in d.regions_on(loc.seq, loc.lane, loc.take) {
+            if let Some((s, x)) = d.event(id).ok().and_then(|(e, _)| window(e)) {
+                w.sorted.push((s, id, x));
+                w.by_id.insert(id, (s, x));
+                w.longest = w.longest.max(x - s);
+            }
+        }
+        w.sorted.sort();
+        w
+    }
+
+    /// The windows that may reach `[a, b)`: starting before `b`, from
+    /// the latest start back to `a - longest`.
+    fn near(&self, a: Tick, b: Tick) -> impl Iterator<Item = &(Tick, EventId, Tick)> {
+        let hi = self.sorted.partition_point(|w| w.0 < b);
+        let floor = Tick(a.0.saturating_sub(self.longest.0));
+        self.sorted
+            .get(..hi)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .take_while(move |w| w.0 >= floor)
+    }
+
+    /// Region `id`'s window.
+    fn get(&self, id: EventId) -> Option<(Tick, Tick)> {
+        self.by_id.get(&id).copied()
+    }
+
+    /// [`owner_at`] over these windows: the latest start wins, then the
+    /// higher id.
+    fn at(&self, tick: Tick) -> Option<EventId> {
+        self.near(tick, tick + Tick(1))
+            .filter(|w| tick < w.2)
+            .map(|w| (w.0, w.1))
+            .max()
+            .map(|(_, id)| id)
+    }
+
+    /// Whether `[a, b)` overlaps a window other than `except`'s. An empty
+    /// range overlaps nothing.
+    fn overlaps_other(&self, except: EventId, a: Tick, b: Tick) -> bool {
+        a < b && self.near(a, b).any(|w| w.1 != except && a < w.2)
+    }
+
+    /// Records region `id`'s new (or first) window.
+    fn set(&mut self, id: EventId, start: Tick, end: Tick) {
+        if let Some((s, _)) = self.by_id.insert(id, (start, end)) {
+            let old = self.sorted.partition_point(|w| (w.0, w.1) < (s, id));
+            if self.sorted.get(old).is_some_and(|w| w.1 == id) {
+                self.sorted.remove(old);
+            }
+        }
+        let at = self.sorted.partition_point(|w| (w.0, w.1) < (start, id));
+        self.sorted.insert(at, (start, id, end));
+        self.longest = self.longest.max(end - start);
+    }
+}
+
+/// Sets region `rid`'s window to `[start, end)`.
+fn set_window(d: &mut Document, rid: EventId, start: Tick, end: Tick) -> Result<()> {
+    let mut r = d.event(rid)?.0.clone();
+    if let EventBody::MidiRegion { length, .. } = &mut r.body {
+        *length = end - start;
+    }
+    r.tick = start;
+    check_event_fields(d, &r.spec())?;
+    d.replace_event(r)?;
+    Ok(())
+}
+
+/// Gives event `id` the owner `rid`.
+fn set_owner(d: &mut Document, id: EventId, rid: EventId) -> Result<()> {
+    let mut e = d.event(id)?.0.clone();
+    if e.region != Some(rid) {
+        e.region = Some(rid);
+        d.replace_event(e)?;
+    }
+    Ok(())
+}
+
+/// Re-homes the ownable events of `ids` after an insert or a tick or
+/// length change (MIDI regions spec, "moving notes"), in tick order:
+/// 1. an event whose owner's window still holds its tick stays;
+/// 2. else one that lands in a region on its take ([`owner_at`]) joins it;
+/// 3. else its own region grows to `[bar_floor(tick), bar_ceil(end))`,
+///    unless the growth would overlap another region;
+/// 4. else a new region `[bar_floor(tick), bar_ceil(max(end, tick + 1)))`
+///    named after the track takes it.
+///
+/// In 1 and 2 a note ending past its region's end grows that end to the
+/// bar line when the growth overlaps no other region; otherwise playback
+/// cuts it. Events whose owner is itself in `ids` are carried with their
+/// region and are skipped.
+pub(crate) fn rehome(d: &mut Document, ids: &[EventId], r: &mut Report) -> Result<()> {
+    let carried: BTreeSet<EventId> = ids.iter().copied().collect();
+    let mut order: Vec<(Tick, EventId)> = Vec::with_capacity(ids.len());
+    for id in &carried {
+        let e = d.event(*id)?.0;
+        if !ownable(&e.body) || e.region.is_some_and(|o| carried.contains(&o)) {
+            continue;
+        }
+        order.push((e.tick, *id));
+    }
+    order.sort();
+    let mut takes: BTreeMap<(SeqId, LaneId, TakeId), Windows> = BTreeMap::new();
+    for (_, id) in order {
+        let loc = d.locate(id)?;
+        let windows = takes
+            .entry((loc.seq, loc.lane, loc.take))
+            .or_insert_with(|| Windows::of(d, &loc));
+        rehome_one(d, id, windows, r)?;
+    }
+    Ok(())
+}
+
+fn rehome_one(d: &mut Document, id: EventId, windows: &mut Windows, r: &mut Report) -> Result<()> {
+    let (e, loc) = d.event(id)?;
+    let tick = e.tick;
+    let end = span(e).1.max(tick);
+    let reach = end.max(tick + Tick(1));
+    let own = e.region.filter(|_| check_owner(d, id).is_ok());
+    let meter = d.sequence(loc.seq)?.meter.clone();
+    let own_window = own.and_then(|o| windows.get(o));
+    // Steps 1 and 2: a region on the take holds the tick.
+    let home = match (own, own_window) {
+        (Some(o), Some((s, x))) if s <= tick && tick < x => Some(o),
+        _ => windows.at(tick),
+    };
+    if let Some(h) = home {
+        if let Some((s, x)) = windows.get(h) {
+            let grown = bar_ceil(&meter, end);
+            if end > x && !windows.overlaps_other(h, x, grown) {
+                set_window(d, h, s, grown)?;
+                windows.set(h, s, grown);
+            }
+        }
+        return set_owner(d, id, h);
+    }
+    // Step 3: its own region grows to the bar lines.
+    if let (Some(o), Some((s, x))) = (own, own_window) {
+        let start = s.min(bar_floor(&meter, tick));
+        let stop = x.max(bar_ceil(&meter, reach));
+        if !windows.overlaps_other(o, start, s) && !windows.overlaps_other(o, x, stop) {
+            windows.set(o, start, stop);
+            return set_window(d, o, start, stop);
+        }
+    }
+    // Step 4: a new whole-bar region.
+    let (start, stop) = (bar_floor(&meter, tick), bar_ceil(&meter, reach));
+    let rid = new_region_for(d, loc.seq, loc.lane, loc.take, start, stop, r)?;
+    windows.set(rid, start, stop);
+    set_owner(d, id, rid)
 }

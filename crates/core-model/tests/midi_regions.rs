@@ -337,6 +337,19 @@ fn has_loose_turns_false_once_everything_is_owned() {
             events: vec![EventSpec::new(Tick(0), EventBody::note(60, 100, Tick(10)))],
         }),
     );
+    // A drawn note joins a region (the drawing rule).
+    assert!(!has_loose(&note, SeqId(0)), "a drawn note is owned");
+    // Without its owner, as in an unmigrated song, it is loose.
+    let mut repr = core_model::document::DocumentRepr::from(note.clone());
+    for t in repr.sequences[0].lanes[0].takes.iter_mut() {
+        let keys: Vec<_> = t.events.keys().copied().collect();
+        for k in keys {
+            if let Some(e) = t.events.get_mut(&k) {
+                e.region = None;
+            }
+        }
+    }
+    let note = Document::from_parts(repr).unwrap();
     assert!(has_loose(&note, SeqId(0)));
     assert!(
         !has_loose(&note, SeqId(99)),

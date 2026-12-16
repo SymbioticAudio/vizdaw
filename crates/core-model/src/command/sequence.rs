@@ -3,7 +3,7 @@
 use super::Report;
 use crate::document::Document;
 use crate::error::{ModelError, Result};
-use crate::ids::{AnyId, SeqId};
+use crate::ids::{AnyId, EventId, SeqId};
 use crate::lane::{DrumLayout, Lane, Take};
 use crate::meter::MeterMap;
 use crate::rules::references_to;
@@ -149,9 +149,13 @@ pub(crate) fn clone_sequence(
                 nl.active_take = tid;
             }
             let mut events = crate::arc_map::ArcMap::new();
+            let ids: std::collections::BTreeMap<EventId, EventId> =
+                t.events.values().map(|e| (e.id, c.alloc_event())).collect();
             for e in t.events.values() {
                 let mut ne = e.clone();
-                ne.id = c.alloc_event();
+                ne.id = ids.get(&e.id).copied().unwrap_or(e.id);
+                // Owned events follow their region's copy.
+                ne.region = e.region.and_then(|o| ids.get(&o).copied());
                 events.insert(ne.key(), ne);
             }
             takes.push_back(Take {

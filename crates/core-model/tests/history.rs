@@ -272,7 +272,8 @@ fn selection_changes_are_not_undo_steps_and_modify_again_replays() {
     )
     .unwrap();
     assert_eq!(h.undo_depth(), depth);
-    assert_eq!(h.selection().events.len(), 1);
+    // The note and the MIDI region it was drawn into.
+    assert_eq!(h.selection().events.len(), 2);
     let up = Modify::Transpose(Transpose::Interval { semitones: 1 });
     h.execute(
         &Command::SelectAndModify {
@@ -416,7 +417,8 @@ fn amend_merges_into_the_present_step_only() {
             .unwrap()
             .events
             .len(),
-        2
+        3,
+        "two notes and the MIDI region they were drawn into"
     );
     h.undo().unwrap();
     assert_eq!(

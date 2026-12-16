@@ -163,10 +163,23 @@ fn every_kind_round_trips_through_a_row() {
         .unwrap()
         .events
         .values()
+        .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
         .map(|e| e.spec())
         .collect();
     let s = Session::from_document(doc).unwrap();
-    let rows = s.lane_events(seq.0, lane.0).unwrap().events;
+    // The MIDI region the events were drawn into has its own row (Task 8
+    // pins region rows); compare the rest.
+    let all = s.lane_events(seq.0, lane.0).unwrap().events;
+    assert_eq!(
+        all.iter()
+            .filter(|r| r.kind == EventKindRow::MidiRegion)
+            .count(),
+        1
+    );
+    let rows: Vec<_> = all
+        .into_iter()
+        .filter(|r| r.kind != EventKindRow::MidiRegion)
+        .collect();
     assert_eq!(rows.len(), 11);
     let kinds: Vec<EventKindRow> = rows.iter().map(|r| r.kind).collect();
     assert_eq!(
@@ -278,7 +291,9 @@ fn lane_events_of_100_000_events_is_fast() {
     let start = Instant::now();
     let lane = s.lane_events(seq.0, lane.0).unwrap();
     let took = start.elapsed();
-    assert_eq!(lane.events.len(), 100_000);
+    // The notes and the 3 125 whole-bar MIDI regions they were drawn into
+    // (they reach tick 12 500 beats, bar 3 125).
+    assert_eq!(lane.events.len(), 100_000 + 3_125);
     let bound_ms = if cfg!(debug_assertions) { 1_000 } else { 50 };
     assert!(
         took.as_millis() < bound_ms,
@@ -457,10 +472,23 @@ fn the_other_variants_round_trip_too() {
         .unwrap()
         .events
         .values()
+        .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
         .map(|e| e.spec())
         .collect();
     let s = Session::from_document(doc).unwrap();
-    let rows = s.lane_events(seq.0, lane.0).unwrap().events;
+    // The MIDI region the events were drawn into has its own row (Task 8
+    // pins region rows); compare the rest.
+    let all = s.lane_events(seq.0, lane.0).unwrap().events;
+    assert_eq!(
+        all.iter()
+            .filter(|r| r.kind == EventKindRow::MidiRegion)
+            .count(),
+        1
+    );
+    let rows: Vec<_> = all
+        .into_iter()
+        .filter(|r| r.kind != EventKindRow::MidiRegion)
+        .collect();
     assert_eq!(rows.len(), originals.len());
     for (row, original) in rows.iter().zip(&originals) {
         assert_eq!(&spec(row).unwrap(), original, "{:?}", row.kind);

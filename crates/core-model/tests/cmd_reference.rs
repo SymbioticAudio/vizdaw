@@ -143,15 +143,15 @@ fn re_point_refuses_cycles() {
         Command::Sequence(SequenceCmd::New { name: "x".into() }),
     )
     .unwrap();
-    let d = insert_ref(&d, 0, 0, 0, 1).unwrap(); // ev2: song -> verse
-    let d = insert_ref(&d, 1, 1, 4, 2).unwrap(); // ev3: verse -> fill
-    let d = insert_ref(&d, 2, 2, 0, 3).unwrap(); // ev4: fill -> x
+    let d = insert_ref(&d, 0, 0, 0, 1).unwrap(); // ev3: song -> verse
+    let d = insert_ref(&d, 1, 1, 4, 2).unwrap(); // ev4: verse -> fill
+    let d = insert_ref(&d, 2, 2, 0, 3).unwrap(); // ev5: fill -> x
     assert_eq!(find_cycle(&d), None);
     // fill -> song would close song -> verse -> fill -> song.
     let err = run(
         &d,
         rc(ReferenceCmd::RePoint {
-            event: EventId(4),
+            event: EventId(5),
             target: SeqId(0),
         }),
     )
@@ -166,7 +166,7 @@ fn re_point_refuses_cycles() {
     let err = run(
         &d,
         rc(ReferenceCmd::RePoint {
-            event: EventId(4),
+            event: EventId(5),
             target: SeqId(2),
         }),
     )
@@ -186,12 +186,12 @@ fn re_point_refuses_cycles() {
     let ok = run(
         &d,
         rc(ReferenceCmd::RePoint {
-            event: EventId(2),
+            event: EventId(3),
             target: SeqId(3),
         }),
     )
     .unwrap();
-    assert_eq!(users_of(&ok, SeqId(3)), vec![EventId(2), EventId(4)]);
+    assert_eq!(users_of(&ok, SeqId(3)), vec![EventId(3), EventId(5)]);
     assert!(matches!(
         run(
             &d,
@@ -206,10 +206,10 @@ fn re_point_refuses_cycles() {
 
 #[test]
 fn private_copy_versus_flatten() {
-    let d = insert_ref(&base(), 0, 0, 4, 1).unwrap(); // ev2
+    let d = insert_ref(&base(), 0, 0, 4, 1).unwrap(); // ev3 (ev2 is Verse's MIDI region)
     let before = played(&d, 0);
 
-    let a = apply(&d, &rc(ReferenceCmd::MakePrivateCopy { event: EventId(2) })).unwrap();
+    let a = apply(&d, &rc(ReferenceCmd::MakePrivateCopy { event: EventId(3) })).unwrap();
     // The copy and its lanes are reported.
     let copy_lane = a.doc.sequence(SeqId(3)).unwrap().lanes[0].id;
     assert_eq!(
@@ -218,17 +218,17 @@ fn private_copy_versus_flatten() {
     );
     assert_eq!(a.doc.sequence(SeqId(3)).unwrap().name, "Verse (copy)");
     assert_eq!(use_count(&a.doc, SeqId(1)), 0);
-    assert_eq!(users_of(&a.doc, SeqId(3)), vec![EventId(2)]);
+    assert_eq!(users_of(&a.doc, SeqId(3)), vec![EventId(3)]);
     assert_eq!(played(&a.doc, 0), before);
     assert!(validate(&a.doc).is_empty());
 
-    let f = apply(&d, &rc(ReferenceCmd::Flatten { event: EventId(2) })).unwrap();
+    let f = apply(&d, &rc(ReferenceCmd::Flatten { event: EventId(3) })).unwrap();
     assert_eq!(use_count(&f.doc, SeqId(1)), 0);
-    assert!(f.doc.event(EventId(2)).is_err());
-    assert_eq!(f.report.removed, vec![AnyId::Event(EventId(2))]);
+    assert!(f.doc.event(EventId(3)).is_err());
+    assert_eq!(f.report.removed, vec![AnyId::Event(EventId(3))]);
     assert_eq!(played(&f.doc, 0), before);
     // Inlined notes carry the inner lane's destination explicitly.
-    let (e, loc) = f.doc.event(EventId(3)).unwrap();
+    let (e, loc) = f.doc.event(EventId(4)).unwrap();
     assert_eq!(
         (e.tick, e.dest, loc.lane),
         (Tick(4 * Q), Some(DestId(1)), LaneId(0))
@@ -252,7 +252,7 @@ fn flatten_applies_length_loop_and_transpose() {
     )
     .unwrap();
     let before = played(&d, 0);
-    let f = run(&d, rc(ReferenceCmd::Flatten { event: EventId(2) })).unwrap();
+    let f = run(&d, rc(ReferenceCmd::Flatten { event: EventId(3) })).unwrap();
     assert_eq!(played(&f, 0), before);
     let pitches: Vec<(Tick, EventBody)> = f
         .lane(SeqId(0), LaneId(0))
@@ -333,7 +333,7 @@ fn set_params_validates() {
     let d2 = run(
         &d,
         rc(ReferenceCmd::SetParams {
-            event: EventId(2),
+            event: EventId(3),
             length: Some(Tick(Q * 8)),
             loop_count: LoopCount::Fill,
             transpose: -5,
@@ -345,7 +345,7 @@ fn set_params_validates() {
         run(
             &d,
             rc(ReferenceCmd::SetParams {
-                event: EventId(2),
+                event: EventId(3),
                 length: None,
                 loop_count: LoopCount::Count(0),
                 transpose: 0
@@ -415,7 +415,7 @@ fn make_reference_from_selection_multi_lane_rounded() {
     assert_eq!(new.length, SeqLength::Locked(Tick(4 * Q)));
     assert_eq!(new.lanes[0].midi_dest, Some(DestId(0)));
     // The moved notes keep their ids and sit at beat 1 of the new sequence.
-    let (e, loc) = a.doc.event(EventId(3)).unwrap();
+    let (e, loc) = a.doc.event(EventId(4)).unwrap();
     assert_eq!((e.tick, loc.seq), (Tick(Q), SeqId(3)));
     assert_eq!(users_of(&a.doc, SeqId(3)).len(), 1);
     assert_eq!(played(&a.doc, 0), before);
@@ -534,7 +534,14 @@ fn from_range_equals_from_selection_over_the_same_notes() {
     .unwrap();
     assert_eq!(by_range.doc, by_selection.doc);
     assert_eq!(by_range.report.moved, by_selection.report.moved);
-    assert_eq!(by_range.report.moved.len(), 2);
+    // The two notes and the MIDI region each sits in (ev7 and ev13 start
+    // the range's bar; Task 23 settles how regions travel).
+    let mut moved = by_range.report.moved.clone();
+    moved.sort();
+    assert_eq!(
+        moved,
+        [4, 7, 10, 13].map(|i| AnyId::Event(EventId(i))).to_vec()
+    );
     // Each new track is a copy of its source (spec §12 C4).
     assert_eq!(
         by_range.report.copied,
@@ -594,7 +601,7 @@ fn flattening_a_span_longer_than_its_events_keeps_the_length() {
     )
     .unwrap();
     assert_eq!(seq_length(&d, SeqId(0)).unwrap(), Tick(8 * Q));
-    let a = apply(&d, &rc(ReferenceCmd::Flatten { event: EventId(2) })).unwrap();
+    let a = apply(&d, &rc(ReferenceCmd::Flatten { event: EventId(3) })).unwrap();
     assert_eq!(
         a.doc.sequence(SeqId(0)).unwrap().length,
         SeqLength::Locked(Tick(8 * Q))
@@ -607,7 +614,7 @@ fn flattening_unresolved_events_warns() {
     // Verse's lane has a destination; Fill's does not.
     let d = insert(&base(), 2, 2, vec![note(0, 70)]);
     let d = insert_ref(&d, 0, 0, 0, 2).unwrap();
-    let a = apply(&d, &rc(ReferenceCmd::Flatten { event: EventId(3) })).unwrap();
+    let a = apply(&d, &rc(ReferenceCmd::Flatten { event: EventId(5) })).unwrap();
     assert!(
         a.report
             .warnings
@@ -645,10 +652,10 @@ fn lane_events(d: &Document, seq: u64, lane: u64) -> Vec<(Tick, bool, EventBody)
 fn flattening_a_muted_reference_inlines_muted_events() {
     let mut r = EventSpec::new(Tick(0), EventBody::reference(SeqId(1)));
     r.mute = true;
-    let d = insert(&base(), 0, 0, vec![r]); // ev2
+    let d = insert(&base(), 0, 0, vec![r]); // ev3
     let before = played(&d, 0);
     assert!(before.is_empty());
-    let f = run(&d, rc(ReferenceCmd::Flatten { event: EventId(2) })).unwrap();
+    let f = run(&d, rc(ReferenceCmd::Flatten { event: EventId(3) })).unwrap();
     assert_eq!(played(&f, 0), before);
     let ev = lane_events(&f, 0, 0);
     assert_eq!(ev.len(), 2);
@@ -667,11 +674,11 @@ fn flattening_a_two_level_nested_reference() {
         }),
     )
     .unwrap();
-    let d = insert(&d, 2, 2, vec![note(0, 70)]); // ev2
-    let d = insert_ref(&d, 1, 1, 2, 2).unwrap(); // ev3
-    let d = insert_ref(&d, 0, 0, 4, 1).unwrap(); // ev4
+    let d = insert(&d, 2, 2, vec![note(0, 70)]); // ev3, its region ev4
+    let d = insert_ref(&d, 1, 1, 2, 2).unwrap(); // ev5
+    let d = insert_ref(&d, 0, 0, 4, 1).unwrap(); // ev6
     let before = played(&d, 0);
-    let f = run(&d, rc(ReferenceCmd::Flatten { event: EventId(4) })).unwrap();
+    let f = run(&d, rc(ReferenceCmd::Flatten { event: EventId(6) })).unwrap();
     assert_eq!(played(&f, 0), before);
     let ev: Vec<(Tick, u8)> = lane_events(&f, 0, 0)
         .into_iter()
@@ -780,7 +787,7 @@ fn make_reference_from_selection_keeps_lane_properties() {
     .unwrap();
     let cc = EventSpec::new(Tick(5 * Q), EventBody::Cc { index: 1, value: 9 });
     let d = insert(&d, 0, 3, vec![cc]);
-    let cc_id = EventId(8);
+    let cc_id = EventId(15);
     assert!(matches!(
         d.event(cc_id).unwrap().0.body,
         EventBody::Cc { .. }
@@ -816,9 +823,10 @@ fn make_reference_from_selection_keeps_lane_properties() {
         assert!(a.report.created.contains(&AnyId::Lane(l.id)));
         assert!(a.report.created.contains(&AnyId::Take(l.active_take)));
     }
-    // Notes at beat 5: ev3 on lane0, ev6 on lane3.
-    assert!(a.report.moved.contains(&AnyId::Event(EventId(3))));
-    assert!(a.report.moved.contains(&AnyId::Event(EventId(6))));
+    // Notes at beat 5: ev4 on lane0, ev10 on lane3 (each take's notes
+    // are followed by their MIDI regions).
+    assert!(a.report.moved.contains(&AnyId::Event(EventId(4))));
+    assert!(a.report.moved.contains(&AnyId::Event(EventId(10))));
     assert!(!a.report.moved.contains(&AnyId::Event(cc_id)));
     assert!(validate(&a.doc).is_empty(), "{:?}", validate(&a.doc));
 }

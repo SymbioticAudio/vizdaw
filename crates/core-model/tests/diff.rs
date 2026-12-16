@@ -161,7 +161,12 @@ fn a_removed_track_says_what_it_held() {
     );
     assert_eq!(
         describe(&d, &gone),
-        vec![item("Track 2, Lead Vox", "deleted, with 4 notes")]
+        // The "1 event" is the MIDI region the notes were drawn into (the
+        // approval diff learns to name regions in Task 17).
+        vec![item(
+            "Track 2, Lead Vox",
+            "deleted, with 4 notes and 1 event"
+        )]
     );
     // An empty track says only "deleted"; regions and notes both named.
     let empty = run(
@@ -188,7 +193,11 @@ fn a_removed_track_says_what_it_held() {
     assert_eq!(
         describe(&both, &gone),
         vec![
-            item("Track 1, Kick", "deleted, with 2 regions and 1 note"),
+            // The "1 event" is the note's MIDI region (named in Task 17).
+            item(
+                "Track 1, Kick",
+                "deleted, with 2 regions and 1 note and 1 event",
+            ),
             item("Strip Audio 1", "deleted"),
         ]
     );
@@ -289,7 +298,12 @@ fn changed_event_counts_are_listed() {
     );
     let vox = lane_id(&d, "Lead Vox");
     let d = notes(&song(), vox.0, 340);
-    let ids: Vec<_> = d.all_events().take(4).map(|(_, e)| e.id).collect();
+    let ids: Vec<_> = d
+        .all_events()
+        .filter(|(_, e)| matches!(e.body, EventBody::Note { .. }))
+        .take(4)
+        .map(|(_, e)| e.id)
+        .collect();
     let fewer = run(&d, Command::Event(EventCmd::Delete { events: ids }));
     assert_eq!(
         describe(&d, &fewer),
@@ -473,13 +487,17 @@ fn items_know_co_producers_things() {
     let filled = notes(&d, bass.0, 4);
     assert_eq!(
         describe(&filled, &remove(&filled, bass)),
-        vec![item("Track 3, Bass (Co-Producer)", "deleted, with 4 notes")]
+        // The "1 event" is the notes' MIDI region (named in Task 17).
+        vec![item(
+            "Track 3, Bass (Co-Producer)",
+            "deleted, with 4 notes and 1 event"
+        )]
     );
     // A falling count takes the composer's work away; a rising one does not.
     let twelve = notes(&d, bass.0, 12);
     let ids: Vec<_> = twelve
         .all_events()
-        .filter(|(loc, _)| loc.lane == bass)
+        .filter(|(loc, e)| loc.lane == bass && matches!(e.body, EventBody::Note { .. }))
         .take(2)
         .map(|(_, e)| e.id)
         .collect();
@@ -539,7 +557,7 @@ fn an_own_tracks_changed_notes_are_its_own() {
     let d = notes(&d, bass.0, 4);
     let ids: Vec<_> = d
         .all_events()
-        .filter(|(loc, _)| loc.lane == bass)
+        .filter(|(loc, e)| loc.lane == bass && matches!(e.body, EventBody::Note { .. }))
         .map(|(_, e)| e.id)
         .collect();
     assert_eq!(ids.len(), 4);
@@ -704,6 +722,7 @@ fn bass_notes(d: &Document) -> Vec<core_model::ids::EventId> {
         .unwrap()
         .events
         .values()
+        .filter(|e| matches!(e.body, EventBody::Note { .. }))
         .map(|e| e.id)
         .collect()
 }

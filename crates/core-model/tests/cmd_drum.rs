@@ -625,9 +625,22 @@ proptest! {
                 let pitch = if row == 0 { 36 } else { 38 };
                 let before: Vec<i64> = row_notes(&kit(), pitch).iter().map(|n| n.0).collect();
                 let after: Vec<i64> = row_notes(h.doc(), pitch).iter().map(|n| n.0).collect();
-                prop_assert_eq!(after.len(), before.len() + report.created.len());
+                // The created notes; the rest are the MIDI regions they
+                // were drawn into.
+                let notes = report
+                    .created
+                    .iter()
+                    .filter(|id| match id {
+                        core_model::ids::AnyId::Event(e) => h
+                            .doc()
+                            .event(*e)
+                            .is_ok_and(|(x, _)| matches!(x.body, EventBody::Note { .. })),
+                        _ => false,
+                    })
+                    .count();
+                prop_assert_eq!(after.len(), before.len() + notes);
                 let added: Vec<i64> = after.iter().copied().filter(|t| !before.contains(t)).collect();
-                prop_assert_eq!(added.len(), report.created.len(), "distinct new ticks");
+                prop_assert_eq!(added.len(), notes, "distinct new ticks");
                 for a in &added {
                     prop_assert!(
                         !before.iter().any(|b| b >= a && *b < a.saturating_add(window)),

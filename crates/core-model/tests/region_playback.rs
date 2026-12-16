@@ -3,10 +3,10 @@
 //! sounding at its end is cut there, a muted region plays nothing, and a
 //! loop repeats the window.
 
-use core_model::command::{Command, EventCmd, LaneCmd, SequenceCmd, apply};
+use core_model::command::{Command, LaneCmd, SequenceCmd, apply};
 use core_model::document::{Document, DocumentRepr};
 use core_model::event::{EventBody, EventSpec, LoopCount};
-use core_model::ids::{AnyId, EventId, LaneId, SeqId};
+use core_model::ids::{EventId, LaneId, SeqId};
 use core_model::lane::QuantizeSpec;
 use core_model::query::{ResolvedEvent, event_end, flatten, seq_length};
 use core_model::selection::ViewFilter;
@@ -26,31 +26,28 @@ fn song() -> Document {
     )
 }
 
-/// `specs` inserted on lane 0's active take; the new ids in spec order.
+/// `specs` placed on lane 0's active take as they are, loose, with new
+/// ids in spec order. This edits the document's parts: an Insert command
+/// would apply the drawing rule (Task 4), and these tests set the regions
+/// and owners themselves.
 fn insert(d: &Document, specs: Vec<EventSpec>) -> (Document, Vec<EventId>) {
-    let a = apply(
-        d,
-        &Command::Event(EventCmd::Insert {
-            seq: SeqId(0),
-            lane: LaneId(0),
-            events: specs,
-        }),
-    )
-    .unwrap();
-    let ids = a
-        .report
-        .created
-        .iter()
-        .filter_map(|id| match id {
-            AnyId::Event(e) => Some(*e),
-            _ => None,
-        })
-        .collect();
-    (a.doc, ids)
+    let mut repr = DocumentRepr::from(d.clone());
+    let mut ids = Vec::with_capacity(specs.len());
+    let lane = &mut repr.sequences[0].lanes[0];
+    let active = lane.active_take;
+    let take = lane.takes.iter_mut().find(|t| t.id == active).unwrap();
+    for spec in specs {
+        let id = EventId(repr.counters.event);
+        repr.counters.event += 1;
+        let e = spec.with_id(id);
+        take.events.insert(e.key(), e);
+        ids.push(id);
+    }
+    (Document::from_parts(repr).unwrap(), ids)
 }
 
-/// `d` with `region` made the owner of `events` (no command sets owners
-/// yet, so this edits the document's parts).
+/// `d` with `region` made the owner of `events` (this edits the
+/// document's parts).
 fn own(d: &Document, region: EventId, events: &[EventId]) -> Document {
     let mut repr = DocumentRepr::from(d.clone());
     for s in &mut repr.sequences {

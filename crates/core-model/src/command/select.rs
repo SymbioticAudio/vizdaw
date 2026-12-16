@@ -1,10 +1,12 @@
 //! Select-and-modify.
 
+use super::event::{rehome_changed, spans};
 use super::{Context, Report};
 use crate::document::Document;
 use crate::error::Result;
 use crate::event::EventBody;
 use crate::ids::{AnyId, EventId, LaneId, SeqId};
+use crate::midi_region::rehome;
 use crate::modify::{Modify, apply_modify};
 use crate::rule::{Rule, SelectMode, events_matching, filter_events};
 use crate::selection::Selection;
@@ -62,14 +64,20 @@ pub(crate) fn apply(
             let mut copies = Vec::with_capacity(targets.len());
             for id in &targets {
                 let (ev, loc) = d.event(*id)?;
+                let owner = ev.region;
                 let spec = ev.spec();
                 let new_id = d.counters_mut().alloc_event();
-                d.insert_event(loc.seq, loc.lane, Some(loc.take), spec.with_id(new_id))?;
+                // A copy beside its source shares its region.
+                let mut copy = spec.with_id(new_id);
+                copy.region = owner;
+                d.insert_event(loc.seq, loc.lane, Some(loc.take), copy)?;
                 r.created.push(AnyId::Event(new_id));
                 copies.push(new_id);
             }
             targets = copies;
         }
+        let before = spans(d, &targets)?;
+        let made = r.created.len();
         targets = match m {
             // A tempo line changes no event: the selection stays what it
             // was, not every event under the line (final review Minor 2).
@@ -81,6 +89,20 @@ pub(crate) fn apply(
             Modify::Line(c) => crate::strip::apply_line(d, &base.lanes, &targets, c, r)?,
             _ => apply_modify(d, &targets, m, r)?,
         };
+        // The ownership rule: moved or lengthened events, and events the
+        // modify made, find their region.
+        rehome_changed(d, &before, r)?;
+        let new: Vec<EventId> = r
+            .created
+            .get(made..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|id| match id {
+                AnyId::Event(e) if d.event(*e).is_ok_and(|(x, _)| x.region.is_none()) => Some(*e),
+                _ => None,
+            })
+            .collect();
+        rehome(d, &new, r)?;
     }
     Ok(Selection {
         time_range: base.time_range,
