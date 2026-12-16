@@ -2164,3 +2164,29 @@ fn a_vca_key_with_no_mixer_shown_says_so(cx: &mut TestAppContext) {
     assert_eq!(status(&mut s).as_deref(), Some(NO_MIXER_SHOWN));
     assert!(s.mixer_calls().is_empty());
 }
+
+/// Design point 2: "Add VCA" sits after Add Bus and runs New VCA from
+/// Selection (`mixer.new_vca`): the selected strips, or none.
+#[gpui::test]
+fn add_vca_sits_after_add_bus_and_makes_a_vca(cx: &mut TestAppContext) {
+    use vizdaw_gpui::mixer_bar_menus::ADD_VCA;
+    let mut s = setup(cx, fake());
+    let x = |s: &mut Setup, label: &str| s.element("button", label).bounds.origin.x;
+    let (bus, vca, track) = (
+        x(&mut s, ADD_BUS),
+        x(&mut s, ADD_VCA),
+        x(&mut s, "Add Track"),
+    );
+    assert!(bus < vca && vca < track, "{bus:?} {vca:?} {track:?}");
+    s.click("button", ADD_VCA);
+    assert_eq!(
+        s.mixer_calls().last(),
+        Some(&("mixer.new_vca".to_owned(), "[]".to_owned())),
+        "none selected: an empty VCA"
+    );
+    s.click("text", "Audio 1");
+    s.click("button", ADD_VCA);
+    let (id, args) = s.mixer_calls().last().unwrap().clone();
+    assert_eq!(id, "mixer.new_vca");
+    assert!(args.contains("\"5\""), "{args}");
+}

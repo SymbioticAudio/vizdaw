@@ -1,5 +1,5 @@
 //! The mixer's bar (Swift `MixerBar`, `S/MixerView.swift:133-188`): the
-//! load, "Add Bus", the "Add Track" menu (New Audio, Instrument and MIDI
+//! load, "Add Bus", "Add VCA" (New VCA from Selection), the "Add Track" menu (New Audio, Instrument and MIDI
 //! Track, each its track command; disabled with no sequence), and the
 //! "Instruments" menu: "New Plugin Instrument…" opens the instrument
 //! browser for a new instrument, then one item per destination opens it
@@ -32,6 +32,10 @@ pub const ADD_TRACK_HELP: &str = "Add a track";
 pub const NO_SEQUENCE_HELP: &str = "Select a sequence first";
 /// Add Bus's help.
 pub const ADD_BUS_HELP: &str = "Add a bus";
+/// The Add VCA button (mixer channel menu slice, design point 2).
+pub const ADD_VCA: &str = "Add VCA";
+/// Add VCA's help.
+pub const ADD_VCA_HELP: &str = "Add a VCA of the selected strips";
 
 /// A menu of the bar, while open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +60,7 @@ pub fn destination_item(d: &DestRow) -> String {
     format!("{}: {plays} \u{2192} Plugin\u{2026}", d.name)
 }
 
-/// The bar: the load, then Add Bus, Add Track and Instruments.
+/// The bar: the load, then Add Bus, Add VCA, Add Track and Instruments.
 pub(crate) fn bar(
     view: &Entity<MixerView>,
     load: &str,
@@ -86,6 +90,14 @@ pub(crate) fn bar(
         adding.with(cx, |m, d| m.add_bus(d));
     });
     let add_bus = crate::sheet_host::with_help(add_bus, ADD_BUS_HELP);
+
+    // New VCA from Selection: the selected strips, or an empty VCA.
+    let add_vca = button("mixer-add-vca", ADD_VCA, None, false, true, scope).on_click(
+        move |_, window, cx| {
+            window.dispatch_action(Box::new(RunCommand::new("mixer.new_vca")), cx);
+        },
+    );
+    let add_vca = crate::sheet_host::with_help(add_vca, ADD_VCA_HELP);
 
     let weak = view.downgrade();
     let add_track = button(
@@ -170,6 +182,7 @@ pub(crate) fn bar(
                 .child(scope.control("text", load, true)),
         )
         .child(add_bus)
+        .child(add_vca)
         .child(add_track)
         .child(instruments)
         .into_any_element()
