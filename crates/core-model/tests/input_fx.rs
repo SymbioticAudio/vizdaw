@@ -260,7 +260,7 @@ fn files_write_a_chain_only_when_set_and_read_it_back() {
         ])
     );
     assert_eq!(from_json(&text).unwrap(), d2);
-    assert_eq!(VERSION, 15);
+    assert_eq!(VERSION, 16);
 }
 
 /// Ruling 18: a version-4 project opens with empty chains; the step is the
@@ -396,7 +396,7 @@ fn a_lane_writes_acts_on_only_when_playback_and_reads_it_back() {
     let d2 = apply(&d, &cmd).unwrap().doc;
     let text = to_json(&d2).unwrap();
     assert_eq!(lane_json(&text)["acts_on"], json!("playback"));
-    assert!(text.contains("\"version\": 15"));
+    assert!(text.contains("\"version\": 16"));
     let back = from_json(&text).unwrap();
     assert_eq!(back, d2);
     assert_eq!(

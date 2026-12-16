@@ -1,0 +1,414 @@
+//! Format version 16 (MIDI regions plan Task 2): an older song's loose MIDI
+//! events are grouped into MIDI regions when it opens.
+
+use core_model::ModelError;
+use core_model::automation::AutomationTarget;
+use core_model::command::{AudioCmd, Command, EventCmd, LaneCmd, MediaCmd, SequenceCmd, apply};
+use core_model::document::Document;
+use core_model::event::{Event, EventBody, EventSpec, LoopCount};
+use core_model::file::{VERSION, from_json, migrate_v15_to_v16, to_json};
+use core_model::ids::{EventId, LaneId, MediaId, SeqId, TakeId};
+use core_model::lane::Take;
+use core_model::midi_region::ownable;
+use core_model::time::{PPQ, Tick};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+const BAR: i64 = 4 * PPQ;
+
+fn run(d: &Document, c: Command) -> Document {
+    apply(d, &c).unwrap().doc
+}
+
+/// A song with one lane named `name` and no events.
+fn song(name: &str) -> Document {
+    let d = run(
+        &Document::new(),
+        Command::Sequence(SequenceCmd::New { name: "S".into() }),
+    );
+    run(
+        &d,
+        Command::Lane(LaneCmd::Rename {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            name: name.into(),
+        }),
+    )
+}
+
+/// `events` inserted on lane 0's active take.
+fn insert(d: &Document, events: Vec<EventSpec>) -> Document {
+    run(
+        d,
+        Command::Event(EventCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            events,
+        }),
+    )
+}
+
+fn note(tick: i64, duration: i64) -> EventSpec {
+    EventSpec::new(Tick(tick), EventBody::note(60, 1, Tick(duration)))
+}
+
+fn cc(tick: i64) -> EventSpec {
+    EventSpec::new(
+        Tick(tick),
+        EventBody::Cc {
+            index: 7,
+            value: 100,
+        },
+    )
+}
+
+/// `d` saved as a version-15 file (it holds no regions, so it is one).
+fn as_v15(d: &Document) -> String {
+    let mut v: Value = serde_json::from_str(&to_json(d).unwrap()).unwrap();
+    v["version"] = json!(15);
+    v.to_string()
+}
+
+fn takes(d: &Document) -> Vec<Take> {
+    d.sequence(SeqId(0)).unwrap().lanes[0]
+        .takes
+        .iter()
+        .cloned()
+        .collect()
+}
+
+/// A take's MIDI regions as `(id, tick, length, name, loop)`, in tick order.
+fn regions(t: &Take) -> Vec<(EventId, Tick, Tick, Option<String>, LoopCount)> {
+    t.events
+        .values()
+        .filter_map(|e| match &e.body {
+            EventBody::MidiRegion {
+                length,
+                name,
+                loop_count,
+            } => Some((e.id, e.tick, *length, name.clone(), *loop_count)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ids of the events `region` owns on `t`, in take order.
+fn owned_by(t: &Take, region: EventId) -> Vec<EventId> {
+    t.events
+        .values()
+        .filter(|e| e.region == Some(region))
+        .map(|e| e.id)
+        .collect()
+}
+
+/// The non-region events of `t` as `(id, tick)`, in take order.
+fn content(t: &Take) -> Vec<(EventId, Tick)> {
+    t.events
+        .values()
+        .filter(|e| !matches!(e.body, EventBody::MidiRegion { .. }))
+        .map(|e| (e.id, e.tick))
+        .collect()
+}
+
+#[test]
+fn this_build_writes_version_16() {
+    assert_eq!(VERSION, 16);
+}
+
+#[test]
+fn a_v15_song_opens_with_its_notes_in_regions() {
+    let old = insert(
+        &song("Bass"),
+        vec![
+            note(0, PPQ),
+            note(BAR, PPQ),
+            note(8 * BAR, PPQ),
+            note(9 * BAR, PPQ),
+        ],
+    );
+    let d = from_json(&as_v15(&old)).unwrap();
+    let t = &takes(&d)[0];
+    let name = Some("Bass".to_string());
+    let off = LoopCount::Count(1);
+    assert_eq!(
+        regions(t),
+        vec![
+            (EventId(4), Tick(0), Tick(BAR + PPQ), name.clone(), off),
+            (EventId(5), Tick(8 * BAR), Tick(BAR + PPQ), name, off),
+        ]
+    );
+    assert_eq!(owned_by(t, EventId(4)), vec![EventId(0), EventId(1)]);
+    assert_eq!(owned_by(t, EventId(5)), vec![EventId(2), EventId(3)]);
+    // The notes themselves are unchanged.
+    assert_eq!(content(t), content(&takes(&old)[0]));
+    // It saves as version 16 and loads back the same.
+    let text = to_json(&d).unwrap();
+    assert!(text.contains("\"version\": 16"));
+    assert_eq!(from_json(&text).unwrap(), d);
+}
+
+/// Review Focus 1 (region fields; the playback half is Task 3's): a group
+/// that ends on a CC reaches one tick past it, and one that starts on a
+/// pickup starts at the pickup.
+#[test]
+fn migration_keeps_a_trailing_point_and_a_pickup_audible() {
+    let old = insert(
+        &song("Keys"),
+        vec![
+            note(-PPQ, PPQ / 2),
+            note(0, PPQ),
+            cc(2 * PPQ),
+            note(8 * BAR, PPQ),
+            cc(8 * BAR + 3 * PPQ),
+        ],
+    );
+    let d = from_json(&as_v15(&old)).unwrap();
+    let t = &takes(&d)[0];
+    let r = regions(t);
+    assert_eq!(r.len(), 2, "{r:?}");
+    let (first, second) = (&r[0], &r[1]);
+    assert_eq!((first.1, first.2), (Tick(-PPQ), Tick(3 * PPQ + 1)));
+    assert_eq!(
+        (second.1, second.2),
+        (Tick(8 * BAR), Tick(3 * PPQ + 1)),
+        "the region reaches one tick past the trailing CC"
+    );
+    assert_eq!(
+        owned_by(t, first.0),
+        vec![EventId(0), EventId(1), EventId(2)]
+    );
+    assert_eq!(owned_by(t, second.0), vec![EventId(3), EventId(4)]);
+    // Every owned event's tick lies in its region's window.
+    for e in t.events.values() {
+        if let Some(owner) = e.region {
+            let (_, start, length, ..) = r.iter().find(|x| x.0 == owner).unwrap().clone();
+            assert!(start <= e.tick && e.tick < start + length, "{e:?}");
+        }
+    }
+}
+
+/// Review Focus 2 (region fields; the take-switch playback is Task 3's):
+/// every take is grouped, not just the active one, each region owning
+/// only events of its own take.
+#[test]
+fn every_take_is_grouped_and_a_take_switch_plays_its_notes() {
+    let d = insert(&song("Lead"), vec![note(0, PPQ), note(PPQ, PPQ)]);
+    let d = run(
+        &d,
+        Command::Lane(LaneCmd::AddTake {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            name: "Take 2".into(),
+        }),
+    );
+    let d = insert(&d, vec![note(2 * BAR, PPQ), note(12 * BAR, 2 * PPQ)]);
+    let old = run(
+        &d,
+        Command::Lane(LaneCmd::SetActiveTake {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            take: TakeId(0),
+        }),
+    );
+    let new = from_json(&as_v15(&old)).unwrap();
+    let lane = &new.sequence(SeqId(0)).unwrap().lanes[0];
+    assert_eq!(lane.active_take, TakeId(0), "the active take is kept");
+    let ts = takes(&new);
+    assert_eq!(ts.len(), 2);
+    let name = Some("Lead".to_string());
+    let off = LoopCount::Count(1);
+    // Take 1 (active) gets the first new id, take 2 the next ones.
+    assert_eq!(
+        regions(&ts[0]),
+        vec![(EventId(4), Tick(0), Tick(2 * PPQ), name.clone(), off)]
+    );
+    assert_eq!(owned_by(&ts[0], EventId(4)), vec![EventId(0), EventId(1)]);
+    assert_eq!(
+        regions(&ts[1]),
+        vec![
+            (EventId(5), Tick(2 * BAR), Tick(PPQ), name.clone(), off),
+            (EventId(6), Tick(12 * BAR), Tick(2 * PPQ), name, off),
+        ]
+    );
+    assert_eq!(owned_by(&ts[1], EventId(5)), vec![EventId(2)]);
+    assert_eq!(owned_by(&ts[1], EventId(6)), vec![EventId(3)]);
+    for (old_t, new_t) in takes(&old).iter().zip(&ts) {
+        assert_eq!(content(new_t), content(old_t));
+        // No region owns an event of another take.
+        let here: Vec<EventId> = regions(new_t).iter().map(|r| r.0).collect();
+        for e in new_t.events.values() {
+            if let Some(owner) = e.region {
+                assert!(here.contains(&owner), "{e:?}");
+            }
+        }
+    }
+}
+
+fn with_media(d: &Document) -> Document {
+    run(
+        d,
+        Command::Media(MediaCmd::Add {
+            path: "Media/a.caf".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            length_frames: 192_000,
+            content_hash: None,
+            name: None,
+            origin: None,
+        }),
+    )
+}
+
+#[test]
+fn automation_and_audio_regions_stay_unowned() {
+    let d = with_media(&song("Mixed"));
+    let target = AutomationTarget::StripFader(d.mixer().master());
+    let d = insert(
+        &d,
+        vec![
+            note(0, PPQ),
+            EventSpec::new(Tick(PPQ), EventBody::automation(target, 0.5)),
+            EventSpec::new(
+                Tick(PPQ),
+                EventBody::Text {
+                    kind: core_model::event::TextKind::Lyric,
+                    text: "la".into(),
+                },
+            ),
+        ],
+    );
+    let old = run(
+        &d,
+        Command::Audio(AudioCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            tick: Tick(2 * PPQ),
+            media: MediaId(0),
+            source_offset: 0,
+            length: 4800,
+            gain_db: 0.0,
+            fade_in: Default::default(),
+            fade_out: Default::default(),
+        }),
+    );
+    let new = from_json(&as_v15(&old)).unwrap();
+    let t = &takes(&new)[0];
+    let r = regions(t);
+    assert_eq!(r.len(), 1, "{r:?}");
+    // The note and the text event are owned; nothing else is.
+    for e in t.events.values() {
+        let want = ownable(&e.body).then_some(r[0].0);
+        assert_eq!(e.region, want, "{e:?}");
+    }
+    assert_eq!(owned_by(t, r[0].0).len(), 2);
+    assert_eq!((r[0].1, r[0].2), (Tick(0), Tick(PPQ + 1)));
+}
+
+#[test]
+fn a_take_with_no_midi_gets_no_region_and_an_empty_name_none() {
+    // A lane with only automation gains nothing.
+    let d = song("Auto");
+    let target = AutomationTarget::StripFader(d.mixer().master());
+    let old = insert(
+        &d,
+        vec![EventSpec::new(Tick(0), EventBody::automation(target, 0.5))],
+    );
+    let text = as_v15(&old);
+    let new = from_json(&text).unwrap();
+    assert!(regions(&takes(&new)[0]).is_empty());
+    assert_eq!(new.counters().event, old.counters().event);
+
+    // A lane whose name is empty gives regions without a name.
+    let old = insert(&song("X"), vec![note(0, PPQ)]);
+    let mut v: Value = serde_json::from_str(&as_v15(&old)).unwrap();
+    v["document"]["sequences"][0]["lanes"][0]["name"] = json!("");
+    let new = from_json(&v.to_string()).unwrap();
+    let r = regions(&takes(&new)[0]);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].3, None);
+}
+
+#[test]
+fn new_ids_do_not_collide() {
+    let old = insert(&song("Bass"), vec![note(0, PPQ), note(8 * BAR, PPQ)]);
+    assert_eq!(old.counters().event, 2);
+    let d = from_json(&as_v15(&old)).unwrap();
+    let ids: Vec<EventId> = regions(&takes(&d)[0]).iter().map(|r| r.0).collect();
+    assert_eq!(ids, vec![EventId(2), EventId(3)]);
+    assert_eq!(d.counters().event, 4, "past the largest new region id");
+    let after = apply(
+        &d,
+        &Command::Event(EventCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            events: vec![note(20 * BAR, PPQ)],
+        }),
+    )
+    .unwrap();
+    let all: Vec<EventId> = takes(&after.doc)[0].events.values().map(|e| e.id).collect();
+    assert!(all.contains(&EventId(4)), "{all:?}");
+    assert_eq!(all.len(), 5, "every id is distinct: {all:?}");
+}
+
+/// The migration on raw JSON: regions are written in tick order among the
+/// take's events, and the counter moves past them.
+#[test]
+fn the_raw_migration_writes_regions_in_tick_order() {
+    let old = insert(&song("Bass"), vec![note(0, PPQ), note(8 * BAR, PPQ)]);
+    let v: Value = serde_json::from_str(&as_v15(&old)).unwrap();
+    let out = migrate_v15_to_v16(v).unwrap();
+    let events: Vec<Event> = serde_json::from_value(
+        out["document"]["sequences"][0]["lanes"][0]["takes"][0]["events"].clone(),
+    )
+    .unwrap();
+    let keys: Vec<(Tick, EventId)> = events.iter().map(Event::key).collect();
+    let mut sorted = keys.clone();
+    sorted.sort();
+    assert_eq!(keys, sorted);
+    assert_eq!(events.len(), 4);
+    assert_eq!(out["document"]["counters"]["event"], json!(4));
+}
+
+#[test]
+fn version_17_is_refused_as_newer() {
+    let mut v: Value = serde_json::from_str(&to_json(&song("S")).unwrap()).unwrap();
+    v["version"] = json!(17);
+    assert_eq!(
+        from_json(&v.to_string()),
+        Err(ModelError::NewerFormat { found: 17 })
+    );
+}
+
+/// The version-12 demo through every migration: each take's loose MIDI is
+/// owned by a region of that take, and nothing else is owned.
+#[test]
+fn the_v12_demo_opens_with_every_midi_event_in_a_region() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v12/demo.json");
+    let d = from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut n_regions = 0;
+    let mut max_id = 0;
+    for (_, s) in d.sequences() {
+        for l in &s.lanes {
+            for t in &l.takes {
+                let here = regions(t);
+                n_regions += here.len();
+                for e in t.events.values() {
+                    max_id = max_id.max(e.id.0);
+                    if ownable(&e.body) {
+                        let owner = e.region.expect("every MIDI event is owned");
+                        let r = here.iter().find(|r| r.0 == owner).expect("same take");
+                        assert!(r.1 <= e.tick && e.tick < r.1 + r.2, "{e:?}");
+                        assert_eq!(
+                            r.3.as_deref(),
+                            Some(l.name.as_str()).filter(|n| !n.is_empty())
+                        );
+                    } else {
+                        assert_eq!(e.region, None, "{e:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(n_regions > 0);
+    assert!(d.counters().event > max_id);
+}

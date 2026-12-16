@@ -6,6 +6,7 @@ expression: summary(&d)
   "flattened": [
     "0 note 60 dest=Some(0) gc=Some((0, 0)) out=None",
     "0 Cc dest=Some(0) gc=Some((0, 0)) out=None",
+    "0 MidiRegion dest=None gc=None out=None",
     "15360 AudioRegion dest=None gc=None out=Some(0)"
   ],
   "lengths": [
