@@ -12,9 +12,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use vizdaw_ffi::host::{force_offline, reset_host, set_fake_input};
 use vizdaw_ffi::input_fx::{
-    ArpModeRow, FeelRow, InputFxKindRow, InputFxRow, input_fx_from_json, input_fx_json,
+    ArpModeRow, EuclidOrderRow, EuclidSourceRow, FeelRow, InputFxKindRow, InputFxRow,
+    input_fx_from_json, input_fx_json,
 };
-use vizdaw_ffi::{EditCommand, LaneEdit, LaneInputRow, LaneRow, Session, VizError};
+use vizdaw_ffi::{EditCommand, FxActsOnRow, LaneEdit, LaneInputRow, LaneRow, Session, VizError};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -366,4 +367,80 @@ fn only_a_listening_lane_gets_its_chain() {
             .map(|r| r.fx.clone()),
         Some(chain)
     );
+}
+
+fn euclid(source: EuclidSourceRow) -> InputFxKindRow {
+    InputFxKindRow::Euclidean {
+        steps: 8,
+        hits: 3,
+        rotation: 1,
+        division: 16,
+        feel: FeelRow::Straight,
+        gate: 50,
+        velocity: Some(100),
+        source,
+    }
+}
+
+#[test]
+fn a_euclidean_entry_sets_reads_back_and_round_trips_json() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    let seq = song(&s);
+    let chords = lane(&s, seq, "Chords").id;
+    let chain = vec![
+        row(euclid(EuclidSourceRow::Own { pitch: 36 })),
+        row(euclid(EuclidSourceRow::Held {
+            order: EuclidOrderRow::AsPlayed,
+            latch: true,
+        })),
+    ];
+    let text = input_fx_json(&chain).to_string();
+    let parsed = input_fx_from_json(text).unwrap();
+    assert_eq!(parsed, chain);
+    set(&s, seq, chords, parsed).unwrap();
+    assert_eq!(lane(&s, seq, "Chords").input_fx, chain);
+    let bad = vec![row(InputFxKindRow::Euclidean {
+        steps: 33,
+        hits: 3,
+        rotation: 0,
+        division: 16,
+        feel: FeelRow::Straight,
+        gate: 50,
+        velocity: None,
+        source: EuclidSourceRow::Own { pitch: 36 },
+    })];
+    assert!(matches!(
+        set(&s, seq, chords, bad),
+        Err(VizError::Model { .. })
+    ));
+    s.close().unwrap();
+}
+
+#[test]
+fn acts_on_is_a_lane_edit_and_a_lane_row() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    let seq = song(&s);
+    let chords = lane(&s, seq, "Chords").id;
+    assert_eq!(lane(&s, seq, "Chords").fx_acts_on, FxActsOnRow::Input);
+    s.edit(
+        EditCommand::Lane {
+            edit: LaneEdit::SetFxActsOn {
+                seq,
+                lane: chords,
+                acts_on: FxActsOnRow::Playback,
+            },
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(lane(&s, seq, "Chords").fx_acts_on, FxActsOnRow::Playback);
+    assert_eq!(
+        s.snapshot().unwrap().undo_label.as_deref(),
+        Some("Set MIDI Effects Mode")
+    );
+    s.undo().unwrap();
+    assert_eq!(lane(&s, seq, "Chords").fx_acts_on, FxActsOnRow::Input);
+    s.close().unwrap();
 }

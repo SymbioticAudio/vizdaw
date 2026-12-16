@@ -95,6 +95,7 @@ pub fn title(k: &InputFxKindRow) -> &'static str {
         InputFxKindRow::Velocity { .. } => "Velocity",
         InputFxKindRow::Chord { .. } => "Chord",
         InputFxKindRow::InputQuantize { .. } => "Input Quantize",
+        InputFxKindRow::Euclidean { .. } => "Euclidean",
     }
 }
 
@@ -197,6 +198,12 @@ pub fn summary(k: &InputFxKindRow) -> String {
         InputFxKindRow::InputQuantize { grid, strength } => {
             format!("{} \u{B7} {strength}%", grid_title(*grid))
         }
+        InputFxKindRow::Euclidean {
+            steps,
+            hits,
+            rotation,
+            ..
+        } => format!("{hits}/{steps} \u{B7} rot {rotation}"),
     }
 }
 

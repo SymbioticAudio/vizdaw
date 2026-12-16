@@ -597,7 +597,8 @@ impl InputChain {
                     Some(Stage::Chord(ints, n))
                 }
                 InputFxKind::Arpeggiator(a) => Some(Stage::Arp(ArpState::new(a))),
-                InputFxKind::InputQuantize { .. } => None,
+                // The Euclidean stage arrives with the engine task.
+                InputFxKind::InputQuantize { .. } | InputFxKind::Euclidean(_) => None,
             });
         for (slot, stage) in stages.iter_mut().zip(running) {
             *slot = stage;

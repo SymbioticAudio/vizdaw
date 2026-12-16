@@ -6034,6 +6034,7 @@ pub fn lane_row(id: u64, name: &str, mute: bool) -> LaneRow {
         audio_out: None,
         input: None,
         monitor: MonitorModeRow::Auto,
+        fx_acts_on: vizdaw_ffi::FxActsOnRow::Input,
         kind: TrackKindRow::Midi,
         audio_out_name: None,
         input_fx: vec![],

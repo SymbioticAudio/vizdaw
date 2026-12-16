@@ -10,7 +10,7 @@ use crate::document::{ClickMode, DestKind, Document};
 use crate::event::{Event, EventBody, FadeShape, LoopCount};
 use crate::groups::{heard_db, vca_muted, vca_offset_db};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId, StripId, VcaId};
-use crate::lane::{InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec};
+use crate::lane::{FxActsOn, InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec};
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
 use crate::sequence::{Marker, Sequence};
 use crate::shape::SegmentShape;
@@ -745,6 +745,15 @@ fn tracks(
         }
         if old.input_fx != l.input_fx {
             parts.push("input effects changed".into());
+        }
+        if old.acts_on != l.acts_on {
+            parts.push(
+                match l.acts_on {
+                    FxActsOn::Playback => "MIDI effects act on playback",
+                    FxActsOn::Input => "MIDI effects act on input",
+                }
+                .into(),
+            );
         }
         if old.mpe != l.mpe {
             parts.push(

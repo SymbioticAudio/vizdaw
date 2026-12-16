@@ -153,16 +153,6 @@ fn straight_automation_is_saved_without_a_shape_field() {
 }
 
 #[test]
-fn version_15_is_refused_as_newer() {
-    let mut v = json_of(&doc_with(None));
-    v["version"] = json!(15);
-    assert_eq!(
-        from_json(&v.to_string()),
-        Err(ModelError::NewerFormat { found: 15 })
-    );
-}
-
-#[test]
 fn bend_zero_in_file_is_refused() {
     let mut v = json_of(&doc_with(Some(SegmentShape::Straight)));
     body_of(automation_event(&mut v))

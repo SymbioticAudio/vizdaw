@@ -3366,6 +3366,24 @@ fn a_tracks_inputs_and_a_destinations_settings_are_listed() {
         }],
     });
     assert_eq!(describe(&d, &fx), vec![item(VOX, "input effects changed")]);
+    let playback = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetFxActsOn {
+        seq,
+        lane,
+        acts_on: core_model::lane::FxActsOn::Playback,
+    });
+    assert_eq!(
+        describe(&d, &playback),
+        vec![item(VOX, "MIDI effects act on playback")]
+    );
+    let input = lane_cmd(&playback, vox, |seq, lane| LaneCmd::SetFxActsOn {
+        seq,
+        lane,
+        acts_on: core_model::lane::FxActsOn::Input,
+    });
+    assert_eq!(
+        describe(&playback, &input),
+        vec![item(VOX, "MIDI effects act on input")]
+    );
     let mpe = lane_cmd(&d, vox, |seq, lane| LaneCmd::SetMpe {
         seq,
         lane,

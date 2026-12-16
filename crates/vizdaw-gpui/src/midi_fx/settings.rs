@@ -538,6 +538,8 @@ pub(crate) fn controls(
                 e.slider(FxSlider::Strength, i64::from(*strength), scope),
             ]
         }
+        // The Euclidean editor arrives with the UI task.
+        InputFxKindRow::Euclidean { .. } => Vec::new(),
     };
     column.children(children).into_any_element()
 }
